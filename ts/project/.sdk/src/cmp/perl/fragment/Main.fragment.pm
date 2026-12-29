@@ -189,23 +189,19 @@ sub to_string {
 
 # #SecretsAccessor
 sub prepare {
-  my ($self, $fetchargs) = @_;
+  my ($self, @given) = @_;
   my $utility = $self->{_utility};
-  $fetchargs = {} unless defined $fetchargs;
+  my ($fetchargs, $refused) = ProjectNameUtilities::direct_args(@given);
 
   my $ctx = $utility->{make_context}->({
     'opname' => 'prepare',
     'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
-  $ctx->{out}{direct} = {
-    'query' => ProjectNameHelpers::gp($fetchargs, 'query'), 'path' => ProjectNameHelpers::gp($fetchargs, 'path'),
-  };
+  die $ctx->make_error('request_args_invalid', $refused) if defined $refused;
+  my $path = $fetchargs->{path};
+  $ctx->{out}{direct} = { 'query' => $fetchargs->{query}, 'path' => $path };
 
-  my $path = ProjectNameHelpers::gp($fetchargs, 'path');
-  $path = '' unless defined $path && !ref $path;
-  my $method_val = ProjectNameHelpers::gp($fetchargs, 'method');
-  $method_val = 'GET' unless defined $method_val && !ref $method_val && '' ne $method_val;
-  $method_val = uc $method_val;
+  my $method_val = uc $fetchargs->{method};
   unless (ProjectNameOption::allows(
     ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowmethod}), $method_val)) {
     my $allow_method = ProjectNameOption::listed(
@@ -213,9 +209,8 @@ sub prepare {
     die $ctx->make_error('spec_method_allow', "Method \"$method_val\" not allowed by SDK option "
       . $ProjectNameOption::OPTION{'allow.method'}{path} . " value: \"$allow_method\"");
   }
-  my $params = ProjectNameUtilities::direct_params($ctx, $path,
-    ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'params')));
-  my $query = { %{ ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'query')) || {} } };
+  my $params = ProjectNameUtilities::direct_params($ctx, $path, $fetchargs->{params});
+  my $query = { %{ $fetchargs->{query} || {} } };
   my $headers = $utility->{prepare_headers}->($ctx);
 
   my $base = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
@@ -229,7 +224,7 @@ sub prepare {
     'base' => $base, 'prefix' => $prefix, 'suffix' => $suffix,
     'path' => $path, 'method' => $method_val,
     'params' => $params, 'query' => $query, 'headers' => $headers,
-    'body' => ProjectNameHelpers::gp($fetchargs, 'body'),
+    'body' => $fetchargs->{body},
     'step' => 'start',
   });
 
@@ -256,11 +251,11 @@ sub prepare {
 # Blocking it means denying BOTH the 'direct' and 'graphql' tokens, since
 # either one reaches the same endpoint.
 sub direct {
-  my ($self, $fetchargs) = @_;
+  my ($self, @fetchargs) = @_;
 
   return $self->_op_denied('direct') unless $self->_op_allowed('direct');
 
-  return $self->_raw_request($fetchargs);
+  return $self->_raw_request(@fetchargs);
 }
 
 # Is this raw-access op permitted by the SDK's allow.op option?
@@ -286,13 +281,17 @@ sub _op_denied {
 # caller-supplied marker would let anyone opt straight back out of the gate
 # by passing it.
 sub _raw_request {
-  my ($self, $fetchargs) = @_;
+  my ($self, @given) = @_;
   my $utility = $self->{_utility};
 
   # direct() is the raw-HTTP escape hatch: it always returns a result hash
   # ({ ok => ..., ... }) and never dies. prepare() dies on error, so trap
   # that and surface it in the hash.
-  my $fetchdef = eval { $self->prepare($fetchargs) };
+  my ($fetchargs, $refused);
+  my $fetchdef = eval {
+    ($fetchargs, $refused) = ProjectNameUtilities::direct_args(@given);
+    $self->prepare(defined $refused ? @given : $fetchargs);
+  };
   if (my $prep_err = $@) {
     return { 'ok' => 0, 'err' => $prep_err };
   }
@@ -301,9 +300,7 @@ sub _raw_request {
     'opname' => 'direct',
     'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
-  $ctx->{out}{direct} = {
-    'query' => ProjectNameHelpers::gp($fetchargs, 'query'), 'path' => ProjectNameHelpers::gp($fetchargs, 'path'),
-  };
+  $ctx->{out}{direct} = { 'query' => $fetchargs->{query}, 'path' => $fetchargs->{path} };
 
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my ($fetched, $fetch_err) = $utility->{fetcher}->($ctx, $url, $fetchdef);
@@ -403,7 +400,7 @@ sub graphql {
     'headers' => { 'content-type' => 'application/json' },
     'body' => {
       'query' => defined $query ? $query : '',
-      'variables' => (ref $variables eq 'HASH') ? $variables : {},
+      'variables' => ProjectNameUtilities::record($variables) || {},
     },
     'ctrl' => (ref $ctrl eq 'HASH') ? $ctrl : {},
   });
@@ -433,12 +430,10 @@ sub graphql {
 
 sub test {
   my ($class, $testopts, $sdkopts) = @_;
-  $sdkopts = {} unless defined $sdkopts;
-  $sdkopts = Voxgig::Struct::clone($sdkopts);
   $sdkopts = {} unless Voxgig::Struct::ismap($sdkopts);
+  $sdkopts = Voxgig::Struct::clone(ProjectNameUtilities::named_options($sdkopts));
 
-  $testopts = {} unless defined $testopts;
-  $testopts = Voxgig::Struct::clone($testopts);
+  $testopts = Voxgig::Struct::clone(ProjectNameUtilities::plain($testopts));
   $testopts = {} unless Voxgig::Struct::ismap($testopts);
   $testopts->{active} = Voxgig::Struct::JTRUE();
 

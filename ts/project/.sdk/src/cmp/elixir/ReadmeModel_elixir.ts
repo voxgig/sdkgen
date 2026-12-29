@@ -42,8 +42,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
 sdk = ${Name}.new(options)
 \`\`\`
 
-Creates a new SDK client. \`options\` is a struct value node — build one from a
-native map with \`${Name}.Helpers.deep/1\`.
+Creates a new SDK client. \`options\` is a map, a keyword list or a struct value
+node.
 
 | Option | Type | Description |
 | --- | --- | --- |

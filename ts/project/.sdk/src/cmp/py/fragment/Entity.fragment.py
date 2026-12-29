@@ -5,6 +5,7 @@ from __future__ import annotations
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core import helpers
 from projectname_sdk.core.binary_source import source_at
+from projectname_sdk.utility.plain import json_number, plain, record, wire_text
 # #TypeImports
 # #BinaryImport
 
@@ -16,7 +17,7 @@ class EntyClass:
     def __init__(self, client, entarg=None):
         entopts = {}
         match = {}
-        for k, v in (entarg or {}).items():
+        for k, v in (record(entarg) or entarg or {}).items():
             if "active" == k:
                 entopts[k] = v
             else:
@@ -35,7 +36,7 @@ class EntyClass:
         self._entopts = entopts
         self._data = {}
         self._deleted = False
-        self._match = vs.clone(match)
+        self._match = vs.clone(plain(match, wire_text))
 
         self._entctx = self._utility.make_context({
             "entity": self,
@@ -70,6 +71,7 @@ class EntyClass:
     # and the record is left as it was.
     def data_set(self, args=None):
         if args is not None:
+            args = plain(args, json_number, True)
             stray = source_at(args)
             if stray is not None:
                 raise self._entctx.make_error(
@@ -85,12 +87,16 @@ class EntyClass:
 
     def match_set(self, args: Optional[EntyMatchType] = None):
         if args is not None:
-            self._match = helpers.to_map(vs.clone(args)) or {}
+            self._match = helpers.to_map(vs.clone(plain(record(args), wire_text))) or {}
             self._utility.feature_hook(self._entctx, "SetMatch")
 
     def match_get(self) -> EntyMatchType:
         self._utility.feature_hook(self._entctx, "GetMatch")
         return vs.clone(self._match)
+
+    # What another record that holds this entity sends for it.
+    def to_json(self):
+        return vs.clone(self._data)
 
     def stream(self, action, args=None, callopts=None):
         # Run `action` through the full pipeline and yield result

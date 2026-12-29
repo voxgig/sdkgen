@@ -78,14 +78,14 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
     let handled = through_handle ctx in
     let resmatch = empty_map () in
     if handled then List.iter (fun (key, v) -> setp resmatch key v) (items_pairs ctx.c_match);
-    List.iter (fun key ->
-        let v = getp spec.sp_params key in
-        if not (is_noval v) then begin
-          let encoded = escurl_s (vstring v) in
-          url := str_replace_all !url ("{" ^ key ^ "}") encoded;
-          tail := str_replace_all !tail ("{" ^ key ^ "}") encoded;
-          setp resmatch key v
-        end) (keysof spec.sp_params);
+    let sent = List.filter_map (fun (key, v) ->
+        match simple_items v with
+        | [] -> None
+        | items -> Some (key, String.concat "," (List.map escurl_s items))) (items_pairs spec.sp_params) in
+    List.iter (fun (key, text) ->
+        url := str_replace_all !url ("{" ^ key ^ "}") text;
+        tail := str_replace_all !tail ("{" ^ key ^ "}") text;
+        setp resmatch key (getp spec.sp_params key)) sent;
     (* A placeholder left in the route would send the request to the wrong
      * route. The base's own placeholders are server variables, resolved with
      * the options. *)
@@ -96,13 +96,10 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
       if String.length !url >= blen && String.sub !url 0 blen = base
       then String.sub !url blen (String.length !url - blen) else !url in
     (* A whole . or .. is a dot segment, which moves the request to another route. *)
-    let dot = List.find_opt (fun key ->
-        let v = getp spec.sp_params key in
-        not (is_noval v) && List.mem (vstring v) ["."; ".."]) (keysof spec.sp_params) in
-    match dot with
-    | Some key ->
+    match List.find_opt (fun (_, text) -> List.mem text ["."; ".."]) sent with
+    | Some (key, text) ->
       ("", Some (ctx_make_error ctx "url_param_invalid"
-         ("URL path parameter " ^ key ^ " cannot be \"" ^ vstring (getp spec.sp_params key) ^ "\".")))
+         ("URL path parameter " ^ key ^ " cannot be \"" ^ text ^ "\".")))
     | None ->
     match placeholders (filled ^ !tail) with
     | _ :: _ as unfilled ->

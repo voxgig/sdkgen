@@ -11,10 +11,10 @@ type Result struct {
 	Headers    map[string]any
 	Body       any
 	// The body verbatim, where the transport read it as text.
-	Text       string
-	Err        error
-	Resdata    any
-	Resmatch   map[string]any
+	Text     string
+	Err      error
+	Resdata  any
+	Resmatch map[string]any
 
 	// Feature extensions, set only while their feature is active: pagination
 	// signals (paging) and the incremental item iterator (streaming).

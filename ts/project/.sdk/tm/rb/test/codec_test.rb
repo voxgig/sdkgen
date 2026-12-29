@@ -103,6 +103,20 @@ class ProjectNameCodecTest < Minitest::Test
     ((ops[opname] || {})["points"] || []).reject { |point| point["active"] == false }
   end
 
+  LEFT = []
+
+  # The transfer header a call must give to reach an endpoint. The suite has no value for
+  # one, so it leaves the endpoint out and says so. A call reaches its operation's only
+  # endpoint, and the only one without an action, whatever it lacks.
+  def self.transfer_header(ops, opname, point)
+    named = (point["select"] || {})["$action"]
+    return nil if points(ops, opname).count { |one| named || (one["select"] || {})["$action"].nil? } < 2
+    needed = (point["select"] || {})["exist"] || []
+    ((point["args"] || {})["header"] || []).select { |arg| needed.include?(arg["name"]) }
+      .map { |arg| (arg["orig"] || arg["name"]).to_s }
+      .find { |wire| TRANSFER_HEADERS.include?(wire.downcase) }
+  end
+
   def self.raw_binary?(side)
     (side || {})["kind"] == "raw" && (side || {})["binary"] == true
   end
@@ -125,7 +139,8 @@ class ProjectNameCodecTest < Minitest::Test
         writes[slot] = [opname, point]
       end
     end
-    [reads, writes]
+    [reads.reject { |_, point| transfer_header(ops, "load", point) },
+      writes.reject { |_, (opname, point)| transfer_header(ops, opname, point) }]
   end
 
   def self.slot?(table, point)
@@ -213,6 +228,15 @@ class ProjectNameCodecTest < Minitest::Test
           rb = point["body"] || {}
           rs = point["response"] || {}
           writes = %w[create update patch].include?(opname)
+
+          header = transfer_header(ops, opname, point)
+          unless header.nil?
+            if %w[form multipart raw].include?(rb["kind"]) || rs["kind"] == "raw"
+              LEFT << label
+              puts "codec: #{label} left out, its endpoint requires #{header}"
+            end
+            next
+          end
 
           if %w[form multipart].include?(rb["kind"]) && writes
             out << ["#{label} sends a #{rb['kind']} body", lambda do |t, client|
@@ -366,7 +390,8 @@ class ProjectNameCodecTest < Minitest::Test
       # the operation answers its record, and no bytes are kept.
       %w[create update patch].each do |opname|
         points(ops, opname).each do |point|
-          next if !raw_binary?(point["body"]) || slot?(writes, point) || session?(accessor)
+          next if !raw_binary?(point["body"]) || slot?(writes, point) || session?(accessor) ||
+            transfer_header(ops, opname, point)
           out << ["#{ename}.#{opname}: a plain raw binary body answers a record offline", lambda do |t, _client|
             client = ProjectNameSDK.test({ "entity" => { ename => { "p1" => params(point) } } })
             ent = client.public_send(accessor)
@@ -404,7 +429,7 @@ class ProjectNameCodecTest < Minitest::Test
               t.assert_equal bytes.bytesize, store[ename]["p1"][slot]["size"]
             end]
           end
-          next unless rb["kind"] == "multipart" && opname == "create"
+          next unless rb["kind"] == "multipart" && opname == "create" && transfer_header(ops, opname, point).nil?
           (rb["fields"] || []).select { |f| f["binary"] == true }.each do |field|
             next unless reads.key?(field["name"])
             out << ["#{ename}.create: multipart field \"#{field['name']}\" fills its slot offline", lambda do |t, _client|
@@ -433,7 +458,7 @@ class ProjectNameCodecTest < Minitest::Test
   end
 
   def test_this_sdk_has_a_point_to_drive
-    refute_empty CASES, "no form, multipart or raw point was found"
+    refute_empty CASES + LEFT, "no form, multipart or raw point was found"
   end
 
   CASES.each_with_index do |(name, run), i|
@@ -611,8 +636,8 @@ class ProjectNameCodecCoreReadTest < Minitest::Test
   READS = C.accessors.keys.sort.flat_map do |ename|
     accessor = C.accessors[ename]
     next [] if C.session?(accessor)
-    points = C::CONFIG["entity"][ename].dig("op", "load", "points") || []
-    points.select { |p| p.dig("response", "kind") == "raw" && p.dig("response", "binary") == true }
+    ops = C::CONFIG["entity"][ename]["op"] || {}
+    C.points(ops, "load").select { |p| C.raw_binary?(p["response"]) && C.transfer_header(ops, "load", p).nil? }
       .map { |p| { "accessor" => accessor, "point" => p } }
   end
   READ = READS.first

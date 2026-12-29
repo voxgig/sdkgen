@@ -151,6 +151,7 @@ public class CacheFeature : BaseFeature
         if (0 < ttl)
         {
             var rm = (Dictionary<string, object?>)res!;
+            var told = SdkUtility.TextJson.Unread(rm);
             object? given;
             try
             {
@@ -166,7 +167,7 @@ public class CacheFeature : BaseFeature
                 return new Dictionary<string, object?>(rm) { ["json"] = (Func<object?>)(() => throw failed) };
             }
             var snapshot = Snapshot(rm);
-            var data = Keep(snapshot, given);
+            var data = told ? given : Keep(snapshot, given);
             var entry = new CacheEntry
             {
                 Expiry = now + ttl,
@@ -211,7 +212,7 @@ public class CacheFeature : BaseFeature
             {
                 if (kv.Value != null && percall?.Contains(kv.Key) != true)
                 {
-                    pairs.Add((kv.Key.ToLowerInvariant(), Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture) ?? ""));
+                    pairs.Add((kv.Key.ToLowerInvariant(), SdkUtility.HeaderText(kv.Key, kv.Value)));
                 }
             }
         }
@@ -374,7 +375,7 @@ public class CacheFeature : BaseFeature
             }
         }
         snap.Valued = true;
-        snap.Data = Copy(given);
+        snap.Data = Helpers.Copy(given);
         return Body(snap);
     }
 
@@ -383,7 +384,7 @@ public class CacheFeature : BaseFeature
     {
         if (snap.Valued)
         {
-            return Copy(snap.Data);
+            return Helpers.Copy(snap.Data);
         }
         try
         {
@@ -393,19 +394,6 @@ public class CacheFeature : BaseFeature
         {
             return null;
         }
-    }
-
-    // The struct utility's Clone reads a string that looks like one of its own
-    // references as one.
-    private static object? Copy(object? val)
-    {
-        return val switch
-        {
-            Dictionary<string, object?> map => new Dictionary<string, object?>(
-                map.Select(kv => KeyValuePair.Create(kv.Key, Copy(kv.Value))), map.Comparer),
-            List<object?> list => list.ConvertAll(Copy),
-            _ => val,
-        };
     }
 
     // Whether two bodies are the same in kind, in value and in order. What the

@@ -6,6 +6,7 @@ import { BaseFeature } from '../base/BaseFeature'
 import { RAW_BODY, headerValue, isStream, readStream } from '../../utility/MediaUtility'
 import { bodyFaults } from '../../utility/TransferUtility'
 import { paramValue } from '../../utility/ParamUtility'
+import { bodyForm, sentForm, wireText } from '../../utility/PlainUtility'
 
 
 const S_NOT_FOUND = 'Not found'
@@ -91,19 +92,24 @@ function routeIdField(config: any, getpath: any, entityName: string): string {
 
 
 // An id is compared as text: the call or the record may hold it as a number.
-function idForms(struct: any, val: any): any[] {
-  const text = struct.stringify(val)
+function idForms(val: any): any[] {
+  const text = wireText(val)
   if (/^[0-9]+$/.test(text)) {
     return [{ '`$LIKE`': '^' + text + '$' }]
   }
-  return 'number' === typeof val ? [val, text] : [val]
+  return 'number' === typeof val ? [val, text] : [sentForm(val)]
 }
 
 
 // The record the mock keeps: the request data without `$body`, which only the
-// wire carries.
-function recordOf(reqdata: any): any {
-  const out = { ...(reqdata || {}) }
+// wire carries. What the path names is the text it has there.
+function recordOf(ctx: Context): any {
+  const out = { ...bodyForm(ctx.reqdata || {}) }
+  for (const { name } of ctx.point?.args?.params || []) {
+    if (null != out[name]) {
+      out[name] = sentForm(ctx.reqdata[name])
+    }
+  }
   delete out.$body
   return out
 }
@@ -502,14 +508,14 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('update' === op.name || 'patch' === op.name) {
-        const found = self.matching(ctx, op, entmap, recordOf(ctx.reqdata))
+        const found = self.matching(ctx, op, entmap, recordOf(ctx))
         const ent = getelem(found, 0)
         if (null == ent) {
           // update miss: 404, never another record
           return respond(404, undefined, { statusText: S_NOT_FOUND })
         }
         else {
-          merge([ent, recordOf(ctx.reqdata)])
+          merge([ent, recordOf(ctx)])
           delprop(ent, '$KEY')
           const out = clone(ent)
           return 'parts' === slotkind ?
@@ -528,13 +534,13 @@ class TestFeature extends BaseFeature {
         return respond(200)
       }
       else if ('create' === op.name) {
-        const args = self.buildArgs(ctx, op, recordOf(ctx.reqdata))
-        let id = paramValue(ctx, ctx.point, 'id')
+        const args = self.buildArgs(ctx, op, recordOf(ctx))
+        let id = sentForm(paramValue(ctx, ctx.point, 'id'))
         if (null == id) {
           id = mintId()
         }
 
-        const ent = clone(recordOf(ctx.reqdata))
+        const ent = clone(recordOf(ctx))
         setprop(ent, 'id', id)
 
         // A record created during the run needs the same real-key seeding
@@ -829,7 +835,7 @@ class TestFeature extends BaseFeature {
       for (const arg of getpath(point, ['args', kind]) || []) {
         const val = 'query' === kind ? getprop(args, arg.name) : paramValue(ctx, point, arg.name)
         if (true === arg.reqd && 'id' !== arg.name && null != val) {
-          needs.push([arg.name, struct.stringify(val)])
+          needs.push([arg.name, wireText(val)])
         }
       }
     }
@@ -838,7 +844,7 @@ class TestFeature extends BaseFeature {
     return found.filter((ent: any) => needs.every(([name, val]) => {
       const held = [getprop(ent, name), getpath(ent, getprop(idfrom, name))]
         .filter((one) => null != one && !struct.isnode(one))
-        .map((one) => struct.stringify(one))
+        .map((one) => wireText(one))
       return 0 === held.length || held.includes(val)
     }))
   }
@@ -933,7 +939,7 @@ class TestFeature extends BaseFeature {
         const kf = getprop(idfrom, k)
 
         let qor: any = []
-        for (const form of idForms(struct, v)) {
+        for (const form of idForms(v)) {
           qor.push({ [k]: form })
           if (null != ka) {
             qor.push({ [ka]: form })

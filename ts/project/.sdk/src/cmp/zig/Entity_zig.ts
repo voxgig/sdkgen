@@ -87,6 +87,7 @@ pub fn ${opname}_with(self: *${cls}, _${arg}: Value, _ctrl: Value, _opwith: binm
 
           EntyClass: cls,
 
+          // For a project's own copy of the fragment that still holds the runner.
           '#Entity-Hook': ({ name, indent }: any) =>
             Content({ indent }, `self.utility.feature_hook(ctx, "${name}");`),
 

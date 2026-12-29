@@ -257,8 +257,8 @@ enum Fh {
   // texted is response as the SDK's own transport answers: the text it read,
   // and the values it parsed from it.
   static func texted(_ text: String, _ headers: VMap? = nil) -> Value {
-    let res = response(200, (try? readJson(text)) ?? .noval, headers)
-    res.asMap?.entries["body"] = .string(text)
+    let res = response(200, .noval, headers)
+    Response.TextJson.set(res.asMap!, text, (try? readJson(text)) ?? .noval)
     res.asMap?.entries["unreadable"] = .bool(false)
     return res
   }
@@ -1320,18 +1320,44 @@ final class FeatureCacheTest: XCTestCase {
     }
   }
 
+  // The text is no JSON, so that a reading of it shows.
+  func testAMissTakesTheValueTheTransportReadAndReadsNoText() {
+    if Fh.skipWithout("cache") { return }
+    let value = vm(("id", .string("w1")))
+    let server: FetcherFunc = { _, _, _ in
+      let res = Fh.response(200, .noval, nil)
+      Response.TextJson.set(res.asMap!, "unread", .map(value))
+      return res
+    }
+    for timed in [false, true] {
+      if timed && Fh.skipWithout("timeout") { return }
+      let f = CacheFeature()
+      let cache: (BaseFeature, VMap?) = (f, vm(("ttl", .int(10000))))
+      let h = timed
+        ? Fh.make(server, (TimeoutFeature(), vm(("ms", .int(10000)))), cache) : Fh.make(server, cache)
+      let data = h.op(FhOpSpec(op: "load", path: "/w/1")).data
+      XCTAssertTrue(value === data.asMap, "timeout \(timed): the value was copied")
+      XCTAssertEqual(f.size, 6, "timeout \(timed): the entry is the text alone")
+    }
+  }
+
   func testKeepsWhatAWrapperBeneathItChanged() {
     if Fh.skipWithout("cache") { return }
     let ours = "{\"id\":\"w1\",\"name\":\"ours\"}"
-    for inPlace in [true, false] {
-      let how = inPlace ? "in place" : "its own json"
+    for how in ["in place", "its own json", "in place, once read"] {
       let rec = FhRecorder()
       rec.reply = { _, _ in
         let res = Fh.texted("{\"id\":\"w1\",\"name\":\"theirs\"}")
-        if inPlace {
-          self.readBody(res).asMap?.entries["name"] = .string("ours")
+        let theirs = Value.map(VMap(res.asMap!.entries))
+        let renamed = { () -> Value in
+          let data = self.readBody(theirs)
+          data.asMap?.entries["name"] = .string("ours")
+          return data
+        }
+        if "in place" == how {
+          _ = renamed()
         } else {
-          let own: NativeCall0 = { (try? readJson(ours)) ?? .noval }
+          let own: NativeCall0 = "its own json" == how ? { (try? readJson(ours)) ?? .noval } : renamed
           res.asMap?.entries["json"] = .nat(own)
         }
         return res

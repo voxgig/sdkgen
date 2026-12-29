@@ -175,7 +175,7 @@ function fileFlowCheck(entity: any, flow: any, fixture: string): string {
     const m = 'm' + index
     const pairs = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => '[' + ex(k) + ' ' + ('id' === k && created ? `(vs/getprop record ${idfield})` :
-        `(or (get idmap ${ex(v)}) (get idmap ${ex(k)}))`) + ']')
+        '*' === v ? ex(v) : `(or (get idmap ${ex(v)}) (get idmap ${ex(k)}))`) + ']')
     const body: string[] = []
 
     if ('create' === step.o) {

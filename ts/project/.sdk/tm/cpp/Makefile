@@ -14,9 +14,11 @@ CXXFLAGS ?= -std=c++17 -O0 -g -Wall -Wextra -Wno-unused-parameter -pthread
 
 # A test is one translation unit over the whole inline runtime, and on
 # Windows an object file holds too few sections for the largest of them
-# unless the assembler is asked for the big format.
+# unless the assembler is asked for the big format. A test takes the compiler's
+# runtime in, since Git's shell has an older libstdc++ of its own first on PATH.
 ifeq ($(OS),Windows_NT)
 CXXFLAGS += -Wa,-mbig-obj
+LDFLAGS += -static
 endif
 
 # ---- gated feature payloads (model/feature/<name>.aontu plugin groups) --------
@@ -136,7 +138,7 @@ libsdk.a: $(LIB_OBJS) $(FLAGS_CHANGED)
 	ar rcs $@ $(LIB_OBJS)
 
 test/%.out: test/%.o libsdk.a $(FLAGS_CHANGED)
-	$(CXX) $(CXXFLAGS) $< -o $@ libsdk.a $(LDLIBS)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< -o $@ libsdk.a $(LDLIBS)
 
 clean:
 	rm -f test/*.out test/*/*/*.out test/*.o test/*/*/*.o $(LIB_OBJS) libsdk.a

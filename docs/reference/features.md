@@ -334,7 +334,8 @@ lists. An answer of status `400` or more is that HTTP failure even where its
 `json` fails. Where the `json` of any other answer fails, an operation and
 `direct()` report the error that
 [Responses that are not JSON](../how-to/run-a-live-suite.md#responses-that-are-not-json)
-lists.
+lists. An entity can keep the value that `json` gives rather than a copy of it,
+so give each answer a value of its own.
 
 ### Answers that break off
 
@@ -350,6 +351,7 @@ and reports nothing to the SDK:
 | --- | --- |
 | Data in `gzip` or `deflate` that states no length and ends with the connection | `ts`, `js`, `csharp`, `swift`, `php` with cURL, and the `requests` transport of `py` |
 | One that ends inside a chunk | `rust` |
+| One that ends between two chunks | `swift` on Apple's systems |
 
 JSON that ends so is not JSON, and fails with the code `response_json_invalid`.
 A text ends early, without an error.
@@ -641,6 +643,7 @@ and `client._retry` records nothing. `retry` knows such an error by its code:
 | `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
 | `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
 | `request_aborted` | The caller cancelled the call. |
+| `request_body_encode` | The SDK's own transport cannot write a body of this type. |
 
 An error with any other code, or with none, is retried. So is one that a
 transport or a feature of your own raises, unless it carries a code of this
@@ -716,12 +719,8 @@ target:
 | Target | A body that is late |
 | --- | --- |
 | `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `csharp`, `swift` | The call fails at the deadline, whether the SDK's own transport sent the request or a `system.fetch` did. |
-| `py`, `rb`, `php`, `perl`, `c`, `rust`, `elixir`, `clojure` | The call fails at the deadline where the SDK's own transport sent the request. |
-| `lua` | The SDK's own transport reads the body to its end first, and the call then fails. |
+| `py`, `rb`, `php`, `perl`, `lua`, `c`, `rust`, `elixir`, `clojure` | The call fails at the deadline where the SDK's own transport sent the request. |
 | `cpp`, `zig`, `ocaml` | The SDK has no transport of its own, and the deadline covers what `system.fetch` does before it returns. |
-
-In `lua` the deadline does not end the read itself, because LuaSocket limits
-each call on a socket and not a whole request.
 
 Outside the first row, a body that the answer of a `system.fetch` reads later,
 in its `json` function for example, is under no deadline. Only `py` measures
@@ -760,6 +759,17 @@ In `py`, the fetch definition that a `system.fetch` receives carries the limit
 in two keys: `timeout`, the seconds the whole request has, and `deadline`, the
 reading of `time.monotonic()` at which they end. The `requests` transport that
 the SDK ships holds every read to it.
+
+In `lua` the two keys are `timeout`, the milliseconds the whole request has, and
+`deadline`, the reading of `socket.gettime()` at which they end. The SDK's own
+transport holds every wait to it but the lookup of the host name, which
+LuaSocket does not limit. Without LuaSocket the feature has only `os.time()`,
+which counts whole seconds, and an answer up to a second late counts as in time.
+
+In `perl` an alarm ends the request. Windows has none, so there the fetch
+definition carries `timeout`, the milliseconds the whole request has, and
+`deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
+own transport holds every wait to it but the lookup of the host name.
 
 **A file transfer has no deadline.** In `ts` and `js` a request that moves
 a binary slot's bytes is bounded instead by two limits, whether `timeout`
@@ -833,9 +843,9 @@ below nothing is stored, and each answer counts as a `bypass`.
 Response bodies are one-shot streams, so a hit cannot simply replay the
 original object. An entry keeps the text of the body, and each answer served
 from it is parsed from that text afresh. So a hit gives what the miss gave,
-and changing the value one call returned changes no other call's. In `c` and
-`zig`, where an SDK never frees the values of a call, each hit adds a parsed
-body to the memory the program holds.
+and changing the value one call returned changes no other call's. In `zig`,
+where an SDK never frees the values of a call, each hit adds a parsed body to
+the memory the program holds.
 
 A transport can also hand over values that its text does not give: the mock
 of the [`test`](#test) feature, a `system.fetch` whose answer has only a
@@ -2213,7 +2223,10 @@ main: kit: feature: secrets: {
 says what the chain asks, in order; `plugin.<group>.active` says what the SDK
 carries. Name a kind in the chain whose group is not active and the SDK has
 no code for it — the failure is at run time, when the chain is built, not at
-generation.
+generation. A `c` or `cpp` SDK built on Windows has no plugin group's code
+either, since the HTTP client those kinds share needs a Unix system. So a chain
+that names one of them fails there the same way, and the error lists the kinds
+the SDK has.
 
 **Why not ship everything.** Before the split, one import reached every
 provider, so an SDK whose chain was `[dotenv, env]` still linked AWS request
@@ -2297,6 +2310,11 @@ credential becomes the deterministic `test-<response-field>`, the same answer
 `makeOptions` gives a required server variable, so offline suites need no
 token endpoint. `sdk.secrets()` returns the live `Sekreto` for arbitrary
 lookups and redaction.
+
+In `c`, sekreto frees what it looked up with the client, not with the call. With
+`cache` off, each call adds about 60 bytes to what the client holds. A client
+that had the feature leaves about 1.3 KB behind when it is freed, however many
+calls it made.
 
 ## `validate`
 

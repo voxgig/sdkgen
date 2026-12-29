@@ -1,4 +1,3 @@
-
 package secretstest
 
 import (
@@ -1139,7 +1138,6 @@ func TestSecretsExchange(t *testing.T) {
 	})
 }
 
-
 // The exchange with NO system.fetch: the raw fallback transport carries
 // the purchase, and the body is MARSHALLED - a refresh token full of
 // JSON-hostile characters must arrive as that literal value. End to end
@@ -1175,7 +1173,7 @@ func TestSecretsExchangeRawFetch(t *testing.T) {
 	// transport and the token purchase takes the feature's raw fallback.
 	client := withSecrets(func(extend bool) *sdk.ProjectNameSDK {
 		opts := map[string]any{
-			"base": srv.URL + "/api",
+			"base":    srv.URL + "/api",
 			"refresh": tricky,
 			"feature": map[string]any{"secrets": map[string]any{
 				"active": true,

@@ -335,6 +335,9 @@
                 names)]
     (into (vec explicit) names)))
 
+;; The options that hold the caller's own names.
+(def ^:private NAMED ["headers" "params" "server.variable"])
+
 (defn u-make-options
   "The client options, merged over the config's and validated, then read
   once into the option table the context carries. ctx: the context atom.
@@ -342,6 +345,9 @@
   [ctx]
   (let [options (let [o (oget ctx :options)] (if (vs/ismap o) o (vs/jm)))
         opts (let [c (vs/clone options)] (if (vs/ismap c) c (vs/jm)))
+        _ (doseq [id NAMED]
+            (when-let [names (plain/name-map (opt-read opts id))]
+              (place! opts (:path (OPTION id)) names)))
         config (or (oget ctx :config) (vs/jm))
         cfgopts (let [c (vs/getprop config "options")] (if (vs/ismap c) c (vs/jm)))
         sdkname (let [n (vs/getpath config "main.name")]
@@ -478,7 +484,7 @@
                           (let [url (vs/getprop found "url")]
                             (if (nil? url) (drop! opts basepath) (place! opts basepath url)))))
                       (let [v (overlay (vs/clone (or (vs/getprop found "variables") (vs/jm)))
-                                       (vs/clone (opt-read given "server.variable")))]
+                                       (vs/clone (plain/name-map (opt-read given "server.variable"))))]
                         (place! opts (:path (OPTION "server.variable")) v)
                         v))
                     (opt-read opts "server.variable"))

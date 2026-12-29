@@ -25,10 +25,12 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   end
 
   # The record the mock keeps: the request data without `$body`, which only the
-  # wire carries.
-  def self.record(reqdata)
-    return reqdata unless reqdata.is_a?(Hash)
-    reqdata.reject { |k, _v| k == "$body" }
+  # wire carries. What the path names is the text it has there.
+  def self.record(ctx)
+    return ctx.reqdata unless ctx.reqdata.is_a?(Hash)
+    named = (ProjectNameStruct.getpath(ctx.point, "args.params") || []).map { |param| param["name"] }
+    sent = ctx.reqdata.slice(*named).transform_values { |val| ProjectNameUtilities.sent_form(val) }
+    ProjectNameUtilities.plain(ctx.reqdata.reject { |k, _v| k == "$body" }.merge(sent), true)
   end
 
   # The entity's declared identity field (`entity.id.field`), where it names
@@ -91,7 +93,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     @bytes = {}
     seed_slots(own["binary"])
 
-    entity = own["entity"]
+    entity = ProjectNameUtilities.plain(own["entity"], true)
     entity = {} unless entity.is_a?(Hash)
 
     @client.mode = "test"
@@ -177,12 +179,12 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "update" || op.name == "patch"
-        found = test_self.matching(fctx, op, entmap, ProjectNameTestFeature.record(fctx.reqdata))
+        found = test_self.matching(fctx, op, entmap, ProjectNameTestFeature.record(fctx))
         ent = ProjectNameStruct.getelem(found, 0)
         # update miss: 404, never another record
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
         if ent.is_a?(Hash) && fctx.reqdata.is_a?(Hash)
-          ProjectNameStruct.merge([ent, ProjectNameTestFeature.record(fctx.reqdata)])
+          ProjectNameStruct.merge([ent, ProjectNameTestFeature.record(fctx)])
         end
         ProjectNameStruct.delprop(ent, "$KEY")
         out = ProjectNameStruct.clone(ent)
@@ -202,10 +204,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
       elsif op.name == "create"
         test_self.build_args(fctx, op, fctx.reqdata)
-        id = ProjectNameUtilities.param_value(fctx, fctx.point, "id")
+        id = ProjectNameUtilities.sent_form(ProjectNameUtilities.param_value(fctx, fctx.point, "id"))
         id ||= "%04x%04x%04x%04x" % [rand(0x10000), rand(0x10000), rand(0x10000), rand(0x10000)]
 
-        ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx.reqdata))
+        ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx))
         if ent.is_a?(Hash)
           ent["id"] = id
           ProjectNameTestFeature.own_id_fields(fctx.config, op.entity).each do |id_field|
@@ -594,6 +596,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
   # An id is compared as text: the call or the record may hold it as a number.
   def self.id_forms(val)
+    val = ProjectNameUtilities.sent_form(val)
     text = ProjectNameStruct.stringify(val)
     return [{ "`$LIKE`" => "^#{text}$" }] if /\A[0-9]+\z/.match?(text)
     val.is_a?(Numeric) ? [val, text] : [val]

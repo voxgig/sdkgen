@@ -17,13 +17,18 @@ public partial class BinaryTest
 {
     private static readonly string[] Kinds = { "query", "header", "cookie" };
 
+    // Headers that state a transfer's length, range or condition.
+    private static readonly HashSet<string> TransferHeaders = new()
+    {
+        "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range",
+    };
+
     // Headers that the client, a transfer, or a feature that is on, sends by itself.
     private static readonly HashSet<string> SetHeaders = new[]
     {
-        "accept", "accept-encoding", "content-digest", "content-length", "content-type", "cookie",
-        "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest", "traceparent",
-        "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
-    }.Concat(Sub(Sub(SdkConfig.SharedConfig(), "options"), "headers").Keys
+        "accept", "content-digest", "content-type", "cookie", "idempotency-key", "repr-digest",
+        "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
+    }.Concat(TransferHeaders).Concat(Sub(Sub(SdkConfig.SharedConfig(), "options"), "headers").Keys
         .Select(name => name.ToLowerInvariant())).ToHashSet();
 
     private static readonly byte[] ArgFile = Encoding.ASCII.GetBytes("FILE-" + new string('z', 995));
@@ -62,18 +67,43 @@ public partial class BinaryTest
     private static string ArgWire(Dictionary<string, object?> arg) =>
         arg.GetValueOrDefault("orig") is string orig && "" != orig ? orig : ArgName(arg);
 
-    // What a slot's entity holds: what the endpoint requires, less each header a
-    // transfer sets where it is the operation's only one, taken whatever the match lacks.
+    // The endpoints left out, each named by one line.
+    private static readonly HashSet<string> LeftOut = new();
+
+    // Whether a call reaches a slot's endpoint without a transfer header, for which the
+    // suite has no value: else it is left out, by name. A call reaches its operation's
+    // only endpoint, and the only one without an action, whatever it lacks.
+    private static bool Reached(Slot slot)
+    {
+        var rivals = EntityPoints(slot.Entity, slot.Op).Count(one => "" != slot.Name || ActionOf(one) == null);
+        var needs = DeclaredOf(slot.Point, "header").Where(arg => ExistOf(slot.Point).Contains(ArgName(arg)))
+            .Select(ArgWire).FirstOrDefault(wire => TransferHeaders.Contains(wire.ToLowerInvariant()));
+        if (2 > rivals || needs == null)
+        {
+            return true;
+        }
+        var line = "binary: " + slot.Entity + "." + slot.Op + ("" == slot.Name ? "" : ":" + slot.Name) +
+            " left out, its endpoint requires " + needs;
+        lock (LeftOut)
+        {
+            if (LeftOut.Add(line))
+            {
+                Console.WriteLine(line);
+            }
+        }
+        return false;
+    }
+
+    // What a slot's entity holds: what the endpoint requires, less each transfer header, and
+    // less any other header sent by itself where the endpoint is its operation's only one.
     private static Dictionary<string, object?> HeldBy(Slot slot)
     {
         var match = Params(slot.Point);
-        if (1 == EntityPoints(slot.Entity, slot.Op).Count)
+        var sent = 1 == EntityPoints(slot.Entity, slot.Op).Count ? SetHeaders : TransferHeaders;
+        foreach (var arg in DeclaredOf(slot.Point, "header")
+            .Where(arg => sent.Contains(ArgWire(arg).ToLowerInvariant())))
         {
-            foreach (var arg in DeclaredOf(slot.Point, "header")
-                .Where(arg => SetHeaders.Contains(ArgWire(arg).ToLowerInvariant())))
-            {
-                match.Remove(ArgName(arg));
-            }
+            match.Remove(ArgName(arg));
         }
         return match;
     }

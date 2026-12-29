@@ -963,6 +963,10 @@ defmodule ProjectName.FeatureTest do
         "in place" => fn res -> S.setprop(S.getprop(res, "json").(), "name", "ours") end,
         "its own json" => fn res ->
           S.setprop(res, "json", fn -> S.jm(["id", "w1", "name", "ours"]) end)
+        end,
+        "in place, once read" => fn res ->
+          given = S.getprop(res, "json")
+          S.setprop(res, "json", fn -> S.setprop(given.(), "name", "ours") end)
         end
       }
 
@@ -982,6 +986,17 @@ defmodule ProjectName.FeatureTest do
 
         assert S.size(calls) == 1, how
       end
+    end
+  end
+
+  # The text is no JSON, so that a reading of it shows.
+  test "cache a miss takes the value the transport read, and reads no text" do
+    if has?("cache") do
+      value = S.jm(["id", "w1"])
+      server = fn _ctx, _url, _fd -> {ProjectName.Media.set_text(FH.make_response(200), "unread", value), nil} end
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+      assert FH.op(h, %{path: "/w/1"}).data == value, "the value was copied"
+      assert S.getprop(FH.feature(h, "cache"), "size") == byte_size("unread")
     end
   end
 
@@ -1110,6 +1125,12 @@ defmodule ProjectName.FeatureTest do
       assert S.size(calls) == 2
       FH.op(h, %{path: "/w/1", headers: S.jm(["x-tenant", "tenant-b"])})
       assert S.size(calls) == 2
+
+      for last <- ["b", "c", "c"] do
+        FH.op(h, %{path: "/w/1", headers: S.jm(["x-tenant", S.jt(["a", last])])})
+      end
+
+      assert S.size(calls) == 4
     end
   end
 

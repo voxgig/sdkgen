@@ -547,6 +547,10 @@ public static partial class SdkUtility
             {
                 req.Content = new StreamContent(stream);
             }
+            else if (braw is not (null or string))
+            {
+                throw new ProjectNameError("request_body_encode", Formless(braw), null);
+            }
         }
 
         var hasUA = false;
@@ -555,8 +559,9 @@ public static partial class SdkUtility
         {
             foreach (var kv in headers)
             {
-                if (kv.Value is string sv)
+                if (kv.Value != null)
                 {
+                    var sv = HeaderText(kv.Key, kv.Value);
                     if (string.Equals(kv.Key, "user-agent", StringComparison.OrdinalIgnoreCase))
                     {
                         hasUA = true;
@@ -666,7 +671,7 @@ public static partial class SdkUtility
             ["status"] = (int)resp.StatusCode,
             ["statusText"] = statusText,
             ["headers"] = resheaders,
-            ["json"] = (Func<object?>)(() => jsonBody),
+            ["json"] = TextJson.Of(bodyText, jsonBody),
             ["body"] = bodyText,
             ["unreadable"] = unreadable,
         };

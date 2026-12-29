@@ -206,6 +206,26 @@ entities' sections, and the component of a target whose SDK does not read such
 an answer as text leaves it out. `data` says how the target reads an entity's
 data and `direct` names its `direct()` call, both as the Markdown to print.
 
+#### `ReadmeRefValues`
+
+```ts
+ReadmeRefValues({
+  target,
+  forms: [['a `Date`', 'its ISO 8601 text']],
+  formless: 'an object that holds itself',
+  direct: '`direct()`',
+  names: 'an object or a `Map`',
+})
+```
+
+The section of a target's `REFERENCE.md` that lists the values a call takes
+beyond JSON's own types, each with the form it goes out in. Each bundled
+`ReadmeRef` whose SDK takes a value of any type writes it after the section on
+event streams. `forms` pairs a type of the language with its JSON form,
+`formless` names a value that has none, and `names` says from what the raw call,
+named by `direct`, takes its headers, its query, and its path parameters. `body`
+adds a sentence on the raw call's body. All are the Markdown to print.
+
 #### `TargetLicense` and `TargetVersion`
 
 A port's own `LICENSE` and `VERSION` files, which a per-language `Main` writes
@@ -796,6 +816,9 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   answered gives.
   **`fileCallItems(ent, op)`** — the members a file example passes to an
   operation itself: the id, then what else the call requires.
+- **`fileExampleText(ent, item)`** — the text a file example gives one of
+  these members whose type is text: `<entity>_id` for the id, `*` for the
+  `If-Match` header, and the member's own name for any other.
 - **`CODECS`** — the codec names: `form`, `multipart`, `raw` and `handle`.
 - **`CODEC_DIR`** — `codec`, the directory a target keeps one source per
   codec in.

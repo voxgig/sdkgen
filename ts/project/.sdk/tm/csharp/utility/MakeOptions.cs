@@ -24,6 +24,9 @@ public static partial class SdkUtility
     // The auth options a scheme sets, by the key after `auth.` in each option's id.
     private static readonly string[] SchemeAuthKeys = { "prefix", "name" };
 
+    // The options that hold the caller's own names.
+    private static readonly string[] NamedOptions = { "headers", "params", "server.variable" };
+
     // A credential is one by its record, wherever the model moves it.
     private static readonly List<OptionEntry> SecretOptions =
         SdkOption.ENTRIES.Where(entry => entry.Active && entry.Secret).ToList();
@@ -162,6 +165,13 @@ public static partial class SdkUtility
 
         var opts = StructUtils.Clone(options) as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();
+        foreach (var id in NamedOptions)
+        {
+            if (NameMap(OptionRead(opts, id)) is { } held)
+            {
+                OptionPlace(opts, OptionPath(id), held);
+            }
+        }
 
         var config = ctx.Config ?? new Dictionary<string, object?>();
         var cfgopts = config.TryGetValue("options", out var co) &&
@@ -405,7 +415,7 @@ public static partial class SdkUtility
                 OptionPlace(opts, OptionPath("base"), named.TryGetValue("url", out var url) ? url : null);
             }
             variables = Overlay(StructUtils.Clone(named.GetValueOrDefault("variables") ??
-                new Dictionary<string, object?>()), OptionRead(options, "server.variable"));
+                new Dictionary<string, object?>()), NameMap(OptionRead(options, "server.variable")));
             OptionPlace(opts, OptionPath("server.variable"), variables);
         }
 

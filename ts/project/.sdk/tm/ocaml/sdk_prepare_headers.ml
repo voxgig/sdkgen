@@ -79,9 +79,19 @@ let names_in (headers : value) (query : value) (path : string) : string list =
   @ List.map (fun cookie -> placed "cookie" (fst (parted cookie))) (sent_cookies headers [])
   @ List.map (fun (name, _) -> placed "query" name) (path_query path)
 
+(* A header's value as the text that goes out. *)
+let header_text (name : string) (v : value) : string =
+  String.concat (if "cookie" = String.lowercase_ascii name then "; " else ",") (simple_items v)
+
+(* A call's own headers, each value as the text that goes out. A null stays,
+ * since it drops the client's header of its name. *)
+let call_headers (ctx : ctx) : value =
+  jo (List.map (fun (name, v) -> (name, if given v then Str (header_text name v) else v))
+        (items_pairs ctx.c_ctrl.ctrl_headers))
+
 (* An argument that the entity's match holds gives way to the call's own headers. *)
 let carried_args (ctx : ctx) (kind : string) : (string * value) list =
-  let headers = ctx.c_ctrl.ctrl_headers in
+  let headers = call_headers ctx in
   let own = List.map (placed "header") (keysof headers)
             @ List.map (fun cookie -> placed "cookie" (fst (parted cookie))) (sent_cookies headers []) in
   List.filter_map (fun (_, wire, v, held) ->
@@ -103,7 +113,7 @@ let own_names (ctx : ctx) : string list =
   let path = match getp direct "path", getp ctx.c_point "orig" with
     | Str path, _ | _, Str path -> path
     | _ -> "" in
-  declared "header" @ declared "cookie" @ names_in ctx.c_ctrl.ctrl_headers (getp direct "query") path
+  declared "header" @ declared "cookie" @ names_in (call_headers ctx) (getp direct "query") path
 
 (* The names what the request carries is sent under. *)
 let sent_names (ctx : ctx) : string list =
@@ -194,22 +204,18 @@ let prepare_headers_util (ctx : ctx) : value =
     | Map _ as m -> m
     | _ -> empty_map () in
   (* A call's own headers replace the client's of the same name, whatever its case. *)
-  (match ctx.c_ctrl.ctrl_headers with
-   | Map _ as call ->
-     Sdk_clean.clean_add_sensitive ctx (jo [("headers", call)]);
-     List.iter (fun name ->
-         drop_headers out [String.lowercase_ascii name];
-         match getprop_raw call name with
-         | Noval | Null -> ()
-         | v -> setp out name v)
-       (keysof call)
-   | _ -> ());
+  let call = call_headers ctx in
+  Sdk_clean.clean_add_sensitive ctx (jo [("headers", call)]);
+  List.iter (fun (name, v) ->
+      drop_headers out [String.lowercase_ascii name];
+      if given v then setp out name v)
+    (items_pairs call);
   media_headers ctx.c_point out;
   (* A header argument replaces a default of the same name, whatever its case. *)
   List.iter (fun (wire, v) ->
       let key = String.lowercase_ascii wire in
       drop_headers out [key];
-      setp out key (Str (stringify v)))
+      setp out key (Str (header_text wire v)))
     (carried_args ctx "header");
   (* A cookie argument travels in the cookie header, form serialized and
    * percent-encoded, replacing a same-named cookie the caller's headers send. *)

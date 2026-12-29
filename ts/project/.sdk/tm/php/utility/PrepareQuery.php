@@ -74,14 +74,11 @@ class ProjectNamePrepareQuery
             }
         }
         $out = [];
-        $items = \Voxgig\Struct\Struct::items($reqmatch);
-        if ($items) {
-            foreach ($items as $item) {
-                $key = $item[0];
-                $val = $item[1];
-                if ($val !== null && is_string($key) && '$action' !== $key && !in_array($key, $params, true)) {
-                    $out[$wire[$key] ?? $key] = $val;
-                }
+        // PHP holds a name such as '8' as an integer.
+        foreach (array_is_list($reqmatch) ? [] : \Voxgig\Struct\Struct::items($reqmatch) as [$key, $val]) {
+            $key = (string)$key;
+            if ($val !== null && '$action' !== $key && !in_array($key, $params, true)) {
+                $out[$wire[$key] ?? $key] = $val;
             }
         }
         // A create or update passes its query arguments in its data, and the

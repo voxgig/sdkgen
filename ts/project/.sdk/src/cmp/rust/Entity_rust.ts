@@ -74,8 +74,7 @@ const Entity = cmp(function Entity(props: any) {
 
           EntyClass: cls,
 
-          // Matches every `// #<Stage>-Hook` marker in the fragment (all of
-          // them sit inside run_op, where `ctx` is the operation context).
+          // For a project's own copy of the fragment that still holds the runner.
           '#Entity-Hook': ({ name, indent }: any) =>
             Content({ indent }, `self.utility.feature_hook(ctx, "${name}");`),
 

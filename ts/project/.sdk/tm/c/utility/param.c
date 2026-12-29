@@ -1,6 +1,6 @@
 // param utility (mirrors utility/param.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>   // snprintf
 #include <stdlib.h>  // qsort
@@ -74,18 +74,19 @@ voxgig_value* param_default(Context* ctx, const char* name, const char* orig) {
   return val;
 }
 
-// A model-names table beside the config it came from, which it holds.
-static voxgig_value* model_names_config = NULL;
-static voxgig_value* model_names_table = NULL;
+// The model names of the shared config, which live as long as it does.
+static voxgig_value* _Atomic shared_model_names = NULL;
 
 static int model_name_cmp(const void* a, const void* b) {
   return strcmp(voxgig_as_string(*(voxgig_value* const*)a), voxgig_as_string(*(voxgig_value* const*)b));
 }
 
 // The model's names for each name the API gives a path parameter, sorted,
-// from every point the config declares. Derived once per config.
+// from every point the config declares. Derived once for the shared config,
+// and for a call where a client has another.
 static voxgig_value* model_names(voxgig_value* config) {
-  if (NULL != config && config == model_names_config) return model_names_table;
+  bool shared = shared_config() == config;
+  if (shared && NULL != shared_model_names) return shared_model_names;
 
   voxgig_value* table = voxgig_new_map();
   voxgig_value* entities = getp(config, "entity");
@@ -123,10 +124,7 @@ static voxgig_value* model_names(voxgig_value* config) {
     qsort(nl->items, nl->len, sizeof(voxgig_value*), model_name_cmp);
   }
 
-  if (NULL != model_names_config) voxgig_release(model_names_config);
-  if (NULL != model_names_table) voxgig_release(model_names_table);
-  model_names_config = NULL == config ? NULL : voxgig_retain(config);
-  model_names_table = table;
+  if (shared) shared_model_names = v_pin(v_keep(table));
   return table;
 }
 
@@ -177,6 +175,50 @@ voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params
 
 static bool given(voxgig_value* val) {
   return !v_is_noval(val) && !v_is_null(val);
+}
+
+static voxgig_value* with_query(const char* path, const char* text) {
+  if ('?' == text[0] || '&' == text[0]) text++;
+  if ('\0' == text[0]) return v_str(path);
+  size_t route, query;
+  part_url(path, &route, &query);
+  const size_t at = route + query;
+  const char* sep = 0 == query ? "?" : '?' == path[at - 1] || '&' == path[at - 1] ? "" : "&";
+  const size_t size = strlen(path) + strlen(text) + 2;
+  char* out = v_text((char*)malloc(size));
+  snprintf(out, size, "%.*s%s%s%s", (int)at, path, sep, text, path + at);
+  return v_str(out);
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. One that holds no names is an error.
+voxgig_value* direct_args(Context* ctx, voxgig_value* passed, PNError** err) {
+  char msg[128];
+  if (given(passed) && !voxgig_is_map(passed)) {
+    snprintf(msg, sizeof(msg), "raw request: takes a map of arguments, got %s", option_kind(passed));
+    *err = context_make_error(ctx, "request_args_invalid", msg);
+    return NULL;
+  }
+
+  voxgig_value* args = map_copied(passed);
+  voxgig_value* query = getp(args, "query");
+  if (voxgig_is_string(query)) {
+    const char* path = get_str(args, "path");
+    setp(args, "path", with_query(NULL == path ? "" : path, voxgig_as_string(query)));
+    setp(args, "query", v_null());
+  }
+
+  static const char* const names[] = { "headers", "query", "params" };
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    voxgig_value* val = getp(args, names[i]);
+    if (given(val) && !voxgig_is_map(val)) {
+      snprintf(msg, sizeof(msg), "raw request: \"%s\" takes names with their values, got %s",
+        names[i], option_kind(val));
+      *err = context_make_error(ctx, "request_args_invalid", msg);
+      return NULL;
+    }
+  }
+  return args;
 }
 
 bool through_handle(Context* ctx) {

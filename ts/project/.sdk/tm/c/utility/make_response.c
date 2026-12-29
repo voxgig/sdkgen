@@ -1,6 +1,6 @@
 // make_response utility (mirrors utility/make_response.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 Response* make_response_util(Context* ctx, PNError** err) {
   *err = NULL;

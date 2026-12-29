@@ -22,7 +22,7 @@ import {
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, CLIENT_NAME_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
-  offFeature,
+  offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
   bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
@@ -263,6 +263,14 @@ function filesFor(out: Record<string, string>, target: string): [string, string]
 }
 
 
+// A c call that passes a map built above it, with the lines that build it.
+function withMap(call: string, lines: string[], at: number): string {
+  const map = call.match(/->vt->\w+\(\w+, (\w+), NULL/)?.[1]
+  const from = null == map ? -1 : lines.lastIndexOf(`    voxgig_value* ${map} = v_map();`, at)
+  return -1 === from ? call : call + ' ' + lines.slice(from, at).map((line) => line.trim()).join(' ')
+}
+
+
 // Every list call the docs of one target make on an entity, a call that breaks
 // after its open parenthesis read with its next line; comments and table rows
 // left out.
@@ -271,7 +279,7 @@ function listCalls(out: Record<string, string>, target: string, entity: RegExp):
     .filter((path: string) => path.startsWith(target + '/') && path.endsWith('.md'))
     .flatMap((path: string) => out[path].split('\n')
       .map((line: string, i: number, lines: string[]) =>
-        /\(\s*$/.test(line) ? line + ' ' + lines[i + 1] : line)
+        withMap(/\(\s*$/.test(line) ? line + ' ' + lines[i + 1] : line, lines, i))
       .filter((line: string) => /(\.|:|->|\/)(e_)?(list|List)\b/.test(line) && entity.test(line))
       .filter((line: string) => !/^\s*(\/\/|#|--|\||-|\*|;|\(\*)/.test(line) && !/Value::List\(/.test(line))
       .map((line: string) => path + ': ' + line.trim()))
@@ -289,7 +297,7 @@ function opCalls(out: Record<string, string>, target: string, op: string, entity
       .map((line: string, i: number, lines: string[]) => {
         let text = line
         for (let j = i + 1; j < lines.length && j < i + 12 && 0 < depth(text); j++) text += ' ' + lines[j].trim()
-        return text
+        return withMap(text, lines, i)
       })
       .filter((line: string) => call.test(line) && entity.test(line))
       .filter((line: string) => !/^\s*(\/\/|#|--|\||-|\*|;|\(\*|`)/.test(line))
@@ -2172,7 +2180,7 @@ main: kit: feature: station: {
     ['rb', /^rb\/config\.rb$/, /CONFIG_DATA = '/, /"main" => \{/],
     ['php', /config\.php$/, /const CONFIG_DATA = '/, /"main" => \[/],
     ['lua', /config\.lua$/, /local CONFIG_DATA = \[=*\[/, /^\s*main = \{$/m],
-    ['c', /core\/config\.c$/, /static const char CONFIG_DATA\[\] =/, /return cmap\(/],
+    ['c', /core\/config\.c$/, /static const char CONFIG_DATA\[\] =/, /voxgig_value\* config = cmap\(/],
     ['zig', /core\/config\.zig$/, /const CONFIG_DATA: \[\]const u8 =/, /return h\.jo\(&\./],
     ['elixir', /lib\/config\.ex$/, /@config_data "/, /Helpers\.deep\(%\{/],
     ['clojure', /src\/sdk\/config\.clj$/, /def \^:private config-data/, /formatCljValue|vs\/jm/],
@@ -2504,8 +2512,9 @@ main: kit: feature: station: {
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
-      // rust's crate root of the entity tests holds module lines alone.
-      .filter(([n]) => 'rust/tests/entity/main.rs' !== n)
+      // rust's crate of entity tests also holds its root, module lines alone, and
+      // a test that never goes live.
+      .filter(([n]) => !/^rust\/tests\/entity\/(main|answer_test)\.rs$/.test(n))
       .filter(([n]) => /(entity|direct)/i.test(n) &&
         (/test/i.test(n) || /\.t$/.test(n)) &&
         !/\.(json|md|txt|ya?ml)$/i.test(n))
@@ -2667,6 +2676,33 @@ main: kit: feature: station: {
       }
     }
     deepStrictEqual(gaps, [])
+  })
+
+
+  // A live run takes its ids from the environment, where `*` names none.
+  test('a file flow gives If-Match its `*` as it is, in every target that writes one', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const model = makeModel(targets, undefined, CODEC_MODEL)
+    const audio = model.main[KIT].entity.episode.op.update.points
+      .find((point: any) => '/episode/{id}/audio' === point.o)
+    audio.g.header = [{ k: 'header', n: 'if_match', or: 'If-Match', r: true, t: '`$STRING`' }]
+    audio.q.exist = [...audio.q.exist, 'if_match']
+
+    const out = await generateFiles(model, makeRoot())
+    const silent: string[] = []
+    for (const target of targets) {
+      const flows = filesFor(out, target).filter(([, text]) => text.includes('FileEpisodeFlow'))
+      if (0 === flows.length) {
+        silent.push(target)
+        continue
+      }
+      const given = flows.flatMap(([, text]) => text.split('\n'))
+        .filter((line) => /if_match.*["']\*["']/.test(line))
+      ok(0 < given.length, target + ': no step gives If-Match')
+      deepStrictEqual(given.filter((line) =>
+        !/if_match\W{1,8}(?:(?:Value::str|Value|v_str)\(|Str |to )?["']\*["']/.test(line)), [], target)
+    }
+    deepStrictEqual(silent, ['swift', 'zig'])
   })
 
 
@@ -3154,7 +3190,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         new Function('exports', 'require', 'module', js)(mod.exports,
           (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } :
             path.endsWith('OptionUtility') ? optionUtility(lang) :
-              path.endsWith('PrepareHeadersUtility') ? load('PrepareHeadersUtility') : {}, mod)
+              path.endsWith('PlainUtility') ? { headerMap: (val: any) => val } :
+                path.endsWith('PrepareHeadersUtility') ? load('PrepareHeadersUtility') : {}, mod)
         return mod.exports
       }
       const { prepareAuth } = load('PrepareAuthUtility')
@@ -3803,7 +3840,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   test('go: MatchTyped takes a match type that holds every route parameter', async () => {
     const out = await generate(['go'], undefined, matchSlotModel())
 
-    const types = findFile(out, 'go/entity/types.go') ?? ''
+    const types = withoutGoColumns(findFile(out, 'go/entity/types.go') ?? '')
     const struct = (name: string) =>
       (new RegExp('type ' + name + ' struct \\{[^}]*\\}').exec(types) ?? [''])[0]
     strictEqual(struct('ProjectMatch'), 'type ProjectMatch struct {\n' +
@@ -3824,6 +3861,84 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       ok(ent.includes('func (e *' + cls + ') MatchTyped(match ...' + match + ') ' + match + ' {'),
         'go: ' + cls + '.MatchTyped does not take ' + match)
     }
+  })
+
+
+  // Where a target's entities are written, the file of the runner they share, what
+  // only its body calls, and what it declares.
+  const ENTITY_RUNNER: Record<string, { entity: RegExp, base: string, body: RegExp, declares: RegExp[] }> = {
+    go: {
+      entity: /^go\/entity\/\w+_entity\.go$/,
+      base: 'go/entity/entity_base.go',
+      body: /\b(MakePoint|MakeSpec|MakeRequest|MakeResponse|MakeResult|Done|CleanExplain|recover)\(|\bRes(data|match)\b/,
+      declares: [/^func \(e \*\w+\) runOp\(entity /gm, /^func \(e \*\w+\) streamSteps\(/gm,
+        /^func \(e \*\w+\) lateDone\(/gm, /^func \(e \*\w+\) recovered\(/gm,
+        /^func \(e \*\w+\) storeMatch\(/gm, /^func \(e \*\w+\) storeData\(/gm],
+    },
+    c: {
+      entity: /^c\/entity\/\w+\.c$/,
+      base: 'c/core/entity_base.c',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)_util\(|->res(data|match)\b/,
+      declares: [/^voxgig_value\* entity_run_op\([^)]*\) \{/gm, /^static voxgig_value\* failed\(/gm,
+        /^voxgig_value\* entity_stream\([^)]*\) \{/gm,
+        /^void entity_store_match\([^)]*\) \{/gm, /^void entity_store_data\([^)]*\) \{/gm],
+    },
+    rust: {
+      entity: /^rust\/entity\/(?!mod\.|types\.)\w+\.rs$/,
+      base: 'rust/core/entity_base.rs',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)\(|\.res(data|match)\b/,
+      declares: [/^ +(pub\(crate\) )?fn run_op\(/gm, /^ +fn run_steps\(/gm, /^fn stream_items\(/gm,
+        /^ +(pub\(crate\) )?fn store_match\(/gm, /^ +(pub\(crate\) )?fn store_data\(/gm],
+    },
+    zig: {
+      entity: /^zig\/entity\/\w+\.zig$/,
+      base: 'zig/core/entity_base.zig',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)\(|\.res(data|match)\b/,
+      declares: [/^pub fn run_steps\(/gm, /^ *fn opFailed\(/gm, /^ *fn streamItems\(/gm,
+        /^pub fn store_match\(/gm, /^pub fn store_data\(/gm],
+    },
+  }
+
+  for (const [target, { entity, base, body, declares }] of Object.entries(ENTITY_RUNNER)) {
+    test(target + ': the entities share one operation runner, in a file of its own', async () => {
+      const files = filesFor(await generate([target], undefined, CODEC_MODEL + SESSION_MODEL), target)
+      const entities = files.filter(([path]) => entity.test(path))
+      ok(5 < entities.length, target + ': too few entity files to compare: ' + entities.length)
+      deepStrictEqual(entities.filter(([, src]) => body.test(src)).map(([path]) => path), [],
+        target + ': an entity file holds a body of the runner')
+      for (const declared of declares) {
+        deepStrictEqual(files.flatMap(([path, src]) => (src.match(declared) ?? []).map(() => path)), [base],
+          target + ': not declared once, in the shared file: ' + declared)
+      }
+    })
+  }
+
+
+  // Go refuses an unused import, so an entity's file cannot hold them all.
+  test('go: an entity file imports what a project\'s own copy of an operation reads', async () => {
+    const load = Path.join(STAGE, '.sdk', 'src', 'cmp', 'go', 'fragment', 'EntityLoadOp.fragment.go')
+    const own = (line: string) => ({
+      [load]: readFileSync(load, 'utf8').replace(/^\/\/ EJECT-START$/m, '// EJECT-START\n\n' + line)
+    })
+    const imports = async (edited: Record<string, string>) => {
+      const files = await generateFiles(makeModel(['go'], undefined, CODEC_MODEL + SESSION_MODEL), makeRoot(), edited)
+      return Object.fromEntries(Object.entries(files)
+        .filter(([path]) => ENTITY_RUNNER.go.entity.test(path))
+        .map(([path, src]) => [Path.basename(path, '_entity.go'),
+          [.../^import \(\n([^)]*)^\)/m.exec(src)![1].matchAll(/^\t(.*)$/gm)].map((m) => m[1])]))
+    }
+    const core = '"github.com/voxgig-sdk/demo-sdk/go/core"'
+    const struct = 'vs "github.com/voxgig-sdk/demo-sdk/go/utility/struct"'
+    const std = ['"encoding/json"', '"fmt"']
+
+    // A list alone, a load, and a load in an upload session.
+    const shipped = await imports({})
+    deepStrictEqual([shipped.console, shipped.ambient, shipped.upload], [[core], [core], ['"context"', core]])
+    const edited = await imports(own('var _ = fmt.Sprint(vs.Clone(json.Valid(nil)))'))
+    deepStrictEqual([edited.console, edited.ambient, edited.upload],
+      [[core], [...std, core, struct], ['"context"', ...std, core, struct]])
+    deepStrictEqual(await imports(own('// As fmt.Sprint, json.Valid and vs.Clone do.')), shipped,
+      'a comment alone brings an import, which Go refuses')
   })
 
 
@@ -5817,7 +5932,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const plain = findFile(await generate(['go']), 'core/config.go')
     ok(!/feature\/secrets\/plugins/.test(plain!),
       'go: an inactive model still emitted plugin imports')
-    ok(/var featurePlugins = map\[string\]\[\]any\{\n\}/.test(plain!),
+    ok(/var featurePlugins = map\[string\]\[\]any\{\}\n/.test(plain!),
       'go: an inactive model must emit an EMPTY featurePlugins map')
   })
 
@@ -8115,7 +8230,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       .filter((m) => 'common' !== m).sort()
     deepStrictEqual(declared, written, 'rust: the crate root and the files it builds differ')
     for (const [path, src] of modules) {
-      ok(/^use crate::common::\*;$/m.test(src) && !/^mod common;$/m.test(src),
+      ok(/^use crate::common::(\*|\w+);$/m.test(src) && !/^mod common;$/m.test(src),
         'rust: ' + path + ' does not reach the shared helpers through the crate root')
     }
   })
@@ -8127,7 +8242,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const model = makeModel(['rust'])
     const retired = supersededPaths(model, model.main[KIT].target.rust)
     const moved = filesFor(await generate(['rust']), 'rust').map(([p]) => p.slice('rust/'.length))
-      .filter((p) => /^tests\/entity\/[^/]+\.rs$/.test(p) && !p.endsWith('/main.rs'))
+      .filter((p) => /^tests\/entity\/[^/]+_(entity|direct)_test\.rs$/.test(p))
       .map((p) => p.replace(/^tests\/entity\//, 'tests/'))
     ok(0 < moved.length, 'rust: no entity or direct test under tests/entity/')
     deepStrictEqual(moved.filter((p) => !retired.includes(p)), [],

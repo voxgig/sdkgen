@@ -1,5 +1,6 @@
 // The bounded raw reader (mirrors utility/codec/RawCodec.ts).
 
+#include "scope.h"
 #include "index.h"
 
 #include <stdio.h>

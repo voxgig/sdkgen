@@ -3,6 +3,7 @@
 // the SDK's own hashes (utility/sha2.c), so a build without OpenSSL has them
 // too; the suite checks the published test vectors.
 
+#include "scope.h"
 #include "../../BinaryFeature.h"
 
 #include <stdlib.h>

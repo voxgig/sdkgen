@@ -5,12 +5,14 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use Hash::Util::FieldHash ();
 use Scalar::Util ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 # The media types a point declares: `response` (the model's `rs`) for the
 # Accept header, and `body` (the model's `rb`) for the request body.
@@ -27,6 +29,28 @@ sub json_text {
   my ($text) = @_;
   $text =~ s/\A(?:\xEF\xBB\xBF|\x{FEFF})//;
   return $text;
+}
+
+# Whether a json is still to give what its text holds, by the json.
+Hash::Util::FieldHash::fieldhash(my %GIVES);
+
+# The json of an answer whose text its transport has read already.
+# (Str|undef $text, Any $value) -> CodeRef
+sub text_json {
+  my ($text, $value) = @_;
+  my $unread = defined $text;
+  my $json = sub { $unread = 0; return $value };
+  $GIVES{$json} = sub { return $unread && $text eq $_[0] };
+  return $json;
+}
+
+# Whether a reading of an answer's text would give what its json is to give.
+# One who took that value may have changed it, so not once it is taken.
+# (HashRef $res) -> Bool
+sub gives_text {
+  my ($res) = @_;
+  my $gives = ref $res->{json} ? $GIVES{$res->{json}} : undef;
+  return $gives && defined $res->{body} && !ref $res->{body} && $gives->($res->{body}) ? 1 : 0;
 }
 
 # (Any $media) -> Bool
@@ -111,8 +135,6 @@ sub header_integer {
   return safe_digits($text) ? (0 + $text, 0) : (undef, 1);
 }
 
-# The declared JSON type alone, else every declared type in the model's
-# order; undef when no success response declares a body.
 # Every response type a point declares, in model order.
 # (HashRef|undef $point) -> ArrayRef[Str]
 sub declared_media {
@@ -140,6 +162,8 @@ sub chosen_media {
   return undef;
 }
 
+# The declared JSON type alone, else every declared type in the model's
+# order; undef when no success response declares a body.
 # (HashRef|undef $point) -> Str|undef
 sub accept_of {
   my ($point) = @_;
@@ -171,15 +195,17 @@ sub is_json_request {
   return defined $kind && 'json' eq $kind;
 }
 
-# A stream goes as given. A hash or an array is JSON, and so is a scalar on a
-# point that declares a JSON body.
-# (HashRef|undef $point, Any $body) -> Any
+# A stream goes as given. On a point that declares no JSON body so do text, an
+# object that is text among it, and a body of a type JSON has no form for: the
+# transport decides. Anything else is JSON; the second answer says what cannot be.
+# (HashRef|undef $point, Any $body) -> (Any, Str|undef)
 sub request_body {
   my ($point, $body) = @_;
-  return $body if ref $body eq 'GLOB' || (Scalar::Util::blessed($body) && $body->can('read'));
-  return Voxgig::Struct::jsonify($body, { indent => 0 })
-    if Voxgig::Struct::isnode($body) || is_json_request($point);
-  return $body;
+  return ($body, undef) if 'CODE' eq ref $body || is_stream_value($body);
+  my $form = 'HASH' eq ref $body || 'ARRAY' eq ref $body ? $body : plain($body, 1);
+  return json_body($form) if is_json_request($point);
+  return ($form, undef) if is_body_text($body, $form);
+  return unknown_body($form) ? ($body, undef) : json_body($form);
 }
 
 sub _has_header {
@@ -215,16 +241,22 @@ sub media_headers {
 sub raw_body {
   my ($values, $max) = @_;
   my $body = ref $values eq 'HASH' ? $values->{$RAW_BODY} : undef;
-  my $next;
+  my $next = chunk_reader($body);
+  return $next ? read_within($next, $max) : $body;
+}
+
+# A stream as a coderef that answers its next chunk, undef at the end; undef for
+# a value that is none.
+# (Any $body) -> CodeRef|undef
+sub chunk_reader {
+  my ($body) = @_;
+  return $body if ref $body eq 'CODE';
   if (ref $body && Scalar::Util::openhandle($body)) {
     binmode($body);
-    $next = sub { my $n = read($body, my $chunk, 65536); $n ? $chunk : undef };
+    return sub { my $n = read($body, my $chunk, 65536); $n ? $chunk : undef };
   }
-  elsif (ref $body eq 'CODE') {
-    $next = $body;
-  }
-  return $body unless $next;
-  return read_within($next, $max);
+  return undef unless Scalar::Util::blessed($body) && $body->can('read');
+  return sub { my $n = $body->read(my $chunk, 65536); $n ? $chunk : undef };
 }
 
 # A caller's bare stream, read whole, but undef once past `max` bytes, read no

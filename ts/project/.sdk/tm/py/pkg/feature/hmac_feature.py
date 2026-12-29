@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.core.binary_source import is_stream
+from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.utility.media import header_value
 from projectname_sdk.utility.option import (
     DERIVED, OPTION, auth_set, held_option, option, slot_id)
@@ -165,7 +165,7 @@ def _filled(value):
 def _body_bytes(ctx, fetchdef):
     body = fetchdef.get("body")
     spec = getattr(ctx, "spec", None)
-    if is_stream(body) or is_stream(getattr(spec, "body", None)):
+    if read_once(body) or read_once(getattr(spec, "body", None)):
         return "stream"
     if "multipart" == vs.getpath(getattr(ctx, "point", None), "body.kind") or \
             re.match(r"^multipart/", header_value(fetchdef.get("headers"), "content-type") or "", re.I):

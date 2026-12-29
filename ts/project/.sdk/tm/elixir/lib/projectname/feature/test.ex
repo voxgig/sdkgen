@@ -95,7 +95,7 @@ defmodule ProjectName.Feature.Test do
     key = item_envelope_key(spec)
 
     if key != nil and S.islist(data) do
-      S.jt(for i <- 0..(S.size(data) - 1)//1, do: S.jm([key, S.getelem(data, i)]))
+      S.jt(for item <- H.elements(data), do: S.jm([key, item]))
     else
       # Rebuild whatever nesting the transform unwraps. Multi-segment on purpose:
       # GraphQL ops unwrap `body.data.<field>`, not just one envelope property.
@@ -204,9 +204,7 @@ defmodule ProjectName.Feature.Test do
       "list" ->
         found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
 
-        if S.size(found) > 0 do
-          Enum.each(0..(S.size(found) - 1), fn i -> S.delprop(S.getelem(found, i), "$KEY") end)
-        end
+        Enum.each(H.elements(found), &S.delprop(&1, "$KEY"))
 
         respond(fctx, 200, S.clone(found))
 
@@ -743,7 +741,7 @@ defmodule ProjectName.Feature.Test do
 
         parts =
           cond do
-            S.islist(declared) -> Enum.map(0..(S.size(declared) - 1)//1, &to_string(S.getelem(declared, &1)))
+            S.islist(declared) -> Enum.map(H.elements(declared), &to_string/1)
             opname == "list" -> []
             true -> ["id"]
           end

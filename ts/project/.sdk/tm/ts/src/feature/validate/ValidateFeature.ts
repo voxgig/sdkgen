@@ -4,6 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { ENTITYSPEC } from '../../Schema'
 
 import { handleArg, paramValue } from '../../utility/ParamUtility'
+import { bodyForm, queryForm, sentForm } from '../../utility/PlainUtility'
 import { canonicalRequest } from '../../utility/TransformRequestUtility'
 
 import { BaseFeature } from '../base/BaseFeature'
@@ -136,7 +137,19 @@ class ValidateFeature extends BaseFeature {
     // Nor is `$body`, the raw request body.
     delete out.$body
 
-    return body ? canonicalRequest(ctx.point, out) : out
+    if (body) {
+      return canonicalRequest(ctx.point, bodyForm(out))
+    }
+
+    // An object with a text of its own is that text, but in a query what it holds.
+    const sent = queryForm(out)
+    const args = ctx.point?.args || {}
+    for (const { name } of ['params', 'header', 'cookie'].flatMap((kind) => args[kind] || [])) {
+      if (undefined !== out[name]) {
+        sent[name] = sentForm(out[name])
+      }
+    }
+    return sent
   }
 
 

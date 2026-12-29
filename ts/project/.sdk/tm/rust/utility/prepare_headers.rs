@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::helpers::{get_str, getp, jo, setp};
 use crate::utility::clean::{clean_add, clean_add_sensitive};
-use crate::utility::make_url::part_url;
+use crate::utility::make_url::{part_url, simple_items};
 use crate::utility::media::media_headers;
 use crate::utility::option::{declared_set, entry, feature_option, option};
 use crate::utility::param::{call_args, CallArg};
@@ -17,8 +17,7 @@ pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
         Value::Map(m) => Value::Map(m),
         _ => Value::empty_map(),
     };
-    let call = ctx.ctrl.borrow().borrow().headers.clone();
-    if let Value::Map(call) = &call {
+    if let Value::Map(call) = &call_headers(ctx) {
         clean_add_sensitive(ctx, &jo(vec![("headers", Value::Map(call.clone()))]));
         for (name, val) in call.borrow().iter() {
             drop_headers(&own, &[name.clone()]);
@@ -32,7 +31,7 @@ pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
     // A header argument replaces a default of the same name, whatever its case.
     for arg in carried_args(ctx, "header") {
         drop_headers(&out, &[arg.wire.clone()]);
-        setp(&out, &arg.wire.to_lowercase(), Value::Str(vs::stringify(&arg.val, None, false)));
+        setp(&out, &arg.wire.to_lowercase(), Value::Str(header_text(&arg.wire, &arg.val)));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
@@ -62,9 +61,24 @@ pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
     out
 }
 
+/// A header's value as the text that goes out.
+pub fn header_text(name: &str, val: &Value) -> String {
+    simple_items(val).join(if name.eq_ignore_ascii_case("cookie") { "; " } else { "," })
+}
+
+// A call's own headers, each value as the text that goes out. A null stays,
+// since it drops the client's header of its name.
+fn call_headers(ctx: &Context) -> Value {
+    let headers = ctx.ctrl.borrow().borrow().headers.clone();
+    Value::map_of(entries(&headers).into_iter().map(|(name, val)| {
+        let sent = if given(&val) { Value::Str(header_text(&name, &val)) } else { val };
+        (name, sent)
+    }))
+}
+
 // An argument that the entity's match holds gives way to the call's own headers.
 fn carried_args(ctx: &Rc<Context>, kind: &str) -> Vec<CallArg> {
-    let headers = ctx.ctrl.borrow().borrow().headers.clone();
+    let headers = call_headers(ctx);
     let mut own = cookie_names(&sent_cookies(&headers, &[]));
     own.extend(entries(&headers).iter().map(|(name, _)| placed("header", name)));
     call_args(ctx, kind)
@@ -191,8 +205,7 @@ pub fn own_names(ctx: &Rc<Context>) -> Vec<String> {
     }
     let direct = ctx.out_val("direct");
     let path = get_str(&direct, "path").or_else(|| get_str(&point, "orig")).unwrap_or_default();
-    let headers = ctx.ctrl.borrow().borrow().headers.clone();
-    own.extend(names_in(&headers, &getp(&direct, "query"), &path));
+    own.extend(names_in(&call_headers(ctx), &getp(&direct, "query"), &path));
     own
 }
 

@@ -26,13 +26,9 @@ defmodule ProjectName.TransformRequest do
 
     point != nil and
       Enum.any?(["header", "cookie", "query"], fn kind ->
-        defs = S.getpath(point, "args." <> kind)
-
-        S.islist(defs) and S.size(defs) > 0 and
-          Enum.any?(0..(S.size(defs) - 1), fn i ->
-            ad = S.getelem(defs, i)
-            name == S.getprop(ad, "name") and true == S.getprop(ad, "field")
-          end)
+        Enum.any?(H.elements(S.getpath(point, "args." <> kind)), fn ad ->
+          name == S.getprop(ad, "name") and true == S.getprop(ad, "field")
+        end)
       end)
   end
 
@@ -65,16 +61,34 @@ defmodule ProjectName.TransformRequest do
       else
         reqform = S.getprop(transform, "req")
 
-        if reqform == nil do
-          data
-        else
-          fields = body_fields(reqform)
-          body = S.transform(S.jm(["reqdata", canonical_data(data, fields)]), reqform)
-          pass_through(point, data, body, fields)
+        path = form_path(reqform)
+
+        cond do
+          reqform == nil ->
+            data
+
+          # A copy, since a step or a hook may write into the body.
+          path != nil ->
+            S.clone(S.getpath(S.jm(["reqdata", data]), path))
+
+          true ->
+            fields = body_fields(reqform)
+            body = S.transform(S.jm(["reqdata", canonical_data(data, fields)]), reqform)
+            pass_through(point, data, body, fields)
         end
       end
 
     strip_action(reqdata)
+  end
+
+  # The path of a transform that is one plain path: it reads a value and shapes
+  # none, so its reader takes the value as it stands.
+  @spec form_path(term()) :: binary() | nil
+  def form_path(form) do
+    case is_binary(form) && Regex.run(~r/\A`([^`$.]+(?:\.[^`$.]+)*)`\z/, form) do
+      [_, path] -> path
+      _ -> nil
+    end
   end
 
   # The request data read the way the transform reads it, as a copy holding
@@ -145,14 +159,7 @@ defmodule ProjectName.TransformRequest do
       Enum.flat_map(["params", "header", "cookie", "query"], fn kind ->
         defs = if point != nil, do: S.getpath(point, "args." <> kind)
 
-        if S.islist(defs) and S.size(defs) > 0 do
-          Enum.flat_map(0..(S.size(defs) - 1), fn i ->
-            ad = S.getelem(defs, i)
-            [S.getprop(ad, "name"), S.getprop(ad, "orig")]
-          end)
-        else
-          []
-        end
+        Enum.flat_map(H.elements(defs), &[S.getprop(&1, "name"), S.getprop(&1, "orig")])
       end)
 
     alias_map = if point != nil, do: S.getprop(point, "alias")

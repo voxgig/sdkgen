@@ -584,7 +584,7 @@ ${candidateLines}
   }
 
   // The first operation with a point that sends a raw body the model marks
-  // binary, with every path parameter of that point filled in.
+  // binary, with all that a call on that point needs filled in.
   static func binaryOp() -> BinaryTarget? {
     let config = SdkConfig.makeConfig()
     for candidate in candidates {
@@ -595,12 +595,8 @@ ${candidateLines}
           guard gp(body, "kind").asString == "raw", gp(body, "binary").asBool == true else {
             continue
           }
-          var params: [String] = []
-          for arg in gpath(point, "args", "params").asList?.items ?? [] {
-            if let name = gp(arg, "name").asString { params.append(name) }
-          }
           return BinaryTarget(
-            target: Target(candidate: candidate, op: op, params: params),
+            target: Target(candidate: candidate, op: op, params: pointMatch(point).entries.keys),
             action: gp(gp(point, "select"), "$action"),
             media: gp(body, "media").asString)
         }

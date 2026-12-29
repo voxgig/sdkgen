@@ -7,6 +7,7 @@
 defmodule ProjectName.Feature.Hmac do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
+  alias ProjectName.Helpers, as: H
   alias ProjectName.Option, as: O
 
   def new do
@@ -169,11 +170,7 @@ defmodule ProjectName.Feature.Hmac do
   defp default("", d), do: d
   defp default(v, _), do: v
 
-  defp list(v) do
-    if S.islist(v) and S.size(v) > 0,
-      do: Enum.map(0..(S.size(v) - 1), &to_string(S.getelem(v, &1))),
-      else: []
-  end
+  defp list(v), do: Enum.map(H.elements(v), &to_string/1)
 
   # The bytes the transport sends, or the kind of a body it would have to buffer.
   def body_bytes(ctx, fetchdef) do

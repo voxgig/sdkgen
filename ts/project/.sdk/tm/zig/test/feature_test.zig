@@ -1239,6 +1239,11 @@ test "feature cache: keys on request headers" {
     try testing.expect(rec.count() == 2);
     _ = hh.op(.{ .op = "load", .path = "/w/1", .headers = h.jo(&.{.{ "x-tenant", h.vstr("tenant-b") }}) });
     try testing.expect(rec.count() == 2);
+    for ([_][]const u8{ "b", "c", "c" }) |last| {
+        const tenants = h.ja(&.{ h.vstr("a"), h.vstr(last) });
+        _ = hh.op(.{ .op = "load", .path = "/w/1", .headers = h.jo(&.{.{ "x-tenant", tenants }}) });
+    }
+    try testing.expect(rec.count() == 4);
 }
 
 test "feature cache: a header written anew for each call stays out of the key" {

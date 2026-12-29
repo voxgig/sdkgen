@@ -14,6 +14,7 @@
 
 #include "harness.hpp"
 #include "auth_credential.hpp"
+#include "operate.hpp"
 
 using namespace sdk;
 using namespace sdk::fh;
@@ -34,7 +35,7 @@ static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, 
   return utility->makeContext(cs, client->getRootCtx());
 }
 
-// PlEntity is a minimal fake entity for the list-wrap test. C++ Value cannot
+// PlEntity is a minimal fake entity for the test of a list. C++ Value cannot
 // hold entity instances, so data() calls are counted via a shared counter.
 struct PlEntity : public Entity {
   std::string nm;
@@ -181,7 +182,7 @@ static void makeResult_guardsMissingSpecResult() {
             "expected result_no_result");
 }
 
-static void makeResult_listOpWrapsResdataIntoEntities() {
+static void makeResult_leavesTheEntitiesOfAListToTheOperation() {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
 
@@ -196,8 +197,8 @@ static void makeResult_listOpWrapsResdataIntoEntities() {
 
   ResultPtr result = utility->makeResult(ctx);
   ASSERT_TRUE(result->resdata.is_list(), "expected list resdata");
-  ASSERT_EQ((int)result->resdata.as_list()->size(), 2, "expected 2 wrapped entities");
-  ASSERT_EQ(*counter, 2, "expected 2 data() calls");
+  ASSERT_EQ((int)result->resdata.as_list()->size(), 2, "expected the 2 records");
+  ASSERT_EQ(*counter, 0, "expected no data() call");
 }
 
 static void makeResult_emptyListYieldsEmptyResdata() {
@@ -424,6 +425,51 @@ static void makeUrl_theParametersFollowTheQueryAPathHolds() {
   ASSERT_EQ(asked("/x/?next=https://a/b", vmap()), "http://h/x/?next=https://a/b", "a URL in the query");
   ASSERT_EQ(asked("/x/{id}?user={id}", vmap()), "http://h/x/u1?user=u1", "a placeholder in the query");
   ASSERT_EQ(asked("/x?user={name}", vmap()), "url_param_missing", "a placeholder left in the query");
+  Value nulls = fhMap({{"m", fhMap({{"a", Value(1)}, {"b", Value(nullptr)}})},
+    {"q", vlist({Value("a"), Value(nullptr), Value("b")})}});
+  ASSERT_EQ(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b", "a null in a map or a list of the query");
+}
+
+static void makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto asked = [&](const Value& id) -> std::string {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value("/x/{id}")},
+      {"params", fhMap({{"id", id}})}}));
+    ctx->result = std::make_shared<Result>(vmap());
+    std::string url;
+    std::string code = errCodeOf([&] { url = utility->makeUrl(ctx); });
+    return code.empty() ? url : code;
+  };
+  Value map = fhMap({{"r", Value(1)}, {"g", Value(true)}, {"n", Value(nullptr)}});
+  ASSERT_EQ(asked(vlist({Value("a"), Value("b c")})), "http://h/x/a,b%20c", "a list's items");
+  ASSERT_EQ(asked(map), "http://h/x/g,true,r,1", "a map's names and values, without a null one");
+  ASSERT_EQ(asked(Value("a,b")), "http://h/x/a%2Cb", "a text's own comma is escaped");
+  ASSERT_EQ(asked(vlist({})), "url_param_missing", "an empty list fills nothing");
+}
+
+static void prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto sent = [&](const Value& call) -> Value {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    Value tags = vmap({{"name", Value("tags")}, {"orig", Value("X-Tags")}, {"kind", Value("header")}});
+    ctx->point = vmap({{"args", vmap({{"header", vlist({tags})}})}});
+    ctx->reqmatch = vmap({{"tags", vlist({Value("a"), Value(1)})}});
+    ctx->ctrl->headers = call;
+    return utility->prepareHeaders(ctx);
+  };
+  const std::vector<std::pair<Value, std::string>> texts = {
+    {Value(5), "5"}, {Value(2.5), "2.5"}, {Value(false), "false"}, {vlist({Value("a"), Value(1)}), "a,1"},
+    {vmap({{"a", Value(1)}}), "a,1"},
+  };
+  for (const auto& [given, text] : texts) {
+    ASSERT_EQ_VAL(getp(sent(vmap({{"X-A", given}})), "X-A"), Value(text), "a header sent as " + text);
+  }
+  Value out = sent(vmap({{"Cookie", vlist({Value("a=1"), Value("b=2")})}}));
+  ASSERT_EQ_VAL(getp(out, "Cookie"), Value("a=1; b=2"), "the cookies of a list");
+  ASSERT_EQ_VAL(getp(out, "x-tags"), Value("a,1"), "a declared header's list");
 }
 
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
@@ -924,6 +970,122 @@ static void anAnswerReadsTheSameThroughTheCache() {
   readAnswers(true);
 }
 
+// --- a transform that is one path ----------------------------------------------
+
+static Value opRecord() {
+  return vmap({{"id", Value("item0")}, {"list", vlist({Value(1), vmap({{"deep", Value(2.5)}})})},
+    {"none", Value(nullptr)}});
+}
+
+static void opChange(const Value& data) {
+  setp(Struct::getelem(getp(data, "list"), 1), "deep", Value("changed"));
+  setp(data, "id", Value("changed"));
+}
+
+// Gives each operation the test's own endpoint, and keeps its context.
+struct OpDriver : public BaseFeature {
+  CtxPtr ctx;
+  bool write = false;
+  void prePoint(CtxPtr c) override {
+    ctx = c;
+    c->out.has_point = true;
+    c->out.point = vmap({{"method", Value("load" == c->op->name ? "GET" : "POST")},
+      {"parts", vlist({Value("a")})}, {"params", vlist()}, {"args", vmap()},
+      {"transform", vmap({{"req", Value("`reqdata`")}, {"res", Value("`body.items`")}})}});
+  }
+  void preRequest(CtxPtr c) override {
+    if (write) opChange(c->spec->body);
+  }
+};
+
+struct OpDriven {
+  std::shared_ptr<OpDriver> driver = std::make_shared<OpDriver>();
+  std::shared_ptr<std::vector<Value>> sent = std::make_shared<std::vector<Value>>();
+  std::shared_ptr<ProjectNameSDK> client;
+
+  // Its hooks are the test's alone, so that no feature of the project takes a part.
+  explicit OpDriven(bool clean) {
+    auto bodies = sent;
+    vs::Injector fetch = [bodies](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+      bodies->push_back(getp(Struct::getelem(args, 1), "body"));
+      return fhResponse(200, vmap({{"items", opRecord()}}), Value::undef());
+    };
+    auto off = [] { return vmap({{"active", Value(false)}}); };
+    client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({{"base", Value("http://h")}, {"auth", off()},
+      {"clean", vmap({{"active", Value(clean)}})}, {"feature", vmap({{"retry", off()}, {"cache", off()}})},
+      {"system", vmap({{"fetch", Value(fetch)}})}})));
+    client->features = {driver};
+  }
+
+  // Null where no entity has the operation.
+  SdkEntityPtr run(const std::string& op, const Value& arg, const Value& ctrl = Value::undef()) {
+    driver->ctx = nullptr;
+    return sdktest::operate(*client, op, arg, ctrl);
+  }
+};
+
+static void onePath_anEntityHoldsTheRecordItselfAndHandsOutCopies() {
+  for (const std::string op : {"load", "create", "update", "patch"}) {
+    OpDriven sdk(true);
+    SdkEntityPtr ent = sdk.run(op, vmap());
+    if (!ent) continue;
+    opChange(ent->data());
+    ASSERT_EQ_VAL(ent->data(), opRecord(), op + ": a change to what data() gave reached the entity");
+    opChange(getp(sdk.driver->ctx->result->body, "items"));
+    ASSERT_EQ_VAL(getp(ent->data(), "id"), Value("changed"), op + ": the record was copied");
+  }
+}
+
+static void onePath_aBodyIsACopyWhichAHookMayWriteInto() {
+  for (const std::string op : {"create", "update", "patch"}) {
+    OpDriven sdk(true);
+    Value data = opRecord();
+    if (!sdk.run(op, data)) continue;
+    sdk.driver->write = true;
+    sdk.run(op, data);
+    ASSERT_EQ_VAL(data, opRecord(), op + ": a hook changed the data of the caller");
+    ASSERT_EQ_VAL(Value(std::make_shared<List>(*sdk.sent)), vlist({
+      Value("{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}"),
+      Value("{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}")}), op + ": the bodies sent");
+  }
+}
+
+// What a path that leads nowhere gives, and a stored null, is what transform() gives.
+static void onePath_thatLeadsNowhereGivesNothingAndAMapIsShaped() {
+  Value shape = vmap({{"id", Value("`body.items.id`")}, {"none", Value("`body.nope`")}});
+  for (const auto& [form, want] : std::vector<std::pair<Value, Value>>{
+         {Value("`body.items`"), opRecord()}, {Value("`body.items.list.0`"), Value(1)},
+         {Value("`body.nope`"), Value::undef()}, {Value("`body.items.none`"), Value::undef()},
+         {shape, vmap({{"id", Value("item0")}})}}) {
+    auto client = plClient(Value::undef());
+    CtxPtr ctx = plCtx(client, client->getUtility(), Value::undef());
+    ctx->spec = reqSpec();
+    ctx->point = vmap({{"transform", vmap({{"res", form}})}});
+    ctx->result = std::make_shared<Result>(vmap({{"ok", Value(true)}, {"body", vmap({{"items", opRecord()}})}}));
+    Value items = getp(ctx->result->body, "items");
+    client->getUtility()->makeResult(ctx);
+    ASSERT_EQ_VAL(ctx->result->resdata, want, vs::jsonify(form, 0));
+    if (want.is_map() && form.is_string()) {
+      ASSERT_TRUE(items.as_map() == ctx->result->resdata.as_map(), "the record was copied");
+    }
+  }
+}
+
+static void onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo() {
+  for (bool clean : {true, false}) {
+    Value explain = vmap();
+    OpDriven sdk(clean);
+    SdkEntityPtr ent = sdk.run("load", vmap(), vmap({{"explain", explain}}));
+    if (!ent) continue;
+    Value held = getp(explain, "result");
+    for (const Value& data : {getp(getp(held, "body"), "items"), getp(held, "resdata")}) {
+      ASSERT_EQ_VAL(data, opRecord(), "the data of the explain record");
+      opChange(data);
+    }
+    ASSERT_EQ_VAL(ent->data(), opRecord(), "a change to the explain record reached the entity");
+  }
+}
+
 // --- event stream -------------------------------------------------------------
 
 using FetcherFunc = std::function<Value(CtxPtr, const std::string&, const Value&)>;
@@ -972,6 +1134,35 @@ static Value evDirect(const FetcherFunc& fetcher) {
     {"body", vmap({{"stream", Value(true)}})}}));
 }
 
+// The query of the URL a raw request asks, or the code that refuses it.
+static std::string rawAsked(ProjectNameSDK& client, const Value& args) {
+  try {
+    const std::string url = getp(client.prepare(args), "url").as_string();
+    return url.substr(std::min(url.find('?'), url.size()));
+  } catch (const SdkErrorPtr& err) {
+    return err->code;
+  }
+}
+
+static void rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames() {
+  auto client = plClient(vmap({{"base", Value("http://h")}}));
+  const auto asked = [&](const std::string& name, const Value& val) {
+    return rawAsked(*client, vmap({{"path", Value("x?z=0#end")}, {name, val}}));
+  };
+  ASSERT_EQ(asked("query", Value("q=1")), std::string("?z=0&q=1#end"), "a text");
+  ASSERT_EQ(asked("query", Value("?q=1")), std::string("?z=0&q=1#end"), "a text with its ?");
+  ASSERT_EQ(asked("query", Value("")), std::string("?z=0#end"), "an empty text");
+  for (const std::string name : {"headers", "query", "params"}) {
+    ASSERT_EQ(asked(name, Value(nullptr)), std::string("?z=0#end"), name);
+    ASSERT_EQ(asked(name, vlist({Value("a")})), std::string("request_args_invalid"), name);
+    ASSERT_EQ(asked(name, Value(5)), std::string("request_args_invalid"), name);
+  }
+  ASSERT_EQ(rawAsked(*client, Value("x")), std::string("request_args_invalid"), "a text in place of the arguments");
+  const Value res = client->direct(vmap({{"path", Value("x")}, {"headers", Value("X-A: 1")}}));
+  const std::string told = getp(getp(res, "err"), "message").as_string();
+  ASSERT_TRUE(std::string::npos != told.find("takes names with their values, got string"), told);
+}
+
 static Value textRecord(const std::string& text) { return vmap({{"$body", Value(text)}}); }
 
 static void eventStream_itsTextIsTheRecordWhichNoResponseTransformReads() {
@@ -1014,6 +1205,23 @@ static void eventStream_aJsonReaderThatThrowsOnItLeavesTheText() {
   };
   ASSERT_EQ_VAL(evCall("load", throwing)->result->resdata, textRecord(STREAM), "the pipeline");
   ASSERT_EQ_VAL(getp(evDirect(throwing), "data"), Value(STREAM), "direct");
+}
+
+static void eventStream_aJsonReaderCutOffIsTheCallsError() {
+  auto failing = [](std::function<Value()> json) {
+    return errCodeOf([&] {
+      evCall("load", [=](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
+        Value res = evAnswers(200, EVENTS, STREAM)(ctx, url, fetchdef);
+        map_put(res, "json", Value(vs::Injector([json](vs::Injection&, const Value&, const std::string&,
+          const Value&) -> Value { return json(); })));
+        return res;
+      });
+    });
+  };
+  ASSERT_EQ(failing([]() -> Value { throw std::runtime_error("cut off"); }), std::string("response_body_read"),
+            "a failure of the connection");
+  ASSERT_EQ(failing([]() -> Value { throw std::make_shared<SdkError>("boom", "boom", nullptr); }), std::string("boom"),
+            "an error of the SDK's own");
 }
 
 static void eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
@@ -1145,7 +1353,7 @@ int main() {
   T_RUN(resultBody_readsAFilePointsJsonErrorPastAByteOrderMark);
   T_RUN(makeResponse_recordsToCtrlExplain);
   T_RUN(makeResult_guardsMissingSpecResult);
-  T_RUN(makeResult_listOpWrapsResdataIntoEntities);
+  T_RUN(makeResult_leavesTheEntitiesOfAListToTheOperation);
   T_RUN(makeResult_emptyListYieldsEmptyResdata);
   T_RUN(makeRequest_guardsMissingSpec);
   T_RUN(makeRequest_transportErrorCarriedOnResponse);
@@ -1160,6 +1368,8 @@ int main() {
   T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
+  T_RUN(makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing);
+  T_RUN(prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);
@@ -1172,15 +1382,21 @@ int main() {
   T_RUN(featureOrder_mapNoTestSorted);
   T_RUN(anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody);
   T_RUN(anAnswerReadsTheSameThroughTheCache);
+  T_RUN(onePath_anEntityHoldsTheRecordItselfAndHandsOutCopies);
+  T_RUN(onePath_aBodyIsACopyWhichAHookMayWriteInto);
+  T_RUN(onePath_thatLeadsNowhereGivesNothingAndAMapIsShaped);
+  T_RUN(onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo);
   T_RUN(eventStream_itsTextIsTheRecordWhichNoResponseTransformReads);
   T_RUN(eventStream_itsTypeCountsInAnyCaseAndWithParameters);
   T_RUN(eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone);
   T_RUN(eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText);
   T_RUN(eventStream_aJsonReaderThatThrowsOnItLeavesTheText);
+  T_RUN(eventStream_aJsonReaderCutOffIsTheCallsError);
   T_RUN(eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors);
   T_RUN(eventStream_itIsHeldToLimitBuffer);
   T_RUN(eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile);
   T_RUN(eventStream_directAnswersItsTextAsTheData);
+  T_RUN(rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames);
   T_RUN(direct_letsGoOfABodyItDoesNotRead);
   T_RUN(makeResponse_letsGoOfAFailedCallsUnreadAnswer);
   // A first set of several schemes places each where the API declares it, and

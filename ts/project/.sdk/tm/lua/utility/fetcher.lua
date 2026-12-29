@@ -7,6 +7,7 @@ local media = require("utility.media")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
 local response_body = require("utility.response_body")
+local plainmod = require("utility.plain")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -536,10 +537,21 @@ local function send_once(fullurl, fetchdef, trust, most)
   if type(body_str) ~= "string" then
     body_str = nil
   end
+  for name, val in pairs(headers) do
+    if type(val) ~= "string" then
+      headers[name] = val ~= false and plainmod.given(val) and plainmod.header_text(name, val) or nil
+    end
+  end
 
   if body_str ~= nil then
     headers["content-length"] = tostring(#body_str)
-  elseif body_source == nil and (method == "POST" or method == "PUT" or method == "PATCH") then
+  elseif body_source ~= nil then
+    -- luasocket sends a source of no stated length in chunks, and does not say so.
+    if media.header_value(headers, "content-length") == ""
+        and media.header_value(headers, "transfer-encoding") == "" then
+      headers["transfer-encoding"] = "chunked"
+    end
+  elseif method == "POST" or method == "PUT" or method == "PATCH" then
     -- A server may refuse a write that does not state its body's length.
     headers["content-length"] = "0"
   end
@@ -566,6 +578,8 @@ local function send_once(fullurl, fetchdef, trust, most)
   local limits = transfer.limits_of(fetchdef)
   if limits ~= nil then
     create = transfer.timed_create(create or require("socket").tcp, limits)
+  elseif type(fetchdef["deadline"]) == "number" then
+    create = transfer.held_create(create or require("socket").tcp, fetchdef["deadline"])
   end
   local mark = fetchdef["transfer"]
   if type(mark) == "table" and mark.direction == "read" and type(http.open) == "function" then
@@ -649,7 +663,7 @@ local function send_once(fullurl, fetchdef, trust, most)
     status = code,
     statusText = status_text,
     headers = resp_headers,
-    json = function() return json_body end,
+    json = media.text_json(not cut and body or nil, json_body),
     body = body,
     unreadable = unreadable,
   }, nil
@@ -711,6 +725,13 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     option(ctx, OPTION["tls.ca"]))
   if untrusted ~= nil then
     return nil, ctx:make_error("fetch_tls", untrusted)
+  end
+  local body, refusal = plainmod.sent_body(fetchdef["body"])
+  if refusal ~= nil then
+    return nil, ctx:make_error("request_body_encode", refusal)
+  end
+  if not rawequal(body, fetchdef["body"]) then
+    fetchdef = plainmod.copied(fetchdef, { body = body }, false)
   end
   local method = ascii.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"

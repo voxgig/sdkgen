@@ -167,6 +167,14 @@ public class ConstructionTest {
     return null != entry && entry.active();
   }
 
+  // Whether an option is refused as moved at a former path: a project's own list
+  // of them may leave one out.
+  static boolean movedFrom(String id, String was) {
+    OptionEntry entry = Option.OPTION.get(id);
+    return hasOption(id) && (entry.was().contains(was) || null != entry.earlier()
+        && was.equals(entry.earlier().at()) && "option_moved".equals(entry.earlier().code()));
+  }
+
   // Whether a caller can set an option: active, or one the SDK has no record of,
   // which a feature an extend instance carries reads from the feature map.
   static boolean settable(String id) {
@@ -187,6 +195,16 @@ public class ConstructionTest {
 
   static void says(Map<String, Object> options, String code, String text) {
     refused(options, code, "Probe: the " + text);
+  }
+
+  // An option set at a former path that this SDK lists is refused, naming its
+  // path now: 1, else 0.
+  static int moved(Map<String, Object> options, String was, String id) {
+    if (!movedFrom(id, was)) {
+      return 0;
+    }
+    says(options, "option_moved", was + " option has moved: set " + RunnerSupport.pathOf(id) + " instead");
+    return 1;
   }
 
   static Map<String, Object> feature(String name, Map<String, Object> opts) {
@@ -448,70 +466,37 @@ public class ConstructionTest {
   // naming how to set it now.
   @Test
   public void aMovedOptionNamesItsPathNow() {
-    says(fhMap("prefix", "/v1"), "option_moved",
-        "prefix option has moved: set " + RunnerSupport.pathOf("path.prefix") + " instead");
-    says(fhMap("suffix", ".json"), "option_moved",
-        "suffix option has moved: set " + RunnerSupport.pathOf("path.suffix") + " instead");
-    says(fhMap("maxBuffer", 10), "option_moved",
-        "maxBuffer option has moved: set " + RunnerSupport.pathOf("limit.buffer") + " instead");
-    says(fhMap("server", "sandbox"), "option_moved",
-        "server option has moved: set " + RunnerSupport.pathOf("server.name") + " instead");
-    says(fhMap("server", fhMap("region", "us")), "option_moved",
-        "server option has moved: set " + RunnerSupport.pathOf("server.variable") + " instead");
+    int count = moved(fhMap("prefix", "/v1"), "prefix", "path.prefix")
+        + moved(fhMap("suffix", ".json"), "suffix", "path.suffix")
+        + moved(fhMap("maxBuffer", 10), "maxBuffer", "limit.buffer")
+        + moved(fhMap("server", "sandbox"), "server", "server.name")
+        + moved(fhMap("server", fhMap("region", "us")), "server", "server.variable");
+    Assumptions.assumeTrue(0 < count, "this SDK lists no former path of these options");
   }
 
   @Test
   public void aFeatureOptionAtItsSourceKeyNamesItsPathNow() {
-    int moved = 0;
-    if (hasOption("feature.retry.count")) {
-      for (Object given : List.of(fhMap("retry", fhMap("active", true, "retries", 3)),
-          List.of(fhMap("name", "retry", "active", true, "retries", 3)))) {
-        says(fhMap("feature", given), "option_moved", "feature.retry.retries option has moved: set "
-            + RunnerSupport.pathOf("feature.retry.count") + " instead");
-      }
-      says(feature("retry", fhMap("maxDelay", 9)), "option_moved",
-          "feature.retry.maxDelay option has moved: set "
-              + RunnerSupport.pathOf("feature.retry.delay.max") + " instead");
-      moved++;
+    int count = moved(feature("proxy", fhMap("noProxy", List.of("x"))), "feature.proxy.noProxy", "feature.proxy.bypass")
+        + moved(feature("binary", fhMap("maxBytes", 9)), "feature.binary.maxBytes", "feature.binary.size.max")
+        + moved(feature("retry", fhMap("maxDelay", 9)), "feature.retry.maxDelay", "feature.retry.delay.max")
+        + moved(feature("test", fhMap("net", fhMap("failTimes", 1))),
+            "feature.test.net.failTimes", "feature.test.net.fail.times");
+    for (Object given : List.of(fhMap("retry", fhMap("active", true, "retries", 3)),
+        List.of(fhMap("name", "retry", "active", true, "retries", 3)))) {
+      count += moved(fhMap("feature", given), "feature.retry.retries", "feature.retry.count");
     }
-    if (hasOption("feature.proxy.bypass")) {
-      says(feature("proxy", fhMap("noProxy", List.of("x"))), "option_moved",
-          "feature.proxy.noProxy option has moved: set " + RunnerSupport.pathOf("feature.proxy.bypass")
-              + " instead");
-      moved++;
-    }
-    if (hasOption("feature.binary.size.max")) {
-      says(feature("binary", fhMap("maxBytes", 9)), "option_moved",
-          "feature.binary.maxBytes option has moved: set " + RunnerSupport.pathOf("feature.binary.size.max")
-              + " instead");
-      moved++;
-    }
-    if (hasOption("feature.test.net.fail.times")) {
-      says(feature("test", fhMap("net", fhMap("failTimes", 1))), "option_moved",
-          "feature.test.net.failTimes option has moved: set "
-              + RunnerSupport.pathOf("feature.test.net.fail.times") + " instead");
-      moved++;
-    }
-    Assumptions.assumeTrue(0 < moved, "this SDK generates none of the features whose options moved");
+    Assumptions.assumeTrue(0 < count, "this SDK lists no source key of these feature options");
   }
 
   @Test
   public void aSecretsCredentialMovedToTheClientOptionsNamesIt() {
-    Assumptions.assumeTrue(hasOption("refresh"), "this SDK does not generate the secrets feature");
-    Function<Object[], Map<String, Object>> exchange = (kv) ->
-        feature("secrets", fhMap("exchange", fhMap(kv[0], kv[1])));
-    says(exchange.apply(new Object[] {"refresh", "r1"}), "option_moved",
-        "feature.secrets.exchange.refresh option has moved: set " + RunnerSupport.pathOf("refresh")
-            + " instead");
-    says(exchange.apply(new Object[] {"clientid", "c1"}), "option_moved",
-        "feature.secrets.exchange.clientid option has moved: set " + RunnerSupport.pathOf("client.id")
-            + " instead");
-    says(exchange.apply(new Object[] {"clientsecret", "c1"}), "option_moved",
-        "feature.secrets.exchange.clientsecret option has moved: set "
-            + RunnerSupport.pathOf("client.secret") + " instead");
-    says(exchange.apply(new Object[] {"scope", "s"}), "option_moved",
-        "feature.secrets.exchange.scope option has moved: set " + RunnerSupport.pathOf("client.scope")
-            + " instead");
+    int count = 0;
+    for (String[] at : new String[][] {{"refresh", "refresh"}, {"clientid", "client.id"},
+        {"clientsecret", "client.secret"}, {"scope", "client.scope"}}) {
+      count += moved(feature("secrets", fhMap("exchange", fhMap(at[0], "c1"))),
+          "feature.secrets.exchange." + at[0], at[1]);
+    }
+    Assumptions.assumeTrue(0 < count, "this SDK does not generate the secrets feature");
   }
 
   // A former path that several options list names each of them.

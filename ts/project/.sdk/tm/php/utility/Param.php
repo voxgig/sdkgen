@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/Plain.php';
 
 /**
  * @phpstan-type ParamDef array{name: string, orig: string, type: string, kind: string, reqd: bool, example?: mixed}
@@ -96,7 +97,7 @@ class ProjectNameParam
             }
         }
 
-        return self::absent($val) ? null : $val;
+        return self::absent($val) ? null : ProjectNamePlain::plain($val);
     }
 
     // The client's params option for a parameter, under the model's name for
@@ -232,6 +233,7 @@ class ProjectNameParam
             if (null === $val) {
                 $val = \Voxgig\Struct\Struct::getprop($ctx->reqdata ?? [], $name);
             }
+            $val = ProjectNamePlain::plain($val);
             $held = null === $val ? self::heldArg($ctx, $ctx->point, $ad) : null;
             $out[] = [$name, $wire, $val ?? $held, null !== $held];
         }
@@ -262,7 +264,7 @@ class ProjectNameParam
         $orig = \Voxgig\Struct\Struct::getprop($arg, 'orig');
         $val = \Voxgig\Struct\Struct::getprop($ctx->match, \Voxgig\Struct\Struct::getprop($arg, 'name'));
         if (null !== $val || !is_string($orig)) {
-            return $val;
+            return ProjectNamePlain::plain($val);
         }
         foreach (['params', 'query', 'header', 'cookie'] as $kind) {
             foreach (self::declaredArgs($point, $kind) as $one) {
@@ -271,7 +273,7 @@ class ProjectNameParam
                 }
             }
         }
-        return \Voxgig\Struct\Struct::getprop($ctx->match, $orig);
+        return ProjectNamePlain::plain(\Voxgig\Struct\Struct::getprop($ctx->match, $orig));
     }
 
     // That or, for a query argument, what the client's params option gives.

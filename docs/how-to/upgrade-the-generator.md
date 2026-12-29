@@ -7015,8 +7015,9 @@ transport hands over values that its text does not give, as the mock of the
 `test` feature does, the entry keeps a copy of them, as
 [the `cache` reference](../reference/features.md#cache) describes.
 
-A C or Zig SDK never frees the values of a call. There, each answer from the
-cache now adds its parsed body to the memory the program holds.
+A Zig SDK never frees the values of a call, nor does a C SDK from before 5.9.0.
+There, each answer from the cache now adds its parsed body to the memory the
+program holds.
 
 ### Give a transport's answer a `body` only where it has one
 
@@ -7387,6 +7388,343 @@ and a `remove` sent as `GET` removed nothing, though the call succeeded. That
 happened in 20 of 120,000 calls on two threads that did nothing else. Each call
 now sends its own method. Make the clients one after the other, before the
 threads start, since two made at once can still stop the program.
+
+## Upgrade to 5.9.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect a new entity from each call of an accessor in PHP and Lua
+
+An accessor of the client, such as `$client->Planet()`, gave the same entity each
+time. So a program that loaded two records held the second one twice, and a write
+after a `load` could go to the record that was loaded before:
+
+```php
+$client->Planet()->load(['id' => 'b']);
+$client->Planet()->update(['id' => 'c', 'name' => 'm']);
+```
+
+The `update` went to `/planet/b`, with the data of `c`. Each call of an accessor
+now gives an entity of its own, as in every other target, and the `update` goes to
+`/planet/c`.
+
+Look for these in your program:
+
+- Records that it wrote before. One may hold the data that was meant for another.
+- Code that loads a record, or sets the data or the match of an entity, and reads
+  it from a later call of the accessor. Keep the entity in a variable:
+
+```php
+$planet = $client->Planet();
+$planet->load(['id' => 'a']);
+print_r($planet->data_get());
+```
+
+### Expect the entities of a `go`, `c`, `rust` or `zig` SDK to share their code
+
+The file of each entity held its own copy of the code that runs an operation,
+beside the methods that are the same in every entity. The SDK now holds that
+code once, and the file of an entity holds what is its own. Nothing that a
+program calls changes. For 40 entities of ten fields:
+
+| Target | The shared code | `entity/` before | `entity/` now |
+| --- | --- | --- | --- |
+| `go` | `entity/entity_base.go` | 754 KB | 345 KB |
+| `c` | `core/entity_base.h` and `core/entity_base.c` | 779 KB | 323 KB |
+| `rust` | `core/entity_base.rs` | 818 KB | 366 KB |
+| `zig` | `core/entity_base.zig` | 707 KB | 371 KB |
+
+A project that keeps an edited copy of the entity fragment,
+`Entity.fragment.<ext>`, in its `.sdk/src/cmp/<target>/fragment/` moves an edit
+of the shared code to `EntityBase.fragment.<ext>`, beside it. A copy that holds
+the old code still generates and builds, except in C, where
+[a call now frees what it made](#expect-a-call-of-a-c-sdk-to-free-what-it-made).
+
+In Go, a file of your own in the `entity` package makes an entity with its
+constructor, since a struct literal no longer names the shared fields. In C, an
+edited copy of an operation's fragment that calls a shared function by the
+entity's own name, such as `entyvar_data`, calls it by the shared one,
+`entity_data`. One that calls an operation the file defines further down calls it
+through `e->vt`.
+
+### Expect another layout in a Go SDK
+
+Every Go file of a generated SDK is now as `gofmt` writes it. In three real
+projects it would have changed 30% to 56% of them before. So the first
+regeneration changes white space and line breaks in many files, and `git diff -w`
+leaves most of those lines out. A step of your own that runs `gofmt` after a
+generation has nothing left to change.
+
+### Expect an entity to hold its answer's own record
+
+An operation copied the body of its answer two or three times on its way to the
+entity, in every target but TypeScript and JavaScript, so a long answer took
+several times its size in memory. A Zig SDK, which never frees the values of a
+call, kept each of those copies, as a C SDK did before this version. Where the
+model gives a plain path to the record, such as `` `body` `` or
+`` `body.item` ``, a `load`, `create`, `update`, `patch` or `remove` now takes
+the record as it was read, and a `list` copies each record once. In Zig, each of
+them copies its record once. The data of a request is copied once as well, where
+it was copied twice. With the SDK's own transport, the `cache` feature no longer
+parses an answer a second time before it stores it.
+
+What a program gets is the same, and `data()` still gives it a copy. Two kinds
+of code of your own can tell the difference, as they could in TypeScript and
+JavaScript before:
+
+- A hook or a feature that writes into `ctx.result.resdata` writes into the
+  record inside `ctx.result.body` too, since the two are one value. PHP keeps
+  them apart, as its arrays are values.
+- A function given as `system.fetch` whose `json` gives one value to several
+  answers shares it between the entities those answers become. Let it give each
+  answer a value of its own.
+
+In C, C++, Rust, Zig, and OCaml, a `list` made the entity of each record twice,
+and dropped one of the two. It now makes one. A hook of your own at
+`PostConstructEntity`, `SetData`, or `GetData` therefore runs once for each
+record of a `list`, where it ran twice. In C and Rust, a `list` of 100,000
+records takes about half the time.
+
+### Expect the deadline of `timeout` to hold in Lua
+
+In a `lua` SDK the feature counted time in whole seconds, and it looked at the
+clock only once the answer was in. So a call with a limit of 500 ms failed as
+timed out whenever a new second began while it ran, and a call to a server that
+stopped answering waited for the 60 seconds that LuaSocket gives a request by
+itself. The call now fails at its deadline, and only there.
+
+If your program raised `feature.timeout.ms` to keep quick calls from failing,
+set it to the limit you want. A `system.fetch` of your own receives the limit in
+two new keys of its fetch definition, `timeout` and `deadline`: see
+[the features reference](../reference/features.md#timeout).
+
+### Expect durations in milliseconds in Lua
+
+Seven other features of a `lua` SDK read the same clock of whole seconds. So
+`metrics`, `telemetry` and `debug` recorded a call of 100 ms as 0 or as 1000 ms,
+an entry of `cache` lived up to a second longer or shorter than its `ttl`, and
+`ratelimit` held calls back for longer than its `rate` asks. They now count in
+milliseconds, by the clock of LuaSocket. If you collected durations from such an
+SDK, don't compare the old ones with the new.
+
+### Expect the deadline of `timeout` to hold on Windows in Perl
+
+Elsewhere the feature ends a request by an alarm, which Perl has no way to set
+on Windows. A call to a server that stopped answering waited there for the
+60 seconds that `HTTP::Tiny` gives each wait by itself, and a body that came in
+small pieces had no limit at all. The call now fails at its deadline there too.
+A `system.fetch` of your own receives the limit on Windows in two new keys of
+its fetch definition, `timeout` and `deadline`: see
+[the features reference](../reference/features.md#timeout).
+
+### Read the code `timeout` on Windows in Python
+
+On Windows, the clock that a `py` SDK reads moves about 16 ms at once in Python
+3.12 and earlier. A request could end at its deadline before that clock had
+reached it, and the call then failed without the code `timeout`. It now always
+has the code. If your program catches such an error by its message, `timed out`,
+it can look at `err.code` instead.
+
+### Expect a call of a C SDK to free what it made
+
+A function of yours that keeps a value it was given during a call, such as the
+fetch definition of a `system.fetch` or the record of a sink, could read it
+afterwards. It now reads freed memory, unless it takes a reference with
+`voxgig_retain`:
+
+```c
+voxgig_value* definition = voxgig_list_get(voxgig_as_list(args), 1);
+LAST = voxgig_retain(definition); // It was: LAST = definition;
+```
+
+A C SDK never freed the values of a call, and it now frees them when the call
+returns. Nothing reports a function that lacks the line, so look through those
+that your program gives the SDK. A build of both with `-fsanitize=address` stops
+at the first read of freed memory. In such a function:
+
+- The text that `get_str` or `voxgig_as_string` gives lives as long as its
+  value. Copy it to keep it.
+- The value that the function answers with becomes the SDK's. Retain it to keep
+  it too.
+- The `Context` that a feature's hook is given ends with the call, with the
+  spec, the response, and the result it points to. A hook can retain a value
+  they hold, such as `ctx->result->body`, but can't keep the structs.
+- Release only a reference that the function took. Before, one release too many
+  could do no harm.
+
+A program that frees nothing works as it did, and keeps only what it built and
+what it was handed. These functions, new in this version, free the rest:
+
+| What you hold | What frees it |
+| --- | --- |
+| An entity, which its own operations return again | `entity_free`, once |
+| What `list` returned, with its entities | `entity_list_free` |
+| An error | `pn_error_free` |
+| The client, before its entities or after them | `<name>_sdk_free` |
+
+If your program has a function of its own by one of these names, rename it, or
+the program no longer builds. A value that you built, or that `data` or
+`direct()` returned, goes with `voxgig_release`, as before. The README of the
+SDK shows a program that frees everything it holds. After 20,000 loads and
+lists, such a program took 5 MB of memory, where it took 527 MB before, and its
+calls took no longer.
+
+A program can now make its clients on several threads at once, which could stop
+it before. Use each client, its entities, and their values on one thread at a
+time.
+
+If your project keeps an edited copy of a C template or component in its `.sdk`,
+move the edit into the new text, and don't keep the old file whole. A source of
+the SDK now includes `scope.h` in place of `sdk.h`. What it is handed is then
+recorded, and released once, when the call ends:
+
+- `voxgig_release` doesn't compile there, so drop it from your edit.
+- A reference that `voxgig_retain` takes there ends with the call too. To keep a
+  value past it, set the field with `v_hold`, and name the field once with
+  `v_slot` where its struct is made, as the bundled features do.
+- The old copy of an entity's or an operation's fragment stops the build, and
+  so does the old copy of most utilities. The old copy of a bundled feature
+  builds and works, and never frees the values it always kept.
+
+A source or a feature of your own that includes `sdk.h` needs no such edit. It
+frees what it takes, as a program does.
+
+### Expect a call to send every value in its JSON form
+
+This part is for the targets whose calls take values of any type: `ts`, `js`,
+`py`, `rb`, `php`, `perl`, `lua`, `go`, `java`, `kotlin`, `scala`, `csharp`,
+`clojure`, and `elixir`.
+
+If a program passed a date, an enum, a UUID, or a set, most of these targets sent
+`null` in its place, or its printed text, and no error said so. An `update` could
+clear a field on the server that way. Such a value now goes out in its JSON form:
+a date as its ISO 8601 text, a UUID as text, a set or an array as a list, and a
+map of any kind as an object. An entity of the SDK goes out as its data. The
+section "Values a call takes" in the `REFERENCE.md` of each target lists the types
+that it knows. What a hook of your own puts into the record, the match, the query,
+the path parameters, or the headers of a call goes out the same way.
+
+Look for these in your program:
+
+- Records that it wrote before. A field that it passed as such a value may be
+  empty there, or hold a text such as `~D[2026-01-02]`.
+- A hook or a feature of your own that reads `ctx.reqdata` or `ctx.reqmatch`. It
+  finds the JSON form there, so the text of a date and not the date.
+- An id of a type of your own or of another library, such as a record with a
+  `toString` of its own. In `ts`, `js`, `py`, `rb`, `php`, `perl`, `lua`, `java`,
+  `kotlin`, and `scala`, test mode now finds the record that it names, and the
+  `validate` feature and the client's `params` option take it. In a body it goes
+  out as what it holds, where some of them sent `null`. One that has a text and no
+  JSON form fails an `update` or a `create`, so pass its text there.
+- A body with a value that has no JSON form, such as a map that holds itself, or
+  in most targets a function. It is no longer sent: the call fails with the code
+  `request_body_encode`, and the error names the place of the value.
+
+Five targets change in more than this:
+
+- In `py`, a boolean in a header goes out as `true`, where it went out as `True`.
+  A member of an `Enum` goes out as its value in a URL and a header, where a text
+  such as `Status.OPEN` went out. An object given as the whole record, such as one
+  of a `@dataclass`, goes out as its fields, where `{}` went out.
+- In `rb`, `ctx.reqdata` and `ctx.reqmatch` hold their names as text, also where
+  the call gave symbols. A hook that reads `ctx.reqdata[:name]` has to read
+  `ctx.reqdata['name']`. A `Time` in a URL goes out in its ISO form, where a text
+  such as `2026-01-02 03:04:05 UTC` went out. A `Range` goes out as its items in a
+  body, and as its text, such as `1..3`, in a URL and a header. A `Struct` given as
+  the whole record, also one of the types that the SDK defines, goes out as its
+  fields, where `{}` went out.
+- In `php`, an empty object goes out as `{}`, where it went out as `[]`. In a body,
+  a date went out as an object with the names `date`, `timezone_type`, and
+  `timezone`, so look for a server of yours that reads those. An enum with a value,
+  given as `status` in a query, went out as `name=Open&value=open`, and now goes
+  out as `status=open`. An exception, a closure, an `SplFileInfo`, and an object
+  whose properties are all private went out as `{}` in a body, and now fail the
+  call. To send such an object, let its class implement `JsonSerializable`.
+- In `perl`, an object that overloads `""` goes out as that text, and one with a
+  `TO_JSON` method as what the method gives. Both went out as their own fields. To
+  send the fields of the first, pass `{ %$object }`. In a body, `\1`, `\0`,
+  `JSON::PP::true`, and `JSON::PP::false` went out as `null`, and now go out as
+  `true` and `false`. Code in a body went out as the text `<function>`, and a
+  pattern, a file handle, or a reference to a text as `null`. Each of these now
+  fails the call.
+- In `lua`, the null of a JSON library goes out as `null`, where it went out as
+  `{}`. In a body, a table with items and names, such as `{ 'x', a = 1 }`, lost its
+  names, and now fails the call. So does a function in a list, which went out as
+  `null`. One in a field is left out, as before. A table whose number keys don't
+  count up from 1 goes out as an object with those keys, where `{}` went out.
+
+In these five, a `system.fetch` of your own gets each header of a call as text,
+such as `'5'` or `'true'`, where it got the number or the boolean. A header that a
+hook writes into `ctx.spec.headers` still reaches it as the hook wrote it.
+
+A fraction such as `1767225600.123456` keeps all its digits in a URL, a header and
+a form field of a `php` or `perl` SDK, where it had 14 or 15, and in a header of a
+`lua` SDK. In a URL and a header of the first two, and in a header of a `lua` SDK, a
+float such as `1e16` goes out as `10000000000000000`, where `1.0E+16` or `1e+16`
+went out.
+
+### Expect a raw request to read every kind of map
+
+In the same targets, `direct` and `prepare` dropped headers, a query, path
+parameters, or a body that came in another type than the SDK's own, and took a
+method given as an enum or a symbol for `GET`. They now read them all. A query can
+also be a text, such as `a=1&b=2`, and a body that is a number or a boolean goes
+out as its JSON text.
+
+Where the headers, the query, or the path parameters are in a type that the call
+can't read, it fails with the code `request_args_invalid`. So does a call that
+gives a list as its `params`, which filled `{0}` and `{1}` in the path before.
+Pass a map with the names that the path has.
+
+In `php`, a raw request with a long body takes longer to write, since the call
+reads each of its values first. A list of 100,000 records, 10 MB as text, takes
+about 0.15 seconds of processor time, where it took 0.04.
+
+In C, C++, OCaml, Rust, Swift, and Zig, a raw request dropped its headers, query,
+or path parameters where they were no map, without an error. A query given as a
+text now goes out, after the one in the path. Any other value but a map fails with
+the same code.
+
+### Expect a list in a path or a header as its items
+
+In every target, a list in a path or a header goes out in the form that OpenAPI
+calls `simple`: its items with commas between them, such as `a,b`. A map goes out
+as its names and values in turn. Most targets sent the printed text of the list,
+such as `[a,b]`. An empty list fills nothing, so a call that gives one for a path
+parameter fails with the code `url_param_missing`.
+
+A header that a call gives as a number or a boolean now goes out in every target.
+Many of them dropped it.
+
+In a query, a null inside a list or a map now goes out as an empty value in every
+target: the items `a`, null, and `b` under the name `q` go out as `q=a&q=&q=b`.
+Python sent the text `None` in its place, and most other targets sent `null`. To
+send nothing for such an item, leave it out of the list.
+
+### Expect a large id to keep its digits in Java, Kotlin, Scala, and Go
+
+An id larger than 9,007,199,254,740,992 lost its last digits in a path, a query,
+and a header. In Go, only the typed calls such as `LoadTyped` did so, and they
+lost them in a body too. For the id 9007199254740993, the call asked for
+9007199254740992, so a `load`, an `update`, or a `remove` reached another record.
+It now reaches the one that your program names. If your program passes such ids as
+numbers, check the records that it updated or removed.
+
+### Expect the failure of your own transport on an event stream
+
+A `system.fetch` of yours can answer a JSON call with an event stream, and its
+`json` can fail. In `perl`, `lua`, `java`, `kotlin`, `scala`, `csharp`, `clojure`,
+`elixir`, `cpp`, and `ocaml`, the call then returned the text as its record, and
+the failure was lost. The call now fails, as it does where such a function fails
+on a JSON answer. Only a text that is no JSON still becomes the record.
+
+### Read the code `fetch_no_transport` in C
+
+A C SDK has no transport of its own on Windows, nor for `https://` in a build made
+with `TLS=none`. A call without a `system.fetch` failed there with the code
+`fetch_transport`, and `retry` repeated it. The code is now `fetch_no_transport`,
+as in C++, Zig, and OCaml, and `retry` doesn't repeat it.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

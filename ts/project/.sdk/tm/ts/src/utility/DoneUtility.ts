@@ -3,6 +3,7 @@ import { Context } from '../types'
 
 
 import { clean } from './CleanUtility'
+import { copyValue } from './ResultBodyUtility'
 
 
 function done(ctx: Context) {
@@ -32,8 +33,15 @@ function cleanExplain(ctx: Context): void {
     for (const k of Object.keys(explain)) delete explain[k]
     Object.assign(explain, cleaned)
   }
-  // With clean off, explain.result is the live result makeError reads.
-  if (null != explain.result) explain.result = ctx.utility.struct.delprop({ ...explain.result }, 'err')
+  // With clean off, explain.result is the live result: makeError reads its
+  // error, and the entity holds its data.
+  if (null != explain.result) {
+    const result = ctx.utility.struct.delprop({ ...explain.result }, 'err')
+    if (cleaned === explain) {
+      for (const key of Object.keys(result)) result[key] = copyValue(result[key])
+    }
+    explain.result = result
+  }
 }
 
 

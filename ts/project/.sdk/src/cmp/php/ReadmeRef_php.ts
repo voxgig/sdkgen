@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -183,6 +184,25 @@ Prepare a fetch definition without sending the request. Returns the
 
 
     ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `DateTimeInterface`', 'its ISO 8601 text'],
+        ['a backed enum', 'its value'],
+        ['another enum', 'its name'],
+        ['a generator, an `ArrayObject` or another `Traversable` with keys that count up from 0', 'a list'],
+        ['any other `Traversable`', 'an object'],
+        ['a `JsonSerializable`', 'what its `jsonSerialize()` returns'],
+        ['an object with public properties', 'an object that holds them'],
+        ['an object with a `__toString()` and no public properties', 'its text'],
+        ['any object with a `__toString()`, in a path or a header', 'its text'],
+      ],
+      map: 'an array with names',
+      formless: 'a closure, a resource or text that is not UTF-8',
+      direct: '`direct()`',
+      names: 'an array with names, an object that holds them or a list of pairs',
+    })
 
 
     // Entity reference sections

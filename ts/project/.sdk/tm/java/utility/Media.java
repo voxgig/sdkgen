@@ -7,7 +7,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
+import JAVAPACKAGE.core.BinarySource;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -26,6 +28,32 @@ public final class Media {
     return text.startsWith("\uFEFF") ? text.substring(1) : text;
   }
 
+  /** The json of an answer whose text its transport has read already. */
+  public static final class TextJson implements Supplier<Object> {
+
+    private final String text;
+    private final Object value;
+    private volatile boolean taken;
+
+    public TextJson(String text, Object value) {
+      this.text = text;
+      this.value = value;
+    }
+
+    @Override
+    public Object get() {
+      this.taken = true;
+      return this.value;
+    }
+
+    // Whether a reading of the answer's text would give what its json is to
+    // give. One who took that value may have changed it, so not once it is taken.
+    public static boolean unread(Map<String, Object> answer) {
+      return answer.get("json") instanceof TextJson json && !json.taken
+          && json.text.equals(answer.get("body"));
+    }
+  }
+
   public static boolean isJsonMedia(Object media) {
     String m = (media instanceof String ? (String) media : "").split(";", 2)[0]
         .trim().toLowerCase(Locale.ROOT);
@@ -38,8 +66,6 @@ public final class Media {
         Transfer.essence(JAVAPACKAGE.core.Response.headerValue(headers, "content-type")));
   }
 
-  // The declared JSON type alone, else every declared type in the model's
-  // order; null when no success response declares a body.
   // Every response type a point declares, in model order.
   static List<String> declaredMedia(Object point) {
     Object res = Struct.getprop(point, "response");
@@ -71,6 +97,8 @@ public final class Media {
     return null;
   }
 
+  // The declared JSON type alone, else every declared type in the model's
+  // order; null when no success response declares a body.
   static String acceptOf(Object point) {
     Object res = Struct.getprop(point, "response");
     Object media = Struct.getprop(res, "media");
@@ -102,16 +130,15 @@ public final class Media {
     return "json".equals(Struct.getprop(Struct.getprop(point, "body"), "kind"));
   }
 
-  // Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
-  // on a point that declares a JSON body.
+  // Bytes, a stream and a text go as given, but a text on a point that declares
+  // a JSON body is JSON, as every other value is. Where it declares none, a body
+  // JSON has no form for is the transport's to send, but not a file source.
   static Object requestBody(Object point, Object body) {
     if (body instanceof byte[] || body instanceof InputStream) {
       return body;
     }
-    if (Struct.isnode(body) || isJsonRequest(point)) {
-      return Struct.jsonify(body, Map.of("indent", 0));
-    }
-    return body;
+    boolean json = isJsonRequest(point);
+    return body instanceof CharSequence && !json ? body.toString() : Plain.jsonBody(body, json);
   }
 
   private static boolean hasHeader(Map<String, Object> headers, String name) {

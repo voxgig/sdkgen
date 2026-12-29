@@ -11,6 +11,7 @@ use crate::core::spec::Spec;
 use crate::core::types::{FeatureRef, FetcherFn, OutVal};
 use crate::core::utility_type::Utility;
 use crate::utility::option::{allow_text, allows, entry, feature_option, feature_path, option, path, DERIVED};
+use crate::utility::param::{direct_args, direct_params};
 use crate::utility::prepare_headers::{copied, direct_ctrl};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -155,10 +156,8 @@ impl ProjectNameSDK {
     pub fn prepare(&self, fetchargs: Value) -> Result<Value, ProjectNameError> {
         let utility = &self.utility;
 
-        let fetchargs = match fetchargs {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
+        let fetchargs = direct_args(&fetchargs)
+            .map_err(|msg| self.get_root_ctx().make_error("request_args_invalid", &msg))?;
 
         let ctx = utility.make_context(
             CtxSpec {
@@ -188,7 +187,7 @@ impl ProjectNameSDK {
             ));
         }
 
-        let params = crate::utility::param::direct_params(&ctx, &urlpath, &to_map(&getp(&fetchargs, "params")));
+        let params = direct_params(&ctx, &urlpath, &to_map(&getp(&fetchargs, "params")));
         let query = copied(&getp(&fetchargs, "query"));
 
         let headers = utility.prepare_headers(&ctx);
@@ -270,6 +269,7 @@ impl ProjectNameSDK {
                 ]));
             }
         };
+        let fetchargs = direct_args(&fetchargs).unwrap_or(fetchargs);
 
         let ctx = utility.make_context(
             CtxSpec {

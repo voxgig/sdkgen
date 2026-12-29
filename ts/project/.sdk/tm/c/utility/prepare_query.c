@@ -1,6 +1,6 @@
 // prepare_query utility (mirrors utility/prepare_query.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <string.h>
 
@@ -103,7 +103,5 @@ voxgig_value* prepare_query_util(Context* ctx) {
       setp(out, wire, v_share(val));
     }
   }
-  voxgig_release(qargs);
-  voxgig_release(fields);
   return out;
 }

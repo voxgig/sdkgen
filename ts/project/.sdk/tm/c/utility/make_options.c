@@ -1,7 +1,8 @@
 // make_options utility (mirrors utility/MakeOptionsUtility.ts).
 
-#include "sdk.h"
+#include "scope.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,9 +44,7 @@ static voxgig_value* mo_less(voxgig_value* map, const char* path) {
     if (strlen(k) != len || 0 != strncmp(k, path, len)) {
       setp(out, k, m->entries[i].value);
     } else if ('\0' != path[len]) {
-      voxgig_value* less = mo_less(at, path + len + 1);
-      setp(out, k, less);
-      voxgig_release(less);
+      setp(out, k, mo_less(at, path + len + 1));
     }
   }
   return out;
@@ -59,11 +58,7 @@ static voxgig_value* mo_less(voxgig_value* map, const char* path) {
 // settings, wherever the model places them.
 static voxgig_value* mo_settings(voxgig_value* opts) {
   voxgig_value* val = mo_less(opts, "clean");
-  for (size_t i = 0; NULL != CLEAN[i]; i++) {
-    voxgig_value* less = mo_less(val, option_path(CLEAN[i]));
-    voxgig_release(val);
-    val = less;
-  }
+  for (size_t i = 0; NULL != CLEAN[i]; i++) val = mo_less(val, option_path(CLEAN[i]));
   voxgig_value* out = v_map();
   voxgig_map* m = voxgig_is_map(val) ? voxgig_as_map(val) : NULL;
   for (size_t i = 0; NULL != m && i < m->len; i++) {
@@ -86,13 +81,9 @@ static voxgig_value* mo_settings(voxgig_value* opts) {
       v = list;
     } else if (0 == strcmp(k, "test")) {
       v = mo_plain(v, NULL);
-    } else {
-      voxgig_retain(v);
     }
     setp(out, k, v);
-    voxgig_release(v);
   }
-  voxgig_release(val);
   return out;
 }
 
@@ -144,19 +135,14 @@ static char* mo_passed(const char* path, const char* value) {
 
 // The over values on base, which it changes: maps merge at every depth, and
 // anything else, a list among them, replaces what is beneath it. Returns base,
-// or a new reference to over.
+// or over.
 static voxgig_value* mo_overlay(voxgig_value* base, voxgig_value* over) {
   if (NULL == over || v_is_noval(over)) return base;
-  if (!v_is_map(base) || !v_is_map(over)) {
-    if (NULL != base) voxgig_release(base);
-    return voxgig_retain(over);
-  }
+  if (!v_is_map(base) || !v_is_map(over)) return over;
   voxgig_map* om = voxgig_as_map(over);
   for (size_t i = 0; i < om->len; i++) {
     voxgig_value* here = voxgig_map_get(voxgig_as_map(base), om->entries[i].key);
-    voxgig_value* merged = mo_overlay(NULL == here ? NULL : voxgig_retain(here), om->entries[i].value);
-    setp(base, om->entries[i].key, merged);
-    voxgig_release(merged);
+    setp(base, om->entries[i].key, mo_overlay(here, om->entries[i].value));
   }
   return base;
 }
@@ -283,7 +269,6 @@ static bool mo_named_server(voxgig_value* given, voxgig_value* opts, voxgig_valu
   voxgig_value* merged = mo_overlay(v_is_map(defaults) ? voxgig_clone(defaults) : v_map(),
     mo_read(given, "server.variable"));
   option_place(opts, option_path("server.variable"), merged);
-  voxgig_release(merged);
   *variables = mo_read(opts, "server.variable");
   return true;
 }
@@ -345,10 +330,7 @@ static bool mo_feature_active(voxgig_value* options, const char* name) {
   Context bare;
   memset(&bare, 0, sizeof(bare));
   bare.options = options;
-  voxgig_value* active = feature_option(&bare, name, "active");
-  bool on = mo_true(active);
-  voxgig_release(active);
-  return on;
+  return mo_true(feature_option(&bare, name, "active"));
 }
 
 /* The digests the signer carries: the vendored crypto has SHA-256 alone. */
@@ -827,15 +809,15 @@ static void mo_unused_optional(voxgig_value* spec, voxgig_value* given, voxgig_s
 }
 
 /* The spec less the optional entries the options leave out, one per set:
- * validating their alternatives is the bulk of a client's construction. Per
- * thread, so no lock: each thread validates against copies only it reads. */
+ * validating their alternatives is the bulk of a client's construction. For
+ * every thread, so a spec is never written once it is in the list. */
 typedef struct mo_given {
   char* key;
   voxgig_value* spec;
+  struct mo_given* next;
 } mo_given;
 
-static _Thread_local mo_given* mo_given_memo = NULL;
-static _Thread_local size_t mo_given_len = 0;
+static mo_given* _Atomic mo_givens = NULL;
 
 static voxgig_value* mo_given_optspec(voxgig_value* optspec, voxgig_value* opts) {
   voxgig_strvec top;
@@ -863,12 +845,12 @@ static voxgig_value* mo_given_optspec(voxgig_value* optspec, voxgig_value* opts)
     mo_append(&key, &len, &cap, named.data[i], strlen(named.data[i]));
     mo_append(&key, &len, &cap, "\x1f", 1);
   }
-  for (size_t i = 0; i < mo_given_len; i++) {
-    if (0 == strcmp(key, mo_given_memo[i].key)) {
+  for (const mo_given* g = mo_givens; NULL != g; g = g->next) {
+    if (0 == strcmp(key, g->key)) {
       free(key);
       voxgig_strvec_free(&top);
       voxgig_strvec_free(&named);
-      return mo_given_memo[i].spec;
+      return g->spec;
     }
   }
 
@@ -878,15 +860,13 @@ static voxgig_value* mo_given_optspec(voxgig_value* optspec, voxgig_value* opts)
   for (size_t i = 0; i < named.len; i++) voxgig_delprop(feature, v_str(named.data[i]));
   voxgig_strvec_free(&top);
   voxgig_strvec_free(&named);
-  mo_given* grown = (mo_given*)realloc(mo_given_memo, (mo_given_len + 1) * sizeof(mo_given));
-  if (NULL == grown) {
+  mo_given* made = (mo_given*)malloc(sizeof(mo_given));
+  if (NULL == made) {
     free(key);
     return spec;
   }
-  mo_given_memo = grown;
-  mo_given_memo[mo_given_len].key = key;
-  mo_given_memo[mo_given_len].spec = spec;
-  mo_given_len++;
+  *made = (mo_given){key, v_pin(v_keep(spec)), mo_givens};
+  while (!atomic_compare_exchange_weak(&mo_givens, &made->next, made)) {}
   return spec;
 }
 
@@ -964,22 +944,16 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
       const char* key = CLEAN[i] + strlen("clean.");
       voxgig_value* val = mo_read(layers[b], CLEAN[i]);
       if (NULL != val && 0 == strcmp(option_kind(val), option_kind(getp(cleanopts, key)))) {
-        voxgig_value* copy = voxgig_clone(val);
-        setp(cleanopts, key, copy);
-        voxgig_release(copy);
+        setp(cleanopts, key, voxgig_clone(val));
       }
     }
   }
   voxgig_value* cleancfg = clean_make_config(cleanopts);
-  voxgig_release(cleanopts);
-  voxgig_value* settings = mo_settings(opts);
-  clean_add_sensitive_cfg(cleancfg, settings);
-  voxgig_release(settings);
+  clean_add_sensitive_cfg(cleancfg, mo_settings(opts));
   for (int b = 0; b < 2; b++) {
     voxgig_value* rawvals = clean_values(mo_read(layers[b], "clean.values"));
     voxgig_list* rl = voxgig_as_list(rawvals);
     for (size_t i = 0; i < rl->len; i++) clean_add_cfg(cleancfg, voxgig_as_string(rl->items[i]));
-    voxgig_release(rawvals);
   }
 
   // Feature add-order. The feature option may be an ordered list of
@@ -1112,16 +1086,13 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* entry = &OPTION_ENTRIES[i];
     if (entry->active && NULL != entry->dflt && !option_lookup(merged, entry->path, NULL)) {
-      voxgig_value* dflt = json_parse(entry->dflt);
-      option_place(merged, entry->path, dflt);
-      voxgig_release(dflt);
+      option_place(merged, entry->path, json_parse(entry->dflt));
     }
   }
   mo_add_secrets(cleancfg, merged);
   voxgig_injection* vinj = voxgig_inj_new(NULL, NULL);
   vinj->mode = 0;
-  voxgig_release(vinj->errs);
-  vinj->errs = voxgig_new_list();
+  v_hold(&vinj->errs, voxgig_new_list());
   voxgig_value* validated = voxgig_validate(merged, mo_given_optspec(optspec, merged), vinj);
   voxgig_list* verrs = voxgig_as_list(vinj->errs);
   if (0 < verrs->len) {
@@ -1154,7 +1125,6 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   // C has no runtime fetch to place as a default: the transport is its own
   // where the option is unset.
   if (!v_is_noval(sys_fetch)) option_place(opts, option_path("system.fetch"), sys_fetch);
-  voxgig_release(sys_fetch);
 
   voxgig_value* activev = mo_read(opts, "auth.active");
   bool authoff = voxgig_is_bool(activev) && !voxgig_as_bool(activev);
@@ -1225,9 +1195,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   ctx->cleancfg = v_share(cleancfg);
 
   // Again over the merged result: the config's own defaults can carry one.
-  settings = mo_settings(opts);
-  clean_add_sensitive_cfg(cleancfg, settings);
-  voxgig_release(settings);
+  clean_add_sensitive_cfg(cleancfg, mo_settings(opts));
 
   // Last, once the options are final: each is read here, once, by its path.
   ctx->optable = make_option_table(opts, (OptionDerived){

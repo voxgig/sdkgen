@@ -137,14 +137,20 @@
 (defn get-utility [client] (core/get-utility client))
 (defn get-root-ctx [client] (core/client-root-ctx client))
 
+;; A raw request's arguments, read once: a one-time sequence can't be read again.
+(defn- read-args [client given]
+  (try (core/direct-args given)
+       (catch IllegalArgumentException err
+         (core/sdk-throw (core/ctx-error (core/make-context (vs/jm "opname" "prepare") (core/client-root-ctx client))
+                                         "request_args_invalid" (.getMessage err))))))
+
 (defn prepare [client fetchargs]
   (let [utility (core/client-utility client)
-        fetchargs (or fetchargs (vs/jm))
+        fetchargs (read-args client fetchargs)
         ctx (core/make-context (vs/jm "opname" "prepare" "ctrl" (core/direct-ctrl fetchargs))
                                (core/client-root-ctx client))
         _ (core/out-set! ctx "direct" fetchargs)
-        path0 (vs/getprop fetchargs "path")
-        path (if (string? path0) path0 "")
+        path (vs/getprop fetchargs "path")
         method0 (vs/getprop fetchargs "method")
         method (.toUpperCase ^String (if (and (string? method0) (not= "" method0)) method0 "GET")
                              java.util.Locale/ROOT)
@@ -191,9 +197,9 @@
 ;; by passing it.
 (defn- raw-request [client fetchargs]
   (let [utility (core/client-utility client)
-        fetchargs (or fetchargs (vs/jm))
-        pr (try {:fd (prepare client fetchargs)}
-                (catch clojure.lang.ExceptionInfo e {:err (core/ex->sdk e)}))]
+        pr (try (let [read (read-args client fetchargs)] {:args read :fd (prepare client read)})
+                (catch clojure.lang.ExceptionInfo e {:err (core/ex->sdk e)}))
+        fetchargs (:args pr)]
     ;; The error is returned rather than passed through make-error, so it is
     ;; cleaned here.
     (if (:err pr)

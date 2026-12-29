@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -169,6 +170,22 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 
 
     ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a date, a time or a duration of `java.time`, a `Date`, a `Calendar` or a `FiniteDuration`', 'its ISO 8601 text'],
+        ['an enum case or a case object without members, a `UUID`, a `URI`, a `Symbol` or a `Char`', 'its text'],
+        ['a Scala `Seq`, `Set`, `Array`, `Iterator` or tuple, or another collection', 'a list'],
+        ['a Scala `Map`, or a map whose keys are not text', 'an object, with each key as text'],
+        ['a case class', 'an object that holds its members by name'],
+        ['an object with a `toString` method of its own, in a path, a query or a header', 'its text'],
+        ['an `Option` or an `Optional`', 'its value, or null'],
+      ],
+      formless: 'an object of a class that is no case class',
+      direct: '`direct()`',
+      names: 'a map, an `HttpHeaders` or a list of pairs',
+    })
 
 
     // Entity reference sections

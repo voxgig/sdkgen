@@ -5,6 +5,16 @@ open Sdk_types
 open Sdk_helpers
 open Sdk_param
 
+(* The path of a transform that is one plain path: it reads a value and shapes
+   none, so its reader takes the value as it stands. *)
+let form_path (form : value) : string option =
+  match form with
+  | Str s when String.length s > 2 && s.[0] = '`' && s.[String.length s - 1] = '`' ->
+    let path = String.sub s 1 (String.length s - 2) in
+    if List.mem "" (String.split_on_char '.' path) || String.contains path '`' || String.contains path '$'
+    then None else Some path
+  | _ -> None
+
 (* The field a `reqdata.<name>` reference reads, where the name is an
    identifier. *)
 let field_ref (v : value) : string option =
@@ -142,7 +152,11 @@ let transform_request_util (ctx : ctx) : value =
        (match getp tr "req" with
         | Noval -> data
         | reqform ->
-          let fields = body_fields reqform in
-          pass_through ctx.c_point data
-            (transform (jo [("reqdata", canonical_data data fields)]) reqform) fields)
+          (match form_path reqform with
+           (* A copy, since a step or a hook may write into the body. *)
+           | Some path -> clone (getpath (jo [("reqdata", data)]) (Str path))
+           | None ->
+             let fields = body_fields reqform in
+             pass_through ctx.c_point data
+               (transform (jo [("reqdata", canonical_data data fields)]) reqform) fields))
      | _ -> data)

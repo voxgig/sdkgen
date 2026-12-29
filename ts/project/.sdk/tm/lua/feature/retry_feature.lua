@@ -9,6 +9,7 @@
 -- The wait (`sleep`) is injectable so tests stay deterministic.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local Control = require("core.control")
 local ascii = require("utility.ascii")
 
@@ -25,7 +26,7 @@ local REFUSED = {
   binary_redirect_refused = true, binary_source_refused = true, binary_source_spent = true,
   fetch_getonly_block = true, fetch_invalid = true, fetch_mode_block = true,
   fetch_test_block = true, fetch_tls = true, hmac_body = true, hmac_credential = true,
-  hmac_digest = true, hmac_secret = true, request_aborted = true,
+  hmac_digest = true, hmac_secret = true, request_aborted = true, request_body_encode = true,
 }
 
 
@@ -186,7 +187,7 @@ function RetryFeature:_retry_after(res)
   if v == nil then
     return nil
   end
-  return RetryFeature.retry_after_ms(ascii.text(v), os.time() * 1000)
+  return RetryFeature.retry_after_ms(ascii.text(v), helpers.now_ms())
 end
 
 

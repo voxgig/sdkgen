@@ -140,29 +140,25 @@ class ProjectNameSDK
 
   def prepare(fetchargs = {})
     utility = @_utility
-    fetchargs ||= {}
+    fetchargs = ProjectNameUtilities.direct_args(fetchargs)
 
     ctx = utility.make_context.call({
       "opname" => "prepare",
       "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
-    ctx.out["direct"] = { "query" => ProjectNameStruct.getprop(fetchargs, "query"),
-                          "path" => ProjectNameStruct.getprop(fetchargs, "path") }
+    raise ctx.make_error("request_args_invalid", fetchargs.message) if fetchargs.is_a?(ArgumentError)
+    ctx.out["direct"] = fetchargs.slice("query", "path")
 
-    path = ProjectNameStruct.getprop(fetchargs, "path") || ""
-    path = "" unless path.is_a?(String)
-    method_val = ProjectNameStruct.getprop(fetchargs, "method") || "GET"
-    method_val = "GET" unless method_val.is_a?(String) && "" != method_val
-    method_val = method_val.upcase
+    path = fetchargs["path"]
+    method_val = fetchargs["method"].upcase
     unless ProjectNameUtilities.allows(ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["allowmethod"]), method_val)
       allow_method = ProjectNameUtilities::OPTION["allow.method"]
       raise ctx.make_error("spec_method_allow",
         "Method \"#{method_val}\" not allowed by SDK option #{allow_method["path"]} value: " \
         "\"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, allow_method))}\"")
     end
-    params = ProjectNameUtilities.direct_params(ctx, path,
-      ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")))
-    query = (ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}).dup
+    params = ProjectNameUtilities.direct_params(ctx, path, fetchargs["params"])
+    query = (fetchargs["query"] || {}).dup
     headers = utility.prepare_headers.call(ctx)
 
     base = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"]) || ""
@@ -176,7 +172,7 @@ class ProjectNameSDK
       "base" => base, "prefix" => prefix, "suffix" => suffix,
       "path" => path, "method" => method_val,
       "params" => params, "query" => query, "headers" => headers,
-      "body" => ProjectNameStruct.getprop(fetchargs, "body"),
+      "body" => fetchargs["body"],
       "step" => "start",
     })
 
@@ -232,6 +228,8 @@ class ProjectNameSDK
   # gate by passing it.
   def raw_request(fetchargs = {})
     utility = @_utility
+    # An Enumerator among the arguments can be read once, and prepare reads them again.
+    fetchargs = ProjectNameUtilities.direct_args(fetchargs)
 
     # direct() is the raw-HTTP escape hatch: it always returns a result hash
     # ({ "ok" => ..., ... }) and never raises. prepare() raises on error, so
@@ -246,8 +244,7 @@ class ProjectNameSDK
       "opname" => "direct",
       "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
-    ctx.out["direct"] = { "query" => ProjectNameStruct.getprop(fetchargs, "query"),
-                          "path" => ProjectNameStruct.getprop(fetchargs, "path") }
+    ctx.out["direct"] = fetchargs.slice("query", "path")
 
     url = fetchdef["url"] || ""
     fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
@@ -370,12 +367,10 @@ class ProjectNameSDK
   # <[SLOT]>
 
   def self.test(testopts = nil, sdkopts = nil)
-    sdkopts = sdkopts || {}
-    sdkopts = ProjectNameStruct.clone(sdkopts)
+    sdkopts = ProjectNameStruct.clone(ProjectNameUtilities.named_options(sdkopts || {}))
     sdkopts = {} unless sdkopts.is_a?(Hash)
 
-    testopts = testopts || {}
-    testopts = ProjectNameStruct.clone(testopts)
+    testopts = ProjectNameStruct.clone(ProjectNameUtilities.text_keys(testopts || {}))
     testopts = {} unless testopts.is_a?(Hash)
     testopts["active"] = true
 

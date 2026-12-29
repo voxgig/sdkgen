@@ -1,11 +1,12 @@
 // ProjectName SDK core: the operation pipeline types.
 //
-// Static modules are templates (same for every API); `config`, `schema` and
-// `sdk` are generated per-API by the sdkgen components.
+// Static modules are templates (same for every API); `config`, `entity_base`,
+// `schema` and `sdk` are generated per-API by the sdkgen components.
 
 pub mod config;
 pub mod context;
 pub mod control;
+pub(crate) mod entity_base;
 pub mod error;
 pub mod helpers;
 pub mod operation;

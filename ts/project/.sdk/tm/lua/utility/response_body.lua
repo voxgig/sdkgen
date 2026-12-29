@@ -150,6 +150,16 @@ function M.text_bound(ctx, status, headers)
 end
 
 
+-- Whether a transport's json failed at its text: a JSON parser raises a string,
+-- which names JSON or the place it stopped at.
+---@param err any
+---@return boolean
+local function is_json_error(err)
+  return type(err) == "string" and (string.find(err, "JSON", 1, true) or
+    string.find(err, "at character %d") or string.find(err, "at line %d+,? col")) ~= nil
+end
+
+
 -- An event stream's text as the record. JSON sent under this type is read as
 -- JSON. A stream is read once, so its text comes first. Answers the refusal.
 ---@param ctx ProjectNameContext
@@ -163,6 +173,9 @@ function M.read_events(ctx, response, result)
       result.body = data
       result.text = type(response.body) == "string" and response.body or nil
       return nil
+    end
+    if not ok and not is_json_error(data) then
+      return M.read_error(ctx, response.status, response.headers, data)
     end
   end
 
@@ -203,8 +216,7 @@ function M.read_error(ctx, status, headers, err)
 end
 
 
--- What a transport's json raised, as a call reports it. A JSON parser raises
--- text, which names JSON or the place it stopped at.
+-- What a transport's json raised, as a call reports it.
 ---@param ctx ProjectNameContext
 ---@param status integer
 ---@param headers table?
@@ -213,8 +225,7 @@ end
 ---@param err any
 ---@return any
 function M.body_error(ctx, status, headers, sent, failed, err)
-  if type(err) == "string" and (string.find(err, "JSON", 1, true) or
-      string.find(err, "at character %d") or string.find(err, "at line %d+,? col")) then
+  if is_json_error(err) then
     return unreadable_body(ctx, status, headers, nil, sent, failed)
   end
   return failed or M.read_error(ctx, status, headers, err)

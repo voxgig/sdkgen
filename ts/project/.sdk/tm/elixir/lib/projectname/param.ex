@@ -3,7 +3,7 @@
 defmodule ProjectName.Param do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.Utility
+  alias ProjectName.{Plain, Utility}
   alias ProjectName.Option, as: O
 
   @spec param_impl(Utility.vmap(), Utility.param_def()) :: term()
@@ -34,7 +34,9 @@ defmodule ProjectName.Param do
   # The value the call or its entity gives a point's parameter, under its name
   # or the point's alias for it, else the client's default for a declared one.
   @spec param_value(Utility.vmap(), Utility.vmap() | nil, binary()) :: term()
-  def param_value(ctx, point, key) do
+  def param_value(ctx, point, key), do: Plain.plain(given_value(ctx, point, key))
+
+  defp given_value(ctx, point, key) do
     akey = param_alias(point, key)
     reqmatch = S.getprop(ctx, "reqmatch")
     reqdata = S.getprop(ctx, "reqdata")
@@ -57,10 +59,7 @@ defmodule ProjectName.Param do
     pl = if val == nil and point != nil, do: S.getpath(point, "args.params"), else: nil
 
     if S.islist(pl) and S.size(pl) > 0 do
-      pd = Enum.find_value(0..(S.size(pl) - 1), fn i ->
-        pd = S.getelem(pl, i)
-        if S.getprop(pd, "name") == key, do: pd
-      end)
+      pd = Enum.find(H.elements(pl), &(S.getprop(&1, "name") == key))
 
       if pd != nil, do: param_default(ctx, key, S.getprop(pd, "orig")), else: nil
     else
@@ -75,9 +74,7 @@ defmodule ProjectName.Param do
     params = O.option(ctx, O.entry("params"))
     val = S.getprop(params, name)
 
-    if val == nil and is_binary(orig) and orig != "",
-      do: S.getprop(params, orig),
-      else: val
+    Plain.plain(if val == nil and is_binary(orig) and orig != "", do: S.getprop(params, orig), else: val)
   end
 
   # Whether a binary handle makes this call.
@@ -101,9 +98,8 @@ defmodule ProjectName.Param do
       val = S.getprop(match, S.getprop(arg, "name"))
       declared = Enum.flat_map(["params", "query", "header", "cookie"], &declared_args(point, &1))
 
-      if val != nil or Enum.any?(declared, &(S.getprop(&1, "name") == orig)),
-        do: val,
-        else: S.getprop(match, orig)
+      own = val != nil or Enum.any?(declared, &(S.getprop(&1, "name") == orig))
+      Plain.plain(if own, do: val, else: S.getprop(match, orig))
     end
   end
 
@@ -129,13 +125,12 @@ defmodule ProjectName.Param do
 
       _ ->
         values = fn node -> if S.ismap(node), do: Enum.map(H.entries(node), &elem(&1, 1)), else: [] end
-        elems = fn l -> if S.islist(l), do: Enum.map(0..(S.size(l) - 1)//1, &S.getelem(l, &1)), else: [] end
 
         pairs =
           for entity <- values.(S.getprop(config, "entity")),
               op <- values.(S.getprop(entity, "op")),
-              point <- elems.(S.getprop(op, "points")),
-              pd <- elems.(S.getpath(point, "args.params")),
+              point <- H.elements(S.getprop(op, "points")),
+              pd <- H.elements(S.getpath(point, "args.params")),
               do: {S.getprop(pd, "name"), S.getprop(pd, "orig")}
 
         names =

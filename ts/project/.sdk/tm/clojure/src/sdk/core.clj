@@ -15,6 +15,7 @@
 (ns sdk.core
   (:require [voxgig.struct :as vs]
             [sdk.binary :as binary]
+            [sdk.plain :as plain]
             [sdk.schema :as schema]
             [clojure.string :as str])
   (:import [java.net URI]
@@ -152,6 +153,12 @@
 
 (defn to-map [v] (when (vs/ismap v) v))
 (defn to-int [v] (if (number? v) (long v) -1))
+
+(defn- plain-map
+  "What a call or a hook gave as a map, in plain values. Empty for anything
+  else."
+  [val]
+  (or (to-map (plain/plain val)) (vs/jm)))
 
 ;; ---------------------------------------------------------------------------
 ;; SDK error. Represented as a plain map flowing through [value err] tuples;
@@ -390,7 +397,7 @@
         ;; ctrl: explicit ctrl map -> fresh control; an OPERATION (one named by
         ;; opname) also gets its own, so a paging cursor cannot leak into the
         ;; next call; anything else shares the base ctrl.
-        ctrl-raw (cprop "ctrl")
+        ctrl-raw (plain/named (cprop "ctrl"))
         ctrl (cond
                (vs/ismap ctrl-raw)
                (let [c (make-control)]
@@ -405,7 +412,7 @@
                  (when (fn? (mget ctrl-raw "signal")) (oset! c :signal (mget ctrl-raw "signal")))
                  (when (string? (mget ctrl-raw "accept")) (oset! c :accept (mget ctrl-raw "accept")))
                  ;; Headers for this call alone, over the client's headers option.
-                 (when (vs/ismap (mget ctrl-raw "headers")) (oset! c :headers (mget ctrl-raw "headers")))
+                 (oset! c :headers (plain/name-map (mget ctrl-raw "headers")))
                  c)
                (and (nil? (cprop "opname")) (bget :ctrl)) (bget :ctrl)
                :else (make-control))
@@ -420,7 +427,7 @@
         entity (or (cprop "entity") (bget :entity))
         shared (let [s (cprop "shared")] (if (vs/ismap s) s (bget :shared)))
         opmap (or (cprop "opmap") (bget :opmap) (atom {}))
-        dmap (fn [k] (let [v (mget ctxmap k)] (if (vs/ismap v) v (vs/jm))))
+        dmap (fn [v] (if (vs/ismap v) v (vs/jm)))
         point (let [p (cprop "point")] (if (vs/ismap p) p (bget :point)))
         spec (let [s (cprop "spec")] (if (some? s) s (bget :spec)))
         result (let [r (cprop "result")] (if (some? r) r (bget :result)))
@@ -435,8 +442,8 @@
                    :config config :entopts entopts :options options :optable optable :cleancfg cleancfg
                    :entity entity
                    :shared shared :opmap opmap
-                   :data (dmap "data") :reqdata (dmap "reqdata")
-                   :match (dmap "match") :reqmatch (dmap "reqmatch")
+                   :data (dmap (cprop "data")) :reqdata (plain-map (cprop "reqdata"))
+                   :match (dmap (cprop "match")) :reqmatch (plain-map (cprop "reqmatch"))
                    :point point :spec spec :result result :response response
                    ;; A binary handle's transfer: the control's own record, counted in place.
                    :transfer (:transfer @ctrl)
@@ -949,9 +956,15 @@
     (when (some? size) (.put fetchdef "bodySize" size))
     fetchdef))
 
+;; The live result, holding data of its own where the entity holds the
+;; result's: a list's entities have copied theirs.
+(defn- detached [result]
+  (let [own (fn [data] (if (vs/ismap data) (vs/clone data) data))]
+    (atom (-> @result (update :body vs/clone) (update :resdata own)))))
+
 ;; The explain map is the CALLER's, so it is cleaned in place: what they hold
 ;; after the call is the cleaned record. With clean off its result is the live
-;; result atom, which the prune leaves alone.
+;; result, whose error the prune leaves alone.
 (defn clean-explain! [ctx]
   (when-let [ex (oget (oget ctx :ctrl) :explain)]
     (let [cleaned (ucall ctx :clean ex)]
@@ -961,7 +974,9 @@
             (.put ^java.util.Map cleaned "fetchdef" (sent-fetchdef copied live))))
         (.clear ^java.util.Map ex)
         (.putAll ^java.util.Map ex ^java.util.Map cleaned))
-      (let [er (mget ex "result")] (when (vs/ismap er) (vs/delprop er "err"))))))
+      (let [er (mget ex "result")]
+        (cond (vs/ismap er) (vs/delprop er "err")
+              (instance? clojure.lang.IAtom er) (.put ^java.util.Map ex "result" (detached er)))))))
 
 ;; Whether a named value is a secret: by its name, or by a registered value
 ;; it holds. Answered with clean off too: a redirect asks, not a diagnostic.
@@ -1011,11 +1026,12 @@
     (let [match (oget ctx :match)
           orig (vs/getprop arg "orig")
           v (vs/getprop match (vs/getprop arg "name"))]
-      (if (or (some? v)
-              (some #(= orig (vs/getprop % "name"))
-                    (mapcat #(declared-args point %) ["params" "query" "header" "cookie"])))
-        v
-        (vs/getprop match orig)))))
+      (plain/plain
+       (if (or (some? v)
+               (some #(= orig (vs/getprop % "name"))
+                     (mapcat #(declared-args point %) ["params" "query" "header" "cookie"])))
+         v
+         (vs/getprop match orig))))))
 
 ;; The arguments a point declares in one location, query or header, each as
 ;; [name wire val held]: the name it travels under, the value this call passes
@@ -1107,13 +1123,15 @@
   (let [body (when point (vs/getprop point "body"))]
     (and (vs/ismap body) (= "json" (vs/getprop body "kind")))))
 
-;; Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
-;; on a point that declares a JSON body.
+;; Bytes, a stream and a text go as given, but a text on a point that declares
+;; a JSON body is JSON, as every other value is. Where it declares none, a body
+;; JSON has no form for is the transport's to send, but not a file source.
 (defn request-body [point body]
-  (cond
-    (or (bytes? body) (instance? java.io.InputStream body)) body
-    (or (vs/isnode body) (json-request? point)) (vs/jsonify body (vs/jm "indent" 0))
-    :else body))
+  (let [json (json-request? point)]
+    (cond
+      (or (bytes? body) (instance? java.io.InputStream body)) body
+      (and (instance? CharSequence body) (not json)) (str body)
+      :else (plain/json-body body #(not (or json (binary/source? %)))))))
 
 (defn- media-header? [^java.util.Map headers name]
   (boolean (some (fn [k] (and (string? k) (= name (lower k)))) (vec (.keySet headers)))))
@@ -1175,15 +1193,44 @@
   "The control of a direct call, with the headers it passes beside it over the
   control's own. fetchargs: a java.util.Map, or nil."
   [fetchargs]
-  (let [copied (fn [given] (java.util.LinkedHashMap. ^java.util.Map (or (to-map given) {})))
-        ctrl (copied (vs/getprop fetchargs "ctrl"))
+  (let [copied (fn [given] (java.util.LinkedHashMap. ^java.util.Map (or given {})))
+        ctrl (copied (plain/named (vs/getprop fetchargs "ctrl")))
         own (to-map (vs/getprop fetchargs "headers"))]
     (when own
-      (let [headers (copied (vs/getprop ctrl "headers"))]
+      (let [headers (copied (plain/header-map (vs/getprop ctrl "headers")))]
         (drop-headers! headers (map lower (.keySet ^java.util.Map own)))
         (.putAll ^java.util.Map headers own)
         (.put ^java.util.Map ctrl "headers" headers)))
     ctrl))
+
+(declare part-url)
+
+;; What joins one more query to a query that starts with its ?, or is empty.
+(defn- query-join [query]
+  (cond (= "" query) "?" (re-find #"[?&]$" query) "" :else "&"))
+
+(defn direct-args
+  "A raw request's arguments as the pipeline reads them: its headers, query and
+  params as maps under text names, and its path and method as text. The path
+  takes a query given as text. given: a map, or nil. Throws an
+  IllegalArgumentException that names an argument holding no names."
+  [given]
+  (let [out (java.util.LinkedHashMap. ^java.util.Map (or (plain/named given) {}))
+        path (str (plain/textual (.get out "path")))
+        query (plain/textual (.get out "query"))
+        [route own fragment] (part-url path)
+        more (when (string? query) (str/replace-first query #"^[?&]" ""))]
+    (.put out "path" (if (seq more) (str route own (query-join own) more fragment) path))
+    (when (string? query) (.remove out "query"))
+    (when-some [method (.get out "method")] (.put out "method" (str (plain/textual method))))
+    (doseq [k ["headers" "query" "params"]
+            :let [held (.get out k)]
+            :when (some? held)]
+      (.put out k (or (plain/name-map held)
+                      (throw (IllegalArgumentException.
+                              (str "raw request: \"" k "\" takes names with their values, got "
+                                   (.getTypeName (class held))))))))
+    out))
 
 (defn sent-cookies
   "The cookies these headers send, however the header is spelled, less the
@@ -1212,8 +1259,6 @@
   (try (java.net.URLDecoder/decode ^String (str/replace text "+" "%2B") "UTF-8")
        (catch IllegalArgumentException _ text)))
 
-(declare part-url)
-
 ;; The names, decoded, and the values of the query a path holds.
 (defn- path-query [path]
   (let [query (if (string? path) (str/replace-first (second (part-url path)) "?" "") "")]
@@ -1229,9 +1274,12 @@
         (into (map #(placed "cookie" (first (parted %)))) (sent-cookies headers []))
         (into (map #(placed "query" %)) (concat (given query) (map first (path-query path)))))))
 
+;; The call's own headers, each value as the text that goes out, or nil.
+(defn- own-headers [ctx] (plain/header-map (some-> (oget ctx :ctrl) (oget :headers))))
+
 ;; An argument that the entity's match holds gives way to the call's own headers.
 (defn- carried-args [ctx kind]
-  (let [headers (some-> (oget ctx :ctrl) (oget :headers))
+  (let [headers (own-headers ctx)
         own (into (set (map #(placed "header" %) (when (vs/ismap headers) (vs/keysof headers))))
                   (map #(placed "cookie" (first (parted %))))
                   (sent-cookies headers []))]
@@ -1247,7 +1295,7 @@
   (let [point (oget ctx :point)
         direct (mget (some-> (ctx-out ctx) deref) "direct")
         given (fn [kind] (for [[_ wire v] (carried-args ctx kind)] [wire v]))]
-    (-> (names-in (some-> (oget ctx :ctrl) (oget :headers)) (vs/getprop direct "query")
+    (-> (names-in (own-headers ctx) (vs/getprop direct "query")
                   (or (vs/getprop direct "path") (vs/getprop point "orig")))
         (into (map #(placed "header" (first %))) (given "header"))
         (into (comp (mapcat (fn [[wire v]] (cookie-keep (cookie-pair wire v) #{})))
@@ -1339,7 +1387,7 @@
   context atom."
   [ctx]
   (let [own (let [o (vs/clone (option ctx (OPTION "headers")))] (if (vs/ismap o) o (vs/jm)))
-        call (some-> (oget ctx :ctrl) (oget :headers))
+        call (own-headers ctx)
         ;; A call's own headers replace the client's of the same name, whatever its case.
         _ (when (vs/ismap call)
             (u-clean-add-sensitive ctx (vs/jm "headers" call))
@@ -1352,7 +1400,7 @@
     (doseq [[_ wire v] (carried-args ctx "header")]
       (let [key (lower wire)]
         (drop-headers! out [key])
-        (.put ^java.util.Map out key (vs/stringify v))))
+        (.put ^java.util.Map out key (plain/header-text wire v))))
     ;; A cookie argument travels in the cookie header, form serialized and
     ;; percent-encoded, replacing a same-named cookie the caller's headers send.
     (let [args (vec (for [[_ wire v] (carried-args ctx "cookie")] [wire v]))
@@ -1417,7 +1465,7 @@
     (when (nil? @v)
       (when-let [pd (some (fn [pd] (when (= key (:name pd)) pd)) (param-defs point))]
         (reset! v (param-default ctx key (:orig pd)))))
-    @v))
+    (plain/plain @v)))
 
 (defn handle-arg
   "What the entity's match gives a call through a handle for an argument, else
@@ -1689,6 +1737,11 @@
           (.remove ^java.util.Map out orig))
         out))))
 
+;; The path of a transform that is one plain path: it reads a value and shapes
+;; none, so its reader takes the value as it stands.
+(defn- form-path [form]
+  (when (string? form) (second (re-matches #"`([^`$.]+(?:\.[^`$.]+)*)`" form))))
+
 (defn u-transform-request
   "The request data after the point's request transform. ctx: the context
   atom."
@@ -1701,10 +1754,13 @@
        (if (nil? transform) data
            (let [reqform (vs/getprop transform "req")]
              (if (nil? reqform) data
-                 (let [fields (body-fields reqform)]
-                   (pass-through point data
-                                 (vs/transform (vs/jm "reqdata" (canonical-data data fields)) reqform)
-                                 fields)))))))))
+                 (if-let [path (form-path reqform)]
+                   ;; A copy, since a step or a hook may write into the body.
+                   (vs/clone (vs/getpath (vs/jm "reqdata" data) path))
+                   (let [fields (body-fields reqform)]
+                     (pass-through point data
+                                   (vs/transform (vs/jm "reqdata" (canonical-data data fields)) reqform)
+                                   fields))))))))))
 
 ;; A list, load or remove routed to a method with a body sends the match
 ;; fields that body declares, never a path parameter, and never a header,
@@ -2134,6 +2190,8 @@
       [nil (out-get ctx "spec")]
       (do (oset! ctx :spec (out-get ctx "spec")) [(oget ctx :spec) nil]))
     (let [point (oget ctx :point)
+          ;; A hook may have set these, as persistent maps too.
+          _ (doseq [part [:reqdata :reqmatch]] (oset! ctx part (plain-map (oget ctx part))))
           base (or (option ctx (OPTION "base")) "")
           prefix (or (option ctx (OPTION "path.prefix")) "")
           suffix (or (option ctx (OPTION "path.suffix")) "")
@@ -2203,12 +2261,16 @@
                         k)))
           (oset! ctx :spec s) [s nil]))))
 
+;; What a path parameter sends, percent-encoded: nil where it holds nothing.
+(defn- param-text [v]
+  (when-let [sent (seq (plain/simple-items v))]
+    (str/join "," (map #(vs/escurl (vs/stringify %)) sent))))
+
 ;; A whole . or .. is a dot segment, which moves the request to another
 ;; route: the first such [key value], or nil.
 (defn- dot-param [params]
   (some (fn [item]
-          (let [k (vs/getprop item 0) v (vs/getprop item 1)
-                s (when (some? v) (if (string? v) v (vs/stringify v)))]
+          (let [k (vs/getprop item 0) s (param-text (vs/getprop item 1))]
             (when (and (string? k) (contains? #{"." ".."} s)) [k s])))
         (or (vs/items params) [])))
 
@@ -2218,7 +2280,7 @@
 ;; A query value as its parameter's style and explode send it, where OpenAPI's
 ;; default is form and exploded. An empty list or map sends nothing.
 (defn- query-pairs [point k v]
-  (let [esc (fn [x] (vs/escurl (if (string? x) x (vs/stringify x))))]
+  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (if (string? x) x (vs/stringify x)))))]
     (if-not (or (vs/islist v) (vs/ismap v))
       [(str (vs/escurl k) "=" (esc v))]
       (let [args (when point (vs/getprop point "args"))
@@ -2280,11 +2342,9 @@
           (when (and authority (pos? authority) (not (re-find #"[/?#]" (subs @url (+ authority 3)))))
             (swap! url str "/")))
         (doseq [item (or (vs/items (oget spec :params)) [])]
-          (let [k (vs/getprop item 0) v (vs/getprop item 1)]
-            (when (and (some? v) (string? k))
-              (let [placeholder (str "{" k "}")
-                    val-str (if (string? v) v (vs/stringify v))
-                    encoded (vs/escurl val-str)]
+          (let [k (vs/getprop item 0) v (vs/getprop item 1) encoded (param-text v)]
+            (when (and (some? encoded) (string? k))
+              (let [placeholder (str "{" k "}")]
                 (reset! url (str/replace @url placeholder encoded))
                 (reset! tail (str/replace @tail placeholder encoded))
                 (.put ^java.util.Map resmatch k v)))))
@@ -2301,7 +2361,7 @@
                            (str "URL path has no value for " (str/join ", " unfilled) "."))]
             (do
               (let [[_ own fragment] (part-url @tail)
-                    qsep (atom (cond (= "" own) "?" (re-find #"[?&]$" own) "" :else "&"))]
+                    qsep (atom (query-join own))]
                 (swap! url str own)
                 (doseq [item (or (vs/items (oget spec :query)) [])]
                   (let [k (vs/getprop item 0) v (vs/getprop item 1)]
@@ -2333,6 +2393,8 @@
         (do
           (when (nil? (oget ctx :result)) (oset! ctx :result (make-result (vs/jm))))
           (oset! spec :step "prepare")
+          ;; A hook may have set these.
+          (doseq [part [:params :query]] (oset! spec part (plain-map (oget spec part))))
           (let [[url err] (ucall ctx :make-url)]
             (if err [nil err]
                 (do
@@ -2362,9 +2424,14 @@
                       (do (plan-body ctx body fetchdef) [fetchdef nil])
 
                       :else
-                      (do (when (some? body)
-                            (.put ^java.util.Map fetchdef "body" (request-body (oget ctx :point) body)))
-                          [fetchdef nil]))))))))))
+                      (try
+                        (when (some? body)
+                          (.put ^java.util.Map fetchdef "body" (request-body (oget ctx :point) body)))
+                        [fetchdef nil]
+                        (catch IllegalArgumentException err
+                          ;; The error holds a copy of the body, which one that holds itself would never end.
+                          (oset! spec :body (plain/plain body))
+                          [nil (ctx-error ctx "request_body_encode" (.getMessage err))])))))))))))
 
 ;; A body streamed from its sources: sized where every part is, and opened
 ;; again for another attempt only where every source can be read again. The
@@ -2588,10 +2655,15 @@
   (let [streamed (some? (oget response :stream))
         body (oget response :body)
         json (when-not streamed (oget response :json))
-        given (when json (try (json) (catch Exception _ nil)))]
-    (if (some? given)
+        [given failed] (when json (try [(json) nil] (catch Exception err [nil err])))]
+    (cond
+      (some? given)
       (do (oset! result :body given)
           (when (string? body) (oset! result :text body)))
+      ;; A text that is no JSON is the stream's. Any other failure is the transport's.
+      (and failed (or (ex->sdk failed) (not (json-failure? failed))))
+      (oset! result :err (read-error ctx (oget result :status) (oget response :headers) failed))
+      :else
       (let [[text err] (read-text ctx response)
             parsed (when (and streamed (nil? err)) (try (read-json text) (catch Exception _ nil)))]
         (if err
@@ -2677,6 +2749,12 @@
         (oset! result :err (unreadable-body ctx status headers (oget response :body) sent failed)))))
   result)
 
+;; What the path reads. A persistent collection, which no hook could write
+;; into, is given as struct nodes.
+(defn- path-value [answer path]
+  (let [held (vs/getpath answer path)]
+    (if (instance? clojure.lang.IPersistentCollection held) (vs/clone held) held)))
+
 (defn u-transform-response
   "The result data after the point's response transform. ctx: the context
   atom."
@@ -2691,12 +2769,12 @@
         (if (nil? transform) nil
             (let [resform (vs/getprop transform "res")]
               (if (nil? resform) nil
-                  (let [resdata (vs/transform
-                                 (vs/jm "ok" (oget result :ok) "status" (oget result :status)
-                                        "statusText" (oget result :status-text) "headers" (oget result :headers)
-                                        "body" (oget result :body) "err" (oget result :err)
-                                        "resdata" (oget result :resdata) "resmatch" (oget result :resmatch))
-                                 resform)]
+                  (let [answer (vs/jm "ok" (oget result :ok) "status" (oget result :status)
+                                      "statusText" (oget result :status-text) "headers" (oget result :headers)
+                                      "body" (oget result :body) "err" (oget result :err)
+                                      "resdata" (oget result :resdata) "resmatch" (oget result :resmatch))
+                        path (form-path resform)
+                        resdata (if path (path-value answer path) (vs/transform answer resform))]
                     (oset! result :resdata resdata)
                     resdata))))))))
 
@@ -3488,7 +3566,8 @@
     (cond
       (string? body) (HttpRequest$BodyPublishers/ofString body)
       (bytes? body) (HttpRequest$BodyPublishers/ofByteArray body)
-      :else (HttpRequest$BodyPublishers/noBody))))
+      (nil? body) (HttpRequest$BodyPublishers/noBody)
+      :else (sdk-throw (make-error-obj "request_body_encode" (plain/formless body))))))
 
 ;; A GET-only live run refuses any other method before it is sent. The error
 ;; names the path alone: the query can carry a credential.
@@ -3522,9 +3601,9 @@
             (.timeout builder (java.time.Duration/ofMillis (long bound)))))
         (doseq [item (or (vs/items headers) [])]
           (let [k (vs/getprop item 0) v (vs/getprop item 1)]
-            (when (and (string? v) (not (RESTRICTED-HEADERS (lower (str k)))))
+            (when (and (some? v) (not (RESTRICTED-HEADERS (lower (str k)))))
               (when (= (lower (str k)) "user-agent") (reset! has-ua true))
-              (.setHeader builder (str k) v))))
+              (.setHeader builder (str k) (plain/header-text k v)))))
         ;; The default User-Agent is recorded with the headers the request sent.
         (when-not @has-ua
           (let [ua "PROJECTUSERAGENT"]
@@ -3588,6 +3667,18 @@
             "headers" (answer-headers (.headers ^java.net.http.HttpResponse resp))
             "json" (fn [] nil) "stream" in "cancel" (fn [] (try (.close in) (catch Throwable _ nil)))) nil]))
 
+;; The json of an answer whose text its transport has read already.
+(defn text-json [text value]
+  (let [taken (atom false)]
+    (with-meta (fn [] (reset! taken true) value) {::read [text taken]})))
+
+;; Whether a reading of the answer's text would give what its json is to give.
+;; One who took that value may have changed it, so not once it is taken.
+(defn unread-text? [res]
+  (let [jf (vs/getprop res "json")
+        [text taken] (when (fn? jf) (::read (meta jf)))]
+    (boolean (and taken (not @taken) (= text (vs/getprop res "body"))))))
+
 ;; A text cut short is refused by its length, and never JSON.
 (defn- whole-answer [^java.net.http.HttpResponse resp body]
   (let [given (.headers resp)
@@ -3595,7 +3686,7 @@
         text (String. ^bytes start "UTF-8")
         [json-body unreadable] (if cut [nil false] (try [(read-json text) false] (catch Exception _ [nil true])))]
     [(vs/jm "status" (.statusCode resp) "statusText" "" "headers" (answer-headers given)
-            "json" (fn [] json-body) "body" text "bytes" (fn [] start) "unreadable" unreadable) nil]))
+            "json" (text-json text json-body) "body" text "bytes" (fn [] start) "unreadable" unreadable) nil]))
 
 (def ^:private REDIRECT-STATUS #{301 302 303 307 308})
 (def ^:private REDIRECT-MAX 5)

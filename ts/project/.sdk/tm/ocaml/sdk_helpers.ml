@@ -174,6 +174,15 @@ let part_url (url : string) : string * string * string =
   let mark = match String.index_opt url '?' with Some at when at < hash -> at | _ -> hash in
   (String.sub url 0 mark, String.sub url mark (hash - mark), String.sub url hash (ulen - hash))
 
+(* What the simple style of a path or a header sends: a list's items, or a map's
+ * names and values in turn, without a null one. *)
+let simple_items (v : value) : string list =
+  let sent name item = if given item then name @ [stringify item] else [] in
+  match v with
+  | List items -> List.concat_map (sent []) !items
+  | Map _ -> List.concat_map (fun (name, item) -> sent [name] item) (items_pairs v)
+  | _ -> sent [] v
+
 let pct_decode (s : string) : string =
   let n = String.length s in
   let b = Buffer.create n in

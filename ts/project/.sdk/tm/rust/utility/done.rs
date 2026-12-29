@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, setp, to_map};
+use crate::core::helpers::{getp, setp};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -29,8 +29,10 @@ pub fn clean_explain_util(ctx: &Rc<Context>) {
         return;
     };
     let cleaned = crate::utility::clean::clean_util(ctx, &explain);
+    let mut off = false;
     if let Value::Map(copy) = &cleaned {
-        if !Rc::ptr_eq(orig, copy) {
+        off = Rc::ptr_eq(orig, copy);
+        if !off {
             let live = getp(&explain, "fetchdef");
             let copied = getp(&cleaned, "fetchdef");
             if let (Value::Map(_), Value::Map(_)) = (&live, &copied) {
@@ -40,9 +42,16 @@ pub fn clean_explain_util(ctx: &Rc<Context>) {
             *orig.borrow_mut() = entries;
         }
     }
-    // explain.result is a to_value snapshot, never the live result.
-    if let Value::Map(_) = getp(&explain, "result") {
-        vs::del_prop(to_map(&getp(&explain, "result")), &Value::str("err"));
+    // A to_value snapshot: with clean off its data is the entity's too.
+    let record = getp(&explain, "result");
+    if let Value::Map(_) = record {
+        vs::del_prop(record.clone(), &Value::str("err"));
+        for key in ["body", "resdata"] {
+            let held = getp(&record, key);
+            if off && !held.is_noval() {
+                setp(&record, key, vs::clone(&held));
+            }
+        }
     }
 }
 

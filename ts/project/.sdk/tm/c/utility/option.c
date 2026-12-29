@@ -1,7 +1,7 @@
 // option utility (mirrors utility/OptionUtility.ts): the table make_options
 // builds, and the accessors every read of an option goes through.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -88,7 +88,6 @@ void option_place(voxgig_value* map, const char* path, voxgig_value* val) {
       }
       next = voxgig_new_map();
       setp(node, key, next);
-      voxgig_release(next);
     }
     free(key);
     node = next;
@@ -123,9 +122,7 @@ static voxgig_value* untabled(Context* ctx, const OptionEntry* entry) {
   if (DERIVED.allowmethod == entry || DERIVED.allowop == entry) {
     const OptionEntry* list = option_entry(DERIVED.allowmethod == entry ? "allow.method" : "allow.op");
     voxgig_value* names = NULL == list ? voxgig_new_undef() : given(options, list);
-    voxgig_value* set = allow_set(names);
-    voxgig_release(names);
-    return set;
+    return allow_set(names);
   }
   if (0 < entry->derived) return voxgig_new_undef();
   if (!entry->active) {
@@ -174,11 +171,7 @@ voxgig_value* feature_option(Context* ctx, const char* name, const char* key) {
   const OptionEntry* entry = feature_entry(name, key);
   if (NULL != entry) return option_value(ctx, entry);
   voxgig_value* features = option_value(ctx, option_entry("feature"));
-  voxgig_value* feature = getp(features, name);
-  voxgig_value* val = getp(feature, key);
-  voxgig_release(feature);
-  voxgig_release(features);
-  return val;
+  return getp(getp(features, name), key);
 }
 
 char* feature_path(const char* name, const char* key) {
@@ -193,9 +186,7 @@ char* feature_path(const char* name, const char* key) {
 
 bool feature_on(Context* ctx, const char* name) {
   voxgig_value* active = feature_option(ctx, name, "active");
-  bool on = voxgig_is_bool(active) && voxgig_as_bool(active);
-  voxgig_release(active);
-  return on;
+  return voxgig_is_bool(active) && voxgig_as_bool(active);
 }
 
 // One predicate for the constructor's credential check and the mark a call carries.
@@ -219,7 +210,6 @@ static voxgig_value* without(voxgig_value* map, const char* path) {
       setp(out, k, inner);
     }
   }
-  if (NULL != inner) voxgig_release(inner);
   return out;
 }
 
@@ -237,9 +227,7 @@ static voxgig_value* within(voxgig_value* map, const char* path, voxgig_value* v
   if ('\0' == path[len]) {
     setp(out, key, val);
   } else {
-    voxgig_value* placed = within(voxgig_map_get(voxgig_as_map(out), key), path + len + 1, val);
-    setp(out, key, placed);
-    voxgig_release(placed);
+    setp(out, key, within(voxgig_map_get(voxgig_as_map(out), key), path + len + 1, val));
   }
   free(key);
   return out;
@@ -249,7 +237,6 @@ static voxgig_value* within(voxgig_value* map, const char* path, voxgig_value* v
 voxgig_value* feature_options(Context* ctx, const char* name) {
   voxgig_value* features = option_value(ctx, option_entry("feature"));
   voxgig_value* given = getp(features, name);
-  voxgig_release(features);
   voxgig_value* out = v_is_map(given) ? voxgig_retain(given) : voxgig_new_map();
   const char* base = option_path("feature");
   size_t plen = strlen(base) + strlen(name) + 2;
@@ -263,28 +250,20 @@ voxgig_value* feature_options(Context* ctx, const char* name) {
         0 != strncmp(entry->path, prefix, plen) || 0 == strcmp(entry->path + plen, entry->key)) {
       continue;
     }
-    voxgig_value* less = without(out, entry->path + plen);
-    voxgig_release(out);
-    out = less;
+    out = without(out, entry->path + plen);
   }
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* entry = &OPTION_ENTRIES[i];
     if (NULL == entry->feature || 0 != strcmp(name, entry->feature)) continue;
     voxgig_value* val = option_value(ctx, entry);
-    if (!v_is_noval(val)) {
-      voxgig_value* more = within(out, entry->key, val);
-      voxgig_release(out);
-      out = more;
-    }
-    voxgig_release(val);
+    if (!v_is_noval(val)) out = within(out, entry->key, val);
   }
   free(prefix);
-  voxgig_release(given);
   return out;
 }
 
 // Each option read once at its path, or its default where it is off, then
-// the derived values, which the table takes.
+// the derived values.
 voxgig_value* make_option_table(voxgig_value* opts, OptionDerived derived) {
   voxgig_value* table = voxgig_new_list();
   voxgig_list* l = voxgig_as_list(table);
@@ -441,9 +420,7 @@ static const char* credential_slot(const char* kind) {
 
 static bool auth_off(Context* ctx) {
   voxgig_value* active = option_value(ctx, option_entry("auth.active"));
-  bool off = voxgig_is_bool(active) && !voxgig_as_bool(active);
-  voxgig_release(active);
-  return off;
+  return voxgig_is_bool(active) && !voxgig_as_bool(active);
 }
 
 voxgig_value* option_auth_set(Context* ctx) {
@@ -452,10 +429,8 @@ voxgig_value* option_auth_set(Context* ctx) {
 
 voxgig_value* option_declared_set(Context* ctx) {
   voxgig_value* set = option_value(ctx, DERIVED.set);
-  bool held = v_is_map(set);
   // Only the table yields a map, and it holds the set for the client's life.
-  voxgig_release(set);
-  if (held) return set;
+  if (v_is_map(set)) return set;
   voxgig_value* sets = NULL == ctx ? NULL : getp(ctx->config, "sets");
   return v_is_list(sets) && 0 < voxgig_as_list(sets)->len ? voxgig_as_list(sets)->items[0] : NULL;
 }

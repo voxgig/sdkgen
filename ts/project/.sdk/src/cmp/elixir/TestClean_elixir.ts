@@ -243,8 +243,13 @@ defmodule ${Name}.CleanTest do
     end
   end
 
-  defp add(sinks, items), do: Enum.each(items, fn s -> S.setprop(sinks, S.size(sinks), s) end)
-  defp sink_list(sinks), do: Enum.map(H.entries(sinks), &elem(&1, 1))
+  # A table of its own: a struct list is copied whole for each value it takes.
+  defp new_sinks, do: :ets.new(:clean_sinks, [:ordered_set, :public])
+
+  defp add(sinks, items),
+    do: Enum.each(items, fn s -> :ets.insert(sinks, {:erlang.unique_integer([:monotonic]), s}) end)
+
+  defp sink_list(sinks), do: Enum.map(:ets.tab2list(sinks), &elem(&1, 1))
 
   # Captures the serialised context from inside the pipeline: what a hook
   # author would hand to a logger.
@@ -453,7 +458,7 @@ ${candidates(Name, entity, model)}
   end
 
   # The first operation with a point that sends a raw body the model marks
-  # binary, with every path parameter of that point filled in.
+  # binary, with all that a call on that point needs filled in.
   defp binary_op do
     config = S.getprop(${Name}.get_root_ctx(construct(credential(S.jm([])))), "config")
 
@@ -469,8 +474,7 @@ ${candidates(Name, entity, model)}
         body = S.getprop(point, "body")
 
         if S.getprop(body, "kind") == "raw" and S.getprop(body, "binary") == true do
-          params = H.entries(S.getprop(S.getprop(point, "args"), "params"))
-          match = Map.new(for {_j, p} <- params, is_binary(S.getprop(p, "name")), do: {S.getprop(p, "name"), "p1"})
+          match = Map.new(point_args(point))
           action = S.getprop(S.getprop(point, "select"), "$action")
           match = if action != nil, do: Map.put(match, "$action", action), else: match
           {{name, acc, op, match}, S.getprop(body, "media")}
@@ -592,7 +596,7 @@ ${candidates(Name, entity, model)}
   end
 
   defp sweep(target) do
-    sinks = S.jt([])
+    sinks = new_sinks()
 
     variants = [
       {"throw", fn -> S.jm([]) end},
@@ -761,8 +765,8 @@ ${candidates(Name, entity, model)}
     assert header(S.getprop(barerr.spec, "headers"), "x-custom-token") == @mask
 
     if FH.has_feature("retry") do
-      retried = make_sdk(transport_respond, S.jt([]), [])
-      drive(retried, target, S.jm([]), S.jt([]))
+      retried = make_sdk(transport_respond, new_sinks(), [])
+      drive(retried, target, S.jm([]), new_sinks())
       kept = S.getprop(S.getelem(S.getprop(S.getprop(retried, "_retry"), "retries"), 0), "error")
       assert String.contains?(kept, "?key=" <> @mask), "the retry record reads: " <> kept
     end
@@ -774,7 +778,7 @@ ${candidates(Name, entity, model)}
   end
 
   defp sweep_blind(target) do
-    sinks = S.jt([])
+    sinks = new_sinks()
     [_ok, {_name, notfound} | _] = scenarios()
     sdk = make_sdk(notfound, sinks, [{"active", false}])
     err = drive(sdk, target, S.jm([]), sinks)
@@ -782,7 +786,7 @@ ${candidates(Name, entity, model)}
 
     # Explaining a failure must not cost it its error.
     explained =
-      drive(make_sdk(notfound, S.jt([]), [{"active", false}]), target, S.jm(["explain", S.jm([])]), S.jt([]))
+      drive(make_sdk(notfound, new_sinks(), [{"active", false}]), target, S.jm(["explain", S.jm([])]), new_sinks())
 
     assert explained != nil and Exception.message(explained) == Exception.message(err),
            "with clean off, explain lost the error"
@@ -913,7 +917,7 @@ ${candidates(Name, entity, model)}
   defp described(node), do: if(S.ismap(node), do: Map.new(H.entries(node)), else: node)
 
   defp sweep_content({name, acc, op, match}, media) do
-    sinks = S.jt([])
+    sinks = new_sinks()
     sent = S.jm([])
 
     variants = [
@@ -973,7 +977,7 @@ ${candidates(Name, entity, model)}
     [_ok, {_nf, notfound} | _] = scenarios()
 
     for {cname, body} <- carriers() do
-      sinks = S.jt([])
+      sinks = new_sinks()
       sdk = make_sdk(notfound, sinks, [{"active", false}])
       err = drive(sdk, {name, acc, op, Map.put(match, "$body", body)}, S.jm([]), sinks)
       assert err != nil, cname <> ": the 404 scenario must throw"
@@ -998,7 +1002,7 @@ ${candidates(Name, entity, model)}
   end
 
   defp sweep_response(target) do
-    sinks = S.jt([])
+    sinks = new_sinks()
 
     variants = [
       {"throw", fn -> S.jm([]) end},
@@ -1036,7 +1040,7 @@ ${candidates(Name, entity, model)}
   end
 
   defp sweep_response_blind(target) do
-    sinks = S.jt([])
+    sinks = new_sinks()
     respond = fn _url, _fd -> {bytes_response(200, "audio/wav"), nil} end
     err = drive(make_sdk(respond, sinks, [{"active", false}]), target, S.jm([]), sinks)
     assert err != nil, "a response of bytes must fail the operation"
@@ -1239,7 +1243,7 @@ ${candidates(Name, entity, model)}
   end
 
   defp sweep_capability(slots) do
-    sinks = S.jt([])
+    sinks = new_sinks()
     {:ok, hops} = Agent.start_link(fn -> [] end)
 
     variants = [
@@ -1282,7 +1286,7 @@ ${candidates(Name, entity, model)}
   end
 
   defp sweep_capability_blind(slot) do
-    sinks = S.jt([])
+    sinks = new_sinks()
     {:ok, hops} = Agent.start_link(fn -> [] end)
     {_name, far} = Enum.find(far_answers(), fn {name, _} -> name == "transport" end)
     sdk = capability_sdk(sinks, true, scripted_fetch(far, slot, hops), [{"active", false}])

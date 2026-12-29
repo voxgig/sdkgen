@@ -445,7 +445,7 @@ function fileFlowTest(model: any, entity: any, flow: any): string {
     const match = '{ ' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => `${JSON.stringify(k)} => ` + ('id' === k && created ? recid :
-        `(setup[:idmap][${JSON.stringify(v)}] || setup[:idmap][${JSON.stringify(k)}])`))
+        '*' === v ? JSON.stringify(v) : `(setup[:idmap][${JSON.stringify(v)}] || setup[:idmap][${JSON.stringify(k)}])`))
       .join(', ') + ' }'
 
     lines.push(`

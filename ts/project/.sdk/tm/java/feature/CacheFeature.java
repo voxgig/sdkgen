@@ -158,6 +158,7 @@ public class CacheFeature extends BaseFeature {
 
     if (0 < ttl) {
       Map<String, Object> answer = (Map<String, Object>) res;
+      boolean told = Media.TextJson.unread(answer);
       Object given;
       try {
         given = answer.get("json") instanceof Supplier<?> json && Response.hasBody(answer) ? json.get() : null;
@@ -172,7 +173,7 @@ public class CacheFeature extends BaseFeature {
         return failing;
       }
       CacheSnapshot snapshot = snapshot(answer);
-      Object data = keep(snapshot, given);
+      Object data = told ? given : keep(snapshot, given);
       CacheEntry entry = new CacheEntry();
       entry.expiry = now + ttl;
       entry.scope = scope(url);

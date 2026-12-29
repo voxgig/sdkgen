@@ -231,15 +231,15 @@ func callArgs(s slot) map[string]any {
 	return args
 }
 
-// What a slot's entity holds: what the endpoint requires, less each header a
-// transfer sets where it is the operation's only one, taken whatever the match lacks.
+// What a slot's entity holds: what the endpoint requires, less each transfer header, and
+// less any other header sent by itself where the endpoint is its operation's only one.
 func heldBy(s slot) map[string]any {
-	out := params(s.point)
+	out, sent := params(s.point), setHeaders
 	if 1 < len(opPoints(s.entity, s.op)) {
-		return out
+		sent = transferHeaders
 	}
 	for _, arg := range declaredArgs(s.point, "header") {
-		if name, wire := argNames(arg); slices.Contains(setHeaders, strings.ToLower(wire)) {
+		if name, wire := argNames(arg); slices.Contains(sent, strings.ToLower(wire)) {
 			delete(out, name)
 		}
 	}
@@ -326,7 +326,37 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 			}
 		}
 	}
-	return
+	return reached(reads), reached(writes), reached(multiparts)
+}
+
+// The endpoints left out so far, each named by one line.
+var leftOut sync.Map
+
+// The slots whose endpoint a call reaches without a transfer header, for which the
+// suite has no value: another one is left out, by name. A call reaches its operation's
+// only endpoint, and the only one without an action, whatever it lacks.
+func reached(found []slot) []slot {
+	return slices.DeleteFunc(found, func(s slot) bool {
+		rivals := 0
+		for _, one := range opPoints(s.entity, s.op) {
+			if "" != s.slot || "" == action(one) {
+				rivals++
+			}
+		}
+		exist, _ := vsGet(s.point, "select", "exist").([]any)
+		for _, arg := range declaredArgs(s.point, "header") {
+			name, wire := argNames(arg)
+			if 1 < rivals && slices.Contains(exist, any(name)) &&
+				slices.Contains(transferHeaders, strings.ToLower(wire)) {
+				line := "binary: " + label(s) + " left out, its endpoint requires " + wire
+				if _, said := leftOut.LoadOrStore(line, true); !said {
+					fmt.Println(line)
+				}
+				return true
+			}
+		}
+		return false
+	})
 }
 
 var noSlot sync.Once

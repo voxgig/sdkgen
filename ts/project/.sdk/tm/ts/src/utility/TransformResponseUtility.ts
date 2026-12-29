@@ -4,12 +4,24 @@ import { Context } from '../types'
 import { eventRecord } from './ResultBodyUtility'
 
 
+const FORM_PATH = /^`([^`$.]+(?:\.[^`$.]+)*)`$/
+
+
+// The path of a transform that is one plain path: it reads a value and shapes
+// none, so its reader takes the value as it stands.
+function formPath(form: any): string | null {
+  const ref = 'string' === typeof form ? FORM_PATH.exec(form) : null
+  return null == ref ? null : ref[1]
+}
+
+
 function transformResponse(ctx: Context) {
   const spec = ctx.spec
   const result = ctx.result
   const utility = ctx.utility
   const point = ctx.point
   const isfunc = utility.struct.isfunc
+  const getpath = utility.struct.getpath
   const transform = utility.struct.transform
 
   if (spec) {
@@ -22,8 +34,10 @@ function transformResponse(ctx: Context) {
 
   try {
     const resform = point.transform.res
+    const path = formPath(resform)
     const resdata = eventRecord(ctx) ? result.body :
-      isfunc(resform) ? resform(ctx) : transform(ctx.result, resform)
+      isfunc(resform) ? resform(ctx) :
+        null == path ? transform(ctx.result, resform) : getpath(ctx.result, path)
     result.resdata = resdata
     return resdata
   }
@@ -34,5 +48,6 @@ function transformResponse(ctx: Context) {
 
 
 export {
+  formPath,
   transformResponse
 }

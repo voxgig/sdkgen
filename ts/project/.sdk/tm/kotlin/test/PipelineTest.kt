@@ -8,12 +8,25 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.UncheckedIOException
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
+import java.math.BigInteger
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.http.HttpHeaders
+import java.net.http.HttpRequest
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Year
+import java.time.ZoneId
 import java.util.Base64
+import java.util.Date
+import java.util.Optional
+import java.util.OptionalInt
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,6 +36,7 @@ import java.util.function.Supplier
 import java.util.zip.DeflaterOutputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.concurrent.thread
+import kotlin.time.Duration.Companion.seconds
 
 import com.sun.net.httpserver.HttpHandler
 import com.sun.net.httpserver.HttpServer
@@ -30,6 +44,7 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
@@ -42,12 +57,15 @@ import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Result
+import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.utility.Json
+import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.plain
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
@@ -136,8 +154,8 @@ class PipelineTest {
     val o = resolveOpts(feature)
     assertEquals("metrics,test", featureOrder(o))
     // The list is normalized to a map for merge/init; opts are preserved.
-    assertEquals(true, Struct.getpath(o.opts, listOf("feature", "metrics", "active")))
-    assertEquals(true, Struct.getpath(o.opts, listOf("feature", "test", "active")))
+    assertEquals(true, Struct.getpath(RunnerSupport.atHome(o.opts), listOf("feature", "metrics", "active")))
+    assertEquals(true, Struct.getpath(RunnerSupport.atHome(o.opts), listOf("feature", "test", "active")))
   }
 
   @Test
@@ -157,7 +175,7 @@ class PipelineTest {
       if (args.isNotEmpty() && args[0] != null) {
         made.add(args[0])
       }
-      return null
+      return made.lastOrNull()
     }
 
     override fun match(vararg args: Any?): Any? = null
@@ -349,21 +367,14 @@ class PipelineTest {
 
   // --- listed records -------------------------------------------------------
 
-  // The first entity the client makes, whatever this API names it.
-  private fun plAnEntity(client: ProjectNameSDK): Entity? {
-    for (accessor in ProjectNameSDK::class.java.methods.sortedBy { it.name }) {
-      val args = accessor.parameterTypes
-      if (Modifier.isStatic(accessor.modifiers) || 1 != args.size || Map::class.java != args[0] ||
-        !Entity::class.java.isAssignableFrom(accessor.returnType)) {
-        continue
-      }
-      val ent = accessor.invoke(client, null)
-      if (ent is Entity) {
-        return ent
-      }
-    }
-    return null
-  }
+  // The entities the client makes, whatever this API names them.
+  private fun plEntities(client: ProjectNameSDK): List<Entity> =
+    ProjectNameSDK::class.java.methods.sortedBy { it.name }.filter {
+      !Modifier.isStatic(it.modifiers) && it.parameterTypes.contentEquals(arrayOf(Map::class.java)) &&
+        Entity::class.java.isAssignableFrom(it.returnType)
+    }.mapNotNull { it.invoke(client, null) as? Entity }
+
+  private fun plAnEntity(client: ProjectNameSDK): Entity? = plEntities(client).firstOrNull()
 
   // A hook that records each name it fires, in front of the utility's own.
   private fun plRecording(utility: Utility): MutableList<String> {
@@ -385,19 +396,19 @@ class PipelineTest {
     return utility.makeResult(ctx).resdata as? List<Any?> ?: listOf()
   }
 
-  // Whether an entity holds this utility, read off the entity.
-  private fun plHolds(ent: Any, utility: Utility): Boolean {
+  // What an entity holds in a field of its own.
+  private fun plHeld(ent: Any, name: String): Any? {
     var c: Class<*>? = ent.javaClass
     while (c != null) {
       try {
-        val held = c.getDeclaredField("utility")
+        val held = c.getDeclaredField(name)
         held.isAccessible = true
-        return utility === held.get(ent)
+        return held.get(ent)
       } catch (e: NoSuchFieldException) {
         c = c.superclass
       }
     }
-    throw AssertionError(ent.javaClass.name + " holds no utility")
+    throw AssertionError(ent.javaClass.name + " holds no " + name)
   }
 
   private fun plItems(): MutableList<Any?> =
@@ -416,7 +427,7 @@ class PipelineTest {
       "PostConstructEntity, SetData and GetData fired " + counts + " times for 3 records")
     assertEquals(3, listed.size)
     for (i in listed.indices) {
-      assertTrue(plHolds(listed[i]!!, utility),
+      assertTrue(utility === plHeld(listed[i]!!, "utility"),
         "listed record " + i + " holds a utility of its own, not the client's")
       assertEquals(Struct.jsonify(plItems()[i]), Struct.jsonify((listed[i] as Entity).data()))
     }
@@ -1168,6 +1179,165 @@ class PipelineTest {
   private val stream = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
   private val events = "text/event-stream"
 
+  // --- a transform that is one path -------------------------------------------
+
+  private fun plRecord(): MutableMap<String, Any?> =
+    fhMap("id", "item0", "b", mutableListOf<Any?>(1L, fhMap("x", null)), "a", 2.5)
+
+  private fun plChange(record: Any?) {
+    val held = record as MutableMap<String, Any?>
+    held["id"] = "changed"
+    ((held["b"] as List<Any?>)[1] as MutableMap<String, Any?>)["x"] = "changed"
+  }
+
+  private val single = mapOf("load" to "GET", "create" to "POST", "update" to "PUT",
+    "patch" to "PATCH", "remove" to "DELETE")
+
+  // A client whose every operation takes the test's transform and answer. Its
+  // hooks are the test's alone, so that no feature of the project takes a part.
+  private inner class Driven(res: Any?, clean: Boolean = true, body: () -> Any? = { fhMap("items", plRecord()) }) {
+    val sent = mutableListOf<Any?>()
+    var asked: Map<String, Any?> = fhMap()
+    var ctx: Context? = null
+    var hook: (Context, String) -> Unit = { _, _ -> }
+    val client: ProjectNameSDK
+
+    init {
+      fun off() = fhMap("active", false)
+      val fetch = BiFunction<String, Map<String, Any?>, Any?> { _, fetchdef ->
+        asked = fetchdef
+        sent.add(fetchdef["body"])
+        fhMap("status", 200, "statusText", "OK", "headers", fhMap(), "json", Supplier<Any?> { body() })
+      }
+      client = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://h", "auth", off(),
+        "clean", fhMap("active", clean), "feature", fhMap("retry", off(), "cache", off()),
+        "system", fhMap("fetch", fetch))))
+      client.getRootCtx().utility!!.featureHook = { hooked, name ->
+        if ("PrePoint" == name) {
+          ctx = hooked
+          hooked.out["point"] = fhMap("method", single[hooked.op.name], "parts", listOf("a"),
+            "params", listOf<Any?>(), "args", fhMap(), "transform", fhMap("req", "`reqdata`", "res", res))
+        }
+        hook(hooked, name)
+      }
+    }
+
+    // An operation of the first entity that has it, or null.
+    fun run(op: String, arg: MutableMap<String, Any?>?, ctrl: MutableMap<String, Any?>? = null): Entity? {
+      for (ent in plEntities(client)) {
+        ctx = null
+        try {
+          call(ent, op, arg, ctrl)
+        } catch (e: RuntimeException) {
+          if (ctx != null) throw e
+        }
+        if (ctx != null) return ent
+      }
+      return null
+    }
+
+    fun call(ent: Entity, op: String, arg: MutableMap<String, Any?>?, ctrl: MutableMap<String, Any?>? = null) {
+      val all = ent as SdkEntity
+      when (op) {
+        "load" -> all.load(arg, ctrl)
+        "create" -> all.create(arg, ctrl)
+        "update" -> all.update(arg, ctrl)
+        "patch" -> all.patch(arg, ctrl)
+        else -> all.remove(arg, ctrl)
+      }
+    }
+  }
+
+  @Test
+  fun onePath_anEntityHoldsTheValueItselfAndHandsOutCopies() {
+    var ran = 0
+    for (op in single.keys) {
+      val run = Driven("`body.items`")
+      val ent = run.run(op, fhMap()) ?: continue
+      ran++
+      assertEquals(plRecord(), run.ctx!!.result!!.resdata, op)
+      assertSame((run.ctx!!.result!!.body as Map<*, *>)["items"], plHeld(ent, "data"), "$op: the record was copied")
+      plChange(ent.data())
+      assertEquals(plRecord(), ent.data(), "$op: a change to what data() gave reached the entity")
+    }
+    Assumptions.assumeTrue(0 < ran, "this SDK has no entity with a single-record operation")
+  }
+
+  @Test
+  fun onePath_anEntityTakesACopyOfAReadOnlyMap() {
+    val record: Map<String, Any?> = plRecord()
+    val ent = Driven("`body.items`") { fhMap("items", record.withDefault { null }) }.run("load", null)
+    Assumptions.assumeTrue(ent != null, "this SDK has no entity with a load")
+    assertEquals(plRecord(), ent!!.data())
+  }
+
+  @Test
+  fun onePath_oneThatLeadsNowhereGivesNothingAndAMapIsShaped() {
+    for ((res, want) in listOf<Pair<Any?, Any?>>("`body.nope`" to null, "`body.items.b.1.x`" to null,
+      "`body.items.id`" to "item0",
+      fhMap("id", "`body.items.id`", "none", "`body.nope`") to fhMap("id", "item0"))) {
+      val run = Driven(res)
+      Assumptions.assumeTrue(run.run("load", null) != null, "this SDK has no entity with a load")
+      assertEquals(want, run.ctx!!.result!!.resdata, res.toString())
+    }
+  }
+
+  @Test
+  fun onePath_aBodyIsACopyWhichAHookMayWriteInto() {
+    fun made() = fhMap("name", "n", "list", mutableListOf<Any?>(fhMap("n", 1.5)), "none", null)
+    var ran = 0
+    for (op in listOf("create", "update", "patch")) {
+      val run = Driven("`body.items`")
+      val data = made()
+      run.run(op, data) ?: continue
+      ran++
+      run.hook = { hooked, name ->
+        if ("PreRequest" == name) {
+          val body = hooked.spec!!.body as MutableMap<String, Any?>
+          body["name"] = "hook"
+          ((body["list"] as List<Any?>)[0] as MutableMap<String, Any?>)["n"] = "hook"
+        }
+      }
+      run.run(op, data)
+      assertEquals(listOf<Any?>("{\"name\":\"n\",\"list\":[{\"n\":1.5}],\"none\":null}",
+        "{\"name\":\"hook\",\"list\":[{\"n\":\"hook\"}],\"none\":null}"), run.sent, op)
+      assertEquals(made(), data, "$op: a hook changed the data of the caller")
+    }
+    Assumptions.assumeTrue(0 < ran, "this SDK has no entity with a create, an update or a patch")
+  }
+
+  @Test
+  fun onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo() {
+    for (clean in listOf(true, false)) {
+      val explain = fhMap()
+      val ent = Driven("`body.items`", clean).run("load", null, fhMap("explain", explain))
+      Assumptions.assumeTrue(ent != null, "this SDK has no entity with a load")
+      val held = explain["result"]
+      val (body, resdata) = if (held is Result) Pair(held.body, held.resdata)
+        else (held as Map<*, *>).let { Pair(it["body"], it["resdata"]) }
+      for (record in listOf((body as Map<*, *>)["items"], resdata)) {
+        assertEquals(plRecord(), record, "clean $clean")
+        plChange(record)
+      }
+      assertEquals(plRecord(), ent!!.data(), "clean $clean: a change to the record reached the entity")
+    }
+  }
+
+  // The cache then needs no reading of its own for a miss.
+  @Test
+  fun anAnswerOfTheSdksOwnTransportHoldsWhatItReadOfItsText() {
+    for ((text, want) in listOf("{\"id\":\"item0\"}" to fhMap("id", "item0"), "" to null)) {
+      val answer = served(reply(200, "application/json", text)) { base ->
+        val client = live(fhMap("feature", fhMap("cache", fhMap("active", false))))
+        val utility = client.getUtility()
+        utility.fetcher(plCtx(client, utility, null), base, fhMap("method", "GET"))
+      } as Map<*, *>
+      assertTrue(Media.TextJson.unread(answer), "the text is to be read again")
+      assertEquals(want, (answer["json"] as Supplier<*>).get())
+      assertFalse(Media.TextJson.unread(answer), "a value that was taken may have changed")
+    }
+  }
+
   private fun reply(status: Int, type: String, text: String) = HttpHandler { exchange ->
     val body = text.toByteArray()
     exchange.requestBody.readAllBytes()
@@ -1193,7 +1363,8 @@ class PipelineTest {
   }
 
   internal fun live(sdkopts: Map<String, Any?>): ProjectNameSDK =
-    ProjectNameSDK(RunnerSupport.atPath((fhMap("auth", fhMap("active", false)) + sdkopts).toMutableMap()))
+    ProjectNameSDK(RunnerSupport.atPath(
+      (fhMap("base", "http://h", "auth", fhMap("active", false)) + sdkopts).toMutableMap()))
 
   // One operation through the pipeline's own steps and the SDK's own transport.
   private fun answered(opname: String, sdkopts: Map<String, Any?>, answer: HttpHandler): Context {
@@ -1262,6 +1433,22 @@ class PipelineTest {
       assertTrue(result.ok, result.err.toString())
       assertEquals(text, result.text)
       assertEquals(record, result.resdata)
+    }
+  }
+
+  @Test
+  fun eventStream_onlyAJsonFailureOfATransportFallsBackToTheText() {
+    for ((failure, code) in listOf(IllegalArgumentException("json: unexpected d") to "",
+      UncheckedIOException(IOException("reset")) to "response_body_read",
+      SdkError("caller_refused", "refused", null) to "caller_refused")) {
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+        fhMap("status", 200, "headers", fhMap("content-type", events), "body", stream,
+          "json", Supplier<Any?> { throw failure })
+      }
+      val result = answered("create", fhMap("system", fhMap("fetch", fetch)),
+        reply(500, "text/html", "")).result!!
+      assertEquals(code, fhErrCode(result.err))
+      assertEquals(if ("" == code) fhMap("\$body", stream) else null, result.resdata)
     }
   }
 
@@ -1472,6 +1659,350 @@ class PipelineTest {
       }
       assertEquals(if (cancel) "request_aborted" else "response_body_read", fhErrCode(err))
       assertEquals(if (cancel) null else cut, err.cause)
+    }
+  }
+
+  // --- what a call passes ---------------------------------------------------
+
+  private enum class Level {
+    LOW, HIGH { override fun toString() = "high" }
+  }
+
+  private data class Home(val street: String)
+
+  private val day = Instant.parse("2026-01-02T03:04:05Z")
+
+  @Test
+  fun passed_aValueIsReadAsTheOneJsonHasForIt() {
+    val id = UUID.randomUUID()
+    val cases = listOf(day to "2026-01-02T03:04:05Z", Date.from(day) to "2026-01-02T03:04:05Z",
+      LocalDate.of(2026, 1, 2) to "2026-01-02", LocalDateTime.of(2026, 1, 2, 3, 0) to "2026-01-02T03:00:00",
+      day.atZone(ZoneId.of("Asia/Tokyo")) to "2026-01-02T12:04:05+09:00", Year.of(2026) to 2026,
+      90.seconds to "PT1M30S", id to id.toString(), Level.LOW to "LOW", Level.HIGH to "high", 'c' to "c",
+      StringBuilder("text") to "text", intArrayOf(1, 2) to listOf(1, 2), arrayOf("a") to listOf("a"),
+      setOf(day) to listOf("2026-01-02T03:04:05Z"), sequenceOf(1, 2) to listOf(1, 2), ("a" to 1) to listOf("a", 1),
+      Triple("a", 1, null) to listOf("a", 1, null), 5u to 5L, ULong.MAX_VALUE to BigInteger("18446744073709551615"),
+      Optional.of(Level.HIGH) to "high", Optional.empty<Any>() to null,
+      mapOf(Level.HIGH to OptionalInt.of(1)) to fhMap("high", 1),
+      PlEntity("e", mutableListOf(fhMap("at", day))) to fhMap("at", "2026-01-02T03:04:05Z"))
+    for ((value, wanted) in cases) {
+      assertEquals(wanted, plain(value), value.toString())
+      assertEquals(fhMap("deep", listOf(wanted, null)), plain(fhMap("deep", listOf(value, null))),
+        "within a list in a map")
+    }
+  }
+
+  @Test
+  fun passed_aValueThatNeedsNoChangeBytesAndAStreamStayTheSameObject() {
+    val bytes = byteArrayOf(1)
+    val given = fhMap("a", 1, "b", listOf(fhMap("c", 2.5)), "bytes", bytes, "stream", bytes.inputStream(), "none", null)
+    assertSame(given, plain(given))
+    val changed = plain(fhMap("bytes", bytes, "at", day)) as Map<String, Any?>
+    assertSame(bytes, changed["bytes"])
+    assertEquals("2026-01-02T03:04:05Z", changed["at"])
+  }
+
+  @Test
+  fun passed_anOperationReadsItsMatchAndItsDataSo() {
+    val client = plClient(null)
+    val ctx = client.getUtility().makeContext(fhMap("opname", "update",
+      "reqdata", fhMap("due", day), "reqmatch", fhMap("id", Level.HIGH)), client.getRootCtx())
+    assertEquals(fhMap("due", "2026-01-02T03:04:05Z"), ctx.reqdata)
+    assertEquals(fhMap("id", "high"), ctx.reqmatch)
+  }
+
+  // The body a request goes out with, or the error's code and message.
+  private fun sentBody(body: Any?, point: MutableMap<String, Any?>? = null): Any? {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.point = point ?: ctx.point
+    ctx.spec = Spec(fhMap("base", "http://h", "path", "a", "method", "POST",
+      "headers", fhMap("content-type", "application/json"), "body", body))
+    return try {
+      utility.makeFetchDef(ctx)["body"]
+    } catch (err: SdkError) {
+      err.code + " " + err.message
+    }
+  }
+
+  @Test
+  fun passed_aBodyOfThemIsWrittenAsJsonAndATextGoesAsItIs() {
+    for ((body, wanted) in listOf(
+      fhMap("at", day, "nums", doubleArrayOf(1.0, 0.5)) to """{"at":"2026-01-02T03:04:05Z","nums":[1,0.5]}""",
+      setOf(5) to "[5]", 5 to "5", false to "false", "a=1" to "a=1", StringBuilder("a=1") to "a=1")) {
+      assertEquals(wanted, sentBody(body))
+    }
+  }
+
+  @Test
+  fun passed_aBodyWithAValueJsonHasNoFormForIsRefusedAndTheErrorNamesThePlace() {
+    val loop = fhMap("n", 1)
+    loop["self"] = loop
+    for ((body, wanted) in listOf(
+      fhMap("items", listOf(fhMap("v", Home("s")))) to "the value of \"items.0.v\" has no JSON form (" + Home::class.java.typeName + ")",
+      fhMap("file", byteArrayOf(1)) to "the value of \"file\" has no JSON form (byte[])",
+      loop to "the value of \"self\" has no JSON form (a circular reference)")) {
+      val said = sentBody(body).toString()
+      assertTrue(said.startsWith("request_body_encode ") && said.contains("request body: $wanted"), said)
+    }
+  }
+
+  // Maps that each hold all of them.
+  private fun linked(): MutableMap<String, Any?> {
+    val all = List(40) { fhMap() }
+    all.forEach { it["near"] = all.toMutableList() }
+    return all[0]
+  }
+
+  @Test
+  fun passed_eachOfManyMapsThatHoldEachOtherIsReadOnce() {
+    val wanted = "the value of \"near.0\" has no JSON form (a circular reference)"
+    val start = System.nanoTime()
+    val said = sentBody(linked()).toString()
+    assertTrue(said.contains(wanted), said)
+    // The second body of each operation is one that a hook sets.
+    for ((op, set) in listOf("create", "update", "patch").flatMap { listOf(it to false, it to true) }) {
+      val driven = Driven("`body.items`")
+      driven.hook = { hooked, name -> if (set && "PreRequest" == name) hooked.spec!!.body = linked() }
+      try {
+        assertSame(null, driven.run(op, if (set) fhMap() else linked()), "$op sent it")
+      } catch (err: RuntimeException) {
+        assertEquals("request_body_encode", fhErrCode(err), op)
+        assertTrue(err.message!!.contains(wanted), "$op: ${err.message}")
+      }
+    }
+    assertTrue(System.nanoTime() - start < 5_000_000_000L)
+  }
+
+  @Test
+  fun passed_whatAHookSetsIsReadAsWhatACallPasses() {
+    val at = "2026-01-02T03:04:05Z"
+    val text = "2026-01-02T03%3A04%3A05Z"
+    for ((place, wanted) in mapOf("reqdata" to "{\"v\":\"$at\",\"w\":[1,2]}", "reqmatch" to "?v=$text&w=1&w=2",
+      "query" to "?v=$text&w=1&w=2", "params" to "/$text/1,2", "headers" to " $at 1,2",
+      "args" to " $at null w=1; w=2")) {
+      val op = if ("reqdata" == place) "create" else "load"
+      val stage = if (place in listOf("query", "params")) "PreRequest" else "PreSpec"
+      val held = fhMap("v", Instant.parse(at), "w", intArrayOf(1, 2))
+      val driven = Driven("`body.items`")
+      driven.hook = { hooked, name ->
+        if (stage == name) {
+          when (place) {
+            "reqdata" -> hooked.reqdata = held.toMutableMap()
+            "reqmatch" -> hooked.reqmatch = held.toMutableMap()
+            "headers" -> hooked.ctrl.headers = held.toMutableMap()
+            "args" -> {
+              hooked.point!!["args"] = fhMap("header", listOf(fhMap("name", "v")), "cookie", listOf(fhMap("name", "w")))
+              hooked.reqmatch = held.toMutableMap()
+            }
+            "query" -> hooked.spec!!.query = held.toMutableMap()
+            else -> {
+              hooked.spec!!.params = held.toMutableMap()
+              hooked.spec!!.path += "/{v}/{w}"
+            }
+          }
+        }
+      }
+      if (null == driven.run(op, fhMap())) continue
+      val headers = driven.asked["headers"] as Map<*, *>
+      val sent = "${driven.asked["url"]} ${driven.asked["body"]} ${headers["v"]} ${headers["w"]} ${headers["cookie"]}"
+      assertTrue(sent.contains(wanted), "$place: $sent")
+
+      held["v"] = linked()
+      val start = System.nanoTime()
+      try {
+        driven.run(op, fhMap(), fhMap("explain", fhMap("on", true)))
+        assertEquals("load", op)
+      } catch (err: RuntimeException) {
+        assertTrue(err.message!!.contains("\"v.near.0\" has no JSON form (a circular reference)"), "$place: ${err.message}")
+      }
+      assertTrue(System.nanoTime() - start < 5_000_000_000L, place)
+    }
+  }
+
+  @Test
+  fun passed_aWholeBodyJsonHasNoFormForIsTheTransportsToSend() {
+    val body = HttpRequest.BodyPublishers.ofString("a=1")
+    assertSame(body, sentBody(body))
+    val declared = sentBody(body, fhMap("body", fhMap("kind", "json"))).toString()
+    assertTrue(declared.startsWith("request_body_encode "), declared)
+    val res = live(fhMap("base", "http://127.0.0.1:1")).direct(fhMap("path", "a", "method", "POST", "body", body))
+    assertEquals("request_body_encode", fhErrCode(res["err"] as RuntimeException))
+  }
+
+  // What a direct call sends, its method, URL and one header, or the error's code.
+  private fun asked(args: MutableMap<String, Any?>, sdkopts: Map<String, Any?> = fhMap()): Any? {
+    val out = mutableListOf<Any?>()
+    val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { url, fetchdef ->
+      out.addAll(listOf(fetchdef["method"], url, Struct.getprop(fetchdef["headers"], "x-a", null)))
+      fhResponse(200, fhMap(), null)
+    }
+    val res = live(fhMap("system", fhMap("fetch", fetch),
+      "feature", fhMap("cache", fhMap("active", false))) + sdkopts).direct(args)
+    return if (res["err"] == null) out else fhErrCode(res["err"] as RuntimeException)
+  }
+
+  @Test
+  fun passed_aDirectCallTakesItsArgumentsInAnyFormThatHoldsNames() {
+    val wanted = asked(fhMap("path", "x/{id}", "method", "POST", "headers", fhMap("x-a", "one"),
+      "query", fhMap("q", listOf(1, 2)), "params", fhMap("id", 7))) as List<Any?>
+    assertTrue(wanted[1].toString().endsWith("x/7?q=1&q=2") && "one" == wanted[2], wanted.toString())
+    for ((headers, query, params) in listOf(
+      Triple(HttpHeaders.of(mapOf("x-a" to listOf("one"))) { _, _ -> true }, listOf("q" to 1, "q" to 2), listOf("id" to 7)),
+      Triple(arrayOf("x-a" to "one"), "q=1&q=2", mapOf("id" to 7L)),
+      Triple(java.util.Map.of("x-a", "one"), "?q=1&q=2", fhMap("id", "7")))) {
+      val args = fhMap("path", "x/{id}", "method", "POST", "query", query, "params", params)
+      assertEquals(wanted, asked((args + ("headers" to headers)).toMutableMap()))
+      assertEquals(wanted, asked((args + ("ctrl" to fhMap("headers", headers))).toMutableMap()))
+    }
+    val once = listOf("q" to 1, "q" to 2).iterator().asSequence()
+    assertEquals("x?q=1&q=2", (asked(fhMap("path", "x", "query", once)) as List<Any?>)[1].toString().substringAfterLast("/"))
+  }
+
+  @Test
+  fun passed_aQueryGivenAsTextFollowsTheOneInThePath() {
+    val url = (asked(fhMap("path", "x?z=0#end", "query", "q=1")) as List<Any?>)[1].toString()
+    assertEquals("?z=0&q=1#end", "?" + url.substringAfter("?"))
+  }
+
+  @Test
+  fun passed_aDirectCallReadsANullArgumentAsOneNotGiven() {
+    val given = asked(fhMap("path", null, "method", null, "headers", null, "query", null, "params", null, "body", null))
+    assertEquals(asked(fhMap()), given)
+  }
+
+  @Test
+  fun passed_aNullInAListOrAMapOfTheQueryGoesOutEmptyAndANullAloneIsNotSent() {
+    val query = fhMap("m", fhMap("a", 1, "b", null), "q", listOf("a", null, "b"), "z", null)
+    val url = (asked(fhMap("path", "x", "query", query)) as List<Any?>)[1].toString()
+    assertTrue(url.endsWith("x?a=1&b=&q=a&q=&q=b"), url)
+  }
+
+  @Test
+  fun passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+    for ((id, wanted) in listOf(listOf("a", "b c") to "a,b%20c", intArrayOf(1, 2) to "1,2",
+      fhMap("r", 1, "g", true, "n", null) to "g,true,r,1", "a,b" to "a%2Cb")) {
+      val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", id))).toString()
+      assertTrue(sent.contains("x/$wanted"), sent)
+    }
+    assertEquals("url_param_missing", asked(fhMap("path", "x/{id}", "params", fhMap("id", listOf<Any?>()))))
+  }
+
+  @Test
+  fun passed_aHeaderGoesOutAsTextWhateverTheCallGives() {
+    for ((value, wanted) in listOf(5 to "5", 2.5 to "2.5", false to "false", listOf("a", 1) to "a,1",
+      fhMap("a", 1) to "a,1", day to "2026-01-02T03:04:05Z")) {
+      assertEquals(wanted, (asked(fhMap("path", "x", "headers", fhMap("x-a", value))) as List<Any?>)[2])
+    }
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.ctrl.headers = fhMap("Cookie", listOf("a=1", "b=2"))
+    ctx.reqmatch = fhMap("tags", listOf("a", "b"))
+    ctx.point = fhMap("args", fhMap("header", listOf(fhMap("name", "tags", "orig", "X-Tags", "kind", "header"))))
+    val headers = client.getUtility().prepareHeaders(ctx)
+    assertEquals(listOf("a=1; b=2", "a,b"), listOf(headers["Cookie"], headers["x-tags"]))
+  }
+
+  // Ids of a program's own types, of which JSON has a form for the first.
+  @JvmRecord
+  data class Id(val value: String) {
+    override fun toString() = value
+  }
+
+  private class Key(val value: String) {
+    override fun toString() = value
+  }
+
+  @Test
+  fun passed_aValueWithATextOfItsOwnIsThatTextInAUrlAndAHeaderButNotInABody() {
+    for (id in listOf(Id("a 1"), Key("a 1"))) {
+      val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", id), "query", fhMap("q", id),
+        "headers", fhMap("x-a", id))) as List<Any?>
+      assertTrue(sent[1].toString().endsWith("x/a%201?q=a%201"), sent.toString())
+      assertEquals("a 1", sent[2])
+    }
+    assertEquals("""{"v":{"value":"a 1"}}""", sentBody(fhMap("v", Id("a 1"))))
+    assertTrue(sentBody(fhMap("v", Key("a 1"))).toString().contains("the value of \"v\" has no JSON form"))
+  }
+
+  @Test
+  fun passed_anOperationPutsThatTextInItsPathAndWhatARecordHoldsInItsBody() {
+    for (op in single.keys) {
+      val driven = Driven("`body.items`")
+      driven.hook = { hooked, name ->
+        if ("PrePoint" == name) {
+          (hooked.out["point"] as MutableMap<String, Any?>).putAll(fhMap("parts", listOf("a", "{id}"),
+            "args", fhMap("params", listOf(fhMap("name", "id", "orig", "id", "reqd", true)))))
+        }
+      }
+      val ent = driven.run(op, fhMap("id", Id("r1"), "n", Id("n1"))) ?: continue
+      val writes = op in listOf("create", "update", "patch")
+      assertEquals("http://h/a/r1" + (if (writes) "" else "?n=n1"), driven.asked["url"], op)
+      assertEquals(if (writes) """{"id":{"value":"r1"},"n":{"value":"n1"}}""" else null, driven.asked["body"], op)
+      for (id in listOf(Id("r2"), Key("r3"))) {
+        ent.match(fhMap("id", id))
+        driven.call(ent, op, fhMap())
+        assertEquals("http://h/a/$id", driven.asked["url"], "$op with the entity's own match")
+      }
+    }
+  }
+
+  @Test
+  fun passed_testModeFindsTheRecordSuchAnIdNames() {
+    val plain = ProjectNameSDK.testSDK(null, null)
+    val name = plEntities(plain).map { it.name }.firstOrNull { name ->
+      val points = Struct.getpath(plain.getRootCtx().config, listOf("entity", name, "op", "load", "points"))
+      val point = Struct.getelem(points, 0, null)
+      val args = Struct.getprop(point, "args", null)
+      1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
+        "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null) &&
+        true != Struct.getpath(point, "response.binary")
+    }
+    Assumptions.assumeTrue(name != null, "this SDK has no record loaded by its id alone")
+    val client = ProjectNameSDK.testSDK(
+      fhMap("entity", fhMap(name!!, fhMap("r1", fhMap("id", "r1"), "r2", fhMap("id", "r2")))), null)
+    val held = plEntities(client).first { name == it.name } as SdkEntity
+    for (id in listOf(Id("r2"), Key("r2"))) {
+      val found = (held.load(fhMap("id", id), null) as Entity).data() as Map<String, Any?>
+      assertEquals("r2", found["id"])
+    }
+  }
+
+  // A double holds 2^53 and the number after it as one.
+  @Test
+  fun passed_aLargeWholeNumberGoesOutAsItself() {
+    for ((value, wanted) in listOf(9007199254740993L to "9007199254740993", -9007199254740993L to "-9007199254740993",
+      BigInteger("18446744073709551615") to "18446744073709551615", ULong.MAX_VALUE to "18446744073709551615",
+      1e19 to "10000000000000000000")) {
+      val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", value),
+        "query", fhMap("q", listOf(value, 1)), "headers", fhMap("x-a", value))) as List<Any?>
+      assertTrue(sent[1].toString().endsWith("x/$wanted?q=$wanted&q=1"), sent.toString())
+      assertEquals(wanted, sent[2])
+      val client = plClient(null)
+      val ctx = plCtx(client, client.getUtility(), null)
+      ctx.reqmatch = fhMap("sid", plain(value))
+      ctx.point = fhMap("args", fhMap("cookie", listOf(fhMap("name", "sid", "orig", "sid", "kind", "cookie"))))
+      assertTrue("sid=$wanted" in client.getUtility().prepareHeaders(ctx).values, wanted)
+    }
+  }
+
+  @Test
+  fun passed_aDirectCallRefusesAnArgumentThatHoldsNoNames() {
+    for ((name, value) in listOf("headers" to "X-A: 1", "query" to 5, "params" to listOf("id"))) {
+      assertEquals("request_args_invalid", asked(fhMap("path", "x", name, value)), name)
+    }
+  }
+
+  @Test
+  fun passed_theHeadersAndParamsOptionsTakeTheSameForms() {
+    Assumptions.assumeTrue(listOf("headers", "params").all { Option.OPTION[it]!!.active },
+      "this SDK settles one of the options itself")
+    val wanted = asked(fhMap("path", "x/{id}"), fhMap("headers", fhMap("x-a", "one"), "params", fhMap("id", 7))) as List<Any?>
+    assertTrue(wanted[1].toString().endsWith("x/7") && "one" == wanted[2], wanted.toString())
+    for ((headers, params) in listOf(arrayOf("x-a" to "one") to mapOf("id" to 7),
+      HttpHeaders.of(mapOf("x-a" to listOf("one"))) { _, _ -> true } to listOf("id" to 7))) {
+      assertEquals(wanted, asked(fhMap("path", "x/{id}"), fhMap("headers", headers, "params", params)))
     }
   }
 }

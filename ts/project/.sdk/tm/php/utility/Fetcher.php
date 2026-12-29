@@ -311,6 +311,14 @@ class ProjectNameFetcher
         if (null !== $refused) {
             return [null, $refused];
         }
+        $body = $fetchdef['body'] ?? null;
+        if (!is_resource($body) && !($body instanceof ProjectNameBodyReader)) {
+            $body = ProjectNamePlain::sentBody($body);
+            if ($body instanceof \InvalidArgumentException) {
+                return [null, new ProjectNameError('request_body_encode', $body->getMessage())];
+            }
+            $fetchdef['body'] = $body;
+        }
         $most = null === $ctx ? null :
             fn (int $status, array $headers): ?int => ProjectNameResultBody::textBound($ctx, $status, $headers);
         $own = fn (string $url, array $def): array =>
@@ -614,11 +622,11 @@ class ProjectNameFetcher
         $header_lines = [];
         $has_ua = false;
         foreach ($headers as $k => $v) {
-            if (is_string($v)) {
-                if (strcasecmp($k, 'user-agent') === 0) {
+            if (null !== $v) {
+                if (strcasecmp((string)$k, 'user-agent') === 0) {
                     $has_ua = true;
                 }
-                $header_lines[] = "{$k}: {$v}";
+                $header_lines[] = $k . ': ' . ProjectNamePlain::headerText($k, $v);
             }
         }
         if (!$has_ua) {
@@ -748,7 +756,7 @@ class ProjectNameFetcher
                 'status' => $status,
                 'statusText' => $status_text,
                 'headers' => $resp_headers,
-                'json' => function () use ($json_body) { return $json_body; },
+                'json' => ProjectNameMedia::textJson($cut ? null : $response_body, $json_body),
                 'body' => $response_body,
                 'unreadable' => $unreadable,
             ],
@@ -985,7 +993,7 @@ class ProjectNameFetcher
                 'status' => $status,
                 'statusText' => $status_text,
                 'headers' => $resp_kv,
-                'json' => function () use ($json_body) { return $json_body; },
+                'json' => ProjectNameMedia::textJson($cut ? null : $response_body, $json_body),
                 'body' => $response_body,
                 'unreadable' => $unreadable,
             ],
@@ -1074,7 +1082,7 @@ class ProjectNameFetcher
                 'status' => $status,
                 'statusText' => $stream->statusText,
                 'headers' => $headers,
-                'json' => fn () => $decoded,
+                'json' => ProjectNameMedia::textJson($whole, $decoded),
                 'body' => $whole,
                 'unreadable' => $unreadable && 200 <= $status && $status <= 299,
             ], null];
@@ -1174,7 +1182,7 @@ class ProjectNameFetcher
     public static function sentHeaders(array $headers): array
     {
         foreach ($headers as $k => $v) {
-            if (is_string($v) && strcasecmp((string)$k, 'user-agent') === 0) {
+            if (null !== $v && strcasecmp((string)$k, 'user-agent') === 0) {
                 return $headers;
             }
         }

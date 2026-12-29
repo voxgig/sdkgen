@@ -19,9 +19,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"GOMODULE/core"
@@ -527,6 +529,13 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		bodyReader = bytes.NewReader(body)
 	case io.Reader:
 		bodyReader = body
+	case nil:
+	default:
+		text, err := core.BodyText(body, true)
+		if err != nil {
+			return nil, core.NewProjectNameError("request_body_encode", err.Error(), ctx)
+		}
+		bodyReader = strings.NewReader(text)
 	}
 
 	signal, _ := fetchdef["signal"].(context.Context)
@@ -559,11 +568,11 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	hasUA := false
 	if headers, ok := fetchdef["headers"].(map[string]any); ok {
 		for k, v := range headers {
-			if sv, ok := v.(string); ok {
+			if nil != v {
 				if strings.EqualFold(k, "user-agent") {
 					hasUA = true
 				}
-				req.Header.Set(k, sv)
+				req.Header.Set(k, core.HeaderText(k, v))
 			}
 		}
 	}
@@ -665,14 +674,44 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		unreadable = json.Unmarshal(text, &jsonBody) != nil
 	}
 
-	return map[string]any{
+	answer := map[string]any{
 		"status":     resp.StatusCode,
 		"statusText": statusText,
 		"headers":    headers,
-		"json":       (func() any)(func() any { return jsonBody }),
-		"body":       string(bodyBytes),
 		"unreadable": unreadable,
-	}, nil
+	}
+	SetText(answer, string(bodyBytes), jsonBody)
+	return answer, nil
+}
+
+// A textRead is the value of a text its transport has parsed already. It is
+// unread until the value is taken, which its taker may write into.
+type textRead struct {
+	text  string
+	value any
+	taken atomic.Bool
+}
+
+func (r *textRead) json() any {
+	r.taken.Store(true)
+	return r.value
+}
+
+const textReadKey = "read$"
+
+// SetText gives an answer its body's text, and a json with the value read of it.
+func SetText(answer map[string]any, text string, value any) {
+	read := &textRead{text: text, value: value}
+	answer["body"], answer["json"], answer[textReadKey] = text, read.json, read
+}
+
+// UnreadText tells whether to read an answer's text would give what its json
+// gives: both are as SetText set them, and no one has taken the value.
+func UnreadText(answer map[string]any) bool {
+	read, _ := answer[textReadKey].(*textRead)
+	given, _ := answer["json"].(func() any)
+	return nil != read && nil != given && !read.taken.Load() && read.text == answer["body"] &&
+		reflect.ValueOf(read.json).Pointer() == reflect.ValueOf(given).Pointer()
 }
 
 // A body net/http left encoded: it decodes gzip only when it asked for gzip

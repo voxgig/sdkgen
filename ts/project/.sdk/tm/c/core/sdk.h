@@ -3,16 +3,17 @@
 // types, but flat C with explicit heap structs + function-pointer vtables.
 //
 // MEMORY MODEL (read this before editing any *.c):
-//   The SDK data model is the vendored voxgig struct `voxgig_value*` (see
-//   utility/struct/voxgig_struct.h). Pipeline code uses a RETAIN-HEAVY,
-//   NEVER-FREE discipline: values are never voxgig_release()d in pipeline
-//   code. This is safe (no use-after-free / double-free) and leaks are
-//   acceptable for the short-lived SDK + test binaries.
-//     * rust `value.clone()` (shallow Rc share)  -> voxgig_retain / share ptr
-//     * rust `vs::clone(&value)` (deep clone)     -> voxgig_clone
-//   Reads go through voxgig_getprop (Group A: null == absent) which returns
-//   an owned (unreleased) ref. Writes go through voxgig_setprop (borrows +
-//   retains its val). Both are wrapped by the helpers below.
+//   The SDK data model is the vendored voxgig struct `voxgig_value*`, counted
+//   by reference (see utility/struct/voxgig_struct.h). What a function
+//   answers its caller owns: one reference, given back with voxgig_release;
+//   pn_error_free, entity_free, entity_list_free and projectname_sdk_free
+//   give back the rest. What a function takes stays the caller's.
+//   What a call makes for itself ends with the call. So a callback (a
+//   transport, a hook, a function value) that keeps a value it was given, or
+//   one it answers with, takes a reference of its own with voxgig_retain. One
+//   that leaves its call by longjmp leaves behind what the call made.
+//   The SDK's own sources release nothing by hand: core/scope.h.
+//   Reads treat null as absent, as voxgig_getprop does.
 //
 // ERROR MODEL:
 //   Fallible functions return a voxgig_value* (or a struct pointer) and take
@@ -32,6 +33,9 @@
 #endif
 
 #include "voxgig_struct.h"
+#ifndef PROJECTNAME_SCOPE_H
+#include "noted.h"
+#endif
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -67,9 +71,11 @@ typedef struct PNError {
   struct PNError* cause; // the failure this error reports, else NULL
   // A failed save()'s token, where it kept its partial: owned by the error.
   BinaryResumeToken* resume;
+  size_t shared; // references beside the first
 } PNError;
 
 PNError* pn_error_new(const char* code, const char* msg);
+void pn_error_free(PNError* e);
 bool pn_error_not_found(const PNError* e);
 // The error as a record and as its default print: the message and the
 // cleaned snapshots, nothing the pipeline holds live. Malloc'd string.
@@ -77,8 +83,8 @@ voxgig_value* pn_error_to_value(PNError* e);
 char* pn_error_str(PNError* e);
 
 // ===========================================================================
-// Value helpers (mirrors core/helpers.rs). All return owned (unreleased)
-// refs unless noted. Never release the results in pipeline code.
+// Value helpers (mirrors core/helpers.rs). What one answers is the caller's
+// to release, unless noted.
 // ===========================================================================
 
 // Constructors.
@@ -106,13 +112,14 @@ voxgig_value* getpath3(voxgig_value* store, const char* a, const char* b, const 
 // Property write (no-op when val is not a node). Borrows newval.
 void setp(voxgig_value* val, const char* key, voxgig_value* newval);
 
-// Typed reads. get_str returns a borrowed const char* or NULL; get_bool/get_i64
-// return via out-params (return true when present & of the right type).
+// Typed reads. get_str returns a const char* or NULL, borrowed from the map:
+// copy one that is read after the map is released. get_bool/get_i64 return via
+// out-params (return true when present & of the right type).
 const char* get_str(voxgig_value* m, const char* key);
 bool get_bool(voxgig_value* m, const char* key, bool* out);
 bool get_i64(voxgig_value* m, const char* key, int64_t* out);
 
-// to_map: the value if a map, else Noval. to_int: numeric or -1.
+// to_map: the value if a map, else Noval, borrowed. to_int: numeric or -1.
 voxgig_value* to_map(voxgig_value* v);
 int64_t to_int(voxgig_value* v);
 
@@ -145,6 +152,10 @@ typedef voxgig_value* (*v_simple_fn)(void* ud, voxgig_value* arg);
 voxgig_value* vfn(v_simple_fn fn, void* ud);
 // A json thunk returning a fixed (retained) value.
 voxgig_value* json_thunk(voxgig_value* data);
+// The json of an answer whose transport read this value of its text, a body.
+voxgig_value* text_thunk(voxgig_value* text, voxgig_value* data);
+// Whether to read an answer's text would give what its json gives.
+bool text_unread(voxgig_value* answer);
 
 PNError* unsupported_op(const char* opname, const char* entityname);
 
@@ -448,6 +459,8 @@ typedef struct BinaryApi {
   BinarySessionToken* (*session_token)(void* feature, Entity* entity, PNError** err);
   Entity* (*session_resume)(void* feature, Entity* entity, const BinarySessionToken* token,
                             PNError** err);
+  // An entity is about to be freed, with what is kept of it here.
+  void (*forget)(void* feature, Entity* entity);
 } BinaryApi;
 
 // The transfer record: the handle's call, as the operation's own pipeline
@@ -768,7 +781,7 @@ PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* 
 
 // The SDK's own HTTP/1.1 client (utility/http.c), which fetcher_util calls
 // when no system.fetch is supplied: a transport-shaped response map, or
-// NULL with a fetch_transport error.
+// NULL with a coded error.
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err);
 
 // ===========================================================================
@@ -839,7 +852,14 @@ typedef struct EntityVT {
   // feature keeps its record of this instance.
   const BinarySessionDef* session;
   BinarySessionState** (*session_state)(Entity*);
+  void (*end)(Entity*); // entity_free
 } EntityVT;
+
+// An entity is its maker's to free, and one an operation resolves to is the
+// entity the operation was called on. Each keeps its client, so either may go
+// first. Neither is freed while a call of it runs.
+void entity_free(Entity* e);
+void entity_list_free(Entity** list);
 
 // The vtable calls, NULL-safe for an entity whose vtable predates them.
 Entity* entity_create_with(Entity* e, voxgig_value* data, const BinaryField* sources, size_t n,
@@ -851,12 +871,13 @@ Entity* entity_patch_with(Entity* e, voxgig_value* data, const BinaryField* sour
 
 struct Entity {
   const EntityVT* vt;
+  size_t readers; // BinaryReadStreams not yet freed, each of which keeps it
   // subtype-specific state follows.
 };
 
 // ===========================================================================
-// Context (mirrors core/context.rs). Plain heap struct — single threaded,
-// never-free; fields are mutated in place.
+// Context (mirrors core/context.rs). Plain heap struct — single threaded;
+// fields are mutated in place. A call's ends with the call.
 // ===========================================================================
 
 // Construction spec (rust CtxSpec). Unset fields are NULL / empty string.
@@ -951,7 +972,8 @@ Utility* context_util(Context* ctx);
 voxgig_value* context_to_value(Context* ctx);
 char* context_str(Context* ctx);
 
-// ctx.out helpers.
+// ctx.out helpers. A value or an error that a hook sets is its answer, which
+// the call takes over.
 void ctx_out_set_point_val(Context* ctx, voxgig_value* v);
 void ctx_out_set_point_err(Context* ctx, PNError* e);
 void ctx_out_set_spec_err(Context* ctx, PNError* e);
@@ -978,6 +1000,10 @@ struct ProjectNameSDK {
   // A signing feature's signer, which the base transport asks to sign each
   // redirect hop it follows itself; NULL where none is installed.
   Fetcher* signer;
+  // What the client made, freed with the last that holds it: the program,
+  // until projectname_sdk_free, and each entity.
+  struct v_scope* memory;
+  size_t holders;
 };
 
 // Feature-list mutation (used by feature_add).
@@ -991,6 +1017,7 @@ Context* sdk_get_root_ctx(ProjectNameSDK* sdk);
 
 // Constructors / prepare / direct are in the generated client.c:
 ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err);
+void projectname_sdk_free(ProjectNameSDK* sdk);
 ProjectNameSDK* test_sdk(voxgig_value* testopts, voxgig_value* sdkopts);
 voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err);
 voxgig_value* sdk_direct(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err);
@@ -1076,7 +1103,7 @@ typedef struct OptionDerived {
 const OptionEntry* option_entry(const char* id);
 // The path a caller sets an option at, by its id.
 const char* option_path(const char* id);
-// Each read returns an owned ref, Noval where the option is unset.
+// Each read answers Noval where the option is unset.
 voxgig_value* option_value(Context* ctx, const OptionEntry* entry);
 voxgig_value* config_option(Context* ctx, const OptionEntry* entry);
 voxgig_value* option_at(Context* ctx, const char* path);
@@ -1208,6 +1235,7 @@ voxgig_value* param_util(Context* ctx, const ParamDef* paramdef);
 voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key);
 const char* param_alias(voxgig_value* point, const char* key); // NULL when none
 voxgig_value* param_default(Context* ctx, const char* name, const char* orig); // orig may be NULL
+voxgig_value* direct_args(Context* ctx, voxgig_value* passed, PNError** err);
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params);
 voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val, held]
 bool through_handle(Context* ctx); // whether an entity's binary handle makes the call
@@ -1216,6 +1244,10 @@ Spec* prepare_auth_util(Context* ctx, PNError** err);
 voxgig_value* prepare_body_util(Context* ctx, PNError** err);
 char* header_lower(const char* name); // malloc'd
 void drop_header(voxgig_value* headers, const char* name);
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+voxgig_strvec simple_items(voxgig_value* val);
+char* header_text(const char* name, voxgig_value* val); // malloc'd
 voxgig_value* map_copied(voxgig_value* val);
 voxgig_value* direct_ctrl(voxgig_value* fetchargs);
 // Names, each after the place it is sent in, as header:x-key; the caller
@@ -1246,7 +1278,7 @@ voxgig_value* media_raw_body(voxgig_value* reqdata);
 // A server's event stream: text, and no record. A 204 or a 304 has no body.
 bool media_is_event_stream(int64_t status, voxgig_value* headers);
 voxgig_value* prepare_headers_util(Context* ctx);
-const char* prepare_method_util(Context* ctx); // until this thread's next call
+const char* prepare_method_util(Context* ctx); // lives as long as the call
 voxgig_value* prepare_params_util(Context* ctx);
 char* prepare_path_util(Context* ctx); // malloc'd
 voxgig_value* prepare_query_util(Context* ctx);
@@ -1319,6 +1351,7 @@ SdkResult* result_headers_util(Context* ctx);
 voxgig_value* transform_request_util(Context* ctx);
 voxgig_value* canonical_request(voxgig_value* point, voxgig_value* data);
 voxgig_value* transform_response_util(Context* ctx);
+voxgig_value* form_path(voxgig_value* form);
 
 // A file transfer, wherever the transport sees one (utility/transfer.c).
 // The view borrows what it names: the fetch definition's transfer, else the

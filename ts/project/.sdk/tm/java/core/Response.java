@@ -102,7 +102,7 @@ public class Response {
 
   // Java has no JSON parser of its own: each library names its failure for
   // JSON, in the class or, as this SDK's, in the message.
-  private static boolean isJsonFailure(Throwable err) {
+  public static boolean isJsonFailure(Throwable err) {
     for (Throwable e = err; e != null && !(e instanceof SdkError); e = e.getCause()) {
       String name = e.getClass().getName().toLowerCase(Locale.ROOT);
       if (name.contains("json") || name.contains("jackson")

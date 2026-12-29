@@ -126,6 +126,7 @@ JSDoc
 PHPDoc
 Makefile
 URL's
+enum
 enums
 dirs
 utils

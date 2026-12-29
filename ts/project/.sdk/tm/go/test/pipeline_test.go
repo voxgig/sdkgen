@@ -1,6 +1,5 @@
 package sdktest
 
-
 import (
 	"bytes"
 	"compress/gzip"
@@ -46,8 +45,8 @@ func plCtx(client *sdk.ProjectNameSDK, utility *sdk.Utility, ctrl map[string]any
 // plEntity is a minimal fake entity for the list-wrap test.
 type plEntity struct {
 	deleted bool
-	name string
-	made *[]any
+	name    string
+	made    *[]any
 }
 
 func (e *plEntity) GetName() string  { return e.name }
@@ -62,7 +61,7 @@ func (e *plEntity) Match(args ...any) any { return nil }
 
 // Every operation resolves to the entity; `remove` marks it. The fake has
 // to satisfy the same interface the real entities do.
-func (e *plEntity) MarkDeleted() { e.deleted = true }
+func (e *plEntity) MarkDeleted()  { e.deleted = true }
 func (e *plEntity) Deleted() bool { return e.deleted }
 
 // A stream that reads from its body, and closes it as it closes.
@@ -216,9 +215,9 @@ func TestPipelineMakeResult(t *testing.T) {
 	})
 }
 
-// The first entity the client makes, whatever this API names it.
-func plAnEntity(t *testing.T, client *sdk.ProjectNameSDK) sdk.Entity {
-	t.Helper()
+// The entities the client makes, whatever this API names them.
+func plEntities(client *sdk.ProjectNameSDK) []sdk.Entity {
+	out := []sdk.Entity{}
 	argType := reflect.TypeOf(map[string]any{})
 	entType := reflect.TypeOf((*sdk.Entity)(nil)).Elem()
 	accessors := reflect.ValueOf(client)
@@ -229,11 +228,19 @@ func plAnEntity(t *testing.T, client *sdk.ProjectNameSDK) sdk.Entity {
 			continue
 		}
 		if ent, ok := acc.Call([]reflect.Value{reflect.Zero(argType)})[0].Interface().(sdk.Entity); ok && nil != ent {
-			return ent
+			out = append(out, ent)
 		}
 	}
-	t.Skip("this SDK has no entity")
-	return nil
+	return out
+}
+
+func plAnEntity(t *testing.T, client *sdk.ProjectNameSDK) sdk.Entity {
+	t.Helper()
+	all := plEntities(client)
+	if 0 == len(all) {
+		t.Skip("this SDK has no entity")
+	}
+	return all[0]
 }
 
 // A hook that records each name it fires, in front of the utility's own.
@@ -548,7 +555,7 @@ func plAnswered(t *testing.T, opname string, sdkopts map[string]any, answer http
 	t.Helper()
 	server := httptest.NewServer(answer)
 	defer server.Close()
-	client := newClient(atPath(sdkopts))
+	client := newClient(atPath(merged(map[string]any{"base": server.URL}, sdkopts)))
 	utility := client.GetUtility()
 	ctx := plCtx(client, utility, nil)
 	ctx.Op = sdk.NewOperation(map[string]any{"name": opname})
@@ -1764,6 +1771,154 @@ func TestPipelineFilePointErrorPastAByteOrderMark(t *testing.T) {
 	if want := any(map[string]any{"id": "e1"}); !reflect.DeepEqual(want, ctx.Result.Body) {
 		t.Errorf("expected %v, got %v", want, ctx.Result.Body)
 	}
+}
+
+func plRecord() map[string]any {
+	return map[string]any{"id": "item0", "b": []any{1.0, map[string]any{"x": nil}}, "a": 2.5}
+}
+
+var plSingle = map[string]string{
+	"load": "GET", "create": "POST", "update": "PUT", "patch": "PATCH", "remove": "DELETE"}
+
+// plDriven is a client whose every operation takes the test's transform and
+// answer. Its hooks are the test's alone, so that no feature of the project
+// takes a part.
+type plDriven struct {
+	client *sdk.ProjectNameSDK
+	sent   []any
+	asked  map[string]any
+	ctx    *sdk.Context
+	hook   func(ctx *sdk.Context, name string)
+}
+
+func plDrive(res any, clean bool) *plDriven {
+	d, off := &plDriven{}, func() map[string]any { return map[string]any{"active": false} }
+	d.client = newClient(atPath(map[string]any{
+		"base": "http://h", "auth": off(), "clean": map[string]any{"active": clean},
+		"feature": map[string]any{"retry": off(), "cache": off()},
+		"system": map[string]any{"fetch": func(_ string, fetchdef map[string]any) (map[string]any, error) {
+			d.sent, d.asked = append(d.sent, fetchdef["body"]), fetchdef
+			return map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
+				"json": func() any { return map[string]any{"items": plRecord()} }}, nil
+		}}}))
+	d.client.GetRootCtx().Utility.FeatureHook = func(ctx *sdk.Context, name string) {
+		if "PrePoint" == name {
+			d.ctx = ctx
+			ctx.Out["point"] = map[string]any{"method": plSingle[ctx.Op.Name], "parts": []any{"a"},
+				"params": []any{}, "args": map[string]any{}, "transform": map[string]any{"req": "`reqdata`", "res": res}}
+		}
+		if nil != d.hook {
+			d.hook(ctx, name)
+		}
+	}
+	return d
+}
+
+// run drives an operation of the first entity that has it.
+func (d *plDriven) run(t *testing.T, op string, arg map[string]any, ctrl map[string]any) sdk.Entity {
+	t.Helper()
+	for _, ent := range plEntities(d.client) {
+		base, is := ent.(sdk.ProjectNameEntityBase)
+		if !is {
+			continue
+		}
+		d.ctx = nil
+		ops := map[string]func(map[string]any, map[string]any) (any, error){"load": base.Load,
+			"create": base.Create, "update": base.Update, "patch": base.Patch, "remove": base.Remove}
+		if _, err := ops[op](arg, ctrl); nil != d.ctx {
+			if nil != err {
+				t.Fatal(err)
+			}
+			return ent
+		}
+	}
+	t.Skip("this SDK has no entity with a " + op)
+	return nil
+}
+
+func TestPipelineTransformThatIsOnePath(t *testing.T) {
+	change := func(record any) {
+		held := record.(map[string]any)
+		held["id"], held["b"].([]any)[1].(map[string]any)["x"] = "changed", "changed"
+	}
+
+	for op := range plSingle {
+		t.Run("an-entity-holds-the-value-itself-and-hands-out-copies-"+op, func(t *testing.T) {
+			d := plDrive("`body.items`", true)
+			ent := d.run(t, op, map[string]any{}, nil)
+			if !reflect.DeepEqual(any(plRecord()), d.ctx.Result.Resdata) {
+				t.Fatalf("the operation gave %v", d.ctx.Result.Resdata)
+			}
+			held := reflect.ValueOf(ent).Elem().FieldByName("data").Elem()
+			if held.Pointer() != reflect.ValueOf(d.ctx.Result.Body.(map[string]any)["items"]).Pointer() {
+				t.Error("the record was copied")
+			}
+			change(ent.Data())
+			if !reflect.DeepEqual(any(plRecord()), ent.Data()) {
+				t.Errorf("a change to what Data gave reached the entity: %v", ent.Data())
+			}
+		})
+	}
+
+	t.Run("a-path-that-leads-nowhere-gives-nothing-and-a-map-is-shaped", func(t *testing.T) {
+		for _, c := range []struct{ res, want any }{
+			{"`body.nope`", nil}, {"`body.items.b.1.x`", nil}, {"`body.items.id`", "item0"},
+			{map[string]any{"id": "`body.items.id`", "none": "`body.nope`"}, map[string]any{"id": "item0"}},
+		} {
+			d := plDrive(c.res, true)
+			d.run(t, "load", nil, nil)
+			if !reflect.DeepEqual(c.want, d.ctx.Result.Resdata) {
+				t.Errorf("%v gave %#v, want %#v", c.res, d.ctx.Result.Resdata, c.want)
+			}
+		}
+	})
+
+	for _, op := range []string{"create", "update", "patch"} {
+		t.Run("a-body-is-a-copy-of-the-callers-data-which-a-hook-may-write-into-"+op, func(t *testing.T) {
+			made := func() map[string]any {
+				return map[string]any{"name": "n", "list": []any{map[string]any{"n": 1.5}}, "none": nil}
+			}
+			d, data := plDrive("`body.items`", true), made()
+			d.run(t, op, data, nil)
+			d.hook = func(ctx *sdk.Context, name string) {
+				if "PreRequest" == name {
+					body := ctx.Spec.Body.(map[string]any)
+					body["name"], body["list"].([]any)[0].(map[string]any)["n"] = "hook", "hook"
+				}
+			}
+			d.run(t, op, data, nil)
+			if want := []any{`{"list":[{"n":1.5}],"name":"n","none":null}`,
+				`{"list":[{"n":"hook"}],"name":"hook","none":null}`}; !reflect.DeepEqual(want, d.sent) {
+				t.Errorf("sent %v, want %v", d.sent, want)
+			}
+			if !reflect.DeepEqual(made(), data) {
+				t.Errorf("a hook changed the data of the caller: %v", data)
+			}
+		})
+	}
+
+	t.Run("an-explain-record-holds-data-of-its-own-with-clean-off-too", func(t *testing.T) {
+		for _, clean := range []bool{true, false} {
+			explain := map[string]any{}
+			ent := plDrive("`body.items`", clean).run(t, "load", nil, map[string]any{"explain": explain})
+			body, resdata := any(nil), any(nil)
+			if held, is := explain["result"].(*core.Result); is {
+				body, resdata = held.Body, held.Resdata
+			} else {
+				held := explain["result"].(map[string]any)
+				body, resdata = held["body"], held["resdata"]
+			}
+			for _, record := range []any{body.(map[string]any)["items"], resdata} {
+				if !reflect.DeepEqual(any(plRecord()), record) {
+					t.Errorf("clean %v: the record holds %v", clean, record)
+				}
+				change(record)
+			}
+			if !reflect.DeepEqual(any(plRecord()), ent.Data()) {
+				t.Errorf("clean %v: a change to the record reached the entity: %v", clean, ent.Data())
+			}
+		}
+	})
 }
 
 // A transport may answer with its json alone, as the README's does.

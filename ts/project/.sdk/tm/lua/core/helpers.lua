@@ -4,8 +4,22 @@ local vs = require("utility.struct.struct")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
 local sha = require("utility.sha")
+local plainmod = require("utility.plain")
 
 local helpers = {}
+
+local gettime
+
+
+-- Milliseconds since the epoch. Lua's own clock counts whole seconds, so this
+-- is luasocket's where it is installed.
+function helpers.now_ms()
+  if gettime == nil then
+    local ok, socket = pcall(require, "socket")
+    gettime = ok and type(socket) == "table" and socket.gettime or os.time
+  end
+  return math.floor(gettime() * 1000)
+end
 
 
 local draws = 0
@@ -55,6 +69,36 @@ function helpers.to_map(v)
 end
 
 
+-- A copy of a body's values, each table marked as a list or an object where it
+-- was. A table with another metatable is handed on as it is.
+---@param val any
+---@return any
+function helpers.copy_value(val)
+  local meta = getmetatable(val)
+  if type(val) ~= "table" or (meta ~= nil and (type(meta) ~= "table" or meta.__jsontype == nil)) then
+    return val
+  end
+  local out = {}
+  for k, v in pairs(val) do
+    out[k] = helpers.copy_value(v)
+  end
+  return setmetatable(out, meta)
+end
+
+
+-- The path of a transform that is one plain path: it reads a value and shapes
+-- none, so its reader takes the value as it stands.
+---@param form any
+---@return string?
+function helpers.form_path(form)
+  local path = type(form) == "string" and string.match(form, "^`([^`$]+)`$") or nil
+  if path == nil or string.find("." .. path .. ".", "..", 1, true) then
+    return nil
+  end
+  return path
+end
+
+
 function helpers.to_int(v)
   if type(v) == "number" then
     return math.floor(v)
@@ -82,6 +126,16 @@ function helpers.param_alias(point, key)
 end
 
 
+-- The value a map holds, or nil for a null.
+local function held_value(map, key)
+  local val = vs.getprop(map, key)
+  if plainmod.given(val) then
+    return val
+  end
+  return nil
+end
+
+
 -- The value the call or its entity gives a point's parameter, under its name
 -- or the point's alias for it, else the client's default for a declared one.
 ---@param ctx ProjectNameContext
@@ -91,28 +145,28 @@ end
 function helpers.param_value(ctx, point, key)
   local akey = helpers.param_alias(point, key)
 
-  local val = vs.getprop(ctx.reqmatch, key)
+  local val = held_value(ctx.reqmatch, key)
 
   if val == nil then
-    val = vs.getprop(ctx.match, key)
+    val = held_value(ctx.match, key)
   end
 
   if val == nil and akey ~= "" then
-    val = vs.getprop(ctx.reqmatch, akey)
+    val = held_value(ctx.reqmatch, akey)
   end
 
   if val == nil then
-    val = vs.getprop(ctx.reqdata, key)
+    val = held_value(ctx.reqdata, key)
   end
 
   if val == nil then
-    val = vs.getprop(ctx.data, key)
+    val = held_value(ctx.data, key)
   end
 
   if val == nil and akey ~= "" then
-    val = vs.getprop(ctx.reqdata, akey)
+    val = held_value(ctx.reqdata, akey)
     if val == nil then
-      val = vs.getprop(ctx.data, akey)
+      val = held_value(ctx.data, akey)
     end
   end
 
@@ -128,7 +182,7 @@ function helpers.param_value(ctx, point, key)
     end
   end
 
-  return val
+  return plainmod.plain(val)
 end
 
 
@@ -266,10 +320,10 @@ local function held_arg(ctx, point, arg)
   if not helpers.through_handle(ctx) then
     return nil
   end
-  local held = vs.getprop(ctx.match, vs.getprop(arg, "name"))
+  local held = held_value(ctx.match, vs.getprop(arg, "name"))
   local orig = vs.getprop(arg, "orig")
   if held ~= nil or type(orig) ~= "string" then
-    return held
+    return plainmod.plain(held)
   end
   for _, kind in ipairs({ "params", "query", "header", "cookie" }) do
     for _, one in ipairs(helpers.declared_args(point, kind)) do
@@ -278,7 +332,7 @@ local function held_arg(ctx, point, arg)
       end
     end
   end
-  return vs.getprop(ctx.match, orig)
+  return plainmod.plain(held_value(ctx.match, orig))
 end
 
 
@@ -314,10 +368,11 @@ function helpers.call_args(ctx, kind)
       if type(wire) ~= "string" or wire == "" then
         wire = name
       end
-      local val = vs.getprop(ctx.reqmatch or {}, name)
+      local val = held_value(ctx.reqmatch or {}, name)
       if val == nil then
-        val = vs.getprop(ctx.reqdata or {}, name)
+        val = held_value(ctx.reqdata or {}, name)
       end
+      val = plainmod.plain(val)
       local own = val ~= nil
       if not own then
         val = held_arg(ctx, ctx.point, ad)
@@ -363,19 +418,15 @@ end
 ---@return string
 function helpers.cookie_pair(wire, val)
   local function esc(v)
-    return vs.escurl(vs.stringify(v))
+    return vs.escurl(plainmod.wire_text(v))
+  end
+  if type(val) ~= "table" then
+    return wire .. "=" .. esc(val)
   end
   local pairs_ = {}
-  if vs.islist(val) then
-    for _, item in ipairs(val) do
-      pairs_[#pairs_ + 1] = wire .. "=" .. esc(item)
-    end
-  elseif vs.ismap(val) then
-    for _, key in ipairs(vs.keysof(val)) do
-      pairs_[#pairs_ + 1] = vs.escurl(key) .. "=" .. esc(val[key])
-    end
-  else
-    pairs_[#pairs_ + 1] = wire .. "=" .. esc(val)
+  local entries, listed = plainmod.entries(val)
+  for i, entry in ipairs(entries) do
+    pairs_[i] = (listed and wire or vs.escurl(entry[1])) .. "=" .. esc(entry[2])
   end
   return table.concat(pairs_, "; ")
 end
@@ -448,7 +499,7 @@ function helpers.direct_ctrl(fetchargs)
   local own = vs.getprop(fetchargs, "headers")
   if type(own) == "table" then
     local headers, names = {}, {}
-    for key, val in pairs(helpers.to_map(ctrl.headers) or {}) do
+    for key, val in pairs(plainmod.name_map(ctrl.headers) or {}) do
       headers[key] = val
     end
     for key in pairs(own) do

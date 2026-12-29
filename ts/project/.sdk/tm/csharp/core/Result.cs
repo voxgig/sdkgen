@@ -23,6 +23,15 @@ public class Result
     public bool Streaming;
     public Func<IEnumerable<object?>>? Stream;
 
+    // This result, with data of its own.
+    internal Result Detached()
+    {
+        var copy = (Result)MemberwiseClone();
+        copy.Body = Helpers.Copy(Body);
+        copy.Resdata = Helpers.Copy(Resdata);
+        return copy;
+    }
+
     public Result(Dictionary<string, object?>? resmap)
     {
         resmap ??= new Dictionary<string, object?>();

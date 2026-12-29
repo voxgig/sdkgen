@@ -5,9 +5,13 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/Plain.php';
 
 class ProjectNameMakeOptions
 {
+    // The options whose names the caller chooses.
+    private const NAMED = ['headers', 'params', 'server.variable'];
+
     private const CLEAN = ['active', 'keys', 'values', 'mask', 'hint', 'min'];
 
     // The auth options a scheme sets, by the key after `auth.` in each option's id.
@@ -24,6 +28,29 @@ class ProjectNameMakeOptions
     private static function feature_active(array $options, string $name): bool
     {
         return true === ProjectNameOption::featureOption((object)['options' => $options], $name, 'active');
+    }
+
+    // A caller's options with those names from any form that holds them, and the
+    // records that seed the mock as JSON has them: Struct::clone empties a date.
+    private static function named(array $options): array
+    {
+        foreach (self::NAMED as $id) {
+            $names = ProjectNamePlain::sentForm(ProjectNamePlain::nameMap(self::read($options, $id)));
+            if (null !== $names) {
+                $options = self::with($options, ProjectNameOption::path($id), $names);
+            }
+        }
+        $seeds = ProjectNameOption::featurePath('test', 'entity');
+        if (self::present($options, $seeds)) {
+            $options = self::with($options, $seeds, ProjectNamePlain::bodyForm(self::walk($options, $seeds)));
+        }
+        $list = self::read($options, 'feature');
+        if (!is_array($list) || !array_is_list($list)) {
+            return $options;
+        }
+        return self::with($options, ProjectNameOption::path('feature'), array_map(static fn (mixed $entry): mixed =>
+            is_array($entry) && 'test' === ($entry['name'] ?? null) && isset($entry['entity'])
+                ? self::with($entry, 'entity', ProjectNamePlain::bodyForm($entry['entity'])) : $entry, $list));
     }
 
     private static function to_array_deep(mixed $val): mixed
@@ -413,6 +440,7 @@ class ProjectNameMakeOptions
             }
         }
 
+        $options = self::named($options);
         $given = $options;
         $opts = self::to_array_deep(\Voxgig\Struct\Struct::clone($options));
         if (!is_array($opts)) {
@@ -812,6 +840,16 @@ class ProjectNameMakeOptions
             $at = [];
         }
         $at[$last] = $value;
+    }
+
+    // A copy of the map with another value at a path it holds; the given map is
+    // untouched, a member the caller holds by reference too.
+    private static function with(mixed $node, string $path, mixed $value): array
+    {
+        $keys = explode('.', $path, 2);
+        $node = is_object($node) ? get_object_vars($node) : $node;
+        return array_replace($node, [$keys[0] => isset($keys[1])
+            ? self::with($node[$keys[0]], $keys[1], $value) : $value]);
     }
 
     // A copy of the map without the value at the path; the given map is untouched.

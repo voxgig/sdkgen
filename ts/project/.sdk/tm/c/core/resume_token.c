@@ -3,7 +3,7 @@
 // Here rather than beside the handle, so an error can carry one in every
 // SDK, and a session entity's surface answers without the feature.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -181,9 +181,7 @@ static int64_t whole_field(voxgig_value* v, const char* key) {
   return -1;
 }
 
-BinaryResumeToken* binary_resume_token_parse(const char* json) {
-  if (NULL == json) return NULL;
-  voxgig_value* v = json_parse(json);
+static BinaryResumeToken* resume_token(voxgig_value* v) {
   if (!voxgig_is_map(v) || !v_str_eq(getp(v, "binary$"), "resume")) return NULL;
   BinaryResumeToken* t = (BinaryResumeToken*)calloc(1, sizeof(BinaryResumeToken));
   t->entity = string_field(v, "entity");
@@ -195,6 +193,14 @@ BinaryResumeToken* binary_resume_token_parse(const char* json) {
   t->size = whole_field(v, "size");
   t->etag = string_field(v, "etag");
   t->sha256 = string_field(v, "sha256");
+  return t;
+}
+
+BinaryResumeToken* binary_resume_token_parse(const char* json) {
+  if (NULL == json) return NULL;
+  v_scope* step = scope_step();
+  BinaryResumeToken* t = resume_token(json_parse(json));
+  scope_close(step);
   return t;
 }
 
@@ -518,8 +524,7 @@ static char* token_string(voxgig_value* v, const char* key, bool* ok) {
   return out;
 }
 
-BinarySessionToken* binary_session_token_parse(const char* json, size_t len) {
-  voxgig_value* v = binary_json_scan(json, len);
+static BinarySessionToken* session_token(voxgig_value* v) {
   if (!voxgig_is_map(v) || !v_str_eq(getp(v, "binary$"), "session")) return NULL;
   voxgig_value* offset = getp(v, "offset");
   voxgig_value* size = getp(v, "size");
@@ -544,13 +549,20 @@ BinarySessionToken* binary_session_token_parse(const char* json, size_t len) {
   return t;
 }
 
+BinarySessionToken* binary_session_token_parse(const char* json, size_t len) {
+  v_scope* step = scope_step();
+  BinarySessionToken* t = session_token(binary_json_scan(json, len));
+  scope_close(step);
+  return t;
+}
+
 // ---- a session entity's surface, the feature on or off ---------------------
 
 static BinaryApi* session_api(Entity* e, const char* what, PNError** err) {
   *err = NULL;
   const char* name = NULL == e ? "" : e->vt->get_name(e);
   if (NULL == e || NULL == e->vt->session) {
-    *err = unsupported_op(what, name);
+    *err = pn_error_own(unsupported_op(what, name));
     return NULL;
   }
   ProjectNameSDK* client = NULL == e->vt->client ? NULL : e->vt->client(e);
@@ -565,18 +577,31 @@ static BinaryApi* session_api(Entity* e, const char* what, PNError** err) {
   return api;
 }
 
-Entity* entity_session_send(Entity* e, BinarySource source, voxgig_value* opts,
+static Entity* session_send(Entity* e, BinarySource source, voxgig_value* opts,
                             voxgig_value* ctrl, PNError** err) {
   BinaryApi* api = session_api(e, "send", err);
   return NULL == api ? NULL : api->session_send(api->feature, e, source, opts, ctrl, err);
 }
 
-BinarySessionToken* entity_session_token(Entity* e, PNError** err) {
+static BinarySessionToken* session_tell(Entity* e, PNError** err) {
   BinaryApi* api = session_api(e, "token", err);
   return NULL == api ? NULL : api->session_token(api->feature, e, err);
 }
 
-Entity* entity_session_resume(Entity* e, const BinarySessionToken* token, PNError** err) {
+static Entity* session_resume(Entity* e, const BinarySessionToken* token, PNError** err) {
   BinaryApi* api = session_api(e, "resume", err);
   return NULL == api ? NULL : api->session_resume(api->feature, e, token, err);
+}
+
+Entity* entity_session_send(Entity* e, BinarySource source, voxgig_value* opts,
+                            voxgig_value* ctrl, PNError** err) {
+  V_CALL(Entity*, session_send(e, source, opts, ctrl, &failed))
+}
+
+BinarySessionToken* entity_session_token(Entity* e, PNError** err) {
+  V_CALL(BinarySessionToken*, session_tell(e, &failed))
+}
+
+Entity* entity_session_resume(Entity* e, const BinarySessionToken* token, PNError** err) {
+  V_CALL(Entity*, session_resume(e, token, &failed))
 }

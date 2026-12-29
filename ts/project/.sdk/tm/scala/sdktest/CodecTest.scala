@@ -158,6 +158,39 @@ object SdkCodecTestMain {
     if (ops == null || mapOf(ops.get(opname)) == null) Seq.empty
     else listOf(mapOf(ops.get(opname)).get("points")).map(mapOf).filter(_ != null)
 
+  // The endpoints left out, each named by one line.
+  private val left = scala.collection.mutable.LinkedHashSet[String]()
+
+  // An operation's endpoints that a call reaches without a transfer header, for which the
+  // suite has no value: another one is left out, by name. A call reaches its operation's
+  // only endpoint, and the only one without an action, whatever it lacks.
+  def reachable(ename: String, ops: JMap[String, Object], opname: String): Seq[JMap[String, Object]] = {
+    val points = pointsOf(ops, opname)
+    points.filter { point =>
+      val rivals = points.count(one => actionOf(point) != null || actionOf(one) == null)
+      val header = if (1 < rivals) transferHeader(point) else None
+      val body = mapOf(point.get("body"))
+      val response = mapOf(point.get("response"))
+      if (header.nonEmpty && ((body != null && Seq("form", "multipart", "raw").contains(body.get("kind"))) ||
+          (response != null && "raw" == response.get("kind")))) {
+        left += "codec: " + ename + "." + opname + (if (actionOf(point) == null) "" else ":" + actionOf(point)) +
+          " left out, its endpoint requires " + header.get
+      }
+      header.isEmpty
+    }
+  }
+
+  // The first transfer header the point's selector requires.
+  private def transferHeader(point: JMap[String, Object]): Option[String] = {
+    val chosen = mapOf(point.get("select"))
+    val declared = mapOf(point.get("args"))
+    val needed = listOf(if (chosen == null) null else chosen.get("exist"))
+    listOf(if (declared == null) null else declared.get("header")).map(mapOf)
+      .filter(arg => needed.contains(arg.get("name")))
+      .map(arg => String.valueOf(if (arg.get("orig") == null) arg.get("name") else arg.get("orig")))
+      .find(wire => TRANSFER_HEADERS.contains(wire.toLowerCase(java.util.Locale.ROOT)))
+  }
+
   // An entity's slots as the generator defines them, each to the op that reads
   // it and the op that writes it: a raw binary load reads one, a raw binary
   // update, patch or create writes one, and an unnamed write is a slot only
@@ -301,7 +334,7 @@ object SdkCodecTestMain {
       val ops = mapOf(mapOf(entities.get(ename)).get("op"))
       val opnames = if (ops == null) Array.empty[String] else ops.keySet().toArray(Array.empty[String]).sorted
 
-      for (opname <- opnames; point <- listOf(mapOf(ops.get(opname)).get("points")).map(mapOf) if point != null) {
+      for (opname <- opnames; point <- reachable(ename, ops, opname)) {
         val action = actionOf(point)
         val label = ename + "." + opname + (if (action == null) "" else ":" + action)
         val rb = mapOf(point.get("body"))
@@ -448,11 +481,8 @@ object SdkCodecTestMain {
     if (entities == null) return Seq.empty
     val found = entities.keySet().toArray(Array.empty[String]).sorted
         .filter(e => access.contains(e) && !session(access(e).invoke(probe, Seq[Object](null)*))).flatMap { ename =>
-      val load = mapOf(mapOf(mapOf(entities.get(ename)).get("op")).get("load"))
-      (if (load == null) Seq.empty else listOf(load.get("points")).map(mapOf)).filter { p =>
-        val rs = mapOf(p.get("response"))
-        rs != null && "raw" == rs.get("kind") && java.lang.Boolean.TRUE == rs.get("binary")
-      }.map(p => (ename, p))
+      reachable(ename, mapOf(mapOf(entities.get(ename)).get("op")), "load")
+        .filter(p => rawBinary(mapOf(p.get("response")))).map(p => (ename, p))
     }.headOption
     found match {
       case None => Seq.empty
@@ -573,6 +603,7 @@ object SdkCodecTestMain {
     }
 
     failures.forEach(f => println("FAILED " + f))
+    left.foreach(line => println(line))
     println(CodecJoins.originsLine())
     println("codec: ran " + ran + " case(s), " + failures.size() + " failed")
     if (all.isEmpty) println("FAILED no form, multipart or raw point was found")
@@ -1236,11 +1267,9 @@ object CodecJoins {
     )
     // The first point of an op with no action; for a load, a record rather than bytes.
     def plainPoint(n: String, opname: String): JMap[String, Object] = {
-      val op = Helpers.toMapAny(Helpers.toMapAny(Helpers.toMapAny(entities.get(n)).get("op")) match {
-        case null => null; case ops => ops.get(opname) })
-      if (op == null || !op.get("points").isInstanceOf[JList[?]]) null
-      else op.get("points").asInstanceOf[JList[Object]].toArray.toSeq.map(Helpers.toMapAny).find { p =>
-        p != null && java.lang.Boolean.FALSE != p.get("active") &&
+      val ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(n)).get("op"))
+      SdkCodecTestMain.reachable(n, ops, opname).find { p =>
+        java.lang.Boolean.FALSE != p.get("active") &&
           (Helpers.toMapAny(p.get("select")) match { case null => true; case sel => sel.get("$action") == null }) &&
           (opname != "load" || (Helpers.toMapAny(p.get("response")) match {
             case null => true

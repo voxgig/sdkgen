@@ -159,7 +159,7 @@ function TelemetryFeature:_now()
   if type(now) == "function" then
     return now()
   end
-  return os.time() * 1000
+  return helpers.now_ms()
 end
 
 

@@ -115,6 +115,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
 
     if (ttl > 0) {
       val rm = res.asInstanceOf[JMap[String, Object]]
+      val told = Media.TextJson.unread(rm)
       val read: Object =
         try if (Response.hasBody(rm)) CacheFeature.jsonOf(rm) else null
         catch {
@@ -127,7 +128,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
             return out
         }
       val snapshot = this.snapshot(rm)
-      val data = CacheFeature.keep(snapshot, read)
+      val data = if (told) read else CacheFeature.keep(snapshot, read)
       val entry = new CacheFeature.CacheEntry()
       entry.expiry = now + ttl
       entry.scope = CacheFeature.scope(url)

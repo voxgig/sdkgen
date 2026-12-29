@@ -11,6 +11,7 @@
 -- so tests stay deterministic.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local op_key = require("utility.op_key")
 
 local AuditFeature = {}
@@ -131,7 +132,7 @@ function AuditFeature:_now()
   if type(now) == "function" then
     return now()
   end
-  return os.time() * 1000
+  return helpers.now_ms()
 end
 
 

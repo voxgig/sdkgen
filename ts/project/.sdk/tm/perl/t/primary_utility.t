@@ -479,7 +479,8 @@ runsection('makeError', sub {
 SKIP: {
   require IO::Socket::INET;
   require POSIX;
-  my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 5, ReuseAddr => 1);
+  my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 5, ReuseAddr => 1,
+    Timeout => 30);
   pipe(my $seen_r, my $seen_w) or skip('no pipe', 6);
   my $pid = fork();
   skip('no fork', 6) unless defined $pid;

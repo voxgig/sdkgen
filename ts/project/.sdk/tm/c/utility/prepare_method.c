@@ -1,6 +1,6 @@
 // prepare_method utility (mirrors utility/prepare_method.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <string.h>
@@ -11,15 +11,10 @@ const char* prepare_method_util(Context* ctx) {
   // The API definition is authoritative: a POST-only or PATCH-based API
   // exposes `update` as POST or PATCH, not the PUT the op name implies.
   // Only fall back to the op-name convention when the point has no method.
-  // Uppercased into a buffer of the thread's own, which the spec copies.
   const char* m = get_str(ctx->point, "method");
   if (m && '\0' != m[0]) {
-    static _Thread_local char upper[16];
-    size_t i = 0;
-    for (; i < sizeof(upper) - 1 && '\0' != m[i]; i++) {
-      upper[i] = (char)ascii_upper((unsigned char)m[i]);
-    }
-    upper[i] = '\0';
+    char* upper = v_text(strdup(m));
+    for (char* at = upper; '\0' != *at; at++) *at = (char)ascii_upper((unsigned char)*at);
     return upper;
   }
 

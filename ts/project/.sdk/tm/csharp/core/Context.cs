@@ -2,6 +2,8 @@
 
 using System.Collections.Concurrent;
 
+using ProjectNameSdk.Util;
+
 using Voxgig.Struct;
 
 namespace ProjectNameSdk;
@@ -87,10 +89,7 @@ public class Context
             {
                 Ctrl.Accept = accs;
             }
-            if (cm.TryGetValue("headers", out var hd) && hd is Dictionary<string, object?> hdm)
-            {
-                Ctrl.Headers = hdm;
-            }
+            Ctrl.Headers = SdkUtility.NameMap(cm.GetValueOrDefault("headers"));
             if (cm.TryGetValue("paging", out var p) && p is Dictionary<string, object?> pm)
             {
                 Ctrl.Paging = pm;
@@ -203,9 +202,9 @@ public class Context
 
         // Data maps
         Data = Helpers.ToMapAny(Helpers.GetCtxProp(ctxmap, "data")) ?? new Dictionary<string, object?>();
-        Reqdata = Helpers.ToMapAny(Helpers.GetCtxProp(ctxmap, "reqdata")) ?? new Dictionary<string, object?>();
+        Reqdata = Helpers.ToMapAny(SdkUtility.Plain(Helpers.GetCtxProp(ctxmap, "reqdata"))) ?? new Dictionary<string, object?>();
         Match = Helpers.ToMapAny(Helpers.GetCtxProp(ctxmap, "match")) ?? new Dictionary<string, object?>();
-        Reqmatch = Helpers.ToMapAny(Helpers.GetCtxProp(ctxmap, "reqmatch")) ?? new Dictionary<string, object?>();
+        Reqmatch = Helpers.ToMapAny(SdkUtility.Plain(Helpers.GetCtxProp(ctxmap, "reqmatch"))) ?? new Dictionary<string, object?>();
 
         // Point
         if (Helpers.GetCtxProp(ctxmap, "point") is Dictionary<string, object?> tm)

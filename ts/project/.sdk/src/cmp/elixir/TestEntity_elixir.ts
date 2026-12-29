@@ -285,7 +285,8 @@ function fileFlowTest(Name: string, EName: string, accessor: string, entity: any
     const files: any[] = step.f || []
     const pairs = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
     const match = '[' + pairs.map(([k, v]) => '{' + ex(k) + ', ' + ('id' === k && created ?
-      'S.getprop(record, ' + idfield + ')' : `idmap[${ex(v)}] || idmap[${ex(k)}]`) + '}').join(', ') + ']'
+      'S.getprop(record, ' + idfield + ')' : '*' === v ? ex(v) :
+        `idmap[${ex(v)}] || idmap[${ex(k)}]`) + '}').join(', ') + ']'
     const m = 'm' + index
 
     const start = lines.length

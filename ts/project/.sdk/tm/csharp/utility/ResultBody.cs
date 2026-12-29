@@ -109,7 +109,7 @@ public static partial class SdkUtility
     internal static object? ReadAhead(Context ctx, object? res, CancellationToken lapse)
     {
         var answer = Helpers.ToMapAny(res);
-        if (answer == null || lapse.IsCancellationRequested)
+        if (answer == null || lapse.IsCancellationRequested || TextJson.Unread(answer))
         {
             return res;
         }
@@ -252,8 +252,13 @@ public static partial class SdkUtility
             {
                 result.Body = response.JsonFunc();
             }
-            catch (Exception)
+            catch (Exception err)
             {
+                if (!Response.IsJsonFailure(err))
+                {
+                    result.Err = Response.ReadError(ctx, response.Status, response.Headers, err);
+                    return;
+                }
                 result.Body = null;
             }
         }

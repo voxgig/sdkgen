@@ -60,10 +60,12 @@ my %PLUGINS = map { ($_ => 1) } @{ ProjectNameSDK->new(ProjectNameTestRunner::at
   'base' => 'http://127.0.0.1:1', 'auth' => { 'active' => 0 },
   feature => { binary => { active => $JTRUE } } }))->{_binary}->plugins };
 sub has { $PLUGINS{ $_[0] } ? 1 : 0 }
+# Headers that state a transfer's length, range or condition.
+my %TRANSFER_HEADERS = map { ($_ => 1) } qw(accept-encoding content-length if-match if-none-match if-range range);
 # Headers that the client, a transfer, or a feature that is on, sends by itself.
-my %SET_HEADERS = map { (lc($_) => 1) } qw(accept accept-encoding content-digest content-length content-type
-  cookie idempotency-key if-match if-none-match if-range range repr-digest traceparent user-agent
-  x-client-id x-request-id x-span-id x-trace-id), keys %{ ($CONFIG->{options} || {})->{headers} || {} };
+my %SET_HEADERS = (%TRANSFER_HEADERS, map { (lc($_) => 1) } qw(accept content-digest content-type cookie
+  idempotency-key repr-digest traceparent user-agent x-client-id x-request-id x-span-id x-trace-id),
+  keys %{ ($CONFIG->{options} || {})->{headers} || {} });
 
 my $ETAG = '"v1"';
 my $SIZE = 70000;
@@ -159,7 +161,23 @@ sub slots {
       }
     }
   }
+  @$_ = grep { reached($_) } @$_ for @$out{qw(read write multipart)};
   return $out;
+}
+
+# Whether a call reaches a slot's endpoint without a transfer header, for which the suite
+# has no value: else it is left out, by name. A call reaches its operation's only
+# endpoint, and the only one without an action, whatever it lacks.
+sub reached {
+  my ($slot) = @_;
+  my $point = $slot->{point};
+  my ($wire) = grep { $TRANSFER_HEADERS{ lc $_ } } map { $_->{orig} // $_->{name} }
+    grep { required($point, $_->{name}) } declared($point, 'header');
+  return 1 if !defined $wire || 2 > grep { '' ne $slot->{slot} || !defined action_of($_) }
+    @{ $CONFIG->{entity}{ $slot->{entity} }{op}{ $slot->{op} }{points} };
+  note("binary: $slot->{entity}.$slot->{op}" . ('' eq $slot->{slot} ? '' : ":$slot->{slot}")
+    . " left out, its endpoint requires $wire");
+  return 0;
 }
 
 my $FOUND = slots();
@@ -185,14 +203,15 @@ sub client {
     path => { prefix => '', suffix => '' }, %{ $sdkopts || {} }, feature => { binary => { active => $JTRUE, %{ $opts || {} } }, %{ $feature || {} } } }));
 }
 
-# What a slot's entity holds: what the endpoint requires, less each header a
-# transfer sets where it is the operation's only one, taken whatever the match lacks.
+# What a slot's entity holds: what the endpoint requires, less each transfer header, and
+# less any other header sent by itself where the endpoint is its operation's only one.
 sub held {
   my ($slot) = @_;
   my $out = params($slot->{point});
-  return $out if 1 < @{ $CONFIG->{entity}{ $slot->{entity} }{op}{ $slot->{op} }{points} };
+  my $lone = 1 == @{ $CONFIG->{entity}{ $slot->{entity} }{op}{ $slot->{op} }{points} };
   for my $arg (declared($slot->{point}, 'header')) {
-    delete $out->{ $arg->{name} } if $SET_HEADERS{ lc($arg->{orig} // $arg->{name}) };
+    delete $out->{ $arg->{name} }
+      if ($lone ? \%SET_HEADERS : \%TRANSFER_HEADERS)->{ lc($arg->{orig} // $arg->{name}) };
   }
   return $out;
 }

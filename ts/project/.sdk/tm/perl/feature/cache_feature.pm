@@ -18,6 +18,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
+require(Cwd::abs_path("$__dir/../utility/plain.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameCacheFeature;
@@ -103,6 +104,7 @@ sub through {
 
   if ($ttl > 0) {
     my $given;
+    my $told = ProjectNameUtilities::gives_text($res);
     if (ref $res->{json} eq 'CODE' && ProjectNameUtilities::has_body($res)) {
       my $failed;
       {
@@ -118,7 +120,7 @@ sub through {
     else {
       ProjectNameUtilities::cancel_body($res);
     }
-    my ($snapshot, $data) = _snapshot($res, $given);
+    my ($snapshot, $data) = _snapshot($res, $given, $told);
     my $size = _cache_size($snapshot);
     if ($size > $self->_size_max) {
       $self->_track('bypass');
@@ -143,7 +145,7 @@ sub _digest {
   if (Voxgig::Struct::ismap($headers)) {
     for my $name (keys %$headers) {
       next if !defined $headers->{$name} || $percall{$name};
-      push @pairs, [lc($name), "$headers->{$name}"];
+      push @pairs, [lc($name), ProjectNameUtilities::header_text($name, $headers->{$name})];
     }
   }
   my $text = join('', map { "$_->[0]:$_->[1]\n" }
@@ -293,7 +295,7 @@ sub _cache_same {
 # the text where reading it gives what the answer's json gave, else a copy of
 # those values.
 sub _snapshot {
-  my ($res, $given) = @_;
+  my ($res, $given, $told) = @_;
   my $body = $res->{body};
   my $snapshot = {
     'status' => $res->{status},
@@ -305,6 +307,7 @@ sub _snapshot {
     'data' => undef,
   };
   if (defined $snapshot->{text}) {
+    return ($snapshot, $given) if $told;
     my $data = _cache_body($snapshot);
     return ($snapshot, $data) if _cache_same($data, $given);
   }

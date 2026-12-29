@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
 
@@ -24,6 +25,10 @@ final class MakeFetchDef {
     }
 
     spec.step = "prepare";
+
+    // A hook may have set these.
+    spec.params = Helpers.toMapAny(Plain.plain(spec.params));
+    spec.query = Helpers.toMapAny(Plain.plain(spec.query));
 
     String url = ctx.utility.makeUrl.apply(ctx);
 
@@ -66,7 +71,14 @@ final class MakeFetchDef {
       planBody(ctx, plan, fetchdef);
     }
     else if (spec.body != null) {
-      fetchdef.put("body", Media.requestBody(ctx.point, spec.body));
+      try {
+        fetchdef.put("body", Media.requestBody(ctx.point, spec.body));
+      }
+      catch (IllegalArgumentException err) {
+        // The error holds a copy of the body, which one that holds itself would never end.
+        spec.body = Plain.bodyForm(spec.body);
+        throw ctx.makeError("request_body_encode", err.getMessage());
+      }
     }
 
     return fetchdef;

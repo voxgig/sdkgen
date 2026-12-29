@@ -86,6 +86,33 @@ describe('heldwords: a suite\'s platform lines are accepted by name', () => {
     ok(!held('ts', 'clean: 2 other credential record(s) carried a canary: '))
   })
 
+  test('an endpoint left out is named with the transfer header it requires', () => {
+    const lines = [
+      'codec: annex.load:scan left out, its endpoint requires Range',
+      'binary: annex.update left out, its endpoint requires if-match',
+    ]
+    const strange = [
+      'codec: annex.load:scan left out',
+      'binary: annex.load:scan left out, its endpoint requires X-Request-Id',
+      'clean: annex.load:scan left out, its endpoint requires Range',
+    ]
+    for (const t of TARGETS) {
+      for (const line of lines) ok(held(t, line), t + ' refused ' + line)
+      for (const line of strange) ok(!held(t, line), t + ' accepted ' + line)
+    }
+  })
+
+  test('the codec and binary suites of every target print that line', () => {
+    for (const t of TARGETS) {
+      const files = Fs.readdirSync(Path.join(TM, t), { recursive: true, withFileTypes: true })
+      for (const suite of ['codec', 'binary']) {
+        ok(files.some((f) => f.isFile() && f.name.toLowerCase().includes(suite) &&
+          Fs.readFileSync(Path.join(f.parentPath, f.name), 'utf8').includes(' left out, its endpoint requires ')),
+        t + ': no ' + suite + ' suite names an endpoint it leaves out')
+      }
+    }
+  })
+
   test('busted\'s report of a pending test is the runner\'s, not the suite\'s', () => {
     const name = 'binary: origins this SDK declares no binary slot'
     deepStrictEqual(heldLines('lua', 'Pending -> test/codec_test.lua @ 1033\n' + name + '\n').strange, [])

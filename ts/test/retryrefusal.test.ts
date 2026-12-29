@@ -26,7 +26,7 @@ const EVERYWHERE = [
 // What another attempt may not meet, and the one the constructor answers.
 const NOT_LISTED = ['fetch_body', 'fetch_system', 'fetch_transport', 'hmac_inactive']
 
-const LIST = /The SDK's own refusals: another attempt would be refused the same way\.([\s\S]*?request_aborted)/
+const LIST = /The SDK's own refusals: another attempt would be refused the same way\.([\s\S]*?request_aborted[^)\]}]*)/
 
 
 function sdkTargets(): string[] {
@@ -83,7 +83,8 @@ describe('retry repeats no refusal of the SDK\'s own', () => {
 
 
   test('the reference names each code', () => {
-    const section = Fs.readFileSync(PAGE, 'utf8').split('\n## `retry`\n')[1].split('\n## ')[0]
+    const page = Fs.readFileSync(PAGE, 'utf8').replace(/\r\n/g, '\n')
+    const section = page.split('\n## `retry`\n')[1].split('\n## ')[0]
     const rows = section.split('\n').filter((line) => /^\| `(binary|fetch|hmac|request)_/.test(line))
     const named = rows.flatMap((row) => [...row.split('|')[1].matchAll(/`(\w+)`/g)].map((m) => m[1]))
     const listed = sdkTargets().flatMap((target) => refusals(target).listed)

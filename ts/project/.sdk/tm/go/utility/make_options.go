@@ -21,6 +21,9 @@ var serverVarRe = regexp.MustCompile(`\{[A-Za-z0-9_]+\}`)
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
 var schemeAuthKeys = []string{"prefix", "name"}
 
+// The options that hold the caller's own names.
+var namedOptions = []string{"headers", "params", "server.variable"}
+
 // A credential is one by its record, wherever the model moves it.
 var secretOptions = optionsWhere(func(entry *core.OptionEntry) bool {
 	return entry.Active && entry.Secret
@@ -73,6 +76,11 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	}
 
 	opts := vs.Clone(options).(map[string]any)
+	for _, id := range namedOptions {
+		if names := core.NameMap(readOption(opts, id)); nil != names {
+			placeOption(opts, core.OptionPath(id), names)
+		}
+	}
 
 	config := ctx.Config
 	if config == nil {
@@ -292,7 +300,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 		variables = own
 		if gvars, set := core.OptionLookup(given, core.OptionPath("server.variable")); set {
-			variables = overlay(own, vs.Clone(gvars))
+			variables = overlay(own, vs.Clone(core.NameMap(gvars)))
 		}
 		placeOption(opts, core.OptionPath("server.variable"), variables)
 	}

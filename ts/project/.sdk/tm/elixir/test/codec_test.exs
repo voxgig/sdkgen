@@ -33,6 +33,47 @@ defmodule ProjectName.CodecSlots do
   # test's own there would spoil it, so a point that requires one goes without.
   @transfer_headers ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
 
+  # The transfer header a call must give to reach an endpoint. The suite has no value
+  # for one, so it leaves the endpoint out and says so. A call reaches its operation's
+  # only endpoint, and the only one without an action, whatever it lacks.
+  def transfer_header(ent, opname, point) do
+    action = &S.getprop(S.getprop(&1, "select"), "$action")
+    needed = Enum.map(entries(S.getprop(S.getprop(point, "select"), "exist")), &elem(&1, 1))
+
+    rivals =
+      Enum.filter(entries(S.getpath(ent, "op." <> opname <> ".points")), fn {_, one} ->
+        action.(point) != nil or action.(one) == nil
+      end)
+
+    if length(rivals) > 1 do
+      Enum.find_value(entries(S.getprop(S.getprop(point, "args"), "header")), fn {_, arg} ->
+        wire = S.getprop(arg, "orig") || S.getprop(arg, "name")
+        if S.getprop(arg, "name") in needed and String.downcase(wire) in @transfer_headers, do: wire
+      end)
+    end
+  end
+
+  # An operation's endpoints, less those left out.
+  def reachable(ent, opname) do
+    for {_, point} <- entries(S.getpath(ent, "op." <> opname <> ".points")),
+        transfer_header(ent, opname, point) == nil,
+        do: point
+  end
+
+  # A line for each endpoint left out.
+  def left_out do
+    for {ename, ent} <- Enum.sort_by(entries(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)),
+        {opname, op} <- Enum.sort_by(entries(S.getprop(ent, "op")), &elem(&1, 0)),
+        {_, point} <- entries(S.getprop(op, "points")),
+        wire = transfer_header(ent, opname, point),
+        S.getprop(S.getprop(point, "body"), "kind") in ["form", "multipart", "raw"] or
+          S.getprop(S.getprop(point, "response"), "kind") == "raw" do
+      action = S.getprop(S.getprop(point, "select"), "$action")
+      label = ename <> "." <> opname <> if(action == nil, do: "", else: ":" <> action)
+      "codec: " <> label <> " left out, its endpoint requires " <> wire
+    end
+  end
+
   # A value for each path parameter a point names and each field its
   # selector requires.
   def args(point) do
@@ -67,8 +108,8 @@ defmodule ProjectName.CodecTest do
             session? = &ProjectName.CodecSlots.session?/1
 
             for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
-                {opname, op} <- sorted.(S.getprop(ent, "op")),
-                {_, point} <- ents.(S.getprop(op, "points")),
+                {opname, _} <- sorted.(S.getprop(ent, "op")),
+                point <- ProjectName.CodecSlots.reachable(ent, opname),
                 {kind, side} <- [encoded: "body", rawsend: "body", bare: "body", rawread: "response"],
                 code <- [S.getprop(S.getprop(point, side), "kind")],
                 (kind == :encoded and code in ["form", "multipart"] and opname in writes) or
@@ -94,7 +135,7 @@ defmodule ProjectName.CodecTest do
                alias ProjectName.Helpers, as: H
                ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
                sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
-               points = fn ent, opname -> Enum.map(ents.(S.getpath(ent, "op." <> opname <> ".points")), &elem(&1, 1)) end
+               points = &ProjectName.CodecSlots.reachable/2
                bin? = fn node, kind -> S.getprop(node, "kind") == kind and S.getprop(node, "binary") == true end
                slot = fn point -> S.getprop(S.getprop(point, "select"), "$action") end
 
@@ -143,6 +184,10 @@ defmodule ProjectName.CodecTest do
                end)
              end).()
 
+  @left ProjectName.CodecSlots.left_out()
+
+  Enum.each(@left, &IO.puts/1)
+
   setup_all do
     {:ok, net} = Agent.start(fn -> %{answer: %{}, arrivals: [], ran: 0, passed: 0} end)
     {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
@@ -160,7 +205,7 @@ defmodule ProjectName.CodecTest do
   end
 
   test "this SDK has a point to drive" do
-    assert @cases != [], "no form, multipart or raw point was found"
+    assert @cases ++ @left != [], "no form, multipart or raw point was found"
   end
 
   for {label, kind, ename, opname, action} <- @cases do
@@ -177,9 +222,8 @@ defmodule ProjectName.CodecTest do
   defp entries(node), do: if(S.isnode(node), do: ProjectName.Helpers.entries(node), else: [])
 
   defp point_of(ename, opname, action) do
-    S.getpath(ProjectName.Config.shared_config(), "entity." <> ename <> ".op." <> opname <> ".points")
-    |> entries()
-    |> Enum.map(&elem(&1, 1))
+    S.getpath(ProjectName.Config.shared_config(), "entity." <> ename)
+    |> ProjectName.CodecSlots.reachable(opname)
     |> Enum.find(&(S.getprop(S.getprop(&1, "select"), "$action") == action))
   end
 
@@ -391,9 +435,8 @@ defmodule ProjectName.CodecTest do
 
   defp run(:store_parts, ename, _opname, field, _label, _net, _base) do
     point =
-      S.getpath(ProjectName.Config.shared_config(), "entity." <> ename <> ".op.create.points")
-      |> entries()
-      |> Enum.map(&elem(&1, 1))
+      S.getpath(ProjectName.Config.shared_config(), "entity." <> ename)
+      |> ProjectName.CodecSlots.reachable("create")
       |> Enum.find(&(S.getprop(S.getprop(&1, "body"), "kind") == "multipart"))
 
     media =
@@ -414,12 +457,7 @@ defmodule ProjectName.CodecTest do
   end
 
   defp run(:store_kept, ename, _opname, action, _label, _net, _base) do
-    points = fn opname ->
-      S.getpath(ProjectName.Config.shared_config(), "entity." <> ename <> ".op." <> opname <> ".points")
-      |> entries()
-      |> Enum.map(&elem(&1, 1))
-    end
-
+    points = &ProjectName.CodecSlots.reachable(S.getpath(ProjectName.Config.shared_config(), "entity." <> ename), &1)
     raw_binary? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
 
     create =
@@ -570,7 +608,7 @@ defmodule ProjectName.CodecOriginsTest do
             for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
                 not ProjectName.CodecSlots.session?(ename),
                 opname <- ["load", "update", "patch", "create"],
-                {_, point} <- ents.(S.getpath(ent, "op." <> opname <> ".points")),
+                point <- ProjectName.CodecSlots.reachable(ent, opname),
                 rs <- [S.getprop(point, "response")],
                 rb <- [S.getprop(point, "body")],
                 way <- [(cond do
@@ -1154,7 +1192,7 @@ defmodule ProjectName.CodecCoreReadTest do
            session? = &ProjectName.CodecSlots.session?/1
 
            Enum.find_value(Enum.sort_by(ents.(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)), fn {ename, ent} ->
-             Enum.find_value(if(session?.(ename), do: [], else: ents.(S.getpath(ent, "op.load.points"))), fn {_, p} ->
+             Enum.find_value(if(session?.(ename), do: [], else: ProjectName.CodecSlots.reachable(ent, "load")), fn p ->
                rs = S.getprop(p, "response")
 
                action = S.getprop(S.getprop(p, "select"), "$action")

@@ -21,7 +21,6 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.BiFunction
-import java.util.function.Supplier
 import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
@@ -417,8 +416,11 @@ private fun fetchOnce(
   }
   getOnlyRefusal(fullurl, method)?.let { throw it }
 
-  var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   val body = fetchdef["body"]
+  if (body != null && body !is String && body !is ByteArray && body !is InputStream) {
+    throw SdkError("request_body_encode", formless(body, ""), null)
+  }
+  var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   if (body is String && "" != body) {
     bodyPublisher = HttpRequest.BodyPublishers.ofString(body)
   } else if (body is ByteArray) {
@@ -449,11 +451,11 @@ private fun fetchOnce(
   if (headersRaw is MutableMap<*, *>) {
     for (h in (headersRaw as MutableMap<String, Any?>).entries) {
       val hv = h.value
-      if (hv is String && !"content-length".equals(h.key, ignoreCase = true)) {
+      if (hv != null && !"content-length".equals(h.key, ignoreCase = true)) {
         if ("user-agent".equals(h.key, ignoreCase = true)) {
           hasUA = true
         }
-        reqb.setHeader(h.key, hv)
+        reqb.setHeader(h.key, headerText(h.key, hv))
       }
     }
   }
@@ -527,13 +529,11 @@ private fun fetchOnce(
       unreadable = true
     }
   }
-  val parsed = jsonBody
-
   val out = linkedMapOf<String, Any?>()
   out["status"] = resp.statusCode()
   out["statusText"] = statusText(resp.statusCode())
   out["headers"] = headers
-  out["json"] = Supplier<Any?> { parsed }
+  out["json"] = Media.TextJson(bodyText, jsonBody)
   out["body"] = bodyText
   out["unreadable"] = unreadable
   return out

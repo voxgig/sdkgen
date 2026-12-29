@@ -45,6 +45,11 @@ public static partial class SdkUtility
         {
             rm.Remove("err");
         }
+        // With clean off it is the live result, whose data the entity holds.
+        if (explainResult is Result result)
+        {
+            explain["result"] = result.Detached();
+        }
     }
 
     // The body is serialised here, where clean cannot mask a field by its name,

@@ -3,7 +3,7 @@ package SCALAPACKAGE.core
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import scala.util.control.NonFatal
-import SCALAPACKAGE.utility.{Media, OptionUtility, PrepareHeaders}
+import SCALAPACKAGE.utility.{Media, OptionUtility, Plain, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, featureOption, option}
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -144,7 +144,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
 
   def prepare(fetchargs0: JMap[String, Object]): JMap[String, Object] = {
     val utility = this.utility
-    val fetchargs = if (fetchargs0 == null) new LinkedHashMap[String, Object]() else fetchargs0
+    val fetchargs = readArgs(fetchargs0)
 
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("opname", "prepare")
@@ -280,27 +280,36 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     }
   }
 
+  // A raw request's arguments, or the error that names one it cannot read.
+  private def readArgs(passed: JMap[String, Object]): JMap[String, Object] =
+    try Plain.directArgs(passed)
+    catch { case err: IllegalArgumentException =>
+      val ctxmap = new LinkedHashMap[String, Object]()
+      ctxmap.put("opname", "prepare")
+      throw this.utility.makeContext(ctxmap, this.rootctx).makeError("request_args_invalid", err.getMessage)
+    }
+
   // Ungated request path shared by direct and graphql, each of which checks
   // its own allow.op token first. Private, rather than a flag on fetchargs: a
   // caller-supplied marker would let anyone opt straight back out of the gate
   // by passing it.
   private def rawRequest(fetchargs0: JMap[String, Object]): JMap[String, Object] = {
     val utility = this.utility
-    val fetchargs = if (fetchargs0 == null) new LinkedHashMap[String, Object]() else fetchargs0
+
+    val out = new LinkedHashMap[String, Object]()
+
+    var fetchargs: JMap[String, Object] = null
+    val fetchdef =
+      try { fetchargs = readArgs(fetchargs0); this.prepare(fetchargs) }
+      catch { case NonFatal(err) =>
+        out.put("ok", java.lang.Boolean.FALSE); out.put("err", cleanErr(this.rootctx, err)); return out
+      }
 
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("opname", "direct")
     ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs))
     val ctx = utility.makeContext(ctxmap, this.rootctx)
     ctx.out.put("direct", fetchargs)
-
-    val out = new LinkedHashMap[String, Object]()
-
-    val fetchdef =
-      try this.prepare(fetchargs)
-      catch { case NonFatal(err) =>
-        out.put("ok", java.lang.Boolean.FALSE); out.put("err", cleanErr(ctx, err)); return out
-      }
 
     val url = fetchdef.get("url")
     val fetched =

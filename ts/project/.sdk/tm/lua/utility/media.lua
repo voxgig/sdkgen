@@ -39,6 +39,34 @@ function M.read_json(text)
   return decoded, false
 end
 
+-- Whether a json is still to give what its text holds, by the json.
+local GIVES = setmetatable({}, { __mode = "k" })
+
+-- The json of an answer whose text its transport has read already.
+---@param text string?
+---@param value any
+---@return fun(): any
+function M.text_json(text, value)
+  local unread = text ~= nil
+  local function read()
+    unread = false
+    return value
+  end
+  GIVES[read] = function(body)
+    return unread and body == text
+  end
+  return read
+end
+
+-- Whether a reading of an answer's text would give what its json is to give.
+-- One who took that value may have changed it, so not once it is taken.
+---@param res table
+---@return boolean
+function M.gives_text(res)
+  local gives = GIVES[res["json"]]
+  return gives ~= nil and gives(res["body"])
+end
+
 local TEXT_MEDIA = { "json", "xml", "html", "javascript", "ecmascript", "yaml", "urlencoded", "graphql" }
 
 -- A type whose body is text: none declared, text/*, or a structured text
@@ -213,16 +241,36 @@ function M.is_json_request(point)
   return vs.getpath(point, "body.kind") == "json"
 end
 
--- A table is JSON, and so is a scalar on a point that declares a JSON body.
--- Anything else goes as given.
+-- A stream as a function that answers its next chunk, nil at the end. Nil for a
+-- value that is none.
+---@param body any
+---@return fun(): string?|nil
+function M.chunk_reader(body)
+  if io.type(body) == "file" then
+    return function() return body:read(65536) end
+  end
+  return type(body) == "function" and body or nil
+end
+
+-- A stream goes as given. On a point that declares no JSON body so do text, an
+-- object that is text among it, and a body of a type JSON has no form for: the
+-- transport decides. Anything else is JSON; the second answer says what cannot be.
 ---@param point table?
 ---@param body any
 ---@return any
+---@return string?
 function M.request_body(point, body)
-  if type(body) == "table" or (type(body) ~= "userdata" and M.is_json_request(point)) then
-    return vs.jsonify(body, { indent = 0 })
+  if M.chunk_reader(body) ~= nil then
+    return body, nil
   end
-  return body
+  local plainmod = require("utility.plain")
+  if not M.is_json_request(point) then
+    local text = plainmod.body_text(body)
+    if text ~= nil or plainmod.unknown_body(body) then
+      return text or body, nil
+    end
+  end
+  return plainmod.json_body(body)
 end
 
 local function has_header(headers, name)
@@ -276,12 +324,13 @@ function M.raw_body(values, max)
     return nil
   end
   local raw = values[M.RAW_BODY]
-  if type(raw) ~= "function" or max == nil then
+  local read = M.chunk_reader(raw)
+  if read == nil or max == nil then
     return raw
   end
   local parts, size = {}, 0
   while true do
-    local chunk = raw()
+    local chunk = read()
     if chunk == nil then
       return table.concat(parts)
     end

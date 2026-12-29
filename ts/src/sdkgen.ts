@@ -58,6 +58,7 @@ import { ReadmeRefEvents } from './cmp/ReadmeRefEvents'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefFieldUse } from './cmp/ReadmeRefFieldUse'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
+import { ReadmeRefValues } from './cmp/ReadmeRefValues'
 import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
 import type { OptionDoc } from './cmp/ReadmeRefOptions'
 import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
@@ -79,7 +80,7 @@ import { getMatchEntries } from './helpers/getMatchEntries'
 import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
 import { deriveSecurity, infoSecurity } from './helpers/security'
-import { guardFlowSteps } from './helpers/flowGuard'
+import { guardFlowSteps, warnUntaggedWrites } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
@@ -129,7 +130,7 @@ import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
 import {
   idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems,
-  slotMatchItems, sessionMatchItems,
+  slotMatchItems, sessionMatchItems, fileExampleText,
 } from './helpers/opExample'
 import type { PrimaryCall, ArgItem, MockExample, MockItem } from './helpers/opExample'
 import type { ExampleInput, ExampleParts, Grammar, OwnFetchLoad } from './helpers/exampleCall'
@@ -397,6 +398,7 @@ function SdkGen(opts: SdkGenOptions) {
     warnUnusedCredentials(model, log)
     warnFeatureDefaults(model, log)
     warnIdleRequired(model, log)
+    warnUntaggedWrites(model, log)
 
     const jopts = {
       fs: () => fs,
@@ -1224,6 +1226,7 @@ export {
   ReadmeRefFeatures,
   ReadmeRefFieldUse,
   ReadmeRefServers,
+  ReadmeRefValues,
   ReadmeRefOptions,
   ReadmeRefFiles,
   ReadmeEntityFiles,
@@ -1423,6 +1426,7 @@ export {
   sendsId,
   matchExampleItems,
   fileCallItems,
+  fileExampleText,
   slotMatchItems,
   sessionMatchItems,
   featureOf,

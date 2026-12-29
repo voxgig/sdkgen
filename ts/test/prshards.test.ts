@@ -80,7 +80,7 @@ describe('pull-request shards', () => {
       const [node, ...args] = command.split(' ')
       strictEqual(node, 'node', command)
       if (args.includes(PR.TESTS)) {
-        const flags = args.filter((a: string) => PR.TESTS !== a)
+        const flags = args.filter((a: string) => PR.TESTS !== a && !a.startsWith('--test-reporter'))
         for (const s of SHARDS) {
           const files = run(s).filter((step: string[]) => step.some((a) => a.endsWith('.test.js')))
           strictEqual(files.length, 1, 'shard ' + s)

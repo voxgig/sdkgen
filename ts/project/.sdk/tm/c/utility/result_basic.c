@@ -1,6 +1,6 @@
 // result_basic utility (mirrors utility/result_basic.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>

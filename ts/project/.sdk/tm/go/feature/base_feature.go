@@ -53,20 +53,20 @@ func (f *BaseFeature) GetVersion() string { return f.Version }
 func (f *BaseFeature) GetName() string    { return f.Name }
 func (f *BaseFeature) GetActive() bool    { return f.Active }
 
-func (f *BaseFeature) Init(ctx *core.Context, options map[string]any)  {}
-func (f *BaseFeature) PostConstruct(ctx *core.Context)                 {}
-func (f *BaseFeature) PostConstructEntity(ctx *core.Context)           {}
-func (f *BaseFeature) SetData(ctx *core.Context)                       {}
-func (f *BaseFeature) GetData(ctx *core.Context)                       {}
-func (f *BaseFeature) GetMatch(ctx *core.Context)                      {}
-func (f *BaseFeature) SetMatch(ctx *core.Context)                      {}
-func (f *BaseFeature) PrePoint(ctx *core.Context)                      {}
-func (f *BaseFeature) PreSpec(ctx *core.Context)                       {}
-func (f *BaseFeature) PreRequest(ctx *core.Context)                    {}
-func (f *BaseFeature) PreResponse(ctx *core.Context)                   {}
-func (f *BaseFeature) PreResult(ctx *core.Context)                     {}
-func (f *BaseFeature) PreDone(ctx *core.Context)                       {}
-func (f *BaseFeature) PreUnexpected(ctx *core.Context)                 {}
+func (f *BaseFeature) Init(ctx *core.Context, options map[string]any) {}
+func (f *BaseFeature) PostConstruct(ctx *core.Context)                {}
+func (f *BaseFeature) PostConstructEntity(ctx *core.Context)          {}
+func (f *BaseFeature) SetData(ctx *core.Context)                      {}
+func (f *BaseFeature) GetData(ctx *core.Context)                      {}
+func (f *BaseFeature) GetMatch(ctx *core.Context)                     {}
+func (f *BaseFeature) SetMatch(ctx *core.Context)                     {}
+func (f *BaseFeature) PrePoint(ctx *core.Context)                     {}
+func (f *BaseFeature) PreSpec(ctx *core.Context)                      {}
+func (f *BaseFeature) PreRequest(ctx *core.Context)                   {}
+func (f *BaseFeature) PreResponse(ctx *core.Context)                  {}
+func (f *BaseFeature) PreResult(ctx *core.Context)                    {}
+func (f *BaseFeature) PreDone(ctx *core.Context)                      {}
+func (f *BaseFeature) PreUnexpected(ctx *core.Context)                {}
 
 // What a file transfer moved, for a record of it; never the bytes themselves.
 // A stream handed to the caller is read after the record: it has no count.

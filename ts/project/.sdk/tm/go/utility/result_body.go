@@ -101,7 +101,7 @@ func ReadAhead(ctx *core.Context, res any, live context.Context) any {
 	answer, _ := res.(map[string]any)
 	status := core.ToInt(answer["status"])
 	length, declared, fits := core.HeaderInteger(answer["headers"], "content-length")
-	if nil == answer || 204 == status || 304 == status || (fits && declared && 0 == length) {
+	if nil == answer || 204 == status || 304 == status || (fits && declared && 0 == length) || UnreadText(answer) {
 		return res
 	}
 	reader, takes := answerReader(ctx, status, answer["headers"])

@@ -71,8 +71,6 @@ std::string headerValue(const Value& headers, const std::string& name) {
   return "";
 }
 
-// The declared JSON type alone, else every declared type in the model's
-// order; empty when no success response declares a body.
 // Every response type a point declares, in model order.
 std::vector<std::string> declaredMedia(const Value& point) {
   Value res = getp(point, "response");
@@ -100,6 +98,8 @@ std::string chosenMedia(const Value& point, const std::string& accept) {
   return "";
 }
 
+// The declared JSON type alone, else every declared type in the model's
+// order; empty when no success response declares a body.
 std::string acceptOf(const Value& point) {
   Value res = getp(point, "response");
   Value media = getp(res, "media");

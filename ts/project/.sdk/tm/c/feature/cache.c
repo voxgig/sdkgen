@@ -6,7 +6,7 @@
 // sets within one store without holding a header value. It is not a
 // cryptographic commitment.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdint.h>
@@ -33,7 +33,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -139,18 +139,6 @@ static void cache_secret(uint8_t out[16]) {
   for (size_t i = got; i < 16; i++) out[i] = (uint8_t)((rand() ^ (int)(mix >> (i % 8 * 8))) & 0xff);
 }
 
-static char* header_text(voxgig_value* v) {
-  char b[64];
-  if (voxgig_is_string(v)) return strdup(voxgig_as_string(v));
-  if (voxgig_is_int(v)) {
-    snprintf(b, sizeof(b), "%lld", (long long)voxgig_as_int(v));
-    return strdup(b);
-  }
-  if (voxgig_is_double(v)) return voxgig_stringify(v, -1);
-  if (voxgig_is_bool(v)) return strdup(voxgig_as_bool(v) ? "true" : "false");
-  return NULL;
-}
-
 typedef struct {
   char* name;
   char* value;
@@ -171,12 +159,12 @@ static char* digest(const uint8_t secret[16], Context* ctx, voxgig_value* header
     voxgig_map* hm = voxgig_as_map(headers);
     pairs = (HeaderPair*)calloc(hm->len + 1, sizeof(HeaderPair));
     for (size_t i = 0; i < hm->len; i++) {
-      if (fis_percall(ctx, hm->entries[i].key)) continue;
-      char* value = header_text(hm->entries[i].value);
-      if (!value) continue;
-      pairs[n].name = str_lower(hm->entries[i].key);
-      pairs[n].value = value;
-      total += strlen(pairs[n].name) + strlen(value) + 2;
+      const char* name = hm->entries[i].key;
+      voxgig_value* val = hm->entries[i].value;
+      if (v_is_noval(val) || v_is_null(val) || fis_percall(ctx, name)) continue;
+      pairs[n].name = str_lower(name);
+      pairs[n].value = header_text(name, val);
+      total += strlen(pairs[n].name) + strlen(pairs[n].value) + 2;
       n++;
     }
     qsort(pairs, n, sizeof(HeaderPair), pair_cmp);
@@ -262,8 +250,8 @@ static int64_t lifetime(voxgig_value* headers, int64_t ttl) {
     for (size_t i = 0; i < hm->len; i++) {
       if (ascii_casecmp(hm->entries[i].key, "cache-control") == 0) {
         free(control);
-        char* raw = header_text(hm->entries[i].value);
-        control = raw ? str_lower(raw) : NULL;
+        char* raw = header_text(hm->entries[i].key, hm->entries[i].value);
+        control = str_lower(raw);
         free(raw);
       }
     }
@@ -390,14 +378,14 @@ static voxgig_value* snapshot(voxgig_value* res, voxgig_value** own) {
     "headers", headers,
     "empty", v_bool(!full));
   voxgig_value* jf = getp(res, "json");
+  bool unread = text_unread(res);
   voxgig_value* given = full ? call_json(jf) : voxgig_new_undef();
   voxgig_value* text = getp(res, "body");
   if (!full || !voxgig_is_func(jf)) answer_body_cancel(res);
   if (voxgig_is_string(text)) {
     setp(snap, "text", v_share(text));
-    *own = body(snap);
-    if (same(*own, given)) return snap;
-    voxgig_release(*own);
+    *own = unread ? given : body(snap);
+    if (unread || same(*own, given)) return snap;
   }
   // Past setp, which does not store an absent value.
   voxgig_map_set(voxgig_as_map(snap), "data", v_clone(given));
@@ -476,7 +464,7 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   if (!cacheable) {
     bool safe = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
     free(method);
-    voxgig_value* passed = st->inner->fn(st->inner, ctx, url, fetchdef, err);
+    voxgig_value* passed = fetcher_call(st->inner, ctx, url, fetchdef, err);
     if (!safe) invalidate(track, url);
     return passed;
   }
@@ -501,7 +489,7 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   drop_entry(track, key);
 
   PNError* e = NULL;
-  voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
+  voxgig_value* out = fetcher_call(st->inner, ctx, url, fetchdef, &e);
 
   // No text where the store may hold no entry.
   double size_max = fopt_int(options, "max", 256) < 1
@@ -549,16 +537,13 @@ static void cache_init(Feature* f, Context* ctx, voxgig_value* options) {
   if (!cf->active) return;
 
   Utility* util = context_util(ctx);
-  CacheState* st = (CacheState*)calloc(1, sizeof(CacheState));
+  CacheState* st = (CacheState*)v_defer(calloc(1, sizeof(CacheState)), free);
   st->inner = util->fetcher;
   st->options = options;
   st->track = cf->track;
   cache_secret(cf->track->secret);
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = through;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(through, st);
 }
 
 static void cache_hook(Feature* f, const char* name, Context* ctx) {
@@ -567,8 +552,8 @@ static void cache_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* cache_track(Feature* f) {
   CacheTrack* t = ((CacheFeature*)f)->track;
-  return cmap(4, "hit", v_num((double)t->hit), "miss", v_num((double)t->miss),
-              "bypass", v_num((double)t->bypass), "size", v_num((double)t->size));
+  return v_handed(cmap(4, "hit", v_num((double)t->hit), "miss", v_num((double)t->miss),
+              "bypass", v_num((double)t->bypass), "size", v_num((double)t->size)));
 }
 
 static const FeatureVT CACHE_VT = {
@@ -577,13 +562,13 @@ static const FeatureVT CACHE_VT = {
 };
 
 Feature* feature_cache_new(void) {
-  CacheFeature* cf = (CacheFeature*)calloc(1, sizeof(CacheFeature));
+  CacheFeature* cf = (CacheFeature*)v_defer(calloc(1, sizeof(CacheFeature)), free);
   cf->base.vt = &CACHE_VT;
-  cf->name = strdup("cache");
+  cf->name = "cache";
   cf->active = true; // matches rust default (overridden by init from options)
   cf->add_opts = NULL;
   cf->options = voxgig_new_undef();
-  cf->track = (CacheTrack*)calloc(1, sizeof(CacheTrack));
+  cf->track = (CacheTrack*)v_defer(calloc(1, sizeof(CacheTrack)), free);
   cf->track->store = voxgig_new_map();
   cf->track->order = voxgig_new_list();
   return (Feature*)cf;

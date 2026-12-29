@@ -236,7 +236,7 @@ let () =
       ctx.c_spec <- Some (full_spec ()); ctx.c_result <- None;
       (match cl.cl_utility.u_make_result ctx with (_, Some e) -> check_str "no_res" e.err_code "result_no_result" | _ -> failwith "e2"));
 
-  test "make_result.list_wraps_resdata" (fun () ->
+  test "make_result.leaves_the_entities_of_a_list_to_the_operation" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "list" in
       let made = ref [] in
@@ -244,7 +244,7 @@ let () =
       ctx.c_spec <- Some (full_spec ());
       ctx.c_result <- Some (new_result (jo [("resdata", ja [jo [("a", Num 1.)]; jo [("a", Num 2.)]])]));
       (match cl.cl_utility.u_make_result ctx with (Some r, None) -> check_int "len" (size r.rt_resdata) 2 | _ -> failwith "unexpected");
-      check_int "made" (List.length !made) 2);
+      check_int "made" (List.length !made) 0);
 
   test "make_request.guards_spec" (fun () ->
       let cl = client () in
@@ -533,7 +533,40 @@ let () =
          ("/x?", [("size", Str "5")], "http://h/x?size=5");
          ("/x/?next=https://a/b", [], "http://h/x/?next=https://a/b");
          ("/x/{id}?user={id}", [], "http://h/x/u1?user=u1");
-         ("/x?user={name}", [], "url_param_missing")]);
+         ("/x?user={name}", [], "url_param_missing");
+         ("/x", [("m", jo [("a", Num 1.0); ("b", Null)]); ("q", ja [Str "a"; Null; Str "b"])],
+          "http://h/x?a=1&b=&q=a&q=&q=b")]);
+
+  test "make_url.a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing" (fun () ->
+      let cl = client () in
+      List.iter (fun (id, want) ->
+          let ctx = mk_ctx cl "load" in
+          ctx.c_spec <- Some (new_spec (jo [("base", Str "http://h"); ("path", Str "/x/{id}");
+                                            ("params", jo [("id", id)])]));
+          ctx.c_result <- Some (new_result (empty_map ()));
+          match cl.cl_utility.u_make_url ctx with
+          | (url, None) -> check_str want url want
+          | (_, Some e) -> check_str want e.err_code want)
+        [(ja [Str "a"; Str "b c"], "http://h/x/a,b%20c");
+         (jo [("r", Num 1.0); ("g", Bool true); ("n", Null)], "http://h/x/g,true,r,1");
+         (Str "a,b", "http://h/x/a%2Cb");
+         (ja [], "url_param_missing")]);
+
+  test "prepare_headers.a_header_goes_out_as_text_whatever_the_call_gives" (fun () ->
+      let cl = client () in
+      let sent call =
+        let ctx = mk_ctx cl "load" in
+        let tags = jo [("name", Str "tags"); ("orig", Str "X-Tags"); ("kind", Str "header")] in
+        ctx.c_point <- jo [("args", jo [("header", ja [tags])])];
+        ctx.c_reqmatch <- jo [("tags", ja [Str "a"; Num 1.0])];
+        ctx.c_ctrl.ctrl_headers <- jo call;
+        cl.cl_utility.u_prepare_headers ctx in
+      List.iter (fun (given, text) -> check text (veq (getp (sent [("X-A", given)]) "X-A") (Str text)))
+        [(Num 5.0, "5"); (Num 2.5, "2.5"); (Bool false, "false"); (ja [Str "a"; Num 1.0], "a,1");
+         (jo [("a", Num 1.0)], "a,1")];
+      let out = sent [("Cookie", ja [Str "a=1"; Str "b=2"])] in
+      check "cookies" (veq (getp out "Cookie") (Str "a=1; b=2"));
+      check "a declared header" (veq (getp out "x-tags") (Str "a,1")));
 
   test "json_read.surrogates" (fun () ->
       match Sdk_json.json_read {|"\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603"|} with
@@ -909,6 +942,129 @@ let () =
            beside no_content no_json null_body read)
         "beside an error 1, 204 1, no json 1, a null body 1, read 0")
 
+(* ---- a transform that is one path ---- *)
+
+let path_record () : value =
+  jo [("id", Str "item0"); ("list", lst [Num 1.; jo [("deep", Num 2.5)]]); ("none", Null)]
+
+let path_change (data : value) : unit =
+  (match getp data "list" with List { contents = [_; held] } -> setp held "deep" (Str "changed") | _ -> ());
+  setp data "id" (Str "changed")
+
+let check_same (label : string) (got : value) (want : value) : unit =
+  check (label ^ ": got " ^ stringify got) (veq got want)
+
+(* Gives each operation an endpoint of the test's own. Its hooks are the
+ * test's alone, so no feature of the project takes a part. *)
+let path_client ?(clean = true) ?(write = ref false) (seen : ctx option ref) (sent : value list ref) : sdk_client =
+  let fetch = vfunc1 (function
+      | List { contents = [_; fetchdef] } ->
+        sent := !sent @ [getp fetchdef "body"];
+        jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
+            ("json", json_thunk (jo [("items", path_record ())]))]
+      | _ -> Noval) in
+  let cl = Sdk_client.make (at_path (jo [
+      ("base", Str "http://path.test"); ("auth", auth_off ()); ("clean", jo [("active", Bool clean)]);
+      ("feature", jo [("retry", auth_off ()); ("cache", auth_off ())]);
+      ("system", jo [("fetch", fetch)])])) in
+  let driver = Sdk_features.base_feature () in
+  driver.f_hook <- (fun name ctx ->
+      match name with
+      | "PrePoint" ->
+        let point = jo [
+            ("method", Str (if ctx.c_op.op_name = "load" then "GET" else "POST")); ("parts", ja [Str "a"]);
+            ("params", lst []); ("args", empty_map ());
+            ("transform", jo [("req", Str "`reqdata`"); ("res", Str "`body.items`")])] in
+        Hashtbl.replace ctx.c_out "point" (OPoint point);
+        seen := Some ctx
+      | "PreRequest" when !write ->
+        (match ctx.c_spec with Some s -> path_change s.sp_body | None -> ())
+      | _ -> ());
+  cl.cl_features <- [driver];
+  cl
+
+(* The operation on the first entity that has it, if one does. *)
+let path_run ?(ctrl = Noval) (cl : sdk_client) (opname : string) (arg : value) : entity_obj option =
+  let entities = getp (Sdk_config.make_config ()) "entity" in
+  let has ename =
+    match getp (getp (getp (getp entities ename) "op") opname) "points" with
+    | List { contents = _ :: _ } -> true
+    | _ -> false in
+  match List.find_opt has (List.sort compare (keysof entities)) with
+  | None -> None
+  | Some ename ->
+    Option.map (fun ent ->
+        match opname with
+        | "create" -> ent.e_create arg ctrl
+        | "update" -> ent.e_update arg ctrl
+        | "patch" -> ent.e_patch arg ctrl
+        | "remove" -> ent.e_remove arg ctrl
+        | _ -> ent.e_load arg ctrl)
+      (Sdk_client.entity cl ename Noval)
+
+let () =
+  test "one_path.an_entity_holds_the_record_itself_and_hands_out_copies" (fun () ->
+      List.iter (fun opname ->
+          let seen = ref None in
+          match path_run (path_client seen (ref [])) opname (empty_map ()) with
+          | None -> ()
+          | Some ent ->
+            path_change (ent.e_data_get ());
+            check_same (opname ^ ", what data() gave changed") (ent.e_data_get ()) (path_record ());
+            (match !seen with
+             | Some { c_result = Some result; _ } -> path_change (getp result.rt_body "items")
+             | _ -> failwith (opname ^ ": no result"));
+            check_same (opname ^ ", the record of the answer changed") (getp (ent.e_data_get ()) "id") (Str "changed"))
+        ["load"; "create"; "update"; "patch"; "remove"]);
+
+  (* What a path that leads nowhere gives, and a stored null, is what transform gives. *)
+  test "one_path.one_that_leads_nowhere_gives_nothing_and_a_map_is_shaped" (fun () ->
+      List.iter (fun (form, want) ->
+          let cl = client () in
+          let ctx = mk_ctx cl "load" in
+          ctx.c_spec <- Some (full_spec ());
+          ctx.c_point <- jo [("transform", jo [("res", form)])];
+          let result = new_result (jo [("ok", Bool true); ("body", jo [("items", path_record ())])]) in
+          ctx.c_result <- Some result;
+          ignore (cl.cl_utility.u_make_result ctx);
+          check_same (stringify form) result.rt_resdata want;
+          match form, result.rt_resdata, getp result.rt_body "items" with
+          | Str _, Map got, Map held -> check "the record was copied" (got == held)
+          | _ -> ())
+        [(Str "`body.items`", path_record ()); (Str "`body.items.list.0`", Num 1.);
+         (Str "`body.nope`", Noval); (Str "`body.items.none`", Noval);
+         (jo [("name", Str "`body.items.id`")], jo [("name", Str "item0")])]);
+
+  test "one_path.a_body_is_a_copy_which_a_hook_may_write_into" (fun () ->
+      List.iter (fun opname ->
+          let sent = ref [] and write = ref false and data = path_record () in
+          let cl = path_client ~write (ref None) sent in
+          match path_run cl opname data with
+          | None -> ()
+          | Some _ ->
+            write := true;
+            ignore (path_run cl opname data);
+            check_same (opname ^ ", the data of the caller") data (path_record ());
+            check_same (opname ^ ", the bodies") (lst !sent) (lst [
+                Str "{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}";
+                Str "{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}"]))
+        ["create"; "update"; "patch"]);
+
+  test "one_path.an_explain_record_holds_data_of_its_own_with_clean_off_too" (fun () ->
+      List.iter (fun clean ->
+          let explain = empty_map () in
+          let cl = path_client ~clean (ref None) (ref []) in
+          match path_run ~ctrl:(jo [("explain", explain)]) cl "load" (empty_map ()) with
+          | None -> ()
+          | Some ent ->
+            let shown = getp explain "result" in
+            List.iter (fun data ->
+                check_same "the explain record" data (path_record ());
+                path_change data)
+              [getp (getp shown "body") "items"; getp shown "resdata"];
+            check_same "the explain record changed" (ent.e_data_get ()) (path_record ()))
+        [true; false])
+
 (* ---- event stream ---- *)
 
 let event_type = "text/event-stream"
@@ -1026,6 +1182,17 @@ let () =
           check_str code (event_code result) code)
         [(false, "response_body_read"); (true, "request_aborted")]);
 
+  test "event_stream.a_json_that_fails_leaves_the_text_only_where_it_failed_at_the_text" (fun () ->
+      List.iter (fun (raised, code) ->
+          let answer =
+            jo [("status", Num 200.); ("headers", jo [("content-type", Str event_type)]);
+                ("json", vfunc0 (fun () -> raise raised)); ("body", Str event_text)] in
+          let (_, result) = event_call "load" answer in
+          check_str code (event_code result) code;
+          check_event code result.rt_resdata (if code = "none" then event_record event_text else Noval))
+        [(Parse_json_error "no json", "none"); (End_of_file, "response_body_read");
+         (Sdk_error_exc (mk_error "boom" "boom"), "boom")]);
+
   test "event_stream.a_list_another_type_and_a_failed_status_keep_their_errors" (fun () ->
       List.iter (fun (opname, status, media, code) ->
           let (_, result) = event_call opname (event_answer ~status ~media event_text) in
@@ -1050,6 +1217,28 @@ let () =
       let opts = jo [("clean", jo [("values", lst [Str secret]); ("mask", Str "[redacted]")])] in
       let (ctx, result) = event_call ~opts "load" (event_answer ("data: " ^ secret ^ "\n\n")) in
       check_event "the copy" ((cu ctx).u_clean ctx result.rt_body) (event_record "data: [redacted]\n\n"));
+
+  test "raw_request.takes_a_query_as_text_and_refuses_an_argument_without_names" (fun () ->
+      let client = event_client Noval (event_answer "") in
+      (* The query of the URL a raw request asks, or the code that refuses it. *)
+      let asked args =
+        match Sdk_client.prepare client args with
+        | def ->
+          let url = vstring (getp def "url") in
+          let at = Option.value ~default:0 (String.index_opt url '?') in
+          String.sub url at (String.length url - at)
+        | exception Sdk_error_exc err -> err.err_code in
+      let with_arg name v = asked (jo [("path", Str "x?z=0#end"); (name, v)]) in
+      List.iter (fun (text, query) -> check_str text (with_arg "query" (Str text)) query)
+        [("q=1", "?z=0&q=1#end"); ("?q=1", "?z=0&q=1#end"); ("", "?z=0#end")];
+      List.iter (fun name ->
+          check_str name (with_arg name Null) "?z=0#end";
+          check_str name (with_arg name (lst [Str "a"])) "request_args_invalid";
+          check_str name (with_arg name (Num 5.)) "request_args_invalid")
+        ["headers"; "query"; "params"];
+      check_str "a text in place of the arguments" (asked (Str "x")) "request_args_invalid";
+      let res = Sdk_client.direct client (jo [("path", Str "x"); ("headers", Str "X-A: 1")]) in
+      check_str "direct" (vstring (getp (getp res "err") "code")) "request_args_invalid");
 
   test "event_stream.direct_answers_its_text_as_the_data" (fun () ->
       let answered answer =

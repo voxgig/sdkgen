@@ -36,7 +36,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
-import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
@@ -475,8 +474,11 @@ public final class Fetcher {
       throw refused;
     }
 
-    HttpRequest.BodyPublisher bodyPublisher = HttpRequest.BodyPublishers.noBody();
     Object body = fetchdef.get("body");
+    if (body != null && !(body instanceof String || body instanceof byte[] || body instanceof InputStream)) {
+      throw new SdkError("request_body_encode", Plain.formless(body, ""), null);
+    }
+    HttpRequest.BodyPublisher bodyPublisher = HttpRequest.BodyPublishers.noBody();
     if (body instanceof String && !"".equals(body)) {
       bodyPublisher = HttpRequest.BodyPublishers.ofString((String) body);
     }
@@ -511,11 +513,11 @@ public final class Fetcher {
     Object headersRaw = fetchdef.get("headers");
     if (headersRaw instanceof Map) {
       for (Map.Entry<String, Object> h : ((Map<String, Object>) headersRaw).entrySet()) {
-        if (h.getValue() instanceof String && !"content-length".equalsIgnoreCase(h.getKey())) {
+        if (h.getValue() != null && !"content-length".equalsIgnoreCase(h.getKey())) {
           if ("user-agent".equalsIgnoreCase(h.getKey())) {
             hasUA = true;
           }
-          reqb.setHeader(h.getKey(), (String) h.getValue());
+          reqb.setHeader(h.getKey(), Plain.headerText(h.getKey(), h.getValue()));
         }
       }
     }
@@ -613,13 +615,11 @@ public final class Fetcher {
         unreadable = true;
       }
     }
-    final Object jsonBody = parsed;
-
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("status", resp.statusCode());
     out.put("statusText", statusText(resp.statusCode()));
     out.put("headers", headers);
-    out.put("json", (Supplier<Object>) () -> jsonBody);
+    out.put("json", new Media.TextJson(bodyText, parsed));
     out.put("body", bodyText);
     out.put("unreadable", unreadable);
     return out;

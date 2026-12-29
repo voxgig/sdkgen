@@ -1,5 +1,6 @@
 # ProjectName SDK utility: media
 require_relative 'struct/voxgig_struct'
+require_relative 'plain'
 
 # The media types a point declares: `response` (the model's `rs`) for the
 # Accept header, and `body` (the model's `rb`) for the request body.
@@ -14,6 +15,33 @@ module ProjectNameUtilities
   # @return [String]
   def self.json_text(text)
     "\xEF\xBB\xBF".b == text.byteslice(0, 3).b ? text.byteslice(3..) : text
+  end
+
+  # The json of an answer whose text its transport has read already. It is
+  # unread until the value is taken, which its taker may write into.
+  class TextJson < Proc
+    # The block sets the mark, as every way to call a proc runs it.
+    # @param text [String, nil]
+    # @return [TextJson]
+    def self.new(text, &value)
+      unread = [true]
+      super(text, unread) { unread.clear; value.call }
+    end
+
+    # @param text [String, nil]
+    # @param unread [Array<Boolean>]
+    def initialize(text, unread)
+      super()
+      @text = text.dup
+      @unread = unread
+    end
+
+    # Whether to read this text would give what a call gives.
+    # @param text [Object]
+    # @return [Boolean]
+    def reads?(text)
+      @unread.any? && text == @text
+    end
   end
 
   # @param media [String, nil]
@@ -70,8 +98,6 @@ module ProjectNameUtilities
       "text/event-stream" == header_value(headers, "content-type").split(";").first.to_s.strip.downcase
   end
 
-  # The declared JSON type alone, else every declared type in the model's
-  # order; nil when no success response declares a body.
   # Every response type a point declares, in model order.
   # @param point [Hash, nil]
   # @return [Array<String>]
@@ -96,6 +122,8 @@ module ProjectNameUtilities
     declared_media(point).find { |media| want == media.downcase }
   end
 
+  # The declared JSON type alone, else every declared type in the model's
+  # order; nil when no success response declares a body.
   # @param point [Hash, nil]
   # @return [String, nil]
   def self.accept_of(point)
@@ -124,15 +152,18 @@ module ProjectNameUtilities
     ProjectNameStruct.getpath(point, "body.kind") == "json"
   end
 
-  # Bytes or a stream go as given. A hash or an array is JSON, and so is a
-  # scalar on a point that declares a JSON body.
+  # Bytes, a stream or a body in pieces go as given. So do text and a body of a
+  # type JSON has no form for, on a point that declares no JSON body: the
+  # transport decides. Anything else is JSON; an ArgumentError says what cannot
+  # be.
   # @param point [Hash, nil]
   # @param body [Object]
   # @return [Object]
   def self.request_body(point, body)
-    return body if body.respond_to?(:read) || (body.is_a?(String) && body.encoding == Encoding::BINARY)
-    return ProjectNameStruct.jsonify(body, { "indent" => 0 }) if ProjectNameStruct.isnode(body) || json_request?(point)
-    body
+    return json_body(body) if source?(body)
+    return body if bytes?(body) || stream?(body) || pieces?(body)
+    return body if !json_request?(point) && (body.is_a?(String) || unknown_body?(body))
+    json_body(body)
   end
 
   # @param headers [Hash]

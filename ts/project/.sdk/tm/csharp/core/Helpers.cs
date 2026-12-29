@@ -67,6 +67,19 @@ public static class Helpers
         };
     }
 
+    // A copy of a value's maps and lists. The struct utility's Clone reads a
+    // string that looks like one of its own references as one.
+    internal static object? Copy(object? val)
+    {
+        return val switch
+        {
+            Dictionary<string, object?> map => new Dictionary<string, object?>(
+                map.Select(kv => KeyValuePair.Create(kv.Key, Copy(kv.Value))), map.Comparer),
+            List<object?> list => list.ConvertAll(Copy),
+            _ => val,
+        };
+    }
+
     public static object? GetCtxProp(Dictionary<string, object?>? m, string key)
     {
         if (m == null)

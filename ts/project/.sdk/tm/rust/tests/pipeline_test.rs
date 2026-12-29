@@ -13,6 +13,7 @@ use common::*;
 
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp, vfn};
 use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
+use RUSTCRATE::utility::media::is_unread_text;
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -220,7 +221,7 @@ fn pipeline_make_result_guards_missing_spec_result() {
 }
 
 #[test]
-fn pipeline_make_result_list_op_wraps_resdata_into_entities() {
+fn pipeline_make_result_leaves_the_entities_of_a_list_to_the_operation() {
     let (client, utility) = pl_client(Value::Noval);
     let made: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -248,8 +249,8 @@ fn pipeline_make_result_list_op_wraps_resdata_into_entities() {
 
     let result = utility.make_result(&ctx).expect("no error");
     let resdata = result.borrow().resdata.clone();
-    assert_eq!(vs::size(&resdata), 2, "expected 2 wrapped entries");
-    assert_eq!(made.borrow().len(), 2, "expected 2 data() calls");
+    assert_eq!(vs::size(&resdata), 2, "expected the 2 records");
+    assert_eq!(made.borrow().len(), 0, "expected no data() call");
 }
 
 #[test]
@@ -556,6 +557,61 @@ fn pipeline_make_url_the_parameters_follow_the_query_a_path_holds() {
     assert_eq!(asked("/x/?next=https://a/b", vec![]), "http://h/x/?next=https://a/b");
     assert_eq!(asked("/x/{id}?user={id}", vec![]), "http://h/x/u1?user=u1");
     assert_eq!(asked("/x?user={name}", vec![]), "url_param_missing");
+    let nulls = vec![
+        ("m", jo(vec![("a", Value::Num(1.0)), ("b", Value::Null)])),
+        ("q", ja(vec![Value::str("a"), Value::Null, Value::str("b")])),
+    ];
+    assert_eq!(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b");
+}
+
+#[test]
+fn pipeline_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing() {
+    let (client, utility) = pl_client(Value::Noval);
+    let asked = |id: Value| -> String {
+        let ctx = pl_ctx(&client, &utility, None);
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+            ("base", Value::str("http://h")),
+            ("path", Value::str("/x/{id}")),
+            ("params", jo(vec![("id", id)])),
+        ])))));
+        *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
+        utility.make_url(&ctx).unwrap_or_else(|e| e.code)
+    };
+    let map = jo(vec![("r", Value::Num(1.0)), ("g", Value::Bool(true)), ("n", Value::Null)]);
+    assert_eq!(asked(ja(vec![Value::str("a"), Value::str("b c")])), "http://h/x/a,b%20c");
+    assert_eq!(asked(map), "http://h/x/g,true,r,1");
+    assert_eq!(asked(Value::str("a,b")), "http://h/x/a%2Cb");
+    assert_eq!(asked(ja(vec![])), "url_param_missing");
+}
+
+#[test]
+fn pipeline_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives() {
+    let (client, utility) = pl_client(Value::Noval);
+    let sent = |call: Value| -> Value {
+        let ctx = pl_ctx(&client, &utility, None);
+        let tags = jo(vec![
+            ("name", Value::str("tags")),
+            ("orig", Value::str("X-Tags")),
+            ("kind", Value::str("header")),
+        ]);
+        *ctx.point.borrow_mut() = jo(vec![("args", jo(vec![("header", ja(vec![tags]))]))]);
+        *ctx.reqmatch.borrow_mut() = jo(vec![("tags", ja(vec![Value::str("a"), Value::Num(1.0)]))]);
+        let control = ctx.ctrl.borrow().clone();
+        control.borrow_mut().headers = call;
+        utility.prepare_headers(&ctx)
+    };
+    for (given, text) in [
+        (Value::Num(5.0), "5"),
+        (Value::Num(2.5), "2.5"),
+        (Value::Bool(false), "false"),
+        (ja(vec![Value::str("a"), Value::Num(1.0)]), "a,1"),
+        (jo(vec![("a", Value::Num(1.0))]), "a,1"),
+    ] {
+        assert_eq!(getp(&sent(jo(vec![("X-A", given)])), "X-A").as_str(), Some(text));
+    }
+    let out = sent(jo(vec![("Cookie", ja(vec![Value::str("a=1"), Value::str("b=2")]))]));
+    assert_eq!(getp(&out, "Cookie").as_str(), Some("a=1; b=2"));
+    assert_eq!(getp(&out, "x-tags").as_str(), Some("a,1"));
 }
 
 #[test]
@@ -1352,6 +1408,98 @@ fn pipeline_answer_is_read_by_its_json_unless_it_says_it_has_no_body() {
     }
 }
 
+// --- a transform that is one path ---
+
+fn pl_record() -> Value {
+    jo(vec![
+        ("id", Value::str("item0")),
+        ("b", ja(vec![Value::Num(1.0), jo(vec![("x", Value::Null)])])),
+        ("a", Value::Num(2.5)),
+    ])
+}
+
+fn pl_change(record: &Value) {
+    setp(record, "id", Value::str("changed"));
+    if let Value::List(list) = getp(record, "b") {
+        setp(&list.borrow()[1], "x", Value::str("changed"));
+    }
+}
+
+// A result of this body, shaped by a response transform of `res`.
+fn pl_shaped(res: Value, body: Value) -> Rc<Context> {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    *ctx.point.borrow_mut() = jo(vec![("transform", jo(vec![("res", res)]))]);
+    *ctx.spec.borrow_mut() = Some(req_spec());
+    let result = jo(vec![("ok", Value::Bool(true)), ("body", body)]);
+    *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&result))));
+    utility.make_result(&ctx).expect("a result");
+    ctx
+}
+
+#[test]
+fn pipeline_one_path_the_record_is_the_value_at_that_path_itself() {
+    let record = pl_record();
+    let ctx = pl_shaped(Value::str("`body.items`"), jo(vec![("items", record.clone())]));
+    match (&record, &record_of(&ctx)) {
+        (Value::Map(at), Value::Map(held)) => assert!(Rc::ptr_eq(at, held), "the record was copied"),
+        (_, held) => panic!("no record: {:?}", held),
+    }
+}
+
+#[test]
+fn pipeline_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped() {
+    let shape = jo(vec![("id", Value::str("`body.items.id`")), ("none", Value::str("`body.nope`"))]);
+    for (res, want) in [
+        (Value::str("`body.nope`"), Value::Noval),
+        (Value::str("`body.items.b.1.x`"), Value::Noval),
+        (Value::str("`body.items.id`"), Value::str("item0")),
+        (shape, jo(vec![("id", Value::str("item0"))])),
+    ] {
+        let ctx = pl_shaped(res.clone(), jo(vec![("items", pl_record())]));
+        assert_eq!(want, record_of(&ctx), "{:?}", res);
+    }
+}
+
+#[test]
+fn pipeline_one_path_a_body_is_a_copy_of_the_callers_data() {
+    let (client, utility) = pl_client(Value::Noval);
+    let data = pl_record();
+    let ctx = pl_ctx(&client, &utility, None);
+    *ctx.point.borrow_mut() = jo(vec![("transform", jo(vec![("req", Value::str("`reqdata`"))]))]);
+    *ctx.reqdata.borrow_mut() = data.clone();
+    let body = utility.transform_request(&ctx);
+    assert_eq!(pl_record(), body);
+    pl_change(&body);
+    assert_eq!(pl_record(), data, "a change to the body reached the data of the caller");
+}
+
+// The cache then needs no reading of its own for a miss.
+#[test]
+fn pipeline_answer_of_the_sdks_own_transport_holds_what_it_read_of_its_text() {
+    let read = |text: &str| {
+        let off = jo(vec![("cache", jo(vec![("active", Value::Bool(false))]))]);
+        let client = live(vec![("feature", off)]);
+        let utility = client.get_utility();
+        let base = reply(200, "application/json", text);
+        utility
+            .fetch(&pl_ctx(&client, &utility, None), &base, &jo(vec![("method", Value::str("GET"))]))
+            .unwrap_or_else(|err| panic!("no answer: {}", err.msg))
+    };
+    let json = |answer: &Value| RUSTCRATE::core::helpers::call_json(&getp(answer, "json"));
+    for (text, want) in [("{\"id\":\"item0\"}", jo(vec![("id", Value::str("item0"))])), ("", Value::Noval)] {
+        let answer = read(text);
+        assert!(is_unread_text(&answer), "the text is to be read again");
+        assert_eq!(want, json(&answer));
+        assert!(!is_unread_text(&answer), "a value that was taken may have changed");
+    }
+    for (key, value) in [("body", Value::str("{\"id\":\"item1\"}")), ("json", vfn(|_| Value::Noval))] {
+        let answer = read("{\"id\":\"item0\"}");
+        setp(&answer, key, value);
+        assert!(!is_unread_text(&answer), "a {} of a wrapper's own is not what was read", key);
+    }
+}
+
 // --- event stream ---
 
 const STREAM: &str = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
@@ -1399,9 +1547,10 @@ fn reply(status: u16, media: &str, text: &str) -> String {
     served(head, |_| {})
 }
 
-fn live(mut sdkopts: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
-    sdkopts.push(("auth", jo(vec![("active", Value::Bool(false))])));
-    ProjectNameSDK::new(at_path(&jo(sdkopts))).expect("a live client")
+fn live(sdkopts: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
+    let mut opts = vec![("base", Value::str("http://h")), ("auth", jo(vec![("active", Value::Bool(false))]))];
+    opts.extend(sdkopts);
+    ProjectNameSDK::new(at_path(&jo(opts))).expect("a live client")
 }
 
 // One operation through the pipeline's own steps and the SDK's own transport.
@@ -1636,6 +1785,31 @@ fn pipeline_an_answer_that_breaks_off_is_an_error() {
             assert_eq!((getp(&res, "ok"), getp(&res, "err").is_noval()), (Value::Bool(false), false), "{} that ends {}", media, form);
         }
     }
+}
+
+#[test]
+fn pipeline_a_raw_request_takes_a_query_as_text_and_refuses_an_argument_without_names() {
+    let client = live(vec![]);
+    let asked = |name: &str, val: Value| match client.prepare(jo(vec![("path", Value::str("x?z=0#end")), (name, val)])) {
+        Ok(def) => match getp(&def, "url") {
+            Value::Str(url) => url[url.find('?').unwrap_or(0)..].to_string(),
+            _ => String::new(),
+        },
+        Err(err) => err.code,
+    };
+    for (text, url) in [("q=1", "?z=0&q=1#end"), ("?q=1", "?z=0&q=1#end"), ("", "?z=0#end")] {
+        assert_eq!(asked("query", Value::str(text)), url, "{}", text);
+    }
+    for name in ["headers", "query", "params"] {
+        assert_eq!(asked(name, Value::Null), "?z=0#end", "{}", name);
+        for val in [ja(vec![Value::str("a")]), Value::Num(5.0)] {
+            assert_eq!(asked(name, val), "request_args_invalid", "{}", name);
+        }
+    }
+    assert_eq!(client.prepare(Value::str("x")).err().map(|err| err.code), Some("request_args_invalid".to_string()));
+    let res = client.direct(jo(vec![("path", Value::str("x")), ("headers", Value::str("X-A: 1"))])).expect("an envelope");
+    let told = format!("{:?}", getp(&res, "err"));
+    assert!(told.contains("takes names with their values, got string"), "{}", told);
 }
 
 // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.

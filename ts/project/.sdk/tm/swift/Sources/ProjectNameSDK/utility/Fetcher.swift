@@ -434,11 +434,9 @@ private func sendOnce(
 
   var hasUA = false
   if let headers = gp(fetchdef, "headers").asMap {
-    for (k, v) in headers.entries {
-      if let sv = v.asString {
-        if k.lowercased() == "user-agent" { hasUA = true }
-        req.setValue(sv, forHTTPHeaderField: k)
-      }
+    for (k, v) in headers.entries where !isNil(v) {
+      if k.lowercased() == "user-agent" { hasUA = true }
+      req.setValue(headerText(k, v), forHTTPHeaderField: k)
     }
   }
   // The default User-Agent is recorded with the headers the request sent.
@@ -508,14 +506,12 @@ private func sendOnce(
   var jsonBody: Value = .noval
   var unreadable = false
   if let parsed = try? readJson(bodyText) { jsonBody = parsed } else { unreadable = true }
-  let captured = jsonBody
 
   let m = VMap()
   m.entries["status"] = .int(Int64(status))
   m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
   m.entries["headers"] = .map(resheaders)
-  m.entries["json"] = .nat({ () -> Value in captured } as NativeCall0)
-  m.entries["body"] = .string(bodyText)
+  Response.TextJson.set(m, bodyText, jsonBody)
   m.entries["unreadable"] = .bool(unreadable)
   return .map(m)
 }

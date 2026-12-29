@@ -320,13 +320,17 @@ local function params(point)
 end
 
 
+-- Headers that state a transfer's length, range or condition.
+local TRANSFER_HEADERS = { ["accept-encoding"] = true, ["content-length"] = true, ["if-match"] = true,
+  ["if-none-match"] = true, ["if-range"] = true, range = true }
+
 -- Headers that the client, a transfer, or a feature that is on, sends by itself.
 local SET_HEADERS = {}
-for name in string.gmatch("accept accept-encoding content-digest content-length content-type cookie " ..
-  "idempotency-key if-match if-none-match if-range range repr-digest traceparent user-agent x-client-id " ..
-  "x-request-id x-span-id x-trace-id", "[^ ]+") do
+for name in string.gmatch("accept content-digest content-type cookie idempotency-key repr-digest traceparent " ..
+  "user-agent x-client-id x-request-id x-span-id x-trace-id", "[^ ]+") do
   SET_HEADERS[name] = true
 end
+for name in pairs(TRANSFER_HEADERS) do SET_HEADERS[name] = true end
 for name in pairs(type(CONFIG.options) == "table" and CONFIG.options.headers or {}) do
   SET_HEADERS[ascii.lower(name)] = true
 end
@@ -342,13 +346,22 @@ local function declared(point, ...)
 end
 
 
--- What a slot's entity holds: what the endpoint requires, less each header a
--- transfer sets where it is the operation's only one, taken whatever the match lacks.
+local function selects(point, name)
+  local exist = type(point) == "table" and type(point.select) == "table" and point.select.exist or nil
+  for _, one in ipairs(type(exist) == "table" and exist or {}) do
+    if one == name then return true end
+  end
+  return false
+end
+
+
+-- What a slot's entity holds: what the endpoint requires, less each transfer header, and
+-- less any other header sent by itself where the endpoint is its operation's only one.
 local function held(slot)
   local out = params(slot.point)
-  if #CONFIG.entity[slot.entity].op[slot.op].points > 1 then return out end
+  local sent = #CONFIG.entity[slot.entity].op[slot.op].points == 1 and SET_HEADERS or TRANSFER_HEADERS
   for _, arg in ipairs(declared(slot.point, "header")) do
-    if SET_HEADERS[ascii.lower(arg.orig or arg.name)] then out[arg.name] = nil end
+    if sent[ascii.lower(arg.orig or arg.name)] then out[arg.name] = nil end
   end
   return out
 end
@@ -411,6 +424,27 @@ local function entity_slots(ops)
 end
 
 
+-- Whether a call reaches a slot's endpoint without a transfer header, for which the
+-- suite has no value: else it is left out, by name. A call reaches its operation's only
+-- endpoint, and the only one without an action, whatever it lacks.
+local function reached(slot)
+  local rivals = 0
+  for _, one in ipairs(CONFIG.entity[slot.entity].op[slot.op].points) do
+    if slot.slot ~= "" or action_of(one) == nil then rivals = rivals + 1 end
+  end
+  for _, arg in ipairs(declared(slot.point, "header")) do
+    local wire = arg.orig or arg.name
+    if rivals > 1 and selects(slot.point, arg.name)
+      and TRANSFER_HEADERS[ascii.lower(wire)] then
+      say("binary: " .. slot.entity .. "." .. slot.op .. (slot.slot == "" and "" or ":" .. slot.slot) ..
+        " left out, its endpoint requires " .. wire)
+      return false
+    end
+  end
+  return true
+end
+
+
 -- Each slot's points, and every multipart point with a binary field.
 local function slots()
   local acc = accessors(PROBE)
@@ -441,6 +475,13 @@ local function slots()
           end
         end
       end
+    end
+  end
+  for _, way in ipairs({ "read", "write", "multipart" }) do
+    local found = out[way]
+    out[way] = {}
+    for _, slot in ipairs(found) do
+      if reached(slot) then table.insert(out[way], slot) end
     end
   end
   return out
@@ -2972,15 +3013,6 @@ end)
 -- it keeps what each request carried of them.
 
 local ARGFILE = "FILE-" .. string.rep("z", 995)
-
-local function selects(point, name)
-  local exist = type(point) == "table" and type(point.select) == "table" and point.select.exist or nil
-  for _, one in ipairs(type(exist) == "table" and exist or {}) do
-    if one == name then return true end
-  end
-  return false
-end
-
 
 -- A value of its own for the nth argument, where its type is a plain one.
 local function plain_value(arg, n)

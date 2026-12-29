@@ -204,7 +204,8 @@ function fileFlowTest(SDK: string, pkg: string, entity: any, EntityName: string,
       // ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
       f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}
       val ${match} = om(${entries.map(([k, v]) => `${JSON.stringify(k)} -> ` + ('id' === k && created ?
-      `record.get(${recField})` : `Option(idmap.get(${JSON.stringify(v)})).getOrElse(idmap.get(${JSON.stringify(k)}))`)).join(', ')})`)
+      `record.get(${recField})` : '*' === v ? JSON.stringify(v) :
+        `Option(idmap.get(${JSON.stringify(v)})).getOrElse(idmap.get(${JSON.stringify(k)}))`)).join(', ')})`)
 
     if ('create' === step.o) {
       lines.push(`      val create${n} = new LinkedHashMap[String, Object](Helpers.toMapAny(Struct.getprop(

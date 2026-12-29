@@ -464,7 +464,42 @@ fn slots() Found {
             }
         }
     }
+    for ([_]*std.ArrayList(Slot){ &out.read, &out.write, &out.multipart }) |found| {
+        var at: usize = 0;
+        while (at < found.items.len) {
+            if (reached(found.items[at])) {
+                at += 1;
+            } else {
+                _ = found.orderedRemove(at);
+            }
+        }
+    }
     return out;
+}
+
+// The endpoints left out, each named by one line.
+var left_out: std.ArrayList([]const u8) = .empty;
+
+// Whether a call reaches a slot's endpoint without a transfer header, for which the
+// suite has no value: else it is left out, by name. A call reaches its operation's
+// only endpoint, and the only one without an action, whatever it lacks.
+fn reached(slot: Slot) bool {
+    var rivals: usize = 0;
+    for (entityPoints(slot.entity, slot.op)) |one| {
+        if (0 < slot.slot.len or 0 == actionOf(one).len) rivals += 1;
+    }
+    for (declaredOf(slot.point, "header")) |arg| {
+        const wire = wireOf(arg);
+        if (rivals < 2 or !among(existOf(slot.point), nameOf(arg))) continue;
+        if (!among(&TRANSFER_HEADERS, cased("header", wire))) continue;
+        const line = fmt("binary: {s} left out, its endpoint requires {s}", .{ slot.label(), wire });
+        if (!among(left_out.items, line)) {
+            std.debug.print("{s}\n", .{line});
+            left_out.append(A(), line) catch {};
+        }
+        return false;
+    }
+    return true;
 }
 
 fn has(plugin: []const u8) bool {
@@ -3937,13 +3972,14 @@ fn tH38() !void {
 // it keeps what each request carried of them.
 const KINDS = [_][]const u8{ "query", "header", "cookie" };
 
-// Headers that a transfer, or a feature that is on, sends by itself.
+// Headers that state a transfer's length, range or condition.
+const TRANSFER_HEADERS = [_][]const u8{ "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range" };
+
+// Others that a transfer, or a feature that is on, sends by itself.
 const SET_HEADERS = [_][]const u8{
-    "accept",        "accept-encoding", "content-digest",  "content-length",
-    "content-type",  "cookie",          "idempotency-key", "if-match",
-    "if-none-match", "if-range",        "range",           "repr-digest",
-    "traceparent",   "user-agent",      "x-client-id",     "x-request-id",
-    "x-span-id",     "x-trace-id",
+    "accept",          "content-digest", "content-type", "cookie",
+    "idempotency-key", "repr-digest",    "traceparent",  "user-agent",
+    "x-client-id",     "x-request-id",   "x-span-id",    "x-trace-id",
 };
 
 const ARG_FILE = "FILE-" ++ "z" ** 995;
@@ -4018,20 +4054,22 @@ fn countNamed(point: Value, name: []const u8) usize {
 
 // Whether a header is one of those, or one the client sends by itself.
 fn isSet(name: []const u8) bool {
-    if (among(&SET_HEADERS, name)) return true;
+    if (among(&TRANSFER_HEADERS, name) or among(&SET_HEADERS, name)) return true;
     for (keys(h.getpath(&.{ "options", "headers" }, sdk.make_config()))) |one| {
         if (eql(cased("header", one), name)) return true;
     }
     return false;
 }
 
-// What a slot's entity holds: what the endpoint requires, less each header a
-// transfer sets where it is the operation's only one, taken whatever the match lacks.
+// What a slot's entity holds: what the endpoint requires, less each transfer header, and
+// less any other header sent by itself where the endpoint is its operation's only one.
 fn heldBy(slot: Slot) Value {
     const out = params(slot.point);
-    if (1 != entityPoints(slot.entity, slot.op).len) return out;
+    const lone = 1 == entityPoints(slot.entity, slot.op).len;
     for (declaredOf(slot.point, "header")) |arg| {
-        if (isSet(cased("header", wireOf(arg)))) h.del_prop(out, h.vstr(nameOf(arg)));
+        const wire = cased("header", wireOf(arg));
+        const own = if (lone) isSet(wire) else among(&TRANSFER_HEADERS, wire);
+        if (own) h.del_prop(out, h.vstr(nameOf(arg)));
     }
     return out;
 }

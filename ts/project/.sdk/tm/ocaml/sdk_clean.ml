@@ -300,14 +300,22 @@ let sent_fetchdef (cleaned : value) (live : value) : value =
 let clean_explain (ctx : ctx) : unit =
   match ctx.c_ctrl.ctrl_explain with
   | Map m as ex ->
-    (match (cu ctx).u_clean ctx ex with
+    let off = (match (cu ctx).u_clean ctx ex with
      | Map cm as cleaned when cm != m ->
        (match getp ex "fetchdef", getp cleaned "fetchdef" with
         | (Map _ as live), (Map _ as copied) -> setp cleaned "fetchdef" (sent_fetchdef copied live)
         | _ -> ());
-       m.entries <- cm.entries
-     | _ -> ());
-    (match getp ex "result" with Map _ as r -> ignore (delprop r (Str "err")) | _ -> ())
+       m.entries <- cm.entries;
+       false
+     | _ -> true) in
+    (match getp ex "result" with
+     | Map _ as r ->
+       ignore (delprop r (Str "err"));
+       (* With clean off it holds the live result's data, as the entity does. *)
+       if off then
+         List.iter (fun key -> match getp r key with Noval -> () | held -> setp r key (clone held))
+           ["body"; "resdata"]
+     | _ -> ())
   | _ -> ()
 
 (* The serialised context leaves the pipeline (a logger, an error dump), so

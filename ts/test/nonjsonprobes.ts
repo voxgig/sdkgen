@@ -421,7 +421,7 @@ const RB_PROBE = String.raw`
 require 'json'
 require_relative 'Demo_sdk'
 
-cases = JSON.parse(File.read(ENV['NONJSON_CASES']))
+cases = JSON.parse(File.read(ENV['NONJSON_CASES'], encoding: 'UTF-8'))
 base = ENV['NONJSON_BASE']
 
 def report(path, name, code, message = nil)

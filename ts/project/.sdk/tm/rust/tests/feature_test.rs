@@ -23,6 +23,7 @@ use RUSTCRATE::feature::retry::RetryFeature;
 use RUSTCRATE::feature::streaming::StreamingFeature;
 use RUSTCRATE::feature::telemetry::TelemetryFeature;
 use RUSTCRATE::feature::timeout::TimeoutFeature;
+use RUSTCRATE::utility::media::set_text;
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{json_parse, Context, FeatureRef, Value};
 
@@ -1108,11 +1109,19 @@ fn feature_cache_keeps_what_a_wrapper_beneath_it_changed() {
         return;
     }
     let ours = || jo(vec![("id", Value::str("w1")), ("name", Value::str("ours"))]);
-    let changes: [(&str, fn(&Value)); 2] = [
+    let changes: [(&str, fn(&Value)); 3] = [
         ("in place", |res| setp(&call_json(&getp(res, "json")), "name", Value::str("ours"))),
         ("its own json", |res| {
             let data = jo(vec![("id", Value::str("w1")), ("name", Value::str("ours"))]);
             setp(res, "json", vfn(move |_| data.clone()));
+        }),
+        ("in place, once read", |res| {
+            let read = getp(res, "json");
+            setp(res, "json", vfn(move |_| {
+                let data = call_json(&read);
+                setp(&data, "name", Value::str("ours"));
+                data
+            }));
         }),
     ];
     for (how, change) in changes {
@@ -1128,6 +1137,28 @@ fn feature_cache_keeps_what_a_wrapper_beneath_it_changed() {
         }
         assert_eq!(1, calls.borrow().len(), "{}", how);
     }
+}
+
+// The text is no JSON, so that a reading of it shows.
+#[test]
+fn feature_cache_a_miss_takes_the_value_the_transport_read_and_reads_no_text() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let value = jo(vec![("id", Value::str("w1"))]);
+    let given = value.clone();
+    let (server, _calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+        let res = fh_response(200, Value::Noval, Value::Noval);
+        set_text(&res, "unread".to_string(), given.clone());
+        Ok(res)
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    match (&value, &fh_cache_read(&h, "/w/1").data) {
+        (Value::Map(read), Value::Map(seen)) => assert!(Rc::ptr_eq(read, seen), "the value was copied"),
+        (_, seen) => panic!("no value: {:?}", seen),
+    }
+    assert_eq!("unread".len(), f.borrow().track.borrow().size);
 }
 
 #[test]

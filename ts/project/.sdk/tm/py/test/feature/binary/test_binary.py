@@ -147,14 +147,35 @@ def _slots():
                 if "multipart" == rb.get("kind") and any(
                         f.get("binary") is True for f in rb.get("fields") or []):
                     out["multipart"].append(one(opname, point))
-    return out
+    return {way: [slot for slot in found if _reached(slot)] for way, found in out.items()}
+
+
+# Headers that state a transfer's length, range or condition.
+TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+
+
+# Whether a call reaches a slot's endpoint without a transfer header, for which the
+# suite has no value: else it is left out, by name. A call reaches its operation's
+# only endpoint, and the only one without an action, whatever it lacks.
+def _reached(slot):
+    point = slot["point"]
+    points = _points(CONFIG["entity"][slot["entity"]]["op"], slot["op"])
+    if 1 < len([one for one in points if "" != slot["slot"] or _action(one) is None]):
+        for arg in _declared(point, "header"):
+            wire = str(arg.get("orig") or arg["name"])
+            if wire.lower() in TRANSFER_HEADERS and \
+                    arg["name"] in ((point.get("select") or {}).get("exist") or []):
+                _say("binary: " + slot["entity"] + "." + slot["op"] +
+                     ("" if "" == slot["slot"] else ":" + slot["slot"]) +
+                     " left out, its endpoint requires " + wire)
+                return False
+    return True
 
 
 # Headers that the client, a transfer, or a feature that is on, sends by itself.
-SET_HEADERS = ("accept", "accept-encoding", "content-digest", "content-length", "content-type",
-               "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
-               "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
-               "x-span-id", "x-trace-id",
+SET_HEADERS = (*TRANSFER_HEADERS, "accept", "content-digest", "content-type", "cookie",
+               "idempotency-key", "repr-digest", "traceparent", "user-agent", "x-client-id",
+               "x-request-id", "x-span-id", "x-trace-id",
                *(name.lower() for name in (CONFIG.get("options") or {}).get("headers") or {}))
 
 
@@ -225,14 +246,14 @@ def _client(base, opts=None, sdkopts=None, feature=None):
                                        feature={"binary": dict(opts or {}, active=True), **(feature or {})})))
 
 
-# What a slot's entity holds: what the endpoint requires, less each header a
-# transfer sets where it is the operation's only one, taken whatever the match lacks.
+# What a slot's entity holds: what the endpoint requires, less each transfer header, and
+# less any other header sent by itself where the endpoint is its operation's only one.
 def _held(slot):
     out = _params(slot["point"])
-    if 1 == len(_points(CONFIG["entity"][slot["entity"]]["op"], slot["op"])):
-        for arg in _declared(slot["point"], "header"):
-            if str(arg.get("orig") or arg["name"]).lower() in SET_HEADERS:
-                out.pop(arg["name"], None)
+    lone = 1 == len(_points(CONFIG["entity"][slot["entity"]]["op"], slot["op"]))
+    for arg in _declared(slot["point"], "header"):
+        if str(arg.get("orig") or arg["name"]).lower() in (SET_HEADERS if lone else TRANSFER_HEADERS):
+            out.pop(arg["name"], None)
     return out
 
 

@@ -10,6 +10,7 @@ import {
 } from './utility/Utility'
 
 import { sourceIn } from './utility/BinaryUtility'
+import { sentForm } from './utility/PlainUtility'
 
 import type {
   Context,
@@ -54,7 +55,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
     // The client's own utility, as every context of the client holds it.
     this._utility = client._rootctx.utility
     this._data = {}
-    this._match = this._utility.struct.clone(match)
+    this._match = this._utility.struct.clone(sentForm(match))
     this._deleted = false
 
     const makeContext = this._utility.makeContext
@@ -123,7 +124,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
     const featureHook = this._utility.featureHook
 
     if (null != match) {
-      this._match = struct.clone(match)
+      this._match = struct.clone(sentForm(match, match))
       featureHook(this._entctx, 'SetMatch')
     }
 

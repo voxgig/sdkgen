@@ -16,21 +16,8 @@ fn load_with(self: &Rc<Self>, reqmatch: Value, ctrl: Value, opwith: OpWith) -> R
     );
 
     self.run_op(&ctx, &|ctx| {
-        if let Some(result) = ctx.result.borrow().clone() {
-            let (resmatch, resdata) = {
-                let r = result.borrow();
-                (r.resmatch.clone(), r.resdata.clone())
-            };
-            if let Value::Map(_) = resmatch {
-                *self.mtch.borrow_mut() = resmatch;
-            }
-            if !resdata.is_noval() && !resdata.is_null() {
-                *self.data.borrow_mut() = match to_map(&vs::clone(&resdata)) {
-                    Value::Map(m) => Value::Map(m),
-                    _ => Value::empty_map(),
-                };
-            }
-        }
+        self.store_match(ctx);
+        self.store_data(ctx);
     })?;
 
     // The operation resolves to THIS entity: `run_op` has just absorbed the

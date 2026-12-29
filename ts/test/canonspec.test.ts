@@ -304,6 +304,14 @@ describe('canonSpec: validate seeds', () => {
     ok(!accepts({ ...seeds.invalid, id: 'v1' }, entityDataSpec(e)))
   })
 
+  test('the identity the entity declares is the mock\'s to write, as the id is', () => {
+    const own = (t: any) => ({ ...ent(field('code', t), field('name', S('STRING'))), id: { field: 'code', name: 'id' } })
+    const seeds = validateSeeds(own(S('STRING')))!
+    deepStrictEqual(seeds, { valid: { name: 'x' }, invalid: { name: 1 } })
+    ok(accepts({ ...seeds.valid, id: 'v1', code: 'v1' }, entityDataSpec(own(S('STRING')))))
+    strictEqual(validateSeeds(own(S('INTEGER'))), null)
+  })
+
   test('no field to mistype leaves only the valid seed', () => {
     deepStrictEqual(validateSeeds(ent(field('any', S('ANY')))), { valid: { any: 'x' }, invalid: null })
   })

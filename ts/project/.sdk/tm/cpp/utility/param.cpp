@@ -133,6 +133,37 @@ Value paramDefault(CtxPtr ctx, const std::string& name, const std::string& orig)
   return val;
 }
 
+static std::string withQuery(const std::string& path, const std::string& given) {
+  const std::string text = given.substr(!given.empty() && ('?' == given[0] || '&' == given[0]) ? 1 : 0);
+  if (text.empty()) return path;
+  const auto [route, query, fragment] = partUrl(path);
+  const std::string sep = query.empty() ? "?" : '?' == query.back() || '&' == query.back() ? "" : "&";
+  return route + query + sep + text + fragment;
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. One that holds no names is refused.
+Value directArgs(const CtxPtr& ctx, const Value& given) {
+  const auto refused = [&](const std::string& why) {
+    return ctx->makeError("request_args_invalid", "raw request: " + why);
+  };
+  if (!is_nullish(given) && !given.is_map()) throw refused("takes a map of arguments, got " + kindOf(given));
+
+  Value args = copied(given);
+  const Value query = getp(args, "query");
+  if (query.is_string()) {
+    const Value path = getp(args, "path");
+    map_put(args, "path", Value(withQuery(path.is_string() ? path.as_string() : "", query.as_string())));
+    map_put(args, "query", Value(nullptr));
+  }
+  for (const std::string name : {"headers", "query", "params"}) {
+    const Value val = getp(args, name);
+    if (is_nullish(val) || val.is_map()) continue;
+    throw refused("\"" + name + "\" takes names with their values, got " + kindOf(val));
+  }
+  return args;
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 Value directParams(CtxPtr ctx, const std::string& path, const Value& params) {

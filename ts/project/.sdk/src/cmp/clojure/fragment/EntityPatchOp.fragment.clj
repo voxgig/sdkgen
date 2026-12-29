@@ -11,5 +11,5 @@
                 (when (core/oget result :resmatch) (reset! (:_match ent) (core/oget result :resmatch)))
                 (when (core/oget result :resdata)
                   (reset! (:_data ent)
-                          (let [m (core/to-map (vs/clone (core/oget result :resdata)))] (if m m (vs/jm)))))))))))
+                          (or (core/to-map (core/oget result :resdata)) (vs/jm))))))))))
 ; EJECT-END

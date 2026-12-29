@@ -134,7 +134,7 @@ object PrepareHeaders {
     }
 
     // A call's own headers replace the client's of the same name, whatever its case.
-    val call = if (ctx.ctrl == null) null else ctx.ctrl.headers
+    val call = ownHeaders(ctx)
     if (call != null) {
       Clean.cleanAddSensitive(ctx, java.util.Collections.singletonMap("headers", call))
       call.forEach((name, value) => {
@@ -148,7 +148,7 @@ object PrepareHeaders {
     // A header argument replaces a default of the same name, whatever its case.
     for ((_, wire, v, _) <- carriedArgs(ctx, "header")) {
       dropHeaders(out, List(wire))
-      out.put(lower(wire), Struct.stringify(v))
+      out.put(lower(wire), Plain.headerText(wire, v))
     }
 
     // A cookie argument travels in the cookie header, form serialized and
@@ -169,10 +169,13 @@ object PrepareHeaders {
     out
   }
 
+  private def ownHeaders(ctx: Context): JMap[String, Object] =
+    if (ctx.ctrl == null) null else Plain.headerMap(ctx.ctrl.headers)
+
   // The arguments a call gives in its headers or cookies. One that the
   // entity's match holds gives way to the call's own headers.
   private def carriedArgs(ctx: Context, kind: String): Seq[(String, String, Object, Boolean)] = {
-    val headers = copied(if (ctx.ctrl == null) null else ctx.ctrl.headers)
+    val headers = copied(ownHeaders(ctx))
     val own = headers.keySet().toArray(Array.empty[String]).toSeq.map(name => placed("header", name)) ++
       sentCookies(headers, Nil).map(cookie => placed("cookie", parted(cookie)._1))
     Param.callArgs(ctx, kind).filter { case (_, wire, v, held) =>
@@ -219,7 +222,7 @@ object PrepareHeaders {
     val ctrl = copied(Struct.getprop(fetchargs, "ctrl"))
     val own = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"))
     if (own != null) {
-      val headers = copied(ctrl.get("headers"))
+      val headers = copied(Plain.headerMap(ctrl.get("headers")))
       dropHeaders(headers, own.keySet().toArray(Array.empty[String]).toSeq)
       headers.putAll(own)
       ctrl.put("headers", headers)
@@ -271,7 +274,7 @@ object PrepareHeaders {
       case null => Struct.getprop(ctx.point, "orig", null)
       case passed => passed
     }
-    namesIn(copied(if (ctx.ctrl == null) null else ctx.ctrl.headers), copied(Struct.getprop(direct, "query", null)),
+    namesIn(copied(ownHeaders(ctx)), copied(Struct.getprop(direct, "query", null)),
       path) ++ List("header", "cookie").flatMap(where =>
       carriedArgs(ctx, where).toList.flatMap { case (_, wire, v, _) =>
         if ("cookie" == where) cookieKeep(cookiePair(wire, v), Nil).map(cookie => parted(cookie)._1) else List(wire)
@@ -318,7 +321,7 @@ object PrepareHeaders {
 
   private def registerNamed(ctx: Context, names: List[String], where: String, name: String, values: Object*): Unit =
     if (names.contains(placed(where, name)) && ctx.utility != null && ctx.utility.cleanAdd != null) {
-      for (value <- values if value != null) ctx.utility.cleanAdd(ctx, Struct.stringify(value))
+      for (value <- values if value != null) ctx.utility.cleanAdd(ctx, Plain.wireText(value))
     }
 
   // A value the caller sends under a scheme's name is a credential: a redirect
@@ -358,7 +361,7 @@ object PrepareHeaders {
   // The form style of a cookie parameter: a list repeats the name, a map sends
   // its own keys, and every value is percent-encoded.
   private def cookiePair(wire: String, v: Object): String = {
-    def esc(x: Object): String = Struct.escurl(Struct.stringify(x))
+    def esc(x: Object): String = Struct.escurl(Plain.wireText(x))
     val pairs = scala.collection.mutable.ArrayBuffer[String]()
     v match {
       case l: JList[_] =>
@@ -385,7 +388,8 @@ object PrepareBody {
       else {
         val data = ctx.utility.transformRequest(ctx)
         kind match {
-          case kind: String if "form" == kind || "multipart" == kind => encodeBody(ctx, kind, data)
+          case kind: String if "form" == kind || "multipart" == kind =>
+            encodeBody(ctx, kind, Plain.bodyForm(data))
           case _ => data
         }
       }

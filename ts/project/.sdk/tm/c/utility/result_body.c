@@ -1,6 +1,6 @@
 // result_body utility (mirrors utility/result_body.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>

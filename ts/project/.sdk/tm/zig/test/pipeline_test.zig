@@ -36,7 +36,7 @@ fn reqSpec() *sdk.Spec {
     }));
 }
 
-// A minimal fake entity for the list-wrap test: data() records each call and
+// A minimal fake entity for the test of a list: data() records each call and
 // echoes the argument back.
 const FakeEntity = struct {
     made: *i64,
@@ -274,7 +274,7 @@ test "pipeline make_result: guards missing spec/result" {
     try testing.expect(std.mem.eql(u8, ctx.pending_err.?.code, "result_no_result"));
 }
 
-test "pipeline make_result: list op wraps resdata into entities" {
+test "pipeline make_result: leaves the entities of a list to the operation" {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     var made: i64 = 0;
@@ -290,7 +290,7 @@ test "pipeline make_result: list op wraps resdata into entities" {
 
     _ = utility.make_result(ctx) catch {};
     try testing.expect(h.sizeOf(ctx.result.?.resdata) == 2);
-    try testing.expect(made == 2);
+    try testing.expect(made == 0);
 }
 
 test "pipeline make_result: empty list yields empty resdata" {
@@ -307,6 +307,86 @@ test "pipeline make_result: empty list yields empty resdata" {
     _ = utility.make_result(ctx) catch {};
     try testing.expect(ctx.result.?.resdata == .array);
     try testing.expect(h.sizeOf(ctx.result.?.resdata) == 0);
+}
+
+// --- a transform that is one path --------------------------------------------
+
+fn onePathRecord() Value {
+    return h.jo(&.{
+        .{ "id", h.vstr("item0") },
+        .{ "list", h.ja(&.{ h.vnum(1), h.jo(&.{.{ "deep", h.vbool(true) }}) }) },
+        .{ "none", vnull() },
+    });
+}
+
+fn onePathChange(data: Value) void {
+    h.setp(h.getp(data, "list").array.data.items[1], "deep", h.vstr("changed"));
+    h.setp(data, "id", h.vstr("changed"));
+}
+
+fn onePathRead(client: *sdk.SDK, resform: Value, ctrl: ?Value) !*sdk.Context {
+    const utility = client.get_utility();
+    const ctx = plCtx(client, utility, ctrl);
+    ctx.spec = reqSpec();
+    ctx.point = h.jo(&.{.{ "transform", h.jo(&.{.{ "res", resform }}) }});
+    ctx.response = sdk.Response.make(fh.fh_response(200, h.jo(&.{.{ "items", onePathRecord() }}), vnull()));
+    ctx.result = sdk.SdkResult.make(h.omap());
+    _ = try utility.make_response(ctx);
+    _ = try utility.make_result(ctx);
+    return ctx;
+}
+
+test "pipeline one path: a result reads the record of the answer itself" {
+    const ctx = try onePathRead(sdk.test_sdk(vnull(), vnull()), h.vstr("`body.items`"), null);
+    const result = ctx.result.?;
+    try testing.expectEqualStrings(h.jsonify_compact(onePathRecord()), h.jsonify_compact(result.resdata));
+    try testing.expect(h.getp(result.body, "items").object == result.resdata.object);
+}
+
+// What a path that leads nowhere gives, and a stored null, is what a transform gives.
+test "pipeline one path: one that leads nowhere gives nothing, and a map is shaped" {
+    const Case = struct { form: Value, want: Value };
+    for ([_]Case{
+        .{ .form = h.vstr("`body.items.list.0`"), .want = h.vnum(1) },
+        .{ .form = h.vstr("`body.nope`"), .want = vnull() },
+        .{ .form = h.vstr("`body.items.none`"), .want = vnull() },
+        .{ .form = h.jo(&.{.{ "name", h.vstr("`body.items.id`") }}), .want = h.jo(&.{.{ "name", h.vstr("item0") }}) },
+    }) |case| {
+        const ctx = try onePathRead(sdk.test_sdk(vnull(), vnull()), case.form, null);
+        try testing.expectEqualStrings(h.jsonify_compact(case.want), h.jsonify_compact(ctx.result.?.resdata));
+    }
+}
+
+test "pipeline one path: a body is a copy, which a hook may write into" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const ctx = plCtx(client, client.get_utility(), null);
+    ctx.op = sdk.Operation.make(h.jo(&.{ .{ "name", h.vstr("create") }, .{ "input", h.vstr("data") } }));
+    ctx.point = h.jo(&.{.{ "transform", h.jo(&.{.{ "req", h.vstr("`reqdata`") }}) }});
+    const given = onePathRecord();
+    ctx.reqdata = given;
+    ctx.spec = reqSpec();
+    const body = try sdk.utilmod.prepare_body_util(ctx);
+    const want = h.jsonify_compact(onePathRecord());
+    try testing.expectEqualStrings(want, h.jsonify_compact(body));
+    onePathChange(body);
+    try testing.expectEqualStrings(want, h.jsonify_compact(given));
+}
+
+test "pipeline one path: an explain record holds data of its own, with clean off too" {
+    const want = h.jsonify_compact(onePathRecord());
+    for ([_]bool{ true, false }) |clean| {
+        errdefer std.debug.print("clean {}\n", .{clean});
+        const sdkopts = fh.at_path(h.jo(&.{.{ "clean", h.jo(&.{.{ "active", h.vbool(clean) }}) }}));
+        const client = sdk.test_sdk(vnull(), sdkopts);
+        const ctx = try onePathRead(client, h.vstr("`body.items`"), h.jo(&.{.{ "explain", h.omap() }}));
+        _ = try client.get_utility().done(ctx);
+        const shown = h.getp(ctx.ctrl.explain, "result");
+        for ([_]Value{ h.getp(h.getp(shown, "body"), "items"), h.getp(shown, "resdata") }) |data| {
+            try testing.expectEqualStrings(want, h.jsonify_compact(data));
+            onePathChange(data);
+        }
+        try testing.expectEqualStrings(want, h.jsonify_compact(ctx.result.?.resdata));
+    }
 }
 
 // =====================================================================
@@ -584,6 +664,10 @@ test "pipeline make_url: the parameters follow the query a path holds" {
         .{ .path = "/x/?next=https://a/b", .query = h.omap(), .want = "http://h/x/?next=https://a/b" },
         .{ .path = "/x/{id}?user={id}", .query = h.omap(), .want = "http://h/x/u1?user=u1" },
         .{ .path = "/x?user={name}", .query = h.omap(), .want = "url_param_missing" },
+        .{ .path = "/x", .query = h.jo(&.{
+            .{ "m", h.jo(&.{ .{ "a", h.vnum(1) }, .{ "b", vnull() } }) },
+            .{ "q", h.ja(&.{ h.vstr("a"), vnull(), h.vstr("b") }) },
+        }), .want = "http://h/x?a=1&b=&q=a&q=&q=b" },
     };
     for (cases) |case| {
         const ctx = plCtx(client, utility, null);
@@ -599,6 +683,50 @@ test "pipeline make_url: the parameters follow the query a path holds" {
         const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
         try testing.expectEqualStrings(case.want, url);
         try testing.expect(h.is_noval(h.getp(ctx.result.?.resmatch, "api_key")));
+    }
+}
+
+test "pipeline make_url: a list or a map in a path goes out in the simple style, and an empty one fills nothing" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { id: Value, want: []const u8 }{
+        .{ .id = h.ja(&.{ h.vstr("a"), h.vstr("b c") }), .want = "http://h/x/a,b%20c" },
+        .{ .id = h.jo(&.{ .{ "r", h.vnum(1) }, .{ "g", h.vbool(true) }, .{ "n", vnull() } }), .want = "http://h/x/g,true,r,1" },
+        .{ .id = h.vstr("a,b"), .want = "http://h/x/a%2Cb" },
+        .{ .id = h.ja(&.{}), .want = "url_param_missing" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        ctx.spec = sdk.Spec.make(h.jo(&.{
+            .{ "base", h.vstr("http://h") },
+            .{ "path", h.vstr("/x/{id}") },
+            .{ "params", h.jo(&.{.{ "id", case.id }}) },
+        }));
+        ctx.result = sdk.SdkResult.make(h.omap());
+        const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
+        try testing.expectEqualStrings(case.want, url);
+    }
+}
+
+test "pipeline prepare_headers: a header goes out as text, whatever the call gives" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { name: []const u8, val: Value, want: []const u8 }{
+        .{ .name = "X-A", .val = h.vnum(5), .want = "5" },
+        .{ .name = "X-A", .val = h.vfloat(2.5), .want = "2.5" },
+        .{ .name = "X-A", .val = h.vbool(false), .want = "false" },
+        .{ .name = "X-A", .val = h.ja(&.{ h.vstr("a"), h.vnum(1) }), .want = "a,1" },
+        .{ .name = "X-A", .val = h.jo(&.{.{ "a", h.vnum(1) }}), .want = "a,1" },
+        .{ .name = "Cookie", .val = h.ja(&.{ h.vstr("a=1"), h.vstr("b=2") }), .want = "a=1; b=2" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        ctx.point = h.jo(&.{.{ "args", h.jo(&.{.{ "header", oneArg("header", "tags", "X-Tags") }}) }});
+        ctx.reqmatch = h.jo(&.{.{ "tags", h.ja(&.{ h.vstr("a"), h.vnum(1) }) }});
+        ctx.ctrl.headers = h.jo(&.{.{ case.name, case.val }});
+        const headers = utility.prepare_headers(ctx);
+        try testing.expectEqualStrings(case.want, h.get_str(headers, case.name) orelse "none");
+        try testing.expectEqualStrings("a,1", h.get_str(headers, "x-tags") orelse "none");
     }
 }
 
@@ -3084,6 +3212,33 @@ test "pipeline event stream: a cleaned copy masks a secret in it, and calls it n
         .{ "clean", h.jo(&.{ .{ "values", h.ja(&.{h.vstr(secret)}) }, .{ "mask", h.vstr("[redacted]") } }) },
     }));
     try expectValue(eventRecord("data: [redacted]\n\n"), ctx.client.?.get_utility().clean(ctx, ctx.result.?.body));
+}
+
+// The query of the URL a raw request asks, or the code that refuses it.
+fn rawAsked(client: *sdk.SDK, args: Value) []const u8 {
+    const def = client.prepare(args) catch return client.get_root_ctx().pending_err.?.code;
+    const url = h.get_str(def, "url") orelse "";
+    return url[std.mem.indexOfScalar(u8, url, '?') orelse 0 ..];
+}
+
+test "pipeline raw request: takes a query as text, and refuses an argument without names" {
+    const client = try eventClient(vnull(), vnull());
+    const path = h.vstr("x?z=0#end");
+    for ([_][2][]const u8{ .{ "q=1", "?z=0&q=1#end" }, .{ "?q=1", "?z=0&q=1#end" }, .{ "", "?z=0#end" } }) |case| {
+        const args = h.jo(&.{ .{ "path", path }, .{ "query", h.vstr(case[0]) } });
+        try testing.expectEqualStrings(case[1], rawAsked(client, args));
+    }
+    for ([_][]const u8{ "headers", "query", "params" }) |name| {
+        try testing.expectEqualStrings("?z=0#end", rawAsked(client, h.jo(&.{ .{ "path", path }, .{ name, vnull() } })));
+        for ([_]Value{ h.ja(&.{h.vstr("a")}), h.vnum(5) }) |val| {
+            const args = h.jo(&.{ .{ "path", path }, .{ name, val } });
+            try testing.expectEqualStrings("request_args_invalid", rawAsked(client, args));
+        }
+    }
+    try testing.expectEqualStrings("request_args_invalid", rawAsked(client, h.vstr("x")));
+    const res = client.direct(h.jo(&.{ .{ "path", h.vstr("x") }, .{ "headers", h.vstr("X-A: 1") } }));
+    const told = h.get_str(res, "err") orelse "";
+    try testing.expect(null != std.mem.indexOf(u8, told, "takes names with their values, got string"));
 }
 
 test "pipeline event stream: direct answers its text as the data" {

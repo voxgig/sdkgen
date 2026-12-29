@@ -13,7 +13,9 @@ import {
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
   entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
+  fileExampleText,
 } from '../dist/sdkgen.js'
+import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
 import { carriedUses, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1327,6 +1329,77 @@ describe('guardFlowSteps — a generated flow test makes only calls the runtime 
 })
 
 
+describe('fillFileSteps — a file step gives what its endpoint requires', () => {
+  const header = (n: string, or: string) => ({ k: 'header', n, or, r: true, t: '`$STRING`' })
+  const at = (action?: string, ...args: any[]) => {
+    const point = pt('/moon/{id}' + (null == action ? '' : '/' + action), action)
+    return { ...point, g: { header: args }, q: { ...point.q, exist: ['id', ...args.map((it) => it.n)] } }
+  }
+  const tag = header('if_match', 'If-Match')
+  const put = (seed: number, more: any = {}) =>
+    ({ via: 'slot', action: 'art', dir: 'put', content: 'bytes', size: 8, seed, ...more })
+  const get = (seed: number) => ({ via: 'slot', action: 'art', dir: 'get', content: 'bytes', size: 8, seed })
+  const { size: _size, seed: _seed, ...UNCOMPARED } = get(0)
+
+  const untagged = (kit: any) => {
+    const said: any[] = []
+    const left = warnUntaggedWrites({ main: { kit } }, { warn: (entry: any) => said.push(entry) })
+    deepStrictEqual(said.map((entry) => [entry.point, entry.steps]), 0 < left.length ? [['flow-step-untagged', left]] : [])
+    return left
+  }
+
+  const filled = (update: any, step: any[], active = true, left: string[] = []): any[] => {
+    const basic = { entity: 'moon', kind: 'basic', active: true, step: [{ o: 'create' }] }
+    const kit = {
+      entity: { moon: { name: 'moon', op: { load: { points: [at('art')] }, update: { points: [update] } } } },
+      flow: { BasicMoonFlow: basic, FileMoonFlow: { entity: 'moon', kind: 'file', active: true, step } },
+    }
+    fillFileSteps(kit)
+    const once = JSON.stringify(kit)
+    fillFileSteps(kit)
+    strictEqual(JSON.stringify(kit), once, 'a second pass')
+    deepStrictEqual([kit.flow.BasicMoonFlow.active, kit.flow.FileMoonFlow.active], [true, active])
+    deepStrictEqual(untagged(kit), left)
+    return kit.flow.FileMoonFlow.step
+  }
+  const own = (o: string, ...f: any[]) => ({ o, m: { id: 'moon01' }, f })
+
+  test('If-Match takes `*` where the flow stored the file before, any other argument a name', () => {
+    const steps = filled(at('art', tag, header('trace', 'X-Trace')), [
+      { o: 'create', f: [put(1, { via: 'field', action: '', field: 'art' })] },
+      own('load', get(1)), own('update', put(2)), own('load', get(2)),
+    ])
+    deepStrictEqual(steps.map((step) => step.a), [undefined, undefined, undefined, undefined])
+    deepStrictEqual(steps[2].m, { id: 'moon01', if_match: '*', trace: 'trace01' })
+    deepStrictEqual([steps[1].f, steps[3].f], [[get(1)], [get(2)]])
+  })
+
+  test('the first write of a file is left out, and the read after it compares nothing', () => {
+    const steps = filled(at('art', tag), [{ o: 'create' }, own('update', put(1)), own('load', get(1))], true,
+      ['FileMoonFlow#1 (update)'])
+    deepStrictEqual(steps.map((step) => step.a), [undefined, false, undefined])
+    deepStrictEqual(steps[2].f, [UNCOMPARED])
+
+    const plain = filled(at('art'), [{ o: 'create' }, own('update', put(1)), own('load', get(1))])
+    deepStrictEqual(plain, [{ o: 'create' }, own('update', put(1)), own('load', get(1))])
+  })
+
+  test('a flow left with nothing to move is off', () => {
+    filled(at('art', tag), [{ o: 'create' }, own('update', put(1)), { o: 'remove' }], false,
+      ['FileMoonFlow#1 (update)'])
+    filled(at('art'), [{ ...own('update', put(1)), a: false }], false)
+    filled(at('art'), [{ o: 'create' }, own('update', put(1)), { o: 'remove' }])
+  })
+
+  test('a file sent in a field goes to the record, which is there', () => {
+    const field = put(1, { via: 'field', action: '', field: 'art' })
+    const steps = filled(at(undefined, tag), [{ o: 'create' }, own('update', field), own('load', get(1))])
+    deepStrictEqual(steps[1], { ...own('update', field), m: { id: 'moon01', if_match: '*' } })
+    deepStrictEqual(steps[2].f, [get(1)])
+  })
+})
+
+
 describe('pointPlaceholders — every parameter a point\'s URL needs', () => {
 
   test('a whole segment and a placeholder inside a literal one', () => {
@@ -1725,6 +1798,16 @@ describe('the arguments of a call through a binary handle', () => {
     deepStrictEqual(names(slotMatchItems(ent, content(ent), 'write')), ['id', 'x_trace'])
     deepStrictEqual(names(slotMatchItems(ent, { name: 'cover', action: 'cover', read: 'load' }, 'read')), ['id'])
     deepStrictEqual(names(fileCallItems(ent, 'load')), ['id'])
+  })
+
+  test('an example gives If-Match `*`, whatever the model calls it, and any other its own name', () => {
+    const ent = ledger()
+    const args = [arg('header', 'IF-MATCH', true), arg('header', 'if_range', true, 'If-Range'),
+      arg('cookie', 'if_match', true, 'If-Match')]
+    ent.op.update.points[0] = { g: { params: [id], header: args.slice(0, 2), cookie: args.slice(2) },
+      q: exist('id', ...args.map((it) => it.n)), rb: BIN } as any
+    deepStrictEqual(slotMatchItems(ent, content(ent), 'write').map((it: any) => [it.name, fileExampleText(ent, it)]),
+      [['id', 'ledger_id'], ['IF-MATCH', '*'], ['if_range', 'if_range'], ['if_match', 'if_match']])
   })
 
   test('an upload session\'s send takes them too, and its example leaves the path to the record', () => {

@@ -473,7 +473,7 @@ object Clean {
     if (v == null || MAXDEPTH <= depth) return
     v match {
       case s: String => if (under) registerValue(cfg, s)
-      case n: java.lang.Number => if (under) registerValue(cfg, Struct.stringify(n))
+      case n: java.lang.Number => if (under) registerValue(cfg, Plain.wireText(n))
       case _ if seen.containsKey(v) =>
       case m: JMap[_, _] =>
         seen.put(v, v)
@@ -502,6 +502,11 @@ object Clean {
       if (live != null && copied != null) cleaned.put("fetchdef", sentFetchdef(copied, live))
       explain.clear()
       explain.putAll(cleaned)
+    }
+    // With clean off it is the live result, whose data the entity holds.
+    explain.get("result") match {
+      case live: Result => explain.put("result", live.detached())
+      case _ =>
     }
   }
 
@@ -580,13 +585,13 @@ object Param {
     val akey = alias(point, key)
 
     var v = Struct.getprop(ctx.reqmatch, key, null)
-    if (v == null) v = Struct.getprop(ctx.matchData, key, null)
+    if (v == null) v = Plain.plain(Struct.getprop(ctx.matchData, key, null))
     if (v == null && "" != akey) v = Struct.getprop(ctx.reqmatch, akey, null)
     if (v == null) v = Struct.getprop(ctx.reqdata, key, null)
-    if (v == null) v = Struct.getprop(ctx.data, key, null)
+    if (v == null) v = Plain.plain(Struct.getprop(ctx.data, key, null))
     if (v == null && "" != akey) {
       v = Struct.getprop(ctx.reqdata, akey, null)
-      if (v == null) v = Struct.getprop(ctx.data, akey, null)
+      if (v == null) v = Plain.plain(Struct.getprop(ctx.data, akey, null))
     }
     if (v == null) {
       ParamDef.list(point).find(pd => key == pd.name).foreach { pd =>
@@ -685,7 +690,7 @@ object Param {
       val orig = argText(ad, "orig")
       var own = Struct.getprop(ctx.reqmatch, name, null)
       if (own == null) own = Struct.getprop(ctx.reqdata, name, null)
-      val v = if (own == null) heldArg(ctx, ctx.point, ad) else own
+      val v = Plain.plain(if (own == null) heldArg(ctx, ctx.point, ad) else own)
       (name, if (orig == null) name else orig, v, own == null && v != null)
     }
 
@@ -706,10 +711,10 @@ object Param {
   private def heldArg(ctx: Context, point: Object, arg: Object): Object = {
     if (!throughHandle(ctx)) return null
     val orig = argText(arg, "orig")
-    val v = Struct.getprop(ctx.matchData, argText(arg, "name"), null)
+    val v = Plain.plain(Struct.getprop(ctx.matchData, argText(arg, "name"), null))
     if (v != null || orig == null || Seq("params", "query", "header", "cookie").exists(kind =>
       declaredArgs(point, kind).exists(one => orig == argText(one, "name")))) v
-    else Struct.getprop(ctx.matchData, orig, null)
+    else Plain.plain(Struct.getprop(ctx.matchData, orig, null))
   }
 
   // That or, for a query argument, what the client's params option gives.

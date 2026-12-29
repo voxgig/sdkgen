@@ -9,6 +9,7 @@
 -- deterministically without wall-clock timing.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 
 local RatelimitFeature = {}
 RatelimitFeature.__index = RatelimitFeature
@@ -86,7 +87,7 @@ function RatelimitFeature:_now()
   if type(now) == "function" then
     return now()
   end
-  return os.time() * 1000
+  return helpers.now_ms()
 end
 
 

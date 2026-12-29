@@ -664,9 +664,13 @@ describe('feature:cache', () => {
     strictEqual(rec.calls.length, 2, 'a second tenant was served the first tenant\'s entry')
     await h.op({ op: 'load', path: '/w/1', headers: { 'x-tenant': 'tenant-b' } })
     strictEqual(rec.calls.length, 2, 'the same headers, whatever their case, share an entry')
+    for (const last of ['b', 'c', 'c']) {
+      await h.op({ op: 'load', path: '/w/1', headers: { 'x-tenant': { a: last } } })
+    }
+    strictEqual(rec.calls.length, 4, 'a map of tenants was not told from another')
     await h.op({ op: 'load', path: '/w/1', headers: { authorization: 'Bearer one' } })
     await h.op({ op: 'load', path: '/w/1', headers: { authorization: 'Bearer two' } })
-    strictEqual(rec.calls.length, 4, 'a second credential was served the first one\'s entry')
+    strictEqual(rec.calls.length, 6, 'a second credential was served the first one\'s entry')
 
     const keys = [...h.feature('cache')._store.keys()].join('\n')
     for (const secret of ['tenant-a', 'tenant-b', 'Bearer', 'x-tenant', 'authorization']) {
@@ -2025,7 +2029,7 @@ describe('feature:test-envelope', () => {
       ['clojure', 'src/sdk/features.clj', String.raw`(map (fn [item] (vs/jm ikey item)) data)`],
       ['cpp', 'feature/test.hpp', String.raw`map_put(wrapped, key, item)`],
       ['csharp', 'feature/TestFeature.cs', String.raw`new Dictionary<string, object?> { [key] = item }`],
-      ['elixir', 'lib/projectname/feature/test.ex', String.raw`S.jm([key, S.getelem(data, i)])`],
+      ['elixir', 'lib/projectname/feature/test.ex', String.raw`S.jm([key, item])`],
       ['go', 'feature/test_feature.go', String.raw`map[string]any{key: item}`],
       ['java', 'feature/TestFeature.java', String.raw`wrapped.put(key, item)`],
       ['js', 'src/feature/test/TestFeature.js', String.raw`data.map((item) => ({ [itemkey]: item }))`],

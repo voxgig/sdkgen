@@ -133,6 +133,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
 
     if (ttl > 0) {
       val rm = res as Map<*, *>
+      val told = Media.TextJson.unread(rm)
       val given: Any?
       try {
         given = if (Response.hasBody(rm)) (rm["json"] as? Supplier<*>)?.get() else null
@@ -142,7 +143,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
         return LinkedHashMap<Any?, Any?>(rm).also { it["json"] = Supplier<Any?> { throw failed } }
       }
       val snapshot = snapshot(rm)
-      val data = keep(snapshot, given)
+      val data = if (told) given else keep(snapshot, given)
       val entry = CacheEntry()
       entry.expiry = now + ttl
       entry.scope = scope(url)

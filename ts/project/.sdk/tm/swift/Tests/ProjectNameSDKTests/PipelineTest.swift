@@ -673,6 +673,48 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(asked("/x/?next=https://a/b", VMap()), "http://h/x/?next=https://a/b")
     XCTAssertEqual(asked("/x/{id}?user={id}", VMap()), "http://h/x/u1?user=u1")
     XCTAssertEqual(asked("/x?user={name}", VMap()), "url_param_missing")
+    let nulls = vm(("m", .map(vm(("a", .int(1)), ("b", .null)))), ("q", .list([.string("a"), .null, .string("b")])))
+    XCTAssertEqual(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b")
+  }
+
+  func testMakeUrlAListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+    let (client, utility) = plClient(nil)
+    func asked(_ id: Value) -> String {
+      let ctx = plCtx(client, utility, nil)
+      ctx.spec = Spec(vm(("base", .string("http://h")), ("path", .string("/x/{id}")),
+        ("params", .map(vm(("id", id))))))
+      ctx.result = Result(nil)
+      var url = ""
+      let code = errCode { url = try utility.makeUrl(ctx) }
+      return "" == code ? url : code
+    }
+    let map = vm(("r", .int(1)), ("g", .bool(true)), ("n", .null))
+    XCTAssertEqual(asked(.list([.string("a"), .string("b c")])), "http://h/x/a,b%20c")
+    XCTAssertEqual(asked(.map(map)), "http://h/x/g,true,r,1")
+    XCTAssertEqual(asked(.string("a,b")), "http://h/x/a%2Cb")
+    XCTAssertEqual(asked(.list([])), "url_param_missing")
+  }
+
+  func testPrepareHeadersAHeaderGoesOutAsTextWhateverTheCallGives() {
+    let (client, utility) = plClient(nil)
+    func sent(_ call: VMap) -> VMap {
+      let ctx = plCtx(client, utility, nil)
+      let tags = vm(("name", .string("tags")), ("orig", .string("X-Tags")), ("kind", .string("header")))
+      ctx.point = vm(("args", .map(vm(("header", .list([.map(tags)]))))))
+      ctx.reqmatch = vm(("tags", .list([.string("a"), .int(1)])))
+      ctx.ctrl.headers = call
+      return utility.prepareHeaders(ctx)
+    }
+    let texts: [(Value, String)] = [
+      (.int(5), "5"), (.double(2.5), "2.5"), (.bool(false), "false"), (.list([.string("a"), .int(1)]), "a,1"),
+      (.map(vm(("a", .int(1)))), "a,1"),
+    ]
+    for (given, text) in texts {
+      XCTAssertEqual(sent(vm(("X-A", given))).entries["X-A"]?.asString, text)
+    }
+    let out = sent(vm(("Cookie", .list([.string("a=1"), .string("b=2")]))))
+    XCTAssertEqual(out.entries["Cookie"]?.asString, "a=1; b=2")
+    XCTAssertEqual(out.entries["x-tags"]?.asString, "a,1")
   }
 
   func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
@@ -1003,6 +1045,154 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(placed("", "S", "stale"), authLeft())
   }
 
+  // --- a transform that is one path -----------------------------------------
+
+  private static func plRecord() -> Value {
+    return .map(vm(
+      ("id", .string("item0")), ("b", .list([.int(1), .map(vm(("x", .null)))])), ("a", .double(2.5))))
+  }
+
+  private static func plChange(_ record: Value) {
+    record.asMap?.entries["id"] = .string("changed")
+    gp(record, "b").asList?.items[1].asMap?.entries["x"] = .string("changed")
+  }
+
+  // A client whose every operation takes the test's transform and answer. Its
+  // hooks are the test's alone, so that no feature of the project takes a part.
+  private final class Driven {
+    final class Seen {
+      var sent: [String] = []
+      var ctx: Context? = nil
+      var hook: (Context, String) -> Void = { _, _ in }
+    }
+
+    static let methods = ["load": "GET", "create": "POST", "update": "PUT", "patch": "PATCH", "remove": "DELETE"]
+    let seen = Seen()
+    private let client: ProjectNameSDK
+
+    init(_ res: Value, clean: Bool = true) throws {
+      let seen = self.seen
+      func off() -> Value { .map(vm(("active", .bool(false)))) }
+      let fetch: SystemFetch = { _, fetchdef in
+        seen.sent.append(fetchdef.entries["body"]?.asString ?? "")
+        let json: NativeCall0 = { .map(vm(("items", PipelineTest.plRecord()))) }
+        return .map(vm(
+          ("status", .int(200)), ("statusText", .string("OK")), ("headers", .map(VMap())), ("json", .nat(json))))
+      }
+      client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string("http://h")), ("auth", off()), ("clean", .map(vm(("active", .bool(clean))))),
+        ("feature", .map(vm(("retry", off()), ("cache", off())))), ("system", .map(vm(("fetch", .nat(fetch))))))))
+      client.getRootCtx().utility!.featureHook = { ctx, name in
+        if "PrePoint" == name {
+          seen.ctx = ctx
+          ctx.out["point"] = vm(
+            ("method", .string(Driven.methods[ctx.op!.name] ?? "")), ("parts", .list([.string("a")])),
+            ("params", .list([])), ("args", .map(VMap())),
+            ("transform", .map(vm(("req", .string("`reqdata`")), ("res", res)))))
+        }
+        seen.hook(ctx, name)
+      }
+    }
+
+    // The first entity that has the operation, once it has run it, or nil.
+    func run(_ op: String, _ arg: VMap? = nil, _ ctrl: VMap? = nil) throws -> ProjectNameEntityBase? {
+      for name in CodecEntities.entities.keys.sorted() {
+        seen.ctx = nil
+        guard let ent = CodecEntities.entities[name]?(client) else { continue }
+        do {
+          switch op {
+          case "load": _ = try ent.load(arg, ctrl)
+          case "create": _ = try ent.create(arg, ctrl)
+          case "update": _ = try ent.update(arg, ctrl)
+          case "patch": _ = try ent.patch(arg, ctrl)
+          default: _ = try ent.remove(arg, ctrl)
+          }
+        } catch _ where nil == seen.ctx {
+          continue
+        }
+        return ent
+      }
+      print("skip: this SDK has no entity with a \(op)")
+      return nil
+    }
+  }
+
+  func testOnePathAnEntityHoldsTheRecordItselfAndHandsOutCopies() throws {
+    for op in Driven.methods.keys.sorted() {
+      let run = try Driven(.string("`body.items`"))
+      guard let ent = try run.run(op, VMap()), let result = run.seen.ctx?.result else { continue }
+      Self.plChange(ent.data(nil))
+      XCTAssertEqual(ent.data(nil), Self.plRecord(), "\(op): a change to what data() gave reached the entity")
+      let items = gp(result.body, "items")
+      XCTAssertTrue(items.isMap && items.asMap === result.resdata.asMap, "\(op): the transform copied the record")
+      Self.plChange(items)
+      XCTAssertEqual(gp(ent.data(nil), "id"), .string("changed"), "\(op): the record was copied")
+    }
+  }
+
+  func testOnePathThatLeadsNowhereGivesNothingAndAMapIsShaped() throws {
+    let shape = Value.map(vm(("id", .string("`body.items.id`")), ("none", .string("`body.nope`"))))
+    let cases: [(res: Value, want: Value)] = [
+      (.string("`body.nope`"), .noval), (.string("`body.items.b.1.x`"), .noval),
+      (.string("`body.items.id`"), .string("item0")), (shape, .map(vm(("id", .string("item0"))))),
+    ]
+    for (res, want) in cases {
+      let run = try Driven(res)
+      guard nil != (try run.run("load")) else { return }
+      XCTAssertEqual(run.seen.ctx?.result?.resdata, want, jsonify(res, indent: 0))
+    }
+  }
+
+  func testOnePathABodyIsACopyWhichAHookMayWriteInto() throws {
+    for op in ["create", "update", "patch"] {
+      let run = try Driven(.string("`body.items`"))
+      let data = Self.plRecord()
+      guard nil != (try run.run(op, data.asMap)) else { continue }
+      run.seen.hook = { ctx, name in
+        if "PreRequest" == name { PipelineTest.plChange(ctx.spec!.body) }
+      }
+      _ = try run.run(op, data.asMap)
+      XCTAssertEqual(run.seen.sent, [
+        "{\"id\":\"item0\",\"b\":[1,{\"x\":null}],\"a\":2.5}",
+        "{\"id\":\"changed\",\"b\":[1,{\"x\":\"changed\"}],\"a\":2.5}",
+      ], op)
+      XCTAssertEqual(data, Self.plRecord(), "\(op): a hook changed the data of the caller")
+    }
+  }
+
+  func testOnePathAnExplainRecordHoldsDataOfItsOwnWithCleanOffToo() throws {
+    for clean in [true, false] {
+      let explain = VMap()
+      let run = try Driven(.string("`body.items`"), clean: clean)
+      guard let ent = try run.run("load", nil, vm(("explain", .map(explain)))) else { return }
+      let held = explain.entries["result"] ?? .noval
+      let live = held.asNative as? Result
+      for record in [gp(live?.body ?? gp(held, "body"), "items"), live?.resdata ?? gp(held, "resdata")] {
+        XCTAssertEqual(record, Self.plRecord(), "clean \(clean)")
+        Self.plChange(record)
+      }
+      XCTAssertEqual(ent.data(nil), Self.plRecord(), "clean \(clean): a change to the record reached the entity")
+    }
+  }
+
+  // The cache then needs no reading of its own for a miss.
+  func testAnAnswerOfTheSdksOwnTransportHoldsWhatItReadOfItsText() throws {
+    for text in ["{\"id\":\"item0\"}", ""] {
+      let server = heldOpen(
+        "Content-Type: application/json\r\nContent-Length: \(text.utf8.count)\r\nConnection: close\r\n",
+        Array(text.utf8))
+      let client = try plain(server.base)
+      let utility = client.getUtility()
+      let res = try utility.fetcher(plCtx(client, utility, nil), server.base,
+        vm(("method", .string("GET")), ("headers", .map(VMap()))))
+      let answer = try XCTUnwrap(res.asMap)
+      XCTAssertTrue(Response.TextJson.unread(answer), "the text is to be read again")
+      let json = try XCTUnwrap(gp(answer, "json").asNative as? NativeCall0)
+      XCTAssertEqual(json(), try readJson(text))
+      XCTAssertFalse(Response.TextJson.unread(answer), "a value that was taken may have changed")
+    }
+  }
+
   // --- event stream ---------------------------------------------------------
 
   private static let eventType = "text/event-stream"
@@ -1194,13 +1384,19 @@ final class PipelineTest: XCTestCase {
   func testATextPastLimitBufferIsLetGoBeforeItsServerEndsIt() throws {
     let text = String(repeating: "x", count: 65)
     let packed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/6uooBAAAGe1X39BAAAA"))
+    let answers: [(String, [UInt8])] = [
+      ("", Array(text.utf8)),
+      ("Transfer-Encoding: chunked\r\n", Array("41\r\n\(text)\r\n".utf8)),
+      ("Content-Encoding: gzip\r\nContent-Length: \(packed.count + 1)\r\n", Array(packed)),
+    ]
+    #if canImport(FoundationNetworking)
+    let stated: [(String, [UInt8])] = [("Content-Length: 65\r\n", [])]
+    #else
+    // Apple's loader hands over no headers before it has some of the body.
+    let stated: [(String, [UInt8])] = []
+    #endif
     for (type, kind) in try texts() {
-      for (head, sent) in [
-        ("", Array(text.utf8)),
-        ("Transfer-Encoding: chunked\r\n", Array("41\r\n\(text)\r\n".utf8)),
-        ("Content-Length: 65\r\n", []),
-        ("Content-Encoding: gzip\r\nContent-Length: \(packed.count + 1)\r\n", Array(packed)),
-      ] {
+      for (head, sent) in answers + stated {
         let server = heldOpen("Content-Type: \(type)\r\n\(head)", sent)
         let result = try textRead(server.base, kind)
         XCTAssertEqual("response_too_large", SdkRunner.errCode(result.err), "\(type) \(head)")
@@ -1251,6 +1447,10 @@ final class PipelineTest: XCTestCase {
       for ending in endings {
         // A compressed body that states no length and breaks off: URLSession gives what came, without an error.
         if "application/json" != type && ending.form.hasPrefix("inside its") { continue }
+        #if !canImport(FoundationNetworking)
+        // Apple's loader takes an answer that ends here for a whole one.
+        if "between two chunks" == ending.form { continue }
+        #endif
         let at = "\(type) that ends \(ending.form)"
         let served = {
           self.heldOpen("Content-Type: \(type)\r\n\(ending.head)\r\nConnection: close\r\n", ending.sent, closes: true)
@@ -1283,6 +1483,28 @@ final class PipelineTest: XCTestCase {
         XCTAssertNotNil(res.entries["err"], at)
       }
     }
+  }
+
+  func testARawRequestTakesAQueryAsTextAndRefusesAnArgumentWithoutNames() throws {
+    let client = try plain("http://h")
+    func asked(_ name: String, _ val: Value) -> String {
+      do {
+        let url = gp(try client.prepare(vm(("path", .string("x?z=0#end")), (name, val))), "url").asString ?? ""
+        return String(url[(url.firstIndex(of: "?") ?? url.startIndex)...])
+      } catch {
+        return SdkRunner.errCode(error)
+      }
+    }
+    for (text, query) in [("q=1", "?z=0&q=1#end"), ("?q=1", "?z=0&q=1#end"), ("", "?z=0#end")] {
+      XCTAssertEqual(query, asked("query", .string(text)), text)
+    }
+    for name in ["headers", "query", "params"] {
+      XCTAssertEqual("?z=0#end", asked(name, .null), name)
+      XCTAssertEqual("request_args_invalid", asked(name, .list([.string("a")])), name)
+      XCTAssertEqual("request_args_invalid", asked(name, .int(5)), name)
+    }
+    let res = client.direct(vm(("path", .string("x")), ("headers", .string("X-A: 1"))))
+    XCTAssertEqual("request_args_invalid", SdkRunner.errCode(res.entries["err"]?.asNative as? Error))
   }
 
   // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.

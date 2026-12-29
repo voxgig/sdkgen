@@ -36,6 +36,8 @@ import {
   liveEntity, liveIdentity, liveRepeatsId, liveLoadComparesId, liveUnrouted,
 } from '@voxgig/sdkgen'
 import { goAccessor } from './Language_go'
+import { goMap } from './utility_go'
+import type { GoEntry } from './utility_go'
 
 
 // Convert snake_case to camelCase for Go variable names.
@@ -135,8 +137,7 @@ import (${dofile ? '\n\t"context"' : ''}${needsFmt || dofile ? '\n\t"fmt"' : ''}
 ${liveStrictNote(strict, '//')}
 const ${strictConst} = ${strict}
 
-${hasList ? failHookType(entity) : ''}
-func Test${entity.Name}Entity(t *testing.T) {
+${hasList ? failHookType(entity) + '\n' : ''}func Test${entity.Name}Entity(t *testing.T) {
 	t.Run("instance", func(t *testing.T) {
 		testsdk := sdk.TestSDK(nil, nil)
 		ent := testsdk.${goAccessor(entity.Name)}(nil)
@@ -212,7 +213,7 @@ ${failureTests(model, entity)}` : ''}${othertests}`)
 			_mode = "live"
 		}
 		for _, _op := range []string{${(Array.from(new Set((allSteps as any[]).map((s: any) => s.o).filter(Boolean)))).map(o => `"${o}"`).join(', ')}} {
-			if _shouldSkip, _reason := isControlSkipped("entityOp", "${entity.name}." + _op, _mode); _shouldSkip {
+			if _shouldSkip, _reason := isControlSkipped("entityOp", "${entity.name}."+_op, _mode); _shouldSkip {
 				if _reason == "" {
 					_reason = "skipped via sdk-test-control.json"
 				}
@@ -224,7 +225,7 @@ ${failureTests(model, entity)}` : ''}${othertests}`)
 
     const flowBody = (flow: any) => {
       const steps = flowSteps(flow) as any[]
-      Content(liveFlowGate(entity, liveFlowNeeds(entity, flow), liveIdentity(entity, flow), strict,
+      put(liveFlowGate(entity, liveFlowNeeds(entity, flow), liveIdentity(entity, flow), strict,
         strictConst, ENVVAR.entid[entity.name], steps.length > 0))
 
       // Check if the flow has a create step; if not, bootstrap entity data
@@ -232,7 +233,7 @@ ${failureTests(model, entity)}` : ''}${othertests}`)
       if (!flowHasCreate) {
         const preambleRef = entity.name + '_ref01'
         const preambleVar = goVar(preambleRef)
-        Content(`		// Bootstrap entity data from existing test data (no create step in flow).
+        put(`		// Bootstrap entity data from existing test data (no create step in flow).
 		${preambleVar}DataRaw := vs.Items(core.ToMapAny(vs.GetPath(setup.data, "existing.${entity.name}")))
 		var ${preambleVar}Data map[string]any
 		if len(${preambleVar}DataRaw) > 0 {
@@ -257,9 +258,9 @@ ${failureTests(model, entity)}` : ''}${othertests}`)
         }
         const opgen: OpGen = GENERATE_OP[step.o]
         if (opgen) {
-          Content(LIVE_PACE)
+          put(LIVE_PACE)
           opgen({ ...genCtx, flow }, step, index)
-          Content('\n')
+          put('\n')
         }
       })
     }
@@ -275,8 +276,8 @@ ${liveExcludedLines(plan).map((line) => '\t\t\tt.Log(' + JSON.stringify(line) + 
 `)
       }
       else {
-        flowBody(plan.flow)
-        Content(`		return
+        inset(() => flowBody(plan.flow))
+        Content(`			return
 		}
 
 `)
@@ -309,6 +310,22 @@ ${liveExcludedLines(plan).map((line) => '\t\t\tt.Log(' + JSON.stringify(line) + 
 `)
   })
 })
+
+
+let depth = ''
+
+
+// Writes a line of a flow, which stands a tab deeper inside a live gate.
+function put(text: string) {
+  Content('' === depth ? text : text.replace(/^(?=.)/gm, depth))
+}
+
+
+function inset(write: () => void) {
+  depth = '\t'
+  write()
+  depth = ''
+}
 
 
 const LIVE_PACE = `		if setup.live {
@@ -416,20 +433,20 @@ const generateCreate: OpGen = (ctx, step, index) => {
     return false
   })
 
-  Content(`		// CREATE
+  put(`		// CREATE
 `)
   if (needsEnt) {
-    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
+    put(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
 
   // Load data from test data file
   if (hasDatvar) {
-    Content(`		${datavar} = core.ToMapAny(vs.GetProp(
+    put(`		${datavar} = core.ToMapAny(vs.GetProp(
 			vs.GetPath(setup.data, []any{"new", "${entity.name}"}), "${ref}"))
 `)
   } else {
-    Content(`		${datavar} := core.ToMapAny(vs.GetProp(
+    put(`		${datavar} := core.ToMapAny(vs.GetProp(
 			vs.GetPath(setup.data, []any{"new", "${entity.name}"}), "${ref}"))
 `)
   }
@@ -437,11 +454,11 @@ const generateCreate: OpGen = (ctx, step, index) => {
   // Add match entries
   const matchEntries = getMatchEntries(step)
   for (const [key, val] of matchEntries) {
-    Content(`		${datavar}["${key}"] = setup.idmap["${val}"]
+    put(`		${datavar}["${key}"] = setup.idmap["${val}"]
 `)
   }
 
-  Content(`
+  put(`
 		${datavar}Result, err := ${entvar}.Create(${datavar}, nil)
 		if err != nil {
 			t.Fatalf("create failed: %v", err)
@@ -452,7 +469,7 @@ const generateCreate: OpGen = (ctx, step, index) => {
 		}
 `)
   if (null != ctx.entity.id) {
-    Content(`		if ${datavar}[${rid(ctx.entity)}] == nil {
+    put(`		if ${datavar}[${rid(ctx.entity)}] == nil {
 			t.Fatal("expected created entity to have an id")
 		}
 `)
@@ -472,28 +489,18 @@ const generateList: OpGen = (ctx, step, index) => {
   const needsEnt = !priorSteps.some((s: any) =>
     ['create', 'list', 'load', 'update', 'patch', 'remove'].includes(s.o))
 
-  Content(`		// LIST
+  put(`		// LIST
 `)
   if (needsEnt) {
-    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
+    put(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
 
   // Generate match map
   const matchEntries = getMatchEntries(step)
-  if (matchEntries.length === 0) {
-    Content(`		${matchvar} := map[string]any{}
+  put(`		${matchvar} := ${goMap(matchEntries.map(([key, val]): GoEntry =>
+    [`"${key}"`, `setup.idmap["${val}"]`]), 2)}
 `)
-  } else {
-    Content(`		${matchvar} := map[string]any{
-`)
-    for (const [key, val] of matchEntries) {
-      Content(`			"${key}": setup.idmap["${val}"],
-`)
-    }
-    Content(`		}
-`)
-  }
   liveFill(entity, step, matchvar, flow)
 
   // Only declare ${listvar} as a real var when a downstream validator
@@ -512,7 +519,7 @@ const generateList: OpGen = (ctx, step, index) => {
   // Use a list-step-unique `ok` name; if a prior list emitted plain `ok`,
   // a second `_, ok :=` would be "no new variables on left side of :=".
   const okvar = listvar + 'Ok'
-  Content(`
+  put(`
 		${listvar}Result, err := ${entvar}.List(${matchvar}, nil)
 		if err != nil {
 			t.Fatalf("list failed: %v", err)
@@ -532,7 +539,7 @@ const generateList: OpGen = (ctx, step, index) => {
 
       if ('ItemExists' === validator.apply && hasRefData && hasDataId) {
         const refDataVar = goVar(validRef + '_data')
-        Content(`
+        put(`
 		foundItem := vs.Select(entityListToData(${listvar}), map[string]any{${rid(entity)}: ${refDataVar}[${rid(entity)}]})
 		if vs.IsEmpty(foundItem) {
 			t.Fatal("expected to find created entity in list")
@@ -540,7 +547,7 @@ const generateList: OpGen = (ctx, step, index) => {
 `)
       } else if ('ItemNotExists' === validator.apply && hasRefData && hasDataId) {
         const refDataVar = goVar(validRef + '_data')
-        Content(`
+        put(`
 		notFoundItem := vs.Select(entityListToData(${listvar}), map[string]any{${rid(entity)}: ${refDataVar}[${rid(entity)}]})
 		if !vs.IsEmpty(notFoundItem) {
 			t.Fatal("expected removed entity to not be in list")
@@ -567,29 +574,23 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 
   const hasEntIdU = null != entity.id
 
-  Content(`		// ${step.o.toUpperCase()}
+  put(`		// ${step.o.toUpperCase()}
 `)
   if (needsEnt) {
-    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
+    put(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
-  Content(`		${datavar}Up := map[string]any{
-`)
-  if (hasEntIdU) {
-    Content(`			"id": ${srcdatavar}[${rid(entity)}],
-`)
-  }
+  const sent: GoEntry[] = hasEntIdU ? [['"id"', `${srcdatavar}[${rid(entity)}]`]] : []
 
   // Add data entries from step.d
   if (step.d) {
     const dataEntries = Object.entries(step.d).filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
     for (const [key] of dataEntries) {
-      Content(`			"${key}": setup.idmap["${key}"],
-`)
+      sent.push([`"${key}"`, `setup.idmap["${key}"]`])
     }
   }
 
-  Content(`		}
+  put(`		${datavar}Up := ${goMap(sent, 2)}
 `)
   parentMatch(step, `${datavar}Up`, entity, hasEntIdU ? srcdatavar : undefined)
 
@@ -599,7 +600,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
       if ('TextFieldMark' === spec.apply && null != step.i.textfield) {
         const fieldname = step.i.textfield
         const fieldvalue = spec.def?.mark ?? `Mark01-${ref}`
-        Content(`
+        put(`
 		${markdefvar}Name := "${fieldname}"
 		${markdefvar}Value := fmt.Sprintf("${fieldvalue}_%d", setup.now)
 		${datavar}Up[${markdefvar}Name] = ${markdefvar}Value
@@ -608,7 +609,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
     }
   }
 
-  Content(`
+  put(`
 		${resdatavar}Result, err := ${entvar}.${step.o[0].toUpperCase() + step.o.slice(1)}(${datavar}Up, nil)
 		if err != nil {
 			t.Fatalf("${step.o} failed: %v", err)
@@ -619,7 +620,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 		}
 `)
   if (hasEntIdU) {
-    Content(`		if ${liveDeclared(liveRepeatsId(entity))}!liveSameId(${resdatavar}[${rid(entity)}], ${datavar}Up["id"]) {
+    put(`		if ${liveDeclared(liveRepeatsId(entity))}!liveSameId(${resdatavar}[${rid(entity)}], ${datavar}Up["id"]) {
 			t.Fatal("expected ${step.o} result id to match")
 		}
 `)
@@ -629,7 +630,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
   if (step.s) {
     for (const spec of step.s) {
       if ('TextFieldMark' === spec.apply && null != step.i.textfield) {
-        Content(`		if ${resdatavar}[${markdefvar}Name] != ${markdefvar}Value {
+        put(`		if ${resdatavar}[${markdefvar}Name] != ${markdefvar}Value {
 			t.Fatalf("expected %s to be updated, got %v", ${markdefvar}Name, ${resdatavar}[${markdefvar}Name])
 		}
 `)
@@ -666,14 +667,14 @@ const generateLoad: OpGen = (ctx, step, index) => {
 
   const hasEntId = null != entity.id
 
-  Content(`		// LOAD
+  put(`		// LOAD
 `)
   if (!hasEntVar) {
-    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
+    put(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
   if (!hasSrcData && (hasEntId || flowLoadReadsRecord(entity, step))) {
-    Content(`		${srcdatavar}Raw := vs.Items(core.ToMapAny(vs.GetPath(setup.data, "existing.${entity.name}")))
+    put(`		${srcdatavar}Raw := vs.Items(core.ToMapAny(vs.GetPath(setup.data, "existing.${entity.name}")))
 		var ${srcdatavar} map[string]any
 		if len(${srcdatavar}Raw) > 0 {
 			${srcdatavar} = core.ToMapAny(${srcdatavar}Raw[0][1])
@@ -681,13 +682,13 @@ const generateLoad: OpGen = (ctx, step, index) => {
 `)
   }
   if (hasEntId) {
-    Content(`		${matchvar} := map[string]any{
+    put(`		${matchvar} := map[string]any{
 			"id": ${srcdatavar}[${rid(entity)}],
 		}
 `)
     loadMatch(entity, step, matchvar, srcdatavar)
     liveFill(entity, step, matchvar, flow)
-    Content(`		${datavar}Loaded, err := ${entvar}.Load(${matchvar}, nil)
+    put(`		${datavar}Loaded, err := ${entvar}.Load(${matchvar}, nil)
 		if err != nil {
 			t.Fatalf("load failed: %v", err)
 		}
@@ -701,11 +702,11 @@ const generateLoad: OpGen = (ctx, step, index) => {
 `)
   }
   else {
-    Content(`		${matchvar} := map[string]any{}
+    put(`		${matchvar} := map[string]any{}
 `)
     loadMatch(entity, step, matchvar, srcdatavar)
     liveFill(entity, step, matchvar, flow)
-    Content(`		${datavar}Loaded, err := ${entvar}.Load(${matchvar}, nil)
+    put(`		${datavar}Loaded, err := ${entvar}.Load(${matchvar}, nil)
 		if err != nil {
 			t.Fatalf("load failed: %v", err)
 		}
@@ -735,21 +736,21 @@ const generateRemove: OpGen = (ctx, step, index) => {
   // otherwise reuse the `err` from a prior op step.
   const errOp = needsEnt ? ':=' : '='
 
-  Content(`		// REMOVE
+  put(`		// REMOVE
 `)
   if (needsEnt) {
-    Content(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
+    put(`		${entvar} := client.${goAccessor(entity.Name)}(nil)
 `)
   }
   // Always match the prior-created entity by id to avoid mock-order flakes.
-  Content(`		${matchvar} := map[string]any{
+  put(`		${matchvar} := map[string]any{
 			"id": ${srcdatavar}[${rid(entity)}],
 		}
 `)
   parentMatch(step, matchvar, entity, srcdatavar)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`		if !setup.live {
+    put(`		if !setup.live {
 			${matchvar}Found, err := ${entvar}.Load(${matchvar}, nil)
 			if err != nil || !liveSameId(core.ToMapAny(entityData(${matchvar}Found))[${rid(entity)}], ${srcdatavar}[${rid(entity)}]) {
 				t.Fatalf("load before remove failed: %v", err)
@@ -757,13 +758,13 @@ const generateRemove: OpGen = (ctx, step, index) => {
 		}
 `)
   }
-  Content(`		_, err ${errOp} ${entvar}.Remove(${matchvar}, nil)
+  put(`		_, err ${errOp} ${entvar}.Remove(${matchvar}, nil)
 		if err != nil {
 			t.Fatalf("remove failed: %v", err)
 		}
 `)
   if (checked) {
-    Content(`		if !setup.live {
+    put(`		if !setup.live {
 			_, err = ${entvar}.Load(${matchvar}, nil)
 			if nf, ok := err.(interface{ NotFound() bool }); !ok || !nf.NotFound() {
 				t.Fatalf("expected the removed record to be not found: %v", err)
@@ -794,7 +795,7 @@ function liveFill(entity: any, step: any, matchvar: string, flow: any) {
   const fills = liveStepExamples(entity, step, flow)
   const omit = liveUnrouted(entity, step, flow)
   if (0 < fills.length + omit.length) {
-    Content(`		if setup.live {
+    put(`		if setup.live {
 ${fills.map(([k, ex]) => `			${matchvar}[${JSON.stringify(k)}] = ${JSON.stringify(ex)}\n`).join('')}${liveOmit(omit, matchvar, '\t\t\t')}		}
 `)
   }
@@ -821,7 +822,7 @@ function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: str
   const parents = Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
   for (const [key, val] of parents) {
-    Content(own.includes(key) ? `		if v := ${srcdatavar}["${key}"]; v != nil {
+    put(own.includes(key) ? `		if v := ${srcdatavar}["${key}"]; v != nil {
 			${matchvar}["${key}"] = v
 		} else {
 			${matchvar}["${key}"] = ${srcdatavar}[${rid(entity)}]
@@ -853,7 +854,7 @@ function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string)
   if (route.offline) {
     parentMatch(step, matchvar)
     const own = route.args.filter((arg) => null != arg.field)
-    return 0 === own.length ? undefined : Content(`		if !setup.live {
+    return 0 === own.length ? undefined : put(`		if !setup.live {
 ${own.map((arg) => `			switch v := ${srcdatavar}["${arg.field}"].(type) {
 			case string, bool, float64, int, int64:
 				${matchvar}["${arg.name}"] = v
@@ -862,7 +863,7 @@ ${own.map((arg) => `			switch v := ${srcdatavar}["${arg.field}"].(type) {
 `)
   }
   for (const arg of route.args) {
-    Content(null == arg.field ? boundMatch(matchvar, arg.name, arg.idmap, '\t\t') :
+    put(null == arg.field ? boundMatch(matchvar, arg.name, arg.idmap, '\t\t') :
       `		switch v := ${srcdatavar}["${arg.field}"].(type) {
 		case string, bool, float64, int, int64:
 			${matchvar}["${arg.name}"] = v
@@ -885,8 +886,7 @@ const GENERATE_OP: Record<string, OpGen> = {
 
 // A feature whose PreSpec hook panics, counting the PreUnexpected calls it sees.
 function failHookType(entity: ModelEntity): string {
-  return `
-type ${entity.name}FailHook struct {
+  return `type ${entity.name}FailHook struct {
 	sdk.BaseFeature
 	unexpected int
 }
@@ -1051,7 +1051,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
     const match = 'map[string]any{' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => `${JSON.stringify(k)}: ` + ('id' === k && created ? `record[${rec}]` :
-        `idOf(${JSON.stringify(v)}, ${JSON.stringify(k)})`))
+        '*' === v ? JSON.stringify(v) : `idOf(${JSON.stringify(v)}, ${JSON.stringify(k)})`))
       .join(', ') + '}'
     const args = (file: any, key: string, value: string) => `withArgs(${match}, map[string]any{` +
       ('' === (file.action ?? '') ? '' : `"$action": ${JSON.stringify(file.action)}, `) +
@@ -1167,7 +1167,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
 			_mode = "live"
 		}
 		for _, _op := range []string{${ops.map((o) => JSON.stringify(o)).join(', ')}} {
-			if _shouldSkip, _reason := isControlSkipped("entityOp", "${entity.name}." + _op, _mode); _shouldSkip && !live {
+			if _shouldSkip, _reason := isControlSkipped("entityOp", "${entity.name}."+_op, _mode); _shouldSkip && !live {
 				t.Skip(_reason)
 				return
 			}
@@ -1255,7 +1255,9 @@ function routeTest(model: Model, entity: ModelEntity): string {
   return `
 	t.Run("create-route", func(t *testing.T) {
 		client := sdk.TestSDK(nil, nil)
-		given := func() map[string]any { return map[string]any{${given}} }
+		given := func() map[string]any {
+			return map[string]any{${given}}
+		}
 		dflt := sdk.TestSDK(nil, atPath(map[string]any{"params": given()}))
 		for i, call := range []struct {
 			ent  core.${model.const.Name}EntityBase

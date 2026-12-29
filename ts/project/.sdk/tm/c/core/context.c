@@ -1,7 +1,7 @@
 // Operation context (mirrors core/context.rs). Plain heap struct; single
-// threaded, never-free — fields mutated in place.
+// threaded — fields mutated in place.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -44,7 +44,10 @@ voxgig_value* context_to_value(Context* ctx) {
 }
 
 char* context_str(Context* ctx) {
-  return voxgig_jsonify(context_to_value(ctx), NULL);
+  v_scope* step = scope_step();
+  char* text = voxgig_jsonify(context_to_value(ctx), NULL);
+  scope_close(step);
+  return text;
 }
 
 void ctx_out_set_point_val(Context* ctx, voxgig_value* v) {
@@ -92,8 +95,18 @@ static Operation* resolve_op(Context* ctx, const char* opname) {
   return operation_new(opmap);
 }
 
+static void context_free(void* ptr) {
+  free(((Context*)ptr)->id);
+  free(ptr);
+}
+
+// A map the caller may replace or release before the context ends.
+static voxgig_value* map_or_new(voxgig_value* v) {
+  return voxgig_is_map(v) ? voxgig_retain(v) : voxgig_new_map();
+}
+
 Context* context_new(CtxSpec cs, Context* basectx) {
-  Context* ctx = (Context*)calloc(1, sizeof(Context));
+  Context* ctx = (Context*)v_defer(calloc(1, sizeof(Context)), context_free);
 
   char idbuf[32];
   snprintf(idbuf, sizeof(idbuf), "C%lld", (long long)(rand_int(90000000) + 10000000));
@@ -163,10 +176,10 @@ Context* context_new(CtxSpec cs, Context* basectx) {
   }
 
   // Data maps (never inherited).
-  ctx->data = (cs.data && voxgig_is_map(cs.data)) ? cs.data : voxgig_new_map();
-  ctx->reqdata = (cs.reqdata && voxgig_is_map(cs.reqdata)) ? cs.reqdata : voxgig_new_map();
-  ctx->mtch = (cs.mtch && voxgig_is_map(cs.mtch)) ? cs.mtch : voxgig_new_map();
-  ctx->reqmatch = (cs.reqmatch && voxgig_is_map(cs.reqmatch)) ? cs.reqmatch : voxgig_new_map();
+  ctx->data = map_or_new(cs.data);
+  ctx->reqdata = map_or_new(cs.reqdata);
+  ctx->mtch = map_or_new(cs.mtch);
+  ctx->reqmatch = map_or_new(cs.reqmatch);
 
   // Point / spec / result / response: fall back to base.
   if (cs.point) {

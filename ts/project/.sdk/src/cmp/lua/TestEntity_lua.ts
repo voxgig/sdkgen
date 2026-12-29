@@ -462,7 +462,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
     const match = '{ ' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]: any) => `[${lit(k)}] = ` + ('id' === k && created ? recid :
-        `(setup.idmap[${lit(v)}] or setup.idmap[${lit(k)}])`))
+        '*' === v ? lit(v) : `(setup.idmap[${lit(v)}] or setup.idmap[${lit(k)}])`))
       .join(', ') + ' }'
 
     lines.push(`

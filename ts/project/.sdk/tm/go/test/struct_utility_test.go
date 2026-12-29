@@ -1,4 +1,3 @@
-
 package sdktest
 
 import (
@@ -1494,7 +1493,6 @@ func IsSameFunc(target any, candidate any) bool {
 
 	return reflect.ValueOf(target).Pointer() == reflect.ValueOf(candidate).Pointer()
 }
-
 
 type StructUtility struct {
 	IsNode     func(val any) bool

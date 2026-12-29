@@ -18,6 +18,16 @@ function jsonText(text) {
   return '\uFEFF' === text[0] ? text.slice(1) : text
 }
 
+/**
+ * @param {any} res
+ * @param {string} text
+ * @returns {any}
+ */
+function parseText(res, text) {
+  const already = res.text.parsed?.()
+  return undefined === already ? JSON.parse(jsonText(text)) : already
+}
+
 
 /**
  * @param {unknown} type
@@ -309,6 +319,17 @@ function isRawValue(value) {
 }
 
 
+// The platform's own forms, whose encoding and content type are fetch's to state.
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
+function isForm(value) {
+  return ('undefined' !== typeof FormData && value instanceof FormData) ||
+    ('undefined' !== typeof URLSearchParams && value instanceof URLSearchParams)
+}
+
+
 module.exports = {
   RAW_BODY,
   acceptOf,
@@ -318,6 +339,7 @@ module.exports = {
   headerValue,
   isBinaryResponse,
   isEventStream,
+  isForm,
   isJsonMedia,
   isJsonRequest,
   isRawRequest,
@@ -327,6 +349,7 @@ module.exports = {
   jsonText,
   mediaHeaders,
   defineHeader,
+  parseText,
   rawBody,
   readStream,
   readStreamWithin,

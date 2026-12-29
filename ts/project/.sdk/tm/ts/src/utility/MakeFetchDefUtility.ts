@@ -2,7 +2,8 @@
 import { Context, Result, Spec } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
-import { isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
+import { isForm, isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
+import { bodyForm, jsonBody, plainRecord, queryForm } from './PlainUtility'
 import { dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
 
 
@@ -10,8 +11,6 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   const spec = ctx.spec
   const utility = ctx.utility
   const makeUrl = utility.makeUrl
-  const struct = utility.struct
-  const jsonify = struct.jsonify
 
   if (null == spec) {
     return ctx.error('fetchdef_no_spec', 'Expected context spec property to be defined.')
@@ -22,6 +21,10 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   }
 
   spec.step = 'prepare'
+
+  // A hook may have set these.
+  spec.params = plainRecord(spec.params)
+  spec.query = queryForm(spec.query)
 
   const url = makeUrl(ctx)
   if (url instanceof Error) {
@@ -68,8 +71,14 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   else if (null != spec.body) {
     const body = spec.body
     // A JSON point's body is JSON whatever its value; a scalar elsewhere goes as given.
-    fetchdef.body = isRawValue(body) || ('object' !== typeof body && !isJsonRequest(ctx.point)) ?
-      body : jsonify(body, { indent: 0 })
+    fetchdef.body = isRawValue(body) || isForm(body) ||
+      ('object' !== typeof body && !isJsonRequest(ctx.point)) ?
+      body : jsonBody(body)
+    if (fetchdef.body instanceof Error) {
+      // The error holds a copy of the body, which one that holds itself would never end.
+      spec.body = bodyForm(body)
+      return ctx.error('request_body_encode', fetchdef.body.message)
+    }
 
     // Node's fetch refuses a stream body without it.
     if (isStream(body)) {
@@ -82,10 +91,11 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
 
 
 // A server may refuse a content type without a body. None does for a GET or a
-// HEAD, which keep the client's, and a call that passes a type itself keeps it.
+// HEAD, which keep the client's. fetch states a form's own type. A call that
+// passes a type itself keeps it.
 function dropUnusedType(ctx: Context, spec: Spec): void {
   const bare = null == spec.body && !['GET', 'HEAD'].includes(spec.method)
-  if (bare && !ownNames(ctx).includes(placed('header', 'content-type'))) {
+  if ((bare || isForm(spec.body)) && !ownNames(ctx).includes(placed('header', 'content-type'))) {
     dropHeaders(spec.headers, ['content-type'])
   }
 }

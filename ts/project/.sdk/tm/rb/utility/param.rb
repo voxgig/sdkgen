@@ -2,6 +2,7 @@
 require_relative 'struct/voxgig_struct'
 require_relative '../core/helpers'
 require_relative 'option'
+require_relative 'plain'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @param paramdef [Hash{String=>Object}] a ParamDef: one entry of a point's
@@ -62,7 +63,7 @@ module ProjectNameUtilities
       val = param_default(ctx, key, ProjectNameStruct.getprop(pd, "orig")) if pd
     end
 
-    val
+    plain(val)
   end
 
   # The client's params option for a parameter, under the model's name for it,
@@ -160,6 +161,7 @@ module ProjectNameUtilities
       wire = name unless wire.is_a?(String) && !wire.empty?
       val = ProjectNameStruct.getprop(ctx.reqmatch || {}, name)
       val = ProjectNameStruct.getprop(ctx.reqdata || {}, name) if val.nil?
+      val = plain(val)
       own = !val.nil?
       val = held_arg(ctx, ctx.point, ad) unless own
       out << [name, wire, val, !own && !val.nil?]
@@ -192,11 +194,11 @@ module ProjectNameUtilities
     return nil unless through_handle?(ctx)
     held = ProjectNameStruct.getprop(ctx.match, ProjectNameStruct.getprop(arg, "name"))
     orig = ProjectNameStruct.getprop(arg, "orig")
-    return held if !held.nil? || !orig.is_a?(String)
+    return plain(held) if !held.nil? || !orig.is_a?(String)
     taken = %w[params query header cookie].any? do |kind|
       declared_args(point, kind).any? { |one| orig == ProjectNameStruct.getprop(one, "name") }
     end
-    taken ? nil : ProjectNameStruct.getprop(ctx.match, orig)
+    taken ? nil : plain(ProjectNameStruct.getprop(ctx.match, orig))
   end
 
   # That or, for a query argument, what the client's params option gives.

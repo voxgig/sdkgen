@@ -912,7 +912,7 @@ public class FeatureTimeoutBodyTest
         public Result Read(int ms, string url, CancellationToken signal,
             params (string Name, object? Value)[] more)
         {
-            var opts = Map(("auth", Map(("active", false))),
+            var opts = Map(("base", url), ("auth", Map(("active", false))),
                 ("feature", Map(("retry", Map(("active", false))),
                     ("timeout", Map(("active", true), ("ms", ms))))));
             foreach (var (name, value) in more)
@@ -949,7 +949,8 @@ public class FeatureTimeoutBodyTest
     {
         using var server = new SlowServer(_ => (Json, 1, 0));
         Json.Read(20000, server.Url, default);
-        var codec = new ProjectNameSDK(TestRunner.AtPath(Map(("auth", Map(("active", false)))))).GetUtility().Codec;
+        var codec = new ProjectNameSDK(TestRunner.AtPath(Map(("base", server.Url), ("auth", Map(("active", false))))))
+            .GetUtility().Codec;
         return codec?.GetValueOrDefault("raw") == null ? new() { Json, Events, Failed }
             : new() { Json, Text, Events, Failed };
     }
@@ -1505,6 +1506,16 @@ public class FeatureCacheTest
             ["in place"] = res =>
                 ((Dictionary<string, object?>)((Func<object?>)res["json"]!)()!)["name"] = "ours",
             ["its own json"] = res => res["json"] = (Func<object?>)(() => SdkUtility.ReadJson(ours)),
+            ["in place, once read"] = res =>
+            {
+                var read = (Func<object?>)res["json"]!;
+                res["json"] = (Func<object?>)(() =>
+                {
+                    var data = (Dictionary<string, object?>)read()!;
+                    data["name"] = "ours";
+                    return data;
+                });
+            },
         };
         foreach (var (how, change) in changes)
         {
@@ -1525,6 +1536,30 @@ public class FeatureCacheTest
             }
             Assert.Single(rec.Calls);
         }
+    }
+
+    // The text is no JSON, so that a reading of it shows.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMissTakesTheValueTheTransportReadAndReadsNoText(bool timed)
+    {
+        if (Fh.SkipWithout("cache") || timed && Fh.SkipWithout("timeout")) return;
+        var value = new Dictionary<string, object?> { ["id"] = "w1" };
+        FetcherFunc server = (_, _, _) =>
+        {
+            var res = Fh.Response(200, null, null);
+            res["body"] = "unread";
+            res["json"] = SdkUtility.TextJson.Of("unread", value);
+            return res;
+        };
+        var f = new CacheFeature();
+        var opts = new Dictionary<string, object?> { ["ttl"] = 10000 };
+        var h = timed
+            ? Fh.Make(server, (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 10000 }), (f, opts))
+            : Fh.Make(server, (f, opts));
+        Assert.Same(value, h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data);
+        Assert.Equal(6L, f.Size);
     }
 
     [Fact]
@@ -1738,6 +1773,11 @@ public class FeatureCacheTest
         Assert.Equal(2, rec.Calls.Count);
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = "tenant-b" } });
         Assert.Equal(2, rec.Calls.Count);
+        foreach (var last in new[] { "b", "c", "c" })
+        {
+            h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = new List<object?> { "a", last } } });
+        }
+        Assert.Equal(4, rec.Calls.Count);
     }
 
     [Fact]

@@ -6,7 +6,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 
 /** The processed outcome of one operation. */
 @Suppress("UNCHECKED_CAST")
-class Result(resmap: Map<String, Any?>?) {
+class Result(resmap: Map<String, Any?>?) : Cloneable {
 
   var ok: Boolean = false
   var status: Int = -1
@@ -24,6 +24,14 @@ class Result(resmap: Map<String, Any?>?) {
   var paging: MutableMap<String, Any?>? = null
   var streaming: Boolean = false
   var stream: Supplier<Iterator<Any?>>? = null
+
+  /** This result, with data of its own. */
+  fun detached(): Result {
+    val out = super.clone() as Result
+    out.body = Struct.clone(this.body)
+    out.resdata = Struct.clone(this.resdata)
+    return out
+  }
 
   init {
     val o = Struct.getprop(resmap, "ok")

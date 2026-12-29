@@ -120,15 +120,38 @@ function slots(): { read: Slot[], write: Slot[], multipart: Slot[] } {
       }
     }
   }
-  return out
+  return { read: out.read.filter(reached), write: out.write.filter(reached),
+    multipart: out.multipart.filter(reached) }
+}
+
+
+// Headers that state a transfer's length, range or condition.
+const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
+  'if-range', 'range']
+
+// What the suite leaves out, by name: an endpoint that a call reaches only by giving
+// a transfer header, for which the suite has no value. A call reaches its operation's
+// only endpoint, and the only one without an action, whatever it lacks.
+const LEFT = new Set<string>()
+
+function reached(slot: Slot): boolean {
+  const rivals = CONFIG.entity[slot.entity].op[slot.op].points
+    .filter((one: any) => '' !== slot.slot || null == one.select?.$action)
+  const header = 1 === rivals.length ? undefined : (slot.point.args?.header || [])
+    .find((arg: any) => (slot.point.select?.exist || []).includes(arg.name) &&
+      TRANSFER_HEADERS.includes(String(arg.orig || arg.name).toLowerCase()))
+  if (null != header) {
+    LEFT.add('binary: ' + slot.entity + '.' + slot.op + ('' === slot.slot ? '' : ':' + slot.slot) +
+      ' left out, its endpoint requires ' + (header.orig || header.name))
+  }
+  return null == header
 }
 
 
 // Headers that the client, a transfer, or a feature that is on, sends by itself.
-const SET_HEADERS = ['accept', 'accept-encoding', 'content-digest', 'content-length',
-  'content-type', 'cookie', 'idempotency-key', 'if-match', 'if-none-match', 'if-range', 'range',
-  'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id', 'x-span-id',
-  'x-trace-id', ...Object.keys(CONFIG.options?.headers || {}).map((name) => name.toLowerCase())]
+const SET_HEADERS = [...TRANSFER_HEADERS, 'accept', 'content-digest', 'content-type', 'cookie',
+  'idempotency-key', 'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id',
+  'x-span-id', 'x-trace-id', ...Object.keys(CONFIG.options?.headers || {}).map((name) => name.toLowerCase())]
 
 type SlotArg = { kind: string, name: string, wire: string, needed: boolean, value: any }
 
@@ -224,14 +247,13 @@ function client(base: string, opts: Record<string, any> = {}, sdkopts: Record<st
 }
 
 
-// What a slot's entity holds: what the endpoint requires, less each header a
-// transfer sets where it is the operation's only one, taken whatever the match lacks.
+// What a slot's entity holds: what the endpoint requires, less each transfer header, and
+// less any other header sent by itself where the endpoint is its operation's only one.
 function held(slot: Slot): Record<string, any> {
   const { match } = needs(slot.point)
-  if (1 === CONFIG.entity[slot.entity].op[slot.op].points.length) {
-    for (const arg of slot.point.args?.header || []) {
-      if (SET_HEADERS.includes(String(arg.orig || arg.name).toLowerCase())) delete match[arg.name]
-    }
+  const sent = 1 === CONFIG.entity[slot.entity].op[slot.op].points.length ? SET_HEADERS : TRANSFER_HEADERS
+  for (const arg of slot.point.args?.header || []) {
+    if (sent.includes(String(arg.orig || arg.name).toLowerCase())) delete match[arg.name]
   }
   return match
 }
@@ -793,6 +815,7 @@ const NO_SLOT = (() => {
     0 === sessions().length
 })()
 const SKIP: string | false = NO_SLOT ? 'this SDK declares no binary slot' : false
+for (const line of LEFT) console.log(line)
 if (NO_SLOT) {
   console.log('binary: skipped, this SDK declares no binary slot')
   for (const block of ['', 'store ', 'arguments ', 'resume ', 'session ', 'hardening ',

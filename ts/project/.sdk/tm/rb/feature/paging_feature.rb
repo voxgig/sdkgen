@@ -56,7 +56,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     # A per-call cursor/page from ctrl takes priority (used by auto-iteration).
     paging = {}
     if ctx.ctrl && ctx.ctrl.respond_to?(:paging) && ctx.ctrl.paging.is_a?(Hash)
-      paging = ctx.ctrl.paging
+      paging = ProjectNameUtilities.text_keys(ctx.ctrl.paging)
     end
 
     # GraphQL paginates through operation VARIABLES, not the query string.

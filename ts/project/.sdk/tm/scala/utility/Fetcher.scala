@@ -12,7 +12,7 @@ import java.util.zip.{GZIPInputStream, Inflater, InflaterInputStream}
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
-import java.util.function.{BiFunction, Function => JFunction, Supplier}
+import java.util.function.{BiFunction, Function => JFunction}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -368,7 +368,8 @@ object Fetcher {
         val stream = HttpRequest.BodyPublishers.ofInputStream(() => b)
         val length = headerLong(fetchdef.get("headers"), "content-length")
         bodyPublisher = if (0 <= length) HttpRequest.BodyPublishers.fromPublisher(stream, length) else stream
-      case _ =>
+      case null | _: String =>
+      case b => throw new SdkError("request_body_encode", Plain.formless(b), null)
     }
 
     val reqb =
@@ -389,10 +390,10 @@ object Fetcher {
           e.getValue match {
             // The JDK client sets the length itself, from the body publisher.
             case _ if "content-length".equalsIgnoreCase(e.getKey) =>
-            case v: String =>
+            case null =>
+            case v =>
               if ("user-agent".equalsIgnoreCase(e.getKey)) hasUA = true
-              reqb.setHeader(e.getKey, v)
-            case _ =>
+              reqb.setHeader(e.getKey, Plain.headerText(e.getKey, v))
           }
         }
       case _ =>
@@ -463,13 +464,12 @@ object Fetcher {
       if (jsonText.isBlank) null
       else try Json.parse(jsonText)
       catch { case _: RuntimeException => unreadable = true; null }
-    val jsonSupplier: Supplier[Object] = () => jsonBody
 
     val out = new LinkedHashMap[String, Object]()
     out.put("status", java.lang.Integer.valueOf(resp.statusCode()))
     out.put("statusText", statusText(resp.statusCode()))
     out.put("headers", headers)
-    out.put("json", jsonSupplier)
+    out.put("json", new Media.TextJson(bodyText, jsonBody))
     out.put("body", bodyText)
     out.put("unreadable", java.lang.Boolean.valueOf(unreadable))
     out

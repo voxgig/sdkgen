@@ -45,11 +45,15 @@ $REGISTRY{clean_explain} = sub {
     }
     %$explain = %$cleaned;
   }
-  # A copy: with clean off, explain.result is the live result make_error reads.
+  # A copy: with clean off, explain.result is the live result make_error reads,
+  # and its data are the entity's own.
   my $er = $explain->{result};
   if (Voxgig::Struct::ismap($er)) {
     my %pruned = %$er;
     delete $pruned{err};
+    if ($ctx->{result} && Scalar::Util::refaddr($er) == Scalar::Util::refaddr($ctx->{result})) {
+      $pruned{$_} = Voxgig::Struct::clone($pruned{$_}) for qw(body resdata);
+    }
     $explain->{result} = \%pruned;
   }
   return;

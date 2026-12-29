@@ -42,8 +42,8 @@
 (defn make-texted
   ([text] (make-texted text nil))
   ([text headers]
-   (doto ^java.util.Map (make-response 200 (core/json-parse text) headers)
-     (.put "body" text) (.put "unreadable" false))))
+   (doto ^java.util.Map (make-response 200 nil headers)
+     (.put "json" (core/text-json text (core/json-parse text))) (.put "body" text) (.put "unreadable" false))))
 
 (defn default-server []
   (fn [_fctx _url fetchdef]
@@ -1180,7 +1180,11 @@
            (fn [] (doseq [[how wrap] {"in place" (fn [res] (.put ^java.util.Map ((mget res "json")) "name" "ours"))
                                       "its own json" (fn [res]
                                                        (.put ^java.util.Map res "json"
-                                                             (fn [] (vs/jm "id" "w1" "name" "ours"))))}]
+                                                             (fn [] (vs/jm "id" "w1" "name" "ours"))))
+                                      "in place, once read" (fn [res]
+                                                              (let [given (mget res "json")]
+                                                                (.put ^java.util.Map res "json"
+                                                                      (fn [] (doto ^java.util.Map (given) (.put "name" "ours"))))))}]
                     (let [[server calls] (recording-server
                                           (fn [_n _fd]
                                             (let [res (make-texted "{\"id\":\"w1\",\"name\":\"theirs\"}")]
@@ -1190,6 +1194,14 @@
                       (dotimes [_ 2]
                         (t/is-eq (shown (get (h-op h :path "/w/1") "data")) "{\"id\":\"w1\",\"name\":\"ours\"}" how))
                       (t/is-eq (count @calls) 1 how)))))
+    ;; The text is no JSON, so that a reading of it shows.
+    (check "cache-a-miss-takes-the-value-the-transport-read-and-reads-no-text" "cache"
+           (fn [] (let [value (vs/jm "id" "w1")
+                        server (fn [_ _ _] [(doto ^java.util.Map (make-response 200 nil nil)
+                                              (.put "body" "unread") (.put "json" (core/text-json "unread" value))) nil])
+                        h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
+                    (t/is-true (identical? value (get (h-op h :path "/w/1") "data")) "the value was copied")
+                    (t/is-eq (:size @(h-feature h "cache")) 6 "the text alone"))))
     (check "cache-hands-on-unread-what-it-will-not-store" "cache"
            (fn [] (doseq [[what res reads] [["a text over the bound" (make-texted (quoted 101)) 0]
                                             ["no lifetime" (make-texted "\"x\"" (vs/jm "cache-control" "no-store")) 0]

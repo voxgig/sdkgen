@@ -6,7 +6,9 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
 from projectname_sdk.utility.option import (
     DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
+from projectname_sdk.utility.make_options import named_options
 from projectname_sdk.utility.param import direct_params
+from projectname_sdk.utility.plain import direct_args, json_number, plain
 from projectname_sdk.utility.result_body import body_error, unreadable_body
 from projectname_sdk.utility.transfer import cancel_body
 from projectname_sdk.utility.media import has_body, header_value, is_binary_response, is_event_stream
@@ -142,26 +144,20 @@ class ProjectNameSDK:
     # #SecretsAccessor
     def prepare(self, fetchargs=None):
         utility = self._utility
-
-        if fetchargs is None:
-            fetchargs = {}
+        fetchargs = direct_args(fetchargs)
 
         ctx = utility.make_context({
             "opname": "prepare",
             "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
-        ctx.out["direct"] = {"query": vs.getprop(fetchargs, "query"), "path": vs.getprop(fetchargs, "path")}
+        if isinstance(fetchargs, ValueError):
+            raise ctx.make_error("request_args_invalid", str(fetchargs))
+        ctx.out["direct"] = {"query": fetchargs["query"], "path": fetchargs["path"]}
 
         # #SecretsResolve
 
-        path = vs.getprop(fetchargs, "path") or ""
-        if not isinstance(path, str):
-            path = ""
-
-        method = vs.getprop(fetchargs, "method") or "GET"
-        if not isinstance(method, str):
-            method = "GET"
-        method = method.upper()
+        path = fetchargs["path"]
+        method = fetchargs["method"].upper()
 
         if not allows(option(ctx, DERIVED["allowmethod"]), method):
             raise ctx.make_error("spec_method_allow",
@@ -169,8 +165,8 @@ class ProjectNameSDK:
                 OPTION["allow.method"]["path"] + ' value: "' +
                 listed(option(ctx, OPTION["allow.method"])) + '"')
 
-        params = direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
-        query = dict(helpers.to_map(vs.getprop(fetchargs, "query")) or {})
+        params = direct_params(ctx, path, fetchargs["params"])
+        query = dict(fetchargs["query"] or {})
 
         headers = utility.prepare_headers(ctx)
 
@@ -193,7 +189,7 @@ class ProjectNameSDK:
             "params": params,
             "query": query,
             "headers": headers,
-            "body": vs.getprop(fetchargs, "body"),
+            "body": fetchargs.get("body"),
             "step": "start",
         })
 
@@ -244,6 +240,7 @@ class ProjectNameSDK:
         utility = self._utility
 
         try:
+            fetchargs = direct_args(fetchargs)
             fetchdef = self.prepare(fetchargs)
         except Exception as err:
             # direct() is the raw-HTTP escape hatch: it never raises, it
@@ -255,7 +252,7 @@ class ProjectNameSDK:
             "opname": "direct",
             "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
-        ctx.out["direct"] = {"query": vs.getprop(fetchargs, "query"), "path": vs.getprop(fetchargs, "path")}
+        ctx.out["direct"] = {"query": fetchargs["query"], "path": fetchargs["path"]}
 
         url = fetchdef.get("url", "")
         fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
@@ -375,15 +372,11 @@ class ProjectNameSDK:
 
     @classmethod
     def test(cls, testopts=None, sdkopts=None) -> "ProjectNameSDK":
-        if sdkopts is None:
-            sdkopts = {}
-        sdkopts = vs.clone(sdkopts)
-        if not isinstance(sdkopts, dict):
-            sdkopts = {}
+        sdkopts = vs.clone(named_options(sdkopts))
 
         if testopts is None:
             testopts = {}
-        testopts = vs.clone(testopts)
+        testopts = vs.clone(plain(testopts, json_number))
         if not isinstance(testopts, dict):
             testopts = {}
         testopts["active"] = True

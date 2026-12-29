@@ -59,16 +59,24 @@ function goTag(name: string, omitempty: boolean): string {
 }
 
 
-// One Go struct field line. `optional` -> pointer + ,omitempty (Go's closest
-// analog to an optional/absent field). `ident` overrides the derived field
-// identifier when goField() would collide with a sibling (see uniqueGoFields).
+// One Go struct field: its name, type and tag. `optional` -> pointer + ,omitempty
+// (Go's closest analog to an optional/absent field). `ident` overrides the derived
+// field identifier when goField() would collide with a sibling (see uniqueGoFields).
 // `unsent` leaves a required member out while it is unset, behind a pointer where
 // its zero value could be meant. A nil slice of bytes is no value already.
-function fieldLine(name: string, sentinel: any, optional: boolean, ident?: string,
-  unsent = false): string {
+function fieldRow(name: string, sentinel: any, optional: boolean, ident?: string,
+  unsent = false): string[] {
   const gt = canonToType(sentinel, LANG)
   const typ = '[]byte' !== gt && (optional || (unsent && 'string' !== gt)) ? ('*' + gt) : gt
-  return `\t${ident || goField(name)} ${typ} ${goTag(name, optional || unsent)}\n`
+  return [ident || goField(name), typ, goTag(name, optional || unsent)]
+}
+
+
+// The fields of a struct in columns, as gofmt writes them.
+function fieldLines(rows: string[][]): string {
+  const width = (at: number) => Math.max(0, ...rows.map((row) => row[at].length))
+  const [name, type] = [width(0), width(1)]
+  return rows.map((row) => `\t${row[0].padEnd(name)} ${row[1].padEnd(type)} ${row[2]}\n`).join('')
 }
 
 
@@ -155,9 +163,8 @@ type ${Name} struct {
         const taggable = fields.filter(
           (f: any) => skipUntaggable(f, Name, omitted))
         const fieldIdents = uniqueGoFields(taggable)
-        taggable.forEach((f: any, i: number) => {
-          Content(fieldLine(f.name, f.type, f.optional, fieldIdents[i]))
-        })
+        Content(fieldLines(taggable.map((f: any, i: number) =>
+          fieldRow(f.name, f.type, f.optional, fieldIdents[i]))))
         Content(`}
 
 `)
@@ -175,11 +182,11 @@ type ${matchName} struct {
         const matchItems = entityMatchItems(ent).filter(
           (it: any) => skipUntaggable(it, matchName, omitted))
         const matchIdents = uniqueGoFields(matchItems)
-        matchItems.forEach((it: any, i: number) => {
+        Content(fieldLines(matchItems.map((it: any, i: number) => {
           const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
-          Content(1 === types.length ? fieldLine(it.name, it.types[0], true, matchIdents[i]) :
-            `\t${matchIdents[i]} any ${goTag(it.name, true)}\n`)
-        })
+          return 1 === types.length ? fieldRow(it.name, it.types[0], true, matchIdents[i]) :
+            [matchIdents[i], 'any', goTag(it.name, true)]
+        })))
         Content(`}
 
 `)
@@ -199,9 +206,8 @@ type ${typeName} struct {
           const taggableItems = items.filter(
             (it: any) => skipUntaggable(it, typeName, omitted))
           const itemIdents = uniqueGoFields(taggableItems)
-          taggableItems.forEach((it: any, i: number) => {
-            Content(fieldLine(it.name, it.type, it.optional, itemIdents[i], null != it.wire))
-          })
+          Content(fieldLines(taggableItems.map((it: any, i: number) =>
+            fieldRow(it.name, it.type, it.optional, itemIdents[i], null != it.wire))))
           Content(`}
 
 `)
@@ -212,27 +218,23 @@ type ${typeName} struct {
       // Kept unexported and package-local so the typed boundary stays a pure
       // wrapper over the untyped runtime.
       Content(`// asMap turns a typed request/data struct into the map[string]any the
-// runtime op pipeline consumes, honouring the json tags above.
+// runtime op pipeline consumes, honouring the json tags above. File content
+// stays as it was given: JSON would write it as text.
 func asMap(v any) map[string]any {
 	out := map[string]any{}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return out
-	}
-	_ = json.Unmarshal(b, &out)
-	return out
-}
-
-// asData is asMap for the data a call sends, with file content as it was given:
-// JSON would write it as text.
-func asData(v any) map[string]any {
-	out := asMap(v)
 	data := reflect.ValueOf(v)
 	for i := 0; i < data.NumField(); i++ {
-		held := reflect.Indirect(data.Field(i))
-		if held.IsValid() && holdsFile(held.Interface()) {
-			name, _, _ := strings.Cut(data.Type().Field(i).Tag.Get("json"), ",")
+		field := data.Field(i)
+		name, opts, _ := strings.Cut(data.Type().Field(i).Tag.Get("json"), ",")
+		if "omitempty" == opts && field.IsZero() {
+			continue
+		}
+		out[name] = nil
+		if held := reflect.Indirect(field); held.IsValid() {
 			out[name] = held.Interface()
+			if !holdsFile(out[name]) {
+				out[name] = core.JSONForm(out[name])
+			}
 		}
 	}
 	return out

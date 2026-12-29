@@ -177,17 +177,36 @@ fn slots_of(ename: &str) -> Vec<(&'static str, bool, bool)> {
     entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), ename).map(|e| e.slots).unwrap_or_default()
 }
 
-// The point a slot moves through, by way.
+// The point a slot moves through, by way, unless it is left out.
 fn slot_point(ops: &Value, slot: &str, read: bool) -> Option<Value> {
     let side = if read { "response" } else { "body" };
     let opnames: &[&str] = if read { &["load"] } else { &["update", "patch", "create"] };
-    opnames.iter().find_map(|opname| {
+    let (opname, point) = opnames.iter().find_map(|opname| {
         strs(&getp(&getp(ops, opname), "points")).into_iter().find(|p| {
             let part = getp(p, side);
             Some("raw".to_string()) == get_str(&part, "kind") && getp(&part, "binary") == Value::Bool(true)
                 && action(p).unwrap_or_default() == slot
-        })
-    })
+        }).map(|p| (opname, p))
+    })?;
+    if transfer_header(ops, opname, &point).is_some() { None } else { Some(point) }
+}
+
+// The transfer header a call must give to reach an endpoint. The suite has no value for
+// one, so it leaves the endpoint out and says so. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+fn transfer_header(ops: &Value, opname: &str, point: &Value) -> Option<String> {
+    let rivals = strs(&getp(&getp(ops, opname), "points")).iter()
+        .filter(|one| action(point).is_some() || action(one).is_none()).count();
+    let needed = strs(&getp(&getp(point, "select"), "exist"));
+    strs(&getp(&getp(point, "args"), "header")).iter()
+        .filter(|arg| 1 < rivals && needed.contains(&getp(arg, "name")))
+        .filter_map(|arg| get_str(arg, "orig").or_else(|| get_str(arg, "name")))
+        .find(|wire| TRANSFER_HEADERS.contains(&wire.to_lowercase().as_str()))
+}
+
+fn reachable(ops: &Value, opname: &str) -> Vec<Value> {
+    strs(&getp(&getp(ops, opname), "points")).into_iter()
+        .filter(|point| transfer_header(ops, opname, point).is_none()).collect()
 }
 
 fn action(point: &Value) -> Option<String> {
@@ -405,9 +424,11 @@ fn session_entity(ename: &str) -> bool {
     entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), ename).map_or(false, |e| e.session.is_some())
 }
 
-fn cases() -> Vec<Case> {
+// The cases, and a line for each endpoint left out.
+fn cases() -> (Vec<Case>, Vec<String>) {
     let config = make_config();
     let mut out: Vec<Case> = Vec::new();
+    let mut left: Vec<String> = Vec::new();
 
     for ename in keys(&getp(&config, "entity")) {
         let ops = getp(&getp(&getp(&config, "entity"), &ename), "op");
@@ -423,6 +444,14 @@ fn cases() -> Vec<Case> {
                 let rs = getp(&point, "response");
                 let rbkind = get_str(&rb, "kind").unwrap_or_default();
                 let writes = ["create", "update", "patch"].contains(&opname.as_str());
+
+                if let Some(header) = transfer_header(&ops, &opname, &point) {
+                    if ["form", "multipart", "raw"].contains(&rbkind.as_str())
+                        || Some("raw".to_string()) == get_str(&rs, "kind") {
+                        left.push(format!("codec: {} left out, its endpoint requires {}", label, header));
+                    }
+                    continue;
+                }
 
                 if ("form" == rbkind || "multipart" == rbkind) && writes {
                     let (ename, opname, point, rb) =
@@ -627,13 +656,16 @@ fn cases() -> Vec<Case> {
             }
         }
     }
-    out
+    (out, left)
 }
 
 #[test]
 fn codec_points_round_trip() {
-    let cases = cases();
-    assert!(!cases.is_empty(), "no form, multipart or raw point was found");
+    let (cases, left) = cases();
+    for line in &left {
+        println!("{}", line);
+    }
+    assert!(!cases.is_empty() || !left.is_empty(), "no form, multipart or raw point was found");
 
     let (base, net) = listen();
     let mut ran = 0;
@@ -662,7 +694,7 @@ fn codec_points_round_trip() {
 fn store_cases(ename: &str, ops: &Value) -> Vec<Case> {
     let mut out: Vec<Case> = Vec::new();
     let mut reads: Vec<(String, Value)> = Vec::new();
-    for point in strs(&getp(&getp(ops, "load"), "points")) {
+    for point in reachable(ops, "load") {
         let rs = getp(&point, "response");
         if Some("raw".to_string()) == get_str(&rs, "kind") && getp(&rs, "binary") == Value::Bool(true) {
             reads.push((action(&point).unwrap_or_default(), point.clone()));
@@ -674,7 +706,7 @@ fn store_cases(ename: &str, ops: &Value) -> Vec<Case> {
         if session_entity(ename) {
             break;
         }
-        for point in strs(&getp(&getp(ops, opname), "points")) {
+        for point in reachable(ops, opname) {
             let rb = getp(&point, "body");
             let raw = Some("raw".to_string()) == get_str(&rb, "kind") && getp(&rb, "binary") == Value::Bool(true);
             let slot = action(&point).unwrap_or_default();
@@ -742,7 +774,7 @@ fn store_cases(ename: &str, ops: &Value) -> Vec<Case> {
     }
 
     for opname in ["create", "update", "patch"] {
-        for point in strs(&getp(&getp(ops, opname), "points")) {
+        for point in reachable(ops, opname) {
             let rb = getp(&point, "body");
             let slot = action(&point).unwrap_or_default();
             let raw = Some("raw".to_string()) == get_str(&rb, "kind") && getp(&rb, "binary") == Value::Bool(true);

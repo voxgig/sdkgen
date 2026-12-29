@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -174,6 +175,24 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 
 
     ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `date`, a `datetime` or a `time`', 'its ISO 8601 text'],
+        ['an `Enum`', 'its value'],
+        ['a `UUID`, an address of `ipaddress` or a URL that `urlsplit` gives', 'its text'],
+        ['a tuple, a `set`, a `range` or another iterable', 'a list'],
+        ['a mapping of another type, or a dict whose keys are not text', 'an object, with each key as text'],
+        ['a dataclass, or a model of `pydantic` or `attrs`', 'an object that holds its fields'],
+        ['an object with a `__str__` method of its own, in a path, a query or a header', 'its text'],
+        ['a `Decimal`, in a body', 'a number, where one holds the same value'],
+      ],
+      map: 'a dict',
+      formless: '`bytes`, a `Path` or a `Decimal` with more digits than a number holds',
+      direct: '`direct()`',
+      names: 'a dict, any other mapping or a list of pairs',
+    })
 
 
     publishedEntities.map((ent: any) => {

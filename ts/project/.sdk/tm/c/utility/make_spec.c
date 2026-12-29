@@ -1,6 +1,6 @@
 // make_spec utility (mirrors utility/make_spec.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -64,7 +64,6 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
         if (0 < i) strncat(names, ", ", sizeof(names) - strlen(names) - 1);
         strncat(names, voxgig_as_string(dl->items[i]), sizeof(names) - strlen(names) - 1);
       }
-      voxgig_release(declared);
       char buf[768];
       snprintf(buf, sizeof(buf),
                "Accept \"%s\" is not a response type operation \"%s\" declares (declared: %s).",
@@ -75,9 +74,7 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
     voxgig_strvec keys = voxgig_keysof(spec->headers);
     for (size_t i = 0; i < keys.len; i++) {
       if (0 == ascii_casecmp(keys.data[i], "accept")) {
-        voxgig_value* key = voxgig_new_string(keys.data[i]);
-        voxgig_delprop(spec->headers, key);
-        voxgig_release(key);
+        voxgig_delprop(spec->headers, voxgig_new_string(keys.data[i]));
       }
     }
     voxgig_strvec_free(&keys);
@@ -104,8 +101,7 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
   } else {
     spec->body = prepare_body_util(ctx, err);
     if (*err) return NULL;
-    char* path = prepare_path_util(ctx);
-    spec_set_path(spec, path);
+    spec_set_path(spec, v_text(prepare_path_util(ctx)));
   }
 
   Control* c = ctx->ctrl;

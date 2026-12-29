@@ -171,8 +171,8 @@ class FtHarness
     // values it parsed from it.
     public static function texted(string $text, array $headers = []): array
     {
-        return array_merge(self::response(200, json_decode($text, true), $headers),
-            ['body' => $text, 'unreadable' => false]);
+        return array_merge(self::response(200, null, $headers), ['body' => $text,
+            'json' => ProjectNameMedia::textJson($text, json_decode($text, true)), 'unreadable' => false]);
     }
 
     // A body that counts the times it is let go.
@@ -748,7 +748,7 @@ class FeatureTest extends TestCase
         $thrice = [3, 2, 3.0];
         foreach ([
             'fetch_getonly_block' => $once, 'fetch_tls' => $once, 'hmac_secret' => $once, 'request_aborted' => $once,
-            'timeout' => $thrice, 'netsim_conn' => $thrice, '' => $thrice,
+            'request_body_encode' => $once, 'timeout' => $thrice, 'netsim_conn' => $thrice, '' => $thrice,
         ] as $code => $want) {
             foreach ([true, false] as $thrown) {
                 $clock = new FtClock();
@@ -1078,6 +1078,17 @@ class FeatureTest extends TestCase
         }
     }
 
+    // No JSON, so that a reading of it shows.
+    public function test_cache_a_miss_takes_the_value_the_transport_read_and_reads_no_text(): void
+    {
+        $this->needs('cache');
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000]]],
+            fn (): array => [array_merge(FtHarness::response(200),
+                ['body' => 'unread', 'json' => ProjectNameMedia::textJson('unread', ['id' => 'w1'])]), null]);
+        $this->assertSame(['id' => 'w1'], $h->op(['path' => '/w/1'])['data']);
+        $this->assertSame([6], array_column(self::held($h, 'store'), 'size'));
+    }
+
     public function test_cache_hands_on_unread_what_it_will_not_store(): void
     {
         $this->needs('cache');
@@ -1256,6 +1267,12 @@ class FeatureTest extends TestCase
         $this->assertCount(2, $rec->calls);
         $h->op(['op' => 'load', 'path' => '/w/1', 'headers' => ['x-tenant' => 'tenant-b']]);
         $this->assertCount(2, $rec->calls);
+        // As the text that goes out: a hook may set another value.
+        foreach ([[['a', 'b'], 3], [['a', 'c'], 4], [['a', 'c'], 4], [['a' => 'c'], 4],
+            [["\xfe"], 5], [["\xff"], 6], [true, 7], [1, 8]] as [$val, $calls]) {
+            $h->op(['op' => 'load', 'path' => '/w/1', 'headers' => ['x-tenant' => $val]]);
+            $this->assertCount($calls, $rec->calls, bin2hex(serialize($val)));
+        }
     }
 
     public function test_cache_a_header_written_anew_for_each_call_stays_out_of_the_key(): void

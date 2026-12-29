@@ -18,6 +18,9 @@ private val SCHEME_AUTH = listOf("prefix", "name")
 // A credential is one by its record, wherever the model moves it.
 private val SECRETS: List<OptionEntry> = Option.ENTRIES.filter { it.active && it.secret }
 
+// The options that hold the caller's own names.
+private val NAMED = listOf("headers", "params", "server.variable")
+
 // The options whose type the spec cannot default: lists and integers.
 private val TYPED: List<OptionEntry> = Option.ENTRIES.filter { it.active && it.default != null }
 
@@ -42,6 +45,9 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   val options: MutableMap<String, Any?> = ctx.options ?: linkedMapOf()
 
   var opts = Struct.clone(options) as MutableMap<String, Any?>
+  for (id in NAMED) {
+    nameMap(read(opts, id))?.let { place(opts, Option.path(id), sentForm(it)) }
+  }
 
   var config: Map<String, Any?> = ctx.config ?: linkedMapOf()
   var cfgopts: MutableMap<String, Any?> = Helpers.toMapAny(config["options"]) ?: linkedMapOf()
@@ -224,7 +230,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
       place(opts, Option.path("base"), found["url"])
     }
     variables = overlay(Struct.clone(found["variables"] ?: linkedMapOf<String, Any?>()),
-      read(options, "server.variable"))
+      sentForm(nameMap(read(options, "server.variable"))))
     place(opts, Option.path("server.variable"), variables)
   }
 

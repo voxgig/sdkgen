@@ -9,7 +9,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include "tls/tls.h"
@@ -64,11 +64,6 @@ static PNError* coded_error(Context* ctx, const char* code, const char* url, con
   return e;
 }
 
-static PNError* transport_error(Context* ctx, const char* url, const char* what,
-                                const char* why) {
-  return coded_error(ctx, "fetch_transport", url, what, why);
-}
-
 PNError* request_timeout_error(Context* ctx, int64_t ms) {
   char msg[64];
   snprintf(msg, sizeof(msg), "Request exceeded timeout of %lldms", (long long)ms);
@@ -79,8 +74,8 @@ PNError* request_timeout_error(Context* ctx, int64_t ms) {
 
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err) {
   (void)fetchdef;
-  *err = transport_error(ctx, NULL == url ? "" : url, "the default transport needs POSIX "
-    "sockets, which this platform does not have; supply options.system.fetch", NULL);
+  *err = coded_error(ctx, "fetch_no_transport", NULL == url ? "" : url, "the default transport needs "
+    "POSIX sockets, which this platform does not have; supply options.system.fetch", NULL);
   return NULL;
 }
 
@@ -101,6 +96,11 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
 #else
 #define HTTP_SEND_FLAGS 0
 #endif
+
+static PNError* transport_error(Context* ctx, const char* url, const char* what,
+                                const char* why) {
+  return coded_error(ctx, "fetch_transport", url, what, why);
+}
 
 // ---- bytes and words -----------------------------------------------------------
 
@@ -1216,24 +1216,10 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
     for (size_t i = 0; i < hm->len; i++) {
       const char* name = hm->entries[i].key;
       voxgig_value* val = hm->entries[i].value;
-      char num[64];
-      const char* text = num;
-      size_t tlen;
-      if (voxgig_is_string(val)) {
-        text = voxgig_as_string(val);
-        tlen = voxgig_string_len(val);
-      } else if (voxgig_is_int(val)) {
-        tlen = (size_t)snprintf(num, sizeof(num), "%lld", (long long)voxgig_as_int(val));
-      } else if (voxgig_is_double(val)) {
-        char* shown = voxgig_stringify(val, -1);
-        tlen = (size_t)snprintf(num, sizeof(num), "%s", shown);
-        free(shown);
-      } else if (voxgig_is_bool(val)) {
-        tlen = (size_t)snprintf(num, sizeof(num), "%s", voxgig_as_bool(val) ? "true" : "false");
-      } else {
-        continue;
-      }
-      if (owned_header(name)) continue;
+      if (v_is_noval(val) || v_is_null(val) || owned_header(name)) continue;
+      bool is_text = voxgig_is_string(val);
+      const char* text = is_text ? voxgig_as_string(val) : v_text(header_text(name, val));
+      size_t tlen = is_text ? voxgig_string_len(val) : strlen(text);
       if (!is_token(name) || !is_field_value(text, tlen)) {
         return "a request header has a name or a value HTTP cannot carry";
       }
@@ -1274,7 +1260,6 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
   } else if (!v_is_noval(body) && !v_is_null(body)) {
     voxgig_value* flags = cmap(1, "indent", v_int(0));
     encoded = voxgig_jsonify(body, flags);
-    voxgig_release(flags);
     bytes = NULL == encoded ? "" : encoded;
     blen = strlen(bytes);
   }
@@ -1320,25 +1305,32 @@ static const char* tunnel(HttpConn* c, const HttpUrl* u, const HttpUrl* proxy) {
     ? NULL : "the proxy refused the tunnel";
 }
 
+// The next chunk of a body function: how long it was, 0 at the end.
+static size_t send_chunk(HttpConn* c, voxgig_value* body, int chunked, const char** bad) {
+  voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
+  if (voxgig_is_map(chunk)) *bad = "its body could not be read";
+  if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) return 0;
+  size_t n = voxgig_string_len(chunk);
+  if (chunked) {
+    char size[32];
+    snprintf(size, sizeof(size), "%zx\r\n", n);
+    *bad = send_all(c, size, strlen(size));
+  }
+  if (NULL == *bad) *bad = send_all(c, voxgig_as_string(chunk), n);
+  if (NULL == *bad && chunked) *bad = send_all(c, "\r\n", 2);
+  if (NULL == *bad) conn_moved(c);
+  return n;
+}
+
 // Sends a body function's chunks, framed as the head declared.
 static const char* send_body(HttpConn* c, voxgig_value* body, int chunked) {
-  for (;;) {
-    voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
-    if (voxgig_is_map(chunk)) return "its body could not be read";
-    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
-    size_t n = voxgig_string_len(chunk);
-    const char* bad = NULL;
-    if (chunked) {
-      char size[32];
-      snprintf(size, sizeof(size), "%zx\r\n", n);
-      bad = send_all(c, size, strlen(size));
-    }
-    if (NULL == bad) bad = send_all(c, voxgig_as_string(chunk), n);
-    if (NULL == bad && chunked) bad = send_all(c, "\r\n", 2);
-    if (NULL != bad) return bad;
-    conn_moved(c);
+  const char* bad = NULL;
+  for (size_t n = 1; 0 < n && NULL == bad;) {
+    v_scope* step = scope_step();
+    n = send_chunk(c, body, chunked, &bad);
+    scope_close(step);
   }
-  return chunked ? send_all(c, "0\r\n\r\n", 5) : NULL;
+  return NULL != bad ? bad : chunked ? send_all(c, "0\r\n\r\n", 5) : NULL;
 }
 
 // A success body read as it arrives, for a transfer that copies it itself:
@@ -1364,6 +1356,13 @@ static void stream_close(HttpStream* st) {
   st->raw.len = 0;
 }
 
+static void stream_free(void* ud) {
+  HttpStream* st = (HttpStream*)ud;
+  stream_close(st);
+  v_own(st->failed);
+  free(st);
+}
+
 // At least `need` unread bytes, or a whole line when need is 0: 1, else 0
 // at the end of the connection, -1 on a failure.
 static int stream_fill(HttpStream* st, size_t need, const char** why) {
@@ -1385,22 +1384,24 @@ static int stream_fill(HttpStream* st, size_t need, const char** why) {
 // the end.
 static voxgig_value* stream_failed(HttpStream* st, const char* why) {
   if (NULL == st->failed) {
+    voxgig_value* failed;
     const char* kind = st->c.lapsed;
     if (st->c.aborted) {
-      st->failed = cmap(2, "error", v_str("request aborted"), "code", v_str("request_aborted"));
+      failed = cmap(2, "error", v_str("request aborted"), "code", v_str("request_aborted"));
     } else if (NULL != kind) {
       int64_t ms = 0 == strcmp(kind, "idle") ? st->c.idle_ms : st->c.connect_ms;
       char msg[160];
       snprintf(msg, sizeof(msg), "File transfer %s of %lldms", 0 == strcmp(kind, "connect")
         ? "did not start within its connect timeout" : "moved no byte within its idle timeout",
         (long long)ms);
-      st->failed = cmap(3, "error", v_str(msg), "code", v_str("timeout"),
+      failed = cmap(3, "error", v_str(msg), "code", v_str("timeout"),
         "timeout", cmap(2, "kind", v_str(kind), "ms", v_num((double)ms)));
     } else {
       char msg[192];
       snprintf(msg, sizeof(msg), "response: body could not be read (%s)", why);
-      st->failed = cmap(1, "error", v_str(msg));
+      failed = cmap(1, "error", v_str(msg));
     }
+    st->failed = v_keep(failed);
   }
   stream_close(st);
   return st->failed;
@@ -1524,7 +1525,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
       snprintf(what, sizeof(what), "an https:// request needs TLS, and this SDK was built "
         "without it (TLS=none): rebuild it with TLS=openssl, or supply options.%s",
         option_path("system.fetch"));
-      *err = transport_error(ctx, url, what, NULL);
+      *err = coded_error(ctx, "fetch_no_transport", url, what, NULL);
       return NULL;
     }
   }
@@ -1608,7 +1609,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
       "statusText", v_str(r.reason),
       "headers", r.headers,
       "json", json_thunk(voxgig_new_undef()),
-      "stream", vfn(stream_next, st));
+      "stream", v_closure(stream_next, st, stream_free));
   }
   if (NULL != c.tls) http_tls_close(c.tls);
   if (0 <= c.fd) close(c.fd);
@@ -1634,12 +1635,13 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   int valid = !blank && json_valid(text + bom, len - bom);
   voxgig_value* parsed = valid ? voxgig_parse_json(text + bom, len - bom) : voxgig_new_undef();
 
+  voxgig_value* body = voxgig_new_string_n(text, len);
   voxgig_value* out = cmap(7,
     "status", v_num((double)r.status),
     "statusText", v_str(r.reason),
     "headers", r.headers,
-    "json", json_thunk(parsed),
-    "body", voxgig_new_string_n(text, len),
+    "json", text_thunk(body, parsed),
+    "body", body,
     "unreadable", v_bool(!blank && !valid),
     "overflow", v_bool(0 != r.over));
   free(r.raw.data);

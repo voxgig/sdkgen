@@ -164,7 +164,7 @@ func (f *CacheFeature) digest(ctx *core.Context, headers any) string {
 	if hm, ok := headers.(map[string]any); ok {
 		for k, v := range hm {
 			if v != nil && !slices.Contains(percall, k) {
-				pairs = append(pairs, [2]string{strings.ToLower(k), fmt.Sprint(v)})
+				pairs = append(pairs, [2]string{strings.ToLower(k), core.HeaderText(k, v)})
 			}
 		}
 	} else if hm, ok := headers.(map[string]string); ok {
@@ -331,6 +331,7 @@ func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	}
 
 	var given any
+	unread := utility.UnreadText(rm)
 	if jf, ok := rm["json"].(func() any); ok && !snap.empty {
 		given = jf()
 	} else {
@@ -338,6 +339,9 @@ func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	}
 	if text, ok := rm["body"].(string); ok {
 		snap.text = &text
+		if unread {
+			return snap, given
+		}
 		if data := snap.body(); reflect.DeepEqual(data, given) {
 			return snap, data
 		}

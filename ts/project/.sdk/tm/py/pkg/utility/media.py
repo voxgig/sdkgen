@@ -6,8 +6,10 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.plain import json_body, unknown_body, whole_body
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -24,13 +26,28 @@ def json_text(text: str) -> str:
     return text.removeprefix("\ufeff")
 
 
+# The json of an answer whose text its transport has read already. It is unread
+# until the value is taken, which its taker may write into.
+class TextJson:
+    def __init__(self, text: str, value: Any) -> None:
+        self._text = text
+        self._value = value
+        self._unread = True
+
+    def __call__(self) -> Any:
+        self._unread = False
+        return self._value
+
+    # Whether to read this body's text would give what a call gives.
+    def reads(self, body: Any) -> bool:
+        return self._unread and body is self._text
+
+
 def is_json_media(media: Any) -> bool:
     m = str(media if media is not None else "").split(";")[0].strip().lower()
     return m == "application/json" or m == "text/json" or m.endswith("+json")
 
 
-# The declared JSON type alone, else every declared type in the model's
-# order; None when no success response declares a body.
 # Every response type a point declares, in model order.
 def declared_media(point: dict[str, Any] | None) -> list[str]:
     res = vs.getprop(point, "response")
@@ -56,6 +73,8 @@ def chosen_media(point: dict[str, Any] | None, accept: Any) -> str | None:
     return None
 
 
+# The declared JSON type alone, else every declared type in the model's
+# order; None when no success response declares a body.
 def accept_of(point: dict[str, Any] | None) -> str | None:
     res = vs.getprop(point, "response")
     media = vs.getprop(res, "media")
@@ -120,14 +139,16 @@ def is_json_request(point: dict[str, Any] | None) -> bool:
     return bool(vs.getpath(point, "body.kind") == "json")
 
 
-# Bytes or a file object go as given. A dict or a list is JSON, and so is a
-# scalar on a point that declares a JSON body.
+# Bytes, a file object or a body in pieces go as given. So do text and a body
+# of a type JSON has no form for, on a point that declares no JSON body: the
+# transport decides. Anything else is JSON; a ValueError says what cannot be.
 def request_body(point: dict[str, Any] | None, body: Any) -> Any:
-    if isinstance(body, (bytes, bytearray, memoryview)) or callable(getattr(body, "read", None)):
+    body = whole_body(body)
+    if isinstance(body, (bytes, bytearray, memoryview)) or read_once(body):
         return body
-    if vs.isnode(body) or is_json_request(point):
-        return vs.jsonify(body, {"indent": 0})
-    return body
+    if not is_json_request(point) and (isinstance(body, str) or unknown_body(body)):
+        return body
+    return json_body(body)
 
 
 def _has_header(headers: dict[str, Any], name: str) -> bool:

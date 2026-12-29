@@ -3,10 +3,11 @@
 # Per-request timeout. Wraps the active transport with a deadline of "ms"
 # milliseconds (default 30000; <= 0 disables). The transport is synchronous
 # (HTTP::Tiny), so a hanging request is interrupted with a SIGALRM timer
-# (Time::HiRes::ualarm) where the platform has one, and a response that
-# arrives past the deadline is a timeout all the same: the alarm cuts a
-# wait short only where the platform lets it (macos restarts the wait a
-# transport sleeps in), and Windows has no alarm at all. When an
+# (Time::HiRes::ualarm) where the platform has one. Windows has none: there
+# the fetch definition holds "timeout", the milliseconds, and "deadline", an
+# instant of Time::HiRes::time() that the SDK's own transport ends at. A
+# response that arrives past the deadline is a timeout all the same: macos
+# restarts the wait a transport sleeps in after the alarm. When an
 # injectable "now" clock is supplied the elapsed clock time is checked
 # instead, so tests can assert the deadline deterministically. Expiry
 # yields an error with code "timeout".
@@ -89,6 +90,7 @@ sub with_timeout {
   my $start = Time::HiRes::time();
   local $SIG{ALRM} = sub { $timed_out = 1; die "ProjectNameTimeout\n" };
   my $armed = eval { Time::HiRes::ualarm(int($ms * 1000)); 1 };
+  $fetchdef = { %$fetchdef, 'timeout' => $ms, 'deadline' => $start + $ms / 1000 } unless $armed;
   my $ok = eval {
     ($res, $err) = $inner->($ctx, $url, $fetchdef);
     1;

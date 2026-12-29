@@ -5,7 +5,7 @@
 // transport-level retries of the same call. A caller-supplied header is never
 // overwritten (case-insensitive). The key generator is injectable (`keygen`).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -14,7 +14,7 @@
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -23,6 +23,11 @@ typedef struct {
   int64_t issued;
   char* last;
 } IdempotencyFeature;
+
+static void idem_free(void* ptr) {
+  free(((IdempotencyFeature*)ptr)->last);
+  free(ptr);
+}
 
 // ---- local string helpers -------------------------------------------------
 
@@ -142,8 +147,8 @@ static void idem_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* idem_track(Feature* f) {
   IdempotencyFeature* idf = (IdempotencyFeature*)f;
-  return cmap(2, "issued", v_num((double)idf->issued),
-              "last", v_str(idf->last ? idf->last : ""));
+  return v_handed(cmap(2, "issued", v_num((double)idf->issued),
+              "last", v_str(idf->last ? idf->last : "")));
 }
 
 static const FeatureVT IDEMPOTENCY_VT = {
@@ -152,9 +157,9 @@ static const FeatureVT IDEMPOTENCY_VT = {
 };
 
 Feature* feature_idempotency_new(void) {
-  IdempotencyFeature* idf = (IdempotencyFeature*)calloc(1, sizeof(IdempotencyFeature));
+  IdempotencyFeature* idf = (IdempotencyFeature*)v_defer(calloc(1, sizeof(IdempotencyFeature)), idem_free);
   idf->base.vt = &IDEMPOTENCY_VT;
-  idf->name = strdup("idempotency");
+  idf->name = "idempotency";
   idf->active = true; // matches rust default (overridden by init from options)
   idf->add_opts = NULL;
   idf->options = voxgig_new_undef();

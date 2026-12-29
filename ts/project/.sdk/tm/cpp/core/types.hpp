@@ -129,6 +129,7 @@ bool allowed(const Value& names, const std::string& item);
 std::string allowText(const Value& list);
 std::string headerValue(const Value& headers, const std::string& name);
 Value copied(const Value& val);
+Value directArgs(const CtxPtr& ctx, const Value& given);
 Value directCtrl(const Value& fetchargs);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 bool isEventStream(int status, const Value& headers);
@@ -1776,7 +1777,7 @@ inline Value SdkClient::testOptions(const Value& testopts, const Value& sdkopts)
 
 inline Value SdkClient::prepare(const Value& fetchargs_) {
   UtilityPtr u = utility;
-  Value fetchargs = fetchargs_.is_map() ? fetchargs_ : vmap();
+  Value fetchargs = util::directArgs(rootctx, fetchargs_);
 
   CtxSpec cs;
   cs.setOpname("prepare");
@@ -1917,24 +1918,24 @@ inline std::string lowerOf(std::string s) {
 // by passing it.
 inline Value SdkClient::rawRequest(const Value& fetchargs_) {
   UtilityPtr u = utility;
-  Value fetchargs = fetchargs_.is_map() ? fetchargs_ : vmap();
-
-  CtxSpec cs;
-  cs.setOpname("direct");
-  cs.ctrlMap = util::directCtrl(fetchargs);
-  CtxPtr ctx = u->makeContext(cs, rootctx);
-  ctx->out.extra["direct"] = fetchargs;
-
   Value out = vmap();
 
+  Value fetchargs;
   Value fetchdef;
   try {
+    fetchargs = util::directArgs(rootctx, fetchargs_);
     fetchdef = this->prepare(fetchargs);
   } catch (const SdkErrorPtr& err) {
     map_put(out, "ok", Value(false));
     map_put(out, "err", vmap({{"message", Value(err->msg)}}));
     return out;
   }
+
+  CtxSpec cs;
+  cs.setOpname("direct");
+  cs.ctrlMap = util::directCtrl(fetchargs);
+  CtxPtr ctx = u->makeContext(cs, rootctx);
+  ctx->out.extra["direct"] = fetchargs;
 
   Value url = getp(fetchdef, "url");
   Value fetched;

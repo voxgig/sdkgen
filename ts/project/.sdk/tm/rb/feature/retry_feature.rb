@@ -87,7 +87,7 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
   REFUSED = %w[
     binary_redirect_refused binary_source_refused binary_source_spent
     fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
-    hmac_body hmac_credential hmac_secret request_aborted
+    hmac_body hmac_credential hmac_secret request_aborted request_body_encode
   ].freeze
 
   def _retryable(res, err)

@@ -10,6 +10,7 @@ import java.util.function.Supplier;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -180,11 +181,16 @@ public abstract class SdkClient {
     return this.rootctx;
   }
 
-  public Map<String, Object> prepare(Map<String, Object> fetchargs) {
+  public Map<String, Object> prepare(Map<String, Object> given) {
     Utility utility = this.utility;
 
-    if (fetchargs == null) {
-      fetchargs = new LinkedHashMap<>();
+    Map<String, Object> fetchargs;
+    try {
+      fetchargs = Plain.directArgs(given);
+    }
+    catch (IllegalArgumentException err) {
+      throw utility.makeContext.apply(new LinkedHashMap<>(Map.of("opname", "prepare")), this.rootctx)
+          .makeError("request_args_invalid", err.getMessage());
     }
 
     Map<String, Object> ctxmap = new LinkedHashMap<>();
@@ -211,8 +217,8 @@ public abstract class SdkClient {
 
     Map<String, Object> params =
         utility.directParams.apply(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")));
-    Map<String, Object> given = Helpers.toMapAny(Struct.getprop(fetchargs, "query"));
-    Map<String, Object> query = given == null ? new LinkedHashMap<>() : new LinkedHashMap<>(given);
+    Map<String, Object> asked = Helpers.toMapAny(fetchargs.get("query"));
+    Map<String, Object> query = asked == null ? new LinkedHashMap<>() : new LinkedHashMap<>(asked);
 
     Map<String, Object> headers = utility.prepareHeaders.apply(ctx);
 
@@ -337,18 +343,8 @@ public abstract class SdkClient {
    * a caller-supplied marker would let anyone opt straight back out of the
    * gate by passing it.
    */
-  private Map<String, Object> rawRequest(Map<String, Object> fetchargs) {
+  private Map<String, Object> rawRequest(Map<String, Object> given) {
     Utility utility = this.utility;
-
-    if (fetchargs == null) {
-      fetchargs = new LinkedHashMap<>();
-    }
-
-    Map<String, Object> ctxmap = new LinkedHashMap<>();
-    ctxmap.put("opname", "direct");
-    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
-    Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
-    ctx.out.put("direct", fetchargs);
 
     Map<String, Object> out = new LinkedHashMap<>();
 
@@ -356,13 +352,20 @@ public abstract class SdkClient {
     // makeError, so it is cleaned here.
     Map<String, Object> fetchdef;
     try {
-      fetchdef = this.prepare(fetchargs);
+      fetchdef = this.prepare(given);
     }
     catch (RuntimeException err) {
       out.put("ok", false);
-      out.put("err", utility.clean.apply(ctx, err));
+      out.put("err", utility.clean.apply(this.rootctx, err));
       return out;
     }
+
+    Map<String, Object> fetchargs = Plain.directArgs(given);
+    Map<String, Object> ctxmap = new LinkedHashMap<>();
+    ctxmap.put("opname", "direct");
+    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
+    Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
+    ctx.out.put("direct", fetchargs);
 
     Object url = fetchdef.get("url");
     Object fetched;

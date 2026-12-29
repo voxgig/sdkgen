@@ -4,9 +4,10 @@ import "encoding/json"
 
 type ProjectNameError struct {
 	IsProjectNameError bool
-	Sdk                string
-	Code               string
-	Msg                string
+
+	Sdk  string
+	Code string
+	Msg  string
 	// Reachable for a debugger, invisible to a serialiser: the context holds
 	// the live spec and options, and an error is what gets logged.
 	Ctx    *Context `json:"-"`
@@ -25,11 +26,12 @@ type ProjectNameError struct {
 func NewProjectNameError(code string, msg string, ctx *Context) *ProjectNameError {
 	return &ProjectNameError{
 		IsProjectNameError: true,
-		Sdk:                "ProjectName",
-		Code:               code,
-		Msg:                msg,
-		Ctx:                ctx,
-		Status:             -1,
+
+		Sdk:    "ProjectName",
+		Code:   code,
+		Msg:    msg,
+		Ctx:    ctx,
+		Status: -1,
 	}
 }
 

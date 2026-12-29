@@ -136,7 +136,7 @@ public final class ResultBody {
   @SuppressWarnings("unchecked")
   public static Object readAhead(Context ctx, Object res, CompletableFuture<Void> lapse) {
     Map<String, Object> answer = Helpers.toMapAny(res);
-    if (answer == null || lapse.isDone()) {
+    if (answer == null || lapse.isDone() || Media.TextJson.unread(answer)) {
       return res;
     }
     int status = Helpers.toInt(answer.get("status"));
@@ -262,7 +262,10 @@ public final class ResultBody {
         result.body = response.jsonFunc.get();
       }
       catch (RuntimeException e) {
-        result.body = null;
+        if (!Response.isJsonFailure(e)) {
+          result.err = Response.readError(ctx, response.status, response.headers, e);
+          return;
+        }
       }
     }
     if (result.body != null) {

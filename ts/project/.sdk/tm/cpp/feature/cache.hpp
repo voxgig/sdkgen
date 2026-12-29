@@ -23,6 +23,7 @@
 
 #include "../core/types.hpp"
 #include "../utility/pipeline.hpp"
+#include "../utility/prepare_headers.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -233,14 +234,6 @@ private:
     return s;
   }
 
-  static bool headerText(const Value& v, std::string& out) {
-    if (v.is_string()) { out = v.as_string(); return true; }
-    if (v.is_int()) { out = std::to_string(v.as_int()); return true; }
-    if (v.is_double()) { out = Struct::stringify(v); return true; }
-    if (v.is_bool()) { out = v.as_bool() ? "true" : "false"; return true; }
-    return false;
-  }
-
   // A header that a feature writes anew for each call is no part of the request.
   std::string digest(const CtxPtr& ctx, const Value& headers) {
     std::vector<std::string> percall;
@@ -252,8 +245,7 @@ private:
     if (headers.is_map()) {
       for (const auto& kv : *headers.as_map()) {
         if (std::find(percall.begin(), percall.end(), kv.first) != percall.end()) continue;
-        std::string text;
-        if (headerText(kv.second, text)) pairs.emplace_back(lower(kv.first), text);
+        if (!is_nullish(kv.second)) pairs.emplace_back(lower(kv.first), util::headerText(kv.first, kv.second));
       }
     }
     std::sort(pairs.begin(), pairs.end());
@@ -310,8 +302,7 @@ private:
     std::string control;
     if (headers.is_map()) {
       for (const auto& kv : *headers.as_map()) {
-        std::string text;
-        if (lower(kv.first) == "cache-control" && headerText(kv.second, text)) control = lower(text);
+        if (lower(kv.first) == "cache-control") control = lower(util::headerText(kv.first, kv.second));
       }
     }
     long long life = ttl;

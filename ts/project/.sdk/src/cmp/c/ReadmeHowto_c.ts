@@ -44,14 +44,15 @@ exchange 30 seconds after it starts to connect, refuses a response larger
 than 32 MiB, and follows no redirect. Looking up the host comes before those
 30 seconds, and is bounded by the system resolver alone. A failure to
 connect, send or read is a \`fetch_transport\` error. On Windows there is no
-default transport${null == fetch ? '.' : `: supply \`options.${fetch}\`, described next.`}
+default transport, and a request fails with \`fetch_no_transport\`${null == fetch ? '.' : `:
+supply \`options.${fetch}\`, described next.`}
 
 \`https://\` binds the platform's OpenSSL: \`make\` uses it wherever its headers
 are installed (\`make TLS=openssl\` insists on it), and a program linking
 \`libsdk.a\` links what \`make -s ldlibs\` prints. The server's certificate is
 verified against the system's trust store and its name against the host, and
 nothing turns that off. A build made with \`TLS=none\` links no TLS library and
-refuses every \`https://\` request.${'' === trust ? `
+refuses every \`https://\` request with \`fetch_no_transport\`.${'' === trust ? `
 
 Two environment variables change what is trusted:` : trust}
 \`${env}_CA_BUNDLE\` names a PEM file of roots added to the system's, and

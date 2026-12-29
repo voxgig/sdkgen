@@ -21,6 +21,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -37,14 +39,17 @@ final class BinaryArguments {
   // Cases run and failed.
   static final int[] TALLY = {0, 0};
 
+  // Headers that state a transfer's length, range or condition.
+  private static final List<String> TRANSFER_HEADERS = List.of("accept-encoding",
+      "content-length", "if-match", "if-none-match", "if-range", "range");
+
   // Headers that the client, a transfer, or a feature that is on, sends by itself.
-  private static final List<String> SET_HEADERS = Stream.concat(
-      Stream.of("accept", "accept-encoding", "content-digest", "content-length", "content-type",
-          "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
+  private static final List<String> SET_HEADERS = Stream.of(TRANSFER_HEADERS,
+      List.of("accept", "content-digest", "content-type", "cookie", "idempotency-key",
           "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id",
           "x-trace-id"),
-      BinaryTest.mapOf(BinaryTest.mapOf(BinaryTest.config(), "options"), "headers").keySet()
-          .stream().map((name) -> name.toLowerCase(Locale.ROOT))).toList();
+      BinaryTest.mapOf(BinaryTest.mapOf(BinaryTest.config(), "options"), "headers").keySet())
+      .flatMap((names) -> names.stream()).map((name) -> name.toLowerCase(Locale.ROOT)).toList();
 
   private static final List<String> KINDS = List.of("query", "header", "cookie");
 
@@ -92,15 +97,36 @@ final class BinaryArguments {
     return orig == null || "".equals(orig) ? nameOf(arg) : String.valueOf(orig);
   }
 
-  // What a slot's entity holds: what the endpoint requires, less each header a
-  // transfer sets where it is the operation's only one, taken whatever the match lacks.
+  // The endpoints left out, each named by one line.
+  static final Set<String> LEFT = new TreeSet<>();
+
+  // Whether a call reaches a slot's endpoint without a transfer header, for which the
+  // suite has no value: else it is left out, by name. A call reaches its operation's
+  // only endpoint, and the only one without an action, whatever it lacks.
+  static boolean reached(BinaryTest.Slot slot) {
+    long rivals = BinaryTest.points(slot.entity(), slot.op()).stream()
+        .filter((one) -> !"".equals(slot.slot()) || "".equals(BinaryTest.slotName(one))).count();
+    for (Map<String, Object> arg : declared(slot.point(), "header")) {
+      if (1 < rivals && exist(slot.point()).contains(nameOf(arg))
+          && TRANSFER_HEADERS.contains(wireOf(arg).toLowerCase(Locale.ROOT))) {
+        LEFT.add("binary: " + slot.entity() + "." + slot.op()
+            + ("".equals(slot.slot()) ? "" : ":" + slot.slot())
+            + " left out, its endpoint requires " + wireOf(arg));
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // What a slot's entity holds: what the endpoint requires, less each transfer header, and
+  // less any other header sent by itself where the endpoint is its operation's only one.
   static Map<String, Object> held(BinaryTest.Slot slot) {
     Map<String, Object> out = BinaryTest.params(slot.point());
-    if (1 == BinaryTest.points(slot.entity(), slot.op()).size()) {
-      declared(slot.point(), "header").stream()
-          .filter((arg) -> SET_HEADERS.contains(wireOf(arg).toLowerCase(Locale.ROOT)))
-          .forEach((arg) -> out.remove(nameOf(arg)));
-    }
+    boolean lone = 1 == BinaryTest.points(slot.entity(), slot.op()).size();
+    declared(slot.point(), "header").stream()
+        .filter((arg) -> (lone ? SET_HEADERS : TRANSFER_HEADERS)
+            .contains(wireOf(arg).toLowerCase(Locale.ROOT)))
+        .forEach((arg) -> out.remove(nameOf(arg)));
     return out;
   }
 

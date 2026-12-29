@@ -49,13 +49,14 @@ func makeErrorUtil(ctx *core.Context, err error) (any, error) {
 	// spec are masked copies, so masking them never masks the pipeline's own.
 	sdkErr := &core.ProjectNameError{
 		IsProjectNameError: true,
-		Sdk:                "ProjectName",
-		Code:               "",
-		Msg:                msg,
-		Ctx:                ctx,
-		Result:             cleanUtil(ctx, result),
-		Spec:               cleanUtil(ctx, spec),
-		Status:             result.Status,
+
+		Sdk:    "ProjectName",
+		Code:   "",
+		Msg:    msg,
+		Ctx:    ctx,
+		Result: cleanUtil(ctx, result),
+		Spec:   cleanUtil(ctx, spec),
+		Status: result.Status,
 	}
 	if se, ok := err.(*core.ProjectNameError); ok {
 		sdkErr.Code = cleanUtil(ctx, se.Code).(string)

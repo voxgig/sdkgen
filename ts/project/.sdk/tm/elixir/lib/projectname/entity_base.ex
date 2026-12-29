@@ -8,7 +8,7 @@
 defmodule ProjectName.EntityBase do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Utility, Pipeline}
+  alias ProjectName.{Context, Plain, Utility, Pipeline}
 
   # `active` is the one entity option; any other member of the accessor's
   # argument starts the match, so `S.jm(["planet_id", ...])` names the parent.
@@ -16,9 +16,11 @@ defmodule ProjectName.EntityBase do
     entopts = S.jm([])
     start = S.jm([])
 
-    if S.ismap(entarg) do
-      Enum.each(H.entries(entarg), fn {k, v} ->
-        S.setprop(if("active" == k, do: entopts, else: start), k, v)
+    if entarg != nil do
+      Pipeline.scoped(fn ->
+        Enum.each(H.entries(native(entarg)), fn {k, v} ->
+          S.setprop(if("active" == k, do: entopts, else: start), k, v)
+        end)
       end)
     end
 
@@ -45,6 +47,10 @@ defmodule ProjectName.EntityBase do
     Utility.feature_hook(entctx, "PostConstructEntity")
     ent
   end
+
+  # A map as a caller gives it, as a map node: itself where it is one, nil where
+  # it holds no names.
+  defp native(given), do: Plain.named(H.deep(given))
 
   def get_name(ent), do: S.getprop(ent, "_name")
 
@@ -93,7 +99,7 @@ defmodule ProjectName.EntityBase do
     end
 
     if args != nil do
-      S.setprop(ent, "_data", S.clone(args))
+      S.setprop(ent, "_data", Pipeline.scoped(fn -> S.clone(native(args) || args) end))
       Utility.feature_hook(S.getprop(ent, "_entctx"), "SetData")
     end
 
@@ -107,7 +113,7 @@ defmodule ProjectName.EntityBase do
 
   def match_set(ent, args) do
     if args != nil do
-      S.setprop(ent, "_match", H.or_(H.to_map(S.clone(args)), S.jm([])))
+      S.setprop(ent, "_match", Pipeline.scoped(fn -> S.clone(native(args)) || S.jm([]) end))
       Utility.feature_hook(S.getprop(ent, "_entctx"), "SetMatch")
     end
 
@@ -133,11 +139,10 @@ defmodule ProjectName.EntityBase do
     do: Pipeline.scoped(fn -> stream_(ent, action, args, callopts) end)
 
   defp stream_(ent, action, args, callopts) do
-    callopts = if S.ismap(callopts), do: callopts, else: S.jm([])
+    callopts = native(callopts) || S.jm([])
     # A copy: the caller's ctrl gains no key, and explain stays its own record.
     ctrl = S.jm([])
-    given = H.to_map(S.getprop(callopts, "ctrl"))
-    if given != nil, do: Enum.each(H.entries(given), fn {k, v} -> S.setprop(ctrl, k, v) end)
+    Enum.each(H.entries(native(S.getprop(callopts, "ctrl"))), fn {k, v} -> S.setprop(ctrl, k, v) end)
     S.setprop(ctrl, "stream", callopts)
 
     ctxmap =
@@ -148,8 +153,7 @@ defmodule ProjectName.EntityBase do
         "data", S.getprop(ent, "_data")
       ])
 
-    am = H.to_map(args)
-    if am != nil, do: Enum.each(H.entries(am), fn {k, v} -> S.setprop(ctxmap, k, v) end)
+    Enum.each(H.entries(Plain.named(args)), fn {k, v} -> S.setprop(ctxmap, k, v) end)
 
     ctx = Context.new(ctxmap, S.getprop(ent, "_entctx"))
 
@@ -168,7 +172,7 @@ defmodule ProjectName.EntityBase do
         rd = if result != nil, do: S.getprop(result, "resdata"), else: nil
 
         cond do
-          S.islist(rd) -> Enum.map(0..(S.size(rd) - 1)//1, fn i -> S.getelem(rd, i) end)
+          S.islist(rd) -> H.elements(rd)
           rd == nil -> []
           true -> [rd]
         end
@@ -233,7 +237,7 @@ defmodule ProjectName.EntityBase do
     cond do
       S.ismap(item) and S.getprop(item, "_module") != nil -> data_get(item)
       is_list(item) -> Enum.map(item, &stream_unwrap/1)
-      S.islist(item) -> Enum.map(0..(S.size(item) - 1), fn i -> stream_unwrap(S.getelem(item, i)) end)
+      S.islist(item) -> Enum.map(H.elements(item), &stream_unwrap/1)
       true -> item
     end
   end

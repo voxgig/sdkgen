@@ -3,6 +3,7 @@
 // If-Range, and the token of a partial it keeps. It reaches the feature only
 // through the values the feature hands it (BinaryResumeEnv).
 
+#include "scope.h"
 #include "../../BinaryFeature.h"
 #include "ascii.h"
 
@@ -311,7 +312,7 @@ static Response* again(Run* r, PNError** err) {
     for (size_t i = 0; i < m->len; i++) {
       const char* key = m->entries[i].key;
       if (0 != ascii_casecmp(key, "range") && 0 != ascii_casecmp(key, "if-range")) {
-        setp(headers, key, voxgig_retain(m->entries[i].value));
+        setp(headers, key, m->entries[i].value);
       }
     }
   }

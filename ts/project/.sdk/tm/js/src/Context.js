@@ -3,6 +3,7 @@ const { inspect } = require('node:util')
 
 const { ProjectNameError } = require('./ProjectNameError')
 
+const { plainRecord } = require('./utility/PlainUtility')
 const { getprop, setprop, getpath } = require('./utility/StructUtility')
 
 const { Operation } = require('./Operation')
@@ -94,9 +95,9 @@ class Context {
     this.opmap = getprop(ctxmap, 'opmap', getprop(basectx, 'opmap'))
 
     this.#data = getprop(ctxmap, 'data')
-    this.#reqdata = getprop(ctxmap, 'reqdata')
+    this.#reqdata = plainRecord(getprop(ctxmap, 'reqdata'))
     this.#match = getprop(ctxmap, 'match')
-    this.#reqmatch = getprop(ctxmap, 'reqmatch')
+    this.#reqmatch = plainRecord(getprop(ctxmap, 'reqmatch'))
 
     this.point = getprop(ctxmap, 'point', getprop(basectx, 'point'))
     this.spec = getprop(ctxmap, 'spec', getprop(basectx, 'spec'))

@@ -121,13 +121,7 @@ defmodule ProjectName.Feature.Validate do
         # A list op returns many records and a load returns one; both are
         # checked against the same record spec, because they are the same
         # entity.
-        records =
-          if S.islist(resdata) do
-            n = S.size(resdata)
-            if n == 0, do: [], else: Enum.map(0..(n - 1), fn i -> S.getelem(resdata, i) end)
-          else
-            [resdata]
-          end
+        records = if S.islist(resdata), do: H.elements(resdata), else: [resdata]
 
         errs =
           Enum.flat_map(records, fn record ->
@@ -325,9 +319,7 @@ defmodule ProjectName.Feature.Validate do
         end
     end
 
-    n = S.size(errs)
-    found = if n == 0, do: [], else: Enum.map(0..(n - 1), fn i -> to_string(S.getelem(errs, i)) end)
-    msgs = prior ++ found
+    msgs = prior ++ Enum.map(H.elements(errs), &to_string/1)
 
     cb = S.getprop(Feature.opts(f), "onInvalid")
 
@@ -382,13 +374,7 @@ defmodule ProjectName.Feature.Validate do
   defp close_spec(node) do
     cond do
       S.islist(node) ->
-        n = S.size(node)
-
-        S.jt(
-          if n == 0,
-            do: [],
-            else: Enum.map(0..(n - 1), fn i -> close_spec(S.getelem(node, i)) end)
-        )
+        S.jt(Enum.map(H.elements(node), &close_spec/1))
 
       S.ismap(node) ->
         out = S.jm([])

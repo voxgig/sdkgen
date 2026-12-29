@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeFetchDef do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, Result, Utility}
+  alias ProjectName.{Context, Media, Plain, Result, Utility}
   alias ProjectName.PrepareHeaders, as: P
 
   @spec make_fetch_def_impl(Utility.vmap()) :: Utility.pair(Utility.vmap())
@@ -15,6 +15,10 @@ defmodule ProjectName.MakeFetchDef do
     else
       if S.getprop(ctx, "result") == nil, do: S.setprop(ctx, "result", Result.new(nil))
       S.setprop(spec, "step", "prepare")
+
+      # A hook may have set these.
+      for part <- ["params", "query"],
+          do: S.setprop(spec, part, Plain.name_map(S.getprop(spec, part)) || S.jm([]))
 
       {url, err} = Utility.make_url(ctx)
 
@@ -35,7 +39,6 @@ defmodule ProjectName.MakeFetchDef do
         if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
 
         body = S.getprop(spec, "body")
-        scalar = is_binary(body) or is_number(body) or is_boolean(body)
 
         transfer = S.getprop(ctx, "transfer")
         if S.ismap(transfer), do: S.setprop(fetchdef, "transfer", transfer)
@@ -52,8 +55,12 @@ defmodule ProjectName.MakeFetchDef do
           S.setprop(fetchdef, "headers", headers)
         end
 
-        # A map or a list is JSON, and so is a scalar on a point that declares
-        # a JSON body. Anything else goes as given.
+        json = Media.json_request?(S.getprop(ctx, "point"))
+
+        # A text goes as given, but on a point that declares a JSON body, and so
+        # does a body in pieces, whole where they are a list. Anything else is
+        # JSON, but where the point declares none, a body JSON has no form for is
+        # the transport's to send.
         cond do
           body == nil ->
             {fetchdef, nil}
@@ -66,16 +73,29 @@ defmodule ProjectName.MakeFetchDef do
             plan_body(ctx, body, fetchdef)
             {fetchdef, nil}
 
-          S.isnode(body) or (scalar and Media.json_request?(S.getprop(ctx, "point"))) ->
-            S.setprop(fetchdef, "body", S.jsonify(body, S.jm(["indent", 0])))
+          Plain.chunks?(body) or (is_binary(body) and not json) ->
+            S.setprop(fetchdef, "body", if(is_list(body), do: IO.iodata_to_binary(body), else: body))
+            {fetchdef, nil}
+
+          not json and Plain.formless?(body) ->
+            S.setprop(fetchdef, "body", body)
             {fetchdef, nil}
 
           true ->
-            S.setprop(fetchdef, "body", body)
-            {fetchdef, nil}
+            json_text(ctx, body, fetchdef)
         end
       end
     end
+  end
+
+  defp json_text(ctx, body, fetchdef) do
+    S.setprop(fetchdef, "body", Plain.json_body(body))
+    {fetchdef, nil}
+  rescue
+    err in ArgumentError ->
+      # The error holds a copy of the body, which one that holds itself would never end.
+      S.setprop(S.getprop(ctx, "spec"), "body", Plain.plain(body))
+      {nil, Context.make_error(ctx, "request_body_encode", Exception.message(err))}
   end
 
   # A server may refuse a content type without a body. None does for a GET or a

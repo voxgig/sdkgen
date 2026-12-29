@@ -813,7 +813,7 @@ describe('config representation is chosen by size', () => {
   // their Config component. Adding a target here is how L1 rollout is tracked:
   // the remaining Config-emitting targets are literal-only and are NOT listed.
   const L1_TARGETS: [string, string, string, string][] = [
-    ['go', 'Config_go.ts', 'const configJSON = ', 'map\\[string\\]any\\{'],
+    ['go', 'Config_go.ts', 'const configJSON = ', 'goMap\\(\\['],
     ['ts', 'Config_ts.ts', 'Config\\.data\\.fragment\\.ts', 'Config\\.fragment\\.ts'],
     ['js', 'Config_js.ts', 'Config\\.data\\.fragment\\.js', 'Config\\.fragment\\.js'],
     ['py', 'Config_py.ts', 'json\\.loads\\(_CONFIG_DATA\\)', 'formatPyDict'],

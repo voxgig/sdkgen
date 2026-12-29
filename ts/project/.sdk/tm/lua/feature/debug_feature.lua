@@ -6,6 +6,7 @@
 -- holds the context, the spec and the fetch definition, by step.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local ascii = require("utility.ascii")
 
 local DebugFeature = {}
@@ -266,7 +267,7 @@ function DebugFeature:_now()
   if type(now) == "function" then
     return now()
   end
-  return os.time() * 1000
+  return helpers.now_ms()
 end
 
 

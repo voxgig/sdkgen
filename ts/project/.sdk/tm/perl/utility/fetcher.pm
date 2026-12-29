@@ -7,6 +7,7 @@ use File::Basename ();
 use Cwd ();
 use HTTP::Tiny ();
 use Scalar::Util ();
+use Time::HiRes ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -16,6 +17,7 @@ require(Cwd::abs_path("$__dir/../core/error.pm"));
 require(Cwd::abs_path("$__dir/transfer.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -39,13 +41,42 @@ sub _http_client {
 
   sub _open_handle {
     my $self = shift;
-    return bless $self->SUPER::_open_handle(@_), 'ProjectNameHTTPHandle';
+    my $handle = do {
+      local $self->{timeout} = ProjectNameHTTPHandle::_until($self->{timeout});
+      $self->SUPER::_open_handle(@_);
+    };
+    # A connection outlives the request that opened it.
+    $handle->{timeout} = $self->{timeout};
+    return bless $handle, 'ProjectNameHTTPHandle';
   }
 
   package ProjectNameHTTPHandle;
   our @ISA = ('HTTP::Tiny::Handle');
   # The rule of the request that runs: the most bytes to read of an answer.
   our $MOST;
+  # The deadline of the request that runs, an instant of Time::HiRes::time().
+  our $UNTIL;
+  # A wait lasts this much longer than what is left of the deadline, so that
+  # the clock has passed it by then: a wait of Windows can end 16 ms early.
+  our $STEP = 0.016;
+
+  # The seconds to wait: `$most` of them, or fewer where the deadline is nearer.
+  sub _until {
+    my ($most) = @_;
+    return $most unless defined $UNTIL;
+    my $left = $UNTIL - Time::HiRes::time();
+    $left = ($left < 0 ? 0 : $left) + $STEP;
+    return defined $most && $most < $left ? $most : $left;
+  }
+
+  sub _do_timeout {
+    my ($self, $type, $timeout) = @_;
+    if (defined $UNTIL) {
+      return 0 if $UNTIL < Time::HiRes::time();
+      $timeout = _until(defined $timeout && 0 <= $timeout ? $timeout : undef);
+    }
+    return $self->SUPER::_do_timeout($type, $timeout);
+  }
 
   # Answers whether the connection stands at the body's end, and can be kept.
   sub read_body {
@@ -214,6 +245,11 @@ sub _signer {
 our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
+  if (ref $fetchdef->{body}) {
+    my ($body, $refused) = sent_body($fetchdef->{body});
+    return (undef, ProjectNameError->new('request_body_encode', $refused, $ctx)) if defined $refused;
+    $fetchdef = { %$fetchdef, body => $body };
+  }
   my ($trust, $untrusted) = _tls_trust($ctx);
   return (undef, $ctx->make_error('fetch_tls', $untrusted)) if defined $untrusted;
 
@@ -357,9 +393,9 @@ sub _send_once {
   my $has_ua = 0;
   for my $k (keys %$headers) {
     my $v = $headers->{$k};
-    next unless defined $v && !ref $v;
+    next unless ProjectNameHelpers::given($v);
     $has_ua = 1 if lc("$k") eq 'user-agent';
-    $hdrs{$k} = "$v";
+    $hdrs{$k} = header_text($k, $v);
   }
   # Default User-Agent - some CDNs block library defaults. Use the project's
   # agent (main.kit.http.useragent, browser-shaped by default) unless the
@@ -371,7 +407,7 @@ sub _send_once {
 
   # HTTP::Tiny sends bytes: a character string goes out as UTF-8, and a
   # filehandle is read.
-  if (ref $body eq 'GLOB' || (Scalar::Util::blessed($body) && $body->can('read'))) {
+  if (is_stream_value($body)) {
     local $/;
     my $fh = $body;
     $body = <$fh>;
@@ -419,7 +455,11 @@ sub _send_once {
     if $download && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
 
   # A request that got no answer fails the operation.
-  my $res = eval { local $ProjectNameHTTPHandle::MOST = $most; $tiny->request($method, $fullurl, $opts) };
+  my $res = eval {
+    local $ProjectNameHTTPHandle::MOST = $most;
+    local $ProjectNameHTTPHandle::UNTIL = $fetchdef->{deadline};
+    $tiny->request($method, $fullurl, $opts);
+  };
   if (!$res) {
     my $e = (defined $@ && length $@) ? "$@" : 'request failed';
     $e =~ s/\s+\z//;
@@ -454,13 +494,12 @@ sub _send_once {
     my $parsed = eval { local $SIG{__WARN__} = sub { }; $json_body = Voxgig::Struct::parse_json($text); 1 };
     $unreadable = 1 unless $parsed;
   }
-  my $captured = $json_body;
 
   return ({
     'status' => int($res->{status} || 0),
     'statusText' => (defined $res->{reason} ? "$res->{reason}" : ''),
     'headers' => $resp_headers,
-    'json' => sub { $captured },
+    'json' => text_json($cut ? undef : $content, $json_body),
     'body' => $content,
     'unreadable' => $unreadable,
   }, undef);

@@ -3,7 +3,7 @@
 defmodule ProjectName.Fetcher do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, ResultBody, Transfer, Utility}
+  alias ProjectName.{Context, Media, Plain, ResultBody, Transfer, Utility}
   alias ProjectName.Option, as: O
 
   @default_user_agent "PROJECTUSERAGENT"
@@ -41,7 +41,7 @@ defmodule ProjectName.Fetcher do
               trust ->
                 send = fn u, d -> default_http_fetch(ctx, u, d, trust) end
 
-                getonly_refusal(ctx, fullurl, fetchdef) || method_refusal(ctx, fetchdef) ||
+                getonly_refusal(ctx, fullurl, fetchdef) || method_refusal(ctx, fetchdef) || body_refusal(ctx, fetchdef) ||
                   follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows, false)
             end
 
@@ -105,6 +105,15 @@ defmodule ProjectName.Fetcher do
       path = if path == "", do: "/", else: path
       {nil, Context.make_error(ctx, "fetch_getonly_block", "[GET-ONLY GUARD] blocked #{method} #{path}")}
     end
+  end
+
+  # The body goes out as text or in pieces; anything else is a supplied
+  # transport's to send.
+  defp body_refusal(ctx, fetchdef) do
+    body = S.getprop(fetchdef, "body")
+
+    if body != nil and not is_binary(body) and Enumerable.impl_for(body) == nil,
+      do: {nil, Context.make_error(ctx, "request_body_encode", Plain.refusal_of(body))}
   end
 
   @redirect_status [300, 301, 302, 303, 307, 308]
@@ -527,7 +536,7 @@ defmodule ProjectName.Fetcher do
     # leaves an empty one out where the body is empty too.
     ctype =
       case Enum.find(H.entries(headers_node), content_type?) do
-        {_k, v} -> to_string(v)
+        {k, v} -> Plain.header_text(k, v)
         nil -> if body == "", do: "", else: "application/json"
       end
 
@@ -537,9 +546,9 @@ defmodule ProjectName.Fetcher do
         else: H.entries(headers_node)
 
     hlist0 =
-      Enum.map(pairs, fn {k, v} ->
-        {String.to_charlist(to_string(k)), String.to_charlist(to_string(v))}
-      end)
+      for {k, v} <- pairs, v != nil do
+        {String.to_charlist(to_string(k)), String.to_charlist(Plain.header_text(k, v))}
+      end
 
     hlist =
       if has_ua, do: hlist0, else: [{~c"User-Agent", String.to_charlist(@default_user_agent)} | hlist0]
@@ -634,15 +643,21 @@ defmodule ProjectName.Fetcher do
         {nil, false}
       end
 
-    S.jm([
-      "status", status,
-      "statusText", if(status < 400, do: "OK", else: "Error"),
-      "headers", rh,
-      "json", fn -> json_body end,
-      "body", lossy_text(body),
-      "bytes", fn -> body end,
-      "unreadable", unreadable
-    ])
+    shown = lossy_text(body)
+
+    res =
+      S.jm([
+        "status", status,
+        "statusText", if(status < 400, do: "OK", else: "Error"),
+        "headers", rh,
+        "json", fn -> json_body end,
+        "body", shown,
+        "bytes", fn -> body end,
+        "unreadable", unreadable
+      ])
+
+    # Bytes that are no text were read as they came, not as they are shown.
+    if cut or unreadable or shown != body, do: res, else: Media.set_text(res, shown, json_body)
   end
 
   defp header_node(resp_headers) do

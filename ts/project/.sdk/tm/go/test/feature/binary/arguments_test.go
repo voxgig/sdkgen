@@ -29,12 +29,15 @@ type slotArg struct {
 	needed bool
 }
 
+// Headers that state a transfer's length, range or condition.
+var transferHeaders = []string{"accept-encoding", "content-length", "if-match", "if-none-match",
+	"if-range", "range"}
+
 // Headers that the client, a transfer, or a feature that is on, sends by itself.
 var setHeaders = func() []string {
-	out := []string{"accept", "accept-encoding", "content-digest", "content-length",
-		"content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
+	out := append([]string{"accept", "content-digest", "content-type", "cookie", "idempotency-key",
 		"repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id",
-		"x-trace-id"}
+		"x-trace-id"}, transferHeaders...)
 	own, _ := vsGet(binaryConfig, "options", "headers").(map[string]any)
 	for name := range own {
 		out = append(out, strings.ToLower(name))

@@ -1,6 +1,6 @@
 
 import { getprop } from './utility/StructUtility'
-import { isStream, jsonText } from './utility/MediaUtility'
+import { isStream, parseText } from './utility/MediaUtility'
 
 
 type TextReader = (res: any) => Promise<string>
@@ -54,7 +54,7 @@ function readJson(resmap: Record<string, any>,
         return undefined
       }
       try {
-        return JSON.parse(jsonText(text))
+        return parseText(resmap, text)
       }
       catch (err: any) {
         err.text = text

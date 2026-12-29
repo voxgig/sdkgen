@@ -1,7 +1,7 @@
 // Shared option readers for feature implementations (mirrors
 // feature/support.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdlib.h>
@@ -148,6 +148,6 @@ int64_t fparse_int(const char* s, int64_t def) {
 
 // Test-support: dispatch to the feature's optional track() vtable slot.
 voxgig_value* feature_track(Feature* f) {
-  if (f && f->vt->track) return f->vt->track(f);
+  if (f && f->vt->track) return feature_ask(f, f->vt->track);
   return voxgig_new_undef();
 }

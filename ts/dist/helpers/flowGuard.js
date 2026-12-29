@@ -3,7 +3,9 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.fillFileSteps = fillFileSteps;
 exports.guardFlowSteps = guardFlowSteps;
+exports.warnUntaggedWrites = warnUntaggedWrites;
 const apidef_1 = require("@voxgig/apidef");
+const opExample_1 = require("./opExample");
 const opShape_1 = require("./opShape");
 const sentArg_1 = require("./sentArg");
 // Ops whose generated call names the record it acts on.
@@ -112,22 +114,54 @@ function guardFlowSteps(model, log, dropped) {
     return out;
 }
 // A file flow's step names its point by action, so it gives all that the point
-// requires, where the definition reader wrote its path parameters alone.
+// requires, where the definition reader wrote its path parameters alone. If-Match
+// takes `*`, which refuses the first write of a file: that step is left out, and
+// a read is compared only with what the flow wrote. A flow that moves nothing is off.
 function fillFileSteps(kit) {
-    for (const flow of Object.values(kit?.flow ?? {})) {
-        const steps = 'file' === flow?.kind ? Object.values(flow.step ?? {}) : [];
+    for (const flow of Object.values(kit?.flow ?? {}).filter((flow) => 'file' === flow?.kind)) {
+        const steps = Object.values(flow.step ?? {}).filter((step) => Array.isArray(step?.f));
+        const held = new Map();
         for (const step of steps) {
-            const files = 'create' !== step?.o && Array.isArray(step?.f) ? step.f : [];
-            for (const file of files) {
+            const op = 'create' === step.o ? undefined : kit.entity?.[flow.entity]?.op?.[step.o];
+            step.f = step.f.map((file) => {
+                const slot = String(file?.field ?? file?.action ?? '');
                 const given = step.m ?? {};
-                const op = kit.entity?.[flow.entity]?.op?.[step.o];
-                const required = (0, sentArg_1.pointSelect)((0, opShape_1.opPointAt)(op, Object.keys(given), String(file?.action ?? '')))?.exist ?? [];
-                const lacking = required.filter((name) => null == given[name]);
-                if (0 < lacking.length) {
-                    step.m = { ...given, ...Object.fromEntries(lacking.map((name) => [name, name + '01'])) };
+                const point = (0, opShape_1.opPointAt)(op, Object.keys(given), String(file?.action ?? ''));
+                const lacking = ((0, sentArg_1.pointSelect)(point)?.exist ?? []).filter((name) => null == given[name]);
+                const tag = (0, opShape_1.carriedItems)([point]).find((it) => (0, opExample_1.isIfMatch)(it) && lacking.includes(it.name))?.name;
+                if (null != tag && 'put' === file?.dir && 'field' !== file.via && !held.has(slot)) {
+                    step.a = false;
+                    step.untagged = true;
                 }
-            }
+                else if (0 < lacking.length) {
+                    step.m = { ...given, ...Object.fromEntries(lacking.map((name) => [name, tag === name ? '*' : name + '01'])) };
+                }
+                if ('put' === file?.dir && false !== step.a) {
+                    held.set(slot, file.seed);
+                }
+                if ('get' !== file?.dir || held.get(slot) === file.seed) {
+                    return file;
+                }
+                const { size: _size, seed: _seed, ...read } = file;
+                return read;
+            });
+        }
+        if (steps.every((step) => false === step.a)) {
+            flow.active = false;
         }
     }
+}
+// The writes that `fillFileSteps` left out: no generated test makes them.
+function warnUntaggedWrites(model, log) {
+    const flows = model?.main?.[apidef_1.KIT]?.flow ?? {};
+    const left = Object.keys(flows).sort().flatMap((name) => Object.values(flows[name]?.step ?? {}).flatMap((step, i) => true === step?.untagged ? [name + '#' + i + ' (' + step.o + ')'] : []));
+    if (0 < left.length) {
+        log?.warn?.({
+            point: 'flow-step-untagged', steps: left,
+            note: 'flow step(s) ' + left.join(', ') + ' switched off: the endpoint requires If-Match, ' +
+                'and no step before stores the file whose entity tag it would give. No generated test writes that file.',
+        });
+    }
+    return left;
 }
 //# sourceMappingURL=flowGuard.js.map

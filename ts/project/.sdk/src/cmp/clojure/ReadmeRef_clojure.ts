@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -181,6 +182,22 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 
 
     ReadmeRefEvents({ target, data: '`((:data-get ent))`', direct: '`api/direct`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a keyword or a symbol', 'its name as text, with its namespace and a `/` before it where it has one'],
+        ['a date, a time or a duration of `java.time`, or a `java.util.Date`, as `#inst` reads', 'its ISO 8601 text'],
+        ['a UUID, a `URI`, an enum or a character', 'its text'],
+        ['a set, an array, a sequence or another collection', 'a list'],
+        ['a record, or a map whose keys are keywords', 'an object, with each key as text'],
+        ['a ratio', 'a number'],
+      ],
+      formless: 'a function or an atom',
+      direct: '`api/direct`',
+      names: 'a map, an `HttpHeaders` or a sequence of pairs',
+      body: 'The keys of `fetchargs` itself can be keywords.',
+    })
 
 
     // Entity reference sections

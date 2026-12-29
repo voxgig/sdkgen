@@ -75,6 +75,7 @@ const Schema = cmp(async function Schema(props: any) {
 // \`config.options\` for the option spec; the option records for the option
 // table; entity \`fields{}.type\` for the entity specs.
 
+#include "scope.h"
 #include "api.h"
 
 static const char OPTSPEC_DATA[] =
@@ -92,34 +93,35 @@ ${templateSafe(LANG, entries)}};
 
 const size_t OPTION_COUNT = sizeof(OPTION_ENTRIES) / sizeof(OPTION_ENTRIES[0]);
 
-voxgig_value* make_optspec(void) {
-  return json_parse(OPTSPEC_DATA);
+static voxgig_value* parsed(const char* text) {
+  v_scope* step = scope_step();
+  return scope_out(step, json_parse(text), NULL);
 }
 
-voxgig_value* make_entityspec(void) {
-  return json_parse(ENTITYSPEC_DATA);
-}
+voxgig_value* make_optspec(void) { return parsed(OPTSPEC_DATA); }
+
+voxgig_value* make_entityspec(void) { return parsed(ENTITYSPEC_DATA); }
 
 // SHARED SPECS, the shape shared_config uses and for the same reasons: the
 // spec is read on every client construction and never mutated, so a per-call
-// parse would be pure waste. Deliberately never freed: they live for the life
-// of the process, like any other program-lifetime singleton.
+// parse would be pure waste. Pinned, so no client frees them: they live for the
+// life of the process, like any other program-lifetime singleton.
 //
 // The returned values are SHARED: treat them as read-only. make_options
 // validates AGAINST the spec and writes into the options, never into the spec.
-static voxgig_value* shared_optspec_val = NULL;
-static voxgig_value* shared_entityspec_val = NULL;
+static voxgig_value* _Atomic shared_optspec_val = NULL;
+static voxgig_value* _Atomic shared_entityspec_val = NULL;
 
 voxgig_value* shared_optspec(void) {
   if (NULL == shared_optspec_val) {
-    shared_optspec_val = make_optspec();
+    shared_optspec_val = v_pin(make_optspec());
   }
   return shared_optspec_val;
 }
 
 voxgig_value* shared_entityspec(void) {
   if (NULL == shared_entityspec_val) {
-    shared_entityspec_val = make_entityspec();
+    shared_entityspec_val = v_pin(make_entityspec());
   }
   return shared_entityspec_val;
 }

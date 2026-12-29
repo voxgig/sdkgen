@@ -11,6 +11,7 @@ import { entityTestEmitted, TestEntity } from './TestEntity_cpp'
 import { directTestEmitted, TestDirect } from './TestDirect_cpp'
 import { TestClean } from './TestClean_cpp'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_cpp'
+import { cppAccessor } from './Language_cpp'
 import { cppEntityTest } from './utility_cpp'
 
 
@@ -92,10 +93,48 @@ ${groups.flat().map((t: EntityTest) => '  test/' + t.file).join(' \\\n')}
       })
     }
 
+    Operate({ entity })
+
     TestClean({ target })
 
     // Validate the documented C++ examples in the READMEs are well-formed.
     ReadmeExamplesTest({ target })
+  })
+})
+
+
+// A template cannot name an entity in C++, which binds each to an accessor of
+// its own, so the first with each operation is named here.
+const Operate = cmp(function Operate(props: any) {
+  const calls = ['load', 'create', 'update', 'patch', 'remove'].flatMap((opname: string) => {
+    const e: any = props.entity.find((e: any) =>
+      each(e.op?.[opname]?.points || []).some((pt: any) => false !== pt?.a))
+    return null == e ? [] :
+      [`  if ("${opname}" == op) return client.${cppAccessor(e.name)}()->${opname}(arg, ctrl);\n`]
+  })
+
+  File({ name: 'operate.hpp' }, () => {
+    Content(`// Generated: runs an operation of the first entity that has it.
+
+#ifndef SDK_TEST_OPERATE_HPP
+#define SDK_TEST_OPERATE_HPP
+
+#include <string>
+
+#include "../core/sdk.hpp"
+
+namespace sdktest {
+
+// Null where no entity has it.
+inline sdk::SdkEntityPtr operate(sdk::ProjectNameSDK& client, const std::string& op, const sdk::Value& arg,
+                                 const sdk::Value& ctrl) {
+${calls.join('')}  return nullptr;
+}
+
+} // namespace sdktest
+
+#endif // SDK_TEST_OPERATE_HPP
+`.replace(/ProjectName/g, props.ctx$.model.const.Name))
   })
 })
 

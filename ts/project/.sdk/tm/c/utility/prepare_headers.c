@@ -1,6 +1,6 @@
 // prepare_headers utility (mirrors utility/prepare_headers.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -44,11 +44,53 @@ static voxgig_map* map_of(voxgig_value* val) {
 // A value's text, percent-encoded, as a new string.
 static char* esc_text(voxgig_value* val) {
   char* text = voxgig_stringify(val, -1);
-  voxgig_value* sv = voxgig_new_string(text);
-  char* out = voxgig_escurl(sv);
-  voxgig_release(sv);
+  char* out = voxgig_escurl(voxgig_new_string(text));
   free(text);
   return out;
+}
+
+static void push_item(voxgig_strvec* out, voxgig_value* val) {
+  if (!given(val)) return;
+  char* text = voxgig_stringify(val, -1);
+  voxgig_strvec_push(out, text);
+  free(text);
+}
+
+voxgig_strvec simple_items(voxgig_value* val) {
+  voxgig_strvec out = { 0 };
+  if (voxgig_is_map(val)) {
+    voxgig_strvec keys = voxgig_keysof(val);
+    for (size_t i = 0; i < keys.len; i++) {
+      voxgig_value* item = getp(val, keys.data[i]);
+      if (given(item)) voxgig_strvec_push(&out, keys.data[i]);
+      push_item(&out, item);
+    }
+    voxgig_strvec_free(&keys);
+  } else if (voxgig_is_list(val)) {
+    voxgig_list* items = voxgig_as_list(val);
+    for (size_t i = 0; i < items->len; i++) push_item(&out, items->items[i]);
+  } else {
+    push_item(&out, val);
+  }
+  return out;
+}
+
+char* header_text(const char* name, voxgig_value* val) {
+  voxgig_strvec items = simple_items(val);
+  char* out = strdup(0 < items.len ? items.data[0] : "");
+  for (size_t i = 1; i < items.len; i++) {
+    size_t len = strlen(out);
+    out = (char*)realloc(out, len + 2 + strlen(items.data[i]) + 1);
+    strcpy(out + len, same_name(name, "cookie") ? "; " : ",");
+    strcat(out + len, items.data[i]);
+  }
+  voxgig_strvec_free(&items);
+  return out;
+}
+
+static voxgig_value* header_value(const char* name, voxgig_value* val) {
+  char* text = header_text(name, val);
+  return voxgig_new_string_take(text, strlen(text));
 }
 
 static char* name_value(const char* name, const char* value) {
@@ -89,9 +131,7 @@ static char* cookie_pair(const char* wire, voxgig_value* val) {
   } else if (voxgig_is_map(val)) {
     voxgig_strvec keys = voxgig_keysof(val);
     for (size_t i = 0; i < keys.len; i++) {
-      voxgig_value* kv = voxgig_new_string(keys.data[i]);
-      char* name = voxgig_escurl(kv);
-      voxgig_release(kv);
+      char* name = voxgig_escurl(voxgig_new_string(keys.data[i]));
       char* text = esc_text(getp(val, keys.data[i]));
       char* pair = name_value(name, text);
       join_part(&joined, &jlen, "; ", pair);
@@ -161,9 +201,7 @@ void drop_header(voxgig_value* headers, const char* name) {
   voxgig_map* hm = voxgig_is_map(headers) ? voxgig_as_map(headers) : NULL;
   for (size_t j = NULL == hm ? 0 : hm->len; j > 0; j--) {
     if (same_name(hm->entries[j - 1].key, name)) {
-      voxgig_value* dk = voxgig_new_string(hm->entries[j - 1].key);
-      voxgig_delprop(headers, dk);
-      voxgig_release(dk);
+      voxgig_delprop(headers, voxgig_new_string(hm->entries[j - 1].key));
     }
   }
 }
@@ -299,10 +337,22 @@ static void add_names_in(voxgig_strvec* names, voxgig_value* headers, voxgig_val
   voxgig_strvec_free(&pairs);
 }
 
+// A call's own headers, each value as the text that goes out. A null stays,
+// since it drops the client's header of its name.
+static voxgig_value* call_headers(Context* ctx) {
+  voxgig_value* out = map_copied(NULL == ctx->ctrl ? NULL : ctx->ctrl->headers);
+  voxgig_map* hm = voxgig_as_map(out);
+  for (size_t i = 0; i < hm->len; i++) {
+    voxgig_value* val = hm->entries[i].value;
+    if (given(val) && !voxgig_is_string(val)) setp(out, hm->entries[i].key, header_value(hm->entries[i].key, val));
+  }
+  return out;
+}
+
 // The arguments given for one location. One that the entity's match holds gives
 // way to the call's own headers.
 static voxgig_value* carried_args(Context* ctx, const char* kind) {
-  voxgig_value* headers = NULL == ctx->ctrl ? NULL : ctx->ctrl->headers;
+  voxgig_value* headers = call_headers(ctx);
   voxgig_strvec own = { 0 };
   voxgig_strvec cookies = sent_cookies(headers, NULL);
   add_cookies(&own, &cookies);
@@ -320,7 +370,6 @@ static voxgig_value* carried_args(Context* ctx, const char* kind) {
       voxgig_list_push(voxgig_as_list(out), v_share(al->items[i]));
     }
   }
-  voxgig_release(args);
   voxgig_strvec_free(&own);
   return out;
 }
@@ -345,11 +394,10 @@ voxgig_strvec own_names(Context* ctx) {
         names_add(&own, places[p], voxgig_as_string(arg->items[1]));
       }
     }
-    voxgig_release(args);
   }
   voxgig_value* direct = ctx_out_extra_get(ctx, "direct");
   const char* path = get_str(direct, "path");
-  add_names_in(&own, NULL == ctx->ctrl ? NULL : ctx->ctrl->headers, getp(direct, "query"),
+  add_names_in(&own, call_headers(ctx), getp(direct, "query"),
                NULL == path ? get_str(ctx->point, "orig") : path);
   return own;
 }
@@ -518,17 +566,12 @@ voxgig_value* prepare_headers_util(Context* ctx) {
   if (NULL == out) out = voxgig_new_map();
 
   // A call's own headers replace the client's of the same name, whatever its case.
-  voxgig_value* call = NULL != ctx->ctrl ? ctx->ctrl->headers : NULL;
-  if (voxgig_is_map(call)) {
-    voxgig_value* sent = cmap(1, "headers", call);
-    clean_add_sensitive_util(ctx, sent);
-    voxgig_release(sent);
-    voxgig_map* cm = voxgig_as_map(call);
-    for (size_t i = 0; i < cm->len; i++) {
-      drop_header(out, cm->entries[i].key);
-      voxgig_value* val = cm->entries[i].value;
-      if (given(val)) setp(out, cm->entries[i].key, val);
-    }
+  voxgig_value* call = call_headers(ctx);
+  clean_add_sensitive_util(ctx, cmap(1, "headers", call));
+  voxgig_map* cm = voxgig_as_map(call);
+  for (size_t i = 0; i < cm->len; i++) {
+    drop_header(out, cm->entries[i].key);
+    if (given(cm->entries[i].value)) setp(out, cm->entries[i].key, v_share(cm->entries[i].value));
   }
   media_headers(ctx->point, out);
 
@@ -539,11 +582,9 @@ voxgig_value* prepare_headers_util(Context* ctx) {
     voxgig_list* arg = voxgig_as_list(hl->items[i]);
     char* key = header_lower(voxgig_as_string(arg->items[1]));
     drop_header(out, key);
-    char* text = voxgig_stringify(arg->items[2], -1);
-    setp(out, key, voxgig_new_string_take(text, strlen(text)));
+    setp(out, key, header_value(key, arg->items[2]));
     free(key);
   }
-  voxgig_release(hargs);
 
   // A cookie argument travels in the cookie header, form serialized and
   // percent-encoded, replacing a same-named cookie the caller's headers send.
@@ -558,7 +599,6 @@ voxgig_value* prepare_headers_util(Context* ctx) {
     for (size_t j = 0; j < cookies.len; j++) voxgig_strvec_push(&pairs, cookies.data[j]);
     voxgig_strvec_free(&cookies);
   }
-  voxgig_release(cargs);
 
   // One cookie header goes out, however often the caller spells its name.
   voxgig_map* om = voxgig_as_map(out);

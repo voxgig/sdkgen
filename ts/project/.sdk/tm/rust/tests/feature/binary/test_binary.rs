@@ -370,7 +370,29 @@ fn slots() -> Found {
             }
         }
     }
+    for found in [&mut out.read, &mut out.write, &mut out.multipart] {
+        found.retain(reached);
+    }
     out
+}
+
+// Whether a call reaches a slot's endpoint without a transfer header, for which the
+// suite has no value: else it is left out, by name. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+fn reached(s: &Slot) -> bool {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let rivals = points_of(&s.entity, &s.op).iter()
+        .filter(|one| !s.slot.is_empty() || get_str(&getp(one, "select"), "$action").is_none()).count();
+    let header = declared(&s.point, "header").into_iter()
+        .find(|arg| 1 < rivals && exist(&s.point).contains(&name_of(arg)) && is_transfer(&wire_of(arg)));
+    let Some(arg) = header else { return true };
+    let line = format!("binary: {} left out, its endpoint requires {}", label(s), wire_of(&arg));
+    let mut said = SAID.lock().unwrap();
+    if !said.contains(&line) {
+        println!("{}", line);
+        said.push(line);
+    }
+    false
 }
 
 fn has(plugin: &str) -> bool {
@@ -1433,17 +1455,22 @@ fn binary_slots_move_through_the_store() {
 // scripted: it keeps what each request carried of them.
 const KINDS: [&str; 3] = ["query", "header", "cookie"];
 
-// Headers that a transfer, or a feature that is on, sends by itself.
-const SENT_HEADERS: [&str; 18] = [
-    "accept", "accept-encoding", "content-digest", "content-length", "content-type", "cookie",
-    "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest", "traceparent",
-    "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
+// Headers that state a transfer's length, range or condition.
+fn is_transfer(header: &str) -> bool {
+    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+        .contains(&header.to_lowercase().as_str())
+}
+
+// Others that a transfer, or a feature that is on, sends by itself.
+const SENT_HEADERS: [&str; 12] = [
+    "accept", "content-digest", "content-type", "cookie", "idempotency-key", "repr-digest",
+    "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
 ];
 
 // Those, and the ones that the client sends with every request.
 fn is_set(header: &str) -> bool {
     let name = header.to_lowercase();
-    SENT_HEADERS.contains(&name.as_str())
+    is_transfer(header) || SENT_HEADERS.contains(&name.as_str())
         || keys(&getp(&getp(&make_config(), "options"), "headers")).iter().any(|one| name == one.to_lowercase())
 }
 
@@ -1494,16 +1521,13 @@ fn without(map: &Value, names: &[String]) -> Value {
     out
 }
 
-// What a slot's entity holds: what the endpoint requires, less each header a
-// transfer sets where it is the operation's only one, taken whatever the match lacks.
+// What a slot's entity holds: what the endpoint requires, less each transfer header, and
+// less any other header sent by itself where the endpoint is its operation's only one.
 fn held_by(s: &Slot) -> Value {
-    let out = params(&s.point);
-    if 1 < points_of(&s.entity, &s.op).len() {
-        return out;
-    }
+    let sent = if 1 == points_of(&s.entity, &s.op).len() { is_set } else { is_transfer };
     let set: Vec<String> =
-        declared(&s.point, "header").iter().filter(|arg| is_set(&wire_of(arg))).map(name_of).collect();
-    without(&out, &set)
+        declared(&s.point, "header").iter().filter(|arg| sent(&wire_of(arg))).map(name_of).collect();
+    without(&params(&s.point), &set)
 }
 
 // A value of its own for the nth argument, where its type is a plain one.

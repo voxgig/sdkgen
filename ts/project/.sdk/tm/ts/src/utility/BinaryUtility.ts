@@ -312,8 +312,8 @@ class BodyPlan {
 
 
 // The path of the first source in a value, or undefined.
-function sourceAt(value: any, path: string, depth: number, seen: any[]): string | undefined {
-  if (null == value || 'object' !== typeof value || MAXDEPTH <= depth || seen.includes(value)) {
+function sourceAt(value: any, path: string, depth: number, seen: Set<any>): string | undefined {
+  if (null == value || 'object' !== typeof value || MAXDEPTH <= depth || seen.has(value)) {
     return undefined
   }
   if (isSource(value)) {
@@ -322,7 +322,7 @@ function sourceAt(value: any, path: string, depth: number, seen: any[]): string 
   if (isBytes(value) || isStream(value)) {
     return undefined
   }
-  seen.push(value)
+  seen.add(value)
   for (const key of Object.keys(value)) {
     const found = sourceAt(value[key], '' === path ? key : path + '.' + key, depth + 1, seen)
     if (null != found) {
@@ -335,7 +335,7 @@ function sourceAt(value: any, path: string, depth: number, seen: any[]): string 
 
 // The path of the first source anywhere in a value, or undefined.
 function sourceIn(value: any): string | undefined {
-  return sourceAt(value, '', 0, [])
+  return sourceAt(value, '', 0, new Set())
 }
 
 
@@ -377,7 +377,7 @@ function liftSources(ctx: Context): Error | undefined {
     }
   }
 
-  const stray = sourceAt(reqdata, '', 0, []) ?? sourceAt(ctx.reqmatch, '', 0, [])
+  const stray = sourceIn(reqdata) ?? sourceIn(ctx.reqmatch)
   if (null != stray) {
     return ctx.error('binary_source_refused', 'A binary source was passed in "' + stray +
       '", which is not a field the operation declares binary.')

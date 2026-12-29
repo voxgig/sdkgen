@@ -366,7 +366,7 @@ object SdkBinaryTestMain {
         }
       }
     }
-    (read.toSeq, write.toSeq, multipart.toSeq)
+    (read.toSeq.filter(reached), write.toSeq.filter(reached), multipart.toSeq.filter(reached))
   }
 
   private def prop(v: Object, key: String): Object = Helpers.toMapAny(v) match {
@@ -2930,11 +2930,14 @@ object SdkBinaryTestMain {
 
   private val KINDS = Seq("query", "header", "cookie")
 
+  // Headers that state a transfer's length, range or condition.
+  private lazy val TRANSFERHEADERS =
+    Set("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+
   // Headers that the client, a transfer, or a feature that is on, sends by itself.
-  private lazy val SETHEADERS = Set("accept", "accept-encoding", "content-digest", "content-length",
-    "content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest",
-    "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id") ++
-    namesOf(prop(Config.sharedConfig().get("options"), "headers")).map(name => cased("header", name))
+  private lazy val SETHEADERS = TRANSFERHEADERS ++ Set("accept", "content-digest", "content-type", "cookie",
+    "idempotency-key", "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id",
+    "x-trace-id") ++ namesOf(prop(Config.sharedConfig().get("options"), "headers")).map(name => cased("header", name))
 
   private def namesOf(v: Object): Seq[String] = Helpers.toMapAny(v) match {
     case null => Nil
@@ -2971,14 +2974,25 @@ object SdkBinaryTestMain {
   private def argWire(arg: JMap[String, Object]): String =
     arg.get("orig") match { case s: String if s.nonEmpty => s; case _ => argName(arg) }
 
-  // What a slot's entity holds: what the endpoint requires, less each header a
-  // transfer sets where it is the operation's only one, taken whatever the match lacks.
+  // Whether a call reaches a slot's endpoint without a transfer header, for which the
+  // suite has no value: else it is left out, by name. A call reaches its operation's
+  // only endpoint, and the only one without an action, whatever it lacks.
+  private def reached(slot: Slot): Boolean = {
+    val rivals = entityPoints(slot.entity, slot.op).count(one => "" != slot.slot || "" == slotName(one))
+    val needs = declaredOf(slot.point, "header").filter(arg => existOf(slot.point).contains(argName(arg)))
+      .map(argWire).find(wire => 1 < rivals && TRANSFERHEADERS.contains(cased("header", wire)))
+    needs.foreach(wire => println("binary: " + slot.entity + "." + slot.op +
+      (if ("" == slot.slot) "" else ":" + slot.slot) + " left out, its endpoint requires " + wire))
+    needs.isEmpty
+  }
+
+  // What a slot's entity holds: what the endpoint requires, less each transfer header, and
+  // less any other header sent by itself where the endpoint is its operation's only one.
   private def held(slot: Slot): JMap[String, Object] = {
     val out = params(slot.point)
-    if (1 == entityPoints(slot.entity, slot.op).size) {
-      declaredOf(slot.point, "header").filter(arg => SETHEADERS.contains(cased("header", argWire(arg))))
-        .foreach(arg => out.remove(argName(arg)))
-    }
+    val sent = if (1 == entityPoints(slot.entity, slot.op).size) SETHEADERS else TRANSFERHEADERS
+    declaredOf(slot.point, "header").filter(arg => sent.contains(cased("header", argWire(arg))))
+      .foreach(arg => out.remove(argName(arg)))
     out
   }
 

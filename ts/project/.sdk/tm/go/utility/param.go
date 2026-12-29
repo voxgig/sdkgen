@@ -74,7 +74,7 @@ func ParamValue(ctx *core.Context, point map[string]any, key string) any {
 		}
 	}
 
-	return val
+	return core.Plain(val)
 }
 
 // The client's params option for a parameter, under the model's name for it,
@@ -198,7 +198,7 @@ func callArgs(ctx *core.Context, kind string) []callArg {
 		if !own {
 			val = heldArg(ctx, ctx.Point, ad)
 		}
-		out = append(out, callArg{name: name, wire: wire, val: val, held: !own && nil != val})
+		out = append(out, callArg{name: name, wire: wire, val: core.Plain(val), held: !own && nil != val})
 	}
 	return out
 }
@@ -220,7 +220,7 @@ func heldArg(ctx *core.Context, point map[string]any, arg any) any {
 		return nil
 	}
 	orig, _ := vs.GetProp(arg, "orig").(string)
-	if val := vs.GetProp(ctx.Match, vs.GetProp(arg, "name")); nil != val || "" == orig {
+	if val := core.Plain(vs.GetProp(ctx.Match, vs.GetProp(arg, "name"))); nil != val || "" == orig {
 		return val
 	}
 	for _, kind := range []string{"params", "query", "header", "cookie"} {
@@ -230,7 +230,7 @@ func heldArg(ctx *core.Context, point map[string]any, arg any) any {
 			}
 		}
 	}
-	return vs.GetProp(ctx.Match, orig)
+	return core.Plain(vs.GetProp(ctx.Match, orig))
 }
 
 // HandleArg is that or, for a query argument, what the client's params option gives.

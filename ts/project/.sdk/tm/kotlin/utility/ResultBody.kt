@@ -109,7 +109,7 @@ object ResultBody {
   // is let go once: with the answer, or when lapse completes.
   fun readAhead(ctx: Context, res: Any?, lapse: CompletableFuture<Void>): Any? {
     val answer = Helpers.toMapAny(res)
-    if (answer == null || lapse.isDone) return res
+    if (answer == null || lapse.isDone || Media.TextJson.unread(answer)) return res
     val status = Helpers.toInt(answer["status"])
     val headers = answer["headers"]
     val (reader, takes) = answerReader(ctx, status, headers)
@@ -199,6 +199,10 @@ object ResultBody {
     result.body = if (response.stream != null) null else try {
       response.jsonFunc?.get()
     } catch (e: RuntimeException) {
+      if (!Response.isJsonFailure(e)) {
+        result.err = Response.readError(ctx, response.status, response.headers, e)
+        return
+      }
       null
     }
     if (result.body != null) {

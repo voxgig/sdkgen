@@ -57,8 +57,9 @@ sub make_response {
 # values it parsed from it.
 sub make_texted {
   my ($text, $headers) = @_;
-  my $res = make_response(200, Voxgig::Struct::parse_json($text), $headers);
+  my $res = make_response(200, undef, $headers);
   $res->{body} = $text;
+  $res->{json} = ProjectNameUtilities::text_json($text, Voxgig::Struct::parse_json($text));
   $res->{unreadable} = 0;
   return $res;
 }
@@ -611,7 +612,8 @@ if (has_feature('retry')) {
   }
 
   for (['fetch_getonly_block', 1, 0, 0], ['fetch_tls', 1, 0, 0], ['hmac_secret', 1, 0, 0],
-       ['request_aborted', 1, 0, 0], ['timeout', 3, 2, 3], ['netsim_conn', 3, 2, 3], ['', 3, 2, 3]) {
+       ['request_aborted', 1, 0, 0], ['request_body_encode', 1, 0, 0],
+       ['timeout', 3, 2, 3], ['netsim_conn', 3, 2, 3], ['', 3, 2, 3]) {
     my ($code, @want) = @$_;
     my $clock = HarnessClock->new;
     my ($server, $calls) = recording_server(sub {
@@ -767,6 +769,73 @@ if (has_feature('timeout')) {
       'timeout: an answer that comes after the deadline is let go once: the late answers were let go '
         . join(', ', map { "$_ $released{$_}" } sort keys %released) . ' time(s)');
   }
+
+  # The server answers /quick. It is never done with the others: /still says
+  # nothing, /half stops inside its body, and /slow drips it.
+  SKIP: {
+    my @late = qw(still half slow);
+    my $count = 2 * (1 + 2 * @late);
+    require IO::Select;
+    require IO::Socket::INET;
+    require POSIX;
+    my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 5, ReuseAddr => 1)
+      or skip("no listener: $!", $count);
+    my $pid = fork();
+    skip('no fork', $count) unless defined $pid;
+    if (0 == $pid) {
+      local $SIG{PIPE} = 'IGNORE';
+      my $head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ";
+      my %says = ('quick' => "${head}2\r\n\r\n{}", 'half' => "${head}400\r\n\r\n{", 'slow' => "${head}400\r\n\r\n");
+      my $open = IO::Select->new($server);
+      my (%slow, $done);
+      my $ends = Time::HiRes::time() + 30;
+      until ($done || $ends < Time::HiRes::time()) {
+        for my $sock ($open->can_read(0.02)) {
+          if ($sock == $server) { $open->add($server->accept); next }
+          my $text = '';
+          sysread($sock, $text, 65536);
+          my ($path) = $text =~ m{\A\S+ /(\w+)};
+          if (!defined $path) { delete $slow{$sock}; $open->remove($sock); close $sock; next }
+          $done = 'stop' eq $path;
+          syswrite($sock, $says{$path}) if $says{$path};
+          $slow{$sock} = $sock if 'slow' eq $path;
+        }
+        syswrite($_, ' ') for values %slow;
+      }
+      # Windows forks a thread, where _exit ends the whole test process.
+      $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
+    }
+    my $port = $server->sockport;
+    close $server;
+
+    my $call = sub {
+      my ($path, $ms) = @_;
+      my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+        'base' => "http://127.0.0.1:$port", 'auth' => { 'active' => 0 },
+        'feature' => { 'timeout' => { 'active' => 1, 'ms' => $ms }, 'retry' => { 'active' => 0 },
+          'cache' => { 'active' => 0 } } }));
+      my $began = Time::HiRes::time();
+      my $res = $client->direct({ 'path' => "/$path", 'method' => 'GET' });
+      return ($res, Time::HiRes::time() - $began);
+    };
+    for my $alarm ("the platform's alarm", 'no alarm') {
+      no warnings qw(once prototype redefine);
+      local *Time::HiRes::ualarm = sub { die "no alarm\n" } if 'no alarm' eq $alarm;
+      my ($quick) = $call->('quick', 5000);
+      ok($quick->{ok}, "timeout, $alarm: an answer in time passes")
+        or diag($quick->{err});
+      for my $path (@late) {
+        my ($res, $took) = $call->($path, 300);
+        is(ref $res->{err} ? $res->{err}{code} : $res->{err}, 'timeout', "timeout, $alarm: /$path ends in the code");
+        ok($took < 5, "timeout, $alarm: /$path ends at its deadline: it took " . sprintf('%.1f', $took) . ' seconds');
+      }
+    }
+
+    my $stop = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $port);
+    print {$stop} "GET /stop HTTP/1.0\r\n\r\n" if $stop;
+    close $stop if $stop;
+    waitpid($pid, 0);
+  }
 }
 else { note('feature "timeout" not present in this SDK') }
 
@@ -921,6 +990,10 @@ if (has_feature('cache')) {
   for my $case (
     ['in place', sub { $_[0]{json}->()->{name} = 'ours' }],
     ['its own json', sub { $_[0]{json} = sub { Voxgig::Struct::jm('id' => 'w1', 'name' => 'ours') } }],
+    ['in place, once read', sub {
+      my $read = $_[0]{json};
+      $_[0]{json} = sub { my $data = $read->(); $data->{name} = 'ours'; return $data };
+    }],
   ) {
     my ($how, $change) = @$case;
     my ($server, $calls) = recording_server(sub {
@@ -932,6 +1005,19 @@ if (has_feature('cache')) {
     is($written->($h->op('path' => '/w/1')->{data}), '{"id":"w1","name":"ours"}',
       "cache keeps what a wrapper beneath it changed, $how: answer $_") for 1, 2;
     is(scalar @$calls, 1, "cache keeps what a wrapper beneath it changed, $how: 1 call");
+  }
+
+  # No JSON, so that a reading of it shows.
+  {
+    my $value = { 'id' => 'w1' };
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => sub {
+      my $res = make_response(200);
+      $res->{body} = 'unread';
+      $res->{json} = ProjectNameUtilities::text_json('unread', $value);
+      return ($res, undef);
+    });
+    is($h->op('path' => '/w/1')->{data}, $value, 'cache: a miss takes the value the transport read');
+    is_deeply([map { $_->{size} } values %{ $h->feature('cache')->{store} }], [6], 'cache: a miss reads no text');
   }
 
   for my $case (
@@ -1090,6 +1176,8 @@ if (has_feature('cache')) {
     is(scalar @$calls, 2, 'cache keys on the request headers');
     $h->op('path' => '/w/1', 'headers' => { 'x-tenant' => 'tenant-b' });
     is(scalar @$calls, 2, 'cache shares an entry between the same headers');
+    $h->op('path' => '/w/1', 'headers' => { 'x-tenant' => ['a', $_] }) for qw(b c c);
+    is(scalar @$calls, 4, 'cache tells a list in a header from another');
   }
 
   # A feature, the names it gives its headers, and a header of the caller's.

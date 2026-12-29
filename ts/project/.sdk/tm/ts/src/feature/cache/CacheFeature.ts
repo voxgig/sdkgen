@@ -5,7 +5,8 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia, jsonText } from '../../utility/MediaUtility'
 import { bareOf } from '../../utility/OriginUtility'
-import { hasBody } from '../../utility/ResultBodyUtility'
+import { headerText } from '../../utility/PlainUtility'
+import { copyValue, hasBody } from '../../utility/ResultBodyUtility'
 import { jsonify } from '../../utility/StructUtility'
 import { cancelBody } from '../../utility/TransferUtility'
 
@@ -113,7 +114,7 @@ class CacheFeature extends BaseFeature {
   async _digest(this: any, ctx: any, headers: any): Promise<string> {
     const subtle = globalThis.crypto.subtle
     const mac = await subtle.sign('HMAC', await this._key,
-      new TextEncoder().encode(headerText(headers, ctx?.out?.percall || [])))
+      new TextEncoder().encode(headerLines(headers, ctx?.out?.percall || [])))
     return Array.from(new Uint8Array(mac), (b: number) => b.toString(16).padStart(2, '0')).join('')
   }
 
@@ -196,15 +197,22 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  // Every read of one answer gives the same body: the one parsed already, or
-  // one made of the entry when first asked for.
+  // Each json of one answer gives the same body: the one parsed already, or
+  // one made of the entry when first asked for. An operation reads the text,
+  // and takes the body parsed already unless a json gave it away.
   _replay(this: any, snapshot: any, data?: any): any {
     const headers = snapshot.headers || {}
+    let given = false
     const read = () => {
       if (null != snapshot.unread) {
         throw snapshot.unread
       }
       return snapshot
+    }
+    const parsed = () => {
+      const body = given ? undefined : data
+      data = given ? data : undefined
+      return body
     }
     return {
       status: snapshot.status,
@@ -212,8 +220,11 @@ class CacheFeature extends BaseFeature {
       // Where the answer came from, which the cost feature checks before it reads a price.
       ...('string' === typeof snapshot.url ? { url: snapshot.url } : {}),
       body: snapshot.body,
-      json: async () => data ??= this._body(read()),
-      ...(!snapshot.reads ? {} : { text: async () => read().text }),
+      json: async () => {
+        given = true
+        return data ??= this._body(read())
+      },
+      ...(!snapshot.reads ? {} : { text: Object.assign(async () => read().text, { parsed }) }),
       headers: {
         get(key: string) { return headers[String(key).toLowerCase()] },
         forEach(callback: any) {
@@ -284,11 +295,11 @@ function cacheKey(): Promise<any> {
 }
 
 
-function headerText(headers: any, percall: string[]): string {
+function headerLines(headers: any, percall: string[]): string {
   const pairs: string[][] = []
   for (const name of Object.keys(headers || {})) {
     if (null != headers[name] && !percall.includes(name)) {
-      pairs.push([name.toLowerCase(), String(headers[name])])
+      pairs.push([name.toLowerCase(), headerText(name, headers[name])])
     }
   }
   pairs.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)
@@ -322,17 +333,6 @@ function cacheLifetime(headers: Record<string, any>, ttl: number): number {
 
 function parseBody(text: string): any {
   return '' === text.trim() ? undefined : JSON.parse(jsonText(text))
-}
-
-
-// Plain objects and lists are copied; any other value is handed on as it came.
-function copyValue(val: any): any {
-  if (Array.isArray(val)) {
-    return val.map((sub: any) => copyValue(sub))
-  }
-  const proto = null == val || 'object' !== typeof val ? undefined : Object.getPrototypeOf(val)
-  return null === proto || 'Object' === proto?.constructor?.name ?
-    Object.fromEntries(Object.entries(val).map(([key, sub]) => [key, copyValue(sub)])) : val
 }
 
 

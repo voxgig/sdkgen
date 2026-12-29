@@ -1,6 +1,5 @@
 package sdktest
 
-
 import (
 	"bytes"
 	"context"

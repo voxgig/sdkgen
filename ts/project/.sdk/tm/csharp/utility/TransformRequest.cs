@@ -19,6 +19,8 @@ public static partial class SdkUtility
             spec.Step = "reqform";
         }
 
+        // A hook may have set it.
+        ctx.Reqdata = Helpers.ToMapAny(Plain(ctx.Reqdata)) ?? new();
         var data = OmitKeys(ctx.Reqdata, RoutedArgNames(ctx));
 
         var transform = Helpers.ToMapAny(StructUtils.GetProp(point, "transform"));
@@ -31,6 +33,14 @@ public static partial class SdkUtility
         if (reqform == null)
         {
             return StripAction(data);
+        }
+
+        var path = FormPath(reqform);
+        if (path != null)
+        {
+            // A copy, since a step or a hook may write into the body.
+            return StripAction(StructUtils.Clone(
+                StructUtils.GetPath(new Dictionary<string, object?> { ["reqdata"] = data }, path)));
         }
 
         var fields = BodyFields(reqform);

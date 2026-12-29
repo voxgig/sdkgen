@@ -314,9 +314,13 @@ public final class CacheFeature: BaseFeature {
   // where reading it gives what the answer's json gave, else a copy of those
   // values.
   private static func keep(_ snap: CacheSnapshot, _ res: Value) -> Value {
+    let told = !snap.empty && (res.asMap.map(Response.TextJson.unread) ?? false)
     var given: Value = .noval
     if !snap.empty, let f = gp(res, "json").asNative as? NativeCall0 {
       given = f()
+    }
+    if told {
+      return given
     }
     if snap.text != nil {
       let data = body(snap)

@@ -2,6 +2,7 @@
 // Tus-Resumable on every request, appends with Upload-Offset, and reads the
 // offset back from the answer. No extension is asked for.
 
+#include "scope.h"
 #include "../../BinaryFeature.h"
 
 #include <stdio.h>

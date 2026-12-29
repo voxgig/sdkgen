@@ -19,8 +19,10 @@ from contextvars import ContextVar
 from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment  # type: ignore[attr-defined]
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.utility.media import json_text
+from projectname_sdk.utility.media import TextJson, json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
+from projectname_sdk.utility.plain import header_text, json_body
+from projectname_sdk.core.binary_source import join_pieces, read_once
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.utility.result_body import event_answer, max_buffer
@@ -531,8 +533,18 @@ class _ConnectTimeout(TimeoutError):
     pass
 
 
-# The reads of an answer under one deadline, an instant of time.monotonic():
-# each waits for what is left of it.
+# How far the clock of a deadline moves at once: 16 ms on Windows, where a
+# wait that ends with the deadline can end before the clock says so.
+_CLOCK_STEP = time.get_clock_info("monotonic").resolution
+
+
+# How long to wait for a deadline, an instant of time.monotonic(): the clock
+# has passed it when the wait is over.
+def _time_left(until: float) -> float:
+    return max(until - time.monotonic(), 0.001) + _CLOCK_STEP
+
+
+# The reads of an answer under one deadline: each waits for what is left of it.
 class _TimedReads(io.RawIOBase):
     def __init__(self, sock: Any, source: Any, until: float) -> None:
         super().__init__()
@@ -547,10 +559,9 @@ class _TimedReads(io.RawIOBase):
         return True
 
     def readinto(self, into: Any) -> Any:
-        left = self._until - time.monotonic()
-        if left <= 0:
+        if self._until < time.monotonic():
             raise TimeoutError("timed out")
-        self._sock.settimeout(left)
+        self._sock.settimeout(_time_left(self._until))
         return self._source.readinto1(into)
 
     def close(self) -> None:
@@ -570,7 +581,7 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
     connect_t, read_t = timeout if isinstance(timeout, tuple) else (timeout, timeout)
 
     def within(limit: Any) -> Any:
-        return limit if until is None else max(until - time.monotonic(), 0.001)
+        return limit if until is None else _time_left(until)
 
     def answered(sock: Any, *args: Any, **kw: Any) -> http.client.HTTPResponse:
         if until is not None:
@@ -649,15 +660,20 @@ def _headers_of(resp: http.client.HTTPResponse) -> dict[str, str]:
     return out
 
 
-# Text as UTF-8, and bytes or a file object as they are.
+# Text as UTF-8, a body in pieces as one, bytes or a file object as they are, and
+# any other as JSON, or as the error that says what cannot be.
 def _request_data(body: Any) -> Any:
     if isinstance(body, str):
         return body.encode("utf-8")
     if isinstance(body, (bytearray, memoryview)):
         return bytes(body)
-    if isinstance(body, bytes) or hasattr(body, "read"):
+    if body is None or isinstance(body, bytes) or hasattr(body, "read"):
         return body
-    return None
+    if read_once(body):
+        return join_pieces(body)
+    text = json_body(body)
+    return ProjectNameError("request_body_encode", str(text)) if isinstance(text, ValueError) else \
+        text.encode("utf-8")
 
 
 _GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
@@ -684,7 +700,7 @@ def _request_headers(fetchdef: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in headers.items():
         if v is not None:
-            out[k] = v if isinstance(v, (str, bytes)) else str(v)
+            out[k] = v if isinstance(v, (str, bytes)) else header_text(k, v)
     if not any(k.lower() == "user-agent" for k in out):
         out["User-Agent"] = _DEFAULT_USER_AGENT
         headers["user-agent"] = _DEFAULT_USER_AGENT
@@ -705,7 +721,7 @@ def _response(status: int, reason: str | None, headers: dict[str, str], body: st
         "status": status,
         "statusText": reason or ("OK" if status < 400 else "Error"),
         "headers": headers,
-        "json": lambda: json_body,
+        "json": TextJson(body, json_body),
         "body": body,
         "unreadable": unreadable,
     }
@@ -739,6 +755,8 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
 
     headers = _request_headers(fetchdef)
     data = _request_data(fetchdef.get("body"))
+    if isinstance(data, ProjectNameError):
+        return None, data
     follow = fetchdef.get("redirect") != "manual"
 
     timeout = fetchdef.get("timeout")
@@ -842,7 +860,7 @@ def _carries_file(ctx: ProjectNameContext) -> bool:
 # stream read twice and never one buffered to make it re-sendable.
 def _resend_body(fdef: dict[str, Any]) -> tuple[Any, bool]:
     body = fdef.get("body")
-    if not callable(getattr(body, "read", None)):
+    if not read_once(body):
         return body, False
     reopen = fdef.get("reopen")
     if callable(reopen):
@@ -914,7 +932,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
                 why = "its body, a stream, cannot be sent again"
             if why is not None:
                 return refuse(why)
-        elif body is not None and (cross or callable(getattr(body, "read", None))):
+        elif body is not None and (cross or read_once(body)):
             return res, None
 
         headers: dict[str, Any] = {}
