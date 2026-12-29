@@ -138,8 +138,7 @@ public static partial class SdkUtility
         {
             return body.ToString()!;
         }
-        var value = Plain(body);
-        return json || HasForm(value) || value is BinarySourceBase ? JsonBody(value) : value!;
+        return JsonBody(body, json);
     }
 
     private static bool HasHeader(Dictionary<string, object?> headers, string name)

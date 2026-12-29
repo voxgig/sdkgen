@@ -670,7 +670,6 @@
                given (vs/jm "a" 1 "b" (vs/jt (vs/jm "c" 2.5)) "bytes" data
                             "stream" (java.io.ByteArrayInputStream. data) "none" nil)
                changed (values/plain (vs/jm "bytes" data "at" day))]
-           (.put ^java.util.Map given "self" given)
            (t/is-true (identical? given (values/plain given)) "the whole value")
            (t/is-true (identical? data (mget changed "bytes")) "the bytes beside a date")
            (t/is-eq (mget changed "at") "2026-01-02T03:04:05Z" "the date"))))
@@ -714,11 +713,20 @@
                         said)))))
   (chk "passed-each-of-many-maps-that-hold-each-other-is-read-once"
        (fn []
-         (let [linked (vec (repeatedly 12 vs/jm))
-               _ (doseq [one linked] (.put ^java.util.Map one "near" (java.util.ArrayList. ^java.util.Collection linked)))
+         ;; Maps that each hold all of them.
+         (let [linked #(let [all (vec (repeatedly 12 vs/jm))]
+                         (doseq [one all] (.put ^java.util.Map one "near" (java.util.ArrayList. ^java.util.Collection all)))
+                         (first all))
+               refused? #(and (clojure.string/starts-with? % "request_body_encode ")
+                              (clojure.string/includes? % "the value of \"near.0\" has no JSON form (a circular reference)"))
                start (System/nanoTime)
-               said (str (sent-body (first linked)))]
-           (t/is-true (clojure.string/includes? said "the value of \"near.0\" has no JSON form (a circular reference)") said)
+               said (str (sent-body (linked)))]
+           (t/is-true (refused? said) said)
+           (doseq [opname ["create" "update" "patch"]
+                   :let [said (try (when (path-run (path-client) opname (linked)) "sent")
+                                   (catch Exception e
+                                     (let [err (core/ex->sdk e)] (str (:code err) " " (:msg err)))))]]
+             (t/is-true (or (nil? said) (refused? said)) (str opname ": " said)))
            (t/is-true (< (- (System/nanoTime) start) 5000000000) "in time"))))
   (chk "passed-a-whole-body-json-has-no-form-for-is-the-transports-to-send"
        (fn []

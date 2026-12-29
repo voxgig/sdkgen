@@ -138,11 +138,7 @@ public final class Media {
       return body;
     }
     boolean json = isJsonRequest(point);
-    if (body instanceof CharSequence && !json) {
-      return body.toString();
-    }
-    Object val = Plain.plain(body);
-    return json || Plain.hasForm(val) || val instanceof BinarySource ? Plain.jsonBody(val) : val;
+    return body instanceof CharSequence && !json ? body.toString() : Plain.jsonBody(body, json);
   }
 
   private static boolean hasHeader(Map<String, Object> headers, String name) {

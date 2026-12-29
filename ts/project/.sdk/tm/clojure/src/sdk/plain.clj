@@ -48,63 +48,98 @@
   [val]
   (let [text (text-of val)] (if (nil? text) val text)))
 
+;; Stands where a value holds itself, so that no later walk runs on and on.
+(def ^:private LOOP (reify Object (toString [_] "a circular reference")))
+
+;; One reading of a value. The forms hold what it has reached: the loop until a
+;; form is known, and from then on where that form holds a loop, so what a walk
+;; gives never outgrows what it was given.
+(defn- reading []
+  {:forms (doto (java.util.IdentityHashMap.) (.put LOOP LOOP))
+   :loops (volatile! 0)
+   :formless (volatile! false)})
+
+;; JSON has no form for this one, which stays.
+(defn- leave [val walk]
+  (vreset! (:formless walk) true)
+  val)
+
+;; A ratio goes out as a double.
+(defn- scalar? [val]
+  (or (nil? val) (string? val) (boolean? val) (and (number? val) (not (ratio? val)))))
+
+(defn settled?
+  "Whether JSON has a value as it is, a map or a list of its scalars included.
+  Most of a body is that, so a walk does not remember one."
+  [val]
+  (cond
+    (vs/ismap val) (every? (fn [^java.util.Map$Entry e] (and (string? (.getKey e)) (scalar? (.getValue e))))
+                           (.entrySet ^java.util.Map val))
+    (vs/islist val) (every? scalar? val)
+    :else (scalar? val)))
+
 (declare plain-in)
 
 (defn- name-of [key]
   (cond (string? key) key
         (nil? key) "null"
-        :else (str (plain-in key (java.util.IdentityHashMap.)))))
+        :else (str (plain-in key (reading)))))
 
-(defn- plain-map [^java.util.Map m forms]
+(defn- plain-map [^java.util.Map m walk]
   (let [out (java.util.LinkedHashMap.)
         same (reduce (fn [same ^java.util.Map$Entry e]
-                       (let [key (name-of (.getKey e)) val (plain-in (.getValue e) forms)]
+                       (let [key (name-of (.getKey e)) val (plain-in (.getValue e) walk)]
                          (.put out key val)
                          (and same (identical? key (.getKey e)) (identical? val (.getValue e)))))
                      true (.entrySet m))]
     (if same m out)))
 
-(defn- plain-list [items forms]
+(defn- plain-list [items walk]
   (let [out (java.util.ArrayList.)
         same (reduce (fn [same item]
-                       (let [val (plain-in item forms)]
+                       (let [val (plain-in item walk)]
                          (.add out val)
                          (and same (identical? val item))))
                      (vs/islist items) items)]
     (if same items out)))
 
-(defn- form-of [val forms]
+(defn- form-of [val walk]
   (let [text (text-of val)]
     (cond
       (some? text) text
       ;; An entity of the SDK is a map of its functions.
-      (and (map? val) (fn? (:data-get val))) (plain-in ((:data-get val)) forms)
-      (vs/ismap val) (plain-map val forms)
+      (and (map? val) (fn? (:data-get val))) (plain-in ((:data-get val)) walk)
+      (vs/ismap val) (plain-map val walk)
       (or (vs/islist val) (sequential? val) (instance? java.util.Collection val)
           (and (.isArray (class val)) (not (bytes? val))))
-      (plain-list val forms)
+      (plain-list val walk)
       (instance? Year val) (.getValue ^Year val)
-      (instance? java.util.Optional val) (plain-in (.orElse ^java.util.Optional val nil) forms)
+      (instance? java.util.Optional val) (plain-in (.orElse ^java.util.Optional val nil) walk)
       (instance? java.util.OptionalInt val)
       (when (.isPresent ^java.util.OptionalInt val) (.getAsInt ^java.util.OptionalInt val))
       (instance? java.util.OptionalLong val)
       (when (.isPresent ^java.util.OptionalLong val) (.getAsLong ^java.util.OptionalLong val))
       (instance? java.util.OptionalDouble val)
       (when (.isPresent ^java.util.OptionalDouble val) (.getAsDouble ^java.util.OptionalDouble val))
-      :else val)))
+      :else (leave val walk))))
 
-;; forms: the form of each value the walk has reached, itself until that is
-;; known, so that one that holds itself ends the walk.
-(defn- plain-in [val ^java.util.IdentityHashMap forms]
+(defn- plain-in [val walk]
   (cond
-    (or (nil? val) (string? val) (boolean? val)) val
-    (number? val) (if (ratio? val) (double val) val)
+    (ratio? val) (double val)
+    (settled? val) val
     :else
-    (do
-      (when-not (.containsKey forms val)
-        (.put forms val val)
-        (.put forms val (form-of val forms)))
-      (.get forms val))))
+    (let [{:keys [^java.util.IdentityHashMap forms loops formless]} walk]
+      (if (.containsKey forms val)
+        (let [met (.get forms val)]
+          (when (identical? LOOP met)
+            (vswap! loops inc)
+            (vreset! formless true))
+          met)
+        (let [before @loops]
+          (.put forms val LOOP)
+          (let [form (form-of val walk)]
+            (when (= before @loops) (.put forms val form))
+            form))))))
 
 (defn plain
   "A value as the one JSON has for it: a keyword, a date or a UUID as its text,
@@ -112,7 +147,7 @@
   text names. The same value where nothing in it changes, and one that JSON has
   no form for stays."
   [val]
-  (plain-in val (java.util.IdentityHashMap.)))
+  (plain-in val (reading)))
 
 (defn named
   "A map under text names, its values as they are: the same map where every name
@@ -165,31 +200,27 @@
   (when-let [names (name-map val)]
     (apply vs/jm (mapcat (fn [[name val]] [name (when (some? val) (header-text name val))]) names))))
 
-(defn- scalar? [val] (or (nil? val) (string? val) (boolean? val) (number? val)))
-
-(defn form?
-  "Whether a plain value is of one of JSON's own types."
-  [val]
-  (or (scalar? val) (vs/isnode val)))
-
 (defn formless
   "What the refusal of a value says that JSON has no form for."
-  [val & [at again]]
+  [val & [at]]
   (str "request body: the value" (when (seq at) (str " of \"" (str/join "." at) "\""))
-       " has no JSON form (" (if again "a circular reference" (.getTypeName (class val))) ")"))
+       " has no JSON form (" (if (identical? LOOP val) val (.getTypeName (class val))) ")"))
 
-(defn- refuse-formless [val at within]
-  (let [again (some #(identical? val %) within)]
-    (cond
-      (and (not again) (scalar? val)) nil
-      (or again (not (vs/isnode val))) (throw (IllegalArgumentException. ^String (formless val at again)))
-      :else
-      (doseq [[key held] (if (vs/ismap val) val (map-indexed vector val))]
-        (refuse-formless held (conj at key) (cons val within))))))
+(defn- refuse-formless [val at]
+  (cond
+    (scalar? val) nil
+    (not (vs/isnode val)) (throw (IllegalArgumentException. ^String (formless val at)))
+    :else (doseq [[key held] (if (vs/ismap val) val (map-indexed vector val))]
+            (refuse-formless held (conj at key)))))
 
 (defn json-body
-  "A plain body's JSON text. Throws an IllegalArgumentException that names the
-  first value JSON has no form for."
-  [body]
-  (refuse-formless body [] nil)
-  (vs/jsonify body (vs/jm "indent" 0)))
+  "A body's JSON text. One that JSON has no form for as a whole stays as it is
+  where (sendable? val), since the transport may send it. Throws an
+  IllegalArgumentException that names the first value JSON has no form for."
+  [body sendable?]
+  (let [walk (reading)
+        val (plain-in body walk)]
+    (if (and @(:formless walk) (not (vs/isnode val)) (sendable? val))
+      val
+      (do (when @(:formless walk) (refuse-formless val []))
+          (vs/jsonify val (vs/jm "indent" 0))))))

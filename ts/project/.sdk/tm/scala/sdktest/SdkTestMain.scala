@@ -2992,7 +2992,6 @@ object SdkTestMain {
     val bytes = Array[Byte](1)
     val same = om("a" -> I(1), "b" -> jl(om("c" -> java.lang.Double.valueOf(2.5))), "bytes" -> bytes,
       "stream" -> new java.io.ByteArrayInputStream(bytes), "none" -> null)
-    same.put("self", same)
     check("passed.same", Plain.plain(same) eq same, "a value that needs no change was copied")
     val changed = Plain.plain(om("bytes" -> bytes, "at" -> DAY)).asInstanceOf[JMap[String, Object]]
     check("passed.bytes", changed.get("bytes") eq bytes, "the bytes were copied")
@@ -3035,11 +3034,27 @@ object SdkTestMain {
       val said = String.valueOf(passedBody(body))
       check("passed.refused", said.startsWith("request_body_encode ") && said.contains("request body: " + wanted), said)
     }
-    val linked = List.fill(12)(om())
-    linked.foreach(one => one.put("near", jl(linked*)))
+  }
+
+  // Maps that each hold all of them.
+  private def linked(): JMap[String, Object] = {
+    val all = List.fill(12)(om())
+    all.foreach(one => one.put("near", jl(all*)))
+    all.head
+  }
+
+  private def testPassedLinked(): Unit = {
+    val wanted = "the value of \"near.0\" has no JSON form (a circular reference)"
     val start = System.nanoTime()
-    val said = String.valueOf(passedBody(linked.head))
-    check("passed.linked", said.contains("the value of \"near.0\" has no JSON form (a circular reference)"), said)
+    val said = String.valueOf(passedBody(linked()))
+    check("passed.linked", said.contains(wanted), said)
+    for (op <- Seq("create", "update", "patch")) {
+      try check("passed.linked." + op, new PathClient("`body.items`").run(op, linked()) == null, "it was sent")
+      catch {
+        case err: SdkError =>
+          check("passed.linked." + op, "request_body_encode" == err.code && err.getMessage.contains(wanted), err.getMessage)
+      }
+    }
     check("passed.linked.once", System.nanoTime() - start < 5000000000L, "each map is read once")
   }
 
@@ -3474,7 +3489,7 @@ object SdkTestMain {
       "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
       "eventStreamTransportFails" -> testEventStreamTransportFails,
       "passedForms" -> testPassedForms, "passedStays" -> testPassedStays, "passedToAnOperation" -> testPassedToAnOperation,
-      "passedBody" -> testPassedBody, "passedFormlessBody" -> testPassedFormlessBody,
+      "passedBody" -> testPassedBody, "passedLinked" -> testPassedLinked, "passedFormlessBody" -> testPassedFormlessBody,
       "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
       "passedAsOptions" -> testPassedAsOptions,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,

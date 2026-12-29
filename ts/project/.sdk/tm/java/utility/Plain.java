@@ -42,6 +42,35 @@ public final class Plain {
 
   private Plain() {}
 
+  /** Stands where a value holds itself, so that no later walk runs on and on. */
+  enum Loop {
+    LOOP;
+
+    @Override
+    public String toString() {
+      return "a circular reference";
+    }
+  }
+
+  // One reading of a value. The forms hold what it has reached: a loop until a
+  // form is known, and from then on where that form holds a loop, so what a
+  // walk gives never outgrows what it was given.
+  private static final class Walk {
+    final Map<Object, Object> forms = new IdentityHashMap<>();
+    int loops;
+    boolean formless;
+
+    Walk() {
+      forms.put(Loop.LOOP, Loop.LOOP);
+    }
+
+    // JSON has no form for this one, which stays.
+    Object leave(Object val) {
+      formless = true;
+      return val;
+    }
+  }
+
   /**
    * A value as the one JSON has for it: a date as ISO 8601 text, an enum or a
    * UUID as its text, an array or a set as a list, a record as a map of its
@@ -49,60 +78,92 @@ public final class Plain {
    * form for stays.
    */
   public static Object plain(Object val) {
-    return plainIn(val, new IdentityHashMap<>());
+    return plainIn(val, new Walk());
   }
 
-  // The forms hold each value the walk has reached: itself, until its form is
-  // known, so that one that holds itself ends the walk.
-  private static Object plainIn(Object val, Map<Object, Object> forms) {
-    if (val == null || val instanceof String || val instanceof Number || val instanceof Boolean
-        || val instanceof BinarySource) {
+  private static Object plainIn(Object val, Walk walk) {
+    if (settled(val)) {
       return val;
     }
-    if (!forms.containsKey(val)) {
-      forms.put(val, val);
-      forms.put(val, formOf(val, forms));
+    if (walk.forms.containsKey(val)) {
+      Object met = walk.forms.get(val);
+      if (met == Loop.LOOP) {
+        walk.loops++;
+        walk.formless = true;
+      }
+      return met;
     }
-    return forms.get(val);
+    walk.forms.put(val, Loop.LOOP);
+    int before = walk.loops;
+    Object form = formOf(val, walk);
+    if (before == walk.loops) {
+      walk.forms.put(val, form);
+    }
+    return form;
   }
 
-  private static Object formOf(Object val, Map<Object, Object> forms) {
+  /**
+   * Whether JSON has a value as it is, a map or a list of its scalars included.
+   * Most of a body is that, so a walk does not remember one.
+   */
+  static boolean settled(Object val) {
+    if (val instanceof Map<?, ?> map) {
+      for (Map.Entry<?, ?> e : map.entrySet()) {
+        if (!(e.getKey() instanceof String) || !isScalar(e.getValue())) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (val instanceof List<?> list) {
+      for (Object item : list) {
+        if (!isScalar(item)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return isScalar(val);
+  }
+
+  private static boolean isScalar(Object val) {
+    return val == null || val instanceof String || val instanceof Number || val instanceof Boolean;
+  }
+
+  private static Object formOf(Object val, Walk walk) {
     String text = textOf(val);
     if (text != null) {
       return text;
     }
     if (val instanceof Map<?, ?> map) {
-      return plainMap(map, forms);
+      return plainMap(map, walk);
     }
     if (val instanceof List<?> list) {
-      return plainList(list, forms);
+      return plainList(list, walk);
     }
     if (val instanceof Collection<?> items) {
-      return plainList(new ArrayList<>(items), forms);
+      return plainList(new ArrayList<>(items), walk);
     }
     if (val.getClass().isArray() && !(val instanceof byte[])) {
       List<Object> items = new ArrayList<>(Array.getLength(val));
       for (int i = 0; i < Array.getLength(val); i++) {
         items.add(Array.get(val, i));
       }
-      return plainList(items, forms);
+      return plainList(items, walk);
     }
     if (val instanceof Entity entity) {
-      return plainIn(entity.data(), forms);
+      return plainIn(entity.data(), walk);
     }
-    if (val instanceof Record rec) {
-      Map<String, Object> parts = components(rec);
-      return parts == null ? rec : plainMap(parts, forms);
-    }
-    return given(val, forms);
+    Map<String, Object> parts = val instanceof Record rec ? components(rec) : null;
+    return parts == null ? given(val, walk) : plainMap(parts, walk);
   }
 
-  private static Object given(Object val, Map<Object, Object> forms) {
+  private static Object given(Object val, Walk walk) {
     if (val instanceof Year year) {
       return year.getValue();
     }
     if (val instanceof Optional<?> one) {
-      return plainIn(one.orElse(null), forms);
+      return plainIn(one.orElse(null), walk);
     }
     if (val instanceof OptionalInt one) {
       return one.isPresent() ? one.getAsInt() : null;
@@ -113,14 +174,13 @@ public final class Plain {
     if (val instanceof OptionalDouble one) {
       return one.isPresent() ? one.getAsDouble() : null;
     }
-    return val;
+    return walk.leave(val);
   }
 
-  private static Object plainMap(Map<?, ?> map, Map<Object, Object> forms) {
-    boolean named = map.keySet().stream().allMatch((key) -> key == null || key instanceof String);
-    Map<String, Object> out = named ? null : new LinkedHashMap<>();
+  private static Object plainMap(Map<?, ?> map, Walk walk) {
+    Map<String, Object> out = isNamed(map) ? null : new LinkedHashMap<>();
     for (Map.Entry<?, ?> e : map.entrySet()) {
-      Object item = plainIn(e.getValue(), forms);
+      Object item = plainIn(e.getValue(), walk);
       if (out == null && item != e.getValue()) {
         out = new LinkedHashMap<>((Map<String, Object>) map);
       }
@@ -131,11 +191,20 @@ public final class Plain {
     return out == null ? map : out;
   }
 
-  private static Object plainList(List<?> list, Map<Object, Object> forms) {
+  private static boolean isNamed(Map<?, ?> map) {
+    for (Object key : map.keySet()) {
+      if (key != null && !(key instanceof String)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static Object plainList(List<?> list, Walk walk) {
     List<Object> out = null;
     int i = 0;
     for (Object given : list) {
-      Object item = plainIn(given, forms);
+      Object item = plainIn(given, walk);
       if (item != given) {
         out = out == null ? new ArrayList<>(list) : out;
         out.set(i, item);
@@ -312,58 +381,46 @@ public final class Plain {
     return parts[0] + parts[1] + join + text + parts[2];
   }
 
-  /** Whether a plain value is of one of JSON's own types. */
-  static boolean hasForm(Object val) {
-    return val == null || val instanceof String || val instanceof Number || val instanceof Boolean
-        || val instanceof Map || val instanceof List;
-  }
-
-  static String formless(Object val, String at, boolean loop) {
+  static String formless(Object val, String at) {
     return "request body: the value" + (at.isEmpty() ? "" : " of \"" + at + "\"") + " has no JSON form ("
-        + (loop ? "a circular reference" : val.getClass().getTypeName()) + ")";
+        + (val == Loop.LOOP ? val : val.getClass().getTypeName()) + ")";
   }
 
   /**
-   * A plain body's JSON text.
+   * A body's JSON text, or a value that JSON has no form for as a whole, which
+   * is the transport's to send where the body is not declared to be JSON.
    *
    * @throws IllegalArgumentException naming the first value JSON has no form for
    */
-  static String jsonBody(Object body) {
-    refuseFormless(body, "", null);
-    return Struct.jsonify(body, Map.of("indent", 0));
-  }
-
-  // The values a walk is inside, innermost first: one met again holds itself.
-  private record Above(Object val, Above above) {
-
-    static boolean holds(Above within, Object val) {
-      for (Above at = within; at != null; at = at.above()) {
-        if (at.val() == val) {
-          return true;
-        }
+  static Object jsonBody(Object body, boolean declared) {
+    Walk walk = new Walk();
+    Object val = plainIn(body, walk);
+    if (walk.formless) {
+      if (!declared && !hasForm(val) && !(val instanceof BinarySource)) {
+        return val;
       }
-      return false;
+      refuseFormless(val, "");
     }
+    return Struct.jsonify(val, Map.of("indent", 0));
   }
 
-  private static void refuseFormless(Object val, String at, Above above) {
-    if (val == null || val instanceof String || val instanceof Number || val instanceof Boolean) {
-      return;
-    }
-    boolean loop = Above.holds(above, val);
-    if (loop || !(val instanceof Map || val instanceof List)) {
-      throw new IllegalArgumentException(formless(val, at, loop));
-    }
+  private static boolean hasForm(Object val) {
+    return isScalar(val) || val instanceof Map || val instanceof List;
+  }
 
-    Above within = new Above(val, above);
+  private static void refuseFormless(Object val, String at) {
+    if (!hasForm(val)) {
+      throw new IllegalArgumentException(formless(val, at));
+    }
     String start = at.isEmpty() ? "" : at + ".";
     if (val instanceof Map<?, ?> map) {
-      map.forEach((name, item) -> refuseFormless(item, start + name, within));
-      return;
+      map.forEach((name, item) -> refuseFormless(item, start + name));
     }
-    int i = 0;
-    for (Object item : (List<?>) val) {
-      refuseFormless(item, start + i++, within);
+    else if (val instanceof List<?> list) {
+      int i = 0;
+      for (Object item : list) {
+        refuseFormless(item, start + i++);
+      }
     }
   }
 }

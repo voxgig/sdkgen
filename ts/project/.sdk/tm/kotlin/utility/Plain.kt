@@ -35,31 +35,68 @@ import KOTLINPACKAGE.utility.struct.Struct
  * of its components. The same value where nothing in it changes, and one JSON
  * has no form for stays.
  */
-fun plain(value: Any?): Any? = plainIn(value, IdentityHashMap())
+fun plain(value: Any?): Any? = plainIn(value, Walk())
 
-// The forms hold each value the walk has reached: itself, until its form is
-// known, so that one that holds itself ends the walk.
-private fun plainIn(value: Any?, forms: IdentityHashMap<Any, Any?>): Any? {
-  if (value == null || value is String || value is Number || value is Boolean ||
-    value is BinarySource || value is ByteArray
-  ) {
-    return value
-  }
-  if (!forms.containsKey(value)) {
-    forms[value] = value
-    forms[value] = formOf(value, forms)
-  }
-  return forms[value]
+// Stands where a value holds itself, so that no later walk runs on and on.
+internal object Loop {
+  override fun toString(): String = "a circular reference"
 }
 
-private fun formOf(value: Any, forms: IdentityHashMap<Any, Any?>): Any? =
+// One reading of a value. The forms hold what it has reached: the loop until a
+// form is known, and from then on where that form holds a loop, so what a walk
+// gives never outgrows what it was given.
+private class Walk {
+  val forms = IdentityHashMap<Any, Any?>().apply { put(Loop, Loop) }
+  var loops = 0
+  var formless = false
+
+  // JSON has no form for this one, which stays.
+  fun leave(value: Any): Any = value.also { formless = true }
+}
+
+private fun plainIn(value: Any?, walk: Walk): Any? {
+  if (value == null || settled(value)) {
+    return value
+  }
+  if (walk.forms.containsKey(value)) {
+    val met = walk.forms[value]
+    if (met === Loop) {
+      walk.loops++
+      walk.formless = true
+    }
+    return met
+  }
+  walk.forms[value] = Loop
+  val before = walk.loops
+  val form = formOf(value, walk)
+  if (before == walk.loops) {
+    walk.forms[value] = form
+  }
+  return form
+}
+
+/**
+ * Whether JSON has a value as it is, a map or a list of its scalars included.
+ * Most of a body is that, so a walk does not remember one.
+ */
+internal fun settled(value: Any?): Boolean = when (value) {
+  is Map<*, *> -> value is MutableMap<*, *> && value.all { (name, item) -> name is String && isScalar(item) }
+  is List<*> -> value.all { isScalar(it) }
+  else -> isScalar(value)
+}
+
+private fun isScalar(value: Any?): Boolean =
+  value == null || value is String || value is Number || value is Boolean
+
+private fun formOf(value: Any, walk: Walk): Any? =
   textOf(value) ?: when (value) {
-    is Map<*, *> -> plainMap(value, forms)
-    is List<*> -> plainList(value, forms)
-    is Entity -> plainIn(value.data(), forms)
-    is Record -> components(value)?.let { plainMap(it, forms) } ?: value
-    is Optional<*> -> plainIn(value.orElse(null), forms)
-    else -> itemsOf(value)?.let { plainList(it, forms) } ?: numberOf(value)
+    is Map<*, *> -> plainMap(value, walk)
+    is List<*> -> plainList(value, walk)
+    is Entity -> plainIn(value.data(), walk)
+    is Optional<*> -> plainIn(value.orElse(null), walk)
+    is BinarySource, is ByteArray -> walk.leave(value)
+    is Record -> components(value)?.let { plainMap(it, walk) } ?: walk.leave(value)
+    else -> itemsOf(value)?.let { plainList(it, walk) } ?: numberOf(value, walk)
   }
 
 private fun itemsOf(value: Any): List<Any?>? = when (value) {
@@ -73,7 +110,7 @@ private fun itemsOf(value: Any): List<Any?>? = when (value) {
 }
 
 // Kotlin's own numbers and Java's optional ones, which are no Number.
-private fun numberOf(value: Any): Any? = when (value) {
+private fun numberOf(value: Any, walk: Walk): Any? = when (value) {
   is UByte -> value.toInt()
   is UShort -> value.toInt()
   is UInt -> value.toLong()
@@ -82,22 +119,35 @@ private fun numberOf(value: Any): Any? = when (value) {
   is OptionalInt -> if (value.isPresent) value.asInt else null
   is OptionalLong -> if (value.isPresent) value.asLong else null
   is OptionalDouble -> if (value.isPresent) value.asDouble else null
-  else -> value
+  else -> walk.leave(value)
 }
 
-private fun plainMap(map: Map<*, *>, forms: IdentityHashMap<Any, Any?>): Map<*, *> {
-  val items = map.mapValues { (_, value) -> plainIn(value, forms) }
-  val same = map is MutableMap<*, *> && map.keys.all { it is String } &&
-    items.all { (key, value) -> value === map[key] }
-  return if (same) map else items.mapKeysTo(linkedMapOf()) { (key, _) -> nameOf(key) }
+@Suppress("UNCHECKED_CAST")
+private fun plainMap(map: Map<*, *>, walk: Walk): Map<*, *> {
+  val named = map is MutableMap<*, *> && map.keys.all { it is String }
+  var out: MutableMap<String, Any?>? = if (named) null else linkedMapOf()
+  for ((key, value) in map) {
+    val item = plainIn(value, walk)
+    if (out == null && item !== value) {
+      out = LinkedHashMap(map as Map<String, Any?>)
+    }
+    out?.put(nameOf(key), item)
+  }
+  return out ?: map
 }
 
-private fun plainList(list: List<*>, forms: IdentityHashMap<Any, Any?>): List<*> {
-  val items = list.map { plainIn(it, forms) }
-  return if (items.indices.all { items[it] === list[it] }) list else items
+private fun plainList(list: List<*>, walk: Walk): List<*> {
+  var out: MutableList<Any?>? = null
+  for ((i, value) in list.withIndex()) {
+    val item = plainIn(value, walk)
+    if (item !== value) {
+      out = (out ?: list.toMutableList()).also { it[i] = item }
+    }
+  }
+  return out ?: list
 }
 
-private fun nameOf(key: Any?): String = plain(key).toString()
+private fun nameOf(key: Any?): String = if (key is String) key else plain(key).toString()
 
 // Null where the value has no text form of its own.
 private fun textOf(value: Any): String? = when (value) {
@@ -212,36 +262,37 @@ private fun withQuery(path: String, text: String): String {
   return route + query + join + text + fragment
 }
 
-/** A plain body's JSON text. An IllegalArgumentException names the first value JSON has no form for. */
-internal fun jsonBody(value: Any?): String {
-  refuseFormless(value, "", null)
+/**
+ * A body's JSON text, or a value that JSON has no form for as a whole, which is
+ * the transport's to send where the body is not declared to be JSON. An
+ * IllegalArgumentException names the first value JSON has no form for.
+ */
+internal fun jsonBody(body: Any?, declared: Boolean): Any {
+  val walk = Walk()
+  val value = plainIn(body, walk)
+  if (walk.formless) {
+    if (value != null && !declared && !Struct.isnode(value) && value !is BinarySource) {
+      return value
+    }
+    refuseFormless(value, "")
+  }
   return Struct.jsonify(value, mapOf("indent" to 0))
 }
 
-/** Whether a plain value is of one of JSON's own types. */
-internal fun hasForm(value: Any?): Boolean =
-  value == null || value is String || value is Number || value is Boolean || value is Map<*, *> || value is List<*>
-
-internal fun formless(value: Any, at: String, loop: Boolean): String =
+internal fun formless(value: Any, at: String): String =
   "request body: the value" + (if (at.isEmpty()) "" else " of \"$at\"") +
-    " has no JSON form (" + (if (loop) "a circular reference" else value.javaClass.typeName) + ")"
+    " has no JSON form (" + (if (value === Loop) "$Loop" else value.javaClass.typeName) + ")"
 
-// The values a walk is inside: one met again holds itself.
-private class Above(val value: Any, val above: Above?) {
-  fun holds(other: Any): Boolean = generateSequence(this) { it.above }.any { it.value === other }
-}
-
-private fun refuseFormless(value: Any?, at: String, above: Above?) {
-  if (value == null || value is String || value is Number || value is Boolean) {
+private fun refuseFormless(value: Any?, at: String) {
+  if (value == null || isScalar(value)) {
     return
   }
-  val loop = true == above?.holds(value)
-  if (loop || !Struct.isnode(value)) {
-    throw IllegalArgumentException(formless(value, at, loop))
+  val items = when (value) {
+    is List<*> -> value.withIndex().map { it.index to it.value }
+    is Map<*, *> -> value.toList()
+    else -> throw IllegalArgumentException(formless(value, at))
   }
-  val within = Above(value, above)
-  val items = if (value is List<*>) value.withIndex().map { it.index to it.value } else (value as Map<*, *>).toList()
   for ((name, item) in items) {
-    refuseFormless(item, if (at.isEmpty()) "$name" else "$at.$name", within)
+    refuseFormless(item, if (at.isEmpty()) "$name" else "$at.$name")
   }
 }

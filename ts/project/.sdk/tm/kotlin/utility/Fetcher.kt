@@ -418,7 +418,7 @@ private fun fetchOnce(
 
   val body = fetchdef["body"]
   if (body != null && body !is String && body !is ByteArray && body !is InputStream) {
-    throw SdkError("request_body_encode", formless(body, "", false), null)
+    throw SdkError("request_body_encode", formless(body, ""), null)
   }
   var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   if (body is String && "" != body) {

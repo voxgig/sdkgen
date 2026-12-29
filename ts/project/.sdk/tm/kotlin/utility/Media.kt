@@ -100,11 +100,7 @@ object Media {
       return body
     }
     val json = isJsonRequest(point)
-    if (body is CharSequence && !json) {
-      return body.toString()
-    }
-    val value = plain(body)
-    return if (null == value || json || hasForm(value) || value is BinarySource) jsonBody(value) else value
+    return if (body is CharSequence && !json) body.toString() else jsonBody(body, json)
   }
 
   private fun hasHeader(headers: Map<String, Any?>, name: String): Boolean =

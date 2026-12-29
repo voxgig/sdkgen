@@ -1125,8 +1125,7 @@
     (cond
       (or (bytes? body) (instance? java.io.InputStream body)) body
       (and (instance? CharSequence body) (not json)) (str body)
-      :else (let [val (plain/plain body)]
-              (if (or json (plain/form? val) (binary/source? val)) (plain/json-body val) val)))))
+      :else (plain/json-body body #(not (or json (binary/source? %)))))))
 
 (defn- media-header? [^java.util.Map headers name]
   (boolean (some (fn [k] (and (string? k) (= name (lower k)))) (vec (.keySet headers)))))

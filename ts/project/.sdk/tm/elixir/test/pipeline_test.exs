@@ -2113,7 +2113,6 @@ defmodule ProjectName.PipelineTest do
     bytes = <<255, 1>>
     stream = Stream.map([1], & &1)
     given = S.jm(["a", 1, "b", S.jt([S.jm(["c", 2.5])]), "bytes", bytes, "stream", stream, "none", nil])
-    S.setprop(given, "self", given)
     assert Plain.plain(given) == given
 
     changed = Plain.plain(S.jm(["bytes", bytes, "stream", stream, "at", @day]))
@@ -2197,13 +2196,30 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
-  test "values: each of many maps that hold each other is read once" do
-    linked = for _ <- 1..12, do: S.jm([])
-    Enum.each(linked, &S.setprop(&1, "near", S.jt(linked)))
-    start = System.monotonic_time(:millisecond)
+  # Maps that each hold all of them.
+  defp linked do
+    all = for _ <- 1..12, do: S.jm([])
+    Enum.each(all, &S.setprop(&1, "near", S.jt(all)))
+    hd(all)
+  end
 
-    assert sent_body(hd(linked)) ==
-             ~s|request_body_encode request body: the value of "near.0" has no JSON form (a circular reference)|
+  test "values: each of many maps that hold each other is read once" do
+    want = ~s|request body: the value of "near.0" has no JSON form (a circular reference)|
+    start = System.monotonic_time(:millisecond)
+    assert sent_body(linked()) == "request_body_encode " <> want
+
+    for opname <- ["create", "update", "patch"] do
+      said =
+        try do
+          if path_run(path_client([]), opname, linked()) != nil, do: "sent"
+        rescue
+          err in ProjectName.Error -> err.code <> " " <> err.msg
+        end
+
+      assert said == nil or
+               (String.starts_with?(said, "request_body_encode ") and String.contains?(said, want)),
+             opname <> ": " <> to_string(said)
+    end
 
     assert System.monotonic_time(:millisecond) - start < 5000
   end

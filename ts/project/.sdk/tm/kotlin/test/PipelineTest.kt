@@ -1690,7 +1690,6 @@ class PipelineTest {
   fun passed_aValueThatNeedsNoChangeBytesAndAStreamStayTheSameObject() {
     val bytes = byteArrayOf(1)
     val given = fhMap("a", 1, "b", listOf(fhMap("c", 2.5)), "bytes", bytes, "stream", bytes.inputStream(), "none", null)
-    given["self"] = given
     assertSame(given, plain(given))
     val changed = plain(fhMap("bytes", bytes, "at", day)) as Map<String, Any?>
     assertSame(bytes, changed["bytes"])
@@ -1743,13 +1742,27 @@ class PipelineTest {
     }
   }
 
+  // Maps that each hold all of them.
+  private fun linked(): MutableMap<String, Any?> {
+    val all = List(12) { fhMap() }
+    all.forEach { it["near"] = all.toMutableList() }
+    return all[0]
+  }
+
   @Test
   fun passed_eachOfManyMapsThatHoldEachOtherIsReadOnce() {
-    val linked = List(12) { fhMap() }
-    linked.forEach { it["near"] = linked.toMutableList() }
+    val wanted = "the value of \"near.0\" has no JSON form (a circular reference)"
     val start = System.nanoTime()
-    val said = sentBody(linked[0]).toString()
-    assertTrue(said.contains("the value of \"near.0\" has no JSON form (a circular reference)"), said)
+    val said = sentBody(linked()).toString()
+    assertTrue(said.contains(wanted), said)
+    for (op in listOf("create", "update", "patch")) {
+      try {
+        assertSame(null, Driven("`body.items`").run(op, linked()), "$op sent it")
+      } catch (err: RuntimeException) {
+        assertEquals("request_body_encode", fhErrCode(err), op)
+        assertTrue(err.message!!.contains(wanted), "$op: ${err.message}")
+      }
+    }
     assertTrue(System.nanoTime() - start < 5_000_000_000L)
   }
 

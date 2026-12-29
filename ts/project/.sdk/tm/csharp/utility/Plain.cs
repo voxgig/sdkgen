@@ -53,37 +53,106 @@ public static partial class SdkUtility
     // or a tuple as a list, a dictionary as a map, any other object as .NET's
     // JSON writer gives it. The same value where nothing in it changes, and one
     // JSON has no form for stays.
-    internal static object? Plain(object? value) =>
-        PlainIn(value, new Dictionary<object, object?>(ReferenceEqualityComparer.Instance));
+    internal static object? Plain(object? value) => PlainIn(value, new Reading());
+
+    // Stands where a value holds itself, so that no later walk runs on and on.
+    private sealed class Circle
+    {
+        internal static readonly Circle Mark = new();
+
+        public override string ToString() => "a circular reference";
+    }
+
+    // One reading of a value. The forms hold what it has reached: the circle
+    // until a form is known, and from then on where that form holds a circle, so
+    // what a walk gives never outgrows what it was given.
+    private sealed class Reading
+    {
+        internal readonly Dictionary<object, object?> Forms =
+            new(ReferenceEqualityComparer.Instance) { [Circle.Mark] = Circle.Mark };
+        internal int Circles;
+        internal bool Formless;
+
+        // JSON has no form for this one, which stays.
+        internal object Leave(object value)
+        {
+            Formless = true;
+            return value;
+        }
+    }
 
     // What holds the content of a body. .NET's writer gives its members instead,
     // or its bytes as base64.
     private static bool IsContent(object? value) =>
         value is byte[] or ReadOnlyMemory<byte> or Memory<byte> or IEnumerable<byte[]> or Stream or HttpContent or BinarySourceBase;
 
-    // The forms hold each value the walk has reached: itself, until its form is
-    // known, so that one that holds itself ends the walk.
-    private static object? PlainIn(object? value, Dictionary<object, object?> forms)
+    private static object? PlainIn(object? value, Reading reading)
     {
-        if (IsJsonScalar(value) || IsContent(value) || value is Delegate)
+        if (IsSettled(value))
         {
             return value;
         }
-        if (forms.TryAdd(value, value))
+        if (reading.Forms.TryGetValue(value, out var met))
         {
-            forms[value] = FormOf(value, forms);
+            if (ReferenceEquals(Circle.Mark, met))
+            {
+                reading.Circles++;
+                reading.Formless = true;
+            }
+            return met;
         }
-        return forms[value];
+        reading.Forms[value] = Circle.Mark;
+        var before = reading.Circles;
+        var form = FormOf(value, reading);
+        if (before == reading.Circles)
+        {
+            reading.Forms[value] = form;
+        }
+        return form;
     }
 
-    private static object? FormOf(object value, Dictionary<object, object?> forms)
+    // Whether JSON has a value as it is, a map or a list of its scalars included.
+    // Most of a body is that, so a walk does not remember one.
+    private static bool IsSettled([NotNullWhen(false)] object? value)
     {
+        if (value is Dictionary<string, object?> map)
+        {
+            foreach (var kv in map)
+            {
+                if (!IsJsonScalar(kv.Value))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (value is List<object?> list)
+        {
+            foreach (var item in list)
+            {
+                if (!IsJsonScalar(item))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return IsJsonScalar(value);
+    }
+
+    private static object? FormOf(object value, Reading reading)
+    {
+        // The writer gives bytes within a body as base64 text.
+        if (IsContent(value) || value is Delegate)
+        {
+            return value is byte[] ? value : reading.Leave(value);
+        }
         switch (value)
         {
             case Dictionary<string, object?> map:
-                return PlainMap(map, forms);
+                return PlainMap(map, reading);
             case List<object?> list:
-                return PlainList(list, forms);
+                return PlainList(list, reading);
             case HttpMethod or StringBuilder:
                 return value.ToString();
             case BigInteger number:
@@ -93,24 +162,24 @@ public static partial class SdkUtility
             case NameValueCollection named:
                 return named.AllKeys.ToDictionary(name => name ?? "", name => OneOrAll(named.GetValues(name) ?? Array.Empty<string>()));
             case IEntity entity:
-                return PlainIn(entity.Data(), forms);
+                return PlainIn(entity.Data(), reading);
             case ITuple tuple:
-                return Enumerable.Range(0, tuple.Length).Select(i => PlainIn(tuple[i], forms)).ToList();
+                return Enumerable.Range(0, tuple.Length).Select(i => PlainIn(tuple[i], reading)).ToList();
             case IEnumerable items when !Attribute.IsDefined(value.GetType(), typeof(JsonConverterAttribute)):
-                return HoldsNames(value) ? PlainNamed(items, forms)
-                    : (object)items.Cast<object?>().Select(item => PlainIn(item, forms)).ToList();
+                return HoldsNames(value) ? PlainNamed(items, reading)
+                    : (object)items.Cast<object?>().Select(item => PlainIn(item, reading)).ToList();
             default:
-                return Written(value);
+                return Written(value, reading);
         }
     }
 
-    private static object PlainMap(Dictionary<string, object?> map, Dictionary<object, object?> forms)
+    private static object PlainMap(Dictionary<string, object?> map, Reading reading)
     {
         Dictionary<string, object?>? changed = null;
         foreach (var kv in map)
         {
             // A list of a raw body's bytes would be one of numbers.
-            var item = RawBody == kv.Key && kv.Value is IEnumerable<byte> ? kv.Value : PlainIn(kv.Value, forms);
+            var item = RawBody == kv.Key && kv.Value is IEnumerable<byte> ? kv.Value : PlainIn(kv.Value, reading);
             if (!ReferenceEquals(item, kv.Value))
             {
                 changed ??= new Dictionary<string, object?>(map, map.Comparer);
@@ -120,12 +189,12 @@ public static partial class SdkUtility
         return changed ?? map;
     }
 
-    private static object PlainList(List<object?> list, Dictionary<object, object?> forms)
+    private static object PlainList(List<object?> list, Reading reading)
     {
         List<object?>? changed = null;
         for (var i = 0; i < list.Count; i++)
         {
-            var item = PlainIn(list[i], forms);
+            var item = PlainIn(list[i], reading);
             if (!ReferenceEquals(item, list[i]))
             {
                 changed ??= new List<object?>(list);
@@ -135,20 +204,20 @@ public static partial class SdkUtility
         return changed ?? list;
     }
 
-    private static Dictionary<string, object?> PlainNamed(IEnumerable entries, Dictionary<object, object?> forms)
+    private static Dictionary<string, object?> PlainNamed(IEnumerable entries, Reading reading)
     {
         var map = new Dictionary<string, object?>();
         foreach (var entry in entries)
         {
             if (PairOf(entry) is { } pair)
             {
-                map[NameOf(pair.Name)] = PlainIn(pair.Held, forms);
+                map[NameOf(pair.Name)] = PlainIn(pair.Held, reading);
             }
         }
         return map;
     }
 
-    private static object? Written(object value)
+    private static object? Written(object value, Reading reading)
     {
         try
         {
@@ -156,7 +225,7 @@ public static partial class SdkUtility
         }
         catch (Exception)
         {
-            return value;
+            return reading.Leave(value);
         }
     }
 
@@ -299,54 +368,52 @@ public static partial class SdkUtility
         return route + query + join + added + fragment;
     }
 
-    // Whether a plain value is of one of JSON's own types.
-    private static bool HasForm(object? value) =>
-        IsJsonScalar(value) || value is Dictionary<string, object?> or List<object?> or JsonElement;
-
-    private static string Formless(object value, string at = "", bool loop = false) =>
+    private static string Formless(object value, string at = "") =>
         "request body: the value" + ("" == at ? "" : " of \"" + at + "\"") +
-        " has no JSON form (" + (loop ? "a circular reference" : value.GetType()) + ")";
+        " has no JSON form (" + (value is Circle ? value : value.GetType()) + ")";
 
-    // A plain body's JSON text. An ArgumentException names the first value JSON has no form for.
-    internal static string JsonBody(object? value)
+    // A body's JSON text, or a value that JSON has no form for as a whole, which
+    // is the transport's to send where the body is not declared to be JSON. An
+    // ArgumentException names the first value JSON has no form for.
+    internal static object JsonBody(object? body, bool declared)
     {
-        RefuseFormless(value, "", null);
+        var reading = new Reading();
+        var value = PlainIn(body, reading);
+        if (reading.Formless)
+        {
+            if (!declared && !HasForm(value) && value is not BinarySourceBase)
+            {
+                return value;
+            }
+            RefuseFormless(value, "");
+        }
         return StructUtils.Jsonify(value, 0);
     }
 
-    // The values a walk is inside: one met again holds itself.
-    private sealed class Above(object held, Above? next)
-    {
-        public bool Holds(object value) => ReferenceEquals(held, value) || (next?.Holds(value) ?? false);
-    }
+    // Whether a plain value is of one of JSON's own types.
+    private static bool HasForm([NotNullWhen(false)] object? value) =>
+        IsJsonScalar(value) || value is Dictionary<string, object?> or List<object?> or JsonElement;
 
-    // The writer gives bytes within a body as base64 text.
-    private static void RefuseFormless(object? value, string at, Above? above)
+    private static void RefuseFormless(object? value, string at)
     {
-        if (IsJsonScalar(value) || value is byte[] or JsonElement)
-        {
-            return;
-        }
-        var loop = above?.Holds(value) ?? false;
-        if (loop || value is not (Dictionary<string, object?> or List<object?>))
-        {
-            throw new ArgumentException(Formless(value, at, loop));
-        }
-
-        var within = new Above(value, above);
         var start = "" == at ? "" : at + ".";
         if (value is Dictionary<string, object?> map)
         {
             foreach (var kv in map)
             {
-                RefuseFormless(kv.Value, start + kv.Key, within);
+                RefuseFormless(kv.Value, start + kv.Key);
             }
-            return;
         }
-        var i = 0;
-        foreach (var item in (List<object?>)value)
+        else if (value is List<object?> list)
         {
-            RefuseFormless(item, start + i++, within);
+            for (var i = 0; i < list.Count; i++)
+            {
+                RefuseFormless(list[i], start + i);
+            }
+        }
+        else if (!HasForm(value) && value is not byte[])
+        {
+            throw new ArgumentException(Formless(value, at));
         }
     }
 }

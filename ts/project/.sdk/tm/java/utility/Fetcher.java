@@ -476,7 +476,7 @@ public final class Fetcher {
 
     Object body = fetchdef.get("body");
     if (body != null && !(body instanceof String || body instanceof byte[] || body instanceof InputStream)) {
-      throw new SdkError("request_body_encode", Plain.formless(body, "", false), null);
+      throw new SdkError("request_body_encode", Plain.formless(body, ""), null);
     }
     HttpRequest.BodyPublisher bodyPublisher = HttpRequest.BodyPublishers.noBody();
     if (body instanceof String && !"".equals(body)) {

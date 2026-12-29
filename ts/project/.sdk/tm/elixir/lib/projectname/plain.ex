@@ -3,9 +3,15 @@
 # The values of a call's own types as the ones JSON has, in struct nodes, and
 # names with their values from any form that holds them.
 
+defmodule ProjectName.Plain.Loop do
+  # Stands where a value holds itself, so that no later walk runs on and on.
+  defstruct []
+end
+
 defmodule ProjectName.Plain do
   alias Voxgig.Struct, as: S
   alias ProjectName.{Binary, EntityBase, MakeUrl, Media, Transfer}
+  alias ProjectName.Plain.Loop
 
   @collections [MapSet, Range, Date.Range]
 
@@ -14,14 +20,15 @@ defmodule ProjectName.Plain do
   # list. The same value where nothing in it changes, and one that JSON has no
   # form for stays.
   @spec plain(term()) :: term()
-  def plain(value), do: value |> plain_in(%{}) |> elem(0)
+  def plain(value), do: value |> plain_in(%{call: value, loops: 0}) |> elem(0)
 
   # Answers the forms beside the value's own: that of each node the walk has
-  # reached, itself until it is known, so that one that holds itself ends the
-  # walk.
+  # reached, a loop until it is known, and from then on where it holds a loop,
+  # so what a walk gives never outgrows what it was given.
   defp plain_in(value, forms) do
     cond do
       value == nil or is_boolean(value) or is_number(value) or is_binary(value) -> {value, forms}
+      value == %Loop{} -> {value, %{forms | loops: forms.loops + 1}}
       S.isnode(value) -> plain_node(value, forms)
       is_atom(value) -> {Atom.to_string(value), forms}
       is_struct(value) -> plain_struct(value, forms)
@@ -33,25 +40,27 @@ defmodule ProjectName.Plain do
     end
   end
 
-  defp plain_node(node, forms) when is_map_key(forms, node), do: {forms[node], forms}
+  defp plain_node(node, forms) when is_map_key(forms, node) do
+    form = forms[node]
+    {form, if(form == %Loop{}, do: %{forms | loops: forms.loops + 1}, else: forms)}
+  end
 
-  defp plain_node(node, forms) do
-    {form, forms} = form_of(node, Map.put(forms, node, node))
-    {form, Map.put(forms, node, form)}
+  defp plain_node(node, %{loops: before} = forms) do
+    {form, forms} = form_of(node, Map.put(forms, node, %Loop{}))
+    {form, if(forms.loops == before, do: Map.put(forms, node, form), else: forms)}
   end
 
   # A call's own raw body in pieces is no list of values, nor is a tagged one.
   defp form_of(node, forms) do
     keys = S.keysof(node)
     held = Enum.map(keys, &S.getprop(node, &1))
-    call = map_size(forms) == 1
 
     if S.ismap(node) and entity?(node) do
       plain_in(EntityBase.data_get(node), forms)
     else
       {found, forms} =
         Enum.map_reduce(Enum.zip(keys, held), forms, fn {key, value}, forms ->
-          raw = call and key == Media.raw_body_key() and as_given?(value)
+          raw = node == forms.call and key == Media.raw_body_key() and as_given?(value)
           if raw, do: {value, forms}, else: plain_in(value, forms)
         end)
 
@@ -337,6 +346,8 @@ defmodule ProjectName.Plain do
         end)
     end
   end
+
+  defp type_of(%Loop{}), do: "a circular reference"
 
   defp type_of(value) do
     cond do

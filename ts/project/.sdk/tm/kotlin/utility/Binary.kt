@@ -49,23 +49,20 @@ object Sources {
     return text.substring(0, end)
   }
 
-  /** The dotted path of the first source in a value, or null. */
-  fun sourceIn(value: Any?): String? = sourceAt(value, "", 0, IdentityHashMap())
+  /** The dotted path of the first source in a value, empty for the value itself, or null. */
+  fun sourceIn(value: Any?): String? = sourceAt(value, 0, IdentityHashMap())
 
-  // The path of the first source in a value, or null.
-  private fun sourceAt(value: Any?, path: String, depth: Int, seen: IdentityHashMap<Any, Any>): String? {
-    if (value == null || MAXDEPTH <= depth || seen.containsKey(value)) return null
-    if (value is BinarySourceBase) return path
-    if (value !is Map<*, *> && value !is List<*>) return null
-    seen[value] = value
-    val entries: List<Pair<String, Any?>> = if (value is Map<*, *>) {
-      value.entries.map { it.key.toString() to it.value }
-    } else {
-      (value as List<*>).mapIndexed { i, v -> i.toString() to v }
+  private fun sourceAt(value: Any?, depth: Int, seen: IdentityHashMap<Any, Any>): String? {
+    if (value == null || MAXDEPTH <= depth || settled(value) || seen.put(value, value) != null) return null
+    if (value is BinarySourceBase) return ""
+    val entries: Iterable<Pair<Any?, Any?>> = when (value) {
+      is Map<*, *> -> value.entries.map { it.key to it.value }
+      is List<*> -> value.mapIndexed { i, item -> i to item }
+      else -> return null
     }
     for ((key, child) in entries) {
-      val found = sourceAt(child, if (path.isEmpty()) key else "$path.$key", depth + 1, seen)
-      if (found != null) return found
+      val found = sourceAt(child, depth + 1, seen) ?: continue
+      return if (found.isEmpty()) "$key" else "$key.$found"
     }
     return null
   }

@@ -2145,7 +2145,6 @@ public class PipelineTest
             ["stream"] = new MemoryStream(bytes),
             ["none"] = null,
         };
-        given["self"] = given;
         Assert.Same(given, SdkUtility.Plain(given));
         var changed = Assert.IsType<Dictionary<string, object?>>(
             SdkUtility.Plain(new Dictionary<string, object?> { ["bytes"] = bytes, ["at"] = Day }));
@@ -2245,13 +2244,31 @@ public class PipelineTest
         }
     }
 
+    // Maps that each hold all of them.
+    private static Dictionary<string, object?> Linked()
+    {
+        var all = Enumerable.Range(0, 12).Select(_ => new Dictionary<string, object?>()).ToList();
+        all.ForEach(one => one["near"] = all.ToList<object?>());
+        return all[0];
+    }
+
     [Fact]
     public void PassedEachOfManyMapsThatHoldEachOtherIsReadOnce()
     {
-        var linked = Enumerable.Range(0, 12).Select(_ => new Dictionary<string, object?>()).ToList();
-        linked.ForEach(one => one["near"] = linked.ToList<object?>());
+        const string wanted = "the value of \"near.0\" has no JSON form (a circular reference)";
         var start = DateTime.UtcNow;
-        Assert.Contains("the value of \"near.0\" has no JSON form (a circular reference)", Assert.IsType<string>(SentBody(linked[0])));
+        Assert.Contains(wanted, Assert.IsType<string>(SentBody(Linked())));
+        foreach (var op in new[] { "create", "update", "patch" })
+        {
+            try
+            {
+                Assert.True(new Driven("`body.items`", true).Run(op, Linked()) == null, op + " sent it");
+            }
+            catch (ProjectNameError err)
+            {
+                Assert.True("request_body_encode" == err.Code && err.Message.Contains(wanted), op + ": " + err.Message);
+            }
+        }
         Assert.True(DateTime.UtcNow - start < TimeSpan.FromSeconds(5));
     }
 

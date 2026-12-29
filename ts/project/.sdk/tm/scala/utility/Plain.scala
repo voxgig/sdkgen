@@ -18,42 +18,79 @@ object Plain {
     * class as a map of its members, an Option as its value. The same value where
     * nothing in it changes, and one JSON has no form for stays.
     */
-  def plain(value: Any): Object = plainIn(value.asInstanceOf[Object], new IdentityHashMap())
+  def plain(value: Any): Object = plainIn(value.asInstanceOf[Object], new Walk)
 
-  // The form of each value the walk has reached: itself, until its form is
-  // known, so that one that holds itself ends the walk.
-  private type Forms = IdentityHashMap[Object, Object]
+  // Stands where a value holds itself, so that no later walk runs on and on.
+  private object Loop { override def toString: String = "a circular reference" }
 
-  private def plainIn(value: Object, forms: Forms): Object = value match {
-    case null | _: String | _: java.lang.Boolean | _: Array[Byte] | _: BinarySource => value
+  // One reading of a value. The forms hold what it has reached: the loop until a
+  // form is known, and from then on where that form holds a loop, so what a walk
+  // gives never outgrows what it was given.
+  private class Walk {
+    val forms = new IdentityHashMap[Object, Object]()
+    forms.put(Loop, Loop)
+    var loops = 0
+    var formless = false
+
+    // JSON has no form for this one, which stays.
+    def leave(value: Object): Object = { formless = true; value }
+  }
+
+  private def plainIn(value: Object, walk: Walk): Object = value match {
     case number: BigDecimal => number.bigDecimal
     case number: BigInt => number.bigInteger
     case _: java.lang.Number => value
-    case _ =>
-      if (!forms.containsKey(value)) {
-        forms.put(value, value)
-        val text = textOf(value)
-        forms.put(value, if (text != null) text else plainParts(value, forms))
+    case _ if settled(value) => value
+    case _ if walk.forms.containsKey(value) =>
+      val met = walk.forms.get(value)
+      if (met eq Loop) {
+        walk.loops += 1
+        walk.formless = true
       }
-      forms.get(value)
+      met
+    case _ =>
+      walk.forms.put(value, Loop)
+      val before = walk.loops
+      val text = textOf(value)
+      val form = if (text != null) text else plainParts(value, walk)
+      if (before == walk.loops) walk.forms.put(value, form)
+      form
   }
 
-  private def plainParts(value: Object, forms: Forms): Object = value match {
-    case map: JMap[_, _] => plainMap(map.asInstanceOf[JMap[Object, Object]], forms)
-    case map: scala.collection.Map[_, _] => plainMap(mapOf(map), forms)
-    case list: JList[_] => plainList(list.asInstanceOf[JList[Object]], forms)
-    case option: Option[_] => plainIn(option.getOrElse(null).asInstanceOf[Object], forms)
-    case option: java.util.Optional[_] => plainIn(option.asInstanceOf[java.util.Optional[Object]].orElse(null), forms)
+  /** Whether JSON has a value as it is, a map or a list of its scalars included.
+    * Most of a body is that, so a walk does not remember one.
+    */
+  def settled(value: Object): Boolean = value match {
+    case map: JMap[_, _] =>
+      map.asInstanceOf[JMap[Object, Object]].asScala.forall { case (key, item) => key.isInstanceOf[String] && isScalar(item) }
+    case list: JList[_] => list.asInstanceOf[JList[Object]].asScala.forall(isScalar)
+    case _ => isScalar(value)
+  }
+
+  // Scala's own large numbers go out as Java's.
+  private def isScalar(value: Object): Boolean = value match {
+    case null | _: String | _: java.lang.Boolean => true
+    case _: BigDecimal | _: BigInt => false
+    case _ => value.isInstanceOf[java.lang.Number]
+  }
+
+  private def plainParts(value: Object, walk: Walk): Object = value match {
+    case _: Array[Byte] | _: BinarySource => walk.leave(value)
+    case map: JMap[_, _] => plainMap(map.asInstanceOf[JMap[Object, Object]], walk)
+    case map: scala.collection.Map[_, _] => plainMap(mapOf(map), walk)
+    case list: JList[_] => plainList(list.asInstanceOf[JList[Object]], walk)
+    case option: Option[_] => plainIn(option.getOrElse(null).asInstanceOf[Object], walk)
+    case option: java.util.Optional[_] => plainIn(option.asInstanceOf[java.util.Optional[Object]].orElse(null), walk)
     case year: Year => java.lang.Integer.valueOf(year.getValue)
-    case entity: Entity => plainIn(entity.data(), forms)
-    case items: java.util.Collection[_] => plainList(listOf(items.asScala), forms)
-    case items: IterableOnce[_] => plainList(listOf(items), forms)
-    case tuple: Tuple => plainList(listOf(tuple.productIterator), forms)
+    case entity: Entity => plainIn(entity.data(), walk)
+    case items: java.util.Collection[_] => plainList(listOf(items.asScala), walk)
+    case items: IterableOnce[_] => plainList(listOf(items), walk)
+    case tuple: Tuple => plainList(listOf(tuple.productIterator), walk)
     case _ if value.getClass.isArray =>
-      plainList(listOf(Iterator.tabulate(java.lang.reflect.Array.getLength(value))(java.lang.reflect.Array.get(value, _))), forms)
+      plainList(listOf(Iterator.tabulate(java.lang.reflect.Array.getLength(value))(java.lang.reflect.Array.get(value, _))), walk)
     case named: Product if nameless(named) => named.toString
-    case record: Product => plainMap(mapOf(record.productElementNames.zip(record.productIterator)), forms)
-    case _ => value
+    case record: Product => plainMap(mapOf(record.productElementNames.zip(record.productIterator)), walk)
+    case _ => walk.leave(value)
   }
 
   // A case that holds nothing, of an enum or as an object, is its name.
@@ -72,29 +109,35 @@ object Plain {
     out
   }
 
-  private def plainMap(map: JMap[Object, Object], forms: Forms): Object = {
-    val out = new LinkedHashMap[String, Object]()
-    var same = true
+  private def plainMap(map: JMap[Object, Object], walk: Walk): Object = {
+    var out: LinkedHashMap[String, Object] = null
+    if (map.keySet.asScala.exists(key => !key.isInstanceOf[String])) out = new LinkedHashMap()
     map.forEach((key, value) => {
-      val item = plainIn(value, forms)
-      same = same && key.isInstanceOf[String] && (item eq value)
-      out.put(nameOf(key), item)
+      val item = plainIn(value, walk)
+      if (out == null && !(item eq value)) out = new LinkedHashMap(map.asInstanceOf[JMap[String, Object]])
+      if (out != null) out.put(nameOf(key), item)
     })
-    if (same) map else out
+    if (out == null) map else out
   }
 
-  private def plainList(list: JList[Object], forms: Forms): Object = {
-    val out = new ArrayList[Object](list.size)
-    var same = true
+  private def plainList(list: JList[Object], walk: Walk): Object = {
+    var out: ArrayList[Object] = null
+    var i = 0
     list.forEach(value => {
-      val item = plainIn(value, forms)
-      same = same && (item eq value)
-      out.add(item)
+      val item = plainIn(value, walk)
+      if (!(item eq value)) {
+        if (out == null) out = new ArrayList[Object](list)
+        out.set(i, item)
+      }
+      i += 1
     })
-    if (same) list else out
+    if (out == null) list else out
   }
 
-  private def nameOf(key: Any): String = String.valueOf(plain(key))
+  private def nameOf(key: Any): String = key match {
+    case name: String => name
+    case _ => String.valueOf(plain(key))
+  }
 
   // Null where the value has no text form of its own.
   private def textOf(value: Object): String = value match {
@@ -214,35 +257,36 @@ object Plain {
     route + query + join + text + fragment
   }
 
-  /** Whether a plain value is of one of JSON's own types. */
-  def hasForm(value: Object): Boolean = value match {
-    case null | _: String | _: java.lang.Number | _: java.lang.Boolean | _: JMap[_, _] | _: JList[_] => true
-    case _ => false
-  }
-
-  def formless(value: Object, at: String = "", loop: Boolean = false): String =
+  def formless(value: Object, at: String = ""): String =
     "request body: the value" + (if (at.isEmpty) "" else " of \"" + at + "\"") + " has no JSON form (" +
-      (if (loop) "a circular reference" else value.getClass.getTypeName) + ")"
+      (if (value eq Loop) Loop.toString else value.getClass.getTypeName) + ")"
 
-  /** A plain body's JSON text. An IllegalArgumentException names the first value JSON has no form for. */
-  def jsonBody(value: Object): String = {
-    refuseFormless(value, "", Nil)
+  /** A body's JSON text, or a value that JSON has no form for as a whole, which
+    * is the transport's to send where the body is not declared to be JSON. An
+    * IllegalArgumentException names the first value JSON has no form for.
+    */
+  def jsonBody(body: Object, declared: Boolean): Object = {
+    val walk = new Walk
+    val value = plainIn(body, walk)
+    if (walk.formless) {
+      if (!declared && !hasForm(value) && !value.isInstanceOf[BinarySource]) return value
+      refuseFormless(value, "")
+    }
     Struct.jsonify(value, java.util.Map.of("indent", 0))
   }
 
-  private def refuseFormless(value: Object, at: String, above: List[Object]): Unit = value match {
-    case null | _: String | _: java.lang.Number | _: java.lang.Boolean =>
-    case _ =>
-      val loop = above.exists(_ eq value)
-      def item(name: Any, each: Object): Unit =
-        refuseFormless(each, if (at.isEmpty) String.valueOf(name) else at + "." + name, value :: above)
-      value match {
-        case list: JList[_] if !loop =>
-          list.asScala.zipWithIndex.foreach { case (each, i) => item(i, each.asInstanceOf[Object]) }
-        case map: JMap[_, _] if !loop =>
-          map.asInstanceOf[JMap[Object, Object]].forEach((name, each) => item(name, each))
-        case _ =>
-          throw new IllegalArgumentException(formless(value, at, loop))
-      }
+  private def hasForm(value: Object): Boolean =
+    isScalar(value) || value.isInstanceOf[JMap[_, _]] || value.isInstanceOf[JList[_]]
+
+  private def refuseFormless(value: Object, at: String): Unit = {
+    def item(name: Any, each: Object): Unit =
+      refuseFormless(each, if (at.isEmpty) String.valueOf(name) else at + "." + name)
+    value match {
+      case list: JList[_] =>
+        list.asScala.zipWithIndex.foreach { case (each, i) => item(i, each.asInstanceOf[Object]) }
+      case map: JMap[_, _] =>
+        map.asInstanceOf[JMap[Object, Object]].forEach((name, each) => item(name, each))
+      case _ => if (!isScalar(value)) throw new IllegalArgumentException(formless(value, at))
+    }
   }
 }

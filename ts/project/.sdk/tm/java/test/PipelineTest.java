@@ -1351,7 +1351,6 @@ public class PipelineTest {
     InputStream stream = new ByteArrayInputStream(bytes);
     Map<String, Object> given = fhMap("a", 1, "b", List.of(fhMap("c", 2.5)), "bytes", bytes,
         "stream", stream, "none", null);
-    given.put("self", given);
     assertSame(given, Plain.plain(given));
     Map<String, Object> changed = (Map<String, Object>) Plain.plain(fhMap("bytes", bytes, "at", DAY));
     assertSame(bytes, changed.get("bytes"));
@@ -1411,16 +1410,31 @@ public class PipelineTest {
     }
   }
 
+  // Maps that each hold all of them.
+  static Map<String, Object> linked() {
+    List<Map<String, Object>> all = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      all.add(fhMap());
+    }
+    all.forEach((one) -> one.put("near", new ArrayList<>(all)));
+    return all.get(0);
+  }
+
   @Test
   public void passed_eachOfManyMapsThatHoldEachOtherIsReadOnce() {
-    List<Map<String, Object>> linked = new ArrayList<>();
-    for (int i = 0; i < 12; i++) {
-      linked.add(fhMap());
-    }
-    linked.forEach((one) -> one.put("near", new ArrayList<>(linked)));
+    String wanted = "the value of \"near.0\" has no JSON form (a circular reference)";
     long start = System.nanoTime();
-    String said = String.valueOf(sentBody(linked.get(0)));
-    assertTrue(said.contains("the value of \"near.0\" has no JSON form (a circular reference)"), said);
+    String said = String.valueOf(sentBody(linked()));
+    assertTrue(said.contains(wanted), said);
+    for (String op : List.of("create", "update", "patch")) {
+      try {
+        assertSame(null, new Driven("`body.items`", true).run(op, linked(), null), op + " sent it");
+      }
+      catch (RuntimeException err) {
+        assertEquals("request_body_encode", fhErrCode(err), op);
+        assertTrue(err.getMessage().contains(wanted), op + ": " + err.getMessage());
+      }
+    }
     assertTrue(System.nanoTime() - start < 5_000_000_000L);
   }
 

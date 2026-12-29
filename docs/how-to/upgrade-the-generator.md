@@ -7605,13 +7605,14 @@ parameter fails with the code `url_param_missing`.
 A header that a call gives as a number or a boolean now goes out in every target.
 Many of them dropped it.
 
-### Expect a large id to keep its digits in Java, Kotlin, and Scala
+### Expect a large id to keep its digits in Java, Kotlin, Scala, and Go
 
 An id larger than 9,007,199,254,740,992 lost its last digits in a path, a query,
-and a header. For the id 9007199254740993, the call asked for 9007199254740992,
-so a `load`, an `update`, or a `remove` reached another record. It now reaches the
-one that your program names. If your program passes such ids as numbers, check the
-records that it updated or removed.
+and a header. In Go, only the typed calls such as `LoadTyped` did so, and they
+lost them in a body too. For the id 9007199254740993, the call asked for
+9007199254740992, so a `load`, an `update`, or a `remove` reached another record.
+It now reaches the one that your program names. If your program passes such ids as
+numbers, check the records that it updated or removed.
 
 ### Expect the failure of your own transport on an event stream
 
