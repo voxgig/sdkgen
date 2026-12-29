@@ -3200,7 +3200,7 @@ object SdkTestMain {
       ctx.reqmatch = om("sid" -> Plain.plain(value))
       ctx.point = om("args" -> om("cookie" -> jl(om("name" -> "sid", "orig" -> "sid", "kind" -> "cookie"))))
       eq("passed.number.cookie", "sid=" + wire, client.getUtility().prepareHeaders(ctx).get("cookie"))
-      eq("passed.number.form", text, Binary.itemText(Plain.plain(value)))
+      for (held <- Seq(value.asInstanceOf[Object], Plain.plain(value))) eq("passed.number.form", text, Binary.itemText(held))
     }
 
   private def testPassedAsOptions(): Unit =

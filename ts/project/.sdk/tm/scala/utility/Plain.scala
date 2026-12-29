@@ -222,6 +222,7 @@ object Plain {
   def numberText(num: java.lang.Number): String = {
     val text = num.toString.toLowerCase(java.util.Locale.ROOT)
     num match {
+      case dec: BigDecimal => numberText(dec.bigDecimal)
       case dec: java.math.BigDecimal =>
         val point = dec.precision - dec.scale
         if (0 == dec.signum || -6 < point && point <= 21) dec.toPlainString else text
