@@ -1,5 +1,7 @@
 // ProjectName SDK utility: media.
 
+using System.Text;
+
 using Voxgig.Struct;
 
 namespace ProjectNameSdk.Util;
@@ -121,19 +123,22 @@ public static partial class SdkUtility
         return "json".Equals(StructUtils.GetProp(StructUtils.GetProp(point, "body"), "kind"));
     }
 
-    // Bytes or a stream go as given. A map or a list is JSON, and so is a
-    // scalar on a point that declares a JSON body.
+    // Bytes, a stream and a text go as given, but a text on a point that
+    // declares a JSON body is JSON, as every other value is. Where it declares
+    // none, a body JSON has no form for is the transport's to send, but not a
+    // file source.
     internal static object RequestBody(object? point, object body)
     {
-        if (body is byte[] || body is Stream)
+        var json = IsJsonRequest(point);
+        if (body is byte[] or Stream || !json && body is IEnumerable<byte>)
         {
             return body;
         }
-        if (StructUtils.IsNode(body) || IsJsonRequest(point))
+        if (body is string or StringBuilder && !json)
         {
-            return StructUtils.Jsonify(body, 0);
+            return body.ToString()!;
         }
-        return body;
+        return JsonBody(body, json);
     }
 
     private static bool HasHeader(Dictionary<string, object?> headers, string name)

@@ -252,8 +252,13 @@ public static partial class SdkUtility
             {
                 result.Body = response.JsonFunc();
             }
-            catch (Exception)
+            catch (Exception err)
             {
+                if (!Response.IsJsonFailure(err))
+                {
+                    result.Err = Response.ReadError(ctx, response.Status, response.Headers, err);
+                    return;
+                }
                 result.Body = null;
             }
         }

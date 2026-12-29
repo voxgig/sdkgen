@@ -13,6 +13,10 @@ public static partial class SdkUtility
 
         spec.Step = "prepare";
 
+        // A hook may have set these.
+        spec.Params = Helpers.ToMapAny(Plain(spec.Params)) ?? new();
+        spec.Query = Helpers.ToMapAny(Plain(spec.Query)) ?? new();
+
         var url = ctx.Utility!.MakeUrl(ctx);
 
         spec.Url = url;
@@ -58,7 +62,16 @@ public static partial class SdkUtility
         }
         else if (spec.Body != null)
         {
-            fetchdef["body"] = RequestBody(ctx.Point, spec.Body);
+            try
+            {
+                fetchdef["body"] = RequestBody(ctx.Point, spec.Body);
+            }
+            catch (ArgumentException err)
+            {
+                // The error holds a copy of the body, which one that holds itself would never end.
+                spec.Body = Plain(spec.Body);
+                throw ctx.MakeError("request_body_encode", err.Message);
+            }
         }
 
         return fetchdef;

@@ -144,7 +144,7 @@ public class ProjectNameSDK
     {
         var utility = _utility;
 
-        fetchargs ??= new Dictionary<string, object?>();
+        fetchargs = ReadArgs(fetchargs);
 
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
@@ -256,6 +256,20 @@ public class ProjectNameSDK
         };
     }
 
+    // A raw request's arguments, or the error that names one it cannot read.
+    private Dictionary<string, object?> ReadArgs(Dictionary<string, object?>? given)
+    {
+        try
+        {
+            return global::ProjectNameSdk.Util.SdkUtility.DirectArgs(given);
+        }
+        catch (ArgumentException err)
+        {
+            throw _utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "prepare" }, _rootctx)
+                .MakeError("request_args_invalid", err.Message);
+        }
+    }
+
     // Ungated request path shared by Direct and Graphql, each of which
     // checks its own allow.op token first. Private, rather than a flag on
     // fetchargs: a caller-supplied marker would let anyone opt straight back
@@ -267,6 +281,7 @@ public class ProjectNameSDK
         Dictionary<string, object?> fetchdef;
         try
         {
+            fetchargs = ReadArgs(fetchargs);
             fetchdef = Prepare(fetchargs);
         }
         catch (Exception err)

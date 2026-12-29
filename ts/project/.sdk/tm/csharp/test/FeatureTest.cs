@@ -1773,6 +1773,11 @@ public class FeatureCacheTest
         Assert.Equal(2, rec.Calls.Count);
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = "tenant-b" } });
         Assert.Equal(2, rec.Calls.Count);
+        foreach (var last in new[] { "b", "c", "c" })
+        {
+            h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = new List<object?> { "a", last } } });
+        }
+        Assert.Equal(4, rec.Calls.Count);
     }
 
     [Fact]

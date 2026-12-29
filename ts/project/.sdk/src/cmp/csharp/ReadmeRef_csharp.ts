@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -169,6 +170,22 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 
 
     ReadmeRefEvents({ target, data: '`Data()`', direct: '`Direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `DateTime`, a `DateTimeOffset`, a `DateOnly` or a `TimeOnly`', 'its ISO 8601 text'],
+        ['a `TimeSpan`, a `Guid`, a `Uri` or a `char`', 'its text'],
+        ['an enum', 'its number, or its name where the enum has a `JsonStringEnumConverter`'],
+        ['an array, a `HashSet`, a tuple or another collection', 'a list'],
+        ['a dictionary of any types, or a `NameValueCollection`', 'an object, with each key as text'],
+        ['a record, an anonymous object or an object of another class', 'an object that holds its public properties'],
+      ],
+      map: 'a dictionary',
+      formless: 'a delegate or a stream',
+      direct: '`Direct()`',
+      names: 'a dictionary, an object, an `HttpRequestHeaders` or a list of pairs',
+    })
 
 
     // Entity reference sections

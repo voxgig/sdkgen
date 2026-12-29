@@ -212,7 +212,7 @@ public class CacheFeature : BaseFeature
             {
                 if (kv.Value != null && percall?.Contains(kv.Key) != true)
                 {
-                    pairs.Add((kv.Key.ToLowerInvariant(), Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture) ?? ""));
+                    pairs.Add((kv.Key.ToLowerInvariant(), SdkUtility.HeaderText(kv.Key, kv.Value)));
                 }
             }
         }
