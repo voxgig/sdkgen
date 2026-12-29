@@ -230,7 +230,13 @@ object ResultBody {
   private def readEvents(ctx: Context, response: Response, result: Result): Unit = {
     result.body =
       if (response.stream != null || response.jsonFunc == null) null
-      else try response.jsonFunc.get() catch { case _: RuntimeException => null }
+      else try response.jsonFunc.get()
+      catch {
+        case e: RuntimeException if Response.isJsonFailure(e) => null
+        case e: RuntimeException =>
+          result.err = Response.readError(ctx, response.status, response.headers, e)
+          return
+      }
     if (result.body != null) {
       result.text = response.body match { case text: String => text; case _ => null }
       return

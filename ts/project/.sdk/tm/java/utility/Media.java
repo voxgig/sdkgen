@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import JAVAPACKAGE.core.BinarySource;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -129,16 +130,15 @@ public final class Media {
     return "json".equals(Struct.getprop(Struct.getprop(point, "body"), "kind"));
   }
 
-  // Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
-  // on a point that declares a JSON body.
+  // Bytes, a stream and a text go as given, but a text on a point that declares
+  // a JSON body is JSON, as every other value is. Where it declares none, a body
+  // JSON has no form for is the transport's to send, but not a file source.
   static Object requestBody(Object point, Object body) {
     if (body instanceof byte[] || body instanceof InputStream) {
       return body;
     }
-    if (Struct.isnode(body) || isJsonRequest(point)) {
-      return Struct.jsonify(body, Map.of("indent", 0));
-    }
-    return body;
+    boolean json = isJsonRequest(point);
+    return body instanceof CharSequence && !json ? body.toString() : Plain.jsonBody(body, json);
   }
 
   private static boolean hasHeader(Map<String, Object> headers, String name) {

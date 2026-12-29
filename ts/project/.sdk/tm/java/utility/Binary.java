@@ -48,37 +48,31 @@ public final class Binary {
     return String.valueOf(value).getBytes(StandardCharsets.UTF_8);
   }
 
-  // The path of the first source in a value, or null.
-  private static String sourceAt(Object value, String path, int depth,
-      IdentityHashMap<Object, Boolean> seen) {
-    if (value == null || MAXDEPTH <= depth || seen.containsKey(value)) {
+  // The path of the first source in a value, empty for the value itself, or null.
+  private static String sourceAt(Object value, int depth, Map<Object, Boolean> seen) {
+    if (Plain.settled(value) || MAXDEPTH <= depth || seen.containsKey(value)) {
       return null;
     }
     if (value instanceof BinarySourceBase) {
-      return path;
-    }
-    if (!(value instanceof Map || value instanceof List)) {
-      return null;
+      return "";
     }
     seen.put(value, Boolean.TRUE);
-    if (value instanceof Map) {
-      for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) {
-        String key = String.valueOf(e.getKey());
-        String found = sourceAt(e.getValue(), path.isEmpty() ? key : path + "." + key,
-            depth + 1, seen);
+    if (value instanceof Map<?, ?> map) {
+      for (Map.Entry<?, ?> e : map.entrySet()) {
+        String found = sourceAt(e.getValue(), depth + 1, seen);
         if (found != null) {
-          return found;
+          return found.isEmpty() ? String.valueOf(e.getKey()) : e.getKey() + "." + found;
         }
       }
     }
-    else {
-      List<Object> list = (List<Object>) value;
-      for (int i = 0; i < list.size(); i++) {
-        String found = sourceAt(list.get(i), path.isEmpty() ? "" + i : path + "." + i,
-            depth + 1, seen);
+    else if (value instanceof List<?> list) {
+      int i = 0;
+      for (Object item : list) {
+        String found = sourceAt(item, depth + 1, seen);
         if (found != null) {
-          return found;
+          return found.isEmpty() ? "" + i : i + "." + found;
         }
+        i++;
       }
     }
     return null;
@@ -102,7 +96,7 @@ public final class Binary {
 
   /** The dotted path of the first source in a value, or null. */
   public static String sourceIn(Object value) {
-    return sourceAt(value, "", 0, new IdentityHashMap<>());
+    return sourceAt(value, 0, new IdentityHashMap<>());
   }
 
   // The data keys whose values are file content: a multipart or form body's
@@ -148,9 +142,9 @@ public final class Binary {
       }
     }
 
-    String stray = sourceAt(reqdata, "", 0, new IdentityHashMap<>());
+    String stray = sourceAt(reqdata, 0, new IdentityHashMap<>());
     if (stray == null) {
-      stray = sourceAt(ctx.reqmatch, "", 0, new IdentityHashMap<>());
+      stray = sourceAt(ctx.reqmatch, 0, new IdentityHashMap<>());
     }
     if (stray != null) {
       throw ctx.makeError("binary_source_refused", "A binary source was passed in \"" + stray

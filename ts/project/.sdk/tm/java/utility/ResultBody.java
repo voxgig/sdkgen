@@ -262,7 +262,10 @@ public final class ResultBody {
         result.body = response.jsonFunc.get();
       }
       catch (RuntimeException e) {
-        result.body = null;
+        if (!Response.isJsonFailure(e)) {
+          result.err = Response.readError(ctx, response.status, response.headers, e);
+          return;
+        }
       }
     }
     if (result.body != null) {

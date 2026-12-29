@@ -289,7 +289,7 @@ final class Clean {
     if (val instanceof String || val instanceof Number) {
       if (under) {
         add(cfg, String.valueOf(val));
-        add(cfg, Struct.stringify(val));
+        add(cfg, Plain.wireText(val));
       }
       return;
     }

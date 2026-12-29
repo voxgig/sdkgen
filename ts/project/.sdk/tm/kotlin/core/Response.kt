@@ -105,7 +105,7 @@ class Response(resmap: Map<String, Any?>?) {
 
     // Kotlin has no JSON parser of its own: each library names its failure for
     // JSON, in the class or, as this SDK's, in the message.
-    private fun isJsonFailure(err: Throwable): Boolean =
+    fun isJsonFailure(err: Throwable): Boolean =
       generateSequence(err) { it.cause }.takeWhile { it !is SdkError }.any {
         val name = it.javaClass.name.lowercase()
         name.contains("json") || name.contains("jackson") || true == it.message?.startsWith("json: ")

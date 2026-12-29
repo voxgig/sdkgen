@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -182,6 +183,20 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 
 
     ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a date, a time or a duration of `java.time`, a `Date`, a `Calendar` or a `kotlin.time.Duration`', 'its ISO 8601 text'],
+        ['an enum, a `UUID`, a `URI` or a `Char`', 'its text'],
+        ['an array, a `Set`, a `Sequence`, a `Pair` or another collection', 'a list'],
+        ['a map whose keys are not text', 'an object, with each key as text'],
+        ['a `UInt` or another unsigned number', 'a number'],
+      ],
+      formless: 'an object of a data class',
+      direct: '`direct()`',
+      names: 'a map, an `HttpHeaders` or a list of pairs',
+    })
 
 
     // Entity reference sections

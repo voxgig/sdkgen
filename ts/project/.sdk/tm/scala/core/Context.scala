@@ -2,6 +2,7 @@ package SCALAPACKAGE.core
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.{ConcurrentHashMap, ThreadLocalRandom}
+import SCALAPACKAGE.utility.Plain
 import SCALAPACKAGE.utility.struct.Struct
 
 // Per-operation context threaded through the pipeline and feature hooks.
@@ -60,7 +61,7 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) extends Cloneable 
           m.get("explain") match { case e: JMap[_, _] => ctrl.explain = e.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("actor") match { case a: String => ctrl.actor = a; case _ => }
           m.get("accept") match { case a: String => ctrl.accept = a; case _ => }
-          m.get("headers") match { case h: JMap[_, _] => ctrl.headers = h.asInstanceOf[JMap[String, Object]]; case _ => }
+          ctrl.headers = Plain.nameMap(m.get("headers"))
           m.get("paging") match { case p: JMap[_, _] => ctrl.paging = p.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("transfer") match { case t: JMap[_, _] => ctrl.transfer = t.asInstanceOf[JMap[String, Object]]; case _ => }
           ctrl.progress = m.get("progress")
@@ -114,11 +115,11 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) extends Cloneable 
     // Data
     data = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "data"))
     if (data == null) data = new LinkedHashMap[String, Object]()
-    reqdata = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "reqdata"))
+    reqdata = Helpers.toMapAny(Plain.plain(Helpers.getCtxProp(ctxmap, "reqdata")))
     if (reqdata == null) reqdata = new LinkedHashMap[String, Object]()
     matchData = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "match"))
     if (matchData == null) matchData = new LinkedHashMap[String, Object]()
-    reqmatch = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "reqmatch"))
+    reqmatch = Helpers.toMapAny(Plain.plain(Helpers.getCtxProp(ctxmap, "reqmatch")))
     if (reqmatch == null) reqmatch = new LinkedHashMap[String, Object]()
 
     // Point

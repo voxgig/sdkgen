@@ -368,7 +368,8 @@ object Fetcher {
         val stream = HttpRequest.BodyPublishers.ofInputStream(() => b)
         val length = headerLong(fetchdef.get("headers"), "content-length")
         bodyPublisher = if (0 <= length) HttpRequest.BodyPublishers.fromPublisher(stream, length) else stream
-      case _ =>
+      case null | _: String =>
+      case b => throw new SdkError("request_body_encode", Plain.formless(b), null)
     }
 
     val reqb =
@@ -389,10 +390,10 @@ object Fetcher {
           e.getValue match {
             // The JDK client sets the length itself, from the body publisher.
             case _ if "content-length".equalsIgnoreCase(e.getKey) =>
-            case v: String =>
+            case null =>
+            case v =>
               if ("user-agent".equalsIgnoreCase(e.getKey)) hasUA = true
-              reqb.setHeader(e.getKey, v)
-            case _ =>
+              reqb.setHeader(e.getKey, Plain.headerText(e.getKey, v))
           }
         }
       case _ =>

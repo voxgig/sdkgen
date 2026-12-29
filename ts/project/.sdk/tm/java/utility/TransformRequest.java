@@ -22,6 +22,8 @@ public final class TransformRequest {
       ctx.spec.step = "reqform";
     }
 
+    // A hook may have set it.
+    ctx.reqdata = Helpers.toMapAny(Plain.plain(ctx.reqdata));
     Object reqdata = omit(ctx.reqdata, routedArgNames(ctx));
 
     Map<String, Object> transform =

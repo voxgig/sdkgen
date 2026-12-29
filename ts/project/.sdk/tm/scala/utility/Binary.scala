@@ -47,30 +47,25 @@ object Binary {
     case other => Struct.jsonify(other, java.util.Map.of("indent", 0))
   }
 
-  // The path of the first source in a value, or null.
-  private def sourceAt(value: Object, path: String, depth: Int,
-      seen: IdentityHashMap[Object, Object]): String = {
-    if (value == null || MAXDEPTH <= depth || seen.containsKey(value)) return null
-    value match {
-      case _: BinarySourceBase => return path
-      case _ if isBytes(value) || isStream(value) => return null
-      case _ =>
-    }
-    def at(key: String) = if ("" == path) key else path + "." + key
-    seen.put(value, value)
+  // The path of the first source in a value, empty for the value itself, or null.
+  private def sourceAt(value: Object, depth: Int, seen: IdentityHashMap[Object, Object]): String = {
+    if (MAXDEPTH <= depth || Plain.settled(value)) return null
+    if (value.isInstanceOf[BinarySourceBase]) return ""
+    if (seen.put(value, value) != null) return null
     value match {
       case m: JMap[_, _] =>
         val it = m.asInstanceOf[JMap[Object, Object]].entrySet().iterator()
         while (it.hasNext) {
           val e = it.next()
-          val found = sourceAt(e.getValue, at(String.valueOf(e.getKey)), depth + 1, seen)
-          if (found != null) return found
+          val found = sourceAt(e.getValue, depth + 1, seen)
+          if (found != null) return within(e.getKey, found)
         }
       case l: JList[_] =>
+        val it = l.iterator()
         var i = 0
-        while (i < l.size()) {
-          val found = sourceAt(l.get(i).asInstanceOf[Object], at(i.toString), depth + 1, seen)
-          if (found != null) return found
+        while (it.hasNext) {
+          val found = sourceAt(it.next().asInstanceOf[Object], depth + 1, seen)
+          if (found != null) return within(i, found)
           i += 1
         }
       case _ =>
@@ -78,8 +73,11 @@ object Binary {
     null
   }
 
+  private def within(name: Any, path: String): String =
+    if (path.isEmpty) "" + name else "" + name + "." + path
+
   // The dotted path of the first source anywhere in a value, or null.
-  def sourceIn(value: Object): String = sourceAt(value, "", 0, new IdentityHashMap[Object, Object]())
+  def sourceIn(value: Object): String = sourceAt(value, 0, new IdentityHashMap[Object, Object]())
 
   private def fieldsOf(body: Object): Seq[JMap[String, Object]] =
     Struct.getprop(body, "fields") match {
@@ -116,8 +114,8 @@ object Binary {
       for (name <- names if reqdata.containsKey(name)) lifted.put(name, reqdata.remove(name))
     }
 
-    var stray = sourceAt(reqdata, "", 0, new IdentityHashMap[Object, Object]())
-    if (stray == null) stray = sourceAt(ctx.reqmatch, "", 0, new IdentityHashMap[Object, Object]())
+    var stray = sourceIn(reqdata)
+    if (stray == null) stray = sourceIn(ctx.reqmatch)
     if (stray != null) {
       throw ctx.makeError("binary_source_refused", "A binary source was passed in \"" + stray +
         "\", which is not a field the operation declares binary.")

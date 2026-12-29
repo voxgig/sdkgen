@@ -416,8 +416,11 @@ private fun fetchOnce(
   }
   getOnlyRefusal(fullurl, method)?.let { throw it }
 
-  var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   val body = fetchdef["body"]
+  if (body != null && body !is String && body !is ByteArray && body !is InputStream) {
+    throw SdkError("request_body_encode", formless(body, ""), null)
+  }
+  var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   if (body is String && "" != body) {
     bodyPublisher = HttpRequest.BodyPublishers.ofString(body)
   } else if (body is ByteArray) {
@@ -448,11 +451,11 @@ private fun fetchOnce(
   if (headersRaw is MutableMap<*, *>) {
     for (h in (headersRaw as MutableMap<String, Any?>).entries) {
       val hv = h.value
-      if (hv is String && !"content-length".equals(h.key, ignoreCase = true)) {
+      if (hv != null && !"content-length".equals(h.key, ignoreCase = true)) {
         if ("user-agent".equals(h.key, ignoreCase = true)) {
           hasUA = true
         }
-        reqb.setHeader(h.key, hv)
+        reqb.setHeader(h.key, headerText(h.key, hv))
       }
     }
   }

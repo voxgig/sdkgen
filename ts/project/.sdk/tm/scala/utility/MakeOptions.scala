@@ -14,6 +14,9 @@ object MakeOptions {
   // A credential is one by its record, wherever the model moves it.
   private lazy val SECRETS: List[OptionEntry] = ENTRIES.filter(e => e.active && e.secret)
 
+  // The options that hold the caller's own names.
+  private val NAMED = List("headers", "params", "server.variable")
+
   // The options whose type the spec cannot default: lists and integers.
   private lazy val TYPED: List[OptionEntry] = ENTRIES.filter(e => e.active && e.default != null)
 
@@ -109,6 +112,10 @@ object MakeOptions {
     val options = if (ctx.options == null) new LinkedHashMap[String, Object]() else ctx.options
 
     var opts = Struct.clone(options).asInstanceOf[JMap[String, Object]]
+    for (id <- NAMED) {
+      val held = Plain.nameMap(read(opts, id))
+      if (held != null) place(opts, path(id), held)
+    }
 
     var config: JMap[String, Object] = if (ctx.config == null) new LinkedHashMap[String, Object]() else ctx.config
     var cfgopts = Helpers.toMapAny(config.get("options")) match {
@@ -313,7 +320,7 @@ object MakeOptions {
         variables = overlay(Struct.clone(named.get("variables") match {
           case null => new LinkedHashMap[String, Object]()
           case v => v
-        }), read(options, "server.variable"))
+        }), Plain.nameMap(read(options, "server.variable")))
         place(opts, path("server.variable"), variables)
       case _ =>
     }

@@ -41,7 +41,7 @@ fun paramValue(ctx: Context, point: Map<String, Any?>?, key: String): Any? {
   var v = Struct.getprop(ctx.reqmatch, key, null)
 
   if (v == null) {
-    v = Struct.getprop(ctx.match, key, null)
+    v = plain(Struct.getprop(ctx.match, key, null))
   }
 
   if (v == null && "" != akey) {
@@ -53,13 +53,13 @@ fun paramValue(ctx: Context, point: Map<String, Any?>?, key: String): Any? {
   }
 
   if (v == null) {
-    v = Struct.getprop(ctx.data, key, null)
+    v = plain(Struct.getprop(ctx.data, key, null))
   }
 
   if (v == null && "" != akey) {
     v = Struct.getprop(ctx.reqdata, akey, null)
     if (v == null) {
-      v = Struct.getprop(ctx.data, akey, null)
+      v = plain(Struct.getprop(ctx.data, akey, null))
     }
   }
 
@@ -172,7 +172,7 @@ internal fun callArgs(ctx: Context, kind: String): List<CallArg> {
   for (ad in declaredArgs(ctx.point, kind)) {
     val name = argText(ad, "name") ?: continue
     val own = Struct.getprop(ctx.reqmatch, name, null) ?: Struct.getprop(ctx.reqdata, name, null)
-    val v = own ?: heldArg(ctx, ctx.point, ad)
+    val v = plain(own ?: heldArg(ctx, ctx.point, ad))
     out.add(CallArg(name, argText(ad, "orig") ?: name, v, own == null && v != null))
   }
   return out
@@ -194,14 +194,14 @@ private fun heldArg(ctx: Context, point: Map<String, Any?>?, arg: Any?): Any? {
     return null
   }
   val orig = argText(arg, "orig")
-  val v = Struct.getprop(ctx.match, argText(arg, "name"), null)
+  val v = plain(Struct.getprop(ctx.match, argText(arg, "name"), null))
   if (v != null || orig == null) {
     return v
   }
   val other = listOf("params", "query", "header", "cookie").any { kind ->
     declaredArgs(point, kind).any { orig == argText(it, "name") }
   }
-  return if (other) null else Struct.getprop(ctx.match, orig, null)
+  return if (other) null else plain(Struct.getprop(ctx.match, orig, null))
 }
 
 // That or, for a query argument, what the client's params option gives.

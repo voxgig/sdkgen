@@ -49,16 +49,16 @@ fun makeUrl(ctx: Context): String {
   for (item in Struct.items(params)) {
     val key = if (item[0] is String) item[0] as String else ""
     val v = item[1]
-    if (v != null) {
+    val sent = simpleItems(v)
+    if (sent.isNotEmpty()) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      val text = Struct.stringify(v)
+      val text = sent.joinToString(",") { escText(it) }
       if (text == "." || text == "..") {
         throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
       }
-      val replacement = Struct.escurl(text)
       val placeholder = Regex("\\{" + Struct.escre(key) + "\\}")
-      url = placeholder.replace(url) { replacement }
-      tail = placeholder.replace(tail) { replacement }
+      url = placeholder.replace(url) { text }
+      tail = placeholder.replace(tail) { text }
       resmatch[key] = v
     }
   }
@@ -105,7 +105,14 @@ private val QUERY_DELIMITER = mapOf(
   "spaceDelimited" to "%20", "pipeDelimited" to "%7C", "tabDelimited" to "%09",
 )
 
-private fun escQuery(value: Any?): String = Struct.escurl(Struct.stringify(value))
+// The simple style of a path or a header: a list's items, or a map's names and values in turn.
+internal fun simpleItems(value: Any?): List<Any> = when (value) {
+  is List<*> -> value
+  is Map<*, *> -> Struct.items(value).filter { it[1] != null }.flatten()
+  else -> listOf(value)
+}.filterNotNull()
+
+private fun escText(value: Any?): String = if (value == null) "" else Struct.escurl(wireText(value))
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
@@ -113,7 +120,7 @@ private fun queryPairs(ctx: Context, key: String, value: Any): List<String> {
   val isList = Struct.islist(value)
   val isMap = Struct.ismap(value)
   if (!isList && !isMap) {
-    return listOf(escQuery(key) + "=" + escQuery(value))
+    return listOf(escText(key) + "=" + escText(value))
   }
   val ql = ctx.point?.let { Struct.getpath(it, listOf("args", "query")) } as? List<*> ?: emptyList<Any?>()
   val arg = ql.firstOrNull { key == Struct.getprop(it, "orig") }
@@ -126,17 +133,17 @@ private fun queryPairs(ctx: Context, key: String, value: Any): List<String> {
     val k = item[0] as? String ?: ""
     val v = item[1]
     when {
-      isMap && "deepObject" == style -> pairs.add(escQuery("${key}[${k}]") + "=" + escQuery(v))
-      explode -> pairs.add(escQuery(if (isList) key else k) + "=" + escQuery(v))
-      isList -> parts.add(escQuery(v))
+      isMap && "deepObject" == style -> pairs.add(escText("${key}[${k}]") + "=" + escText(v))
+      explode -> pairs.add(escText(if (isList) key else k) + "=" + escText(v))
+      isList -> parts.add(escText(v))
       else -> {
-        parts.add(escQuery(k))
-        parts.add(escQuery(v))
+        parts.add(escText(k))
+        parts.add(escText(v))
       }
     }
   }
   if (parts.isNotEmpty()) {
-    pairs.add(escQuery(key) + "=" + parts.joinToString(QUERY_DELIMITER[style] ?: ","))
+    pairs.add(escText(key) + "=" + parts.joinToString(QUERY_DELIMITER[style] ?: ","))
   }
   return pairs
 }

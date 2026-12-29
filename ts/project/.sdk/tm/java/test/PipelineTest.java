@@ -33,19 +33,32 @@ import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.Year;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -81,6 +94,7 @@ import JAVAPACKAGE.feature.BaseFeature;
 import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -223,7 +237,7 @@ public class PipelineTest {
       if (args.length > 0 && args[0] != null) {
         made.add(args[0]);
       }
-      return null;
+      return made.isEmpty() ? null : made.get(made.size() - 1);
     }
 
     @Override
@@ -1294,6 +1308,334 @@ public class PipelineTest {
     assertEquals("point_op_allow", plPoint("list", record, points));
   }
 
+  // --- what a call passes ---------------------------------------------------
+
+  enum Level {
+    LOW, HIGH {
+      @Override
+      public String toString() {
+        return "high";
+      }
+    }
+  }
+
+  record Home(String street, List<LocalDate> since) {
+  }
+
+  static final Instant DAY = Instant.parse("2026-01-02T03:04:05Z");
+
+  @Test
+  public void passed_aValueIsReadAsTheOneJsonHasForIt() {
+    UUID id = UUID.randomUUID();
+    Object[][] cases = {{DAY, "2026-01-02T03:04:05Z"}, {Date.from(DAY), "2026-01-02T03:04:05Z"},
+        {LocalDate.of(2026, 1, 2), "2026-01-02"}, {LocalDateTime.of(2026, 1, 2, 3, 0), "2026-01-02T03:00:00"},
+        {DAY.atZone(ZoneId.of("Asia/Tokyo")), "2026-01-02T12:04:05+09:00"}, {Year.of(2026), 2026},
+        {id, id.toString()}, {Level.LOW, "LOW"}, {Level.HIGH, "high"}, {'c', "c"},
+        {new StringBuilder("text"), "text"}, {new int[] {1, 2}, List.of(1, 2)},
+        {new String[] {"a"}, List.of("a")}, {Set.of(DAY), List.of("2026-01-02T03:04:05Z")},
+        {Optional.of(Level.HIGH), "high"}, {Optional.empty(), null},
+        {Map.of(Level.HIGH, OptionalInt.of(1)), fhMap("high", 1)},
+        {new PlEntity("e", List.of(fhMap("at", DAY))), fhMap("at", "2026-01-02T03:04:05Z")},
+        {new Home("s", List.of(LocalDate.of(2026, 1, 2))),
+            fhMap("street", "s", "since", List.of("2026-01-02"))}};
+    for (Object[] each : cases) {
+      assertEquals(each[1], Plain.plain(each[0]), String.valueOf(each[0]));
+      assertEquals(fhMap("deep", Arrays.asList(each[1], null)),
+          Plain.plain(fhMap("deep", Arrays.asList(each[0], null))), "within a list in a map");
+    }
+  }
+
+  @Test
+  public void passed_aValueThatNeedsNoChangeBytesAndAStreamStayTheSameObject() {
+    byte[] bytes = {1};
+    InputStream stream = new ByteArrayInputStream(bytes);
+    Map<String, Object> given = fhMap("a", 1, "b", List.of(fhMap("c", 2.5)), "bytes", bytes,
+        "stream", stream, "none", null);
+    assertSame(given, Plain.plain(given));
+    Map<String, Object> changed = (Map<String, Object>) Plain.plain(fhMap("bytes", bytes, "at", DAY));
+    assertSame(bytes, changed.get("bytes"));
+    assertEquals("2026-01-02T03:04:05Z", changed.get("at"));
+  }
+
+  @Test
+  public void passed_anOperationReadsItsMatchAndItsDataSo() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "update",
+        "reqdata", fhMap("due", DAY), "reqmatch", fhMap("id", Level.HIGH)), client.getRootCtx());
+    assertEquals(fhMap("due", "2026-01-02T03:04:05Z"), ctx.reqdata);
+    assertEquals(fhMap("id", "high"), ctx.reqmatch);
+  }
+
+  // The body a request goes out with, or the error's code and message.
+  static Object sentBody(Object body) {
+    return sentBody(body, null);
+  }
+
+  static Object sentBody(Object body, Map<String, Object> point) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.point = point == null ? ctx.point : point;
+    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "method", "POST",
+        "headers", fhMap("content-type", "application/json"), "body", body));
+    try {
+      return utility.makeFetchDef.apply(ctx).get("body");
+    }
+    catch (SdkError err) {
+      return err.code + " " + err.getMessage();
+    }
+  }
+
+  @Test
+  public void passed_aBodyOfThemIsWrittenAsJsonAndATextGoesAsItIs() {
+    Object[][] cases = {{fhMap("at", DAY, "nums", new double[] {1, 0.5}), "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}"},
+        {Set.of(5), "[5]"}, {new Home("s", null), "{\"street\":\"s\",\"since\":null}"},
+        {5, "5"}, {false, "false"}, {"a=1", "a=1"}, {new StringBuilder("a=1"), "a=1"}};
+    for (Object[] each : cases) {
+      assertEquals(each[1], sentBody(each[0]));
+    }
+  }
+
+  @Test
+  public void passed_aBodyWithAValueJsonHasNoFormForIsRefusedAndTheErrorNamesThePlace() {
+    Map<String, Object> loop = fhMap("n", 1);
+    loop.put("self", loop);
+    Object[][] cases = {
+        {fhMap("items", List.of(fhMap("v", new Object()))), "the value of \"items.0.v\" has no JSON form (java.lang.Object)"},
+        {fhMap("file", new byte[] {1}), "the value of \"file\" has no JSON form (byte[])"},
+        {loop, "the value of \"self\" has no JSON form (a circular reference)"}};
+    for (Object[] each : cases) {
+      String said = String.valueOf(sentBody(each[0]));
+      assertTrue(said.startsWith("request_body_encode ") && said.contains("request body: " + each[1]), said);
+    }
+  }
+
+  // Maps that each hold all of them.
+  static Map<String, Object> linked() {
+    List<Map<String, Object>> all = new ArrayList<>();
+    for (int i = 0; i < 40; i++) {
+      all.add(fhMap());
+    }
+    all.forEach((one) -> one.put("near", new ArrayList<>(all)));
+    return all.get(0);
+  }
+
+  @Test
+  public void passed_eachOfManyMapsThatHoldEachOtherIsReadOnce() {
+    String wanted = "the value of \"near.0\" has no JSON form (a circular reference)";
+    long start = System.nanoTime();
+    String said = String.valueOf(sentBody(linked()));
+    assertTrue(said.contains(wanted), said);
+    for (String op : List.of("create", "update", "patch")) {
+      // The second body is one that a hook sets.
+      for (boolean set : new boolean[] {false, true}) {
+        Driven driven = new Driven("`body.items`", true);
+        driven.hook = (hooked, name) -> {
+          if (set && "PreRequest".equals(name)) {
+            hooked.spec.body = linked();
+          }
+        };
+        try {
+          assertSame(null, driven.run(op, set ? fhMap() : linked(), null), op + " sent it");
+        }
+        catch (RuntimeException err) {
+          assertEquals("request_body_encode", fhErrCode(err), op);
+          assertTrue(err.getMessage().contains(wanted), op + ": " + err.getMessage());
+        }
+      }
+    }
+    assertTrue(System.nanoTime() - start < 5_000_000_000L);
+  }
+
+  @Test
+  public void passed_whatAHookSetsIsReadAsWhatACallPasses() {
+    String at = "2026-01-02T03:04:05Z";
+    String text = "2026-01-02T03%3A04%3A05Z";
+    Map<String, String> places = Map.of("reqdata", "{\"v\":\"" + at + "\",\"w\":[1,2]}",
+        "reqmatch", "?v=" + text + "&w=1&w=2", "query", "?v=" + text + "&w=1&w=2",
+        "params", "/" + text + "/1,2", "headers", " " + at + " 1,2", "args", " " + at + " null w=1; w=2");
+    places.forEach((place, wanted) -> {
+      String op = "reqdata".equals(place) ? "create" : "load";
+      String stage = Set.of("query", "params").contains(place) ? "PreRequest" : "PreSpec";
+      Map<String, Object> val = fhMap("v", Instant.parse(at), "w", new int[] {1, 2});
+      Driven driven = new Driven("`body.items`", true);
+      driven.hook = (hooked, name) -> {
+        if (stage.equals(name)) {
+          switch (place) {
+            case "reqdata" -> hooked.reqdata = new LinkedHashMap<>(val);
+            case "reqmatch" -> hooked.reqmatch = new LinkedHashMap<>(val);
+            case "headers" -> hooked.ctrl.headers = new LinkedHashMap<>(val);
+            case "args" -> {
+              hooked.point.put("args", fhMap("header", List.of(fhMap("name", "v")), "cookie", List.of(fhMap("name", "w"))));
+              hooked.reqmatch = new LinkedHashMap<>(val);
+            }
+            case "query" -> hooked.spec.query = new LinkedHashMap<>(val);
+            default -> {
+              hooked.spec.params = new LinkedHashMap<>(val);
+              hooked.spec.path += "/{v}/{w}";
+            }
+          }
+        }
+      };
+      if (null == driven.run(op, fhMap(), null)) {
+        return;
+      }
+      Object headers = driven.asked.get("headers");
+      String sent = driven.asked.get("url") + " " + driven.asked.get("body") + " "
+          + Struct.getprop(headers, "v", null) + " " + Struct.getprop(headers, "w", null) + " "
+          + Struct.getprop(headers, "cookie", null);
+      assertTrue(sent.contains(wanted), place + ": " + sent);
+
+      val.put("v", linked());
+      long start = System.nanoTime();
+      try {
+        driven.run(op, fhMap(), fhMap("explain", fhMap("on", true)));
+        assertEquals("load", op);
+      }
+      catch (RuntimeException err) {
+        assertTrue(err.getMessage().contains("\"v.near.0\" has no JSON form (a circular reference)"),
+            place + ": " + err.getMessage());
+      }
+      assertTrue(System.nanoTime() - start < 5_000_000_000L, place);
+    });
+  }
+
+  @Test
+  public void passed_aWholeBodyJsonHasNoFormForIsTheTransportsToSend() {
+    Object body = HttpRequest.BodyPublishers.ofString("a=1");
+    assertSame(body, sentBody(body));
+    String declared = String.valueOf(sentBody(body, fhMap("body", fhMap("kind", "json"))));
+    assertTrue(declared.startsWith("request_body_encode "), declared);
+    Map<String, Object> res = live(fhMap("base", "http://127.0.0.1:1"))
+        .direct(fhMap("path", "a", "method", "POST", "body", body));
+    assertEquals("request_body_encode", fhErrCode((RuntimeException) res.get("err")));
+  }
+
+  // What a direct call sends, its method, URL and one header, or the error's code.
+  static Object asked(Map<String, Object> args, Map<String, Object> sdkopts) {
+    List<Object> out = new ArrayList<>();
+    BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+      out.addAll(Arrays.asList(fetchdef.get("method"), url,
+          Struct.getprop(fetchdef.get("headers"), "x-a", null)));
+      return fhResponse(200, fhMap(), null);
+    };
+    Map<String, Object> opts = fhMap("system", fhMap("fetch", fetch),
+        "feature", fhMap("cache", fhMap("active", false)));
+    opts.putAll(sdkopts);
+    Map<String, Object> res = live(opts).direct(args);
+    return res.get("err") == null ? out : fhErrCode((RuntimeException) res.get("err"));
+  }
+
+  static final Map<String, Object> ASKED = fhMap("path", "x/{id}", "method", "POST",
+      "headers", fhMap("x-a", "one"), "query", fhMap("q", List.of(1, 2)), "params", fhMap("id", 7));
+
+  @Test
+  public void passed_aDirectCallTakesItsArgumentsInAnyFormThatHoldsNames() {
+    List<Object> wanted = (List<Object>) asked(ASKED, fhMap());
+    assertTrue(wanted.get(1).toString().endsWith("x/7?q=1&q=2") && "one".equals(wanted.get(2)), wanted.toString());
+    Object[][] forms = {
+        {HttpHeaders.of(Map.of("x-a", List.of("one")), (name, value) -> true),
+            List.of(List.of("q", 1), List.of("q", 2)), List.of(Map.entry("id", 7))},
+        {new String[][] {{"x-a", "one"}}, "q=1&q=2", Map.of("id", new BigInteger("7"))},
+        {Map.of("x-a", "one"), "?q=1&q=2", fhMap("id", "7")}};
+    for (Object[] form : forms) {
+      Map<String, Object> args = fhMap("path", "x/{id}", "method", "POST", "query", form[1], "params", form[2]);
+      args.put("headers", form[0]);
+      assertEquals(wanted, asked(args, fhMap()));
+      args.remove("headers");
+      args.put("ctrl", fhMap("headers", form[0]));
+      assertEquals(wanted, asked(args, fhMap()));
+    }
+  }
+
+  @Test
+  public void passed_aQueryGivenAsTextFollowsTheOneInThePath() {
+    String url = ((List<?>) asked(fhMap("path", "x?z=0#end", "query", "q=1"), fhMap())).get(1).toString();
+    assertEquals("?z=0&q=1#end", url.substring(url.indexOf('?')));
+  }
+
+  @Test
+  public void passed_aDirectCallReadsANullArgumentAsOneNotGiven() {
+    Object given = asked(fhMap("path", null, "method", null, "headers", null, "query", null, "params", null, "body", null),
+        fhMap());
+    assertEquals(asked(fhMap(), fhMap()), given);
+  }
+
+  @Test
+  public void passed_aNullInAListOrAMapOfTheQueryGoesOutEmptyAndANullAloneIsNotSent() {
+    Object query = fhMap("m", fhMap("a", 1, "b", null), "q", java.util.Arrays.asList("a", null, "b"), "z", null);
+    String url = ((List<?>) asked(fhMap("path", "x", "query", query), fhMap())).get(1).toString();
+    assertTrue(url.endsWith("x?a=1&b=&q=a&q=&q=b"), url);
+  }
+
+  @Test
+  public void passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+    Object[][] cases = {{List.of("a", "b c"), "a,b%20c"}, {new int[] {1, 2}, "1,2"},
+        {fhMap("r", 1, "g", true, "n", null), "g,true,r,1"}, {"a,b", "a%2Cb"}};
+    for (Object[] each : cases) {
+      Object sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0])), fhMap());
+      assertTrue(sent.toString().contains("x/" + each[1]), sent.toString());
+    }
+    assertEquals("url_param_missing",
+        asked(fhMap("path", "x/{id}", "params", fhMap("id", List.of())), fhMap()));
+  }
+
+  @Test
+  public void passed_aHeaderGoesOutAsTextWhateverTheCallGives() {
+    Object[][] cases = {{5, "5"}, {2.5, "2.5"}, {false, "false"}, {List.of("a", 1), "a,1"},
+        {fhMap("a", 1), "a,1"}, {DAY, "2026-01-02T03:04:05Z"}};
+    for (Object[] each : cases) {
+      assertEquals(each[1], ((List<?>) asked(fhMap("path", "x", "headers", fhMap("x-a", each[0])), fhMap())).get(2));
+    }
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    ctx.ctrl.headers = fhMap("Cookie", List.of("a=1", "b=2"));
+    ctx.reqmatch = fhMap("tags", List.of("a", "b"));
+    ctx.point = fhMap("args", fhMap("header", List.of(fhMap("name", "tags", "orig", "X-Tags", "kind", "header"))));
+    Map<String, Object> headers = client.getUtility().prepareHeaders.apply(ctx);
+    assertEquals("a=1; b=2", headers.get("Cookie"));
+    assertEquals("a,b", headers.get("x-tags"));
+  }
+
+  // A double holds 2^53 and the number after it as one.
+  @Test
+  public void passed_aLargeWholeNumberGoesOutAsItself() {
+    Object[][] cases = {{9007199254740993L, "9007199254740993"}, {-9007199254740993L, "-9007199254740993"},
+        {new BigInteger("18446744073709551615"), "18446744073709551615"}, {1e19, "10000000000000000000"}};
+    for (Object[] each : cases) {
+      List<?> sent = (List<?>) asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0]),
+          "query", fhMap("q", List.of(each[0], 1)), "headers", fhMap("x-a", each[0])), fhMap());
+      assertTrue(sent.get(1).toString().endsWith("x/" + each[1] + "?q=" + each[1] + "&q=1"), sent.toString());
+      assertEquals(each[1], sent.get(2));
+      ProjectNameSDK client = plClient(null);
+      Context ctx = plCtx(client, client.getUtility(), null);
+      ctx.reqmatch = fhMap("sid", each[0]);
+      ctx.point = fhMap("args", fhMap("cookie", List.of(fhMap("name", "sid", "orig", "sid", "kind", "cookie"))));
+      Map<String, Object> headers = client.getUtility().prepareHeaders.apply(ctx);
+      assertTrue(headers.containsValue("sid=" + each[1]), headers.toString());
+    }
+  }
+
+  @Test
+  public void passed_aDirectCallRefusesAnArgumentThatHoldsNoNames() {
+    for (Map<String, Object> args : List.of(fhMap("path", "x", "headers", "X-A: 1"),
+        fhMap("path", "x", "query", 5), fhMap("path", "x", "params", List.of("id")))) {
+      assertEquals("request_args_invalid", asked(args, fhMap()));
+    }
+  }
+
+  @Test
+  public void passed_theHeadersAndParamsOptionsTakeTheSameForms() {
+    Assumptions.assumeTrue(Option.OPTION.get("headers").active() && Option.OPTION.get("params").active(),
+        "this SDK settles one of the options itself");
+    Map<String, Object> args = fhMap("path", "x/{id}");
+    List<Object> wanted = (List<Object>) asked(args, fhMap("headers", fhMap("x-a", "one"), "params", fhMap("id", 7)));
+    assertTrue(wanted.get(1).toString().endsWith("x/7") && "one".equals(wanted.get(2)), wanted.toString());
+    assertEquals(wanted, asked(args, fhMap("params", List.of(Map.entry("id", 7)),
+        "headers", HttpHeaders.of(Map.of("x-a", List.of("one")), (name, value) -> true))));
+    assertEquals(wanted, asked(args, fhMap("params", Map.of("id", 7), "headers", new String[][] {{"x-a", "one"}})));
+  }
+
   @Test
   public void resultBody_readsAFilePointsJsonErrorPastAByteOrderMark() {
     ProjectNameSDK client = plClient(null);
@@ -1420,12 +1762,14 @@ public class PipelineTest {
   static final class Driven {
     final ProjectNameSDK client;
     final List<Object> sent = new ArrayList<>();
+    Map<String, Object> asked;
     Context ctx;
     BiConsumer<Context, String> hook = (hooked, name) -> { };
 
     Driven(Object res, boolean clean) {
       Supplier<Map<String, Object>> off = () -> fhMap("active", false);
       BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        this.asked = fetchdef;
         this.sent.add(fetchdef.get("body"));
         return fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
             "json", (Supplier<Object>) () -> fhMap("items", plRecord()));
@@ -1679,6 +2023,23 @@ public class PipelineTest {
       assertTrue(result.ok, String.valueOf(result.err));
       assertEquals(c[0], result.text);
       assertEquals(c[1], result.resdata);
+    }
+  }
+
+  @Test
+  public void eventStream_onlyAJsonFailureOfATransportFallsBackToTheText() {
+    for (Object[] c : new Object[][] {{new IllegalArgumentException("json: unexpected d"), ""},
+        {new UncheckedIOException(new IOException("reset")), "response_body_read"},
+        {new SdkError("caller_refused", "refused", null), "caller_refused"}}) {
+      Supplier<Object> json = () -> {
+        throw (RuntimeException) c[0];
+      };
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> fhMap("status", 200,
+          "headers", fhMap("content-type", EVENTS), "body", STREAM, "json", json);
+      Result result = answered("create", fhMap("system", fhMap("fetch", fetch)),
+          reply(500, "text/html", "")).result;
+      assertEquals(c[1], fhErrCode(result.err));
+      assertEquals("".equals(c[1]) ? fhMap("$body", STREAM) : null, result.resdata);
     }
   }
 

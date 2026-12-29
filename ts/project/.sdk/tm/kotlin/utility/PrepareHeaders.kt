@@ -10,7 +10,7 @@ fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
   val own = (if (headers == null) null else Helpers.toMapAny(Struct.clone(headers))) ?: linkedMapOf()
 
   // A call's own headers replace the client's of the same name, whatever its case.
-  val call = ctx.ctrl.headers
+  val call = headerMap(ctx.ctrl.headers)
   if (call != null) {
     registerSensitive(cleanConfig(ctx), linkedMapOf<String, Any?>("headers" to call))
     for ((name, value) in call) {
@@ -24,7 +24,7 @@ fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
   // A header argument replaces a default of the same name, whatever its case.
   for (arg in carriedArgs(ctx, "header")) {
     dropHeaders(out, listOf(arg.wire))
-    out[arg.wire.lowercase()] = Struct.stringify(arg.v)
+    out[arg.wire.lowercase()] = headerText(arg.wire, arg.v)
   }
 
   // A cookie argument travels in the cookie header, form serialized and
@@ -44,7 +44,7 @@ fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
 
 // An argument that the entity's match holds gives way to the call's own headers.
 private fun carriedArgs(ctx: Context, kind: String): List<CallArg> {
-  val headers = ctx.ctrl.headers.orEmpty()
+  val headers = headerMap(ctx.ctrl.headers).orEmpty()
   val own = headers.keys.map { placed("header", it) } +
     sentCookies(headers, listOf()).map { placed("cookie", parted(it).first) }
   return callArgs(ctx, kind).filter { it.v != null && !(it.held && placed(kind, it.wire) in own) }
@@ -53,7 +53,7 @@ private fun carriedArgs(ctx: Context, kind: String): List<CallArg> {
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 private fun cookiePair(wire: String, v: Any?): String {
-  val esc = { x: Any? -> Struct.escurl(Struct.stringify(x)) }
+  val esc = { x: Any? -> Struct.escurl(wireText(x)) }
   val pairs = when (v) {
     is List<*> -> v.map { wire + "=" + esc(it) }
     is Map<*, *> -> Struct.keysof(v).map { Struct.escurl(it) + "=" + esc(Struct.getprop(v, it)) }
@@ -93,7 +93,7 @@ internal fun dropHeaders(headers: MutableMap<String, Any?>, names: Collection<St
 internal fun directCtrl(fetchargs: Map<String, Any?>): MutableMap<String, Any?> {
   val ctrl = LinkedHashMap(Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl")).orEmpty())
   val own = Helpers.toMapAny(Struct.getprop(fetchargs, "headers")) ?: return ctrl
-  val headers = LinkedHashMap(Helpers.toMapAny(ctrl["headers"]).orEmpty())
+  val headers = LinkedHashMap(headerMap(ctrl["headers"]).orEmpty())
   dropHeaders(headers, own.keys)
   headers.putAll(own)
   ctrl["headers"] = headers
@@ -130,7 +130,7 @@ private fun namesIn(headers: Map<String, Any?>, query: Map<String, Any?>, path: 
 // it, so a call may pass a placeholder there.
 internal fun ownNames(ctx: Context): List<String> {
   val direct = ctx.out["direct"] as? Map<*, *>
-  val given = namesIn(ctx.ctrl.headers.orEmpty(), Helpers.toMapAny(direct?.get("query")).orEmpty(),
+  val given = namesIn(headerMap(ctx.ctrl.headers).orEmpty(), Helpers.toMapAny(direct?.get("query")).orEmpty(),
     direct?.get("path") ?: Struct.getprop(ctx.point, "orig", null))
   return given + listOf("header", "cookie").flatMap { where ->
     carriedArgs(ctx, where).flatMap {
@@ -175,7 +175,7 @@ internal fun dropCaller(ctx: Context?, headers: MutableMap<String, Any?>, own: L
 }
 
 private fun registerNamed(ctx: Context, names: List<String>, name: String, vararg values: Any?) {
-  if (name in names) for (value in values.filterNotNull()) ctx.utility!!.cleanAdd(ctx, Struct.stringify(value))
+  if (name in names) for (value in values.filterNotNull()) ctx.utility!!.cleanAdd(ctx, wireText(value))
 }
 
 // A value the caller sends under a scheme's name is a credential: a redirect to

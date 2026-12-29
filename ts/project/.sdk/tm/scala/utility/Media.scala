@@ -102,12 +102,13 @@ object Media {
   def isJsonRequest(point: Object): Boolean =
     "json" == Struct.getprop(Struct.getprop(point, "body"), "kind")
 
-  // Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
-  // on a point that declares a JSON body.
+  // Bytes, a stream and a text go as given, but a text on a point that declares
+  // a JSON body is JSON, as every other value is. Where it declares none, a body
+  // JSON has no form for is the transport's to send, but not a file source.
   def requestBody(point: Object, body: Object): Object = body match {
     case _: Array[Byte] | _: java.io.InputStream => body
-    case _ if Struct.isnode(body) || isJsonRequest(point) => Struct.jsonify(body, java.util.Map.of("indent", 0))
-    case _ => body
+    case text: CharSequence if !isJsonRequest(point) => text.toString
+    case _ => Plain.jsonBody(body, isJsonRequest(point))
   }
 
   private def hasHeader(headers: JMap[String, Object], name: String): Boolean =
