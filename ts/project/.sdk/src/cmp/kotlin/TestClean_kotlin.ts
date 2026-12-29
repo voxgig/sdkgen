@@ -988,11 +988,13 @@ class CleanTest {
     }
 
     // A number is registered as the text the refusal quotes it in.
-    val numbered = if (keys.isEmpty()) null else try {
-      ${SDK}(RunnerSupport.atPath(offline(RunnerSupport.credential(918273645))))
-      null
-    } catch (e: RuntimeException) {
-      e.message
+    val numbered = (if (keys.isEmpty()) listOf() else listOf<Any>(918273645, 0.00005)).map { number ->
+      try {
+        ${SDK}(RunnerSupport.atPath(offline(RunnerSupport.credential(number))))
+        ""
+      } catch (e: RuntimeException) {
+        e.message ?: ""
+      }
     }
 
     for (unexpected in listOf(false, true)) {
@@ -1056,9 +1058,9 @@ class CleanTest {
     assertEquals(0, leaked.size, "credential leaked through: " +
       leaked.joinToString("; ") { it.first + " [" + it.second.joinToString(", ") + "]" })
 
-    if (keys.isNotEmpty()) {
-      assertTrue(null != numbered && numbered.contains(mask) && !numbered.contains("918273645"),
-        "a numeric credential: " + numbered)
+    for (text in numbered) {
+      assertTrue(text.contains(mask) && !text.contains(Regex("(?i)918273645|5.0e-5|0.00005")),
+        "a numeric credential: " + text)
     }
     assertEquals(linkedMapOf<String, Any?>(mask to 1, mask + "#1" to 2, "plain" to 3), named)
 

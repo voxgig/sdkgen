@@ -1098,6 +1098,16 @@ class PipelineTest < Minitest::Test
     end
   end
 
+  def test_passed_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts
+    support = ProjectNameUtilities::CleanSupport
+    ctx = make_ctx
+    ctx.cleancfg = support.make_config({ "keys" => ["apikey"] })
+    support.add_sensitive(ctx, { "apikey" => 0.00005 })
+    [0.00005.to_s, ProjectNameStruct.stringify(0.00005), "0.00005"].each do |text|
+      assert_equal "q=[redacted]", support.clean(ctx, "q=#{text}"), text
+    end
+  end
+
   # What a hook left is still in the types it chose.
   def test_passed_the_sdks_own_transport_writes_a_header_as_text_and_a_body_in_pieces_whole
     arrived = nil

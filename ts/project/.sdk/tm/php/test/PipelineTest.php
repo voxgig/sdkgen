@@ -1580,6 +1580,16 @@ class PipelineTest extends TestCase
         }
     }
 
+    public function test_passed_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts(): void
+    {
+        $ctx = self::ctx();
+        $ctx->cleancfg = ProjectNameClean::config(['keys' => ['apikey']]);
+        ProjectNameClean::add_sensitive($ctx, ['apikey' => 0.00005]);
+        foreach ([(string)0.00005, \Voxgig\Struct\Struct::stringify(0.00005), '0.00005'] as $text) {
+            $this->assertSame('q=[redacted]', ProjectNameClean::call($ctx, "q={$text}"));
+        }
+    }
+
     public function test_passed_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(): void
     {
         $asked = fn (mixed $id): mixed => self::asked(['path' => 'x/{id}', 'params' => ['id' => $id]]);

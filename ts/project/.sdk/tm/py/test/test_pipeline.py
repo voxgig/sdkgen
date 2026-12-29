@@ -49,6 +49,7 @@ from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.clean import clean_add_sensitive
 from projectname_sdk.utility.codec import CODEC
 from projectname_sdk.utility.fetcher import _request_data, _request_headers
 from projectname_sdk.utility.media import request_body
@@ -1143,6 +1144,13 @@ class TestWhatACallPasses:
             ctx.point = {"args": {"cookie": [{"name": "sid", "orig": "sid", "kind": "cookie"}]}}
             assert client._utility.prepare_headers(ctx).get("cookie") == "sid=" + sent
             assert item_text(given) == text, "a form"
+
+    def test_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts(self):
+        client = _client()
+        ctx = _ctx(client)
+        clean_add_sensitive(ctx, {"apikey": 0.00005})
+        for text in (str(0.00005), vs.stringify(0.00005), "0.00005"):
+            assert client._utility.clean(ctx, "q=" + text) == "q=[redacted]", text
 
     def test_a_transport_writes_a_header_a_hook_set_as_its_text(self):
         sent = _request_headers({"headers": {"x-a": ["a", 1], "x-b": True, "x-c": None, "x-d": b"d"}})

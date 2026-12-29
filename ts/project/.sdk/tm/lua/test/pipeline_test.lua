@@ -29,7 +29,8 @@ local Response = require("core.response")
 local Operation = require("core.operation")
 local BaseFeature = require("feature.base_feature")
 local ProjectNameError = require("core.error")
-local base64 = require("utility.clean").base64
+local cleanmod = require("utility.clean")
+local base64 = cleanmod.base64
 
 local CONFIG = require("config_shared")()
 local ascii = require("utility.ascii")
@@ -1928,6 +1929,14 @@ describe("pipeline", function()
       ctx.utility.clean_add = function(_, text) held[#held + 1] = text end
       helpers.register_caller(ctx, {})
       assert.are.same({ "0.00005" }, held)
+    end)
+
+    it("a number that is a credential is a secret in each of its texts", function()
+      local ctx = { cleancfg = cleanmod.make_clean_config({ keys = { "apikey" } }) }
+      cleanmod.clean_add_sensitive(ctx, { apikey = 0.00005 })
+      for _, text in ipairs({ vs.stringify(0.00005), "0.00005" }) do
+        assert.are.equal("q=[redacted]", cleanmod.clean(ctx, "q=" .. text))
+      end
     end)
 
     it("a list or a map in a path goes out in the simple style, and an empty one fills nothing", function()
