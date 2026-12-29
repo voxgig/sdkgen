@@ -7605,6 +7605,11 @@ parameter fails with the code `url_param_missing`.
 A header that a call gives as a number or a boolean now goes out in every target.
 Many of them dropped it.
 
+In a query, a null inside a list or a map now goes out as an empty value in every
+target: the items `a`, null, and `b` under the name `q` go out as `q=a&q=&q=b`.
+Python sent the text `None` in its place, and most other targets sent `null`. To
+send nothing for such an item, leave it out of the list.
+
 ### Expect a large id to keep its digits in Java, Kotlin, Scala, and Go
 
 An id larger than 9,007,199,254,740,992 lost its last digits in a path, a query,
