@@ -689,7 +689,7 @@ tm/elixir/test/feature_test.exs 9d964a38017b
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 9aa0529e2fb8
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/pipeline_test.exs ca786315e2e8
+tm/elixir/test/pipeline_test.exs a0bab6464d74
 tm/elixir/test/primary_utility_test.exs 326fe55a36a2
 tm/elixir/test/shared_config_test.exs a5bf221da840
 tm/elixir/test/stream_test.exs 8fc821e59b95
