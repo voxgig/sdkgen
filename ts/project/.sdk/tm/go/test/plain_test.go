@@ -3,6 +3,7 @@ package sdktest
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"math/big"
@@ -430,7 +431,11 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 	client := newClient(atPath(map[string]any{"base": "http://h", "auth": off,
 		"feature": map[string]any{"retry": off, "cache": off, "validate": off},
 		"system": map[string]any{"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
-			sent = fmt.Sprint(url, " ", fetchdef["body"])
+			body := fetchdef["body"]
+			if stream, ok := body.(io.Reader); ok {
+				body, _ = io.ReadAll(stream)
+			}
+			sent = fmt.Sprintf("%s %v %s", url, fetchdef["headers"], body)
 			return map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
 				"json": func() any { return map[string]any{} }}, nil
 		}}}))
