@@ -29,8 +29,9 @@ $REGISTRY{prepare_headers} = sub {
   $out = {} unless Voxgig::Struct::ismap($out);
 
   # A call's own headers replace the client's of the same name, whatever its case.
-  my $call = ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef;
-  if (Voxgig::Struct::ismap($call)) {
+  my $call = header_map(ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef);
+  if (defined $call) {
+    $ctx->{ctrl}{headers} = $call;
     ProjectNameCleanSupport::add_sensitive($ctx, { 'headers' => $call });
     for my $name (sort keys %$call) {
       drop_headers($out, $name);

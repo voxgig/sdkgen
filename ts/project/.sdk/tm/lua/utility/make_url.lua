@@ -86,6 +86,9 @@ local function make_url_util(ctx)
       "Expected context result property to be defined.")
   end
 
+  -- A hook may have set these.
+  spec.params, spec.query = plainmod.plain(spec.params), plainmod.plain(spec.query)
+
   -- join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
   local path = type(spec.path) == "string" and spec.path or ""
   local route = helpers.part_url(path)

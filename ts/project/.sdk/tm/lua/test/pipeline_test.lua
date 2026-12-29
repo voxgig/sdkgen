@@ -1330,8 +1330,9 @@ describe("pipeline", function()
         base = "http://h",
         auth = { active = false },
         feature = { retry = { active = false }, cache = { active = false } },
-        system = { fetch = function(_, fetchdef)
+        system = { fetch = function(url, fetchdef)
           table.insert(out.sent, fetchdef.body or "")
+          out.asked = { url = url, fetchdef = fetchdef }
           return { status = 200, statusText = "OK", headers = {}, body = TEXT,
             json = function() return json.decode(TEXT) end }, nil
         end },
@@ -1443,6 +1444,41 @@ describe("pipeline", function()
             assert.are.same({ 0, "request_body_encode" }, { #run.sent, err.code })
             assert.is_truthy(string.find(err.msg, 'the value of "near.0" has no JSON form (a circular reference)', 1, true))
           end
+        end
+      end)
+    end
+
+    for _, case in ipairs({
+      { "record", "create", "PreSpec", function(ctx, val) ctx.reqdata = val end, '{"v":"a b","w":[1,true]}' },
+      { "match", "load", "PreSpec", function(ctx, val) ctx.reqmatch = val end, "?v=a%20b&w=1&w=true" },
+      { "query", "load", "PreRequest", function(ctx, val) ctx.spec.query = val end, "?v=a%20b&w=1&w=true" },
+      { "path parameters", "load", "PreRequest", function(ctx, val)
+        ctx.spec.params, ctx.spec.path = val, ctx.spec.path .. "/{v}/{w}"
+      end, "/a%20b/1,true" },
+      { "headers", "load", "PreSpec", function(ctx, val) ctx.ctrl.headers = val end, " a b 1,true" },
+    }) do
+      local place, op, stage, put, sent = table.unpack(case)
+      it("what a hook sets as the " .. place .. " is read as what a call passes", function()
+        local run = driven(ONE_PATH)
+        local ent = an_entity(run.client, op)
+        if ent == nil then return pending("this SDK has no entity with a " .. op) end
+        local held = { v = setmetatable({}, { __tojson = function() return '"a b"' end }), w = { 1, true } }
+        run.hooks[stage] = function(ctx) put(ctx, held) end
+        local _, err = ent[op](ent, {})
+        assert.is_nil(err)
+        local def = run.asked.fetchdef
+        local went = table.concat({ run.asked.url, def.body or "", def.headers.v or "", def.headers.w or "" }, " ")
+        assert.is_truthy(string.find(went, sent, 1, true), went)
+
+        held = { v = linked(), w = 1 }
+        local began = os.clock()
+        _, err = ent[op](ent, {}, { explain = { on = true } })
+        assert.is_true(os.clock() - began < 5)
+        if op == "create" then
+          assert.are.equal("request_body_encode", err.code)
+          assert.is_truthy(string.find(err.msg, '"v.near.0" has no JSON form (a circular reference)', 1, true))
+        else
+          assert.is_nil(err)
         end
       end)
     end

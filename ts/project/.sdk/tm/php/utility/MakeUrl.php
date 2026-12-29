@@ -24,6 +24,10 @@ class ProjectNameMakeUrl
             return ['', $ctx->make_error('url_no_result', 'Expected context result property to be defined.')];
         }
 
+        // A hook may have set these.
+        $spec->params = ProjectNamePlain::plain($spec->params);
+        $spec->query = ProjectNamePlain::plain($spec->query ?? []);
+
         // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
         $path = is_string($spec->path) ? $spec->path : '';
         [$route] = self::partUrl($path);
@@ -83,7 +87,7 @@ class ProjectNameMakeUrl
         [, $own, $fragment] = self::partUrl($tail);
         $url .= $own;
         $qsep = '' === $own ? '?' : (in_array($own[-1], ['?', '&'], true) ? '' : '&');
-        foreach (\Voxgig\Struct\Struct::items($spec->query ?? null) as [$key, $val]) {
+        foreach (\Voxgig\Struct\Struct::items($spec->query) as [$key, $val]) {
             if (null !== $val) {
                 foreach (self::query_pairs($ctx, (string)$key, $val) as $pair) {
                     $url .= $qsep . $pair;

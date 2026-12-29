@@ -11,6 +11,10 @@ module ProjectNameUtilities
     return "", ctx.make_error("url_no_spec", "Expected context spec property to be defined.") unless spec
     return "", ctx.make_error("url_no_result", "Expected context result property to be defined.") unless result
 
+    # A hook may have set these.
+    spec.params = ProjectNameUtilities.plain(spec.params)
+    spec.query = ProjectNameUtilities.plain(spec.query) if spec.respond_to?(:query=)
+
     # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
     path = spec.path.is_a?(String) ? spec.path : ""
     route = PartUrl.call(path)[0]

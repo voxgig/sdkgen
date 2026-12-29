@@ -26,6 +26,10 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
         return "", ctx.make_error("url_no_result",
             "Expected context result property to be defined.")
 
+    # A hook may have set these.
+    spec.params = plain(spec.params)
+    spec.query = plain(getattr(spec, "query", None))
+
     # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
     path = spec.path if isinstance(spec.path, str) else ""
     route = part_url(path)[0]
@@ -79,7 +83,7 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
     _, own, fragment = part_url(tail)
     url += own
     qsep = "?" if "" == own else "" if own[-1] in "?&" else "&"
-    query_items = vs.items(getattr(spec, "query", None))
+    query_items = vs.items(spec.query)
     if query_items is not None:
         for item in query_items:
             key = item[0]

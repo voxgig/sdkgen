@@ -865,6 +865,34 @@ class TestWhatACallPasses:
             assert 'the value of "near.0" has no JSON form (a circular reference)' in str(raised.value)
         assert len(sdk.sent) == sent and monotonic() - began < 5
 
+    @pytest.mark.parametrize("op, stage, place, sent", [
+        ("create", "PreSpec", ["reqdata"], '{"v":"2026-01-02T03:04:00+00:00","w":[1,2]}'),
+        ("load", "PreSpec", ["reqmatch"], "?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2"),
+        ("load", "PreRequest", ["spec", "query"], "?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2"),
+        ("load", "PreRequest", ["spec", "params"], "/2026-01-02T03%3A04%3A00%2B00%3A00/1,2"),
+        ("load", "PreSpec", ["ctrl", "headers"], " 2026-01-02T03:04:00+00:00 1,2")])
+    def test_what_a_hook_sets_is_read_as_what_a_call_passes(self, monkeypatch, op, stage, place, sent):
+        sdk, held = _Driven(monkeypatch, _PATHS), []
+
+        def hook(ctx):
+            setattr(getattr(ctx, place[0]) if 1 < len(place) else ctx, place[-1], held[-1])
+            if "params" == place[-1]:
+                ctx.spec.path += "/{v}/{w}"
+        sdk.hooks[stage] = hook
+        held.append({"v": datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc), "w": (1, 2)})
+        sdk.run(op, {})
+        url, fetchdef = sdk.asked
+        assert sent in f"{url} {fetchdef.get('body')} {fetchdef['headers'].get('v')} {fetchdef['headers'].get('w')}"
+
+        held.append({"v": self._linked(), "w": 1})
+        began = monotonic()
+        if "create" == op:
+            with pytest.raises(ProjectNameError, match='"v.near.0" has no JSON form [(]a circular reference[)]'):
+                sdk.run(op, {}, {"explain": {"on": True}})
+        else:
+            sdk.run(op, {}, {"explain": {"on": True}})
+        assert monotonic() - began < 5
+
     def test_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transports_refuse_it(self):
         options = {"base": "http://127.0.0.1:1", "auth": {"active": False}}
         for body in (object(), print, Fraction(1, 2)):
@@ -1909,7 +1937,7 @@ _SINGLE = {"load": "GET", "create": "POST", "update": "PUT", "patch": "PATCH", "
 # hooks are the test's alone, so that no feature of the project takes a part.
 class _Driven:
     def __init__(self, monkeypatch, transform, options=None):
-        self.sent, self.hooks, self.transforms, self.ctx = [], {}, 0, None
+        self.sent, self.asked, self.hooks, self.transforms, self.ctx = [], None, {}, 0, None
         self._transform = transform
         feature = {"retry": {"active": False}, "cache": {"active": False}}
         given = {"base": "http://h", "auth": {"active": False}, "system": {"fetch": self._fetch}, **(options or {})}
@@ -1922,8 +1950,9 @@ class _Driven:
             return shape(*args)
         monkeypatch.setattr(vs, "transform", counted)
 
-    def _fetch(self, _url, fetchdef):
+    def _fetch(self, url, fetchdef):
         self.sent.append(fetchdef.get("body"))
+        self.asked = url, fetchdef
         return {"status": 200, "statusText": "OK", "headers": {}, "body": _RECORD_TEXT,
                 "json": lambda: json.loads(_RECORD_TEXT)}, None
 

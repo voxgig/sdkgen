@@ -24,8 +24,9 @@ local function prepare_headers_util(ctx)
 
   -- A call's own headers replace the client's of the same name, whatever its
   -- case. A table holds no nil, so a false value removes one.
-  local call = type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil
-  if type(call) == "table" then
+  local call = type(ctx.ctrl) == "table" and plainmod.header_map(ctx.ctrl.headers) or nil
+  if call ~= nil then
+    ctx.ctrl.headers = call
     cleanmod.clean_add_sensitive(ctx, { headers = call })
     for name, val in pairs(call) do
       helpers.drop_headers(out, { helpers.fold(name) })

@@ -28,6 +28,9 @@ $REGISTRY{make_url} = sub {
   return ('', $ctx->make_error('url_no_result',
     'Expected context result property to be defined.')) unless $result;
 
+  # A hook may have set these.
+  $spec->{$_} = plain($spec->{$_}) for qw(params query);
+
   # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
   my $path = defined $spec->{path} && !ref $spec->{path} ? $spec->{path} : '';
   my ($route) = part_url($path);

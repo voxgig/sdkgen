@@ -20,8 +20,9 @@ class ProjectNamePrepareHeaders
     {
         $out = ProjectNamePlain::headerMap(ProjectNameOption::option($ctx, ProjectNameOption::entry('headers'))) ?? [];
         // A call's own headers replace the client's of the same name, whatever its case.
-        $call = $ctx->ctrl->headers ?? null;
-        if (is_array($call)) {
+        $call = ProjectNamePlain::headerMap($ctx->ctrl->headers ?? null);
+        if (null !== $call) {
+            $ctx->ctrl->headers = $call;
             ProjectNameClean::add_sensitive($ctx, ['headers' => $call]);
             foreach ($call as $name => $val) {
                 self::dropHeaders($out, [strtolower((string)$name)]);

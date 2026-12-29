@@ -1332,6 +1332,50 @@ class PipelineTest extends TestCase
         }
     }
 
+    public function test_passed_what_a_hook_sets_is_read_as_what_a_call_passes(): void
+    {
+        $asked = '?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2';
+        foreach ([
+            ['create', 'PreSpec', fn ($ctx, array $val) => $ctx->reqdata = $val, '{"v":"2026-01-02T03:04:00+00:00","w":[1,2]}'],
+            ['load', 'PreSpec', fn ($ctx, array $val) => $ctx->reqmatch = $val, $asked],
+            ['load', 'PreRequest', fn ($ctx, array $val) => $ctx->spec->query = $val, $asked],
+            ['load', 'PreRequest', function ($ctx, array $val): void {
+                $ctx->spec->params = $val;
+                $ctx->spec->path .= '/{v}/{w}';
+            }, '/2026-01-02T03%3A04%3A00%2B00%3A00/1,2'],
+            ['load', 'PreSpec', fn ($ctx, array $val) => $ctx->ctrl->headers = $val, ' 2026-01-02T03:04:00+00:00 1,2'],
+        ] as [$op, $stage, $put, $sent]) {
+            $sdk = self::driven(self::ONE_PATH);
+            $ent = $this->an_entity($sdk->client, $op);
+            $held = ['v' => new \DateTimeImmutable('2026-01-02T03:04Z'), 'w' => new \ArrayObject([1, 2])];
+            $sdk->hooks[$stage] = function ($ctx) use ($put, &$held): void {
+                $put($ctx, $held);
+            };
+            $ent->$op([]);
+            [$url, $init] = $sdk->asked;
+            $this->assertStringContainsString($sent, implode(' ', [
+                $url, $init['body'] ?? '', $init['headers']['v'] ?? '', $init['headers']['w'] ?? '',
+            ]));
+
+            foreach (['v.near.0' => self::linked(), 'v.near.0.near.0' => self::linkedArrays()] as $place => $linked) {
+                $held = ['v' => $linked, 'w' => 1];
+                $said = null;
+                $began = microtime(true);
+                try {
+                    $ent->$op([], ['explain' => ['on' => true]]);
+                } catch (ProjectNameError $e) {
+                    $said = [self::code($e), $e->getMessage()];
+                }
+                $this->assertLessThan(5, microtime(true) - $began);
+                if ('create' === $op) {
+                    $this->assertUnsendable("of \"{$place}\" has no JSON form (a circular reference)", $said);
+                } else {
+                    $this->assertNull($said);
+                }
+            }
+        }
+    }
+
     public function test_passed_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transport_refuses_it(): void
     {
         foreach ([self::hidden(), fn (): int => 1, new \SplFileInfo('/a')] as $body) {
@@ -2293,11 +2337,13 @@ class PipelineTest extends TestCase
     // hooks are the test's alone, so that no feature of the project takes a part.
     private static function driven(array $transform, array $options = [], string $path = 'a'): object
     {
-        $sdk = (object)['sent' => [], 'hooks' => [], 'ctx' => null, 'body' => json_decode(self::RECORD_TEXT, true)];
+        $sdk = (object)['sent' => [], 'asked' => null, 'hooks' => [], 'ctx' => null,
+            'body' => json_decode(self::RECORD_TEXT, true)];
         $options['feature'] = ($options['feature'] ?? []) +
             ['retry' => ['active' => false], 'cache' => ['active' => false]];
-        $answer = function (string $_url, array $init) use ($sdk): array {
+        $answer = function (string $url, array $init) use ($sdk): array {
             $sdk->sent[] = $init['body'] ?? null;
+            $sdk->asked = [$url, $init];
             return [['status' => 200, 'statusText' => 'OK', 'headers' => [], 'body' => self::RECORD_TEXT,
                 'json' => fn () => $sdk->body], null];
         };

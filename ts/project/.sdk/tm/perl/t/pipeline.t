@@ -1670,6 +1670,7 @@ sub driven {
   my $sdk = { 'sent' => [], 'hooks' => {} };
   my $answer = sub {
     push @{ $sdk->{sent} }, $_[1]{body};
+    $sdk->{asked} = [@_];
     return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'body' => $RECORD_TEXT,
       'json' => sub { Voxgig::Struct::parse_json($RECORD_TEXT) } }, undef);
   };
@@ -1772,6 +1773,37 @@ for my $op (sort keys %SINGLE) {
         "a call passes: $label");
       cmp_ok(time - $start, '<', 5, "a call passes: $label, comes back at once");
     }
+  }
+}
+
+for my $case (
+  ['create', 'PreSpec', sub { $_[0]{reqdata} = $_[1] }, '{"v":"2026-01-02T03:04:05Z","w":[1,true]}'],
+  ['load', 'PreSpec', sub { $_[0]{reqmatch} = $_[1] }, '?v=2026-01-02T03%3A04%3A05Z&w=1&w=true'],
+  ['load', 'PreRequest', sub { $_[0]{spec}{query} = $_[1] }, '?v=2026-01-02T03%3A04%3A05Z&w=1&w=true'],
+  ['load', 'PreRequest', sub { $_[0]{spec}{params} = $_[1]; $_[0]{spec}{path} .= '/{v}/{w}' },
+    '/2026-01-02T03%3A04%3A05Z/1,true'],
+  ['load', 'PreSpec', sub { $_[0]{ctrl}{headers} = $_[1] }, 'headers: 2026-01-02T03:04:05Z 1,true'],
+) {
+  SKIP: {
+    my ($op, $stage, $put, $sent) = @$case;
+    my $sdk = driven(\%ONE_PATH);
+    my $ent = an_entity($sdk->{client}, $op);
+    skip "this SDK has no entity with a $op", 3 unless defined $ent;
+    my $held = { 'v' => scalar Time::Piece::gmtime(1767323045), 'w' => [1, JSON::PP::true()] };
+    $sdk->{hooks}{$stage} = sub { $put->($_[0], $held) };
+    $ent->$op({});
+    my ($url, $def) = @{ $sdk->{asked} };
+    my $went = join ' ', $url, $def->{body} // '', 'headers:', map { $_ // '' } @{ $def->{headers} }{qw(v w)};
+    ok(0 <= index($went, $sent), "a call passes: what a hook sets for a $op at $stage is read as what a call passes")
+      or diag($went);
+
+    $held = { 'v' => linked(), 'w' => 1 };
+    my $start = time;
+    my $said = eval { $ent->$op({}, { 'explain' => { 'on' => 1 } }); 1 } ? 'sent' : coded($@);
+    my $refused = qr/\Arequest_body_encode: .*"v\.near\.0" has no JSON form \(a circular reference\)/;
+    like($said, 'create' eq $op ? $refused : qr/\Asent\z/,
+      "a call passes: values that hold each other, which a hook sets for a $op at $stage");
+    cmp_ok(time - $start, '<', 5, "a call passes: they come back at once");
   }
 }
 

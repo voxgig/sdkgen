@@ -847,6 +847,35 @@ class PipelineTest < Minitest::Test
     end
   end
 
+  [["create", "PreSpec", ["reqdata"], '{"v":"2026-01-02T03:04:00Z","w":[1,2]}'],
+   ["load", "PreSpec", ["reqmatch"], "?v=2026-01-02T03%3A04%3A00Z&w=1&w=2"],
+   ["load", "PreRequest", %w[spec query], "?v=2026-01-02T03%3A04%3A00Z&w=1&w=2"],
+   ["load", "PreRequest", %w[spec params], "/2026-01-02T03%3A04%3A00Z/1,2"],
+   ["load", "PreSpec", %w[ctrl headers], " 2026-01-02T03:04:00Z 1,2"]].each do |op, stage, place, sent|
+    define_method("test_passed_what_a_hook_sets_as_#{place.join("_")}_is_read_as_what_a_call_passes") do
+      sdk = Driven.new(ONE_PATH)
+      ent = an_entity(sdk.client, op)
+      held = { "v" => Time.utc(2026, 1, 2, 3, 4), "w" => Set[1, 2] }
+      sdk.hooks[stage] = lambda do |ctx|
+        place[0...-1].reduce(ctx, :public_send).public_send("#{place[-1]}=", held)
+        ctx.spec.path += "/{v}/{w}" if "params" == place[-1]
+      end
+      ent.public_send(op, {})
+      url, fetchdef = sdk.asked
+      assert_includes [url, fetchdef["body"], *fetchdef["headers"].values_at("v", "w")].join(" "), sent
+
+      said = of_linked do |maps|
+        held = { "v" => maps, "w" => 1 }
+        ent.public_send(op, {}, { "explain" => { "on" => true } })
+        nil
+      rescue ProjectNameError => e
+        [e.code, e.message]
+      end
+      next assert_nil(said) unless "create" == op
+      assert_unsendable 'of "v.near.0" has no JSON form (a circular reference)', said
+    end
+  end
+
   def test_passed_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transport_refuses_it
     [Object.new, -> {}, 1r / 2].each do |body|
       assert_same body, passed_record({ "$body": body }, "raw")
@@ -1658,14 +1687,14 @@ class PipelineTest < Minitest::Test
   # A client whose every operation takes the test's transform and answer. Its
   # hooks are the test's alone, so that no feature of the project takes a part.
   class Driven
-    attr_reader :client, :sent, :hooks, :ctx
+    attr_reader :client, :sent, :asked, :hooks, :ctx
 
     def initialize(transform, options = {})
       @sent = []
       @hooks = {}
       off = { "retry" => { "active" => false }, "cache" => { "active" => false } }
       given = { "base" => "http://h", "auth" => { "active" => false },
-                "system" => { "fetch" => ->(_url, fetchdef) { answer(fetchdef) } } }.merge(options).compact
+                "system" => { "fetch" => ->(url, fetchdef) { answer(url, fetchdef) } } }.merge(options).compact
       given["feature"] = off.merge(options["feature"] || {})
       @client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(given))
       @client.get_root_ctx.utility.feature_hook = lambda do |ctx, name|
@@ -1678,8 +1707,9 @@ class PipelineTest < Minitest::Test
       end
     end
 
-    def answer(fetchdef)
+    def answer(url, fetchdef)
       @sent << fetchdef["body"]
+      @asked = [url, fetchdef]
       [{ "status" => 200, "statusText" => "OK", "headers" => {}, "body" => RECORD_TEXT.dup,
          "json" => -> { JSON.parse(RECORD_TEXT) } }, nil]
     end
