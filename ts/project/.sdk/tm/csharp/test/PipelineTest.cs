@@ -2185,7 +2185,7 @@ public class PipelineTest
     }
 
     // The body a request goes out with, or the error's code and message.
-    private static object? SentBody(object? body, object? point = null)
+    private static object? SentBody(object? body, Dictionary<string, object?>? point = null)
     {
         var (client, utility) = PlClient(null);
         var ctx = PlCtx(client, utility, null);

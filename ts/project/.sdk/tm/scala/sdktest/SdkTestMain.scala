@@ -3008,7 +3008,7 @@ object SdkTestMain {
   }
 
   // The body a request goes out with, or the error's code and message.
-  private def passedBody(body: Any, point: Object = null): Object = {
+  private def passedBody(body: Any, point: JMap[String, Object] = null): Object = {
     val client = ProjectNameSDK.testSDK()
     val utility = client.getUtility()
     val ctx = utility.makeContext(om("opname" -> "create"), client.getRootCtx())
