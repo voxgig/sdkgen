@@ -1,5 +1,6 @@
 package SCALAPACKAGE.feature
 
+import java.security.SecureRandom
 import java.util.{ArrayList, List => JList, Map => JMap}
 import java.util.function.{IntConsumer, LongSupplier}
 import SCALAPACKAGE.core.Context
@@ -142,6 +143,16 @@ object FeatureOptions {
         case _ => ""
       }
     case _ => ""
+  }
+
+  private val RANDOM = new SecureRandom()
+
+  // The system's random source as lowercase hex digits, never all zeros. The
+  // ordinary generators repeat in processes restored from one snapshot.
+  def frandomHex(bytes: Int): String = {
+    val buf = new Array[Byte](bytes)
+    while ({ RANDOM.nextBytes(buf); buf.forall(_ == 0) }) ()
+    buf.map(b => "%02x".format(b & 0xff)).mkString
   }
 
   def fparseInt(s: String, dflt: Int): Int = {

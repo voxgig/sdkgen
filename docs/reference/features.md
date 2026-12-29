@@ -1369,7 +1369,7 @@ operation name is in `ops`.
 | `header` | `'Idempotency-Key'` | Header name. |
 | `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` | Methods treated as mutating. An empty list names none. |
 | `ops` | `['create', 'update', 'remove']` | Operation names treated as mutating. An empty list names none. |
-| `keygen()` | random 24-char | Injectable key generation. |
+| `keygen()` | 24 random hex digits | Injectable key generation. |
 
 ```ts
 feature: { idempotency: { active: true }, retry: { active: true } }
@@ -1378,6 +1378,14 @@ feature: { idempotency: { active: true }, retry: { active: true } }
 **Notes.** Turn this on whenever `retry` is on and the API supports it.
 Retrying a `POST` without an idempotency key is how one order becomes
 three.
+
+A server answers a second request under a known key with the first one's
+answer, and does nothing else, so a key that goes out twice loses a write
+without an error. The default takes each key from the system's random source,
+which no program seeds and no process inherits. In `ts` and `js` that is
+`crypto.getRandomValues`, with `Math.random` only where the platform has none.
+A `keygen` of your own has to return a new key for each call too, in every run
+and in every process.
 
 ## `paging`
 
@@ -1903,7 +1911,7 @@ individual call.
 | `version` | `'0.0.1'` | Version in the `User-Agent`. |
 | `session` | generated | Fixed session id, e.g. for tests. |
 | `headers` | `{ agent: 'User-Agent', client: 'X-Client-Id', request: 'X-Request-Id' }` | Header names. |
-| `idgen(kind)` | random | Injectable id generation. |
+| `idgen(kind)` | random | Injectable id generation; `kind` is `session` or `request`. |
 
 ```ts
 feature: { clienttrack: { active: true, name: 'acme-portal', version: '2.4.0' } }

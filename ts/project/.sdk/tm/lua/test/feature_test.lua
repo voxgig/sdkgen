@@ -1545,15 +1545,47 @@ describe("feature", function()
       assert.are.equal("caller-1", rec.calls[1].fetchdef.headers["X-Idem"])
     end)
 
-    it("default key generation yields a hex key", function()
-      local rec = recording_server()
-      local h = make_client({ features = {
-        { name = "idempotency" },
-      }, server = rec.server })
-      h.op({ op = "create", path = "/w" })
-      local key = rec.calls[1].fetchdef.headers["Idempotency-Key"]
-      assert.is_truthy(string.match(key, "^[0-9a-f]+$"))
-    end)
+    -- Two clients that start from one seed.
+    local function assert_apart()
+      local seen = {}
+      for _ = 1, 2 do
+        math.randomseed(42)
+        local rec = recording_server()
+        local h = make_client({ features = {
+          { name = "idempotency" },
+          { name = "clienttrack" },
+        }, server = rec.server })
+        h.op({ op = "create", path = "/w" })
+        local headers = rec.calls[1].fetchdef.headers
+        for name, form in pairs({
+          ["Idempotency-Key"] = "^" .. ("[0-9a-f]"):rep(24) .. "$",
+          ["X-Client-Id"] = "^s%-" .. ("[0-9a-f]"):rep(18) .. "$",
+          ["X-Request-Id"] = "^r%-" .. ("[0-9a-f]"):rep(18) .. "$",
+        }) do
+          local id = headers[name]
+          assert.is_truthy(string.match(id, form), name .. ": " .. id)
+          assert.is_nil(seen[id], name .. " again: " .. id)
+          seen[id] = true
+        end
+      end
+    end
+
+    if has_feature("clienttrack") then
+      it("keys and client ids do not follow a seed", assert_apart)
+
+      it("keys and client ids differ where the system has no random device", function()
+        local open = io.open
+        io.open = function(path, ...)
+          if path == "/dev/urandom" then
+            return nil, "no such file"
+          end
+          return open(path, ...)
+        end
+        local good, err = pcall(assert_apart)
+        io.open = open
+        assert.is_true(good, tostring(err))
+      end)
+    end
 
     it("injected keygen is used", function()
       local rec = recording_server()

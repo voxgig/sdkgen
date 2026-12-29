@@ -10,6 +10,7 @@
 # clobbered.
 
 require_relative 'base_feature'
+require_relative '../core/helpers'
 
 class ProjectNameClienttrackFeature < ProjectNameBaseFeature
   def initialize
@@ -94,7 +95,6 @@ class ProjectNameClienttrackFeature < ProjectNameBaseFeature
   def _genid(kind)
     idgen = @options["idgen"]
     return idgen.call(kind) if idgen.is_a?(Proc)
-    h = -> { rand(0x10000000).to_s(16) }
-    "#{kind[0]}-#{h.call}#{h.call}#{h.call}"[0, 20]
+    "#{kind[0]}-#{ProjectNameHelpers.random_hex(9)}"
   end
 end

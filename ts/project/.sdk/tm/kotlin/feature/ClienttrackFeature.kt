@@ -1,6 +1,5 @@
 package KOTLINPACKAGE.feature
 
-import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Function
 
 import KOTLINPACKAGE.core.Context
@@ -78,14 +77,6 @@ class ClienttrackFeature : BaseFeature("clienttrack", "0.0.1", true) {
     if (ig is Function<*, *>) {
       return (ig as Function<String, String>).apply(kind)
     }
-    val r = ThreadLocalRandom.current()
-    var id = String.format(
-      "%s-%06x%06x%06x", kind.substring(0, 1),
-      r.nextInt(0x1000000), r.nextInt(0x1000000), r.nextInt(0x1000000),
-    )
-    if (id.length > 20) {
-      id = id.substring(0, 20)
-    }
-    return id
+    return kind.substring(0, 1) + "-" + FeatureOptions.frandomHex(9)
   }
 }

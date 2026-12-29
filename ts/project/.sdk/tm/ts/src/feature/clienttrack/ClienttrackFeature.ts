@@ -3,6 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
+import { randomHex } from '../../utility/RandomUtility'
 
 
 class ClienttrackFeature extends BaseFeature {
@@ -90,8 +91,7 @@ class ClienttrackFeature extends BaseFeature {
     if ('function' === typeof idgen) {
       return idgen(kind)
     }
-    const h = () => (1e7 * Math.random() | 0).toString(16)
-    return (kind.charAt(0) + '-' + h() + h() + h()).slice(0, 20)
+    return kind.charAt(0) + '-' + randomHex(9)
   }
 }
 

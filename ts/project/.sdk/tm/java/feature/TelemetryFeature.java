@@ -1,6 +1,5 @@
 package JAVAPACKAGE.feature;
 
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -156,22 +155,6 @@ public class TelemetryFeature extends BaseFeature {
     if (this.options.get("idgen") instanceof Function) {
       return ((Function<String, String>) this.options.get("idgen")).apply(kind);
     }
-    return randomHex("trace".equals(kind) ? 16 : 8);
-  }
-
-  private static final SecureRandom RANDOM = new SecureRandom();
-
-  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  private static String randomHex(int bytes) {
-    byte[] buf = new byte[bytes];
-    StringBuilder out = new StringBuilder();
-    while (out.length() == 0 || out.chars().allMatch((c) -> c == '0')) {
-      RANDOM.nextBytes(buf);
-      out.setLength(0);
-      for (byte b : buf) {
-        out.append(String.format("%02x", b & 0xff));
-      }
-    }
-    return out.toString();
+    return FeatureOptions.frandomHex("trace".equals(kind) ? 16 : 8);
   }
 }

@@ -1,9 +1,9 @@
 # ProjectName SDK clienttrack feature
 
 from __future__ import annotations
-import random
 import threading
 
+from projectname_sdk.core.helpers import random_hex
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
@@ -100,6 +100,4 @@ class ProjectNameClienttrackFeature(ProjectNameBaseFeature):
         idgen = self.options.get("idgen")
         if callable(idgen):
             return idgen(kind)
-        return (kind[0] + "-" + "%04x%04x%04x%04x" % (
-            random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
-            random.randint(0, 0xFFFF), random.randint(0, 0xFFFF)))[:20]
+        return kind[0] + "-" + random_hex(9)

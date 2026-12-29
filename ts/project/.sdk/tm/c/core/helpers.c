@@ -3,6 +3,11 @@
 // that answers a value has two forms: a program is handed a reference of its
 // own, and the SDK's sources one their scope releases (core/scope.h).
 
+// rand_s is declared only when asked for, before the first <stdlib.h>.
+#if defined(_WIN32)
+#define _CRT_RAND_S
+#endif
+
 #define V_SCOPE_RAW
 #include "scope.h"
 
@@ -207,14 +212,32 @@ void sleep_ms(int64_t ms) {
   }
 }
 
-static int64_t RAND_SEED = 0;
-int64_t rand_int(int64_t n) {
-  if (n <= 0) return 0;
-  if (RAND_SEED == 0) {
-    RAND_SEED = now_ms() ^ 123456789;
-    RAND_SEED &= 0x7fffffff;
-    if (RAND_SEED == 0) RAND_SEED = 123456789;
+// The system's random source, since two programs that start together would
+// share a seed taken from the clock. Without one, the clock at each call.
+static uint64_t rand_bits(void) {
+  uint64_t bits = 0;
+#if defined(_WIN32)
+  unsigned int half[2];
+  if (0 == rand_s(&half[0]) && 0 == rand_s(&half[1])) {
+    memcpy(&bits, half, sizeof(bits));
+    return bits;
   }
-  RAND_SEED = (RAND_SEED * 1103515245 + 12345) & 0x7fffffff;
-  return RAND_SEED % n;
+#else
+  FILE* source = fopen("/dev/urandom", "rb");
+  if (NULL != source) {
+    setvbuf(source, NULL, _IONBF, 0);
+    size_t got = fread(&bits, sizeof(bits), 1, source);
+    fclose(source);
+    if (1 == got) return bits;
+  }
+#endif
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  bits = ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec ^ (uint64_t)(uintptr_t)&ts;
+  bits *= 0x9e3779b97f4a7c15u;
+  return bits ^ (bits >> 32);
+}
+
+int64_t rand_int(int64_t n) {
+  return n <= 0 ? 0 : (int64_t)(rand_bits() % (uint64_t)n);
 }

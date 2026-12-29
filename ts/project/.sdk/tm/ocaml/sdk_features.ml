@@ -257,7 +257,8 @@ let retry_feature () : feature =
     | Some ra -> Float.min max_delay ra
     | None ->
       let base = min_delay *. (factor ** float_of_int attempt) in
-      let jitter = if getp !options "jitter" = Bool false then 0. else Random.float 1. *. min_delay in
+      let jitter = if getp !options "jitter" = Bool false then 0.
+        else Random.State.float (random_state ()) 1. *. min_delay in
       Float.min max_delay (base +. jitter) in
   let track ctx attempt res err raised wait =
     let cl = cc ctx in
@@ -700,7 +701,7 @@ let idempotency_feature () : feature =
   let f = { f_name = "idempotency"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   let lock = Atomic.make false in
-  let genkey () = match getp !options "keygen" with Func _ as fn -> vstr_of (call_vfn fn Noval) | _ -> random_id16 () in
+  let genkey () = match getp !options "keygen" with Func _ as fn -> vstr_of (call_vfn fn Noval) | _ -> random_hex 12 in
   let mutating ctx =
     let methods = List.map string_upper (opt_str_list !options "methods" ~default:["POST"; "PUT"; "PATCH"; "DELETE"]) in
     let meth = match ctx.c_spec with Some s -> string_upper s.sp_method | None -> "" in
@@ -1092,14 +1093,16 @@ let metrics_feature () : feature =
 (* ------------------------------------------------------------------ *)
 
 (* W3C trace context: lowercase hex from the platform's random source, never all
-   zeros. Where /dev/urandom cannot be read, Random stands in. *)
+   zeros. Where /dev/urandom cannot be read, a state the system seeds stands in. *)
 let telemetry_random_hex nbytes =
   let read () =
     try
       let ic = open_in_bin "/dev/urandom" in
       let s = (try really_input_string ic nbytes with e -> close_in ic; raise e) in
       close_in ic; s
-    with _ -> String.init nbytes (fun _ -> Char.chr (Random.int 256)) in
+    with _ ->
+      let st = random_state () in
+      String.init nbytes (fun _ -> Char.chr (Random.State.int st 256)) in
   let rec go () =
     let s = read () in
     let zero = ref true in
@@ -1609,9 +1612,7 @@ let clienttrack_feature () : feature =
   let gen_id kind =
     match getp !options "idgen" with
     | Func _ as fn -> vstr_of (call_vfn fn (Str kind))
-    | _ ->
-      let s = (String.sub kind 0 1) ^ "-" ^ random_id16 () in
-      if String.length s > 20 then String.sub s 0 20 else s in
+    | _ -> String.sub kind 0 1 ^ "-" ^ random_hex 9 in
   let set_nc headers hname value =
     if is_noval (header_ci headers hname) then setp headers hname (Str value) in
   f.f_init <- (fun _ctx opts ->

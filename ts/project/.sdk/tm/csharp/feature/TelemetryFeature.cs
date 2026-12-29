@@ -155,18 +155,6 @@ public class TelemetryFeature : BaseFeature
         {
             return idgen(kind);
         }
-        return RandomHex(kind == "trace" ? 16 : 8);
-    }
-
-    // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-    private static string RandomHex(int bytes)
-    {
-        var buf = new byte[bytes];
-        do
-        {
-            System.Security.Cryptography.RandomNumberGenerator.Fill(buf);
-        }
-        while (Array.TrueForAll(buf, (b) => b == 0));
-        return Convert.ToHexString(buf).ToLowerInvariant();
+        return FrandomHex(kind == "trace" ? 16 : 8);
     }
 }

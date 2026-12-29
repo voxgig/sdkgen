@@ -1214,6 +1214,24 @@ class FeatureTest < Minitest::Test
       { "method" => "POST", "headers" => { "Idempotency-Key" => "k1" } })
   end
 
+  def test_idempotency_keys_and_client_ids_do_not_follow_a_seed
+    ["idempotency", "clienttrack"].each { |name| skip_unless_feature(name) }
+    before = srand(42)
+    seen = 2.times.flat_map do
+      srand(42)
+      server, calls = H.recording_server
+      h = harness([fspec("idempotency"), fspec("clienttrack")], server: server)
+      h.op(opname: "create", path: "/w")
+      calls[0]["fetchdef"]["headers"].values_at("Idempotency-Key", "X-Client-Id", "X-Request-Id")
+    end
+    assert_equal 6, seen.uniq.length, seen.inspect
+    assert_match(/\A[0-9a-f]{24}\z/, seen[0])
+    assert_match(/\As-[0-9a-f]{18}\z/, seen[1])
+    assert_match(/\Ar-[0-9a-f]{18}\z/, seen[2])
+  ensure
+    srand(before) if before
+  end
+
   def test_idempotency_injected_keygen
     skip_unless_feature("idempotency")
     server, calls = H.recording_server

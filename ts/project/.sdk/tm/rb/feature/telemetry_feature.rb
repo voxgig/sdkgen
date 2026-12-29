@@ -8,9 +8,8 @@
 # invoked with each finished span. Trace/span id generation ("idgen") and
 # the clock ("now", ms) are injectable for deterministic tests.
 
-require 'securerandom'
-
 require_relative 'base_feature'
+require_relative '../core/helpers'
 
 class ProjectNameTelemetryFeature < ProjectNameBaseFeature
   def initialize
@@ -118,15 +117,7 @@ class ProjectNameTelemetryFeature < ProjectNameBaseFeature
   def _id(kind)
     idgen = @options["idgen"]
     return idgen.call(kind) if idgen.is_a?(Proc)
-    _random_hex(kind == "trace" ? 16 : 8)
-  end
-
-  # W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  def _random_hex(nbytes)
-    loop do
-      hex = SecureRandom.hex(nbytes)
-      return hex if hex.match?(/[^0]/)
-    end
+    ProjectNameHelpers.random_hex(kind == "trace" ? 16 : 8)
   end
 
   def _now

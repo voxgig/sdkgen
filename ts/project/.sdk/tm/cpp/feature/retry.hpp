@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <random>
 #include <set>
 #include <string>
 
@@ -22,8 +23,7 @@ class RetryFeature : public BaseFeature {
 public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
-  // The jitter's seed and the activity tracking change under the lock.
-  long long jseed = 1;
+  // The activity tracking changes under the lock.
   int attempts = 0;
   Value retries = vlist();
 
@@ -137,7 +137,7 @@ private:
     double base = minDelay * std::pow(factor, attempt);
     int jitter = 0;
     if (fopt::foptBool(options, "jitter", true) && minDelay > 0) {
-      jitter = (int)(nextRand() % (unsigned long long)minDelay);
+      jitter = (int)(std::random_device{}() % (unsigned)minDelay);
     }
     int wait = (int)base + jitter;
     return std::min(wait, maxDelay);
@@ -198,12 +198,6 @@ private:
   }
 
   std::mutex lock;
-
-  unsigned long long nextRand() {
-    std::lock_guard<std::mutex> hold(lock);
-    jseed = (jseed * 1103515245LL + 12345LL) & 0x7fffffffLL;
-    return (unsigned long long)jseed;
-  }
 
   void track(const CtxPtr& ctx, int attempt, const Value& res, const SdkErrorPtr& err, int wait) {
     Value entry = vmap();

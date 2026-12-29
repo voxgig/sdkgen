@@ -3,16 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-
-
-// W3C trace context: lowercase hex from the platform's random source, never all zeros.
-function randomHex(bytes: number): string {
-  const buf = new Uint8Array(bytes)
-  do {
-    globalThis.crypto.getRandomValues(buf)
-  } while (buf.every((b) => 0 === b))
-  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')
-}
+import { randomHex } from '../../utility/RandomUtility'
 
 
 class TelemetryFeature extends BaseFeature {

@@ -7351,6 +7351,35 @@ The README and the `REFERENCE.md` of such a project name each switch where it is
 set, and its generated tests look for it there. If your project moves no switch,
 nothing changes.
 
+## Upgrade to 5.8.1
+
+If your SDK uses the `idempotency` feature in any language but PHP, Elixir, or
+Swift, regenerate it, then update the programs that use it. Other projects need
+do nothing beyond [the safe path](#the-safe-path).
+
+With that feature on, an SDK sends an `Idempotency-Key` with each write. A
+server that knows such keys answers a second write under a known key with the
+first one's answer. Before this release an SDK could send a key twice. A
+`create` then returned an earlier record, or that of another program: nothing
+was created, and no error said so. When that happened depends on the language:
+
+| Language | When a key went out twice |
+| --- | --- |
+| C++, Zig, OCaml | In every run. Each program sent the same keys in the same order, and in C++ each client did. |
+| C, Rust | Where many programs started at nearly the same time. |
+| Perl | In processes forked from one that had made its client, and in a program that seeds `rand`. |
+| Python, Ruby, Go, Lua | In a program that seeds the generator of its language, and in Lua 5.3 in every run. |
+| JavaScript, TypeScript | In a program that replaces `Math.random` with a seeded function. |
+| Java, Kotlin, Scala, Clojure, C# | In processes restored from one snapshot of a running program, as some cloud platforms do to start faster. |
+
+Each key now comes from the system's random source, in the same form as before:
+24 hex digits. So do the ids that `clienttrack` sends. A `keygen` or an `idgen`
+of your own is called as before.
+
+If you ran a C++, Zig, or OCaml program with `idempotency` on, check the records
+it was to create. A server keeps a key for some time, often a day, and the first
+writes of a program that started again within that time may be missing.
+
 ## Upgrade to 5.9.0
 
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the

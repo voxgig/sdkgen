@@ -140,17 +140,6 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
         return f.asInstanceOf[java.util.function.Function[String, String]].apply(kind)
       case _ =>
     }
-    TelemetryFeature.randomHex(if ("trace".equals(kind)) 16 else 8)
-  }
-}
-
-object TelemetryFeature {
-  private val RANDOM = new java.security.SecureRandom()
-
-  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  def randomHex(bytes: Int): String = {
-    val buf = new Array[Byte](bytes)
-    while ({ RANDOM.nextBytes(buf); buf.forall(_ == 0) }) ()
-    buf.map(b => "%02x".format(b & 0xff)).mkString
+    FeatureOptions.frandomHex(if ("trace".equals(kind)) 16 else 8)
   }
 }

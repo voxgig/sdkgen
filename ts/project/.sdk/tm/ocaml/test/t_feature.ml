@@ -772,6 +772,21 @@ let () =
         ignore (op h ~op:"create" ~path:"/w" ());
         check_vstr "key" (getp (hdr calls) "Idempotency-Key") "fixed-key";
         check_vnum "issued" (getp (track h "idempotency") "issued") 1.);
+    if has_feature "clienttrack" then
+      test "idempotency.keys_and_client_ids_follow_no_seed" (fun () ->
+          let sent () =
+            Random.init 42;
+            let (srv, calls) = recording_server () in
+            let h = make_client ~server:srv
+                [("idempotency", empty_map ()); ("clienttrack", empty_map ())] in
+            ignore (op h ~op:"create" ~path:"/w" ());
+            List.map (fun name -> vstring (getp (hdr calls) name))
+              ["Idempotency-Key"; "X-Client-Id"; "X-Request-Id"] in
+          let first = sent () in
+          let seen = first @ sent () in
+          check_int (String.concat " " seen) (List.length (List.sort_uniq compare seen)) 6;
+          check_int "digits" (String.length (List.hd first)) 24;
+          check_int "a letter and 18 digits" (String.length (List.nth first 1)) 20);
     test "idempotency.inactive_noop" (fun () ->
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("idempotency", jo [("active", Bool false)])] in

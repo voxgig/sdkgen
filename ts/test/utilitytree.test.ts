@@ -23,7 +23,7 @@ const UTILITIES = [
   'MakeRequest', 'MakeResponse', 'MakeResult', 'MakeSpec', 'MakeUrl', 'Media',
   'OpKey', 'Option', 'Origin', 'Param', 'Plain', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders',
   'PrepareMethod',
-  'PrepareParams', 'PreparePath', 'PrepareQuery', 'ResultBasic', 'ResultBody',
+  'PrepareParams', 'PreparePath', 'PrepareQuery', 'Random', 'ResultBasic', 'ResultBody',
   'ResultHeaders', 'Transfer', 'TransformRequest', 'TransformResponse',
 ]
 
@@ -61,6 +61,7 @@ const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(na
 
 const ORIGIN = 'the origin rule, apiOrigin and the bare mark, is in ts and js first'
 const PLAIN = 'its value type is closed, so every value of a call has a JSON form'
+const RANDOM = 'random hex digits come from a function of the helpers or the feature options'
 
 // The targets not yet split, each with exactly the utilities it lacks. An
 // entry that differs from what the target lacks fails, so the list shrinks
@@ -77,13 +78,14 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('MakeOptions', 'Option', 'PrepareAuth'),
     reason: 'the pipeline beyond the option utilities is one file, core/utility.zig' },
-  go: { missing: ['Option', 'Origin'],
+  go: { missing: ['Option', 'Origin', 'Random'],
     reason: 'the accessors are in core/option.go, where templates call them; ' +
-      'moving them waits for 5.0.0; and ' + ORIGIN },
+      'moving them waits for 5.0.0; ' + ORIGIN + '; and ' + RANDOM },
   ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin', 'lua', 'perl', 'php', 'py',
-    'rb'].map((target) => [target, { missing: ['Origin'], reason: ORIGIN }])),
+    'rb'].map((target) =>
+    [target, { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM }])),
   ...Object.fromEntries(['c', 'cpp', 'ocaml', 'rust'].map((target) =>
-    [target, { missing: ['Origin', 'Plain'], reason: ORIGIN + '; and ' + PLAIN }])),
+    [target, { missing: ['Origin', 'Plain', 'Random'], reason: ORIGIN + '; ' + PLAIN + '; and ' + RANDOM }])),
 }
 
 

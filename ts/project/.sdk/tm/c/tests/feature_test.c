@@ -1416,6 +1416,32 @@ static void test_idempotency_injected_keygen(void) {
   CHECK_INT_EQ(to_int(getp(t, "issued")), 1, "idempotency: issued==1");
 }
 
+static unsigned drawn_after(unsigned draw) {
+  return (draw * 1103515245u + 12345u) & 0xffffffu;
+}
+
+// A generator that carries its state from one draw to the next is given away
+// by the draws of one key. The compiler chooses the order they are made in.
+static void test_idempotency_key_draws_do_not_follow_from_each_other(void) {
+  if (!fh_present("idempotency")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+  FhFeat feats[] = {{feature_idempotency_new(), v_undef()}};
+  FhHarness h = fh_make(srv, feats, 1);
+  FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "create"; o.path = "/w";
+  fh_op(&h, o);
+  const char* key = get_str(rec_headers(calls, 0), "Idempotency-Key");
+  unsigned part[4] = {0, 0, 0, 0};
+  CHECK(24 == strlen(key) && 24 == strspn(key, "0123456789abcdef") &&
+        4 == sscanf(key, "%6x%6x%6x%6x", &part[0], &part[1], &part[2], &part[3]),
+        "idempotency: key of 24 hex digits");
+  int follows = 0;
+  for (int i = 0; i < 3; i++) {
+    follows += part[i + 1] == drawn_after(part[i]) || part[i] == drawn_after(part[i + 1]);
+  }
+  CHECK_INT_EQ(follows, 0, "idempotency: a draw follows from the one before");
+}
+
 static void test_idempotency_inactive_is_noop(void) {
   if (!fh_present("idempotency")) return;
   voxgig_value* calls;
@@ -3468,6 +3494,7 @@ int main(void) {
   RUN(test_idempotency_leaves_reads_untouched);
   RUN(test_idempotency_preserves_caller_key_custom_header);
   RUN(test_idempotency_injected_keygen);
+  RUN(test_idempotency_key_draws_do_not_follow_from_each_other);
   RUN(test_idempotency_inactive_is_noop);
   // rbac
   RUN(test_rbac_denies_before_any_call);

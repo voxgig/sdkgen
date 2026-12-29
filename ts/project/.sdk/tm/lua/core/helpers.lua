@@ -3,6 +3,7 @@
 local vs = require("utility.struct.struct")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local sha = require("utility.sha")
 
 local helpers = {}
 
@@ -17,6 +18,45 @@ function helpers.now_ms()
     gettime = ok and type(socket) == "table" and socket.gettime or os.time
   end
   return math.floor(gettime() * 1000)
+end
+
+
+local draws = 0
+
+-- Bytes of the system's random source. Where it has none to read, a digest of
+-- what no other process shares: math.random repeats in a program that seeds
+-- it, and in every run of Lua 5.3.
+---@param count integer
+---@return string
+function helpers.random_bytes(count)
+  local file = io.open("/dev/urandom", "rb")
+  local out = file and file:read(count) or ""
+  if file then
+    file:close()
+  end
+  while #out < count do
+    draws = draws + 1
+    local found, socket = pcall(require, "socket")
+    out = out .. sha.sha256(table.concat({ draws, os.time(), os.clock(),
+      found and type(socket) == "table" and socket.gettime and socket.gettime() or "",
+      tostring({}), tostring(helpers), os.getenv("COMPUTERNAME") or "" }, " "))
+  end
+  return out:sub(1, count)
+end
+
+
+-- Random bytes as hex digits, never all zeros.
+---@param count integer
+---@return string
+function helpers.random_hex(count)
+  while true do
+    local hex = helpers.random_bytes(count):gsub(".", function(c)
+      return string.format("%02x", c:byte())
+    end)
+    if hex:find("[^0]") then
+      return hex
+    end
+  end
 end
 
 

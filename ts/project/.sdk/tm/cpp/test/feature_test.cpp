@@ -10,6 +10,8 @@
 #include <memory>
 #include <mutex>
 #include <regex>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -1125,6 +1127,24 @@ static void idempotency_injectedKeygen() {
   ASSERT_EQ_VAL(getp(rec->headers(0), "Idempotency-Key"), Value("K1"), "expected injected key");
   ASSERT_EQ(f->issued, 1, "expected 1 issued");
   ASSERT_EQ(f->last, std::string("K1"), "expected last K1");
+}
+
+static void idempotency_keysAndClientIdsDifferBetweenClients() {
+  if (!have({"idempotency", "clienttrack"})) return;
+  std::set<std::string> seen;
+  for (int i = 0; i < 2; i++) {
+    auto rec = std::make_shared<FhRecorder>();
+    FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<IdempotencyFeature>(), Value::undef()),
+                             FF(std::make_shared<ClienttrackFeature>(), Value::undef())});
+    h->op(fhOp("create").setPath("/w"));
+    for (const char* name : {"Idempotency-Key", "X-Client-Id", "X-Request-Id"}) {
+      Value id = getp(rec->headers(0), name);
+      ASSERT_TRUE(id.is_string() && seen.insert(id.as_string()).second, std::string("sent before: ") + name);
+    }
+    ASSERT_EQ(getp(rec->headers(0), "Idempotency-Key").as_string().size(), (size_t) 24, "24 digits");
+    ASSERT_EQ(getp(rec->headers(0), "X-Client-Id").as_string().size(), (size_t) 20, "a letter and 18 digits");
+  }
 }
 
 static void idempotency_inactiveIsNoop() {
@@ -2862,6 +2882,7 @@ int main() {
   T_RUN(idempotency_leavesReadsUntouched);
   T_RUN(idempotency_preservesCallerKeyCustomHeader);
   T_RUN(idempotency_injectedKeygen);
+  T_RUN(idempotency_keysAndClientIdsDifferBetweenClients);
   T_RUN(idempotency_inactiveIsNoop);
 
   T_RUN(rbac_deniesBeforeAnyCall);
