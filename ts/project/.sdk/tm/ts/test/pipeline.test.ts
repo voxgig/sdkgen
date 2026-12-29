@@ -1315,6 +1315,14 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
+  test('each of many objects that hold each other is read once', () => {
+    const linked: any[] = Array.from({ length: 12 }, () => ({}))
+    linked.forEach((one: any) => { one.near = linked.slice() })
+    const start = Date.now()
+    ok(sent(linked[0]).message.includes('the value of "near.0" has no JSON form (a circular reference)'))
+    ok(Date.now() - start < 5000)
+  })
+
   test('a form goes to the transport as it is, under the type the transport states', { skip: !FORMS }, () => {
     const form = new URLSearchParams('a=1')
     const def = sent(form)

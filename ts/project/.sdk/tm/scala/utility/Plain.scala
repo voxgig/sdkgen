@@ -4,7 +4,7 @@ import java.net.http.HttpHeaders
 import java.time.{LocalDateTime, LocalTime, OffsetDateTime, OffsetTime, Year, ZoneId, ZonedDateTime}
 import java.time.format.DateTimeFormatter.{ISO_LOCAL_DATE_TIME, ISO_LOCAL_TIME, ISO_OFFSET_DATE_TIME, ISO_OFFSET_TIME}
 import java.time.temporal.{TemporalAccessor, TemporalAmount}
-import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
+import java.util.{ArrayList, IdentityHashMap, LinkedHashMap, List => JList, Map => JMap}
 import scala.concurrent.duration.FiniteDuration
 import scala.jdk.CollectionConverters._
 
@@ -18,35 +18,41 @@ object Plain {
     * class as a map of its members, an Option as its value. The same value where
     * nothing in it changes, and one JSON has no form for stays.
     */
-  def plain(value: Any): Object = plainIn(value.asInstanceOf[Object], Nil)
+  def plain(value: Any): Object = plainIn(value.asInstanceOf[Object], new IdentityHashMap())
 
-  // `above` holds the values a walk is inside: one met again holds itself.
-  private def plainIn(value: Object, above: List[Object]): Object = value match {
+  // The form of each value the walk has reached: itself, until its form is
+  // known, so that one that holds itself ends the walk.
+  private type Forms = IdentityHashMap[Object, Object]
+
+  private def plainIn(value: Object, forms: Forms): Object = value match {
     case null | _: String | _: java.lang.Boolean | _: Array[Byte] | _: BinarySource => value
     case number: BigDecimal => number.bigDecimal
     case number: BigInt => number.bigInteger
     case _: java.lang.Number => value
-    case _ if above.exists(_ eq value) => value
     case _ =>
-      val text = textOf(value)
-      if (text != null) text else plainParts(value, value :: above)
+      if (!forms.containsKey(value)) {
+        forms.put(value, value)
+        val text = textOf(value)
+        forms.put(value, if (text != null) text else plainParts(value, forms))
+      }
+      forms.get(value)
   }
 
-  private def plainParts(value: Object, within: List[Object]): Object = value match {
-    case map: JMap[_, _] => plainMap(map.asInstanceOf[JMap[Object, Object]], within)
-    case map: scala.collection.Map[_, _] => plainMap(mapOf(map), within)
-    case list: JList[_] => plainList(list.asInstanceOf[JList[Object]], within)
-    case option: Option[_] => plainIn(option.getOrElse(null).asInstanceOf[Object], within)
-    case option: java.util.Optional[_] => plainIn(option.asInstanceOf[java.util.Optional[Object]].orElse(null), within)
+  private def plainParts(value: Object, forms: Forms): Object = value match {
+    case map: JMap[_, _] => plainMap(map.asInstanceOf[JMap[Object, Object]], forms)
+    case map: scala.collection.Map[_, _] => plainMap(mapOf(map), forms)
+    case list: JList[_] => plainList(list.asInstanceOf[JList[Object]], forms)
+    case option: Option[_] => plainIn(option.getOrElse(null).asInstanceOf[Object], forms)
+    case option: java.util.Optional[_] => plainIn(option.asInstanceOf[java.util.Optional[Object]].orElse(null), forms)
     case year: Year => java.lang.Integer.valueOf(year.getValue)
-    case entity: Entity => plainIn(entity.data(), within)
-    case items: java.util.Collection[_] => plainList(listOf(items.asScala), within)
-    case items: IterableOnce[_] => plainList(listOf(items), within)
-    case tuple: Tuple => plainList(listOf(tuple.productIterator), within)
+    case entity: Entity => plainIn(entity.data(), forms)
+    case items: java.util.Collection[_] => plainList(listOf(items.asScala), forms)
+    case items: IterableOnce[_] => plainList(listOf(items), forms)
+    case tuple: Tuple => plainList(listOf(tuple.productIterator), forms)
     case _ if value.getClass.isArray =>
-      plainList(listOf(Iterator.tabulate(java.lang.reflect.Array.getLength(value))(java.lang.reflect.Array.get(value, _))), within)
+      plainList(listOf(Iterator.tabulate(java.lang.reflect.Array.getLength(value))(java.lang.reflect.Array.get(value, _))), forms)
     case named: Product if nameless(named) => named.toString
-    case record: Product => plainMap(mapOf(record.productElementNames.zip(record.productIterator)), within)
+    case record: Product => plainMap(mapOf(record.productElementNames.zip(record.productIterator)), forms)
     case _ => value
   }
 
@@ -66,22 +72,22 @@ object Plain {
     out
   }
 
-  private def plainMap(map: JMap[Object, Object], within: List[Object]): Object = {
+  private def plainMap(map: JMap[Object, Object], forms: Forms): Object = {
     val out = new LinkedHashMap[String, Object]()
     var same = true
     map.forEach((key, value) => {
-      val item = plainIn(value, within)
+      val item = plainIn(value, forms)
       same = same && key.isInstanceOf[String] && (item eq value)
       out.put(nameOf(key), item)
     })
     if (same) map else out
   }
 
-  private def plainList(list: JList[Object], within: List[Object]): Object = {
+  private def plainList(list: JList[Object], forms: Forms): Object = {
     val out = new ArrayList[Object](list.size)
     var same = true
     list.forEach(value => {
-      val item = plainIn(value, within)
+      val item = plainIn(value, forms)
       same = same && (item eq value)
       out.add(item)
     })

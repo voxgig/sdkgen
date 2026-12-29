@@ -1744,6 +1744,16 @@ class PipelineTest {
   }
 
   @Test
+  fun passed_eachOfManyMapsThatHoldEachOtherIsReadOnce() {
+    val linked = List(12) { fhMap() }
+    linked.forEach { it["near"] = linked.toMutableList() }
+    val start = System.nanoTime()
+    val said = sentBody(linked[0]).toString()
+    assertTrue(said.contains("the value of \"near.0\" has no JSON form (a circular reference)"), said)
+    assertTrue(System.nanoTime() - start < 5_000_000_000L)
+  }
+
+  @Test
   fun passed_aWholeBodyJsonHasNoFormForIsTheTransportsToSend() {
     val body = HttpRequest.BodyPublishers.ofString("a=1")
     assertSame(body, sentBody(body))

@@ -2197,6 +2197,17 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
+  test "values: each of many maps that hold each other is read once" do
+    linked = for _ <- 1..12, do: S.jm([])
+    Enum.each(linked, &S.setprop(&1, "near", S.jt(linked)))
+    start = System.monotonic_time(:millisecond)
+
+    assert sent_body(hd(linked)) ==
+             ~s|request_body_encode request body: the value of "near.0" has no JSON form (a circular reference)|
+
+    assert System.monotonic_time(:millisecond) - start < 5000
+  end
+
   test "values: a whole body JSON has no form for is the transport's to send" do
     parent = self()
 

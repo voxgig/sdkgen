@@ -53,51 +53,58 @@
 (defn- name-of [key]
   (cond (string? key) key
         (nil? key) "null"
-        :else (str (plain-in key nil))))
+        :else (str (plain-in key (java.util.IdentityHashMap.)))))
 
-(defn- plain-map [^java.util.Map m within]
+(defn- plain-map [^java.util.Map m forms]
   (let [out (java.util.LinkedHashMap.)
         same (reduce (fn [same ^java.util.Map$Entry e]
-                       (let [key (name-of (.getKey e)) val (plain-in (.getValue e) within)]
+                       (let [key (name-of (.getKey e)) val (plain-in (.getValue e) forms)]
                          (.put out key val)
                          (and same (identical? key (.getKey e)) (identical? val (.getValue e)))))
                      true (.entrySet m))]
     (if same m out)))
 
-(defn- plain-list [items within]
+(defn- plain-list [items forms]
   (let [out (java.util.ArrayList.)
         same (reduce (fn [same item]
-                       (let [val (plain-in item within)]
+                       (let [val (plain-in item forms)]
                          (.add out val)
                          (and same (identical? val item))))
                      (vs/islist items) items)]
     (if same items out)))
 
-;; within: the values the walk is inside, so that one met again, which holds
-;; itself, stays.
-(defn- plain-in [val within]
+(defn- form-of [val forms]
+  (let [text (text-of val)]
+    (cond
+      (some? text) text
+      ;; An entity of the SDK is a map of its functions.
+      (and (map? val) (fn? (:data-get val))) (plain-in ((:data-get val)) forms)
+      (vs/ismap val) (plain-map val forms)
+      (or (vs/islist val) (sequential? val) (instance? java.util.Collection val)
+          (and (.isArray (class val)) (not (bytes? val))))
+      (plain-list val forms)
+      (instance? Year val) (.getValue ^Year val)
+      (instance? java.util.Optional val) (plain-in (.orElse ^java.util.Optional val nil) forms)
+      (instance? java.util.OptionalInt val)
+      (when (.isPresent ^java.util.OptionalInt val) (.getAsInt ^java.util.OptionalInt val))
+      (instance? java.util.OptionalLong val)
+      (when (.isPresent ^java.util.OptionalLong val) (.getAsLong ^java.util.OptionalLong val))
+      (instance? java.util.OptionalDouble val)
+      (when (.isPresent ^java.util.OptionalDouble val) (.getAsDouble ^java.util.OptionalDouble val))
+      :else val)))
+
+;; forms: the form of each value the walk has reached, itself until that is
+;; known, so that one that holds itself ends the walk.
+(defn- plain-in [val ^java.util.IdentityHashMap forms]
   (cond
-    (or (nil? val) (string? val) (boolean? val) (some #(identical? val %) within)) val
+    (or (nil? val) (string? val) (boolean? val)) val
     (number? val) (if (ratio? val) (double val) val)
     :else
-    (let [text (text-of val) within (cons val within)]
-      (cond
-        (some? text) text
-        ;; An entity of the SDK is a map of its functions.
-        (and (map? val) (fn? (:data-get val))) (plain-in ((:data-get val)) within)
-        (vs/ismap val) (plain-map val within)
-        (or (vs/islist val) (sequential? val) (instance? java.util.Collection val)
-            (and (.isArray (class val)) (not (bytes? val))))
-        (plain-list val within)
-        (instance? Year val) (.getValue ^Year val)
-        (instance? java.util.Optional val) (plain-in (.orElse ^java.util.Optional val nil) within)
-        (instance? java.util.OptionalInt val)
-        (when (.isPresent ^java.util.OptionalInt val) (.getAsInt ^java.util.OptionalInt val))
-        (instance? java.util.OptionalLong val)
-        (when (.isPresent ^java.util.OptionalLong val) (.getAsLong ^java.util.OptionalLong val))
-        (instance? java.util.OptionalDouble val)
-        (when (.isPresent ^java.util.OptionalDouble val) (.getAsDouble ^java.util.OptionalDouble val))
-        :else val))))
+    (do
+      (when-not (.containsKey forms val)
+        (.put forms val val)
+        (.put forms val (form-of val forms)))
+      (.get forms val))))
 
 (defn plain
   "A value as the one JSON has for it: a keyword, a date or a UUID as its text,
@@ -105,7 +112,7 @@
   text names. The same value where nothing in it changes, and one that JSON has
   no form for stays."
   [val]
-  (plain-in val nil))
+  (plain-in val (java.util.IdentityHashMap.)))
 
 (defn named
   "A map under text names, its values as they are: the same map where every name

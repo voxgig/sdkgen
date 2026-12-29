@@ -2246,6 +2246,16 @@ public class PipelineTest
     }
 
     [Fact]
+    public void PassedEachOfManyMapsThatHoldEachOtherIsReadOnce()
+    {
+        var linked = Enumerable.Range(0, 12).Select(_ => new Dictionary<string, object?>()).ToList();
+        linked.ForEach(one => one["near"] = linked.ToList<object?>());
+        var start = DateTime.UtcNow;
+        Assert.Contains("the value of \"near.0\" has no JSON form (a circular reference)", Assert.IsType<string>(SentBody(linked[0])));
+        Assert.True(DateTime.UtcNow - start < TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public void PassedAWholeBodyJsonHasNoFormForIsTheTransportsToSend()
     {
         foreach (var body in new object[] { typeof(string), new StringContent("a=1"), new MultipartFormDataContent(),

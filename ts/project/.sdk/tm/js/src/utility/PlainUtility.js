@@ -17,45 +17,58 @@ const BYTES = ['Uint8Array', 'Uint8ClampedArray', 'DataView']
  * @returns {any}
  */
 function plain(val) {
-  return plainIn(val, [])
+  return plainIn(val, new Map())
+}
+
+
+// The forms hold each object the walk has reached: itself, until its form is
+// known, so that one that holds itself ends the walk.
+/**
+ * @param {any} val
+ * @param {Map<any, any>} forms
+ * @returns {any}
+ */
+function plainIn(val, forms) {
+  if ('bigint' === typeof val && 'function' !== typeof (/** @type {any} */ (val)).toJSON) {
+    return Number.isSafeInteger(Number(val)) ? Number(val) : val
+  }
+  if (null == val || 'object' !== typeof val || isRawValue(val) || isSource(val)) {
+    return val
+  }
+  if (!forms.has(val)) {
+    forms.set(val, val)
+    forms.set(val, formOf(val, forms))
+  }
+  return forms.get(val)
 }
 
 
 /**
  * @param {any} val
- * @param {any[]} above
+ * @param {Map<any, any>} forms
  * @returns {any}
  */
-function plainIn(val, above) {
-  if ('bigint' === typeof val && 'function' !== typeof (/** @type {any} */ (val)).toJSON) {
-    return Number.isSafeInteger(Number(val)) ? Number(val) : val
-  }
-  if (null == val || 'object' !== typeof val || above.includes(val) ||
-    isRawValue(val) || isSource(val)) {
-    return val
-  }
-
-  const within = above.concat([val])
+function formOf(val, forms) {
   if (BOXED.includes(kindOf(val))) {
-    return plainIn(val.valueOf(), within)
+    return plainIn(val.valueOf(), forms)
   }
   if ('function' === typeof val.toJSON) {
     const json = jsonOf(val)
     if (val !== json) {
-      return plainIn(json, within)
+      return plainIn(json, forms)
     }
   }
   if (holdsNames(val)) {
-    return plainIn(mapOf([...val]), within)
+    return plainIn(mapOf([...val]), forms)
   }
   if (iterates(val)) {
-    return plainIn([...val], within)
+    return plainIn([...val], forms)
   }
 
   /** @type {any} */
   let out = undefined
   for (const key of Object.keys(val)) {
-    const item = plainIn(val[key], within)
+    const item = plainIn(val[key], forms)
     if (!Object.is(item, val[key])) {
       out = out ?? (Array.isArray(val) ? val.slice() : { ...val })
       put(out, key, item)

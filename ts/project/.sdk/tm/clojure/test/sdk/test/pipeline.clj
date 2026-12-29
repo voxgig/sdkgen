@@ -712,6 +712,14 @@
              (t/is-true (and (clojure.string/starts-with? said "request_body_encode ")
                              (clojure.string/includes? said (str "request body: " want)))
                         said)))))
+  (chk "passed-each-of-many-maps-that-hold-each-other-is-read-once"
+       (fn []
+         (let [linked (vec (repeatedly 12 vs/jm))
+               _ (doseq [one linked] (.put ^java.util.Map one "near" (java.util.ArrayList. ^java.util.Collection linked)))
+               start (System/nanoTime)
+               said (str (sent-body (first linked)))]
+           (t/is-true (clojure.string/includes? said "the value of \"near.0\" has no JSON form (a circular reference)") said)
+           (t/is-true (< (- (System/nanoTime) start) 5000000000) "in time"))))
   (chk "passed-a-whole-body-json-has-no-form-for-is-the-transports-to-send"
        (fn []
          (let [body (java.net.http.HttpRequest$BodyPublishers/ofString "a=1")

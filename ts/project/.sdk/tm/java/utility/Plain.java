@@ -21,6 +21,7 @@ import java.util.Calendar;
 import java.util.Collection;
 import java.util.Currency;
 import java.util.Date;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,19 +42,6 @@ public final class Plain {
 
   private Plain() {}
 
-  // The values a walk is inside, innermost first: one met again holds itself.
-  private record Above(Object val, Above above) {
-
-    static boolean holds(Above within, Object val) {
-      for (Above at = within; at != null; at = at.above()) {
-        if (at.val() == val) {
-          return true;
-        }
-      }
-      return false;
-    }
-  }
-
   /**
    * A value as the one JSON has for it: a date as ISO 8601 text, an enum or a
    * UUID as its text, an array or a set as a list, a record as a map of its
@@ -61,52 +49,60 @@ public final class Plain {
    * form for stays.
    */
   public static Object plain(Object val) {
-    return plainIn(val, null);
+    return plainIn(val, new IdentityHashMap<>());
   }
 
-  private static Object plainIn(Object val, Above above) {
+  // The forms hold each value the walk has reached: itself, until its form is
+  // known, so that one that holds itself ends the walk.
+  private static Object plainIn(Object val, Map<Object, Object> forms) {
     if (val == null || val instanceof String || val instanceof Number || val instanceof Boolean
-        || val instanceof BinarySource || Above.holds(above, val)) {
+        || val instanceof BinarySource) {
       return val;
     }
+    if (!forms.containsKey(val)) {
+      forms.put(val, val);
+      forms.put(val, formOf(val, forms));
+    }
+    return forms.get(val);
+  }
+
+  private static Object formOf(Object val, Map<Object, Object> forms) {
     String text = textOf(val);
     if (text != null) {
       return text;
     }
-
-    Above within = new Above(val, above);
     if (val instanceof Map<?, ?> map) {
-      return plainMap(map, within);
+      return plainMap(map, forms);
     }
     if (val instanceof List<?> list) {
-      return plainList(list, within);
+      return plainList(list, forms);
     }
     if (val instanceof Collection<?> items) {
-      return plainList(new ArrayList<>(items), within);
+      return plainList(new ArrayList<>(items), forms);
     }
     if (val.getClass().isArray() && !(val instanceof byte[])) {
       List<Object> items = new ArrayList<>(Array.getLength(val));
       for (int i = 0; i < Array.getLength(val); i++) {
         items.add(Array.get(val, i));
       }
-      return plainList(items, within);
+      return plainList(items, forms);
     }
     if (val instanceof Entity entity) {
-      return plainIn(entity.data(), within);
+      return plainIn(entity.data(), forms);
     }
     if (val instanceof Record rec) {
       Map<String, Object> parts = components(rec);
-      return parts == null ? rec : plainMap(parts, within);
+      return parts == null ? rec : plainMap(parts, forms);
     }
-    return given(val, within);
+    return given(val, forms);
   }
 
-  private static Object given(Object val, Above within) {
+  private static Object given(Object val, Map<Object, Object> forms) {
     if (val instanceof Year year) {
       return year.getValue();
     }
     if (val instanceof Optional<?> one) {
-      return plainIn(one.orElse(null), within);
+      return plainIn(one.orElse(null), forms);
     }
     if (val instanceof OptionalInt one) {
       return one.isPresent() ? one.getAsInt() : null;
@@ -120,11 +116,11 @@ public final class Plain {
     return val;
   }
 
-  private static Object plainMap(Map<?, ?> map, Above within) {
+  private static Object plainMap(Map<?, ?> map, Map<Object, Object> forms) {
     boolean named = map.keySet().stream().allMatch((key) -> key == null || key instanceof String);
     Map<String, Object> out = named ? null : new LinkedHashMap<>();
     for (Map.Entry<?, ?> e : map.entrySet()) {
-      Object item = plainIn(e.getValue(), within);
+      Object item = plainIn(e.getValue(), forms);
       if (out == null && item != e.getValue()) {
         out = new LinkedHashMap<>((Map<String, Object>) map);
       }
@@ -135,11 +131,11 @@ public final class Plain {
     return out == null ? map : out;
   }
 
-  private static Object plainList(List<?> list, Above within) {
+  private static Object plainList(List<?> list, Map<Object, Object> forms) {
     List<Object> out = null;
     int i = 0;
     for (Object given : list) {
-      Object item = plainIn(given, within);
+      Object item = plainIn(given, forms);
       if (item != given) {
         out = out == null ? new ArrayList<>(list) : out;
         out.set(i, item);
@@ -335,6 +331,19 @@ public final class Plain {
   static String jsonBody(Object body) {
     refuseFormless(body, "", null);
     return Struct.jsonify(body, Map.of("indent", 0));
+  }
+
+  // The values a walk is inside, innermost first: one met again holds itself.
+  private record Above(Object val, Above above) {
+
+    static boolean holds(Above within, Object val) {
+      for (Above at = within; at != null; at = at.above()) {
+        if (at.val() == val) {
+          return true;
+        }
+      }
+      return false;
+    }
   }
 
   private static void refuseFormless(Object val, String at, Above above) {

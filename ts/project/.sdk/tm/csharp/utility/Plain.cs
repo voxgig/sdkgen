@@ -18,12 +18,6 @@ namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
 {
-    // The values a walk is inside: one met again holds itself.
-    private sealed class Above(object held, Above? next)
-    {
-        public bool Holds(object value) => ReferenceEquals(held, value) || (next?.Holds(value) ?? false);
-    }
-
     // .NET's JSON writer leaves out what a tuple holds.
     private sealed class TupleForm : JsonConverter<ITuple>
     {
@@ -59,26 +53,37 @@ public static partial class SdkUtility
     // or a tuple as a list, a dictionary as a map, any other object as .NET's
     // JSON writer gives it. The same value where nothing in it changes, and one
     // JSON has no form for stays.
-    internal static object? Plain(object? value) => PlainIn(value, null);
+    internal static object? Plain(object? value) =>
+        PlainIn(value, new Dictionary<object, object?>(ReferenceEqualityComparer.Instance));
 
     // What holds the content of a body. .NET's writer gives its members instead,
     // or its bytes as base64.
     private static bool IsContent(object? value) =>
         value is byte[] or ReadOnlyMemory<byte> or Memory<byte> or IEnumerable<byte[]> or Stream or HttpContent or BinarySourceBase;
 
-    private static object? PlainIn(object? value, Above? above)
+    // The forms hold each value the walk has reached: itself, until its form is
+    // known, so that one that holds itself ends the walk.
+    private static object? PlainIn(object? value, Dictionary<object, object?> forms)
     {
-        if (IsJsonScalar(value) || IsContent(value) || value is Delegate || (above?.Holds(value) ?? false))
+        if (IsJsonScalar(value) || IsContent(value) || value is Delegate)
         {
             return value;
         }
-        var within = new Above(value, above);
+        if (forms.TryAdd(value, value))
+        {
+            forms[value] = FormOf(value, forms);
+        }
+        return forms[value];
+    }
+
+    private static object? FormOf(object value, Dictionary<object, object?> forms)
+    {
         switch (value)
         {
             case Dictionary<string, object?> map:
-                return PlainMap(map, within);
+                return PlainMap(map, forms);
             case List<object?> list:
-                return PlainList(list, within);
+                return PlainList(list, forms);
             case HttpMethod or StringBuilder:
                 return value.ToString();
             case BigInteger number:
@@ -88,24 +93,24 @@ public static partial class SdkUtility
             case NameValueCollection named:
                 return named.AllKeys.ToDictionary(name => name ?? "", name => OneOrAll(named.GetValues(name) ?? Array.Empty<string>()));
             case IEntity entity:
-                return PlainIn(entity.Data(), within);
+                return PlainIn(entity.Data(), forms);
             case ITuple tuple:
-                return Enumerable.Range(0, tuple.Length).Select(i => PlainIn(tuple[i], within)).ToList();
+                return Enumerable.Range(0, tuple.Length).Select(i => PlainIn(tuple[i], forms)).ToList();
             case IEnumerable items when !Attribute.IsDefined(value.GetType(), typeof(JsonConverterAttribute)):
-                return HoldsNames(value) ? PlainNamed(items, within)
-                    : (object)items.Cast<object?>().Select(item => PlainIn(item, within)).ToList();
+                return HoldsNames(value) ? PlainNamed(items, forms)
+                    : (object)items.Cast<object?>().Select(item => PlainIn(item, forms)).ToList();
             default:
                 return Written(value);
         }
     }
 
-    private static object PlainMap(Dictionary<string, object?> map, Above within)
+    private static object PlainMap(Dictionary<string, object?> map, Dictionary<object, object?> forms)
     {
         Dictionary<string, object?>? changed = null;
         foreach (var kv in map)
         {
             // A list of a raw body's bytes would be one of numbers.
-            var item = RawBody == kv.Key && kv.Value is IEnumerable<byte> ? kv.Value : PlainIn(kv.Value, within);
+            var item = RawBody == kv.Key && kv.Value is IEnumerable<byte> ? kv.Value : PlainIn(kv.Value, forms);
             if (!ReferenceEquals(item, kv.Value))
             {
                 changed ??= new Dictionary<string, object?>(map, map.Comparer);
@@ -115,12 +120,12 @@ public static partial class SdkUtility
         return changed ?? map;
     }
 
-    private static object PlainList(List<object?> list, Above within)
+    private static object PlainList(List<object?> list, Dictionary<object, object?> forms)
     {
         List<object?>? changed = null;
         for (var i = 0; i < list.Count; i++)
         {
-            var item = PlainIn(list[i], within);
+            var item = PlainIn(list[i], forms);
             if (!ReferenceEquals(item, list[i]))
             {
                 changed ??= new List<object?>(list);
@@ -130,14 +135,14 @@ public static partial class SdkUtility
         return changed ?? list;
     }
 
-    private static Dictionary<string, object?> PlainNamed(IEnumerable entries, Above within)
+    private static Dictionary<string, object?> PlainNamed(IEnumerable entries, Dictionary<object, object?> forms)
     {
         var map = new Dictionary<string, object?>();
         foreach (var entry in entries)
         {
             if (PairOf(entry) is { } pair)
             {
-                map[NameOf(pair.Name)] = PlainIn(pair.Held, within);
+                map[NameOf(pair.Name)] = PlainIn(pair.Held, forms);
             }
         }
         return map;
@@ -307,6 +312,12 @@ public static partial class SdkUtility
     {
         RefuseFormless(value, "", null);
         return StructUtils.Jsonify(value, 0);
+    }
+
+    // The values a walk is inside: one met again holds itself.
+    private sealed class Above(object held, Above? next)
+    {
+        public bool Holds(object value) => ReferenceEquals(held, value) || (next?.Holds(value) ?? false);
     }
 
     // The writer gives bytes within a body as base64 text.

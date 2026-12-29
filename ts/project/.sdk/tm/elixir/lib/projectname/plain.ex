@@ -14,53 +14,74 @@ defmodule ProjectName.Plain do
   # list. The same value where nothing in it changes, and one that JSON has no
   # form for stays.
   @spec plain(term()) :: term()
-  def plain(value), do: plain_in(value, [])
+  def plain(value), do: value |> plain_in(%{}) |> elem(0)
 
-  # within: the nodes the walk is inside, so that one met again, which holds
-  # itself, stays.
-  defp plain_in(value, within) do
+  # Answers the forms beside the value's own: that of each node the walk has
+  # reached, itself until it is known, so that one that holds itself ends the
+  # walk.
+  defp plain_in(value, forms) do
     cond do
-      value == nil or is_boolean(value) or is_number(value) or is_binary(value) -> value
-      S.isnode(value) -> if(value in within, do: value, else: plain_node(value, [value | within]))
-      is_atom(value) -> Atom.to_string(value)
-      is_struct(value) -> plain_struct(value, within)
-      is_map(value) -> plain_map(sorted(value), within)
-      keyword?(value) -> plain_map(grouped(Enum.map(value, &named_pair/1)), within)
-      is_list(value) -> S.jt(Enum.map(value, &plain_in(&1, within)))
-      is_tuple(value) -> S.jt(Enum.map(Tuple.to_list(value), &plain_in(&1, within)))
-      true -> value
+      value == nil or is_boolean(value) or is_number(value) or is_binary(value) -> {value, forms}
+      S.isnode(value) -> plain_node(value, forms)
+      is_atom(value) -> {Atom.to_string(value), forms}
+      is_struct(value) -> plain_struct(value, forms)
+      is_map(value) -> plain_map(sorted(value), forms)
+      keyword?(value) -> plain_map(grouped(Enum.map(value, &named_pair/1)), forms)
+      is_list(value) -> plain_list(value, forms)
+      is_tuple(value) -> plain_list(Tuple.to_list(value), forms)
+      true -> {value, forms}
     end
   end
 
+  defp plain_node(node, forms) when is_map_key(forms, node), do: {forms[node], forms}
+
+  defp plain_node(node, forms) do
+    {form, forms} = form_of(node, Map.put(forms, node, node))
+    {form, Map.put(forms, node, form)}
+  end
+
   # A call's own raw body in pieces is no list of values, nor is a tagged one.
-  defp plain_node(node, within) do
+  defp form_of(node, forms) do
     keys = S.keysof(node)
     held = Enum.map(keys, &S.getprop(node, &1))
+    call = map_size(forms) == 1
 
     if S.ismap(node) and entity?(node) do
-      plain_in(EntityBase.data_get(node), within)
+      plain_in(EntityBase.data_get(node), forms)
     else
-      found =
-        Enum.zip_with(keys, held, fn key, value ->
-          raw = within == [node] and key == Media.raw_body_key() and as_given?(value)
-          if raw, do: value, else: plain_in(value, within)
+      {found, forms} =
+        Enum.map_reduce(Enum.zip(keys, held), forms, fn {key, value}, forms ->
+          raw = call and key == Media.raw_body_key() and as_given?(value)
+          if raw, do: {value, forms}, else: plain_in(value, forms)
         end)
 
       cond do
-        found === held -> node
-        S.islist(node) -> S.jt(found)
-        true -> node_of(Enum.zip(keys, found))
+        found === held -> {node, forms}
+        S.islist(node) -> {S.jt(found), forms}
+        true -> {node_of(Enum.zip(keys, found)), forms}
       end
     end
   end
 
-  defp plain_map(pairs, within),
-    do: node_of(Enum.map(pairs, fn {name, value} -> {name, plain_in(value, within)} end))
+  defp plain_map(pairs, forms) do
+    {pairs, forms} =
+      Enum.map_reduce(pairs, forms, fn {name, value}, forms ->
+        {form, forms} = plain_in(value, forms)
+        {{name, form}, forms}
+      end)
 
-  defp plain_struct(%type{} = value, within) do
+    {node_of(pairs), forms}
+  end
+
+  defp plain_list(items, forms) do
+    {found, forms} = Enum.map_reduce(items, forms, &plain_in/2)
+    {S.jt(found), forms}
+  end
+
+  defp plain_struct(%type{} = value, forms) do
     if type in @collections,
-      do: S.jt(Enum.map(value, &plain_in(&1, within))),
-      else: text_of(value) || value
+      do: plain_list(Enum.to_list(value), forms),
+      else: {text_of(value) || value, forms}
   end
 
   # Nil where the struct has no text form of its own.

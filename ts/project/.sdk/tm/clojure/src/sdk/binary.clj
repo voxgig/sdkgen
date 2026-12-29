@@ -186,26 +186,26 @@
        (BinarySource. "bytes" b (when (string? n) n) (when (and (string? t) (not= "" t)) t)
                       (alength b) true nil nil)))))
 
-;; The path of the first source in a value, or nil.
-(defn- source-at [value path depth seen]
+;; The path of the first source in a value, or nil. seen: the maps and lists
+;; the search has reached, each of which it reads once.
+(defn- source-at [value path depth ^java.util.IdentityHashMap seen]
   (cond
     (source? value) path
     (or (nil? value) (string? value) (bytes? value) (stream? value)) nil
-    (or (<= MAXDEPTH depth) (some #(identical? % value) seen)) nil
+    (or (<= MAXDEPTH depth) (.containsKey seen value)) nil
     :else
-    (let [seen (conj seen value)
-          pairs (cond
-                  (instance? java.util.Map value)
-                  (map (fn [^java.util.Map$Entry e] [(.getKey e) (.getValue e)]) (.entrySet ^java.util.Map value))
-                  (or (instance? java.util.List value) (sequential? value)) (map-indexed vector value)
-                  :else nil)]
+    (when-let [pairs (cond
+                       (instance? java.util.Map value)
+                       (map (fn [^java.util.Map$Entry e] [(.getKey e) (.getValue e)]) (.entrySet ^java.util.Map value))
+                       (or (instance? java.util.List value) (sequential? value)) (map-indexed vector value))]
+      (.put seen value value)
       (some (fn [[k v]]
               (let [k (if (keyword? k) (name k) (str k))]
                 (source-at v (if (= "" path) k (str path "." k)) (inc depth) seen)))
             pairs))))
 
 ;; The path of the first source anywhere in a value, or nil.
-(defn source-in [value] (source-at value "" 0 []))
+(defn source-in [value] (source-at value "" 0 (java.util.IdentityHashMap.)))
 
 (defn- fields-of [body]
   (let [f (vs/getprop body "fields")] (if (vs/islist f) (vec f) [])))
@@ -238,7 +238,7 @@
                    (doseq [^java.util.Map$Entry e (.entrySet ^java.util.Map reqdata)]
                      (when-not (some #{(.getKey e)} present) (.put ^java.util.Map out (.getKey e) (.getValue e))))
                    out))
-          stray (or (source-at copy "" 0 []) (source-at (:reqmatch @ctx) "" 0 []))]
+          stray (or (source-in copy) (source-in (:reqmatch @ctx)))]
       (if stray
         ["binary_source_refused"
          (str "A binary source was passed in \"" stray "\", which is not a field the operation declares binary.")]

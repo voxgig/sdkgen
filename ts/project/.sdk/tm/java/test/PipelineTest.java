@@ -1412,6 +1412,19 @@ public class PipelineTest {
   }
 
   @Test
+  public void passed_eachOfManyMapsThatHoldEachOtherIsReadOnce() {
+    List<Map<String, Object>> linked = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      linked.add(fhMap());
+    }
+    linked.forEach((one) -> one.put("near", new ArrayList<>(linked)));
+    long start = System.nanoTime();
+    String said = String.valueOf(sentBody(linked.get(0)));
+    assertTrue(said.contains("the value of \"near.0\" has no JSON form (a circular reference)"), said);
+    assertTrue(System.nanoTime() - start < 5_000_000_000L);
+  }
+
+  @Test
   public void passed_aWholeBodyJsonHasNoFormForIsTheTransportsToSend() {
     Object body = HttpRequest.BodyPublishers.ofString("a=1");
     assertSame(body, sentBody(body));

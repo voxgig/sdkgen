@@ -3035,6 +3035,12 @@ object SdkTestMain {
       val said = String.valueOf(passedBody(body))
       check("passed.refused", said.startsWith("request_body_encode ") && said.contains("request body: " + wanted), said)
     }
+    val linked = List.fill(12)(om())
+    linked.foreach(one => one.put("near", jl(linked*)))
+    val start = System.nanoTime()
+    val said = String.valueOf(passedBody(linked.head))
+    check("passed.linked", said.contains("the value of \"near.0\" has no JSON form (a circular reference)"), said)
+    check("passed.linked.once", System.nanoTime() - start < 5000000000L, "each map is read once")
   }
 
   private def testPassedFormlessBody(): Unit = {

@@ -17,6 +17,7 @@ import java.time.temporal.TemporalAmount
 import java.util.Calendar
 import java.util.Currency
 import java.util.Date
+import java.util.IdentityHashMap
 import java.util.Optional
 import java.util.OptionalDouble
 import java.util.OptionalInt
@@ -28,35 +29,38 @@ import KOTLINPACKAGE.core.BinarySource
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.utility.struct.Struct
 
-// The values a walk is inside: one met again holds itself.
-private class Above(val value: Any, val above: Above?) {
-  fun holds(other: Any): Boolean = generateSequence(this) { it.above }.any { it.value === other }
-}
-
 /**
  * A value as the one JSON has for it: a date as ISO 8601 text, an enum or a
  * UUID as its text, an array, a set or a pair as a list, a Java record as a map
  * of its components. The same value where nothing in it changes, and one JSON
  * has no form for stays.
  */
-fun plain(value: Any?): Any? = plainIn(value, null)
+fun plain(value: Any?): Any? = plainIn(value, IdentityHashMap())
 
-private fun plainIn(value: Any?, above: Above?): Any? {
+// The forms hold each value the walk has reached: itself, until its form is
+// known, so that one that holds itself ends the walk.
+private fun plainIn(value: Any?, forms: IdentityHashMap<Any, Any?>): Any? {
   if (value == null || value is String || value is Number || value is Boolean ||
-    value is BinarySource || value is ByteArray || true == above?.holds(value)
+    value is BinarySource || value is ByteArray
   ) {
     return value
   }
-  val within = Above(value, above)
-  return textOf(value) ?: when (value) {
-    is Map<*, *> -> plainMap(value, within)
-    is List<*> -> plainList(value, within)
-    is Entity -> plainIn(value.data(), within)
-    is Record -> components(value)?.let { plainMap(it, within) } ?: value
-    is Optional<*> -> plainIn(value.orElse(null), within)
-    else -> itemsOf(value)?.let { plainList(it, within) } ?: numberOf(value)
+  if (!forms.containsKey(value)) {
+    forms[value] = value
+    forms[value] = formOf(value, forms)
   }
+  return forms[value]
 }
+
+private fun formOf(value: Any, forms: IdentityHashMap<Any, Any?>): Any? =
+  textOf(value) ?: when (value) {
+    is Map<*, *> -> plainMap(value, forms)
+    is List<*> -> plainList(value, forms)
+    is Entity -> plainIn(value.data(), forms)
+    is Record -> components(value)?.let { plainMap(it, forms) } ?: value
+    is Optional<*> -> plainIn(value.orElse(null), forms)
+    else -> itemsOf(value)?.let { plainList(it, forms) } ?: numberOf(value)
+  }
 
 private fun itemsOf(value: Any): List<Any?>? = when (value) {
   is Collection<*> -> value.toList()
@@ -81,15 +85,15 @@ private fun numberOf(value: Any): Any? = when (value) {
   else -> value
 }
 
-private fun plainMap(map: Map<*, *>, within: Above): Map<*, *> {
-  val items = map.mapValues { (_, value) -> plainIn(value, within) }
+private fun plainMap(map: Map<*, *>, forms: IdentityHashMap<Any, Any?>): Map<*, *> {
+  val items = map.mapValues { (_, value) -> plainIn(value, forms) }
   val same = map is MutableMap<*, *> && map.keys.all { it is String } &&
     items.all { (key, value) -> value === map[key] }
   return if (same) map else items.mapKeysTo(linkedMapOf()) { (key, _) -> nameOf(key) }
 }
 
-private fun plainList(list: List<*>, within: Above): List<*> {
-  val items = list.map { plainIn(it, within) }
+private fun plainList(list: List<*>, forms: IdentityHashMap<Any, Any?>): List<*> {
+  val items = list.map { plainIn(it, forms) }
   return if (items.indices.all { items[it] === list[it] }) list else items
 }
 
@@ -116,8 +120,8 @@ private fun dateText(value: Any): String? = when (value) {
   is Year -> null
   is TemporalAccessor, is TemporalAmount, is ZoneId -> value.toString()
   // kotlinx-datetime and kotlin.time.Instant, which this SDK does not require.
-  else -> value.toString().takeIf {
-    value.javaClass.name.let { name -> name.startsWith("kotlinx.datetime.") || "kotlin.time.Instant" == name }
+  else -> value.javaClass.name.let { name ->
+    if (name.startsWith("kotlinx.datetime.") || "kotlin.time.Instant" == name) value.toString() else null
   }
 }
 
@@ -221,6 +225,11 @@ internal fun hasForm(value: Any?): Boolean =
 internal fun formless(value: Any, at: String, loop: Boolean): String =
   "request body: the value" + (if (at.isEmpty()) "" else " of \"$at\"") +
     " has no JSON form (" + (if (loop) "a circular reference" else value.javaClass.typeName) + ")"
+
+// The values a walk is inside: one met again holds itself.
+private class Above(val value: Any, val above: Above?) {
+  fun holds(other: Any): Boolean = generateSequence(this) { it.above }.any { it.value === other }
+}
 
 private fun refuseFormless(value: Any?, at: String, above: Above?) {
   if (value == null || value is String || value is Number || value is Boolean) {
