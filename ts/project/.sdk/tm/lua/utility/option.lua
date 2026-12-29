@@ -234,6 +234,9 @@ local function named_options(options)
   for _, id in ipairs(NAMED) do
     local path = OPTION[id] ~= nil and OPTION[id].path or id
     local names = plainmod.name_map(walk(out, path))
+    for name, val in pairs(names or {}) do
+      names[name] = plainmod.sent_form(val)
+    end
     out = names ~= nil and replaced(out, path, names) or out
   end
 

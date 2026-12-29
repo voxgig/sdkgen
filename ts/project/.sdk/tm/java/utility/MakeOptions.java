@@ -302,7 +302,7 @@ final class MakeOptions {
 
     Map<String, Object> opts = (Map<String, Object>) Struct.clone(options);
     for (String id : NAMED) {
-      Map<String, Object> names = Plain.nameMap(read(opts, id));
+      Map<String, Object> names = Helpers.toMapAny(Plain.sentForm(Plain.nameMap(read(opts, id))));
       if (names != null) {
         place(opts, Option.path(id), names);
       }
@@ -519,7 +519,7 @@ final class MakeOptions {
       }
       Object own = found.get("variables") instanceof Map
           ? Struct.clone(found.get("variables")) : new LinkedHashMap<String, Object>();
-      variables = overlay(own, Struct.clone(Plain.nameMap(read(given, "server.variable"))));
+      variables = overlay(own, Struct.clone(Plain.sentForm(Plain.nameMap(read(given, "server.variable")))));
       place(opts, Option.path("server.variable"), variables);
     }
 

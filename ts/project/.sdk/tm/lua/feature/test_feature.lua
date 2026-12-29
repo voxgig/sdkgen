@@ -7,6 +7,7 @@ local media = require("utility.media")
 local xfer = require("utility.transfer")
 local sha = require("utility.sha")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 local TestFeature = {}
 TestFeature.__index = TestFeature
@@ -50,12 +51,15 @@ local function item_envelope_key(restf)
 end
 
 -- The record the mock keeps: the request data without `$body`, which only the
--- wire carries.
-local function record(reqdata)
-  if type(reqdata) ~= "table" then return reqdata end
+-- wire carries. What the path names is the text it has there.
+local function record(ctx)
+  if type(ctx.reqdata) ~= "table" then return ctx.reqdata end
   local out = {}
-  for k, v in pairs(reqdata) do
+  for k, v in pairs(ctx.reqdata) do
     if k ~= "$body" then out[k] = v end
+  end
+  for _, param in ipairs(helpers.declared_args(ctx.point, "params")) do
+    out[param.name] = plainmod.sent_form(out[param.name])
   end
   return out
 end
@@ -506,14 +510,14 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "update" or op.name == "patch" then
-      local found = test_self:matching(fctx, op, entmap, record(fctx.reqdata))
+      local found = test_self:matching(fctx, op, entmap, record(fctx))
       local ent = vs.getelem(found, 0)
       if ent == nil then
         -- update miss: 404, never another record
         return respond(404, nil, { statusText = "Not found" })
       end
       if type(ent) == "table" and type(fctx.reqdata) == "table" then
-        vs.merge({ ent, record(fctx.reqdata) })
+        vs.merge({ ent, record(fctx) })
       end
       vs.delprop(ent, "$KEY")
       local out = vs.clone(ent)
@@ -535,14 +539,14 @@ function TestFeature:init(ctx, options)
 
     elseif op.name == "create" then
       test_self:build_args(fctx, op, fctx.reqdata)
-      local id = helpers.param_value(fctx, fctx.point, "id")
+      local id = plainmod.sent_form(helpers.param_value(fctx, fctx.point, "id"))
       if id == nil then
         id = string.format("%04x%04x%04x%04x",
           math.random(0, 0xFFFF), math.random(0, 0xFFFF),
           math.random(0, 0xFFFF), math.random(0, 0xFFFF))
       end
 
-      local ent = vs.clone(record(fctx.reqdata))
+      local ent = vs.clone(record(fctx))
       if type(ent) == "table" then
         ent["id"] = id
         for _, id_field in ipairs(own_id_fields(fctx.config, op.entity)) do
@@ -876,6 +880,7 @@ end
 
 -- An id is compared as text: the call or the record may hold it as a number.
 local function id_forms(val)
+  val = plainmod.sent_form(val)
   local text = ascii.text(val)
   if string.find(text, "^[0-9]+$") then
     return { { ["`$LIKE`"] = "^" .. text .. "$" } }

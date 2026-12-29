@@ -191,7 +191,8 @@ function entitySpecs(ent) {
 // Records a test can seed for the validate feature to check on a list
 // response: one the entity's record spec admits, and one with a declared
 // field mistyped. Only strings and numbers, which every target writes the
-// same way. The test mock gives a seeded record its key as `id`.
+// same way. The test mock gives a seeded record its key as `id` and as the
+// identity field the entity declares.
 function validateSeeds(ent) {
     const S_NUMBERS = [sentinel('NUMBER'), sentinel('INTEGER')];
     const stringy = (alt) => S_STRING === alt || (Array.isArray(alt) && S_EXACT === alt[0] && 'string' === typeof alt[1]);
@@ -204,7 +205,7 @@ function validateSeeds(ent) {
         const alts = alternatives(node);
         const str = alts.some((a) => S_ANY === a || S_STRING === a);
         const num = alts.some((a) => S_ANY === a || S_NUMBERS.includes(a));
-        if ('id' === name) {
+        if ('id' === name || ent.id?.field === name) {
             if (!str) {
                 return null;
             }

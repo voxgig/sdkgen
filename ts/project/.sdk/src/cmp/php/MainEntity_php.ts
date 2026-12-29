@@ -1,9 +1,6 @@
 
 
-import {
-  cmp, Content, entityClassName, entityCollection,
-  entityCacheField,
-} from '@voxgig/sdkgen'
+import { cmp, Content, entityClassName, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -24,14 +21,9 @@ const MainEntity = cmp(async function MainEntity(props: any) {
 
   const accessor = phpEntityAccessor(entity.Name)
 
-  // The backing field is mangled independently of the accessor: the two are
-  // compared against different member sets, and an entity can collide with
-  // one without colliding with the other.
-  const field = entityCacheField(entity.name)
-
+  // A new entity for each call, since one holds what its calls loaded, and that
+  // chooses the record a later write goes to.
   Content(`
-    private $_${field} = null;
-
     // Canonical facade: $client->${accessor}()->list() / ->load(["id" => ...]).${
       accessor === entity.Name
         ? `
@@ -43,12 +35,6 @@ const MainEntity = cmp(async function MainEntity(props: any) {
     public function ${accessor}($data = null)
     {
         require_once __DIR__ . '/entity/${entity.name}_entity.php';
-        if ($data === null) {
-            if ($this->_${field} === null) {
-                $this->_${field} = new ${cls}($this, null);
-            }
-            return $this->_${field};
-        }
         return new ${cls}($this, $data);
     }
 

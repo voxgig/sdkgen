@@ -31,6 +31,7 @@ local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
 local transform_request = require("utility.transform_request")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 -- Built rather than written, so the backticks cannot be lost in an edit.
 local OPEN = string.char(96) .. "$OPEN" .. string.char(96)
@@ -329,6 +330,13 @@ function ValidateFeature:_payload(ctx, opname, opspec)
 
   if body then
     return transform_request.canonical_request(ctx.point, out)
+  end
+
+  -- An object with a text of its own is that text, but in a query its fields.
+  for _, kind in ipairs({ "params", "header", "cookie" }) do
+    for _, arg in ipairs(helpers.declared_args(ctx.point, kind)) do
+      out[arg.name] = plainmod.sent_form(out[arg.name])
+    end
   end
   return out
 end

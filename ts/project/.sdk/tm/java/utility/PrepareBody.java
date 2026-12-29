@@ -37,7 +37,7 @@ final class PrepareBody {
       body = ctx.utility.transformRequest.apply(ctx);
 
       if ("form".equals(kind) || "multipart".equals(kind)) {
-        return encodeBody(ctx, (String) kind, body);
+        return encodeBody(ctx, (String) kind, Plain.bodyForm(body));
       }
     }
     else {

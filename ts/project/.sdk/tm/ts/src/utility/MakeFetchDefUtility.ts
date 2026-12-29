@@ -3,7 +3,7 @@ import { Context, Result, Spec } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
 import { isForm, isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
-import { jsonBody, plain } from './PlainUtility'
+import { bodyForm, jsonBody, plainRecord, queryForm } from './PlainUtility'
 import { dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
 
 
@@ -23,8 +23,8 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   spec.step = 'prepare'
 
   // A hook may have set these.
-  spec.params = plain(spec.params)
-  spec.query = plain(spec.query)
+  spec.params = plainRecord(spec.params)
+  spec.query = queryForm(spec.query)
 
   const url = makeUrl(ctx)
   if (url instanceof Error) {
@@ -76,7 +76,7 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
       body : jsonBody(body)
     if (fetchdef.body instanceof Error) {
       // The error holds a copy of the body, which one that holds itself would never end.
-      spec.body = plain(body)
+      spec.body = bodyForm(body)
       return ctx.error('request_body_encode', fetchdef.body.message)
     }
 

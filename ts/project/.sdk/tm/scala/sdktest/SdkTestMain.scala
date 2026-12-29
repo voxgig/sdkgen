@@ -2613,20 +2613,20 @@ object SdkTestMain {
     def run(op: String, arg: JMap[String, Object], ctrl: JMap[String, Object] = null): Entity = {
       val ran = plEntities(client).collect { case ent: SdkEntity => ent }.find { ent =>
         ctx = null
-        try {
-          op match {
-            case "load" => ent.load(arg, ctrl)
-            case "create" => ent.create(arg, ctrl)
-            case "update" => ent.update(arg, ctrl)
-            case "patch" => ent.patch(arg, ctrl)
-            case _ => ent.remove(arg, ctrl)
-          }
-        }
+        try call(ent, op, arg, ctrl)
         catch { case _: RuntimeException if ctx == null => }
         ctx != null
       }
       if (ran.isEmpty) println("onePath: skipped, this SDK has no entity with a " + op)
       ran.orNull
+    }
+
+    def call(ent: SdkEntity, op: String, arg: JMap[String, Object], ctrl: JMap[String, Object] = null): Unit = op match {
+      case "load" => ent.load(arg, ctrl)
+      case "create" => ent.create(arg, ctrl)
+      case "update" => ent.update(arg, ctrl)
+      case "patch" => ent.patch(arg, ctrl)
+      case _ => ent.remove(arg, ctrl)
     }
   }
 
@@ -3188,6 +3188,61 @@ object SdkTestMain {
     eq("passed.headerArg", "a,b", headers.get("x-tags"))
   }
 
+  // Ids of a program's own types, of which JSON has a form for the first.
+  private final case class Id(value: String) { override def toString: String = value }
+  private final class Key(value: String) { override def toString: String = value }
+  private final case class Tags(values: List[String]) { override def toString: String = values.mkString("+") }
+
+  private def testPassedOwnText(): Unit = {
+    for ((id, text) <- Seq[(Object, String)](Id("a 1") -> "a 1", new Key("a 1") -> "a 1", Tags(List("a", "b")) -> "a+b")) {
+      val res = asked(om("path" -> "x/{id}", "params" -> om("id" -> id), "query" -> om("q" -> id), "headers" -> om("x-a" -> id)))
+      val part = Struct.escurl(text)
+      check("passed.own.url." + text, sent(res, 1).endsWith("x/" + part + "?q=" + part), String.valueOf(res))
+      eq("passed.own.header." + text, text, sent(res, 2))
+    }
+    eq("passed.own.body", "{\"v\":{\"value\":\"a 1\"}}", passedBody(om("v" -> Id("a 1"))))
+    val refused = String.valueOf(passedBody(om("v" -> new Key("a 1"))))
+    check("passed.own.refused", refused.contains("the value of \"v\" has no JSON form"), refused)
+
+    for ((op, _) <- PathMethods) {
+      val driven = new PathClient("`body.items`")
+      driven.hook = (hooked, name) => if ("PrePoint" == name) {
+        val point = hooked.out.get("point").asInstanceOf[JMap[String, Object]]
+        point.put("parts", jl("a", "{id}"))
+        point.put("args", om("params" -> jl(om("name" -> "id", "orig" -> "id", "reqd" -> B(true)))))
+      }
+      val ent = driven.run(op, om("id" -> Id("r1"), "n" -> Id("n1")))
+      if (ent != null) {
+        val writes = Seq("create", "update", "patch").contains(op)
+        eq("passed.own." + op, "http://h/a/r1" + (if (writes) "" else "?n=n1"), driven.asked.get("url"))
+        eq("passed.own.body." + op, if (writes) "{\"id\":{\"value\":\"r1\"},\"n\":{\"value\":\"n1\"}}" else null,
+          driven.asked.get("body"))
+        for (id <- Seq[Object](Id("r2"), new Key("r3"))) {
+          ent.matchArgs(om("id" -> id))
+          driven.call(ent.asInstanceOf[SdkEntity], op, om())
+          eq("passed.own.held." + op, "http://h/a/" + id, driven.asked.get("url"))
+        }
+      }
+    }
+  }
+
+  // Test mode finds the record such an id names, where an entity is loaded by its id alone.
+  private def testPassedOwnTextInTestMode(): Unit = {
+    val plain = ProjectNameSDK.testSDK()
+    val named = plEntities(plain).map(_.getName()).find { name =>
+      val points = Struct.getpath(plain.getRootCtx().config, java.util.List.of("entity", name, "op", "load", "points"))
+      val args = Struct.getprop(Struct.getelem(points, I(0), null), "args", null)
+      1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
+        "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null)
+    }
+    if (named.isEmpty) println("passedOwnTextInTestMode: skipped, this SDK has no entity loaded by its id alone")
+    for (name <- named; id <- Seq[Object](Id("r2"), new Key("r2"))) {
+      val seed = om("entity" -> om(name -> om("r1" -> om("id" -> "r1"), "r2" -> om("id" -> "r2"))))
+      val held = plEntities(ProjectNameSDK.testSDK(seed, null)).find(name == _.getName()).get.asInstanceOf[SdkEntity]
+      eq("passed.own.found", "r2", Struct.getprop(held.load(om("id" -> id), null).asInstanceOf[Entity].data(), "id"))
+    }
+  }
+
   private def testPassedAsOptions(): Unit =
     if (Seq("headers", "params").forall(id => OptionUtility.OPTION.get(id).active)) {
       val wanted = asked(om("path" -> "x/{id}"), om("headers" -> om("x-a" -> "one"), "params" -> om("id" -> I(7))))
@@ -3546,7 +3601,8 @@ object SdkTestMain {
       "passedBody" -> testPassedBody, "passedLinked" -> testPassedLinked, "passedHooked" -> testPassedHooked,
       "passedFormlessBody" -> testPassedFormlessBody,
       "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
-      "passedAsOptions" -> testPassedAsOptions,
+      "passedAsOptions" -> testPassedAsOptions, "passedOwnText" -> testPassedOwnText,
+      "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
       "anAnswerThatBreaksOff" -> testAnAnswerThatBreaksOff, "aTextWhoseReadFails" -> testATextWhoseReadFails,

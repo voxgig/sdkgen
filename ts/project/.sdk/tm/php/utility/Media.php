@@ -231,7 +231,7 @@ class ProjectNameMedia
         if ('graphql' === \Voxgig\Struct\Struct::getprop($point, 'kind')) {
             $body = ProjectNameGraphql::objects($point, $body);
         }
-        $form = is_array($body) ? $body : ProjectNamePlain::plain($body);
+        $form = is_array($body) ? $body : ProjectNamePlain::bodyForm($body);
         $text = is_string($form) &&
             (is_string($body) || ($body instanceof \Stringable && !$body instanceof \JsonSerializable));
         if (self::isJsonRequest($point) || !($text || ProjectNamePlain::unknownBody($form))) {

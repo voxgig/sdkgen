@@ -4,7 +4,7 @@ const { BodyPlan } = require('./BinaryUtility')
 const {
   isForm, isJsonRequest, isRawValue, isStream, defineHeader,
 } = require('./MediaUtility')
-const { jsonBody, plain } = require('./PlainUtility')
+const { bodyForm, jsonBody, plainRecord, queryForm } = require('./PlainUtility')
 const { dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -31,8 +31,8 @@ function makeFetchDef(ctx) {
   spec.step = 'prepare'
 
   // A hook may have set these.
-  spec.params = plain(spec.params)
-  spec.query = plain(spec.query)
+  spec.params = plainRecord(spec.params)
+  spec.query = queryForm(spec.query)
 
   const url = makeUrl(ctx)
   if (url instanceof Error) {
@@ -85,7 +85,7 @@ function makeFetchDef(ctx) {
       body : jsonBody(body)
     if (fetchdef.body instanceof Error) {
       // The error holds a copy of the body, which one that holds itself would never end.
-      spec.body = plain(body)
+      spec.body = bodyForm(body)
       return ctx.error('request_body_encode', fetchdef.body.message)
     }
 

@@ -443,7 +443,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
 
     private static function _text(mixed $val): string
     {
-        return is_float($val) ? (string)$val : \Voxgig\Struct\Struct::stringify($val);
+        return ProjectNamePlain::wireText($val);
     }
 
     private function _asked(ProjectNameContext $ctx, string $part): mixed

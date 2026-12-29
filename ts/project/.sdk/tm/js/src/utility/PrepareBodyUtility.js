@@ -1,5 +1,6 @@
 const { BinarySource, BinarySourceBase, BodyPlan, liftSources } = require('./BinaryUtility')
 const { RAW_BODY, isRawRequest, isRawValue } = require('./MediaUtility')
+const { bodyForm } = require('./PlainUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
@@ -37,7 +38,7 @@ function prepareBody(ctx) {
 
     const kind = ctx.point?.body?.kind
     if ('form' === kind || 'multipart' === kind) {
-      return encodeBody(ctx, kind, body)
+      return encodeBody(ctx, kind, bodyForm(body))
     }
   }
 

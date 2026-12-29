@@ -25,10 +25,13 @@ final class ProjectNameWalk
     public bool $formless = false;
 
     // A copy shares nothing with what the program holds. A URL and a header hold
-    // the mark's text.
+    // the mark's text. `text` gives what an object with a text of its own becomes,
+    // where it is not what it holds, and `root` is read for its names, whatever its text.
     public function __construct(
         public readonly bool $copies = false,
-        public readonly string|ProjectNameLoop $mark = ProjectNameLoop::Mark
+        public readonly string|ProjectNameLoop $mark = ProjectNameLoop::Mark,
+        public readonly ?\Closure $text = null,
+        public readonly mixed $root = null
     ) {
     }
 }
@@ -47,12 +50,47 @@ class ProjectNamePlain
     ];
 
     // What a program passes, as the values JSON has, or the same value where
-    // nothing in it changes. One JSON has no form for stays.
+    // nothing in it changes. One JSON has no form for stays, and so does an object
+    // with a text of its own, which a path and a header send. In a body it is what
+    // it holds.
+    /**
+     * @param mixed $val
+     * @param mixed $root
+     * @return mixed
+     */
+    public static function plain(mixed $val, mixed $root = null): mixed
+    {
+        return self::plainIn($val, 0, new ProjectNameWalk(text: static fn (object $own): object => $own, root: $root));
+    }
+
+    // A value as the server that gets it in a URL reads it.
     /**
      * @param mixed $val
      * @return mixed
      */
-    public static function plain(mixed $val): mixed
+    public static function sentForm(mixed $val): mixed
+    {
+        return self::plainIn($val, 0, new ProjectNameWalk(text: static fn (object $own): string => (string)$own));
+    }
+
+    // A whole query, where such an object is the names or the items it holds, else its text.
+    /**
+     * @param mixed $val
+     * @return mixed
+     */
+    public static function queryForm(mixed $val): mixed
+    {
+        return self::plainIn($val, 0, new ProjectNameWalk(root: $val, text: static function (object $own): mixed {
+            $form = self::bodyForm($own);
+            return \Voxgig\Struct\Struct::isnode($form) ? $form : (string)$own;
+        }));
+    }
+
+    /**
+     * @param mixed $val
+     * @return mixed
+     */
+    public static function bodyForm(mixed $val): mixed
     {
         return self::plainIn($val, 0, new ProjectNameWalk());
     }
@@ -125,6 +163,9 @@ class ProjectNamePlain
     private static function plainObject(object $val, int $depth, ProjectNameWalk $walk): mixed
     {
         $form = self::form($val);
+        if (null !== $walk->text && $val !== $walk->root && self::hasText($val) && (string)$val !== $form) {
+            return ($walk->text)($val);
+        }
         if ($form !== $val) {
             return self::plainIn($form, $depth + 1, $walk);
         }
@@ -197,6 +238,14 @@ class ProjectNamePlain
         return $val instanceof \Stringable && !($val instanceof \Throwable) ? (string)$val : $val;
     }
 
+    // Whether a path and a header take an object's own text: not an error's, a
+    // date's, nor a collection's.
+    private static function hasText(mixed $val): bool
+    {
+        return $val instanceof \Stringable && !($val instanceof \Throwable) && !($val instanceof \DateTimeInterface) &&
+            !($val instanceof \Traversable) && !self::kept($val);
+    }
+
     private static function kept(object $val): bool
     {
         foreach (self::KEPT as $kind) {
@@ -256,7 +305,7 @@ class ProjectNamePlain
     // A name as its text, or null for one that has none.
     private static function keyName(mixed $key): ?string
     {
-        $key = self::plain($key);
+        $key = self::sentForm($key);
         return null === $key || is_scalar($key) ? self::wireText($key) : null;
     }
 
@@ -287,6 +336,9 @@ class ProjectNamePlain
         if ($val instanceof \SplFileInfo) {
             return $val->getPathname();
         }
+        if (self::hasText($val)) {
+            return (string)$val;
+        }
         return null === $val || is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify(
             self::plainIn($val, 0, new ProjectNameWalk(false, ProjectNameLoop::Mark->value)));
     }
@@ -300,7 +352,7 @@ class ProjectNamePlain
     public static function simpleItems(mixed $val): array
     {
         $val = self::plain($val);
-        if (!\Voxgig\Struct\Struct::isnode($val) || $val instanceof \SplFileInfo) {
+        if (!\Voxgig\Struct\Struct::isnode($val) || $val instanceof \SplFileInfo || self::hasText($val)) {
             return null === $val ? [] : [$val];
         }
         $out = [];
@@ -320,7 +372,7 @@ class ProjectNamePlain
      */
     public static function nameMap(mixed $val): ?array
     {
-        $out = self::plain($val);
+        $out = self::plain($val, $val);
         if (is_object($out) && !self::hollow($out)) {
             return get_object_vars($out);
         }

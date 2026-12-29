@@ -67,7 +67,7 @@ class ProjectNameMakeFetchDef
             $body = ProjectNameMedia::requestBody($ctx->point, $spec->body);
             if ($body instanceof \InvalidArgumentException) {
                 // The error holds a copy of the body, which one that holds itself would never end.
-                $spec->body = ProjectNamePlain::plain($spec->body);
+                $spec->body = ProjectNamePlain::bodyForm($spec->body);
                 return [null, $ctx->make_error('request_body_encode', $body->getMessage())];
             }
             $fetchdef['body'] = $body;

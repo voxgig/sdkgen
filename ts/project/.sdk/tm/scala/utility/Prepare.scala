@@ -388,7 +388,8 @@ object PrepareBody {
       else {
         val data = ctx.utility.transformRequest(ctx)
         kind match {
-          case kind: String if "form" == kind || "multipart" == kind => encodeBody(ctx, kind, data)
+          case kind: String if "form" == kind || "multipart" == kind =>
+            encodeBody(ctx, kind, Plain.bodyForm(data))
           case _ => data
         }
       }

@@ -11,10 +11,12 @@ import java.util.function.Supplier;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Operation;
+import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.Param;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /**
@@ -55,12 +57,15 @@ public class TestFeature extends BaseFeature {
   // cross-reference that also returns it.
   @SuppressWarnings("unchecked")
   // The record the mock keeps: the request data without `$body`, which only the
-  // wire carries.
-  private static Map<String, Object> record(Map<String, Object> reqdata) {
-    if (reqdata == null) {
+  // wire carries. What the path names is the text it has there.
+  private static Map<String, Object> record(Context ctx) {
+    if (ctx.reqdata == null) {
       return null;
     }
-    Map<String, Object> out = new LinkedHashMap<>(reqdata);
+    Map<String, Object> out = new LinkedHashMap<>((Map<String, Object>) Plain.bodyForm(ctx.reqdata));
+    for (ParamDef param : ParamDef.list(ctx.point)) {
+      out.computeIfPresent(param.name(), (name, held) -> Plain.sentForm(ctx.reqdata.get(name)));
+    }
     out.remove("$body");
     return out;
   }
@@ -346,14 +351,14 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("update".equals(op.name) || "patch".equals(op.name)) {
-      List<Object> found = matching(ctx, op, entmap, record(ctx.reqdata));
+      List<Object> found = matching(ctx, op, entmap, record(ctx));
       Object ent = Struct.getelem(found, 0, null);
       if (ent == null) {
         // update miss: 404, never another record
         return respond(ctx, 404, null, extra("statusText", "Not found"));
       }
       if (ent instanceof Map && ctx.reqdata != null) {
-        Struct.merge(Struct.jt(ent, record(ctx.reqdata)));
+        Struct.merge(Struct.jt(ent, record(ctx)));
       }
       Struct.delprop(ent, "$KEY");
       Object out = Struct.clone(ent);
@@ -376,7 +381,7 @@ public class TestFeature extends BaseFeature {
     }
     else if ("create".equals(op.name)) {
       buildArgs(ctx, op, ctx.reqdata);
-      Object id = Param.paramValue(ctx, ctx.point, "id");
+      Object id = Plain.sentForm(Param.paramValue(ctx, ctx.point, "id"));
       if (id == null) {
         ThreadLocalRandom r = ThreadLocalRandom.current();
         id = String.format("%04x%04x%04x%04x",
@@ -384,7 +389,7 @@ public class TestFeature extends BaseFeature {
             r.nextInt(0x10000), r.nextInt(0x10000));
       }
 
-      Object ent = Struct.clone(record(ctx.reqdata));
+      Object ent = Struct.clone(record(ctx));
       if (ent instanceof Map) {
         Map<String, Object> entm = (Map<String, Object>) ent;
         entm.put("id", id);
@@ -890,7 +895,7 @@ public class TestFeature extends BaseFeature {
         Object val = "query".equals(kind) ? Struct.getprop(args, name, null)
             : Param.paramValue(ctx, ctx.point, name);
         if (Boolean.TRUE.equals(Struct.getprop(arg, "reqd", null)) && !"id".equals(name) && val != null) {
-          needs.put(name, Struct.stringify(val));
+          needs.put(name, Plain.wireText(val));
         }
       }
     }
@@ -911,7 +916,7 @@ public class TestFeature extends BaseFeature {
     for (Object path : from instanceof String ? List.of(List.of(name), from) : List.of(List.of(name))) {
       Object one = Struct.getpath(ent, path);
       if (one != null && one != Struct.UNDEF && !Struct.isnode(one)) {
-        held.add(Struct.stringify(one));
+        held.add(Plain.wireText(one));
       }
     }
     return !held.isEmpty() && !held.contains(val);
@@ -919,11 +924,11 @@ public class TestFeature extends BaseFeature {
 
   // An id is compared as text: the call or the record may hold it as a number.
   private static List<Object> idForms(Object val) {
-    String text = Struct.stringify(val);
+    String text = Plain.wireText(val);
     if (text.matches("[0-9]+")) {
       return Struct.jt(Struct.jm("`$LIKE`", "^" + text + "$"));
     }
-    return val instanceof Number ? Struct.jt(val, text) : Struct.jt(val);
+    return val instanceof Number ? Struct.jt(val, text) : Struct.jt(Plain.sentForm(val));
   }
 
   private Object buildArgs(Context ctx, Operation op, Map<String, Object> args) {

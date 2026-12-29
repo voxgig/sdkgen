@@ -456,6 +456,18 @@ describe("pipeline", function()
       assert.are.same(items(), got)
     end)
 
+    -- One holds what it loaded, which would choose the record a later write goes to.
+    it("each call of an accessor gives an entity of its own", function()
+      local client = sdk.test(nil, nil)
+      local ent = an_entity(client)
+      if ent == nil then return pending("this SDK has no entity") end
+      ent:match_set({ id = "a" })
+      local other = an_entity(client)
+      assert.are.equal(ent:get_name(), other:get_name())
+      assert.is_false(rawequal(ent, other))
+      assert.are.same({}, other:match_get())
+    end)
+
     it("an entity's context makes its maps when first read", function()
       local ent = an_entity(sdk.test(nil, nil))
       if ent == nil then return pending("this SDK has no entity") end
@@ -1801,6 +1813,7 @@ describe("pipeline", function()
       given.opname, given.client, given.utility, given.entity = op, ent._client, root.utility, ent
       local ctx = root.utility.make_context(given, root)
       ctx.op = Operation.new({ name = op, entity = ent:get_name(), input = "data" })
+      ctx.point = { args = { params = { { name = "id", reqd = true } } } }
       local res, err = root.utility.fetcher(ctx, "", {})
       return err ~= nil and coded(err) or res.json()
     end
@@ -1821,6 +1834,18 @@ describe("pipeline", function()
         assert.are.same({ id = "e2", at = DAY }, mocked(ent, "create", { reqdata = { id = "e2", at = day() } }), form)
       end
       assert.are.equal("table", type(seeds[name].e1.at), "the caller's own seeds changed")
+    end)
+
+    it("test mode knows a record by the text its id has", function()
+      local first = an_entity(sdk.test({}))
+      if first == nil then return pending("this SDK has no entity") end
+      local ent = an_entity(sdk.test({ entity = { [first:get_name()] = {} } }))
+      local function id() return labelled("a b", { n = 1 }) end
+      assert.are.same({ id = "a b" }, mocked(ent, "create", { reqdata = { id = id() } }))
+      assert.are.same({ id = "a b", v = 2 }, mocked(ent, "update", { reqdata = { id = id(), v = 2 } }))
+      assert.are.same({ id = "a b", v = 2 }, mocked(ent, "load", { reqmatch = { id = "a b" } }))
+      mocked(ent, "remove", { reqmatch = { id = id() } })
+      assert.is_nil(mocked(ent, "load", { reqmatch = { id = "a b" } }))
     end)
 
     it("an entity goes out as its data, alone and inside a record", function()
@@ -2038,6 +2063,10 @@ describe("pipeline", function()
           ["text objects"] = function(held)
             local name, val = next(held)
             return { [name] = labelled(tostring(val)) }
+          end,
+          ["text objects with fields"] = function(held)
+            local name, val = next(held)
+            return { [name] = labelled(tostring(val), { n = 1 }) }
           end }) do
         assert.are.same(wanted, asked({ path = "x/{id}" }, options(held)), form)
       end

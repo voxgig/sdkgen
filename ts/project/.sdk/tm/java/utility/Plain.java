@@ -1,6 +1,8 @@
 package JAVAPACKAGE.utility;
 
 import java.lang.reflect.Array;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
 import java.net.URI;
 import java.net.URL;
@@ -30,6 +32,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import JAVAPACKAGE.core.BinarySource;
@@ -57,10 +60,15 @@ public final class Plain {
   // walk gives never outgrows what it was given.
   private static final class Walk {
     final Map<Object, Object> forms = new IdentityHashMap<>();
+    // What a value with a text of its own becomes. Null for what it holds.
+    final UnaryOperator<Object> own;
+    final Object root;
     int loops;
     boolean formless;
 
-    Walk() {
+    Walk(UnaryOperator<Object> own, Object root) {
+      this.own = own;
+      this.root = root;
       forms.put(Loop.LOOP, Loop.LOOP);
     }
 
@@ -75,10 +83,25 @@ public final class Plain {
    * A value as the one JSON has for it: a date as ISO 8601 text, an enum or a
    * UUID as its text, an array or a set as a list, a record as a map of its
    * components. The same value where nothing in it changes, and one JSON has no
-   * form for stays.
+   * form for stays. So does a record with a text of its own, which a URL and a
+   * header send. In a body it is its components.
    */
   public static Object plain(Object val) {
-    return plainIn(val, new Walk());
+    return plainIn(val, new Walk(UnaryOperator.identity(), null));
+  }
+
+  /** The same for a whole match or record, which is read for its names. */
+  public static Object plainRecord(Object val) {
+    return plainIn(val, new Walk(UnaryOperator.identity(), val));
+  }
+
+  /** A value as the server that gets it in a URL reads it. */
+  public static Object sentForm(Object val) {
+    return plainIn(val, new Walk(Object::toString, null));
+  }
+
+  public static Object bodyForm(Object val) {
+    return plainIn(val, new Walk(null, null));
   }
 
   private static Object plainIn(Object val, Walk walk) {
@@ -159,11 +182,25 @@ public final class Plain {
     if (val instanceof Entity entity) {
       return plainIn(entity.data(), walk);
     }
-    Map<String, Object> parts = val instanceof Record rec ? components(rec) : null;
-    return parts == null ? given(val, walk) : plainMap(parts, walk);
+    boolean own = walk.own != null && val != walk.root && hasText(val);
+    Map<String, Object> parts = !own && val instanceof Record rec ? components(rec) : null;
+    return parts == null ? given(val, walk, own) : plainMap(parts, walk);
   }
 
-  private static Object given(Object val, Walk walk) {
+  // The toString that Object has says nothing of the value, and the one the
+  // compiler gives a record, which is final, names its components.
+  private static boolean hasText(Object val) {
+    try {
+      Method text = val.getClass().getMethod("toString");
+      return text.getDeclaringClass() != Object.class
+          && !(val instanceof Record && Modifier.isFinal(text.getModifiers()));
+    }
+    catch (NoSuchMethodException err) {
+      return false;
+    }
+  }
+
+  private static Object given(Object val, Walk walk, boolean own) {
     if (val instanceof Year year) {
       return year.getValue();
     }
@@ -179,7 +216,7 @@ public final class Plain {
     if (val instanceof OptionalDouble one) {
       return one.isPresent() ? one.getAsDouble() : null;
     }
-    return walk.leave(val);
+    return own ? walk.own.apply(val) : walk.leave(val);
   }
 
   private static Object plainMap(Map<?, ?> map, Walk walk) {
@@ -297,7 +334,7 @@ public final class Plain {
       return out;
     }
     if (!(val instanceof Collection || val instanceof Object[])) {
-      return plain(val) instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
+      return plainRecord(val) instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
     }
 
     Map<String, List<Object>> found = new LinkedHashMap<>();
@@ -398,7 +435,7 @@ public final class Plain {
    * @throws IllegalArgumentException naming the first value JSON has no form for
    */
   static Object jsonBody(Object body, boolean declared) {
-    Walk walk = new Walk();
+    Walk walk = new Walk(null, null);
     Object val = plainIn(body, walk);
     if (walk.formless) {
       if (!declared && !hasForm(val) && !(val instanceof BinarySource)) {

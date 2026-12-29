@@ -366,7 +366,7 @@ object MakeFetchDef {
           catch {
             case err: IllegalArgumentException =>
               // The error holds a copy of the body, which one that holds itself would never end.
-              spec.body = Plain.plain(body)
+              spec.body = Plain.bodyForm(body)
               throw ctx.makeError("request_body_encode", err.getMessage)
           })
     }

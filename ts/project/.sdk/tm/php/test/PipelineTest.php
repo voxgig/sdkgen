@@ -529,6 +529,18 @@ class PipelineTest extends TestCase
         $this->markTestSkipped('this SDK has no entity with a ' . $op);
     }
 
+    // One holds what it loaded, which would choose the record a later write goes to.
+    public function test_each_call_of_an_accessor_gives_an_entity_of_its_own(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $ent = $this->an_entity($client);
+        $ent->match_set(['id' => 'a']);
+        $next = $this->an_entity($client);
+        $this->assertSame($ent::class, $next::class);
+        $this->assertNotSame($ent, $next);
+        $this->assertSame([], $next->match_get());
+    }
+
     // A hook that records each name it fires, in front of the client's own.
     private static function recording(ProjectNameUtility $utility, array &$fired): void
     {
@@ -1150,6 +1162,40 @@ class PipelineTest extends TestCase
         };
     }
 
+    // As the ids and numbers of other libraries, whose JSON may be hex or a map.
+    private static function id(int $own): object
+    {
+        return new class ($own) {
+            public function __construct(public int $low)
+            {
+            }
+
+            public function __toString(): string
+            {
+                return (string)$this->low;
+            }
+        };
+    }
+
+    private static function jsonId(int $own, mixed $json): object
+    {
+        return new class ($own, $json) implements \JsonSerializable {
+            public function __construct(private int $own, private mixed $json)
+            {
+            }
+
+            public function jsonSerialize(): mixed
+            {
+                return $this->json;
+            }
+
+            public function __toString(): string
+            {
+                return (string)$this->own;
+            }
+        };
+    }
+
     private static function hidden(): object
     {
         return new class {
@@ -1464,6 +1510,7 @@ class PipelineTest extends TestCase
             $client = $ent->get_client();
             $ctx = self::ctx(['client' => $client, 'utility' => $client->get_utility(), 'entity' => $ent] + $given);
             $ctx->op = new ProjectNameOperation(['name' => $op, 'entity' => $ent->get_name(), 'input' => 'data']);
+            $ctx->point = ['parts' => ['{id}'], 'args' => ['params' => [['name' => 'id', 'reqd' => true]]]];
             [$res, $err] = ($ctx->utility->fetcher)($ctx, '', []);
             $this->assertNull($err);
             return ($res['json'])();
@@ -1477,6 +1524,12 @@ class PipelineTest extends TestCase
         $this->assertEquals(['id' => 'e1'] + $want, $read);
         $kept = $ran($ent, 'create', ['reqdata' => ProjectNamePlain::record(['id' => 'e2', 'at' => self::day()])]);
         $this->assertEquals(['id' => 'e2', 'at' => self::DAY_TEXT], (array)$kept);
+
+        $ran($ent, 'create', ['reqdata' => ['id' => self::jsonId(3, 'c')]]);
+        $this->assertEquals(['id' => '3', 'n' => 1], (array)$ran($ent, 'update', ['reqdata' => ['id' => self::jsonId(3, 'c'), 'n' => 1]]));
+        $this->assertEquals(['id' => '3', 'n' => 1], (array)$ran($ent, 'load', ['reqmatch' => ['id' => '3']]));
+        $ran($ent, 'remove', ['reqmatch' => ['id' => self::jsonId(3, 'c')]]);
+        $this->assertNull($ran($ent, 'load', ['reqmatch' => ['id' => '3']]));
 
         $seeded = self::made([['name' => 'test', 'active' => true, 'entity' => ['x' => ['e1' => ['at' => self::day()]]]]]);
         $this->assertSame(self::DAY_TEXT, ProjectNameOption::featureOption($seeded, 'test', 'entity')['x']['e1']['at']);
@@ -1609,6 +1662,40 @@ class PipelineTest extends TestCase
             'point' => ['args' => ['header' => [['name' => 'tags', 'orig' => 'X-Tags', 'kind' => 'header']]]]], null);
         $headers = ($utility->prepare_headers)($ctx);
         $this->assertSame(['a=1; b=2', 'a,b'], [$headers['Cookie'] ?? null, $headers['x-tags'] ?? null]);
+    }
+
+    public function test_passed_an_object_with_a_text_of_its_own_is_that_text_in_a_path_and_a_header_not_in_a_body(): void
+    {
+        foreach ([[self::id(123), 'low=123', '{"low":123}'], [self::jsonId(123, '7b'), 'q=123', '"7b"'],
+            [self::jsonId(123, ['$oid' => '7b']), '%24oid=7b', '{"$oid":"7b"}'],
+            [self::jsonId(123, [1, 2]), 'q=1&q=2', '[1,2]']] as [$given, $query, $body]) {
+            [, $url, $header] = self::asked(['path' => 'x/{id}', 'params' => ['id' => $given],
+                'query' => ['q' => $given], 'headers' => ['x-a' => [$given, 1]]]);
+            $this->assertStringEndsWith("x/123?{$query}", $url);
+            $this->assertSame(['123,1', "{\"v\":{$body}}"], [$header, self::passedBody(['v' => $given])]);
+        }
+        if (true === ProjectNameOption::entry('params')['active']) {
+            $this->assertStringEndsWith('x/9', self::asked(['path' => 'x/{id}'], ['params' => ['id' => self::id(9)]])[1]);
+        }
+    }
+
+    public function test_passed_an_operation_puts_that_text_in_its_path_and_what_such_an_object_holds_in_its_body(): void
+    {
+        $point = ['parts' => ['a', '{id}'], 'args' => ['params' => [['name' => 'id', 'orig' => 'id', 'reqd' => true]]]];
+        foreach (array_keys(self::SINGLE) as $op) {
+            $sdk = self::driven(['req' => '`reqdata`']);
+            $sdk->hooks['PrePoint'] = function ($ctx) use ($point) {
+                $ctx->out['point'] = $point + $ctx->out['point'];
+            };
+            $ent = $this->an_entity($sdk->client, $op);
+            $ent->$op(['id' => self::jsonId(123, '7b'), 'n' => self::jsonId(10, 'a')]);
+            $writes = in_array($op, ['create', 'update', 'patch'], true);
+            $this->assertSame($writes ? ['http://h/a/123', '{"id":"7b","n":"a"}'] : ['http://h/a/123?n=10', null],
+                [$sdk->asked[0], $sdk->asked[1]['body'] ?? null], $op);
+            $ent->match_set(['id' => self::jsonId(5, ['$oid' => '5'])]);
+            $ent->$op([]);
+            $this->assertSame('http://h/a/5', $sdk->asked[0], "{$op} with an entity's own match");
+        }
     }
 
     public function test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(): void
