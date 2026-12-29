@@ -1410,10 +1410,11 @@ defmodule ProjectName.PipelineTest do
 
   # === a transform that is one path ===
 
-  defp path_record, do: S.jm(["id", "item0", "parts", S.jt([1, S.jm(["deep", 2.5])]), "none", nil])
+  # Its keys in sorted order, which is that of a cleaned copy.
+  defp path_record, do: S.jm(["id", "item0", "many", S.jt([1, S.jm(["deep", 2.5])]), "none", nil])
 
   defp path_change(record) do
-    S.setprop(S.getelem(S.getprop(record, "parts"), 1), "deep", "changed")
+    S.setprop(S.getelem(S.getprop(record, "many"), 1), "deep", "changed")
     S.setprop(record, "id", "changed")
   end
 
@@ -1511,7 +1512,7 @@ defmodule ProjectName.PipelineTest do
         [
           {"`body.nope`", "null"},
           {"`body.items.none`", "null"},
-          {"`body.items.parts.0`", "1"},
+          {"`body.items.many.0`", "1"},
           {"`body.items.id`", ~s("item0")},
           {S.jm(["name", "`body.items.id`"]), ~s({"name":"item0"})}
         ],
@@ -1540,8 +1541,8 @@ defmodule ProjectName.PipelineTest do
         assert path_shown(data) == path_shown(path_record()), opname <> ": a hook changed the data of the caller"
         assert_received {:sent, first}
         assert_received {:sent, second}
-        assert first == ~s({"id":"item0","parts":[1,{"deep":2.5}],"none":null}), opname
-        assert second == ~s({"id":"changed","parts":[1,{"deep":"changed"}],"none":null}), opname
+        assert first == ~s({"id":"item0","many":[1,{"deep":2.5}],"none":null}), opname
+        assert second == ~s({"id":"changed","many":[1,{"deep":"changed"}],"none":null}), opname
       end
     end)
   end
