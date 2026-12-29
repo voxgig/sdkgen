@@ -33,14 +33,10 @@ defmodule ProjectName.Clean do
   @spec splitvalues(term()) :: [binary()]
   def splitvalues(values) do
     cond do
-      S.islist(values) -> list_values(values) |> Enum.filter(&is_binary/1)
+      S.islist(values) -> Enum.filter(H.elements(values), &is_binary/1)
       is_list(values) -> Enum.filter(values, &is_binary/1)
       true -> []
     end
-  end
-
-  defp list_values(node) do
-    if S.islist(node), do: Enum.map(H.entries(node), &elem(&1, 1)), else: []
   end
 
   defp count_opt(v, _dflt) when is_integer(v) and v >= 0, do: v
@@ -109,7 +105,7 @@ defmodule ProjectName.Clean do
 
       # A registration reads the registry and writes a new one, so a request
       # in another process registering at once would drop it; they take turns.
-      have = list_values(S.getprop(cfg, "values"))
+      have = H.elements(S.getprop(cfg, "values"))
 
       if Enum.any?(forms, &(&1 not in have)) do
         registering(fn -> publish(cfg, forms) end)
@@ -133,7 +129,7 @@ defmodule ProjectName.Clean do
   end
 
   defp publish(cfg, forms) do
-    have = list_values(S.getprop(cfg, "values"))
+    have = H.elements(S.getprop(cfg, "values"))
     add = Enum.reject(forms, &(&1 in have))
 
     # Longest first, so a value is never masked by a substring of itself.
@@ -154,7 +150,7 @@ defmodule ProjectName.Clean do
   end
 
   defp clean_string(cfg, text) do
-    Enum.reduce(list_values(S.getprop(cfg, "values")), text, fn value, out ->
+    Enum.reduce(H.elements(S.getprop(cfg, "values")), text, fn value, out ->
       if is_binary(value) and String.contains?(out, value) do
         String.replace(out, value, mask_value(cfg, value))
       else
@@ -168,7 +164,7 @@ defmodule ProjectName.Clean do
       false
     else
       nk = normkey(key)
-      Enum.any?(list_values(S.getprop(cfg, "keys")), fn k -> is_binary(k) and String.contains?(nk, k) end)
+      Enum.any?(H.elements(S.getprop(cfg, "keys")), fn k -> is_binary(k) and String.contains?(nk, k) end)
     end
   end
 
@@ -341,14 +337,7 @@ defmodule ProjectName.Clean do
         out
 
       S.islist(val) ->
-        out = S.jt([])
-
-        Enum.each(H.entries(val), fn {i, v} ->
-          c = clean_snapshot(cfg, bin, v, i, depth + 1, [val | seen])
-          S.setprop(out, S.size(out), if(c == :__drop__, do: nil, else: c))
-        end)
-
-        out
+        clean_items(cfg, bin, H.entries(val), depth, [val | seen])
 
       match?(%ProjectName.Error{}, val) ->
         S.jm(["code", clean_code(cfg, val.code), "message", clean_string(cfg, strof(val.msg))])
@@ -384,18 +373,20 @@ defmodule ProjectName.Clean do
 
       is_list(val) or is_tuple(val) ->
         items = if is_tuple(val), do: Tuple.to_list(val), else: val
-        out = S.jt([])
-
-        Enum.each(items, fn v ->
-          c = clean_snapshot(cfg, bin, v, nil, depth + 1, [val | seen])
-          S.setprop(out, S.size(out), if(c == :__drop__, do: nil, else: c))
-        end)
-
-        out
+        clean_items(cfg, bin, Enum.map(items, &{nil, &1}), depth, [val | seen])
 
       true ->
         clean_string(cfg, inspect(val))
     end
+  end
+
+  defp clean_items(cfg, bin, items, depth, seen) do
+    S.jt(
+      Enum.map(items, fn {key, item} ->
+        copy = clean_snapshot(cfg, bin, item, key, depth + 1, seen)
+        if copy != :__drop__, do: copy
+      end)
+    )
   end
 
   defp clean_field(cfg, bin, v, key) do
@@ -529,6 +520,6 @@ defmodule ProjectName.Clean do
 
     sensitive_key?(cfg, key) or
       (is_binary(value) and
-         Enum.any?(list_values(S.getprop(cfg, "values")), &(is_binary(&1) and String.contains?(value, &1))))
+         Enum.any?(H.elements(S.getprop(cfg, "values")), &(is_binary(&1) and String.contains?(value, &1))))
   end
 end

@@ -10,6 +10,7 @@
 defmodule ProjectName.Feature.Idempotency do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
+  alias ProjectName.Helpers, as: H
 
   def new do
     f = F.base("idempotency")
@@ -100,10 +101,6 @@ defmodule ProjectName.Feature.Idempotency do
 
   # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
-    cond do
-      S.islist(v) and S.isempty(v) -> []
-      S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
-      true -> default
-    end
+    if S.islist(v), do: H.elements(v), else: default
   end
 end

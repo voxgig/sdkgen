@@ -274,7 +274,7 @@ defmodule ProjectName.Binary do
         [@raw_body]
 
       kind when kind in ["multipart", "form"] ->
-        for f <- items(S.getprop(body, "fields")),
+        for f <- H.elements(S.getprop(body, "fields")),
             S.getprop(f, "binary") == true and is_binary(S.getprop(f, "name")),
             do: S.getprop(f, "name")
 
@@ -282,8 +282,6 @@ defmodule ProjectName.Binary do
         []
     end
   end
-
-  defp items(list), do: if(S.islist(list), do: Enum.map(H.entries(list), &elem(&1, 1)), else: [])
 
   # Moves the values of binary fields out of the request data, before a hook,
   # a transform, validation or clean reads it. A source anywhere else is
@@ -387,7 +385,7 @@ defmodule ProjectName.Binary do
   # point order. A list repeats its field per item, or is one value joined by
   # the field's `join`; an absent or nil value sends nothing.
   def body_items(body, data, lifted) do
-    fields = Enum.filter(items(S.getprop(body, "fields")), &is_binary(S.getprop(&1, "name")))
+    fields = Enum.filter(H.elements(S.getprop(body, "fields")), &is_binary(S.getprop(&1, "name")))
     declared = Enum.map(fields, &S.getprop(&1, "name"))
     plain = Map.new(pairs_of(data))
 

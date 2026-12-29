@@ -30,16 +30,7 @@ defmodule ProjectName.Feature.Rbac do
     granted = S.jm([])
     perms = S.getprop(opts, "permissions")
 
-    if S.islist(perms) do
-      n = S.size(perms)
-
-      if n > 0 do
-        Enum.each(0..(n - 1), fn i ->
-          perm = S.getelem(perms, i)
-          S.setprop(granted, perm, true)
-        end)
-      end
-    end
+    Enum.each(H.elements(perms), &S.setprop(granted, &1, true))
 
     S.setprop(f, "granted", granted)
     nil

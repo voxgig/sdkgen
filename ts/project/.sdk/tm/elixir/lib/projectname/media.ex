@@ -92,9 +92,7 @@ defmodule ProjectName.Media do
   @spec declared_media(Utility.vmap() | nil) :: [binary()]
   def declared_media(point) do
     res = S.getprop(point, "response")
-    alts = S.getprop(res, "alternatives")
-    n = if S.islist(alts), do: S.size(alts), else: 0
-    others = if n == 0, do: [], else: Enum.map(0..(n - 1), &S.getprop(S.getelem(alts, &1), "media"))
+    others = Enum.map(H.elements(S.getprop(res, "alternatives")), &S.getprop(&1, "media"))
     Enum.filter([S.getprop(res, "media") | others], &(is_binary(&1) and &1 != ""))
   end
 
@@ -149,18 +147,11 @@ defmodule ProjectName.Media do
         media
 
       true ->
-        alts = S.getprop(res, "alternatives")
-        n = if S.islist(alts), do: S.size(alts), else: 0
-
         others =
-          if n == 0 do
-            []
-          else
-            Enum.flat_map(0..(n - 1), fn i ->
-              m = S.getprop(S.getelem(alts, i), "media")
-              if is_binary(m) and m != "", do: [m], else: []
-            end)
-          end
+          for alt <- H.elements(S.getprop(res, "alternatives")),
+              other = S.getprop(alt, "media"),
+              is_binary(other) and other != "",
+              do: other
 
         Enum.join([media | others], ", ")
     end

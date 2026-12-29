@@ -20,26 +20,33 @@ defmodule ProjectName.Helpers do
   # Read a key from a struct map node, nil when the map/key is absent.
   def get_ctx_prop(m, key), do: if(S.ismap(m), do: S.getprop(m, key), else: nil)
 
-  # Insertion-ordered {k, v} pairs of a struct map node as a plain Elixir
-  # list (struct keysof sorts; several pipeline steps need source order).
+  # The {k, v} pairs of a node as a plain Elixir list, its keys sorted.
+  @spec entries(term()) :: [{binary(), term()}]
   def entries(node) do
-    it = S.items(node)
-    n = S.size(it)
-    if n == 0 do
-      []
+    if S.islist(node),
+      do: Enum.with_index(elements(node), &{Integer.to_string(&2), &1}),
+      else: Enum.map(S.keysof(node), &{&1, S.getprop(node, &1)})
+  end
+
+  # The elements of a list node as a plain Elixir list, none for any other
+  # value. Each read copies the whole node, so a long one is taken apart first.
+  @spec elements(term()) :: [term()]
+  def elements(node) do
+    size = if S.islist(node), do: S.size(node), else: 0
+
+    if size <= 32 do
+      for i <- 0..(size - 1)//1, do: S.getelem(node, i)
     else
-      Enum.map(0..(n - 1), fn i ->
-        p = S.getelem(it, i)
-        {S.getelem(p, 0), S.getelem(p, 1)}
-      end)
+      part = max(32, div(size, 8))
+      Enum.flat_map(0..(size - 1)//part, &elements(S.slice(node, &1, &1 + part)))
     end
   end
 
-  # Deep-convert a native Elixir term (maps/lists/scalars, incl. function
-  # values) into struct nodes. Used by generated config and option specs.
+  # Deep-convert a native Elixir term (maps/keyword lists/lists/scalars, incl.
+  # function values) into struct nodes. Used by generated config and option specs.
   def deep(v) do
     cond do
-      is_map(v) and not is_struct(v) ->
+      (is_map(v) and not is_struct(v)) or ProjectName.Plain.keyword?(v) ->
         S.jm(Enum.flat_map(v, fn {k, val} -> [to_string(k), deep(val)] end))
 
       is_list(v) ->

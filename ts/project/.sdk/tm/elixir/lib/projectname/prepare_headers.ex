@@ -3,7 +3,7 @@
 defmodule ProjectName.PrepareHeaders do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Clean, MakeUrl, Media, Param, Utility}
+  alias ProjectName.{Clean, MakeUrl, Media, Param, Plain, Utility}
   alias ProjectName.Option, as: O
 
   @spec prepare_headers_impl(Utility.vmap()) :: Utility.vmap()
@@ -12,9 +12,9 @@ defmodule ProjectName.PrepareHeaders do
     out = if S.ismap(out), do: out, else: S.jm([])
 
     # A call's own headers replace the client's of the same name, whatever its case.
-    call = S.getpath(ctx, "ctrl.headers")
+    call = own_headers(ctx)
 
-    if S.ismap(call) do
+    if call != nil do
       Clean.clean_add_sensitive(ctx, call)
 
       Enum.each(H.entries(call), fn {name, val} ->
@@ -29,7 +29,7 @@ defmodule ProjectName.PrepareHeaders do
     Enum.each(carried_args(ctx, "header"), fn {wire, val} ->
       key = String.downcase(wire)
       drop_headers(out, [key])
-      S.setprop(out, key, S.stringify(val))
+      S.setprop(out, key, Plain.header_text(key, val))
     end)
 
     # A cookie argument travels in the cookie header, form serialized and
@@ -50,9 +50,12 @@ defmodule ProjectName.PrepareHeaders do
     out
   end
 
+  # The headers a call passes, each value as the text that goes out.
+  defp own_headers(ctx), do: Plain.header_map(S.getpath(ctx, "ctrl.headers"))
+
   # An argument that the entity's match holds gives way to the call's own headers.
   defp carried_args(ctx, kind) do
-    headers = S.getpath(ctx, "ctrl.headers")
+    headers = own_headers(ctx)
     own = Enum.map(S.keysof(headers), &placed("header", &1)) ++ cookie_names(sent_cookies(headers, []))
 
     for {_name, wire, val, held} <- Param.call_args(ctx, kind),
@@ -86,11 +89,11 @@ defmodule ProjectName.PrepareHeaders do
   # The control of a direct call, with the headers it passes beside it over the control's own.
   @spec direct_ctrl(term()) :: Utility.vmap()
   def direct_ctrl(fetchargs) do
-    ctrl = copied(S.getprop(fetchargs, "ctrl"))
-    own = S.getprop(fetchargs, "headers")
+    ctrl = copied(Plain.named(S.getprop(fetchargs, "ctrl")))
+    own = Plain.header_map(S.getprop(fetchargs, "headers"))
 
-    if S.ismap(own) do
-      headers = copied(S.getprop(ctrl, "headers"))
+    if own != nil do
+      headers = copied(Plain.header_map(S.getprop(ctrl, "headers")))
       drop_headers(headers, Enum.map(S.keysof(own), &String.downcase/1))
       Enum.each(H.entries(own), fn {key, val} -> S.setprop(headers, key, val) end)
       S.setprop(ctrl, "headers", headers)
@@ -157,7 +160,7 @@ defmodule ProjectName.PrepareHeaders do
 
     Enum.map(carried_args(ctx, "header"), fn {wire, _val} -> placed("header", wire) end) ++
       cookie_names(cookies) ++
-      names_in(S.getpath(ctx, "ctrl.headers"), S.getprop(direct, "query"),
+      names_in(own_headers(ctx), S.getprop(direct, "query"),
         S.getprop(direct, "path") || S.getprop(point, "orig"))
   end
 

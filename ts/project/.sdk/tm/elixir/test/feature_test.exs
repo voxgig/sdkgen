@@ -1125,6 +1125,12 @@ defmodule ProjectName.FeatureTest do
       assert S.size(calls) == 2
       FH.op(h, %{path: "/w/1", headers: S.jm(["x-tenant", "tenant-b"])})
       assert S.size(calls) == 2
+
+      for last <- ["b", "c", "c"] do
+        FH.op(h, %{path: "/w/1", headers: S.jm(["x-tenant", S.jt(["a", last])])})
+      end
+
+      assert S.size(calls) == 4
     end
   end
 

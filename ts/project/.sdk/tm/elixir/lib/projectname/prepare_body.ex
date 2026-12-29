@@ -124,15 +124,8 @@ defmodule ProjectName.PrepareBody do
   end
 
   defp unkept_arg_names(point, kind) do
-    defs = S.getpath(point, "args." <> kind)
-
-    if S.islist(defs) and S.size(defs) > 0 do
-      0..(S.size(defs) - 1)
-      |> Enum.map(&S.getelem(defs, &1))
-      |> Enum.reject(&(true == S.getprop(&1, "field")))
-      |> Enum.map(&S.getprop(&1, "name"))
-    else
-      []
-    end
+    H.elements(S.getpath(point, "args." <> kind))
+    |> Enum.reject(&(true == S.getprop(&1, "field")))
+    |> Enum.map(&S.getprop(&1, "name"))
   end
 end

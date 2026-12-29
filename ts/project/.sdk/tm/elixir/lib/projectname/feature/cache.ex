@@ -8,6 +8,7 @@ defmodule ProjectName.Feature.Cache do
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
   alias ProjectName.Json
+  alias ProjectName.Plain
 
   def new do
     f = F.base("cache")
@@ -174,11 +175,6 @@ defmodule ProjectName.Feature.Cache do
       else: option(S.getprop(opts, "size"), "max", 33_554_432)
   end
 
-  defp header_text(nil), do: nil
-  defp header_text(v) when is_binary(v), do: v
-  defp header_text(v) when is_float(v) and v == trunc(v), do: Integer.to_string(trunc(v))
-  defp header_text(v), do: to_string(v)
-
   # A header that a feature writes anew for each call is no part of the request.
   defp digest(secret, ctx, headers) do
     percall = F.percall(ctx)
@@ -186,13 +182,8 @@ defmodule ProjectName.Feature.Cache do
     pairs =
       if S.ismap(headers) do
         H.entries(headers)
-        |> Enum.reject(fn {k, _v} -> k in percall end)
-        |> Enum.flat_map(fn {k, v} ->
-          case header_text(v) do
-            nil -> []
-            text -> [{String.downcase(to_string(k)), text}]
-          end
-        end)
+        |> Enum.reject(fn {k, v} -> v == nil or k in percall end)
+        |> Enum.map(fn {k, v} -> {String.downcase(to_string(k)), Plain.header_text(k, v)} end)
         |> Enum.sort()
       else
         []
@@ -222,7 +213,7 @@ defmodule ProjectName.Feature.Cache do
     control =
       if S.ismap(headers) do
         Enum.find_value(H.entries(headers), "", fn {k, v} ->
-          if String.downcase(to_string(k)) == "cache-control", do: String.downcase(header_text(v) || "")
+          if String.downcase(to_string(k)) == "cache-control", do: String.downcase(Plain.header_text(k, v))
         end)
       else
         ""
@@ -370,18 +361,8 @@ defmodule ProjectName.Feature.Cache do
   defp values(v, {:map, pairs}),
     do: {:map, Enum.map(pairs, fn {k, x} -> {k, values(S.getprop(v, k), x)} end)}
 
-  defp values(v, {:list, items}), do: {:list, elements(v, items, length(items))}
+  defp values(v, {:list, items}), do: {:list, Enum.zip_with(H.elements(v), items, &values/2)}
   defp values(v, _), do: v
-
-  # Each read copies the whole list it reads from, so a long one is halved first.
-  defp elements(v, items, n) when n > 32 do
-    half = div(n, 2)
-    {first, rest} = Enum.split(items, half)
-    elements(S.slice(v, 0, half), first, half) ++ elements(S.slice(v, half, n), rest, n - half)
-  end
-
-  defp elements(v, items, _n),
-    do: items |> Enum.with_index() |> Enum.map(fn {x, i} -> values(S.getelem(v, i), x) end)
 
   # What jsonify cannot write, as a string of raw bytes, stays the leaf it is.
   defp compact(v) do
@@ -418,10 +399,6 @@ defmodule ProjectName.Feature.Cache do
 
   # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
-    cond do
-      S.islist(v) and S.isempty(v) -> []
-      S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
-      true -> default
-    end
+    if S.islist(v), do: H.elements(v), else: default
   end
 end

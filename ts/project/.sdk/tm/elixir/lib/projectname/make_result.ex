@@ -35,19 +35,13 @@ defmodule ProjectName.MakeResult do
 
             if resdata != nil and S.islist(resdata) and entity != nil do
               mod = S.getprop(entity, "_module")
-              n = S.size(resdata)
 
               entities =
-                if n == 0 do
-                  []
-                else
-                  Enum.map(0..(n - 1), fn i ->
-                    entry = S.getelem(resdata, i)
-                    ent = apply(mod, :make, [entity])
-                    apply(mod, :data_set, [ent, entry])
-                    ent
-                  end)
-                end
+                Enum.map(H.elements(resdata), fn entry ->
+                  ent = apply(mod, :make, [entity])
+                  apply(mod, :data_set, [ent, entry])
+                  ent
+                end)
 
               S.setprop(result, "resdata", S.jt(entities))
             end

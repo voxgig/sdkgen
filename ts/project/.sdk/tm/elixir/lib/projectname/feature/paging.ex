@@ -13,6 +13,7 @@
 defmodule ProjectName.Feature.Paging do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
+  alias ProjectName.Helpers, as: H
 
   @next_re ~r/<([^>]+)>\s*;\s*rel="?next"?/i
 
@@ -134,16 +135,7 @@ defmodule ProjectName.Feature.Paging do
       varlist = S.getpath(point, "graphql.vars")
 
       declared =
-        if S.islist(varlist) and S.size(varlist) > 0 do
-          Enum.reduce(0..(S.size(varlist) - 1), MapSet.new(), fn i, acc ->
-            case S.getprop(S.getelem(varlist, i), "name") do
-              nil -> acc
-              name -> MapSet.put(acc, name)
-            end
-          end)
-        else
-          MapSet.new()
-        end
+        for spec <- H.elements(varlist), name = S.getprop(spec, "name"), into: MapSet.new(), do: name
 
       cursor = S.getprop(paging, "cursor")
 
@@ -617,7 +609,7 @@ defmodule ProjectName.Feature.Paging do
     for {key, val} <- pairs, do: S.setprop(query, key, val)
     old = S.getprop(spec, "query")
 
-    for {_, key} <- ProjectName.Helpers.entries(S.getprop(spec, "authquery")) do
+    for {_, key} <- H.entries(S.getprop(spec, "authquery")) do
       S.setprop(query, key, S.getprop(old, key))
     end
 
@@ -665,10 +657,6 @@ defmodule ProjectName.Feature.Paging do
 
   # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
-    cond do
-      S.islist(v) and S.isempty(v) -> []
-      S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
-      true -> default
-    end
+    if S.islist(v), do: H.elements(v), else: default
   end
 end

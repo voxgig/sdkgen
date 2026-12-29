@@ -310,15 +310,11 @@ defmodule ProjectName.Option do
   def declared_scheme(ctx) do
     first = schemes(declared_set(ctx)) |> List.first()
     config = prop(prop(ctx, "config"), "schemes")
-    listed = if S.islist(config), do: items(config), else: []
-    Enum.find(listed, &(prop(&1, "name") == prop(first, "name") and first != nil)) || first
+    Enum.find(H.elements(config), &(prop(&1, "name") == prop(first, "name") and first != nil)) || first
   end
 
   # The schemes of a set, in order.
-  def schemes(set) do
-    list = prop(set, "scheme")
-    if S.islist(list), do: items(list), else: []
-  end
+  def schemes(set), do: H.elements(prop(set, "scheme"))
 
   # The id of the option a slot of a scheme reads; the credential's slot by default.
   def slot_id(scheme, slot \\ nil) do
@@ -338,7 +334,7 @@ defmodule ProjectName.Option do
   def allow_set(list) do
     if S.islist(list) do
       list
-      |> items()
+      |> H.elements()
       |> Enum.filter(&is_binary/1)
       |> Enum.map(&String.upcase(String.trim(&1)))
       |> Enum.reject(&(&1 == ""))
@@ -354,11 +350,9 @@ defmodule ProjectName.Option do
   # A list option as a message prints it: its items joined by commas.
   def listed(list) do
     if S.islist(list),
-      do: Enum.map_join(items(list), ",", &if(is_binary(&1), do: &1, else: S.stringify(&1))),
+      do: Enum.map_join(H.elements(list), ",", &if(is_binary(&1), do: &1, else: S.stringify(&1))),
       else: ""
   end
-
-  defp items(list), do: for(i <- 0..(S.size(list) - 1)//1, do: S.getelem(list, i))
 
   def walk(node, path), do: Enum.reduce(String.split(path, "."), node, &prop(&2, &1))
 
