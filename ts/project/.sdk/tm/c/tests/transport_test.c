@@ -913,8 +913,8 @@ int main(void) {
   if (http_tls_available()) {
     CHECK(mentions(err, "fetch_transport", "TLS with 127.0.0.1 failed"), "the handshake fails");
   } else {
-    CHECK(mentions(err, "fetch_transport", "TLS=none") &&
-      mentions(err, "fetch_transport", "options.system.fetch"),
+    CHECK(mentions(err, "fetch_no_transport", "TLS=none") &&
+      mentions(err, "fetch_no_transport", "options.system.fetch"),
       "a build without TLS names it, and the seam that replaces it");
   }
 

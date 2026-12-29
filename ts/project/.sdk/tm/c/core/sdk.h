@@ -772,7 +772,7 @@ PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* 
 
 // The SDK's own HTTP/1.1 client (utility/http.c), which fetcher_util calls
 // when no system.fetch is supplied: a transport-shaped response map, or
-// NULL with a fetch_transport error.
+// NULL with a coded error.
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err);
 
 // ===========================================================================

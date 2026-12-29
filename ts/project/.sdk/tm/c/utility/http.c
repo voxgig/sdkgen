@@ -64,11 +64,6 @@ static PNError* coded_error(Context* ctx, const char* code, const char* url, con
   return e;
 }
 
-static PNError* transport_error(Context* ctx, const char* url, const char* what,
-                                const char* why) {
-  return coded_error(ctx, "fetch_transport", url, what, why);
-}
-
 PNError* request_timeout_error(Context* ctx, int64_t ms) {
   char msg[64];
   snprintf(msg, sizeof(msg), "Request exceeded timeout of %lldms", (long long)ms);
@@ -79,8 +74,8 @@ PNError* request_timeout_error(Context* ctx, int64_t ms) {
 
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err) {
   (void)fetchdef;
-  *err = transport_error(ctx, NULL == url ? "" : url, "the default transport needs POSIX "
-    "sockets, which this platform does not have; supply options.system.fetch", NULL);
+  *err = coded_error(ctx, "fetch_no_transport", NULL == url ? "" : url, "the default transport needs "
+    "POSIX sockets, which this platform does not have; supply options.system.fetch", NULL);
   return NULL;
 }
 
@@ -101,6 +96,11 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
 #else
 #define HTTP_SEND_FLAGS 0
 #endif
+
+static PNError* transport_error(Context* ctx, const char* url, const char* what,
+                                const char* why) {
+  return coded_error(ctx, "fetch_transport", url, what, why);
+}
 
 // ---- bytes and words -----------------------------------------------------------
 
@@ -1524,7 +1524,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
       snprintf(what, sizeof(what), "an https:// request needs TLS, and this SDK was built "
         "without it (TLS=none): rebuild it with TLS=openssl, or supply options.%s",
         option_path("system.fetch"));
-      *err = transport_error(ctx, url, what, NULL);
+      *err = coded_error(ctx, "fetch_no_transport", url, what, NULL);
       return NULL;
     }
   }

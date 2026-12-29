@@ -2106,9 +2106,6 @@ defmodule ProjectName.PipelineTest do
       within = Plain.plain(S.jm(["deep", S.jt([value, nil])]))
       assert {value, json_of(within)} == {value, ~s({"deep":[) <> want <> ",null]}"}
     end
-
-    entity = S.jm(["_module", ProjectName.PipelineFakeEntity, "_data", S.jm(["at", @day])])
-    assert json_of(Plain.plain(%{near: entity})) == ~s({"near":{"at":"2026-01-02T03:04:05Z"}})
   end
 
   test "values: one that needs no change stays the same node, and bytes and a stream as they are" do

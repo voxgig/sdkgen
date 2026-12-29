@@ -1384,7 +1384,8 @@ int main() {
         const libs = run(make, ['-s', '--no-print-directory', 'CXX=' + cxx, 'ldlibs'], roots[0]).out.trim()
         const out = file.replace(/cpp$/, 'out')
         const linked = run(cxx, ['-std=c++17', '-I' + Path.dirname(file), file,
-          ...roots.map((root) => Path.join(root, 'libsdk.a')), ...libs.split(/\s+/), '-pthread', '-o', out],
+          ...roots.map((root) => Path.join(root, 'libsdk.a')), ...libs.split(/\s+/).filter(Boolean),
+          '-pthread', '-o', out],
         roots[0], undefined, 10 * 60 * 1000)
         return linked.ok ? run(out, [], roots[0]) : linked
       },
@@ -3730,8 +3731,8 @@ int main(void) {
       ['https://127.0.0.1:9/p'], sdkroot).out
     // Without POSIX sockets there is no transport for TLS to sit under.
     const refusal = cHasHeaders(cc, ['sys/socket.h'])
-      ? /fetch_transport: .*TLS=none.*options\.system\.fetch/
-      : /fetch_transport: .*needs POSIX sockets.*options\.system\.fetch/
+      ? /fetch_no_transport: .*TLS=none.*options\.system\.fetch/
+      : /fetch_no_transport: .*needs POSIX sockets.*options\.system\.fetch/
     ok(refusal.test(refused),
       'c: an https:// request did not say this build has no TLS:\n' + refused)
   })
@@ -13325,7 +13326,7 @@ const CPP_TSAN_SUPPRESSIONS =
 
 // A compiler or linker that has no ThreadSanitizer, or no runtime for it.
 const CPP_NO_TSAN =
-  /libtsan|libclang_rt\.tsan|cannot find [^\n]*tsan|(unrecognized|unsupported)[^\n]*-fsanitize=thread|-fsanitize=thread[^\n]*not supported/
+  /libtsan|libclang_rt\.tsan|cannot find [^\n]*tsan|(unrecognized|unsupported|cannot specify -static)[^\n]*-fsanitize=thread|-fsanitize=thread[^\n]*not supported/
 
 // A report on the code carries the pid; a runtime that cannot start here
 // names itself instead.
@@ -13935,6 +13936,7 @@ describe('the cpp concurrency lane', () => {
       '/usr/bin/ld: cannot find -ltsan',
       '/usr/bin/ld: cannot find /usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.tsan-x86_64.a: ' +
         'No such file or directory',
+      'g++: error: cannot specify -static with -fsanitize=thread',
     ]
     unlinked.forEach((line, i) => {
       const bare = standIn('bare' + i, 'exit 0', 'echo "' + line + '" >&2; exit 2;')
