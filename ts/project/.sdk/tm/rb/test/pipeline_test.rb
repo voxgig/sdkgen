@@ -686,6 +686,9 @@ class PipelineTest < Minitest::Test
 
   Home = Struct.new(:street, :since)
 
+  # Data came with Ruby 3.2.
+  Pair = defined?(Data.define) ? Data.define(:a, :b) : Struct.new(:a, :b, keyword_init: true)
+
   # A map of another type.
   class Names
     def initialize(held)
@@ -730,11 +733,21 @@ class PipelineTest < Minitest::Test
       [DateTime.new(2026, 1, 2, 3, 4), "2026-01-02T03:04:00+00:00"], [URI("http://h/x?q=1"), "http://h/x?q=1"],
       [Set[3, :a], [3, "a"]], [[1, DAY].each, [1, DAY_TEXT]], [[1].lazy.map { |one| one * 2 }, [2]],
       [Home.new("s", [DAY]), { "street" => "s", "since" => [DAY_TEXT] }], [Names.new({ a: :b }), { "a" => "b" }],
+      [Pair.new(a: 1, b: DAY), { "a" => 1, "b" => DAY_TEXT }],
       [Shown.new, { "shown" => "yes" }], [Written.new, { "written" => true }],
       [{ a: 1, 2 => "x", nil => 3 }, { "a" => 1, "2" => "x", "" => 3 }], [{ "a" => 1, a: 2 }, { "a" => 1 }],
     ].each do |given, want|
       assert_equal({ "deep" => [want, nil] }, ProjectNameUtilities.plain({ deep: [given, nil] }), given.inspect)
     end
+  end
+
+  def test_passed_a_typed_argument_of_this_sdk_leaves_out_what_it_was_not_given
+    types = ProjectName.constants.map { |name| ProjectName.const_get(name) }
+    type = types.find { |one| one.is_a?(Class) && one < Struct && 1 < one.members.size }
+    skip "this SDK has no type with two members" if type.nil?
+    given = type.new(type.members[1] => DAY)
+    assert_equal({ type.members[1].to_s => DAY_TEXT }, ProjectNameUtilities.record(given))
+    assert_equal %({"#{type.members[1]}":"#{DAY_TEXT}"}), passed_body(given)
   end
 
   def test_passed_a_value_that_needs_no_change_a_function_a_stream_and_a_file_stay_the_same_object
@@ -1032,7 +1045,8 @@ class PipelineTest < Minitest::Test
 
   def test_passed_a_header_goes_out_as_text_whatever_the_call_gives
     [[5, "5"], [2.5, "2.5"], [false, "false"], [["a", 1], "a,1"], [{ a: 1 }, "a,1"], [DAY, DAY_TEXT],
-     [:low, "low"], [Money.new, "5 EUR"]].each do |given, text|
+     [:low, "low"], [Money.new, "5 EUR"], [Home.new("s"), "street,s"],
+     [Pair.new(a: 1, b: 2), "a,1,b,2"]].each do |given, text|
       assert_equal text, asked({ path: "x", headers: { "x-a" => given } })[2]
     end
     ctx = make_ctx
