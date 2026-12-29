@@ -9,6 +9,7 @@ const { abortError } = require('./utility/MakeRequestUtility')
 const { cancelBody } = require('./utility/TransferUtility')
 const { DERIVED, OPTION, allows, featureOption, featurePath, option } = require('./utility/OptionUtility')
 const { directParams } = require('./utility/ParamUtility')
+const { directArgs } = require('./utility/PlainUtility')
 const { directCtrl } = require('./utility/PrepareHeadersUtility')
 const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
 const { bareGuard } = require('./utility/OriginUtility')
@@ -143,12 +144,15 @@ class ProjectNameSDK {
       prepareAuth,
     } = utility
 
-    fetchargs = fetchargs || {}
+    fetchargs = directArgs(fetchargs)
 
     let ctx = makeContext({
       opname: 'prepare',
       ctrl: directCtrl(fetchargs),
     }, this._rootctx)
+    if (fetchargs instanceof Error) {
+      return ctx.error('request_args_invalid', fetchargs.message)
+    }
     ctx.out.direct = { query: fetchargs.query, path: fetchargs.path }
 
     const method = String(fetchargs.method || 'GET').toUpperCase()
@@ -164,7 +168,7 @@ class ProjectNameSDK {
       base: option(ctx, OPTION.base),
       prefix: option(ctx, OPTION['path.prefix']),
       suffix: option(ctx, OPTION['path.suffix']),
-      path: fetchargs.path || '',
+      path: fetchargs.path,
       method,
       params: directParams(ctx, fetchargs.path, fetchargs.params),
       query: { ...fetchargs.query },
@@ -221,6 +225,7 @@ class ProjectNameSDK {
     const fetcher = utility.fetcher
     const makeContext = utility.makeContext
 
+    fetchargs = directArgs(fetchargs)
     const fetchdef = await this.prepare(fetchargs)
     if (fetchdef instanceof Error) {
       return { ok: false, err: utility.clean(this._rootctx, fetchdef) }
@@ -230,7 +235,7 @@ class ProjectNameSDK {
       opname: 'direct',
       ctrl: directCtrl(fetchargs),
     }, this._rootctx)
-    ctx.out.direct = { query: fetchargs?.query, path: fetchargs?.path }
+    ctx.out.direct = { query: fetchargs.query, path: fetchargs.path }
 
     try {
       if (true === fetchdef.signal?.aborted) {

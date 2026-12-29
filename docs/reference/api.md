@@ -206,6 +206,26 @@ entities' sections, and the component of a target whose SDK does not read such
 an answer as text leaves it out. `data` says how the target reads an entity's
 data and `direct` names its `direct()` call, both as the Markdown to print.
 
+#### `ReadmeRefValues`
+
+```ts
+ReadmeRefValues({
+  target,
+  forms: [['a `Date`', 'its ISO 8601 text']],
+  formless: 'an object that holds itself',
+  direct: '`direct()`',
+  names: 'an object or a `Map`',
+})
+```
+
+The section of a target's `REFERENCE.md` that lists the values a call takes
+beyond JSON's own types, each with the form it goes out in. Each bundled
+`ReadmeRef` whose SDK takes a value of any type writes it after the section on
+event streams. `forms` pairs a type of the language with its JSON form,
+`formless` names a value that has none, and `names` says what the raw call,
+named by `direct`, takes its headers, query and path parameters from. `body`
+adds a sentence on the raw call's body. All are the Markdown to print.
+
 #### `TargetLicense` and `TargetVersion`
 
 A port's own `LICENSE` and `VERSION` files, which a per-language `Main` writes

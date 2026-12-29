@@ -1,4 +1,5 @@
 const { OPTION, option } = require('./OptionUtility')
+const { plain } = require('./PlainUtility')
 
 /** @typedef {{ name: string, wire: string, val: any, held: boolean }} CallArg */
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -74,7 +75,7 @@ function paramValue(ctx, point, key) {
     }
   }
 
-  return val
+  return plain(val)
 }
 
 
@@ -229,14 +230,14 @@ function heldArg(ctx, point, arg) {
   }
 
   const getprop = ctx.utility.struct.getprop
-  const val = getprop(ctx.match, arg.name)
+  const val = plain(getprop(ctx.match, arg.name))
   if (null != val || null == arg.orig) {
     return val
   }
 
   const other = ['params', 'query', 'header', 'cookie'].some((kind) =>
     (point?.args?.[kind] || []).some((/** @type {any} */ one) => arg.orig === one?.name))
-  return other ? undefined : getprop(ctx.match, arg.orig)
+  return other ? undefined : plain(getprop(ctx.match, arg.orig))
 }
 
 

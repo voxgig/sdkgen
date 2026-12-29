@@ -11,12 +11,16 @@ const { strictEqual, ok, deepStrictEqual } = require('node:assert')
 const { createServer } = require('node:net')
 
 const { ProjectNameSDK, config, stdutil } = require('..')
-const { DERIVED, featureOption, option } = require('../src/utility/OptionUtility')
+const { DERIVED, OPTION, featureOption, option } = require('../src/utility/OptionUtility')
+const { plain } = require('../src/utility/PlainUtility')
 const { hasFeature } = require('./feature/harness')
 const { atHome, atPath, credential, pathOf, place, walk } = require('./utility/index')
 
 
 const struct = stdutil.struct
+
+// The project takes no headers or no parameters from its caller.
+const SETTLED = ['headers', 'params'].some((id) => true !== OPTION[id]?.active)
 
 
 function err(code, msg) {
@@ -1253,6 +1257,118 @@ describe('pipeline:the method of a direct request', () => {
     const res = await asked('TRACE')
     deepStrictEqual([res.ok, res.err.code, res.err.message.includes('"HEAD,OPTIONS,PURGE"')],
       [false, 'spec_method_allow', true])
+  })
+})
+
+
+// A call's arguments may come in the types JavaScript has beyond JSON's own.
+describe('pipeline:what a call passes', () => {
+
+  const DAY = '2026-01-02T03:04:05.000Z'
+  const FORMS = 'function' === typeof Headers && 'function' === typeof URLSearchParams
+
+  test('a value is read as the one JSON has for it', () => {
+    const given = {
+      day: new Date(DAY), url: new URL('http://h/x'), tags: new Set(['a', 'b']), many: 7n,
+      rates: new Map([['EUR', 1], [2, new Set([3])]]), deep: [{ at: new Date(DAY) }],
+      text: Object('t'), record: { toJSON: () => ({ id: new Set([1]) }) },
+    }
+    deepStrictEqual(plain(given), {
+      day: DAY, url: 'http://h/x', tags: ['a', 'b'], many: 7, rates: { EUR: 1, 2: [3] },
+      deep: [{ at: DAY }], text: 't', record: { id: [1] },
+    })
+  })
+
+  test('a value that needs no change, bytes and a stream stay the same object', () => {
+    const bytes = new Uint8Array([1])
+    const stream = new ReadableStream()
+    const given = { a: 1, b: [{ c: null }], bytes, stream, none: undefined }
+    strictEqual(plain(given), given)
+    const changed = plain({ bytes, stream, at: new Date(DAY) })
+    deepStrictEqual([changed.bytes === bytes, changed.stream === stream, changed.at], [true, true, DAY])
+  })
+
+  test('a key of __proto__ stays a key', () => {
+    const out = plain(new Map([['__proto__', { x: 1 }], ['a', new Set([1])]]))
+    deepStrictEqual([Object.keys(out), ({}).x], [['__proto__', 'a'], undefined])
+  })
+
+  test('an operation reads its match and its data so', () => {
+    const ctx = stdutil.makeContext({
+      opname: 'update', reqdata: { due: new Date(DAY) }, reqmatch: { id: new Set(['a']) },
+    }, base())
+    deepStrictEqual([ctx.reqdata, ctx.reqmatch], [{ due: DAY }, { id: ['a'] }])
+  })
+
+  const sent = (body) => stdutil.makeFetchDef(base({
+    spec: { base: 'http://h', path: 'a', method: 'POST', body, headers: { 'content-type': 'application/json' } },
+  }))
+
+  test('a body of them is written as JSON, numbers as a list and every digit of a bigint', () => {
+    strictEqual(sent({ rates: new Map([['a', 1]]), nums: new Float32Array([1, 0.5]) }).body,
+      '{"rates":{"a":1},"nums":[1,0.5]}')
+    if ('function' === typeof JSON.rawJSON) {
+      strictEqual(sent({ id: 1234567890123456789n }).body, '{"id":1234567890123456789}')
+    }
+  })
+
+  test('a body with a value JSON has no form for is refused, and the error names the place', () => {
+    const loop = { n: 1 }
+    loop.self = loop
+    const refused = sent({ items: [{ v: loop }] })
+    deepStrictEqual([refused.code, refused.message.includes('"items.0.v.self"')], ['request_body_encode', true])
+  })
+
+  test('a form goes to the transport as it is, under the type the transport states', { skip: !FORMS }, () => {
+    const form = new URLSearchParams('a=1')
+    const def = sent(form)
+    deepStrictEqual([def.body === form, def.headers], [true, {}])
+  })
+
+  // What a direct call sends: the URL, a header and the error's code.
+  const asked = async (args, opts) => {
+    let out = undefined
+    const client = new ProjectNameSDK(atPath({
+      base: 'http://direct.test', auth: { active: false },
+      system: { fetch: async (url, def) => { out = [url, def.headers['x-a']]; return resp(200, {}) } },
+      feature: { cache: { active: false } }, ...opts,
+    }))
+    const res = await client.direct(args)
+    return res.err?.code ?? out
+  }
+
+  test('a direct call takes its headers, query and parameters in any form that holds names', { skip: !FORMS }, async () => {
+    const wanted = await asked({ path: 'x/{id}', headers: { 'x-a': 'one' }, query: { q: [1, 2] }, params: { id: 7 } })
+    deepStrictEqual([wanted[0].endsWith('x/7?q=1&q=2'), wanted[1]], [true, 'one'])
+    for (const [headers, query, params] of [
+      [new Headers({ 'X-A': 'one' }), new URLSearchParams('q=1&q=2'), new Map([['id', 7]])],
+      [new Map([['x-a', 'one']]), [['q', 1], ['q', 2]], [['id', 7]]],
+      [[['x-a', 'one']], 'q=1&q=2', new Map([['id', 7n]])],
+      [{ 'x-a': 'one' }, '?q=1&q=2', { id: 7 }],
+    ]) {
+      deepStrictEqual(await asked({ path: 'x/{id}', headers, query, params }), wanted)
+      deepStrictEqual(await asked({ path: 'x/{id}', ctrl: { headers }, query, params }), wanted)
+    }
+  })
+
+  test('a query given as text follows the one in the path', async () => {
+    const [url] = await asked({ path: 'x?z=0#end', query: 'q=1' })
+    strictEqual(url.slice(url.indexOf('?')), '?z=0&q=1#end')
+  })
+
+  test('a direct call refuses an argument that holds no names', async () => {
+    for (const args of ['x', [1], { path: 'x', headers: 'X-A: 1' }, { path: 'x', query: 5 },
+      { path: 'x', params: ['id'] }]) {
+      strictEqual(await asked(args), 'request_args_invalid')
+    }
+  })
+
+  test('the headers and params options take the same forms', { skip: !FORMS || SETTLED }, async () => {
+    const wanted = await asked({ path: 'x/{id}' }, { headers: { 'x-a': 'one' }, params: { id: 7 } })
+    deepStrictEqual([wanted[0].endsWith('x/7'), wanted[1]], [true, 'one'])
+    deepStrictEqual(await asked({ path: 'x/{id}' },
+      { headers: new Headers({ 'x-a': 'one' }), params: new Map([['id', 7]]) }), wanted)
+    deepStrictEqual(await asked({ path: 'x/{id}' }, { headers: [['x-a', 'one']], params: [['id', 7]] }), wanted)
   })
 })
 

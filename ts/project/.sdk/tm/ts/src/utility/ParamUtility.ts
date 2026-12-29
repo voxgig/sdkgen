@@ -1,6 +1,7 @@
 import { Context, ParamDef, Point } from '../types'
 
 import { OPTION, option } from './OptionUtility'
+import { plain } from './PlainUtility'
 
 
 function param(ctx: Context, paramdef: ParamDef): any {
@@ -61,7 +62,7 @@ function paramValue(ctx: Context, point: Point | undefined, key: string): any {
     }
   }
 
-  return val
+  return plain(val)
 }
 
 
@@ -187,14 +188,14 @@ function heldArg(ctx: Context, point: Point | undefined, arg: any): any {
   }
 
   const getprop = ctx.utility.struct.getprop
-  const val = getprop(ctx.match, arg.name)
+  const val = plain(getprop(ctx.match, arg.name))
   if (null != val || null == arg.orig) {
     return val
   }
 
   const other = ['params', 'query', 'header', 'cookie'].some((kind) =>
     (point?.args?.[kind] || []).some((one: any) => arg.orig === one?.name))
-  return other ? undefined : getprop(ctx.match, arg.orig)
+  return other ? undefined : plain(getprop(ctx.match, arg.orig))
 }
 
 
