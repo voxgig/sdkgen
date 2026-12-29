@@ -332,6 +332,7 @@ function helpers.call_args(ctx, kind)
       if val == nil then
         val = held_value(ctx.reqdata or {}, name)
       end
+      val = plainmod.plain(val)
       local own = val ~= nil
       if not own then
         val = held_arg(ctx, ctx.point, ad)

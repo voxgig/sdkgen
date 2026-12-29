@@ -168,7 +168,7 @@ sub call_args {
     my $wire = ProjectNameHelpers::gp($ad, 'orig');
     $wire = $name unless defined $wire && !ref $wire && '' ne $wire;
     my $val = ProjectNameHelpers::gp($ctx->{reqmatch} || {}, $name);
-    $val = ProjectNameHelpers::gp($ctx->{reqdata} || {}, $name) unless defined $val;
+    $val = plain($val // ProjectNameHelpers::gp($ctx->{reqdata} || {}, $name));
     my $held = defined $val ? undef : _held_arg($ctx, $ctx->{point}, $ad);
     push @out, [$name, $wire, $val // $held, defined $held ? 1 : 0];
   }

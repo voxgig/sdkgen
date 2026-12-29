@@ -1112,6 +1112,16 @@ class TestWhatACallPasses:
         headers = client._utility.prepare_headers(ctx)
         assert (headers["Cookie"], headers["x-tags"]) == ("a=1; b=2", "a,b")
 
+    def test_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(self):
+        client = _client()
+        for given, text in (("a b", "sid=a%20b"), (DAY, "sid=2026-01-02T03%3A04%3A05%2B09%3A00"),
+                            ((1, None, _Level.LOW), "sid=1; sid=null; sid=low"),
+                            (MappingProxyType({"b": 2.5, "a": True}), "a=true; b=2.5"), ([], None), (None, None)):
+            ctx = _ctx(client)
+            ctx.reqmatch = {"sid": given}
+            ctx.point = {"args": {"cookie": [{"name": "sid", "orig": "sid", "kind": "cookie"}]}}
+            assert client._utility.prepare_headers(ctx).get("cookie") == text
+
     def test_a_transport_writes_a_header_a_hook_set_as_its_text(self):
         sent = _request_headers({"headers": {"x-a": ["a", 1], "x-b": True, "x-c": None, "x-d": b"d"}})
         assert {name: val for name, val in sent.items() if name.startswith("x-")} == \

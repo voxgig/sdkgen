@@ -233,6 +233,7 @@ class ProjectNameParam
             if (null === $val) {
                 $val = \Voxgig\Struct\Struct::getprop($ctx->reqdata ?? [], $name);
             }
+            $val = ProjectNamePlain::plain($val);
             $held = null === $val ? self::heldArg($ctx, $ctx->point, $ad) : null;
             $out[] = [$name, $wire, $val ?? $held, null !== $held];
         }

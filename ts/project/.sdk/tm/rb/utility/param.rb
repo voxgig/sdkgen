@@ -161,6 +161,7 @@ module ProjectNameUtilities
       wire = name unless wire.is_a?(String) && !wire.empty?
       val = ProjectNameStruct.getprop(ctx.reqmatch || {}, name)
       val = ProjectNameStruct.getprop(ctx.reqdata || {}, name) if val.nil?
+      val = plain(val)
       own = !val.nil?
       val = held_arg(ctx, ctx.point, ad) unless own
       out << [name, wire, val, !own && !val.nil?]

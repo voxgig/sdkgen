@@ -1585,6 +1585,19 @@ class PipelineTest extends TestCase
         $this->assertSame(['a=1; b=2', 'a,b'], [$headers['Cookie'] ?? null, $headers['x-tags'] ?? null]);
     }
 
+    public function test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(): void
+    {
+        $utility = self::utility();
+        foreach ([['a b', 'sid=a%20b'], [self::day(), 'sid=' . rawurlencode(self::DAY_TEXT)],
+            [self::given([1, null, PlWord::Open]), 'sid=1; sid=null; sid=open'],
+            [new \ArrayObject(['b' => 2.5, 'a' => true]), 'a=true; b=2.5'], [[], null], [null, null]] as [$given, $text]) {
+            $ctx = new ProjectNameContext(['client' => new PlClient([]), 'utility' => $utility, 'opname' => 'load',
+                'point' => ['args' => ['cookie' => [['name' => 'sid', 'orig' => 'sid', 'kind' => 'cookie']]]]], null);
+            $ctx->reqmatch = ['sid' => $given];
+            $this->assertSame($text, ($utility->prepare_headers)($ctx)['cookie'] ?? null);
+        }
+    }
+
     // What a hook left is still in the types it chose.
     public function test_passed_the_sdks_own_transport_writes_a_header_as_text_and_a_body_in_pieces_whole(): void
     {
