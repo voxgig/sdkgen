@@ -2274,6 +2274,10 @@ public class PipelineTest
         }
         Assert.Equal("[\"GET\",\"/x?z=0&q=1#end\",null]",
             Asked(new Dictionary<string, object?> { ["path"] = "x?z=0#end", ["query"] = "q=1" }));
+        Assert.Equal(Asked(new() { ["path"] = "x" }), Asked(new()
+        {
+            ["path"] = "x", ["method"] = null, ["headers"] = null, ["query"] = null, ["params"] = null, ["body"] = null,
+        }));
     }
 
     [Fact]

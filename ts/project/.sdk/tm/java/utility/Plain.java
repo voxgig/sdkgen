@@ -272,7 +272,7 @@ public final class Plain {
   public static Map<String, Object> directArgs(Map<String, Object> given) {
     Map<String, Object> out = new LinkedHashMap<>(given == null ? Map.of() : given);
     Object query = textual(out.get("query"));
-    String path = String.valueOf(textual(out.getOrDefault("path", "")));
+    String path = out.get("path") == null ? "" : String.valueOf(textual(out.get("path")));
     out.put("path", query instanceof String text ? withQuery(path, text.replaceFirst("^[?&]", "")) : path);
     if (query instanceof String) {
       out.remove("query");

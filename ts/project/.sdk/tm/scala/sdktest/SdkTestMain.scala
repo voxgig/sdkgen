@@ -3061,6 +3061,8 @@ object SdkTestMain {
     inctrl.put("ctrl", om("headers" -> Map("x-a" -> "one")))
     eq("passed.direct.ctrl", wanted, asked(inctrl))
     check("passed.direct.query", sent(asked(om("path" -> "x?z=0#end", "query" -> "q=1")), 1).endsWith("?z=0&q=1#end"), "no")
+    eq("passed.direct.null", asked(om()), asked(om("path" -> null, "method" -> null, "headers" -> null, "query" -> null,
+      "params" -> null, "body" -> null)))
 
     for ((id, text) <- Seq[(Any, String)](List("a", "b c") -> "a,b%20c", Array(1, 2) -> "1,2",
         Map("r" -> 1, "g" -> true) -> "g,true,r,1", "a,b" -> "a%2Cb")) {

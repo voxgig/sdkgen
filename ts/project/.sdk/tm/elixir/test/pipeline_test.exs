@@ -2225,6 +2225,10 @@ defmodule ProjectName.PipelineTest do
     assert String.ends_with?(url, "?z=0&q=1#end"), url
   end
 
+  test "values: a direct call reads a nil argument as one not given" do
+    assert asked(path: nil, method: nil, headers: nil, query: nil, params: nil, body: nil) == asked(%{})
+  end
+
   test "values: a list or a map in a path goes out in the simple style, and an empty one fills nothing" do
     for {id, want} <- [
           {["a", "b c"], "a,b%20c"},

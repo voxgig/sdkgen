@@ -1777,6 +1777,12 @@ class PipelineTest {
   }
 
   @Test
+  fun passed_aDirectCallReadsANullArgumentAsOneNotGiven() {
+    val given = asked(fhMap("path", null, "method", null, "headers", null, "query", null, "params", null, "body", null))
+    assertEquals(asked(fhMap()), given)
+  }
+
+  @Test
   fun passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
     for ((id, wanted) in listOf(listOf("a", "b c") to "a,b%20c", intArrayOf(1, 2) to "1,2",
       fhMap("r", 1, "g", true) to "g,true,r,1", "a,b" to "a%2Cb")) {

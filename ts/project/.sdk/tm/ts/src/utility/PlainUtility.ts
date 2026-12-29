@@ -180,19 +180,30 @@ function jsonBody(body: any): string | Error {
 }
 
 
-// An array of numbers is a list. One of bytes keeps the form JSON.stringify gives it.
-function jsonForm(_key: string, val: any): any {
+// An array of numbers is a list. One of bytes keeps the form JSON.stringify
+// gives it. A file source describes itself to a log, but is no part of a body.
+function jsonForm(this: any, key: string, val: any): any {
+  if (isSource(this[key])) {
+    throw new TypeError(kindOf(this[key]))
+  }
   if (ArrayBuffer.isView(val) && !BYTES.includes(kindOf(val))) {
     return Array.from(val as any)
   }
-  const raw = (JSON as any).rawJSON
-  return 'bigint' === typeof val && 'function' === typeof raw ? raw(String(val)) : val
+  return 'bigint' === typeof val && writesDigits() ? (JSON as any).rawJSON(String(val)) : val
+}
+
+
+function writesDigits(): boolean {
+  return 'function' === typeof (JSON as any).rawJSON
 }
 
 
 function formless(val: any, path: string[], above: any[]): { path: string[], kind: string } | undefined {
-  if ('bigint' === typeof val || above.includes(val)) {
-    return { path, kind: 'bigint' === typeof val ? 'BigInt' : 'a circular reference' }
+  const kind = above.includes(val) ? 'a circular reference' :
+    isSource(val) ? kindOf(val).replace('Object', 'BinarySource') :
+      'bigint' === typeof val && !writesDigits() ? 'BigInt' : undefined
+  if (null != kind) {
+    return { path, kind }
   }
   for (const key of null != val && 'object' === typeof val ? Object.keys(val) : []) {
     const found = formless(val[key], path.concat([key]), above.concat([val]))

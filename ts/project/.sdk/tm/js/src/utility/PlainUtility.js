@@ -242,18 +242,31 @@ function jsonBody(body) {
 }
 
 
-// An array of numbers is a list. One of bytes keeps the form JSON.stringify gives it.
+// An array of numbers is a list. One of bytes keeps the form JSON.stringify
+// gives it. A file source describes itself to a log, but is no part of a body.
 /**
- * @param {string} _key
+ * @this {any}
+ * @param {string} key
  * @param {any} val
  * @returns {any}
  */
-function jsonForm(_key, val) {
+function jsonForm(key, val) {
+  if (isSource(this[key])) {
+    throw new TypeError(kindOf(this[key]))
+  }
   if (ArrayBuffer.isView(val) && !BYTES.includes(kindOf(val))) {
     return Array.from(/** @type {any} */ (val))
   }
-  const raw = (/** @type {any} */ (JSON)).rawJSON
-  return 'bigint' === typeof val && 'function' === typeof raw ? raw(String(val)) : val
+  return 'bigint' === typeof val && writesDigits() ?
+    (/** @type {any} */ (JSON)).rawJSON(String(val)) : val
+}
+
+
+/**
+ * @returns {boolean}
+ */
+function writesDigits() {
+  return 'function' === typeof (/** @type {any} */ (JSON)).rawJSON
 }
 
 
@@ -264,8 +277,11 @@ function jsonForm(_key, val) {
  * @returns {{ path: string[], kind: string } | undefined}
  */
 function formless(val, path, above) {
-  if ('bigint' === typeof val || above.includes(val)) {
-    return { path, kind: 'bigint' === typeof val ? 'BigInt' : 'a circular reference' }
+  const kind = above.includes(val) ? 'a circular reference' :
+    isSource(val) ? kindOf(val).replace('Object', 'BinarySource') :
+      'bigint' === typeof val && !writesDigits() ? 'BigInt' : undefined
+  if (null != kind) {
+    return { path, kind }
   }
   for (const key of null != val && 'object' === typeof val ? Object.keys(val) : []) {
     const found = formless(val[key], path.concat([key]), above.concat([val]))

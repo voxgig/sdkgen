@@ -1449,6 +1449,13 @@ public class PipelineTest {
   }
 
   @Test
+  public void passed_aDirectCallReadsANullArgumentAsOneNotGiven() {
+    Object given = asked(fhMap("path", null, "method", null, "headers", null, "query", null, "params", null, "body", null),
+        fhMap());
+    assertEquals(asked(fhMap(), fhMap()), given);
+  }
+
+  @Test
   public void passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
     Object[][] cases = {{List.of("a", "b c"), "a,b%20c"}, {new int[] {1, 2}, "1,2"},
         {fhMap("r", 1, "g", true), "g,true,r,1"}, {"a,b", "a%2Cb"}};

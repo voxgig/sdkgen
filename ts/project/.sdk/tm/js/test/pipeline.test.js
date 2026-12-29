@@ -12,6 +12,7 @@ const { createServer } = require('node:net')
 
 const { ProjectNameSDK, config, stdutil } = require('..')
 const { DERIVED, OPTION, featureOption, option } = require('../src/utility/OptionUtility')
+const { binary } = require('../src/utility/BinaryUtility')
 const { plain } = require('../src/utility/PlainUtility')
 const { hasFeature } = require('./feature/harness')
 const { atHome, atPath, credential, pathOf, place, walk } = require('./utility/index')
@@ -1315,8 +1316,16 @@ describe('pipeline:what a call passes', () => {
   test('a body with a value JSON has no form for is refused, and the error names the place', () => {
     const loop = { n: 1 }
     loop.self = loop
-    const refused = sent({ items: [{ v: loop }] })
-    deepStrictEqual([refused.code, refused.message.includes('"items.0.v.self"')], ['request_body_encode', true])
+    const file = binary.bytes('hi')
+    for (const [body, want] of [
+      [{ items: [{ v: loop }] }, 'the value of "items.0.v.self" has no JSON form (a circular reference)'],
+      [{ list: [file] }, 'the value of "list.0" has no JSON form (BinarySource)'],
+      [{ file: new Blob(['hi']) }, 'the value of "file" has no JSON form (Blob)'],
+      [file, 'the value has no JSON form (BinarySource)'],
+    ]) {
+      const refused = sent(body)
+      deepStrictEqual([refused.code, refused.message.includes(want)], ['request_body_encode', true], want)
+    }
   })
 
   test('a form goes to the transport as it is, under the type the transport states', { skip: !FORMS }, () => {
@@ -1379,6 +1388,11 @@ describe('pipeline:what a call passes', () => {
   test('a query given as text follows the one in the path', async () => {
     const [url] = await asked({ path: 'x?z=0#end', query: 'q=1' })
     strictEqual(url.slice(url.indexOf('?')), '?z=0&q=1#end')
+  })
+
+  test('a direct call reads a null argument as one not given', async () => {
+    deepStrictEqual(await asked({ path: null, method: null, headers: null, query: null, params: null, body: null }),
+      await asked({}))
   })
 
   test('a direct call refuses an argument that holds no names', async () => {
