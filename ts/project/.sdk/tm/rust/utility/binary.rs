@@ -648,15 +648,26 @@ pub fn bytes_refused(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
     ))
 }
 
+// A number as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on.
+fn number_text(n: f64) -> String {
+    let plain = !n.is_finite() || 0.0 == n || (1e-6..1e21).contains(&n.abs());
+    if plain { (n + 0.0).to_string() } else { format!("{n:e}").replace('e', "e+").replace("+-", "-") }
+}
+
+/// The text a value goes out as in a URL, a header or a cookie.
+pub fn wire_text(value: &Value) -> String {
+    match value {
+        Value::Num(n) if n.is_finite() => number_text(*n),
+        other => vs::stringify(other, None, false),
+    }
+}
+
 // A plain value as the text of a form pair or a multipart part.
 pub fn item_text(value: &Value) -> String {
     match value {
         Value::Str(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
-        Value::Num(n) if n.is_finite() && 0.0 == n.fract() && n.abs() < 1e21 => {
-            format!("{}", *n as i64)
-        }
-        Value::Num(n) => n.to_string(),
+        Value::Num(n) => number_text(*n),
         other => vs::jsonify(other, Some(&vs::JsonFlags { indent: 0, offset: 0 })),
     }
 }

@@ -12,7 +12,7 @@ const { createServer } = require('node:net')
 
 const { ProjectNameSDK, config, stdutil } = require('..')
 const { DERIVED, OPTION, featureOption, option } = require('../src/utility/OptionUtility')
-const { binary } = require('../src/utility/BinaryUtility')
+const { binary, itemText } = require('../src/utility/BinaryUtility')
 const { plain } = require('../src/utility/PlainUtility')
 const { hasFeature } = require('./feature/harness')
 const { atHome, atPath, credential, pathOf, place, walk } = require('./utility/index')
@@ -1438,6 +1438,24 @@ describe('pipeline:what a call passes', () => {
       ok(url.endsWith('x/' + route), url)
     }
     strictEqual(await asked({ path: 'x/{id}', params: { id: [] } }), 'url_param_missing')
+  })
+
+  // A double holds 2 ** 53 and the number after it as one.
+  test('a number goes out as JavaScript writes it', async () => {
+    const texts = [[12345678.9, '12345678.9'], [0.0005, '0.0005'], [0.00005, '0.00005'],
+      [0.000001, '0.000001'], [0.0000005, '5e-7'], [-0.0000000015, '-1.5e-9'],
+      [1767225600.123456, '1767225600.123456'], [0.1 + 0.2, '0.30000000000000004'], [2.0, '2'], [-0, '0'],
+      [1e20, '100000000000000000000'], [123456789012345680000, '123456789012345680000'], [1e21, '1e+21'],
+      [1.5e300, '1.5e+300'], [BigInt('9007199254740993'), '9007199254740993']]
+    for (const [given, text] of texts) {
+      const sent = encodeURIComponent(text)
+      const [url, header] = await asked({ path: 'x/{id}', params: { id: given }, query: { q: [given, 1] }, headers: { 'x-a': given } })
+      const { cookie } = stdutil.prepareHeaders(base({
+        reqmatch: { sid: given }, point: { args: { cookie: [{ name: 'sid', orig: 'sid', kind: 'cookie' }] } },
+      }))
+      deepStrictEqual([url.slice(url.indexOf('x/')), header, cookie, itemText(given)],
+        [`x/${sent}?q=${sent}&q=1`, text, `sid=${sent}`, text])
+    }
   })
 
   test('a header goes out as text, whatever the call gives', async () => {

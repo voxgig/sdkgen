@@ -13,6 +13,7 @@ use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::jsonparse::json_parse;
 use crate::utility::media::{bytes_value, is_json_media, is_unread_text, json_text};
+use crate::utility::prepare_headers::header_text;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -189,17 +190,6 @@ fn through(
     out
 }
 
-fn header_text(v: &Value) -> Option<String> {
-    match v {
-        Value::Noval | Value::Null => None,
-        Value::Str(s) => Some(s.clone()),
-        Value::Num(n) if n.fract() == 0.0 => Some(format!("{}", *n as i64)),
-        Value::Num(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        other => Some(format!("{:?}", other)),
-    }
-}
-
 // A header that a feature writes anew for each call is no part of the request.
 fn digest(secret: &RandomState, ctx: &Rc<Context>, headers: &Value) -> String {
     let percall = percall(ctx);
@@ -209,8 +199,8 @@ fn digest(secret: &RandomState, ctx: &Rc<Context>, headers: &Value) -> String {
             if percall.iter().any(|name| name.as_str() == Some(k.as_str())) {
                 continue;
             }
-            if let Some(text) = header_text(v) {
-                pairs.push((k.to_lowercase(), text));
+            if !v.is_nullish() {
+                pairs.push((k.to_lowercase(), header_text(k, v)));
             }
         }
     }
@@ -265,7 +255,7 @@ fn lifetime(headers: &Value, ttl: i64) -> i64 {
     if let Value::Map(hm) = headers {
         for (k, v) in hm.borrow().iter() {
             if k.to_lowercase() == "cache-control" {
-                control = header_text(v).unwrap_or_default().to_lowercase();
+                control = header_text(k, v).to_lowercase();
             }
         }
     }

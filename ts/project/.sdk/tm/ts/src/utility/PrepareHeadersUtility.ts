@@ -9,7 +9,7 @@ import { mediaHeaders } from './MediaUtility'
 import { OPTION, declaredSet, option } from './OptionUtility'
 import { cleanAddSensitive } from './CleanUtility'
 import { partUrl } from './MakeUrlUtility'
-import { headerMap, headerText } from './PlainUtility'
+import { headerMap, headerText, wireText } from './PlainUtility'
 
 
 function prepareHeaders(ctx: Context): Record<string, any> {
@@ -70,7 +70,7 @@ function carriedArgs(ctx: Context, kind: string): CallArg[] {
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 function cookiePair(struct: StructUtility, wire: string, val: any): string {
-  const esc = (v: any) => struct.escurl(struct.stringify(v))
+  const esc = (v: any) => struct.escurl(wireText(v))
   const pairs: string[] = struct.islist(val) ? val.map((item: any) => wire + '=' + esc(item)) :
     struct.ismap(val) ? struct.keysof(val).map((key: string) => struct.escurl(key) + '=' + esc(val[key])) :
       [wire + '=' + esc(val)]
@@ -242,7 +242,7 @@ function registerCaller(ctx: Context): void {
   const add = (where: string, name: string, ...values: any[]) => {
     for (const value of names.includes(placed(where, name)) ? values : []) {
       if (null != value) {
-        ctx.utility.cleanAdd(ctx, ctx.utility.struct.stringify(value))
+        ctx.utility.cleanAdd(ctx, wireText(value))
       }
     }
   }

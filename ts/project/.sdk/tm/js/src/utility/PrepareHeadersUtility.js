@@ -4,7 +4,7 @@ const { mediaHeaders } = require('./MediaUtility')
 const { OPTION, declaredSet, option } = require('./OptionUtility')
 const { cleanAddSensitive } = require('./CleanUtility')
 const { partUrl } = require('./MakeUrlUtility')
-const { headerMap, headerText } = require('./PlainUtility')
+const { headerMap, headerText, wireText } = require('./PlainUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
@@ -82,7 +82,7 @@ function carriedArgs(ctx, kind) {
  * @returns {string}
  */
 function cookiePair(struct, wire, val) {
-  const esc = (/** @type {any} */ v) => struct.escurl(struct.stringify(v))
+  const esc = (/** @type {any} */ v) => struct.escurl(wireText(v))
   const pairs = struct.islist(val) ? val.map((item) => wire + '=' + esc(item)) :
     struct.ismap(val) ? struct.keysof(val).map((/** @type {string} */ key) => struct.escurl(key) + '=' + esc(val[key])) :
       [wire + '=' + esc(val)]
@@ -333,7 +333,7 @@ function registerCaller(ctx) {
   const add = (/** @type {string} */ where, /** @type {string} */ name, /** @type {any[]} */ ...values) => {
     for (const value of names.includes(placed(where, name)) ? values : []) {
       if (null != value) {
-        ctx.utility.cleanAdd(ctx, ctx.utility.struct.stringify(value))
+        ctx.utility.cleanAdd(ctx, wireText(value))
       }
     }
   }

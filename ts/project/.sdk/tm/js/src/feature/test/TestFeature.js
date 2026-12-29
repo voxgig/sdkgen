@@ -3,6 +3,7 @@ const { BaseFeature } = require('../base/BaseFeature')
 const { RAW_BODY, headerValue, isStream, readStream } = require('../../utility/MediaUtility')
 const { bodyFaults } = require('../../utility/TransferUtility')
 const { paramValue } = require('../../utility/ParamUtility')
+const { wireText } = require('../../utility/PlainUtility')
 
 
 const S_NOT_FOUND = 'Not found'
@@ -88,8 +89,8 @@ function routeIdField(config, getpath, entityName) {
 
 
 // An id is compared as text: the call or the record may hold it as a number.
-function idForms(struct, val) {
-  const text = struct.stringify(val)
+function idForms(val) {
+  const text = wireText(val)
   if (/^[0-9]+$/.test(text)) {
     return [{ '`$LIKE`': '^' + text + '$' }]
   }
@@ -822,7 +823,7 @@ class TestFeature extends BaseFeature {
       for (const arg of getpath(point, ['args', kind]) || []) {
         const val = 'query' === kind ? getprop(args, arg.name) : paramValue(ctx, point, arg.name)
         if (true === arg.reqd && 'id' !== arg.name && null != val) {
-          needs.push([arg.name, struct.stringify(val)])
+          needs.push([arg.name, wireText(val)])
         }
       }
     }
@@ -831,7 +832,7 @@ class TestFeature extends BaseFeature {
     return found.filter((ent) => needs.every(([name, val]) => {
       const held = [getprop(ent, name), getpath(ent, getprop(idfrom, name))]
         .filter((one) => null != one && !struct.isnode(one))
-        .map((one) => struct.stringify(one))
+        .map((one) => wireText(one))
       return 0 === held.length || held.includes(val)
     }))
   }
@@ -926,7 +927,7 @@ class TestFeature extends BaseFeature {
         const kf = getprop(idfrom, k)
 
         let qor = []
-        for (const form of idForms(struct, v)) {
+        for (const form of idForms(v)) {
           qor.push({ [k]: form })
           if (null != ka) {
             qor.push({ [ka]: form })

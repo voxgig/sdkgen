@@ -194,8 +194,14 @@ function headerMap(val: any): Record<string, any> | undefined {
 }
 
 
+// The text a value goes out as. JSON has none for a BigInt.
+function wireText(val: any): string {
+  return 'bigint' === typeof val ? String(val) : stringify(val)
+}
+
+
 function headerText(name: string, val: any): string {
-  return simpleItems(val).map((item) => stringify(item))
+  return simpleItems(val).map((item) => wireText(item))
     .join('cookie' === name.toLowerCase() ? '; ' : ',')
 }
 
@@ -295,4 +301,5 @@ export {
   jsonBody,
   nameMap,
   plain,
+  wireText,
 }

@@ -255,12 +255,22 @@ function headerMap(val) {
 
 
 /**
+ * The text a value goes out as. JSON has none for a BigInt.
+ * @param {any} val
+ * @returns {string}
+ */
+function wireText(val) {
+  return 'bigint' === typeof val ? String(val) : stringify(val)
+}
+
+
+/**
  * @param {string} name
  * @param {any} val
  * @returns {string}
  */
 function headerText(name, val) {
-  return simpleItems(val).map((item) => stringify(item))
+  return simpleItems(val).map((item) => wireText(item))
     .join('cookie' === name.toLowerCase() ? '; ' : ',')
 }
 
@@ -389,4 +399,5 @@ module.exports = {
   jsonBody,
   nameMap,
   plain,
+  wireText,
 }
