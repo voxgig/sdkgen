@@ -7,16 +7,43 @@ require_once __DIR__ . '/struct/Struct.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/MakeUrl.php';
 
+// Stands where a value holds itself, so that no later walk runs on and on.
+enum ProjectNameLoop: string
+{
+    case Mark = 'a circular reference';
+}
+
+// One reading of a value. The forms hold what it has reached: the mark until a
+// form is known, and from then on where that form holds a mark, so what a walk
+// gives never outgrows what it was given.
+final class ProjectNameWalk
+{
+    /** @var array<int|string, array{0: object, 1: mixed}> */
+    public array $forms = [];
+    public int $loops = 0;
+    // Whether it met a value JSON has no form for.
+    public bool $formless = false;
+
+    // A copy shares nothing with what the program holds. A URL and a header hold
+    // the mark's text.
+    public function __construct(
+        public readonly bool $copies = false,
+        public readonly string|ProjectNameLoop $mark = ProjectNameLoop::Mark
+    ) {
+    }
+}
+
 class ProjectNamePlain
 {
-    // As deep as json_encode goes.
+    // As deep as json_encode goes. A walk goes twice as deep, so what it cuts off
+    // is never sent.
     private const MAXDEPTH = 512;
 
     // Content for a file slot or a raw body: no part of a record, whatever text
     // or JSON it has.
     private const KEPT = [
-        \SplFileInfo::class, ProjectNameBinarySourceBase::class, ProjectNameBodyPlan::class,
-        ProjectNameBodyReader::class, ProjectNameResponseStream::class,
+        ProjectNameLoop::class, \SplFileInfo::class, ProjectNameBinarySourceBase::class,
+        ProjectNameBodyPlan::class, ProjectNameBodyReader::class, ProjectNameResponseStream::class,
     ];
 
     // What a program passes, as the values JSON has, or the same value where
@@ -27,79 +54,112 @@ class ProjectNamePlain
      */
     public static function plain(mixed $val): mixed
     {
-        $over = false;
-        $out = self::plainIn($val, 0, $over);
-        return $over ? $val : $out;
+        return self::plainIn($val, 0, new ProjectNameWalk());
     }
 
-    // Deeper than JSON goes, a value that holds itself among them, all of it
-    // stays as given.
-    private static function plainIn(mixed $val, int $depth, bool &$over): mixed
+    // Whether JSON has a value as it is, a few levels of maps and lists included.
+    // Most of a body is that, so a walk need not remember one.
+    /**
+     * @param mixed $val
+     * @param int $levels
+     * @return bool
+     */
+    public static function settled(mixed $val, int $levels = 4): bool
     {
-        if (!is_array($val) && !is_object($val)) {
-            return $val;
+        if (!is_array($val) && !($val instanceof \stdClass)) {
+            return !is_object($val);
         }
-        $over = $over || self::MAXDEPTH < $depth;
-        if ($over) {
-            return $val;
+        if (0 === $levels) {
+            return false;
         }
-        if (is_object($val)) {
-            $form = self::form($val);
-            if ($form !== $val) {
-                return self::plainIn($form, $depth + 1, $over);
+        foreach ($val as $item) {
+            if ((is_array($item) || is_object($item)) && !self::settled($item, $levels - 1)) {
+                return false;
             }
         }
-        $items = is_array($val) ? $val : (self::kept($val) ? [] : get_object_vars($val));
-        $news = [];
-        foreach ($items as $key => $item) {
-            if (is_array($item) || is_object($item)) {
-                $form = self::plainIn($item, $depth + 1, $over);
-                if ($over) {
-                    return $val;
-                }
-                if ($form !== $item) {
-                    $news[$key] = $form;
-                }
-            }
-        }
-        if ([] === $news) {
-            return $val;
-        }
-        // Built anew: to write into a copy would reach a member the caller holds by reference.
-        $out = [];
-        foreach ($items as $key => $item) {
-            $out[$key] = array_key_exists($key, $news) ? $news[$key] : $item;
-        }
-        return is_array($val) ? $out : (object)$out;
+        return true;
     }
 
-    // A copy for the body, which shares nothing with what the program holds, its
-    // maps arrays. An empty one is an ArrayObject: Struct::transform makes a list
-    // of a stdClass, and leaves this and an object JSON has no form for alone.
+    // A copy for the body, its maps arrays. An empty one is an ArrayObject:
+    // Struct::transform makes a list of a stdClass, and leaves this and an object
+    // JSON has no form for alone.
     /**
      * @param mixed $val
      * @return mixed
      */
     public static function copied(mixed $val): mixed
     {
-        $over = false;
-        $out = self::copyIn($val, 0, $over);
-        return $over ? $val : $out;
+        return self::plainIn($val, 0, new ProjectNameWalk(true));
     }
 
-    private static function copyIn(mixed $val, int $depth, bool &$over): mixed
-    {
-        $over = $over || self::MAXDEPTH < $depth;
-        if ($over || (is_object($val) ? self::hollow($val) : !is_array($val))) {
+    // An array has an identity only where it is held by reference.
+    private static function plainIn(
+        mixed $val, int $depth, ProjectNameWalk $walk, ?\ReflectionReference $ref = null
+    ): mixed {
+        if (!is_array($val) && !is_object($val)) {
             return $val;
         }
-        $items = is_array($val) ? $val : get_object_vars($val);
-        if ([] === $items) {
-            return is_array($val) ? $val : new \ArrayObject();
+        $held = $ref ?? $val;
+        $id = is_array($held) ? '' : ($ref?->getId() ?? spl_object_id($val));
+        $known = $walk->forms[$id][1] ?? null;
+        if (2 * self::MAXDEPTH < $depth || ProjectNameLoop::Mark === $val || ProjectNameLoop::Mark === $known) {
+            $walk->loops++;
+            $walk->formless = true;
+            return $walk->mark;
         }
+        if (null !== $known || (!$walk->copies && self::settled($val))) {
+            return $known ?? $val;
+        }
+        if ('' === $id) {
+            return self::plainItems($val, $depth, $walk);
+        }
+        $walk->forms[$id] = [$held, ProjectNameLoop::Mark];
+        $before = $walk->loops;
+        $form = is_array($val) ? self::plainItems($val, $depth, $walk) : self::plainObject($val, $depth, $walk);
+        if ($before === $walk->loops) {
+            $walk->forms[$id][1] = $form;
+        }
+        return $form;
+    }
+
+    private static function plainObject(object $val, int $depth, ProjectNameWalk $walk): mixed
+    {
+        $form = self::form($val);
+        if ($form !== $val) {
+            return self::plainIn($form, $depth + 1, $walk);
+        }
+        if (self::hollow($val)) {
+            $walk->formless = true;
+            return $val;
+        }
+        $items = get_object_vars($val);
+        $out = self::plainItems($items, $depth, $walk);
+        if ($walk->copies) {
+            return [] === $out ? new \ArrayObject() : $out;
+        }
+        return $out === $items ? $val : (object)$out;
+    }
+
+    private static function plainItems(array $items, int $depth, ProjectNameWalk $walk): array
+    {
+        $news = [];
+        foreach ($items as $key => $item) {
+            if (!is_array($item) && !is_object($item)) {
+                continue;
+            }
+            $ref = is_array($item) ? \ReflectionReference::fromArrayElement($items, $key) : null;
+            $form = self::plainIn($item, $depth + 1, $walk, $ref);
+            if ($walk->copies || $form !== $item) {
+                $news[$key] = $form;
+            }
+        }
+        if ([] === $news && !$walk->copies) {
+            return $items;
+        }
+        // Built anew: to write into a copy would reach a member the caller holds by reference.
         $out = [];
         foreach ($items as $key => $item) {
-            $out[$key] = is_array($item) || is_object($item) ? self::copyIn($item, $depth + 1, $over) : $item;
+            $out[$key] = array_key_exists($key, $news) ? $news[$key] : $item;
         }
         return $out;
     }
@@ -224,7 +284,8 @@ class ProjectNamePlain
         if ($val instanceof \SplFileInfo) {
             return $val->getPathname();
         }
-        return null === $val || is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify($val);
+        return null === $val || is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify(
+            self::plainIn($val, 0, new ProjectNameWalk(false, ProjectNameLoop::Mark->value)));
     }
 
     // The simple style of a path or a header: a list's items, or a map's names
@@ -445,7 +506,7 @@ class ProjectNamePlain
      */
     public static function jsonBody(mixed $body): string|\InvalidArgumentException
     {
-        return self::jsonText(self::plain($body), []);
+        return self::jsonText($body, []);
     }
 
     // The first of a form's fields that JSON has no form for: a field holds a
@@ -470,17 +531,18 @@ class ProjectNamePlain
         return null;
     }
 
-    private static function jsonText(mixed $val, array $path): string|\InvalidArgumentException
+    private static function jsonText(mixed $body, array $path): string|\InvalidArgumentException
     {
-        $above = is_object($val) ? [spl_object_id($val)] : [];
-        $found = self::formless($val, $above, false);
+        $walk = new ProjectNameWalk();
+        $val = self::plainIn($body, 0, $walk);
+        $found = $walk->formless ? self::formless($val, 0) : null;
         if (null === $found) {
             $text = \Voxgig\Struct\Struct::jsonify($val, ['indent' => 0]);
             if ('__JSONIFY_FAILED__' !== $text) {
                 return $text;
             }
             $reason = json_last_error_msg();
-            $found = self::formless($val, $above, true) ?? [[], $reason];
+            $found = self::formless($val, 0) ?? [[], $reason];
         }
         $names = array_map(static fn (int|string $name): string =>
             self::isText((string)$name) ? (string)$name : rawurlencode($name), [...$path, ...$found[0]]);
@@ -488,32 +550,29 @@ class ProjectNamePlain
             ([] === $names ? '' : ' of "' . implode('.', $names) . '"') . " has no JSON form ({$found[1]})");
     }
 
-    // The place of the first value JSON has no form for, and what it is. A close
-    // look reads each text and number too, for what json_encode refused.
+    // The place of the first value JSON has no form for, and what it is. None is
+    // named deeper than json_encode goes, which says so itself.
     /** @return ?array{0: list<int|string>, 1: string} */
-    private static function formless(mixed $val, array $above, bool $close): ?array
+    private static function formless(mixed $val, int $depth): ?array
     {
-        if ($close && is_string($val) && !self::isText($val)) {
-            return [[], 'binary string'];
+        if (is_string($val)) {
+            return self::isText($val) ? null : [[], 'binary string'];
         }
-        if ($close && is_float($val) && !is_finite($val)) {
-            return [[], 'float ' . $val];
+        if (is_float($val)) {
+            return is_finite($val) ? null : [[], 'float ' . $val];
+        }
+        if (ProjectNameLoop::Mark === $val) {
+            return [[], $val->value];
         }
         if (is_object($val) ? self::hollow($val) : str_starts_with(gettype($val), 'resource')) {
             return [[], ProjectNameBinaryUtility::isSource($val) ? 'BinarySource' : get_debug_type($val)];
         }
-        if ((!is_array($val) && !is_object($val)) || self::MAXDEPTH < count($above)) {
+        if ((!is_array($val) && !is_object($val)) || self::MAXDEPTH <= $depth) {
             return null;
         }
         foreach (is_array($val) ? $val : get_object_vars($val) as $name => $item) {
-            if (!$close && (null === $item || is_scalar($item))) {
-                continue;
-            }
-            $id = is_object($item) ? spl_object_id($item) : ($close && is_array($val)
-                ? \ReflectionReference::fromArrayElement($val, $name)?->getId() : null);
-            $found = null !== $id && in_array($id, $above, true) ? [[], 'a circular reference']
-                : ($close && is_string($name) && !self::isText($name) ? [[], 'binary string']
-                    : self::formless($item, [...$above, $id], $close));
+            $found = is_string($name) && !self::isText($name) ? [[], 'binary string']
+                : self::formless($item, $depth + 1);
             if (null !== $found) {
                 return [[$name, ...$found[0]], $found[1]];
             }

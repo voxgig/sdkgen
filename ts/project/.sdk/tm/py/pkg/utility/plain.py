@@ -16,6 +16,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream
+from projectname_sdk.core.helpers import settled
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
@@ -32,59 +33,81 @@ _TEXT = (UUID, IPv4Address, IPv4Network, IPv6Address, IPv6Network, ZoneInfo)
 # a body, where it is what it holds.
 def plain(val: Any, rest: Callable[[Any], Any] | None = None, body: bool = False) -> Any:
     try:
-        return _plain(val, {}, rest, body)
+        return val if settled(val) else _plain(val, _Walk(rest, body))
     except RecursionError:
         return val
 
 
-# What a walk has met, by id, each value with its form: one that holds itself stays.
-_Met = dict[int, tuple[Any, Any]]
+# Stands where a value holds itself, so that no later walk runs on and on.
+class CircularReference:
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "a circular reference"
 
 
-def _plain(val: Any, met: _Met, rest: Callable[[Any], Any] | None, body: bool) -> Any:
-    kind = type(val)
-    if kind in _JSON:
-        return val
-    if id(val) in met:
-        return met[id(val)][1]
-    met[id(val)] = (val, val)
-    if issubclass(kind, dict):
-        out = _plain_map(val, met, rest, body)
-    elif issubclass(kind, list):
-        out = _plain_list(val, met, rest, body)
+_LOOP = CircularReference()
+
+
+# One reading of a value. The forms hold what it has reached, by id and with the
+# value, which keeps its id: a loop until a form is known, and from then on
+# where that form holds a loop, so what a walk gives never outgrows what it was
+# given.
+class _Walk:
+    def __init__(self, rest: Callable[[Any], Any] | None, body: bool) -> None:
+        self.rest = rest
+        self.body = body
+        self.forms: dict[int, tuple[Any, Any]] = {id(_LOOP): (_LOOP, _LOOP)}
+        self.loops = 0
+
+    # What stands for a value JSON has no form for.
+    def leave(self, val: Any) -> Any:
+        return val if self.rest is None else self.rest(val)
+
+
+def _plain(val: Any, walk: _Walk) -> Any:
+    met = walk.forms.get(id(val))
+    if met is not None:
+        walk.loops += met[1] is _LOOP
+        return walk.leave(_LOOP) if met[1] is _LOOP else met[1]
+    walk.forms[id(val)] = (val, _LOOP)
+    before = walk.loops
+    if isinstance(val, dict):
+        out = _plain_map(val, walk)
+    elif isinstance(val, list):
+        out = _plain_list(val, walk)
     else:
-        form = _form(val, body)
-        out = _plain(form, met, rest, body) if form is not val else \
-            val if rest is None or issubclass(kind, _JSON) else rest(val)
-    met[id(val)] = (val, out)
+        form = _form(val, walk.body)
+        out = form if settled(form) else _plain(form, walk) if form is not val else \
+            val if isinstance(val, _JSON) else walk.leave(val)
+    if before == walk.loops:
+        walk.forms[id(val)] = (val, out)
     return out
 
 
-def _plain_map(val: dict[Any, Any], met: _Met, rest: Callable[[Any], Any] | None,
-               body: bool) -> Any:
+def _plain_map(val: dict[Any, Any], walk: _Walk) -> Any:
     news: dict[Any, Any] = {}
     renamed = False
     for key, item in val.items():
-        if type(item) not in _JSON:
-            form = _plain(item, met, rest, body)
+        if not settled(item):
+            form = _plain(item, walk)
             if form is not item:
                 news[key] = form
         if type(key) is not str:
             name = _name(key)
-            if body and rest is not None and not isinstance(name, str):
-                return rest(val)
+            if walk.body and walk.rest is not None and not isinstance(name, str):
+                return walk.leave(val)
             renamed = renamed or name is not key
     if not news and not renamed:
         return val
     return {_name(key): news.get(key, item) for key, item in val.items()}
 
 
-def _plain_list(val: list[Any], met: _Met, rest: Callable[[Any], Any] | None,
-                body: bool) -> list[Any]:
+def _plain_list(val: list[Any], walk: _Walk) -> list[Any]:
     out = val
     for at, item in enumerate(val):
-        if type(item) not in _JSON:
-            form = _plain(item, met, rest, body)
+        if not settled(item):
+            form = _plain(item, walk)
             if form is not item:
                 out = list(val) if out is val else out
                 out[at] = form
@@ -344,11 +367,20 @@ def _with_query(path: str, text: str) -> str:
 
 # A body's JSON text. A ValueError names the first value JSON has no form for.
 def json_body(body: Any) -> str | ValueError:
+    text = _json_text(body)
+    if isinstance(text, str):
+        return text
     val = plain(body, json_number, True)
+    text = _json_text(val)
+    return text if isinstance(text, str) else \
+        _refusal(val, []) or ValueError("request body: " + str(text))
+
+
+def _json_text(val: Any) -> str | Exception:
     try:
         return json.dumps(val, separators=(",", ":"))
     except (TypeError, ValueError, RecursionError) as err:
-        return _refusal(val, []) or ValueError("request body: " + str(err))
+        return err
 
 
 # Whether JSON has no form for a whole body, whatever it holds. A file source
@@ -377,7 +409,7 @@ def form_data(data: Any) -> dict[str, Any] | ValueError:
 # Names the first value of a body that JSON has no form for, and what it is.
 def _refusal(val: Any, path: list[str]) -> ValueError | None:
     try:
-        found = _formless(val, path, [])
+        found = _formless(val, path)
     except RecursionError:
         return None
     return None if found is None else ValueError(
@@ -385,15 +417,14 @@ def _refusal(val: Any, path: list[str]) -> ValueError | None:
         " has no JSON form (" + found[1] + ")")
 
 
-def _formless(val: Any, path: list[str], above: list[int]) -> tuple[list[str], str] | None:
-    if id(val) in above:
-        return path, "a circular reference"
+def _formless(val: Any, path: list[str]) -> tuple[list[str], str] | None:
     if not isinstance(val, (dict, list)):
-        return None if isinstance(val, _JSON) else (path, type(val).__name__)
+        return None if isinstance(val, _JSON) else \
+            (path, str(val) if val is _LOOP else type(val).__name__)
     for key, item in val.items() if isinstance(val, dict) else enumerate(val):
         if not isinstance(key, (str, int)):
             return path, "a name of type " + type(key).__name__
-        found = _formless(item, path + [str(key)], above + [id(val)])
+        found = _formless(item, path + [str(key)])
         if found is not None:
             return found
     return None

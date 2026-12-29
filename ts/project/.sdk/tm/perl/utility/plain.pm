@@ -29,7 +29,10 @@ my %OWN = map { ("Voxgig::Struct::$_" => 1) } qw(Bool Null None Sentinel);
 my $NUMBER = qr/\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?\z/;
 
 # An object can give a new one of its kind without end.
-my $DEEPEST = 1000;
+my $DEEPEST = 10_000;
+
+# Stands where a value holds itself, so that no later walk runs on and on.
+my $LOOP = Voxgig::Struct::_make_sentinel('a circular reference');
 
 # What a program passes, as the values JSON has, or the same reference where
 # nothing in it changes. A value JSON has no form for stays, and so does what a
@@ -37,7 +40,7 @@ my $DEEPEST = 1000;
 # (Any $val, Bool $body) -> Any
 sub plain {
   my ($val, $body) = @_;
-  return ref $val ? _plain_in($val, { body => $body, depth => 0 }) : $val;
+  return ref $val ? _plain_in($val, { body => $body, depth => 0, loops => 0 }) : $val;
 }
 
 # A program's options, with the booleans of a JSON module as the struct library's.
@@ -45,29 +48,51 @@ sub plain {
 # (Any $val) -> Any
 sub own_bools {
   my ($val) = @_;
-  return ref $val ? _plain_in($val, { bools => 1, depth => 0 }) : $val;
+  return ref $val ? _plain_in($val, { bools => 1, depth => 0, loops => 0 }) : $val;
 }
 
-# `met` holds each reference reached with its form, which it has none of yet where
-# a value holds itself. `odd` says that a value without a form was reached.
+# Whether JSON has a value as it is, a few levels of maps and lists included.
+# Most of a body is that, so a walk need not remember one.
+# (Any $val, Int $levels) -> Bool
+sub settled {
+  my ($val, $levels) = @_;
+  my $type = ref $val;
+  return 1 if '' eq $type || ($OWN{$type} && !_same($val, $LOOP));
+  $levels //= 4;
+  return 0 if 0 == $levels || ('HASH' eq $type ? tied %$val : 'ARRAY' ne $type);
+  for my $item (grep { ref } 'HASH' eq $type ? values %$val : @$val) {
+    return 0 unless settled($item, $levels - 1);
+  }
+  return 1;
+}
+
+# `met` holds each reference reached with its form: the mark until that is known,
+# and from then on where the form holds a mark, so what a walk gives never
+# outgrows what it was given. `odd` says that a value without a form was reached.
 # (Ref $val, HashRef $walk) -> Any
 sub _plain_in {
   my ($val, $walk) = @_;
+  return $val if settled($val);
   my $addr = Scalar::Util::refaddr($val);
-  if (my $met = $walk->{met}{$addr}) {
-    $walk->{odd} = 1 if 1 == @$met;
-    return $met->[-1];
+  my $met = $walk->{met}{$addr};
+  my $known = $met ? $met->[1] : $DEEPEST < $walk->{depth} || _same($val, $LOOP) ? $LOOP : undef;
+  if (_same($known, $LOOP)) {
+    $walk->{loops}++;
+    $walk->{odd} = 1;
   }
+  return $known if $met || ref $known;
   my $node = 'HASH' eq ref $val ? \&_plain_map : 'ARRAY' eq ref $val ? \&_plain_list : undef;
-  if ($DEEPEST < $walk->{depth} || (!$node && _kept($val, $walk->{body}))) {
-    $walk->{odd} = 1 unless $OWN{ ref $val };
+  if (!$node && _kept($val, $walk->{body})) {
+    $walk->{odd} = 1;
     return $val;
   }
-  my $met = $walk->{met}{$addr} = [$val];
-  $walk->{depth}++;
-  $met->[1] = ($node || \&_plain_object)->($val, $walk);
-  $walk->{depth}--;
-  return $met->[1];
+  $met = $walk->{met}{$addr} = [$val, $LOOP];
+  my $before = $walk->{loops};
+  $walk->{depth}++ unless $node;
+  my $form = ($node || \&_plain_object)->($val, $walk);
+  $walk->{depth}-- unless $node;
+  $met->[1] = $form if $before == $walk->{loops};
+  return $form;
 }
 
 sub _plain_object {
@@ -90,12 +115,12 @@ sub _plain_list {
 }
 
 # A tied hash keeps its order, and one whose names the struct library cannot
-# ask for is copied into one it can.
+# ask for is copied into one it can. Another is read in the order of its names, so
+# that a refusal names the same value each time.
 sub _plain_map {
   my ($val, $walk) = @_;
   my $tie = tied %$val;
-  return $val unless $tie || grep { ref } values %$val;
-  my @names = keys %$val;
+  my @names = $tie ? keys %$val : sort keys %$val;
   my %news;
   for my $name (grep { ref $val->{$_} } @names) {
     my $form = _plain_in($val->{$name}, $walk);
@@ -357,6 +382,7 @@ sub _with_query {
 
 sub _type {
   my ($val) = @_;
+  return Voxgig::Struct::stringify($val) if _same($val, $LOOP);
   return (ref $val) =~ s/\AProjectName(?=\w)//r if is_source($val);
   return ref $val || (_is_text($val) ? 'string' : 'number');
 }
@@ -393,36 +419,39 @@ sub sent_body {
 # (Any $body, Str @path) -> (Str|undef, Str|undef)
 sub json_body {
   my ($body, @path) = @_;
-  my $walk = { body => 1, depth => 0 };
+  my $walk = { body => 1, depth => 0, loops => 0, path => \@path };
   my $val = ref $body ? _plain_in($body, $walk) : $body;
   return (Voxgig::Struct::jsonify($val, { indent => 0 }), undef) unless $walk->{odd};
-  my $text = _json_in($val, $walk, @path);
+  my $text = _json_in($val, $walk);
   return defined $walk->{refused} ? (undef, $walk->{refused}) : ($text, undef);
 }
 
 # The struct library writes a value without a form as null, and a big number as
 # the hash that holds it. A refusal is noted, not died with, since a program's
 # handler would hear it.
-# (Any $val, HashRef $walk, Str @path) -> Str
+# (Any $val, HashRef $walk) -> Str
 sub _json_in {
-  my ($val, $walk, @path) = @_;
-  return 'null' if defined $walk->{refused};
-  return Voxgig::Struct::jsonify($val, { indent => 0 }) if !ref $val || $OWN{ ref $val };
+  my ($val, $walk) = @_;
+  return Voxgig::Struct::jsonify($val, { indent => 0 }) if settled($val);
   return "$val" if _is_number($val) && "$val" =~ $NUMBER;
 
-  my $addr = Scalar::Util::refaddr($val);
-  my $held = $walk->{above}{$addr};
-  if ($held || is_source($val) || !is_plain_node($val)) {
-    $walk->{refused} //= 'request body: the value' . (@path ? ' of "' . join('.', @path) . '"' : '')
-      . ' has no JSON form (' . ($held ? 'a circular reference' : _type($val)) . ')';
+  my $path = $walk->{path};
+  if (is_source($val) || !is_plain_node($val)) {
+    $walk->{refused} = 'request body: the value' . (@$path ? ' of "' . join('.', @$path) . '"' : '')
+      . ' has no JSON form (' . _type($val) . ')';
     return 'null';
   }
-  local $walk->{above}{$addr} = 1;
-  return '[' . join(',', map { _json_in($val->[$_], $walk, @path, $_) } 0 .. $#$val) . ']'
-    if Voxgig::Struct::islist($val);
-  return '{' . join(',', map {
-    Voxgig::Struct::jsonify("$_", { indent => 0 }) . ':' . _json_in($val->{$_}, $walk, @path, $_);
-  } tied %$val ? keys %$val : sort keys %$val) . '}';
+  my $listed = Voxgig::Struct::islist($val);
+  my @texts;
+  for my $name ($listed ? 0 .. $#$val : tied %$val ? keys %$val : sort keys %$val) {
+    push @$path, $name;
+    my $text = _json_in($listed ? $val->[$name] : $val->{$name}, $walk);
+    return 'null' if defined $walk->{refused};
+    pop @$path;
+    push @texts, $listed ? $text : Voxgig::Struct::jsonify("$name", { indent => 0 }) . ":$text";
+  }
+  my $text = join(',', @texts);
+  return $listed ? "[$text]" : "{$text}";
 }
 
 # Names the first field of a form that holds a value without a text, or undef. A

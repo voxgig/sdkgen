@@ -286,7 +286,8 @@ end
 
 -- The path of the first source in a value, or nil.
 local function source_at(value, path, depth, seen)
-  if type(value) ~= "table" or MAXDEPTH <= depth or seen[value] then
+  if type(value) ~= "table" or MAXDEPTH <= depth or seen[value] or
+    require("utility.plain").settled(value) then
     return nil
   end
   if M.is_source(value) then

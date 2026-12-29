@@ -1173,13 +1173,10 @@ class PipelineTest extends TestCase
 
     public function test_passed_a_value_that_needs_no_change_a_function_a_stream_and_a_file_stay_the_same_object(): void
     {
-        $around = new \stdClass();
-        $around->self = $around;
         $given = ['a' => 1, 'b' => [(object)['c' => null]], 'bytes' => "\xff", 'call' => fn (): int => 1,
-            'stream' => fopen('php://memory', 'r'), 'path' => new \SplFileInfo('/a'), 'around' => $around,
+            'stream' => fopen('php://memory', 'r'), 'path' => new \SplFileInfo('/a'),
             'file' => ProjectNameBinary::bytes('hi'), 'empty' => new \stdClass()];
         $this->assertSame($given, ProjectNamePlain::plain($given));
-        unset($given['around']);
         $day = self::day();
         $given['at'] = &$day;
         $changed = ProjectNamePlain::plain($given);
@@ -1252,6 +1249,7 @@ class PipelineTest extends TestCase
         $around = new \stdClass();
         $around->self = $around;
         $file = ProjectNameBinary::bytes('hi');
+        $deep = array_reduce(range(1, 2000), fn (mixed $held): \stdClass => (object)['v' => $held]);
         foreach ([
             [['items' => [['v' => self::hidden()]]], 'of "items.0.v" has no JSON form (class@anonymous)'],
             [['path' => new \SplFileInfo('/a')], 'of "path" has no JSON form (SplFileInfo)'],
@@ -1259,11 +1257,78 @@ class PipelineTest extends TestCase
             [['part' => [1, INF]], 'of "part.1" has no JSON form (float INF)'],
             [['text' => "\xff"], 'of "text" has no JSON form (binary string)'],
             [$around, 'of "self" has no JSON form (a circular reference)'],
+            [$deep, 'has no JSON form (Maximum stack depth exceeded)'],
             [['list' => [$file]], 'of "list.0" has no JSON form (BinarySource)'],
             [['file' => fopen('php://memory', 'r')], 'of "file" has no JSON form (resource (stream))'],
             [$file, 'has no JSON form (BinarySource)'],
         ] as [$body, $said]) {
             $this->assertUnsendable($said, self::passedBody($body));
+        }
+    }
+
+    // The first of forty maps that each hold them all. Read once for each way to
+    // them, these would take days.
+    private static function linked(): \stdClass
+    {
+        $maps = array_map(fn (int $at): \stdClass => (object)['id' => $at], range(0, 39));
+        foreach ($maps as $one) {
+            $one->near = $maps;
+        }
+        return $maps[0];
+    }
+
+    // The same as arrays, which hold each other by reference alone.
+    /** @return array<string, mixed> */
+    private static function linkedArrays(): array
+    {
+        $maps = array_map(fn (int $at): array => ['id' => $at], range(0, 39));
+        foreach (array_keys($maps) as $at) {
+            foreach (array_keys($maps) as $to) {
+                $maps[$at]['near'][] = &$maps[$to];
+            }
+        }
+        return $maps[0];
+    }
+
+    public function test_passed_values_that_hold_each_other_are_each_read_once(): void
+    {
+        foreach (['near.0' => self::linked(), 'near.0.near.0' => self::linkedArrays()] as $place => $linked) {
+            $began = microtime(true);
+            $this->assertUnsendable("of \"{$place}\" has no JSON form (a circular reference)", self::passedBody($linked));
+            $this->assertNull(ProjectNameBinaryUtility::sourceIn($linked));
+            $this->assertLessThan(5, microtime(true) - $began);
+        }
+        $around = new \ArrayObject([1]);
+        $around[] = $around;
+        $this->assertSame('1,a circular reference', ProjectNamePlain::headerText('x', $around));
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_passed_values_that_hold_each_other_are_read_at_once_by_an_operation(string $op): void
+    {
+        foreach ([[self::linked(), true], [self::linkedArrays(), true],
+            [(array)self::linked(), false], [self::linkedArrays(), false]] as [$linked, $hooked]) {
+            $sdk = self::driven(self::ONE_PATH);
+            $ent = $this->an_entity($sdk->client, $op);
+            $place = is_array($linked) ? 'near.0.near.0' : 'near.0';
+            if ($hooked) {
+                $sdk->hooks['PreRequest'] = fn ($ctx) => $ctx->spec->body = $linked;
+            }
+            $began = microtime(true);
+            $err = null;
+            try {
+                $ent->$op($hooked ? [] : $linked);
+            } catch (ProjectNameError $e) {
+                $err = $e;
+            }
+            $this->assertLessThan(5, microtime(true) - $began);
+            $sent = !$hooked && in_array($op, ['load', 'remove'], true);
+            $this->assertCount($sent ? 1 : 0, $sdk->sent);
+            if (!$sent) {
+                $this->assertUnsendable("of \"{$place}\" has no JSON form (a circular reference)",
+                    [self::code($err), (string)$err?->getMessage()]);
+            }
         }
     }
 

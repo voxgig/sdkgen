@@ -280,7 +280,7 @@ sub is_stream_value {
 # The path of the first source in a value, or undef.
 sub _source_at {
   my ($value, $path, $depth, $seen) = @_;
-  return undef unless ref $value;
+  return undef if settled($value);
   return $path if is_source($value);
   return undef if $MAXDEPTH <= $depth || is_stream_value($value);
   my $type = Scalar::Util::reftype($value) // '';

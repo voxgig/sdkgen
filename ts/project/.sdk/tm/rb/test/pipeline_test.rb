@@ -741,7 +741,6 @@ class PipelineTest < Minitest::Test
     given = { "a" => 1, "b" => [{ "c" => nil }], "bytes" => "a".b, "call" => -> {}, "stream" => StringIO.new("a"),
               "file" => @client.binary.bytes("hi") }
     changed = ProjectNameUtilities.plain(given.merge("at" => DAY))
-    given["self"] = given
     assert_same given, ProjectNameUtilities.plain(given)
     %w[b bytes call stream file].each { |name| assert_same given[name], changed[name], name }
     assert_equal DAY_TEXT, changed["at"]
@@ -800,6 +799,7 @@ class PipelineTest < Minitest::Test
     around = { "n" => 1 }
     around["self"] = around
     file = @client.binary.bytes("hi")
+    endless = Class.new { define_method(:to_hash) { { "more" => self.class.new } } }.new
     [
       [{ items: [{ v: Object.new }] }, 'of "items.0.v" has no JSON form (Object)'],
       [{ "path" => Pathname.new("/a") }, 'of "path" has no JSON form (Pathname)'],
@@ -807,19 +807,44 @@ class PipelineTest < Minitest::Test
       [{ "all" => (1..) }, 'of "all" has no JSON form (Range)'],
       [{ "text" => "\xff" }, 'of "text" has no JSON form (binary String)'],
       [around, 'of "self" has no JSON form (a circular reference)'],
+      [{ "v" => endless }, "of \"v\" has no JSON form (#{endless.class})"],
       [{ "list" => [file] }, 'of "list.0" has no JSON form (BinarySource)'],
       [{ "file" => StringIO.new("hi") }, 'of "file" has no JSON form (StringIO)'],
       [file, "has no JSON form (BinarySource)"],
     ].each { |body, said| assert_unsendable(said, passed_body(body)) }
   end
 
-  # Read once for each way to them, these take many seconds.
-  def test_passed_values_that_hold_each_other_are_each_read_once
-    linked = Array.new(11) { |at| { "n" => at } }
-    linked.each { |one| one["all"] = linked.dup }
+  # What a call makes of the first of forty maps that each hold them all. Read
+  # once for each way to them, these would take days.
+  def of_linked
+    maps = Array.new(40) { |at| { "id" => at } }
+    maps.each { |one| one["near"] = maps.dup }
     began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    assert_unsendable 'of "all.0" has no JSON form (a circular reference)', passed_body(linked[0])
+    made = yield maps[0]
     assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - began, :<, 5
+    made
+  end
+
+  def test_passed_values_that_hold_each_other_are_each_read_once
+    assert_unsendable 'of "near.0" has no JSON form (a circular reference)', of_linked { |maps| passed_body(maps) }
+    assert_nil(of_linked { |maps| ProjectNameUtilities.source_at(maps) })
+    around = [1]
+    around << around
+    assert_equal "1,a circular reference", ProjectNameUtilities.header_text("x", around)
+  end
+
+  %w[load create update patch remove].product([false, true]).each do |op, hooked|
+    define_method("test_passed_values_that_hold_each_other_are_read_at_once_by_a_#{op}#{"_a_hook_gives_them" if hooked}") do
+      sdk = Driven.new(ONE_PATH)
+      ent = an_entity(sdk.client, op)
+      next of_linked { |maps| ent.public_send(op, maps) } if !hooked && %w[load remove].include?(op)
+      err = of_linked do |maps|
+        sdk.hooks["PreRequest"] = ->(ctx) { ctx.spec.body = maps } if hooked
+        assert_raises(ProjectNameError) { ent.public_send(op, hooked ? {} : maps) }
+      end
+      assert_unsendable 'of "near.0" has no JSON form (a circular reference)', [err.code, err.message]
+      assert_empty sdk.sent
+    end
   end
 
   def test_passed_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transport_refuses_it

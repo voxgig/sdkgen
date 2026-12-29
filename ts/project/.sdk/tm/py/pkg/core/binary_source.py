@@ -6,6 +6,8 @@ import math
 from collections.abc import Iterable, Iterator
 from typing import Any, TypeGuard
 
+from projectname_sdk.core.helpers import settled
+
 
 # What every source answers: its size when known, whether it can be read
 # again for another attempt, and a fresh reader of its content. A source
@@ -116,24 +118,20 @@ _MAXDEPTH = 32
 
 # The path of the first source in a value, or None.
 def _source_at(value: Any, path: str, depth: int, seen: set[int]) -> str | None:
-    if value is None or _MAXDEPTH <= depth or id(value) in seen:
+    if settled(value) or _MAXDEPTH <= depth or id(value) in seen:
         return None
     if is_source(value):
         return path
     if is_bytes(value) or is_stream(value) or isinstance(value, str):
         return None
-    entries: list[tuple[str, Any]]
-    if isinstance(value, dict):
-        entries = [(str(k), v) for k, v in value.items()]
-    elif isinstance(value, (list, tuple)):
-        entries = [(str(i), v) for i, v in enumerate(value)]
-    else:
+    if not isinstance(value, (dict, list, tuple)):
         return None
     seen.add(id(value))
-    for key, item in entries:
-        found = _source_at(item, key if "" == path else path + "." + key, depth + 1, seen)
-        if found is not None:
-            return found
+    for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+        if not settled(item):
+            found = _source_at(item, str(key) if "" == path else path + "." + str(key), depth + 1, seen)
+            if found is not None:
+                return found
     return None
 
 

@@ -88,7 +88,11 @@ $REGISTRY{make_fetch_def} = sub {
   }
   elsif (ProjectNameHelpers::given($body)) {
     my ($sent, $refused) = request_body($ctx->{point}, $body);
-    return (undef, $ctx->make_error('request_body_encode', $refused)) if defined $refused;
+    if (defined $refused) {
+      # The error holds a copy of the body, which one that holds itself would never end.
+      $spec->{body} = plain($body);
+      return (undef, $ctx->make_error('request_body_encode', $refused));
+    }
     $fetchdef->{body} = $sent;
   }
 

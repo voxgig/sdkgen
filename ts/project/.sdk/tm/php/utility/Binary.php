@@ -555,6 +555,17 @@ class ProjectNameBinaryUtility
             return null;
         }
         foreach ($value as $key => $item) {
+            if ((!is_array($item) && !is_object($item)) || ProjectNamePlain::settled($item)) {
+                continue;
+            }
+            // An array has an identity only where it is held by reference.
+            $id = is_array($item) ? \ReflectionReference::fromArrayElement($value, $key)?->getId() : null;
+            if (null !== $id) {
+                if (isset($seen[$id])) {
+                    continue;
+                }
+                $seen[$id] = true;
+            }
             $found = self::sourceAt($item, '' === $path ? (string)$key : $path . '.' . $key,
                 $depth + 1, $seen);
             if (null !== $found) {

@@ -53,7 +53,7 @@ from projectname_sdk.utility.codec import CODEC
 from projectname_sdk.utility.fetcher import _request_data, _request_headers
 from projectname_sdk.utility.media import request_body
 from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, option
-from projectname_sdk.utility.plain import plain
+from projectname_sdk.utility.plain import header_text, plain
 from projectname_sdk.utility.result_body import read_text
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -745,7 +745,6 @@ class TestWhatACallPasses:
     def test_a_value_that_needs_no_change_bytes_and_a_stream_stay_the_same_object(self):
         stream, path = io.BytesIO(b"a"), PurePosixPath("/a")
         given = {"a": 1, "b": [{"c": None}], "bytes": b"ab", "stream": stream, "path": path}
-        given["self"] = given
         assert plain(given) is given
         changed = plain({"stream": stream, "path": path, "at": DAY})
         assert changed["stream"] is stream and changed["path"] is path
@@ -807,6 +806,13 @@ class TestWhatACallPasses:
         assert list(self._record({"$body": pieces([b"a", b"b"])}, "raw")) == [b"a", b"b"]
 
     def test_a_body_with_a_value_json_has_no_form_for_is_refused_and_the_error_names_the_place(self):
+        class Endless:
+            def keys(self):
+                return ["more"]
+
+            def __getitem__(self, name):
+                return Endless()
+
         loop = {"n": 1}
         loop["self"] = loop
         file = _client().binary.bytes(b"hi")
@@ -816,6 +822,7 @@ class TestWhatACallPasses:
             ({"cost": Decimal("0.12345678901234567890")}, 'the value of "cost" has no JSON form (Decimal)'),
             ({"v": {(1, 2): 1}}, 'the value of "v" has no JSON form (a name of type tuple)'),
             (loop, 'the value of "self" has no JSON form (a circular reference)'),
+            ({"v": Endless()}, 'the value of "v" has no JSON form (Endless)'),
             ({"list": [file]}, 'the value of "list.0" has no JSON form (BinarySource)'),
             ({"file": io.BytesIO(b"hi")}, 'the value of "file" has no JSON form (BytesIO)'),
             (file, "the value has no JSON form (BinarySource)"),
@@ -823,16 +830,40 @@ class TestWhatACallPasses:
             code, text = self._body(body)
             assert "request_body_encode" == code and "request body: " + said in text, text
 
-    # Read once for each way to them, these take many seconds.
+    # Read once for each way to them, these would take days.
+    @staticmethod
+    def _linked():
+        """The first of forty maps that each hold them all."""
+        maps = [{"id": at} for at in range(40)]
+        for one in maps:
+            one["near"] = list(maps)
+        return maps[0]
+
     def test_values_that_hold_each_other_are_each_read_once(self):
-        linked = [{"n": at} for at in range(11)]
-        for one in linked:
-            one["all"] = list(linked)
-        began = monotonic()
-        _, text = self._body(linked[0])
-        assert 'the value of "all.0" has no JSON form (a circular reference)' in text
-        assert source_at(linked[0]) is None
+        linked, began = self._linked(), monotonic()
+        _, text = self._body(linked)
+        assert 'the value of "near.0" has no JSON form (a circular reference)' in text
+        assert source_at(linked) is None
         assert monotonic() - began < 5
+        around = [1]
+        around.append(around)
+        assert "1,a circular reference" == header_text("x", around)
+
+    @pytest.mark.parametrize("hooked", [False, True])
+    @pytest.mark.parametrize("op", ["load", "create", "update", "patch", "remove"])
+    def test_an_operation_reads_values_that_hold_each_other_at_once(self, monkeypatch, op, hooked):
+        sdk, began = _Driven(monkeypatch, _PATHS), monotonic()
+        if hooked:
+            sdk.hooks["PreRequest"] = lambda ctx: setattr(ctx.spec, "body", self._linked())
+        sent = not hooked and op in ("load", "remove")
+        if sent:
+            sdk.run(op, self._linked())
+        else:
+            with pytest.raises(ProjectNameError) as raised:
+                sdk.run(op, {} if hooked else self._linked())
+            assert "request_body_encode" == raised.value.code
+            assert 'the value of "near.0" has no JSON form (a circular reference)' in str(raised.value)
+        assert len(sdk.sent) == sent and monotonic() - began < 5
 
     def test_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transports_refuse_it(self):
         options = {"base": "http://127.0.0.1:1", "auth": {"active": False}}

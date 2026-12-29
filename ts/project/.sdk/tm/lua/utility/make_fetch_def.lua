@@ -98,6 +98,8 @@ local function make_fetch_def_util(ctx)
   elseif plainmod.given(spec.body) then
     local body, refused = media.request_body(ctx.point, spec.body)
     if refused ~= nil then
+      -- The error holds a copy of the body, which one that holds itself would never end.
+      spec.body = plainmod.plain(spec.body)
       return nil, ctx:make_error("request_body_encode", refused)
     end
     fetchdef["body"] = body

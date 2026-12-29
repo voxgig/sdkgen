@@ -234,6 +234,10 @@ sub is_sdk_error {
   our @ISA = ('PipelineHome');
   sub TO_JSON { return { 'shown' => JSON::PP::true() } }
 
+  package PipelineEndless;
+  our @ISA = ('PipelineHome');
+  sub TO_JSON { return { 'more' => PipelineEndless->new } }
+
   package PipelineSet;
   our @ISA = ('PipelineHome');
   sub isa { return 'Set::Object' eq $_[1] || UNIVERSAL::isa(@_) }
@@ -284,16 +288,13 @@ for my $case (
 }
 
 {
-  my $around = {};
-  $around->{self} = $around;
   my $given = { 'n' => 1, 'b' => [{ 'c' => undef }], 'call' => sub { 1 }, 'stream' => \*STDIN, 'ref' => \'text',
-    'reader' => PipelineReader->new, 'file' => ProjectNameBinary->bytes('hi'), 'around' => $around };
+    'reader' => PipelineReader->new, 'file' => ProjectNameBinary->bytes('hi') };
   is(ProjectNameUtilities::plain($given), $given, 'a call passes: a value that needs no change is the same reference');
   my $changed = ProjectNameUtilities::plain({ %$given, 'at' => day() });
   is_deeply([map { "$changed->{$_}" } sort keys %$given], [map { "$given->{$_}" } sort keys %$given],
     'a call passes: and so is each beside one that changes');
   is($changed->{at}, $DAY, 'a call passes: which goes out in its JSON form');
-  delete $around->{self};
 
   my $own = { 'at' => day(), 'days' => [day()] };
   ProjectNameUtilities::plain($own);
@@ -340,11 +341,19 @@ for my $case (
     'a call passes: and an object with a read method');
 }
 
+# The first of forty maps that each hold them all. Read once for each way to
+# them, these would take days.
+sub linked {
+  my @maps = map { { 'id' => $_ } } 0 .. 39;
+  $_->{near} = [@maps] for @maps;
+  return $maps[0];
+}
+
 {
   my $around = {};
   $around->{self} = $around;
-  my @linked = map { { 'id' => $_ } } 1 .. 11;
-  $_->{all} = [@linked] for @linked;
+  my $linked = linked();
+  my %named = map { (sprintf('m%02d', $_->{id}) => $_) } @{ linked()->{near} };
   my $file = ProjectNameBinary->bytes('hi');
   my $start = time;
   for my $case (
@@ -353,7 +362,8 @@ for my $case (
     [{ 'n' => [1, Math::BigInt->bnan] }, 'of "n.1" has no JSON form (Math::BigInt)'],
     [{ 'word' => qr/a/ }, 'of "word" has no JSON form (Regexp)'],
     [$around, 'of "self" has no JSON form (a circular reference)'],
-    [$linked[0], 'of "all.0" has no JSON form (a circular reference)'],
+    [$linked, 'of "near.0" has no JSON form (a circular reference)'],
+    [\%named, 'of "m00.near.0" has no JSON form (a circular reference)'],
     [{ 'list' => [$file] }, 'of "list.0" has no JSON form (BinarySource)'],
     [{ 'file' => \*STDIN }, 'of "file" has no JSON form (GLOB)'],
     [$file, 'has no JSON form (BinarySource)'],
@@ -362,9 +372,15 @@ for my $case (
     is(passed_body($body), "request_body_encode: request body: the value $said",
       "a call passes: a body is refused where the value $said");
   }
+  like(passed_body({ 'v' => PipelineEndless->new }),
+    qr/\Arequest_body_encode: .*"v\.more\.more\..*has no JSON form \(a circular reference\)\z/,
+    'a call passes: a body is refused where an object gives a new one of its kind each time');
+  is(ProjectNameUtilities::source_in($linked), undef, 'a call passes: values that hold each other hold no file source');
   cmp_ok(time - $start, '<', 5, 'a call passes: each of many values that hold each other is read once');
-  delete $_->{all} for @linked;
-  delete $around->{self};
+  my @list = (1);
+  push @list, \@list;
+  is(ProjectNameUtilities::header_text('x', \@list), '1,a circular reference',
+    'a call passes: a list that holds itself, as a header');
 }
 
 {
@@ -1738,6 +1754,24 @@ for my $op (qw(create update patch)) {
       '{"list":[{"n":"hook"}],"name":"hook","none":null}'], "one path, $op: the body, and what a hook writes into it");
     is_deeply($data, $made->(), "one path, $op: a hook leaves the data of the caller as it was");
     is(scalar @$shaped, 0, "one path, $op: the body calls no transform");
+  }
+}
+
+for my $op (sort keys %SINGLE) {
+  for my $hooked (0, 1) {
+    SKIP: {
+      my $sdk = driven(\%ONE_PATH);
+      my $ent = an_entity($sdk->{client}, $op);
+      skip "this SDK has no entity with a $op", 2 unless defined $ent;
+      $sdk->{hooks}{PreRequest} = sub { $_[0]{spec}{body} = linked() } if $hooked;
+      my $label = "a $op of values that hold each other" . ($hooked ? ', which a hook gives it' : '');
+      my $start = time;
+      my $said = eval { $ent->$op($hooked ? {} : linked()); 1 } ? 'sent' : coded($@);
+      like(@{ $sdk->{sent} } . " $said", !$hooked && $op =~ /load|remove/ ? qr/\A1 sent\z/
+          : qr/\A0 request_body_encode: .*the value of "near\.0" has no JSON form \(a circular reference\)/,
+        "a call passes: $label");
+      cmp_ok(time - $start, '<', 5, "a call passes: $label, comes back at once");
+    }
   }
 }
 

@@ -15091,7 +15091,8 @@ const PASSED_LANES: FeatureSuiteLane[] = [
       if (null == lua || !probeOk(lua, ['-e', 'require "dkjson" require "socket.http"'])) return null
       return busted(['-o', 'TAP', '--filter', 'pipeline what a call passes', 'test/pipeline_test.lua'])
     },
-    passed: tapPassed,
+    // The form test is not there, rather than skipped, in an SDK without a form.
+    passed: (out) => /^ok \d+ - .*a form field keeps/m.test(out) ? tapPassed(out) : null,
   },
 ]
 

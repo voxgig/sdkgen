@@ -15,6 +15,45 @@ module ProjectNameUtilities
   # A number's text as JSON has it, or as Ruby writes one that is none.
   NUMBER_TEXT = /\A(-?\d+(\.\d+)?(e[-+]?\d+)?|NaN|-?Infinity)\z/i.freeze
 
+  # Stands where a value holds itself, so that no later walk runs on and on.
+  class CircularReference
+    # @return [String]
+    def to_s
+      "a circular reference"
+    end
+    alias inspect to_s
+  end
+  LOOP = CircularReference.new.freeze
+
+  # One reading of a value. The forms hold what it has reached, by identity: a
+  # loop until a form is known, and from then on where that form holds a loop,
+  # so what a walk gives never outgrows what it was given.
+  class Walk
+    # @return [Boolean]
+    attr_reader :body, :formless
+    # @return [Hash]
+    attr_reader :forms
+    # @return [Integer]
+    attr_reader :loops
+
+    # @param body [Boolean]
+    def initialize(body)
+      @body = body
+      @forms = { LOOP => LOOP }.compare_by_identity
+      @loops = 0
+      @formless = false
+    end
+
+    # A value JSON may have no form for, which stays.
+    # @param val [Object]
+    # @return [Object]
+    def leave(val)
+      @formless = true
+      @loops += 1 if LOOP.equal?(val)
+      val
+    end
+  end
+
   # What a program passes, as the values JSON has, or the same object where
   # nothing in it changes. A value JSON has no form for stays. So does one whose
   # class has a to_s of its own, since a URL or a header sends its text, but not
@@ -23,40 +62,62 @@ module ProjectNameUtilities
   # @param body [Boolean]
   # @return [Object]
   def self.plain(val, body = false)
-    plain_in(val, {}.compare_by_identity, body)
-  rescue SystemStackError
-    val
+    walked(val, Walk.new(body))
   end
 
   # @param val [Object]
-  # @param met [Hash] each value the walk has met with its form: one that holds itself stays
-  # @param body [Boolean]
+  # @param walk [Walk]
+  # @return [Object] the value itself where it is too deep to walk
+  def self.walked(val, walk)
+    plain_in(val, walk)
+  rescue SystemStackError
+    walk.leave(val)
+  end
+
+  # @param val [Object]
+  # @param walk [Walk]
   # @return [Object]
-  def self.plain_in(val, met, body)
+  def self.plain_in(val, walk)
+    return val if settled?(val)
+    form = walk.forms[val]
+    return LOOP.equal?(form) ? walk.leave(LOOP) : form if walk.forms.key?(val)
+    walk.forms[val] = LOOP
+    before = walk.loops
+    form = case val
+           when Hash then plain_hash(val, walk)
+           when Array then plain_array(val, walk)
+           else
+             form = plain_form(val, walk.body)
+             form.equal?(val) ? walk.leave(val) : plain_in(form, walk)
+           end
+    walk.forms[val] = form if before == walk.loops
+    form
+  end
+
+  # Whether JSON has a value as it is, a few levels of hashes and lists
+  # included. Most of a body is that, so a walk does not remember one.
+  # @param val [Object]
+  # @param levels [Integer]
+  # @return [Boolean]
+  def self.settled?(val, levels = 4)
     case val
-    when String, Integer, Float, nil, true, false then return val
+    when String, Integer, Float, nil, true, false then true
+    when Hash
+      0 != levels && val.all? { |name, item| name.is_a?(String) && settled?(item, levels - 1) }
+    when Array then 0 != levels && val.all? { |item| settled?(item, levels - 1) }
+    else false
     end
-    return met[val] if met.key?(val)
-    met[val] = val
-    met[val] = case val
-               when Hash then plain_hash(val, met, body)
-               when Array then plain_array(val, met, body)
-               else
-                 form = plain_form(val, body)
-                 form.equal?(val) ? val : plain_in(form, met, body)
-               end
   end
 
   # A text key wins over a symbol of the same name.
   # @param val [Hash]
-  # @param met [Hash]
-  # @param body [Boolean]
+  # @param walk [Walk]
   # @return [Hash]
-  def self.plain_hash(val, met, body)
+  def self.plain_hash(val, walk)
     news = {}
     renamed = false
     val.each do |key, item|
-      form = plain_in(item, met, body)
+      form = plain_in(item, walk)
       news[key] = form unless form.equal?(item)
       renamed ||= !key.is_a?(String)
     end
@@ -68,13 +129,12 @@ module ProjectNameUtilities
   end
 
   # @param val [Array]
-  # @param met [Hash]
-  # @param body [Boolean]
+  # @param walk [Walk]
   # @return [Array]
-  def self.plain_array(val, met, body)
+  def self.plain_array(val, walk)
     out = val
     val.each_with_index do |item, at|
-      form = plain_in(item, met, body)
+      form = plain_in(item, walk)
       next if form.equal?(item)
       out = val.dup if out.equal?(val)
       out[at] = form
@@ -386,8 +446,12 @@ module ProjectNameUtilities
   # @param body [Object]
   # @return [String, ArgumentError]
   def self.json_body(body)
-    val = plain(body, true)
-    refusal(val, []) || ProjectNameStruct.jsonify(val, { "indent" => 0 })
+    walk = Walk.new(true)
+    val = walked(body, walk)
+    refused = walk.formless ? refusal(val, []) : nil
+    return refused unless refused.nil?
+    text = ProjectNameStruct.jsonify(val, { "indent" => 0 })
+    "__JSONIFY_FAILED__" == text ? refusal(val, []) || text : text
   end
 
   # Whether JSON has no form for a whole body, whatever it holds.
@@ -395,7 +459,7 @@ module ProjectNameUtilities
   # @return [Boolean]
   def self.unknown_body?(body)
     return false if body.is_a?(Hash) || body.is_a?(Array)
-    place, = formless(plain(body, true), {}.compare_by_identity)
+    place, = formless(plain(body, true))
     !place.nil? && place.empty?
   end
 
@@ -428,31 +492,30 @@ module ProjectNameUtilities
   # Names the first value of a body that JSON has no form for, and what it is.
   # @param val [Object]
   # @param path [Array<String>]
-  # @return [ArgumentError, nil]
+  # @return [ArgumentError, nil] nil also where the body is too deep to look
   def self.refusal(val, path)
-    place, kind = formless(val, {}.compare_by_identity)
+    place, kind = formless(val)
     return nil if kind.nil?
     names = (path + place).map { |name| name.dup.force_encoding(Encoding::UTF_8).scrub }
     ArgumentError.new("request body: the value#{names.empty? ? "" : " of \"#{names.join(".")}\""} " \
       "has no JSON form (#{kind})")
+  rescue SystemStackError
+    nil
   end
 
   # @param val [Object]
-  # @param above [Hash]
   # @return [Array(Array<String>, String), nil] where that value is, and what it is
-  def self.formless(val, above)
+  def self.formless(val)
     case val
     when nil, true, false, Integer, Float then nil
     when String then json_string?(val) ? nil : [[], "binary String"]
+    when LOOP then [[], val.to_s]
     when Hash, Array
-      return [[], "a circular reference"] if above.key?(val)
-      above[val] = true
       pairs = val.is_a?(Hash) ? val : val.each_with_index.map { |item, at| [at, item] }
       pairs.each do |name, item|
-        found = name.is_a?(String) && !json_string?(name) ? [[], "binary String"] : formless(item, above)
+        found = name.is_a?(String) && !json_string?(name) ? [[], "binary String"] : formless(item)
         return [[name.to_s] + found[0], found[1]] unless found.nil?
       end
-      above.delete(val)
       nil
     else
       return nil if val.is_a?(Numeric) && NUMBER_TEXT.match?(val.to_s)

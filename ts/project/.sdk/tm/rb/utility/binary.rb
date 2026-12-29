@@ -439,17 +439,14 @@ module ProjectNameUtilities
   # @param seen [Hash] the hashes and arrays it has been through, by identity
   # @return [String, nil]
   def self.source_at(value, path = "", depth = 0, seen = {}.compare_by_identity)
-    return nil if depth >= BINARY_MAXDEPTH || seen.key?(value)
+    return nil if settled?(value) || depth >= BINARY_MAXDEPTH || seen.key?(value)
     return path if source?(value)
-    pairs = if value.is_a?(Hash)
-              value.map { |k, v| [k.to_s, v] }
-            elsif value.is_a?(Array)
-              value.each_with_index.map { |v, i| [i.to_s, v] }
-            end
-    return nil if pairs.nil?
+    return nil unless value.is_a?(Hash) || value.is_a?(Array)
     seen[value] = true
+    pairs = value.is_a?(Hash) ? value : value.each_with_index.map { |item, at| [at, item] }
     pairs.each do |key, item|
-      found = source_at(item, path.empty? ? key : path + "." + key, depth + 1, seen)
+      next if settled?(item)
+      found = source_at(item, path.empty? ? key.to_s : "#{path}.#{key}", depth + 1, seen)
       return found unless found.nil?
     end
     nil

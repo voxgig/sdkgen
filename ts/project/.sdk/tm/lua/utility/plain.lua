@@ -13,8 +13,13 @@ local LIST = { __jsontype = "array" }
 local NULL = 0 / 0
 local NULL_META = getmetatable(json.null)
 
--- The form of a table the walk has not read to its end.
-local OPEN = {}
+-- Stands where a value holds itself, so that no later walk runs on and on. The
+-- struct library's copy of one keeps its metatable.
+local LOOP_META = { __tostring = function() return "a circular reference" end }
+local LOOP = setmetatable({}, LOOP_META)
+
+-- An object can give a new one of its kind without end.
+local DEEPEST = 10000
 
 
 -- A null as dkjson has it or, as C libraries do, a light userdata of no address.
@@ -32,6 +37,49 @@ end
 ---@return boolean
 function M.given(val)
   return val ~= nil and not M.is_null(val)
+end
+
+
+---@param val any
+---@return boolean
+local function is_loop(val)
+  return type(val) == "table" and rawequal(getmetatable(val), LOOP_META)
+end
+
+
+-- Whether JSON has a value as it is, a few levels of maps and lists included.
+-- Most of a body is that, so a walk need not remember one.
+---@param val any
+---@param levels integer?
+---@return boolean
+function M.settled(val, levels)
+  local kind = type(val)
+  if kind ~= "table" then
+    return kind == "string" or kind == "number" or kind == "boolean" or kind == "nil"
+  end
+  levels = levels or 4
+  local meta = getmetatable(val)
+  local marked = type(meta) == "table" and meta.__tojson == nil and meta.__jsontype or nil
+  if levels == 0 or (meta ~= nil and marked == nil) then
+    return false
+  end
+  local named, count, largest = false, 0, 0
+  for key, item in next, val do
+    if type(key) == "string" then
+      named = true
+    elseif math.type(key) == "integer" and 0 < key then
+      count = count + 1
+      largest = math.max(largest, key)
+    else
+      return false
+    end
+    kind = type(item)
+    if kind ~= "string" and kind ~= "number" and kind ~= "boolean" and not M.settled(item, levels - 1) then
+      return false
+    end
+  end
+  return count == largest and not (named and (0 < count or marked == "array")) and
+    not (0 < count and marked == "object")
 end
 
 
@@ -201,53 +249,80 @@ end
 local plain_in
 
 
--- A table by its keys, or the same one where nothing in it changes.
+-- A list of this size, or the same one where nothing in it changes.
 ---@param val table
+---@param size integer
+---@param exact boolean
 ---@param walk table
 ---@return table
-local function by_keys(val, walk)
-  local shape, size, exact = shape_of(val)
-  local forms, changed = {}, false
-  for key, item in pairs(val) do
+local function plain_list(val, size, exact, walk)
+  local out = exact and val or setmetatable({}, LIST)
+  for at = 1, size do
+    local item = val[at]
+    local form = item
     local kind = type(item)
     if kind == "table" or kind == "userdata" then
-      local form = plain_in(item, walk)
-      if not rawequal(form, item) then
-        forms[key] = form
-        changed = true
-      end
-    elseif kind == "thread" or (kind == "function" and shape == "list") then
-      walk.odd = true
+      form = plain_in(item, walk)
+    elseif kind == "nil" then
+      form = json.null
     end
-    changed = changed or (shape == "map" and type(key) ~= "string")
-  end
-
-  walk.odd = walk.odd or (shape ~= "list" and shape ~= "map")
-  if shape ~= "list" or exact then
-    return changed and M.copied(val, forms, shape == "map") or val
-  end
-  local out = setmetatable({}, LIST)
-  for at = 1, size do
-    out[at] = forms[at]
-    if out[at] == nil then
-      out[at] = val[at]
+    walk.odd = walk.odd or kind == "nil" or kind == "thread" or kind == "function"
+    if rawequal(out, val) and not rawequal(form, item) then
+      out = M.copied(val, {}, false)
     end
-    if out[at] == nil then
-      out[at] = json.null
-      walk.odd = true
+    if not rawequal(out, val) then
+      out[at] = form
     end
   end
   return out
 end
 
 
--- `walk.met` holds each table met with its form, so that one held many times is
--- read once. `walk.odd` says that the struct library would not write the value
--- as it is.
+-- A table by its keys, or the same one where nothing in it changes. A map is read
+-- in the order of its names, so that a refusal names the same value each time.
+---@param val table
+---@param walk table
+---@return table
+local function by_keys(val, walk)
+  local shape, size, exact = shape_of(val)
+  if shape == "list" then
+    return plain_list(val, size, exact, walk)
+  end
+  walk.odd = walk.odd or shape ~= "map"
+  local keys, forms, changed = {}, {}, false
+  for key, item in pairs(val) do
+    if not M.settled(item) then
+      keys[#keys + 1] = key
+    end
+    changed = changed or (shape == "map" and type(key) ~= "string")
+  end
+  table.sort(keys, function(a, b) return ascii.less(ascii.text(a), ascii.text(b)) end)
+  for _, key in ipairs(keys) do
+    local item = val[key]
+    if type(item) == "table" or type(item) == "userdata" then
+      local form = plain_in(item, walk)
+      if not rawequal(form, item) then
+        forms[key] = form
+        changed = true
+      end
+    end
+    walk.odd = walk.odd or type(item) == "thread"
+  end
+  return changed and M.copied(val, forms, shape == "map") or val
+end
+
+
+-- `walk.met` holds each table met with its form: the mark until that is known,
+-- and from then on where the form holds a mark, so what a walk gives never
+-- outgrows what it was given. `walk.odd` says that the struct library would not
+-- write the value as it is.
 ---@param val any
 ---@param walk table
 ---@return any
 plain_in = function(val, walk)
+  if M.settled(val) then
+    return val
+  end
   if type(val) == "userdata" then
     local text = own_text(val)
     walk.odd = walk.odd or text == nil
@@ -257,21 +332,37 @@ plain_in = function(val, walk)
     walk.odd = true
     return val
   end
-  local form = walk.met[val]
-  if form ~= nil then
-    local held = rawequal(form, OPEN)
-    walk.odd = walk.odd or held
-    return held and val or form
+  local form = (is_loop(val) or DEEPEST < walk.depth) and LOOP or walk.met[val]
+  if rawequal(form, LOOP) then
+    walk.loops = walk.loops + 1
+    walk.odd = true
+    return walk.mark
   end
-  walk.met[val] = OPEN
+  if form ~= nil then
+    return form
+  end
+  walk.met[val] = LOOP
+  local before = walk.loops
   form = step(val)
   if form == nil then
     form = by_keys(val, walk)
   elseif type(form) == "table" then
+    walk.depth = walk.depth + 1
     form = plain_in(form, walk)
+    walk.depth = walk.depth - 1
   end
-  walk.met[val] = form
+  if before == walk.loops then
+    walk.met[val] = form
+  end
   return form
+end
+
+
+-- One reading of a value, with what stands where it holds itself.
+---@param mark any
+---@return table
+local function new_walk(mark)
+  return { met = {}, loops = 0, depth = 0, mark = mark or LOOP }
 end
 
 
@@ -284,7 +375,7 @@ function M.plain(val)
   if type(val) ~= "table" and type(val) ~= "userdata" then
     return val
   end
-  return plain_in(val, { met = {} })
+  return plain_in(val, new_walk())
 end
 
 
@@ -297,7 +388,7 @@ function M.record(val)
     return nil
   end
   local form = M.plain(val)
-  return type(form) == "table" and not M.is_null(form) and form or by_keys(val, { met = {} })
+  return type(form) == "table" and not M.is_null(form) and form or by_keys(val, new_walk())
 end
 
 
@@ -391,7 +482,8 @@ function M.wire_text(val)
     return ""
   end
   if type(val) == "table" and own_text(val) == nil then
-    return (string.gsub(M.json_body(val) or vs.jsonify(val, { indent = 0 }), '"', ""))
+    local form = plain_in(val, new_walk(tostring(LOOP)))
+    return (string.gsub(M.json_body(form) or vs.jsonify(form, { indent = 0 }), '"', ""))
   end
   return ascii.text(val)
 end
@@ -517,6 +609,9 @@ end
 ---@param val any
 ---@return string?
 local function formless(val)
+  if is_loop(val) then
+    return tostring(val)
+  end
   local kind = type(val)
   if kind == "table" and not binary.is_source(val) then
     local shape = shape_of(val)
@@ -527,7 +622,7 @@ end
 
 
 -- A copy the struct library writes right, up to the first value without a form,
--- which is refused. `walk.above` holds the tables around the value.
+-- which is refused.
 ---@param val any
 ---@param walk table
 ---@param path string[]
@@ -536,17 +631,16 @@ local function writable(val, walk, path)
   if walk.refused ~= nil or M.is_null(val) then
     return NULL
   end
-  local kind = walk.above[val] and "a circular reference" or formless(val)
+  if M.settled(val) then
+    return val
+  end
+  local kind = formless(val)
   if kind ~= nil then
     walk.refused = "request body: the value" ..
       (0 < #path and ' of "' .. table.concat(path, ".") .. '"' or "") .. " has no JSON form (" .. kind .. ")"
     return NULL
   end
-  if type(val) ~= "table" then
-    return val
-  end
 
-  walk.above[val] = true
   local entries, listed = M.entries(val)
   local out = listed and setmetatable({}, LIST) or {}
   for at, entry in ipairs(entries) do
@@ -554,7 +648,6 @@ local function writable(val, walk, path)
     out[listed and at or entry[1]] = writable(entry[2], walk, path)
     path[#path] = nil
   end
-  walk.above[val] = nil
   return out
 end
 
@@ -565,12 +658,12 @@ end
 ---@return string?
 ---@return string?
 function M.json_body(body, path)
-  local walk = { met = {}, above = {} }
+  local walk = new_walk()
   local val = body
   if type(body) == "table" or type(body) == "userdata" then
     val = plain_in(body, walk)
   end
-  if walk.odd or formless(val) ~= nil then
+  if walk.odd or (type(val) ~= "table" and formless(val) ~= nil) then
     val = writable(val, walk, path or {})
     if walk.refused ~= nil then
       return nil, walk.refused
