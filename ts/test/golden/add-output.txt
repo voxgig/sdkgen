@@ -21,7 +21,7 @@ src/cmp/c/Package_c.ts e1fcd4b774ba
 src/cmp/c/PrepareAuth_c.ts 936aac773f99
 src/cmp/c/ReadmeEntity_c.ts 12b1b357cd38
 src/cmp/c/ReadmeExamplesTest_c.ts 6243e4dfae2d
-src/cmp/c/ReadmeExplanation_c.ts 0f057bfd314d
+src/cmp/c/ReadmeExplanation_c.ts fd6e5f10d816
 src/cmp/c/ReadmeHowto_c.ts 675cfd0eed92
 src/cmp/c/ReadmeInstall_c.ts 6a883fc7dd3d
 src/cmp/c/ReadmeIntro_c.ts fbf6f4645d7f
@@ -2059,7 +2059,7 @@ src/cmp/rust/Package_rust.ts 1a0e3430d99a
 src/cmp/rust/PrepareAuth_rust.ts edeaf2449ae5
 src/cmp/rust/ReadmeEntity_rust.ts 28cdf5e1befe
 src/cmp/rust/ReadmeExamplesTest_rust.ts eb1cfb7f1225
-src/cmp/rust/ReadmeExplanation_rust.ts 00734dc1959b
+src/cmp/rust/ReadmeExplanation_rust.ts 9aa8d0cf78ec
 src/cmp/rust/ReadmeHowto_rust.ts 90d15720e98e
 src/cmp/rust/ReadmeInstall_rust.ts 562fe858e901
 src/cmp/rust/ReadmeIntro_rust.ts 9f37d64eb18a
@@ -2656,7 +2656,7 @@ src/cmp/zig/Package_zig.ts 5da49f4a8d5b
 src/cmp/zig/PrepareAuth_zig.ts bf5668768de8
 src/cmp/zig/ReadmeEntity_zig.ts 8c5081250a3b
 src/cmp/zig/ReadmeExamplesTest_zig.ts 6b852efb1a40
-src/cmp/zig/ReadmeExplanation_zig.ts 3bcfd192aa00
+src/cmp/zig/ReadmeExplanation_zig.ts 54315292b8cf
 src/cmp/zig/ReadmeHowto_zig.ts 607a6543790d
 src/cmp/zig/ReadmeInstall_zig.ts d6076d2aff35
 src/cmp/zig/ReadmeIntro_zig.ts e0660a89aaea
