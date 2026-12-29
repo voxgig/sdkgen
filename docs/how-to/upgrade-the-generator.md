@@ -7366,7 +7366,7 @@ program calls changes. For 40 entities of ten fields:
 | Target | The shared code | `entity/` before | `entity/` now |
 | --- | --- | --- | --- |
 | `go` | `entity/entity_base.go` | 754 KB | 345 KB |
-| `c` | `core/entity_base.h` and `core/entity_base.c` | 779 KB | 307 KB |
+| `c` | `core/entity_base.h` and `core/entity_base.c` | 779 KB | 323 KB |
 | `rust` | `core/entity_base.rs` | 818 KB | 366 KB |
 | `zig` | `core/entity_base.zig` | 707 KB | 371 KB |
 
@@ -7492,10 +7492,12 @@ what it was handed. These functions, new in this version, free the rest:
 | An error | `pn_error_free` |
 | The client, before its entities or after them | `<name>_sdk_free` |
 
-A value that you built, or that `data` or `direct()` returned, goes with
-`voxgig_release`, as before. The README of the SDK shows a program that frees
-everything it holds. After 20,000 loads and lists, such a program took 5 MB of
-memory, where it took 527 MB before, and its calls took no longer.
+If your program has a function of its own by one of these names, rename it, or
+the program no longer builds. A value that you built, or that `data` or
+`direct()` returned, goes with `voxgig_release`, as before. The README of the
+SDK shows a program that frees everything it holds. After 20,000 loads and
+lists, such a program took 5 MB of memory, where it took 527 MB before, and its
+calls took no longer.
 
 If your project keeps an edited copy of a C template or component in its `.sdk`,
 move the edit into the new text, and don't keep the old file whole. A source of
