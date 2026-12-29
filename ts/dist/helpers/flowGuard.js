@@ -3,6 +3,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.fillFileSteps = fillFileSteps;
 exports.guardFlowSteps = guardFlowSteps;
+exports.warnUntaggedWrites = warnUntaggedWrites;
 const apidef_1 = require("@voxgig/apidef");
 const opExample_1 = require("./opExample");
 const opShape_1 = require("./opShape");
@@ -130,6 +131,7 @@ function fillFileSteps(kit) {
                 const tag = (0, opShape_1.carriedItems)([point]).find((it) => (0, opExample_1.isIfMatch)(it) && lacking.includes(it.name))?.name;
                 if (null != tag && 'put' === file?.dir && 'field' !== file.via && !held.has(slot)) {
                     step.a = false;
+                    step.untagged = true;
                 }
                 else if (0 < lacking.length) {
                     step.m = { ...given, ...Object.fromEntries(lacking.map((name) => [name, tag === name ? '*' : name + '01'])) };
@@ -148,5 +150,18 @@ function fillFileSteps(kit) {
             flow.active = false;
         }
     }
+}
+// The writes that `fillFileSteps` left out: no generated test makes them.
+function warnUntaggedWrites(model, log) {
+    const flows = model?.main?.[apidef_1.KIT]?.flow ?? {};
+    const left = Object.keys(flows).sort().flatMap((name) => Object.values(flows[name]?.step ?? {}).flatMap((step, i) => true === step?.untagged ? [name + '#' + i + ' (' + step.o + ')'] : []));
+    if (0 < left.length) {
+        log?.warn?.({
+            point: 'flow-step-untagged', steps: left,
+            note: 'flow step(s) ' + left.join(', ') + ' switched off: the endpoint requires If-Match, ' +
+                'and no step before stores the file whose entity tag it would give. No generated test writes that file.',
+        });
+    }
+    return left;
 }
 //# sourceMappingURL=flowGuard.js.map

@@ -292,7 +292,8 @@ A step gives an endpoint that requires `If-Match` the value `*`, which names
 whatever file is there. Where the flow has stored no file before a write, a
 server refuses that value, so every target's test leaves the write out, and the
 read after it checks only that content arrives. A flow that is left with nothing
-to move is switched off, and no test is generated for it.
+to move is switched off, and no test is generated for it. Generation warns of
+each write it leaves out, as `flow-step-untagged`.
 
 ## `.aontu` / aontu syntax primer
 

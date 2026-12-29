@@ -153,6 +153,7 @@ function fillFileSteps(kit: any): void {
 
         if (null != tag && 'put' === file?.dir && 'field' !== file.via && !held.has(slot)) {
           step.a = false
+          step.untagged = true
         }
         else if (0 < lacking.length) {
           step.m = { ...given, ...Object.fromEntries(lacking.map((name) => [name, tag === name ? '*' : name + '01'])) }
@@ -175,6 +176,24 @@ function fillFileSteps(kit: any): void {
 }
 
 
+// The writes that `fillFileSteps` left out: no generated test makes them.
+function warnUntaggedWrites(model: any, log: any): string[] {
+  const flows = model?.main?.[KIT]?.flow ?? {}
+  const left = Object.keys(flows).sort().flatMap((name) =>
+    (Object.values(flows[name]?.step ?? {}) as any[]).flatMap((step, i) =>
+      true === step?.untagged ? [name + '#' + i + ' (' + step.o + ')'] : []))
+
+  if (0 < left.length) {
+    log?.warn?.({
+      point: 'flow-step-untagged', steps: left,
+      note: 'flow step(s) ' + left.join(', ') + ' switched off: the endpoint requires If-Match, ' +
+        'and no step before stores the file whose entity tag it would give. No generated test writes that file.',
+    })
+  }
+  return left
+}
+
+
 export type {
   Unreachable,
 }
@@ -182,4 +201,5 @@ export type {
 export {
   fillFileSteps,
   guardFlowSteps,
+  warnUntaggedWrites,
 }

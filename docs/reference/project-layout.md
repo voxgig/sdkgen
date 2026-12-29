@@ -409,8 +409,8 @@ same commands as on Linux and macOS:
   that includes `publish`. On Windows, run those from Git Bash or WSL.
 - The cpp `Makefile` links its tests with `-static`, since Git Bash puts an
   older `libstdc++` of its own first on `PATH`. Link a program of your own the
-  same way, or put your compiler's folder first there. Otherwise it can end with
-  exit code 127, and prints nothing.
+  same way, or put the folder of your compiler first there. Otherwise it can end
+  with exit code 127, and prints nothing.
 - A c or cpp SDK holds the four
   [built-in provider kinds](./features.md#provider-kinds-the-built-ins-and-the-plugin-groups)
   of `secrets` there and no other, whichever plugin groups the model switches

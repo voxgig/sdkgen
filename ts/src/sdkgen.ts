@@ -79,7 +79,7 @@ import { getMatchEntries } from './helpers/getMatchEntries'
 import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
 import { deriveSecurity, infoSecurity } from './helpers/security'
-import { guardFlowSteps } from './helpers/flowGuard'
+import { guardFlowSteps, warnUntaggedWrites } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
@@ -397,6 +397,7 @@ function SdkGen(opts: SdkGenOptions) {
     warnUnusedCredentials(model, log)
     warnFeatureDefaults(model, log)
     warnIdleRequired(model, log)
+    warnUntaggedWrites(model, log)
 
     const jopts = {
       fs: () => fs,

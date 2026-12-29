@@ -15,7 +15,7 @@ import {
   entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
   fileExampleText,
 } from '../dist/sdkgen.js'
-import { fillFileSteps } from '../dist/helpers/flowGuard.js'
+import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
 import { carriedUses, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1341,7 +1341,14 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
   const get = (seed: number) => ({ via: 'slot', action: 'art', dir: 'get', content: 'bytes', size: 8, seed })
   const { size: _size, seed: _seed, ...UNCOMPARED } = get(0)
 
-  const filled = (update: any, step: any[], active = true): any[] => {
+  const untagged = (kit: any) => {
+    const said: any[] = []
+    const left = warnUntaggedWrites({ main: { kit } }, { warn: (entry: any) => said.push(entry) })
+    deepStrictEqual(said.map((entry) => [entry.point, entry.steps]), 0 < left.length ? [['flow-step-untagged', left]] : [])
+    return left
+  }
+
+  const filled = (update: any, step: any[], active = true, left: string[] = []): any[] => {
     const basic = { entity: 'moon', kind: 'basic', active: true, step: [{ o: 'create' }] }
     const kit = {
       entity: { moon: { name: 'moon', op: { load: { points: [at('art')] }, update: { points: [update] } } } },
@@ -1352,6 +1359,7 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
     fillFileSteps(kit)
     strictEqual(JSON.stringify(kit), once, 'a second pass')
     deepStrictEqual([kit.flow.BasicMoonFlow.active, kit.flow.FileMoonFlow.active], [true, active])
+    deepStrictEqual(untagged(kit), left)
     return kit.flow.FileMoonFlow.step
   }
   const own = (o: string, ...f: any[]) => ({ o, m: { id: 'moon01' }, f })
@@ -1367,7 +1375,8 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
   })
 
   test('the first write of a file is left out, and the read after it compares nothing', () => {
-    const steps = filled(at('art', tag), [{ o: 'create' }, own('update', put(1)), own('load', get(1))])
+    const steps = filled(at('art', tag), [{ o: 'create' }, own('update', put(1)), own('load', get(1))], true,
+      ['FileMoonFlow#1 (update)'])
     deepStrictEqual(steps.map((step) => step.a), [undefined, false, undefined])
     deepStrictEqual(steps[2].f, [UNCOMPARED])
 
@@ -1376,7 +1385,8 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
   })
 
   test('a flow left with nothing to move is off', () => {
-    filled(at('art', tag), [{ o: 'create' }, own('update', put(1)), { o: 'remove' }], false)
+    filled(at('art', tag), [{ o: 'create' }, own('update', put(1)), { o: 'remove' }], false,
+      ['FileMoonFlow#1 (update)'])
     filled(at('art'), [{ ...own('update', put(1)), a: false }], false)
     filled(at('art'), [{ o: 'create' }, own('update', put(1)), { o: 'remove' }])
   })
