@@ -7785,6 +7785,8 @@ main: kit: option: {
   'feature.retry.active': { path: 'repeat', was: ['feature.retry.active'] }
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
+  # A project's list may leave out the key that the feature's source reads.
+  'feature.retry.delay.max': { path: 'retry.delay.max', was: ['feature.retry.delay.max'] }
 }
 `
 
