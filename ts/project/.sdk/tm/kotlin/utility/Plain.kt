@@ -208,12 +208,19 @@ private fun withQuery(path: String, text: String): String {
   return route + query + join + text + fragment
 }
 
-/** A body's JSON text. An IllegalArgumentException names the first value JSON has no form for. */
-internal fun jsonBody(body: Any?): String {
-  val value = plain(body)
+/** A plain body's JSON text. An IllegalArgumentException names the first value JSON has no form for. */
+internal fun jsonBody(value: Any?): String {
   refuseFormless(value, "", null)
   return Struct.jsonify(value, mapOf("indent" to 0))
 }
+
+/** Whether a plain value is of one of JSON's own types. */
+internal fun hasForm(value: Any?): Boolean =
+  value == null || value is String || value is Number || value is Boolean || value is Map<*, *> || value is List<*>
+
+internal fun formless(value: Any, at: String, loop: Boolean): String =
+  "request body: the value" + (if (at.isEmpty()) "" else " of \"$at\"") +
+    " has no JSON form (" + (if (loop) "a circular reference" else value.javaClass.typeName) + ")"
 
 private fun refuseFormless(value: Any?, at: String, above: Above?) {
   if (value == null || value is String || value is Number || value is Boolean) {
@@ -221,8 +228,7 @@ private fun refuseFormless(value: Any?, at: String, above: Above?) {
   }
   val loop = true == above?.holds(value)
   if (loop || !Struct.isnode(value)) {
-    throw IllegalArgumentException("request body: the value" + (if (at.isEmpty()) "" else " of \"$at\"") +
-      " has no JSON form (" + (if (loop) "a circular reference" else value.javaClass.typeName) + ")")
+    throw IllegalArgumentException(formless(value, at, loop))
   }
   val within = Above(value, above)
   val items = if (value is List<*>) value.withIndex().map { it.index to it.value } else (value as Map<*, *>).toList()

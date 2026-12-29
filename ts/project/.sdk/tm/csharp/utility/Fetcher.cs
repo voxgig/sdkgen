@@ -547,6 +547,10 @@ public static partial class SdkUtility
             {
                 req.Content = new StreamContent(stream);
             }
+            else if (braw is not (null or string))
+            {
+                throw new ProjectNameError("request_body_encode", Formless(braw), null);
+            }
         }
 
         var hasUA = false;

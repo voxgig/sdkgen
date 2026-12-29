@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import JAVAPACKAGE.core.BinarySource;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -130,12 +131,18 @@ public final class Media {
   }
 
   // Bytes, a stream and a text go as given, but a text on a point that declares
-  // a JSON body is JSON, as every other value is.
+  // a JSON body is JSON, as every other value is. Where it declares none, a body
+  // JSON has no form for is the transport's to send, but not a file source.
   static Object requestBody(Object point, Object body) {
     if (body instanceof byte[] || body instanceof InputStream) {
       return body;
     }
-    return body instanceof CharSequence && !isJsonRequest(point) ? body.toString() : Plain.jsonBody(Plain.plain(body));
+    boolean json = isJsonRequest(point);
+    if (body instanceof CharSequence && !json) {
+      return body.toString();
+    }
+    Object val = Plain.plain(body);
+    return json || Plain.hasForm(val) || val instanceof BinarySource ? Plain.jsonBody(val) : val;
   }
 
   private static boolean hasHeader(Map<String, Object> headers, String name) {

@@ -416,8 +416,11 @@ private fun fetchOnce(
   }
   getOnlyRefusal(fullurl, method)?.let { throw it }
 
-  var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   val body = fetchdef["body"]
+  if (body != null && body !is String && body !is ByteArray && body !is InputStream) {
+    throw SdkError("request_body_encode", formless(body, "", false), null)
+  }
+  var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   if (body is String && "" != body) {
     bodyPublisher = HttpRequest.BodyPublishers.ofString(body)
   } else if (body is ByteArray) {

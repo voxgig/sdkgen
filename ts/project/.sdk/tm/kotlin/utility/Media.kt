@@ -3,6 +3,7 @@ package KOTLINPACKAGE.utility
 import java.io.InputStream
 import java.util.function.Supplier
 
+import KOTLINPACKAGE.core.BinarySource
 import KOTLINPACKAGE.utility.struct.Struct
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -92,11 +93,18 @@ object Media {
     "json" == Struct.getprop(Struct.getprop(point, "body", null), "kind", null)
 
   // Bytes, a stream and a text go as given, but a text on a point that declares
-  // a JSON body is JSON, as every other value is.
-  fun requestBody(point: Any?, body: Any): Any = when {
-    body is ByteArray || body is InputStream -> body
-    body is CharSequence && !isJsonRequest(point) -> body.toString()
-    else -> jsonBody(body)
+  // a JSON body is JSON, as every other value is. Where it declares none, a body
+  // JSON has no form for is the transport's to send, but not a file source.
+  fun requestBody(point: Any?, body: Any): Any {
+    if (body is ByteArray || body is InputStream) {
+      return body
+    }
+    val json = isJsonRequest(point)
+    if (body is CharSequence && !json) {
+      return body.toString()
+    }
+    val value = plain(body)
+    return if (null == value || json || hasForm(value) || value is BinarySource) jsonBody(value) else value
   }
 
   private fun hasHeader(headers: Map<String, Any?>, name: String): Boolean =

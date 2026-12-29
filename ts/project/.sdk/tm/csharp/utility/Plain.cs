@@ -61,10 +61,14 @@ public static partial class SdkUtility
     // JSON has no form for stays.
     internal static object? Plain(object? value) => PlainIn(value, null);
 
+    // What holds the content of a body. .NET's writer gives its members instead,
+    // or its bytes as base64.
+    private static bool IsContent(object? value) =>
+        value is byte[] or ReadOnlyMemory<byte> or Memory<byte> or IEnumerable<byte[]> or Stream or HttpContent or BinarySourceBase;
+
     private static object? PlainIn(object? value, Above? above)
     {
-        if (IsJsonScalar(value) || value is byte[] or Stream or BinarySourceBase or Delegate ||
-            (above?.Holds(value) ?? false))
+        if (IsJsonScalar(value) || IsContent(value) || value is Delegate || (above?.Holds(value) ?? false))
         {
             return value;
         }
@@ -100,7 +104,8 @@ public static partial class SdkUtility
         Dictionary<string, object?>? changed = null;
         foreach (var kv in map)
         {
-            var item = PlainIn(kv.Value, within);
+            // A list of a raw body's bytes would be one of numbers.
+            var item = RawBody == kv.Key && kv.Value is IEnumerable<byte> ? kv.Value : PlainIn(kv.Value, within);
             if (!ReferenceEquals(item, kv.Value))
             {
                 changed ??= new Dictionary<string, object?>(map, map.Comparer);
@@ -289,10 +294,17 @@ public static partial class SdkUtility
         return route + query + join + added + fragment;
     }
 
-    // A body's JSON text. An ArgumentException names the first value JSON has no form for.
-    internal static string JsonBody(object? body)
+    // Whether a plain value is of one of JSON's own types.
+    private static bool HasForm(object? value) =>
+        IsJsonScalar(value) || value is Dictionary<string, object?> or List<object?> or JsonElement;
+
+    private static string Formless(object value, string at = "", bool loop = false) =>
+        "request body: the value" + ("" == at ? "" : " of \"" + at + "\"") +
+        " has no JSON form (" + (loop ? "a circular reference" : value.GetType()) + ")";
+
+    // A plain body's JSON text. An ArgumentException names the first value JSON has no form for.
+    internal static string JsonBody(object? value)
     {
-        var value = Plain(body);
         RefuseFormless(value, "", null);
         return StructUtils.Jsonify(value, 0);
     }
@@ -307,8 +319,7 @@ public static partial class SdkUtility
         var loop = above?.Holds(value) ?? false;
         if (loop || value is not (Dictionary<string, object?> or List<object?>))
         {
-            throw new ArgumentException("request body: the value" + ("" == at ? "" : " of \"" + at + "\"") +
-                " has no JSON form (" + (loop ? "a circular reference" : value.GetType()) + ")");
+            throw new ArgumentException(Formless(value, at, loop));
         }
 
         var within = new Above(value, above);

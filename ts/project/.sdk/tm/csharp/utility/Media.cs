@@ -124,14 +124,22 @@ public static partial class SdkUtility
     }
 
     // Bytes, a stream and a text go as given, but a text on a point that
-    // declares a JSON body is JSON, as every other value is.
+    // declares a JSON body is JSON, as every other value is. Where it declares
+    // none, a body JSON has no form for is the transport's to send, but not a
+    // file source.
     internal static object RequestBody(object? point, object body)
     {
-        if (body is byte[] or Stream)
+        var json = IsJsonRequest(point);
+        if (body is byte[] or Stream || !json && body is IEnumerable<byte>)
         {
             return body;
         }
-        return body is string or StringBuilder && !IsJsonRequest(point) ? body.ToString()! : JsonBody(body);
+        if (body is string or StringBuilder && !json)
+        {
+            return body.ToString()!;
+        }
+        var value = Plain(body);
+        return json || HasForm(value) || value is BinarySourceBase ? JsonBody(value) : value!;
     }
 
     private static bool HasHeader(Dictionary<string, object?> headers, string name)

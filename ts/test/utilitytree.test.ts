@@ -21,7 +21,8 @@ const UTILITIES = [
   'Binary', 'Clean', 'Done', 'FeatureAdd', 'FeatureHook', 'FeatureInit', 'Fetcher',
   'Graphql', 'MakeContext', 'MakeError', 'MakeFetchDef', 'MakeOptions', 'MakePoint',
   'MakeRequest', 'MakeResponse', 'MakeResult', 'MakeSpec', 'MakeUrl', 'Media',
-  'OpKey', 'Option', 'Origin', 'Param', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders', 'PrepareMethod',
+  'OpKey', 'Option', 'Origin', 'Param', 'Plain', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders',
+  'PrepareMethod',
   'PrepareParams', 'PreparePath', 'PrepareQuery', 'ResultBasic', 'ResultBody',
   'ResultHeaders', 'Transfer', 'TransformRequest', 'TransformResponse',
 ]
@@ -59,15 +60,16 @@ const LAYOUT: Record<string, Layout> = {
 const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(name))
 
 const ORIGIN = 'the origin rule, apiOrigin and the bare mark, is in ts and js first'
+const PLAIN = 'its value type is closed, so every value of a call has a JSON form'
 
 // The targets not yet split, each with exactly the utilities it lacks. An
 // entry that differs from what the target lacks fails, so the list shrinks
 // as each target is split.
 const PENDING: Record<string, { missing: string[], reason: string }> = {
-  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'PrepareAuth'),
+  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'Plain', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeOptions', 'MakeSpec', 'Media',
-    'Option', 'PrepareAuth', 'Transfer'),
+    'Option', 'Plain', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
@@ -78,9 +80,10 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
   go: { missing: ['Option', 'Origin'],
     reason: 'the accessors are in core/option.go, where templates call them; ' +
       'moving them waits for 5.0.0; and ' + ORIGIN },
-  ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'java', 'kotlin', 'lua', 'ocaml',
-    'perl', 'php', 'py', 'rb', 'rust'].map((target) =>
-    [target, { missing: ['Origin'], reason: ORIGIN }])),
+  ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin', 'lua', 'perl', 'php', 'py',
+    'rb'].map((target) => [target, { missing: ['Origin'], reason: ORIGIN }])),
+  ...Object.fromEntries(['c', 'cpp', 'ocaml', 'rust'].map((target) =>
+    [target, { missing: ['Origin', 'Plain'], reason: ORIGIN + '; and ' + PLAIN }])),
 }
 
 

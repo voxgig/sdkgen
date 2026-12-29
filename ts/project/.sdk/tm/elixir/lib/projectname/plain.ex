@@ -32,7 +32,7 @@ defmodule ProjectName.Plain do
     end
   end
 
-  # A call's own raw body in pieces is no list of values.
+  # A call's own raw body in pieces is no list of values, nor is a tagged one.
   defp plain_node(node, within) do
     keys = S.keysof(node)
     held = Enum.map(keys, &S.getprop(node, &1))
@@ -42,8 +42,8 @@ defmodule ProjectName.Plain do
     else
       found =
         Enum.zip_with(keys, held, fn key, value ->
-          pieces = within == [node] and key == Media.raw_body_key() and chunks?(value)
-          if pieces, do: value, else: plain_in(value, within)
+          raw = within == [node] and key == Media.raw_body_key() and as_given?(value)
+          if raw, do: value, else: plain_in(value, within)
         end)
 
       cond do
@@ -94,6 +94,12 @@ defmodule ProjectName.Plain do
       true -> false
     end
   end
+
+  # A whole raw body that is a transport's to read as it is: one in pieces, or a
+  # tagged tuple, as HTTP clients take one for a form or a file.
+  @spec as_given?(term()) :: boolean()
+  def as_given?(value),
+    do: chunks?(value) or (is_tuple(value) and value != {} and is_atom(elem(value, 0)) and not S.isnode(value))
 
   # Names with their values, each as given, from a map, a keyword list or a list
   # of pairs, in which a name may come more than once: the same node where it is
@@ -237,7 +243,7 @@ defmodule ProjectName.Plain do
     end)
 
     given = S.getprop(out, "body")
-    body = if chunks?(given), do: given, else: plain(given)
+    body = if as_given?(given), do: given, else: plain(given)
     if S.isnode(body), do: S.setprop(out, "body", body)
     out
   end
@@ -269,13 +275,24 @@ defmodule ProjectName.Plain do
         {value, formless(value, "", [])}
       end
 
-    if refused != nil do
-      {at, type} = refused
-      where = if at == "", do: "", else: " of \"#{at}\""
-      raise(ArgumentError, "request body: the value#{where} has no JSON form (#{type})")
-    end
-
+    if refused != nil, do: raise(ArgumentError, refusal(refused))
     S.jsonify(body, S.jm(["indent", 0]))
+  end
+
+  # Whether a whole body is one JSON has no form for, but not a file source.
+  @spec formless?(term()) :: boolean()
+  def formless?(body) do
+    value = if as_given?(body), do: body, else: plain(body)
+    not (value == nil or is_boolean(value) or is_number(value) or is_binary(value) or S.isnode(value) or Binary.source?(value))
+  end
+
+  # What the refusal of a whole body says.
+  @spec refusal_of(term()) :: binary()
+  def refusal_of(body), do: refusal({"", type_of(body)})
+
+  defp refusal({at, type}) do
+    where = if at == "", do: "", else: " of \"#{at}\""
+    "request body: the value#{where} has no JSON form (#{type})"
   end
 
   # The place of the first value JSON has no form for, with its type, or nil.

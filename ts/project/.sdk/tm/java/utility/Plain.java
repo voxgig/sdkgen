@@ -316,6 +316,17 @@ public final class Plain {
     return parts[0] + parts[1] + join + text + parts[2];
   }
 
+  /** Whether a plain value is of one of JSON's own types. */
+  static boolean hasForm(Object val) {
+    return val == null || val instanceof String || val instanceof Number || val instanceof Boolean
+        || val instanceof Map || val instanceof List;
+  }
+
+  static String formless(Object val, String at, boolean loop) {
+    return "request body: the value" + (at.isEmpty() ? "" : " of \"" + at + "\"") + " has no JSON form ("
+        + (loop ? "a circular reference" : val.getClass().getTypeName()) + ")";
+  }
+
   /**
    * A plain body's JSON text.
    *
@@ -332,9 +343,7 @@ public final class Plain {
     }
     boolean loop = Above.holds(above, val);
     if (loop || !(val instanceof Map || val instanceof List)) {
-      throw new IllegalArgumentException("request body: the value"
-          + (at.isEmpty() ? "" : " of \"" + at + "\"") + " has no JSON form ("
-          + (loop ? "a circular reference" : val.getClass().getTypeName()) + ")");
+      throw new IllegalArgumentException(formless(val, at, loop));
     }
 
     Above within = new Above(val, above);

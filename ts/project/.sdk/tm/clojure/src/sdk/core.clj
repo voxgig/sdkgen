@@ -1118,12 +1118,15 @@
     (and (vs/ismap body) (= "json" (vs/getprop body "kind")))))
 
 ;; Bytes, a stream and a text go as given, but a text on a point that declares
-;; a JSON body is JSON, as every other value is.
+;; a JSON body is JSON, as every other value is. Where it declares none, a body
+;; JSON has no form for is the transport's to send, but not a file source.
 (defn request-body [point body]
-  (cond
-    (or (bytes? body) (instance? java.io.InputStream body)) body
-    (and (instance? CharSequence body) (not (json-request? point))) (str body)
-    :else (plain/json-body body)))
+  (let [json (json-request? point)]
+    (cond
+      (or (bytes? body) (instance? java.io.InputStream body)) body
+      (and (instance? CharSequence body) (not json)) (str body)
+      :else (let [val (plain/plain body)]
+              (if (or json (plain/form? val) (binary/source? val)) (plain/json-body val) val)))))
 
 (defn- media-header? [^java.util.Map headers name]
   (boolean (some (fn [k] (and (string? k) (= name (lower k)))) (vec (.keySet headers)))))
@@ -3552,7 +3555,8 @@
     (cond
       (string? body) (HttpRequest$BodyPublishers/ofString body)
       (bytes? body) (HttpRequest$BodyPublishers/ofByteArray body)
-      :else (HttpRequest$BodyPublishers/noBody))))
+      (nil? body) (HttpRequest$BodyPublishers/noBody)
+      :else (sdk-throw (make-error-obj "request_body_encode" (plain/formless body))))))
 
 ;; A GET-only live run refuses any other method before it is sent. The error
 ;; names the path alone: the query can carry a credential.

@@ -16,6 +16,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.http.HttpHeaders
+import java.net.http.HttpRequest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -1706,10 +1707,11 @@ class PipelineTest {
   }
 
   // The body a request goes out with, or the error's code and message.
-  private fun sentBody(body: Any?): Any? {
+  private fun sentBody(body: Any?, point: MutableMap<String, Any?>? = null): Any? {
     val client = plClient(null)
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
+    ctx.point = point ?: ctx.point
     ctx.spec = Spec(fhMap("base", "http://h", "path", "a", "method", "POST",
       "headers", fhMap("content-type", "application/json"), "body", body))
     return try {
@@ -1735,11 +1737,20 @@ class PipelineTest {
     for ((body, wanted) in listOf(
       fhMap("items", listOf(fhMap("v", Home("s")))) to "the value of \"items.0.v\" has no JSON form (" + Home::class.java.typeName + ")",
       fhMap("file", byteArrayOf(1)) to "the value of \"file\" has no JSON form (byte[])",
-      loop to "the value of \"self\" has no JSON form (a circular reference)",
-      Any() to "the value has no JSON form (java.lang.Object)")) {
+      loop to "the value of \"self\" has no JSON form (a circular reference)")) {
       val said = sentBody(body).toString()
       assertTrue(said.startsWith("request_body_encode ") && said.contains("request body: $wanted"), said)
     }
+  }
+
+  @Test
+  fun passed_aWholeBodyJsonHasNoFormForIsTheTransportsToSend() {
+    val body = HttpRequest.BodyPublishers.ofString("a=1")
+    assertSame(body, sentBody(body))
+    val declared = sentBody(body, fhMap("body", fhMap("kind", "json"))).toString()
+    assertTrue(declared.startsWith("request_body_encode "), declared)
+    val res = live(fhMap("base", "http://127.0.0.1:1")).direct(fhMap("path", "a", "method", "POST", "body", body))
+    assertEquals("request_body_encode", fhErrCode(res["err"] as RuntimeException))
   }
 
   // What a direct call sends, its method, URL and one header, or the error's code.

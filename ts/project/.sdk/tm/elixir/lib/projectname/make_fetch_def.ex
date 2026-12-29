@@ -51,8 +51,12 @@ defmodule ProjectName.MakeFetchDef do
           S.setprop(fetchdef, "headers", headers)
         end
 
+        json = Media.json_request?(S.getprop(ctx, "point"))
+
         # A text goes as given, but on a point that declares a JSON body, and so
-        # does a body in pieces, whole where they are a list. Anything else is JSON.
+        # does a body in pieces, whole where they are a list. Anything else is
+        # JSON, but where the point declares none, a body JSON has no form for is
+        # the transport's to send.
         cond do
           body == nil ->
             {fetchdef, nil}
@@ -65,8 +69,12 @@ defmodule ProjectName.MakeFetchDef do
             plan_body(ctx, body, fetchdef)
             {fetchdef, nil}
 
-          Plain.chunks?(body) or (is_binary(body) and not Media.json_request?(S.getprop(ctx, "point"))) ->
+          Plain.chunks?(body) or (is_binary(body) and not json) ->
             S.setprop(fetchdef, "body", if(is_list(body), do: IO.iodata_to_binary(body), else: body))
+            {fetchdef, nil}
+
+          not json and Plain.formless?(body) ->
+            S.setprop(fetchdef, "body", body)
             {fetchdef, nil}
 
           true ->

@@ -628,8 +628,9 @@
 (def ^:private day (java.time.Instant/parse "2026-01-02T03:04:05Z"))
 
 ;; The body a request goes out with, or its error's code and message.
-(defn- sent-body [body]
+(defn- sent-body [body & [point]]
   (let [ctx (make-ctx (plain "http://h") "load")]
+    (when point (core/oset! ctx :point point))
     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a" "method" "POST" "body" body
                                    "headers" (vs/jm "content-type" "application/json")))
     (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
@@ -706,12 +707,19 @@
            (doseq [[body want] [[{:items [{:v (atom 1)}]} "the value of \"items.0.v\" has no JSON form (clojure.lang.Atom)"]
                                 [{:file (byte-array [1])} "the value of \"file\" has no JSON form (byte[])"]
                                 [{:f inc} "the value of \"f\" has no JSON form ("]
-                                [again "the value of \"self\" has no JSON form (a circular reference)"]
-                                [(Object.) "the value has no JSON form (java.lang.Object)"]]
+                                [again "the value of \"self\" has no JSON form (a circular reference)"]]
                    :let [said (str (sent-body body))]]
              (t/is-true (and (clojure.string/starts-with? said "request_body_encode ")
                              (clojure.string/includes? said (str "request body: " want)))
                         said)))))
+  (chk "passed-a-whole-body-json-has-no-form-for-is-the-transports-to-send"
+       (fn []
+         (let [body (java.net.http.HttpRequest$BodyPublishers/ofString "a=1")
+               said (str (sent-body body (vs/jm "body" (vs/jm "kind" "json"))))
+               res (client/direct (plain "http://127.0.0.1:1") {:path "a" :method "POST" :body body})]
+           (t/is-true (identical? body (sent-body body)) "as given")
+           (t/is-true (clojure.string/starts-with? said "request_body_encode ") said)
+           (t/is-eq (:code (mget res "err")) "request_body_encode" "the SDK's own transport"))))
   (chk "passed-a-direct-call-takes-its-arguments-in-any-form-that-holds-names"
        (fn []
          (let [answered (java.net.http.HttpHeaders/of {"x-a" ["one"]}

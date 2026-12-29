@@ -222,8 +222,8 @@ The section of a target's `REFERENCE.md` that lists the values a call takes
 beyond JSON's own types, each with the form it goes out in. Each bundled
 `ReadmeRef` whose SDK takes a value of any type writes it after the section on
 event streams. `forms` pairs a type of the language with its JSON form,
-`formless` names a value that has none, and `names` says what the raw call,
-named by `direct`, takes its headers, query and path parameters from. `body`
+`formless` names a value that has none, and `names` says from what the raw call,
+named by `direct`, takes its headers, its query, and its path parameters. `body`
 adds a sentence on the raw call's body. All are the Markdown to print.
 
 #### `TargetLicense` and `TargetVersion`

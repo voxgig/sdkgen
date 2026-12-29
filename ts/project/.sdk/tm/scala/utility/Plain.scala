@@ -208,9 +208,18 @@ object Plain {
     route + query + join + text + fragment
   }
 
-  /** A body's JSON text. An IllegalArgumentException names the first value JSON has no form for. */
-  def jsonBody(body: Object): String = {
-    val value = plain(body)
+  /** Whether a plain value is of one of JSON's own types. */
+  def hasForm(value: Object): Boolean = value match {
+    case null | _: String | _: java.lang.Number | _: java.lang.Boolean | _: JMap[_, _] | _: JList[_] => true
+    case _ => false
+  }
+
+  def formless(value: Object, at: String = "", loop: Boolean = false): String =
+    "request body: the value" + (if (at.isEmpty) "" else " of \"" + at + "\"") + " has no JSON form (" +
+      (if (loop) "a circular reference" else value.getClass.getTypeName) + ")"
+
+  /** A plain body's JSON text. An IllegalArgumentException names the first value JSON has no form for. */
+  def jsonBody(value: Object): String = {
     refuseFormless(value, "", Nil)
     Struct.jsonify(value, java.util.Map.of("indent", 0))
   }
@@ -227,9 +236,7 @@ object Plain {
         case map: JMap[_, _] if !loop =>
           map.asInstanceOf[JMap[Object, Object]].forEach((name, each) => item(name, each))
         case _ =>
-          throw new IllegalArgumentException("request body: the value" +
-            (if (at.isEmpty) "" else " of \"" + at + "\"") + " has no JSON form (" +
-            (if (loop) "a circular reference" else value.getClass.getTypeName) + ")")
+          throw new IllegalArgumentException(formless(value, at, loop))
       }
   }
 }

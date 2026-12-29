@@ -3008,10 +3008,11 @@ object SdkTestMain {
   }
 
   // The body a request goes out with, or the error's code and message.
-  private def passedBody(body: Any): Object = {
+  private def passedBody(body: Any, point: Object = null): Object = {
     val client = ProjectNameSDK.testSDK()
     val utility = client.getUtility()
     val ctx = utility.makeContext(om("opname" -> "create"), client.getRootCtx())
+    ctx.point = point
     ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
       "headers" -> om("content-type" -> "application/json"), "body" -> body.asInstanceOf[Object]))
     try utility.makeFetchDef(ctx).get("body")
@@ -3030,11 +3031,20 @@ object SdkTestMain {
     for ((body, wanted) <- Seq[(Any, String)](
         Map("items" -> List(Map("v" -> new Object()))) -> "the value of \"items.0.v\" has no JSON form (java.lang.Object)",
         om("file" -> Array[Byte](1)) -> "the value of \"file\" has no JSON form (byte[])",
-        loop -> "the value of \"self\" has no JSON form (a circular reference)",
-        new Object() -> "the value has no JSON form (java.lang.Object)")) {
+        loop -> "the value of \"self\" has no JSON form (a circular reference)")) {
       val said = String.valueOf(passedBody(body))
       check("passed.refused", said.startsWith("request_body_encode ") && said.contains("request body: " + wanted), said)
     }
+  }
+
+  private def testPassedFormlessBody(): Unit = {
+    val body = java.net.http.HttpRequest.BodyPublishers.ofString("a=1")
+    check("passed.formless.given", passedBody(body) eq body, String.valueOf(passedBody(body)))
+    val declared = String.valueOf(passedBody(body, om("body" -> om("kind" -> "json"))))
+    check("passed.formless.declared", declared.startsWith("request_body_encode "), declared)
+    val res = esLive(om("base" -> "http://127.0.0.1:1")).direct(om("path" -> "a", "method" -> "POST", "body" -> body))
+    eq("passed.formless.sent", "request_body_encode",
+      res.get("err") match { case err: RuntimeException => fhErrCode(err); case other => other })
   }
 
   // What a direct call sends, its method, URL and one header, or the error's code.
@@ -3458,7 +3468,8 @@ object SdkTestMain {
       "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
       "eventStreamTransportFails" -> testEventStreamTransportFails,
       "passedForms" -> testPassedForms, "passedStays" -> testPassedStays, "passedToAnOperation" -> testPassedToAnOperation,
-      "passedBody" -> testPassedBody, "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
+      "passedBody" -> testPassedBody, "passedFormlessBody" -> testPassedFormlessBody,
+      "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
       "passedAsOptions" -> testPassedAsOptions,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,

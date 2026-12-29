@@ -368,7 +368,8 @@ object Fetcher {
         val stream = HttpRequest.BodyPublishers.ofInputStream(() => b)
         val length = headerLong(fetchdef.get("headers"), "content-length")
         bodyPublisher = if (0 <= length) HttpRequest.BodyPublishers.fromPublisher(stream, length) else stream
-      case _ =>
+      case null | _: String =>
+      case b => throw new SdkError("request_body_encode", Plain.formless(b), null)
     }
 
     val reqb =

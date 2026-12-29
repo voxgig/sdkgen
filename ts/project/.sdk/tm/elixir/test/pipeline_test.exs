@@ -2048,8 +2048,9 @@ defmodule ProjectName.PipelineTest do
   defp json_of(value), do: S.jsonify(value, S.jm(["indent", 0]))
 
   # The body a request goes out with, or its error's code and message.
-  defp sent_body(body) do
+  defp sent_body(body, point \\ nil) do
     ctx = make_ctx(plain("http://h"))
+    if point != nil, do: S.setprop(ctx, "point", H.deep(point))
     headers = S.jm(["content-type", "application/json"])
 
     S.setprop(ctx, "spec", Spec.new(S.jm([
@@ -2193,6 +2194,25 @@ defmodule ProjectName.PipelineTest do
           {ProjectName.Binary.bytes("hi"), ~s|the value has no JSON form (ProjectName.BinarySource)|}
         ] do
       assert sent_body(body) == "request_body_encode request body: " <> want
+    end
+  end
+
+  test "values: a whole body JSON has no form for is the transport's to send" do
+    parent = self()
+
+    fetch = fn _url, fetchdef ->
+      send(parent, {:body, S.getprop(fetchdef, "body")})
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> S.jm([]) end]), nil}
+    end
+
+    for body <- [make_ref(), {:form, [a: 1]}] do
+      assert sent_body(body) == body
+      assert "request_body_encode " <> _ = sent_body(self(), %{"body" => %{"kind" => "json"}})
+
+      args = %{path: "a", method: "POST", body: body}
+      ProjectName.direct(plain("http://h", ["system", S.jm(["fetch", fetch])]), args)
+      assert_received {:body, ^body}
+      assert S.getprop(ProjectName.direct(plain("http://127.0.0.1:1"), args), "err").code == "request_body_encode"
     end
   end
 

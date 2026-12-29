@@ -41,7 +41,7 @@ defmodule ProjectName.Fetcher do
               trust ->
                 send = fn u, d -> default_http_fetch(ctx, u, d, trust) end
 
-                getonly_refusal(ctx, fullurl, fetchdef) || method_refusal(ctx, fetchdef) ||
+                getonly_refusal(ctx, fullurl, fetchdef) || method_refusal(ctx, fetchdef) || body_refusal(ctx, fetchdef) ||
                   follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows, false)
             end
 
@@ -105,6 +105,15 @@ defmodule ProjectName.Fetcher do
       path = if path == "", do: "/", else: path
       {nil, Context.make_error(ctx, "fetch_getonly_block", "[GET-ONLY GUARD] blocked #{method} #{path}")}
     end
+  end
+
+  # The body goes out as text or in pieces; anything else is a supplied
+  # transport's to send.
+  defp body_refusal(ctx, fetchdef) do
+    body = S.getprop(fetchdef, "body")
+
+    if body != nil and not is_binary(body) and Enumerable.impl_for(body) == nil,
+      do: {nil, Context.make_error(ctx, "request_body_encode", Plain.refusal_of(body))}
   end
 
   @redirect_status [300, 301, 302, 303, 307, 308]

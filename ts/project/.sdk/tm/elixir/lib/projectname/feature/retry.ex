@@ -15,7 +15,7 @@ defmodule ProjectName.Feature.Retry do
   # The SDK's own refusals: another attempt would be refused the same way.
   @refused ~w(binary_redirect_refused binary_source_refused binary_source_spent
     fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
-    hmac_body hmac_credential hmac_secret request_aborted)
+    hmac_body hmac_credential hmac_secret request_aborted request_body_encode)
 
   def new do
     f = F.base("retry")

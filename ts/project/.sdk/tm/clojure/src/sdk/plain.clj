@@ -158,22 +158,31 @@
   (when-let [names (name-map val)]
     (apply vs/jm (mapcat (fn [[name val]] [name (when (some? val) (header-text name val))]) names))))
 
+(defn- scalar? [val] (or (nil? val) (string? val) (boolean? val) (number? val)))
+
+(defn form?
+  "Whether a plain value is of one of JSON's own types."
+  [val]
+  (or (scalar? val) (vs/isnode val)))
+
+(defn formless
+  "What the refusal of a value says that JSON has no form for."
+  [val & [at again]]
+  (str "request body: the value" (when (seq at) (str " of \"" (str/join "." at) "\""))
+       " has no JSON form (" (if again "a circular reference" (.getTypeName (class val))) ")"))
+
 (defn- refuse-formless [val at within]
   (let [again (some #(identical? val %) within)]
     (cond
-      (and (not again) (or (nil? val) (string? val) (boolean? val) (number? val))) nil
-      (or again (not (vs/isnode val)))
-      (throw (IllegalArgumentException.
-              (str "request body: the value" (when (seq at) (str " of \"" (str/join "." at) "\""))
-                   " has no JSON form (" (if again "a circular reference" (.getTypeName (class val))) ")")))
+      (and (not again) (scalar? val)) nil
+      (or again (not (vs/isnode val))) (throw (IllegalArgumentException. ^String (formless val at again)))
       :else
       (doseq [[key held] (if (vs/ismap val) val (map-indexed vector val))]
         (refuse-formless held (conj at key) (cons val within))))))
 
 (defn json-body
-  "A body's JSON text. Throws an IllegalArgumentException that names the first
-  value JSON has no form for."
+  "A plain body's JSON text. Throws an IllegalArgumentException that names the
+  first value JSON has no form for."
   [body]
-  (let [body (plain body)]
-    (refuse-formless body [] nil)
-    (vs/jsonify body (vs/jm "indent" 0))))
+  (refuse-formless body [] nil)
+  (vs/jsonify body (vs/jm "indent" 0)))

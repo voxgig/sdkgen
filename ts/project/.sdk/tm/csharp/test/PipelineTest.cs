@@ -2167,11 +2167,29 @@ public class PipelineTest
         Assert.Equal("High", ctx.Reqmatch["id"]);
     }
 
+    [Fact]
+    public void PassedARawBodyThatHoldsBytesIsNoListOfValues()
+    {
+        var (client, utility) = PlClient(null);
+        var bytes = new byte[] { 1, 2 };
+        foreach (var body in new object[] { new List<byte[]> { bytes }, new ArraySegment<byte>(bytes), new ReadOnlyMemory<byte>(bytes) })
+        {
+            var ctx = utility.MakeContext(new Dictionary<string, object?>
+            {
+                ["opname"] = "create",
+                ["reqdata"] = new Dictionary<string, object?> { ["at"] = Day, ["$body"] = body },
+            }, client.GetRootCtx());
+            Assert.Equal("2026-01-02T03:04:05Z", ctx.Reqdata["at"]);
+            Assert.Same(body, ctx.Reqdata["$body"]);
+        }
+    }
+
     // The body a request goes out with, or the error's code and message.
-    private static object? SentBody(object? body)
+    private static object? SentBody(object? body, object? point = null)
     {
         var (client, utility) = PlClient(null);
         var ctx = PlCtx(client, utility, null);
+        ctx.Point = point ?? ctx.Point;
         ctx.Spec = new Spec(new Dictionary<string, object?>
         {
             ["base"] = "http://h",
@@ -2216,14 +2234,34 @@ public class PipelineTest
                 "the value of \"items.0.v\" has no JSON form (System.Action)"),
             (new Dictionary<string, object?> { ["n"] = double.NaN }, "the value of \"n\" has no JSON form (System.Double)"),
             (new Dictionary<string, object?> { ["file"] = Stream.Null }, "the value of \"file\" has no JSON form"),
+            (new Dictionary<string, object?> { ["form"] = new StringContent("") },
+                "the value of \"form\" has no JSON form (System.Net.Http.StringContent)"),
             (loop, "the value of \"self\" has no JSON form (a circular reference)"),
-            (typeof(string), "the value has no JSON form"),
         })
         {
             var said = Assert.IsType<string>(SentBody(body));
             Assert.StartsWith("request_body_encode ", said);
             Assert.Contains("request body: " + wanted, said);
         }
+    }
+
+    [Fact]
+    public void PassedAWholeBodyJsonHasNoFormForIsTheTransportsToSend()
+    {
+        foreach (var body in new object[] { typeof(string), new StringContent("a=1"), new MultipartFormDataContent(),
+            new ArraySegment<byte>(new byte[] { 1 }), new ReadOnlyMemory<byte>(new byte[] { 1 }) })
+        {
+            Assert.Same(body, SentBody(body));
+            var res = Plain("http://127.0.0.1:1").Direct(new Dictionary<string, object?>
+            {
+                ["path"] = "a",
+                ["method"] = "POST",
+                ["body"] = body,
+            });
+            Assert.Equal("request_body_encode", Fh.ErrCode((Exception)res["err"]!));
+        }
+        var json = new Dictionary<string, object?> { ["body"] = new Dictionary<string, object?> { ["kind"] = "json" } };
+        Assert.StartsWith("request_body_encode ", Assert.IsType<string>(SentBody(new StringContent("a=1"), json)));
     }
 
     // What a direct call sends, its method, path and one header, or the error's code.

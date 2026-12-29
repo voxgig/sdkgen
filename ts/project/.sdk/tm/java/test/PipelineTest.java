@@ -39,6 +39,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -1368,9 +1369,14 @@ public class PipelineTest {
 
   // The body a request goes out with, or the error's code and message.
   static Object sentBody(Object body) {
+    return sentBody(body, null);
+  }
+
+  static Object sentBody(Object body, Map<String, Object> point) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
+    ctx.point = point == null ? ctx.point : point;
     ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "method", "POST",
         "headers", fhMap("content-type", "application/json"), "body", body));
     try {
@@ -1398,12 +1404,22 @@ public class PipelineTest {
     Object[][] cases = {
         {fhMap("items", List.of(fhMap("v", new Object()))), "the value of \"items.0.v\" has no JSON form (java.lang.Object)"},
         {fhMap("file", new byte[] {1}), "the value of \"file\" has no JSON form (byte[])"},
-        {loop, "the value of \"self\" has no JSON form (a circular reference)"},
-        {new Object(), "the value has no JSON form (java.lang.Object)"}};
+        {loop, "the value of \"self\" has no JSON form (a circular reference)"}};
     for (Object[] each : cases) {
       String said = String.valueOf(sentBody(each[0]));
       assertTrue(said.startsWith("request_body_encode ") && said.contains("request body: " + each[1]), said);
     }
+  }
+
+  @Test
+  public void passed_aWholeBodyJsonHasNoFormForIsTheTransportsToSend() {
+    Object body = HttpRequest.BodyPublishers.ofString("a=1");
+    assertSame(body, sentBody(body));
+    String declared = String.valueOf(sentBody(body, fhMap("body", fhMap("kind", "json"))));
+    assertTrue(declared.startsWith("request_body_encode "), declared);
+    Map<String, Object> res = live(fhMap("base", "http://127.0.0.1:1"))
+        .direct(fhMap("path", "a", "method", "POST", "body", body));
+    assertEquals("request_body_encode", fhErrCode((RuntimeException) res.get("err")));
   }
 
   // What a direct call sends, its method, URL and one header, or the error's code.

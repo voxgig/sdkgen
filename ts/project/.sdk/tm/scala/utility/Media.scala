@@ -2,6 +2,7 @@ package SCALAPACKAGE.utility
 
 import java.util.{ArrayList, List => JList, Locale, Map => JMap}
 import java.util.function.Supplier
+import SCALAPACKAGE.core.BinarySource
 import SCALAPACKAGE.utility.struct.Struct
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -103,11 +104,15 @@ object Media {
     "json" == Struct.getprop(Struct.getprop(point, "body"), "kind")
 
   // Bytes, a stream and a text go as given, but a text on a point that declares
-  // a JSON body is JSON, as every other value is.
+  // a JSON body is JSON, as every other value is. Where it declares none, a body
+  // JSON has no form for is the transport's to send, but not a file source.
   def requestBody(point: Object, body: Object): Object = body match {
     case _: Array[Byte] | _: java.io.InputStream => body
     case text: CharSequence if !isJsonRequest(point) => text.toString
-    case _ => Plain.jsonBody(body)
+    case _ =>
+      val value = Plain.plain(body)
+      if (isJsonRequest(point) || Plain.hasForm(value) || value.isInstanceOf[BinarySource]) Plain.jsonBody(value)
+      else value
   }
 
   private def hasHeader(headers: JMap[String, Object], name: String): Boolean =
