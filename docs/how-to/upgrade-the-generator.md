@@ -7588,6 +7588,18 @@ Look for these in your program:
   in most targets a function. It is no longer sent: the call fails with the code
   `request_body_encode`, and the error names the place of the value.
 
+Four targets change in more than this:
+
+- In `rb`, `ctx.reqdata` and `ctx.reqmatch` hold their names as text, also where
+  the call gave symbols. A hook that reads `ctx.reqdata[:name]` has to read
+  `ctx.reqdata['name']`.
+- In `perl`, an object that overloads `""` goes out as that text, and one with a
+  `TO_JSON` method as what the method gives. Both went out as their own fields.
+- In `php`, an empty object goes out as `{}`, where it went out as `[]`. A fraction
+  in a URL or a form field keeps all its digits, where it had 14.
+- In `lua`, the null of a JSON library goes out as `null`, where it went out as
+  `{}`.
+
 ### Expect a raw request to read every kind of map
 
 In the same targets, `direct` and `prepare` dropped headers, a query, path
