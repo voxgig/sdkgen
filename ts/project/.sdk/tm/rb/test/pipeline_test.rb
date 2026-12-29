@@ -807,6 +807,16 @@ class PipelineTest < Minitest::Test
     ].each { |body, said| assert_unsendable(said, passed_body(body)) }
   end
 
+  # With a list of what it saw, searched for each part, this takes many seconds.
+  def test_a_record_of_many_parts_is_searched_for_a_file_source_in_one_pass
+    parts = Array.new(20_000) { |at| { "a" => at } }
+    began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_nil ProjectNameUtilities.source_at({ "items" => parts })
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - began, :<, 3
+    parts << { "file" => @client.binary.bytes("x") }
+    assert_equal "items.20000.file", ProjectNameUtilities.source_at({ "items" => parts })
+  end
+
   # What an operation sends for a record: the body, or the code and the text of its error.
   def passed_record(data, kind = "json")
     ctx = make_ctx(opname: "create")

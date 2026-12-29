@@ -545,10 +545,10 @@ class ProjectNameBinaryUtility
         }
         if ($value instanceof \stdClass) {
             $id = spl_object_id($value);
-            if (in_array($id, $seen, true)) {
+            if (isset($seen[$id])) {
                 return null;
             }
-            $seen[] = $id;
+            $seen[$id] = true;
             $value = get_object_vars($value);
         }
         if (!is_array($value)) {

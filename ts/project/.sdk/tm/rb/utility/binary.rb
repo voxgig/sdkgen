@@ -429,10 +429,10 @@ module ProjectNameUtilities
   # @param value [Object]
   # @param path [String]
   # @param depth [Integer]
-  # @param seen [Array]
+  # @param seen [Hash] the hashes and arrays it has been through, by identity
   # @return [String, nil]
-  def self.source_at(value, path, depth, seen)
-    return nil if depth >= BINARY_MAXDEPTH || seen.any? { |s| s.equal?(value) }
+  def self.source_at(value, path = "", depth = 0, seen = {}.compare_by_identity)
+    return nil if depth >= BINARY_MAXDEPTH || seen.key?(value)
     return path if source?(value)
     pairs = if value.is_a?(Hash)
               value.map { |k, v| [k.to_s, v] }
@@ -440,7 +440,7 @@ module ProjectNameUtilities
               value.each_with_index.map { |v, i| [i.to_s, v] }
             end
     return nil if pairs.nil?
-    seen.push(value)
+    seen[value] = true
     pairs.each do |key, item|
       found = source_at(item, path.empty? ? key : path + "." + key, depth + 1, seen)
       return found unless found.nil?
@@ -482,7 +482,7 @@ module ProjectNameUtilities
       end
     end
 
-    stray = source_at(reqdata, "", 0, []) || source_at(ctx.reqmatch, "", 0, [])
+    stray = source_at(reqdata) || source_at(ctx.reqmatch)
     unless stray.nil?
       return ctx.make_error("binary_source_refused",
         "A binary source was passed in \"#{stray}\", which is not a field the operation declares binary.")

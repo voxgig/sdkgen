@@ -1882,6 +1882,20 @@ class PipelineTest extends TestCase
         }
     }
 
+    // With a list of what it saw, searched for each part, this takes many seconds.
+    public function test_a_record_of_many_parts_is_searched_for_a_file_source_in_one_pass(): void
+    {
+        $parts = [];
+        for ($at = 0; $at < 100000; $at++) {
+            $parts[] = new \stdClass();
+        }
+        $began = hrtime(true);
+        $this->assertNull(ProjectNameBinaryUtility::sourceIn(['items' => $parts]));
+        $this->assertLessThan(2e9, hrtime(true) - $began);
+        $parts[] = (object)['file' => ProjectNameBinary::bytes('x')];
+        $this->assertSame('items.100000.file', ProjectNameBinaryUtility::sourceIn(['items' => $parts]));
+    }
+
     public function test_the_sdks_own_transport_reads_a_text_once_for_a_miss_too(): void
     {
         $known = ProjectNameConfig::shared_config()['feature'];

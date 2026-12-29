@@ -88,7 +88,7 @@ module ProjectName
     end
 
     def data_set(args)
-      stray = ProjectNameUtilities.source_at(args, "", 0, [])
+      stray = ProjectNameUtilities.source_at(args)
       unless stray.nil?
         raise ProjectNameError.new("A binary source was passed to data() in \"#{stray}\": a record never " \
           "holds one. Send it with the operation that declares the field, or with " \
