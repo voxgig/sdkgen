@@ -526,13 +526,29 @@ sub asked {
     'a call passes: a query given as text follows the one in the path');
 }
 
+# A double holds 2**53 and the number after it as one.
+for ([12345678.9, '12345678.9'], [0.0005, '0.0005'], [0.00005, '0.00005'], [0.000001, '0.000001'],
+  [0.0000005, '5e-7'], [-0.0000000015, '-1.5e-9'], [1767225600.123456, '1767225600.123456'],
+  [0.1 + 0.2, '0.30000000000000004'], [2.0, '2'], [0 * -1.5, '0'], [1e20, '100000000000000000000'],
+  [123456789012345683968.0, '123456789012345680000'], [1e21, '1e+21'], [1.5e300, '1.5e+300'],
+  [9007199254740993, '9007199254740993'], [Math::BigInt->new(10)->bpow(30), '1' . '0' x 30],
+  [Math::BigFloat->new('0.00005'), '0.00005'], [Math::BigFloat->new('1E+3'), '1000']) {
+  my ($given, $text) = @$_;
+  my $sent = $text =~ s/\+/%2B/r;
+  my $out = asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $given }, 'query' => { 'q' => [$given, 1] },
+    'headers' => { 'x-a' => $given } }]);
+  my $ctx = make_ctx();
+  $ctx->{reqmatch} = { 'sid' => $given };
+  $ctx->{point} = { 'args' => { 'cookie' => [{ 'name' => 'sid', 'orig' => 'sid', 'kind' => 'cookie' }] } };
+  is_deeply([$out->[1] =~ s{.*/x/}{}r, $out->[2], $utility->{prepare_headers}->($ctx)->{cookie}, ProjectNameUtilities::item_text($given)],
+    ["$sent?q=$sent&q=1", $text, "sid=$sent", $text], "a call passes: $text goes out as JavaScript writes it");
+}
+
 {
-  my ($sum, $when) = (0.1 + 0.2, 1767225600.123456);
-  my $sent = asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $sum }, 'query' => { 'q' => $when },
-    'headers' => { 'x-a' => $when } }]);
-  is(join(' ', $sent->[1] =~ s{.*/x/}{}r, $sent->[2], ProjectNameUtilities::item_text($when)),
-    '0.30000000000000004?q=1767225600.123456 1767225600.123456 1767225600.123456',
-    'a call passes: a fraction keeps its digits in the URL, a header and a form');
+  my $ctx = { 'cleancfg' => ProjectNameCleanSupport::make_config({ 'keys' => ['apikey'] }) };
+  ProjectNameCleanSupport::add_sensitive($ctx, { 'apikey' => 0.00005 });
+  is($utility->{clean}->($ctx, 'q=0.00005'), 'q=[redacted]',
+    'a call passes: a number that is a credential is a secret in the text it goes out in');
 }
 
 {

@@ -731,7 +731,7 @@ local function named_adder(ctx)
   end
   return function(where, name, val)
     if val ~= nil and val ~= false and named[helpers.placed(where, name)] then
-      ctx.utility.clean_add(ctx, vs.stringify(val))
+      ctx.utility.clean_add(ctx, plainmod.wire_text(val))
     end
   end
 end

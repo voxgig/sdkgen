@@ -390,12 +390,21 @@ func HeaderMap(val any) map[string]any {
 func HeaderText(name string, val any) string {
 	texts := []string{}
 	for _, item := range SimpleItems(val) {
-		texts = append(texts, vs.Stringify(item))
+		texts = append(texts, WireText(item))
 	}
 	if strings.EqualFold("cookie", name) {
 		return strings.Join(texts, "; ")
 	}
 	return strings.Join(texts, ",")
+}
+
+// WireText is one item's text in a URL, a header or a cookie.
+func WireText(val any) string {
+	num := reflect.ValueOf(val)
+	if !num.CanFloat() || math.IsNaN(num.Float()) || math.IsInf(num.Float(), 0) {
+		return vs.Stringify(val)
+	}
+	return numberText(num)
 }
 
 // SimpleItems is the simple style of a path or a header: the items of a list,

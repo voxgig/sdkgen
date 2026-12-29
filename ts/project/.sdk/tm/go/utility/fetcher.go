@@ -395,7 +395,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 		given, _ := def["headers"].(map[string]any)
 		for name, value := range given {
 			dropped := (toget && strings.HasPrefix(strings.ToLower(name), "content-")) ||
-				(cross && isCredential(ctx, name, fmt.Sprint(value)))
+				(cross && isCredential(ctx, name, core.HeaderText(name, value)))
 			if !dropped {
 				headers[name] = value
 			}

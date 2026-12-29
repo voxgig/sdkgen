@@ -419,7 +419,7 @@ sub add_sensitive {
   $seen //= {};
   return if !defined $val || $depth >= $MAXDEPTH;
   if (!ref $val) {
-    add($ctx, "$val") if $under;
+    $under and add($ctx, $_) for "$val", ProjectNameHelpers::wire_text($val);
     return;
   }
   my $type = Scalar::Util::reftype($val) // '';
