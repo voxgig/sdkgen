@@ -790,6 +790,12 @@ class PipelineTest < Minitest::Test
     assert_equal "ab", passed_record({ "$body": pieces }, "raw")
   end
 
+  def test_passed_a_pathname_as_the_body_is_its_file_read_once
+    file = Pathname.new(__FILE__)
+    assert_same file, passed_body(file)
+    assert_equal File.binread(__FILE__), passed_record({ "$body": file }, "raw")
+  end
+
   def test_passed_a_body_with_a_value_json_has_no_form_for_is_refused_and_the_error_names_the_place
     around = { "n" => 1 }
     around["self"] = around

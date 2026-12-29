@@ -396,6 +396,13 @@ module ProjectNameUtilities
     true
   end
 
+  # A Pathname reads its file from the start at each read, so it is opened once.
+  # @param value [Object]
+  # @return [Boolean]
+  def self.pathname?(value)
+    defined?(::Pathname) ? value.is_a?(::Pathname) : false
+  end
+
   # @param value [Object]
   # @return [String]
   def self.to_bytes(value)

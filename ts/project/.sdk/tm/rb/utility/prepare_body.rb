@@ -51,6 +51,7 @@ module ProjectNameUtilities
   # @param raw [IO, Enumerable]
   # @return [String, ProjectNameError]
   def self.bare_stream(ctx, raw)
+    return raw.open("rb") { |file| bare_stream(ctx, file) } if pathname?(raw)
     max = Float(ProjectNameUtilities.option(ctx, OPTION["limit.buffer"]).to_s, exception: false)
     max = max.nil? || max.negative? ? 16777216 : max.floor
     out = "".b
