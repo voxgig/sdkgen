@@ -44,10 +44,9 @@ voxgig_value* context_to_value(Context* ctx) {
 }
 
 char* context_str(Context* ctx) {
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   char* text = voxgig_jsonify(context_to_value(ctx), NULL);
-  scope_close(&step);
+  scope_close(step);
   return text;
 }
 

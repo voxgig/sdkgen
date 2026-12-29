@@ -192,14 +192,13 @@ typedef struct {
 static sek_err custom_lookup(sek_provider* self, const char* name, char** out) {
   CustomData* d = (CustomData*)self->data;
   sek_err failed = NULL;
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   voxgig_value* got = call_vfn(d->fn, v_str(name));
   const char* emsg = voxgig_is_map(got) ? get_str(got, "__err__") : NULL;
   if (NULL != emsg) failed = sek_strdup(d->pool, emsg);
   // Noval, Null, or anything else that is not a string: a MISS.
   *out = voxgig_is_string(got) ? sek_strdup(d->pool, voxgig_as_string(got)) : NULL;
-  scope_close(&step);
+  scope_close(step);
   return failed;
 }
 

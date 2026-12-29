@@ -909,4 +909,187 @@ int main(int argc, char** argv) {
 `
 
 
-export { EVERY_MEMORY_CASES, GROWTH_PROBE, MEMORY_CASES, MEMORY_PROBE }
+// The ways a program's function may end other than by returning before any
+// call begun later does, each with the calls the probe ends.
+const LEAVE_CASES = { transport: 3, hook: 3, nested: 3, crossed: 7, under: 4 }
+
+
+const LEAVE_PROBE = String.raw`
+#include "api.h"
+
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ucontext.h>
+
+#define CHECK(cond, why) do { if (!(cond)) { \
+  printf("leave-probe: failed %s (line %d)\n", why, __LINE__); exit(3); } } while (0)
+
+static const char* WAY = "";
+static DemoSDK* CLIENT = NULL;
+static int CALLS = 0;
+
+static bool way(const char* name) { return 0 == strcmp(name, WAY); }
+
+static voxgig_value* with(voxgig_value* map, const char* key, voxgig_value* own) {
+  voxgig_map_set(voxgig_as_map(map), key, own);
+  return map;
+}
+
+static void load(void) {
+  PNError* err = NULL;
+  Entity* planet = demo_planet(CLIENT, NULL);
+  voxgig_value* match = with(v_map(), "id", v_str("p01"));
+  planet->vt->load(planet, match, NULL, &err);
+  voxgig_release(match);
+  CHECK(NULL == err, err->msg);
+  voxgig_value* data = planet->vt->data(planet, NULL);
+  const char* title = get_str(data, "title");
+  CHECK(NULL != title && 0 == strcmp("one", title), "a call read another answer");
+  voxgig_release(data);
+  entity_free(planet);
+  CALLS++;
+}
+
+// ---- two coroutines, each of which loads ----------------------------------------
+
+static ucontext_t MAIN;
+static ucontext_t LOADS[2];
+static int RUNS = -1; // The coroutine that runs until its transport is asked
+
+static void begin(int i) {
+  static char stacks[2][1 << 20];
+  getcontext(&LOADS[i]);
+  LOADS[i].uc_stack.ss_sp = stacks[i];
+  LOADS[i].uc_stack.ss_size = sizeof(stacks[i]);
+  LOADS[i].uc_link = &MAIN;
+  makecontext(&LOADS[i], load, 0);
+  RUNS = i;
+  swapcontext(&MAIN, &LOADS[i]);
+}
+
+static void finish(int i) { swapcontext(&MAIN, &LOADS[i]); }
+
+// ---- the functions that leave ----------------------------------------------------
+
+static jmp_buf OUT;
+static bool LEAVES = false;
+
+static void leave(void) {
+  if (!LEAVES) return;
+  LEAVES = false;
+  longjmp(OUT, 1);
+}
+
+static voxgig_value* serve(void* ud, voxgig_value* args) {
+  (void)ud;
+  (void)args;
+  voxgig_value* data = json_parse("{\"id\":\"p01\",\"title\":\"one\"}");
+  if (way("nested")) {
+    static int depth = 0;
+    if (0 < depth) longjmp(OUT, 1);
+    depth++;
+    if (0 == setjmp(OUT)) load();
+    depth--;
+  } else if (!way("hook")) {
+    leave();
+  }
+  if (0 <= RUNS) {
+    int i = RUNS;
+    RUNS = -1;
+    swapcontext(&LOADS[i], &MAIN);
+  }
+  voxgig_value* out = with(with(v_map(), "status", v_num(200)), "statusText", v_str("OK"));
+  with(out, "headers", with(v_map(), "content-type", v_str("application/json")));
+  with(out, "json", json_thunk(data));
+  voxgig_release(data);
+  return out;
+}
+
+static const char* own_name(Feature* f) { (void)f; return "own"; }
+static bool own_active(Feature* f) { (void)f; return true; }
+static voxgig_value* own_options(Feature* f) { (void)f; return NULL; }
+static void own_init(Feature* f, Context* ctx, voxgig_value* opts) { (void)f; (void)ctx; (void)opts; }
+static void own_hook(Feature* f, const char* name, Context* ctx) {
+  (void)f;
+  (void)ctx;
+  if (way("hook") && 0 == strcmp("PreSpec", name)) leave();
+}
+
+// ---- the ways -----------------------------------------------------------------------
+
+static void jumps(void) {
+  for (int i = 0; i < 3; i++) {
+    LEAVES = true;
+    if (0 == setjmp(OUT)) load();
+    CHECK(!LEAVES, "nothing left the call");
+  }
+}
+
+static void crossed(void) {
+  begin(0);
+  begin(1);
+  load();
+  finish(0);
+  load();
+  finish(1);
+}
+
+static voxgig_value* ends_the_first(void* ud, voxgig_value* arg) {
+  (void)ud;
+  (void)arg;
+  finish(0);
+  return v_int(7);
+}
+
+static voxgig_value* holds(void* ud, voxgig_value* arg) {
+  (void)ud;
+  voxgig_value* ends = vfn(ends_the_first, NULL);
+  voxgig_value* seven = call_vfn(ends, arg);
+  voxgig_value* out = json_thunk(seven);
+  voxgig_release(seven);
+  voxgig_release(ends);
+  return out;
+}
+
+// A call ends while two function values run that were called beside it.
+static void under(void) {
+  begin(0);
+  voxgig_value* outer = vfn(holds, NULL);
+  voxgig_value* thunk = call_vfn(outer, outer);
+  voxgig_value* seven = call_json(thunk);
+  CHECK(voxgig_is_int(seven) && 7 == voxgig_as_int(seven), "a thunk of another call");
+  voxgig_release(seven);
+  voxgig_release(thunk);
+  voxgig_release(outer);
+}
+
+int main(int argc, char** argv) {
+  (void)argc;
+  WAY = argv[1];
+  setvbuf(stdout, NULL, _IONBF, 0);
+
+  voxgig_value* opts = with(v_map(), "system", with(v_map(), "fetch", vfn(serve, NULL)));
+  PNError* err = NULL;
+  CLIENT = demo_sdk_new(opts, &err);
+  CHECK(NULL != CLIENT, err->msg);
+  voxgig_release(opts);
+  static const FeatureVT OWN = { own_name, own_active, own_options, own_init, own_hook, NULL };
+  Feature own = { .vt = &OWN };
+  sdk_features_push(CLIENT, &own);
+
+  load();
+  if (way("transport") || way("hook")) jumps();
+  if (way("crossed")) crossed();
+  if (way("under")) under();
+  load();
+  load();
+  demo_sdk_free(CLIENT);
+  printf("leave-probe: %s, %d calls ended\n", WAY, CALLS);
+  return 0;
+}
+`
+
+
+export { EVERY_MEMORY_CASES, GROWTH_PROBE, LEAVE_CASES, LEAVE_PROBE, MEMORY_CASES, MEMORY_PROBE }

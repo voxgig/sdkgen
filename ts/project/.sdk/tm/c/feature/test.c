@@ -632,8 +632,7 @@ static uint8_t* body_bytes(voxgig_value* body, size_t* len) {
   uint8_t* out = (uint8_t*)malloc(1);
   if (!voxgig_is_func(body)) return out;
   for (;;) {
-    v_scope step;
-    scope_step(&step);
+    v_scope* step = scope_step();
     voxgig_value* chunk = call_vfn(body, v_noval());
     size_t n = voxgig_is_string(chunk) ? voxgig_string_len(chunk) : 0;
     if (0 < n) {
@@ -641,7 +640,7 @@ static uint8_t* body_bytes(voxgig_value* body, size_t* len) {
       memcpy(out + *len, voxgig_as_string(chunk), n);
       *len += n;
     }
-    scope_close(&step);
+    scope_close(step);
     if (0 == n) break;
   }
   return out;
@@ -1249,10 +1248,9 @@ static voxgig_value* fix_ids(voxgig_value* key, voxgig_value* val, voxgig_value*
                              voxgig_value* path, void* ud) {
   (void)parent;
   if (2 == voxgig_size(path) && voxgig_is_map(val) && voxgig_is_string(key)) {
-    v_scope step;
-    scope_step(&step);
+    v_scope* step = scope_step();
     fix_id(key, val, path, (voxgig_value*)ud);
-    scope_close(&step);
+    scope_close(step);
   }
   return v_keep(val);
 }
@@ -1347,19 +1345,17 @@ static TestFeature* test_feature_of(ProjectNameSDK* client) {
 
 voxgig_value* test_slots(ProjectNameSDK* client) {
   TestFeature* tf = test_feature_of(client);
-  v_scope scope;
-  scope_open(&scope);
-  return scope_out(&scope, NULL == tf ? v_noval() : getp(feature_track((Feature*)tf), "slots"),
+  v_scope* scope = scope_open();
+  return scope_out(scope, NULL == tf ? v_noval() : getp(feature_track((Feature*)tf), "slots"),
     NULL);
 }
 
 void test_seed_slots(ProjectNameSDK* client, voxgig_value* seeds) {
   TestFeature* tf = test_feature_of(client);
   if (NULL == tf || NULL == tf->state) return;
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   seed_slots(tf->state, seeds);
-  scope_close(&scope);
+  scope_close(scope);
 }
 
 static const FeatureVT TEST_VT = {

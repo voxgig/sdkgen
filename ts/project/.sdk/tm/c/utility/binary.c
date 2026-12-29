@@ -144,11 +144,10 @@ static size_t body_next(Response* r, uint8_t* buf, size_t n, PNError** err) {
 
 // Each chunk goes with its read, so a file larger than memory passes through.
 size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err) {
-  v_scope step;
   PNError* failed = NULL;
-  scope_step(&step);
+  v_scope* step = scope_step();
   size_t got = body_next(r, buf, n, &failed);
-  scope_out(&step, NULL, &failed);
+  scope_out(step, NULL, &failed);
   *err = pn_error_own(failed);
   return got;
 }

@@ -12,8 +12,7 @@ static voxgig_value* read_within(Context* ctx, voxgig_value* stream, size_t max,
   size_t n = 1;
   bool failed = false;
   while (0 < n && !failed && len <= max) {
-    v_scope step;
-    scope_step(&step);
+    v_scope* step = scope_step();
     voxgig_value* chunk = call_vfn(stream, voxgig_new_undef());
     failed = voxgig_is_map(chunk);
     n = voxgig_is_string(chunk) ? voxgig_string_len(chunk) : 0;
@@ -22,7 +21,7 @@ static voxgig_value* read_within(Context* ctx, voxgig_value* stream, size_t max,
       memcpy(data + len, voxgig_as_string(chunk), n);
     }
     len += n;
-    scope_close(&step);
+    scope_close(step);
   }
   if (failed) {
     free(data);

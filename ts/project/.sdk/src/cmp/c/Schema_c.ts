@@ -94,9 +94,8 @@ ${templateSafe(LANG, entries)}};
 const size_t OPTION_COUNT = sizeof(OPTION_ENTRIES) / sizeof(OPTION_ENTRIES[0]);
 
 static voxgig_value* parsed(const char* text) {
-  v_scope step;
-  scope_step(&step);
-  return scope_out(&step, json_parse(text), NULL);
+  v_scope* step = scope_step();
+  return scope_out(step, json_parse(text), NULL);
 }
 
 voxgig_value* make_optspec(void) { return parsed(OPTSPEC_DATA); }

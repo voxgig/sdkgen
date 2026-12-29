@@ -1340,10 +1340,9 @@ static size_t send_chunk(HttpConn* c, voxgig_value* body, int chunked, const cha
 static const char* send_body(HttpConn* c, voxgig_value* body, int chunked) {
   const char* bad = NULL;
   for (size_t n = 1; 0 < n && NULL == bad;) {
-    v_scope step;
-    scope_step(&step);
+    v_scope* step = scope_step();
     n = send_chunk(c, body, chunked, &bad);
-    scope_close(&step);
+    scope_close(step);
   }
   return NULL != bad ? bad : chunked ? send_all(c, "0\r\n\r\n", 5) : NULL;
 }

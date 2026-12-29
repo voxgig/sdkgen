@@ -29,7 +29,9 @@ static PNError* stream_open(BinaryReader* r, Context* ctx) {
 static size_t stream_read(BinaryReader* r, Context* ctx, uint8_t* buf, size_t n, PNError** err) {
   StreamReader* s = (StreamReader*)r;
   *err = NULL;
+  v_window* w = window_open();
   size_t got = s->read(s->user, buf, n);
+  window_close(w);
   char msg[160];
   if (SIZE_MAX == got) {
     *err = context_make_error(ctx, "binary_source_refused", "The stream source failed while it "

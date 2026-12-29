@@ -198,10 +198,9 @@ static BinaryResumeToken* resume_token(voxgig_value* v) {
 
 BinaryResumeToken* binary_resume_token_parse(const char* json) {
   if (NULL == json) return NULL;
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   BinaryResumeToken* t = resume_token(json_parse(json));
-  scope_close(&step);
+  scope_close(step);
   return t;
 }
 
@@ -551,10 +550,9 @@ static BinarySessionToken* session_token(voxgig_value* v) {
 }
 
 BinarySessionToken* binary_session_token_parse(const char* json, size_t len) {
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   BinarySessionToken* t = session_token(binary_json_scan(json, len));
-  scope_close(&step);
+  scope_close(step);
   return t;
 }
 

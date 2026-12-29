@@ -25,26 +25,12 @@
   _Static_assert(0, "the scope releases " #v ": a source that includes scope.h does not")
 #endif
 
-typedef struct v_item {
-  void* ptr;
-  void (*end)(void* ptr);
-} v_item;
-
-typedef struct v_scope {
-  struct v_scope* outer;
-  struct v_scope** kept; // scope_leave's
-  v_item* items;
-  size_t len;
-  size_t cap;
-  bool grown;
-  bool step;
-  v_item few[24];
-} v_scope;
+typedef struct v_scope v_scope;
 
 // A call's scope, and a step's inside a call: the turn of a loop, or a
-// function value called. Each is closed once, where it was opened.
-void scope_open(v_scope* s);
-void scope_step(v_scope* s);
+// function value called. Each is closed once, by the function that opened it.
+v_scope* scope_open(void);
+v_scope* scope_step(void);
 void scope_close(v_scope* s);
 // Closes it, with a reference of the value and one of *err for the receiver.
 voxgig_value* scope_out(v_scope* s, voxgig_value* v, PNError** err);
@@ -65,11 +51,10 @@ void scope_sweep(void);
 // The body of a function a program calls: `call` in a scope of its own, which
 // puts its error in `failed`.
 #define V_CALL(type, call) \
-  v_scope scope; \
   PNError* failed = NULL; \
-  scope_open(&scope); \
+  v_scope* scope = scope_open(); \
   type answer = call; \
-  scope_out(&scope, NULL, &failed); \
+  scope_out(scope, NULL, &failed); \
   if (NULL != err) *err = failed; \
   else pn_error_free(failed); \
   return answer;
@@ -113,17 +98,13 @@ voxgig_value* fetcher_call(Fetcher* f, Context* ctx, const char* url, voxgig_val
 
 // Around a call of a function that may be the program's: what the helpers of
 // sdk.h hand out meanwhile is noted, so that an answer made for this call is
-// taken over, and one the program keeps is not.
-typedef struct v_window {
-  struct v_window* outer;
-  void** made;
-  size_t len;
-  size_t cap;
-  void* few[32];
-} v_window;
+// taken over, and one the program keeps is not. The function may also leave by
+// longjmp, or be a coroutine beside which another call begins or ends.
+typedef struct v_window v_window;
 
-void window_open(v_window* w);
-// One reference of what the function answered.
+v_window* window_open(void);
+// One reference of what the function answered, for the scope that is again the
+// current one once the window is closed.
 voxgig_value* window_take(v_window* w, voxgig_value* v);
 PNError* window_take_error(v_window* w, PNError* e);
 void window_close(v_window* w);

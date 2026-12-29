@@ -28,15 +28,14 @@ Fetcher* fetcher_new(FetchFn fn, void* state) {
 
 voxgig_value* fetcher_call(Fetcher* f, Context* ctx, const char* url, voxgig_value* fetchdef,
                            PNError** err) {
-  v_window w;
   PNError* failed = NULL;
-  window_open(&w);
-  voxgig_value* out = f->fn(f, ctx, url, fetchdef, &failed);
-  out = v_own(window_take(&w, out));
-  failed = pn_error_own(window_take_error(&w, failed));
-  window_close(&w);
+  v_window* w = window_open();
+  voxgig_value* out = window_take(w, f->fn(f, ctx, url, fetchdef, &failed));
+  failed = window_take_error(w, failed);
+  window_close(w);
+  pn_error_own(failed);
   if (NULL != err) *err = failed;
-  return out;
+  return v_own(out);
 }
 
 Utility* utility_new(void) {
@@ -103,10 +102,9 @@ voxgig_value* sdk_options(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_optio
 // One a program asks for is freed with the client.
 Utility* sdk_get_utility(ProjectNameSDK* sdk) {
   if (NULL == sdk->memory) return utility_copy(sdk->utility);
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   Utility* u = utility_copy(sdk->utility);
-  scope_join(&scope, sdk->memory);
+  scope_join(scope, sdk->memory);
   return u;
 }
 

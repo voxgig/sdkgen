@@ -2,8 +2,7 @@
 
 static Entity** entyvar_list(Entity* e, voxgig_value* reqmatch, voxgig_value* ctrl, PNError** err) {
   entyvar_entity* self = (entyvar_entity*)e;
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.opname = "list";
@@ -26,7 +25,7 @@ static Entity** entyvar_list(Entity* e, voxgig_value* reqmatch, voxgig_value* ct
     v_own(items[i]->vt->data(items[i], voxgig_as_list(out)->items[i]));
   }
 
-  scope_out(&scope, NULL, &failed);
+  scope_out(scope, NULL, &failed);
   *err = failed;
   return items;
 }

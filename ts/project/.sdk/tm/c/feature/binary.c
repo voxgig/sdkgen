@@ -463,8 +463,7 @@ static void tick(BinaryTransfer* t, bool final) {
   int64_t now = now_ms();
   if (!final && now - c->last_tick < PROGRESS_INTERVAL) return;
   c->last_tick = now;
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   voxgig_value* p = cmap(6,
     "slot", v_str(t->slot),
     "direction", v_str(t->direction),
@@ -473,7 +472,7 @@ static void tick(BinaryTransfer* t, bool final) {
     "attempt", v_int(t->attempt),
     "restarted", v_bool(0 <= t->restarted ? 1 == t->restarted : 1 < t->attempt));
   call_vfn(c->progress, p);
-  scope_close(&step);
+  scope_close(step);
 }
 
 static void record(BinaryFeature* f, Entity* e, const char* slot, const BinaryTransfer* t) {
@@ -875,10 +874,10 @@ typedef struct {
 
 static PNError* callback_write(void* state, const uint8_t* chunk, size_t len) {
   CallbackSink* s = (CallbackSink*)state;
-  if (0 != s->call->sinkfn(s->call->user, chunk, len)) {
-    return err_of(s->ctx, "request_aborted", "request aborted");
-  }
-  return NULL;
+  v_window* w = window_open();
+  int refused = s->call->sinkfn(s->call->user, chunk, len);
+  window_close(w);
+  return 0 == refused ? NULL : err_of(s->ctx, "request_aborted", "request aborted");
 }
 
 static PNError* callback_commit(void* state) {
@@ -1109,9 +1108,8 @@ static PNError* reported(Call* c, PNError* err) {
 size_t binary_read_stream_read(BinaryReadStream* rs, uint8_t* buf, size_t n, PNError** err) {
   *err = NULL;
   if (rs->taken) return 0;
-  v_scope scope;
   PNError* failed = NULL;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   size_t got = verified_read(rs->v, buf, n, &failed);
   if (NULL != failed) {
     failed = reported(rs->call, failed);
@@ -1120,7 +1118,7 @@ size_t binary_read_stream_read(BinaryReadStream* rs, uint8_t* buf, size_t n, PNE
     finish(rs->call);
   }
   rs->taken = 0 == got;
-  scope_out(&scope, NULL, &failed);
+  scope_out(scope, NULL, &failed);
   *err = failed;
   return got;
 }
@@ -1132,10 +1130,9 @@ bool binary_read_stream_info(BinaryReadStream* rs, BinaryInfo* out) {
 }
 
 void binary_read_stream_cancel(BinaryReadStream* rs) {
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   if (!rs->taken) response_body_cancel(rs->v->response);
-  scope_close(&scope);
+  scope_close(scope);
   rs->taken = true;
 }
 

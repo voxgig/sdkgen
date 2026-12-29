@@ -17,7 +17,6 @@ const char* op_action(Context* ctx) {
   bool is_data = NULL != ctx->op->input && 0 == strcmp(ctx->op->input, "data");
   voxgig_value* v = getp(is_data ? ctx->reqdata : ctx->reqmatch, "$action");
   const char* action = voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
-  // The request map keeps its own reference, so the string outlives this one.
   return (NULL != action && '\0' != action[0]) ? action : NULL;
 }
 

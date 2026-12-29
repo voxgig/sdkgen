@@ -20,6 +20,7 @@
       "a credential carried in the query": 15,
       "a credential named by the API, not `authorization`": 16,
       "a followed next URL keeps its own ending where the route ends in a slash": 14,
+      "a function of a program may leave its call for good, or outlast a later one": 25,
       "a header credential": 12,
       "a header named cookie, which is not a cookie credential": 13,
       "a library with the hmac and secrets features defines no name twice": 15,

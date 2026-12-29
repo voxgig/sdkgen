@@ -212,13 +212,15 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
     voxgig_list_push(voxgig_as_list(reported), all->items[i]);
   }
 
-  voxgig_value* report = cmap(5,
+  voxgig_value* report = clean_util(ctx, cmap(5,
       "entity", v_str(validate_entity_name(ctx)),
       "op", v_str(validate_op_name(ctx)),
       "direction", v_str(direction),
       "errs", reported,
-      "data", data);
-  vf->on_invalid(clean_util(ctx, report), vf->on_invalid_ud);
+      "data", data));
+  v_window* w = window_open();
+  vf->on_invalid(report, vf->on_invalid_ud);
+  window_close(w);
 }
 
 // A lifted value as file content: a string's bytes, or a list of them,
@@ -468,8 +470,7 @@ void feature_validate_on_invalid(Feature* f, ValidateReportFn fn, void* ud) {
 
 void feature_validate_spec(Feature* f, voxgig_value* spec) {
   ValidateFeature* vf = (ValidateFeature*)f;
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   v_hold(&vf->spec, fopt_bool(vf->options, "strict", false) ? validate_close(spec) : spec);
-  scope_close(&scope);
+  scope_close(scope);
 }

@@ -7,7 +7,9 @@ static void init(Context* ctx, Feature* f) {
 
   bool active = false;
   if (get_bool(fopts, "active", &active) && active) {
+    v_window* w = window_open();
     f->vt->init(f, ctx, fopts);
+    window_close(w);
   }
 }
 
@@ -19,8 +21,7 @@ void feature_init_util(Context* ctx, Feature* f) {
     init(ctx, f);
     return;
   }
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   init(ctx, f);
-  scope_join(&scope, kept);
+  scope_join(scope, kept);
 }

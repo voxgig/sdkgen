@@ -33,10 +33,9 @@ bool control_cancelled(Control* c) { return c && signal_cancelled(c->signal); }
 
 bool signal_cancelled(voxgig_value* signal) {
   if (!signal || !voxgig_is_func(signal)) return false;
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   voxgig_value* answer = call_vfn(signal, voxgig_new_undef());
   bool yes = voxgig_is_bool(answer) && voxgig_as_bool(answer);
-  scope_close(&step);
+  scope_close(step);
   return yes;
 }

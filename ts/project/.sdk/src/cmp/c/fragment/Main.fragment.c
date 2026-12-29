@@ -93,12 +93,11 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
   sdk->mode = strdup("live");
   sdk->holders = 1;
 
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   PNError* refused = NULL;
   bool built = sdk_build(sdk, options, &refused);
   if (!built) pn_error_keep(refused);
-  sdk->memory = scope_rest(&scope);
+  sdk->memory = scope_rest(scope);
 
   if (err) *err = built ? NULL : pn_error_note(refused);
   else if (!built) pn_error_free(refused);
@@ -187,11 +186,10 @@ static voxgig_value* raw_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, P
 }
 
 voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err) {
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   PNError* failed = NULL;
   voxgig_value* out = raw_prepare(sdk, fetchargs, &failed);
-  out = scope_out(&scope, out, &failed);
+  out = scope_out(scope, out, &failed);
   *err = failed;
   return out;
 }
@@ -315,11 +313,10 @@ static voxgig_value* raw_request(ProjectNameSDK* sdk, voxgig_value* fetchargs) {
 // either one reaches the same endpoint.
 voxgig_value* sdk_direct(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err) {
   *err = NULL;
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   voxgig_value* res = sdk_op_allowed(sdk, "direct") ? raw_request(sdk, fetchargs)
                                                     : sdk_op_denied(sdk, "direct");
-  return scope_out(&scope, res, NULL);
+  return scope_out(scope, res, NULL);
 }
 
 static voxgig_value* raw_graphql(ProjectNameSDK* sdk, const char* query,
@@ -372,18 +369,16 @@ voxgig_value* sdk_graphql(ProjectNameSDK* sdk, const char* query,
                           voxgig_value* variables, voxgig_value* ctrl,
                           PNError** err) {
   *err = NULL;
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   voxgig_value* res = sdk_op_allowed(sdk, "graphql") ? raw_graphql(sdk, query, variables, ctrl)
                                                      : sdk_op_denied(sdk, "graphql");
-  return scope_out(&scope, res, NULL);
+  return scope_out(scope, res, NULL);
 }
 
 // <[SLOT]>
 
 ProjectNameSDK* test_sdk(voxgig_value* testopts, voxgig_value* sdkopts) {
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   sdkopts = voxgig_is_map(sdkopts) ? voxgig_clone(sdkopts) : voxgig_new_map();
   testopts = voxgig_is_map(testopts) ? voxgig_clone(testopts) : voxgig_new_map();
   setp(testopts, "active", v_bool(true));
@@ -410,6 +405,6 @@ ProjectNameSDK* test_sdk(voxgig_value* testopts, voxgig_value* sdkopts) {
   }
   free(sdk->mode);
   sdk->mode = strdup("test");
-  scope_close(&scope);
+  scope_close(scope);
   return sdk;
 }

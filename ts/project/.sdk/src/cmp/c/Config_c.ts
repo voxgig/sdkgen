@@ -288,9 +288,8 @@ static const char CONFIG_DATA[] =
 ${cStringLiteral(configJson)};
 
 voxgig_value* make_config(void) {
-  v_scope step;
-  scope_step(&step);
-  return scope_out(&step, json_parse(CONFIG_DATA), NULL);
+  v_scope* step = scope_step();
+  return scope_out(step, json_parse(CONFIG_DATA), NULL);
 }
 
 // SHARED CONFIG (sdkgen rung L2).
@@ -326,10 +325,9 @@ voxgig_value* shared_config(void) {
 #include <string.h>
 
 voxgig_value* make_config(void) {
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   voxgig_value* config = ${templateSafe(LANG, formatCValue(config, 1))};
-  return scope_out(&step, config, NULL);
+  return scope_out(step, config, NULL);
 }
 
 // SHARED CONFIG (sdkgen rung L2).

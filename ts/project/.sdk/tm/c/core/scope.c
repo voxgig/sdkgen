@@ -13,8 +13,50 @@
 // Far from zero and from an overflow, so no count of references gets to either.
 #define V_PINNED (SIZE_MAX / 2)
 
+typedef struct v_item {
+  void* ptr;
+  void (*end)(void* ptr);
+} v_item;
+
+// Both of these are on the heap and counted, since a program's function may
+// leave a call for good, and those of coroutines end in any order.
+struct v_scope {
+  v_scope* outer; // The call it is a part of
+  v_scope* from;  // What ran when it was opened
+  size_t holders; // Itself until it is over, its steps and its windows
+  bool over;
+  bool step;
+  bool grown;
+  v_scope** kept; // scope_leave's
+  v_item* items;
+  size_t len;
+  size_t cap;
+  v_item few[24];
+};
+
+struct v_window {
+  v_window* outer;
+  v_scope* scope; // Of the call that asks
+  v_scope* from;
+  size_t holders; // Itself until it is over, and those opened in it
+  bool over;
+  void** made;
+  size_t len;
+  size_t cap;
+  void* few[32];
+};
+
+// The scope of the source that runs, NULL while a program's function does, and
+// the window that function was called in.
 static _Thread_local v_scope* current = NULL;
 static _Thread_local v_window* window = NULL;
+
+static v_scope* unless_over(v_scope* s) { return NULL == s || s->over ? NULL : s; }
+
+static v_scope* running(void) {
+  if (NULL != current) return current;
+  return NULL == window ? NULL : unless_over(window->scope);
+}
 
 static void* resized(void* ptr, size_t size) {
   void* out = realloc(ptr, size);
@@ -50,9 +92,8 @@ static voxgig_value* closure_run(voxgig_injection* inj, voxgig_value* val, const
   closure* c = (closure*)ud;
   if (NULL == c->fn) return v_noval();
   if (!c->bound) return c->fn(c->ud, val);
-  v_scope step;
-  scope_step(&step);
-  return scope_out(&step, c->fn(c->ud, val), NULL);
+  v_scope* step = scope_step();
+  return scope_out(step, c->fn(c->ud, val), NULL);
 }
 
 static closure* closure_new(v_simple_fn fn, void* ud, void (*end)(void*), bool bound) {
@@ -133,20 +174,46 @@ static void end_slot(void* ptr) {
 // One that is still held goes to the scope around this one, or past them all.
 static void end_closure(void* ptr) {
   closure* c = (closure*)ptr;
-  if (c->bound && (!current->step || NULL == current->outer)) closure_finish(c);
-  if (NULL != current->outer) push(current->outer, c, end_closure);
+  v_scope* outer = unless_over(current->outer);
+  if (c->bound && (!current->step || NULL == outer)) closure_finish(c);
+  if (NULL != outer) push(outer, c, end_closure);
   else closure_hold(c);
 }
 
-static void begin(v_scope* s, bool step) {
-  s->outer = current;
+static v_scope* counted(v_scope* s) {
+  if (NULL != s) s->holders++;
+  return s;
+}
+
+static void let_go(v_scope* s) {
+  while (NULL != s && 0 == --s->holders) {
+    v_scope* outer = s->outer;
+    if (s->grown) free(s->items);
+    free(s);
+    s = outer;
+  }
+}
+
+static v_scope* begin(bool step) {
+  v_scope* s = (v_scope*)resized(NULL, sizeof(v_scope));
+  s->outer = counted(running());
+  s->from = current;
+  s->holders = 1;
+  s->over = false;
+  s->step = step;
+  s->grown = false;
   s->kept = NULL;
   s->items = s->few;
   s->len = 0;
   s->cap = sizeof(s->few) / sizeof(s->few[0]);
-  s->grown = false;
-  s->step = step;
   current = s;
+  return s;
+}
+
+static void gone(v_scope* s) {
+  current = s->from;
+  s->over = true;
+  let_go(s);
 }
 
 static void end_item(v_scope* s, size_t i) {
@@ -181,18 +248,18 @@ static void drain(v_scope* s) {
   }
 }
 
-void scope_open(v_scope* s) { begin(s, false); }
+v_scope* scope_open(void) { return begin(false); }
 
-void scope_step(v_scope* s) { begin(s, true); }
+v_scope* scope_step(void) { return begin(true); }
 
 void scope_close(v_scope* s) {
   if (NULL != s->kept) {
-    *s->kept = scope_rest(s);
+    v_scope** kept = s->kept;
+    *kept = scope_rest(s);
     return;
   }
   drain(s);
-  if (s->grown) free(s->items);
-  current = s->outer;
+  gone(s);
 }
 
 voxgig_value* scope_out(v_scope* s, voxgig_value* v, PNError** err) {
@@ -204,35 +271,33 @@ voxgig_value* scope_out(v_scope* s, voxgig_value* v, PNError** err) {
 }
 
 v_scope* scope_rest(v_scope* s) {
-  v_scope* kept = (v_scope*)resized(NULL, sizeof(v_scope));
-  *kept = *s;
-  kept->kept = NULL;
-  if (!s->grown) kept->items = kept->few;
-  current = s->outer;
-  return kept;
+  current = s->from;
+  let_go(s->outer);
+  s->outer = NULL;
+  s->kept = NULL;
+  return s;
 }
 
 void scope_end(v_scope* kept) {
   if (NULL == kept) return;
-  kept->outer = current;
+  kept->outer = counted(running());
+  kept->from = current;
   current = kept;
   scope_close(kept);
-  free(kept);
 }
 
 void scope_leave(v_scope** kept) {
   v_scope* s = current;
-  while (s->step && NULL != s->outer) s = s->outer;
+  while (s->step && NULL != unless_over(s->outer)) s = s->outer;
   s->kept = kept;
 }
 
 void scope_join(v_scope* s, v_scope* kept) {
   for (size_t i = 0; i < s->len; i++) push(kept, s->items[i].ptr, s->items[i].end);
-  if (s->grown) free(s->items);
-  current = s->outer;
+  gone(s);
 }
 
-bool scope_runs(void) { return NULL != current; }
+bool scope_runs(void) { return NULL != running(); }
 
 // ---- what a scope records -------------------------------------------------
 
@@ -254,13 +319,15 @@ voxgig_value* v_pin(voxgig_value* v) {
 }
 
 voxgig_value* v_own(voxgig_value* v) {
+  v_scope* s = running();
   if (&noval == v) noval.refcount = V_PINNED;
-  else if (NULL != v && NULL != current) push(current, v, end_value);
+  else if (NULL != v && NULL != s) push(s, v, end_value);
   return v;
 }
 
 void* v_defer(void* ptr, void (*end)(void*)) {
-  if (NULL != ptr && NULL != current) push(current, ptr, end);
+  v_scope* s = running();
+  if (NULL != ptr && NULL != s) push(s, ptr, end);
   return ptr;
 }
 
@@ -270,7 +337,7 @@ voxgig_value* v_keep(voxgig_value* v) { return voxgig_retain(v); }
 
 voxgig_value* v_give(voxgig_value* v) { return v_note(voxgig_retain(v)); }
 
-voxgig_value* v_handed(voxgig_value* v) { return NULL == current ? v : v_give(v); }
+voxgig_value* v_handed(voxgig_value* v) { return scope_runs() ? v_give(v) : v_note(v); }
 
 void v_hold(voxgig_value** slot, voxgig_value* v) {
   voxgig_value* was = *slot;
@@ -289,26 +356,46 @@ PNError* pn_error_keep(PNError* e) {
 
 PNError* pn_error_give(PNError* e) { return pn_error_note(pn_error_keep(e)); }
 
-PNError* pn_error_handed(PNError* e) { return NULL == current ? e : pn_error_give(e); }
+PNError* pn_error_handed(PNError* e) {
+  return scope_runs() ? pn_error_give(e) : pn_error_note(e);
+}
 
 // ---- calls of a program's functions ---------------------------------------
 
-void window_open(v_window* w) {
+v_window* window_open(void) {
+  v_window* w = (v_window*)resized(NULL, sizeof(v_window));
   w->outer = window;
+  w->scope = counted(running());
+  w->from = current;
+  w->holders = 1;
+  w->over = false;
   w->made = w->few;
   w->len = 0;
   w->cap = sizeof(w->few) / sizeof(w->few[0]);
+  if (NULL != window) window->holders++;
   window = w;
+  current = NULL;
+  return w;
 }
 
 void window_close(v_window* w) {
-  if (w->made != w->few) free(w->made);
+  current = w->from;
+  let_go(w->scope);
+  w->over = true;
   window = w->outer;
+  while (NULL != window && window->over) window = window->outer;
+  while (NULL != w && 0 == --w->holders) {
+    v_window* outer = w->outer;
+    if (w->made != w->few) free(w->made);
+    free(w);
+    w = outer;
+  }
 }
 
+// What a program's function is handed; not what a source of the SDK is.
 static void* note(void* ptr) {
   v_window* w = window;
-  if (NULL == w || NULL == ptr) return ptr;
+  if (NULL == w || NULL == ptr || NULL != current) return ptr;
   if (w->len == w->cap) {
     void** made = (void**)resized(w->made == w->few ? NULL : w->made, 2 * w->cap * sizeof(void*));
     if (w->made == w->few) memcpy(made, w->few, w->len * sizeof(void*));
@@ -337,11 +424,10 @@ voxgig_value* window_take(v_window* w, voxgig_value* v) {
 PNError* window_take_error(v_window* w, PNError* e) { return noted(w, e) ? e : pn_error_keep(e); }
 
 voxgig_value* feature_ask(Feature* f, voxgig_value* (*of)(Feature*)) {
-  v_window w;
-  window_open(&w);
-  voxgig_value* out = v_own(window_take(&w, of(f)));
-  window_close(&w);
-  return out;
+  v_window* w = window_open();
+  voxgig_value* out = window_take(w, of(f));
+  window_close(w);
+  return v_own(out);
 }
 
 // ---- callables ------------------------------------------------------------
@@ -351,10 +437,9 @@ static voxgig_value* called(voxgig_value* f, voxgig_value* arg) {
   // The struct library has no call of its own for a function value.
   const voxgig_func* nf = &f->as.fn;
   if (VOXGIG_FUNC_INJECTOR != nf->kind || NULL == nf->fn.inj) return v_noval();
-  v_window w;
-  window_open(&w);
-  voxgig_value* out = window_take(&w, nf->fn.inj(NULL, arg, "", v_noval(), nf->ud));
-  window_close(&w);
+  v_window* w = window_open();
+  voxgig_value* out = window_take(w, nf->fn.inj(NULL, arg, "", v_noval(), nf->ud));
+  window_close(w);
   return out;
 }
 
@@ -390,8 +475,8 @@ voxgig_value* cancel_signal(volatile int* flag) { return vfn(flag_read, (void*)f
 // Where a call runs, the value's one reference is the scope's.
 static voxgig_value* scoped_closure(closure* c) {
   c->value = voxgig_new_injector(closure_run, c);
-  if (NULL != current) {
-    push(current, c, end_closure);
+  if (scope_runs()) {
+    push(running(), c, end_closure);
     return c->value;
   }
   closure_hold(c);
@@ -427,8 +512,7 @@ voxgig_value* scoped_text_thunk(voxgig_value* text, voxgig_value* data) {
 voxgig_value* scoped_json_thunk(voxgig_value* data) { return scoped_text_thunk(NULL, data); }
 
 voxgig_value* text_thunk(voxgig_value* text, voxgig_value* data) {
-  voxgig_value* v = scoped_text_thunk(text, data);
-  return v_note(NULL == current ? v : voxgig_retain(v));
+  return v_handed(scoped_text_thunk(text, data));
 }
 
 voxgig_value* json_thunk(voxgig_value* data) { return text_thunk(NULL, data); }
@@ -449,7 +533,7 @@ bool text_unread(voxgig_value* answer) {
 
 // What leaves a node lives as long as one who saw it there may read it.
 static void outgoing(voxgig_value* v) {
-  if (NULL != v && NULL != current) v_own(voxgig_retain(v));
+  if (NULL != v && scope_runs()) v_own(voxgig_retain(v));
 }
 
 #define V_OWNED(name, params, args) \
@@ -553,9 +637,8 @@ V_NOTED(voxgig_parse_json_file, (const char* path), (path))
 #define V_OUT(name, params, args) \
   voxgig_value* scoped_##name params; \
   voxgig_value* name params { \
-    v_scope step; \
-    scope_step(&step); \
-    return scope_out(&step, scoped_##name args, NULL); \
+    v_scope* step = scope_step(); \
+    return scope_out(step, scoped_##name args, NULL); \
   }
 #define V_GIVE(name, params, args) \
   voxgig_value* scoped_##name params; \

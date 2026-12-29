@@ -38,7 +38,9 @@ import {
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
-import { EVERY_MEMORY_CASES, GROWTH_PROBE, MEMORY_CASES, MEMORY_PROBE } from './memoryprobes'
+import {
+  EVERY_MEMORY_CASES, GROWTH_PROBE, LEAVE_CASES, LEAVE_PROBE, MEMORY_CASES, MEMORY_PROBE,
+} from './memoryprobes'
 import {
   MIGRATION_FEATURES, MIGRATION_MODEL, MIGRATION_PROBE, UNUSED_SDKS, migration, migrationCases,
   migrationFailures, unusedCases,
@@ -10535,10 +10537,9 @@ const SCOPED_AUTH_PROBE = AUTH_PROBES.c.replace('#include "sdk.h"', '#include "s
   .replace('voxgig_parse_json_file("auth-cases.json")', 'v_own($&)')
   .replace('int main(void) {', 'static int every_case(void) {') + `
 int main(void) {
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   int failed = every_case();
-  scope_close(&scope);
+  scope_close(scope);
   return failed;
 }
 `
@@ -10661,6 +10662,25 @@ describe('a c SDK frees what a call makes when the call ends', () => {
     freesEveryCase(program(sdkroot, [...flags, '-DEVERY'], 'memory_probe', MEMORY_PROBE),
       [...MEMORY_CASES, ...EVERY_MEMORY_CASES], sdkroot)
     freesItsExample(sdkroot, flags)
+  })
+
+  // Counting no leak: a call that is left for good keeps what it made.
+  test('c: a function of a program may leave its call for good, or outlast a later one', async (t) => {
+    const missing = noLeakCheck()
+    if (null != missing) return t.skip(missing)
+
+    const sdkroot = Path.join(tmp, 'leave', 'c')
+    await generateTo('c', sdkroot)
+    const flags = cflags(sdkroot, ASAN)
+    make(sdkroot, flags, ['libsdk.a'])
+    const path = program(sdkroot, flags, 'leave_probe', LEAVE_PROBE)
+    for (const [name, calls] of Object.entries(LEAVE_CASES)) {
+      const env = asanEnv(false)
+      env.ASAN_OPTIONS += ':detect_stack_use_after_return=1'
+      const ran = run(path, [name], sdkroot, env)
+      ok(ran.ok && ran.out.includes('leave-probe: ' + name + ', ' + calls + ' calls ended'),
+        'c: leave_probe ' + name + ':\n' + report(ran))
+    }
   })
 
   // An entity that is only created, one only loaded, and no operation at all.

@@ -10,7 +10,8 @@
 //   give back the rest. What a function takes stays the caller's.
 //   What a call makes for itself ends with the call. So a callback (a
 //   transport, a hook, a function value) that keeps a value it was given, or
-//   one it answers with, takes a reference of its own with voxgig_retain.
+//   one it answers with, takes a reference of its own with voxgig_retain. One
+//   that leaves its call by longjmp leaves behind what the call made.
 //   The SDK's own sources release nothing by hand: core/scope.h.
 //   Reads treat null as absent, as voxgig_getprop does.
 //

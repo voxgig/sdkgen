@@ -730,10 +730,9 @@ static PNError* loop(const BinarySessionHost* host, Entity* e, const BinarySessi
   l.complete = l.offset == size && (!l.signals || 1 == first.complete);
 
   while (!l.complete && NULL == err) {
-    v_scope step;
-    scope_step(&step);
+    v_scope* step = scope_step();
     err = turn(&l);
-    scope_out(&step, NULL, &err);
+    scope_out(step, NULL, &err);
     pn_error_own(err);
   }
 

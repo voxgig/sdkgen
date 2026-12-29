@@ -8,8 +8,7 @@
 Entity* entity_new(const EntityVT* vt, const char* name, ProjectNameSDK* client,
                    voxgig_value* entarg) {
   EntityBase* self = (EntityBase*)calloc(1, sizeof(EntityBase));
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
 
   voxgig_value* entopts = voxgig_new_map();
   voxgig_value* mtch = voxgig_new_map();
@@ -48,7 +47,7 @@ Entity* entity_new(const EntityVT* vt, const char* name, ProjectNameSDK* client,
   feature_hook_util(entctx, "PostConstructEntity");
 
   self->entctx = entctx;
-  self->memory = scope_rest(&scope);
+  self->memory = scope_rest(scope);
   return (Entity*)self;
 }
 
@@ -105,27 +104,25 @@ bool entity_deleted(Entity* e) {
 
 voxgig_value* entity_data(Entity* e, voxgig_value* args) {
   EntityBase* self = (EntityBase*)e;
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   if (args && !v_is_noval(args) && !v_is_null(args)) {
     v_hold(&self->data, voxgig_clone(args));
     feature_hook_util(self->entctx, "SetData");
   }
   feature_hook_util(self->entctx, "GetData");
-  return scope_out(&step, voxgig_clone(self->data), NULL);
+  return scope_out(step, voxgig_clone(self->data), NULL);
 }
 
 voxgig_value* entity_matchv(Entity* e, voxgig_value* args) {
   EntityBase* self = (EntityBase*)e;
-  v_scope step;
-  scope_step(&step);
+  v_scope* step = scope_step();
   if (args && !v_is_noval(args) && !v_is_null(args)) {
     voxgig_value* cloned = to_map(voxgig_clone(args));
     v_hold(&self->mtch, voxgig_is_map(cloned) ? cloned : voxgig_new_map());
     feature_hook_util(self->entctx, "SetMatch");
   }
   feature_hook_util(self->entctx, "GetMatch");
-  return scope_out(&step, voxgig_clone(self->mtch), NULL);
+  return scope_out(step, voxgig_clone(self->mtch), NULL);
 }
 
 void entity_store_match(EntityBase* self, Context* ctx) {
@@ -274,10 +271,10 @@ static voxgig_value* stream_run(EntityBase* self, const char* action, voxgig_val
   if (res && res->stream) {
     // done() does not run on this path, so its record is cleaned here.
     clean_explain_util(ctx);
-    v_window w;
-    window_open(&w);
-    voxgig_value* items = v_own(window_take(&w, res->stream(res->stream_ud)));
-    window_close(&w);
+    v_window* w = window_open();
+    voxgig_value* items = window_take(w, res->stream(res->stream_ud));
+    window_close(w);
+    v_own(items);
     return items;
   }
 
@@ -295,11 +292,10 @@ static voxgig_value* stream_run(EntityBase* self, const char* action, voxgig_val
 //   - `ctrl` (pipeline control) threads pipeline options.
 voxgig_value* entity_stream(Entity* e, const char* action, voxgig_value* args,
                             voxgig_value* callopts, PNError** err) {
-  v_scope scope;
-  scope_open(&scope);
+  v_scope* scope = scope_open();
   PNError* failure = NULL;
   voxgig_value* items = stream_run((EntityBase*)e, action, args, callopts, &failure);
-  items = scope_out(&scope, items, &failure);
+  items = scope_out(scope, items, &failure);
   if (NULL != err) *err = failure;
   else pn_error_free(failure);
   return items;
