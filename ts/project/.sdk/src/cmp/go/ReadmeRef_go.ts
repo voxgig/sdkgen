@@ -261,9 +261,18 @@ fmt.Println(${eVar}.GetName()) // "${ent.name}"
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `[]byte`, a `string` or an `io.Reader`',
+        once: 'an `io.Reader`',
+        source: 'a source made by `client.Binary.Bytes(data, map[string]any{"name": name, "type": mediaType})`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const list = 'list' === op
           return `${list ? 'results' : 'result'}, err := client.${goAccessor(ent.Name)}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(map[string]any{
@@ -385,13 +394,7 @@ fmt.Println(result.(sdk.Entity).Data())
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `[]byte`, a `string` or an `io.Reader`',
-              once: 'an `io.Reader`',
-              source: 'a source made by `client.Binary.Bytes(data, map[string]any{"name": name, "type": mediaType})`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

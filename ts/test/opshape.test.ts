@@ -13,7 +13,7 @@ import {
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
   entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
-  fileExampleText,
+  fileExampleText, entityPath,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
 import { actionUses, carriedUses, exampleReach, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
@@ -1184,6 +1184,17 @@ describe('opNeedsAction and entityOps', () => {
     deepStrictEqual(entityOps(ent), ['load'])
     deepStrictEqual(introOps({ main: { kit: { entity: { report: ent } } } }), ['load'])
   })
+})
+
+
+test('entityPath gives an entity\'s own endpoint, and an action\'s only where it has no other', () => {
+  const found = { o: '/pet/findByStatus', q: { $action: 'find_by_status' } }
+  const own = { o: '/pet/{petId}', q: { exist: ['id'] } }
+  const op = (...points: any[]) => ({ points })
+  strictEqual(entityPath({ op: { list: op(found), load: op(own) } }), '/pet/{petId}')
+  strictEqual(entityPath({ op: { list: op(found, { o: '/pet' }), load: op(own) } }), '/pet')
+  strictEqual(entityPath({ op: { list: op({ ...own, a: false }), create: op(found) } }), '/pet/findByStatus')
+  strictEqual(entityPath({}), '')
 })
 
 

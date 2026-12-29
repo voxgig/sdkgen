@@ -11,5 +11,5 @@ declare function bodyNote(entop: any, target: {
     tier?: string;
     source?: string;
     feature?: boolean;
-}): string;
+}, action?: string): string;
 export { RAW_BODY, bodyNote, configBody, declaresNoBody, fieldsComment, opRawBody, opRequestBody, };

@@ -251,9 +251,18 @@ val ${eVar} = client.${accessor}(null)
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `ByteArray`, a `String` or an `InputStream`',
+        once: 'an `InputStream`',
+        source: 'a source made by `client.binary.bytes(data, name, type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const arg = `mutableMapOf<String, Any?>(
 ${args.map((it) => `    ${kotlinString(it.name)} to ${kotlinLit(it.type, it.text)}`).join(',\n')}
@@ -347,13 +356,7 @@ ${updateLines}), null)
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `ByteArray`, a `String` or an `InputStream`',
-              once: 'an `InputStream`',
-              source: 'a source made by `client.binary.bytes(data, name, type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

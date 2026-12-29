@@ -57,13 +57,15 @@ function plainPoints(op: any): any[] {
 }
 
 
-// How a note on a body begins: with the endpoints it holds for, if not for each of the operation.
-function noteSends(points: any[], rb: any): string {
+// How a note on a body begins: with the action, and with the endpoints it holds for if not for each.
+function noteSends(points: any[], rb: any, action: string): string {
   const same = (other: any) => rb.kind === other?.kind && rb.media === other?.media
   const routes = points.filter((pt: any) => same(pt.rb)).map((pt: any) => pt.o)
     .filter((route: any) => 'string' === typeof route)
-  return 0 === routes.length || points.every((pt: any) => same(pt.rb)) ? 'Sends' :
-    'A call to ' + routes.map((route: string) => '`' + route + '`').join(' or ') + ' sends'
+  const to = 0 === routes.length || points.every((pt: any) => same(pt.rb)) ? '' :
+    ' to ' + routes.map((route: string) => '`' + route + '`').join(' or ')
+  const of = '' === action ? '' : ' of `' + action + '`'
+  return '' === of + to ? 'Sends' : 'A call' + of + to + ' sends'
 }
 
 
@@ -93,10 +95,12 @@ function fieldsComment(op: any, opname: string, open: string, close = ''): strin
 function bodyNote(entop: any, target: {
   values: string, once?: string, binary?: boolean, tier?: string, source?: string,
   feature?: boolean
-}): string {
-  const op = { points: plainPoints(entop) }
+}, action = ''): string {
+  const op = { points: '' === action ? plainPoints(entop) :
+    activePoints(entop).filter((pt: any) => action === pt?.q?.['$action']) }
   if (noneDeclared(op)) {
-    return 'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
+    return '' !== action ? '' :
+      'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
       'the operation\'s arguments.\n\n'
   }
 
@@ -106,7 +110,7 @@ function bodyNote(entop: any, target: {
   }
 
   const encodes = ENCODING_TIERS.includes(String(target.tier))
-  const sends = noteSends(op.points, rb)
+  const sends = noteSends(op.points, rb, action)
 
   if ('raw' !== rb.kind) {
     if (!encodes) {

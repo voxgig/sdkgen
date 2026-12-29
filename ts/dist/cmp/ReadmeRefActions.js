@@ -10,25 +10,26 @@ const opShape_1 = require("../helpers/opShape");
 const targetLanguage_1 = require("../helpers/targetLanguage");
 // An entity's actions, inside its REFERENCE entry, with a call of one. `call` writes that
 // call in the target's words, from its operation and its arguments: each has a name, a type
-// and the `text` that a value of a text type holds.
+// and the `text` that a value of a text type holds. `words` gives those of an operation's
+// `bodyNote`.
 const ReadmeRefActions = (0, component_1.cmp)(function ReadmeRefActions(props) {
-    const { ctx$, target, entity, call } = props;
+    const { ctx$, target, entity, call, words } = props;
     const uses = (0, opShape_1.actionUses)(entity);
     if (0 === uses.length) {
         return;
     }
     const code = (text) => '`' + text.replace(/\|/g, '\\|') + '`';
-    const shared = uses.some((use, i) => use.op === uses[i - 1]?.op && use.action === uses[i - 1].action);
-    const raw = uses.some((use) => use.needs.some((it) => media_1.RAW_BODY === it.name));
+    const again = (use, i) => use.op === uses[i - 1]?.op && use.action === uses[i - 1].action;
+    const notes = uses.filter((use, i) => !again(use, i))
+        .map((use) => (0, media_1.bodyNote)(entity.op[use.op], words(use.op), use.action));
     const bodies = uses.map((use) => use.body).filter((body) => null != body);
     (0, jostraca_1.Content)(`### Actions
 
 An action is an endpoint of this entity that a call uses only when it asks for
 it by name. Pass the name as \`$action\` to the action's operation, beside the
-arguments that the action requires.${shared ? `
+arguments that the action requires.${uses.some(again) ? `
 Where several endpoints share a name, the arguments of the call choose one. If
-two ask for the same arguments, the call goes to the first.` : ''}${raw ? `
-\`${media_1.RAW_BODY}\` is the whole body of the request.` : ''}${0 < bodies.length ? `
+two ask for the same arguments, the call goes to the first.` : ''}${0 < bodies.length ? `
 The fields of ${bodies.includes('') ? 'a body' : 'an input type'} are arguments too, and the API definition says
 which ones are required.` : ''}
 
@@ -62,7 +63,7 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
     (0, jostraca_1.Content)(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
 `}
-The API definition gives the type of each argument and says what else an action
+${notes.join('')}The API definition gives the type of each argument and says what else an action
 takes. An action's answer need not be a record of this entity.
 
 `);

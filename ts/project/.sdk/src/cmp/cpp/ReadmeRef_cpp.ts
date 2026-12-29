@@ -231,9 +231,18 @@ auto ${acc} = client->${acc}();
       }
 
 
+      const bodyWords = (opname: string) => ({
+        tier: codecTier(target),
+        values: 'a `std::string` holding the bytes',
+        source: 'a source made by `binary::bytes(data, name, type)` beside the data, ' +
+          'through `' + opname + 'With(data, sources, ctrl)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const arg = `vmap({
 ${args.map((it) => `    {"${cppEscape(it.name)}", ${cppLit(it.type, it.text)}},\n`).join('')}})`
@@ -326,13 +335,7 @@ ${updateLines}}), Value::undef());
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `std::string` holding the bytes',
-              source: 'a source made by `binary::bytes(data, name, type)` beside the data, ' +
-                'through `' + opname + 'With(data, sources, ctrl)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords(opname))
             if ('' !== note) Content(note)
           }
         })

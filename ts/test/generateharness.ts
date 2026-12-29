@@ -3523,7 +3523,7 @@ function actionEntities(): string {
       load: [point('GET /scan/{id}/image', 'image', [id],
         { rs: { kind: 'raw', media: 'image/png', binary: true } })],
       create: [point('POST /scan/{id}/upload', 'upload', [id],
-        { rb: { kind: 'multipart', fields: [{ name: 'title' }, { name: 'file', binary: true }] } })],
+        { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [{ name: 'title' }, { name: 'file', binary: true }] } })],
     },
   }
   const field = (n: string) => ({ h: n, n, r: false, t: '`$STRING`' })

@@ -222,6 +222,8 @@ const MEDIA_MODEL =
     update: cardPoint('PUT', '/card/{resourceId}',
       '{ k: "param", n: "id", or: "resourceId", r: true, t: "`$STRING`", ex: "k01" }',
       '[{ lit: "card" }, { var: "id" }]', `header: [${arg('header', 'trace', 'X-Trace')}]`),
+    patch: point('PATCH', '/card/{id}', `rb: { kind: "form", media: "application/x-www-form-urlencoded",
+          fields: [{ name: "label" }] } ${JSON_RS}`),
   }, ['label', 'card_setting', 'allowed_payment_method']) +
   // A list whose route requires a path and a query parameter, which the test mock matches.
   entity('search', {
@@ -356,6 +358,14 @@ const MEDIA_CASES: MediaCase[] = [
     expect: {
       method: 'PUT', path: '/picture/p01', accept: null,
       contentType: 'application/merge-patch+json', json: { title: 'Mars' }, absent: ['id'],
+    },
+  },
+  {
+    name: 'a form leaves out a path parameter that it does not declare',
+    entity: 'card', op: 'patch', input: { id: 'k01', label: 'New one' },
+    expect: {
+      method: 'PATCH', path: '/card/k01', accept: 'application/json',
+      contentType: 'application/x-www-form-urlencoded', bodyHex: Buffer.from('label=New+one', 'utf8').toString('hex'),
     },
   },
   {
@@ -1629,6 +1639,7 @@ const CLOJURE_PROBE = String.raw`
                 ["finding" "patch"] e-finding/patch
                 ["card" "create"] e-card/create
                 ["card" "update"] e-card/update
+                ["card" "patch"] e-card/patch
                 ["ticket" "create"] e-ticket/create
                 ["ticket" "update"] e-ticket/update
                 e-planet/create)
@@ -1714,6 +1725,7 @@ fn media_probe() {
             ("finding", "patch") => call!(client.finding(Value::Noval), patch, data, getp(&c, "ctrl")),
             ("card", "create") => call!(client.card(Value::Noval), create, data, getp(&c, "ctrl")),
             ("card", "update") => call!(client.card(Value::Noval), update, data, getp(&c, "ctrl")),
+            ("card", "patch") => call!(client.card(Value::Noval), patch, data, getp(&c, "ctrl")),
             ("ticket", "create") => call!(client.ticket(Value::Noval), create, data, getp(&c, "ctrl")),
             ("ticket", "update") => call!(client.ticket(Value::Noval), update, data, getp(&c, "ctrl")),
             _ => call!(client.planet(Value::Noval), create, data, getp(&c, "ctrl")),
@@ -2061,6 +2073,7 @@ test "media probe" {
         if (is(u8, entity, "finding") and is(u8, op, "patch")) report(i, client.finding(vnull()).patch(data, ctrl));
         if (is(u8, entity, "card") and is(u8, op, "create")) report(i, client.card(vnull()).create(data, ctrl));
         if (is(u8, entity, "card") and is(u8, op, "update")) report(i, client.card(vnull()).update(data, ctrl));
+        if (is(u8, entity, "card") and is(u8, op, "patch")) report(i, client.card(vnull()).patch(data, ctrl));
         if (is(u8, entity, "ticket") and is(u8, op, "create")) report(i, client.ticket(vnull()).create(data, ctrl));
         if (is(u8, entity, "ticket") and is(u8, op, "update")) report(i, client.ticket(vnull()).update(data, ctrl));
         if (is(u8, entity, "planet")) report(i, client.planet(vnull()).create(data, ctrl));

@@ -215,26 +215,11 @@ function modelRawBody(model: any): boolean {
 }
 
 
+// The path of an entity's first plain endpoint, else of its first action's.
 function entityPath(entity: any): string {
-  const ops: any = (entity && entity.op) || {}
-
-  for (const opname of CANON_OP_ORDER) {
-    const op = ops[opname]
-    if (null == op) {
-      continue
-    }
-
-    const points: any[] = op.points ? each(op.points) : []
-    const canonical = points.filter((pt: any) =>
-      null == (pt && pt.q && pt.q['$action']))
-
-    const pick = (0 < canonical.length ? canonical : points)[0]
-    if (null != pick && null != pick.o && '' !== pick.o) {
-      return String(pick.o)
-    }
-  }
-
-  return ''
+  const points = CANON_OP_ORDER.flatMap((op) => each(entity?.op?.[op]?.points || []))
+    .filter((pt: any) => false !== pt?.a && null != pt?.o && '' !== pt.o)
+  return String((points.find((pt: any) => '' === pointAction(pt)) ?? points[0])?.o ?? '')
 }
 
 
@@ -296,9 +281,8 @@ function ownPoint(points: any[], creates = false): any {
 }
 
 
-// Do all these points describe the same route? Then they are alternative
-// selectors on one endpoint (the same path, chosen by different query
-// params), not cross-references to different resources.
+// Whether these points are one route, chosen by different query arguments,
+// rather than routes to different resources.
 function samePath(points: any[]): boolean {
   const first = pointPathKey(points[0])
 
@@ -683,14 +667,16 @@ function fieldOptional(field: any, opname: string, op: any): boolean {
 }
 
 
-// The names a point's request body sends: what it declares (`bf`), every
-// active field where no `bf` is recorded, and never a read-only field.
+// The names a point's request body sends: what it declares (`bf`, or a form's fields),
+// every active field where neither is recorded, and never a read-only field.
 function bodyFieldNames(pt: any, fields: any[]): string[] {
   if (false === pt.bf || declaresNoBody(pt)) {
     return []
   }
   const readOnly = fields.filter((f: any) => true === f.ro).map((f: any) => f.n)
-  const names: string[] = Array.isArray(pt.bf) ? pt.bf :
+  const declared = Array.isArray(pt.bf) || 0 < (pt.rb?.fields || []).length ? declaredFields(pt, fields) : null
+  const names: string[] = null != declared ?
+    [...new Set([...declared].flatMap(([name, field]) => [name, field?.n ?? name]))] :
     fields.filter((f: any) => false !== f.a).map((f: any) => f.n)
   return names.filter((name) => !readOnly.includes(name))
 }

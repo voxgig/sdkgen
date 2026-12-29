@@ -253,9 +253,18 @@ $${ent.name} = $client->${phpEntityAccessor(ent.Name)}();
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a string or a stream resource',
+        once: 'a stream resource',
+        source: "a source made by `$client->binary()->bytes($data, ['name' => $name, 'type' => $type])`",
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) =>
           `$${'list' === op ? 'results' : 'result'} = $client->${phpEntityAccessor(ent.Name)}()->${op}([
 ${args.map((it) => `  ${litString(LANG, it.name)} => ${phpLit(it.type, it.text)},\n`).join('')}]);`,
@@ -346,13 +355,7 @@ ${updateLines}]);
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a string or a stream resource',
-              once: 'a stream resource',
-              source: "a source made by `$client->binary()->bytes($data, ['name' => $name, 'type' => $type])`",
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

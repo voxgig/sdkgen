@@ -253,9 +253,18 @@ ${eVar} = client.${ent.Name}
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a `String`, or an IO that responds to `read`',
+        once: 'an IO',
+        source: 'a source made by `client.binary.bytes(data, { "name" => name, "type" => type })`',
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const arg = `{
 ${args.map((it) => `  ${litString(LANG, it.name)} => ${rbLit(it.type, it.text)},\n`).join('')}}`
@@ -352,13 +361,7 @@ ${updateLines}})
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a `String`, or an IO that responds to `read`',
-              once: 'an IO',
-              source: 'a source made by `client.binary.bytes(data, { "name" => name, "type" => type })`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

@@ -238,9 +238,18 @@ var ${eVar} = client.${csharpAccessor(ent.Name)}();
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `byte[]`, a `string` or a `Stream`',
+        once: 'a `Stream`',
+        source: 'a source made by `BinarySource.Bytes(data, name, type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const call = `client.${csharpAccessor(ent.Name)}().${op.charAt(0).toUpperCase() + op.slice(1)}(new Dictionary<string, object?>
 {
@@ -336,13 +345,7 @@ ${updateLines}});
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `byte[]`, a `string` or a `Stream`',
-              once: 'a `Stream`',
-              source: 'a source made by `BinarySource.Bytes(data, name, type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

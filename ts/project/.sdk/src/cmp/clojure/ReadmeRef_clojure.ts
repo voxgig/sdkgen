@@ -251,9 +251,18 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a byte array, a `String` or an `InputStream`',
+        source: 'a source made by `(api/binary-bytes data {:name name :type type})`',
+        once: 'an `InputStream`',
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const list = 'list' === op
           return `(def ${list ? 'results' : 'result'}
@@ -350,13 +359,7 @@ ${updateLines}      )
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a byte array, a `String` or an `InputStream`',
-              source: 'a source made by `(api/binary-bytes data {:name name :type type})`',
-              once: 'an `InputStream`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

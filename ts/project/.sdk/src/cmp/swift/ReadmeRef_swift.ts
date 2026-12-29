@@ -236,9 +236,17 @@ let ${eVar} = client.${accessor}()
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `String`, or `Data` or `[UInt8]` as a `.nat` value',
+        source: 'a source made by `BinarySource.bytes(data, name: name, type: type)`, as a `.nat` value',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const arg = `VMap([
 ${args.map((it) => `    (${swiftString(it.name)}, ${swiftLit(it.type, it.text)})`).join(',\n')}
@@ -336,12 +344,7 @@ ${updateLines}]), nil)
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `String`, or `Data` or `[UInt8]` as a `.nat` value',
-              source: 'a source made by `BinarySource.bytes(data, name: name, type: type)`, as a `.nat` value',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

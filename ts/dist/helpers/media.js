@@ -48,13 +48,15 @@ function plainPoints(op) {
     const plain = points.filter((pt) => null == pt?.q?.['$action']);
     return 0 < plain.length ? plain : points;
 }
-// How a note on a body begins: with the endpoints it holds for, if not for each of the operation.
-function noteSends(points, rb) {
+// How a note on a body begins: with the action, and with the endpoints it holds for if not for each.
+function noteSends(points, rb, action) {
     const same = (other) => rb.kind === other?.kind && rb.media === other?.media;
     const routes = points.filter((pt) => same(pt.rb)).map((pt) => pt.o)
         .filter((route) => 'string' === typeof route);
-    return 0 === routes.length || points.every((pt) => same(pt.rb)) ? 'Sends' :
-        'A call to ' + routes.map((route) => '`' + route + '`').join(' or ') + ' sends';
+    const to = 0 === routes.length || points.every((pt) => same(pt.rb)) ? '' :
+        ' to ' + routes.map((route) => '`' + route + '`').join(' or ');
+    const of = '' === action ? '' : ' of `' + action + '`';
+    return '' === of + to ? 'Sends' : 'A call' + of + to + ' sends';
 }
 function codeList(types) {
     return types.map((t) => '`' + t + '`').join(', ');
@@ -73,18 +75,20 @@ function fieldsComment(op, opname, open, close = '') {
 // the target accepts as `$body`, `once` the stream among them, `binary: false` a
 // target without bytes, `tier` its codec tier, `source` how a caller builds a
 // file part, and `feature: false` an SDK generated without the binary feature.
-function bodyNote(entop, target) {
-    const op = { points: plainPoints(entop) };
+function bodyNote(entop, target, action = '') {
+    const op = { points: '' === action ? plainPoints(entop) :
+            activePoints(entop).filter((pt) => action === pt?.q?.['$action']) };
     if (noneDeclared(op)) {
-        return 'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
-            'the operation\'s arguments.\n\n';
+        return '' !== action ? '' :
+            'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
+                'the operation\'s arguments.\n\n';
     }
     const rb = opRequestBody(op);
     if (null == rb || 'string' !== typeof rb.media) {
         return '';
     }
     const encodes = ENCODING_TIERS.includes(String(target.tier));
-    const sends = noteSends(op.points, rb);
+    const sends = noteSends(op.points, rb, action);
     if ('raw' !== rb.kind) {
         if (!encodes) {
             return 'Declares a `' + rb.media + '` body, which this SDK does not encode yet: ' +

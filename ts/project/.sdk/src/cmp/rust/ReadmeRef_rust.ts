@@ -235,9 +235,18 @@ let ${eVar} = client.${method}(Value::Noval);
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a string, or bytes as `bytes_value(&[u8])`',
+        source: 'a source made by `client.binary().bytes(data, name, type)`, beside the ' +
+          'data in `OpWith::sources` to the operation\'s `_with` form',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const arg = `jo(vec![
 ${args.map((it) => `    (${JSON.stringify(it.name)}, ${rustLit(it.type, it.text)}),\n`).join('')}])`
@@ -330,13 +339,7 @@ ${updateLines}]), Value::Noval).unwrap();
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a string, or bytes as `bytes_value(&[u8])`',
-              source: 'a source made by `client.binary().bytes(data, name, type)`, beside the ' +
-                'data in `OpWith::sources` to the operation\'s `_with` form',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

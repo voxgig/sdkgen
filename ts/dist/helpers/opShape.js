@@ -208,21 +208,11 @@ function modelRawBody(model) {
             .some((pt) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind);
     });
 }
+// The path of an entity's first plain endpoint, else of its first action's.
 function entityPath(entity) {
-    const ops = (entity && entity.op) || {};
-    for (const opname of CANON_OP_ORDER) {
-        const op = ops[opname];
-        if (null == op) {
-            continue;
-        }
-        const points = op.points ? (0, jostraca_1.each)(op.points) : [];
-        const canonical = points.filter((pt) => null == (pt && pt.q && pt.q['$action']));
-        const pick = (0 < canonical.length ? canonical : points)[0];
-        if (null != pick && null != pick.o && '' !== pick.o) {
-            return String(pick.o);
-        }
-    }
-    return '';
+    const points = CANON_OP_ORDER.flatMap((op) => (0, jostraca_1.each)(entity?.op?.[op]?.points || []))
+        .filter((pt) => false !== pt?.a && null != pt?.o && '' !== pt.o);
+    return String((points.find((pt) => '' === pointAction(pt)) ?? points[0])?.o ?? '');
 }
 const PLACEHOLDER_ROUTE = { path: '/api/resource/{id}', method: 'GET', param: 'id' };
 // A direct() example's route, with one placeholder named as its path names it
@@ -269,9 +259,8 @@ function ownPoint(points, creates = false) {
     }
     return best;
 }
-// Do all these points describe the same route? Then they are alternative
-// selectors on one endpoint (the same path, chosen by different query
-// params), not cross-references to different resources.
+// Whether these points are one route, chosen by different query arguments,
+// rather than routes to different resources.
 function samePath(points) {
     const first = (0, pointPath_1.pointPathKey)(points[0]);
     return points.every((pt) => first === (0, pointPath_1.pointPathKey)(pt));
@@ -577,14 +566,16 @@ function fieldOptional(field, opname, op) {
             return true;
     }
 }
-// The names a point's request body sends: what it declares (`bf`), every
-// active field where no `bf` is recorded, and never a read-only field.
+// The names a point's request body sends: what it declares (`bf`, or a form's fields),
+// every active field where neither is recorded, and never a read-only field.
 function bodyFieldNames(pt, fields) {
     if (false === pt.bf || (0, media_1.declaresNoBody)(pt)) {
         return [];
     }
     const readOnly = fields.filter((f) => true === f.ro).map((f) => f.n);
-    const names = Array.isArray(pt.bf) ? pt.bf :
+    const declared = Array.isArray(pt.bf) || 0 < (pt.rb?.fields || []).length ? declaredFields(pt, fields) : null;
+    const names = null != declared ?
+        [...new Set([...declared].flatMap(([name, field]) => [name, field?.n ?? name]))] :
         fields.filter((f) => false !== f.a).map((f) => f.n);
     return names.filter((name) => !readOnly.includes(name));
 }

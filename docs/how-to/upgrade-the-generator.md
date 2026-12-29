@@ -7797,6 +7797,18 @@ If your server reads one of these fields from the query although its definition
 declares it in the body, declare it as a query parameter in the definition, or
 send the request with `direct()`.
 
+### Expect a form without its path parameter
+
+A `create`, `update`, or `patch` with a form-encoded or multipart body sent a
+path parameter twice where the record has a field of its name: in the URL, and
+as a field of the form. For Petstore's `POST /pet/{petId}`,
+`create({ id: 5, name: 'n' })` sent `name=n&id=5` to `/pet/5`. An API that
+refuses a field it does not declare refused the call. The parameter now goes
+out in the URL alone, as it does for a JSON body, unless the form declares a
+field of its name. The same holds for a header, a cookie, or a query argument
+that shares its name with a field of the record. The generated config decides
+this, so it is the same in every language.
+
 ### Expect other examples of a `create`
 
 Where a `create` has both an endpoint of the list and one of a single record,
@@ -7862,7 +7874,8 @@ An endpoint that is no plain operation of its entity, such as
 `$action`. Only the `REFERENCE.md` of a TypeScript SDK listed the actions, so
 no document of the other languages named them. Each `REFERENCE.md` now lists
 them under their entity: the operation, the endpoint, and the arguments that
-each action requires, with one example. There is nothing to do.
+each action requires, with one example. For an action that sends a form, a file,
+or a raw body, it says how a call passes them. There is nothing to do.
 
 ## The Python SDK sends with the standard library
 

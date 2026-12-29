@@ -226,9 +226,19 @@ Entity* ${evar} = ${acc}(client, NULL);
       }
 
 
+      const bodyWords = (opname: string) => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a string value holding the bytes, such as `voxgig_new_string_n`',
+        source: 'a `BinaryField` beside the data, through `entity_' + opname +
+          '_with(e, data, sources, n, ctrl, &err)`, its source made by ' +
+          '`binary_bytes(data, len, name, type)`',
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const list = 'list' === op
           return `Entity* ${evar} = ${acc}(client, NULL);
@@ -333,14 +343,7 @@ Entity* result = ${evar}->vt->${opname}(${evar}, ${cmapExpr(updatePairs)}, NULL,
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a string value holding the bytes, such as `voxgig_new_string_n`',
-              source: 'a `BinaryField` beside the data, through `entity_' + opname +
-                '_with(e, data, sources, n, ctrl, &err)`, its source made by ' +
-                '`binary_bytes(data, len, name, type)`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords(opname))
             if ('' !== note) Content(note)
           }
         })

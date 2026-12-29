@@ -97,8 +97,9 @@ A header, cookie or query argument goes out where its kind puts it, and a
 create, update or patch leaves its name out of the body, unless the body
 keeps that name too. `configDefinition` marks such an argument
 `field: true`, and the SDK then sends the call's one value in both places.
-The body keeps a name that `bf` lists, every active field's name on a point
-with no `bf`, and none on a point that has `nb` or whose `bf` is `false`. It
+The body keeps a name that `bf` lists, or that the `fields` of a form or
+multipart body declare. On a point with neither it keeps every active field's
+name, and it keeps none on a point that has `nb` or whose `bf` is `false`. It
 never keeps the name of a field marked `ro`. A path parameter is left out by
 the same rule, under its own name and under the entity's id alias.
 `configDefinition` lists the names to leave out as the point's `args.path`,

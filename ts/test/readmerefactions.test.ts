@@ -163,12 +163,18 @@ describe('the actions section of each REFERENCE', () => {
   })
 
 
-  test('says of a shared name and of a raw body what only their entities need', async () => {
+  test('says of a shared name, of a raw body and of a file what only their entities need', async () => {
     for (const [target, sections] of Object.entries(await written(actionEntities()))) {
       const saying = (words: string) => Object.entries(sections)
-        .filter(([, { text }]) => text.includes(words)).map(([name]) => name)
+        .filter(([, section]) => line(section).includes(words)).map(([name]) => name)
       deepStrictEqual(saying('Where several endpoints share a name'), ['Roster'], target)
-      deepStrictEqual(saying('`$body` is the whole body of the request.'), ['Note'], target)
+      deepStrictEqual(saying('A call of `append` sends its body unencoded, as `text/plain`: pass it as `$body`, '),
+        ['Note'], target)
+      deepStrictEqual(saying('A call of `upload` sends its data as multipart parts, as `multipart/form-data`. ' +
+        'The field `file` carries a file: pass a'), ['Scan'], target)
+      deepStrictEqual(saying('A call of'), ['Note', 'Scan'], target)
+      // The component's own words, which a target replaces with how its caller builds one.
+      deepStrictEqual(saying('pass a binary source'), [], target)
     }
   })
 

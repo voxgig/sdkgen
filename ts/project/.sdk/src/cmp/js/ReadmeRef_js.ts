@@ -272,9 +272,18 @@ const ${eVar} = client.${ent.Name}()
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a `Buffer`, `Uint8Array`, `ArrayBuffer`, `Blob`, stream or string',
+        once: 'a stream',
+        source: 'a source made by `client.binary.bytes(data, { name, type })`, a `Blob` or a `File`',
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) =>
           `const ${'list' === op ? 'results' : 'result'} = await client.${ent.Name}().${op}({
 ${args.map((it) => `  ${jsKey(it.name)}: ${exampleLiteral(it.type, it.text)},\n`).join('')}})`,
@@ -367,13 +376,7 @@ ${updateLines}})
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a `Buffer`, `Uint8Array`, `ArrayBuffer`, `Blob`, stream or string',
-              once: 'a stream',
-              source: 'a source made by `client.binary.bytes(data, { name, type })`, a `Blob` or a `File`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

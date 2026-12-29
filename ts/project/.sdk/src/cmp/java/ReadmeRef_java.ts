@@ -241,9 +241,18 @@ SdkEntity ${eVar} = client.${accessor}(null);
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `byte[]`, a `String` or an `InputStream`',
+        once: 'an `InputStream`',
+        source: 'a source made by `client.binary.bytes(data, name, type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const items = javaMapItems(args)
           const map = javaMap(items.length)
@@ -341,13 +350,7 @@ ${updateLines}), null);
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `byte[]`, a `String` or an `InputStream`',
-              once: 'an `InputStream`',
-              source: 'a source made by `client.binary.bytes(data, name, type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

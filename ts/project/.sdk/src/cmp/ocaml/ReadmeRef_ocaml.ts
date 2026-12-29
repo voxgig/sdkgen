@@ -238,9 +238,17 @@ let ${fn} = Sdk_client.${fn} client Noval
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `Str` holding the bytes',
+        source: 'a source made by `Sdk_binary.bytes ?name ?type_ data`, beside the data in `~sources`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
       ReadmeRefActions({
         target,
         entity: ent,
+        words: bodyWords,
         call: (op: string, args: any[]) => {
           const call = `(Sdk_client.${fn} client Noval).e_${op} (jo [
 ${args.map((it) => `    ("${ocamlString(it.name)}", ${ocamlLit(it.type, it.text)});\n`).join('')}]) Noval`
@@ -333,12 +341,7 @@ let result_data = result.e_data_get ()
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `Str` holding the bytes',
-              source: 'a source made by `Sdk_binary.bytes ?name ?type_ data`, beside the data in `~sources`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
