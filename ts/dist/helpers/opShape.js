@@ -508,16 +508,22 @@ function actionUses(ent) {
     })
         .sort((a, b) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
 }
+// The names that the endpoint's own body requires, where the model says it.
+function bodyRequires(pt) {
+    const parts = (pt.rb?.fields || []).filter((part) => true === part.required)
+        .map((part) => part.name);
+    return Array.isArray(pt.br) ? pt.br : false === pt.br ? [] : 0 < parts.length ? parts : undefined;
+}
 function leavesBody(pt, needs) {
     const names = Array.isArray(pt.bf) ? pt.bf : (pt.rb?.fields || []).map((part) => part.name);
-    return false === pt.bf || names.some((name) => !needs.some((it) => name === it.name));
+    return null == bodyRequires(pt) &&
+        (false === pt.bf || names.some((name) => !needs.some((it) => name === it.name)));
 }
 // What the endpoint requires, each name that chooses it, and the content of a raw body.
 function actionNeeds(ent, opname, pt) {
     const own = onlyPoint(ent, opname, pt);
-    const named = [...new Set([
-            ...(0, sentArg_1.pointSelect)(pt)?.exist ?? [], ...(0, graphqlPoint_1.graphqlNeeds)(pt).map((v) => v.from).filter((from) => '' !== from)
-        ])];
+    const named = [...new Set([...(0, sentArg_1.pointSelect)(pt)?.exist ?? [], ...bodyRequires(pt) ?? [],
+            ...(0, graphqlPoint_1.graphqlNeeds)(pt).map((v) => v.from).filter((from) => '' !== from)])];
     // A body that is one name of the data is an array.
     const list = /^`reqdata\.(\w+)`$/.exec(String(pt.t?.req))?.[1];
     return [

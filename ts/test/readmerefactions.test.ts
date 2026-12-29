@@ -66,6 +66,15 @@ describe('the actions section of each REFERENCE', () => {
 
   const inEach = (value: any) => Object.fromEntries(targets.map((target) => [target, value]))
 
+  // An entity whose create has these endpoints.
+  const creates = (name: string, ...points: any[]) => `main: kit: entity: ${name}: ${JSON.stringify({
+    alias: { field: {} }, name, fields: {}, op: { create: { name: 'create', points } },
+  })}\n`
+
+  const line = (section: Section) => section.text.replace(/\s+/g, ' ')
+
+  const lead = (section: Section) => /Call (.*?):/.exec(line(section))![1]
+
 
   test('names each action with its operation, its endpoint and what it requires', async () => {
     const rows = Object.entries(await written(actionEntities())).map(([target, sections]) =>
@@ -112,18 +121,14 @@ describe('the actions section of each REFERENCE', () => {
       gq: { optype: 'mutation', field: action + 'Suite', doc: '', vars }, t: { req: '`reqdata`', res: '`body.data`' },
     })
     const id = { name: 'id', from: 'id', gqltype: 'ID!' }
-    const suite = (name: string, ...points: any[]) => `main: kit: entity: ${name}: ${JSON.stringify({
-      alias: { field: {} }, name, fields: {}, op: { create: { name: 'create', points } },
-    })}\n`
-    const source = suite('suite', call('hold', [id, { name: 'input', from: '', gqltype: '[HoldInput!]!' }], ['id'])) +
-      suite('check', call('audit', [{ name: 'input', from: '', gqltype: 'AuditInput!' }]),
+    const source = creates('suite', call('hold', [id, { name: 'input', from: '', gqltype: '[HoldInput!]!' }], ['id'])) +
+      creates('check', call('audit', [{ name: 'input', from: '', gqltype: 'AuditInput!' }]),
         call('close', [id, { name: 'input', from: '', gqltype: 'CloseInput' }], ['id']))
 
     const said = 'are arguments too, and the API definition says which ones are required.'
-    const text = (section: Section) => section.text.replace(/\s+/g, ' ')
     for (const [target, sections] of Object.entries(await written(actionEntities() + source))) {
-      deepStrictEqual(Object.entries(sections).filter(([, section]) => text(section).includes(said))
-        .map(([name, section]) => [name, /The fields of (.*?) are/.exec(text(section))![1], /Call (.*?):/.exec(text(section))![1]]), [
+      deepStrictEqual(Object.entries(sections).filter(([, section]) => line(section).includes(said))
+        .map(([name, section]) => [name, /The fields of (.*?) are/.exec(line(section))![1], lead(section)]), [
         ['Badge', 'a body', '`rename`, and add what its body requires'],
         ['Check', 'an input type', '`close`'],
         ['Scan', 'a body', '`upload`, and add what its body requires'],
@@ -133,6 +138,27 @@ describe('the actions section of each REFERENCE', () => {
         [['hold', 'create', 'holdSuite', 'id, what HoldInput requires']],
         [['audit', 'create', 'auditSuite', 'what AuditInput requires'], ['close', 'create', 'closeSuite', 'id']],
       ], target)
+    }
+  })
+
+
+  test('shows the action that a call can give the most of', async () => {
+    const point = (action: string, more: any) => ({
+      m: 'POST', o: '/' + action, s: [{ lit: action }], g: {}, q: { $action: action },
+      t: { req: '`reqdata`', res: '`body`' }, ...more,
+    })
+    const known = point('fire', { bf: ['clay'], br: false })
+    const untyped = point('bake', { bf: ['clay', 'glaze'], br: ['clay'] })
+    const unsaid = point('char', { bf: ['clay'] })
+    const filed = point('add', { rb: { kind: 'multipart', fields: [{ name: 'file', binary: true, required: true }] } })
+    const source = creates('kiln', filed, unsaid, untyped, known) + creates('loom', filed, unsaid, untyped) +
+      creates('oven', filed, unsaid) + creates('press', filed)
+    for (const [target, { Kiln, Loom, Oven, Press }] of Object.entries(await written(source))) {
+      deepStrictEqual([Kiln, Loom, Oven, Press].map(lead),
+        ['`fire`', '`bake`', '`char`, and add what its body requires', '`add`'], target)
+      deepStrictEqual(Kiln.rows.map((row) => row[3]), ['file', 'clay', 'what the body requires', 'none'], target)
+      deepStrictEqual([Kiln, Loom, Oven, Press].map(({ code }) => /example_\w+/.exec(code!)?.[0]),
+        [undefined, 'example_clay', undefined, 'example_file'], target)
     }
   })
 
@@ -149,14 +175,14 @@ describe('the actions section of each REFERENCE', () => {
 
   test('is named by the README of the target and of the repository', async () => {
     const files = await generated(actionEntities())
-    const line = (file: string) => files[file].replace(/\s+/g, ' ')
+    const flat = (file: string) => files[file].replace(/\s+/g, ' ')
     for (const target of targets) {
       for (const name of Object.keys(ROWS)) {
-        ok(line(target + '/README.md').includes('`' + name + '` ' + SENTENCE), target + ' ' + name)
+        ok(flat(target + '/README.md').includes('`' + name + '` ' + SENTENCE), target + ' ' + name)
       }
-      ok(!line(target + '/README.md').includes('`Console` ' + SENTENCE), target)
+      ok(!flat(target + '/README.md').includes('`Console` ' + SENTENCE), target)
     }
-    ok(line('README.md').includes(SUMMARY), 'README.md')
+    ok(flat('README.md').includes(SUMMARY), 'README.md')
   })
 
 

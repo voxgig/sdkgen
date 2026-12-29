@@ -1,6 +1,7 @@
 import { Content } from 'jostraca'
 import { cmp } from '../helpers/component'
 
+import { canonScalarKey } from '../helpers/canonType'
 import { atTier } from '../helpers/codec'
 import { RAW_BODY } from '../helpers/media'
 import { actionUses, entitySlots } from '../helpers/opShape'
@@ -45,9 +46,11 @@ which ones are required.` : ''}
 `)
   }
 
-  // An action that the table says all of shows best, and one that is a whole file is shown by its slot.
-  const unfiled = uses.filter((use) => null == use.file)
-  const shown = unfiled.find((use) => null == use.body) ?? unfiled[0] ?? uses.find((use) => 'part' === use.file)
+  // Shown is the action that a call can give the most of: a file counts against it most, then
+  // needs left to the definition, then one of an unknown type. A whole file is shown by its slot.
+  const lacks = (use: (typeof uses)[number]) => (null == use.file ? 0 : 4) + (null == use.body ? 0 : 2) +
+    (use.needs.some((it) => 'ANY' === canonScalarKey(it.type)) ? 1 : 0)
+  const shown = uses.filter((use) => 'whole' !== use.file).sort((a, b) => lacks(a) - lacks(b))[0]
   if (null != shown) {
     const args = shown.needs.map((it) =>
       ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }))

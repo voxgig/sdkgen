@@ -2287,6 +2287,24 @@ describe('an action beside a plain route', () => {
     ['whole', 'whole', 'part', undefined, undefined])
   })
 
+  test('needs what its body requires, where the model says it', () => {
+    const use = (more: any, op = 'create') => {
+      const ent = job(op, act('a', { params: [box] }, more))
+      ent.fields = { size: { n: 'size', t: '`$INTEGER`', r: false } }
+      const { needs, body } = actionUses(ent)[0]
+      return [needs.map((it: any) => it.name + ' ' + it.type).join(', '), body]
+    }
+    const path = 'box_id `$STRING`'
+    for (const op of ['create', 'update', 'remove']) {
+      deepStrictEqual(use({ bf: ['note', 'size'], br: ['note'] }, op), [path + ', note `$ANY`', undefined], op)
+      deepStrictEqual(use({ bf: ['note', 'size'], br: false }, op), [path, undefined], op)
+    }
+    deepStrictEqual(use({ bf: ['note', 'size'], br: ['note', 'size'] }), [path + ', size `$INTEGER`, note `$ANY`', undefined])
+    const parts = (...fields: any[]) => ({ rb: { kind: 'form', fields } })
+    deepStrictEqual(use(parts({ name: 'note', required: true }, { name: 'size' })), [path + ', note `$ANY`', undefined])
+    deepStrictEqual(use(parts({ name: 'note' }, { name: 'size' })), [path, ''])
+  })
+
   test('names a body with a field that it does not say it needs', () => {
     const body = (more: any) => actionUses(job('create', act('a', { params: [box] }, more)))[0].body
     const form = (name: string) => ({ rb: { kind: 'form', fields: [{ name }] } })

@@ -598,17 +598,26 @@ function actionUses(ent: any): ActionUse[] {
 }
 
 
+// The names that the endpoint's own body requires, where the model says it.
+function bodyRequires(pt: any): string[] | undefined {
+  const parts: string[] = (pt.rb?.fields || []).filter((part: any) => true === part.required)
+    .map((part: any) => part.name)
+  return Array.isArray(pt.br) ? pt.br : false === pt.br ? [] : 0 < parts.length ? parts : undefined
+}
+
+
 function leavesBody(pt: any, needs: OpShapeItem[]): boolean {
   const names: string[] = Array.isArray(pt.bf) ? pt.bf : (pt.rb?.fields || []).map((part: any) => part.name)
-  return false === pt.bf || names.some((name) => !needs.some((it) => name === it.name))
+  return null == bodyRequires(pt) &&
+    (false === pt.bf || names.some((name) => !needs.some((it) => name === it.name)))
 }
 
 
 // What the endpoint requires, each name that chooses it, and the content of a raw body.
 function actionNeeds(ent: any, opname: string, pt: any): OpShapeItem[] {
   const own = onlyPoint(ent, opname, pt)
-  const named: string[] = [...new Set([
-    ...pointSelect(pt)?.exist ?? [], ...graphqlNeeds(pt).map((v) => v.from).filter((from) => '' !== from)])]
+  const named = [...new Set<string>([...pointSelect(pt)?.exist ?? [], ...bodyRequires(pt) ?? [],
+    ...graphqlNeeds(pt).map((v) => v.from).filter((from) => '' !== from)])]
   // A body that is one name of the data is an array.
   const list = /^`reqdata\.(\w+)`$/.exec(String(pt.t?.req))?.[1]
   return [

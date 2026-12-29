@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReadmeEntityActions = exports.ReadmeRefActions = void 0;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
+const canonType_1 = require("../helpers/canonType");
 const codec_1 = require("../helpers/codec");
 const media_1 = require("../helpers/media");
 const opShape_1 = require("../helpers/opShape");
@@ -39,9 +40,11 @@ which ones are required.` : ''}
         (0, jostraca_1.Content)(`| ${code(use.action)} | ${code(use.op)} | ${code(use.route)} | ${needs.join(', ') || 'none'} |
 `);
     }
-    // An action that the table says all of shows best, and one that is a whole file is shown by its slot.
-    const unfiled = uses.filter((use) => null == use.file);
-    const shown = unfiled.find((use) => null == use.body) ?? unfiled[0] ?? uses.find((use) => 'part' === use.file);
+    // Shown is the action that a call can give the most of: a file counts against it most, then
+    // needs left to the definition, then one of an unknown type. A whole file is shown by its slot.
+    const lacks = (use) => (null == use.file ? 0 : 4) + (null == use.body ? 0 : 2) +
+        (use.needs.some((it) => 'ANY' === (0, canonType_1.canonScalarKey)(it.type)) ? 1 : 0);
+    const shown = uses.filter((use) => 'whole' !== use.file).sort((a, b) => lacks(a) - lacks(b))[0];
     if (null != shown) {
         const args = shown.needs.map((it) => ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }));
         (0, jostraca_1.Content)(`
