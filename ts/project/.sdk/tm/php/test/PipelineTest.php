@@ -1250,6 +1250,8 @@ class PipelineTest extends TestCase
         $around->self = $around;
         $file = ProjectNameBinary::bytes('hi');
         $deep = array_reduce(range(1, 2000), fn (mixed $held): \stdClass => (object)['v' => $held]);
+        // Where Xdebug is loaded, it stops a program at 512 calls inside each other.
+        ini_set('xdebug.max_nesting_level', '100000');
         foreach ([
             [['items' => [['v' => self::hidden()]]], 'of "items.0.v" has no JSON form (class@anonymous)'],
             [['path' => new \SplFileInfo('/a')], 'of "path" has no JSON form (SplFileInfo)'],
@@ -1264,6 +1266,7 @@ class PipelineTest extends TestCase
         ] as [$body, $said]) {
             $this->assertUnsendable($said, self::passedBody($body));
         }
+        ini_restore('xdebug.max_nesting_level');
     }
 
     // The first of forty maps that each hold them all. Read once for each way to

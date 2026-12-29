@@ -175,10 +175,10 @@ class ProjectNameSDK implements \JsonSerializable
 
     public function prepare(array $fetchargs = []): mixed
     {
-        return $this->prepared(ProjectNamePlain::directArgs($fetchargs));
+        return $this->_prepared(ProjectNamePlain::directArgs($fetchargs));
     }
 
-    private function prepared(array|\InvalidArgumentException $fetchargs): mixed
+    private function _prepared(array|\InvalidArgumentException $fetchargs): mixed
     {
         $utility = $this->_utility;
         $refused = is_array($fetchargs) ? null : $fetchargs->getMessage();
@@ -298,7 +298,7 @@ class ProjectNameSDK implements \JsonSerializable
                 $ctrl = ProjectNameHelpers::to_map($args["ctrl"] ?? null) ?? [];
                 $fetchdef = $this->prepare(["ctrl" => ["throw" => true] + $ctrl] + $args);
             } else {
-                $fetchdef = $this->prepared($args);
+                $fetchdef = $this->_prepared($args);
             }
         } catch (\Throwable $err) {
             return ["ok" => false, "err" => $err];
