@@ -1662,6 +1662,24 @@ emitted broken source reached the fleet unchallenged.
   rows calls leave against an unscoped control, and the lane `elixir:
   operations leave only what their results and the client hold` requires
   its lines.
+- **A C source releases nothing by hand: the scope of its call does.** Each
+  public function opens a scope (`core/scope.h`), in which every value, error,
+  struct and text that a source is handed is recorded, and released once when
+  the call ends. So a source of the SDK includes `scope.h`, never `sdk.h`, and
+  `voxgig_release` does not compile there. What outlives the call takes a
+  reference where it is stored: `v_hold` for a field, with `v_slot` once where
+  its struct is made, and `scope_rest` for all that a client or an entity
+  makes. A function value over a struct of the call is a `v_closure`. A call
+  through a function pointer that a program can set stands in a window
+  (`window_open`), which takes over an answer made for the call and shares one
+  that the program keeps; the function may leave by `longjmp`, or switch to a
+  coroutine that calls the SDK. A new function that answers a value or an
+  error has its name in `core/scope_names.h` and its public form in
+  `core/scope.c`. What a callback is handed is freed with the call, so a
+  generated test whose callback stores a value retains it.
+  `test/cscope.test.ts` holds the names, and the lanes `c: a call frees what it
+  makes, with ...` run programs that free all they hold, under
+  AddressSanitizer.
 
 ---
 
