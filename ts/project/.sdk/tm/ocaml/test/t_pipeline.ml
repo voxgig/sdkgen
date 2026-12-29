@@ -236,7 +236,7 @@ let () =
       ctx.c_spec <- Some (full_spec ()); ctx.c_result <- None;
       (match cl.cl_utility.u_make_result ctx with (_, Some e) -> check_str "no_res" e.err_code "result_no_result" | _ -> failwith "e2"));
 
-  test "make_result.list_wraps_resdata" (fun () ->
+  test "make_result.leaves_the_entities_of_a_list_to_the_operation" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "list" in
       let made = ref [] in
@@ -244,7 +244,7 @@ let () =
       ctx.c_spec <- Some (full_spec ());
       ctx.c_result <- Some (new_result (jo [("resdata", ja [jo [("a", Num 1.)]; jo [("a", Num 2.)]])]));
       (match cl.cl_utility.u_make_result ctx with (Some r, None) -> check_int "len" (size r.rt_resdata) 2 | _ -> failwith "unexpected");
-      check_int "made" (List.length !made) 2);
+      check_int "made" (List.length !made) 0);
 
   test "make_request.guards_spec" (fun () ->
       let cl = client () in

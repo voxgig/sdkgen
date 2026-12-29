@@ -35,7 +35,7 @@ static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, 
   return utility->makeContext(cs, client->getRootCtx());
 }
 
-// PlEntity is a minimal fake entity for the list-wrap test. C++ Value cannot
+// PlEntity is a minimal fake entity for the test of a list. C++ Value cannot
 // hold entity instances, so data() calls are counted via a shared counter.
 struct PlEntity : public Entity {
   std::string nm;
@@ -182,7 +182,7 @@ static void makeResult_guardsMissingSpecResult() {
             "expected result_no_result");
 }
 
-static void makeResult_listOpWrapsResdataIntoEntities() {
+static void makeResult_leavesTheEntitiesOfAListToTheOperation() {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
 
@@ -197,8 +197,8 @@ static void makeResult_listOpWrapsResdataIntoEntities() {
 
   ResultPtr result = utility->makeResult(ctx);
   ASSERT_TRUE(result->resdata.is_list(), "expected list resdata");
-  ASSERT_EQ((int)result->resdata.as_list()->size(), 2, "expected 2 wrapped entities");
-  ASSERT_EQ(*counter, 2, "expected 2 data() calls");
+  ASSERT_EQ((int)result->resdata.as_list()->size(), 2, "expected the 2 records");
+  ASSERT_EQ(*counter, 0, "expected no data() call");
 }
 
 static void makeResult_emptyListYieldsEmptyResdata() {
@@ -1324,7 +1324,7 @@ int main() {
   T_RUN(resultBody_readsAFilePointsJsonErrorPastAByteOrderMark);
   T_RUN(makeResponse_recordsToCtrlExplain);
   T_RUN(makeResult_guardsMissingSpecResult);
-  T_RUN(makeResult_listOpWrapsResdataIntoEntities);
+  T_RUN(makeResult_leavesTheEntitiesOfAListToTheOperation);
   T_RUN(makeResult_emptyListYieldsEmptyResdata);
   T_RUN(makeRequest_guardsMissingSpec);
   T_RUN(makeRequest_transportErrorCarriedOnResponse);

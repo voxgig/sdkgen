@@ -223,7 +223,7 @@ static void test_make_result_guards_missing_spec_result(void) {
   CHECK_STR_EQ(err ? err->code : "", "result_no_result", "make_result: no result");
 }
 
-static void test_make_result_list_op_wraps_resdata_into_entities(void) {
+static void test_make_result_leaves_the_entities_of_a_list_to_the_operation(void) {
   pl_client(v_undef());
   voxgig_value* made = v_list();
   Context* ctx = pl_ctx(NULL);
@@ -234,8 +234,8 @@ static void test_make_result_list_op_wraps_resdata_into_entities(void) {
                                 clist(2, cmap(1, "a", v_num(1)), cmap(1, "a", v_num(2)))));
   PNError* err = NULL;
   SdkResult* result = make_result_util(ctx, &err);
-  CHECK_INT_EQ(voxgig_size(result->resdata), 2, "make_result list: 2 wrapped entries");
-  CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(made)), 2, "make_result list: 2 data() calls");
+  CHECK_INT_EQ(voxgig_size(result->resdata), 2, "make_result list: 2 records");
+  CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(made)), 0, "make_result list: no data() call");
 }
 
 static void test_make_result_empty_list_yields_empty_resdata(void) {
@@ -1589,7 +1589,7 @@ int main(void) {
   RUN(test_make_response_2xx_parses_body_and_marks_ok);
   RUN(test_make_response_records_to_ctrl_explain);
   RUN(test_make_result_guards_missing_spec_result);
-  RUN(test_make_result_list_op_wraps_resdata_into_entities);
+  RUN(test_make_result_leaves_the_entities_of_a_list_to_the_operation);
   RUN(test_make_result_empty_list_yields_empty_resdata);
   RUN(test_make_request_guards_missing_spec);
   RUN(test_make_request_transport_error_carried_on_response);

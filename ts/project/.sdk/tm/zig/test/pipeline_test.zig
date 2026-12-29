@@ -36,7 +36,7 @@ fn reqSpec() *sdk.Spec {
     }));
 }
 
-// A minimal fake entity for the list-wrap test: data() records each call and
+// A minimal fake entity for the test of a list: data() records each call and
 // echoes the argument back.
 const FakeEntity = struct {
     made: *i64,
@@ -274,7 +274,7 @@ test "pipeline make_result: guards missing spec/result" {
     try testing.expect(std.mem.eql(u8, ctx.pending_err.?.code, "result_no_result"));
 }
 
-test "pipeline make_result: list op wraps resdata into entities" {
+test "pipeline make_result: leaves the entities of a list to the operation" {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     var made: i64 = 0;
@@ -290,7 +290,7 @@ test "pipeline make_result: list op wraps resdata into entities" {
 
     _ = utility.make_result(ctx) catch {};
     try testing.expect(h.sizeOf(ctx.result.?.resdata) == 2);
-    try testing.expect(made == 2);
+    try testing.expect(made == 0);
 }
 
 test "pipeline make_result: empty list yields empty resdata" {

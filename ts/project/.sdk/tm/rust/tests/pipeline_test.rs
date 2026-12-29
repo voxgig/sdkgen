@@ -221,7 +221,7 @@ fn pipeline_make_result_guards_missing_spec_result() {
 }
 
 #[test]
-fn pipeline_make_result_list_op_wraps_resdata_into_entities() {
+fn pipeline_make_result_leaves_the_entities_of_a_list_to_the_operation() {
     let (client, utility) = pl_client(Value::Noval);
     let made: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -249,8 +249,8 @@ fn pipeline_make_result_list_op_wraps_resdata_into_entities() {
 
     let result = utility.make_result(&ctx).expect("no error");
     let resdata = result.borrow().resdata.clone();
-    assert_eq!(vs::size(&resdata), 2, "expected 2 wrapped entries");
-    assert_eq!(made.borrow().len(), 2, "expected 2 data() calls");
+    assert_eq!(vs::size(&resdata), 2, "expected the 2 records");
+    assert_eq!(made.borrow().len(), 0, "expected no data() call");
 }
 
 #[test]

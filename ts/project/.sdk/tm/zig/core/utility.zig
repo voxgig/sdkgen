@@ -1575,7 +1575,6 @@ pub fn make_result_util(ctx: *Context) E!*SdkResult {
     }
 
     const op = ctx.op;
-    const entity = ctx.entity;
     const spec = ctx.spec orelse return ctx.fail("result_no_spec", "Expected context spec property to be defined.");
     const result = ctx.result orelse return ctx.fail("result_no_result", "Expected context result property to be defined.");
 
@@ -1583,23 +1582,9 @@ pub fn make_result_util(ctx: *Context) E!*SdkResult {
 
     _ = transform_response_util(ctx);
 
-    if (std.mem.eql(u8, op.name, "list")) {
-        const resdata = result.resdata;
-        result.resdata = h.olist();
-
-        if (resdata == .array and entity != null) {
-            const ent = entity.?;
-            if (resdata.array.data.items.len != 0) {
-                const entities = h.olist();
-                for (resdata.array.data.items) |entry| {
-                    const e = ent.makeEnt();
-                    const out = e.data(entry);
-                    entities.array.append(out) catch {};
-                }
-                result.resdata = entities;
-            }
-        }
-    }
+    // Value has no slot for an entity, so the operation makes one of each
+    // record that a list holds.
+    if (std.mem.eql(u8, op.name, "list") and result.resdata != .array) result.resdata = h.olist();
 
     const c = ctx.ctrl;
     if (c.has_explain()) h.setp(c.explain, "result", result.to_value());

@@ -7453,6 +7453,12 @@ JavaScript before:
   answers shares it between the entities those answers become. Let it give each
   answer a value of its own.
 
+In C, C++, Rust, Zig, and OCaml, a `list` made the entity of each record twice,
+and dropped one of the two. It now makes one. A hook of your own at
+`PostConstructEntity`, `SetData`, or `GetData` therefore runs once for each
+record of a `list`, where it ran twice. In C and Rust, a `list` of 100,000
+records takes about half the time.
+
 ### Expect the deadline of `timeout` to hold in Lua
 
 In a `lua` SDK the feature counted time in whole seconds, and it looked at the
