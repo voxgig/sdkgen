@@ -25522,6 +25522,35 @@ main: kit: config: headers: { "X-Api-Version": "v1" }
     }`)
 
 
+// A point at an item's route, or by its action at one below it, that requires
+// `header`, with a file's bytes as its request (`rb`) or its response (`rs`).
+const shapePoint = (name: string, method: string, action: string, header: string, bytes = '') => `
+        {
+          g: { params: [ ${shapeId('a01')} ]${header && `, header: [ ${shapeArg('header', header, true)} ]`} }
+          m: "${method}", o: "/${name}/{id}${action && '/' + action}"
+          s: [{ lit: "${name}" }, { var: "id" }${action && `, { lit: "${action}" }`}]
+          q: { ${action && `"$action": "${action}", `}exist: [${header && `"${header}", `}"id"] }
+          ${bytes && `${bytes}: { kind: "raw", media: "image/png", binary: true }`}
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }`
+
+const shapePoints = (op: string, ...points: string[]) => `
+    ${op}: { name: "${op}", points: [${points.join('')}
+    ] }`
+
+// Slots that require a header their transfer sends. A call reaches those of
+// `annex` only by giving it, as each stands beside a plain endpoint, and those
+// of `seal` without it, as no other endpoint there lacks an action.
+const SHAPE_ANNEX = shapeEntity('annex',
+  shapePoints('load', shapePoint('annex', 'GET', '', ''), shapePoint('annex', 'GET', 'scan', 'Range', 'rs')) +
+  shapePoints('update', shapePoint('annex', 'PATCH', '', ''),
+    shapePoint('annex', 'PUT', 'scan', 'If-Match', 'rb'))) +
+  shapeEntity('seal',
+    shapePoints('load', shapePoint('seal', 'GET', '', 'If-Range', 'rs'), shapePoint('seal', 'GET', 'meta', '')) +
+    shapePoints('update', shapePoint('seal', 'PUT', '', 'Content-Length', 'rb'),
+      shapePoint('seal', 'PUT', 'meta', '')))
+
+
 // The entity is its bytes, at a route with no path parameter: read, and
 // written beside the read.
 const SHAPE_BADGE = shapeEntity('badge', `
@@ -25702,7 +25731,7 @@ const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC].jo
 
 const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
 
-const CLEAN_MIXED = '\n' + [SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SESSION_MODEL].join('\n') +
+const CLEAN_MIXED = '\n' + [SHAPE_ANNEX, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SESSION_MODEL].join('\n') +
   '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
 
 

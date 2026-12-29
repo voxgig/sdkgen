@@ -335,7 +335,8 @@ ${candidates(entity)}
           CANDIDATES)))
 
 ;; The first operation with a point that sends a raw body the model marks
-;; binary, with every path parameter of that point filled in.
+;; binary, with all that a call on that point needs filled in: each path
+;; parameter, and each field its selector requires.
 (defn- binary-op []
   (let [plain (construct (t/credential (:credential CANARY)))
         config (core/oget (core/client-root-ctx plain) :config)]
@@ -348,11 +349,13 @@ ${candidates(entity)}
                         (when (and (vs/ismap body) (= "raw" (vs/getprop body "kind"))
                                    (true? (vs/getprop body "binary")))
                           (let [params (vs/getprop (vs/getprop point "args") "params")
+                                exist (vs/getprop (vs/getprop point "select") "exist")
                                 action (vs/getprop (vs/getprop point "select") "$action")
                                 match (into {} (keep (fn [p]
-                                                       (let [n (vs/getprop p "name")]
+                                                       (let [n (if (string? p) p (vs/getprop p "name"))]
                                                          (when (string? n) [n "p1"])))
-                                                     (when (vs/islist params) (vec params))))]
+                                                     (mapcat (fn [l] (when (vs/islist l) (vec l)))
+                                                             [params exist])))]
                             (assoc c
                                    :match (cond-> match (some? action) (assoc "$action" action))
                                    :media (vs/getprop body "media"))))))

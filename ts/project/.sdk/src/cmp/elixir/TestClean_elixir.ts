@@ -453,7 +453,7 @@ ${candidates(Name, entity, model)}
   end
 
   # The first operation with a point that sends a raw body the model marks
-  # binary, with every path parameter of that point filled in.
+  # binary, with all that a call on that point needs filled in.
   defp binary_op do
     config = S.getprop(${Name}.get_root_ctx(construct(credential(S.jm([])))), "config")
 
@@ -469,8 +469,7 @@ ${candidates(Name, entity, model)}
         body = S.getprop(point, "body")
 
         if S.getprop(body, "kind") == "raw" and S.getprop(body, "binary") == true do
-          params = H.entries(S.getprop(S.getprop(point, "args"), "params"))
-          match = Map.new(for {_j, p} <- params, is_binary(S.getprop(p, "name")), do: {S.getprop(p, "name"), "p1"})
+          match = Map.new(point_args(point))
           action = S.getprop(S.getprop(point, "select"), "$action")
           match = if action != nil, do: Map.put(match, "$action", action), else: match
           {{name, acc, op, match}, S.getprop(body, "media")}
