@@ -152,16 +152,18 @@ module ProjectNameUtilities
     ProjectNameStruct.getpath(point, "body.kind") == "json"
   end
 
-  # Bytes, a stream or a body in pieces go as given, and so does text on a
-  # point that declares no JSON body. Anything else is JSON; an ArgumentError
-  # says what cannot be.
+  # Bytes, a stream or a body in pieces go as given. So do text and a body of a
+  # type JSON has no form for, on a point that declares no JSON body: the
+  # transport decides. Anything else is JSON; an ArgumentError says what cannot
+  # be.
   # @param point [Hash, nil]
   # @param body [Object]
   # @return [Object]
   def self.request_body(point, body)
     return json_body(body) if source?(body)
     return body if bytes?(body) || stream?(body) || pieces?(body)
-    body.is_a?(String) && !json_request?(point) ? body : json_body(body)
+    return body if !json_request?(point) && (body.is_a?(String) || unknown_body?(body))
+    json_body(body)
   end
 
   # @param headers [Hash]

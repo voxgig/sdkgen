@@ -591,7 +591,7 @@ class FeatureTest < Minitest::Test
     once = [1, 0, 0]
     thrice = [3, 2, 3]
     { "fetch_getonly_block" => once, "fetch_tls" => once, "hmac_secret" => once, "request_aborted" => once,
-      "timeout" => thrice, "netsim_conn" => thrice, nil => thrice }.each do |code, want|
+      "request_body_encode" => once, "timeout" => thrice, "netsim_conn" => thrice, nil => thrice }.each do |code, want|
       clock = H::Clock.new
       server, calls = H.recording_server { |_n, _fd|
         [nil, code.nil? ? RuntimeError.new("no answer") : ProjectNameError.new("no answer", code: code)]

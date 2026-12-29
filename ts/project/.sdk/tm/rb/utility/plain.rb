@@ -328,12 +328,14 @@ module ProjectNameUtilities
     !size.is_a?(Integer) || 0 == size || !val.respond_to?(:first) || val.first.is_a?(String)
   end
 
-  # The body as the SDK's own transport sends it: one in pieces whole, its text
-  # or bytes joined, else the list of its items.
+  # A body as the SDK's own transport sends it: one in pieces whole, its text or
+  # bytes joined, and any other as JSON. An ArgumentError says what it cannot
+  # send.
   # @param body [Object]
   # @return [Object]
-  def self.join_pieces(body)
-    return body if body.is_a?(String) || stream?(body) || !body.respond_to?(:each)
+  def self.sent_body(body)
+    return body if body.nil? || body.is_a?(String) || stream?(body)
+    return json_body(body) unless pieces?(body)
     items = []
     body.each { |item| items << item }
     items.all?(String) ? items.map { |item| to_bytes(item) }.join : json_body(items)
@@ -388,6 +390,15 @@ module ProjectNameUtilities
   def self.json_body(body)
     val = plain(body, true)
     refusal(val, []) || ProjectNameStruct.jsonify(val, { "indent" => 0 })
+  end
+
+  # Whether JSON has no form for a whole body, whatever it holds.
+  # @param body [Object]
+  # @return [Boolean]
+  def self.unknown_body?(body)
+    return false if body.is_a?(Hash) || body.is_a?(Array)
+    place, = formless(plain(body, true), {}.compare_by_identity)
+    !place.nil? && place.empty?
   end
 
   # A form's fields: a value with a text of its own as that text, and a map as

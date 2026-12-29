@@ -809,8 +809,25 @@ class PipelineTest < Minitest::Test
       [around, 'of "self" has no JSON form (a circular reference)'],
       [{ "list" => [file] }, 'of "list.0" has no JSON form (BinarySource)'],
       [{ "file" => StringIO.new("hi") }, 'of "file" has no JSON form (StringIO)'],
-      [file, "has no JSON form (BinarySource)"], [Object.new, "has no JSON form (Object)"],
+      [file, "has no JSON form (BinarySource)"],
     ].each { |body, said| assert_unsendable(said, passed_body(body)) }
+  end
+
+  def test_passed_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transport_refuses_it
+    [Object.new, -> {}, 1r / 2].each do |body|
+      assert_same body, passed_record({ "$body": body }, "raw")
+      args = { path: "x", method: "PUT", body: body }
+      given = nil
+      fetch = ->(_url, fetchdef) { [resp_map, (given = fetchdef["body"]) && nil] }
+      client = ProjectNameSDK.new(asked_options({ "system" => { "fetch" => fetch } }))
+      assert_same body, client.prepare(args)["body"]
+      client.direct(args)
+      assert_same body, given
+      err = ProjectNameSDK.new(asked_options({ "base" => "http://127.0.0.1:1" })).direct(args)["err"]
+      assert_unsendable "has no JSON form (#{body.class})", [err.code, err.message]
+    end
+    refused = ProjectNameUtilities.request_body({ "body" => { "kind" => "json" } }, Object.new)
+    assert_equal "request body: the value has no JSON form (Object)", refused.message
   end
 
   # With a list of what it saw, searched for each part, this takes many seconds.

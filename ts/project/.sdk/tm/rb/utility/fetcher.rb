@@ -638,7 +638,7 @@ module ProjectNameUtilities
   # `text_bound` gives the most bytes to read of an answer that is text.
   DefaultHttpFetch = ->(fullurl, fetchdef, trust = nil, limits = nil, text_bound = nil) {
     method_str = (fetchdef["method"] || "GET").to_s.upcase
-    body_str = ProjectNameUtilities.join_pieces(fetchdef["body"])
+    body_str = ProjectNameUtilities.sent_body(fetchdef["body"])
     if body_str.is_a?(ArgumentError)
       return nil, ProjectNameError.new(body_str.message, code: "request_body_encode")
     end
