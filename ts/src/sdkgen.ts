@@ -58,6 +58,7 @@ import { ReadmeRefEvents } from './cmp/ReadmeRefEvents'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefFieldUse } from './cmp/ReadmeRefFieldUse'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
+import { ReadmeRefValues } from './cmp/ReadmeRefValues'
 import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
 import type { OptionDoc } from './cmp/ReadmeRefOptions'
 import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
@@ -1225,6 +1226,7 @@ export {
   ReadmeRefFeatures,
   ReadmeRefFieldUse,
   ReadmeRefServers,
+  ReadmeRefValues,
   ReadmeRefOptions,
   ReadmeRefFiles,
   ReadmeEntityFiles,
