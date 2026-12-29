@@ -14,7 +14,7 @@
 #   omitted.
 
 import base64
-from collections import deque
+from collections import UserString, deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -33,7 +33,7 @@ import re
 import socket
 import threading
 from time import monotonic
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import UUID
 import zlib
@@ -720,6 +720,56 @@ class _Own:
         return "own"
 
 
+class _Model:
+    """As a model of pydantic, whose text is for a person to read."""
+
+    def __str__(self):
+        return "at=DAY"
+
+    def model_dump(self, mode):
+        return {"at": DAY, "mode": mode}
+
+
+class _Fields:
+    """As a class of attrs, with a field that holds nothing yet."""
+
+    __attrs_attrs__ = (SimpleNamespace(name="at"), SimpleNamespace(name="unset"))
+
+    def __init__(self):
+        self.at = DAY
+
+
+class _Array:
+    """As an array of numpy, or a boolean of it, which has no dimension."""
+
+    def __init__(self, items, ndim=1, dtype="object"):
+        self.items, self.ndim, self.dtype = items, ndim, dtype
+
+    def __str__(self):
+        return "[ ... ]"
+
+    def __len__(self):
+        return len(self.items)
+
+    def __iter__(self):
+        return iter(self.items)
+
+
+class _Never:
+    """As the date that pandas has for none."""
+
+    def __eq__(self, other):
+        return False
+
+    def isoformat(self):
+        return "NaT"
+
+
+class _Written:
+    def to_json(self):
+        return {"written": DAY}
+
+
 # Whether this SDK's model settles one of the options that hold names.
 _SETTLED = any((OPTION.get(id) or {}).get("active") is not True for id in ("headers", "params"))
 
@@ -741,6 +791,16 @@ class TestWhatACallPasses:
             (_Home("s", [date(2026, 1, 2)]), {"street": "s", "since": ["2026-01-02"]}),
         ):
             assert repr(plain({"deep": [given, None]})) == repr({"deep": [want, None]})
+
+    def test_a_value_of_a_library_is_read_by_the_methods_its_type_has(self):
+        for given, want, text in (
+            (_Model(), {"at": DAY_TEXT, "mode": "json"}, "at," + DAY_TEXT + ",mode,json"),
+            (_Fields(), {"at": DAY_TEXT}, "at," + DAY_TEXT), (_Array([1, DAY]), [1, DAY_TEXT], "1," + DAY_TEXT),
+            (_Array([0], 0, "bool"), True, "true"), (_Never(), None, ""), (UserString("a"), "a", "a"),
+            (_Written(), {"written": DAY_TEXT}, "written," + DAY_TEXT),
+        ):
+            assert json.dumps(plain({"deep": [given]})) == json.dumps({"deep": [want]})
+            assert header_text("x", given) == text
 
     def test_a_value_that_needs_no_change_bytes_and_a_stream_stay_the_same_object(self):
         stream, path = io.BytesIO(b"a"), PurePosixPath("/a")
