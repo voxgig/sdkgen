@@ -139,18 +139,6 @@ static void cache_secret(uint8_t out[16]) {
   for (size_t i = got; i < 16; i++) out[i] = (uint8_t)((rand() ^ (int)(mix >> (i % 8 * 8))) & 0xff);
 }
 
-static char* header_text(voxgig_value* v) {
-  char b[64];
-  if (voxgig_is_string(v)) return strdup(voxgig_as_string(v));
-  if (voxgig_is_int(v)) {
-    snprintf(b, sizeof(b), "%lld", (long long)voxgig_as_int(v));
-    return strdup(b);
-  }
-  if (voxgig_is_double(v)) return voxgig_stringify(v, -1);
-  if (voxgig_is_bool(v)) return strdup(voxgig_as_bool(v) ? "true" : "false");
-  return NULL;
-}
-
 typedef struct {
   char* name;
   char* value;
@@ -171,12 +159,12 @@ static char* digest(const uint8_t secret[16], Context* ctx, voxgig_value* header
     voxgig_map* hm = voxgig_as_map(headers);
     pairs = (HeaderPair*)calloc(hm->len + 1, sizeof(HeaderPair));
     for (size_t i = 0; i < hm->len; i++) {
-      if (fis_percall(ctx, hm->entries[i].key)) continue;
-      char* value = header_text(hm->entries[i].value);
-      if (!value) continue;
-      pairs[n].name = str_lower(hm->entries[i].key);
-      pairs[n].value = value;
-      total += strlen(pairs[n].name) + strlen(value) + 2;
+      const char* name = hm->entries[i].key;
+      voxgig_value* val = hm->entries[i].value;
+      if (v_is_noval(val) || v_is_null(val) || fis_percall(ctx, name)) continue;
+      pairs[n].name = str_lower(name);
+      pairs[n].value = header_text(name, val);
+      total += strlen(pairs[n].name) + strlen(pairs[n].value) + 2;
       n++;
     }
     qsort(pairs, n, sizeof(HeaderPair), pair_cmp);
@@ -262,8 +250,8 @@ static int64_t lifetime(voxgig_value* headers, int64_t ttl) {
     for (size_t i = 0; i < hm->len; i++) {
       if (ascii_casecmp(hm->entries[i].key, "cache-control") == 0) {
         free(control);
-        char* raw = header_text(hm->entries[i].value);
-        control = raw ? str_lower(raw) : NULL;
+        char* raw = header_text(hm->entries[i].key, hm->entries[i].value);
+        control = str_lower(raw);
         free(raw);
       }
     }

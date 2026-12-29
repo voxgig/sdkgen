@@ -496,7 +496,8 @@ static void test_retry_retries_transport_error_then_returns_it(void) {
 static void test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(void) {
   if (!fh_present("retry")) return;
   struct { char* code; int sent, records, ms; } cases[] = {
-    {"fetch_getonly_block", 1, 0, 0}, {"fetch_tls", 1, 0, 0}, {"hmac_secret", 1, 0, 0}, {"request_aborted", 1, 0, 0},
+    {"fetch_getonly_block", 1, 0, 0}, {"fetch_no_transport", 1, 0, 0}, {"fetch_tls", 1, 0, 0},
+    {"hmac_secret", 1, 0, 0}, {"request_aborted", 1, 0, 0},
     {"timeout", 3, 2, 3}, {"netsim_conn", 3, 2, 3}, {"custom", 3, 2, 3},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -514,6 +515,12 @@ static void test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(vo
   }
 }
 
+#if defined(_WIN32)
+#define UNSENT "fetch_no_transport"
+#else
+#define UNSENT "fetch_tls"
+#endif
+
 static void test_retry_a_fingerprint_that_is_none_is_refused_once(void) {
   if (!fh_present("retry")) return;
   FhClock clock = fh_clock_new();
@@ -525,7 +532,7 @@ static void test_retry_a_fingerprint_that_is_none_is_refused_once(void) {
   if (NULL == sdk) return;
   utility_fetch(sdk_get_utility(sdk), sdk_get_root_ctx(sdk), "https://127.0.0.1:1/w",
     cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
-  CHECK_STR_EQ(NULL == err ? NULL : err->code, "fetch_tls", "a fingerprint that is none");
+  CHECK_STR_EQ(NULL == err ? NULL : err->code, UNSENT, "a fingerprint that is none");
   CHECK_INT_EQ(fh_t(&clock), 0, "a fingerprint that is none: ms waited");
 }
 
@@ -1240,6 +1247,11 @@ static void test_cache_keys_on_request_headers(void) {
   CHECK_INT_EQ(rec_count(calls), 2, "cache tenant header: 2 calls");
   fh_op(&h, op_load_headers("/w/1", cmap(1, "x-tenant", v_str("tenant-b"))));
   CHECK_INT_EQ(rec_count(calls), 2, "cache same headers: still 2 calls");
+  for (int i = 0; i < 3; i++) {
+    voxgig_value* tenants = clist(2, v_str("a"), v_str(0 == i ? "b" : "c"));
+    fh_op(&h, op_load_headers("/w/1", cmap(1, "x-tenant", tenants)));
+  }
+  CHECK_INT_EQ(rec_count(calls), 4, "cache a list of tenants: one call for each list");
 }
 
 static void test_cache_leaves_out_a_header_written_anew_for_each_call(void) {

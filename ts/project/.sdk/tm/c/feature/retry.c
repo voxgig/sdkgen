@@ -32,8 +32,9 @@ typedef struct {
 // The SDK's own refusals: another attempt would be refused the same way.
 static const char* REFUSED[] = {
   "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
-  "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_client", "fetch_test_block",
-  "fetch_tls", "hmac_body", "hmac_credential", "hmac_digest", "hmac_secret", "request_aborted",
+  "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_client",
+  "fetch_no_transport", "fetch_test_block", "fetch_tls", "hmac_body", "hmac_credential",
+  "hmac_digest", "hmac_secret", "request_aborted",
 };
 
 static bool retryable(voxgig_value* options, voxgig_value* out, PNError* e) {
@@ -84,8 +85,8 @@ static bool retry_after_ms(const char* value, int64_t now, int64_t* out) {
     *out = INT64_MAX / 2;
     return true;
   }
-  static const char* MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
-  static const char* DAYS = " Mon Tue Wed Thu Fri Sat Sun ";
+  static const char* const MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  static const char* const DAYS = " Mon Tue Wed Thu Fri Sat Sun ";
   char wd[6] = {' ', value[0], len > 1 ? value[1] : 0, len > 2 ? value[2] : 0, ' ', 0};
   if (len != 29 || strncmp(value + 3, ", ", 2) != 0 || value[7] != ' ' || value[11] != ' ' ||
       value[16] != ' ' || value[19] != ':' || value[22] != ':' ||

@@ -759,7 +759,7 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   out->cap = memory ? max : length < 0
     ? transfer_numeric_option(getp(f->options, "maxBytes"), 1073741824, 0) : -1;
   // Where a caller sets the cap, kept for the process like the option table.
-  static char* max_bytes = NULL;
+  static char* _Atomic max_bytes = NULL;
   if (NULL == max_bytes) max_bytes = feature_path("binary", "maxBytes");
   out->cap_name = memory ? option_path("limit.buffer") : max_bytes;
   if (digest && NULL != f->digest) {

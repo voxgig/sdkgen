@@ -722,6 +722,7 @@ V_GIVE_ERR(http_fetch, (Context* ctx, const char* url, voxgig_value* fetchdef, P
 V_GIVE_ERR(utility_fetch, (Utility* u, Context* ctx, const char* url, voxgig_value* fetchdef,
                            PNError** err), (u, ctx, url, fetchdef, &failed))
 V_GIVE_ERR(done_util, (Context* ctx, PNError** err), (ctx, &failed))
+V_GIVE_ERR(direct_args, (Context* ctx, voxgig_value* passed, PNError** err), (ctx, passed, &failed))
 V_GIVE_ERR(make_fetch_def_util, (Context* ctx, PNError** err), (ctx, &failed))
 V_GIVE_ERR(make_options_util, (Context* ctx, PNError** err), (ctx, &failed))
 V_GIVE_ERR(prepare_body_util, (Context* ctx, PNError** err), (ctx, &failed))

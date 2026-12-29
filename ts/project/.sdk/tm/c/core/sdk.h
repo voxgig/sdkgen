@@ -781,7 +781,7 @@ PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* 
 
 // The SDK's own HTTP/1.1 client (utility/http.c), which fetcher_util calls
 // when no system.fetch is supplied: a transport-shaped response map, or
-// NULL with a fetch_transport error.
+// NULL with a coded error.
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err);
 
 // ===========================================================================
@@ -1235,6 +1235,7 @@ voxgig_value* param_util(Context* ctx, const ParamDef* paramdef);
 voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key);
 const char* param_alias(voxgig_value* point, const char* key); // NULL when none
 voxgig_value* param_default(Context* ctx, const char* name, const char* orig); // orig may be NULL
+voxgig_value* direct_args(Context* ctx, voxgig_value* passed, PNError** err);
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params);
 voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val, held]
 bool through_handle(Context* ctx); // whether an entity's binary handle makes the call
@@ -1243,6 +1244,10 @@ Spec* prepare_auth_util(Context* ctx, PNError** err);
 voxgig_value* prepare_body_util(Context* ctx, PNError** err);
 char* header_lower(const char* name); // malloc'd
 void drop_header(voxgig_value* headers, const char* name);
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+voxgig_strvec simple_items(voxgig_value* val);
+char* header_text(const char* name, voxgig_value* val); // malloc'd
 voxgig_value* map_copied(voxgig_value* val);
 voxgig_value* direct_ctrl(voxgig_value* fetchargs);
 // Names, each after the place it is sent in, as header:x-key; the caller
@@ -1273,7 +1278,7 @@ voxgig_value* media_raw_body(voxgig_value* reqdata);
 // A server's event stream: text, and no record. A 204 or a 304 has no body.
 bool media_is_event_stream(int64_t status, voxgig_value* headers);
 voxgig_value* prepare_headers_util(Context* ctx);
-const char* prepare_method_util(Context* ctx); // until this thread's next call
+const char* prepare_method_util(Context* ctx); // lives as long as the call
 voxgig_value* prepare_params_util(Context* ctx);
 char* prepare_path_util(Context* ctx); // malloc'd
 voxgig_value* prepare_query_util(Context* ctx);
