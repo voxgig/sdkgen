@@ -5,6 +5,7 @@ local media = require("utility.media")
 local binary = require("utility.binary")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 -- A list, load or remove routed to a method with a body sends the match
 -- fields that body declares, never a path parameter, and never a header,
@@ -48,6 +49,11 @@ local function encode_body(ctx, kind, data)
   if type(encode) ~= "function" then
     return nil, ctx:make_error("body_codec_missing",
       "This SDK was generated without a " .. kind .. " encoder.")
+  end
+
+  local refused = plainmod.form_refusal(data, kind == "form")
+  if refused ~= nil then
+    return nil, ctx:make_error("request_body_encode", refused)
   end
 
   local encoded, err = encode(ctx, data, ctx.sources or {})

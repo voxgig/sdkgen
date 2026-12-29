@@ -310,14 +310,16 @@ function CaptureFeature.new(sinks)
   self.name = "capture"
   self.version = "0.0.1"
   self.active = true
-  self.sinks = sinks
+  -- A constructor searches a feature's fields for secrets, and would read every
+  -- sink again for each client.
+  self.keep = function(stage, ctx) append(sinks, surfaces("ctx@" .. stage, ctx)) end
   return self
 end
 
 function CaptureFeature:init(_ctx, _options) end
-function CaptureFeature:PreRequest(ctx) append(self.sinks, surfaces("ctx@PreRequest", ctx)) end
-function CaptureFeature:PreResponse(ctx) append(self.sinks, surfaces("ctx@PreResponse", ctx)) end
-function CaptureFeature:PreUnexpected(ctx) append(self.sinks, surfaces("ctx@PreUnexpected", ctx)) end
+function CaptureFeature:PreRequest(ctx) self.keep("PreRequest", ctx) end
+function CaptureFeature:PreResponse(ctx) self.keep("PreResponse", ctx) end
+function CaptureFeature:PreUnexpected(ctx) self.keep("PreUnexpected", ctx) end
 
 
 -- A feature that raises from inside the pipeline, quoting the request it

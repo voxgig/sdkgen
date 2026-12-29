@@ -482,7 +482,7 @@ end
 ---@param body any
 ---@return boolean
 function M.is_stream_body(body)
-  return type(body) == "function"
+  return media.chunk_reader(body) ~= nil
 end
 
 

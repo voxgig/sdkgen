@@ -9,6 +9,7 @@ local Result = require("core.result")
 local Response = require("core.response")
 local ProjectNameError = require("core.error")
 local helpers = require("core.helpers")
+local plainmod = require("utility.plain")
 
 ---@class ProjectNameContext
 local Context = {}
@@ -71,9 +72,7 @@ function Context.new(ctxmap, basectx)
     if type(ctrl_raw.accept) == "string" then
       self.ctrl.accept = ctrl_raw.accept
     end
-    if type(ctrl_raw.headers) == "table" then
-      self.ctrl.headers = ctrl_raw.headers
-    end
+    self.ctrl.headers = plainmod.header_map(ctrl_raw.headers)
     if type(ctrl_raw.paging) == "table" then
       self.ctrl.paging = ctrl_raw.paging
     end
@@ -169,9 +168,9 @@ function Context.new(ctxmap, basectx)
 
   -- Data
   self.data = helpers.to_map(helpers.get_ctx_prop(ctxmap, "data"))
-  self.reqdata = helpers.to_map(helpers.get_ctx_prop(ctxmap, "reqdata"))
+  self.reqdata = plainmod.record(helpers.get_ctx_prop(ctxmap, "reqdata"))
   self.match = helpers.to_map(helpers.get_ctx_prop(ctxmap, "match"))
-  self.reqmatch = helpers.to_map(helpers.get_ctx_prop(ctxmap, "reqmatch"))
+  self.reqmatch = plainmod.match(helpers.get_ctx_prop(ctxmap, "reqmatch"))
 
   -- The values of the point's binary fields, lifted out of reqdata.
   self.sources = helpers.to_map(helpers.get_ctx_prop(ctxmap, "sources"))
