@@ -1,6 +1,6 @@
 // make_request utility (mirrors utility/make_request.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,29 +9,36 @@
 static voxgig_value* read_within(Context* ctx, voxgig_value* stream, size_t max, PNError** err) {
   char* data = NULL;
   size_t len = 0;
-  for (;;) {
+  size_t n = 1;
+  bool failed = false;
+  while (0 < n && !failed && len <= max) {
+    v_scope step;
+    scope_step(&step);
     voxgig_value* chunk = call_vfn(stream, voxgig_new_undef());
-    if (voxgig_is_map(chunk)) {
-      free(data);
-      *err = context_make_error(ctx, "binary_source_refused", "The stream given as the body failed.");
-      return NULL;
+    failed = voxgig_is_map(chunk);
+    n = voxgig_is_string(chunk) ? voxgig_string_len(chunk) : 0;
+    if (0 < n && len + n <= max) {
+      data = (char*)realloc(data, len + n + 1);
+      memcpy(data + len, voxgig_as_string(chunk), n);
     }
-    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
-    size_t n = voxgig_string_len(chunk);
-    if (max < len + n) {
-      free(data);
-      call_vfn(stream, v_str("cancel"));
-      char msg[480];
-      snprintf(msg, sizeof(msg), "A stream given as the body is read into memory before it is "
-        "sent, and this one is longer than %s (%zu bytes): send it as "
-        "binary_stream(client, ...), which the binary feature streams.",
-        option_path("limit.buffer"), max);
-      *err = context_make_error(ctx, "binary_too_large", msg);
-      return NULL;
-    }
-    data = (char*)realloc(data, len + n + 1);
-    memcpy(data + len, voxgig_as_string(chunk), n);
     len += n;
+    scope_close(&step);
+  }
+  if (failed) {
+    free(data);
+    *err = context_make_error(ctx, "binary_source_refused", "The stream given as the body failed.");
+    return NULL;
+  }
+  if (max < len) {
+    free(data);
+    call_vfn(stream, v_str("cancel"));
+    char msg[480];
+    snprintf(msg, sizeof(msg), "A stream given as the body is read into memory before it is "
+      "sent, and this one is longer than %s (%zu bytes): send it as "
+      "binary_stream(client, ...), which the binary feature streams.",
+      option_path("limit.buffer"), max);
+    *err = context_make_error(ctx, "binary_too_large", msg);
+    return NULL;
   }
   voxgig_value* out = voxgig_new_string_n(NULL == data ? "" : data, len);
   free(data);

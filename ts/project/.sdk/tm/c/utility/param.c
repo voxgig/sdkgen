@@ -1,6 +1,6 @@
 // param utility (mirrors utility/param.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>   // snprintf
 #include <stdlib.h>  // qsort
@@ -123,10 +123,8 @@ static voxgig_value* model_names(voxgig_value* config) {
     qsort(nl->items, nl->len, sizeof(voxgig_value*), model_name_cmp);
   }
 
-  if (NULL != model_names_config) voxgig_release(model_names_config);
-  if (NULL != model_names_table) voxgig_release(model_names_table);
-  model_names_config = NULL == config ? NULL : voxgig_retain(config);
-  model_names_table = table;
+  model_names_config = v_keep(config);
+  model_names_table = v_pin(v_keep(table));
   return table;
 }
 

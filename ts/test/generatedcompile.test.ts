@@ -38,6 +38,7 @@ import {
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
+import { EVERY_MEMORY_CASES, GROWTH_PROBE, MEMORY_CASES, MEMORY_PROBE } from './memoryprobes'
 import {
   MIGRATION_FEATURES, MIGRATION_MODEL, MIGRATION_PROBE, UNUSED_SDKS, migration, migrationCases,
   migrationFailures, unusedCases,
@@ -3375,7 +3376,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       .split('\n').map((line) => /^#define (\w+) alpha_\1$/.exec(line)?.[1]).filter(Boolean))
     const all = mapped('core/prefix.h')
     const api = mapped('core/prefix_api.h')
-    for (const name of ['http_tls_available', 'entity_run_op']) {
+    for (const name of ['http_tls_available', 'entity_run_op', 'v_own']) {
       ok(all.has(name) && !api.has(name),
         'c: core/prefix_api.h maps ' + name + ', which no header a program includes declares')
     }
@@ -10459,39 +10460,203 @@ describe('prepareAuth names, replaces and clears only its own credential', () =>
       })
     }
   }
+})
 
-  // The c helpers allocate the names they compare, the joined credential and the
-  // rewritten cookie header. The rest of the c pipeline does not free its
-  // values, so a leak counts only when one of the helpers' files made the allocation.
-  test('c: prepareAuth frees what it allocates', async (t) => {
-    if ('linux' !== process.platform) return t.skip('LeakSanitizer is checked on linux only')
-    const make = toolchain('make')
+
+// The auth probe's cases as one call: what the auth step makes for them is
+// recorded in a scope, and ends with it.
+const SCOPED_AUTH_PROBE = AUTH_PROBES.c.replace('#include "sdk.h"', '#include "scope.h"')
+  .replace('voxgig_parse_json_file("auth-cases.json")', 'v_own($&)')
+  .replace('int main(void) {', 'static int every_case(void) {') + `
+int main(void) {
+  v_scope scope;
+  scope_open(&scope);
+  int failed = every_case();
+  scope_close(&scope);
+  return failed;
+}
+`
+
+// The program a c README's memory section shows.
+function memoryExample(sdkroot: string): string {
+  const readme = Fs.readFileSync(Path.join(sdkroot, 'README.md'), 'utf8').replace(/\r\n/g, '\n')
+  const m = /^### Memory$[^]*?^```c\n([^]*?)^```$/m.exec(readme)
+  ok(null != m, 'c: the README shows no program that frees what it holds')
+  return m[1]
+}
+
+
+// Every program here frees all it is handed, so what LeakSanitizer reports of
+// it, and any freed memory it reads, is the fault of the SDK.
+describe('a c SDK frees what a call makes when the call ends', () => {
+  let tmp = ''
+  let unready: string | null | undefined
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-cmemory-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const ASAN = ['-fno-omit-frame-pointer', '-fsanitize=address']
+  // A leak is told by its whole stack, which costs a suite its time.
+  const asanEnv = (leaks: boolean) => ({ ...process.env,
+    ASAN_OPTIONS: leaks ? 'detect_leaks=1:fast_unwind_on_malloc=0' : 'detect_leaks=0' })
+
+  // Why no leak can be counted here, else null: a program that loses what it
+  // made must be told so.
+  const noLeakCheck = (): string | null => {
+    if ('linux' !== process.platform) return 'LeakSanitizer is checked on linux only'
     const cc = authProbeCc()
-    if (null == make || null == cc) return t.skip('no C toolchain')
+    if (null == toolchain('make') || null == cc) return 'no C toolchain'
+    if (undefined === unready) {
+      Fs.writeFileSync(Path.join(tmp, 'lost.c'), '#include <stdlib.h>\nstatic char* volatile lost;\n' +
+        'int main(void) { lost = malloc(77); lost = 0; return 0; }\n')
+      const built = run(cc, [...ASAN, '-g', 'lost.c', '-o', 'lost.out'], tmp)
+      const ran = built.ok ? run(Path.join(tmp, 'lost.out'), [], tmp, asanEnv(true)) : built
+      unready = /77 byte\(s\) leaked in 1 allocation/.test(ran.out) ? null
+        : 'no LeakSanitizer here:\n' + tail(ran.out, 5)
+    }
+    return unready
+  }
 
-    for (const model of AUTH_MODELS) {
-      const sdkroot = Path.join(tmp, 'leak', model.name)
+  const cflags = (sdkroot: string, more: string[]) =>
+    [...Fs.readFileSync(Path.join(sdkroot, 'Makefile'), 'utf8').match(/^CFLAGS \?= (.+)$/m)![1].split(' '), ...more]
+
+  const make = (sdkroot: string, flags: string[], targets: string[]) => {
+    const built = run(toolchain('make')!, ['-j2', 'CC=' + authProbeCc(), 'CFLAGS=' + flags.join(' '), ...targets],
+      sdkroot)
+    ok(built.ok, 'c: the generated SDK does not build:\n' + tail(built.out))
+  }
+
+  // A program compiled as its README says, against the library built with the
+  // same flags.
+  const program = (sdkroot: string, flags: string[], name: string, source: string) => {
+    Fs.writeFileSync(Path.join(sdkroot, name + '.c'), source)
+    const libs = run(toolchain('make')!, ['-s', '--no-print-directory', 'CC=' + authProbeCc(), 'ldlibs'], sdkroot)
+    const linked = run(authProbeCc()!, [...flags, '-iquote', '.', '-I', 'core', '-I', 'utility/struct',
+      name + '.c', 'libsdk.a', ...libs.out.trim().split(/\s+/), '-o', name + '.out'], sdkroot)
+    ok(linked.ok, 'c: ' + name + '.c does not compile:\n' + tail(linked.out))
+    return Path.join(sdkroot, name + '.out')
+  }
+
+  const report = (ran: Run) => ran.out.slice(Math.max(0, ran.out.indexOf('ERROR: '))).slice(0, 6000)
+
+  const freesAll = (path: string, args: string[], cwd: string, says: RegExp) => {
+    const ran = run(path, args, cwd, asanEnv(true))
+    ok(ran.ok && says.test(ran.out), 'c: ' + [Path.basename(path), ...args].join(' ') + ':\n' + report(ran))
+  }
+
+  const freesEveryCase = (path: string, cases: string[], cwd: string) => {
+    for (const name of cases) freesAll(path, [name], cwd, new RegExp('^memory-probe: ' + name + ' ran 1$', 'm'))
+    const lost = run(path, ['lost'], cwd, asanEnv(true))
+    ok(!lost.ok && /77 byte\(s\) leaked in 1 allocation/.test(lost.out),
+      'c: 77 lost bytes were not reported alone:\n' + report(lost))
+    const stale = run(path, ['stale'], cwd, asanEnv(false))
+    ok(!stale.ok && /heap-use-after-free/.test(stale.out),
+      'c: a value read past its call was not reported:\n' + report(stale))
+  }
+
+  const freesItsExample = (sdkroot: string, flags: string[]) =>
+    freesAll(program(sdkroot, flags, 'memory_example', memoryExample(sdkroot)), [], sdkroot, /^\{.*\}$/m)
+
+  for (const model of AUTH_MODELS) {
+    test('c: a call frees what it makes, with a ' + model.name + ' credential', async (t) => {
+      const missing = noLeakCheck()
+      if (null != missing) return t.skip(missing)
+
+      const sdkroot = Path.join(tmp, model.name, 'c')
       await generateTo('c', sdkroot, model.extra)
       Fs.writeFileSync(Path.join(sdkroot, 'auth-cases.json'), JSON.stringify(model.cases))
-      Fs.writeFileSync(Path.join(sdkroot, 'tests', 'auth_probe.c'), AUTH_PROBES.c)
+      Fs.writeFileSync(Path.join(sdkroot, 'tests', 'auth_probe.c'), SCOPED_AUTH_PROBE)
+      const flags = cflags(sdkroot, ASAN)
+      make(sdkroot, flags, ['libsdk.a', 'tests/auth_probe.out'])
 
-      const flags = Fs.readFileSync(Path.join(sdkroot, 'Makefile'), 'utf8')
-        .match(/^CFLAGS \?= (.+)$/m)![1] + ' -fno-omit-frame-pointer -fsanitize=address'
-      const built = run(make, ['CC=' + cc, 'CFLAGS=' + flags, 'tests/auth_probe.out'], sdkroot)
-      if (!built.ok) return t.skip('c: no AddressSanitizer build here:\n' + tail(built.out, 5))
+      freesAll(Path.join(sdkroot, 'tests', 'auth_probe.out'), [], sdkroot,
+        new RegExp('^auth-probe: ran ' + model.cases.length + ' cases$', 'm'))
+      freesEveryCase(program(sdkroot, 'pair' === model.name ? [...flags, '-DPAIR'] : flags, 'memory_probe',
+        MEMORY_PROBE), MEMORY_CASES, sdkroot)
+      freesItsExample(sdkroot, flags)
+    })
+  }
 
-      const ran = run(Path.join(sdkroot, 'tests', 'auth_probe.out'), [], sdkroot,
-        { ...process.env, ASAN_OPTIONS: 'detect_leaks=1:fast_unwind_on_malloc=0' })
-      if (!/leak of \d+ byte/.test(ran.out)) {
-        return t.skip('c: LeakSanitizer reported nothing, so it did not run here:\n' +
-          tail(ran.out, 5))
-      }
-      ok(ran.out.includes('auth-probe: ran ' + model.cases.length + ' cases'), tail(ran.out))
+  const widest = () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true) + '\n' + SECRETS_MODEL
 
-      const own = ran.out.split(/(?=(?:Direct|Indirect) leak of)/)
-        .filter((block) => /^\s*#1 .*prepare_(auth|headers)\.c:/m.test(block))
-      deepStrictEqual(own, [], 'c (' + model.name + '): prepareAuth leaks its own allocation')
+  test('c: a call frees what it makes, with every feature and file plugin', async (t) => {
+    const missing = noLeakCheck()
+    if (null != missing) return t.skip(missing)
+
+    const sdkroot = Path.join(tmp, 'every', 'c')
+    await generateTo('c', sdkroot, widest(), EVERY_FEATURE)
+    const flags = cflags(sdkroot, ASAN)
+    make(sdkroot, flags, ['libsdk.a'])
+    freesEveryCase(program(sdkroot, [...flags, '-DEVERY'], 'memory_probe', MEMORY_PROBE),
+      [...MEMORY_CASES, ...EVERY_MEMORY_CASES], sdkroot)
+    freesItsExample(sdkroot, flags)
+  })
+
+  // An entity that is only created, one only loaded, and no operation at all.
+  test('c: the program a README shows frees all it holds, whatever it can call', async (t) => {
+    const missing = noLeakCheck()
+    if (null != missing) return t.skip(missing)
+
+    for (const [name, extra] of Object.entries({
+      created: entityOnly(CREATE_FIRST), loaded: entityOnly('', 'ambient'), none: entityOnly(OPLESS_ENTITY),
+    })) {
+      const sdkroot = Path.join(tmp, 'example-' + name, 'c')
+      await generateTo('c', sdkroot, extra)
+      const flags = cflags(sdkroot, ASAN)
+      make(sdkroot, flags, ['libsdk.a'])
+      freesItsExample(sdkroot, flags)
     }
+  })
+
+  // What a feature keeps has a limit of its own, which the first tenth of the
+  // calls has reached.
+  test('c: the memory of a client does not grow with its calls', async (t) => {
+    if ('linux' !== process.platform) return t.skip('resident memory is read on linux only')
+    if (null == toolchain('make') || null == authProbeCc()) return t.skip('no C toolchain')
+
+    const sdkroot = Path.join(tmp, 'growth', 'c')
+    await generateTo('c', sdkroot, undefined, ['test', 'cache', 'retry', 'telemetry', 'audit'])
+    const flags = cflags(sdkroot, [])
+    make(sdkroot, flags, ['libsdk.a'])
+    const path = program(sdkroot, flags, 'growth_probe', GROWTH_PROBE)
+
+    const grown = (args: string[]) => {
+      const ran = run(path, args, sdkroot)
+      const m = /: (\d+) KB after \d+ calls, (\d+) KB after \d+$/m.exec(ran.out)
+      ok(ran.ok && null != m, 'c: growth_probe ' + args.join(' ') + ':\n' + tail(ran.out))
+      t.diagnostic(ran.out.trim())
+      return Number(m[2]) - Number(m[1])
+    }
+
+    const many = WHOLE_SUITES ? 10 : 1
+    const kept = 'cache,retry,telemetry,audit'
+    for (const [transport, calls, features] of [['own', 20000, '-'], ['own', 15000, kept], ['test', 1500, '-'],
+      ['test', 15000, kept]]) {
+      const kb = grown([transport, calls, features].map((arg) => String('number' === typeof arg ? arg * many : arg)))
+      ok(kb < 1024, 'c: ' + kb + ' KB more after ten times the calls, by the ' + transport + ' transport, with ' + features)
+    }
+    ok(1024 < grown(['own', '2000', '-', 'keep']), 'c: lists nobody freed did not count')
+  })
+
+  test('c: no test of its suite reads what a call has freed', async (t) => {
+    if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
+    const missing = noLeakCheck()
+    if (null != missing) return t.skip(missing)
+
+    const project = Path.join(tmp, 'suite')
+    const sdkroot = Path.join(project, 'c')
+    await generateTo('c', sdkroot, widest(), EVERY_FEATURE)
+    materialise(projectTestFiles(makeModel(['c'], undefined, widest(), EVERY_FEATURE), projectCorpus()), project)
+    const ran = run(toolchain('make')!, ['-j2', 'CC=' + authProbeCc(), 'CFLAGS=' + cflags(sdkroot, ASAN).join(' '),
+      'test'], sdkroot, asanEnv(false), WHOLE_TIMEOUT_MS)
+    ok(ran.ok && !ran.out.includes('ERROR: AddressSanitizer'), 'c:\n' + report(ran) + '\n' + tail(ran.out))
+    const m = /ALL (\d+) TEST BINARIES PASSED/.exec(ran.out)
+    ok(null != m && 40 < Number(m[1]), 'c: too few of the suite ran:\n' + tail(ran.out))
   })
 })
 

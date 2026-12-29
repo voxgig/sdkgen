@@ -1,6 +1,6 @@
 // JSON parse bridge — wraps the vendored struct JSON parser.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <string.h>
 

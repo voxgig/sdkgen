@@ -1,6 +1,6 @@
 // Operation description (mirrors core/operation.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -20,8 +20,16 @@ static char* get_str_ne(voxgig_value* m, const char* key, const char* def) {
   return dup_str(def);
 }
 
+static void operation_free(void* ptr) {
+  Operation* o = (Operation*)ptr;
+  free(o->entity);
+  free(o->name);
+  free(o->input);
+  free(o);
+}
+
 Operation* operation_new(voxgig_value* opmap) {
-  Operation* o = (Operation*)calloc(1, sizeof(Operation));
+  Operation* o = (Operation*)v_defer(calloc(1, sizeof(Operation)), operation_free);
   o->entity = get_str_ne(opmap, "entity", "_");
   o->name = get_str_ne(opmap, "name", "_");
   o->input = get_str_ne(opmap, "input", "_");

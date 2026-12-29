@@ -8,11 +8,6 @@
 // What the entities share, by the names an operation of this one calls it.
 typedef EntityBase entyvar_entity;
 #define entyvar_ent_ctx(self) ((self)->entctx)
-#define entyvar_run_op entity_run_op
-
-static Entity* entyvar_make(Entity* e) {
-  return entyvar_entity_new(entity_client(e), entity_clone_opts(e));
-}
 
 // Ops resolve to the ENTITY (`list` to a NULL-terminated array of them).
 
@@ -34,7 +29,7 @@ static Entity* entyvar_make(Entity* e) {
 
 static const EntityVT entyvar_VT = {
   entity_get_name,
-  entyvar_make,
+  entity_make,
   entity_data,
   entity_matchv,
   entity_mark_deleted,
@@ -52,6 +47,7 @@ static const EntityVT entyvar_VT = {
   entity_client,
   SESSION_DEF_REF,
   entity_session_state,
+  entity_end,
 };
 
 Entity* entyvar_entity_new(ProjectNameSDK* client, voxgig_value* entarg) {

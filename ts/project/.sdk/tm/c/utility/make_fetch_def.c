@@ -1,6 +1,6 @@
 // make_fetch_def utility (mirrors utility/make_fetch_def.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -76,7 +76,7 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
 
   spec_set_step(spec, "prepare");
 
-  char* url = make_url_util(ctx, err);
+  char* url = v_text(make_url_util(ctx, err));
   if (*err) return NULL;
 
   spec_set_url(spec, url);
@@ -132,7 +132,6 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
     if (encode) {
       voxgig_value* flags = cmap(1, "indent", v_int(0));
       char* js = voxgig_jsonify(body, flags);
-      voxgig_release(flags);
       setp(fetchdef, "body", v_str(js ? js : ""));
       free(js);
     } else {

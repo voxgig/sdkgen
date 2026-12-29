@@ -7,7 +7,7 @@
 // when provided, is invoked with each finished span. Trace/span id generation
 // (`idgen`) and the clock (`now`) are injectable for deterministic tests.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +17,7 @@ static const char TELEMETRY_SPAN_KEY[] = "telemetry_span";
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -85,7 +85,7 @@ static void telemetry_close(TelemetryFeature* tf, Context* ctx, bool ok) {
 
   tf->active_spans -= 1;
   voxgig_list* spans = voxgig_as_list(tf->spans);
-  voxgig_list_push(spans, voxgig_retain(span));
+  voxgig_list_push(spans, span);
   int64_t max = fopt_int(tf->options, "max", 1000);
   while (0 < spans->len && max < (int64_t)spans->len) voxgig_list_erase(spans, 0);
 
@@ -196,9 +196,9 @@ static void telemetry_hook(Feature* f, const char* name, Context* ctx) {
 static voxgig_value* telemetry_track(Feature* f) {
   TelemetryFeature* tf = (TelemetryFeature*)f;
   int64_t nspans = (int64_t)voxgig_list_len(voxgig_as_list(tf->spans));
-  return cmap(3, "spans", v_num((double)nspans),
+  return v_handed(cmap(3, "spans", v_num((double)nspans),
               "active", v_num((double)tf->active_spans),
-              "oldest", voxgig_getelem(tf->spans, v_int(0), v_undef()));
+              "oldest", voxgig_getelem(tf->spans, v_int(0), v_undef())));
 }
 
 static const FeatureVT TELEMETRY_VT = {
@@ -207,9 +207,9 @@ static const FeatureVT TELEMETRY_VT = {
 };
 
 Feature* feature_telemetry_new(void) {
-  TelemetryFeature* tf = (TelemetryFeature*)calloc(1, sizeof(TelemetryFeature));
+  TelemetryFeature* tf = (TelemetryFeature*)v_defer(calloc(1, sizeof(TelemetryFeature)), free);
   tf->base.vt = &TELEMETRY_VT;
-  tf->name = strdup("telemetry");
+  tf->name = "telemetry";
   tf->active = true; // matches rust new() (overridden by init from options)
   tf->add_opts = NULL;
   tf->options = voxgig_new_undef();

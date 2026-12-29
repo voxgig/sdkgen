@@ -1,12 +1,19 @@
 // Per-call control state (mirrors core/control.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
 
+static void control_free(void* ptr) {
+  Control* c = (Control*)ptr;
+  free(c->actor);
+  free(c->accept);
+  free(c);
+}
+
 Control* control_new(void) {
-  Control* c = (Control*)calloc(1, sizeof(Control));
+  Control* c = (Control*)v_defer(calloc(1, sizeof(Control)), control_free);
   c->has_throw = false;
   c->throw_v = false;
   c->err = NULL;
@@ -26,15 +33,10 @@ bool control_cancelled(Control* c) { return c && signal_cancelled(c->signal); }
 
 bool signal_cancelled(voxgig_value* signal) {
   if (!signal || !voxgig_is_func(signal)) return false;
+  v_scope step;
+  scope_step(&step);
   voxgig_value* answer = call_vfn(signal, voxgig_new_undef());
   bool yes = voxgig_is_bool(answer) && voxgig_as_bool(answer);
-  voxgig_release(answer);
+  scope_close(&step);
   return yes;
 }
-
-static voxgig_value* flag_read(void* ud, voxgig_value* arg) {
-  (void)arg;
-  return voxgig_new_bool(0 != *(volatile int*)ud);
-}
-
-voxgig_value* cancel_signal(volatile int* flag) { return vfn(flag_read, (void*)flag); }

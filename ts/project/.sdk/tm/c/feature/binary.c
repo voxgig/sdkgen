@@ -5,6 +5,7 @@
 // own operation. The runtime is synchronous: a reader is a function pulled
 // chunk by chunk, and cancellation is ctrl.signal, checked between chunks.
 
+#include "scope.h"
 #include "binary/BinaryFeature.h"
 #include "ascii.h"
 
@@ -37,7 +38,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* options;
   const BinaryPlugin* stream;
@@ -90,8 +91,9 @@ struct Call {
   const char* path;
   const char* dir;
   voxgig_value* opts;
-  // A deferred read's body, for stream().
+  // A deferred read's body, for stream(), and its operation's memory.
   Verified* deferred;
+  v_scope* memory;
   // A save() continuing a token: the partial checked before the request,
   // which its sink takes, and the token's copy.
   BinaryKept* kept;
@@ -102,6 +104,7 @@ struct BinaryReadStream {
   Call* call;
   Verified* v;
   bool taken;
+  v_scope* memory;
 };
 
 static PNError* err_of(Context* ctx, const char* code, const char* msg) {
@@ -423,7 +426,6 @@ static void header_set(voxgig_value* headers, const char* name, const char* valu
     if (0 == ascii_casecmp(hm->entries[j - 1].key, name)) {
       voxgig_value* dk = voxgig_new_string(hm->entries[j - 1].key);
       voxgig_delprop(headers, dk);
-      voxgig_release(dk);
     }
   }
   setp(headers, name, v_str(value));
@@ -461,6 +463,8 @@ static void tick(BinaryTransfer* t, bool final) {
   int64_t now = now_ms();
   if (!final && now - c->last_tick < PROGRESS_INTERVAL) return;
   c->last_tick = now;
+  v_scope step;
+  scope_step(&step);
   voxgig_value* p = cmap(6,
     "slot", v_str(t->slot),
     "direction", v_str(t->direction),
@@ -469,6 +473,7 @@ static void tick(BinaryTransfer* t, bool final) {
     "attempt", v_int(t->attempt),
     "restarted", v_bool(0 <= t->restarted ? 1 == t->restarted : 1 < t->attempt));
   call_vfn(c->progress, p);
+  scope_close(&step);
 }
 
 static void record(BinaryFeature* f, Entity* e, const char* slot, const BinaryTransfer* t) {
@@ -555,8 +560,17 @@ static void sent(BinaryTransfer* t) {
 
 // ---- the call ------------------------------------------------------------------
 
+static void call_free(void* ptr) {
+  Call* c = (Call*)ptr;
+  if (NULL != c->kept) c->f->fs->release(c->kept);
+  binary_resume_token_free(c->resume);
+  free(c->bytes);
+  free((char*)c->own.slot);
+  free(c);
+}
+
 static Call* call_new(BinaryFeature* f, BinaryCall* hcall, voxgig_value* opts, voxgig_value* ctrl) {
-  Call* c = (Call*)calloc(1, sizeof(Call));
+  Call* c = (Call*)v_defer(calloc(1, sizeof(Call)), call_free);
   c->f = f;
   c->own = *hcall;
   c->own.slot = strdup(hcall->slot);
@@ -576,13 +590,6 @@ static Call* call_new(BinaryFeature* f, BinaryCall* hcall, voxgig_value* opts, v
   return c;
 }
 
-static void call_free(Call* c) {
-  if (NULL != c->kept) c->f->fs->release(c->kept);
-  binary_resume_token_free(c->resume);
-  free((char*)c->own.slot);
-  free(c);
-}
-
 // The caller's ctrl, copied, with the transfer record: the caller's map
 // gains no key.
 static voxgig_value* run_ctrl(voxgig_value* ctrl, BinaryTransfer* t) {
@@ -590,7 +597,7 @@ static voxgig_value* run_ctrl(voxgig_value* ctrl, BinaryTransfer* t) {
   if (voxgig_is_map(ctrl)) {
     voxgig_map* m = voxgig_as_map(ctrl);
     for (size_t i = 0; i < m->len; i++) {
-      setp(out, m->entries[i].key, voxgig_retain(m->entries[i].value));
+      setp(out, m->entries[i].key, m->entries[i].value);
     }
   }
   setp(out, "transfer", binary_transfer_value(t));
@@ -601,10 +608,13 @@ static void run_op(BinaryCall* hcall, voxgig_value* data, BinaryField* body, vox
                    PNError** err) {
   Entity* e = hcall->entity;
   const char* op = hcall->op;
-  if (0 == strcmp(op, "load")) e->vt->load(e, data, ctrl, err);
-  else if (0 == strcmp(op, "update")) entity_update_with(e, data, body, NULL == body ? 0 : 1, ctrl, err);
-  else if (0 == strcmp(op, "patch")) entity_patch_with(e, data, body, NULL == body ? 0 : 1, ctrl, err);
-  else entity_create_with(e, data, body, NULL == body ? 0 : 1, ctrl, err);
+  size_t n = NULL == body ? 0 : 1;
+  PNError* failed = NULL;
+  if (0 == strcmp(op, "load")) e->vt->load(e, data, ctrl, &failed);
+  else if (0 == strcmp(op, "update")) entity_update_with(e, data, body, n, ctrl, &failed);
+  else if (0 == strcmp(op, "patch")) entity_patch_with(e, data, body, n, ctrl, &failed);
+  else entity_create_with(e, data, body, n, ctrl, &failed);
+  *err = pn_error_own(failed);
 }
 
 // ---- the checks on an answer -------------------------------------------------
@@ -764,8 +774,15 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
 
 // ---- the verified body ---------------------------------------------------------
 
+static void verified_free(void* ptr) {
+  Verified* v = (Verified*)ptr;
+  if (v->hashing) free(v->hasher.finish(v->hasher.state));
+  free(v->expect.value);
+  free(v);
+}
+
 static Verified* verified_new(Call* c, Context* ctx, Response* response, Expect* expect) {
-  Verified* v = (Verified*)calloc(1, sizeof(Verified));
+  Verified* v = (Verified*)v_defer(calloc(1, sizeof(Verified)), verified_free);
   v->call = c;
   v->ctx = ctx;
   v->response = response;
@@ -776,12 +793,6 @@ static Verified* verified_new(Call* c, Context* ctx, Response* response, Expect*
   c->t.attempt += 1;
   c->t.count = 0;
   return v;
-}
-
-static void verified_free(Verified* v) {
-  if (v->hashing) free(v->hasher.finish(v->hasher.state));
-  free(v->expect.value);
-  free(v);
 }
 
 static size_t verified_read(Verified* v, uint8_t* buf, size_t n, PNError** err) {
@@ -956,6 +967,7 @@ static PNError* receive(BinaryTransfer* t, Context* ctx, Response* response) {
 
   if (MODE_DEFER == c->mode) {
     c->deferred = verified_new(c, ctx, response, &expect);
+    scope_leave(&c->memory);
     return NULL;
   }
 
@@ -971,7 +983,7 @@ static PNError* receive(BinaryTransfer* t, Context* ctx, Response* response) {
   // A sink that can be kept is resumed through, where the plugin is.
   if (NULL != c->f->resume && NULL != sink.keep) {
     Entity* e = c->hcall->entity;
-    char* match = binary_match_json(e->vt->matchv(e, NULL));
+    char* match = binary_match_json(v_own(e->vt->matchv(e, NULL)));
     BinaryResumeEnv env = {
       c, e->vt->get_name(e), match, c->f->options, NULL != c->f->digest,
       env_expect, offered_digest, env_hasher, keep_token, drop_token,
@@ -996,7 +1008,6 @@ static PNError* receive(BinaryTransfer* t, Context* ctx, Response* response) {
     sink.abort(sink.state);
     response_body_cancel(response);
   }
-  verified_free(v);
   return err;
 }
 
@@ -1014,7 +1025,6 @@ static Call* read_call(BinaryFeature* f, BinaryCall* hcall, voxgig_value* opts,
   Call* c = call_new(f, hcall, opts, ctrl);
   if (!absent(range)) {
     if (!read_range(range, &c->t)) {
-      call_free(c);
       *err = err_of(ent_ctx(hcall), "binary_range_invalid", "A range is { start, length } or "
         "{ last }, in whole bytes, with length and last at least 1.");
       return NULL;
@@ -1045,13 +1055,10 @@ static uint8_t* api_bytes(void* feature, BinaryCall* hcall, voxgig_value* opts,
   Call* c = read_call((BinaryFeature*)feature, hcall, opts, ctrl, MODE_MEMORY, err);
   if (NULL == c) return NULL;
   read_run(c, ctrl, err);
-  uint8_t* out = c->bytes;
   *len = c->nbytes;
-  call_free(c);
-  if (NULL != *err) {
-    free(out);
-    return NULL;
-  }
+  if (NULL != *err) return NULL;
+  uint8_t* out = c->bytes;
+  c->bytes = NULL;
   return NULL == out ? (uint8_t*)calloc(1, 1) : out;
 }
 
@@ -1067,15 +1074,18 @@ static BinaryReadStream* api_stream(void* feature, BinaryCall* hcall, voxgig_val
   c->t.streamed = true;
   read_run(c, ctrl, err);
   record(f, hcall->entity, hcall->slot, &c->t);
-  if (NULL != *err || NULL == c->deferred) {
-    if (NULL == *err) *err = err_of(ent_ctx(hcall), "binary_truncated", "The server answered "
-      "no body.");
-    call_free(c);
+  if (NULL == *err && NULL == c->deferred) {
+    *err = err_of(ent_ctx(hcall), "binary_truncated", "The server answered no body.");
+  }
+  if (NULL != *err) {
+    scope_end(c->memory);
     return NULL;
   }
-  BinaryReadStream* rs = (BinaryReadStream*)calloc(1, sizeof(BinaryReadStream));
+  BinaryReadStream* rs = (BinaryReadStream*)v_defer(calloc(1, sizeof(BinaryReadStream)), free);
   rs->call = c;
   rs->v = c->deferred;
+  scope_leave(&rs->memory);
+  hcall->entity->readers++;
   return rs;
 }
 
@@ -1091,25 +1101,27 @@ static PNError* reported(Call* c, PNError* err) {
   PNError* out = pn_error_new(err->code, msg);
   free(msg);
   out->status = err->status;
-  out->cause = err->cause;
-  out->timeout = err->timeout;
+  out->cause = pn_error_keep(err->cause);
+  out->timeout = v_keep(err->timeout);
   return out;
 }
 
 size_t binary_read_stream_read(BinaryReadStream* rs, uint8_t* buf, size_t n, PNError** err) {
   *err = NULL;
-  if (NULL == rs->v || rs->taken) return 0;
-  size_t got = verified_read(rs->v, buf, n, err);
-  if (NULL != *err) {
-    *err = reported(rs->call, *err);
+  if (rs->taken) return 0;
+  v_scope scope;
+  PNError* failed = NULL;
+  scope_open(&scope);
+  size_t got = verified_read(rs->v, buf, n, &failed);
+  if (NULL != failed) {
+    failed = reported(rs->call, failed);
     response_body_cancel(rs->v->response);
-    rs->taken = true;
-    return 0;
-  }
-  if (0 == got) {
-    rs->taken = true;
+  } else if (0 == got) {
     finish(rs->call);
   }
+  rs->taken = 0 == got;
+  scope_out(&scope, NULL, &failed);
+  *err = failed;
   return got;
 }
 
@@ -1120,16 +1132,21 @@ bool binary_read_stream_info(BinaryReadStream* rs, BinaryInfo* out) {
 }
 
 void binary_read_stream_cancel(BinaryReadStream* rs) {
-  if (!rs->taken && NULL != rs->v) response_body_cancel(rs->v->response);
+  v_scope scope;
+  scope_open(&scope);
+  if (!rs->taken) response_body_cancel(rs->v->response);
+  scope_close(&scope);
   rs->taken = true;
 }
 
 void binary_read_stream_free(BinaryReadStream* rs) {
   if (NULL == rs) return;
   binary_read_stream_cancel(rs);
-  if (NULL != rs->v) verified_free(rs->v);
-  call_free(rs->call);
-  free(rs);
+  Entity* e = rs->call->hcall->entity;
+  v_scope* memory = rs->memory;
+  scope_end(rs->call->memory);
+  scope_end(memory);
+  entity_free(e);
 }
 
 static Entity* api_pipe(void* feature, BinaryCall* hcall, BinarySinkFn sinkfn, void* user,
@@ -1148,7 +1165,6 @@ static Entity* api_pipe(void* feature, BinaryCall* hcall, BinarySinkFn sinkfn, v
   c->sinkfn = sinkfn;
   c->user = user;
   read_run(c, ctrl, err);
-  call_free(c);
   return NULL == *err ? hcall->entity : NULL;
 }
 
@@ -1161,17 +1177,13 @@ static Entity* api_save(void* feature, BinaryCall* hcall, const char* path, voxg
   }
   *err = allowed(f, hcall);
   if (NULL != *err) return NULL;
-  char* file = f->fs->target(ent_ctx(hcall), path, fopt_bool(opts, "overwrite", false), err);
+  char* file = v_text(f->fs->target(ent_ctx(hcall), path, fopt_bool(opts, "overwrite", false),
+    err));
   if (NULL != *err) return NULL;
   Call* c = read_call(f, hcall, opts, ctrl, MODE_SINK, err);
-  if (NULL == c) {
-    free(file);
-    return NULL;
-  }
+  if (NULL == c) return NULL;
   c->path = file;
   read_run(c, ctrl, err);
-  call_free(c);
-  free(file);
   return NULL == *err ? hcall->entity : NULL;
 }
 
@@ -1194,22 +1206,18 @@ static Entity* api_save_resume(void* feature, BinaryCall* hcall, const char* pat
   }
   Context* ctx = ent_ctx(hcall);
   Entity* e = hcall->entity;
-  char* match = binary_match_json(e->vt->matchv(e, NULL));
+  char* match = binary_match_json(v_own(e->vt->matchv(e, NULL)));
   *err = f->resume->check(ctx, token, e->vt->get_name(e), match, hcall->slot);
   free(match);
   if (NULL != *err) return NULL;
-  char* file = f->fs->target(ctx, path, fopt_bool(opts, "overwrite", false), err);
+  char* file = v_text(f->fs->target(ctx, path, fopt_bool(opts, "overwrite", false), err));
   if (NULL != *err) return NULL;
   BinaryKept* kept = NULL;
   *err = f->fs->resume_part(ctx, file, token, &kept);
-  if (NULL != *err) {
-    free(file);
-    return NULL;
-  }
+  if (NULL != *err) return NULL;
   Call* c = read_call(f, hcall, opts, ctrl, MODE_SINK, err);
   if (NULL == c) {
     f->fs->release(kept);
-    free(file);
     return NULL;
   }
   c->kept = kept;
@@ -1223,8 +1231,6 @@ static Entity* api_save_resume(void* feature, BinaryCall* hcall, const char* pat
   c->t.resume_from = c->resume;
   c->path = file;
   read_run(c, ctrl, err);
-  call_free(c);
-  free(file);
   return NULL == *err ? hcall->entity : NULL;
 }
 
@@ -1237,17 +1243,12 @@ static Entity* api_save_into(void* feature, BinaryCall* hcall, const char* dir,
   }
   *err = allowed(f, hcall);
   if (NULL != *err) return NULL;
-  char* into = f->fs->directory(ent_ctx(hcall), dir, err);
+  char* into = v_text(f->fs->directory(ent_ctx(hcall), dir, err));
   if (NULL != *err) return NULL;
   Call* c = read_call(f, hcall, opts, ctrl, MODE_SINK, err);
-  if (NULL == c) {
-    free(into);
-    return NULL;
-  }
+  if (NULL == c) return NULL;
   c->dir = into;
   read_run(c, ctrl, err);
-  call_free(c);
-  free(into);
   return NULL == *err ? hcall->entity : NULL;
 }
 
@@ -1306,11 +1307,8 @@ static Entity* api_put(void* feature, BinaryCall* hcall, BinarySource source, vo
 
   const char* algorithm = get_str(opts, "digest");
   if (NULL != algorithm) {
-    c->t.repr_digest = upload_digest(f, hcall, &source, algorithm, err);
-    if (NULL != *err) {
-      call_free(c);
-      return NULL;
-    }
+    c->t.repr_digest = v_text(upload_digest(f, hcall, &source, algorithm, err));
+    if (NULL != *err) return NULL;
   }
 
   BinaryField body = { "$body", source };
@@ -1320,8 +1318,6 @@ static Entity* api_put(void* feature, BinaryCall* hcall, BinarySource source, vo
   sent(&c->t);
   if (NULL == *err) finish(c);
   else record(f, hcall->entity, hcall->slot, &c->t);
-  free(c->t.repr_digest);
-  call_free(c);
   return NULL == *err ? hcall->entity : NULL;
 }
 
@@ -1473,6 +1469,22 @@ static BinarySource api_path_source(void* feature, Context* ctx, const char* pat
   return ((BinaryFeature*)feature)->fs->path_source(ctx, path, name, type, err);
 }
 
+static void api_forget(void* feature, Entity* e) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  for (size_t i = f->ninfo; i-- > 0;) {
+    if (f->infos[i].entity != e) continue;
+    free(f->infos[i].slot);
+    f->infos[i] = f->infos[--f->ninfo];
+  }
+  for (size_t i = f->ntoken; i-- > 0;) {
+    if (f->tokens[i].entity != e) continue;
+    free(f->tokens[i].slot);
+    binary_resume_token_free(f->tokens[i].token);
+    f->tokens[i] = f->tokens[--f->ntoken];
+  }
+  binary_session_forget(e);
+}
+
 static const char* binary_name(Feature* f) { return ((BinaryFeature*)f)->name; }
 static bool binary_active(Feature* f) { return ((BinaryFeature*)f)->active; }
 static voxgig_value* binary_add_options(Feature* f) { (void)f; return NULL; }
@@ -1510,6 +1522,7 @@ static void binary_init(Feature* feature, Context* ctx, voxgig_value* options) {
   api->session_send = api_session_send;
   api->session_token = api_session_token;
   api->session_resume = api_session_resume;
+  api->forget = api_forget;
   ctx->client->binary = api;
 }
 
@@ -1524,10 +1537,17 @@ static const FeatureVT BINARY_VT = {
   binary_name, binary_active, binary_add_options, binary_init, binary_hook, NULL,
 };
 
+static void binary_free(void* ptr) {
+  BinaryFeature* f = (BinaryFeature*)ptr;
+  free(f->infos);
+  free(f->tokens);
+  free(f);
+}
+
 Feature* feature_binary_new(void) {
-  BinaryFeature* f = (BinaryFeature*)calloc(1, sizeof(BinaryFeature));
+  BinaryFeature* f = (BinaryFeature*)v_defer(calloc(1, sizeof(BinaryFeature)), binary_free);
   f->base.vt = &BINARY_VT;
-  f->name = strdup("binary");
+  f->name = "binary";
   f->active = true;
   f->options = voxgig_new_undef();
   return (Feature*)f;

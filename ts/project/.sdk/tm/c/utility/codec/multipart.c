@@ -4,6 +4,7 @@
 #define _CRT_RAND_S
 #endif
 
+#include "scope.h"
 #include "index.h"
 
 #include <stdio.h>

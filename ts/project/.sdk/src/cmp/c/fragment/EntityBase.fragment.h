@@ -5,6 +5,7 @@
 #ifndef PROJECTNAME_ENTITY_BASE_H
 #define PROJECTNAME_ENTITY_BASE_H
 
+#include "scope.h"
 #include "api.h"
 
 typedef struct EntityBase {
@@ -20,6 +21,7 @@ typedef struct EntityBase {
   bool deleted;
   // The binary feature's record of this instance, where it is a session.
   BinarySessionState* session;
+  v_scope* memory;        // What the entity made, freed with it
 } EntityBase;
 
 typedef void (*entity_postdone_fn)(EntityBase* self, Context* ctx);
@@ -27,18 +29,20 @@ typedef void (*entity_postdone_fn)(EntityBase* self, Context* ctx);
 // An entity holding the vtable and the name that are its own.
 Entity* entity_new(const EntityVT* vt, const char* name, ProjectNameSDK* client,
                    voxgig_value* entarg);
-voxgig_value* entity_clone_opts(Entity* e);
 
 // The vtable entries that no entity changes.
 const char* entity_get_name(Entity* e);
+Entity* entity_make(Entity* e);
 voxgig_value* entity_data(Entity* e, voxgig_value* args);
 voxgig_value* entity_matchv(Entity* e, voxgig_value* args);
 void entity_mark_deleted(Entity* e);
 bool entity_deleted(Entity* e);
 ProjectNameSDK* entity_client(Entity* e);
 BinarySessionState** entity_session_state(Entity* e);
+void entity_end(Entity* e);
 
-// What an operation keeps of its result: the match, the record, or both.
+// What an operation keeps of its result: the match, the record, or both. Each
+// runs in the scope its operation opened.
 void entity_store_match(EntityBase* self, Context* ctx);
 void entity_store_data(EntityBase* self, Context* ctx);
 void entity_store_result(EntityBase* self, Context* ctx);

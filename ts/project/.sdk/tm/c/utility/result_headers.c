@@ -1,6 +1,6 @@
 // result_headers utility (mirrors utility/result_headers.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 SdkResult* result_headers_util(Context* ctx) {
   Response* response = ctx->response;

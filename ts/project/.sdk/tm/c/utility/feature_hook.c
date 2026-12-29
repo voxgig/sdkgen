@@ -1,10 +1,24 @@
 // feature_hook utility (mirrors utility/feature_hook.rs). Snapshot the list
 // so a hook that mutates the feature set does not invalidate iteration.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+// A hook answers through the context, and what it put there the call reads on.
+static void run_hook(Feature* f, const char* name, Context* ctx) {
+  voxgig_value* point = ctx->out_point_val;
+  PNError* refused = ctx->out_point_err;
+  PNError* unfit = ctx->out_spec_err;
+  v_window w;
+  window_open(&w);
+  f->vt->hook(f, name, ctx);
+  if (point != ctx->out_point_val) v_own(window_take(&w, ctx->out_point_val));
+  if (refused != ctx->out_point_err) pn_error_own(window_take_error(&w, ctx->out_point_err));
+  if (unfit != ctx->out_spec_err) pn_error_own(window_take_error(&w, ctx->out_spec_err));
+  window_close(&w);
+}
 
 void feature_hook_util(Context* ctx, const char* name) {
   ProjectNameSDK* client = ctx->client;
@@ -16,7 +30,7 @@ void feature_hook_util(Context* ctx, const char* name) {
   memcpy(snapshot, client->features, n * sizeof(Feature*));
 
   for (size_t i = 0; i < n; i++) {
-    snapshot[i]->vt->hook(snapshot[i], name, ctx);
+    run_hook(snapshot[i], name, ctx);
   }
   free(snapshot);
 }

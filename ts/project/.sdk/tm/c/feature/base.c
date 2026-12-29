@@ -3,14 +3,14 @@
 // first member is `Feature base` (holding the vtable pointer), followed by
 // feature-specific state.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts; // NULL when none
 } BaseFeature;
@@ -31,9 +31,9 @@ static const FeatureVT BASE_VT = {
 };
 
 Feature* feature_base_new(void) {
-  BaseFeature* b = (BaseFeature*)calloc(1, sizeof(BaseFeature));
+  BaseFeature* b = (BaseFeature*)v_defer(calloc(1, sizeof(BaseFeature)), free);
   b->base.vt = &BASE_VT;
-  b->name = strdup("base");
+  b->name = "base";
   b->active = true;
   b->add_opts = NULL;
   return (Feature*)b;

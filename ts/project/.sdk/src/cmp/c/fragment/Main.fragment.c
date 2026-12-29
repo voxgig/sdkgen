@@ -1,5 +1,6 @@
 // ProjectNameSDK client (generated — mirrors the rust Main fragment).
 
+#include "scope.h"
 #include "api.h"
 #include "ascii.h"
 
@@ -7,15 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
-  if (err) *err = NULL;
-  ProjectNameSDK* sdk = (ProjectNameSDK*)calloc(1, sizeof(ProjectNameSDK));
-  sdk->mode = strdup("live");
+static bool sdk_build(ProjectNameSDK* sdk, voxgig_value* options, PNError** err) {
   sdk->utility = utility_new();
-  sdk->features = NULL;
-  sdk->features_len = 0;
-  sdk->features_cap = 0;
-  sdk->rootctx = NULL;
 
   /* The process-wide config (sdkgen rung L2): read-only on the request path,
    * so every client shares one rather than rebuilding it. */
@@ -26,16 +20,13 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
   cs.client = sdk;
   cs.utility = sdk->utility;
   cs.config = config;
-  cs.options = options ? options : voxgig_new_undef();
+  // A copy, so another thread may build a client of the same options.
+  cs.options = options ? voxgig_clone(options) : voxgig_new_undef();
   cs.shared = voxgig_new_map();
   Context* rootctx = make_context_util(cs, NULL);
 
   voxgig_value* opts = make_options_util(rootctx, err);
-  if (NULL == opts) {
-    free(sdk->mode);
-    free(sdk);
-    return NULL;
-  }
+  if (NULL == opts) return false;
   sdk->_options = opts;
 
   voxgig_value* testactive = feature_option(rootctx, "test", "active");
@@ -43,7 +34,6 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
     free(sdk->mode);
     sdk->mode = strdup("test");
   }
-  voxgig_release(testactive);
 
   // A copy, so a write into the context's leaves the client's own as built.
   rootctx->options = voxgig_clone(opts);
@@ -65,10 +55,8 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
       if (voxgig_is_bool(active) && voxgig_as_bool(active)) {
         feature_add_util(rootctx, make_feature(fname));
       }
-      voxgig_release(active);
     }
   }
-  voxgig_release(feature_order);
 
   // A signer wraps the base transport wherever it sits in the order: it
   // inits after the last base feature and before every wrapping one.
@@ -97,14 +85,39 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
 
   feature_hook_util(rootctx, "PostConstruct");
 
-  return sdk;
+  return true;
 }
 
-voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err) {
-  *err = NULL;
-  Utility* utility = sdk->utility;
-  (void)utility;
+ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
+  ProjectNameSDK* sdk = (ProjectNameSDK*)calloc(1, sizeof(ProjectNameSDK));
+  sdk->mode = strdup("live");
+  sdk->holders = 1;
 
+  v_scope scope;
+  scope_open(&scope);
+  PNError* refused = NULL;
+  bool built = sdk_build(sdk, options, &refused);
+  if (!built) pn_error_keep(refused);
+  sdk->memory = scope_rest(&scope);
+
+  if (err) *err = built ? NULL : pn_error_note(refused);
+  else if (!built) pn_error_free(refused);
+  if (built) return sdk;
+  projectname_sdk_free(sdk);
+  return NULL;
+}
+
+// The last that holds the client frees it, so its entities may go after it.
+void projectname_sdk_free(ProjectNameSDK* sdk) {
+  if (NULL == sdk || 0 < --sdk->holders) return;
+  scope_end(sdk->memory);
+  free(sdk->features);
+  free(sdk->mode);
+  free(sdk);
+  scope_sweep();
+}
+
+static voxgig_value* raw_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err) {
   fetchargs = voxgig_is_map(fetchargs) ? fetchargs : voxgig_new_map();
 
   CtxSpec cs;
@@ -119,11 +132,8 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   const char* given = get_str(fetchargs, "method");
   if (!given || given[0] == '\0') given = "GET";
   size_t mlen = strlen(given);
-  char* upper = (char*)malloc(mlen + 1);
-  for (size_t i = 0; i <= mlen; i++) upper[i] = (char)ascii_upper((unsigned char)given[i]);
-  voxgig_value* method_v = v_str(upper);
-  free(upper);
-  const char* method = voxgig_as_string(method_v);
+  char* method = v_text((char*)malloc(mlen + 1));
+  for (size_t i = 0; i <= mlen; i++) method[i] = (char)ascii_upper((unsigned char)given[i]);
 
   if (!allows(option_value(ctx, DERIVED.allowmethod), method)) {
     char* allow_method = allow_text(option_value(ctx, option_entry("allow.method")));
@@ -176,6 +186,16 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   return make_fetch_def_util(ctx, err);
 }
 
+voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err) {
+  v_scope scope;
+  scope_open(&scope);
+  PNError* failed = NULL;
+  voxgig_value* out = raw_prepare(sdk, fetchargs, &failed);
+  out = scope_out(&scope, out, &failed);
+  *err = failed;
+  return out;
+}
+
 static voxgig_value* err_map(const char* msg) {
   return cmap(2, "ok", v_bool(false), "err", v_str(msg));
 }
@@ -199,13 +219,11 @@ static voxgig_value* sdk_op_denied(ProjectNameSDK* sdk, const char* op) {
 // checks its own allow.op token first. Static, rather than a flag on
 // fetchargs: a caller-supplied marker would let anyone opt straight back out
 // of the gate by passing it.
-static voxgig_value* sdk_raw_request(
-  ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err) {
-  *err = NULL;
+static voxgig_value* raw_request(ProjectNameSDK* sdk, voxgig_value* fetchargs) {
   Utility* utility = sdk->utility;
 
   PNError* perr = NULL;
-  voxgig_value* fetchdef = sdk_prepare(sdk, fetchargs, &perr);
+  voxgig_value* fetchdef = raw_prepare(sdk, fetchargs, &perr);
   if (perr) {
     return err_map(perr->msg);
   }
@@ -223,7 +241,7 @@ static voxgig_value* sdk_raw_request(
   voxgig_value* fetched = utility_fetch(utility, ctx, url, fetchdef, &ferr);
   if (ferr) {
     answer_body_cancel(fetched);
-    return err_map(clean_str(ctx, ferr->msg));
+    return err_map(v_text(clean_str(ctx, ferr->msg)));
   }
 
   if (v_is_noval(fetched) || v_is_null(fetched)) {
@@ -284,7 +302,7 @@ static voxgig_value* sdk_raw_request(
       setp(out, "text", no_body ? v_str("") : v_share(body));
     }
     if (body_err) {
-      setp(out, "err", v_str(clean_str(ctx, body_err->msg)));
+      setp(out, "err", v_str(v_text(clean_str(ctx, body_err->msg))));
     }
     return out;
   }
@@ -297,34 +315,15 @@ static voxgig_value* sdk_raw_request(
 // either one reaches the same endpoint.
 voxgig_value* sdk_direct(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError** err) {
   *err = NULL;
-
-  if (!sdk_op_allowed(sdk, "direct")) {
-    return sdk_op_denied(sdk, "direct");
-  }
-
-  return sdk_raw_request(sdk, fetchargs, err);
+  v_scope scope;
+  scope_open(&scope);
+  voxgig_value* res = sdk_op_allowed(sdk, "direct") ? raw_request(sdk, fetchargs)
+                                                    : sdk_op_denied(sdk, "direct");
+  return scope_out(&scope, res, NULL);
 }
 
-// Raw GraphQL access: the pressure valve that makes the generated surface's
-// deliberate omissions (per-call selection sets, typed filter builders,
-// batching, subscriptions) livable — the whole schema stays reachable.
-//
-// Thin wrapper over the same prepare/fetch path sdk_direct uses, with the one
-// thing raw direct cannot do for GraphQL: a GraphQL failure rides HTTP 200 as
-// a top-level `errors` array, so status alone would report a failed query as
-// ok.
-//
-// NOTE: like sdk_direct, this bypasses the feature pipeline: no feature
-// hook runs on this path.
-voxgig_value* sdk_graphql(ProjectNameSDK* sdk, const char* query,
-                          voxgig_value* variables, voxgig_value* ctrl,
-                          PNError** err) {
-  *err = NULL;
-
-  if (!sdk_op_allowed(sdk, "graphql")) {
-    return sdk_op_denied(sdk, "graphql");
-  }
-
+static voxgig_value* raw_graphql(ProjectNameSDK* sdk, const char* query,
+                                 voxgig_value* variables, voxgig_value* ctrl) {
   voxgig_value* vars = voxgig_is_map(variables) ? v_share(variables) : voxgig_new_map();
   voxgig_value* ctl = voxgig_is_map(ctrl) ? v_share(ctrl) : voxgig_new_map();
 
@@ -334,8 +333,8 @@ voxgig_value* sdk_graphql(ProjectNameSDK* sdk, const char* query,
     "body", cmap(2, "query", v_str(query ? query : ""), "variables", vars),
     "ctrl", ctl);
 
-  voxgig_value* res = sdk_raw_request(sdk, fetchargs, err);
-  if (*err || !voxgig_is_map(res)) return res;
+  voxgig_value* res = raw_request(sdk, fetchargs);
+  if (!voxgig_is_map(res)) return res;
 
   // Errors are read BEFORE any status check: a GraphQL parse or validation
   // failure comes back as HTTP 400 carrying the standard { errors: [...] }
@@ -358,9 +357,33 @@ voxgig_value* sdk_graphql(ProjectNameSDK* sdk, const char* query,
   return res;
 }
 
+// Raw GraphQL access: the pressure valve that makes the generated surface's
+// deliberate omissions (per-call selection sets, typed filter builders,
+// batching, subscriptions) livable — the whole schema stays reachable.
+//
+// Thin wrapper over the same prepare/fetch path sdk_direct uses, with the one
+// thing raw direct cannot do for GraphQL: a GraphQL failure rides HTTP 200 as
+// a top-level `errors` array, so status alone would report a failed query as
+// ok.
+//
+// NOTE: like sdk_direct, this bypasses the feature pipeline: no feature
+// hook runs on this path.
+voxgig_value* sdk_graphql(ProjectNameSDK* sdk, const char* query,
+                          voxgig_value* variables, voxgig_value* ctrl,
+                          PNError** err) {
+  *err = NULL;
+  v_scope scope;
+  scope_open(&scope);
+  voxgig_value* res = sdk_op_allowed(sdk, "graphql") ? raw_graphql(sdk, query, variables, ctrl)
+                                                     : sdk_op_denied(sdk, "graphql");
+  return scope_out(&scope, res, NULL);
+}
+
 // <[SLOT]>
 
 ProjectNameSDK* test_sdk(voxgig_value* testopts, voxgig_value* sdkopts) {
+  v_scope scope;
+  scope_open(&scope);
   sdkopts = voxgig_is_map(sdkopts) ? voxgig_clone(sdkopts) : voxgig_new_map();
   testopts = voxgig_is_map(testopts) ? voxgig_clone(testopts) : voxgig_new_map();
   setp(testopts, "active", v_bool(true));
@@ -387,5 +410,6 @@ ProjectNameSDK* test_sdk(voxgig_value* testopts, voxgig_value* sdkopts) {
   }
   free(sdk->mode);
   sdk->mode = strdup("test");
+  scope_close(&scope);
   return sdk;
 }

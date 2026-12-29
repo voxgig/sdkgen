@@ -4,7 +4,7 @@
 // capacity `burst`, default: rate). The clock (`now`) and the wait (`sleep`)
 // are injectable so the accounting can be tested deterministically.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -21,7 +21,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -64,7 +64,7 @@ static voxgig_value* ratelimit_fetch(Fetcher* self, Context* ctx, const char* ur
     *err = context_make_error(ctx, "request_aborted", "request aborted");
     return NULL;
   }
-  return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  return fetcher_call(st->inner, ctx, url, fetchdef, err);
 }
 
 static const char* ratelimit_name(Feature* f) { return ((RatelimitFeature*)f)->name; }
@@ -83,15 +83,12 @@ static void ratelimit_init(Feature* f, Context* ctx, voxgig_value* options) {
   rf->track->last = fopt_now_call(options);
 
   Utility* util = context_util(ctx);
-  RatelimitState* st = (RatelimitState*)calloc(1, sizeof(RatelimitState));
+  RatelimitState* st = (RatelimitState*)v_defer(calloc(1, sizeof(RatelimitState)), free);
   st->inner = util->fetcher;
   st->options = options;
   st->track = rf->track;
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = ratelimit_fetch;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(ratelimit_fetch, st);
 }
 
 static void ratelimit_hook(Feature* f, const char* name, Context* ctx) {
@@ -100,8 +97,8 @@ static void ratelimit_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* ratelimit_track(Feature* f) {
   RatelimitTrack* t = ((RatelimitFeature*)f)->track;
-  return cmap(2, "throttled", v_num((double)t->throttled),
-              "waitMs", v_num((double)t->wait_ms));
+  return v_handed(cmap(2, "throttled", v_num((double)t->throttled),
+              "waitMs", v_num((double)t->wait_ms)));
 }
 
 static const FeatureVT RATELIMIT_VT = {
@@ -110,12 +107,12 @@ static const FeatureVT RATELIMIT_VT = {
 };
 
 Feature* feature_ratelimit_new(void) {
-  RatelimitFeature* rf = (RatelimitFeature*)calloc(1, sizeof(RatelimitFeature));
+  RatelimitFeature* rf = (RatelimitFeature*)v_defer(calloc(1, sizeof(RatelimitFeature)), free);
   rf->base.vt = &RATELIMIT_VT;
-  rf->name = strdup("ratelimit");
+  rf->name = "ratelimit";
   rf->active = true; // matches rust default (overridden by init from options)
   rf->add_opts = NULL;
   rf->options = voxgig_new_undef();
-  rf->track = (RatelimitTrack*)calloc(1, sizeof(RatelimitTrack));
+  rf->track = (RatelimitTrack*)v_defer(calloc(1, sizeof(RatelimitTrack)), free);
   return (Feature*)rf;
 }

@@ -19,6 +19,7 @@
 // schemas, no enums, formats or bounds, so this checks the shape the model
 // knows and nothing more.
 
+#include "scope.h"
 #include "validate.h"
 
 #include <stdio.h>
@@ -27,7 +28,7 @@
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -35,7 +36,7 @@ typedef struct {
 
   bool request;
   bool response;
-  char* mode;
+  const char* mode;
 
   ValidateReportFn on_invalid;
   void* on_invalid_ud;
@@ -93,7 +94,7 @@ static voxgig_value* validate_close(voxgig_value* node) {
     return out;
   }
 
-  return voxgig_retain(node);
+  return node;
 }
 
 // A call through a handle takes its arguments from the entity's match, which
@@ -143,7 +144,7 @@ static voxgig_value* validate_payload(Context* ctx, const char* opname, voxgig_v
     if (!voxgig_is_map(srcs[s])) continue;
     voxgig_map* m = voxgig_as_map(srcs[s]);
     for (size_t i = 0; i < voxgig_map_len(m); i++) {
-      setp(out, voxgig_map_key_at(m, i), voxgig_retain(voxgig_map_val_at(m, i)));
+      setp(out, voxgig_map_key_at(m, i), voxgig_map_val_at(m, i));
     }
   }
   if (through_handle(ctx)) handle_payload(ctx, opspec, out);
@@ -189,14 +190,13 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
                            voxgig_value* errs, size_t from) {
   voxgig_injection* sub = voxgig_inj_new(NULL, NULL);
   sub->mode = 0;
-  voxgig_release(sub->errs);
-  sub->errs = voxgig_new_list();
+  v_hold(&sub->errs, voxgig_new_list());
 
   voxgig_validate(data, spec, sub);
 
   voxgig_list* collected = voxgig_as_list(sub->errs);
   for (size_t i = 0; i < collected->len; i++) {
-    voxgig_list_push(voxgig_as_list(errs), voxgig_retain(collected->items[i]));
+    voxgig_list_push(voxgig_as_list(errs), collected->items[i]);
   }
 
   voxgig_inj_free(sub);
@@ -209,7 +209,7 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
   voxgig_value* reported = v_list();
   voxgig_list* all = voxgig_as_list(errs);
   for (size_t i = from; i < all->len; i++) {
-    voxgig_list_push(voxgig_as_list(reported), voxgig_retain(all->items[i]));
+    voxgig_list_push(voxgig_as_list(reported), all->items[i]);
   }
 
   voxgig_value* report = cmap(5,
@@ -217,7 +217,7 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
       "op", v_str(validate_op_name(ctx)),
       "direction", v_str(direction),
       "errs", reported,
-      "data", voxgig_retain(data));
+      "data", data);
   vf->on_invalid(clean_util(ctx, report), vf->on_invalid_ud);
 }
 
@@ -289,10 +289,10 @@ static voxgig_value* lifted_content(Context* ctx, voxgig_value* opspec, voxgig_v
   if (0 == fm->len || !voxgig_is_map(opspec)) return opspec;
   voxgig_value* spec = v_map();
   voxgig_map* om = voxgig_as_map(opspec);
-  for (size_t i = 0; i < om->len; i++) setp(spec, om->entries[i].key, voxgig_retain(om->entries[i].value));
+  for (size_t i = 0; i < om->len; i++) setp(spec, om->entries[i].key, om->entries[i].value);
   for (size_t i = 0; i < fm->len; i++) {
     setp(spec, fm->entries[i].key, v_str("`$ANY`"));
-    setp(payload, fm->entries[i].key, voxgig_retain(fm->entries[i].value));
+    setp(payload, fm->entries[i].key, fm->entries[i].value);
   }
   return spec;
 }
@@ -420,16 +420,12 @@ static void validate_init(Feature* f, Context* ctx, voxgig_value* options) {
   // typo (`mode: "thow"`) still rejects rather than silently turning
   // enforcement off - the failure nobody would notice. The option spec
   // rejects the typo outright; this is what happens if it ever does not.
-  free(vf->mode);
-  vf->mode = strdup(0 == strcmp(fopt_str(options, "mode", "throw"), "report")
-                        ? "report" : "throw");
+  vf->mode = 0 == strcmp(fopt_str(options, "mode", "throw"), "report") ? "report" : "throw";
 
   // `strict` is applied ONCE, here, by rebuilding the spec tree without the
   // `$OPEN` markers - rather than per call, which would clone a spec for
   // every request an SDK ever makes.
-  voxgig_value* entityspec = shared_entityspec();
-  vf->spec = fopt_bool(options, "strict", false) ? validate_close(entityspec)
-                                                 : entityspec;
+  feature_validate_spec(f, shared_entityspec());
 }
 
 static void validate_hook(Feature* f, const char* name, Context* ctx) {
@@ -447,16 +443,17 @@ static const FeatureVT VALIDATE_VT = {
 };
 
 Feature* feature_validate_new(void) {
-  ValidateFeature* vf = (ValidateFeature*)calloc(1, sizeof(ValidateFeature));
+  ValidateFeature* vf = (ValidateFeature*)v_defer(calloc(1, sizeof(ValidateFeature)), free);
   vf->base.vt = &VALIDATE_VT;
-  vf->name = strdup("validate");
+  vf->name = "validate";
   vf->active = true; // matches rust new() (overridden by init from options)
   vf->add_opts = NULL;
   vf->options = voxgig_new_undef();
-  vf->spec = voxgig_new_map();
+  vf->spec = v_keep(voxgig_new_map());
+  v_slot(&vf->spec);
   vf->request = true;
   vf->response = false;
-  vf->mode = strdup("throw");
+  vf->mode = "throw";
   vf->on_invalid = NULL;
   vf->on_invalid_ud = NULL;
   return (Feature*)vf;
@@ -471,5 +468,8 @@ void feature_validate_on_invalid(Feature* f, ValidateReportFn fn, void* ud) {
 
 void feature_validate_spec(Feature* f, voxgig_value* spec) {
   ValidateFeature* vf = (ValidateFeature*)f;
-  vf->spec = fopt_bool(vf->options, "strict", false) ? validate_close(spec) : spec;
+  v_scope scope;
+  scope_open(&scope);
+  v_hold(&vf->spec, fopt_bool(vf->options, "strict", false) ? validate_close(spec) : spec);
+  scope_close(&scope);
 }

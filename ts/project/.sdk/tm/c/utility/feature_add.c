@@ -2,7 +2,7 @@
 // add_options() names an already-added feature via __before__/__after__/
 // __replace__ positions itself relative to it; else it is appended.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <string.h>
 
@@ -10,7 +10,7 @@ void feature_add_util(Context* ctx, Feature* f) {
   ProjectNameSDK* client = ctx->client;
   if (!client) return;
 
-  voxgig_value* fopts = f->vt->add_options(f);
+  voxgig_value* fopts = feature_ask(f, f->vt->add_options);
   if (fopts && voxgig_is_map(fopts)) {
     const char* before = get_str(fopts, "__before__");
     const char* after = get_str(fopts, "__after__");

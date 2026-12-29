@@ -100,10 +100,11 @@ PREFIX_H := core/prefix.h
 PREFIXED := -include $(PREFIX_H)
 # What a program's own code sees through core/sdk.h: only the names the SDK's
 # headers mention, so a private name such as a vendored payload's `fail`
-# never renames an identifier of the program's own. entity_base.h is private
-# too: only the entities include it.
+# never renames an identifier of the program's own. entity_base.h and the
+# scope's two headers are private too: only the SDK's sources include them.
 API_PREFIX_H := core/prefix_api.h
-API_HDRS := $(filter-out $(PREFIX_H) $(API_PREFIX_H) core/entity_base.h, \
+API_HDRS := $(filter-out $(PREFIX_H) $(API_PREFIX_H) core/entity_base.h core/scope.h \
+  core/scope_names.h, \
   $(wildcard core/*.h utility/struct/*.h entity/*.h feature/*.h))
 PLAIN_OBJS := $(addprefix build/plain/,$(LIB_OBJS))
 # What the compiler puts before a C name in an object: `_` on Mach-O.
@@ -246,7 +247,7 @@ check-tls: $(LIB_OBJS)
 	@needs=$$(for o in $(CORE_OBJS); do $(NM) -P -g $$o | awk -v o=$$o -v label='$(LABEL_PREFIX)' \
 	  '$$2 == "U" { n = $$1; if (label != "" && index(n, label) == 1) n = substr(n, length(label) + 1); \
 	  print o " " n }'; done); \
-	printf '%s\n' "$$needs" | grep -qx 'utility/fetcher.o $(SDK_PREFIX)http_fetch' \
+	printf '%s\n' "$$needs" | grep -qx 'utility/fetcher.o $(SDK_PREFIX)scoped_http_fetch' \
 	  || { echo "check-tls: nm found no call from the fetcher to the transport" >&2; exit 1; }; \
 	ssl=$$(printf '%s\n' "$$needs" | grep -E ' (SSL|OPENSSL|X509|ERR|EVP|BIO|PEM)_' \
 	  | grep -v '^utility/tls/openssl.o '); \

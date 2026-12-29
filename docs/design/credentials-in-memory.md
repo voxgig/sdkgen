@@ -101,11 +101,10 @@ release it.
 Then the runtime. No bundled target zeroes a credential anywhere: a search
 of every template tree for `zeroize`, `explicit_bzero`, `SecureZeroMemory`,
 `memzero`, `SecureString` and `GuardedString` finds nothing outside the
-vendored libraries. And c's runtime header states a never-free discipline
-for the pipeline (`core/sdk.h`, "MEMORY MODEL"): values are retained, never
-released. In c, then, every header string, every Basic composite and every
-encoded form a request or a `clean` call built stays on the heap until the
-process exits.
+vendored libraries. And c frees what a call built when the call ends
+(`core/sdk.h`, "MEMORY MODEL"), without zeroing it. In c, then, every header
+string, every Basic composite and every encoded form a request or a `clean`
+call built stays in freed memory until something else is written there.
 
 ## What a memory read or a heap dump would expose
 
@@ -144,7 +143,7 @@ masking can leave more plain copies in a heap snapshot than there are now.
 | csharp | Immutable `string`, compacting GC; `SecureString` is not recommended by its own platform for new code. | Cannot promise erasure. |
 | go, swift, elixir, ocaml | Immutable or value-typed strings; ocaml's minor collection copies live values to the major heap. | Cannot promise erasure. |
 | rust, cpp, zig | Owned buffers that could be zeroed on drop, but the options are a closed value union that copies strings in and out (rust's secrets feature returns `Value::str(cred.clone())`; zig's `cred` is a `[]const u8`). | Erasure of the store only, after an audit of every copy. |
-| c | Could zero buffers; the pipeline never frees them. | Nothing until the memory model changes. |
+| c | Buffers a call frees when it ends, which could be zeroed there. | Erasure of the store only, after an audit of every copy. |
 | dart, haskell, lean (packaged) | Not checked out here; not verified. dart and GHC strings are immutable, and lean's are reference-counted values. | Presumed as the managed rows. |
 
 The four targets that could make a real promise (rust, cpp, zig, c) are
@@ -161,7 +160,7 @@ searchable form. The two options the issue names:
 
 - **Unmask on every `clean` call.** Every egress (each error, each log line,
   each explain record) materialises every registered form in plain. That is
-  more plain copies than holding them, and in c every one of them is kept.
+  more plain copies than holding them.
 - **Store something searchable that is not the value.** A keyed digest of
   each form with its length, and a scan that digests every window of each
   registered length in each egress string. That is one keyed hash per

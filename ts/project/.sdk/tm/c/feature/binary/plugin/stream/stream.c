@@ -2,6 +2,7 @@
 // read once from the caller's callback, never buffered to be sent again.
 // stream() and pipe() are the feature's, refused without this plugin.
 
+#include "scope.h"
 #include "../../BinaryFeature.h"
 
 #include <stdint.h>

@@ -1,7 +1,7 @@
 // The keys an operation is looked up and filed by (mirrors ts
 // src/utility/OpKeyUtility.ts).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +18,6 @@ const char* op_action(Context* ctx) {
   voxgig_value* v = getp(is_data ? ctx->reqdata : ctx->reqmatch, "$action");
   const char* action = voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
   // The request map keeps its own reference, so the string outlives this one.
-  voxgig_release(v);
   return (NULL != action && '\0' != action[0]) ? action : NULL;
 }
 
@@ -62,16 +61,8 @@ char* op_file_key(Context* ctx) {
     // Cleaned as the field `action` of a record, so a sensitive key name
     // masks it as well as a registered value. With an action, items[1] is
     // `<entity>.<op>`.
-    voxgig_value* raw = v_str(action);
-    voxgig_value* rec = cmap(1, "action", raw);
-    voxgig_release(raw);
-    voxgig_value* cleaned = clean_util(ctx, rec);
-    voxgig_value* named = getp(cleaned, "action");
+    voxgig_value* named = getp(clean_util(ctx, cmap(1, "action", v_str(action))), "action");
     out = op_key_join(keys.items[1], ":", voxgig_is_string(named) ? voxgig_as_string(named) : action);
-    voxgig_release(named);
-    // clean_util hands back the record itself when clean is off.
-    if (cleaned != rec) voxgig_release(cleaned);
-    voxgig_release(rec);
   }
   op_keys_free(&keys);
   return out;
