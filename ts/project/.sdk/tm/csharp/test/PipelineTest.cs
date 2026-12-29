@@ -2503,7 +2503,8 @@ public class PipelineTest
             var sent = StructUtils.EscUrl(wanted);
             Assert.Equal("[\"GET\",\"/x/" + sent + "?q=" + sent + "&q=1\",\"" + wanted + "\"]", Asked(new()
             {
-                ["path"] = "x/{id}", ["params"] = new { id = value }, ["query"] = new { q = new[] { value, 1 } },
+                ["path"] = "x/{id}", ["params"] = new Dictionary<string, object?> { ["id"] = value },
+                ["query"] = new Dictionary<string, object?> { ["q"] = new[] { value, 1 } },
                 ["headers"] = new Dictionary<string, object?> { ["x-a"] = value },
             }).Replace("\\u002B", "+"));
             var ctx = PlCtx(client, utility, null);
@@ -2516,6 +2517,10 @@ public class PipelineTest
             Assert.Equal("sid=" + sent, utility.PrepareHeaders(ctx)["cookie"]);
             Assert.Equal(wanted, SdkUtility.ItemText(SdkUtility.Plain(value)));
         }
+        Assert.Equal("[\"GET\",\"/x/0.00005?q=10000000000&q=5e-7\",null]", Asked(new()
+        {
+            ["path"] = "x/{id}", ["params"] = new { id = 0.00005 }, ["query"] = new { q = new[] { 1e10f, 0.0000005f } },
+        }));
     }
 
     [Fact]
