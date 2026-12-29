@@ -1656,9 +1656,11 @@ public class PipelineTest {
     for (Entity ent : plEntities(plain)) {
       Object points = Struct.getpath(plain.getRootCtx().config,
           List.of("entity", ent.getName(), "op", "load", "points"));
-      Object args = Struct.getprop(Struct.getelem(points, 0, null), "args", null);
+      Object point = Struct.getelem(points, 0, null);
+      Object args = Struct.getprop(point, "args", null);
       if (1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null))
-          && "id".equals(Struct.getpath(args, "params.0.name")) && null == Struct.getprop(args, "query", null)) {
+          && "id".equals(Struct.getpath(args, "params.0.name")) && null == Struct.getprop(args, "query", null)
+          && !Boolean.TRUE.equals(Struct.getpath(point, "response.binary"))) {
         ProjectNameSDK client = ProjectNameSDK.testSDK(
             fhMap("entity", fhMap(ent.getName(), fhMap("r1", fhMap("id", "r1"), "r2", fhMap("id", "r2")))), null);
         Entity held = plEntities(client).stream().filter((one) -> ent.getName().equals(one.getName())).findFirst().get();
@@ -1669,7 +1671,7 @@ public class PipelineTest {
         return;
       }
     }
-    Assumptions.abort("this SDK has no entity loaded by its id alone");
+    Assumptions.abort("this SDK has no record loaded by its id alone");
   }
 
   // A double holds 2^53 and the number after it as one.

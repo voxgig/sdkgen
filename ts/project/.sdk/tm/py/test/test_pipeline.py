@@ -1044,8 +1044,8 @@ class TestWhatACallPasses:
             return res["status"], res["json"]()
 
         assert (200, {"id": "own"}) == ran("create", {"id": _Own()})
-        assert (200, {"id": "own", "n": 1}) == ran("update", {"id": _Own(), "n": 1})
-        assert (200, {"id": "own", "n": 1}) == ran("load", {"id": "own"})
+        assert (200, {"id": "own", "n": 2}) == ran("update", {"id": _Own(), "n": 2})
+        assert (200, {"id": "own", "n": 2}) == ran("load", {"id": "own"})
         assert 200 == ran("remove", {"id": _Own()})[0]
         assert 404 == ran("load", {"id": "own"})[0]
 

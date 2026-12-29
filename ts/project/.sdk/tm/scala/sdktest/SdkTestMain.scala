@@ -3231,11 +3231,13 @@ object SdkTestMain {
     val plain = ProjectNameSDK.testSDK()
     val named = plEntities(plain).map(_.getName()).find { name =>
       val points = Struct.getpath(plain.getRootCtx().config, java.util.List.of("entity", name, "op", "load", "points"))
-      val args = Struct.getprop(Struct.getelem(points, I(0), null), "args", null)
+      val point = Struct.getelem(points, I(0), null)
+      val args = Struct.getprop(point, "args", null)
       1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
-        "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null)
+        "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null) &&
+        java.lang.Boolean.TRUE != Struct.getpath(point, "response.binary")
     }
-    if (named.isEmpty) println("passedOwnTextInTestMode: skipped, this SDK has no entity loaded by its id alone")
+    if (named.isEmpty) println("passedOwnTextInTestMode: skipped, this SDK has no record loaded by its id alone")
     for (name <- named; id <- Seq[Object](Id("r2"), new Key("r2"))) {
       val seed = om("entity" -> om(name -> om("r1" -> om("id" -> "r1"), "r2" -> om("id" -> "r2"))))
       val held = plEntities(ProjectNameSDK.testSDK(seed, null)).find(name == _.getName()).get.asInstanceOf[SdkEntity]
