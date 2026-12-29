@@ -1247,6 +1247,11 @@ static void test_cache_keys_on_request_headers(void) {
   CHECK_INT_EQ(rec_count(calls), 2, "cache tenant header: 2 calls");
   fh_op(&h, op_load_headers("/w/1", cmap(1, "x-tenant", v_str("tenant-b"))));
   CHECK_INT_EQ(rec_count(calls), 2, "cache same headers: still 2 calls");
+  for (int i = 0; i < 3; i++) {
+    voxgig_value* tenants = clist(2, v_str("a"), v_str(0 == i ? "b" : "c"));
+    fh_op(&h, op_load_headers("/w/1", cmap(1, "x-tenant", tenants)));
+  }
+  CHECK_INT_EQ(rec_count(calls), 4, "cache a list of tenants: one call for each list");
 }
 
 static void test_cache_leaves_out_a_header_written_anew_for_each_call(void) {

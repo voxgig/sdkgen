@@ -454,6 +454,49 @@ static void test_make_url_the_parameters_follow_the_query_a_path_holds(void) {
   }
 }
 
+// OpenAPI's simple style, which a path and a header have where they declare none.
+static void test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style(void) {
+  const struct { voxgig_value* id; const char* want; } cases[] = {
+    {clist(2, v_str("a"), v_str("b c")), "http://h/x/a,b%20c"},
+    {cmap(3, "r", v_num(1), "g", v_bool(true), "n", v_null()), "http://h/x/g,true,r,1"},
+    {v_str("a,b"), "http://h/x/a%2Cb"},
+    {v_list(), "url_param_missing"},
+  };
+  pl_client(v_undef());
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    Context* ctx = pl_ctx(v_undef());
+    ctx->spec = spec_new(cmap(3, "base", v_str("http://h"), "path", v_str("/x/{id}"),
+                              "params", cmap(1, "id", cases[i].id)));
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    CHECK_STR_EQ(err ? err->code : url, cases[i].want, cases[i].want);
+    if (NULL == err) free(url);
+  }
+}
+
+static voxgig_value* prepared_headers(voxgig_value* call) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  ctx->point = cmap(1, "args", cmap(1, "header", ub_arg("header", "tags", "X-Tags")));
+  ctx->reqmatch = cmap(1, "tags", clist(2, v_str("a"), v_num(1)));
+  ctx->ctrl->headers = call;
+  return prepare_headers_util(ctx);
+}
+
+static void test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives(void) {
+  const struct { voxgig_value* given; const char* want; } cases[] = {
+    {v_num(5), "5"}, {v_num(2.5), "2.5"}, {v_bool(false), "false"},
+    {clist(3, v_str(""), v_str("a"), v_num(1)), ",a,1"}, {cmap(1, "a", v_num(1)), "a,1"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    CHECK_STR_EQ(get_str(prepared_headers(cmap(1, "X-A", cases[i].given)), "X-A"), cases[i].want, cases[i].want);
+  }
+  voxgig_value* out = prepared_headers(cmap(1, "Cookie", clist(2, v_str("a=1"), v_str("b=2"))));
+  CHECK_STR_EQ(get_str(out, "Cookie"), "a=1; b=2", "prepare_headers: the cookies of a list");
+  CHECK_STR_EQ(get_str(out, "x-tags"), "a,1", "prepare_headers: the list of a declared header");
+}
+
 static voxgig_value* FX_SENT = NULL;
 static voxgig_value* fx_record(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
   (void)s; (void)c; (void)u; *e = NULL;
@@ -1548,6 +1591,8 @@ int main(void) {
   RUN(test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
   RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
+  RUN(test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style);
+  RUN(test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);

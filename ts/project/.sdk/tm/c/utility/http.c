@@ -1216,24 +1216,10 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
     for (size_t i = 0; i < hm->len; i++) {
       const char* name = hm->entries[i].key;
       voxgig_value* val = hm->entries[i].value;
-      char num[64];
-      const char* text = num;
-      size_t tlen;
-      if (voxgig_is_string(val)) {
-        text = voxgig_as_string(val);
-        tlen = voxgig_string_len(val);
-      } else if (voxgig_is_int(val)) {
-        tlen = (size_t)snprintf(num, sizeof(num), "%lld", (long long)voxgig_as_int(val));
-      } else if (voxgig_is_double(val)) {
-        char* shown = voxgig_stringify(val, -1);
-        tlen = (size_t)snprintf(num, sizeof(num), "%s", shown);
-        free(shown);
-      } else if (voxgig_is_bool(val)) {
-        tlen = (size_t)snprintf(num, sizeof(num), "%s", voxgig_as_bool(val) ? "true" : "false");
-      } else {
-        continue;
-      }
-      if (owned_header(name)) continue;
+      if (v_is_noval(val) || v_is_null(val) || owned_header(name)) continue;
+      bool is_text = voxgig_is_string(val);
+      const char* text = is_text ? voxgig_as_string(val) : v_text(header_text(name, val));
+      size_t tlen = is_text ? voxgig_string_len(val) : strlen(text);
       if (!is_token(name) || !is_field_value(text, tlen)) {
         return "a request header has a name or a value HTTP cannot carry";
       }

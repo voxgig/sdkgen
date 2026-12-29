@@ -65,7 +65,7 @@ tm/c/core/resume_token.c b32150e5c78d
 tm/c/core/scope.c eeaf3e897899
 tm/c/core/scope.h 5b3e14fc4673
 tm/c/core/scope_names.h 74f0f1e3d65d
-tm/c/core/sdk.h c223069d48f4
+tm/c/core/sdk.h 1ba4520c7265
 tm/c/core/spec.c 1bef3a99f323
 tm/c/core/utility.c 4905bcbd596e
 tm/c/feature/base.c beece50c8593
@@ -82,13 +82,13 @@ tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
 tm/c/tests/omni_resolver.h 914c8eb0f8c4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
-tm/c/tests/pipeline_test.c 51d3e9d9599e
+tm/c/tests/pipeline_test.c bdd0c30f3b43
 tm/c/tests/primary_corpus_test.c 4bd0bad4db1d
 tm/c/tests/primary_utility_test.c f9586053f784
 tm/c/tests/server_variable_test.c 1e502bb7c6de
 tm/c/tests/shared_config_test.c bc9d0f574320
 tm/c/tests/struct_corpus_test.c 527117e509b0
-tm/c/tests/transport_test.c f6f702b16c58
+tm/c/tests/transport_test.c 43b905a6f6a4
 tm/c/tests/vendor/omni/json.c 2e258eb4bc4f
 tm/c/tests/vendor/omni/omni.h b420d2fd659c
 tm/c/tests/vendor/omni/runner.c eba7d8f2c7fc
@@ -107,7 +107,7 @@ tm/c/utility/feature_hook.c cfcb3dae375e
 tm/c/utility/feature_init.c a09beb54a91a
 tm/c/utility/fetcher.c d356a0fe38a5
 tm/c/utility/graphql.c 5e2b95f2e25e
-tm/c/utility/http.c c82ae8dedfe5
+tm/c/utility/http.c ecb9a3e65201
 tm/c/utility/jsonparse.c b5c6184ff6be
 tm/c/utility/make_context.c 1ab52f590bf9
 tm/c/utility/make_error.c 22aa6a631b8e
@@ -118,13 +118,13 @@ tm/c/utility/make_request.c 2b26bf30f13e
 tm/c/utility/make_response.c b95f23c92469
 tm/c/utility/make_result.c 72d34041744c
 tm/c/utility/make_spec.c 446fe1ab2852
-tm/c/utility/make_url.c b0ce8e9b9cb4
+tm/c/utility/make_url.c 71905490aff8
 tm/c/utility/media.c 633f7ee2eb7a
 tm/c/utility/op_key.c 1489183e7f20
 tm/c/utility/option.c d300730e2b1f
 tm/c/utility/param.c 96418a90c166
 tm/c/utility/prepare_body.c 86571946135b
-tm/c/utility/prepare_headers.c 8ef05c33718f
+tm/c/utility/prepare_headers.c a5cd4f41fa51
 tm/c/utility/prepare_method.c b22123e4d111
 tm/c/utility/prepare_params.c 52b8f5aef8df
 tm/c/utility/prepare_path.c d8f21070a8f5
@@ -694,7 +694,7 @@ tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 13ed00292c52
 tm/elixir/test/concurrency_test.exs 7d4dae7a650b
 tm/elixir/test/construction_test.exs df15f7b0e531
-tm/elixir/test/feature_test.exs 9d964a38017b
+tm/elixir/test/feature_test.exs de1a5864dca0
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 9aa0529e2fb8
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
@@ -2715,7 +2715,7 @@ tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 361b857bf854
 tm/zig/core/transfer.zig 491b5d807ad6
 tm/zig/core/types.zig 1fcfc70b4645
-tm/zig/core/utility.zig 88a80d8d45b9
+tm/zig/core/utility.zig 810720050ac7
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/binary.zig 1a13f4df4357
@@ -2726,7 +2726,7 @@ tm/zig/feature/binary/plugin/session-rufh/rufh.zig 8e46086ed7e3
 tm/zig/feature/binary/plugin/session-tus/tus.zig 27896c476dc4
 tm/zig/feature/binary/plugin/stream/stream.zig 299763b8f9fb
 tm/zig/feature/binary/session.zig c4ee9efe09e2
-tm/zig/feature/cache.zig 9c8e29ed6ff2
+tm/zig/feature/cache.zig 6624d93d59f0
 tm/zig/feature/clienttrack.zig 2143e6f7807a
 tm/zig/feature/cost.zig aa8e82edd307
 tm/zig/feature/debug.zig a2393b464907
@@ -2809,7 +2809,7 @@ tm/zig/test/codec_test.zig 492e5e48c87c
 tm/zig/test/feature/binary/test_binary.zig f511445fbe84
 tm/zig/test/feature/hmac/hmac_test.zig bab7d47b6226
 tm/zig/test/feature/secrets/secrets_test.zig 0baee4412e77
-tm/zig/test/feature_test.zig 46adbc545819
+tm/zig/test/feature_test.zig f5e45b45a5bc
 tm/zig/test/fh.zig cfad4104c59c
 tm/zig/test/gotcha_test.zig 63d42eee59ae
 tm/zig/test/omniresolver.zig d7def53f0590

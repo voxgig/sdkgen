@@ -1243,6 +1243,10 @@ Spec* prepare_auth_util(Context* ctx, PNError** err);
 voxgig_value* prepare_body_util(Context* ctx, PNError** err);
 char* header_lower(const char* name); // malloc'd
 void drop_header(voxgig_value* headers, const char* name);
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+voxgig_strvec simple_items(voxgig_value* val);
+char* header_text(const char* name, voxgig_value* val); // malloc'd
 voxgig_value* map_copied(voxgig_value* val);
 voxgig_value* direct_ctrl(voxgig_value* fetchargs);
 // Names, each after the place it is sent in, as header:x-key; the caller

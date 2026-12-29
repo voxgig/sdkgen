@@ -5,6 +5,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isJsonMedia, jsonText } from '../../utility/MediaUtility'
 import { bareOf } from '../../utility/OriginUtility'
+import { headerText } from '../../utility/PlainUtility'
 import { copyValue, hasBody } from '../../utility/ResultBodyUtility'
 import { jsonify } from '../../utility/StructUtility'
 import { cancelBody } from '../../utility/TransferUtility'
@@ -113,7 +114,7 @@ class CacheFeature extends BaseFeature {
   async _digest(this: any, ctx: any, headers: any): Promise<string> {
     const subtle = globalThis.crypto.subtle
     const mac = await subtle.sign('HMAC', await this._key,
-      new TextEncoder().encode(headerText(headers, ctx?.out?.percall || [])))
+      new TextEncoder().encode(headerLines(headers, ctx?.out?.percall || [])))
     return Array.from(new Uint8Array(mac), (b: number) => b.toString(16).padStart(2, '0')).join('')
   }
 
@@ -294,11 +295,11 @@ function cacheKey(): Promise<any> {
 }
 
 
-function headerText(headers: any, percall: string[]): string {
+function headerLines(headers: any, percall: string[]): string {
   const pairs: string[][] = []
   for (const name of Object.keys(headers || {})) {
     if (null != headers[name] && !percall.includes(name)) {
-      pairs.push([name.toLowerCase(), String(headers[name])])
+      pairs.push([name.toLowerCase(), headerText(name, headers[name])])
     }
   }
   pairs.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)

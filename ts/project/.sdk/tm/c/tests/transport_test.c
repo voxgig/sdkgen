@@ -277,7 +277,7 @@ static void answer(int c) {
 
   if (0 == strcmp(path, "/echo")) {
     const char* names[] = { "user-agent", "content-type", "content-length", "connection", "host",
-      "transfer-encoding", "x-rate" };
+      "transfer-encoding", "x-rate", "x-tags", "x-none" };
     voxgig_value* seen = cmap(3, "method", v_str(method), "target", v_str(target),
       "body", v_str(body));
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -697,7 +697,8 @@ int main(void) {
   PNError* err = NULL;
 
   // A GET with a query, and what the transport put on the wire.
-  voxgig_value* sent = cmap(1, "x-rate", v_num(2.5));
+  voxgig_value* sent = cmap(3, "x-rate", v_num(2.5), "x-tags", clist(2, v_str("a"), v_bool(true)),
+    "x-none", v_null());
   snprintf(url, sizeof(url), "%s/echo?x=1&y=two", base);
   voxgig_value* res = fetch(sdk, url, cmap(2, "method", v_str("GET"), "headers", sent), &err);
   CHECK(NULL == err, "a GET with a query is answered");
@@ -716,6 +717,8 @@ int main(void) {
   CHECK_STR_EQ(get_str(sent, "user-agent"), "PROJECTUSERAGENT",
     "the default agent is recorded with the headers sent");
   CHECK_STR_EQ(get_str(seen, "x-rate"), "2.5", "a fraction in a header has a point in every locale");
+  CHECK_STR_EQ(get_str(seen, "x-tags"), "a,true", "a list in a header goes out with commas");
+  CHECK(NULL == get_str(seen, "x-none"), "a null header does not go out");
   CHECK_STR_EQ(get_str(seen, "connection"), "close", "one request per connection");
   snprintf(url, sizeof(url), "127.0.0.1:%d", port);
   CHECK_STR_EQ(get_str(seen, "host"), url, "the Host header names the authority");

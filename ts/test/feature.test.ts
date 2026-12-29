@@ -664,9 +664,13 @@ describe('feature:cache', () => {
     strictEqual(rec.calls.length, 2, 'a second tenant was served the first tenant\'s entry')
     await h.op({ op: 'load', path: '/w/1', headers: { 'x-tenant': 'tenant-b' } })
     strictEqual(rec.calls.length, 2, 'the same headers, whatever their case, share an entry')
+    for (const last of ['b', 'c', 'c']) {
+      await h.op({ op: 'load', path: '/w/1', headers: { 'x-tenant': { a: last } } })
+    }
+    strictEqual(rec.calls.length, 4, 'a map of tenants was not told from another')
     await h.op({ op: 'load', path: '/w/1', headers: { authorization: 'Bearer one' } })
     await h.op({ op: 'load', path: '/w/1', headers: { authorization: 'Bearer two' } })
-    strictEqual(rec.calls.length, 4, 'a second credential was served the first one\'s entry')
+    strictEqual(rec.calls.length, 6, 'a second credential was served the first one\'s entry')
 
     const keys = [...h.feature('cache')._store.keys()].join('\n')
     for (const secret of ['tenant-a', 'tenant-b', 'Bearer', 'x-tenant', 'authorization']) {

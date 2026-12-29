@@ -8,6 +8,7 @@ defmodule ProjectName.Feature.Cache do
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
   alias ProjectName.Json
+  alias ProjectName.Plain
 
   def new do
     f = F.base("cache")
@@ -174,11 +175,6 @@ defmodule ProjectName.Feature.Cache do
       else: option(S.getprop(opts, "size"), "max", 33_554_432)
   end
 
-  defp header_text(nil), do: nil
-  defp header_text(v) when is_binary(v), do: v
-  defp header_text(v) when is_float(v) and v == trunc(v), do: Integer.to_string(trunc(v))
-  defp header_text(v), do: to_string(v)
-
   # A header that a feature writes anew for each call is no part of the request.
   defp digest(secret, ctx, headers) do
     percall = F.percall(ctx)
@@ -186,13 +182,8 @@ defmodule ProjectName.Feature.Cache do
     pairs =
       if S.ismap(headers) do
         H.entries(headers)
-        |> Enum.reject(fn {k, _v} -> k in percall end)
-        |> Enum.flat_map(fn {k, v} ->
-          case header_text(v) do
-            nil -> []
-            text -> [{String.downcase(to_string(k)), text}]
-          end
-        end)
+        |> Enum.reject(fn {k, v} -> v == nil or k in percall end)
+        |> Enum.map(fn {k, v} -> {String.downcase(to_string(k)), Plain.header_text(k, v)} end)
         |> Enum.sort()
       else
         []
@@ -222,7 +213,7 @@ defmodule ProjectName.Feature.Cache do
     control =
       if S.ismap(headers) do
         Enum.find_value(H.entries(headers), "", fn {k, v} ->
-          if String.downcase(to_string(k)) == "cache-control", do: String.downcase(header_text(v) || "")
+          if String.downcase(to_string(k)) == "cache-control", do: String.downcase(Plain.header_text(k, v))
         end)
       else
         ""

@@ -1850,7 +1850,7 @@ pub fn handle_arg(ctx: *Context, point: Value, kind: []const u8, arg: Value) Val
 }
 
 // A header's value as the text that goes out.
-fn header_text(name: []const u8, val: Value) []const u8 {
+pub fn header_text(name: []const u8, val: Value) []const u8 {
     const between = if (std.ascii.eqlIgnoreCase(name, "cookie")) "; " else ",";
     return std.mem.join(h.A(), between, simple_items(val)) catch "";
 }
