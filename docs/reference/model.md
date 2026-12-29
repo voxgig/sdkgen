@@ -25,7 +25,12 @@ path), `s` (segments), `r` (renames), `t` (transforms), `g` (arguments), and
 `q` (selectors). Optional `co` identifies the source operation, `li` supplies
 live-test hints, and `gq` describes GraphQL. Optional `bf` lists the
 properties the point's JSON request body declares, or is `false` for a JSON
-body that declares none. Optional `nb` is `true` where the operation declares
+body that declares none. Optional `br` lists those of them that this body
+requires, or is `false` where it requires none, and a field of a form's `rb`
+that the form requires has `required: true`. apidef records both from 11.4.0.
+The [types and the examples](typed-models.md#the-pipeline) read them,
+and the generated config leaves the `required` of a form's field out. Optional
+`nb` is `true` where the operation declares
 [no request body](#an-operation-that-declares-no-body) and its method may
 carry one. Optional `cr` records what apidef reads of the point's credential:
 `required`, `optional`, `none` or `unspecified`, from the operation's

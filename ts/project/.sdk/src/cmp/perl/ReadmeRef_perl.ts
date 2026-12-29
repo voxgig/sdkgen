@@ -2,7 +2,7 @@
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
-  ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -184,6 +184,23 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and dies on
 
 
     ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `Time::Piece` or a `DateTime`', 'its ISO 8601 text'],
+        ['a boolean of a JSON module, `\\1` or `\\0`', '`true` or `false`'],
+        ['a `Math::BigInt` or a `Math::BigFloat`', 'its number, with every digit'],
+        ['a `Set::Object`, a `Set::Scalar` or a `Set::Tiny`', 'a list'],
+        ['an object with a `TO_JSON` method', 'what that method returns'],
+        ['an object that overloads `""`', 'its text'],
+        ['any other object based on a hash', 'an object that holds its fields'],
+      ],
+      map: 'a hash',
+      formless: 'a code reference, a filehandle or a `qr//` pattern',
+      direct: '`direct()`',
+      names: 'a hash, an object based on one or a list of pairs',
+    })
 
 
     // Entity reference sections

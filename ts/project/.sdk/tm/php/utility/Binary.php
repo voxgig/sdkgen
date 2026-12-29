@@ -545,16 +545,27 @@ class ProjectNameBinaryUtility
         }
         if ($value instanceof \stdClass) {
             $id = spl_object_id($value);
-            if (in_array($id, $seen, true)) {
+            if (isset($seen[$id])) {
                 return null;
             }
-            $seen[] = $id;
+            $seen[$id] = true;
             $value = get_object_vars($value);
         }
         if (!is_array($value)) {
             return null;
         }
         foreach ($value as $key => $item) {
+            if ((!is_array($item) && !is_object($item)) || ProjectNamePlain::settled($item)) {
+                continue;
+            }
+            // An array has an identity only where it is held by reference.
+            $id = is_array($item) ? \ReflectionReference::fromArrayElement($value, $key)?->getId() : null;
+            if (null !== $id) {
+                if (isset($seen[$id])) {
+                    continue;
+                }
+                $seen[$id] = true;
+            }
             $found = self::sourceAt($item, '' === $path ? (string)$key : $path . '.' . $key,
                 $depth + 1, $seen);
             if (null !== $found) {
@@ -661,7 +672,7 @@ class ProjectNameBinaryUtility
             return (string)(int)$value;
         }
         if (is_int($value) || is_float($value)) {
-            return (string)$value;
+            return ProjectNamePlain::wireText($value);
         }
         return (string)json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }

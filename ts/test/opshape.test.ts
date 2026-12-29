@@ -16,7 +16,7 @@ import {
   fileExampleText,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
-import { actionUses, carriedUses, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
+import { actionUses, carriedUses, exampleReach, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -1028,7 +1028,7 @@ describe('a list, load or remove whose point sends a body', () => {
     .map((it: any) => [it.name, (it.optional ? 'optional ' : 'required ') + JSON.stringify(it.type)]))
 
   test('takes the body\'s names beside its parameters, none of them required', () => {
-    for (const m of ['POST', 'put', 'PATCH']) {
+    for (const m of ['POST', 'put', 'PATCH', 'DELETE']) {
       deepStrictEqual(types(trace('list', query(['id', 'cursor', 'limit', 'tags'],
         { m, g: { params: { project_id: param('project_id') } } })), 'list'), {
         project_id: 'required "`$STRING`"', id: 'optional "`$ANY`"', cursor: 'optional "`$ANY`"',
@@ -1055,7 +1055,7 @@ describe('a list, load or remove whose point sends a body', () => {
 
   test('a point that sends no body, or names none, adds no member', () => {
     const g = { params: { trace_id: param('trace_id') } }
-    for (const more of [{ m: 'GET' }, { m: 'DELETE' }, { m: 'QUERY' }, { bf: [] }, { bf: false }, { bf: undefined }]) {
+    for (const more of [{ m: 'GET' }, { m: 'QUERY' }, { bf: [] }, { bf: false }, { bf: undefined }]) {
       deepStrictEqual(Object.keys(types(trace('load', query(['limit'], { g, ...more })), 'load')), ['trace_id'],
         JSON.stringify(more))
     }
@@ -1068,7 +1068,21 @@ describe('a list, load or remove whose point sends a body', () => {
       query(['since'], { g, q: { $action: 'facets' } })), 'list')), ['trace_id', 'cursor', 'until'])
   })
 
-  test('an example passes none of them, and validate leaves each unchecked', () => {
+  test('an example passes those its endpoint requires, and a type names the endpoint', () => {
+    const g = { params: { trace_id: param('trace_id') } }
+    const plain = query(['limit', 'reason'], { m: 'DELETE', o: '/traces/{trace_id}', g, br: ['reason'] })
+    const action = query(['limit', 'until'], { o: '/traces/{trace_id}/prune', g, br: ['until'], q: { $action: 'prune' } })
+    const ent = trace('remove', plain, action)
+    deepStrictEqual(requiredItems(ent, 'remove').map((it: any) => [it.name, it.in]),
+      [['trace_id', undefined], ['reason', 'body']])
+    strictEqual(matchArg(TS, ent, 'remove', 'trace_id', '"t1"'), '{ trace_id: "t1", reason: "example" }')
+    deepStrictEqual(requiredByName(opTypeShape(ent, 'remove').items), { reason: ['DELETE /traces/{trace_id}'] })
+    deepStrictEqual(types(ent, 'remove').reason, 'optional "`$ANY`"')
+    deepStrictEqual(requiredByName(opTypeShape(ent, 'remove').actions[0].items),
+      { until: ['POST /traces/{trace_id}/prune'] })
+  })
+
+  test('an example passes none of them where the model does not say, and validate leaves each unchecked', () => {
     const ent = trace('load', query(['limit'], { g: { params: { trace_id: param('trace_id') } } }))
     deepStrictEqual(opRequestShape(ent, 'load').items.map((it: any) => it.name), ['trace_id'])
     const spec = entityOpSpec(ent, 'load')!
@@ -2091,6 +2105,51 @@ describe('a header or a cookie argument', () => {
 
     // The one that leaves it out needs the fewest, so it is the one shown.
     deepStrictEqual(names(requestExampleItems(order('create', {}, { header: [key] }), 'create')), ['note?'])
+  })
+
+  // Petstore's: one endpoint adds a pet, and one changes the pet of an id by a form.
+  test('an example creates by the list, not by the endpoint of one record', () => {
+    const item = { m: 'POST', o: '/pet/{petId}', s: [{ lit: 'pet' }, { var: 'id' }],
+      g: { params: [{ ...id, or: 'petId' }] }, q: { exist: ['id'] } }
+    const list = { m: 'POST', o: '/pet', s: [{ lit: 'pet' }], bf: ['name'] }
+    const pet = (opname: string) => ({
+      name: 'pet',
+      fields: { id: { n: 'id', t: '`$INTEGER`', r: false }, name: { n: 'name', t: '`$STRING`', r: true } },
+      op: { [opname]: { name: opname, points: [item, list] } },
+    })
+    const example = (opname: string) => [exampleReach(pet(opname), opname).pt.o,
+      names(requestExampleItems(pet(opname), opname).filter((it: any) => !it.optional))]
+    deepStrictEqual(example('create'), ['/pet', ['name']])
+    deepStrictEqual(example('update'), ['/pet/{petId}', ['id']])
+  })
+
+  test('an example shows what its endpoint requires, and a type names the endpoint', () => {
+    const TEXT = { t: '`$STRING`', r: false }
+    const item = { m: 'POST', o: '/pet/{petId}', s: [{ lit: 'pet' }, { var: 'id' }],
+      g: { params: [{ ...id, or: 'petId' }] }, q: { exist: ['id'] },
+      rb: { kind: 'form', media: 'application/x-www-form-urlencoded', fields: [
+        { name: 'name' }, { name: 'state', required: true }] } }
+    const list = { m: 'POST', o: '/pet', s: [{ lit: 'pet' }], bf: ['name', 'state', 'tag'], br: ['name', 'tag'] }
+    const pet = (...points: any[]) => ({
+      name: 'pet',
+      fields: { id: { ...id, r: false }, name: { n: 'name', ...TEXT }, state: { n: 'state', ...TEXT },
+        tag: { n: 'tag', ...TEXT } },
+      op: { create: { name: 'create', points } },
+    })
+    const example = (ent: any) => names(requestExampleItems(ent, 'create').filter((it: any) => !it.optional))
+    const typed = (ent: any) => opTypeShape(ent, 'create').items
+      .map((it: any) => [it.name, it.optional, it.requiredBy ?? null])
+
+    deepStrictEqual(example(pet(item, list)), ['name', 'tag'])
+    deepStrictEqual(typed(pet(item, list)), [['name', true, ['POST /pet']], ['state', true, ['POST /pet/{petId}']],
+      ['tag', true, ['POST /pet']], ['id', true, ['POST /pet/{petId}']]])
+    deepStrictEqual(example(pet(item)), ['id', 'state'])
+    deepStrictEqual(example(pet({ ...list, br: false })), [])
+    deepStrictEqual(example(pet({ ...list, br: undefined })), [])
+
+    const act = { ...list, q: { $action: 'wash' } }
+    deepStrictEqual(typed(pet(act)).slice(0, 2), [['name', true, ['POST /pet']], ['state', true, null]])
+    deepStrictEqual(example(pet(act)), ['name', 'tag'])
   })
 
   test('an example shows a field ahead of an argument no call need give', () => {

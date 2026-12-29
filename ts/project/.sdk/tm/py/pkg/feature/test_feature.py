@@ -9,9 +9,11 @@ import random
 import threading
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.binary_source import is_stream, join_pieces, read_once
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.transfer import body_faults
 from projectname_sdk.utility.param import param_value
+from projectname_sdk.utility.plain import attributes, plain, sent_form, wire_text
 
 
 # The `body.<key>` form of an op's response transform: the mock wraps its
@@ -82,6 +84,7 @@ def _seed_id(config, key, val, path):
 
 # An id is compared as text: the call or the record may hold it as a number.
 def _id_forms(val):
+    val = plain(val, wire_text)
     text = vs.stringify(val)
     if re.fullmatch("[0-9]+", text):
         return [{"`$LIKE`": "^" + text + "$"}]
@@ -94,7 +97,12 @@ def _id_forms(val):
 def _record(reqdata):
     if not isinstance(reqdata, dict):
         return reqdata
-    return {k: v for k, v in reqdata.items() if k != "$body"}
+
+    def sent(val):
+        own = attributes(val)
+        return sent_form(val) if own is None else plain(own, sent_form, True)
+
+    return {k: plain(v, sent, True) for k, v in reqdata.items() if k != "$body"}
 
 
 class ProjectNameTestFeature(ProjectNameBaseFeature):
@@ -510,7 +518,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 name = vs.getprop(arg, "name")
                 val = vs.getprop(args, name) if "query" == kind else param_value(ctx, point, name)
                 if vs.getprop(arg, "reqd") is True and "id" != name and val is not None:
-                    needs.append((name, vs.stringify(val)))
+                    needs.append((name, vs.stringify(plain(val, wire_text))))
 
         idfrom = vs.getpath(ctx.config, ["entity", op.entity, "id", "from"])
 
@@ -672,14 +680,14 @@ def _body_bytes(body):
         return body.encode("utf-8")
     if isinstance(body, (bytes, bytearray, memoryview)):
         return bytes(body)
-    if callable(getattr(body, "read", None)):
+    if is_stream(body):
         chunks = []
         while True:
             chunk = body.read(65536)
             if not chunk:
                 return b"".join(chunks)
             chunks.append(chunk if isinstance(chunk, bytes) else bytes(chunk))
-    return str(body).encode("utf-8")
+    return join_pieces(body) if read_once(body) else str(body).encode("utf-8")
 
 
 def _header(headers, name):

@@ -9,6 +9,7 @@ from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.clean import (
     clean_util, clean_add_util, clean_add_sensitive, clean_defaults, clean_values, make_clean_config)
 from projectname_sdk.utility.prepare_headers import drop_headers
+from projectname_sdk.utility.plain import name_map, plain, wire_text
 from projectname_sdk.utility.option import (
     OPTION, allow_set, feature_option, feature_path, is_map, kind_of, make_option_table, present,
     refused_option, secrets_active as secrets_place)
@@ -22,6 +23,9 @@ _SCHEME_AUTH = ["prefix", "name"]
 
 # A credential is one by its record, wherever the model moves it.
 _SECRETS = [entry for entry in OPTION.values() if entry["active"] is True and entry["secret"] is True]
+
+# The options that hold names of the caller's own, which may come as a map of any type.
+_NAMED = ["headers", "params", "server.variable"]
 
 # The options whose type the spec cannot default: lists and integers.
 _TYPED = [entry for entry in OPTION.values() if entry["active"] is True and "default" in entry]
@@ -64,8 +68,25 @@ def _util_member(key: str) -> str | None:
     return "".join(out)
 
 
+# The caller's options with each of those as a dict, which is all that vs.clone
+# copies. The caller's own maps stay as they are.
+def named_options(options: Any) -> dict[str, Any]:
+    out = dict(options) if isinstance(options, dict) else {}
+    for id in _NAMED:
+        names = name_map(_read(out, id))
+        if names is None:
+            continue
+        node = out
+        *above, last = _option_path(id).split(".")
+        for key in above:
+            node[key] = dict(node[key])
+            node = node[key]
+        node[last] = plain(names, wire_text)
+    return out
+
+
 def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
-    options = ctx.options if isinstance(ctx.options, dict) else {}
+    options = named_options(ctx.options)
     utility = ctx.utility
 
     # Feature INSTANCES supplied at construction (the station adopt path)

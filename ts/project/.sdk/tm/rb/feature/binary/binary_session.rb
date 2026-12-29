@@ -389,9 +389,9 @@ class ProjectNameBinarySessions
     chunk = ProjectNameUtilities.numeric_option(S.opt(opts, "chunk"),
       ProjectNameUtilities.numeric_option(options["chunk"], S::CHUNK, 1), 1)
     signals = dialect.key?("complete_of")
-    signal = ctrl.is_a?(Hash) ? ctrl["signal"] : nil
+    signal = ProjectNameUtilities.binary_opt(ctrl, "signal")
 
-    progress = ctrl.is_a?(Hash) ? ctrl["progress"] : nil
+    progress = ProjectNameUtilities.binary_opt(ctrl, "progress")
     last = nil
     attempt = 1
     # A report to the caller never changes the upload it reports on.

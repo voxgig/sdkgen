@@ -1197,6 +1197,7 @@ class PipelineTest {
   // hooks are the test's alone, so that no feature of the project takes a part.
   private inner class Driven(res: Any?, clean: Boolean = true, body: () -> Any? = { fhMap("items", plRecord()) }) {
     val sent = mutableListOf<Any?>()
+    var asked: Map<String, Any?> = fhMap()
     var ctx: Context? = null
     var hook: (Context, String) -> Unit = { _, _ -> }
     val client: ProjectNameSDK
@@ -1204,6 +1205,7 @@ class PipelineTest {
     init {
       fun off() = fhMap("active", false)
       val fetch = BiFunction<String, Map<String, Any?>, Any?> { _, fetchdef ->
+        asked = fetchdef
         sent.add(fetchdef["body"])
         fhMap("status", 200, "statusText", "OK", "headers", fhMap(), "json", Supplier<Any?> { body() })
       }
@@ -1767,6 +1769,52 @@ class PipelineTest {
       }
     }
     assertTrue(System.nanoTime() - start < 5_000_000_000L)
+  }
+
+  @Test
+  fun passed_whatAHookSetsIsReadAsWhatACallPasses() {
+    val at = "2026-01-02T03:04:05Z"
+    val text = "2026-01-02T03%3A04%3A05Z"
+    for ((place, wanted) in mapOf("reqdata" to "{\"v\":\"$at\",\"w\":[1,2]}", "reqmatch" to "?v=$text&w=1&w=2",
+      "query" to "?v=$text&w=1&w=2", "params" to "/$text/1,2", "headers" to " $at 1,2",
+      "args" to " $at null w=1; w=2")) {
+      val op = if ("reqdata" == place) "create" else "load"
+      val stage = if (place in listOf("query", "params")) "PreRequest" else "PreSpec"
+      val held = fhMap("v", Instant.parse(at), "w", intArrayOf(1, 2))
+      val driven = Driven("`body.items`")
+      driven.hook = { hooked, name ->
+        if (stage == name) {
+          when (place) {
+            "reqdata" -> hooked.reqdata = held.toMutableMap()
+            "reqmatch" -> hooked.reqmatch = held.toMutableMap()
+            "headers" -> hooked.ctrl.headers = held.toMutableMap()
+            "args" -> {
+              hooked.point!!["args"] = fhMap("header", listOf(fhMap("name", "v")), "cookie", listOf(fhMap("name", "w")))
+              hooked.reqmatch = held.toMutableMap()
+            }
+            "query" -> hooked.spec!!.query = held.toMutableMap()
+            else -> {
+              hooked.spec!!.params = held.toMutableMap()
+              hooked.spec!!.path += "/{v}/{w}"
+            }
+          }
+        }
+      }
+      if (null == driven.run(op, fhMap())) continue
+      val headers = driven.asked["headers"] as Map<*, *>
+      val sent = "${driven.asked["url"]} ${driven.asked["body"]} ${headers["v"]} ${headers["w"]} ${headers["cookie"]}"
+      assertTrue(sent.contains(wanted), "$place: $sent")
+
+      held["v"] = linked()
+      val start = System.nanoTime()
+      try {
+        driven.run(op, fhMap(), fhMap("explain", fhMap("on", true)))
+        assertEquals("load", op)
+      } catch (err: RuntimeException) {
+        assertTrue(err.message!!.contains("\"v.near.0\" has no JSON form (a circular reference)"), "$place: ${err.message}")
+      }
+      assertTrue(System.nanoTime() - start < 5_000_000_000L, place)
+    }
   }
 
   @Test

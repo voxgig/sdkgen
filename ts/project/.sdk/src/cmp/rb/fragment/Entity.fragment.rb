@@ -11,7 +11,7 @@ module ProjectName
     def initialize(client, entarg = nil)
       entopts = {}
       match = {}
-      (entarg || {}).each do |k, v|
+      (ProjectNameUtilities.held_map(entarg) || {}).each do |k, v|
         if "active" == k.to_s
           entopts["active"] = v
         else
@@ -59,7 +59,7 @@ module ProjectName
     # never as the client it holds or the match it absorbed: a query
     # credential comes back in resmatch.
     def to_h
-      ProjectNameStruct.clone(@_data)
+      ProjectNameStruct.clone(ProjectNameUtilities.held_map(@_data) || {})
     end
 
     def to_s
@@ -88,7 +88,7 @@ module ProjectName
     end
 
     def data_set(args)
-      stray = ProjectNameUtilities.source_at(args, "", 0, [])
+      stray = ProjectNameUtilities.source_at(args)
       unless stray.nil?
         raise ProjectNameError.new("A binary source was passed to data() in \"#{stray}\": a record never " \
           "holds one. Send it with the operation that declares the field, or with " \
@@ -108,7 +108,7 @@ module ProjectName
 
     def match_set(args)
       if args
-        @_match = ProjectNameHelpers.to_map(ProjectNameStruct.clone(args)) || {}
+        @_match = ProjectNameStruct.clone(ProjectNameUtilities.held_map(args) || {})
         @_utility.feature_hook.call(@_entctx, "SetMatch")
       end
     end
@@ -128,7 +128,7 @@ module ProjectName
     #   - `ctrl` (pipeline control) and `signal` (cancellation) honoured.
     def stream(action, args = nil, callopts = nil)
       utility = @_utility
-      callopts ||= {}
+      callopts = ProjectNameUtilities.text_keys(callopts || {})
       signal = callopts["signal"]
 
       ctrl = callopts["ctrl"].is_a?(Hash) ? callopts["ctrl"].dup : {}
@@ -140,7 +140,7 @@ module ProjectName
         "match" => @_match,
         "data" => @_data,
       }
-      args.each { |k, v| ctxmap[k] = v } if args.is_a?(Hash)
+      args.each { |k, v| ctxmap[k.to_s] = v } if args.is_a?(Hash)
 
       ctx = utility.make_context.call(ctxmap, @_entctx)
 

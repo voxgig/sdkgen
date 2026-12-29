@@ -2,6 +2,7 @@
 import { Context, Point } from '../types'
 
 import { callArgs } from './ParamUtility'
+import { plain } from './PlainUtility'
 import { formPath } from './TransformResponseUtility'
 
 function transformRequest(ctx: Context) {
@@ -20,6 +21,8 @@ function transformRequest(ctx: Context) {
       return stripAction(reqform(ctx))
     }
 
+    // A hook may have set it.
+    ctx.reqdata = plain(ctx.reqdata)
     const data = omit(ctx.reqdata, routedArgNames(ctx))
     const fields = bodyFields(reqform)
     if (null == fields) {

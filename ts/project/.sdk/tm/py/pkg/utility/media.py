@@ -6,8 +6,10 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.plain import json_body, unknown_body, whole_body
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -137,14 +139,16 @@ def is_json_request(point: dict[str, Any] | None) -> bool:
     return bool(vs.getpath(point, "body.kind") == "json")
 
 
-# Bytes or a file object go as given. A dict or a list is JSON, and so is a
-# scalar on a point that declares a JSON body.
+# Bytes, a file object or a body in pieces go as given. So do text and a body
+# of a type JSON has no form for, on a point that declares no JSON body: the
+# transport decides. Anything else is JSON; a ValueError says what cannot be.
 def request_body(point: dict[str, Any] | None, body: Any) -> Any:
-    if isinstance(body, (bytes, bytearray, memoryview)) or callable(getattr(body, "read", None)):
+    body = whole_body(body)
+    if isinstance(body, (bytes, bytearray, memoryview)) or read_once(body):
         return body
-    if vs.isnode(body) or is_json_request(point):
-        return vs.jsonify(body, {"indent": 0})
-    return body
+    if not is_json_request(point) and (isinstance(body, str) or unknown_body(body)):
+        return body
+    return json_body(body)
 
 
 def _has_header(headers: dict[str, Any], name: str) -> bool:

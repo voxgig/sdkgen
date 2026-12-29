@@ -50,7 +50,7 @@ type DirectRoute = {
     param: string;
 };
 declare function directRoute(model: any): DirectRoute;
-declare function ownPoint(points: any[]): any;
+declare function ownPoint(points: any[], creates?: boolean): any;
 declare function opReachable(op: any, given: string[]): boolean;
 declare function opPointAt(op: any, given: string[], action: string): any;
 declare function opReachableAt(op: any, given: string[], action: string): boolean;
@@ -79,19 +79,11 @@ type CarriedUse = OpShapeItem & {
     }[];
 };
 declare function carriedUses(ent: any): CarriedUse[];
-type ActionUse = {
-    op: string;
-    action: string;
-    route: string;
-    needs: OpShapeItem[];
-    body?: string;
-    file?: 'whole' | 'part';
-};
-declare function actionUses(ent: any): ActionUse[];
 declare function opParams(op: any): any[];
 declare function opTypeParams(op: any): any[];
 declare function bodyFieldNames(pt: any, fields: any[]): string[];
 declare function matchBodyFields(opname: string, pt: any): string[] | undefined;
+declare function bodyIfGiven(opname: string, pt: any): boolean;
 type ActionShape = {
     action: string;
     items: OpShapeItem[];
@@ -150,5 +142,5 @@ declare function pickExampleEntity(entity: any): {
 };
 declare function entityDataIdField(ent: any): string | null;
 declare function entityRecordIdField(ent: any): string;
-export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, matchBodyFields, withMore, carriedItems, carriedUses, actionUses, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, opPointAt, opReachableAt, routeParams, routeDirectPath, opNeedsHandle, opNeedsAction, ownPoint, opActions, entityActions, entitySlots, slotPoints, handlePoints, slotMedia, modelCodecs, modelRawBody, entityPath, directRoute, opRequestShape, opTakes, opTypeShape, pointRequestShape, exampleReach, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
-export type { ActionUse, BinarySlot, DirectRoute, OpShapeItem, UngeneratedOp, };
+export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, bodyIfGiven, matchBodyFields, withMore, carriedItems, carriedUses, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, opPointAt, opReachableAt, routeParams, routeDirectPath, opNeedsHandle, opNeedsAction, ownPoint, opActions, entityActions, entitySlots, slotPoints, handlePoints, slotMedia, modelCodecs, modelRawBody, entityPath, directRoute, opRequestShape, opTakes, opTypeShape, pointRequestShape, exampleReach, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
+export type { BinarySlot, DirectRoute, OpShapeItem, UngeneratedOp, };

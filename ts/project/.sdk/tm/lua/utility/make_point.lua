@@ -5,6 +5,7 @@ local helpers = require("core.helpers")
 local op_key = require("utility.op_key")
 local binary = require("utility.binary")
 local optionmod = require("utility.option")
+local plainmod = require("utility.plain")
 
 -- How many path segments a point has.
 local function parts_len(point)
@@ -82,6 +83,11 @@ local function path_params(point)
 end
 
 
+local function holds(map, key)
+  return plainmod.given(vs.getprop(map, key))
+end
+
+
 -- Whether the call or its entity holds a select.exist key of a point: one of
 -- the point's path parameters wherever param finds it, any other key in the
 -- call's argument, the entity's selector or what a handle's call takes.
@@ -98,7 +104,7 @@ local function present(ctx, reqselector, selector, point, key)
       end
     end
   end
-  return vs.getprop(reqselector, key) ~= nil or vs.getprop(selector, key) ~= nil
+  return holds(reqselector, key) or holds(selector, key)
 end
 
 
@@ -108,8 +114,7 @@ local function named(reqselector, point)
   local count = 0
   for _, name in ipairs(path_params(point)) do
     local akey = helpers.param_alias(point, name)
-    if vs.getprop(reqselector, name) ~= nil or
-        (akey ~= "" and vs.getprop(reqselector, akey) ~= nil) then
+    if holds(reqselector, name) or (akey ~= "" and holds(reqselector, akey)) then
       count = count + 1
     end
   end

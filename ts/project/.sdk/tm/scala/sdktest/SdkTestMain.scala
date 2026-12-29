@@ -2583,6 +2583,7 @@ object SdkTestMain {
   // hooks are the test's alone, so that no feature of the project takes a part.
   private final class PathClient(res: Object, clean: Boolean = true) {
     val sent = new ArrayList[Object]()
+    var asked: JMap[String, Object] = om()
     var ctx: Context = null
     var hook: HookFn = (_, _) => ()
 
@@ -2590,6 +2591,7 @@ object SdkTestMain {
       def off: JMap[String, Object] = om("active" -> B(false))
       val json: Supplier[Object] = () => om("items" -> pathRecord())
       val fetch: BiFunction[String, JMap[String, Object], Object] = (_, fetchdef) => {
+        asked = fetchdef
         sent.add(fetchdef.get("body"))
         om("status" -> I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
       }
@@ -3061,6 +3063,52 @@ object SdkTestMain {
     check("passed.linked.once", System.nanoTime() - start < 5000000000L, "each map is read once")
   }
 
+  private def testPassedHooked(): Unit = {
+    val at = "2026-01-02T03:04:05Z"
+    val text = "2026-01-02T03%3A04%3A05Z"
+    for ((place, wanted) <- Seq("reqdata" -> ("{\"v\":\"" + at + "\",\"w\":[1,2]}"),
+      "reqmatch" -> ("?v=" + text + "&w=1&w=2"), "query" -> ("?v=" + text + "&w=1&w=2"),
+      "params" -> ("/" + text + "/1,2"), "headers" -> (" " + at + " 1,2"),
+      "args" -> (" " + at + " null w=1; w=2"))) {
+      val op = if ("reqdata" == place) "create" else "load"
+      val stage = if (Seq("query", "params").contains(place)) "PreRequest" else "PreSpec"
+      val held = om("v" -> java.time.Instant.parse(at), "w" -> Array(1, 2))
+      val driven = new PathClient("`body.items`")
+      driven.hook = (hooked, name) => if (stage == name) {
+        val set = new LinkedHashMap[String, Object](held)
+        place match {
+          case "reqdata" => hooked.reqdata = set
+          case "reqmatch" => hooked.reqmatch = set
+          case "headers" => hooked.ctrl.headers = set
+          case "args" =>
+            hooked.point.put("args", om("header" -> jl(om("name" -> "v")), "cookie" -> jl(om("name" -> "w"))))
+            hooked.reqmatch = set
+          case "query" => hooked.spec.query = set
+          case _ =>
+            hooked.spec.params = set
+            hooked.spec.path = hooked.spec.path + "/{v}/{w}"
+        }
+      }
+      if (driven.run(op, om()) != null) {
+        val headers = driven.asked.get("headers")
+        val sent = Seq(driven.asked.get("url"), driven.asked.get("body"), Struct.getprop(headers, "v", null),
+          Struct.getprop(headers, "w", null), Struct.getprop(headers, "cookie", null)).mkString(" ")
+        check("passed.hooked." + place, sent.contains(wanted), sent)
+
+        held.put("v", linked())
+        val start = System.nanoTime()
+        try {
+          driven.run(op, om(), om("explain" -> om("on" -> B(true))))
+          check("passed.hooked.linked." + place, "load" == op, "it was sent")
+        } catch {
+          case err: RuntimeException => check("passed.hooked.linked." + place,
+            err.getMessage.contains("\"v.near.0\" has no JSON form (a circular reference)"), err.getMessage)
+        }
+        check("passed.hooked.once." + place, System.nanoTime() - start < 5000000000L, "each map is read once")
+      }
+    }
+  }
+
   private def testPassedFormlessBody(): Unit = {
     val body = java.net.http.HttpRequest.BodyPublishers.ofString("a=1")
     check("passed.formless.given", passedBody(body) eq body, String.valueOf(passedBody(body)))
@@ -3495,7 +3543,8 @@ object SdkTestMain {
       "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
       "eventStreamTransportFails" -> testEventStreamTransportFails,
       "passedForms" -> testPassedForms, "passedStays" -> testPassedStays, "passedToAnOperation" -> testPassedToAnOperation,
-      "passedBody" -> testPassedBody, "passedLinked" -> testPassedLinked, "passedFormlessBody" -> testPassedFormlessBody,
+      "passedBody" -> testPassedBody, "passedLinked" -> testPassedLinked, "passedHooked" -> testPassedHooked,
+      "passedFormlessBody" -> testPassedFormlessBody,
       "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
       "passedAsOptions" -> testPassedAsOptions,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,

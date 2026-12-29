@@ -367,7 +367,8 @@ const SINGLE: Record<string, string> =
 // are the test's alone, so that no feature of the project takes a part.
 function driven(text: string, point: any, opts: any = {}): any {
   const sent: any[] = []
-  const fetch = async (_url: string, fetchdef: any) => {
+  const fetch = async (url: string, fetchdef: any) => {
+    out.asked = [url, fetchdef]
     sent.push(fetchdef.body)
     return { status: 200, statusText: 'OK', headers: {}, text: async () => text }
   }
@@ -1337,6 +1338,44 @@ describe('pipeline:what a call passes', () => {
       }
     }
     ok(Date.now() - start < 5000)
+  })
+
+  test('what a hook sets is read as what a call passes', async (t) => {
+    const at = new Date(DAY)
+    const text = encodeURIComponent(DAY)
+    const linked = (): any => {
+      const all = Array.from({ length: 40 }, (): any => ({}))
+      all.forEach((one) => { one.near = all.slice() })
+      return all[0]
+    }
+    const places: [string, string, (ctx: any, val: any) => void, string][] = [
+      ['create', 'PreSpec', (ctx, val) => { ctx.reqdata = val }, `{"v":"${DAY}","w":[1,2]}`],
+      ['load', 'PreSpec', (ctx, val) => { ctx.reqmatch = val }, `?v=${text}&w=1&w=2`],
+      ['load', 'PreRequest', (ctx, val) => { ctx.spec.query = val }, `?v=${text}&w=1&w=2`],
+      ['load', 'PreRequest', (ctx, val) => { ctx.spec.params = val; ctx.spec.path += '/{v}/{w}' }, `/${text}/1,2`],
+      ['load', 'PreSpec', (ctx, val) => { ctx.ctrl.headers = val }, ` ${DAY} 1,2`],
+      ['load', 'PreSpec', (ctx, val) => {
+        ctx.point.args = { header: [{ name: 'v' }], cookie: [{ name: 'w' }] }
+        ctx.reqmatch = val
+      }, ` ${DAY} undefined w=1; w=2`],
+    ]
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    const known = places.filter(([op]) => sdk.ops.includes(op))
+    if (0 === known.length) { return t.skip('this SDK has no such operation') }
+    for (const [op, stage, set, want] of known) {
+      let val: any = { v: at, w: new Set([1, 2]) }
+      sdk.hooks = { [stage]: (ctx: any) => set(ctx, val) }
+      await sdk.run(op, {})
+      const [url, { body, headers }] = sdk.asked
+      const sent = `${url} ${body} ${headers.v} ${headers.w} ${headers.cookie}`
+      ok(sent.includes(want), sent)
+
+      val = { v: linked(), w: 1 }
+      const start = Date.now()
+      const made = sdk.run(op, {}, { explain: { on: true } })
+      await ('create' === op ? rejects(made, /"v\.near\.0" has no JSON form \(a circular reference\)/) : made)
+      ok(Date.now() - start < 5000, `${op} ${set}`)
+    }
   })
 
   test('a form goes to the transport as it is, under the type the transport states', { skip: !FORMS }, () => {

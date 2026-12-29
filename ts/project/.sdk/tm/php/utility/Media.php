@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 // ProjectName SDK utility: media
 
+require_once __DIR__ . '/Plain.php';
+
 // The media types a point declares: `response` (the model's `rs`) for the
 // Accept header, and `body` (the model's `rb`) for the request body.
 class ProjectNameMedia
@@ -212,8 +214,10 @@ class ProjectNameMedia
         return 'json' === \Voxgig\Struct\Struct::getprop(\Voxgig\Struct\Struct::getprop($point, 'body'), 'kind');
     }
 
-    // A stream goes as given. An array or an object is JSON, and so is a
-    // scalar on a point that declares a JSON body.
+    // A stream or a body in pieces goes as given. On a point that declares no
+    // JSON body so do text, an object that is text among it, and a body of a type
+    // JSON has no form for: the transport decides. Anything else is JSON; an
+    // InvalidArgumentException says what cannot be.
     /**
      * @param array<string, mixed>|null $point
      * @param mixed $body
@@ -221,16 +225,18 @@ class ProjectNameMedia
      */
     public static function requestBody(mixed $point, mixed $body): mixed
     {
-        if (is_resource($body)) {
+        if (is_resource($body) || ProjectNamePlain::pieces($body)) {
             return $body;
         }
         if ('graphql' === \Voxgig\Struct\Struct::getprop($point, 'kind')) {
             $body = ProjectNameGraphql::objects($point, $body);
         }
-        if (\Voxgig\Struct\Struct::isnode($body) || self::isJsonRequest($point)) {
-            return \Voxgig\Struct\Struct::jsonify($body, ['indent' => 0]);
+        $form = is_array($body) ? $body : ProjectNamePlain::plain($body);
+        $text = is_string($form) && (is_string($body) || $body instanceof \Stringable);
+        if (self::isJsonRequest($point) || !($text || ProjectNamePlain::unknownBody($form))) {
+            return ProjectNamePlain::jsonBody($form);
         }
-        return $body;
+        return $text ? $form : $body;
     }
 
     private static function hasHeader(array $headers, string $name): bool

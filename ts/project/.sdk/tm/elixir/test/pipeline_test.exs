@@ -1426,8 +1426,10 @@ defmodule ProjectName.PipelineTest do
     off = fn -> S.jm(["active", false]) end
     parent = self()
     hook = fn name -> Keyword.get(given, name, fn _ctx -> nil end) end
+    asked = Keyword.get(given, :asked, fn _url, _fetchdef -> nil end)
 
-    fetch = fn _url, fetchdef ->
+    fetch = fn url, fetchdef ->
+      asked.(url, fetchdef)
       send(parent, {:sent, S.getprop(fetchdef, "body")})
       json = fn -> S.jm(["items", path_record()]) end
       {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", json]), nil}
@@ -1456,7 +1458,7 @@ defmodule ProjectName.PipelineTest do
 
     S.setprop(sdk, "features", [
       S.jm(["name", "driver", "active", true, "PrePoint", point,
-            "PreRequest", hook.(:request), "PreDone", hook.(:done)])
+            "PreSpec", hook.(:spec), "PreRequest", hook.(:request), "PreDone", hook.(:done)])
     ])
 
     sdk
@@ -2240,6 +2242,66 @@ defmodule ProjectName.PipelineTest do
     end
 
     assert System.monotonic_time(:millisecond) - start < 5000
+  end
+
+  # Holds a call's URL, its body and two headers, once a hook has set val at a place.
+  defp hooked(place, val) do
+    parent = self()
+
+    spec = fn ctx ->
+      if place in ["reqdata", "reqmatch"], do: S.setprop(ctx, place, val)
+      if place == "headers", do: S.setprop(S.getprop(ctx, "ctrl"), place, val)
+    end
+
+    request = fn ctx ->
+      spec = S.getprop(ctx, "spec")
+      if place in ["query", "params"], do: S.setprop(spec, place, val)
+      if place == "params", do: S.setprop(spec, "path", S.getprop(spec, "path") <> "/{v}/{w}")
+    end
+
+    asked = fn url, fetchdef ->
+      headers = S.getprop(fetchdef, "headers")
+      seen = [url, S.getprop(fetchdef, "body"), S.getprop(headers, "v"), S.getprop(headers, "w")]
+      send(parent, {:asked, Enum.join(seen, " ")})
+    end
+
+    path_client(spec: spec, request: request, asked: asked)
+  end
+
+  test "values: what a hook sets is read as what a call passes" do
+    at = "2026-01-02T03:04:05Z"
+    text = "2026-01-02T03%3A04%3A05Z"
+    given = %{v: ~U[2026-01-02 03:04:05Z], w: MapSet.new([1, 2])}
+
+    for {place, want} <- [
+          {"reqdata", ~s|{"v":"#{at}","w":[1,2]}|},
+          {"reqmatch", "?v=#{text}&w=1&w=2"},
+          {"query", "?v=#{text}&w=1&w=2"},
+          {"params", "/#{text}/1,2"},
+          {"headers", " #{at} 1,2"}
+        ] do
+      opname = if place == "reqdata", do: "create", else: "load"
+
+      if path_run(hooked(place, given), opname, S.jm([])) != nil do
+        assert_received {:asked, sent}
+        assert String.contains?(sent, want), place <> ": " <> sent
+
+        start = System.monotonic_time(:millisecond)
+        ctrl = S.jm(["explain", S.jm(["on", true])])
+
+        said =
+          try do
+            if path_run(hooked(place, %{v: linked(), w: 1}), opname, S.jm([]), ctrl) != nil, do: "sent"
+          rescue
+            err in ProjectName.Error -> err.msg
+          end
+
+        wanted = if opname == "load", do: "sent", else: ~s|"v.near.0" has no JSON form (a circular reference)|
+        assert String.contains?(said, wanted), place <> ": " <> said
+        assert System.monotonic_time(:millisecond) - start < 5000, place
+        if opname == "load", do: assert_received({:asked, _})
+      end
+    end
   end
 
   test "values: a whole body JSON has no form for is the transport's to send" do

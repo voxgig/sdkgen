@@ -323,6 +323,10 @@ object MakeFetchDef {
 
     spec.step = "prepare"
 
+    // A hook may have set these.
+    spec.params = Helpers.toMapAny(Plain.plain(spec.params))
+    spec.query = Helpers.toMapAny(Plain.plain(spec.query))
+
     val url = ctx.utility.makeUrl(ctx)
     spec.url = url
     dropUnusedType(ctx, spec)

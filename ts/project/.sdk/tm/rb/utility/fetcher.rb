@@ -638,7 +638,10 @@ module ProjectNameUtilities
   # `text_bound` gives the most bytes to read of an answer that is text.
   DefaultHttpFetch = ->(fullurl, fetchdef, trust = nil, limits = nil, text_bound = nil) {
     method_str = (fetchdef["method"] || "GET").to_s.upcase
-    body_str = fetchdef["body"]
+    body_str = ProjectNameUtilities.sent_body(fetchdef["body"])
+    if body_str.is_a?(ArgumentError)
+      return nil, ProjectNameError.new(body_str.message, code: "request_body_encode")
+    end
     headers = fetchdef["headers"] || {}
 
     begin
@@ -650,14 +653,14 @@ module ProjectNameUtilities
       # Net::HTTP would declare the empty body of a write without one as a form.
       writes = %w[POST PUT PATCH].include?(method_str)
       bare = writes && body_str.nil? &&
-        headers.none? { |k, v| v.is_a?(String) && k.to_s.downcase == "content-type" }
+        headers.none? { |k, v| !v.nil? && k.to_s.downcase == "content-type" }
       request = Net::HTTPGenericRequest.new(method_str, writes && !bare, method_str != "HEAD", uri,
         bare ? { "Content-Length" => "0" } : nil)
       has_ua = false
       headers.each do |k, v|
-        next unless v.is_a?(String)
+        next if v.nil?
         has_ua = true if k.to_s.downcase == 'user-agent'
-        request[k] = v.to_s
+        request[k] = ProjectNameUtilities.header_text(k, v)
       end
       # Default User-Agent — Net::HTTP sets "Ruby" which some CDNs block.
       # Use the project's agent (main.kit.http.useragent, browser-shaped by

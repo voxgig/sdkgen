@@ -188,7 +188,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       forms: [
         ['a keyword or a symbol', 'its name as text, with its namespace and a `/` before it where it has one'],
         ['a date, a time or a duration of `java.time`, or a `java.util.Date`, as `#inst` reads', 'its ISO 8601 text'],
-        ['a UUID, a `URI`, a Java enum or a character', 'its text'],
+        ['a UUID, a `URI`, an enum or a character', 'its text'],
         ['a set, an array, a sequence or another collection', 'a list'],
         ['a record, or a map whose keys are keywords', 'an object, with each key as text'],
         ['a ratio', 'a number'],

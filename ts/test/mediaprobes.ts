@@ -187,7 +187,8 @@ const MEDIA_MODEL =
     list: point('POST', '/finding/search', `bf: ["range", "limit"]
         ${JSON_RS}`, '`reqdata`', `query: [${arg('query', 'page', 'page')}]`),
     load: point('POST', '/finding/{id}/read', 'bf: ["id", "detail"]'),
-    remove: point('POST', '/finding/delete', 'bf: ["id"]'),
+    remove: point('POST', '/finding/delete', 'bf: ["id"]') + ' ' + point('DELETE', '/finding/{id}/share',
+      'bf: ["secret", "reason"], br: ["secret"], q: { "$action": "unshare", exist: ["id"] }'),
     create: point('POST', '/finding', 'nb: true'),
     update: point('PUT', '/finding/{id}/seen', 'nb: true', undefined, `
         header: [${arg('header', 'trace', 'X-Trace')}]
@@ -423,6 +424,20 @@ const MEDIA_CASES: MediaCase[] = [
       method: 'POST', path: '/finding/delete', accept: null,
       contentType: 'application/json', json: { id: 'f01' }, queryAbsent: ['id'],
     },
+  },
+  {
+    name: 'a DELETE sends the fields its body declares as JSON, and none in the query',
+    entity: 'finding', op: 'remove', input: { id: 'f01', secret: 's1', reason: 'done', $action: 'unshare' },
+    expect: {
+      method: 'DELETE', path: '/finding/f01/share', accept: null,
+      contentType: 'application/json', json: { secret: 's1', reason: 'done' }, absent: ['id', '$action'],
+      queryAbsent: ['id', 'secret', 'reason', '$action'],
+    },
+  },
+  {
+    name: 'a DELETE given no field of its body sends none',
+    entity: 'finding', op: 'remove', input: { id: 'f01', $action: 'unshare' },
+    expect: { method: 'DELETE', path: '/finding/f01/share', accept: null, noBody: true, queryAbsent: ['$action'] },
   },
   {
     name: 'a body field given under its original name is sent under it',

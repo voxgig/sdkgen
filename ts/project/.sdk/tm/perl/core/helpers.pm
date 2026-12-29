@@ -3,11 +3,13 @@
 use strict;
 use warnings;
 
+use B ();
 use File::Basename ();
 use Cwd ();
 use Digest::SHA ();
 use Scalar::Util ();
 use Time::HiRes ();
+use overload ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -66,9 +68,20 @@ sub given {
   return defined $v && !Voxgig::Struct::is_none($v) && !Voxgig::Struct::is_jnull($v) ? 1 : 0;
 }
 
-# A value as its text in a URL. A JSON library's own boolean reads as 1 or 0.
+# Whether a scalar is a finite fraction, or a whole number too large for an integer.
+sub _is_double {
+  my ($v) = @_;
+  my $flags = ref $v ? 0 : B::svref_2object(\$v)->FLAGS;
+  return $flags & B::SVf_NOK() && !($flags & B::SVf_POK()) && 0 == $v * 0 ? 1 : 0;
+}
+
+# A value as its text in a URL, a header or a form. A JSON library's own boolean reads
+# as 1 or 0, and Perl's text of a fraction has fewer digits than JSON's.
 sub wire_text {
   my ($v) = @_;
+  return '' unless given($v);
+  return Voxgig::Struct::stringify($v) if _is_double($v)
+    || Voxgig::Struct::is_sentinel($v) || (Voxgig::Struct::isnode($v) && !overload::Method($v, '""'));
   return '' . $v unless Voxgig::Struct::is_jbool($v)
     || (Scalar::Util::blessed($v) // '') =~ /\A(?:JSON::PP|Types::Serialiser)::Boolean\z/;
   return $v ? 'true' : 'false';

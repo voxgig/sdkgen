@@ -2,7 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
-  ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -182,6 +182,24 @@ same parameters as \`direct()\`. Raises on error.
 
 
     ReadmeRefEvents({ target, data: '`data_get`', direct: '`direct`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `Symbol` or a `URI`', 'its text'],
+        ['a `Date`, a `DateTime` or a `Time`', 'its ISO 8601 text'],
+        ['a `Set`, an `Enumerator` or another `Enumerable`', 'a list'],
+        ['a `Range`, in a body', 'a list'],
+        ['a hash whose keys are not text', 'an object, with each key as text'],
+        ['a `Struct`, a `Data` or another object with a `to_hash` or a `to_h`', 'an object that holds its members'],
+        ['an object with an `as_json` or a `to_json` of its own', 'what that gives'],
+        ['an object with a `to_s` of its own, in a path, a query or a header', 'its text'],
+      ],
+      map: 'a hash',
+      formless: 'a `Pathname`, a `Rational` or a `Proc`',
+      direct: '`direct`',
+      names: 'a hash with text or symbol keys, another map or a list of pairs',
+    })
 
 
     // Entity reference sections

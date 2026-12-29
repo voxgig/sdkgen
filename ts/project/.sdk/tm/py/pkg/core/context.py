@@ -12,6 +12,7 @@ from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.helpers import get_ctx_prop, to_map
+from projectname_sdk.utility.plain import header_map, record
 
 
 class _OpMap:
@@ -129,8 +130,7 @@ class ProjectNameContext:
                 self.ctrl.actor = ctrl_raw["actor"]
             if isinstance(ctrl_raw.get("accept"), str):
                 self.ctrl.accept = ctrl_raw["accept"]
-            if isinstance(ctrl_raw.get("headers"), dict):
-                self.ctrl.headers = ctrl_raw["headers"]
+            self.ctrl.headers = header_map(ctrl_raw.get("headers"))
             if isinstance(ctrl_raw.get("paging"), dict):
                 self.ctrl.paging = ctrl_raw["paging"]
             if isinstance(ctrl_raw.get("transfer"), dict):
@@ -215,9 +215,9 @@ class ProjectNameContext:
 
         # Data
         self.data = to_map(get_ctx_prop(ctxmap, "data")) or None
-        self.reqdata = to_map(get_ctx_prop(ctxmap, "reqdata")) or None
+        self.reqdata = record(get_ctx_prop(ctxmap, "reqdata")) or None
         self.match = to_map(get_ctx_prop(ctxmap, "match")) or None
-        self.reqmatch = to_map(get_ctx_prop(ctxmap, "reqmatch")) or None
+        self.reqmatch = record(get_ctx_prop(ctxmap, "reqmatch")) or None
 
         # The values of the point's binary fields, lifted out of reqdata;
         # None until the lift has run.

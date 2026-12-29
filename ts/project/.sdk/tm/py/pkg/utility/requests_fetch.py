@@ -16,6 +16,7 @@ from urllib.parse import urljoin
 
 import requests
 
+from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.fetcher import (
     _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of, _read_events,
@@ -134,6 +135,8 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
 
     headers = _request_headers(fetchdef)
     data = _request_data(fetchdef.get("body"))
+    if isinstance(data, ProjectNameError):
+        return None, data
 
     kwargs: dict[str, Any] = {"allow_redirects": fetchdef.get("redirect") != "manual"}
 

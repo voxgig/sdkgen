@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import feature_option
@@ -16,7 +17,8 @@ from projectname_sdk.utility.transfer import cancel_body
 # The SDK's own refusals: another attempt would be refused the same way.
 _REFUSED = ("binary_redirect_refused", "binary_source_refused", "binary_source_spent",
             "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block",
-            "fetch_tls", "hmac_body", "hmac_credential", "hmac_secret", "request_aborted")
+            "fetch_tls", "hmac_body", "hmac_credential", "hmac_secret", "request_aborted",
+            "request_body_encode")
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -86,7 +88,7 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
         factor = 2 if opts.get("factor") is None else opts.get("factor")
 
         attempt = 0
-        streamed = callable(getattr(fetchdef.get("body"), "read", None))
+        streamed = read_once(fetchdef.get("body"))
         reopen = fetchdef.get("reopen")
         fdef = fetchdef
 
