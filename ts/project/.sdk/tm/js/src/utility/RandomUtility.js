@@ -2,6 +2,10 @@
 // The platform's random source as lowercase hex digits, never all zeros.
 // Math.random, which a program can replace by a seeded one, stands in only
 // where there is none, as in React Native.
+/**
+ * @param {number} count
+ * @returns {string}
+ */
 function randomHex(count) {
   const buf = new Uint8Array(count)
   const source = globalThis.crypto
