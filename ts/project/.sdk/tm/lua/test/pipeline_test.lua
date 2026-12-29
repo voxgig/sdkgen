@@ -456,6 +456,18 @@ describe("pipeline", function()
       assert.are.same(items(), got)
     end)
 
+    -- One holds what it loaded, which would choose the record a later write goes to.
+    it("each call of an accessor gives an entity of its own", function()
+      local client = sdk.test(nil, nil)
+      local ent = an_entity(client)
+      if ent == nil then return pending("this SDK has no entity") end
+      ent:match_set({ id = "a" })
+      local other = an_entity(client)
+      assert.are.equal(ent:get_name(), other:get_name())
+      assert.is_false(rawequal(ent, other))
+      assert.are.same({}, other:match_get())
+    end)
+
     it("an entity's context makes its maps when first read", function()
       local ent = an_entity(sdk.test(nil, nil))
       if ent == nil then return pending("this SDK has no entity") end
@@ -1575,8 +1587,8 @@ describe("pipeline", function()
       return setmetatable(held, Home)
     end
 
-    local function locked(held)
-      return setmetatable(held, { __metatable = "locked" })
+    local function locked(held, text)
+      return setmetatable(held, { __metatable = "locked", __tostring = text and function() return text end })
     end
 
     local function array(...)
@@ -1604,7 +1616,7 @@ describe("pipeline", function()
         { labelled("a class's text", { at = day() }), { at = DAY } }, { home({ since = { day() } }), { since = { DAY } } },
         { setmetatable({ n = 7 }, { __tojson = function(self) return '{"shown":[' .. self.n .. "]}" end }), { shown = { 7 } } },
         { giving({ { "a", day() }, { "b", 1 }, { "b", 2 }, { "b", 3 } }), { a = DAY, b = { 1, 2, 3 } } },
-        { locked({ at = day() }), { at = DAY } }, { both, texts },
+        { locked({ at = day() }, "a text"), { at = DAY } }, { locked({}, "a text"), "a text" }, { both, texts },
         { { [2] = "x", [0] = day(), [1.5] = 1, [true] = 1 }, { ["0"] = DAY, ["2"] = "x", ["1.5"] = 1, ["true"] = 1 } },
         { table.pack("a", nil, day()), { "a", json.null, DAY } }, { { n = 2 }, { n = 2 } },
       }) do
@@ -1708,6 +1720,7 @@ describe("pipeline", function()
         ["the value has no JSON form (BinarySource)"] = file,
         ['the value of "at" has no JSON form (a table of names and numbers)'] = { at = { "x", y = 1 } },
         ["the value has no JSON form (a name of type table)"] = { [{}] = 1 },
+        ["the value has no JSON form"] = setmetatable({ 1 }, { __len = function() error("boom") end }),
       }) do
         assert.are.equal("request_body_encode: request body: " .. said, sent(body))
       end
@@ -1800,6 +1813,7 @@ describe("pipeline", function()
       given.opname, given.client, given.utility, given.entity = op, ent._client, root.utility, ent
       local ctx = root.utility.make_context(given, root)
       ctx.op = Operation.new({ name = op, entity = ent:get_name(), input = "data" })
+      ctx.point = { args = { params = { { name = "id", reqd = true } } } }
       local res, err = root.utility.fetcher(ctx, "", {})
       return err ~= nil and coded(err) or res.json()
     end
@@ -1820,6 +1834,18 @@ describe("pipeline", function()
         assert.are.same({ id = "e2", at = DAY }, mocked(ent, "create", { reqdata = { id = "e2", at = day() } }), form)
       end
       assert.are.equal("table", type(seeds[name].e1.at), "the caller's own seeds changed")
+    end)
+
+    it("test mode knows a record by the text its id has", function()
+      local first = an_entity(sdk.test({}))
+      if first == nil then return pending("this SDK has no entity") end
+      local ent = an_entity(sdk.test({ entity = { [first:get_name()] = {} } }))
+      local function id() return labelled("a b", { n = 1 }) end
+      assert.are.same({ id = "a b" }, mocked(ent, "create", { reqdata = { id = id() } }))
+      assert.are.same({ id = "a b", v = 2 }, mocked(ent, "update", { reqdata = { id = id(), v = 2 } }))
+      assert.are.same({ id = "a b", v = 2 }, mocked(ent, "load", { reqmatch = { id = "a b" } }))
+      mocked(ent, "remove", { reqmatch = { id = id() } })
+      assert.is_nil(mocked(ent, "load", { reqmatch = { id = "a b" } }))
     end)
 
     it("an entity goes out as its data, alone and inside a record", function()
@@ -1913,7 +1939,8 @@ describe("pipeline", function()
       for _, case in ipairs({
         { { "a", "b c" }, "a,b%20c" }, { { r = 1, g = true, n = json.null }, "g,true,r,1" }, { "a,b", "a%2Cb" },
         { table.pack(2.5, nil, { a = 1 }), "2.5,%7Ba%3A1%7D" }, { day(), "2026-01-02T03%3A04%3A05%2B09%3A00" },
-        { labelled("a/b", { a = 1 }), "a%2Fb" }, { {}, nil }, { { json.null }, nil }, { json.null, nil }, { nil, nil },
+        { labelled("a/b", { a = 1 }), "a%2Fb" }, { locked({ a = 1 }, "a/b"), "a%2Fb" }, { {}, nil }, { { json.null }, nil },
+        { json.null, nil }, { nil, nil },
       }) do
         local out = asked({ path = "x/{id}", params = { id = case[1] } })
         assert.are.equal(case[2] or "url_param_missing", type(out) == "table" and string.match(out[2], ".*/x/(.*)$") or out)
@@ -1923,7 +1950,8 @@ describe("pipeline", function()
     it("a header goes out as text, whatever the call gives", function()
       for _, case in ipairs({
         { 5, "5" }, { 2.5, "2.5" }, { true, "true" }, { { "a", 1, json.null }, "a,1" }, { { b = 2, a = 1 }, "a,1,b,2" },
-        { day(), DAY }, { labelled("5 EUR", { a = 1 }), "5 EUR" }, { false, nil }, { json.null, nil },
+        { day(), DAY }, { labelled("5 EUR", { a = 1 }), "5 EUR" }, { locked({ a = 1 }, "5 EUR"), "5 EUR" },
+        { false, nil }, { json.null, nil },
       }) do
         assert.are.equal(case[2], asked({ path = "x", headers = { ["x-a"] = case[1] } })[3])
       end
@@ -2035,6 +2063,10 @@ describe("pipeline", function()
           ["text objects"] = function(held)
             local name, val = next(held)
             return { [name] = labelled(tostring(val)) }
+          end,
+          ["text objects with fields"] = function(held)
+            local name, val = next(held)
+            return { [name] = labelled(tostring(val), { n = 1 }) }
           end }) do
         assert.are.same(wanted, asked({ path = "x/{id}" }, options(held)), form)
       end

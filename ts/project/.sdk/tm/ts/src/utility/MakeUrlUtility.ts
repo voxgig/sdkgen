@@ -106,9 +106,28 @@ const QUERY_DELIMITER: Record<string, string> = {
 }
 
 
+// Whether a path and a header take an object's own text: not a date's, nor a collection's.
+function hasText(val: any): boolean {
+  if (null == val || 'object' !== typeof val || 'function' !== typeof val.toString ||
+    'function' === typeof val.toISOString) {
+    return false
+  }
+  let owner = val
+  while (null != owner && !Object.prototype.hasOwnProperty.call(owner, 'toString')) {
+    owner = Object.getPrototypeOf(owner)
+  }
+  // Object's own ends the chain in any realm, and Array's is itself an array.
+  return null != owner && null != Object.getPrototypeOf(owner) && !Array.isArray(owner) &&
+    (ArrayBuffer.isView(val) || 'function' !== typeof val[Symbol.iterator] || 'function' !== typeof val.toJSON)
+}
+
+
 // The simple style of a path or a header: a list's items, or a map's names and values in turn.
 function simpleItems(val: any): any[] {
   const given = (item: any) => null != item
+  if (hasText(val)) {
+    return [val]
+  }
   return ismap(val) ? itemsOf(val).filter(([, item]: [string, any]) => given(item)).flat() :
     (islist(val) ? val : [val]).filter(given)
 }
@@ -139,6 +158,7 @@ function queryPairs(ctx: Context, key: string, val: any): string[] {
 
 
 export {
+  hasText,
   makeUrl,
   partUrl,
   simpleItems,

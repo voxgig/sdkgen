@@ -93,16 +93,19 @@ def _id_forms(val):
 
 
 # The record the mock keeps: the request data without `$body`, which only the
-# wire carries.
-def _record(reqdata):
+# wire carries. What the path names is the text it has there.
+def _record(ctx):
+    reqdata = ctx.reqdata
     if not isinstance(reqdata, dict):
         return reqdata
+    named = [param["name"] for param in vs.getpath(ctx.point, ["args", "params"]) or []]
 
     def sent(val):
         own = attributes(val)
         return sent_form(val) if own is None else plain(own, sent_form, True)
 
-    return {k: plain(v, sent, True) for k, v in reqdata.items() if k != "$body"}
+    return {k: plain(v, wire_text) if k in named else plain(v, sent, True)
+            for k, v in reqdata.items() if k != "$body"}
 
 
 class ProjectNameTestFeature(ProjectNameBaseFeature):
@@ -213,13 +216,13 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "update" or op.name == "patch":
-                found = test_self._matching(fctx, op, entmap, _record(fctx.reqdata))
+                found = test_self._matching(fctx, op, entmap, _record(fctx))
                 ent = vs.getelem(found, 0)
                 if ent is None:
                     # update miss: 404, never another record
                     return respond(404, None, {"statusText": "Not found"})
                 if isinstance(ent, dict) and isinstance(fctx.reqdata, dict):
-                    vs.merge([ent, _record(fctx.reqdata)])
+                    vs.merge([ent, _record(fctx)])
                 vs.delprop(ent, "$KEY")
                 out = vs.clone(ent)
                 if slotkind == "parts":
@@ -239,13 +242,13 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
             elif op.name == "create":
                 test_self.build_args(fctx, op, fctx.reqdata)
-                eid = param_value(fctx, fctx.point, "id")
+                eid = plain(param_value(fctx, fctx.point, "id"), wire_text)
                 if eid is None:
                     eid = "%04x%04x%04x%04x" % (
                         random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
                         random.randint(0, 0xFFFF), random.randint(0, 0xFFFF))
 
-                ent = vs.clone(_record(fctx.reqdata))
+                ent = vs.clone(_record(fctx))
                 if isinstance(ent, dict):
                     ent["id"] = eid
                     for id_field in _own_id_fields(fctx.config, op.entity):

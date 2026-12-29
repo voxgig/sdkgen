@@ -1,5 +1,6 @@
 package KOTLINPACKAGE.utility
 
+import java.lang.reflect.Modifier
 import java.math.BigInteger
 import java.net.URI
 import java.net.URL
@@ -33,9 +34,18 @@ import KOTLINPACKAGE.utility.struct.Struct
  * A value as the one JSON has for it: a date as ISO 8601 text, an enum or a
  * UUID as its text, an array, a set or a pair as a list, a Java record as a map
  * of its components. The same value where nothing in it changes, and one JSON
- * has no form for stays.
+ * has no form for stays. So does a Java record with a text of its own, which a
+ * URL and a header send. In a body it is its components.
  */
-fun plain(value: Any?): Any? = plainIn(value, Walk())
+fun plain(value: Any?): Any? = plainIn(value, Walk({ it }))
+
+/** The same for a whole match or record, which is read for its names. */
+fun plainRecord(value: Any?): Any? = plainIn(value, Walk({ it }, value))
+
+/** A value as the server that gets it in a URL reads it. */
+fun sentForm(value: Any?): Any? = plainIn(value, Walk({ it.toString() }))
+
+fun bodyForm(value: Any?): Any? = plainIn(value, Walk(null))
 
 // Stands where a value holds itself, so that no later walk runs on and on.
 internal object Loop {
@@ -45,13 +55,22 @@ internal object Loop {
 // One reading of a value. The forms hold what it has reached: the loop until a
 // form is known, and from then on where that form holds a loop, so what a walk
 // gives never outgrows what it was given.
-private class Walk {
+private class Walk(val own: ((Any) -> Any)?, val root: Any? = null) {
   val forms = IdentityHashMap<Any, Any?>().apply { put(Loop, Loop) }
   var loops = 0
   var formless = false
 
+  // What a value with a text of its own becomes. Null where it is what it holds.
+  fun ownForm(value: Any): Any? = if (value !== root && hasText(value)) own?.invoke(value) else null
+
   // JSON has no form for this one, which stays.
   fun leave(value: Any): Any = value.also { formless = true }
+}
+
+// The toString that Any has says nothing of the value, and the one the compiler
+// gives a Java record, which is final, names its components.
+private fun hasText(value: Any): Boolean = value.javaClass.getMethod("toString").let {
+  it.declaringClass != Any::class.java && !(value is Record && Modifier.isFinal(it.modifiers))
 }
 
 private fun plainIn(value: Any?, walk: Walk): Any? {
@@ -93,7 +112,7 @@ private fun formOf(value: Any, walk: Walk): Any? =
     is Entity -> plainIn(value.data(), walk)
     is Optional<*> -> plainIn(value.orElse(null), walk)
     is BinarySource, is ByteArray -> walk.leave(value)
-    is Record -> components(value)?.let { plainMap(it, walk) } ?: walk.leave(value)
+    is Record -> walk.ownForm(value) ?: components(value)?.let { plainMap(it, walk) } ?: walk.leave(value)
     else -> itemsOf(value)?.let { plainList(it, walk) } ?: numberOf(value, walk)
   }
 
@@ -117,7 +136,7 @@ private fun numberOf(value: Any, walk: Walk): Any? = when (value) {
   is OptionalInt -> if (value.isPresent) value.asInt else null
   is OptionalLong -> if (value.isPresent) value.asLong else null
   is OptionalDouble -> if (value.isPresent) value.asDouble else null
-  else -> walk.leave(value)
+  else -> walk.ownForm(value) ?: walk.leave(value)
 }
 
 @Suppress("UNCHECKED_CAST")
@@ -198,7 +217,7 @@ fun nameMap(value: Any?): MutableMap<String, Any?>? {
   if (value is HttpHeaders) {
     return value.map().mapValuesTo(linkedMapOf()) { (_, values) -> values.joinToString(", ") }
   }
-  val held = plain(value)
+  val held = plainRecord(value)
   if (held !is List<*>) {
     return held as? MutableMap<String, Any?>
   }
@@ -266,7 +285,7 @@ private fun withQuery(path: String, text: String): String {
  * IllegalArgumentException names the first value JSON has no form for.
  */
 internal fun jsonBody(body: Any?, declared: Boolean): Any {
-  val walk = Walk()
+  val walk = Walk(null)
   val value = plainIn(body, walk)
   if (walk.formless) {
     if (value != null && !declared && !Struct.isnode(value) && value !is BinarySource) {

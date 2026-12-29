@@ -4,7 +4,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
 
 import KOTLINPACKAGE.utility.nameMap
-import KOTLINPACKAGE.utility.plain
+import KOTLINPACKAGE.utility.plainRecord
 import KOTLINPACKAGE.utility.struct.Struct
 
 /** Per-operation context threaded through the pipeline and feature hooks. */
@@ -186,9 +186,9 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) : Cloneable 
 
     // Data
     this.data = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "data")) ?: linkedMapOf()
-    this.reqdata = Helpers.toMapAny(plain(Helpers.getCtxProp(ctxmap, "reqdata"))) ?: linkedMapOf()
+    this.reqdata = Helpers.toMapAny(plainRecord(Helpers.getCtxProp(ctxmap, "reqdata"))) ?: linkedMapOf()
     this.match = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "match")) ?: linkedMapOf()
-    this.reqmatch = Helpers.toMapAny(plain(Helpers.getCtxProp(ctxmap, "reqmatch"))) ?: linkedMapOf()
+    this.reqmatch = Helpers.toMapAny(plainRecord(Helpers.getCtxProp(ctxmap, "reqmatch"))) ?: linkedMapOf()
 
     // Point
     val t = Helpers.getCtxProp(ctxmap, "point")

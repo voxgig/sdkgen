@@ -9,6 +9,7 @@
 
 require "minitest/autorun"
 require "date"
+require "delegate"
 require "json"
 require "net/http"
 require "pathname"
@@ -711,14 +712,22 @@ class PipelineTest < Minitest::Test
     end
   end
 
+  # A list with a text of its own.
+  class Tags < SimpleDelegator
+    def to_s
+      join("-")
+    end
+  end
+
   class Shown
     def as_json(*)
       { shown: :yes }
     end
   end
 
+  # The options of its method have no default.
   class Written
-    def to_json(*)
+    def to_json(_options)
       '{"written":true}'
     end
   end
@@ -736,6 +745,7 @@ class PipelineTest < Minitest::Test
       [Pair.new(a: 1, b: DAY), { "a" => 1, "b" => DAY_TEXT }],
       [Shown.new, { "shown" => "yes" }], [Written.new, { "written" => true }],
       [{ a: 1, 2 => "x", nil => 3 }, { "a" => 1, "2" => "x", "" => 3 }], [{ "a" => 1, a: 2 }, { "a" => 1 }],
+      [SimpleDelegator.new([1, :a]), [1, "a"]], [SimpleDelegator.new(DAY), DAY_TEXT], [SimpleDelegator.new(nil), nil],
     ].each do |given, want|
       assert_equal({ "deep" => [want, nil] }, ProjectNameUtilities.plain({ deep: [given, nil] }), given.inspect)
     end
@@ -767,7 +777,7 @@ class PipelineTest < Minitest::Test
     end
     assert_equal [{ "due" => DAY_TEXT }, { "id" => [1, 2] }], read.call({ due: DAY }, { id: Set[1, 2] })
     assert_equal [{ "street" => "s", "since" => nil }, { "id" => "low" }],
-      read.call(Home.new("s"), Names.new({ id: :low }))
+      read.call(SimpleDelegator.new(Home.new("s")), Names.new({ id: :low }))
     pieces = %w[a b].each
     assert_same pieces, read.call({ "$body": pieces }, nil)[0]["$body"]
   end
@@ -789,8 +799,8 @@ class PipelineTest < Minitest::Test
     [
       [{ at: DAY, kind: :open, days: 1..3 }, %({"at":"#{DAY_TEXT}","kind":"open","days":[1,2,3]})],
       [{ "rate" => Float::NAN }, '{"rate":NaN}'], [Set[5], "[5]"], [Home.new("s"), '{"street":"s","since":null}'],
-      [Money.new, '{"amount":5}'], [[1, 2].each, "[1,2]"], [5, "5"], [2.5, "2.5"], [true, "true"], [0, "0"],
-      [false, "false"], ["a=1", "a=1"], ["ab".b, "ab"], ["", ""], [nil, nil],
+      [Money.new, '{"amount":5}'], [[1, 2].each, "[1,2]"], [Tags.new([DAY]), %(["#{DAY_TEXT}"])], [5, "5"],
+      [2.5, "2.5"], [true, "true"], [0, "0"], [false, "false"], ["a=1", "a=1"], ["ab".b, "ab"], ["", ""], [nil, nil],
     ].each { |body, want| want.nil? ? assert_nil(passed_body(body)) : assert_equal(want, passed_body(body)) }
   end
 
@@ -953,6 +963,27 @@ class PipelineTest < Minitest::Test
     assert_equal({ "id" => "e1", "at" => DAY_TEXT, "cost" => { "amount" => 5 }, "tags" => ["low"] }, res["json"].call)
   end
 
+  def test_passed_test_mode_knows_a_record_by_the_text_its_id_has
+    name = an_entity(@client).get_name
+    client = ProjectNameSDK.test({ "entity" => { name => {} } })
+    ran = lambda do |opname, arg|
+      ctx = make_ctx(opname: opname, client: client, utility: client.get_utility)
+      ctx.entity = an_entity(client)
+      ctx.op = ProjectNameOperation.new({ "name" => opname, "entity" => name, "input" => "data" })
+      ctx.point = { "args" => { "params" => [{ "name" => "id", "reqd" => true }] } }
+      ctx.reqdata = ctx.reqmatch = arg
+      res, err = ctx.utility.fetcher.call(ctx, "", {})
+      assert_nil err
+      [res["status"], res["json"].call]
+    end
+
+    assert_equal [200, { "id" => "5 EUR" }], ran.call("create", { "id" => Money.new })
+    assert_equal [200, { "id" => "5 EUR", "n" => 1 }], ran.call("update", { "id" => Money.new, "n" => 1 })
+    assert_equal [200, { "id" => "5 EUR", "n" => 1 }], ran.call("load", { "id" => "5 EUR" })
+    assert_equal 200, ran.call("remove", { "id" => Money.new })[0]
+    assert_equal 404, ran.call("load", { "id" => "5 EUR" })[0]
+  end
+
   def test_passed_an_entity_in_a_record_goes_out_as_its_data
     ent = an_entity(@client)
     ent.data_set({ "id" => "e1", at: DAY })
@@ -1045,7 +1076,7 @@ class PipelineTest < Minitest::Test
 
   def test_passed_a_header_goes_out_as_text_whatever_the_call_gives
     [[5, "5"], [2.5, "2.5"], [false, "false"], [["a", 1], "a,1"], [{ a: 1 }, "a,1"], [DAY, DAY_TEXT],
-     [:low, "low"], [Money.new, "5 EUR"], [Home.new("s"), "street,s"],
+     [:low, "low"], [Money.new, "5 EUR"], [Tags.new(%w[a b]), "a-b"], [Home.new("s"), "street,s"],
      [Pair.new(a: 1, b: 2), "a,1,b,2"]].each do |given, text|
       assert_equal text, asked({ path: "x", headers: { "x-a" => given } })[2]
     end

@@ -114,7 +114,7 @@ object MakeOptions {
     var opts = Struct.clone(options).asInstanceOf[JMap[String, Object]]
     for (id <- NAMED) {
       val held = Plain.nameMap(read(opts, id))
-      if (held != null) place(opts, path(id), held)
+      if (held != null) place(opts, path(id), Plain.sentForm(held))
     }
 
     var config: JMap[String, Object] = if (ctx.config == null) new LinkedHashMap[String, Object]() else ctx.config
@@ -320,7 +320,7 @@ object MakeOptions {
         variables = overlay(Struct.clone(named.get("variables") match {
           case null => new LinkedHashMap[String, Object]()
           case v => v
-        }), Plain.nameMap(read(options, "server.variable")))
+        }), Plain.sentForm(Plain.nameMap(read(options, "server.variable"))))
         place(opts, path("server.variable"), variables)
       case _ =>
     }

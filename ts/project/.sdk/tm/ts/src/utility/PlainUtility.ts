@@ -1,8 +1,8 @@
 
 import { isSource } from './BinaryUtility'
-import { partUrl, simpleItems } from './MakeUrlUtility'
+import { hasText, partUrl, simpleItems } from './MakeUrlUtility'
 import { isForm, isRawValue } from './MediaUtility'
-import { stringify } from './StructUtility'
+import { isnode, stringify } from './StructUtility'
 
 
 const BOXED = ['String', 'Number', 'Boolean', 'BigInt']
@@ -12,14 +12,46 @@ const BYTES = ['Uint8Array', 'Uint8ClampedArray', 'DataView']
 class Loop { }
 const LOOP = new Loop()
 
+// The forms of one value by the name it stands under, which a toJSON is given.
+class Named extends Map<string, any> { }
 
-type Walk = { forms: Map<any, any>, loops: number, own: boolean }
+
+type OwnText = (val: any) => any
+type Walk = { forms: Map<any, any>, loops: number, own: boolean, text?: OwnText, root?: any }
 
 
 // What a program passes, as the values JSON has: a Map as a map, a Set or
 // another iterable as a list, an object with a toJSON as what that gives. The
 // same value where nothing in it changes, and one JSON has no form for stays.
+// So does an object with a text of its own, which a path and a header send. In
+// a body it is what it holds.
 function plain(val: any): any {
+  return plainIn(val, newWalk((own) => own))
+}
+
+
+// The same for a whole match or record, which is read for its names.
+function plainRecord(val: any): any {
+  return plainIn(val, newWalk((own) => own, val))
+}
+
+
+// A whole query, where such an object is the names or the items it holds, else its text.
+function queryForm(val: any): any {
+  return plainIn(val, newWalk((own) => {
+    const form = bodyForm(own)
+    return isnode(form) ? form : String(own)
+  }, val))
+}
+
+
+// A value as the server that gets it in a URL reads it.
+function sentForm(val: any, root?: any): any {
+  return plainIn(val, newWalk(String, root))
+}
+
+
+function bodyForm(val: any): any {
   return plainIn(val, newWalk())
 }
 
@@ -28,12 +60,12 @@ function plain(val: any): any {
 // from then on where that form holds a loop, so what the walk gives never
 // outgrows what it was given. It is JSON's own until the walk leaves a value
 // that JSON.stringify would not write as jsonBody does.
-function newWalk(): Walk {
-  return { forms: new Map([[LOOP, LOOP]]), loops: 0, own: true }
+function newWalk(text?: OwnText, root?: any): Walk {
+  return { forms: new Map([[LOOP, LOOP]]), loops: 0, own: true, text, root }
 }
 
 
-function plainIn(val: any, walk: Walk): any {
+function plainIn(val: any, walk: Walk, name: string = ''): any {
   if (settled(val)) {
     return val
   }
@@ -45,19 +77,22 @@ function plainIn(val: any, walk: Walk): any {
     walk.own = false
     return val
   }
-  if (walk.forms.has(val)) {
-    const met = walk.forms.get(val)
-    if (LOOP === met) {
-      walk.loops++
-      walk.own = false
-    }
+  const met = walk.forms.get(val)
+  if (LOOP === met) {
+    walk.loops++
+    walk.own = false
+  }
+  if (undefined !== met && !(met instanceof Named)) {
     return met
+  }
+  if (true === met?.has(name)) {
+    return met?.get(name)
   }
   walk.forms.set(val, LOOP)
   const before = walk.loops
-  const form = formOf(val, walk)
+  const form = formOf(val, walk, name)
   if (before === walk.loops) {
-    walk.forms.set(val, form)
+    walk.forms.set(val, givesJson(val) ? (met ?? new Named()).set(name, form) : form)
   }
   return form
 }
@@ -87,15 +122,21 @@ function settled(val: any, levels = 4): boolean {
 }
 
 
-function formOf(val: any, walk: Walk): any {
+function givesJson(val: any): boolean {
+  return 'function' === typeof val.toJSON && 'Date' !== kindOf(val)
+}
+
+
+function formOf(val: any, walk: Walk, name: string): any {
   if (BOXED.includes(kindOf(val))) {
     return plainIn(val.valueOf(), walk)
   }
-  if ('function' === typeof val.toJSON) {
-    const json = jsonOf(val)
-    if (val !== json) {
-      return plainIn(json, walk)
-    }
+  const json = 'function' === typeof val.toJSON ? jsonOf(val, name) : val
+  if (null != walk.text && val !== walk.root && hasText(val) && !isEntity(val) && json !== String(val)) {
+    return walk.text(val)
+  }
+  if (val !== json) {
+    return plainIn(json, walk, name)
   }
   if (holdsNames(val)) {
     return plainIn(mapOf([...val]), walk)
@@ -106,7 +147,7 @@ function formOf(val: any, walk: Walk): any {
 
   let out: any = undefined
   for (const key of Object.keys(val)) {
-    const item = plainIn(val[key], walk)
+    const item = plainIn(val[key], walk, key)
     if (!Object.is(item, val[key])) {
       out = out ?? (Array.isArray(val) ? val.slice() : { ...val })
       put(out, key, item)
@@ -116,9 +157,14 @@ function formOf(val: any, walk: Walk): any {
 }
 
 
+function isEntity(val: any): boolean {
+  return 'function' === typeof val.data && 'function' === typeof val.match && 'function' === typeof val.toJSON
+}
+
+
 // An entity's own JSON names the entity too, which no API declares.
-function jsonOf(val: any): any {
-  const json = val.toJSON('')
+function jsonOf(val: any, name: string): any {
+  const json = val.toJSON(name)
   if (null == json?.['voxgig$entity']) {
     return json
   }
@@ -132,7 +178,6 @@ function kindOf(val: any): string {
 }
 
 
-// An object of no keys of its own that gives items.
 function iterates(val: any): boolean {
   return !Array.isArray(val) && 'function' === typeof val[Symbol.iterator] &&
     0 === Object.keys(val).length
@@ -172,10 +217,10 @@ function nameMap(val: any): Record<string, any> | undefined {
   }
   const list = Array.isArray(val) ? val : iterates(val) ? [...val] : undefined
   if (null == list) {
-    return plain(val)
+    return plainRecord(val)
   }
   return list.every((pair) => Array.isArray(pair) && 2 === pair.length) ?
-    plain(mapOf(list)) : undefined
+    plainRecord(mapOf(list)) : undefined
 }
 
 
@@ -194,8 +239,13 @@ function headerMap(val: any): Record<string, any> | undefined {
 }
 
 
+function wireText(val: any): string {
+  return 'object' !== typeof val || hasText(val) ? String(val) : stringify(val)
+}
+
+
 function headerText(name: string, val: any): string {
-  return simpleItems(val).map((item) => stringify(item))
+  return simpleItems(val).map((item) => wireText(item))
     .join('cookie' === name.toLowerCase() ? '; ' : ',')
 }
 
@@ -289,10 +339,15 @@ function formless(val: any, path: string[]): { path: string[], kind: string } | 
 
 
 export {
+  bodyForm,
   directArgs,
   headerMap,
   headerText,
   jsonBody,
   nameMap,
   plain,
+  plainRecord,
+  queryForm,
+  sentForm,
+  wireText,
 }

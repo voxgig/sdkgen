@@ -181,6 +181,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         ['an array, a `Set` or another collection', 'a list'],
         ['a map whose keys are not text', 'an object, with each key as text'],
         ['a record', 'an object that holds its components by name'],
+        ['an object with a `toString` method of its own, in a path, a query or a header', 'its text'],
         ['an `Optional`', 'its value, or null'],
       ],
       formless: 'an object of a class of your own',

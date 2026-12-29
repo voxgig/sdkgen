@@ -770,6 +770,16 @@ class _Written:
         return {"written": DAY}
 
 
+class _Strict:
+    """Raises an error of its own for a name it does not know."""
+
+    def __getattr__(self, name):
+        raise KeyError(name)
+
+    def __str__(self):
+        return "strict"
+
+
 # Whether this SDK's model settles one of the options that hold names.
 _SETTLED = any((OPTION.get(id) or {}).get("active") is not True for id in ("headers", "params"))
 
@@ -880,7 +890,8 @@ class TestWhatACallPasses:
             ({"items": [{"v": object()}]}, 'the value of "items.0.v" has no JSON form (object)'),
             ({"file": b"ab"}, 'the value of "file" has no JSON form (bytes)'),
             ({"cost": Decimal("0.12345678901234567890")}, 'the value of "cost" has no JSON form (Decimal)'),
-            ({"v": {(1, 2): 1}}, 'the value of "v" has no JSON form (a name of type tuple)'),
+            ({"v": {None: 0, DAY: 1, (1, 2): 2}}, 'the value of "v" has no JSON form (a name of type tuple)'),
+            ({"v": _Strict()}, 'the value of "v" has no JSON form (_Strict)'),
             (loop, 'the value of "self" has no JSON form (a circular reference)'),
             ({"v": Endless()}, 'the value of "v" has no JSON form (Endless)'),
             ({"list": [file]}, 'the value of "list.0" has no JSON form (BinarySource)'),
@@ -1018,6 +1029,26 @@ class TestWhatACallPasses:
         assert res["json"]() == {
             "id": "e1", "cost": 1.5, "own": {"at": DAY_TEXT, "cost": 1.5}, "tags": ["low"]}
 
+    def test_test_mode_knows_a_record_by_the_text_its_id_has(self):
+        name = TestListedRecords._entity(_client()).get_name()
+        client = ProjectNameSDK.test({"entity": {name: {}}}, None)
+
+        def ran(opname, arg):
+            ctx = _ctx(client, opname=opname)
+            ctx.entity = TestListedRecords._entity(client)
+            ctx.op = ProjectNameOperation({"name": opname, "entity": name, "input": "data"})
+            ctx.point = {"args": {"params": [{"name": "id", "reqd": True}]}}
+            ctx.reqdata = ctx.reqmatch = arg
+            res, err = ctx.utility.fetcher(ctx, "", {})
+            assert err is None
+            return res["status"], res["json"]()
+
+        assert (200, {"id": "own"}) == ran("create", {"id": _Own()})
+        assert (200, {"id": "own", "n": 1}) == ran("update", {"id": _Own(), "n": 1})
+        assert (200, {"id": "own", "n": 1}) == ran("load", {"id": "own"})
+        assert 200 == ran("remove", {"id": _Own()})[0]
+        assert 404 == ran("load", {"id": "own"})[0]
+
     def test_an_entity_keeps_its_data_and_its_match_so(self):
         ent = TestListedRecords._entity(_client())
         ent.data_set({"at": DAY, "cost": Decimal("1.50")})
@@ -1095,7 +1126,8 @@ class TestWhatACallPasses:
 
     def test_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(self):
         for id, route in ((["a", "b c"], "a,b%20c"), ((1, None, 2.5), "1,2.5"),
-                          ({"r": 1, "g": True, "n": None}, "g,true,r,1"), ("a,b", "a%2Cb"), (_Own(), "own")):
+                          ({"r": 1, "g": True, "n": None}, "g,true,r,1"), ("a,b", "a%2Cb"), (_Own(), "own"),
+                          (_Strict(), "strict")):
             url = self._asked({"path": "x/{id}", "params": {"id": id}})[1]
             assert url.endswith("x/" + route), url
         for id in ([], [None], None):
@@ -1103,7 +1135,7 @@ class TestWhatACallPasses:
 
     def test_a_header_goes_out_as_text_whatever_the_call_gives(self):
         for given, text in ((5, "5"), (2.5, "2.5"), (False, "false"), (["a", 1], "a,1"), ({"a": 1}, "a,1"),
-                            (DAY, DAY_TEXT), (_Level.LOW, "low"), (_Own(), "own")):
+                            (DAY, DAY_TEXT), (_Level.LOW, "low"), (_Own(), "own"), (_Strict(), "strict")):
             assert self._asked({"path": "x", "headers": {"x-a": given}})[2] == text
         client = _client()
         ctx = _ctx(client, ctrl={"headers": MappingProxyType({"Cookie": ["a=1", "b=2"]})})

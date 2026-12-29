@@ -196,6 +196,7 @@ Prepare a fetch definition without sending the request. Returns the
         ['a `JsonSerializable`', 'what its `jsonSerialize()` returns'],
         ['an object with public properties', 'an object that holds them'],
         ['an object with a `__toString()` and no public properties', 'its text'],
+        ['any object with a `__toString()`, in a path or a header', 'its text'],
       ],
       map: 'an array with names',
       formless: 'a closure, a resource or text that is not UTF-8',

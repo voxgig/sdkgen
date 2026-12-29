@@ -7,9 +7,13 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
+import KOTLINPACKAGE.core.ParamDef
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Transfer
+import KOTLINPACKAGE.utility.bodyForm
 import KOTLINPACKAGE.utility.paramValue
+import KOTLINPACKAGE.utility.sentForm
+import KOTLINPACKAGE.utility.wireText
 import KOTLINPACKAGE.utility.struct.Struct
 
 /**
@@ -142,10 +146,12 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   // bare payload means the transform unwraps a property that is not there and
   // the caller gets nothing. Mirrors the go/ts/lua/php mocks.
   // The record the mock keeps: the request data without `$body`, which only the
-  // wire carries.
-  private fun record(reqdata: Map<String, Any?>?): MutableMap<String, Any?>? {
-    if (reqdata == null) return null
-    val out = LinkedHashMap(reqdata)
+  // wire carries. What the path names is the text it has there.
+  private fun record(ctx: Context): MutableMap<String, Any?> {
+    val out = LinkedHashMap(Helpers.toMapAny(bodyForm(ctx.reqdata)) ?: ctx.reqdata)
+    for (name in ParamDef.list(ctx.point).mapNotNull { it.name }) {
+      out.computeIfPresent(name) { _, _ -> sentForm(ctx.reqdata[name]) }
+    }
     out.remove("\$body")
     return out
   }
@@ -237,15 +243,14 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         return respond(ctx, 200, out, null)
       }
       "update", "patch" -> {
-        val reqdata = ctx.reqdata
-        val found = matching(ctx, op, entmap, record(reqdata))
+        val found = matching(ctx, op, entmap, record(ctx))
         val ent = Struct.getelem(found, 0, null)
         if (ent == null) {
           // update miss: 404, never another record
           return respond(ctx, 404, null, extra("statusText", "Not found"))
         }
         if (ent is MutableMap<*, *>) {
-          Struct.merge(Struct.jt(ent, record(reqdata)))
+          Struct.merge(Struct.jt(ent, record(ctx)))
         }
         Struct.delprop(ent, "\$KEY")
         val out = Struct.clone(ent)
@@ -267,7 +272,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       }
       "create" -> {
         buildArgs(ctx, op, ctx.reqdata)
-        var id = paramValue(ctx, ctx.point, "id")
+        var id = sentForm(paramValue(ctx, ctx.point, "id"))
         if (id == null) {
           val r = ThreadLocalRandom.current()
           id = String.format(
@@ -277,7 +282,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
           )
         }
 
-        val ent = Struct.clone(record(ctx.reqdata))
+        val ent = Struct.clone(record(ctx))
         if (ent is MutableMap<*, *>) {
           val entm = ent as MutableMap<String, Any?>
           entm["id"] = id
@@ -684,7 +689,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val name = Struct.getprop(arg, "name", null).toString()
         val value = if ("query" == kind) args?.get(name) else paramValue(ctx, ctx.point, name)
         if (true == Struct.getprop(arg, "reqd", null) && "id" != name && value != null) {
-          needs[name] = Struct.stringify(value)
+          needs[name] = wireText(value)
         }
       }
     }
@@ -695,7 +700,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val nested = (Struct.getprop(idfrom, name, null) as? String)?.let { Struct.getpath(ent, it) }
         val held = listOf(Struct.getprop(ent, name, null), nested)
           .filter { it != null && it !== Struct.UNDEF && !Struct.isnode(it) }
-          .map { Struct.stringify(it) }
+          .map { wireText(it) }
         held.isEmpty() || held.contains(value)
       }
     }
@@ -703,11 +708,11 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
   // An id is compared as text: the call or the record may hold it as a number.
   private fun idForms(value: Any?): List<Any?> {
-    val text = Struct.stringify(value)
+    val text = wireText(value)
     if (text.isNotEmpty() && text.all { it in '0'..'9' }) {
       return listOf(Struct.jm("`\$LIKE`", "^$text$"))
     }
-    return if (value is Number) listOf(value, text) else listOf(value)
+    return if (value is Number) listOf(value, text) else listOf(sentForm(value))
   }
 
   private fun buildArgs(ctx: Context, op: Operation, args: MutableMap<String, Any?>?): Any? {

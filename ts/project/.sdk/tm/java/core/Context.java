@@ -213,7 +213,7 @@ public class Context implements Cloneable {
     if (this.data == null) {
       this.data = new LinkedHashMap<>();
     }
-    this.reqdata = Helpers.toMapAny(Plain.plain(Helpers.getCtxProp(ctxmap, "reqdata")));
+    this.reqdata = Helpers.toMapAny(Plain.plainRecord(Helpers.getCtxProp(ctxmap, "reqdata")));
     if (this.reqdata == null) {
       this.reqdata = new LinkedHashMap<>();
     }
@@ -221,7 +221,7 @@ public class Context implements Cloneable {
     if (this.match == null) {
       this.match = new LinkedHashMap<>();
     }
-    this.reqmatch = Helpers.toMapAny(Plain.plain(Helpers.getCtxProp(ctxmap, "reqmatch")));
+    this.reqmatch = Helpers.toMapAny(Plain.plainRecord(Helpers.getCtxProp(ctxmap, "reqmatch")));
     if (this.reqmatch == null) {
       this.reqmatch = new LinkedHashMap<>();
     }

@@ -5,7 +5,7 @@ import { ProjectNameSDK } from './ProjectNameSDK'
 import { ProjectNameError } from './ProjectNameError'
 
 import { Utility } from './utility/Utility'
-import { plain } from './utility/PlainUtility'
+import { plainRecord } from './utility/PlainUtility'
 import { getprop, setprop, getpath } from './utility/StructUtility'
 
 import { Operation } from './Operation'
@@ -93,9 +93,9 @@ class Context {
     this.opmap = getprop(ctxmap, 'opmap', getprop(basectx, 'opmap'))
 
     this.#data = getprop(ctxmap, 'data')
-    this.#reqdata = plain(getprop(ctxmap, 'reqdata'))
+    this.#reqdata = plainRecord(getprop(ctxmap, 'reqdata'))
     this.#match = getprop(ctxmap, 'match')
-    this.#reqmatch = plain(getprop(ctxmap, 'reqmatch'))
+    this.#reqmatch = plainRecord(getprop(ctxmap, 'reqmatch'))
 
     this.point = getprop(ctxmap, 'point', getprop(basectx, 'point'))
     this.spec = getprop(ctxmap, 'spec', getprop(basectx, 'spec'))

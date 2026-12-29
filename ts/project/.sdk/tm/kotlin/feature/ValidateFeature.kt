@@ -6,10 +6,12 @@ import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.ParamDef
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.bodyForm
 import KOTLINPACKAGE.utility.canonicalRequest
 import KOTLINPACKAGE.utility.declaredArgs
 import KOTLINPACKAGE.utility.handleArg
 import KOTLINPACKAGE.utility.paramValue
+import KOTLINPACKAGE.utility.sentForm
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.utility.throughHandle
 
@@ -250,7 +252,8 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     // Nor is `$body`, the raw request body.
     out.remove("\$body")
 
-    return if (body) canonicalRequest(ctx.point, out) else out
+    return if (body) canonicalRequest(ctx.point, Helpers.toMapAny(bodyForm(out)) ?: out)
+      else Helpers.toMapAny(sentForm(out)) ?: out
   }
 
   // A call through a handle takes its arguments from the entity's match, which

@@ -35,14 +35,14 @@ class ProjectNameMakeOptions
     private static function named(array $options): array
     {
         foreach (self::NAMED as $id) {
-            $names = ProjectNamePlain::nameMap(self::read($options, $id));
+            $names = ProjectNamePlain::sentForm(ProjectNamePlain::nameMap(self::read($options, $id)));
             if (null !== $names) {
                 $options = self::with($options, ProjectNameOption::path($id), $names);
             }
         }
         $seeds = ProjectNameOption::featurePath('test', 'entity');
         if (self::present($options, $seeds)) {
-            $options = self::with($options, $seeds, ProjectNamePlain::plain(self::walk($options, $seeds)));
+            $options = self::with($options, $seeds, ProjectNamePlain::bodyForm(self::walk($options, $seeds)));
         }
         $list = self::read($options, 'feature');
         if (!is_array($list) || !array_is_list($list)) {
@@ -50,7 +50,7 @@ class ProjectNameMakeOptions
         }
         return self::with($options, ProjectNameOption::path('feature'), array_map(static fn (mixed $entry): mixed =>
             is_array($entry) && 'test' === ($entry['name'] ?? null) && isset($entry['entity'])
-                ? self::with($entry, 'entity', ProjectNamePlain::plain($entry['entity'])) : $entry, $list));
+                ? self::with($entry, 'entity', ProjectNamePlain::bodyForm($entry['entity'])) : $entry, $list));
     }
 
     private static function to_array_deep(mixed $val): mixed

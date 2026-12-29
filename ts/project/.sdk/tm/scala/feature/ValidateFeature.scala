@@ -2,7 +2,7 @@ package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core.{BinarySourceBase, Context, Entity, Helpers, ParamDef, Schema, SdkClient}
-import SCALAPACKAGE.utility.{Param, TransformRequest}
+import SCALAPACKAGE.utility.{Param, Plain, TransformRequest}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Payload validation against the model's own field types. The scala port of
@@ -177,7 +177,8 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     // Nor is `$body`, the raw request body.
     out.remove("$body")
 
-    if (body) TransformRequest.canonicalRequest(ctx.point, out) else out
+    if (body) TransformRequest.canonicalRequest(ctx.point, Helpers.toMapAny(Plain.bodyForm(out)))
+    else Helpers.toMapAny(Plain.sentForm(out))
   }
 
   // A call through a handle takes its arguments from the entity's match, which

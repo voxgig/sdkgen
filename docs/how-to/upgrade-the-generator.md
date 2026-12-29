@@ -7394,6 +7394,33 @@ threads start, since two made at once can still stop the program.
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
 part that names your project:
 
+### Expect a new entity from each call of an accessor in PHP and Lua
+
+An accessor of the client, such as `$client->Planet()`, gave the same entity each
+time. So a program that loaded two records held the second one twice, and a write
+after a `load` could go to the record that was loaded before:
+
+```php
+$client->Planet()->load(['id' => 'b']);
+$client->Planet()->update(['id' => 'c', 'name' => 'm']);
+```
+
+The `update` went to `/planet/b`, with the data of `c`. Each call of an accessor
+now gives an entity of its own, as in every other target, and the `update` goes to
+`/planet/c`.
+
+Look for these in your program:
+
+- Records that it wrote before. One may hold the data that was meant for another.
+- Code that loads a record, or sets the data or the match of an entity, and reads
+  it from a later call of the accessor. Keep the entity in a variable:
+
+```php
+$planet = $client->Planet();
+$planet->load(['id' => 'a']);
+print_r($planet->data_get());
+```
+
 ### Expect the entities of a `go`, `c`, `rust` or `zig` SDK to share their code
 
 The file of each entity held its own copy of the code that runs an operation,
@@ -7584,24 +7611,58 @@ Look for these in your program:
   empty there, or hold a text such as `~D[2026-01-02]`.
 - A hook or a feature of your own that reads `ctx.reqdata` or `ctx.reqmatch`. It
   finds the JSON form there, so the text of a date and not the date.
+- An id of a type of your own or of another library, such as a record with a
+  `toString` of its own. In `ts`, `js`, `py`, `rb`, `php`, `perl`, `lua`, `java`,
+  `kotlin`, and `scala`, test mode now finds the record that it names, and the
+  `validate` feature and the client's `params` option take it. In a body it goes
+  out as what it holds, where some of them sent `null`. One that has a text and no
+  JSON form fails an `update` or a `create`, so pass its text there.
 - A body with a value that has no JSON form, such as a map that holds itself, or
   in most targets a function. It is no longer sent: the call fails with the code
   `request_body_encode`, and the error names the place of the value.
 
-Four targets change in more than this:
+Five targets change in more than this:
 
+- In `py`, a boolean in a header goes out as `true`, where it went out as `True`.
+  A member of an `Enum` goes out as its value in a URL and a header, where a text
+  such as `Status.OPEN` went out. An object given as the whole record, such as one
+  of a `@dataclass`, goes out as its fields, where `{}` went out.
 - In `rb`, `ctx.reqdata` and `ctx.reqmatch` hold their names as text, also where
   the call gave symbols. A hook that reads `ctx.reqdata[:name]` has to read
-  `ctx.reqdata['name']`.
+  `ctx.reqdata['name']`. A `Time` in a URL goes out in its ISO form, where a text
+  such as `2026-01-02 03:04:05 UTC` went out. A `Range` goes out as its items in a
+  body, and as its text, such as `1..3`, in a URL and a header. A `Struct` given as
+  the whole record, also one of the types that the SDK defines, goes out as its
+  fields, where `{}` went out.
+- In `php`, an empty object goes out as `{}`, where it went out as `[]`. In a body,
+  a date went out as an object with the names `date`, `timezone_type`, and
+  `timezone`, so look for a server of yours that reads those. An enum with a value,
+  given as `status` in a query, went out as `name=Open&value=open`, and now goes
+  out as `status=open`. An exception, a closure, an `SplFileInfo`, and an object
+  whose properties are all private went out as `{}` in a body, and now fail the
+  call. To send such an object, let its class implement `JsonSerializable`.
 - In `perl`, an object that overloads `""` goes out as that text, and one with a
-  `TO_JSON` method as what the method gives. Both went out as their own fields.
-- In `php`, an empty object goes out as `{}`, where it went out as `[]`.
+  `TO_JSON` method as what the method gives. Both went out as their own fields. To
+  send the fields of the first, pass `{ %$object }`. In a body, `\1`, `\0`,
+  `JSON::PP::true`, and `JSON::PP::false` went out as `null`, and now go out as
+  `true` and `false`. Code in a body went out as the text `<function>`, and a
+  pattern, a file handle, or a reference to a text as `null`. Each of these now
+  fails the call.
 - In `lua`, the null of a JSON library goes out as `null`, where it went out as
-  `{}`.
+  `{}`. In a body, a table with items and names, such as `{ 'x', a = 1 }`, lost its
+  names, and now fails the call. So does a function in a list, which went out as
+  `null`. One in a field is left out, as before. A table whose number keys don't
+  count up from 1 goes out as an object with those keys, where `{}` went out.
+
+In these five, a `system.fetch` of your own gets each header of a call as text,
+such as `'5'` or `'true'`, where it got the number or the boolean. A header that a
+hook writes into `ctx.spec.headers` still reaches it as the hook wrote it.
 
 A fraction such as `1767225600.123456` keeps all its digits in a URL, a header and
 a form field of a `php` or `perl` SDK, where it had 14 or 15, and in a header of a
-`lua` SDK.
+`lua` SDK. In a URL and a header of the first two, and in a header of a `lua` SDK, a
+float such as `1e16` goes out as `10000000000000000`, where `1.0E+16` or `1e+16`
+went out.
 
 ### Expect a raw request to read every kind of map
 
@@ -7615,6 +7676,10 @@ Where the headers, the query, or the path parameters are in a type that the call
 can't read, it fails with the code `request_args_invalid`. So does a call that
 gives a list as its `params`, which filled `{0}` and `{1}` in the path before.
 Pass a map with the names that the path has.
+
+In `php`, a raw request with a long body takes longer to write, since the call
+reads each of its values first. A list of 100,000 records, 10 MB as text, takes
+about 0.15 seconds of processor time, where it took 0.04.
 
 In C, C++, OCaml, Rust, Swift, and Zig, a raw request dropped its headers, query,
 or path parameters where they were no map, without an error. A query given as a

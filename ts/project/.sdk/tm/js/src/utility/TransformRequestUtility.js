@@ -1,6 +1,6 @@
 
 const { callArgs } = require('./ParamUtility')
-const { plain } = require('./PlainUtility')
+const { plainRecord } = require('./PlainUtility')
 const { formPath } = require('./TransformResponseUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -27,7 +27,7 @@ function transformRequest(ctx) {
     }
 
     // A hook may have set it.
-    ctx.reqdata = plain(ctx.reqdata)
+    ctx.reqdata = plainRecord(ctx.reqdata)
     const data = omit(ctx.reqdata, routedArgNames(ctx))
     const fields = bodyFields(reqform)
     if (null == fields) {

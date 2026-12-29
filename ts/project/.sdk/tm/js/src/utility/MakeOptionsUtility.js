@@ -7,7 +7,7 @@ const {
   OPTION, allowSet, featureOption, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
   secretsActive: secretsPlace,
 } = require('./OptionUtility')
-const { nameMap } = require('./PlainUtility')
+const { nameMap, sentForm } = require('./PlainUtility')
 const { dropHeaders } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -45,9 +45,10 @@ function makeOptions(ctx) {
   const setprop = struct.setprop
   const validate = struct.validate
 
-  let opts = struct.clone(options || {})
+  const given = options || {}
+  let opts = struct.clone(given)
   for (const id of NAMED) {
-    const map = nameMap(read(opts, id))
+    const map = sentForm(nameMap(read(given, id)))
     if (null != map) {
       place(opts, OPTION[id]?.path ?? id, map)
     }
@@ -56,7 +57,6 @@ function makeOptions(ctx) {
   let config = ctx.config || {}
   let cfgopts = config.options || {}
   const sdkname = config?.main?.name || 'SDK'
-  const given = options || {}
 
   // Registered BEFORE validation, so refusing a mistyped credential is clean too.
   /** @type {Record<string, any>} */
@@ -201,7 +201,7 @@ function makeOptions(ctx) {
     if ('string' !== typeof givenbase || '' === givenbase) {
       place(opts, OPTION.base.path, found.url)
     }
-    variables = overlay(struct.clone(found.variables || {}), nameMap(read(given, 'server.variable')))
+    variables = overlay(struct.clone(found.variables || {}), sentForm(nameMap(read(given, 'server.variable'))))
     place(opts, OPTION['server.variable'].path, variables)
   }
 
@@ -358,7 +358,7 @@ function schemeAuth(struct, cfgopts, auth) {
  */
 function ownVariables(given) {
   const raw = read(given, 'server.variable')
-  const own = nameMap(raw) ?? raw
+  const own = sentForm(nameMap(raw)) ?? raw
   const entry = OPTION['server.variable']
   return undefined === own && true === entry?.active ? entry.default : own
 }

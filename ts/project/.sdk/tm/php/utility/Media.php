@@ -215,9 +215,9 @@ class ProjectNameMedia
     }
 
     // A stream or a body in pieces goes as given. On a point that declares no
-    // JSON body so do text, an object that is text among it, and a body of a type
-    // JSON has no form for: the transport decides. Anything else is JSON; an
-    // InvalidArgumentException says what cannot be.
+    // JSON body so do text, an object that is text and has no JSON of its own among
+    // it, and a body of a type JSON has no form for: the transport decides. Anything
+    // else is JSON; an InvalidArgumentException says what cannot be.
     /**
      * @param array<string, mixed>|null $point
      * @param mixed $body
@@ -231,8 +231,9 @@ class ProjectNameMedia
         if ('graphql' === \Voxgig\Struct\Struct::getprop($point, 'kind')) {
             $body = ProjectNameGraphql::objects($point, $body);
         }
-        $form = is_array($body) ? $body : ProjectNamePlain::plain($body);
-        $text = is_string($form) && (is_string($body) || $body instanceof \Stringable);
+        $form = is_array($body) ? $body : ProjectNamePlain::bodyForm($body);
+        $text = is_string($form) &&
+            (is_string($body) || ($body instanceof \Stringable && !$body instanceof \JsonSerializable));
         if (self::isJsonRequest($point) || !($text || ProjectNamePlain::unknownBody($form))) {
             return ProjectNamePlain::jsonBody($form);
         }

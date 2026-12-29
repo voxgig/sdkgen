@@ -24648,7 +24648,8 @@ const NATIVE_FEATURE_SUITE_LANES: {
 
 // A whole suite's log can bury its failures under passing output, so a failed
 // run shows each line that reads as a failure, then the run's end.
-// ExUnit heads each failure with its number and name, and nothing else.
+// ExUnit heads each failure with its number and name, and nothing else. What
+// a compiler said stands before the line that says a test did not build.
 const SUITE_FAILURE =
   /\b(FAIL(ED|URE|URES)?|ERROR|[Ee]rrors?:|[Ff]ailed|panic(ked)?|not ok|Exception|expected)\b|^\s+\d+\) (test|doctest) /
 
@@ -24656,7 +24657,8 @@ function suiteFailure(out: string): string {
   const lines = out.split(/\r?\n/)
   const seen = new Set<number>()
   lines.forEach((line, i) => {
-    if (SUITE_FAILURE.test(line)) for (let j = i; j < Math.min(i + 3, lines.length); j++) seen.add(j)
+    const first = line.startsWith('BUILD FAIL') ? Math.max(0, i - 4) : i
+    if (SUITE_FAILURE.test(line)) for (let j = first; j < Math.min(i + 3, lines.length); j++) seen.add(j)
   })
   const marked = [...seen].sort((a, b) => a - b).slice(0, 120).map((i) => lines[i])
   return (0 === marked.length ? '' : marked.join('\n') + '\n...\n') + tail(out, 30)
@@ -25058,7 +25060,8 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     needs: 'make and a C compiler',
     command: () => {
       const cc = cCompiler()
-      return null == cc ? null : makeTest(['CC=' + cc])
+      // The recipe names it to a shell, where a backslash of a Windows path is an escape.
+      return null == cc ? null : makeTest(['CC=' + cc.replaceAll('\\', '/')])
     },
     ran: /^ALL [1-9]\d* TEST BINARIES PASSED$/m,
   },

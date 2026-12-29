@@ -115,11 +115,11 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) extends Cloneable 
     // Data
     data = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "data"))
     if (data == null) data = new LinkedHashMap[String, Object]()
-    reqdata = Helpers.toMapAny(Plain.plain(Helpers.getCtxProp(ctxmap, "reqdata")))
+    reqdata = Helpers.toMapAny(Plain.plainRecord(Helpers.getCtxProp(ctxmap, "reqdata")))
     if (reqdata == null) reqdata = new LinkedHashMap[String, Object]()
     matchData = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "match"))
     if (matchData == null) matchData = new LinkedHashMap[String, Object]()
-    reqmatch = Helpers.toMapAny(Plain.plain(Helpers.getCtxProp(ctxmap, "reqmatch")))
+    reqmatch = Helpers.toMapAny(Plain.plainRecord(Helpers.getCtxProp(ctxmap, "reqmatch")))
     if (reqmatch == null) reqmatch = new LinkedHashMap[String, Object]()
 
     // Point

@@ -45,14 +45,14 @@ const renamed = (text: string, form: string): string[] =>
 
 
 // The variables that all threads of a program share: not a constant, nor a table of constant texts.
-const STATIC = /^[ \t]*static[ \t]+((?:\w+[ \t]+|\w*[ \t]*\*[ \t]*)+)(\w+)[ \t]*((?:\[[^\]\n]*\][ \t]*)*)(?:=|;)/gm
+const STATIC = /^[ \t]*static\b([^=;(){}]*)[=;]/gm
 
 const shared = (files: Files): string[] =>
   Object.keys(files).filter((path) => !OTHERS.test(path)).sort().flatMap((path) =>
-    [...code(files[path]).matchAll(STATIC)]
-      .filter(([, type, , size]) => !/\b(_Atomic|_Thread_local)\b/.test(type) &&
-        !/\bconst\b/.test('' === size ? type.split('*').pop()! : type))
-      .map(([, , name]) => path + ': ' + name))
+    [...code(files[path]).matchAll(STATIC)].map(([, text]) => text.split('['))
+      .filter(([head, size]) => !/\b(_Atomic|_Thread_local)\b/.test(head) &&
+        !/\bconst\b/.test(null == size ? head.split('*').pop()! : head))
+      .map(([head]) => path + ': ' + head.trimEnd().split(/\W+/).pop()))
 
 
 function findings(files: Files): string[] {

@@ -57,7 +57,7 @@ function makeMock(entity: any, restf?: any, config: any = CONFIG, lang = 'ts') {
       reqmatch: args.reqmatch || {},
       match: {},
       data: {},
-      point: { transform: null == restf ? {} : { res: restf } },
+      point: { ...config.entity.widget.op[opname]?.points[0], transform: null == restf ? {} : { res: restf } },
     }
     const res = await utility.fetcher(ctx, 'http://api.test/widget', {})
     return { status: res.status, statusText: res.statusText, data: await res.json() }
@@ -218,6 +218,28 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test what a call is 
 
     strictEqual((await call('remove', { reqmatch: { id: 7 } })).status, 200)
     strictEqual((await call('load', { reqmatch: { id: 7 } })).status, 404)
+  })
+
+
+  // Such are the numbers of other libraries, whose JSON may be hex or a map.
+  test('an object finds the record its own text names, and creates one under it', async () => {
+    const config = widget({ ...CONFIG.entity.widget.op, create: route('id') })
+    const own = (id: string, json: any) => ({ toString: () => id, toJSON: () => json })
+    const call = makeMock({ widget: { 77: { name: 'one' }, w77: { name: 'one' } } }, undefined, config, lang)
+
+    for (const [old, made] of [['77', '78'], ['w77', 'w78']]) {
+      for (const json of ['4d', { hex: '4d' }]) {
+        const id = own(old, json)
+        strictEqual((await call('load', { reqmatch: { id } })).data.id, old)
+        strictEqual((await call('update', { reqdata: { id, name: 'uno' } })).data.id, old)
+
+        strictEqual((await call('create', { reqdata: { id: own(made, json), size: own('9', json) } })).data.id, made)
+        deepStrictEqual((await call('load', { reqmatch: { id: made } })).data.size, json)
+
+        strictEqual((await call('remove', { reqmatch: { id: own(made, json) } })).status, 200)
+        strictEqual((await call('load', { reqmatch: { id: made } })).status, 404)
+      }
+    }
   })
 
 
