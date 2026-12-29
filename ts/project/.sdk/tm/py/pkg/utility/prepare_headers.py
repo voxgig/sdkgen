@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 # its own keys, and every value is percent-encoded.
 def _cookie_pair(wire: str, val: Any) -> str:
     def esc(v: Any) -> str:
-        return escaped(wire_text(v) if vs.isnode(v) else v)
+        return escaped("null" if v is None else wire_text(v) if vs.isnode(v) else v)
     if vs.islist(val):
         pairs = [wire + "=" + esc(item) for item in val]
     elif vs.ismap(val):

@@ -1057,6 +1057,17 @@ class PipelineTest < Minitest::Test
     assert_equal ["a=1; b=2", "a,b"], [headers["Cookie"], headers["x-tags"]]
   end
 
+  def test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives
+    [["a b", "sid=a%20b"], [DAY, "sid=2026-01-02T03%3A04%3A05%2B09%3A00"], [Set[1, nil, :low], "sid=1; sid=null; sid=low"],
+     [Names.new({ b: 2.5, a: true }), "a=true; b=2.5"], [[], nil], [nil, nil]].each do |given, text|
+      ctx = make_ctx
+      ctx.reqmatch = { "sid" => given }
+      ctx.point = { "args" => { "cookie" => [{ "name" => "sid", "orig" => "sid", "kind" => "cookie" }] } }
+      sent = @utility.prepare_headers.call(ctx)["cookie"]
+      text.nil? ? assert_nil(sent) : assert_equal(text, sent)
+    end
+  end
+
   # What a hook left is still in the types it chose.
   def test_passed_the_sdks_own_transport_writes_a_header_as_text_and_a_body_in_pieces_whole
     arrived = nil

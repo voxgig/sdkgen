@@ -571,6 +571,19 @@ for my $case (
     'a call passes: a list of cookies and one of a declared header go out as text');
 }
 
+for my $case (
+  ['a b', 'sid=a%20b'], [day(), 'sid=2026-01-02T03%3A04%3A05%2B09%3A00'],
+  [[1, undef, label('5 EUR')], 'sid=1; sid=; sid=5%20EUR'],
+  [PipelineHome->new('b' => 2.5, 'a' => JSON::PP::true()), 'a=true; b=2.5'], [[], undef], [undef, undef],
+) {
+  my ($given, $text) = @$case;
+  my $ctx = $utility->{make_context}->({ 'opname' => 'load', 'client' => $client, 'utility' => $utility,
+    'point' => { 'args' => { 'cookie' => [{ 'name' => 'sid', 'orig' => 'sid', 'kind' => 'cookie' }] } } }, undef);
+  $ctx->{reqmatch} = { 'sid' => $given };
+  is($utility->{prepare_headers}->($ctx)->{cookie}, $text,
+    'a call passes: a cookie argument, of a hook as well, goes out as ' . ($text // 'nothing'));
+}
+
 # What a hook left is still in the types it chose.
 {
   my @arrived;

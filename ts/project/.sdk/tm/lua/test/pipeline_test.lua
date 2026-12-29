@@ -1938,6 +1938,20 @@ describe("pipeline", function()
         headers["Cookie"] or headers["cookie"])
     end)
 
+    it("a cookie argument goes out as text, whatever the call or a hook gives", function()
+      local open = setmetatable({ a = 1 }, { __tojson = function() return '["x","y"]' end })
+      for _, case in ipairs({
+        { "a b", "sid=a%20b" }, { day(), "sid=2026-01-02T03%3A04%3A05%2B09%3A00" }, { open, "sid=x; sid=y" },
+        { table.pack(1, nil, true), "sid=1; sid=; sid=true" }, { { b = 2.5, a = true }, "a=true; b=2.5" },
+        { {}, nil }, { json.null, nil }, { nil, nil },
+      }) do
+        local ctx = Context.new({ opname = "load" }, base_ctx({}))
+        ctx.reqmatch = { sid = case[1] }
+        ctx.point = { args = { cookie = { { name = "sid", orig = "sid", kind = "cookie" } } } }
+        assert.are.equal(case[2], ctx.utility.prepare_headers(ctx).cookie)
+      end
+    end)
+
     local has_socket, http = pcall(require, "socket.http")
     ;(has_socket and it or pending)("the SDK's own transport writes what a hook left as text", function()
       local client = askable({ system = false }).client
