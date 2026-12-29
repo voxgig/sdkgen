@@ -183,6 +183,7 @@ bool partsMatch(const std::vector<Part>& got, const std::vector<Part>& expect,
 }
 
 int RAN = 0;
+int LEFT = 0;
 int FAILED = 0;
 std::shared_ptr<ProjectNameSDK> CLIENT;
 
@@ -235,6 +236,27 @@ std::optional<std::string> actionOf(const Value& point) {
   Value a = getp(getp(point, "select"), "$action");
   if (a.is_string()) return a.as_string();
   return std::nullopt;
+}
+
+// The transfer header a call must give to reach an endpoint. The suite has no value for
+// one, so it leaves the endpoint out and says so. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+std::string transferHeader(const std::vector<Value>& points, const Value& point) {
+  auto rivals = std::count_if(points.begin(), points.end(), [&](const Value& one) {
+    return actionOf(point) || !actionOf(one);
+  });
+  Value exist = getp(getp(point, "select"), "exist");
+  Value headers = getp(getp(point, "args"), "header");
+  if (2 > rivals || !exist.is_list() || !headers.is_list()) return "";
+  for (const auto& arg : *headers.as_list()) {
+    std::string name = as_str(getp(arg, "name"));
+    std::string wire = as_str(getp(arg, "orig"));
+    if (wire.empty()) wire = name;
+    bool needed = std::any_of(exist.as_list()->begin(), exist.as_list()->end(),
+      [&](const Value& one) { return name == as_str(one); });
+    if (needed && 0 < std::count(TRANSFER_HEADERS.begin(), TRANSFER_HEADERS.end(), lowerOf(wire))) return wire;
+  }
+  return "";
 }
 
 Value callData(const Value& point) {
@@ -908,6 +930,15 @@ int main() {
         auto action = actionOf(point);
         std::string label = ename + "." + op + (action ? ":" + *action : "");
         std::string rbk = as_str(getp(getp(point, "body"), "kind"));
+        std::string header = transferHeader(*points.as_list(), point);
+        if (!header.empty()) {
+          if ("form" == rbk || "multipart" == rbk || "raw" == rbk ||
+              "raw" == as_str(getp(getp(point, "response"), "kind"))) {
+            LEFT++;
+            std::cout << "codec: " << label << " left out, its endpoint requires " << header << "\n";
+          }
+          continue;
+        }
         try {
           if (writes && ("form" == rbk || "multipart" == rbk)) encodedCase(ename, op, point, label);
           if (writes && "raw" == rbk) {
@@ -947,6 +978,6 @@ int main() {
   limitCases();
 
   std::cout << "codec: ran " << RAN << " case(s), " << FAILED << " failed\n";
-  if (0 == RAN) std::cerr << "codec: this SDK has no point to drive\n";
-  return 0 < RAN && 0 == FAILED ? 0 : 1;
+  if (0 == RAN + LEFT) std::cerr << "codec: this SDK has no point to drive\n";
+  return 0 < RAN + LEFT && 0 == FAILED ? 0 : 1;
 }

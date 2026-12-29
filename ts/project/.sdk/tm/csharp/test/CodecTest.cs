@@ -220,9 +220,28 @@ public class CodecTest
         ((ops.GetValueOrDefault(opname) as Dictionary<string, object?>)?.GetValueOrDefault("points")
             as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>().ToList();
 
+    // The transfer header a call must give to reach an endpoint. The suite has no value for
+    // one, so it leaves the endpoint out and says so. A call reaches its operation's only
+    // endpoint, and the only one without an action, whatever it lacks.
+    private static string? TransferHeader(Dictionary<string, object?> ops, string opname,
+        Dictionary<string, object?> point)
+    {
+        if (2 > PointsOf(ops, opname).Count(one => ActionOf(point) != null || ActionOf(one) == null))
+        {
+            return null;
+        }
+        var exist = (point.GetValueOrDefault("select") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("exist") as List<object?> ?? new List<object?>();
+        return ((point.GetValueOrDefault("args") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("header") as List<object?> ?? new List<object?>())
+            .OfType<Dictionary<string, object?>>().Where(arg => exist.Contains(arg["name"]))
+            .Select(arg => arg.GetValueOrDefault("orig") as string ?? arg["name"] as string ?? "")
+            .FirstOrDefault(wire => TransferHeaders.Contains(wire.ToLowerInvariant()));
+    }
+
     // A binary slot as the generator defines it: a raw binary load reads it,
     // a raw binary update, patch or create writes it, and an unnamed write is
-    // a slot only beside an unnamed read.
+    // a slot only beside an unnamed read. An endpoint left out moves none.
     private sealed record SlotDef(string Name, Dictionary<string, object?>? Read, string? WriteOp,
         Dictionary<string, object?>? Write);
 
@@ -247,7 +266,11 @@ public class CodecTest
                 slots[name] = slot.Write == null ? slot with { WriteOp = opname, Write = point } : slot;
             }
         }
-        return slots.Values.ToList();
+        return slots.Values.Select(slot => slot with
+        {
+            Read = slot.Read != null && TransferHeader(ops, "load", slot.Read) == null ? slot.Read : null,
+            Write = slot.Write != null && TransferHeader(ops, slot.WriteOp!, slot.Write) == null ? slot.Write : null,
+        }).ToList();
     }
 
     private static Dictionary<string, object?> Select(Dictionary<string, object?> point)
@@ -416,7 +439,8 @@ public class CodecTest
         return Text(bytes.ToArray());
     }
 
-    private static List<CodecCase> Cases()
+    // The cases, and in left a line for each endpoint left out.
+    private static List<CodecCase> Cases(List<string> left)
     {
         var cases = new List<CodecCase>();
         var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
@@ -449,6 +473,16 @@ public class CodecTest
                     var writes = new[] { "create", "update", "patch" }.Contains(opname);
                     ProjectNameEntityBase Entity(ProjectNameSDK client) =>
                         (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
+
+                    var needs = TransferHeader(ops, opname, point);
+                    if (needs != null)
+                    {
+                        if (rbkind is "form" or "multipart" or "raw" || "raw".Equals(rs?.GetValueOrDefault("kind")))
+                        {
+                            left.Add("codec: " + label + " left out, its endpoint requires " + needs);
+                        }
+                        continue;
+                    }
 
                     if (("form" == rbkind || "multipart" == rbkind) && writes)
                     {
@@ -641,7 +675,8 @@ public class CodecTest
             var plainCreate = PointsOf(ops, "create").OfType<Dictionary<string, object?>>()
                 .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null);
             var plainLoad = PointsOf(ops, "load").FirstOrDefault(p => ActionOf(p) == null &&
-                !RawBinary(p, "response") && p.GetValueOrDefault("active") is not false);
+                !RawBinary(p, "response") && p.GetValueOrDefault("active") is not false &&
+                TransferHeader(ops, "load", p) == null);
             if (plainCreate != null && plainLoad != null)
             {
                 cases.Add(new CodecCase(ename + ": a record created where nothing was seeded is kept", net =>
@@ -666,7 +701,7 @@ public class CodecTest
             foreach (var opname in new[] { "create", "update", "patch" })
             {
                 foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body") &&
-                    !slots.Any(s => s.Write == p) && !plainSession))
+                    !slots.Any(s => s.Write == p) && !plainSession && TransferHeader(ops, opname, p) == null))
                 {
                     cases.Add(new CodecCase(ename + "." + opname + ": a plain raw binary body is answered as the " +
                         "operation offline", net =>
@@ -914,7 +949,7 @@ public class CodecTest
 
             foreach (var opname in new[] { "create", "update", "patch" })
             {
-                foreach (var point in PointsOf(ops, opname))
+                foreach (var point in PointsOf(ops, opname).Where(p => TransferHeader(ops, opname, p) == null))
                 {
                     var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
                     var slot = ActionOf(point) ?? "";
@@ -986,7 +1021,8 @@ public class CodecTest
     [Fact]
     public void EveryBodyPointRoundTripsThroughAListener()
     {
-        var cases = Cases();
+        var left = new List<string>();
+        var cases = Cases(left);
         var ran = 0;
         var failures = new List<string>();
 
@@ -1006,15 +1042,17 @@ public class CodecTest
             }
         }
 
-        var line = "codec: ran " + ran + " case(s), " + failures.Count + " failed";
-        Console.WriteLine(line);
-        _out.WriteLine(line);
+        foreach (var line in left.Append("codec: ran " + ran + " case(s), " + failures.Count + " failed"))
+        {
+            Console.WriteLine(line);
+            _out.WriteLine(line);
+        }
         foreach (var failure in failures)
         {
             _out.WriteLine("FAILED " + failure);
         }
 
-        Assert.True(0 < cases.Count, "no form, multipart or raw point was found");
+        Assert.True(0 < cases.Count + left.Count, "no form, multipart or raw point was found");
         Assert.Empty(failures);
     }
     private const string OriginSecret = "ORIGIN-SECRET-w2e3r4t5";

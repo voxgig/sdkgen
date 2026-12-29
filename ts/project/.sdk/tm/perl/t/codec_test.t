@@ -73,6 +73,22 @@ sub action_of {
   return ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
 }
 
+my @LEFT;
+
+# The transfer header a call must give to reach an endpoint. The suite has no value for
+# one, so it leaves the endpoint out and says so. A call reaches its operation's only
+# endpoint, and the only one without an action, whatever it lacks.
+sub transfer_header {
+  my ($ops, $opname, $point) = @_;
+  my $named = defined action_of($point);
+  return undef if 2 > grep { $named || !defined action_of($_) } @{ $ops->{$opname}{points} };
+  my ($select, $args) = map { ref $_ eq 'HASH' ? $_ : {} } @$point{qw(select args)};
+  my %needed = map { ($_ => 1) } @{ $select->{exist} || [] };
+  my ($wire) = grep { $TRANSFER_HEADERS{ lc $_ } } map { $_->{orig} // $_->{name} }
+    grep { $needed{ $_->{name} } } @{ $args->{header} || [] };
+  return $wire;
+}
+
 # Whether a point moves a slot's bytes, as the generator defines a slot: a raw
 # binary load is a read; a raw binary update, patch or create a write, an
 # unnamed one only beside an unnamed read, and by the first of those
@@ -253,6 +269,13 @@ sub cases {
         my $rb = $point->{body};
         my $rs = $point->{response};
         my $writes = grep { $_ eq $opname } qw(create update patch);
+
+        my $header = transfer_header($ops, $opname, $point);
+        if (defined $header) {
+          push @LEFT, "codec: $label left out, its endpoint requires $header"
+            if grep { ref $_ eq 'HASH' && ($_->{kind} // '') =~ /\A(?:form|multipart|raw)\z/ } $rb, $rs;
+          next;
+        }
 
         if (ref $rb eq 'HASH' && $writes && ($rb->{kind} // '') =~ /\A(?:form|multipart)\z/) {
           push @out, { name => "$label sends a $rb->{kind} body", run => sub {
@@ -539,7 +562,8 @@ sub store_cases {
     for my $point (@{ ($ops->{load} || {})->{points} || [] }) {
       my $rs = $point->{response};
       $reads{ action_of($point) // '' } = $point
-        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && truthy($rs->{binary});
+        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && truthy($rs->{binary})
+          && !defined transfer_header($ops, 'load', $point);
     }
 
     if (%reads) {
@@ -572,11 +596,12 @@ sub store_cases {
     for my $opname (qw(update patch create)) {
       for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
         my $rb = $point->{body};
-        $writes{ action_of($point) // '' } //= $point if ref $rb eq 'HASH'
-          && 'raw' eq ($rb->{kind} // '') && truthy($rb->{binary});
+        # One left out keeps its slot's place: put() sends to no other.
+        $writes{ action_of($point) // '' } //= defined transfer_header($ops, $opname, $point) ? 0 : $point
+          if ref $rb eq 'HASH' && 'raw' eq ($rb->{kind} // '') && truthy($rb->{binary});
       }
     }
-    push @out, mock_store_case($ename, $accessor, $reads{$_}, $writes{$_}) for sort keys %reads;
+    push @out, mock_store_case($ename, $accessor, $reads{$_}, $writes{$_} || undef) for sort keys %reads;
 
     for my $slot (sort keys %reads) {
       my $point = $reads{$slot};
@@ -595,9 +620,9 @@ sub store_cases {
     for my $opname (qw(create update patch)) {
       for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
         my $rb = $point->{body};
-        next unless ref $rb eq 'HASH';
+        next unless ref $rb eq 'HASH' && !defined transfer_header($ops, $opname, $point);
         my $slot = action_of($point) // '';
-        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && $reads{$slot}) {
+        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && $reads{$slot} && $writes{$slot}) {
           push @out, { name => "$ename.$opname: slot \"$slot\" round-trips offline, outside the record",
             run => sub {
             my ($client, $ent) = $offline->($point);
@@ -662,7 +687,8 @@ sub store_cases {
 my @CASES = cases();
 my ($ran, $failed) = (0, 0);
 
-ok(0 < @CASES, 'this SDK has a point to drive');
+note($_) for @LEFT;
+ok(0 < @CASES + @LEFT, 'this SDK has a point to drive');
 
 for my $kase (@CASES) {
   $ran++;
@@ -922,6 +948,7 @@ sub drain {
     my $ops = $CONFIG->{entity}{$ename}{op} || {};
     for my $opname (qw(load update patch create)) {
       for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
+        next if defined transfer_header($ops, $opname, $point);
         my $read = 'load' eq $opname && is_slot($ops, $opname, $point);
         my $write = 'load' ne $opname && is_slot($ops, $opname, $point);
         push @slots, { accessor => $acc->{$ename}, slot => action_of($point) // '', point => $point,
@@ -1154,10 +1181,12 @@ subtest 'codec: core read: H31: the core read refuses a coded answer, another ty
   my $read;
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
     next unless defined $acc->{$ename};
-    for my $point (@{ ($CONFIG->{entity}{$ename}{op}{load} || {})->{points} || [] }) {
+    my $ops = $CONFIG->{entity}{$ename}{op} || {};
+    for my $point (@{ ($ops->{load} || {})->{points} || [] }) {
       my $rs = $point->{response};
       $read //= { accessor => $acc->{$ename}, point => $point }
-        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && $rs->{binary};
+        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && $rs->{binary}
+          && !defined transfer_header($ops, 'load', $point);
     }
   }
   return plan skip_all => 'this SDK has no binary read' unless $read;

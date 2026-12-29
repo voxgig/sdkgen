@@ -61,10 +61,12 @@ class ProjectNameBinaryTest < Minitest::Test
 
   PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false } }))
   CONFIG = ProjectNameConfig.shared_config
+  # Headers that state a transfer's length, range or condition.
+  TRANSFER_HEADERS = %w[accept-encoding content-length if-match if-none-match if-range range].freeze
   # Headers that the client, a transfer, or a feature that is on, sends by itself.
-  SET_HEADERS = (%w[accept accept-encoding content-digest content-length content-type cookie idempotency-key
-    if-match if-none-match if-range range repr-digest traceparent user-agent x-client-id x-request-id
-    x-span-id x-trace-id] + ((CONFIG["options"] || {})["headers"] || {}).keys.map(&:downcase)).freeze
+  SET_HEADERS = (TRANSFER_HEADERS + %w[accept content-digest content-type cookie idempotency-key repr-digest
+    traceparent user-agent x-client-id x-request-id x-span-id x-trace-id] +
+    ((CONFIG["options"] || {})["headers"] || {}).keys.map(&:downcase)).freeze
   # The plugins this SDK was generated with, as the active feature holds them.
   PLUGINS = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false },
     "feature" => { "binary" => { "active" => true } } }))._binary.plugins.keys.sort
@@ -246,14 +248,13 @@ class ProjectNameBinaryTest < Minitest::Test
     params(point).merge(action.nil? ? {} : { "$action" => action }).merge(extra)
   end
 
-  # What a slot's entity holds: what the endpoint requires, less each header a
-  # transfer sets where it is the operation's only one, taken whatever the match lacks.
+  # What a slot's entity holds: what the endpoint requires, less each transfer header, and
+  # less any other header sent by itself where the endpoint is its operation's only one.
   def self.held(slot)
-    out = params(slot["point"])
-    return out if points(CONFIG["entity"][slot["entity"]]["op"], slot["op"]).length > 1
+    lone = points(CONFIG["entity"][slot["entity"]]["op"], slot["op"]).length == 1
     sent = ((slot["point"]["args"] || {})["header"] || [])
-      .select { |arg| SET_HEADERS.include?((arg["orig"] || arg["name"]).to_s.downcase) }
-    out.except(*sent.map { |arg| arg["name"] })
+      .select { |arg| (lone ? SET_HEADERS : TRANSFER_HEADERS).include?((arg["orig"] || arg["name"]).to_s.downcase) }
+    params(slot["point"]).except(*sent.map { |arg| arg["name"] })
   end
 
   def self.arm(ent, slot)
@@ -327,7 +328,24 @@ class ProjectNameBinaryTest < Minitest::Test
         end
       end
     end
-    out
+    out.transform_values { |found| found.select { |slot| reached?(slot) } }
+  end
+
+  # Whether a call reaches a slot's endpoint without a transfer header, for which the
+  # suite has no value: else it is left out, by name. A call reaches its operation's
+  # only endpoint, and the only one without an action, whatever it lacks.
+  def self.reached?(slot)
+    point = slot["point"]
+    needed = (point["select"] || {})["exist"] || []
+    header = ((point["args"] || {})["header"] || []).select { |arg| needed.include?(arg["name"]) }
+      .map { |arg| (arg["orig"] || arg["name"]).to_s }
+      .find { |wire| TRANSFER_HEADERS.include?(wire.downcase) }
+    rivals = points(CONFIG["entity"][slot["entity"]]["op"], slot["op"])
+      .count { |one| !slot["slot"].empty? || (one["select"] || {})["$action"].nil? }
+    return true if header.nil? || rivals == 1
+    puts "binary: #{slot['entity']}.#{slot['op']}#{slot['slot'].empty? ? '' : ':' + slot['slot']}" \
+      " left out, its endpoint requires #{header}"
+    false
   end
 
   # The listener finds a file by its route, to which a project may add a prefix.

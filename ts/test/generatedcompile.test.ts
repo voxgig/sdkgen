@@ -44,7 +44,7 @@ import {
 } from './migration'
 import type { MigrationCase } from './migration'
 import { test, describe } from './lanepart'
-import { heldLines } from './heldwords'
+import { LEFT_OUT_ENDPOINT, heldLines } from './heldwords'
 import { unusable } from './unusable'
 import {
   PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_MODEL_9, PAYCONEX_POST, PAYCONEX_SECURITY,
@@ -25550,6 +25550,11 @@ const SHAPE_ANNEX = shapeEntity('annex',
     shapePoints('update', shapePoint('seal', 'PUT', '', 'Content-Length', 'rb'),
       shapePoint('seal', 'PUT', 'meta', '')))
 
+const ANNEX_LEFT = [
+  'annex.load:scan left out, its endpoint requires Range',
+  'annex.update:scan left out, its endpoint requires If-Match',
+]
+
 
 // The entity is its bytes, at a route with no path parameter: read, and
 // written beside the read.
@@ -25610,6 +25615,8 @@ type Shape = {
   slot: boolean
   // The suites the nightly runs this shape for; the others wait for SDKGEN_SHAPES.
   nightly: string[]
+  // The endpoints the binary and codec suites leave out, as each names them.
+  left?: string[]
 }
 
 const SHAPES: Shape[] = [
@@ -25629,12 +25636,14 @@ const SHAPES: Shape[] = [
     model: () => apidefShape('shape-request-body.json'), codec: true, slot: true,
     nightly: ['codec'] },
   { key: 'argued', holds: 'only a slot whose endpoints take arguments outside their path',
-    model: () => LEDGER_MODEL + '\n' + SHAPE_SCROLL, codec: true, slot: true, nightly: [] },
+    model: () => LEDGER_MODEL + '\n' + SHAPE_SCROLL + SHAPE_ANNEX, codec: true, slot: true,
+    nightly: [], left: ANNEX_LEFT },
   // A client with no credential is refused, so every client a suite builds
   // carries one or says it needs none.
   { key: 'credential', holds: 'a credential every call needs',
-    model: () => [LEDGER_MODEL, SHAPE_SCROLL, SHAPE_POSTER, SHAPE_DOC, CODEC_AUTH[0][1]].join('\n'),
-    codec: true, slot: true, nightly: ['binary', 'codec'] },
+    model: () => [LEDGER_MODEL, SHAPE_SCROLL, SHAPE_ANNEX, SHAPE_POSTER, SHAPE_DOC,
+      CODEC_AUTH[0][1]].join('\n'),
+    codec: true, slot: true, nightly: ['binary', 'codec'], left: ANNEX_LEFT },
 ]
 
 // The codec model's episode beside an `artwork` that is its bytes at a route
@@ -25722,6 +25731,13 @@ function heldToWords(t: any, target: string, out: string): void {
     'that are not the reference\'s')
 }
 
+function heldToEndpoints(target: string, suite: string, out: string, shape: Shape): void {
+  const left = new Set(heldLines(target, out).lines.filter((line) =>
+    line.startsWith(suite + ': ') && LEFT_OUT_ENDPOINT.test(line)))
+  deepStrictEqual([...left].map((line) => line.slice(suite.length + 2)).sort(), shape.left ?? [],
+    'the ' + target + ' ' + suite + ' suite left out other endpoints than those no call reaches')
+}
+
 const shapePlugins = (names: string[]) =>
   names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
 
@@ -25781,6 +25797,7 @@ describe('a generated suite passes whatever its API holds', () => {
           ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
         strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
         heldToWords(t, lane.target, ran.out)
+        heldToEndpoints(lane.target, 'binary', ran.out, shape)
         // A suite whose client could not be built would say the API has no slot.
         ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
           ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
@@ -25818,6 +25835,7 @@ describe('a generated suite passes whatever its API holds', () => {
           tail(ran.out))
         strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
         heldToWords(t, lane.target, ran.out)
+        heldToEndpoints(lane.target, 'codec', ran.out, shape)
       })
     }
 

@@ -300,13 +300,21 @@ static voxgig_value* params(voxgig_value* point) {
   return out;
 }
 
+// Headers that state a transfer's length, range or condition.
+static bool is_transfer(const char* header) {
+  static const char* const TRANSFER[] = { "accept-encoding", "content-length", "if-match",
+    "if-none-match", "if-range", "range", NULL };
+  bool set = false;
+  for (size_t i = 0; NULL != TRANSFER[i]; i++) set = set || 0 == ascii_casecmp(TRANSFER[i], header);
+  return set;
+}
+
 // Headers that the client, a transfer, or a feature that is on, sends by itself.
 static bool is_set(const char* header) {
-  static const char* const SENT[] = { "accept", "accept-encoding", "content-digest",
-    "content-length", "content-type", "cookie", "idempotency-key", "if-match", "if-none-match",
-    "if-range", "range", "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
+  static const char* const SENT[] = { "accept", "content-digest", "content-type", "cookie",
+    "idempotency-key", "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
     "x-span-id", "x-trace-id", NULL };
-  bool set = false;
+  bool set = is_transfer(header);
   for (size_t i = 0; NULL != SENT[i]; i++) set = set || 0 == ascii_casecmp(SENT[i], header);
   voxgig_value* own = getp(getp(shared_config(), "options"), "headers");
   for (size_t i = 0; voxgig_is_map(own) && i < voxgig_as_map(own)->len; i++) {
@@ -333,15 +341,50 @@ static voxgig_list* points_of(const char* entity, const char* op) {
   return listed(getpath2(ops, op, "points"));
 }
 
-// What a slot's entity holds: what the endpoint requires, less each header a
-// transfer sets where it is the operation's only one, taken whatever the match lacks.
+// Whether a call reaches a slot's endpoint without a transfer header, for which the
+// suite has no value: else it is left out, by name. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+static bool reached(const Slot* s) {
+  voxgig_list* points = points_of(s->entity, s->op);
+  voxgig_list* headers = declared(s->point, "header");
+  voxgig_list* exist = listed(getpath2(s->point, "select", "exist"));
+  size_t rivals = 0;
+  for (size_t i = 0; NULL != points && i < points->len; i++) {
+    if ('\0' != s->slot[0] || NULL == get_str(getp(points->items[i], "select"), "$action")) rivals++;
+  }
+  for (size_t i = 0; 1 < rivals && NULL != headers && i < headers->len; i++) {
+    const char* wire = wire_of(headers->items[i]);
+    bool needed = false;
+    for (size_t k = 0; NULL != exist && k < exist->len; k++) {
+      needed = needed || v_str_eq(exist->items[k], get_str(headers->items[i], "name"));
+    }
+    if (needed && is_transfer(wire)) {
+      printf("binary: %s.%s%s%s left out, its endpoint requires %s\n", s->entity, s->op,
+        '\0' == s->slot[0] ? "" : ":", s->slot, wire);
+      return false;
+    }
+  }
+  return true;
+}
+
+static size_t keep_reached(Slot* slots, size_t n) {
+  size_t kept = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (reached(&slots[i])) slots[kept++] = slots[i];
+  }
+  return kept;
+}
+
+// What a slot's entity holds: what the endpoint requires, less each transfer header, and
+// less any other header sent by itself where the endpoint is its operation's only one.
 static voxgig_value* held_by(const Slot* s) {
   voxgig_value* out = params(s->point);
   voxgig_list* points = points_of(s->entity, s->op);
   voxgig_list* headers = declared(s->point, "header");
-  bool only = NULL != points && 1 == points->len;
-  for (size_t i = 0; only && NULL != headers && i < headers->len; i++) {
-    if (is_set(wire_of(headers->items[i]))) {
+  bool lone = NULL != points && 1 == points->len;
+  for (size_t i = 0; NULL != headers && i < headers->len; i++) {
+    const char* wire = wire_of(headers->items[i]);
+    if (lone ? is_set(wire) : is_transfer(wire)) {
       voxgig_delprop(out, v_str(get_str(headers->items[i], "name")));
     }
   }
@@ -464,6 +507,9 @@ static void find_slots(void) {
     free(onames);
   }
   free(enames);
+  NREAD = keep_reached(READS, NREAD);
+  NWRITE = keep_reached(WRITES, NWRITE);
+  NPART = keep_reached(PARTS, NPART);
 }
 
 // ---- the listener ----------------------------------------------------------------

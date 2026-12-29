@@ -196,6 +196,9 @@ class BinaryTest extends TestCase
     {
         // The progress line PHPUnit is writing has no newline yet.
         fwrite(STDOUT, "\n");
+        foreach (array_keys(self::$left) as $line) {
+            fwrite(STDOUT, "{$line}\n");
+        }
         if (self::noSlot() && [] === self::sessions()) {
             fwrite(STDOUT, 'binary: skipped, ' . self::NOSLOT . "\n");
             foreach (['binary: ran', 'binary: store ran', 'binary: arguments ran', 'binary: resume ran',
@@ -348,7 +351,29 @@ class BinaryTest extends TestCase
                 }
             }
         }
-        return $out;
+        return array_map(fn ($slots) => array_values(array_filter($slots, fn ($s) => self::reached($s))), $out);
+    }
+
+    // The endpoints left out, each named by one line.
+    private static array $left = [];
+
+    // Whether a call reaches a slot's endpoint without a transfer header, for which the
+    // suite has no value: else it is left out, by name. A call reaches its operation's
+    // only endpoint, and the only one without an action, whatever it lacks.
+    private static function reached(array $slot): bool
+    {
+        $rivals = self::opPoints($slot['entity'], $slot['op'], '' === $slot['slot'] ? '' : null);
+        foreach (self::declared($slot['point'], 'header') as $arg) {
+            $wire = (string)($arg['orig'] ?? $arg['name']);
+            if (1 < count($rivals) &&
+                in_array($arg['name'], $slot['point']['select']['exist'] ?? [], true) &&
+                in_array(strtolower($wire), self::TRANSFER_HEADERS, true)) {
+                $at = "{$slot['entity']}.{$slot['op']}" . ('' === $slot['slot'] ? '' : ':' . $slot['slot']);
+                self::$left["binary: {$at} left out, its endpoint requires {$wire}"] = true;
+                return false;
+            }
+        }
+        return true;
     }
 
     // The client's entity accessors, by entity name.
@@ -462,14 +487,15 @@ class BinaryTest extends TestCase
             ['feature' => array_merge(['binary' => array_merge(['active' => true], $opts)], $feature)])));
     }
 
-    // What a slot's entity holds: what the endpoint requires, less each header a
-    // transfer sets where it is the operation's only one, taken whatever the match lacks.
+    // What a slot's entity holds: what the endpoint requires, less each transfer header, and
+    // less any other header sent by itself where the endpoint is its operation's only one.
     private static function matchOf(array $slot): array
     {
         $out = self::params($slot['point']);
-        foreach (1 < count(self::opPoints($slot['entity'], $slot['op'])) ? [] :
-            self::declared($slot['point'], 'header') as $arg) {
-            if (self::setHeader((string)($arg['orig'] ?? $arg['name']))) {
+        $lone = 1 === count(self::opPoints($slot['entity'], $slot['op']));
+        foreach (self::declared($slot['point'], 'header') as $arg) {
+            $wire = (string)($arg['orig'] ?? $arg['name']);
+            if ($lone ? self::setHeader($wire) : in_array(strtolower($wire), self::TRANSFER_HEADERS, true)) {
                 unset($out[$arg['name']]);
             }
         }
@@ -1151,10 +1177,13 @@ class BinaryTest extends TestCase
     // arguments of its endpoint from the entity's match. The transport is
     // scripted: it keeps what each request carried of them.
 
+    // Headers that state a transfer's length, range or condition.
+    private const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
+        'if-range', 'range'];
     // Headers that a transfer, or a feature that is on, sends by itself.
-    private const SET_HEADERS = ['accept', 'accept-encoding', 'content-digest', 'content-length', 'content-type',
-        'cookie', 'idempotency-key', 'if-match', 'if-none-match', 'if-range', 'range', 'repr-digest',
-        'traceparent', 'user-agent', 'x-client-id', 'x-request-id', 'x-span-id', 'x-trace-id'];
+    private const SET_HEADERS = [...self::TRANSFER_HEADERS, 'accept', 'content-digest', 'content-type', 'cookie',
+        'idempotency-key', 'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id',
+        'x-span-id', 'x-trace-id'];
     private const UNARGUED = 'this SDK declares no binary slot that takes an argument outside its path';
     private static int $argRan = 0;
     private static int $argFailed = 0;

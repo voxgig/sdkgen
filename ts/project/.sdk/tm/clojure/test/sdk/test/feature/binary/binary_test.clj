@@ -35,7 +35,7 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
-(declare session-entity? ens held-by)
+(declare session-entity? ens held-by reached?)
 
 (defn- named [list]
   (filterv string? (map #(if (string? %) % (vs/getprop % "name")) (if (vs/islist list) (vec list) []))))
@@ -73,10 +73,11 @@
                :multipart (and (#{"create" "update" "patch"} opname) (= "multipart" (vs/getprop rb "kind")) (some? file))
                :field (when file (vs/getprop file "name"))
                :media (vs/getprop rs "media")})]
-    {:read (filterv :read all)
-     :write (reduce (fn [acc s] (if (some #(and (= (:entity %) (:entity s)) (= (:slot %) (:slot s))) acc) acc (conj acc s)))
-                    [] (filter :write all))
-     :multipart (filterv :multipart all)}))
+    {:read (filterv reached? (filter :read all))
+     :write (filterv reached?
+                     (reduce (fn [acc s] (if (some #(and (= (:entity %) (:entity s)) (= (:slot %) (:slot s))) acc) acc (conj acc s)))
+                             [] (filter :write all)))
+     :multipart (filterv reached? (filter :multipart all))}))
 
 (defn- jmap [pairs] (let [m (vs/jm)] (doseq [[k v] pairs] (.put ^java.util.Map m k v)) m))
 
@@ -1954,12 +1955,15 @@
 
 (def ^:private KINDS ["query" "header" "cookie"])
 
+;; Headers that state a transfer's length, range or condition.
+(def ^:private TRANSFER-HEADERS
+  #{"accept-encoding" "content-length" "if-match" "if-none-match" "if-range" "range"})
+
 ;; Headers that the client, a transfer, or a feature that is on, sends by itself.
 (def ^:private SET-HEADERS
   (let [own (vs/getprop (vs/getprop (config/shared-config) "options") "headers")]
-    (into #{"accept" "accept-encoding" "content-digest" "content-length" "content-type" "cookie" "idempotency-key"
-            "if-match" "if-none-match" "if-range" "range" "repr-digest" "traceparent" "user-agent" "x-client-id"
-            "x-request-id" "x-span-id" "x-trace-id"}
+    (into (conj TRANSFER-HEADERS "accept" "content-digest" "content-type" "cookie" "idempotency-key" "repr-digest"
+                "traceparent" "user-agent" "x-client-id" "x-request-id" "x-span-id" "x-trace-id")
           (map core/lower (if (vs/ismap own) (vs/keysof own) [])))))
 
 (def ^:private ARG-FILE (.getBytes (str "FILE-" (apply str (repeat 995 "z"))) "UTF-8"))
@@ -1977,12 +1981,28 @@
 
 (defn- wire-of [arg] (or (not-empty (vs/getprop arg "orig")) (vs/getprop arg "name")))
 
-;; What a slot's entity holds: what the endpoint requires, less each header a
-;; transfer sets where it is the operation's only one, taken whatever the match lacks.
+;; Whether a call reaches a slot's endpoint without a transfer header, for which the
+;; suite has no value: else it is left out, by name. A call reaches its operation's
+;; only endpoint, and the only one without an action, whatever it lacks.
+(defn- reached? [{:keys [entity op slot point]}]
+  (let [unnamed? #(nil? (vs/getprop (vs/getprop % "select") "$action"))
+        rivals (filter #(or (not= "" slot) (unnamed? %)) (entity-points entity op))
+        wire (when (< 1 (count rivals))
+               (first (for [arg (core/declared-args point "header")
+                            :when (and (contains? (exist-of point) (vs/getprop arg "name"))
+                                       (TRANSFER-HEADERS (cased "header" (wire-of arg))))]
+                        (wire-of arg))))]
+    (when wire
+      (println (str "binary: " entity "." op (when (not= "" slot) (str ":" slot))
+                    " left out, its endpoint requires " wire)))
+    (nil? wire)))
+
+;; What a slot's entity holds: what the endpoint requires, less each transfer header, and
+;; less any other header sent by itself where the endpoint is its operation's only one.
 (defn- held-by [{:keys [entity op point] :as slot}]
-  (let [gone (when (= 1 (count (entity-points entity op)))
-               (set (for [arg (core/declared-args point "header") :when (SET-HEADERS (cased "header" (wire-of arg)))]
-                      (vs/getprop arg "name"))))]
+  (let [sent (if (= 1 (count (entity-points entity op))) SET-HEADERS TRANSFER-HEADERS)
+        gone (set (for [arg (core/declared-args point "header") :when (sent (cased "header" (wire-of arg)))]
+                    (vs/getprop arg "name")))]
     (filterv (fn [[nm _]] (not (contains? gone nm))) (params slot))))
 
 ;; A value of its own for the nth argument, where its type is a plain one.

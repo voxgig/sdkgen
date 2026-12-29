@@ -505,12 +505,17 @@ std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
   return keep.back();
 }
 
+// Headers that state a transfer's length, range or condition.
+const std::set<std::string> TRANSFER_HEADERS = { "accept-encoding", "content-length", "if-match",
+  "if-none-match", "if-range", "range" };
+
 // Headers that the client, a transfer, or a feature that is on, sends by itself.
 const std::set<std::string>& setHeaders() {
   static const std::set<std::string> all = [] {
-    std::set<std::string> out = { "accept", "accept-encoding", "content-digest", "content-length",
-      "content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
-      "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id" };
+    std::set<std::string> out = { "accept", "content-digest", "content-type", "cookie",
+      "idempotency-key", "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
+      "x-span-id", "x-trace-id" };
+    out.insert(TRANSFER_HEADERS.begin(), TRANSFER_HEADERS.end());
     for (const auto& name : sortedKeys(getp(getp(sharedConfig(), "options"), "headers"))) out.insert(lower(name));
     return out;
   }();
@@ -534,13 +539,34 @@ std::vector<Value> pointsOf(const std::string& entity, const std::string& op) {
   return listed(getp(getp(getp(getp(getp(sharedConfig(), "entity"), entity), "op"), op), "points"));
 }
 
-// What a slot's entity holds: what the endpoint requires, less each header a
-// transfer sets where it is the operation's only one, taken whatever the match lacks.
+// Whether a call reaches a slot's endpoint without a transfer header, for which the
+// suite has no value: else it is left out, by name. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+bool reached(const Slot& s) {
+  std::vector<Value> points = pointsOf(s.entity, s.op);
+  auto rivals = std::count_if(points.begin(), points.end(), [&](const Value& one) {
+    return !s.slot.empty() || !getp(getp(one, "select"), "$action").is_string();
+  });
+  std::vector<Value> exist = listed(getp(getp(s.point, "select"), "exist"));
+  for (const auto& arg : declared(s.point, "header")) {
+    bool needed = std::any_of(exist.begin(), exist.end(),
+      [&](const Value& one) { return nameOf(arg) == as_str(one); });
+    if (1 < rivals && needed && 0 < TRANSFER_HEADERS.count(lower(wireOf(arg)))) {
+      std::cout << "binary: " << s.entity << "." << s.op << (s.slot.empty() ? "" : ":" + s.slot)
+                << " left out, its endpoint requires " << wireOf(arg) << "\n";
+      return false;
+    }
+  }
+  return true;
+}
+
+// What a slot's entity holds: what the endpoint requires, less each transfer header, and
+// less any other header sent by itself where the endpoint is its operation's only one.
 Value held(const Slot& s) {
   Value out = params(s.point);
-  if (1 < pointsOf(s.entity, s.op).size()) return out;
+  const auto& sent = 1 == pointsOf(s.entity, s.op).size() ? setHeaders() : TRANSFER_HEADERS;
   for (const auto& arg : declared(s.point, "header")) {
-    if (0 < setHeaders().count(lower(wireOf(arg)))) map_remove(out, nameOf(arg));
+    if (0 < sent.count(lower(wireOf(arg)))) map_remove(out, nameOf(arg));
   }
   return out;
 }
@@ -4971,6 +4997,10 @@ void hardCases() {
 
 int main() {
   findSlots();
+  for (auto* found : { &READS, &WRITES, &PARTS }) {
+    found->erase(std::remove_if(found->begin(), found->end(), [](const Slot& s) { return !reached(s); }),
+      found->end());
+  }
   findSessions();
   bool any = !READS.empty() || !WRITES.empty() || !PARTS.empty();
   if (!any && FOUND.empty()) {

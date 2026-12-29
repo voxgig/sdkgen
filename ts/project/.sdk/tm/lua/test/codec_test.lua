@@ -175,6 +175,37 @@ local function raw_binary(side)
 end
 
 
+local LEFT = {}
+
+-- An operation's endpoints that a call reaches without a transfer header, for which the
+-- suite has no value: another one is left out, by name. A call reaches its operation's
+-- only endpoint, and the only one without an action, whatever it lacks.
+local function reachable(ename, opname)
+  local points = ((CONFIG.entity[ename].op or {})[opname] or {}).points or {}
+  local out, unnamed = {}, 0
+  for _, point in ipairs(points) do
+    if action_of(point) == nil then unnamed = unnamed + 1 end
+  end
+  for _, point in ipairs(points) do
+    local rivals = action_of(point) == nil and unnamed or #points
+    local needed, header = {}, nil
+    for _, name in ipairs((point.select or {}).exist or {}) do needed[name] = 1 < rivals end
+    for _, arg in ipairs((point.args or {}).header or {}) do
+      local wire = arg.orig or arg.name
+      if needed[arg.name] and TRANSFER_HEADERS[ascii.lower(wire)] then header = header or wire end
+    end
+    local body, action = (point.body or {}).kind, action_of(point)
+    if header == nil then
+      out[#out + 1] = point
+    elseif body == "form" or body == "multipart" or body == "raw" or (point.response or {}).kind == "raw" then
+      LEFT["codec: " .. ename .. "." .. opname .. (action == nil and "" or ":" .. action) ..
+        " left out, its endpoint requires " .. header] = true
+    end
+  end
+  return out
+end
+
+
 -- Whether a point moves a slot's bytes, as the generator defines a slot: a
 -- raw binary load is a read; a raw binary update, patch or create a write, an
 -- unnamed one only beside an unnamed read, and by the first of those
@@ -501,17 +532,15 @@ local function store_cases(acc)
     local accessor = acc[ename]
     local ops = accessor ~= nil and (CONFIG.entity[ename].op or {}) or {}
     local reads, writes = {}, {}
-    for _, point in ipairs((ops.load or {}).points or {}) do
-      local rs = point.response
-      if type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
+    for _, point in ipairs(accessor ~= nil and reachable(ename, "load") or {}) do
+      if raw_binary(point.response) then
         reads[action_of(point) or ""] = point
       end
     end
     for _, opname in ipairs({ "update", "patch", "create" }) do
-      for _, point in ipairs((ops[opname] or {}).points or {}) do
-        local rb = point.body
+      for _, point in ipairs(accessor ~= nil and reachable(ename, opname) or {}) do
         local slot = action_of(point) or ""
-        if type(rb) == "table" and rb.kind == "raw" and rb.binary == true and writes[slot] == nil then
+        if is_slot(ops, opname, point) and writes[slot] == nil then
           writes[slot] = { point = point, op = opname }
         end
       end
@@ -575,7 +604,7 @@ local function store_cases(acc)
       end
     end
 
-    for _, point in ipairs((ops.create or {}).points or {}) do
+    for _, point in ipairs(accessor ~= nil and reachable(ename, "create") or {}) do
       local rb = point.body
       if type(rb) == "table" and rb.kind == "multipart" then
         for _, field in ipairs(rb.fields or {}) do
@@ -603,7 +632,7 @@ local function store_cases(acc)
     -- A raw binary body that is no slot is the operation's own: in test mode
     -- the operation answers its record, and no bytes are kept.
     for _, opname in ipairs({ "create", "update", "patch" }) do
-      for _, point in ipairs((ops[opname] or {}).points or {}) do
+      for _, point in ipairs(accessor ~= nil and reachable(ename, opname) or {}) do
         local rb = point.body
         if type(rb) == "table" and rb.kind == "raw" and rb.binary == true
           and not is_slot(ops, opname, point) and not session(accessor) then
@@ -641,7 +670,7 @@ local function cases()
     local accessor = acc[ename]
     local ops = accessor ~= nil and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs(sorted(ops)) do
-      for _, point in ipairs(ops[opname].points or {}) do
+      for _, point in ipairs(reachable(ename, opname)) do
         local action = action_of(point)
         local label = ename .. "." .. opname .. (action == nil and "" or ":" .. action)
         local rb, rs = point.body, point.response
@@ -965,11 +994,12 @@ describe("codec", function()
   local ran, failed = 0, 0
 
   teardown(function()
+    for _, line in ipairs(sorted(LEFT)) do say(line) end
     say("codec: ran " .. ran .. " case(s), " .. failed .. " failed")
   end)
 
   it("this SDK has a point to drive", function()
-    assert.is_true(0 < #CASES, "no form, multipart or raw point was found")
+    assert.is_true(0 < #CASES + #sorted(LEFT), "no form, multipart or raw point was found")
   end)
 
   for _, kase in ipairs(CASES) do
@@ -1237,7 +1267,7 @@ describe("binary: origins", function()
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local ops = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs({ "load", "update", "patch", "create" }) do
-      for _, point in ipairs((ops[opname] or {}).points or {}) do
+      for _, point in ipairs(acc[ename] ~= nil and reachable(ename, opname) or {}) do
         local read = opname == "load" and is_slot(ops, opname, point)
         local write = opname ~= "load" and is_slot(ops, opname, point)
         if read or write then
@@ -1473,10 +1503,8 @@ describe("codec: core read", function()
     local acc = accessors(PROBE)
     local read
     for _, ename in ipairs(sorted(CONFIG.entity)) do
-      local load = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}).load or nil
-      for _, point in ipairs(load ~= nil and load.points or {}) do
-        local rs = point.response
-        if read == nil and type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
+      for _, point in ipairs(acc[ename] ~= nil and reachable(ename, "load") or {}) do
+        if read == nil and raw_binary(point.response) then
           read = { accessor = acc[ename], point = point }
         end
       end

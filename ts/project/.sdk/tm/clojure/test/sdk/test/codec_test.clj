@@ -27,14 +27,28 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
-(declare session? slot?)
+(declare session? slot? transfer-header)
+
+(defn- points-of [op] (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) [])))
+
+;; A line for each endpoint left out.
+(defn- left-out []
+  (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
+             [opname op] (entries (vs/getprop ent "op"))
+             point (points-of op)
+             :let [wire (transfer-header op point)
+                   action (vs/getprop (vs/getprop point "select") "$action")]
+             :when (and wire (or (#{"form" "multipart" "raw"} (vs/getprop (vs/getprop point "body") "kind"))
+                                 (= "raw" (vs/getprop (vs/getprop point "response") "kind"))))]
+         (str "codec: " ename "." opname (when action (str ":" action)) " left out, its endpoint requires " wire))))
 
 ;; Each case: {:label :kind :entity :op :point}. A raw body of bytes that is
 ;; no slot's write is the operation's own, :rawbody.
 (defn- cases []
   (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              [opname op] (entries (vs/getprop ent "op"))
-             point (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) []))
+             point (points-of op)
+             :when (nil? (transfer-header op point))
              [kind side] [[:encoded "body"] [:rawsend "body"] [:bare "body"] [:rawread "response"]]
              :let [code (vs/getprop (vs/getprop point side) "kind")
                    action (vs/getprop (vs/getprop point "select") "$action")]
@@ -53,7 +67,8 @@
 ;; The test feature's byte store, offline: each slot that answers bytes, each
 ;; write to such a slot, and each multipart field that fills one.
 (defn- store-cases []
-  (let [pts (fn [ent opname] (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) [])))
+  (let [pts (fn [ent opname] (let [op (vs/getpath ent (str "op." opname))]
+                               (filterv #(nil? (transfer-header op %)) (points-of op))))
         bin? (fn [node] (and (= "raw" (vs/getprop node "kind")) (true? (vs/getprop node "binary"))))
         slot (fn [point] (or (vs/getprop (vs/getprop point "select") "$action") ""))]
     (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
@@ -119,6 +134,20 @@
     (mapv (fn [n] [n "p1"])
           (remove gone (distinct (concat (named (vs/getprop (vs/getprop point "args") "params"))
                                          (named (vs/getprop (vs/getprop point "select") "exist"))))))))
+
+;; The transfer header a call must give to reach an endpoint. The suite has no value for
+;; one, so it leaves the endpoint out and says so. A call reaches its operation's only
+;; endpoint, and the only one without an action, whatever it lacks.
+(defn- transfer-header [op point]
+  (let [action #(vs/getprop (vs/getprop % "select") "$action")
+        rivals (filter #(or (action point) (nil? (action %))) (points-of op))
+        needed (set (named (vs/getprop (vs/getprop point "select") "exist")))]
+    (when (< 1 (count rivals))
+      (first (for [arg (core/declared-args point "header")
+                   :let [nm (vs/getprop arg "name")
+                         wire (or (vs/getprop arg "orig") nm)]
+                   :when (and (needed nm) (TRANSFER-HEADERS (core/lower wire)))]
+               wire)))))
 
 ;; Whether a point of op moves the bytes of slot action, by the table the
 ;; generator writes on the entity's namespace; every block reads slots here.
@@ -366,13 +395,14 @@
 
 (defn run [rec]
   (let [all (into (cases) (store-cases))
+        left (left-out)
         net {:answer (atom {}) :arrivals (atom [])}
         server (listen net)
         base (str "http://127.0.0.1:" (.getPort (.getAddress ^HttpServer server)))
         ran (atom 0)
         failed (atom 0)]
     (t/run-check rec "codec: this SDK has a point to drive"
-                 #(t/is-true (seq all) "no form, multipart or raw point was found"))
+                 #(t/is-true (or (seq all) (seq left)) "no form, multipart or raw point was found"))
     (try
       (doseq [c all]
         (reset! (:answer net) {})
@@ -382,6 +412,7 @@
                      (str "codec: " (:label c))
                      #(run-case c net base)))
       (finally (.stop ^HttpServer server 0)))
+    (run! println left)
     (println (str "codec: ran " @ran " case(s), " @failed " failed"))
     (run-origins rec)
     (run-limits rec)
@@ -401,7 +432,9 @@
 (defn- origin-slots []
   (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              opname ["load" "update" "patch" "create"]
-             point (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) []))
+             :let [op (vs/getpath ent (str "op." opname))]
+             point (points-of op)
+             :when (nil? (transfer-header op point))
              :let [rs (vs/getprop point "response") rb (vs/getprop point "body")
                    way (cond
                          (and (= "load" opname) (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))) :read
@@ -742,7 +775,9 @@
 
 (defn- core-slot []
   (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/shared-config) "entity")))
-               p (let [ps (vs/getpath ent "op.load.points")] (if (vs/islist ps) (vec ps) []))
+               :let [op (vs/getpath ent "op.load")]
+               p (points-of op)
+               :when (nil? (transfer-header op p))
                :let [rs (vs/getprop p "response")]
                :let [action (vs/getprop (vs/getprop p "select") "$action")]
                :when (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary")) (not (session? ename))

@@ -450,7 +450,7 @@ public partial class BinaryTest
                 }
             }
         }
-        return (read, write, multipart);
+        return (read.FindAll(Reached), write.FindAll(Reached), multipart.FindAll(Reached));
     }
 
     private static int _skipSaid;
