@@ -15046,6 +15046,55 @@ describe('the feature suite runs from a generated SDK', () => {
 })
 
 
+// The group of a pipeline suite on the values a program passes in its language's
+// own types. The SDK has a form point, without which the group's form test skips.
+const PASSED_LANES: FeatureSuiteLane[] = [
+  {
+    target: 'py',
+    runner: 'test/test_pipeline.py',
+    needs: 'python3 with pytest',
+    command: () => pytest(['test/test_pipeline.py', '-k', 'WhatACallPasses', '-q']),
+    passed: (out) => counted(out, /^(\d+) passed, \d+ deselected in /m),
+  },
+]
+
+describe('the values a call passes in its own types, from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-passed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of PASSED_LANES) {
+    test(lane.target + ': what a call passes goes out as the value JSON has for it', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL)
+      ok(null != files[lane.runner], lane.target + ': no ' + lane.runner + ' was generated')
+
+      const cmd = lane.command(files[lane.runner])
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the generated ' + lane.target + ' pipeline suite FAILED:\n' + failedTail(ran.out))
+      const passed = lane.passed(ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, ''))
+      ok(null != passed && 0 < passed, lane.target + ': the suite did not report tests run with none ' +
+        'failed or skipped:\n' + tail(ran.out))
+    })
+  }
+})
+
+
 // The secrets suite of each target that has no secrets lane of its own above.
 type SecretsLane = {
   target: string,

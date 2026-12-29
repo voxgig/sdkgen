@@ -14,13 +14,25 @@
 #   omitted.
 
 import base64
+from collections import deque
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from email.message import Message
+from enum import Enum
 import gzip
 import http.server
 import importlib.util
+import io
+from ipaddress import ip_address
 import json
+from pathlib import PurePosixPath
 import re
 import socket
 import threading
+from types import MappingProxyType
+from urllib.parse import urlsplit
+from uuid import UUID
 import zlib
 
 import pytest
@@ -33,11 +45,14 @@ from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.option import DERIVED, feature_option, option
+from projectname_sdk.utility.codec import CODEC
+from projectname_sdk.utility.fetcher import _request_headers
+from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, option
+from projectname_sdk.utility.plain import plain
 from projectname_sdk.utility.result_body import read_text
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
-from test.feature_harness import LetGo, held
+from test.feature_harness import LetGo, held, make_response
 from test.runner import at_home, at_path, credential, path_of, walk
 
 
@@ -672,6 +687,268 @@ class TestDirect:
             shapes[shape] = body.released
         assert {"no content": 1, "no reader": 1, "a null body": 1, "read": 0} == shapes, \
             "the answers were let go %s time(s)" % shapes
+
+
+DAY = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=9)))
+DAY_TEXT = "2026-01-02T03:04:05+09:00"
+
+
+class _Level(Enum):
+    LOW = "low"
+    TWO = 2
+
+
+@dataclass
+class _Home:
+    street: str
+    since: list
+
+
+class _Own:
+    """An object of the program's own, with a text of its own."""
+
+    def __init__(self):
+        self.at = DAY
+        self.cost = Decimal("1.50")
+
+    def __str__(self):
+        return "own"
+
+
+# Whether this SDK's model settles one of the options that hold names.
+_SETTLED = any((OPTION.get(id) or {}).get("active") is not True for id in ("headers", "params"))
+
+
+# The values of a call's own types, and what goes out for them.
+class TestWhatACallPasses:
+
+    def test_a_value_is_read_as_the_one_json_has_for_it(self):
+        for given, want in (
+            (DAY, DAY_TEXT), (datetime(2026, 1, 2), "2026-01-02T00:00:00"),
+            (datetime(2026, 1, 2, 3, 4, 5, 250000), "2026-01-02T03:04:05.250000"),
+            (date(2026, 1, 2), "2026-01-02"), (time(3, 4), "03:04:00"),
+            (UUID(int=1), "00000000-0000-0000-0000-000000000001"), (_Level.LOW, "low"), (_Level.TWO, 2),
+            (ip_address("10.0.0.1"), "10.0.0.1"), (urlsplit("http://h/x?q=1"), "http://h/x?q=1"),
+            (("a", 1), ["a", 1]), ({3, 1, 2}, [1, 2, 3]), (range(2), [0, 1]), (deque([1]), [1]),
+            ({"a": 1}.keys(), ["a"]), ((name for name in "ab"), ["a", "b"]),
+            (MappingProxyType({"a": (DAY,)}), {"a": [DAY_TEXT]}),
+            ({2: "x", None: "y", True: "z", _Level.LOW: 0}, {"2": "x", "null": "y", "true": "z", "low": 0}),
+            (_Home("s", [date(2026, 1, 2)]), {"street": "s", "since": ["2026-01-02"]}),
+        ):
+            assert repr(plain({"deep": [given, None]})) == repr({"deep": [want, None]})
+
+    def test_a_value_that_needs_no_change_bytes_and_a_stream_stay_the_same_object(self):
+        stream, path = io.BytesIO(b"a"), PurePosixPath("/a")
+        given = {"a": 1, "b": [{"c": None}], "bytes": b"ab", "stream": stream, "path": path}
+        given["self"] = given
+        assert plain(given) is given
+        changed = plain({"stream": stream, "path": path, "at": DAY})
+        assert changed["stream"] is stream and changed["path"] is path
+        assert changed["at"] == DAY_TEXT
+
+    def test_an_operation_reads_its_match_and_its_data_so(self):
+        client = _client()
+
+        def read(reqdata, reqmatch):
+            ctx = client._utility.make_context({"opname": "update", "reqdata": reqdata, "reqmatch": reqmatch},
+                                               client.get_root_ctx())
+            return ctx.reqdata, ctx.reqmatch
+
+        assert read({"due": DAY}, {"id": (1, 2)}) == ({"due": DAY_TEXT}, {"id": [1, 2]})
+        assert read(_Home("s", []), MappingProxyType({"id": _Level.LOW})) == \
+            ({"street": "s", "since": []}, {"id": "low"})
+        assert read({"$body": iter([b"a", b"b"])}, {})[0] == {"$body": b"ab"}
+
+    @staticmethod
+    def _body(body):
+        """The body a request goes out with, or the code and the text of its error."""
+        client = _client()
+        ctx = _ctx(client)
+        ctx.spec = _full_spec()
+        ctx.spec.method = "POST"
+        ctx.spec.body = body
+        fetchdef, err = client._utility.make_fetch_def(ctx)
+        return fetchdef.get("body") if err is None else (err.code, str(err))
+
+    def test_a_body_of_them_is_written_as_json_and_a_text_goes_as_it_is(self):
+        for body, want in (
+            ({"at": DAY, "cost": Decimal("1.50"), "many": Decimal("7")},
+             '{"at":"' + DAY_TEXT + '","cost":1.5,"many":7}'),
+            ({"rate": float("nan")}, '{"rate":NaN}'), ((1, 2), "[1,2]"), ({5}, "[5]"),
+            (_Home("s", None), '{"street":"s","since":null}'), (5, "5"), (2.5, "2.5"), (True, "true"),
+            (0, "0"), (False, "false"), ("a=1", "a=1"), (b"ab", b"ab"), (iter([b"a", b"b"]), b"ab"), (None, None),
+        ):
+            assert self._body(body) == want, repr(body)
+
+    def test_a_body_with_a_value_json_has_no_form_for_is_refused_and_the_error_names_the_place(self):
+        loop = {"n": 1}
+        loop["self"] = loop
+        file = _client().binary.bytes(b"hi")
+        for body, said in (
+            ({"items": [{"v": object()}]}, 'the value of "items.0.v" has no JSON form (object)'),
+            ({"file": b"ab"}, 'the value of "file" has no JSON form (bytes)'),
+            ({"cost": Decimal("0.12345678901234567890")}, 'the value of "cost" has no JSON form (Decimal)'),
+            ({"v": {(1, 2): 1}}, 'the value of "v" has no JSON form (a name of type tuple)'),
+            (loop, 'the value of "self" has no JSON form (a circular reference)'),
+            ({"list": [file]}, 'the value of "list.0" has no JSON form (BinarySource)'),
+            ({"file": io.BytesIO(b"hi")}, 'the value of "file" has no JSON form (BytesIO)'),
+            (file, "the value has no JSON form (BinarySource)"),
+            (object(), "the value has no JSON form (object)"),
+        ):
+            code, text = self._body(body)
+            assert "request_body_encode" == code and "request body: " + said in text, text
+
+    @staticmethod
+    def _record(data, kind="json"):
+        """What an operation sends for a record: the body, or the error's code and text."""
+        client = _client()
+        utility = client._utility
+        ctx = _ctx(client, opname="create")
+        ctx.op = ProjectNameOperation({"name": "create", "entity": "x", "input": "data"})
+        ctx.point = {"method": "POST", "parts": ["x"], "transform": {"req": "`reqdata`", "res": "`body`"},
+                     "body": {"kind": kind, "field": []}}
+        ctx.reqdata = data
+        ctx.spec = _full_spec()
+        ctx.spec.method = "POST"
+        try:
+            ctx.spec.body = utility.prepare_body(ctx)
+        except ProjectNameError as err:
+            return err.code, str(err)
+        fetchdef, err = utility.make_fetch_def(ctx)
+        return fetchdef["body"] if err is None else (err.code, str(err))
+
+    def test_a_record_sends_an_object_as_its_attributes_and_refuses_what_json_has_no_form_for(self):
+        assert self._record({"own": _Own(), "many": Decimal("7")}) == \
+            '{"own":{"at":"' + DAY_TEXT + '","cost":1.5},"many":7}'
+        code, text = self._record({"items": [{"v": b"ab"}]})
+        assert "request_body_encode" == code and '"items.0.v" has no JSON form (bytes)' in text, text
+
+    @pytest.mark.skipif("form" not in CODEC, reason="this SDK sends no form")
+    def test_a_form_field_keeps_a_numbers_text_and_refuses_what_has_none(self):
+        assert self._record({"cost": Decimal("1.50"), "at": DAY}, "form") == \
+            "at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=1.50"
+        code, text = self._record({"v": [1, object()]}, "form")
+        assert "request_body_encode" == code and '"v.1" has no JSON form (object)' in text, text
+
+    def test_test_mode_keeps_a_record_as_a_server_reads_it(self):
+        client = _client()
+        ctx = _ctx(client, opname="create")
+        ctx.entity = TestListedRecords._entity(client)
+        ctx.op = ProjectNameOperation({"name": "create", "entity": "x", "input": "data"})
+        ctx.reqdata = {"id": "e1", "cost": Decimal("1.50"), "own": _Own(), "tags": [_Level.LOW]}
+        res, err = ctx.utility.fetcher(ctx, "", {})
+        assert err is None
+        assert res["json"]() == {
+            "id": "e1", "cost": 1.5, "own": {"at": DAY_TEXT, "cost": 1.5}, "tags": ["low"]}
+
+    def test_an_entity_keeps_its_data_and_its_match_so(self):
+        ent = TestListedRecords._entity(_client())
+        ent.data_set({"at": DAY, "cost": Decimal("1.50")})
+        ent.match_set(MappingProxyType({"at": DAY, "cost": Decimal("1.50")}))
+        assert ent.data_get() == {"at": DAY_TEXT, "cost": 1.5}
+        assert ent.match_get() == {"at": DAY_TEXT, "cost": "1.50"}
+
+    def test_an_entity_in_a_record_goes_out_as_its_data(self):
+        ent = TestListedRecords._entity(_client())
+        ent.data_set({"id": "e1", "at": DAY})
+        assert self._body({"held": ent, "list": [ent]}) == \
+            '{"held":%s,"list":[%s]}' % (('{"id":"e1","at":"' + DAY_TEXT + '"}',) * 2)
+
+    @staticmethod
+    def _asked(args, opts=None):
+        """What a direct call sends: its method, URL and x-a header, or its error's code."""
+        out = []
+
+        def fetch(url, fetchdef):
+            headers = {name.lower(): val for name, val in fetchdef["headers"].items()}
+            out.append((fetchdef["method"], url, headers.get("x-a")))
+            return make_response(200, {}), None
+
+        client = ProjectNameSDK(at_path({"base": "http://direct.test", "auth": {"active": False},
+                                         "feature": {"cache": {"active": False}},
+                                         "system": {"fetch": fetch}, **(opts or {})}))
+        res = client.direct(args)
+        return res["err"].code if res.get("err") is not None else out[0]
+
+    def test_a_direct_call_takes_its_arguments_in_any_form_that_holds_names(self):
+        wanted = self._asked({"path": "x/{id}", "method": "POST", "headers": {"x-a": "one"},
+                              "query": {"q": [1, 2]}, "params": {"id": 7}})
+        assert wanted[0] == "POST" and wanted[1].endswith("x/7?q=1&q=2") and wanted[2] == "one", wanted
+        message = Message()
+        message["X-A"] = "one"
+        for headers, query, params in (
+            (message, [("q", 1), ("q", 2)], MappingProxyType({"id": 7})),
+            (MappingProxyType({"x-a": "one"}), "q=1&q=2", [("id", 7)]),
+            ([("x-a", "one")], "?q=1&q=2", {"id": Decimal("7")}),
+            ({b"x-a": b"one"}, MappingProxyType({"q": (1, 2)}), {"id": "7"}),
+        ):
+            args = {"path": "x/{id}", "method": "post", "query": query, "params": params}
+            assert self._asked({**args, "headers": headers}) == wanted
+            assert self._asked({**args, "ctrl": {"headers": headers}}) == wanted
+            assert self._asked(MappingProxyType({**args, "headers": headers})) == wanted
+
+    def test_a_direct_call_reads_an_iterator_once_and_keeps_what_it_gave(self):
+        seen = []
+
+        def fetcher(ctx, url, fetchdef):
+            seen.append((ctx.ctrl.headers, ctx.out["direct"]["query"], url, fetchdef["headers"].get("x-a")))
+            return make_response(200, {}), None
+
+        client = ProjectNameSDK(at_path({"base": "http://direct.test", "auth": {"active": False},
+                                         "feature": {"cache": {"active": False}}, "utility": {"fetcher": fetcher}}))
+        client.direct({"path": "x/{id}", "headers": iter([("x-a", "one")]), "query": iter([("q", 1)]),
+                       "params": iter([("id", 7)])})
+        client.direct({"path": "x/{id}", "ctrl": {"headers": iter([("x-a", "one")])}, "query": iter([("q", 1)]),
+                       "params": iter([("id", 7)])})
+        assert len(seen) == 2 and seen[0] == seen[1], seen
+        headers, query, url, sent = seen[0]
+        assert (headers, query, sent) == ({"x-a": "one"}, {"q": 1}, "one") and url.endswith("x/7?q=1"), seen
+
+    def test_a_direct_call_reads_a_null_argument_as_one_not_given(self):
+        given = dict.fromkeys(("path", "method", "headers", "query", "params", "body"))
+        assert self._asked(given) == self._asked({}) == self._asked(None)
+
+    def test_a_query_given_as_text_follows_the_one_in_the_path(self):
+        url = self._asked({"path": "x?z=0#end", "query": "q=1"})[1]
+        assert url[url.index("?"):] == "?z=0&q=1#end"
+
+    def test_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(self):
+        for id, route in ((["a", "b c"], "a,b%20c"), ((1, None, 2.5), "1,2.5"), ({"r": 1, "g": True}, "g,true,r,1"),
+                          ("a,b", "a%2Cb"), (_Own(), "own")):
+            url = self._asked({"path": "x/{id}", "params": {"id": id}})[1]
+            assert url.endswith("x/" + route), url
+        for id in ([], [None], None):
+            assert self._asked({"path": "x/{id}", "params": {"id": id}}) == "url_param_missing"
+
+    def test_a_header_goes_out_as_text_whatever_the_call_gives(self):
+        for given, text in ((5, "5"), (2.5, "2.5"), (False, "false"), (["a", 1], "a,1"), ({"a": 1}, "a,1"),
+                            (DAY, DAY_TEXT), (_Level.LOW, "low"), (_Own(), "own")):
+            assert self._asked({"path": "x", "headers": {"x-a": given}})[2] == text
+        client = _client()
+        ctx = _ctx(client, ctrl={"headers": MappingProxyType({"Cookie": ["a=1", "b=2"]})})
+        ctx.reqmatch = {"tags": ["a", "b"]}
+        ctx.point = {"args": {"header": [{"name": "tags", "orig": "X-Tags", "kind": "header"}]}}
+        headers = client._utility.prepare_headers(ctx)
+        assert (headers["Cookie"], headers["x-tags"]) == ("a=1; b=2", "a,b")
+
+    def test_a_transport_writes_a_header_a_hook_set_as_its_text(self):
+        sent = _request_headers({"headers": {"x-a": ["a", 1], "x-b": True, "x-c": None, "x-d": b"d"}})
+        assert {name: val for name, val in sent.items() if name.startswith("x-")} == \
+            {"x-a": "a,1", "x-b": "true", "x-d": b"d"}
+
+    def test_a_direct_call_refuses_an_argument_that_holds_no_names(self):
+        for args in ("x", [1], {"path": "x", "headers": "X-A: 1"}, {"path": "x", "query": 5},
+                     {"path": "x", "params": ["id"]}):
+            assert self._asked(args) == "request_args_invalid", args
+
+    @pytest.mark.skipif(_SETTLED, reason="this SDK settles one of the options itself")
+    def test_the_headers_and_params_options_take_the_same_forms(self):
+        args = {"path": "x/{id}"}
+        wanted = self._asked(args, {"headers": {"x-a": "one"}, "params": {"id": 7}})
+        assert wanted[1].endswith("x/7") and wanted[2] == "one", wanted
+        for headers, params in ((MappingProxyType({"x-a": "one"}), [("id", 7)]),
+                                ([("x-a", "one")], MappingProxyType({"id": Decimal("7")}))):
+            assert self._asked(args, {"headers": headers, "params": params}) == wanted
 
 
 class TestPrepareBody:

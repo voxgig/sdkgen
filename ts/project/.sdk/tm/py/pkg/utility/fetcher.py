@@ -21,6 +21,7 @@ from urllib.request import getproxies_environment, proxy_bypass_environment  # t
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.media import TextJson, json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
+from projectname_sdk.utility.plain import header_text
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.utility.result_body import event_answer, max_buffer
@@ -693,7 +694,7 @@ def _request_headers(fetchdef: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in headers.items():
         if v is not None:
-            out[k] = v if isinstance(v, (str, bytes)) else str(v)
+            out[k] = v if isinstance(v, (str, bytes)) else header_text(k, v)
     if not any(k.lower() == "user-agent" for k in out):
         out["User-Agent"] = _DEFAULT_USER_AGENT
         headers["user-agent"] = _DEFAULT_USER_AGENT

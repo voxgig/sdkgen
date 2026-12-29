@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.plain import json_body, whole_body
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -137,14 +138,15 @@ def is_json_request(point: dict[str, Any] | None) -> bool:
     return bool(vs.getpath(point, "body.kind") == "json")
 
 
-# Bytes or a file object go as given. A dict or a list is JSON, and so is a
-# scalar on a point that declares a JSON body.
+# Bytes or a file object go as given, and so does text on a point that declares
+# no JSON body. Anything else is JSON; a ValueError says what cannot be.
 def request_body(point: dict[str, Any] | None, body: Any) -> Any:
+    body = whole_body(body)
     if isinstance(body, (bytes, bytearray, memoryview)) or callable(getattr(body, "read", None)):
         return body
-    if vs.isnode(body) or is_json_request(point):
-        return vs.jsonify(body, {"indent": 0})
-    return body
+    if isinstance(body, str) and not is_json_request(point):
+        return body
+    return json_body(body)
 
 
 def _has_header(headers: dict[str, Any], name: str) -> bool:

@@ -58,7 +58,10 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
                                         "this one has been: build a new one to send it again.")
         _plan_body(ctx, spec.body, fetchdef)
     elif spec.body is not None:
-        fetchdef["body"] = request_body(ctx.point, spec.body)
+        body = request_body(ctx.point, spec.body)
+        if isinstance(body, ValueError):
+            return None, ctx.make_error("request_body_encode", str(body))
+        fetchdef["body"] = body
 
     return fetchdef, None
 

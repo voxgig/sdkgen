@@ -6,6 +6,7 @@ from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import ENTITYSPEC
 from projectname_sdk.utility.param import declared_args, handle_arg, param_value, through_handle
+from projectname_sdk.utility.plain import json_number, plain, sent_form
 from projectname_sdk.utility.transform_request import canonical_request
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -193,7 +194,9 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
         # Nor is `$body`, the raw request body.
         out.pop("$body", None)
 
-        return canonical_request(getattr(ctx, "point", None), out) if body else out
+        if body:
+            return canonical_request(getattr(ctx, "point", None), plain(out, json_number, True))
+        return plain(out, sent_form)
 
     def _entity_spec(self, ctx):
         if not isinstance(self.spec, dict):

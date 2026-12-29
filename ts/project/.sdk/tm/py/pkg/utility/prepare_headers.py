@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
@@ -10,7 +10,8 @@ from projectname_sdk.utility.param import call_args
 from projectname_sdk.utility.media import media_headers
 from projectname_sdk.utility.option import OPTION, declared_set, option
 from projectname_sdk.utility.clean import clean_add_sensitive
-from projectname_sdk.utility.make_url import part_url
+from projectname_sdk.utility.make_url import escaped, part_url
+from projectname_sdk.utility.plain import header_map, header_text, wire_text
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 # its own keys, and every value is percent-encoded.
 def _cookie_pair(wire: str, val: Any) -> str:
     def esc(v: Any) -> str:
-        return cast(str, vs.escurl(vs.stringify(v)))
+        return escaped(wire_text(v) if vs.isnode(v) else v)
     if vs.islist(val):
         pairs = [wire + "=" + esc(item) for item in val]
     elif vs.ismap(val):
@@ -31,17 +32,11 @@ def _cookie_pair(wire: str, val: Any) -> str:
 
 
 def prepare_headers_util(ctx: ProjectNameContext) -> dict[str, Any]:
-    headers = option(ctx, OPTION["headers"])
-
-    out: dict[str, Any] = {}
-    if headers is not None:
-        cloned = vs.clone(headers)
-        if isinstance(cloned, dict):
-            out = cloned
+    out = header_map(option(ctx, OPTION["headers"])) or {}
 
     # A call's own headers replace the client's of the same name, whatever its case.
-    call = getattr(getattr(ctx, "ctrl", None), "headers", None)
-    if isinstance(call, dict):
+    call = _call_headers(ctx)
+    if call is not None:
         clean_add_sensitive(ctx, {"headers": call})
         for name, val in call.items():
             drop_headers(out, [str(name).lower()])
@@ -54,7 +49,7 @@ def prepare_headers_util(ctx: ProjectNameContext) -> dict[str, Any]:
     for orig, val in _carried_args(ctx, "header"):
         wire = orig.lower()
         drop_headers(out, [wire])
-        out[wire] = vs.stringify(val)
+        out[wire] = header_text(wire, val)
 
     # A cookie argument travels in the cookie header, form serialized and
     # percent-encoded, replacing a same-named cookie the caller's headers send.
@@ -72,11 +67,15 @@ def prepare_headers_util(ctx: ProjectNameContext) -> dict[str, Any]:
     return out
 
 
+def _call_headers(ctx: ProjectNameContext) -> dict[str, Any] | None:
+    return header_map(getattr(getattr(ctx, "ctrl", None), "headers", None))
+
+
 # The arguments of one kind that go out, each by the name it is sent under. One
 # that the entity's match holds gives way to the call's own headers.
 def _carried_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, Any]]:
-    headers = getattr(getattr(ctx, "ctrl", None), "headers", None)
-    own = [placed("header", name) for name in (headers if isinstance(headers, dict) else {})] + \
+    headers = _call_headers(ctx)
+    own = [placed("header", name) for name in headers or {}] + \
         _cookie_names(sent_cookies(headers, []))
     return [(wire, val) for _name, wire, val, held in call_args(ctx, kind)
             if val is not None and not (held and placed(kind, wire) in own)]
@@ -121,7 +120,7 @@ def direct_ctrl(fetchargs: Any) -> dict[str, Any]:
     ctrl = dict(to_map(vs.getprop(fetchargs, "ctrl")) or {})
     own = vs.getprop(fetchargs, "headers")
     if isinstance(own, dict):
-        headers = dict(to_map(ctrl.get("headers")) or {})
+        headers = header_map(ctrl.get("headers")) or {}
         drop_headers(headers, [str(name).lower() for name in own])
         ctrl["headers"] = {**headers, **own}
     return ctrl
@@ -170,7 +169,7 @@ def own_names(ctx: ProjectNameContext) -> list[str]:
     path = direct.get("path")
     return ([placed("header", wire) for wire, _val in _carried_args(ctx, "header")]
             + _cookie_names(cookie_keep(";".join(cookies), []))
-            + _names_in(getattr(getattr(ctx, "ctrl", None), "headers", None), direct.get("query"),
+            + _names_in(_call_headers(ctx), direct.get("query"),
                         vs.getprop(point, "orig") if path is None else path))
 
 
@@ -240,7 +239,7 @@ def register_caller(ctx: ProjectNameContext) -> None:
     def add(where: str, name: Any, *values: Any) -> None:
         for val in values if placed(where, name) in names else ():
             if val is not None:
-                ctx.utility.clean_add(ctx, vs.stringify(val))
+                ctx.utility.clean_add(ctx, wire_text(val))
 
     for name, val in (headers or {}).items():
         add("header", name, val)
