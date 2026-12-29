@@ -1351,6 +1351,31 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
+  test('a list or a map in a path goes out in the simple style, and an empty one fills nothing', async () => {
+    /** @type {[any, string][]} */
+    const routes = [[['a', 'b c'], 'a,b%20c'], [new Set([1, 2]), '1,2'],
+      [{ r: 1, g: true }, 'g,true,r,1'], ['a,b', 'a%2Cb']]
+    for (const [id, route] of routes) {
+      const [url] = await asked({ path: 'x/{id}', params: { id } })
+      ok(url.endsWith('x/' + route), url)
+    }
+    strictEqual(await asked({ path: 'x/{id}', params: { id: [] } }), 'url_param_missing')
+  })
+
+  test('a header goes out as text, whatever the call gives', async () => {
+    /** @type {[any, string][]} */
+    const texts = [[5, '5'], [2.5, '2.5'], [false, 'false'], [['a', 1], 'a,1'],
+      [{ a: 1 }, 'a,1'], [new Date(DAY), DAY]]
+    for (const [given, text] of texts) {
+      strictEqual((await asked({ path: 'x', headers: { 'x-a': given } }))[1], text)
+    }
+    const headers = stdutil.prepareHeaders(base({
+      ctrl: { headers: { Cookie: ['a=1', 'b=2'] } }, reqmatch: { tags: ['a', 'b'] },
+      point: { args: { header: [{ name: 'tags', orig: 'X-Tags', kind: 'header' }] } },
+    }))
+    deepStrictEqual([headers.Cookie, headers['x-tags']], ['a=1; b=2', 'a,b'])
+  })
+
   test('a query given as text follows the one in the path', async () => {
     const [url] = await asked({ path: 'x?z=0#end', query: 'q=1' })
     strictEqual(url.slice(url.indexOf('?')), '?z=0&q=1#end')

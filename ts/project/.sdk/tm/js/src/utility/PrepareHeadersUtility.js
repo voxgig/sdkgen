@@ -4,7 +4,7 @@ const { mediaHeaders } = require('./MediaUtility')
 const { OPTION, declaredSet, option } = require('./OptionUtility')
 const { cleanAddSensitive } = require('./CleanUtility')
 const { partUrl } = require('./MakeUrlUtility')
-const { nameMap } = require('./PlainUtility')
+const { headerMap, headerText } = require('./PlainUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
@@ -16,11 +16,10 @@ const { nameMap } = require('./PlainUtility')
 function prepareHeaders(ctx) {
   const struct = ctx.utility.struct
   const clone = struct.clone
-  const stringify = struct.stringify
 
   // A call's own headers replace the client's of the same name, whatever its case.
   const own = clone(option(ctx, OPTION.headers) || {})
-  const call = nameMap(ctx.ctrl?.headers)
+  const call = headerMap(ctx.ctrl?.headers)
   if (null != call) {
     cleanAddSensitive(ctx, { headers: call })
     for (const name of Object.keys(call)) {
@@ -37,7 +36,7 @@ function prepareHeaders(ctx) {
   for (const arg of carriedArgs(ctx, 'header')) {
     const wire = arg.wire.toLowerCase()
     dropHeaders(out, [wire])
-    out[wire] = stringify(arg.val)
+    out[wire] = headerText(wire, arg.val)
   }
 
   // A cookie argument travels in the cookie header, form serialized and
@@ -66,7 +65,7 @@ function prepareHeaders(ctx) {
  * @returns {import('./ParamUtility').CallArg[]}
  */
 function carriedArgs(ctx, kind) {
-  const headers = nameMap(ctx.ctrl?.headers)
+  const headers = headerMap(ctx.ctrl?.headers)
   const own = [...Object.keys(headers ?? {}).map((name) => placed('header', name)),
     ...cookieNames(sentCookies(headers, []))]
   return callArgs(ctx, kind).filter((arg) =>
@@ -154,7 +153,7 @@ function directCtrl(fetchargs) {
   if (null == fetchargs?.headers) {
     return ctrl
   }
-  const headers = { ...nameMap(ctrl.headers) }
+  const headers = { ...headerMap(ctrl.headers) }
   dropHeaders(headers, Object.keys(fetchargs.headers).map((name) => name.toLowerCase()))
   return { ...ctrl, headers: { ...headers, ...fetchargs.headers } }
 }
@@ -249,7 +248,7 @@ function ownNames(ctx) {
   return [
     ...given('header').map((arg) => placed('header', arg.wire)),
     ...cookieNames(cookieKeep(cookies.join(';'), [])),
-    ...namesIn(nameMap(ctx.ctrl?.headers), direct?.query, direct?.path ?? point?.orig),
+    ...namesIn(headerMap(ctx.ctrl?.headers), direct?.query, direct?.path ?? point?.orig),
   ]
 }
 

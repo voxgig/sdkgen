@@ -1,3 +1,5 @@
+const { islist, ismap, items: itemsOf } = require('./StructUtility')
+
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
 /**
@@ -50,14 +52,15 @@ function makeUrl(ctx) {
   const params = spec.params
 
   for (let [key, val] of items(params)) {
-    if (null != val) {
+    const sent = simpleItems(val)
+    if (0 < sent.length) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      const text = String(val)
+      const text = sent.map((item) => escurl(item)).join(',')
       if ('.' === text || '..' === text) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
-      url = url.replaceAll('{' + key + '}', escurl(val))
-      tail = tail.replaceAll('{' + key + '}', escurl(val))
+      url = url.replaceAll('{' + key + '}', text)
+      tail = tail.replaceAll('{' + key + '}', text)
       resmatch[key] = val
     }
   }
@@ -107,6 +110,17 @@ const QUERY_DELIMITER = {
 }
 
 
+// The simple style of a path or a header: a list's items, or a map's names and values in turn.
+/**
+ * @param {any} val
+ * @returns {any[]}
+ */
+function simpleItems(val) {
+  const all = islist(val) ? val : ismap(val) ? itemsOf(val).flat() : [val]
+  return all.filter((/** @type {any} */ item) => null != item)
+}
+
+
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
 /**
@@ -141,4 +155,5 @@ function queryPairs(ctx, key, val) {
 module.exports = {
   makeUrl,
   partUrl,
+  simpleItems,
 }

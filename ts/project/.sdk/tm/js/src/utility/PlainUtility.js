@@ -1,7 +1,8 @@
 
 const { isSource } = require('./BinaryUtility')
-const { partUrl } = require('./MakeUrlUtility')
+const { partUrl, simpleItems } = require('./MakeUrlUtility')
 const { isForm, isRawValue } = require('./MediaUtility')
+const { stringify } = require('./StructUtility')
 
 
 const BOXED = ['String', 'Number', 'Boolean', 'BigInt']
@@ -144,6 +145,37 @@ function nameMap(val) {
 }
 
 
+// The names and values of a call's own headers, each value as the text that
+// goes out. A null stays, since it drops the client's header of its name.
+/**
+ * @param {any} val
+ * @returns {Record<string, any> | undefined}
+ */
+function headerMap(val) {
+  const map = nameMap(val)
+  if (null == map) {
+    return undefined
+  }
+  /** @type {Record<string, any>} */
+  const out = {}
+  for (const name of Object.keys(map)) {
+    put(out, name, null == map[name] ? null : headerText(name, map[name]))
+  }
+  return out
+}
+
+
+/**
+ * @param {string} name
+ * @param {any} val
+ * @returns {string}
+ */
+function headerText(name, val) {
+  return simpleItems(val).map((item) => stringify(item))
+    .join('cookie' === name.toLowerCase() ? '; ' : ',')
+}
+
+
 // A raw request's arguments as the pipeline reads them: its headers, query and
 // params as maps and its path as text, which takes a query given as text. An
 // Error names an argument that is none of these.
@@ -201,8 +233,11 @@ function jsonBody(body) {
   }
   catch (err) {
     const at = formless(val, [], [])
-    return null == at ? /** @type {Error} */ (err) : new Error('request body: the value of "' +
-      at.path.join('.') + '" has no JSON form (' + at.kind + ')')
+    if (null == at) {
+      return /** @type {Error} */ (err)
+    }
+    const where = 0 === at.path.length ? '' : ' of "' + at.path.join('.') + '"'
+    return new Error('request body: the value' + where + ' has no JSON form (' + at.kind + ')')
   }
 }
 
@@ -244,6 +279,8 @@ function formless(val, path, above) {
 
 module.exports = {
   directArgs,
+  headerMap,
+  headerText,
   jsonBody,
   nameMap,
   plain,

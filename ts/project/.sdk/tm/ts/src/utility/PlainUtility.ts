@@ -1,7 +1,8 @@
 
 import { isSource } from './BinaryUtility'
-import { partUrl } from './MakeUrlUtility'
+import { partUrl, simpleItems } from './MakeUrlUtility'
 import { isForm, isRawValue } from './MediaUtility'
+import { stringify } from './StructUtility'
 
 
 const BOXED = ['String', 'Number', 'Boolean', 'BigInt']
@@ -106,6 +107,27 @@ function nameMap(val: any): Record<string, any> | undefined {
 }
 
 
+// The names and values of a call's own headers, each value as the text that
+// goes out. A null stays, since it drops the client's header of its name.
+function headerMap(val: any): Record<string, any> | undefined {
+  const map = nameMap(val)
+  if (null == map) {
+    return undefined
+  }
+  const out: Record<string, any> = {}
+  for (const name of Object.keys(map)) {
+    put(out, name, null == map[name] ? null : headerText(name, map[name]))
+  }
+  return out
+}
+
+
+function headerText(name: string, val: any): string {
+  return simpleItems(val).map((item) => stringify(item))
+    .join('cookie' === name.toLowerCase() ? '; ' : ',')
+}
+
+
 // A raw request's arguments as the pipeline reads them: its headers, query and
 // params as maps and its path as text, which takes a query given as text. An
 // Error names an argument that is none of these.
@@ -149,8 +171,11 @@ function jsonBody(body: any): string | Error {
   }
   catch (err: any) {
     const at = formless(val, [], [])
-    return null == at ? err : new Error('request body: the value of "' + at.path.join('.') +
-      '" has no JSON form (' + at.kind + ')')
+    if (null == at) {
+      return err
+    }
+    const where = 0 === at.path.length ? '' : ' of "' + at.path.join('.') + '"'
+    return new Error('request body: the value' + where + ' has no JSON form (' + at.kind + ')')
   }
 }
 
@@ -181,6 +206,8 @@ function formless(val: any, path: string[], above: any[]): { path: string[], kin
 
 export {
   directArgs,
+  headerMap,
+  headerText,
   jsonBody,
   nameMap,
   plain,
