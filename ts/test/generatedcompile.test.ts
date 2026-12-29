@@ -1387,7 +1387,8 @@ int main() {
         const libs = run(make, ['-s', '--no-print-directory', 'CXX=' + cxx, 'ldlibs'], roots[0]).out.trim()
         const out = file.replace(/cpp$/, 'out')
         const linked = run(cxx, ['-std=c++17', '-I' + Path.dirname(file), file,
-          ...roots.map((root) => Path.join(root, 'libsdk.a')), ...libs.split(/\s+/), '-pthread', '-o', out],
+          ...roots.map((root) => Path.join(root, 'libsdk.a')), ...libs.split(/\s+/).filter(Boolean),
+          '-pthread', '-o', out],
         roots[0], undefined, 10 * 60 * 1000)
         return linked.ok ? run(out, [], roots[0]) : linked
       },
@@ -3402,7 +3403,9 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
 
 
   // SDKs of ONE model, so every entity, utility and vendored name is the same
-  // in each and only the SDK's own prefix can keep them apart.
+  // in each and only the SDK's own prefix can keep them apart. An entity named
+  // after the SDK of one meets a prefixed name of the shared code, and one
+  // named after it and another entity meets a prefixed name of that entity.
   test('c: two generated SDKs link into one program', async (t) => {
     const make = toolchain('make')
     const cc = cCompiler()
@@ -3416,7 +3419,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     const roots: Record<string, string> = {}
     for (const name of names) {
       roots[name] = Path.join(tmp, 'c-link-' + name, 'c')
-      await generateTo('c', roots[name], undefined, undefined, { name })
+      await generateTo('c', roots[name], namedEntity('alpha') + namedEntity('alpha_planet'), undefined, { name })
       const built = run(make, ['CC=' + cc, 'build'], roots[name])
       if (built.timedOut) return t.skip('c: ' + built.out)
       ok(built.ok, 'c: the ' + name + ' SDK did not build:\n' + tail(built.out))
@@ -3443,6 +3446,10 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       .split('\n').map((line) => /^#define (\w+) alpha_\1$/.exec(line)?.[1]).filter(Boolean))
     const all = mapped('core/prefix.h')
     const api = mapped('core/prefix_api.h')
+    for (const name of ['entity_new', 'planet_entity_new']) {
+      ok(!all.has(name) && alpha.includes('alpha_' + name) && alpha.includes('alpha_' + name + '_'),
+        'c: ' + name + ' and the function of an entity do not both have a name in the alpha archive')
+    }
     for (const name of ['http_tls_available', 'entity_run_op', 'v_own']) {
       ok(all.has(name) && !api.has(name),
         'c: core/prefix_api.h maps ' + name + ', which no header a program includes declares')
@@ -3553,6 +3560,96 @@ int main(void) {
     ok(built.ok, 'c: the program did not build:\n' + tail(built.out))
     const ran = run(Path.join(sdkroot, 'tests', 'method_probe.out'), [], sdkroot)
     strictEqual(ran.out.trim(), 'method: GET', 'c: another thread wrote the method of this call')
+  })
+
+
+  // All clients read one parsed config, which no thread may count down to nothing.
+  test('c: clients made on four threads at once each get their own answers', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('no C toolchain')
+    if (!cHasHeaders(cc, ['pthread.h'])) return t.skip('no pthread.h here')
+
+    const sdkroot = Path.join(tmp, 'c-clients')
+    await generateTo('c', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, 'clients.c'), `#include "api.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char* const NAMES[] = { "zero", "one", "two", "three" };
+
+typedef struct { const char* name; int right; } Job;
+
+static voxgig_value* answer(void* name, voxgig_value* args) {
+  (void)args;
+  voxgig_value* body = v_map();
+  voxgig_map_set(voxgig_as_map(body), "id", v_str("p01"));
+  voxgig_map_set(voxgig_as_map(body), "title", v_str((const char*)name));
+  voxgig_value* out = v_map();
+  voxgig_map_set(voxgig_as_map(out), "status", v_num(200));
+  voxgig_map_set(voxgig_as_map(out), "statusText", v_str("OK"));
+  voxgig_map_set(voxgig_as_map(out), "headers", v_map());
+  voxgig_map_set(voxgig_as_map(out), "json", json_thunk(body));
+  voxgig_release(body);
+  return out;
+}
+
+static void* work(void* arg) {
+  Job* job = (Job*)arg;
+  for (int c = 0; c < 4; c++) {
+    PNError* err = NULL;
+    voxgig_value* system = v_map();
+    voxgig_map_set(voxgig_as_map(system), "fetch", vfn(answer, (void*)job->name));
+    voxgig_value* opts = v_map();
+    voxgig_map_set(voxgig_as_map(opts), "system", system);
+    DemoSDK* client = demo_sdk_new(opts, &err);
+    voxgig_release(opts);
+    if (NULL == client) return NULL;
+    Entity* planet = demo_planet(client, NULL);
+    voxgig_value* match = v_map();
+    voxgig_map_set(voxgig_as_map(match), "id", v_str("p01"));
+    for (int i = 0; i < 50; i++) {
+      planet->vt->load(planet, match, NULL, &err);
+      if (NULL != err) return NULL;
+      voxgig_value* data = planet->vt->data(planet, NULL);
+      const char* title = get_str(data, "title");
+      if (NULL != title && 0 == strcmp(job->name, title)) job->right++;
+      voxgig_release(data);
+    }
+    voxgig_release(match);
+    entity_free(planet);
+    demo_sdk_free(client);
+  }
+  return NULL;
+}
+
+int main(void) {
+  pthread_t threads[4];
+  Job jobs[4];
+  for (int i = 0; i < 4; i++) {
+    jobs[i] = (Job){ NAMES[i], 0 };
+    pthread_create(&threads[i], NULL, work, &jobs[i]);
+  }
+  for (int i = 0; i < 4; i++) {
+    pthread_join(threads[i], NULL);
+    printf("%s: %d\\n", jobs[i].name, jobs[i].right);
+  }
+  return 0;
+}
+`)
+
+    const built = run(make, ['CC=' + cc, 'build'], sdkroot)
+    ok(built.ok, 'c: the SDK did not build:\n' + tail(built.out))
+    const libs = run(make, ['-s', '--no-print-directory', 'CC=' + cc, 'ldlibs'], sdkroot)
+      .out.trim().split(/\s+/)
+    const linked = run(cc, ['-std=c11', '-D_GNU_SOURCE', '-pthread', '-I', 'core', '-I',
+      Path.join('utility', 'struct'), 'clients.c', 'libsdk.a', ...libs, '-o', 'clients.out'], sdkroot)
+    ok(linked.ok, 'c: the program did not build:\n' + tail(linked.out))
+    const ran = run(Path.join(sdkroot, 'clients.out'), [], sdkroot)
+    strictEqual(ran.out.replace(/\r\n/g, '\n').trim(), 'zero: 200\none: 200\ntwo: 200\nthree: 200',
+      'c: clients made at once answered wrong')
   })
 
 
@@ -3778,8 +3875,8 @@ int main(void) {
       ['https://127.0.0.1:9/p'], sdkroot).out
     // Without POSIX sockets there is no transport for TLS to sit under.
     const refusal = cHasHeaders(cc, ['sys/socket.h'])
-      ? /fetch_transport: .*TLS=none.*options\.system\.fetch/
-      : /fetch_transport: .*needs POSIX sockets.*options\.system\.fetch/
+      ? /fetch_no_transport: .*TLS=none.*options\.system\.fetch/
+      : /fetch_no_transport: .*needs POSIX sockets.*options\.system\.fetch/
     ok(refusal.test(refused),
       'c: an https:// request did not say this build has no TLS:\n' + refused)
   })
@@ -7838,6 +7935,11 @@ main: kit: option: {
 }
 `
 
+// The switch of a feature that not every lane above has.
+const MOVED_AUDIT = `
+main: kit: option: 'feature.audit.active': { path: 'trail', was: ['feature.audit.active'] }
+`
+
 // What the project of the moved lanes requires as well: an option for each kind
 // of value, the choice of a scheme, options of features, and a server variable
 // where a client names no base. Its model starts clienttrack, rbac and retry,
@@ -8645,7 +8747,7 @@ def live(v)
   v
 end
 
-JSON.parse(File.read("migration-cases.json")).each do |c|
+JSON.parse(File.read("migration-cases.json", encoding: "UTF-8")).each do |c|
   out = begin
     DemoSDK.new(live(c["opts"]))
     { "name" => c["name"], "made" => true }
@@ -12635,6 +12737,7 @@ type CleanLane = {
   needs: string,
   prepare?: (sdkroot: string) => string | null,
   command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  timeoutMs?: number,
   // Output that is noise in a consumer's run, from the sweep or the SDK.
   quiet?: RegExp,
 }
@@ -13011,7 +13114,7 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
   const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
   ok(null == notready, lane.target + ': ' + notready)
 
-  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, lane.timeoutMs)
 
   if (ran.unlaunchable) {
     return t.skip(lane.target + ': the toolchain could not be started here: ' +
@@ -13568,7 +13671,7 @@ const CPP_TSAN_SUPPRESSIONS =
 
 // A compiler or linker that has no ThreadSanitizer, or no runtime for it.
 const CPP_NO_TSAN =
-  /libtsan|libclang_rt\.tsan|cannot find [^\n]*tsan|(unrecognized|unsupported)[^\n]*-fsanitize=thread|-fsanitize=thread[^\n]*not supported/
+  /libtsan|libclang_rt\.tsan|cannot find [^\n]*tsan|(unrecognized|unsupported|cannot specify -static)[^\n]*-fsanitize=thread|-fsanitize=thread[^\n]*not supported/
 
 // A report on the code carries the pid; a runtime that cannot start here
 // names itself instead.
@@ -14178,6 +14281,7 @@ describe('the cpp concurrency lane', () => {
       '/usr/bin/ld: cannot find -ltsan',
       '/usr/bin/ld: cannot find /usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.tsan-x86_64.a: ' +
         'No such file or directory',
+      'g++: error: cannot specify -static with -fsanitize=thread',
     ]
     unlinked.forEach((line, i) => {
       const bare = standIn('bare' + i, 'exit 0', 'echo "' + line + '" >&2; exit 2;')
@@ -15284,6 +15388,93 @@ describe('the feature suite runs from a generated SDK', () => {
         ok(passed <= (lane.passed(said) ?? 0), lane.target + ': fewer tests ran in ' + abroad.language +
           ' than the ' + passed + ' before:\n' + tail(said))
       })
+    })
+  }
+})
+
+
+// The group of a pipeline suite on the values a program passes in its language's
+// own types. The SDK has a form point, without which the group's form test skips.
+const PASSED_LANES: FeatureSuiteLane[] = [
+  {
+    target: 'py',
+    runner: 'test/test_pipeline.py',
+    needs: 'python3 with pytest',
+    command: () => pytest(['test/test_pipeline.py', '-k', 'WhatACallPasses', '-q']),
+    passed: (out) => counted(out, /^(\d+) passed, \d+ deselected in /m),
+  },
+  {
+    target: 'rb',
+    runner: 'test/pipeline_test.rb',
+    needs: 'ruby with minitest',
+    command: () => minitest(['test/pipeline_test.rb', '-n', '/test_passed_/']),
+    passed: (out) => counted(out, /^(\d+) runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m),
+  },
+  {
+    target: 'php',
+    runner: 'test/PipelineTest.php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['--filter', 'test_passed', 'test/PipelineTest.php']),
+    passed: (out) => counted(out, /^OK \((\d+) tests?, \d+ assertions?\)$/m),
+  },
+  {
+    target: 'perl',
+    runner: 't/pipeline.t',
+    needs: 'perl',
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null : { bin: perl, args: ['-Ilib', 't/pipeline.t'] }
+    },
+    // A test file of perl runs whole, and tests outside the group may skip.
+    passed: (out) => /^ok \d+ # skip a call passes/m.test(out) ? null
+      : (out.match(/^ok \d+ - a call passes: /gm) || []).length,
+  },
+  {
+    target: 'lua',
+    runner: 'test/pipeline_test.lua',
+    needs: 'lua 5.4 with busted and the dkjson and luasocket rocks',
+    command: () => {
+      const lua = toolchain('lua5.4') || toolchain('lua')
+      if (null == lua || !probeOk(lua, ['-e', 'require "dkjson" require "socket.http"'])) return null
+      return busted(['-o', 'TAP', '--filter', 'pipeline what a call passes', 'test/pipeline_test.lua'])
+    },
+    // The form test is not there, rather than skipped, in an SDK without a form.
+    passed: (out) => /^ok \d+ - .*a form field keeps/m.test(out) ? tapPassed(out) : null,
+  },
+]
+
+describe('the values a call passes in its own types, from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-passed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of PASSED_LANES) {
+    test(lane.target + ': what a call passes goes out as the value JSON has for it', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL)
+      ok(null != files[lane.runner], lane.target + ': no ' + lane.runner + ' was generated')
+
+      const cmd = lane.command(files[lane.runner])
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the generated ' + lane.target + ' pipeline suite FAILED:\n' + failedTail(ran.out))
+      const passed = lane.passed(ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, ''))
+      ok(null != passed && 0 < passed, lane.target + ': the suite did not report tests run with none ' +
+        'failed or skipped:\n' + tail(ran.out))
     })
   }
 })
@@ -24422,7 +24613,8 @@ const NATIVE_FEATURE_SUITE_LANES: {
 
 // A whole suite's log can bury its failures under passing output, so a failed
 // run shows each line that reads as a failure, then the run's end.
-// ExUnit heads each failure with its number and name, and nothing else.
+// ExUnit heads each failure with its number and name, and nothing else. What
+// a compiler said stands before the line that says a test did not build.
 const SUITE_FAILURE =
   /\b(FAIL(ED|URE|URES)?|ERROR|[Ee]rrors?:|[Ff]ailed|panic(ked)?|not ok|Exception|expected)\b|^\s+\d+\) (test|doctest) /
 
@@ -24430,7 +24622,8 @@ function suiteFailure(out: string): string {
   const lines = out.split(/\r?\n/)
   const seen = new Set<number>()
   lines.forEach((line, i) => {
-    if (SUITE_FAILURE.test(line)) for (let j = i; j < Math.min(i + 3, lines.length); j++) seen.add(j)
+    const first = line.startsWith('BUILD FAIL') ? Math.max(0, i - 4) : i
+    if (SUITE_FAILURE.test(line)) for (let j = first; j < Math.min(i + 3, lines.length); j++) seen.add(j)
   })
   const marked = [...seen].sort((a, b) => a - b).slice(0, 120).map((i) => lines[i])
   return (0 === marked.length ? '' : marked.join('\n') + '\n...\n') + tail(out, 30)
@@ -24832,7 +25025,8 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     needs: 'make and a C compiler',
     command: () => {
       const cc = cCompiler()
-      return null == cc ? null : makeTest(['CC=' + cc])
+      // The recipe names it to a shell, where a backslash of a Windows path is an escape.
+      return null == cc ? null : makeTest(['CC=' + cc.replaceAll('\\', '/')])
     },
     ran: /^ALL [1-9]\d* TEST BINARIES PASSED$/m,
   },
@@ -25093,7 +25287,7 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
       const shows = lane.ran
       ok(null != shows, lane.target + ': its whole-suite lane has no `ran` line to read')
       const ran = await wholeSuite(
-        t, { ...lane, twice: false }, tmp, MOVED_OPTIONS + MOVED_REQUIRED + CODEC_MODEL)
+        t, { ...lane, twice: false }, tmp, MOVED_OPTIONS + MOVED_AUDIT + MOVED_REQUIRED + CODEC_MODEL)
       if (null == ran) return
       ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))

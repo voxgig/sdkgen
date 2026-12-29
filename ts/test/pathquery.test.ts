@@ -753,7 +753,8 @@ describe('makeUrl', () => {
     deepStrictEqual(missing, [], 'targets whose guard reads the base as part of the route')
   })
 
-  // Source again: the spec's query, and the separator that starts it.
+  // Source again: the spec's query, and the separator that starts it, which one
+  // target takes from a helper.
   test('every target appends the query', () => {
     const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
@@ -761,7 +762,7 @@ describe('makeUrl', () => {
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
       const body = src.slice(at, at + 5000)
-      if (!/query/i.test(body) || !/["']\?["']/.test(body)) {
+      if (!/query/i.test(body) || !/["']\?["']|\(query-join /.test(body)) {
         missing.push(lang)
       }
     }

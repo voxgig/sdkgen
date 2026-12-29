@@ -351,6 +351,7 @@ and reports nothing to the SDK:
 | --- | --- |
 | Data in `gzip` or `deflate` that states no length and ends with the connection | `ts`, `js`, `csharp`, `swift`, `php` with cURL, and the `requests` transport of `py` |
 | One that ends inside a chunk | `rust` |
+| One that ends between two chunks | `swift` on Apple's systems |
 
 JSON that ends so is not JSON, and fails with the code `response_json_invalid`.
 A text ends early, without an error.
@@ -642,6 +643,7 @@ and `client._retry` records nothing. `retry` knows such an error by its code:
 | `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
 | `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
 | `request_aborted` | The caller cancelled the call. |
+| `request_body_encode` | The SDK's own transport cannot write a body of this type. |
 
 An error with any other code, or with none, is retried. So is one that a
 transport or a feature of your own raises, unless it carries a code of this

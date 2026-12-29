@@ -44,6 +44,17 @@ const renamed = (text: string, form: string): string[] =>
   [...text.matchAll(/^#define (\w+) (\w+)$/gm)].filter((m) => form + m[1] === m[2]).map((m) => m[1])
 
 
+// The variables that all threads of a program share: not a constant, nor a table of constant texts.
+const STATIC = /^[ \t]*static[ \t]+((?:\w+[ \t]+|\w*[ \t]*\*[ \t]*)+)(\w+)[ \t]*((?:\[[^\]\n]*\][ \t]*)*)(?:=|;)/gm
+
+const shared = (files: Files): string[] =>
+  Object.keys(files).filter((path) => !OTHERS.test(path)).sort().flatMap((path) =>
+    [...code(files[path]).matchAll(STATIC)]
+      .filter(([, type, , size]) => !/\b(_Atomic|_Thread_local)\b/.test(type) &&
+        !/\bconst\b/.test('' === size ? type.split('*').pop()! : type))
+      .map(([, , name]) => path + ': ' + name))
+
+
 function findings(files: Files): string[] {
   const own = Object.keys(files).filter((path) => !OTHERS.test(path)).sort()
   const scoped = new Set(renamed(files['core/scope_names.h'], 'scoped_'))
@@ -103,6 +114,13 @@ describe('c sources record what they are handed', () => {
   test('each function that answers a value is named, or excepted', () => {
     ok(60 < Object.keys(files).filter((path) => path.endsWith('.c')).length, 'too few c sources were generated')
     deepStrictEqual(findings(files), [])
+  })
+
+  test('threads share no variable that a call writes', () => {
+    // Pinned, so what a thread writes there is what it holds.
+    deepStrictEqual(shared(files), ['core/scope.c: noval'])
+    const written = { 'utility/make_url.c': '  static char upper[16];\n  static const char* last = NULL;\n' }
+    deepStrictEqual(shared(written), ['utility/make_url.c: upper', 'utility/make_url.c: last'])
   })
 
   const WRONG: [string, string, (text: string) => string, string][] = [

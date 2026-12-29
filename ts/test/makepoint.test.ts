@@ -36,6 +36,8 @@ function loadTemplate(rel: string, shims: Record<string, any> = {}): any {
 }
 
 
+const PLAIN = { plain: (val: any) => val }
+
 const IMPL: [string, any][] = [
   ['ts', loadTemplate('ts/src/utility/MakePointUtility.ts', {
     '../types': {},
@@ -46,7 +48,7 @@ const IMPL: [string, any][] = [
     }),
     './OpKeyUtility': loadTemplate('ts/src/utility/OpKeyUtility.ts'),
     './ParamUtility': loadTemplate('ts/src/utility/ParamUtility.ts',
-      { '../types': {}, './OptionUtility': optionUtility('ts') }),
+      { '../types': {}, './OptionUtility': optionUtility('ts'), './PlainUtility': PLAIN }),
     './PrepareMethodUtility': loadTemplate('ts/src/utility/PrepareMethodUtility.ts', { '../types': {} }),
   }).makePoint],
   ['js', loadTemplate('js/src/utility/MakePointUtility.js', {
@@ -55,7 +57,8 @@ const IMPL: [string, any][] = [
       './MediaUtility': loadTemplate('js/src/utility/MediaUtility.js'),
     }),
     './OpKeyUtility': loadTemplate('js/src/utility/OpKeyUtility.js'),
-    './ParamUtility': loadTemplate('js/src/utility/ParamUtility.js', { './OptionUtility': optionUtility('js') }),
+    './ParamUtility': loadTemplate('js/src/utility/ParamUtility.js',
+      { './OptionUtility': optionUtility('js'), './PlainUtility': PLAIN }),
     './PrepareMethodUtility': loadTemplate('js/src/utility/PrepareMethodUtility.js'),
   }).makePoint],
 ]
