@@ -42,6 +42,7 @@ const { makeResult } = loadTemplate('ts/src/utility/MakeResultUtility.ts')
 const { done } = loadTemplate('ts/src/utility/DoneUtility.ts', {
   '../types': {},
   './CleanUtility': { clean: (_c: any, v: any) => v },
+  './ResultBodyUtility': { copyValue: (v: any) => v },
 })
 
 
