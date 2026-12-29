@@ -460,7 +460,7 @@ function fileFlowTest(model: any, entity: any, flow: any, accessor: string): str
     const match = '[' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => `${lit(k)} => ` + ('id' === k && created ? recid :
-        `($setup["idmap"][${lit(v)}] ?? $setup["idmap"][${lit(k)}] ?? null)`))
+        '*' === v ? lit(v) : `($setup["idmap"][${lit(v)}] ?? $setup["idmap"][${lit(k)}] ?? null)`))
       .join(', ') + ']'
 
     lines.push(`

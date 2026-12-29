@@ -985,7 +985,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
     const match = '{' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => `${JSON.stringify(k)}: ` + ('id' === k && created ? `record.get(${rec})` :
-        `id_of(${JSON.stringify(v)}, ${JSON.stringify(k)})`))
+        '*' === v ? JSON.stringify(v) : `id_of(${JSON.stringify(v)}, ${JSON.stringify(k)})`))
       .join(', ') + '}'
     const args = (file: any, key: string, value: string) => `{**${match}, ` +
       ('' === (file.action ?? '') ? '' : `"$action": ${JSON.stringify(file.action)}, `) +

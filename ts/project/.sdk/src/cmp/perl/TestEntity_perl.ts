@@ -413,7 +413,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
     const match = '{ ' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]: any) => `${perlLit(k)} => ` + ('id' === k && created ? recid :
-        `($setup->{idmap}{${perlLit(v)}} // $setup->{idmap}{${perlLit(k)}})`))
+        '*' === v ? perlLit(v) : `($setup->{idmap}{${perlLit(v)}} // $setup->{idmap}{${perlLit(k)}})`))
       .join(', ') + ' }'
 
     lines.push(`

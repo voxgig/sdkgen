@@ -853,7 +853,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any, method: s
       f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}
     let ${match} = jo(vec![${entries.map(([k, v]) => `(${JSON.stringify(k)}, ` +
       ('id' === k && created ? `getp(&record, ${rid(entity)})` :
-        `first(getp(&setup.idmap, ${JSON.stringify(v)}), getp(&setup.idmap, ${JSON.stringify(k)}))`) + ')').join(', ')}]);`)
+        '*' === v ? `Value::str(${JSON.stringify(v)})` : `first(getp(&setup.idmap, ${JSON.stringify(v)}), getp(&setup.idmap, ${JSON.stringify(k)}))`) + ')').join(', ')}]);`)
 
     if ('create' === step.o) {
       lines.push(`    let create${sfx} = to_map(&getp(&getpath(&["new", "${entity.name}"], &setup.data), ${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')}));`)

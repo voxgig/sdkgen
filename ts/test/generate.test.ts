@@ -2671,6 +2671,33 @@ main: kit: feature: station: {
   })
 
 
+  // A live run takes its ids from the environment, where `*` names none.
+  test('a file flow gives If-Match its `*` as it is, in every target that writes one', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const model = makeModel(targets, undefined, CODEC_MODEL)
+    const audio = model.main[KIT].entity.episode.op.update.points
+      .find((point: any) => '/episode/{id}/audio' === point.o)
+    audio.g.header = [{ k: 'header', n: 'if_match', or: 'If-Match', r: true, t: '`$STRING`' }]
+    audio.q.exist = [...audio.q.exist, 'if_match']
+
+    const out = await generateFiles(model, makeRoot())
+    const silent: string[] = []
+    for (const target of targets) {
+      const flows = filesFor(out, target).filter(([, text]) => text.includes('FileEpisodeFlow'))
+      if (0 === flows.length) {
+        silent.push(target)
+        continue
+      }
+      const given = flows.flatMap(([, text]) => text.split('\n'))
+        .filter((line) => /if_match.*["']\*["']/.test(line))
+      ok(0 < given.length, target + ': no step gives If-Match')
+      deepStrictEqual(given.filter((line) =>
+        !/if_match\W{1,8}(?:(?:Value::str|Value|v_str)\(|Str |to )?["']\*["']/.test(line)), [], target)
+    }
+    deepStrictEqual(silent, ['swift', 'zig'])
+  })
+
+
   // A README names the environment its generated files read, and that alone.
   // Its own example programs may read what they like; every other name it
   // gives is read by a generated file. Every name the env fact spells that a

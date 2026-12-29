@@ -178,7 +178,7 @@ src/cmp/clojure/ReadmeTopTest_clojure.ts d89c5dc12893
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
 src/cmp/clojure/TestClean_clojure.ts 32bece05dc2d
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
-src/cmp/clojure/TestEntity_clojure.ts 83c83b86054b
+src/cmp/clojure/TestEntity_clojure.ts 443541b0518d
 src/cmp/clojure/Test_clojure.ts 1c37e88012c9
 src/cmp/clojure/Wording_clojure.ts a959aa7fc788
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
@@ -488,7 +488,7 @@ src/cmp/csharp/Schema_csharp.ts f39c67ccb310
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
 src/cmp/csharp/TestClean_csharp.ts dc0a7ad66357
 src/cmp/csharp/TestDirect_csharp.ts adb7d34dd255
-src/cmp/csharp/TestEntity_csharp.ts 1fbba769ee87
+src/cmp/csharp/TestEntity_csharp.ts f43bbd251f8f
 src/cmp/csharp/Test_csharp.ts 22c26390aa7a
 src/cmp/csharp/Wording_csharp.ts 96fe8cba0be6
 src/cmp/csharp/fileexample_csharp.ts 5c1c15fe857b
@@ -615,7 +615,7 @@ src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts 552a12795b31
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
-src/cmp/elixir/TestEntity_elixir.ts 7431046d0384
+src/cmp/elixir/TestEntity_elixir.ts 5925aa7cf3ad
 src/cmp/elixir/TestHeap_elixir.ts 4c2d36283fda
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts c063f7a496b1
@@ -737,7 +737,7 @@ src/cmp/go/ReadmeTopTest_go.ts 01ecbcf23092
 src/cmp/go/Schema_go.ts d8ec67252837
 src/cmp/go/TestClean_go.ts 8d34de8d481b
 src/cmp/go/TestDirect_go.ts 6a4fa8214b8e
-src/cmp/go/TestEntity_go.ts 7b521989c10f
+src/cmp/go/TestEntity_go.ts a848150beed6
 src/cmp/go/TestSetup_go.ts b2044000a9f3
 src/cmp/go/Test_go.ts 745e1253ed70
 src/cmp/go/Wording_go.ts b1e6e63fba64
@@ -900,7 +900,7 @@ src/cmp/java/Schema_java.ts b1642a263dd5
 src/cmp/java/SdkError_java.ts 2957202451b0
 src/cmp/java/TestClean_java.ts 0b990ac9cbac
 src/cmp/java/TestDirect_java.ts d949de62c28a
-src/cmp/java/TestEntity_java.ts c30bd78ec7c2
+src/cmp/java/TestEntity_java.ts 9839c77d9f6f
 src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/Wording_java.ts d404ef582aeb
 src/cmp/java/fileexample_java.ts b13e020ceeb4
@@ -1042,7 +1042,7 @@ src/cmp/js/SdkError_js.ts c3c526f2b624
 src/cmp/js/TestClean_js.ts 24e2b7b9bdf1
 src/cmp/js/TestDefinition_js.ts 05356512934d
 src/cmp/js/TestDirect_js.ts 327cba0cde38
-src/cmp/js/TestEntity_js.ts a825475f6753
+src/cmp/js/TestEntity_js.ts 3649361d0d53
 src/cmp/js/TestLive_js.ts c6282b16f6fc
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
@@ -1182,7 +1182,7 @@ src/cmp/kotlin/Schema_kotlin.ts bfef969df3e5
 src/cmp/kotlin/SdkError_kotlin.ts dc0cd7ddcc31
 src/cmp/kotlin/TestClean_kotlin.ts aa8761c5b29b
 src/cmp/kotlin/TestDirect_kotlin.ts ba7996b344a3
-src/cmp/kotlin/TestEntity_kotlin.ts 632af81776bd
+src/cmp/kotlin/TestEntity_kotlin.ts 9d73322188b8
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
 src/cmp/kotlin/Wording_kotlin.ts 103694ac42a9
 src/cmp/kotlin/fileexample_kotlin.ts 7ab9a126e977
@@ -1319,7 +1319,7 @@ src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
 src/cmp/lua/Schema_lua.ts 72a977412e6f
 src/cmp/lua/TestClean_lua.ts e2fda4d2b043
 src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
-src/cmp/lua/TestEntity_lua.ts 7fdab1b9c4b9
+src/cmp/lua/TestEntity_lua.ts a8b13883c422
 src/cmp/lua/Test_lua.ts c206f43dff79
 src/cmp/lua/Wording_lua.ts 213ae481256f
 src/cmp/lua/fileexample_lua.ts 6c2ba2a1ca21
@@ -1554,7 +1554,7 @@ src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
 src/cmp/perl/TestClean_perl.ts 1fc8abea02b0
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
-src/cmp/perl/TestEntity_perl.ts 318ffdef38bf
+src/cmp/perl/TestEntity_perl.ts 0299c1721337
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts 51ea7fd54eeb
 src/cmp/perl/fileexample_perl.ts 29c034f74efa
@@ -1676,7 +1676,7 @@ src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
 src/cmp/php/Schema_php.ts b3a838d0fe7f
 src/cmp/php/TestClean_php.ts 0c1a838183bc
 src/cmp/php/TestDirect_php.ts 4981e9037bd5
-src/cmp/php/TestEntity_php.ts 58eb4c8ed472
+src/cmp/php/TestEntity_php.ts 233541ec9c52
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts c616355ff61f
 src/cmp/php/fileexample_php.ts 0d5baaf875ce
@@ -1795,7 +1795,7 @@ src/cmp/py/ReadmeTopTest_py.ts 2a9a1dfdf195
 src/cmp/py/Schema_py.ts 63e0d9cba053
 src/cmp/py/TestClean_py.ts 48802beab407
 src/cmp/py/TestDirect_py.ts e6ce3249c86a
-src/cmp/py/TestEntity_py.ts d477b0335842
+src/cmp/py/TestEntity_py.ts 218aa18f8c9c
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/Wording_py.ts d5cb12102296
 src/cmp/py/fileexample_py.ts 35527b727ed7
@@ -1951,7 +1951,7 @@ src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
 src/cmp/rb/Schema_rb.ts 50f99635beef
 src/cmp/rb/TestClean_rb.ts 46a8e026587e
 src/cmp/rb/TestDirect_rb.ts 18b8894aec62
-src/cmp/rb/TestEntity_rb.ts a701f932caf7
+src/cmp/rb/TestEntity_rb.ts 0a61626c7b15
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
 src/cmp/rb/Wording_rb.ts 01bee069ba14
 src/cmp/rb/fileexample_rb.ts a6c4129bfcbb
@@ -2076,7 +2076,7 @@ src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts 712559c6106b
 src/cmp/rust/TestCodec_rust.ts 2fbf7d8e6dce
 src/cmp/rust/TestDirect_rust.ts dd6a3f325388
-src/cmp/rust/TestEntity_rust.ts 9e8038a2160f
+src/cmp/rust/TestEntity_rust.ts 99810068dcf3
 src/cmp/rust/Test_rust.ts ce11f9593120
 src/cmp/rust/Wording_rust.ts d4cdd285677c
 src/cmp/rust/fileexample_rust.ts 85d03d78c063
@@ -2211,7 +2211,7 @@ src/cmp/scala/ReadmeTopTest_scala.ts 861bc1cd2126
 src/cmp/scala/Schema_scala.ts a6a2aedbaff3
 src/cmp/scala/TestClean_scala.ts 9258940db2ac
 src/cmp/scala/TestDirect_scala.ts 15bd34ffaec3
-src/cmp/scala/TestEntity_scala.ts 2147b0f15e24
+src/cmp/scala/TestEntity_scala.ts a44a88286392
 src/cmp/scala/Test_scala.ts d61c44d8daca
 src/cmp/scala/Wording_scala.ts 8339cd50670e
 src/cmp/scala/fileexample_scala.ts ff7f630d189c
@@ -2530,7 +2530,7 @@ src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
 src/cmp/ts/TestClean_ts.ts 59dd690761e2
 src/cmp/ts/TestDefinition_ts.ts f4f9318061ae
 src/cmp/ts/TestDirect_ts.ts 45f2b1e4693d
-src/cmp/ts/TestEntity_ts.ts 1598375ba139
+src/cmp/ts/TestEntity_ts.ts b751863a5690
 src/cmp/ts/TestLive_ts.ts c397a3ab3b8d
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd

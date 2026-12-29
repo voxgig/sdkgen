@@ -526,7 +526,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => ` [${lit(k)}] = ` + ('id' === k && created ?
         `StructUtils.GetProp(record, ${lit(idfield)})` :
-        `StructUtils.GetProp(setup.Idmap, ${lit(v)}) ?? StructUtils.GetProp(setup.Idmap, ${lit(k)})`) + ',')
+        '*' === v ? lit(v) : `StructUtils.GetProp(setup.Idmap, ${lit(v)}) ?? StructUtils.GetProp(setup.Idmap, ${lit(k)})`) + ',')
       .join('') + ' }'
     const merged = (extra: string) => `Merge(${match}, new Dictionary<string, object?> { ${extra} })`
 

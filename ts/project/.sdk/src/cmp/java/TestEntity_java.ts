@@ -491,7 +491,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
     const match = 'fileMap(' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => lit(k) + ', ' + ('id' === k && created ? `record.get(${lit(idfield)})` :
-        `fileId(setup.idmap, ${lit(v)}, ${lit(k)})`))
+        '*' === v ? lit(v) : `fileId(setup.idmap, ${lit(v)}, ${lit(k)})`))
       .join(', ') + ')'
     const merged = (extra: string) => `fileMerge(${match}, fileMap(${extra}))`
 

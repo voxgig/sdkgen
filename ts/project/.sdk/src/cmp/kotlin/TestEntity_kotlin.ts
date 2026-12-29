@@ -871,7 +871,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
     const match = 'linkedMapOf<String, Any?>(' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => lit(k) + ' to ' + ('id' === k && created ? `record[${lit(idfield)}]` :
-        `(setup.idmap?.get(${lit(v)}) ?: setup.idmap?.get(${lit(k)}))`))
+        '*' === v ? lit(v) : `(setup.idmap?.get(${lit(v)}) ?: setup.idmap?.get(${lit(k)}))`))
       .join(', ') + ')'
     const merged = (extra: string) => `(${match} + linkedMapOf<String, Any?>(${extra})).toMutableMap()`
 
