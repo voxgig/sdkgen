@@ -1556,6 +1556,13 @@ class PipelineTest extends TestCase
         $this->assertStringEndsWith('x?a=1&b=&q=a&q=&q=b', self::asked(['path' => 'x', 'query' => $query])[1]);
     }
 
+    public function test_passed_a_fraction_keeps_its_digits_in_the_url_and_in_a_form(): void
+    {
+        $asked = self::asked(['path' => 'x/{id}', 'params' => ['id' => 0.1 + 0.2], 'query' => ['q' => 1767225600.123456]]);
+        $this->assertStringEndsWith('x/0.30000000000000004?q=1767225600.123456', $asked[1]);
+        $this->assertSame('1767225600.123456', ProjectNameBinaryUtility::itemText(1767225600.123456));
+    }
+
     public function test_passed_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(): void
     {
         $asked = fn (mixed $id): mixed => self::asked(['path' => 'x/{id}', 'params' => ['id' => $id]]);

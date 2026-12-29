@@ -672,7 +672,7 @@ class ProjectNameBinaryUtility
             return (string)(int)$value;
         }
         if (is_int($value) || is_float($value)) {
-            return (string)$value;
+            return ProjectNamePlain::wireText($value);
         }
         return (string)json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }

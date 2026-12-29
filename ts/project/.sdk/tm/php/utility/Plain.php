@@ -270,8 +270,8 @@ class ProjectNamePlain
         return array_map(static fn (array $vals): mixed => 1 === count($vals) ? $vals[0] : $vals, $held);
     }
 
-    // A value as its text in a URL or a header. PHP's own text for a boolean is 1
-    // or nothing.
+    // A value as its text in a URL, a header or a form. PHP's own text for a boolean
+    // is 1 or nothing, and of a fraction it has fewer digits than JSON's.
     /**
      * @param mixed $val
      * @return string
@@ -280,6 +280,9 @@ class ProjectNamePlain
     {
         if (is_bool($val)) {
             return $val ? 'true' : 'false';
+        }
+        if (is_float($val) && is_finite($val)) {
+            return \Voxgig\Struct\Struct::stringify($val);
         }
         if ($val instanceof \SplFileInfo) {
             return $val->getPathname();
@@ -348,7 +351,6 @@ class ProjectNamePlain
         return null === $map ? null : $out;
     }
 
-    // PHP's own text of a fraction has fewer digits than JSON's.
     /**
      * @param int|string $name
      * @param mixed $val
@@ -359,8 +361,7 @@ class ProjectNamePlain
         if (is_string($val)) {
             return $val;
         }
-        $texts = array_map(static fn (mixed $item): string => is_float($item) && is_finite($item)
-            ? \Voxgig\Struct\Struct::stringify($item) : self::wireText($item), self::simpleItems($val));
+        $texts = array_map([self::class, 'wireText'], self::simpleItems($val));
         return implode('cookie' === strtolower((string)$name) ? '; ' : ',', $texts);
     }
 
