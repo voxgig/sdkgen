@@ -10532,13 +10532,24 @@ describe('prepareAuth names, replaces and clears only its own credential', () =>
 
 
 // The auth probe's cases as one call: what the auth step makes for them is
-// recorded in a scope, and ends with it.
+// recorded in a scope, and ends with it. So does what a direct call reads of a
+// config that no other client shares.
 const SCOPED_AUTH_PROBE = AUTH_PROBES.c.replace('#include "sdk.h"', '#include "scope.h"')
   .replace('voxgig_parse_json_file("auth-cases.json")', 'v_own($&)')
   .replace('int main(void) {', 'static int every_case(void) {') + `
+static void own_configs(void) {
+  for (int i = 0; i < 2; i++) {
+    CtxSpec cs = {0};
+    cs.config = v_own(make_config());
+    cs.options = voxgig_new_map();
+    direct_params(context_new(cs, NULL), "/planet/{planet_id}", NULL);
+  }
+}
+
 int main(void) {
   v_scope* scope = scope_open();
   int failed = every_case();
+  own_configs();
   scope_close(scope);
   return failed;
 }

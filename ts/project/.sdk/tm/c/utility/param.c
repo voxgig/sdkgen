@@ -74,18 +74,19 @@ voxgig_value* param_default(Context* ctx, const char* name, const char* orig) {
   return val;
 }
 
-// A model-names table beside the config it came from, which it holds.
-static voxgig_value* model_names_config = NULL;
-static voxgig_value* model_names_table = NULL;
+// The model names of the shared config, which live as long as it does.
+static voxgig_value* _Atomic shared_model_names = NULL;
 
 static int model_name_cmp(const void* a, const void* b) {
   return strcmp(voxgig_as_string(*(voxgig_value* const*)a), voxgig_as_string(*(voxgig_value* const*)b));
 }
 
 // The model's names for each name the API gives a path parameter, sorted,
-// from every point the config declares. Derived once per config.
+// from every point the config declares. Derived once for the shared config,
+// and for a call where a client has another.
 static voxgig_value* model_names(voxgig_value* config) {
-  if (NULL != config && config == model_names_config) return model_names_table;
+  bool shared = shared_config() == config;
+  if (shared && NULL != shared_model_names) return shared_model_names;
 
   voxgig_value* table = voxgig_new_map();
   voxgig_value* entities = getp(config, "entity");
@@ -123,8 +124,7 @@ static voxgig_value* model_names(voxgig_value* config) {
     qsort(nl->items, nl->len, sizeof(voxgig_value*), model_name_cmp);
   }
 
-  model_names_config = v_keep(config);
-  model_names_table = v_pin(v_keep(table));
+  if (shared) shared_model_names = v_pin(v_keep(table));
   return table;
 }
 
