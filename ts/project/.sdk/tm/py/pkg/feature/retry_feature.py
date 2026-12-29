@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import feature_option
@@ -86,7 +87,7 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
         factor = 2 if opts.get("factor") is None else opts.get("factor")
 
         attempt = 0
-        streamed = callable(getattr(fetchdef.get("body"), "read", None))
+        streamed = read_once(fetchdef.get("body"))
         reopen = fetchdef.get("reopen")
         fdef = fetchdef
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.utility.plain import json_body, whole_body
@@ -138,11 +139,12 @@ def is_json_request(point: dict[str, Any] | None) -> bool:
     return bool(vs.getpath(point, "body.kind") == "json")
 
 
-# Bytes or a file object go as given, and so does text on a point that declares
-# no JSON body. Anything else is JSON; a ValueError says what cannot be.
+# Bytes, a file object or a body in pieces go as given, and so does text on a
+# point that declares no JSON body. Anything else is JSON; a ValueError says
+# what cannot be.
 def request_body(point: dict[str, Any] | None, body: Any) -> Any:
     body = whole_body(body)
-    if isinstance(body, (bytes, bytearray, memoryview)) or callable(getattr(body, "read", None)):
+    if isinstance(body, (bytes, bytearray, memoryview)) or read_once(body):
         return body
     if isinstance(body, str) and not is_json_request(point):
         return body

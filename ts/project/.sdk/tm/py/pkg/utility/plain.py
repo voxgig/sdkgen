@@ -6,6 +6,7 @@ import dataclasses
 from decimal import Decimal
 from enum import Enum
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
+from itertools import chain, islice
 import json
 from numbers import Integral, Number, Rational, Real
 import os
@@ -226,20 +227,29 @@ def record(val: Any) -> dict[str, Any] | None:
     if val is None:
         return None
     out = val if isinstance(val, dict) else _form(val, True)
-    if isinstance(out, dict) and isinstance(out.get("$body"), Iterator):
-        out = {**out, "$body": whole_body(out["$body"])}
+    given = out.get("$body") if isinstance(out, dict) else None
+    body = whole_body(given)
+    if body is not given:
+        out = plain({name: item for name, item in out.items() if "$body" != name})
+        return {**out, "$body": body if isinstance(body, Iterator) else plain(body)}
     out = plain(out)
     out = out if isinstance(out, dict) else plain(attributes(out))
     return out if isinstance(out, dict) else None
 
 
-# An iterator given as a whole body: the chunks of its bytes as one content, or
-# a list of its items.
+# A whole body in pieces, which gives bytes or text, stays an iterator, since a
+# supplied transport can send each piece as it comes. A collection of text is a
+# list, though, and any other iterator is the list of its items.
 def whole_body(val: Any) -> Any:
-    if not isinstance(val, Iterator) or is_stream(val):
+    if isinstance(val, (str, dict, list, type)) or _is_content(val) or not isinstance(val, Iterable):
         return val
-    items = list(val)
-    return b"".join(items) if all(map(is_bytes, items)) else items
+    rest = iter(val)
+    head = list(islice(rest, 1))
+    if isinstance(val, Sized) and not any(map(is_bytes, head)):
+        return val
+    if all(isinstance(piece, str) or is_bytes(piece) for piece in head):
+        return chain(head, rest)
+    return list(chain(head, rest)) if rest is val else val
 
 
 # Names with their values, from any form that holds them: a map of any type, a

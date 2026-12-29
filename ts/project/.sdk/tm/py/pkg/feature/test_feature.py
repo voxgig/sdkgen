@@ -9,6 +9,7 @@ import random
 import threading
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.binary_source import is_stream, join_pieces, read_once
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.transfer import body_faults
 from projectname_sdk.utility.param import param_value
@@ -679,14 +680,14 @@ def _body_bytes(body):
         return body.encode("utf-8")
     if isinstance(body, (bytes, bytearray, memoryview)):
         return bytes(body)
-    if callable(getattr(body, "read", None)):
+    if is_stream(body):
         chunks = []
         while True:
             chunk = body.read(65536)
             if not chunk:
                 return b"".join(chunks)
             chunks.append(chunk if isinstance(chunk, bytes) else bytes(chunk))
-    return str(body).encode("utf-8")
+    return join_pieces(body) if read_once(body) else str(body).encode("utf-8")
 
 
 def _header(headers, name):

@@ -15,6 +15,7 @@
 
 import base64
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -46,7 +47,7 @@ from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.codec import CODEC
-from projectname_sdk.utility.fetcher import _request_headers
+from projectname_sdk.utility.fetcher import _request_data, _request_headers
 from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, option
 from projectname_sdk.utility.plain import plain
 from projectname_sdk.utility.result_body import read_text
@@ -757,7 +758,7 @@ class TestWhatACallPasses:
         assert read({"due": DAY}, {"id": (1, 2)}) == ({"due": DAY_TEXT}, {"id": [1, 2]})
         assert read(_Home("s", []), MappingProxyType({"id": _Level.LOW})) == \
             ({"street": "s", "since": []}, {"id": "low"})
-        assert read({"$body": iter([b"a", b"b"])}, {})[0] == {"$body": b"ab"}
+        assert list(read({"$body": iter([b"a", b"b"])}, {})[0]["$body"]) == [b"a", b"b"]
 
     @staticmethod
     def _body(body):
@@ -776,9 +777,30 @@ class TestWhatACallPasses:
              '{"at":"' + DAY_TEXT + '","cost":1.5,"many":7}'),
             ({"rate": float("nan")}, '{"rate":NaN}'), ((1, 2), "[1,2]"), ({5}, "[5]"),
             (_Home("s", None), '{"street":"s","since":null}'), (5, "5"), (2.5, "2.5"), (True, "true"),
-            (0, "0"), (False, "false"), ("a=1", "a=1"), (b"ab", b"ab"), (iter([b"a", b"b"]), b"ab"), (None, None),
+            (0, "0"), (False, "false"), ("a=1", "a=1"), (b"ab", b"ab"), (iter([1, 2]), "[1,2]"), (None, None),
         ):
             assert self._body(body) == want, repr(body)
+
+    def test_a_body_in_pieces_goes_on_unread_and_the_sdks_own_transport_sends_it_whole(self):
+        read = []
+
+        def pieces(given):
+            for piece in given:
+                read.append(piece)
+                yield piece
+
+        class Chunks:
+            def __iter__(self):
+                return pieces([b"a", b"b"])
+
+        for body, want in ((pieces([b"a", b"b"]), [b"a", b"b"]), (pieces(["a", "b"]), ["a", "b"]),
+                           (Chunks(), [b"a", b"b"]), ((b"a", b"b"), [b"a", b"b"])):
+            read.clear()
+            sent = self._body(body)
+            assert isinstance(sent, Iterator) and read == ([] if isinstance(body, tuple) else want[:1])
+            assert list(sent) == want
+        assert _request_data(self._body(pieces(["a", "b"]))) == b"ab"
+        assert list(self._record({"$body": pieces([b"a", b"b"])}, "raw")) == [b"a", b"b"]
 
     def test_a_body_with_a_value_json_has_no_form_for_is_refused_and_the_error_names_the_place(self):
         loop = {"n": 1}
@@ -913,8 +935,8 @@ class TestWhatACallPasses:
         assert url[url.index("?"):] == "?z=0&q=1#end"
 
     def test_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(self):
-        for id, route in ((["a", "b c"], "a,b%20c"), ((1, None, 2.5), "1,2.5"), ({"r": 1, "g": True}, "g,true,r,1"),
-                          ("a,b", "a%2Cb"), (_Own(), "own")):
+        for id, route in ((["a", "b c"], "a,b%20c"), ((1, None, 2.5), "1,2.5"),
+                          ({"r": 1, "g": True, "n": None}, "g,true,r,1"), ("a,b", "a%2Cb"), (_Own(), "own")):
             url = self._asked({"path": "x/{id}", "params": {"id": id}})[1]
             assert url.endswith("x/" + route), url
         for id in ([], [None], None):

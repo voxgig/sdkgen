@@ -3,7 +3,8 @@
 from __future__ import annotations
 import json
 import math
-from typing import Any, Iterator, TypeGuard
+from collections.abc import Iterable, Iterator
+from typing import Any, TypeGuard
 
 
 # What every source answers: its size when known, whether it can be read
@@ -80,6 +81,15 @@ def is_bytes(value: Any) -> bool:
 
 def is_stream(value: Any) -> bool:
     return not isinstance(value, type) and callable(getattr(value, "read", None))
+
+
+# A body that can be sent once: a stream, or an iterator that gives it in pieces.
+def read_once(value: Any) -> bool:
+    return is_stream(value) or isinstance(value, Iterator)
+
+
+def join_pieces(pieces: Iterable[Any]) -> bytes:
+    return b"".join(map(to_bytes, pieces))
 
 
 def is_source(value: Any) -> TypeGuard[BinarySourceBase]:

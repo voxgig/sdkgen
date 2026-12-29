@@ -2227,13 +2227,13 @@ class TestRetryStream:
 
     def test_d2_a_stream_with_no_reopen_is_spent(self):
         import io
-        server, _sent_, defs = _statuses(503)
-        res = make_client([_retry()], server=server).op(
-            op="update", method="PUT", body=io.BytesIO(b"STREAM"))
-        err = res["error"]
-        assert 1 == len(defs) and "binary_source_spent" == getattr(err, "code", None), err
-        assert "status 503" in str(err) and "cannot be sent again" in str(err)
-        assert 503 == getattr(err.__cause__, "status", None)
+        for body in (io.BytesIO(b"STREAM"), iter([b"STREAM"])):
+            server, _sent_, defs = _statuses(503)
+            res = make_client([_retry()], server=server).op(op="update", method="PUT", body=body)
+            err = res["error"]
+            assert 1 == len(defs) and "binary_source_spent" == getattr(err, "code", None), err
+            assert "status 503" in str(err) and "cannot be sent again" in str(err)
+            assert 503 == getattr(err.__cause__, "status", None)
 
     def test_d3_a_stream_on_a_method_that_may_not_repeat_is_not_retried(self):
         import io

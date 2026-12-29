@@ -22,6 +22,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.media import TextJson, json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
 from projectname_sdk.utility.plain import header_text
+from projectname_sdk.core.binary_source import join_pieces, read_once
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.utility.result_body import event_answer, max_buffer
@@ -659,7 +660,7 @@ def _headers_of(resp: http.client.HTTPResponse) -> dict[str, str]:
     return out
 
 
-# Text as UTF-8, and bytes or a file object as they are.
+# Text as UTF-8, a body in pieces as one, and bytes or a file object as they are.
 def _request_data(body: Any) -> Any:
     if isinstance(body, str):
         return body.encode("utf-8")
@@ -667,7 +668,7 @@ def _request_data(body: Any) -> Any:
         return bytes(body)
     if isinstance(body, bytes) or hasattr(body, "read"):
         return body
-    return None
+    return join_pieces(body) if read_once(body) else None
 
 
 _GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
@@ -852,7 +853,7 @@ def _carries_file(ctx: ProjectNameContext) -> bool:
 # stream read twice and never one buffered to make it re-sendable.
 def _resend_body(fdef: dict[str, Any]) -> tuple[Any, bool]:
     body = fdef.get("body")
-    if not callable(getattr(body, "read", None)):
+    if not read_once(body):
         return body, False
     reopen = fdef.get("reopen")
     if callable(reopen):
@@ -924,7 +925,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
                 why = "its body, a stream, cannot be sent again"
             if why is not None:
                 return refuse(why)
-        elif body is not None and (cross or callable(getattr(body, "read", None))):
+        elif body is not None and (cross or read_once(body)):
             return res, None
 
         headers: dict[str, Any] = {}
