@@ -44,9 +44,9 @@ the dynamic nature of the API and lets a feature hook mutate a shared node
 that every later pipeline stage observes — the immutable-Elixir way to honour
 the shared-mutable hook contract.
 
-Build inputs from native Elixir maps with \`${model.Name}.Helpers.deep/1\`,
-and read fields off a record, which an entity's \`data_get/1\` returns, with
-\`Voxgig.Struct.getprop/2\`.
+A call takes native Elixir maps and keyword lists too, and
+\`${model.Name}.Helpers.deep/1\` builds a node from one. Read fields off a record,
+which an entity's \`data_get/1\` returns, with \`Voxgig.Struct.getprop/2\`.
 
 ### Memory: struct scopes
 

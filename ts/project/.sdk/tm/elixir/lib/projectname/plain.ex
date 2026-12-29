@@ -1,0 +1,314 @@
+# ProjectName SDK utility: plain
+#
+# The values of a call's own types as the ones JSON has, in struct nodes, and
+# names with their values from any form that holds them.
+
+defmodule ProjectName.Plain do
+  alias Voxgig.Struct, as: S
+  alias ProjectName.{Binary, EntityBase, MakeUrl, Media, Transfer}
+
+  @collections [MapSet, Range, Date.Range]
+
+  # A value as the one JSON has for it: an atom or a date as its text, a native
+  # map or a keyword list as a map under text names, a tuple or a MapSet as a
+  # list. The same value where nothing in it changes, and one that JSON has no
+  # form for stays.
+  @spec plain(term()) :: term()
+  def plain(value), do: plain_in(value, [])
+
+  # within: the nodes the walk is inside, so that one met again, which holds
+  # itself, stays.
+  defp plain_in(value, within) do
+    cond do
+      value == nil or is_boolean(value) or is_number(value) or is_binary(value) -> value
+      S.isnode(value) -> if(value in within, do: value, else: plain_node(value, [value | within]))
+      is_atom(value) -> Atom.to_string(value)
+      is_struct(value) -> plain_struct(value, within)
+      is_map(value) -> plain_map(sorted(value), within)
+      keyword?(value) -> plain_map(grouped(Enum.map(value, &named_pair/1)), within)
+      is_list(value) -> S.jt(Enum.map(value, &plain_in(&1, within)))
+      is_tuple(value) -> S.jt(Enum.map(Tuple.to_list(value), &plain_in(&1, within)))
+      true -> value
+    end
+  end
+
+  # A call's own raw body in pieces is no list of values.
+  defp plain_node(node, within) do
+    keys = S.keysof(node)
+    held = Enum.map(keys, &S.getprop(node, &1))
+
+    if S.ismap(node) and entity?(node) do
+      plain_in(EntityBase.data_get(node), within)
+    else
+      found =
+        Enum.zip_with(keys, held, fn key, value ->
+          pieces = within == [node] and key == Media.raw_body_key() and chunks?(value)
+          if pieces, do: value, else: plain_in(value, within)
+        end)
+
+      cond do
+        found === held -> node
+        S.islist(node) -> S.jt(found)
+        true -> node_of(Enum.zip(keys, found))
+      end
+    end
+  end
+
+  defp plain_map(pairs, within),
+    do: node_of(Enum.map(pairs, fn {name, value} -> {name, plain_in(value, within)} end))
+
+  defp plain_struct(%type{} = value, within) do
+    if type in @collections,
+      do: S.jt(Enum.map(value, &plain_in(&1, within))),
+      else: text_of(value) || value
+  end
+
+  # Nil where the struct has no text form of its own.
+  defp text_of(%type{} = value) do
+    cond do
+      Binary.source?(value) -> nil
+      Code.ensure_loaded?(type) and function_exported?(type, :to_iso8601, 1) -> type.to_iso8601(value)
+      String.Chars.impl_for(value) != nil -> to_string(value)
+      true -> nil
+    end
+  end
+
+  # The text of a value that has one of its own. Any other stays.
+  defp textual(value) do
+    cond do
+      value == nil or is_boolean(value) -> value
+      is_atom(value) -> Atom.to_string(value)
+      is_struct(value) -> text_of(value) || value
+      true -> value
+    end
+  end
+
+  # A body its caller gives in pieces, which goes out as they come: a stream, or
+  # iodata, a list that holds a binary beside binaries and lists alone.
+  @spec chunks?(term()) :: boolean()
+  def chunks?(value) do
+    cond do
+      is_list(value) -> Enum.any?(value, &is_binary/1) and Enum.all?(value, &(is_binary(&1) or is_list(&1)))
+      is_function(value) -> is_function(value, 2)
+      is_struct(value) -> value.__struct__ not in @collections and Transfer.streamed?(value)
+      true -> false
+    end
+  end
+
+  # Names with their values, each as given, from a map, a keyword list or a list
+  # of pairs, in which a name may come more than once: the same node where it is
+  # a map node. Nil for anything else.
+  @spec named(term()) :: term()
+  def named(value) do
+    cond do
+      S.ismap(value) ->
+        value
+
+      is_map(value) and not is_struct(value) ->
+        node_of(sorted(value))
+
+      is_list(value) or S.islist(value) ->
+        pairs = Enum.map(items(value), &pair_of/1)
+        if nil not in pairs, do: node_of(grouped(pairs))
+
+      true ->
+        nil
+    end
+  end
+
+  # The same with the values as JSON has them.
+  @spec name_map(term()) :: term()
+  def name_map(value), do: plain(named(value))
+
+  defp pair_of(item) do
+    case if(S.islist(item), do: items(item), else: item) do
+      {tag, _} when tag in [:vmap, :vlist] -> nil
+      {_, _} = pair -> named_pair(pair)
+      [name, value] -> named_pair({name, value})
+      _ -> nil
+    end
+  end
+
+  # Erlang's HTTP client gives a header as two charlists.
+  defp named_pair({name, value}) when is_binary(name), do: {name, value}
+  defp named_pair({nil, value}), do: {"null", value}
+
+  defp named_pair({name, value}) do
+    text = fn it -> if is_list(it) and List.ascii_printable?(it), do: List.to_string(it), else: it end
+    {S.stringify(plain(text.(name))), if(is_list(name), do: text.(value), else: value)}
+  end
+
+  # A native map has no order of its own.
+  defp sorted(map), do: map |> Enum.map(&named_pair/1) |> Enum.sort_by(&elem(&1, 0))
+
+  # One pair for each name: one that repeats holds a list of its values.
+  defp grouped(pairs) do
+    held = Enum.group_by(pairs, &elem(&1, 0), &elem(&1, 1))
+
+    for name <- Enum.uniq(Enum.map(pairs, &elem(&1, 0))) do
+      case held[name] do
+        [one] -> {name, one}
+        many -> {name, S.jt(many)}
+      end
+    end
+  end
+
+  # A list of nodes reads as a keyword list, since a node is a tagged tuple.
+  @spec keyword?(term()) :: boolean()
+  def keyword?(value),
+    do: is_list(value) and value != [] and Enum.all?(value, &(match?({key, _} when is_atom(key), &1) and not S.isnode(&1)))
+
+  defp node_of(pairs), do: S.jm(Enum.flat_map(pairs, &Tuple.to_list/1))
+
+  defp items(list) when is_list(list), do: list
+  defp items(node), do: for(i <- 0..(S.size(node) - 1)//1, do: S.getelem(node, i))
+
+  defp entity?(node) do
+    module = S.getprop(node, "_module")
+    is_atom(module) and module not in [nil, true, false]
+  end
+
+  # What the simple style of a path or a header sends of a value: a list's
+  # items, or a map's names and values in turn, without the nil ones.
+  @spec simple_items(term()) :: [term()]
+  def simple_items(value) do
+    value = plain(value)
+
+    found =
+      cond do
+        S.islist(value) -> items(value)
+        S.ismap(value) -> Enum.flat_map(S.keysof(value), &[&1, S.getprop(value, &1)])
+        true -> [value]
+      end
+
+    Enum.reject(found, &is_nil/1)
+  end
+
+  @spec header_text(binary(), term()) :: binary()
+  def header_text(name, value) do
+    join = if String.downcase(to_string(name)) == "cookie", do: "; ", else: ","
+    Enum.map_join(simple_items(value), join, &S.stringify/1)
+  end
+
+  # The names and values of a call's own headers, each value as the text that
+  # goes out. A nil stays, since it drops the client's header of its name.
+  @spec header_map(term()) :: term()
+  def header_map(value) do
+    names = named(value)
+
+    if names != nil do
+      node_of(
+        for name <- S.keysof(names) do
+          val = S.getprop(names, name)
+          {name, if(val != nil, do: header_text(name, val))}
+        end
+      )
+    end
+  end
+
+  # A raw request's arguments as the pipeline reads them: its headers, query and
+  # params as maps, its path and method as text, and a body that holds values as
+  # a node. The path takes a query given as text. Raises an ArgumentError that
+  # names an argument holding no names.
+  @spec direct_args(term()) :: term()
+  def direct_args(given) do
+    given = named(given)
+    out = node_of(for key <- S.keysof(given), do: {key, S.getprop(given, key)})
+    path = textual(S.getprop(out, "path"))
+    path = if path == nil, do: "", else: S.stringify(path)
+    query = textual(S.getprop(out, "query"))
+    method = textual(S.getprop(out, "method"))
+
+    S.setprop(out, "path", if(is_binary(query), do: with_query(path, Regex.replace(~r/\A[?&]/, query, "")), else: path))
+    if is_binary(query), do: S.delprop(out, "query")
+    if method != nil, do: S.setprop(out, "method", S.stringify(method))
+
+    Enum.each(["headers", "query", "params"], fn name ->
+      held = S.getprop(out, name)
+      names = name_map(held)
+
+      if held != nil and names == nil,
+        do: raise(ArgumentError, "raw request: \"#{name}\" takes names with their values, got #{type_of(held)}")
+
+      if names != nil, do: S.setprop(out, name, names)
+    end)
+
+    given = S.getprop(out, "body")
+    body = if chunks?(given), do: given, else: plain(given)
+    if S.isnode(body), do: S.setprop(out, "body", body)
+    out
+  end
+
+  defp with_query(path, ""), do: path
+
+  defp with_query(path, text) do
+    {route, query, fragment} = MakeUrl.part_url(path)
+
+    join =
+      cond do
+        query == "" -> "?"
+        String.ends_with?(query, ["?", "&"]) -> ""
+        true -> "&"
+      end
+
+    route <> query <> join <> text <> fragment
+  end
+
+  # A body's JSON text. Raises an ArgumentError that names the first value JSON
+  # has no form for.
+  @spec json_body(term()) :: binary()
+  def json_body(body) do
+    {body, refused} =
+      if formless(body, "", []) == nil do
+        {body, nil}
+      else
+        value = plain(body)
+        {value, formless(value, "", [])}
+      end
+
+    if refused != nil do
+      {at, type} = refused
+      where = if at == "", do: "", else: " of \"#{at}\""
+      raise(ArgumentError, "request body: the value#{where} has no JSON form (#{type})")
+    end
+
+    S.jsonify(body, S.jm(["indent", 0]))
+  end
+
+  # The place of the first value JSON has no form for, with its type, or nil.
+  defp formless(value, at, within) do
+    cond do
+      value == nil or is_boolean(value) or is_number(value) ->
+        nil
+
+      is_binary(value) ->
+        if not String.valid?(value), do: {at, "a binary that is not UTF-8 text"}
+
+      not S.isnode(value) ->
+        {at, type_of(value)}
+
+      value in within ->
+        {at, "a circular reference"}
+
+      true ->
+        Enum.find_value(S.keysof(value), fn key ->
+          formless(S.getprop(value, key), if(at == "", do: key, else: at <> "." <> key), [value | within])
+        end)
+    end
+  end
+
+  defp type_of(value) do
+    cond do
+      is_struct(value) -> inspect(value.__struct__)
+      is_list(value) or S.islist(value) -> "list"
+      is_binary(value) -> "binary"
+      is_boolean(value) -> "boolean"
+      is_number(value) -> "number"
+      is_atom(value) -> "atom"
+      is_function(value) -> "function"
+      is_tuple(value) -> "tuple"
+      is_pid(value) -> "pid"
+      true -> "term"
+    end
+  end
+end

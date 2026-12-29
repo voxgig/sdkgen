@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeOptions do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Clean, PrepareHeaders, Utility}
+  alias ProjectName.{Clean, Plain, PrepareHeaders, Utility}
   alias ProjectName.Option, as: O
 
   @clean ["active", "keys", "values", "mask", "hint", "min"]
@@ -16,6 +16,9 @@ defmodule ProjectName.MakeOptions do
 
   # The options whose type the spec cannot default: lists and integers.
   @typed Enum.filter(O.entries(), &(&1["active"] == true and Map.has_key?(&1, "default")))
+
+  # The options that hold the caller's own names.
+  @named ["headers", "params", "server.variable"]
 
   # The secrets and station features supply the credential at the transport,
   # after the construction check and the auth step.
@@ -43,6 +46,8 @@ defmodule ProjectName.MakeOptions do
 
     opts = S.clone(options)
     opts = if S.ismap(opts), do: opts, else: S.jm([])
+
+    for id <- @named, names = Plain.name_map(read(opts, id)), do: place(opts, O.path(id), names)
 
     config = H.or_(S.getprop(ctx, "config"), S.jm([]))
     co = S.getprop(config, "options")
@@ -241,7 +246,7 @@ defmodule ProjectName.MakeOptions do
         end
 
         own = S.getprop(found, "variables")
-        vars = overlay(S.clone(if(S.ismap(own), do: own, else: S.jm([]))), read(given, "server.variable"))
+        vars = overlay(S.clone(if(S.ismap(own), do: own, else: S.jm([]))), Plain.name_map(read(given, "server.variable")))
         place(opts, O.path("server.variable"), vars)
         vars
       else

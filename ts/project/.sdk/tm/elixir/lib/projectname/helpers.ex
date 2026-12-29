@@ -35,11 +35,11 @@ defmodule ProjectName.Helpers do
     end
   end
 
-  # Deep-convert a native Elixir term (maps/lists/scalars, incl. function
-  # values) into struct nodes. Used by generated config and option specs.
+  # Deep-convert a native Elixir term (maps/keyword lists/lists/scalars, incl.
+  # function values) into struct nodes. Used by generated config and option specs.
   def deep(v) do
     cond do
-      is_map(v) and not is_struct(v) ->
+      (is_map(v) and not is_struct(v)) or ProjectName.Plain.keyword?(v) ->
         S.jm(Enum.flat_map(v, fn {k, val} -> [to_string(k), deep(val)] end))
 
       is_list(v) ->

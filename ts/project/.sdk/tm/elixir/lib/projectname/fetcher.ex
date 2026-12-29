@@ -3,7 +3,7 @@
 defmodule ProjectName.Fetcher do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, ResultBody, Transfer, Utility}
+  alias ProjectName.{Context, Media, Plain, ResultBody, Transfer, Utility}
   alias ProjectName.Option, as: O
 
   @default_user_agent "PROJECTUSERAGENT"
@@ -527,7 +527,7 @@ defmodule ProjectName.Fetcher do
     # leaves an empty one out where the body is empty too.
     ctype =
       case Enum.find(H.entries(headers_node), content_type?) do
-        {_k, v} -> to_string(v)
+        {k, v} -> Plain.header_text(k, v)
         nil -> if body == "", do: "", else: "application/json"
       end
 
@@ -537,9 +537,9 @@ defmodule ProjectName.Fetcher do
         else: H.entries(headers_node)
 
     hlist0 =
-      Enum.map(pairs, fn {k, v} ->
-        {String.to_charlist(to_string(k)), String.to_charlist(to_string(v))}
-      end)
+      for {k, v} <- pairs, v != nil do
+        {String.to_charlist(to_string(k)), String.to_charlist(Plain.header_text(k, v))}
+      end
 
     hlist =
       if has_ua, do: hlist0, else: [{~c"User-Agent", String.to_charlist(@default_user_agent)} | hlist0]

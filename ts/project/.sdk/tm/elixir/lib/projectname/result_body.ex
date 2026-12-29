@@ -68,14 +68,14 @@ defmodule ProjectName.ResultBody do
   # JSON. A stream is read once, so its text comes first.
   defp read_events(ctx, response, result) do
     streamed = S.getprop(response, "stream") != nil
-    given = if streamed, do: nil, else: json_or_nil(S.getprop(response, "json_func"))
+    {given, failed} = if streamed, do: {nil, nil}, else: events_json(ctx, response)
 
     if given != nil do
       body = S.getprop(response, "body")
       S.setprop(result, "body", given)
       if is_binary(body), do: S.setprop(result, "text", body)
     else
-      case read_text(ctx, response) do
+      case if(failed == nil, do: read_text(ctx, response), else: {:error, failed}) do
         {:ok, text} ->
           # The reader takes a word for the literal it starts like: only a map
           # or a list is JSON here.
@@ -94,10 +94,16 @@ defmodule ProjectName.ResultBody do
     end
   end
 
-  defp json_or_nil(jf) do
-    if is_function(jf, 0), do: jf.()
+  # What the transport's json gives, nil where its text is no JSON, and any other
+  # failure of it.
+  defp events_json(ctx, response) do
+    jf = S.getprop(response, "json_func")
+    {if(is_function(jf, 0), do: jf.()), nil}
   rescue
-    _ -> nil
+    err ->
+      if json_failure?(err),
+        do: {nil, nil},
+        else: {nil, read_error(ctx, S.getprop(response, "status"), S.getprop(response, "headers"), err)}
   end
 
   # Whether the record is an event stream's text, which no response transform

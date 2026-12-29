@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeUrl do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Param, Utility}
+  alias ProjectName.{Context, Param, Plain, Utility}
 
   @spec make_url_impl(Utility.vmap()) :: {binary() | nil, Utility.sdk_error() | nil}
   def make_url_impl(ctx) do
@@ -65,28 +65,24 @@ defmodule ProjectName.MakeUrl do
         # Sent with the request, never recorded as the entity's match.
         authquery = for {_, name} <- H.entries(S.getprop(spec, "authquery")), do: name
 
+        # A list or a map goes out in the simple style, and an empty one fills nothing.
+        given =
+          for {key, val} <- H.entries(S.getprop(spec, "params")), is_binary(key),
+              texts = Enum.map(Plain.simple_items(val), &S.stringify/1), texts != [],
+              do: {key, val, texts}
+
         # A whole . or .. is a dot segment, which moves the request to another route.
         dot =
-          Enum.find_value(H.entries(S.getprop(spec, "params")), fn {key, val} ->
-            vstr = cond do
-              val == nil -> nil
-              is_binary(val) -> val
-              true -> S.stringify(val)
-            end
-
-            if is_binary(key) and vstr in [".", ".."], do: {key, vstr}
+          Enum.find_value(given, fn {key, _val, texts} ->
+            text = Enum.join(texts, ",")
+            if text in [".", ".."], do: {key, text}
           end)
 
         {url1, tail} =
-          Enum.reduce(H.entries(S.getprop(spec, "params")), {url0, tail0}, fn {key, val}, {acc, rest} ->
-            if val != nil and is_binary(key) do
-              vstr = if is_binary(val), do: val, else: S.stringify(val)
-              S.setprop(resmatch, key, val)
-              fill = &String.replace(&1, "{" <> key <> "}", S.escurl(vstr))
-              {fill.(acc), fill.(rest)}
-            else
-              {acc, rest}
-            end
+          Enum.reduce(given, {url0, tail0}, fn {key, val, texts}, {acc, rest} ->
+            S.setprop(resmatch, key, val)
+            fill = &String.replace(&1, "{" <> key <> "}", Enum.map_join(texts, ",", fn text -> S.escurl(text) end))
+            {fill.(acc), fill.(rest)}
           end)
 
         # A placeholder left in the route would send the request to the wrong

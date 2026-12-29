@@ -2,6 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar, activationNote } from '@voxgig/sdkgen'
 import {
   ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -74,8 +75,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 sdk = ${Name}.new(options)
 \`\`\`
 
-Create a new SDK client. \`options\` is a struct value node — build one from a
-native map with \`${Name}.Helpers.deep/1\`.
+Create a new SDK client. \`options\` is a map, a keyword list or a struct value
+node.
 
 ${optionKeys}`)
 
@@ -144,6 +145,22 @@ on error.
 
 
     ReadmeRefEvents({ target, data: '`data_get/1`', direct: '`direct/2`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['an atom other than `nil`, `true` and `false`', 'its text'],
+        ['a `Date`, a `Time`, a `NaiveDateTime`, a `DateTime` or a `Duration`', 'its ISO 8601 text'],
+        ['another struct with a text form of its own, such as a `URI`', 'its text'],
+        ['a tuple, a `MapSet` or a range', 'a list'],
+        ['a map or a keyword list', 'an object, with each key as text'],
+      ],
+      formless: 'a function or a pid',
+      direct: '`direct/2`',
+      names: 'a map, a keyword list or a list of pairs',
+      body: '`fetchargs` itself can be a keyword list. A list of binaries as its `body` is\n' +
+        'iodata, so the text they form goes out.',
+    })
 
 
     // Entity reference sections

@@ -30,7 +30,7 @@ defmodule ProjectName.PipelineTest do
 
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Utility, Context, Spec, Result, Response, Omni}
+  alias ProjectName.{Utility, Context, Plain, Spec, Result, Response, Omni}
   alias ProjectName.Option, as: O
 
   defp client, do: ProjectName.test()
@@ -1936,6 +1936,20 @@ defmodule ProjectName.PipelineTest do
     assert record_text(Utility.clean(ctx, S.getprop(result, "body"))) == {1, "data: [redacted]\n\n"}
   end
 
+  test "event stream: only a JSON failure of a transport falls back to its text" do
+    for {failure, want} <- [
+          {%ProjectName.PipelineJSONError{}, ""},
+          {%File.Error{reason: :epipe, action: "read", path: "the connection"}, "response_body_read"},
+          {ProjectName.Error.new("boom", "boom"), "boom"}
+        ] do
+      answer = S.setprop(event_answer(""), "json", fn -> raise failure end)
+      {_ctx, result} = event_call("load", answer)
+      err = S.getprop(result, "err")
+      seen = if err != nil, do: err.code, else: S.getprop(S.getprop(result, "resdata"), "$body")
+      assert {failure.__struct__, seen} == {failure.__struct__, want}
+    end
+  end
+
   test "event stream: direct answers its text as the data" do
     answered = fn answer ->
       ProjectName.direct(
@@ -2025,5 +2039,247 @@ defmodule ProjectName.PipelineTest do
 
     assert "its own error #{own}, a failed status #{failed}, read by its json #{read}" ==
              "its own error 1, a failed status 1, read by its json 0"
+  end
+
+  # === what a call passes ===
+
+  @day ~U[2026-01-02 03:04:05Z]
+
+  defp json_of(value), do: S.jsonify(value, S.jm(["indent", 0]))
+
+  # The body a request goes out with, or its error's code and message.
+  defp sent_body(body) do
+    ctx = make_ctx(plain("http://h"))
+    headers = S.jm(["content-type", "application/json"])
+
+    S.setprop(ctx, "spec", Spec.new(S.jm([
+      "base", "http://h", "path", "a", "method", "POST", "headers", headers, "body", body, "step", "s"
+    ])))
+
+    case Utility.make_fetch_def(ctx) do
+      {nil, err} -> err.code <> " " <> err.msg
+      {fetchdef, nil} -> S.getprop(fetchdef, "body")
+    end
+  end
+
+  # What a direct call sends, its method, its URL and one header, or its
+  # error's code.
+  defp asked(args, options \\ []) do
+    parent = self()
+
+    fetch = fn url, fetchdef ->
+      send(parent, {:asked, {S.getprop(fetchdef, "method"), url, S.getprop(S.getprop(fetchdef, "headers"), "x-a")}})
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> S.jm([]) end]), nil}
+    end
+
+    res = ProjectName.direct(plain("http://h", ["system", S.jm(["fetch", fetch])] ++ options), args)
+    err = S.getprop(res, "err")
+
+    if err != nil do
+      err.code
+    else
+      assert_received {:asked, sent}
+      sent
+    end
+  end
+
+  test "values: one is read as the one JSON has for it" do
+    for {value, want} <- [
+          {@day, ~s("2026-01-02T03:04:05Z")},
+          {~D[2026-01-02], ~s("2026-01-02")},
+          {~N[2026-01-02 03:00:00], ~s("2026-01-02T03:00:00")},
+          {~T[03:04:05], ~s("03:04:05")},
+          {:open, ~s("open")},
+          {URI.parse("http://a/b"), ~s("http://a/b")},
+          {Version.parse!("1.2.3"), ~s("1.2.3")},
+          {{1, :a}, ~s([1,"a"])},
+          {MapSet.new([:x]), ~s(["x"])},
+          {1..2, "[1,2]"},
+          {[1, [:a, nil]], ~s([1,["a",null]])},
+          {["a", "b"], ~s(["a","b"])},
+          {[a: 1, b: [c: @day]], ~s({"a":1,"b":{"c":"2026-01-02T03:04:05Z"}})},
+          {[a: 1, b: 2, a: 3], ~s({"a":[1,3],"b":2})},
+          {%{a: %{"b" => true}}, ~s({"a":{"b":true}})},
+          {%{1 => nil}, ~s({"1":null})}
+        ] do
+      assert {value, json_of(Plain.plain(value))} == {value, want}
+      within = Plain.plain(S.jm(["deep", S.jt([value, nil])]))
+      assert {value, json_of(within)} == {value, ~s({"deep":[) <> want <> ",null]}"}
+    end
+  end
+
+  test "values: one that needs no change stays the same node, and bytes and a stream as they are" do
+    bytes = <<255, 1>>
+    stream = Stream.map([1], & &1)
+    given = S.jm(["a", 1, "b", S.jt([S.jm(["c", 2.5])]), "bytes", bytes, "stream", stream, "none", nil])
+    S.setprop(given, "self", given)
+    assert Plain.plain(given) == given
+
+    changed = Plain.plain(S.jm(["bytes", bytes, "stream", stream, "at", @day]))
+
+    assert {S.getprop(changed, "bytes"), S.getprop(changed, "stream"), S.getprop(changed, "at")} ==
+             {bytes, stream, "2026-01-02T03:04:05Z"}
+  end
+
+  test "values: an operation reads its match, its data and its control so" do
+    ctx =
+      Context.new(
+        S.jm([
+          "opname", "update",
+          "reqdata", %{due: @day, tags: MapSet.new([:a])},
+          "reqmatch", [id: :e1],
+          "ctrl", [throw: false, headers: %{"x-a": 1}]
+        ]),
+        ProjectName.get_root_ctx(plain("http://h"))
+      )
+
+    ctrl = S.getprop(ctx, "ctrl")
+    assert json_of(S.getprop(ctx, "reqdata")) == ~s({"due":"2026-01-02T03:04:05Z","tags":["a"]})
+    assert json_of(S.getprop(ctx, "reqmatch")) == ~s({"id":"e1"})
+    assert {S.getprop(ctrl, "throw_err"), json_of(S.getprop(ctrl, "headers"))} == {false, ~s({"x-a":1})}
+  end
+
+  test "values: an entity holds what it is given under text names" do
+    ent =
+      Enum.find_value(S.keysof(S.getprop(ProjectName.Config.shared_config(), "entity")), fn ename ->
+        Omni.entity(plain("http://h"), ename)
+      end)
+
+    if ent == nil do
+      IO.puts("SKIP an entity's names: this SDK has no entity")
+    else
+      mod = S.getprop(ent, "_module")
+      own = mod.new(S.getprop(ent, "_client"), parent_id: "p1")
+      assert json_of(mod.match_get(own)) == ~s({"parent_id":"p1"})
+      mod.match_set(own, id: "e1")
+      mod.data_set(own, %{name: "one"})
+      assert {json_of(mod.match_get(own)), json_of(mod.data_get(own))} == {~s({"id":"e1"}), ~s({"name":"one"})}
+      assert json_of(Plain.plain(%{owner: own})) == ~s({"owner":{"name":"one"}})
+    end
+  end
+
+  test "values: a client takes its options as a map or a keyword list" do
+    native = ProjectName.Transfer.plain(Omni.at_path(S.jm(["base", "http://own.test", "auth", Omni.auth_off()])))
+    keyed = Enum.map(native, fn {name, value} -> {String.to_atom(name), value} end)
+
+    for options <- [native, keyed], make <- [&ProjectName.new/1, &ProjectName.test(nil, &1)] do
+      assert O.option(ProjectName.get_root_ctx(make.(options)), O.entry("base")) == "http://own.test"
+    end
+  end
+
+  test "values: a body of them is written as JSON, and a text goes as it is" do
+    for {body, want} <- [
+          {%{at: @day, nums: [1, 0.5]}, ~s({"at":"2026-01-02T03:04:05Z","nums":[1,0.5]})},
+          {MapSet.new([5]), "[5]"},
+          {5, "5"},
+          {false, "false"},
+          {"a=1", "a=1"},
+          {["a", ["=", ?1]], "a=1"},
+          {:a, ~s("a")}
+        ] do
+      assert {body, sent_body(body)} == {body, want}
+    end
+  end
+
+  test "values: a body holding one JSON has no form for is refused, and the error names its place" do
+    again = S.jm(["n", 1])
+    S.setprop(again, "self", again)
+
+    for {body, want} <- [
+          {%{items: [%{v: self()}]}, ~s|the value of "items.0.v" has no JSON form (pid)|},
+          {%{file: <<255>>}, ~s|the value of "file" has no JSON form (a binary that is not UTF-8 text)|},
+          {[f: &is_nil/1], ~s|the value of "f" has no JSON form (function)|},
+          {again, ~s|the value of "self" has no JSON form (a circular reference)|},
+          {ProjectName.Binary.bytes("hi"), ~s|the value has no JSON form (ProjectName.BinarySource)|}
+        ] do
+      assert sent_body(body) == "request_body_encode request body: " <> want
+    end
+  end
+
+  test "values: a direct call takes its arguments in any form that holds names" do
+    want =
+      asked(S.jm([
+        "path", "x/{id}",
+        "method", "POST",
+        "headers", S.jm(["x-a", "one"]),
+        "query", S.jm(["q", S.jt([1, 2])]),
+        "params", S.jm(["id", 7])
+      ]))
+
+    {method, url, header} = want
+    assert {method, header, String.ends_with?(url, "x/7?q=1&q=2")} == {"POST", "one", true}, url
+
+    for {headers, query, params} <- [
+          {[{~c"x-a", ~c"one"}], [q: 1, q: 2], [{:id, 7}]},
+          {%{"x-a": "one"}, "q=1&q=2", %{id: 7}},
+          {[["x-a", :one]], "?q=1&q=2", %{"id" => "7"}}
+        ] do
+      args = %{path: "x/{id}", method: :post, query: query, params: params}
+      assert asked(Map.put(args, :headers, headers)) == want
+      assert asked(Map.to_list(Map.put(args, :ctrl, headers: headers))) == want
+    end
+  end
+
+  test "values: a query given as text follows the one in the path" do
+    {_method, url, _header} = asked(path: "x?z=0#end", query: "q=1")
+    assert String.ends_with?(url, "?z=0&q=1#end"), url
+  end
+
+  test "values: a list or a map in a path goes out in the simple style, and an empty one fills nothing" do
+    for {id, want} <- [
+          {["a", "b c"], "a,b%20c"},
+          {MapSet.new([1, 2]), "1,2"},
+          {[r: 1, g: true], "g,true,r,1"},
+          {"a,b", "a%2Cb"}
+        ] do
+      {_method, url, _header} = asked(path: "x/{id}", params: %{id: id})
+      assert String.ends_with?(url, "x/" <> want), url
+    end
+
+    assert asked(path: "x/{id}", params: %{id: []}) == "url_param_missing"
+    assert asked(path: "x/{id}", params: %{id: [".."]}) == "url_param_invalid"
+  end
+
+  test "values: a header goes out as text, whatever the call gives" do
+    for {value, want} <- [
+          {5, "5"},
+          {2.5, "2.5"},
+          {false, "false"},
+          {["a", 1], "a,1"},
+          {[a: 1], "a,1"},
+          {@day, "2026-01-02T03:04:05Z"},
+          {:on, "on"}
+        ] do
+      {_method, _url, header} = asked(path: "x", headers: %{"x-a" => value})
+      assert {value, header} == {value, want}
+    end
+
+    ctx = make_ctx(plain("http://h"))
+    S.setprop(S.getprop(ctx, "ctrl"), "headers", S.jm(["Cookie", S.jt(["a=1", "b=2"])]))
+    S.setprop(ctx, "reqmatch", S.jm(["tags", S.jt(["a", "b"])]))
+    arg = %{"name" => "tags", "orig" => "X-Tags", "kind" => "header"}
+    S.setprop(ctx, "point", H.deep(%{"args" => %{"header" => [arg]}}))
+    headers = Utility.prepare_headers(ctx)
+    assert {S.getprop(headers, "Cookie"), S.getprop(headers, "x-tags")} == {"a=1; b=2", "a,b"}
+  end
+
+  test "values: a direct call refuses an argument that holds no names" do
+    for given <- [[headers: "X-A: 1"], [query: 5], [params: ["id"]]] do
+      assert {given, asked([path: "x"] ++ given)} == {given, "request_args_invalid"}
+    end
+  end
+
+  test "values: the headers and params options take the same forms" do
+    if Enum.all?(["headers", "params"], &(O.entry(&1)["active"] == true)) do
+      want = asked([path: "x/{id}"], ["headers", S.jm(["x-a", "one"]), "params", S.jm(["id", 7])])
+      {_method, url, header} = want
+      assert {header, String.ends_with?(url, "x/7")} == {"one", true}, url
+
+      for {headers, params} <- [{%{"x-a": "one"}, %{id: 7}}, {[{"x-a", "one"}], [{"id", 7}]}] do
+        assert asked([path: "x/{id}"], ["headers", headers, "params", params]) == want
+      end
+    else
+      IO.puts("SKIP the forms of an option: this SDK settles one of the two")
+    end
   end
 end
