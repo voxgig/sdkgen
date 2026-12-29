@@ -48,7 +48,11 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
     }
     planBody(ctx, body, fetchdef)
   } else if (body != null) {
-    fetchdef["body"] = Media.requestBody(ctx.point, body)
+    fetchdef["body"] = try {
+      Media.requestBody(ctx.point, body)
+    } catch (err: IllegalArgumentException) {
+      throw ctx.makeError("request_body_encode", err.message ?: "")
+    }
   }
 
   return fetchdef

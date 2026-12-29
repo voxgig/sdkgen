@@ -129,16 +129,14 @@ public final class Media {
     return "json".equals(Struct.getprop(Struct.getprop(point, "body"), "kind"));
   }
 
-  // Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
-  // on a point that declares a JSON body.
+  // Bytes, a stream and a text go as given, but a text on a point that declares
+  // a JSON body is JSON, as every other value is.
   static Object requestBody(Object point, Object body) {
-    if (body instanceof byte[] || body instanceof InputStream) {
+    if (body instanceof byte[] || body instanceof InputStream
+        || (body instanceof String && !isJsonRequest(point))) {
       return body;
     }
-    if (Struct.isnode(body) || isJsonRequest(point)) {
-      return Struct.jsonify(body, Map.of("indent", 0));
-    }
-    return body;
+    return Plain.jsonBody(Plain.plain(body));
   }
 
   private static boolean hasHeader(Map<String, Object> headers, String name) {

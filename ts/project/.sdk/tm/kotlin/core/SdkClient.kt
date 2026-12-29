@@ -4,6 +4,7 @@ import java.util.function.Supplier
 
 import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.directArgs
 import KOTLINPACKAGE.utility.directCtrl
 import KOTLINPACKAGE.utility.directParams
 import KOTLINPACKAGE.utility.release
@@ -139,7 +140,12 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   fun prepare(fetchargsIn: MutableMap<String, Any?>?): MutableMap<String, Any?> {
     val utility = this.util
 
-    val fetchargs = fetchargsIn ?: linkedMapOf()
+    val fetchargs = try {
+      directArgs(fetchargsIn)
+    } catch (err: IllegalArgumentException) {
+      throw utility.makeContext(linkedMapOf("opname" to "prepare"), this.rootctx)
+        .makeError("request_args_invalid", err.message ?: "")
+    }
 
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "prepare"
@@ -283,26 +289,25 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   ): MutableMap<String, Any?> {
     val utility = this.util
 
-    val fetchargs = fetchargsIn ?: linkedMapOf()
-
-    val ctxmap = linkedMapOf<String, Any?>()
-    ctxmap["opname"] = "direct"
-    ctxmap["ctrl"] = directCtrl(fetchargs)
-    val ctx = utility.makeContext(ctxmap, this.rootctx)
-    ctx.out["direct"] = fetchargs
-
     val out = linkedMapOf<String, Any?>()
 
     // A raw request returns its failure rather than passing it through
     // makeError, so it is cleaned here.
     val fetchdef: MutableMap<String, Any?>
     try {
-      fetchdef = this.prepare(fetchargs)
+      fetchdef = this.prepare(fetchargsIn)
     } catch (err: RuntimeException) {
       out["ok"] = false
-      out["err"] = utility.clean(ctx, err)
+      out["err"] = utility.clean(this.rootctx, err)
       return out
     }
+
+    val fetchargs = directArgs(fetchargsIn)
+    val ctxmap = linkedMapOf<String, Any?>()
+    ctxmap["opname"] = "direct"
+    ctxmap["ctrl"] = directCtrl(fetchargs)
+    val ctx = utility.makeContext(ctxmap, this.rootctx)
+    ctx.out["direct"] = fetchargs
 
     val url = fetchdef["url"]
     val fetched: Any?

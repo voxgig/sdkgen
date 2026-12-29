@@ -448,11 +448,11 @@ private fun fetchOnce(
   if (headersRaw is MutableMap<*, *>) {
     for (h in (headersRaw as MutableMap<String, Any?>).entries) {
       val hv = h.value
-      if (hv is String && !"content-length".equals(h.key, ignoreCase = true)) {
+      if (hv != null && !"content-length".equals(h.key, ignoreCase = true)) {
         if ("user-agent".equals(h.key, ignoreCase = true)) {
           hasUA = true
         }
-        reqb.setHeader(h.key, hv)
+        reqb.setHeader(h.key, headerText(h.key, hv))
       }
     }
   }

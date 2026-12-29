@@ -8,12 +8,24 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.UncheckedIOException
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
+import java.math.BigInteger
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.http.HttpHeaders
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Year
+import java.time.ZoneId
 import java.util.Base64
+import java.util.Date
+import java.util.Optional
+import java.util.OptionalInt
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,6 +35,7 @@ import java.util.function.Supplier
 import java.util.zip.DeflaterOutputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.concurrent.thread
+import kotlin.time.Duration.Companion.seconds
 
 import com.sun.net.httpserver.HttpHandler
 import com.sun.net.httpserver.HttpServer
@@ -51,6 +64,7 @@ import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.plain
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
@@ -1416,6 +1430,22 @@ class PipelineTest {
   }
 
   @Test
+  fun eventStream_onlyAJsonFailureOfATransportFallsBackToTheText() {
+    for ((failure, code) in listOf(IllegalArgumentException("json: unexpected d") to "",
+      UncheckedIOException(IOException("reset")) to "response_body_read",
+      SdkError("caller_refused", "refused", null) to "caller_refused")) {
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+        fhMap("status", 200, "headers", fhMap("content-type", events), "body", stream,
+          "json", Supplier<Any?> { throw failure })
+      }
+      val result = answered("create", fhMap("system", fhMap("fetch", fetch)),
+        reply(500, "text/html", "")).result!!
+      assertEquals(code, fhErrCode(result.err))
+      assertEquals(if ("" == code) fhMap("\$body", stream) else null, result.resdata)
+    }
+  }
+
+  @Test
   fun eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
     val kept = { opname: String, status: Int, type: String, code: String ->
       val result = answered(opname, fhMap(), reply(status, type, stream)).result!!
@@ -1622,6 +1652,169 @@ class PipelineTest {
       }
       assertEquals(if (cancel) "request_aborted" else "response_body_read", fhErrCode(err))
       assertEquals(if (cancel) null else cut, err.cause)
+    }
+  }
+
+  // --- what a call passes ---------------------------------------------------
+
+  private enum class Level {
+    LOW, HIGH { override fun toString() = "high" }
+  }
+
+  private data class Home(val street: String)
+
+  private val day = Instant.parse("2026-01-02T03:04:05Z")
+
+  @Test
+  fun passed_aValueIsReadAsTheOneJsonHasForIt() {
+    val id = UUID.randomUUID()
+    val cases = listOf(day to "2026-01-02T03:04:05Z", Date.from(day) to "2026-01-02T03:04:05Z",
+      LocalDate.of(2026, 1, 2) to "2026-01-02", LocalDateTime.of(2026, 1, 2, 3, 0) to "2026-01-02T03:00:00",
+      day.atZone(ZoneId.of("Asia/Tokyo")) to "2026-01-02T12:04:05+09:00", Year.of(2026) to 2026,
+      90.seconds to "PT1M30S", id to id.toString(), Level.LOW to "LOW", Level.HIGH to "high", 'c' to "c",
+      StringBuilder("text") to "text", intArrayOf(1, 2) to listOf(1, 2), arrayOf("a") to listOf("a"),
+      setOf(day) to listOf("2026-01-02T03:04:05Z"), sequenceOf(1, 2) to listOf(1, 2), ("a" to 1) to listOf("a", 1),
+      Triple("a", 1, null) to listOf("a", 1, null), 5u to 5L, ULong.MAX_VALUE to BigInteger("18446744073709551615"),
+      Optional.of(Level.HIGH) to "high", Optional.empty<Any>() to null,
+      mapOf(Level.HIGH to OptionalInt.of(1)) to fhMap("high", 1))
+    for ((value, wanted) in cases) {
+      assertEquals(wanted, plain(value), value.toString())
+      assertEquals(fhMap("deep", listOf(wanted, null)), plain(fhMap("deep", listOf(value, null))),
+        "within a list in a map")
+    }
+  }
+
+  @Test
+  fun passed_aValueThatNeedsNoChangeBytesAndAStreamStayTheSameObject() {
+    val bytes = byteArrayOf(1)
+    val given = fhMap("a", 1, "b", listOf(fhMap("c", 2.5)), "bytes", bytes, "stream", bytes.inputStream(), "none", null)
+    given["self"] = given
+    assertSame(given, plain(given))
+    val changed = plain(fhMap("bytes", bytes, "at", day)) as Map<String, Any?>
+    assertSame(bytes, changed["bytes"])
+    assertEquals("2026-01-02T03:04:05Z", changed["at"])
+  }
+
+  @Test
+  fun passed_anOperationReadsItsMatchAndItsDataSo() {
+    val client = plClient(null)
+    val ctx = client.getUtility().makeContext(fhMap("opname", "update",
+      "reqdata", fhMap("due", day), "reqmatch", fhMap("id", Level.HIGH)), client.getRootCtx())
+    assertEquals(fhMap("due", "2026-01-02T03:04:05Z"), ctx.reqdata)
+    assertEquals(fhMap("id", "high"), ctx.reqmatch)
+  }
+
+  // The body a request goes out with, or the error's code and message.
+  private fun sentBody(body: Any?): Any? {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.spec = Spec(fhMap("base", "http://h", "path", "a", "method", "POST",
+      "headers", fhMap("content-type", "application/json"), "body", body))
+    return try {
+      utility.makeFetchDef(ctx)["body"]
+    } catch (err: SdkError) {
+      err.code + " " + err.message
+    }
+  }
+
+  @Test
+  fun passed_aBodyOfThemIsWrittenAsJsonAndATextGoesAsItIs() {
+    for ((body, wanted) in listOf(
+      fhMap("at", day, "nums", doubleArrayOf(1.0, 0.5)) to """{"at":"2026-01-02T03:04:05Z","nums":[1,0.5]}""",
+      setOf(5) to "[5]", 5 to "5", false to "false", "a=1" to "a=1")) {
+      assertEquals(wanted, sentBody(body))
+    }
+  }
+
+  @Test
+  fun passed_aBodyWithAValueJsonHasNoFormForIsRefusedAndTheErrorNamesThePlace() {
+    val loop = fhMap("n", 1)
+    loop["self"] = loop
+    for ((body, wanted) in listOf(
+      fhMap("items", listOf(fhMap("v", Home("s")))) to "the value of \"items.0.v\" has no JSON form (" + Home::class.java.typeName + ")",
+      fhMap("file", byteArrayOf(1)) to "the value of \"file\" has no JSON form (byte[])",
+      loop to "the value of \"self\" has no JSON form (a circular reference)",
+      Any() to "the value has no JSON form (java.lang.Object)")) {
+      val said = sentBody(body).toString()
+      assertTrue(said.startsWith("request_body_encode ") && said.contains("request body: $wanted"), said)
+    }
+  }
+
+  // What a direct call sends, its method, URL and one header, or the error's code.
+  private fun asked(args: MutableMap<String, Any?>, sdkopts: Map<String, Any?> = fhMap()): Any? {
+    val out = mutableListOf<Any?>()
+    val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { url, fetchdef ->
+      out.addAll(listOf(fetchdef["method"], url, Struct.getprop(fetchdef["headers"], "x-a", null)))
+      fhResponse(200, fhMap(), null)
+    }
+    val res = live(fhMap("system", fhMap("fetch", fetch),
+      "feature", fhMap("cache", fhMap("active", false))) + sdkopts).direct(args)
+    return if (res["err"] == null) out else fhErrCode(res["err"] as RuntimeException)
+  }
+
+  @Test
+  fun passed_aDirectCallTakesItsArgumentsInAnyFormThatHoldsNames() {
+    val wanted = asked(fhMap("path", "x/{id}", "method", "POST", "headers", fhMap("x-a", "one"),
+      "query", fhMap("q", listOf(1, 2)), "params", fhMap("id", 7))) as List<Any?>
+    assertTrue(wanted[1].toString().endsWith("x/7?q=1&q=2") && "one" == wanted[2], wanted.toString())
+    for ((headers, query, params) in listOf(
+      Triple(HttpHeaders.of(mapOf("x-a" to listOf("one"))) { _, _ -> true }, listOf("q" to 1, "q" to 2), listOf("id" to 7)),
+      Triple(arrayOf("x-a" to "one"), "q=1&q=2", mapOf("id" to 7L)),
+      Triple(java.util.Map.of("x-a", "one"), "?q=1&q=2", fhMap("id", "7")))) {
+      val args = fhMap("path", "x/{id}", "method", "POST", "query", query, "params", params)
+      assertEquals(wanted, asked((args + ("headers" to headers)).toMutableMap()))
+      assertEquals(wanted, asked((args + ("ctrl" to fhMap("headers", headers))).toMutableMap()))
+    }
+  }
+
+  @Test
+  fun passed_aQueryGivenAsTextFollowsTheOneInThePath() {
+    val url = (asked(fhMap("path", "x?z=0#end", "query", "q=1")) as List<Any?>)[1].toString()
+    assertEquals("?z=0&q=1#end", "?" + url.substringAfter("?"))
+  }
+
+  @Test
+  fun passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+    for ((id, wanted) in listOf(listOf("a", "b c") to "a,b%20c", intArrayOf(1, 2) to "1,2",
+      fhMap("r", 1, "g", true) to "g,true,r,1", "a,b" to "a%2Cb")) {
+      val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", id))).toString()
+      assertTrue(sent.contains("x/$wanted"), sent)
+    }
+    assertEquals("url_param_missing", asked(fhMap("path", "x/{id}", "params", fhMap("id", listOf<Any?>()))))
+  }
+
+  @Test
+  fun passed_aHeaderGoesOutAsTextWhateverTheCallGives() {
+    for ((value, wanted) in listOf(5 to "5", 2.5 to "2.5", false to "false", listOf("a", 1) to "a,1",
+      fhMap("a", 1) to "a,1", day to "2026-01-02T03:04:05Z")) {
+      assertEquals(wanted, (asked(fhMap("path", "x", "headers", fhMap("x-a", value))) as List<Any?>)[2])
+    }
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.ctrl.headers = fhMap("Cookie", listOf("a=1", "b=2"))
+    ctx.reqmatch = fhMap("tags", listOf("a", "b"))
+    ctx.point = fhMap("args", fhMap("header", listOf(fhMap("name", "tags", "orig", "X-Tags", "kind", "header"))))
+    val headers = client.getUtility().prepareHeaders(ctx)
+    assertEquals(listOf("a=1; b=2", "a,b"), listOf(headers["Cookie"], headers["x-tags"]))
+  }
+
+  @Test
+  fun passed_aDirectCallRefusesAnArgumentThatHoldsNoNames() {
+    for ((name, value) in listOf("headers" to "X-A: 1", "query" to 5, "params" to listOf("id"))) {
+      assertEquals("request_args_invalid", asked(fhMap("path", "x", name, value)), name)
+    }
+  }
+
+  @Test
+  fun passed_theHeadersAndParamsOptionsTakeTheSameForms() {
+    Assumptions.assumeTrue(listOf("headers", "params").all { Option.OPTION[it]!!.active },
+      "this SDK settles one of the options itself")
+    val wanted = asked(fhMap("path", "x/{id}"), fhMap("headers", fhMap("x-a", "one"), "params", fhMap("id", 7))) as List<Any?>
+    assertTrue(wanted[1].toString().endsWith("x/7") && "one" == wanted[2], wanted.toString())
+    for ((headers, params) in listOf(arrayOf("x-a" to "one") to mapOf("id" to 7),
+      HttpHeaders.of(mapOf("x-a" to listOf("one"))) { _, _ -> true } to listOf("id" to 7))) {
+      assertEquals(wanted, asked(fhMap("path", "x/{id}"), fhMap("headers", headers, "params", params)))
     }
   }
 }

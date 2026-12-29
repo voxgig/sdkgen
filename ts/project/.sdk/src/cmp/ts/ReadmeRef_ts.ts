@@ -218,9 +218,10 @@ as \`callopts.signal\`, and ends when it aborts.
         ['a `bigint`', 'a number'],
         ['an object with a `toJSON` method', 'what the method returns'],
       ],
+      map: 'an object',
       formless: 'an object that holds itself',
       direct: '`direct()`',
-      names: 'an object, a `Map`,\na `Headers`, a `URLSearchParams` or a list of pairs',
+      names: 'an object, a `Map`, a `Headers`, a `URLSearchParams` or a list of pairs',
       body: 'A\n`FormData` or a `URLSearchParams` as its body goes out as a form, not as JSON.',
     })
 

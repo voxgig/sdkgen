@@ -1,9 +1,11 @@
 package JAVAPACKAGE.utility;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Result;
@@ -69,15 +71,16 @@ public final class MakeUrl {
     for (List<Object> item : Struct.items(params)) {
       String key = item.get(0) instanceof String ? (String) item.get(0) : "";
       Object val = item.get(1);
-      if (val != null) {
+      List<Object> sent = simpleItems(val);
+      if (!sent.isEmpty()) {
         // A whole . or .. is a dot segment, which moves the request to another route.
-        String text = Struct.stringify(val);
+        String text = sent.stream().map(MakeUrl::escText).collect(Collectors.joining(","));
         if (".".equals(text) || "..".equals(text)) {
           throw ctx.makeError("url_param_invalid",
               "URL path parameter " + key + " cannot be \"" + text + "\".");
         }
         String placeholder = "\\{" + Struct.escre(key) + "\\}";
-        String fill = java.util.regex.Matcher.quoteReplacement(Struct.escurl(text));
+        String fill = java.util.regex.Matcher.quoteReplacement(text);
         url = url.replaceAll(placeholder, fill);
         tail = tail.replaceAll(placeholder, fill);
         resmatch.put(key, val);
@@ -132,7 +135,20 @@ public final class MakeUrl {
   private static final Map<String, String> QUERY_DELIMITER =
       Map.of("spaceDelimited", "%20", "pipeDelimited", "%7C", "tabDelimited", "%09");
 
-  private static String escQuery(Object val) {
+  // The simple style of a path or a header: a list's items, or a map's names and values in turn.
+  static List<Object> simpleItems(Object val) {
+    List<Object> items = new ArrayList<>();
+    if (val instanceof Map<?, ?>) {
+      Struct.items(val).forEach(items::addAll);
+    }
+    else {
+      items.addAll(val instanceof List<?> list ? list : Arrays.asList(val));
+    }
+    items.removeIf((item) -> item == null);
+    return items;
+  }
+
+  private static String escText(Object val) {
     return Struct.escurl(Struct.stringify(val));
   }
 
@@ -144,7 +160,7 @@ public final class MakeUrl {
     boolean isMap = Struct.ismap(val);
     List<String> pairs = new ArrayList<>();
     if (!isList && !isMap) {
-      pairs.add(escQuery(key) + "=" + escQuery(val));
+      pairs.add(escText(key) + "=" + escText(val));
       return pairs;
     }
     Object arg = null;
@@ -167,18 +183,18 @@ public final class MakeUrl {
       String k = item.get(0) instanceof String ? (String) item.get(0) : "";
       Object v = item.get(1);
       if (isMap && "deepObject".equals(styleName)) {
-        pairs.add(escQuery(key + "[" + k + "]") + "=" + escQuery(v));
+        pairs.add(escText(key + "[" + k + "]") + "=" + escText(v));
       } else if (explode) {
-        pairs.add(escQuery(isList ? key : k) + "=" + escQuery(v));
+        pairs.add(escText(isList ? key : k) + "=" + escText(v));
       } else if (isList) {
-        parts.add(escQuery(v));
+        parts.add(escText(v));
       } else {
-        parts.add(escQuery(k));
-        parts.add(escQuery(v));
+        parts.add(escText(k));
+        parts.add(escText(v));
       }
     }
     if (!parts.isEmpty()) {
-      pairs.add(escQuery(key) + "=" + String.join(QUERY_DELIMITER.getOrDefault(styleName, ","), parts));
+      pairs.add(escText(key) + "=" + String.join(QUERY_DELIMITER.getOrDefault(styleName, ","), parts));
     }
     return pairs;
   }

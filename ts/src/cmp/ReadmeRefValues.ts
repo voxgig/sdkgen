@@ -13,10 +13,10 @@ import { hasDirect } from './ReadmeAgentSetup'
 
 // What goes out for a value of a type the language has beyond JSON's own.
 // `forms` pairs such a type with its JSON form, `formless` names one that has
-// none, `direct` the raw call and `names` what it takes its headers from, all
-// in the target's words.
+// none, `map` what the language calls one, `direct` the raw call and `names`
+// what it takes its headers from, all in the target's words.
 const ReadmeRefValues = cmp(function ReadmeRefValues(props: any) {
-  const { ctx$, target, forms, formless, direct, names, body } = props
+  const { ctx$, target, forms, map = 'a map', formless, direct, names, body } = props
   const { model } = ctx$
 
   const entity = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
@@ -36,11 +36,15 @@ argument, as a field or inside one, and sends each in its JSON form:
 | --- | --- |
 ${forms.map(([type, form]: [string, string]) => `| ${type} | ${form} |`).join('\n')}
 
-A body that holds a value without a JSON form, for example ${formless}, is not
-sent. The call fails with the code \`request_body_encode\`, and the error names
-the place of the value.
+In a path or a header, a list goes out as its items with commas between them,
+and ${map} as its names and values in turn.
+
+A body that holds a value without a JSON form is not sent, for example
+${formless}. The call fails with the code
+\`request_body_encode\`, and the error names the place of the value.
 ${raw ? `
-${direct} takes its headers, its query and its path parameters from ${names}.
+${direct} takes its headers, its query and its path parameters from
+${names}.
 It takes the query as text too. One of these three in another type fails the
 call with the code \`request_args_invalid\`.${null == body ? '' : ' ' + body}
 ` : ''}

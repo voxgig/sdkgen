@@ -29,14 +29,12 @@ public final class PrepareHeaders {
     }
 
     // A call's own headers replace the client's of the same name, whatever its case.
-    Map<String, Object> call = ctx.ctrl == null ? null : ctx.ctrl.headers;
-    if (call != null) {
-      Clean.addSensitiveOptions(Clean.cleanConfig(ctx), Map.of("headers", call));
-      for (Map.Entry<String, Object> e : call.entrySet()) {
-        dropHeaders(own, List.of(String.valueOf(e.getKey())));
-        if (e.getValue() != null) {
-          own.put(e.getKey(), e.getValue());
-        }
+    Map<String, Object> call = ownHeaders(ctx);
+    Clean.addSensitiveOptions(Clean.cleanConfig(ctx), Map.of("headers", call));
+    for (Map.Entry<String, Object> e : call.entrySet()) {
+      dropHeaders(own, List.of(String.valueOf(e.getKey())));
+      if (e.getValue() != null) {
+        own.put(e.getKey(), e.getValue());
       }
     }
 
@@ -45,7 +43,7 @@ public final class PrepareHeaders {
     // A header argument replaces a default of the same name, whatever its case.
     for (Param.CallArg arg : carriedArgs(ctx, "header")) {
       dropHeaders(out, List.of(arg.wire()));
-      out.put(arg.wire().toLowerCase(Locale.ROOT), Struct.stringify(arg.val()));
+      out.put(arg.wire().toLowerCase(Locale.ROOT), Plain.headerText(arg.wire(), arg.val()));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
@@ -78,7 +76,7 @@ public final class PrepareHeaders {
 
   // An argument that the entity's match holds gives way to the call's own headers.
   private static List<Param.CallArg> carriedArgs(Context ctx, String kind) {
-    Map<String, Object> headers = copied(ctx.ctrl == null ? null : ctx.ctrl.headers);
+    Map<String, Object> headers = ownHeaders(ctx);
     List<String> own = new ArrayList<>();
     headers.keySet().forEach((name) -> own.add(placed("header", name)));
     sentCookies(headers, List.of()).forEach((cookie) -> own.add(placed("cookie", parted(cookie)[0])));
@@ -148,12 +146,16 @@ public final class PrepareHeaders {
     Map<String, Object> ctrl = copied(Struct.getprop(fetchargs, "ctrl"));
     Map<String, Object> own = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"));
     if (own != null) {
-      Map<String, Object> headers = copied(ctrl.get("headers"));
+      Map<String, Object> headers = copied(Plain.headerMap(ctrl.get("headers")));
       dropHeaders(headers, own.keySet());
       headers.putAll(own);
       ctrl.put("headers", headers);
     }
     return ctrl;
+  }
+
+  private static Map<String, Object> ownHeaders(Context ctx) {
+    return copied(ctx.ctrl == null ? null : Plain.headerMap(ctx.ctrl.headers));
   }
 
   private static Map<String, Object> copied(Object val) {
@@ -215,7 +217,7 @@ public final class PrepareHeaders {
   public static List<String> ownNames(Context ctx) {
     Object direct = ctx.out == null ? null : ctx.out.get("direct");
     Object path = Struct.getprop(direct, "path", Struct.getprop(ctx.point, "orig", null));
-    List<String> own = namesIn(copied(ctx.ctrl == null ? null : ctx.ctrl.headers),
+    List<String> own = namesIn(ownHeaders(ctx),
         copied(Struct.getprop(direct, "query", null)), path);
     for (String where : List.of("header", "cookie")) {
       for (Param.CallArg arg : carriedArgs(ctx, where)) {

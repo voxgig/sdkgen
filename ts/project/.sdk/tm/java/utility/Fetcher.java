@@ -510,11 +510,11 @@ public final class Fetcher {
     Object headersRaw = fetchdef.get("headers");
     if (headersRaw instanceof Map) {
       for (Map.Entry<String, Object> h : ((Map<String, Object>) headersRaw).entrySet()) {
-        if (h.getValue() instanceof String && !"content-length".equalsIgnoreCase(h.getKey())) {
+        if (h.getValue() != null && !"content-length".equalsIgnoreCase(h.getKey())) {
           if ("user-agent".equalsIgnoreCase(h.getKey())) {
             hasUA = true;
           }
-          reqb.setHeader(h.getKey(), (String) h.getValue());
+          reqb.setHeader(h.getKey(), Plain.headerText(h.getKey(), h.getValue()));
         }
       }
     }

@@ -199,6 +199,10 @@ object ResultBody {
     result.body = if (response.stream != null) null else try {
       response.jsonFunc?.get()
     } catch (e: RuntimeException) {
+      if (!Response.isJsonFailure(e)) {
+        result.err = Response.readError(ctx, response.status, response.headers, e)
+        return
+      }
       null
     }
     if (result.body != null) {

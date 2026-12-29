@@ -9,6 +9,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.OffsetTime;
+import java.time.Year;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -22,14 +23,12 @@ import java.util.Currency;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import JAVAPACKAGE.core.BinarySource;
@@ -103,6 +102,9 @@ public final class Plain {
   }
 
   private static Object given(Object val, Above within) {
+    if (val instanceof Year year) {
+      return year.getValue();
+    }
     if (val instanceof Optional<?> one) {
       return plainIn(one.orElse(null), within);
     }
@@ -188,8 +190,8 @@ public final class Plain {
     if (val instanceof Date time) {
       return instantText(time);
     }
-    return val instanceof TemporalAccessor || val instanceof TemporalAmount || val instanceof ZoneId
-        ? val.toString() : null;
+    boolean text = val instanceof TemporalAccessor || val instanceof TemporalAmount || val instanceof ZoneId;
+    return text && !(val instanceof Year) ? val.toString() : null;
   }
 
   // java.sql's Date and Time have no instant, and an ISO text of their own.
@@ -219,13 +221,17 @@ public final class Plain {
 
   /** Names with their values, from any map or a list of pairs. Null for anything else. */
   public static Map<String, Object> nameMap(Object val) {
-    Object held = val instanceof HttpHeaders headers ? headers.map() : val;
-    if (!(held instanceof Collection || held instanceof Object[])) {
-      return plain(held) instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
+    if (val instanceof HttpHeaders headers) {
+      Map<String, Object> out = new LinkedHashMap<>();
+      headers.map().forEach((name, vals) -> out.put(name, String.join(", ", vals)));
+      return out;
+    }
+    if (!(val instanceof Collection || val instanceof Object[])) {
+      return plain(val) instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
     }
 
     Map<String, List<Object>> found = new LinkedHashMap<>();
-    for (Object pair : held instanceof Object[] items ? Arrays.asList(items) : (Collection<?>) held) {
+    for (Object pair : val instanceof Object[] items ? Arrays.asList(items) : (Collection<?>) val) {
       Object two = pair instanceof Map.Entry<?, ?> e ? Arrays.asList(e.getKey(), e.getValue()) : plain(pair);
       if (!(two instanceof List<?> parts) || 2 != parts.size()) {
         return null;
@@ -252,22 +258,8 @@ public final class Plain {
   }
 
   public static String headerText(String name, Object val) {
-    return simple(val, Struct::stringify, "cookie".equalsIgnoreCase(name) ? "; " : ",");
-  }
-
-  // A value in the simple style of a path or a header: a list's items, or a
-  // map's names and values in turn. Empty where it holds nothing to send.
-  static String simple(Object val, Function<Object, String> text, String delimiter) {
-    List<Object> items = new ArrayList<>();
-    if (val instanceof Map<?, ?> map) {
-      for (String name : Struct.keysof(map)) {
-        items.addAll(Arrays.asList(name, map.get(name)));
-      }
-    }
-    else {
-      items.addAll(val instanceof List<?> list ? list : Arrays.asList(val));
-    }
-    return items.stream().filter((item) -> item != null).map(text).collect(Collectors.joining(delimiter));
+    return MakeUrl.simpleItems(val).stream().map(Struct::stringify)
+        .collect(Collectors.joining("cookie".equalsIgnoreCase(name) ? "; " : ","));
   }
 
   /**

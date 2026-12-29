@@ -66,7 +66,12 @@ final class MakeFetchDef {
       planBody(ctx, plan, fetchdef);
     }
     else if (spec.body != null) {
-      fetchdef.put("body", Media.requestBody(ctx.point, spec.body));
+      try {
+        fetchdef.put("body", Media.requestBody(ctx.point, spec.body));
+      }
+      catch (IllegalArgumentException err) {
+        throw ctx.makeError("request_body_encode", err.getMessage());
+      }
     }
 
     return fetchdef;

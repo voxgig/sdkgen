@@ -54,7 +54,7 @@ public final class Param {
     Object val = Struct.getprop(ctx.reqmatch, key, null);
 
     if (val == null) {
-      val = Struct.getprop(ctx.match, key, null);
+      val = Plain.plain(Struct.getprop(ctx.match, key, null));
     }
 
     if (val == null && !"".equals(akey)) {
@@ -66,13 +66,13 @@ public final class Param {
     }
 
     if (val == null) {
-      val = Struct.getprop(ctx.data, key, null);
+      val = Plain.plain(Struct.getprop(ctx.data, key, null));
     }
 
     if (val == null && !"".equals(akey)) {
       val = Struct.getprop(ctx.reqdata, akey, null);
       if (val == null) {
-        val = Struct.getprop(ctx.data, akey, null);
+        val = Plain.plain(Struct.getprop(ctx.data, akey, null));
       }
     }
 
@@ -194,7 +194,7 @@ public final class Param {
       if (own == null) {
         own = Struct.getprop(ctx.reqdata, name, null);
       }
-      Object val = own == null ? heldArg(ctx, ctx.point, ad) : own;
+      Object val = own == null ? Plain.plain(heldArg(ctx, ctx.point, ad)) : own;
       out.add(new CallArg(name, orig == null ? name : orig, val, own == null && val != null));
     }
     return out;

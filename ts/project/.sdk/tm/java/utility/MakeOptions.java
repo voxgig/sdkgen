@@ -36,6 +36,9 @@ final class MakeOptions {
   private static final List<OptionEntry> TYPED = Option.ENTRIES.stream()
       .filter((entry) -> entry.active() && null != entry.dflt()).toList();
 
+  // The options that hold the caller's own names.
+  private static final List<String> NAMED = List.of("headers", "params", "server.variable");
+
   private static final Map<String, Object> CLEAN_DEFAULTS = Clean.cleanDefaults();
 
   private MakeOptions() {}
@@ -298,6 +301,12 @@ final class MakeOptions {
     Map<String, Object> given = options;
 
     Map<String, Object> opts = (Map<String, Object>) Struct.clone(options);
+    for (String id : NAMED) {
+      Map<String, Object> names = Plain.nameMap(read(opts, id));
+      if (names != null) {
+        place(opts, Option.path(id), names);
+      }
+    }
 
     Map<String, Object> config = ctx.config;
     if (config == null) {
@@ -510,7 +519,7 @@ final class MakeOptions {
       }
       Object own = found.get("variables") instanceof Map
           ? Struct.clone(found.get("variables")) : new LinkedHashMap<String, Object>();
-      variables = overlay(own, Struct.clone(read(given, "server.variable")));
+      variables = overlay(own, Struct.clone(Plain.nameMap(read(given, "server.variable"))));
       place(opts, Option.path("server.variable"), variables);
     }
 

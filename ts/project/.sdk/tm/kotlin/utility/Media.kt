@@ -91,12 +91,11 @@ object Media {
   fun isJsonRequest(point: Any?): Boolean =
     "json" == Struct.getprop(Struct.getprop(point, "body", null), "kind", null)
 
-  // Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
-  // on a point that declares a JSON body.
+  // Bytes, a stream and a text go as given, but a text on a point that declares
+  // a JSON body is JSON, as every other value is.
   fun requestBody(point: Any?, body: Any): Any = when {
-    body is ByteArray || body is InputStream -> body
-    Struct.isnode(body) || isJsonRequest(point) -> Struct.jsonify(body, mapOf("indent" to 0))
-    else -> body
+    body is ByteArray || body is InputStream || (body is String && !isJsonRequest(point)) -> body
+    else -> jsonBody(body)
   }
 
   private fun hasHeader(headers: Map<String, Any?>, name: String): Boolean =
