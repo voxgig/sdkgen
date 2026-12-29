@@ -30,7 +30,8 @@ const ReadmeRefActions = cmp(function ReadmeRefActions(props: any) {
 An action is an endpoint of this entity that a call uses only when it asks for
 it by name. Pass the name as \`$action\` to the action's operation, beside the
 arguments that the action requires.${shared ? `
-Where several endpoints share a name, the arguments of the call choose one.` : ''}${raw ? `
+Where several endpoints share a name, the arguments of the call choose one, and
+the first where two ask for the same.` : ''}${raw ? `
 \`${RAW_BODY}\` is the whole body of the request.` : ''}${0 < bodies.length ? `
 The fields of ${bodies.includes('') ? 'a body' : 'an input type'} are arguments too, and the API definition says
 which ones are required.` : ''}
