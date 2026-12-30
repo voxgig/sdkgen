@@ -1261,7 +1261,7 @@ public final class RunnerSupport {
     return ids;
   }
 
-  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
   public static List<String> setIds(Map<String, Object> set) {
     List<String> ids = new ArrayList<>();
     for (Map<String, Object> scheme : Option.setSchemes(set)) {

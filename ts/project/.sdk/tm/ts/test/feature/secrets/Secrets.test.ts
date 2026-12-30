@@ -541,7 +541,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   }
 
 
-  test('the refresh token buys an access token, and the request carries it', async () => {
+  test('the refresh token refreshes an access token, and the request carries it', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     const stub = stubfetch()
@@ -549,7 +549,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
     await sdk.direct({ path: '/thing' })
 
-    assert.equal(stub.token().length, 1, 'expected exactly one token purchase')
+    assert.equal(stub.token().length, 1, 'expected exactly one token refresh')
     assert.deepEqual(
       JSON.parse(stub.token()[0].init.body), { refresh_token: REFRESH },
       'the refresh token is sent in the request field')
@@ -565,7 +565,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'FROMCHAIN'
 
     const stub = stubfetch()
-    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
     const sdk = exchangeSdk(stub, { exchange: { active: true, url: BASE + '/auth/token' } },
       { refresh: 'EXPLICIT01' })
 
@@ -576,7 +576,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('one purchase serves many requests', async () => {
+  test('one refresh serves many requests', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     const stub = stubfetch()
@@ -587,7 +587,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     await sdk.direct({ path: '/three' })
 
     assert.equal(stub.token().length, 1,
-      'a token still working must not be re-bought')
+      'a token still working must not be refreshed')
     assert.equal(stub.api().length, 3)
   })
 
@@ -600,7 +600,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       const held = exchangeSdk(lasting)
       await held.direct({ path: '/one' })
       await held.direct({ path: '/two' })
-      assert.equal(lasting.token().length, 1, 'a token still in its life was rebought')
+      assert.equal(lasting.token().length, 1, 'a token still in its life was refreshed')
 
       const stub = stubfetch({ expires: 1 })
       const sdk = exchangeSdk(stub)
@@ -623,7 +623,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     })
 
 
-  test('concurrent first requests share ONE purchase', async () => {
+  test('concurrent first requests share ONE refresh', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     const stub = stubfetch()
@@ -640,7 +640,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a 401 buys another token and retries the SAME request', async () => {
+  test('a 401 refreshes the token and retries the SAME request', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     // First API call is refused, the retry succeeds.
@@ -649,7 +649,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
     const res = await sdk.direct({ path: '/thing' })
 
-    assert.equal(stub.token().length, 2, 'expected a second token purchase')
+    assert.equal(stub.token().length, 2, 'expected a second token refresh')
     assert.equal(stub.api().length, 2, 'expected the request to be retried')
 
     authIs(stub.api()[0], 'ACCESS01')
@@ -659,7 +659,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a token bought on a refusal is placed as prepareAuth places it, the secret kept',
+  test('a token refreshed on a refusal is placed as prepareAuth places it, the secret kept',
     async () => {
       process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
@@ -676,7 +676,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
   // Whichever scheme the client chose, the re-placed token is what
   // prepareAuth places with it as the credential.
-  test('a token bought on a refusal is re-placed as prepareAuth places it for the same options', async () => {
+  test('a token refreshed on a refusal is re-placed as prepareAuth places it for the same options', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     const where = (s: any) => s?.auth?.in || 'header'
@@ -694,7 +694,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       assert.equal(stub.api()[1]?.auth, credentialOf(fetchdef),
         'auth ' + JSON.stringify(auth) + ': the re-placed token differs from prepareAuth\'s')
     }
-    console.log('secrets: re-placed ' + auths.length + ' bought token(s) in the ' + CREDIN +
+    console.log('secrets: re-placed ' + auths.length + ' refreshed token(s) in the ' + CREDIN +
       ' as prepareAuth places one')
   })
 
@@ -702,7 +702,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   test('the retry happens once, not in a loop', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
-    // Every API call is refused: a second 401 on a token bought moments ago
+    // Every API call is refused: a second 401 on a token refreshed moments ago
     // is a real failure, and spinning on it would hang instead of failing.
     const stub = stubfetch({ apiStatus: [401] })
     const sdk = exchangeSdk(stub)
@@ -793,12 +793,12 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       refused++
     }
 
-    console.log('secrets: exchange.url bought ' + stub.token().length +
+    console.log('secrets: exchange.url refreshed ' + stub.token().length +
       ' token(s) at its endpoint, and construction refused ' + refused + ' url(s)')
   })
 
 
-  test('an explicit credential is spent before anything is bought', async () => {
+  test('an explicit credential is used before anything is refreshed', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     // A caller who already holds an access token should use it; expiry is
@@ -820,7 +820,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
     await sdk.direct({ path: '/thing' })
 
-    assert.equal(stub.token().length, 0, 'nothing needed buying')
+    assert.equal(stub.token().length, 0, 'nothing needed refreshing')
     authIs(stub.api()[0], 'HELDTOKEN01')
   })
 
@@ -866,7 +866,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   test('a failing token endpoint surfaces the API refusal, not a spin', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
-    // The first purchase succeeds; the second (after the 401) does not.
+    // The first refresh succeeds; the second (after the 401) does not.
     const stub = stubfetch({ apiStatus: [401] })
     const failing = {
       ...stub,
@@ -882,7 +882,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     const res = await sdk.direct({ path: '/thing' })
 
     assert.ok(null != res, 'the caller got an answer rather than a hang')
-    assert.equal(stub.api().length, 1, 'no retry after a failed purchase')
+    assert.equal(stub.api().length, 1, 'no retry after a failed refresh')
   })
 
 
@@ -1042,14 +1042,14 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a token another request already bought is spent, not re-bought', async () => {
+  test('a token another request already refreshed is used, not refreshed again', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     const stub = stubfetch()
     const sdk = exchangeSdk(stub)
 
     await sdk.direct({ path: '/warmup' })
-    const bought = stub.token().length
+    const refreshed = stub.token().length
 
     const feature = sdk._secrets
     const { fetchdef } = await prepared(cred('STALE01'))
@@ -1073,16 +1073,16 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
     assert.equal(res.status, 200)
     assert.equal(calls, 2, 'the request was retried once')
-    assert.equal(stub.token().length, bought,
-      'the retry must reuse the token another request already bought')
+    assert.equal(stub.token().length, refreshed,
+      'the retry must reuse the token another request already refreshed')
     authIs({ auth: last }, 'ACCESS09')
   })
 
 
-  test('a bought token is held by the feature, never written into the options', async () => {
+  test('a refreshed token is held by the feature, never written into the options', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
-    // Refused once, so the client buys twice.
+    // Refused once, so the client refreshes twice.
     const stub = stubfetch({ apiStatus: [401, 200] })
     const sdk = exchangeSdk(stub)
 
@@ -1096,8 +1096,8 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       assert.ok(!held.includes(secret), 'options() carries ' + secret + ': ' + held)
     }
 
-    const said = sdk._utility.clean(sdk._rootctx, 'bought ACCESS01, then ACCESS02')
-    assert.ok(!/ACCESS0[12]/.test(said), 'the clean registry lost a bought token: ' + said)
+    const said = sdk._utility.clean(sdk._rootctx, 'refreshed ACCESS01, then ACCESS02')
+    assert.ok(!/ACCESS0[12]/.test(said), 'the clean registry lost a refreshed token: ' + said)
   })
 
 
@@ -1111,7 +1111,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('test mode buys nothing and needs no token endpoint', async () => {
+  test('test mode refreshes nothing and needs no token endpoint', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     const stub = stubfetch()
@@ -1190,7 +1190,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           name: 'refresh_token',
-          // Pinned, since a scheme holding `refresh` buys where its definition says.
+          // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
           exchange: Object.assign({ active: true, url: o.base + '/auth/token' }, exchange || {}),
         },
       },
@@ -1338,7 +1338,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
   const GRANT = 'grant_type=client_credentials'
 
   // What the cases saw, for the line the lanes read.
-  const seen = { bought: 0, refusal: 0, expiry: 0, getonly: 0, leaks: 0 }
+  const seen = { refreshed: 0, refusal: 0, expiry: 0, getonly: 0, leaks: 0 }
 
 
   beforeEach(() => {
@@ -1350,7 +1350,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
   after(() => {
     delete process.env[ENVPREFIX + 'CLIENT_ID']
     delete process.env[ENVPREFIX + 'CLIENT_SECRET']
-    console.log('secrets: client credentials grant bought ' + seen.bought + ' token(s), renewed ' +
+    console.log('secrets: client credentials grant refreshed ' + seen.refreshed + ' token(s), renewed ' +
       seen.refusal + ' on a refusal and ' + seen.expiry + ' on expiry, refused ' + seen.getonly +
       ' under GET-only, ' + seen.leaks + ' leak(s)')
   })
@@ -1372,7 +1372,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
   }
 
 
-  // Every purchase was the grant: this form body, and the client's own Basic credentials.
+  // Every refresh was the grant: this form body, and the client's own Basic credentials.
   function granted(stub: any, body: string, pair?: string) {
     for (const call of stub.token()) {
       assert.equal(call.init.method, 'POST')
@@ -1381,7 +1381,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
       assert.equal(call.init.body, body)
       assert.equal(call.init.redirect, 'manual')
     }
-    seen.bought += stub.token().length
+    seen.refreshed += stub.token().length
   }
 
 
@@ -1413,7 +1413,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
 
   test('an explicit client id and secret win over the chain', async () => {
     const explicit = { client: { id: 'EXPLICITID01', secret: 'EXPLICITSECRET01' } }
-    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    // The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
     const exchange = (setOf(atPath({ ...explicit, base: BASE }))?.scheme ?? [])
       .find((s: any) => null != s.exchange)?.exchange
     const stub = stubfetch(null == exchange?.url ? {} :
@@ -1423,7 +1423,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
     const res = await sdk.direct({ path: '/thing' })
 
     assert.equal(res.ok, true, JSON.stringify(res.err?.message ?? res))
-    assert.equal(stub.token().length, 1, 'expected one purchase')
+    assert.equal(stub.token().length, 1, 'expected one refresh')
     if (null != exchange?.url) assert.equal(stub.token()[0].url, exchange.url)
     const scope = null == exchange?.scope ? '' :
       '&' + new URLSearchParams({ scope: exchange.scope }).toString()
@@ -1432,12 +1432,12 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a 401 buys another token with the grant and retries the request', async () => {
+  test('a 401 refreshes the token with the grant and retries the request', async () => {
     const stub = stubfetch({ apiStatus: [401, 200] })
 
     const res = await grantSdk(stub).direct({ path: '/thing' })
 
-    assert.equal(stub.token().length, 2, 'expected a second purchase')
+    assert.equal(stub.token().length, 2, 'expected a second refresh')
     granted(stub, GRANT)
     assert.equal(stub.api().length, 2, 'expected the request to be retried')
     authIs(stub.api()[1], 'ACCESS02')
@@ -1477,13 +1477,13 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a GET-only run refuses the purchase before anything is sent', async () => {
+  test('a GET-only run refuses the refresh before anything is sent', async () => {
     const kept = process.env.VOXGIG_GETONLY_GUARD
     process.env.VOXGIG_GETONLY_GUARD = 'TRUE'
 
     try {
       // The platform fetch: a supplied one is the caller's, and is not guarded.
-      // Nothing listens on port 9, so a purchase the guard let through fails there.
+      // Nothing listens on port 9, so a refresh the guard let through fails there.
       const sdk = keyedSdk({
         base: 'http://127.0.0.1:9/api',
         feature: {
@@ -1515,7 +1515,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
 
   test('the client credentials stay in the feature: options() and an error hold none of them',
     async () => {
-      // Bought, refused, and the second purchase fails: the refusal is the answer.
+      // Refreshed, refused, and the second refresh fails: the refusal is the answer.
       const refused = stubfetch({ apiStatus: [401], tokenok: 1 })
       const sdk = grantSdk(refused)
       const failed = await sdk.direct({ path: '/thing' })
@@ -1523,7 +1523,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
       assert.equal(refused.token().length, 2)
       assert.equal(failed.ok, false)
 
-      // The first purchase fails: that error is the answer.
+      // The first refresh fails: that error is the answer.
       const broken = await grantSdk(stubfetch({ tokenok: 0 })).direct({ path: '/thing' })
       assert.ok(false === broken.ok && null != broken.err)
       assert.match(String(broken.err.message), /token exchange failed: 500/)
@@ -1549,7 +1549,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
 
 
 // Off by the config where it declares no auth, else by the auth.active option:
-// either way the feature places no credential, buys no token and retries nothing.
+// either way the feature places no credential, refreshes no token and retries nothing.
 const AUTHOFF: { by: string, opts: any } =
   NOAUTH ? { by: 'config', opts: {} } : { by: 'option', opts: { auth: { active: false } } }
 
@@ -1559,7 +1559,7 @@ describe('secrets with auth off', () => {
   const BASE = 'http://authoff.test/api'
   const SECRETS = ['OFFKEY01', 'OFFKEY02', 'OFFREFRESH01', 'ACCESS01']
   const sent: any[] = []
-  let bought = 0
+  let refreshed = 0
   let unnamed = 0
 
 
@@ -1571,7 +1571,7 @@ describe('secrets with auth off', () => {
 
   after(() => {
     console.log('secrets: auth off by ' + AUTHOFF.by + ': ' + sent.length + ' request(s), ' +
-      sent.filter(carries).length + ' credential(s), ' + bought + ' token(s)')
+      sent.filter(carries).length + ' credential(s), ' + refreshed + ' token(s)')
     console.log('secrets: auth off with an unnamed exchange: ' + unnamed + ' client(s) built')
   })
 
@@ -1600,7 +1600,7 @@ describe('secrets with auth off', () => {
     }))
     await sdk.direct({ path: '/thing' })
     sent.push(...stub.api())
-    bought += stub.token().length
+    refreshed += stub.token().length
     return sdk
   }
 
@@ -1627,13 +1627,13 @@ describe('secrets with auth off', () => {
   })
 
 
-  test('a refusal buys no token and is not retried', async () => {
+  test('a refusal refreshes no token and is not retried', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'OFFREFRESH01'
 
     const stub = stubfetch({ apiStatus: [401] })
     await offsdk(stub, {}, { name: 'refresh_token', exchange: { active: true } })
 
-    assert.equal(stub.token().length, 0, 'a token was bought with auth off')
+    assert.equal(stub.token().length, 0, 'a token was refreshed with auth off')
     assert.equal(stub.api().length, 1, 'a refusal was retried with auth off')
     assert.ok(!carries(stub.api()[0]), 'a credential was sent with auth off')
   })
@@ -1651,7 +1651,7 @@ describe('secrets with auth off', () => {
       await offsdk(stub, sdkopts, { exchange })
       unnamed++
 
-      assert.equal(stub.token().length, 0, 'a token was bought with auth off')
+      assert.equal(stub.token().length, 0, 'a token was refreshed with auth off')
       assert.equal(stub.api().length, 1, 'a refusal was retried with auth off')
       assert.ok(!carries(stub.api()[0]), 'a credential was sent with auth off')
     }
@@ -1665,7 +1665,7 @@ describe('secrets with auth off', () => {
 describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
 
   const BARE = /request: 401: [^:]*$/
-  const seen = { resolved: 0, purchased: 0, none: 0 }
+  const seen = { resolved: 0, refreshed: 0, none: 0 }
 
 
   beforeEach(() => {
@@ -1676,7 +1676,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
 
   after(() => {
     console.log('secrets: 401 bare with a resolved credential: ' + seen.resolved +
-      ', after a purchase: ' + seen.purchased + ', with none: ' + seen.none)
+      ', after a refresh: ' + seen.refreshed + ', with none: ' + seen.none)
   })
 
 
@@ -1717,14 +1717,14 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a token the exchange bought', async () => {
+  test('a token the exchange refreshed', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'BAREREFRESH01'
     const stub = stubfetch({ apiStatus: [401, 401] })
     await refused(stub, { name: 'refresh_token', exchange: { active: true } })
-    assert.equal(stub.token().length, 2, 'expected the first purchase and one on the refusal')
+    assert.equal(stub.token().length, 2, 'expected the first refresh and one on the refusal')
     assert.equal(stub.api().length, 2, 'expected the request to be retried once')
     authIs(stub.api()[1], 'ACCESS02')
-    seen.purchased++
+    seen.refreshed++
   })
 
 
@@ -1803,7 +1803,7 @@ describe('secrets beside a credential the caller set', { skip: NOAUTH || KEYLESS
 
 
   // The key as the client's option with the feature off, or the feature on with
-  // a chain that resolves nothing, the key, or a refresh token that buys one.
+  // a chain that resolves nothing, the key, or a refresh token that gets one.
   function chained(state: string): any {
     if ('key' === state) process.env[CREDENV] = 'HELDKEY01'
     if ('token' === state) process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'REFRESH01'
@@ -1817,7 +1817,7 @@ describe('secrets beside a credential the caller set', { skip: NOAUTH || KEYLESS
   }
 
 
-  test('what a call passes itself goes out as passed, and its refusal buys nothing', async () => {
+  test('what a call passes itself goes out as passed, and its refusal refreshes nothing', async () => {
     for (const state of ['option', 'empty', 'key', 'token']) {
       for (const way of ways(OWNED, 'OWN01')) {
         const stub = stubfetch({ apiStatus: [401] })
@@ -1832,7 +1832,7 @@ describe('secrets beside a credential the caller set', { skip: NOAUTH || KEYLESS
           await operate(sdk, OWNED, { [CREDNAME]: 'OWN01' })
         }
 
-        assert.equal(stub.token().length, 0, state + ': a token was bought')
+        assert.equal(stub.token().length, 0, state + ': a token was refreshed')
         assert.equal(stub.api().length, 'query' === CREDIN ? 2 : 3, state + ': a refusal was retried')
         seen.own += stub.api().length
         for (const call of stub.api()) {
@@ -1928,11 +1928,11 @@ function holding(entries: [string, string][]): any {
   return opts
 }
 
-// The kinds of scheme that send a key as given, and those that buy a token.
+// The kinds of scheme that send a key as given, and those that refresh a token.
 const RAWKINDS = ['apikey', 'bearer']
-const BUYING = ['client', 'refresh']
+const REFRESHING = ['client', 'refresh']
 
-// The path the stub answers a purchase on: the exchange's declared URL, else the default.
+// The path the stub answers a refresh on: the exchange's declared URL, else the default.
 function tokenPath(exchange: any): string {
   return null == exchange?.url ? 'auth/token' : new URL(exchange.url).pathname.replace(/^\/+/, '')
 }
@@ -2064,8 +2064,8 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
     process.env[envOf(secret)] = 'SIGNSECRET01'
     try {
       const chained = await signedBy(envchain())
-      // With the exchange on, the set has no scheme to place a bought token:
-      // it buys none, and its request goes out signed as before.
+      // With the exchange on, the set has no scheme to place a refreshed token:
+      // it refreshes none, and its request goes out signed as before.
       const exchanged = await signedBy({
         ...holding([[id, 'SIGNID01'], [secret, 'SIGNSECRET01']]),
         refresh: 'REFRESH01',
@@ -2153,7 +2153,7 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a client scheme spends the caller\'s token first, then buys with its declared exchange', async (t) => {
+  test('a client scheme spends the caller\'s token first, then refreshes with its declared exchange', async (t) => {
     const set = SETS.find((s) => 1 === s.scheme.length && 'client' === s.scheme[0].kind &&
       null != s.scheme[0].exchange)
     if (null == set) {
@@ -2178,11 +2178,11 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
     assert.equal(api.length, 2, 'expected the refused request and its retry')
     assert.equal(carried(api[0], scheme), formed(scheme, 'CALLER01'))
     assert.equal(carried(api[1], scheme), formed(scheme, 'ACCESS01'))
-    const bought = stub.token()
-    assert.equal(bought.length, 1, 'expected one purchase, on the refusal')
-    if (null != exchange.url) assert.equal(bought[0].url, exchange.url)
-    assert.ok(String(bought[0].init.body).startsWith('grant_type=client_credentials'), bought[0].init.body)
-    assert.equal(bought[0].init.headers.authorization,
+    const refreshed = stub.token()
+    assert.equal(refreshed.length, 1, 'expected one refresh, on the refusal')
+    if (null != exchange.url) assert.equal(refreshed[0].url, exchange.url)
+    assert.ok(String(refreshed[0].init.body).startsWith('grant_type=client_credentials'), refreshed[0].init.body)
+    assert.equal(refreshed[0].init.headers.authorization,
       'Basic ' + Buffer.from('CLIENT01:SECRET01').toString('base64'))
     seen.first++
   })
@@ -2218,10 +2218,10 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
       assert.equal(api.length, 2, 'expected the refused request and its retry')
       assert.equal(carried(api[0], scheme), formed(scheme, 'CALLER01'))
       assert.equal(carried(api[1], scheme), formed(scheme, 'ACCESS01'))
-      const bought = stub.token()
-      assert.equal(bought.length, 1, 'expected one purchase, on the refusal')
+      const refreshed = stub.token()
+      assert.equal(refreshed.length, 1, 'expected one refresh, on the refusal')
       const field = 'string' === typeof exchange.request ? exchange.request : 'refresh_token'
-      assert.equal(JSON.parse(String(bought[0].init.body))[field], 'CHAINREFRESH01', bought[0].init.body)
+      assert.equal(JSON.parse(String(refreshed[0].init.body))[field], 'CHAINREFRESH01', refreshed[0].init.body)
       seen.refresh++
 
       // Where the chain holds it under the credential's name alone, as 5.1.0
@@ -2238,9 +2238,9 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
       }))
       const res2 = await sdk2.direct({ path: '/thing' })
       assert.equal(res2.ok, true, JSON.stringify(res2.err?.message ?? res2))
-      const bought2 = stub2.token()
-      assert.equal(bought2.length, 1, 'expected one purchase, on the refusal')
-      assert.equal(JSON.parse(String(bought2[0].init.body))[field], 'OLDREFRESH01', bought2[0].init.body)
+      const refreshed2 = stub2.token()
+      assert.equal(refreshed2.length, 1, 'expected one refresh, on the refusal')
+      assert.equal(JSON.parse(String(refreshed2[0].init.body))[field], 'OLDREFRESH01', refreshed2[0].init.body)
       seen.credname++
     }
     finally {
@@ -2294,10 +2294,10 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
       const res = await sdk.direct({ path: '/thing' })
 
       assert.equal(res.ok, true, set.name + ': ' + JSON.stringify(res.err?.message ?? res))
-      const bought = stub.token()
-      assert.equal(bought.length, 1, set.name + ': expected one purchase')
-      assert.equal(new URLSearchParams(String(bought[0].init.body)).get('scope'), scheme.exchange.scope,
-        set.name + ': ' + bought[0].init.body)
+      const refreshed = stub.token()
+      assert.equal(refreshed.length, 1, set.name + ': expected one refresh')
+      assert.equal(new URLSearchParams(String(refreshed[0].init.body)).get('scope'), scheme.exchange.scope,
+        set.name + ': ' + refreshed[0].init.body)
       seen.scope++
     }
   })
@@ -2305,18 +2305,18 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
 
   test('a set the chain resolves in part is asked again on the next request', async (t) => {
     const sets = SETS.filter((s) => 2 === s.scheme.length &&
-      s.scheme.some((x: any) => BUYING.includes(x.kind) && null != x.exchange) &&
+      s.scheme.some((x: any) => REFRESHING.includes(x.kind) && null != x.exchange) &&
       s.scheme.some((x: any) => RAWKINDS.includes(x.kind)))
     if (0 === sets.length) {
-      return t.skip('no set of this SDK sends a key beside a scheme that buys its token')
+      return t.skip('no set of this SDK sends a key beside a scheme that refreshes its token')
     }
     for (const set of sets) {
-      const buyer = set.scheme.find((x: any) => BUYING.includes(x.kind))
+      const refresher = set.scheme.find((x: any) => REFRESHING.includes(x.kind))
       const key = set.scheme.find((x: any) => RAWKINDS.includes(x.kind))
       const keyenv = envOf(slotIds(key)[0])
-      const given: [string, string][] = 'client' === buyer.kind ?
-        [[buyer.slot.id, 'CLIENT01'], [buyer.slot.secret, 'SECRET01']] : [[buyer.slot.refresh, 'REFRESH01']]
-      const stub = stubfetch({ path: tokenPath(buyer.exchange) })
+      const given: [string, string][] = 'client' === refresher.kind ?
+        [[refresher.slot.id, 'CLIENT01'], [refresher.slot.secret, 'SECRET01']] : [[refresher.slot.refresh, 'REFRESH01']]
+      const stub = stubfetch({ path: tokenPath(refresher.exchange) })
       delete process.env[keyenv]
       try {
         const sdk = new (SDK as any)(atPath({
@@ -2337,7 +2337,7 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
         assert.equal(api.length, 2, set.name + ': expected two requests')
         assert.equal(carried(api[0], key), undefined, set.name)
         assert.equal(carried(api[1], key), formed(key, 'LATEKEY01'), set.name + ': the second request')
-        assert.equal(carried(api[1], buyer), formed(buyer, 'ACCESS01'), set.name)
+        assert.equal(carried(api[1], refresher), formed(refresher, 'ACCESS01'), set.name)
         seen.again++
       }
       finally {

@@ -257,7 +257,7 @@ struct Chosen {
 };
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 bool schemeMet(const Value& scheme, const std::function<bool(const Value&)>& value) {
   Value slot = getp(scheme, "slot");
   std::string kind = text(scheme, "kind");

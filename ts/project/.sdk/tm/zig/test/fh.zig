@@ -430,14 +430,14 @@ pub fn slot_ids(scheme: Value) []const []const u8 {
     return out.items;
 }
 
-/// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+/// A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
 pub fn set_ids(set: Value) []const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (schemes_of(set)) |scheme| {
         const kind = kind_of(scheme);
-        const buys = std.mem.eql(u8, kind, "client") or std.mem.eql(u8, kind, "refresh");
+        const refreshes = std.mem.eql(u8, kind, "client") or std.mem.eql(u8, kind, "refresh");
         const token = h.getp(h.getp(scheme, "slot"), "token");
-        const each: []const []const u8 = if (buys)
+        const each: []const []const u8 = if (refreshes)
             (if (token == .string) h.A().dupe([]const u8, &.{token.string}) catch &.{} else &.{})
         else
             slot_ids(scheme);

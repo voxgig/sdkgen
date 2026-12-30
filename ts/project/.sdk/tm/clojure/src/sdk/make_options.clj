@@ -145,7 +145,7 @@
       (if (and (nil? feature) (.isEmpty ^java.util.Map out)) feature out))))
 
 ;; A scheme has what it sends with: every slot's credential, or for a kind
-;; that buys its token, the token or what buys one.
+;; that refreshes its token, the token or what refreshes it.
 (defn- scheme-met? [scheme value]
   (let [slot (let [s (vs/getprop scheme "slot")] (if (vs/ismap s) s (vs/jm)))
         at (fn [k] (let [id (vs/getprop slot k)] (boolean (and (string? id) (value id)))))]

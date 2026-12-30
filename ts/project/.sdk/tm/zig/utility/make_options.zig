@@ -593,7 +593,7 @@ fn valued(id: ?[]const u8, opts: Value, cfgopts: Value) bool {
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 fn scheme_met(scheme: Value, opts: Value, cfgopts: Value) bool {
     const slot = h.getp(scheme, "slot");
     const kind = h.get_str(scheme, "kind") orelse "";

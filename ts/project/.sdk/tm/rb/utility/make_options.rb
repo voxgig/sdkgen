@@ -120,7 +120,7 @@ module ProjectNameUtilities
   end
 
   # A scheme has what it sends with: every slot's credential, or for a kind
-  # that buys its token, the token or what buys one.
+  # that refreshes its token, the token or what refreshes it.
   def self.scheme_met(scheme, value)
     slot = scheme["slot"].is_a?(Hash) ? scheme["slot"] : {}
     case scheme["kind"]

@@ -165,7 +165,7 @@ defmodule ProjectName.Feature.Hmac do
   defp count(f, key), do: F.locked(f, fn -> S.setprop(f, key, S.getprop(f, key) + 1) end)
 
   # The secrets feature, where this SDK carries it, holds what it resolved or
-  # bought; it is reached by name because a trimmed SDK has no such module.
+  # refreshed; it is reached by name because a trimmed SDK has no such module.
   defp str(v), do: if(is_binary(v), do: v, else: "")
   defp default("", d), do: d
   defp default(v, _), do: v

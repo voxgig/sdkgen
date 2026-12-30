@@ -409,7 +409,7 @@ static bool mo_valued(voxgig_value* opts, voxgig_value* cfgopts, voxgig_value* i
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 static bool mo_scheme_met(voxgig_value* scheme, voxgig_value* opts, voxgig_value* cfgopts) {
   voxgig_value* slot = getp(scheme, "slot");
   const char* kind = mo_text(scheme, "kind");

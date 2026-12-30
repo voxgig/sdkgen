@@ -333,7 +333,7 @@
       (mapv #(vs/getprop slot %) (sort-by rank (map str (vs/keysof slot))))
       [])))
 
-;; A set's options, scheme by scheme; of a scheme that buys its token, the token.
+;; A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
 (defn set-ids [s]
   (vec (distinct (filter string? (mapcat (fn [scheme]
                                            (if (#{"client" "refresh"} (vs/getprop scheme "kind"))

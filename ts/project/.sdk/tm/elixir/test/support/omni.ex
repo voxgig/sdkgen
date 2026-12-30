@@ -395,7 +395,7 @@ defmodule ProjectName.Omni do
   @doc "The first option the client's set binds; nil where none."
   def credential_id, do: List.first(set_ids(set_of(S.jm([]))))
 
-  @doc "A set's options, scheme by scheme; of a scheme that buys its token, the token."
+  @doc "A set's options, scheme by scheme; of a scheme that refreshes its token, the token."
   def set_ids(set) do
     set
     |> schemes_of()

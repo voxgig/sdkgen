@@ -574,7 +574,7 @@ defmodule ProjectName.MakeOptions do
   end
 
   # A scheme has what it sends with: every slot's credential, or for a kind
-  # that buys its token, the token or what buys one.
+  # that refreshes its token, the token or what refreshes it.
   defp scheme_met(scheme, value) do
     slot = H.or_(S.getprop(scheme, "slot"), S.jm([]))
     has = fn key -> is_binary(S.getprop(slot, key)) and value.(S.getprop(slot, key)) end
