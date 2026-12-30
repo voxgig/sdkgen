@@ -34,32 +34,32 @@ const LIST_ALL = ' (call with no argument to list all).'
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
   load: {
-    sig: 'load(array $reqmatch, ?array $ctrl = null): mixed',
+    sig: 'load(array|object $reqmatch, ?array $ctrl = null): mixed',
     returns: 'mixed — the entity; throws on error',
     desc: 'Load a single entity matching the given criteria. Returns the entity, whose record `data_get()` reads, and throws on error.',
   },
   list: {
-    sig: 'list(?array $reqmatch = null, ?array $ctrl = null): mixed',
+    sig: 'list(array|object|null $reqmatch = null, ?array $ctrl = null): mixed',
     returns: 'array — the entities, one per record; throws on error',
     desc: 'List entities matching the given criteria' + LIST_ALL + ' Returns an array of entities, one per record, and throws on error.',
   },
   create: {
-    sig: 'create(array $reqdata, ?array $ctrl = null): mixed',
+    sig: 'create(array|object $reqdata, ?array $ctrl = null): mixed',
     returns: 'mixed — the created entity; throws on error',
     desc: 'Create a new entity with the given data. Returns the created entity and throws on error.',
   },
   update: {
-    sig: 'update(array $reqdata, ?array $ctrl = null): mixed',
+    sig: 'update(array|object $reqdata, ?array $ctrl = null): mixed',
     returns: 'mixed — the updated entity; throws on error',
     desc: 'Update an existing entity. The data must include the entity `id`. Returns the updated entity and throws on error.',
   },
   patch: {
-    sig: 'patch(array $reqdata, ?array $ctrl = null): mixed',
+    sig: 'patch(array|object $reqdata, ?array $ctrl = null): mixed',
     returns: 'mixed — the patched entity; throws on error',
     desc: 'Change part of an existing entity: only the fields given are sent. The data must include the entity `id`. Returns the patched entity and throws on error.',
   },
   remove: {
-    sig: 'remove(array $reqmatch, ?array $ctrl = null): mixed',
+    sig: 'remove(array|object $reqmatch, ?array $ctrl = null): mixed',
     returns: 'mixed — the entity, marked as deleted; throws on error',
     desc: 'Remove the entity matching the given criteria. Returns the entity, marked as deleted, and throws on error.',
   },

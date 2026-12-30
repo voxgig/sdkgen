@@ -1725,6 +1725,41 @@ class PipelineTest extends TestCase
         }
     }
 
+    // Two objects of a typed model, one with nothing set and one with one member,
+    // and what the second holds. Null where no model has a member it may leave out.
+    private static function typedModels(): ?array
+    {
+        foreach (glob(__DIR__ . '/../types/*.php') ?: [] as $file) {
+            require_once $file;
+        }
+        $values = ['string' => 't', 'int' => 1, 'float' => 1.5, 'bool' => true, 'array' => ['t'], 'mixed' => 't'];
+        foreach (get_declared_classes() as $cls) {
+            if (str_starts_with($cls, 'ProjectNameSDK\\') && [] === get_class_methods($cls) &&
+                [] !== ($unset = get_class_vars($cls))) {
+                $name = array_key_first($unset);
+                $kind = ltrim((string)(new \ReflectionProperty($cls, $name))->getType(), '?');
+                $model = new $cls();
+                $model->$name = $values[$kind];
+                return [new $cls(), $model, [$name => $values[$kind]]];
+            }
+        }
+        return null;
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_passed_an_operation_takes_a_typed_model_without_its_unset_members(string $op): void
+    {
+        [$bare, $model, $held] = self::typedModels() ??
+            $this->markTestSkipped('this SDK has no typed model with an optional member');
+        foreach ([[$bare, []], [$model, $held], [(object)$held, $held]] as [$given, $want]) {
+            $sdk = self::driven(['req' => '`reqdata`']);
+            $this->an_entity($sdk->client, $op)->$op($given);
+            $this->assertSame($want, $sdk->ctx->reqdata + $sdk->ctx->reqmatch);
+        }
+        $this->assertSame(json_encode(['held' => $held]), self::passedRecord(['held' => $model]));
+    }
+
     public function test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(): void
     {
         $utility = self::utility();
