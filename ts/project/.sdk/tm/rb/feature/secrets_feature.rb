@@ -47,6 +47,7 @@
 # guards what they publish, and is never held across a lookup or an exchange.
 
 require 'json'
+require 'timeout'
 require 'uri'
 
 require_relative 'base_feature'
@@ -60,6 +61,9 @@ require_relative 'secrets/voxgig_sekreto'
 
 class ProjectNameSecretsFeature < ProjectNameBaseFeature
   REDIRECT_MAX = 5
+
+  # The seconds a refresh has where no call's own limit ends it.
+  REFRESH_LIMIT = 30
 
   GRANT_CLIENT = "client_credentials"
 
@@ -85,7 +89,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   # A lookup or a refresh that requests at once share. The first thread to
   # hold its mutex does the work, and each later one finds what that gave or
   # the error it ended in. Where the first was interrupted, as the timeout
-  # feature does, ruby frees the mutex and the next does the work afresh.
+  # feature does to a lookup, ruby frees the mutex and the next does the work
+  # afresh.
   class Shared
     attr_reader :value, :err
 
@@ -650,7 +655,18 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       next @last if @refreshing.nil? && seen != @refreshed
       @refreshing ||= Shared.new
     end
-    refreshing.run(method(:_refresh_once)) do |fresh|
+    if ProjectNameUtilities.feature_option(@ctx, "timeout", "active") == true
+      _apart { _share(refreshing, method(:_refresh_limited)) }
+    else
+      _share(refreshing, method(:_refresh_once))
+    end
+
+    raise refreshing.err unless refreshing.err.nil?
+    refreshing.value[0]
+  end
+
+  def _share(refreshing, work)
+    refreshing.run(work) do |fresh|
       @statelock.synchronize do
         @refreshing, @last = nil, refreshing
         @refreshed += 1
@@ -660,9 +676,24 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         end
       end
     end
+  end
 
-    raise refreshing.err unless refreshing.err.nil?
-    refreshing.value[0]
+  # Runs the block on a thread of its own. The timeout feature interrupts a
+  # call's, and an endpoint that has taken a refresh token gives the next one
+  # only in the answer that call would not read.
+  def _apart(&work)
+    Thread.new do
+      Thread.current.report_on_exception = false
+      # A thread starts with the interrupts its maker holds back.
+      Thread.handle_interrupt(Object => :immediate, &work)
+    end.join
+  end
+
+  # A supplied fetch may never answer, and every later call waits for this one.
+  def _refresh_limited
+    Timeout.timeout(REFRESH_LIMIT, nil, "no answer in #{REFRESH_LIMIT} seconds") { _refresh_once }
+  rescue Timeout::Error => e
+    raise VoxgigSekreto::SekretoError, "secrets: token exchange failed: #{e.message}"
   end
 
   # The exchange: the token, when to renew it, the refresh token sent, and the
