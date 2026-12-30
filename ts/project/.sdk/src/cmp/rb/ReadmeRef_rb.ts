@@ -2,7 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
-  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -180,6 +180,8 @@ same parameters as \`direct()\`. Raises on error.
 
 `)
 
+
+    ReadmeRefGraphql({ target })
 
     ReadmeRefEvents({ target, data: '`data_get`', direct: '`direct`' })
 

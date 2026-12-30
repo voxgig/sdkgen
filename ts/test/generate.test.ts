@@ -9317,6 +9317,26 @@ main: kit: flow: BasicBadgeFlow: {
   })
 
 
+  test('a call may give any name to a body whose definition names none, in the types and every reference', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets, undefined, parentedCreate())
+    const file = (pattern: RegExp) => Object.entries(out).find(([p]) => pattern.test(p))?.[1] ?? ''
+    const ts = /interface AttachmentUrlCreateData \{[^}]*\}/.exec(file(/^ts\/src\/\w+Types\.ts$/))?.[0] ?? ''
+    ok(/\battachment_id: string\n/.test(ts) && /\[name: string\]: any\n/.test(ts), ts)
+    const js = /@typedef AttachmentUrlCreateData[^]*?\*\//.exec(file(/^js\/src\/\w+Types\.js$/))?.[0] ?? ''
+    ok(/\battachment_id: string,/.test(js) && /\[name: string\]: any,/.test(js), js)
+    ok(file(/^py\/.*_types\.py$/).includes('\nAttachmentUrlCreateData = dict[str, Any]\n'), 'py')
+    const lua = /---@class AttachmentUrlCreateData\n(?:---@field .*\n)*/.exec(file(/^lua\/.*types\.lua$/))?.[0] ?? ''
+    ok(/---@field attachment_id string\n/.test(lua) && /---@field \[string\] any\n/.test(lua), lua)
+    const go = /\/\/ AttachmentUrlCreateData is[^{]*/.exec(file(/^go\/entity\/types\.go$/))?.[0] ?? ''
+    ok(go.includes('names no field of the body: Create takes a map with any.'), go)
+
+    const without = targets.filter((target: string) =>
+      1 !== out[target + '/REFERENCE.md'].split('Declares a request body without naming its fields').length - 1)
+    deepStrictEqual(without, [], 'references without the note')
+  })
+
+
   // A list by status or by tag is typed with both, optional, and its example
   // still passes the status its own route needs.
   test('a create whose routes each need a parent of their own passes one route\'s parent, in every target', async () => {
@@ -9416,6 +9436,67 @@ main: kit: flow: BasicBadgeFlow: {
       }
     }
     deepStrictEqual(silent, [], 'direct tests that neither cover a GraphQL point nor skip it with the reason')
+  })
+
+
+  test('a GraphQL SDK\'s documents send a document of the caller\'s own, and no request to a path', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets, undefined, graphqlOnly())
+    const raw = /\bdirect\(|\bDirect\(|sdk_direct|->direct|:direct|\.direct\b|api\/direct/
+    const asked = fact(makeModel(['ts'], undefined, graphqlOnly()).main[KIT], 'document').text
+    const shows = (text: string, target: string) => text.includes(stringLiteral(bundledLanguage(target), asked))
+
+    const wrong: string[] = []
+    for (const target of targets) {
+      const readme = findFile(out, target + '/README.md')!
+      const reference = findFile(out, target + '/REFERENCE.md')!
+      const guides = readme.slice(readme.indexOf('\n### Send a GraphQL document of your own\n'))
+      if (guides === readme || !shows(guides.slice(0, guides.indexOf('\n### Use test mode\n')), target)) {
+        wrong.push(target + ': the README has no guide that sends a document')
+      }
+      if (!/^\| `[\w()?, ]*[gG]raphql[\w()?, ]*` \| .*document of your own/m.test(readme)) {
+        wrong.push(target + ': the README\'s table of methods has no graphql')
+      }
+      if (!/^#### `.*[gG]raphql\b.*query.*`$/m.test(reference)) {
+        wrong.push(target + ': the REFERENCE has no entry for graphql')
+      }
+      if (!readme.includes('| `request_ratelimit` |')) {
+        wrong.push(target + ': the README does not list the kinds of a GraphQL failure')
+      }
+    }
+    if (targets.some((target) => !shows(out['README.md'], target))) {
+      wrong.push('the root README does not send a document in each language')
+    }
+
+    for (const [path, text] of Object.entries(out).filter(([path]) => /\.md$/.test(path))) {
+      if (/\/api\/resource|\/custom\/endpoint/.test(text)) {
+        wrong.push(path + ': shows a path that the API does not have')
+      }
+      wrong.push(...[...text.matchAll(/^```[^]*?^```$/gm)].filter((block) => raw.test(block[0]))
+        .map((block) => path + ': an example sends a request to a path: ' + block[0].slice(0, 80)))
+    }
+    deepStrictEqual(wrong, [])
+  })
+
+
+  test('each SDK\'s README says what its error holds, and its raw request what a failure is', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets)
+    const wrong: string[] = []
+    for (const target of targets) {
+      const readme = findFile(out, target + '/README.md')!
+      const errors = readme.slice(readme.indexOf('\n## Error handling\n')).split(/\n## (?!Error)/)[0]
+      const table = errors.slice(errors.indexOf('| Expression | Value |')).split('\n\n')[0]
+      if (5 !== [...table.matchAll(/^\| (?:`[^`]+`|---) \| /gm)].length || !table.includes('`404`')) {
+        wrong.push(target + ': no table of what the error holds')
+      }
+      const guide = readme.slice(readme.indexOf('\n### Make a direct HTTP request\n')).split('\n### Prepare')[0]
+      const failure = guide.split('response body')[1] ?? ''
+      if (!/status/.test(failure) || !/err/.test(failure)) {
+        wrong.push(target + ': the example of a raw request does not show a failure\'s status and error')
+      }
+    }
+    deepStrictEqual(wrong, [])
   })
 
 

@@ -22,6 +22,12 @@ function declaresNoBody(pt: any): boolean {
 }
 
 
+// A definition that names no field of a JSON body leaves the names to the caller.
+function openBody(pt: any): boolean {
+  return false === pt?.bf && 'graphql' !== pt.k
+}
+
+
 function activePoints(op: any): any[] {
   const points: any[] = op?.points ? each(op.points) : []
   return points.filter((pt: any) => false !== pt?.a)
@@ -58,14 +64,14 @@ function plainPoints(op: any): any[] {
 
 
 // How a note on a body begins: with the action, and with the endpoints it holds for if not for each.
-function noteSends(points: any[], rb: any, action: string): string {
+function noteCalls(points: any[], rb: any, action: string, all: string, some: string): string {
   const same = (other: any) => rb.kind === other?.kind && rb.media === other?.media
   const routes = points.filter((pt: any) => same(pt.rb)).map((pt: any) => pt.o)
     .filter((route: any) => 'string' === typeof route)
   const to = 0 === routes.length || points.every((pt: any) => same(pt.rb)) ? '' :
     ' to ' + routes.map((route: string) => '`' + route + '`').join(' or ')
   const of = '' === action ? '' : ' of `' + action + '`'
-  return '' === of + to ? 'Sends' : 'A call' + of + to + ' sends'
+  return '' === of + to ? all : 'A call' + of + to + ' ' + some
 }
 
 
@@ -103,6 +109,10 @@ function bodyNote(entop: any, target: {
       'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
       'the operation\'s arguments.\n\n'
   }
+  if ('' === action && 0 < op.points.length && op.points.every(openBody)) {
+    return 'Declares a request body without naming its fields: a call may give any name, and ' +
+      'each that is none of the operation\'s arguments goes out in the body, as JSON.\n\n'
+  }
 
   const rb = opRequestBody(op)
   if (null == rb || 'string' !== typeof rb.media) {
@@ -110,18 +120,19 @@ function bodyNote(entop: any, target: {
   }
 
   const encodes = ENCODING_TIERS.includes(String(target.tier))
-  const sends = noteSends(op.points, rb, action)
+  const sends = noteCalls(op.points, rb, action, 'Sends', 'sends')
+  const takes = noteCalls(op.points, rb, action, 'Declares', 'takes')
 
   if ('raw' !== rb.kind) {
     if (!encodes) {
-      return 'Declares a `' + rb.media + '` body, which this SDK does not encode yet: ' +
+      return takes + ' a `' + rb.media + '` body, which this SDK does not encode yet: ' +
         'it sends the data as JSON.\n\n'
     }
     return encodedNote(rb, target, sends)
   }
 
   if (true === rb.binary && false === target.binary) {
-    return 'Declares a binary `' + rb.media + '` body, which this SDK cannot send yet.\n\n'
+    return takes + ' a binary `' + rb.media + '` body, which this SDK cannot send yet.\n\n'
   }
 
   const others = (Array.isArray(rb.alternatives) ? rb.alternatives : [])
@@ -169,6 +180,7 @@ export {
   bodyNote,
   configBody,
   declaresNoBody,
+  openBody,
   fieldsComment,
   opRawBody,
   opRequestBody,

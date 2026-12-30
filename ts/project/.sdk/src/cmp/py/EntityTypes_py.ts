@@ -175,11 +175,17 @@ from ${model.const.Name.toLowerCase()}_sdk.core.binary_source import ${SOURCE}
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opTypeShape(ent, opname)
+        const { items, open } = opTypeShape(ent, opname)
 
         Content(`
 
 `)
+        if (open) {
+          Content(`# The API's definition names no field of the body, so a call may give any.
+${typeName} = dict[str, Any]
+`)
+          return
+        }
         emitTypedDict(typeName, items, log)
       })
 

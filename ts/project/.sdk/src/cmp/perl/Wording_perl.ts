@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { entityListVar, errorsDirectLead, exampleParts, explainDirect, explainFeatureClass, explainState, stringLiteral } from '@voxgig/sdkgen'
 
@@ -8,6 +8,10 @@ import { LANG } from './Language_perl'
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: '$err->code', status: '$err->status',
+    missing: '$err->not_found', message: '$err->msg',
+  }),
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -39,6 +43,34 @@ unless ($result->{ok}) {
 }
 
 
+const graphql: GraphqlWording = {
+  method: 'graphql',
+  direct: 'direct',
+  signature: () => 'graphql($query, $variables, $ctrl) -> hashref',
+  types: ['string', 'hashref', 'hashref'],
+  row: () => ['graphql', '($query, $variables, $ctrl) -> hashref'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${stringLiteral(LANG, name)} => ${stringLiteral(LANG, value)}`)
+    return `\`\`\`perl
+my $result = $client->graphql(
+    ${stringLiteral(LANG, x.text)},${0 === vars.length ? '' : `
+    { ${vars.join(', ')} },`}
+);
+
+if ($result->{ok}) {
+    print $result->{data}, "\\n";
+}
+else {
+    warn 'request failed: ', ($result->{status} // ''), ' ', ($result->{err} // ''), "\\n";
+}
+\`\`\`
+
+`
+  },
+}
+
+
 const explanation: ExplanationWording = {
   featureKind: explainFeatureClass('Perl', 'PrePoint', 'PreSpec'),
   entityState: (x) => {
@@ -64,6 +96,7 @@ const station: StationWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
 }

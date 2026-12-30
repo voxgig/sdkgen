@@ -56,7 +56,8 @@ public class ProjectNameError : Exception
 
     public override string Message => _message;
 
-    public bool NotFound => 404 == Status;
+    // A GraphQL server says so in its errors, under any status.
+    public bool NotFound => 404 == Status || "request_notfound" == Code;
 
     // Clean rewrites the message in place, since the error is about to be
     // thrown; Exception's own is read-only.

@@ -7936,6 +7936,140 @@ them under their entity: the operation, the endpoint, and the arguments that
 each action requires, with one example. For an action that sends a form, a file,
 or a raw body, it says how a call passes them. There is nothing to do.
 
+## Upgrade to 5.11.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect other codes for the failures of a GraphQL server
+
+A GraphQL server answers most failures with the status `200`, and names their
+kind in the error. An SDK read that kind from `extensions.code` and
+`extensions.type` alone. GitHub names it in `type`, beside the message, so a
+rate limit and a missing record there had the code `request_graphql`, as any
+other failure had. An SDK now looks in all three places for the words that
+these servers use:
+
+| The server names | `err.code` before | `err.code` now |
+| --- | --- | --- |
+| `NOT_FOUND` | `request_graphql` | `request_notfound` |
+| `FORBIDDEN`, `INSUFFICIENT_SCOPES` in `type` | `request_graphql` | `request_auth` |
+| `ACCESS_DENIED` | `request_graphql` | `request_auth` |
+| `RATE_LIMITED` in `type` | `request_graphql` | `request_ratelimit` |
+| `THROTTLED` | `request_graphql` | `request_ratelimit` |
+
+The SDK's question whether a record is missing, `err.notFound` in JavaScript, is
+now also answered with yes for `request_notfound`. The HTTP status stays on the
+error as the server sent it.
+
+A program that looks for one of these failures under `request_graphql` must look
+for the new code. [Errors a GraphQL server
+reports](./run-a-live-suite.md#errors-a-graphql-server-reports) lists the codes
+and the words.
+
+### Expect the SDK's error from `graphql()`
+
+Where the server reports an error, `graphql()` answers with `ok` set to `false`
+and with an `err`, which differed by language. It is now the SDK's own error, as
+it is after a failed `direct()`: with the code of the failure's kind, the HTTP
+status, and the message as before.
+
+| Target | `err` before | What to change |
+| --- | --- | --- |
+| `js`, `ts`, `py`, `go`, `csharp` | an error without a code | Nothing. |
+| `rb`, `php`, `java`, `kotlin`, `scala`, `swift` | an error with the code `graphql_error` | A test for that code. |
+| `perl` | a text | Nothing where it is printed: the error reads as its message. |
+| `lua` | a text | Write `tostring(err)` to join it to another text. |
+| `elixir` | a text | Read `err.msg`. |
+| `clojure` | a text | Read `(core/err-msg err)`. |
+| `ocaml` | a text | Read `message` from a map of `code`, `message`, and `status`. |
+| `cpp` | a map with `message` | Nothing: the map holds `code` and `status` as well. |
+| `rust`, `c`, `zig` | a text | Nothing: it is still one. |
+
+In `js` and `ts`, the list of the server's errors is now on the result as
+`graphql`, as in every other language. It also stays on `err.graphql`.
+
+### Leave out a name that a GraphQL call never sent
+
+Where a GraphQL operation takes no input object, the type of its request offered
+the fields of the record beside the arguments of the operation. A call sent none
+of them. In an SDK of the GitHub API, `client.License().list({ key: 'mit' })`
+compiled, and returned every license.
+
+The type now holds the arguments alone, so a typed call that gives another name
+no longer compiles. The name had no effect: leave it out. To choose among the
+records, look for an operation that takes the argument, or filter what the call
+returns.
+
+In `js` and `ts`, the type of an operation without any argument, such as that
+one, also refuses a value whose type can hold any name, such as a
+`Record<string, any>`. Leave the value out there too.
+
+### Expect the status on the error of a raw request
+
+The error that `direct()` and `graphql()` give had the status `-1`, although the
+server had answered. It now has the server's, as `status` in the result has. A
+raw request that got no answer still gives `-1`.
+
+### Look at the result of a raw request in Go and Lua
+
+The `README.md` of a Go or a Lua SDK said that `Direct`, or `direct`, reports a
+failure as its second value, and showed this example:
+
+```go
+result, err := client.Direct(args)
+if err != nil {
+    // handle err
+}
+```
+
+That value is always `nil`, also after a `404` and where no server answers, so a
+program written after the example takes each failure for a success. The code of
+the SDK is as before, and its documents now show the result. If your program
+follows the old example, test `ok` in the result:
+
+```go
+result, _ := client.Direct(args)
+if result["ok"] != true {
+    fmt.Println("request failed:", result["status"], result["err"])
+}
+```
+
+### Expect test mode to find the record of a custom action
+
+In test mode, a call that names a custom action with `$action` found no seeded
+record, except in PHP: a `list` gave an empty list, and a `load`, an `update`, or
+a `patch` a `404`. A call now acts on the record that its `id` names, in every
+language:
+
+- A `load` and a `list` answer the record.
+- An `update` and a `patch` write what the call passes into the record.
+- A `create` whose `id` names a stored record does the same. It replaced that
+  record, so the fields that the call left out were gone.
+- A `remove` leaves the record. A PHP SDK removed it.
+
+The record no longer holds the `$action`. Change a test that expects the empty
+list or the `404`. The mock does not run the action, so seed what your test reads
+after it.
+
+In Zig, the mock now also keeps what an `update` or a `patch` writes. A `load`
+after it gave the record as it was before.
+
+### Expect more in the documents of an SDK
+
+Each `README.md` now says what the SDK's error holds: its code, its HTTP status,
+whether the record is missing, and its message. For a GraphQL API it also lists
+the codes that tell a rate limit from a missing record.
+
+The documents of a GraphQL SDK showed raw requests to `/api/resource/{id}`, a
+path that no such API has, and never named the method that sends a query of your
+own. They now show `graphql()` in the `README.md`, with its arguments in the
+`REFERENCE.md`.
+
+A target of your own, or one from a package, writes these parts where its
+wording module holds them: `errors.error` and `graphql`. See
+[the wording module](../reference/project-layout.md#the-wording-module).
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

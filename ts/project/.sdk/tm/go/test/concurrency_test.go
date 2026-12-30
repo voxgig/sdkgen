@@ -340,7 +340,7 @@ var concurrentFeatures = map[string]concurrentFeature{
 	"audit":       {count: "Records"},
 	"clienttrack": {count: "Requests"},
 	"cost":        {count: "Total.Calls"},
-	"idempotency": {options: map[string]any{"methods": []any{"GET"}}, count: "Issued"},
+	"idempotency": {options: map[string]any{"methods": []any{"GET", "POST"}}, count: "Issued"},
 	"metrics":     {count: "Total.Count"},
 	"netsim":      {count: "Calls"},
 	"proxy": {options: map[string]any{"url": "http://proxy.concurrency.test:3128"},

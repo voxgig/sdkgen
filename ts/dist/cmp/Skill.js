@@ -10,6 +10,7 @@ const opShape_1 = require("../helpers/opShape");
 const packageMeta_1 = require("../helpers/packageMeta");
 const text_1 = require("../helpers/text");
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
+const ReadmeGraphql_1 = require("./ReadmeGraphql");
 // The Agent Skills limits on the frontmatter (agentskills.io/specification).
 const NAME_MAX = 64;
 const DESCRIPTION_MAX = 1024;
@@ -37,20 +38,24 @@ function resultRule(model, sdks, listed) {
                 ', an operation returns its result as a plain value: that SDK has no entity instance.';
 }
 // How the SDKs the skill covers reach a route no entity operation does.
-function directRule(ops, sdks, directless) {
+function directRule(ops, sdks, directless, graphql) {
     if (0 < sdks.length && directless.length === sdks.length) {
         return ops
             ? 'The client has no direct or prepare method: every call is an entity operation.'
             : 'No entity carries an operation, and the client has no direct method, so this SDK ' +
                 'reaches no route.';
     }
-    const rule = ops
-        ? "The client's direct method sends a request to a route no entity covers, and its " +
-            'prepare method builds the request without sending it.'
-        : "No entity carries an operation: every route is reached through the client's " +
-            'direct method, and its prepare method builds the request without sending it.';
+    const rule = graphql
+        ? "The client's graphql method sends a document of your own, for a field or a selection " +
+            'of fields that no entity covers.'
+        : ops
+            ? "The client's direct method sends a request to a route no entity covers, and its " +
+                'prepare method builds the request without sending it.'
+            : "No entity carries an operation: every route is reached through the client's " +
+                'direct method, and its prepare method builds the request without sending it.';
     return 0 === directless.length ? rule : rule + ' In ' + (0, ReadmeAgentSetup_1.titles)(directless) +
-        ', the client has neither method' + (ops ? ': every call is an entity operation.' : '.');
+        ', the client has ' + (graphql ? 'no such method' : 'neither method') +
+        (ops ? ': every call is an entity operation.' : '.');
 }
 // The route an operation sends to: its first point that is not an action.
 function opRoute(op) {
@@ -106,6 +111,7 @@ ${(0, ReadmeAgentSetup_1.setupItems)(model, sdks, ' at ' + tagsUrl).map((s, i) =
 
 `);
         }
+        const graphql = (0, ReadmeGraphql_1.graphqlApi)(model);
         const ops = (0, ReadmeAgentSetup_1.hasEntityOp)(model);
         const listed = entities.some((e) => (0, opShape_1.entityOps)(e).includes('list'));
         const directless = sdks.filter((t) => !(0, ReadmeAgentSetup_1.hasDirect)(model, t.name));
@@ -113,7 +119,7 @@ ${(0, ReadmeAgentSetup_1.setupItems)(model, sdks, ' at ' + tagsUrl).map((s, i) =
             ...(ops ? [resultRule(model, sdks, listed)] : []),
             'The test client answers from an in-memory mock, with no network and no credentials, ' +
                 'so a first test needs neither.',
-            directRule(ops, sdks, directless),
+            directRule(ops, sdks, directless, graphql),
         ];
         (0, jostraca_1.Content)(`## Rules
 
@@ -135,19 +141,25 @@ ${'' === desc ? '' : desc + '\n\n'}`);
                         ? `No operation, and this SDK has no \`direct()\` to reach its routes.
 
 `
-                        : `No operation; reach its routes with \`direct()\`${0 < directless.length
-                            ? ', which ' + (0, ReadmeAgentSetup_1.titles)(directless) + (1 === directless.length ? ' does' : ' do') +
-                                ' not have' : ''}.
+                        : graphql ? `No operation; ask for it with a document of your own.
+
+`
+                            : `No operation; reach its routes with \`direct()\`${0 < directless.length
+                                ? ', which ' + (0, ReadmeAgentSetup_1.titles)(directless) + (1 === directless.length ? ' does' : ' do') +
+                                    ' not have' : ''}.
 
 `);
                     continue;
                 }
-                (0, jostraca_1.Content)(`| Operation | Method | Route |
+                const rows = opShape_1.CANON_OP_ORDER.filter((o) => ops.includes(o))
+                    .map((o) => ({ op: o, ...opRoute(ent.op[o]) }));
+                (0, jostraca_1.Content)(graphql ? `| Operation | GraphQL field |
+| --- | --- |
+${rows.map((row) => `| \`${row.op}\` | \`${row.path}\` |`).join('\n')}
+
+` : `| Operation | Method | Route |
 | --- | --- | --- |
-${opShape_1.CANON_OP_ORDER.filter((o) => ops.includes(o)).map((o) => {
-                    const route = opRoute(ent.op[o]);
-                    return `| \`${o}\` | ${route.method} | \`${route.path}\` |`;
-                }).join('\n')}
+${rows.map((row) => `| \`${row.op}\` | ${row.method} | \`${row.path}\` |`).join('\n')}
 
 `);
             }

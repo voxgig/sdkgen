@@ -41,9 +41,10 @@ class ProjectNameError < StandardError
     @msg
   end
 
-  # `err.not_found?` rather than a magic number at every call site.
+  # `err.not_found?` rather than a magic number at every call site. A GraphQL
+  # server says so in its errors, under any status.
   def not_found?
-    404 == @status
+    404 == @status || "request_notfound" == @code
   end
 
   def to_s

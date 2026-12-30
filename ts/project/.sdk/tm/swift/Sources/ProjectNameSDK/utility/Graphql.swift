@@ -18,32 +18,25 @@ import Foundation
 /// Content type every GraphQL-over-HTTP request uses.
 let graphqlContentType = "application/json"
 
-/// Map a GraphQL error to the same error codes the HTTP path produces, so a
-/// caller handles auth or rate limiting identically on both transports.
-/// Servers put the machine-readable code in `extensions.code`; Linear-style
-/// APIs use `extensions.type`.
+/// What a server calls an error's kind, less its separators, by the SDK's code.
+private let graphqlKinds: [(code: String, words: [String])] = [
+  ("request_notfound", ["NOTFOUND"]),
+  ("request_auth", ["AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"]),
+  ("request_ratelimit", ["RATELIMIT", "TOOMANY", "THROTTLED"]),
+  ("request_invalid", ["BADUSERINPUT", "VALIDATION", "INVALID"]),
+]
+
+/// The SDK's code for a GraphQL error. A server names its kind in
+/// `extensions.code`, in `extensions.type` or beside the message in `type`;
+/// the first of them that says one listed above decides.
 func graphqlErrorCode(_ gqlerr: Value) -> String {
   let ext = gp(gqlerr, "extensions")
-
-  var code = gp(ext, "code").asString ?? ""
-  if code.isEmpty {
-    code = gp(ext, "type").asString ?? ""
+  for kind in [gp(ext, "code"), gp(ext, "type"), gp(gqlerr, "type")] {
+    let said = (kind.asString ?? "").uppercased().filter { "A"..."Z" ~= $0 || "0"..."9" ~= $0 }
+    if let known = graphqlKinds.first(where: { $0.words.contains(where: { said.contains($0) }) }) {
+      return known.code
+    }
   }
-  let raw = code.uppercased()
-
-  if raw.contains("AUTH") || raw.contains("FORBIDDEN")
-    || raw.contains("UNAUTHENTICATED") {
-    return "request_auth"
-  }
-  if raw.contains("RATELIMIT") || raw.contains("RATE_LIMIT")
-    || raw.contains("TOO_MANY") {
-    return "request_ratelimit"
-  }
-  if raw.contains("BAD_USER_INPUT") || raw.contains("VALIDATION")
-    || raw.contains("INVALID") {
-    return "request_invalid"
-  }
-
   return "request_graphql"
 }
 

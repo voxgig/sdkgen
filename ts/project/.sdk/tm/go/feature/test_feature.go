@@ -69,16 +69,7 @@ func ownIdFields(config map[string]any, entityName string) []string {
 func routeIdField(config map[string]any, entityName string) string {
 	fallback := ""
 	for _, opname := range []string{"load", "remove", "update", "patch"} {
-		points, _ := vs.GetPath(config, []any{"entity", entityName, "op", opname, "points"}).([]any)
-		canonical := []any{}
-		for _, pt := range points {
-			if vs.GetPath(pt, []any{"select", "$action"}) == nil {
-				canonical = append(canonical, pt)
-			}
-		}
-		if len(canonical) == 0 {
-			canonical = points
-		}
+		canonical := ownPoints(vs.GetPath(config, []any{"entity", entityName, "op", opname, "points"}))
 		var best any
 		var parts []any
 		terminal := false
@@ -281,8 +272,9 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			found := self.matching(ctx, op, entmap, ctx.Reqmatch)
 			ent := vs.GetElem(found, 0)
 			// Remove only the first matched entity. If nothing matches,
-			// succeed as a no-op rather than erroring.
-			if entm, ok := ent.(map[string]any); ok {
+			// succeed as a no-op rather than erroring. An action has an
+			// endpoint of its own, which leaves the record.
+			if entm, ok := ent.(map[string]any); ok && nil == actionOf(ctx.Point) {
 				id := vs.GetProp(entm, "id")
 				vs.DelProp(entmap, id)
 			}
@@ -297,6 +289,9 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			}
 
 			ent := vs.Clone(testRecord(ctx.Reqdata))
+			if held, ok := vs.GetProp(entmap, id).(map[string]any); ok && nil != actionOf(ctx.Point) {
+				ent = vs.Merge([]any{held, ent})
+			}
 			if entm, ok := ent.(map[string]any); ok {
 				entm["id"] = id
 				for _, idField := range ownIdFields(ctx.Config, op.Entity) {
@@ -422,15 +417,34 @@ func idForms(val any) []any {
 	return []any{val}
 }
 
+func actionOf(point any) any {
+	return vs.GetPath(point, []any{"select", "$action"})
+}
+
+// The entity's own endpoints, or those of its actions where it has no other.
+func ownPoints(points any) []any {
+	all, _ := points.([]any)
+	own := []any{}
+	for _, point := range all {
+		if nil == actionOf(point) {
+			own = append(own, point)
+		}
+	}
+	if 0 == len(own) {
+		return all
+	}
+	return own
+}
+
 // The record the mock keeps: the request data without `$body`, which only the
-// wire carries.
+// wire carries, and `$action`.
 func testRecord(reqdata map[string]any) map[string]any {
 	if reqdata == nil {
 		return nil
 	}
 	out := make(map[string]any, len(reqdata))
 	for k, v := range reqdata {
-		if k != "$body" {
+		if "$body" != k && "$action" != k {
 			out[k] = v
 		}
 	}
@@ -443,7 +457,7 @@ func testRecord(reqdata map[string]any) map[string]any {
 func (f *TestFeature) matching(ctx *core.Context, op *core.Operation, entmap map[string]any,
 	args map[string]any) []any {
 	found := vs.Select(entmap, f.buildArgs(ctx, op, args))
-	if nil == ctx.Point || nil != vs.GetPath(ctx.Point, []any{"select", "$action"}) {
+	if nil == ctx.Point || nil != actionOf(ctx.Point) {
 		return found
 	}
 
@@ -490,9 +504,9 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 	// back to, so the seed-data query is built from the endpoint the request
 	// will actually be sent to: a terminal `{id}` marks a record route, and
 	// failing that the shallower path wins.
-	points := vs.GetPath(ctx.Config, []any{"entity", ctx.Entity.GetName(), "op", opname, "points"})
+	points := ownPoints(vs.GetPath(ctx.Config, []any{"entity", ctx.Entity.GetName(), "op", opname, "points"}))
 	point := vs.GetElem(points, 0)
-	if plist, ok := points.([]any); ok {
+	if 0 < len(points) {
 		partsLen := func(p any) int {
 			if parts, ok := vs.GetProp(p, "parts").([]any); ok {
 				return len(parts)
@@ -507,7 +521,7 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 			last, _ := parts[len(parts)-1].(string)
 			return strings.HasPrefix(last, "{")
 		}
-		for _, cand := range plist {
+		for _, cand := range points {
 			candTerm := terminalParam(cand)
 			bestTerm := terminalParam(point)
 			if candTerm != bestTerm {
@@ -522,13 +536,15 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 
 	// Path AND query: a path-only read misses a query-addressed record
 	// (e.g. GET /result?trace_id=), which has no path param at all.
-	// Select marks each child it reads, and the point is the shared config's.
-	paramsPath := vs.Clone(vs.GetPath(point, []any{"args", "params"}))
-	reqdParams := vs.Select(paramsPath, map[string]any{"reqd": true})
-	reqdFromParams, _ := vs.Transform(reqdParams, []any{"`$EACH`", "", "`$KEY.name`"})
-	queryPath := vs.Clone(vs.GetPath(point, []any{"args", "query"}))
-	reqdQuery := vs.Select(queryPath, map[string]any{"reqd": true})
-	reqdFromQuery, _ := vs.Transform(reqdQuery, []any{"`$EACH`", "", "`$KEY.name`"})
+	compared := []string{"id"}
+	for _, kind := range []string{"params", "query"} {
+		needs, _ := vs.GetPath(point, []any{"args", kind}).([]any)
+		for _, arg := range needs {
+			if true == vs.GetProp(arg, "reqd") {
+				compared = append(compared, fmt.Sprint(vs.GetProp(arg, "name")))
+			}
+		}
+	}
 
 	qand := []any{}
 	q := map[string]any{"`$AND`": &qand}
@@ -554,11 +570,7 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 	}
 
 	for _, key := range names {
-		isId := key == "id"
-		isReqd := !vs.IsEmpty(vs.Select(reqdFromParams, key)) ||
-			!vs.IsEmpty(vs.Select(reqdFromQuery, key))
-
-		if isId || isReqd {
+		if containsString(compared, key) {
 			v := utility.ParamValue(ctx, ctx.Point, key)
 			ka := vs.GetProp(op.Alias, key)
 

@@ -1525,6 +1525,27 @@ static void test_event_stream_direct_answers_its_text_as_the_data(void) {
   }
 }
 
+static void test_failed_graphql_gives_the_code_of_the_kind_its_server_names(void) {
+  struct { const char* first; const char* code; bool missing; } cases[] = {
+    { "{\"type\": \"NOT_FOUND\"}", "request_notfound", true },
+    { "{\"extensions\": {\"code\": \"THROTTLED\"}}", "request_ratelimit", false },
+    { "{\"message\": \"No kind\"}", "request_graphql", false },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char* code = graphql_error_code(json_parse(cases[i].first));
+    CHECK_STR_EQ(code, cases[i].code, cases[i].first);
+    PNError* named = pn_error_new(code, "x");
+    CHECK(cases[i].missing == pn_error_not_found(named), cases[i].first);
+    pn_error_free(named);
+  }
+  ev_answers(v_undef(), 200, "application/json", "{\"errors\": [{\"message\": \"No such thing\"}]}");
+  PL_CLIENT->utility->fetcher = PL_UTIL->fetcher;
+  PNError* err = NULL;
+  voxgig_value* res = sdk_graphql(PL_CLIENT, "query { a }", v_undef(), v_undef(), &err);
+  CHECK(NULL == err && v_eq(getp(res, "ok"), v_bool(false)), "a failed request");
+  CHECK(v_eq(getp(res, "err"), v_str("ProjectNameSDK: graphql: No such thing")), "its message");
+}
+
 // an answer the SDK does not hand on is let go, once
 // =============================================================================
 
@@ -1732,6 +1753,7 @@ int main(void) {
   RUN(test_event_stream_it_is_held_to_limit_buffer);
   RUN(test_event_stream_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file);
   RUN(test_event_stream_direct_answers_its_text_as_the_data);
+  RUN(test_failed_graphql_gives_the_code_of_the_kind_its_server_names);
   RUN(test_raw_request_takes_a_query_as_text_and_refuses_an_argument_without_names);
   RUN(test_letgo_make_request_beside_an_error);
   RUN(test_letgo_direct);

@@ -107,6 +107,8 @@ declare function opTypeShape(ent: any, opname: string): {
     items: OpShapeItem[];
     fromParams: boolean;
     actions: ActionShape[];
+    open: boolean;
+    closed: boolean;
 };
 declare function withMore(items: OpShapeItem[], more: OpShapeItem[]): OpShapeItem[];
 declare function pointRequestShape(ent: any, opname: string, pt: any): {

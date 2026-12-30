@@ -375,6 +375,9 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 			out["data"] = text
 		}
 		if bodyErr != nil {
+			if coded, ok := bodyErr.(*ProjectNameError); ok {
+				coded.Status = status
+			}
 			out["err"] = sdk.cleanErr(ctx, bodyErr)
 		}
 		return out, nil
@@ -427,8 +430,10 @@ func (sdk *ProjectNameSDK) Graphql(
 		if msg == "" {
 			msg = "graphql error"
 		}
+		failed := sdk.rootctx.MakeError(GraphqlErrorCode(errors[0]), "ProjectNameSDK: graphql: "+msg)
+		failed.Status, _ = res["status"].(int)
 		res["ok"] = false
-		res["err"] = fmt.Errorf("ProjectNameSDK: graphql: %s", msg)
+		res["err"] = sdk.cleanErr(sdk.rootctx, failed)
 		res["graphql"] = errors
 	}
 

@@ -438,6 +438,14 @@ describe('media: the generator', () => {
     ok(note.includes('cannot send'), note)
     strictEqual(bodyNote(op({ kind: 'raw', media: 'text/plain' }), { values: 'text', binary: false })
       .includes('cannot send'), false)
+
+    const upload = { o: '/pet/{petId}/image', rb: UPLOAD }
+    const sent = (action: string, ...points: any[]) =>
+      bodyNote({ points }, { values: 'text', binary: false }, action)
+    const rest = ' takes a binary `application/pdf` body, which this SDK cannot send yet.\n\n'
+    strictEqual(sent('image', { ...upload, q: { $action: 'image' } }), 'A call of `image`' + rest)
+    strictEqual(sent('', { o: '/pet', rb: { kind: 'json', media: 'application/json' } }, upload),
+      'A call to `/pet/{petId}/image`' + rest)
   })
 
   test('a raw body is found behind a multipart point', () => {

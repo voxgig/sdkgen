@@ -133,6 +133,7 @@ Value directArgs(const CtxPtr& ctx, const Value& given);
 Value directCtrl(const Value& fetchargs);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 bool isEventStream(int status, const Value& headers);
+std::string graphqlErrorCode(const Value& gqlerr);
 void cancelBody(const Value& answer);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
                            const Value& sent, SdkErrorPtr failed);
@@ -347,7 +348,8 @@ public:
 
   const char* what() const noexcept override { return msg.c_str(); }
   const std::string& getMessage() const { return msg; }
-  bool notFound() const { return 404 == status; }
+  // A GraphQL server says so in its errors, under any status.
+  bool notFound() const { return 404 == status || "request_notfound" == code; }
 
   // What makeError attached is already cleaned; the context is not part of
   // the record.
@@ -1899,8 +1901,9 @@ inline Value SdkClient::graphql(const std::string& query, const Value& variables
     std::string msg = m.is_string() && !m.as_string().empty()
       ? m.as_string() : "graphql error";
     map_put(res, "ok", Value(false));
-    map_put(res, "err", vmap({{"message",
-      Value("ProjectNameSDK: graphql: " + msg)}}));
+    map_put(res, "err", vmap({{"code", Value(util::graphqlErrorCode(first))},
+      {"message", utility->clean(rootctx, Value("ProjectNameSDK: graphql: " + msg))},
+      {"status", getp(res, "status")}}));
     map_put(res, "graphql", errors);
   }
 
@@ -2005,7 +2008,10 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
         !util::isBinaryResponse(Value::undef(), util::headerValue(headers, "content-type"))) {
       map_put(out, "text", noBody ? Value("") : body);
     }
-    if (bodyErr) map_put(out, "err", vmap({{"message", u->clean(ctx, Value(bodyErr->msg))}}));
+    if (bodyErr) {
+      map_put(out, "err", vmap({{"code", Value(bodyErr->code)},
+        {"message", u->clean(ctx, Value(bodyErr->msg))}, {"status", Value(status)}}));
+    }
     return out;
   }
 

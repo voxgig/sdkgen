@@ -11,12 +11,45 @@ type EntityExample = ExampleInput & {
 }
 
 
+// Expressions of the language; `reach` leads to the error where the caught value is not one.
+type ErrorMembers = {
+  code: string
+  status: string
+  missing: string
+  message: string
+  reach?: string
+}
+
+
 type ErrorsWording = {
   entity?: (x: EntityExample) => string
-  direct: string | ((route: DirectRoute, model: any) => string)
+  error?: (Name: string) => ErrorMembers
+  direct?: string | ((route: DirectRoute, model: any) => string)
   // The client is built where its set needs a feature that is off, and an
   // unauthorized answer names the feature.
   feature?: boolean
+}
+
+
+type GraphqlExample = {
+  Name: string
+  text: string
+  vars: Record<string, string>
+  model: any
+  target: any
+}
+
+
+// The raw GraphQL request: `signature` heads its REFERENCE entry, `row` is the README's.
+type GraphqlWording = {
+  method: string
+  direct: string
+  signature: (Name: string) => string
+  types: [string, string, string]
+  row: (Name: string) => [string, string]
+  example: (x: GraphqlExample) => string
+  // What a failure's `err` holds, where not the SDK's error.
+  err?: string
 }
 
 
@@ -79,6 +112,7 @@ type IntroWording = {
 // docs/reference/project-layout.md says what each part holds.
 type Wording = {
   errors?: ErrorsWording
+  graphql?: GraphqlWording
   explanation?: ExplanationWording
   station?: StationWording
   intro?: IntroWording
@@ -87,7 +121,10 @@ type Wording = {
 
 export type {
   EntityExample,
+  ErrorMembers,
   ErrorsWording,
+  GraphqlExample,
+  GraphqlWording,
   StateExample,
   ExplanationWording,
   StationWording,

@@ -23,10 +23,17 @@ class ProjectNameGraphql
     // Content type every GraphQL-over-HTTP request uses.
     public const CONTENT_TYPE = 'application/json';
 
-    // Map a GraphQL error to the same error codes the HTTP path produces,
-    // so a caller handles auth or rate limiting identically on both
-    // transports. Servers put the machine-readable code in
-    // `extensions.code`; Linear-style APIs use `extensions.type`.
+    // What a server calls an error's kind, less its separators, by the SDK's code.
+    private const KINDS = [
+        'request_notfound' => ['NOTFOUND'],
+        'request_auth' => ['AUTH', 'FORBIDDEN', 'ACCESSDENIED', 'INSUFFICIENTSCOPES'],
+        'request_ratelimit' => ['RATELIMIT', 'TOOMANY', 'THROTTLED'],
+        'request_invalid' => ['BADUSERINPUT', 'VALIDATION', 'INVALID'],
+    ];
+
+    // The SDK's code for a GraphQL error. A server names its kind in
+    // `extensions.code`, in `extensions.type` or beside the message in `type`;
+    // the first of them that says one listed above decides.
     /**
      * @param mixed $gqlerr
      * @return string
@@ -34,27 +41,16 @@ class ProjectNameGraphql
     public static function errorCode(mixed $gqlerr): string
     {
         $ext = \Voxgig\Struct\Struct::getprop($gqlerr, 'extensions');
-        if (!is_array($ext)) {
-            $ext = [];
-        }
-
-        $raw = \Voxgig\Struct\Struct::getprop($ext, 'code');
-        if (null === $raw || '' === $raw) {
-            $raw = \Voxgig\Struct\Struct::getprop($ext, 'type');
-        }
-        $raw = strtoupper(is_string($raw) ? $raw : '');
-
-        if (str_contains($raw, 'AUTH') || str_contains($raw, 'FORBIDDEN')
-            || str_contains($raw, 'UNAUTHENTICATED')) {
-            return 'request_auth';
-        }
-        if (str_contains($raw, 'RATELIMIT') || str_contains($raw, 'RATE_LIMIT')
-            || str_contains($raw, 'TOO_MANY')) {
-            return 'request_ratelimit';
-        }
-        if (str_contains($raw, 'BAD_USER_INPUT') || str_contains($raw, 'VALIDATION')
-            || str_contains($raw, 'INVALID')) {
-            return 'request_invalid';
+        foreach ([[$ext, 'code'], [$ext, 'type'], [$gqlerr, 'type']] as [$from, $key]) {
+            $kind = \Voxgig\Struct\Struct::getprop($from, $key);
+            $said = is_string($kind) ? (string)preg_replace('/[^A-Z0-9]/', '', strtoupper($kind)) : '';
+            foreach (self::KINDS as $code => $words) {
+                foreach ($words as $word) {
+                    if (str_contains($said, $word)) {
+                        return $code;
+                    }
+                }
+            }
         }
 
         return 'request_graphql';
@@ -138,7 +134,8 @@ class ProjectNameGraphql
             }
             if (null !== $val) {
                 // An argument is its text, as in a URL; an input object keeps its JSON form.
-                $variables[$name] = in_array($from, $args, true) ? ProjectNamePlain::sentForm($val) : $val;
+                $text = in_array($from, $args, true) && true !== \Voxgig\Struct\Struct::getprop($spec, 'json');
+                $variables[$name] = $text ? ProjectNamePlain::sentForm($val) : $val;
             }
         }
 

@@ -1102,8 +1102,14 @@ Where an operation has several endpoints, as `GET /books` and
 the call takes requires. It does so for a path parameter that the entity holds
 rather than the call, as after `book.match({ author_id: 'a2' })`. Most seeds
 name no parent, so this comparison leaves out only a record that holds another
-`author_id`: one that holds none is still found. A call that names an `$action`
-is compared with the entity's own endpoint alone.
+`author_id`: one that holds none is still found.
+
+The mock does not run a custom action. It takes a call that names an `$action`
+as one on the record that its `id` names, and compares it with the entity's own
+endpoint alone. A `load` or a `list` answers the record, an `update` or a
+`patch` writes what the call passes into it, and so does a `create` whose `id`
+names a stored record. A `remove` leaves the record, since the action removes
+something else. The record never holds the `$action`.
 
 While `test` is active, the live transport refuses to send anything
 (`fetch_test_block`), so a mis-seeded test fails loudly instead of silently

@@ -1,5 +1,8 @@
 
-import { cmp, each, Content, isAuthActive, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, isAuthActive, entityCollection, fact, optionDocs, entityOps, entityPath,
+  introOps, graphqlRow, pathLabel,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -68,7 +71,7 @@ also provided.
 | \`options\` | \`() -> Value\` | Deep copy of current SDK options. |
 | \`getUtility\` | \`() -> UtilityPtr\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> Value\` | Build an HTTP request definition without sending. Throws on error. |
-| \`direct\` | \`(fetchargs) -> Value\` | Build and send an HTTP request. Returns a result Value (branch on \`ok\`). |
+| \`direct\` | \`(fetchargs) -> Value\` | Build and send an HTTP request. Returns a result Value (branch on \`ok\`). |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
@@ -136,7 +139,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

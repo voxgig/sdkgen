@@ -7,33 +7,30 @@
 namespace sdk {
 namespace util {
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// What a server calls an error's kind, less its separators, by the SDK's code.
+static const std::vector<std::pair<std::string, std::vector<std::string>>> GRAPHQL_KINDS = {
+  {"request_notfound", {"NOTFOUND"}},
+  {"request_auth", {"AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"}},
+  {"request_ratelimit", {"RATELIMIT", "TOOMANY", "THROTTLED"}},
+  {"request_invalid", {"BADUSERINPUT", "VALIDATION", "INVALID"}},
+};
+
+// The SDK's code for a GraphQL error. A server names its kind in
+// `extensions.code`, in `extensions.type` or beside the message in `type`;
+// the first of them that says one listed above decides.
 std::string graphqlErrorCode(const Value& gqlerr) {
   Value ext = getp(gqlerr, "extensions");
-
-  std::string raw = as_str(getp(ext, "code"));
-  if (raw.empty()) raw = as_str(getp(ext, "type"));
-  for (auto& ch : raw) ch = ascii::upper(ch);
-
-  if (raw.find("AUTH") != std::string::npos ||
-      raw.find("FORBIDDEN") != std::string::npos ||
-      raw.find("UNAUTHENTICATED") != std::string::npos) {
-    return "request_auth";
+  for (const Value& kind : {getp(ext, "code"), getp(ext, "type"), getp(gqlerr, "type")}) {
+    std::string said;
+    for (char ch : as_str(kind)) {
+      if (ascii::alnum(ch)) said += ascii::upper(ch);
+    }
+    for (const auto& known : GRAPHQL_KINDS) {
+      for (const std::string& word : known.second) {
+        if (std::string::npos != said.find(word)) return known.first;
+      }
+    }
   }
-  if (raw.find("RATELIMIT") != std::string::npos ||
-      raw.find("RATE_LIMIT") != std::string::npos ||
-      raw.find("TOO_MANY") != std::string::npos) {
-    return "request_ratelimit";
-  }
-  if (raw.find("BAD_USER_INPUT") != std::string::npos ||
-      raw.find("VALIDATION") != std::string::npos ||
-      raw.find("INVALID") != std::string::npos) {
-    return "request_invalid";
-  }
-
   return "request_graphql";
 }
 

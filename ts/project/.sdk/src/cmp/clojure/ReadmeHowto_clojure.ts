@@ -1,5 +1,8 @@
 
-import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral,
+  credentialIds, clientPairs, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -53,7 +56,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     ? `\n         '[sdk.entity.${eLow} :as e-${eLow}]`
     : ''
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity operations:
 
@@ -68,8 +75,8 @@ For endpoints not covered by entity operations:
   (do
     (println (vs/getprop result "status"))  ;; 200
     (println (vs/getprop result "data")))   ;; response body
-  ;; A non-2xx response carries status + data (the error body); a
-  ;; transport-level failure carries err instead. Only one is present.
+  ;; A non-2xx response carries its status and its data, the error body. A
+  ;; request that got no answer carries err.
   (println (vs/getprop result "status") (vs/getprop result "err")))
 \`\`\`
 
@@ -88,7 +95,10 @@ For endpoints not covered by entity operations:
 (println (vs/getprop fetchdef "headers"))
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

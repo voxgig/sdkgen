@@ -230,7 +230,7 @@ final class ConcurrencyTest: XCTestCase {
     "audit": FeatureRun(count: "records", seq: "records"),
     "clienttrack": FeatureRun(count: "requests"),
     "cost": FeatureRun(count: "total.calls", seq: "last.seq"),
-    "idempotency": FeatureRun(options: [("methods", .list(VList([.string("GET")])))], count: "issued"),
+    "idempotency": FeatureRun(options: [("methods", .list(VList([.string("GET"), .string("POST")])))], count: "issued"),
     "log": FeatureRun(options: [("level", .string("warn"))]),
     "metrics": FeatureRun(count: "total.count"),
     "netsim": FeatureRun(count: "calls"),

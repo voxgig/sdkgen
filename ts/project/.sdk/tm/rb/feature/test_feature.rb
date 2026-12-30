@@ -24,13 +24,17 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     m.nil? ? nil : m[1]
   end
 
+  def self.action_of(point)
+    ProjectNameStruct.getpath(point, ["select", "$action"])
+  end
+
   # The record the mock keeps: the request data without `$body`, which only the
-  # wire carries. What the path names is the text it has there.
+  # wire carries, and `$action`. What the path names is the text it has there.
   def self.record(ctx)
     return ctx.reqdata unless ctx.reqdata.is_a?(Hash)
     named = (ProjectNameStruct.getpath(ctx.point, "args.params") || []).map { |param| param["name"] }
     sent = ctx.reqdata.slice(*named).transform_values { |val| ProjectNameUtilities.sent_form(val) }
-    ProjectNameUtilities.plain(ctx.reqdata.reject { |k, _v| k == "$body" }.merge(sent), true)
+    ProjectNameUtilities.plain(ctx.reqdata.except("$body", "$action").merge(sent), true)
   end
 
   # The entity's declared identity field (`entity.id.field`), where it names
@@ -195,8 +199,9 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
         ent = ProjectNameStruct.getelem(found, 0)
         # Remove only the first matched entity. If nothing matches,
-        # succeed as a no-op rather than erroring.
-        if ent.is_a?(Hash)
+        # succeed as a no-op rather than erroring. An action has an endpoint
+        # of its own, which leaves the record.
+        if ent.is_a?(Hash) && ProjectNameTestFeature.action_of(fctx.point).nil?
           id = ProjectNameStruct.getprop(ent, "id")
           ProjectNameStruct.delprop(entmap, id)
         end
@@ -209,6 +214,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
         ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx))
         if ent.is_a?(Hash)
+          held = ProjectNameTestFeature.action_of(fctx.point) && ProjectNameStruct.getprop(entmap, id)
+          ent = ProjectNameStruct.merge([held, ent]) if held.is_a?(Hash)
           ent["id"] = id
           ProjectNameTestFeature.own_id_fields(fctx.config, op.entity).each do |id_field|
             ent[id_field] = id if ent[id_field].nil?
@@ -541,6 +548,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # and among equals the shallower path wins (the same rule as make_point).
   def pick_point(points)
     return nil unless points.is_a?(Array) && !points.empty?
+    plain = points.select { |p| ProjectNameTestFeature.action_of(p).nil? }
+    points = plain unless plain.empty?
     terminal = ->(p) {
       parts = ProjectNameStruct.getprop(p, "parts")
       parts.is_a?(Array) && !parts.empty? && parts[-1].is_a?(String) && parts[-1].start_with?("{")
@@ -639,11 +648,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     end
 
     names.each do |key|
-      is_id = (key == "id")
-      selected = ProjectNameStruct.select(reqd, key)
-      is_reqd = !ProjectNameStruct.isempty(selected)
-
-      if is_id || is_reqd
+      if key == "id" || reqd.include?(key)
         v = ProjectNameUtilities.param_value(ctx, ctx.point, key)
         ka = op.alias_map ? ProjectNameStruct.getprop(op.alias_map, key) : nil
 

@@ -2,7 +2,7 @@
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
-  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -184,7 +184,11 @@ same parameters as \`direct()\`.
 
 **Returns:** \`Promise<{ url, method, headers, body } | Error>\`
 
-#### \`tester(testopts?, sdkopts?)\`
+`)
+
+    ReadmeRefGraphql({ target })
+
+    Content(`#### \`tester(testopts?, sdkopts?)\`
 
 Alias for \`${model.Name}SDK.test()\`.
 

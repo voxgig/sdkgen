@@ -82,9 +82,14 @@ the result.
      (`ro`) one. A name that no entity field carries is an optional member
      of any type. Create takes a field's own requirement for create
      (`op.create.req`) over its record-wide `r`, and the type of an action's
-     body requires nothing. Where a definition names no member of the body,
-     as for raw bytes or a GraphQL input, the type takes every active field,
-     each optional, and no example passes one. An operation that declares no
+     body requires nothing. Where the model names no member of the body, as
+     for raw bytes, or for a GraphQL input object in a model from before
+     apidef 11.6.0, the type takes every active field, each optional, and no
+     example passes one. A definition can also declare a JSON body without
+     naming its fields (`bf: false`). The type then takes any name beside the
+     params, which `opTypeShape` says as `open`: an index signature in ts and
+     js, `dict[str, Any]` in py, and a `[string]` field in lua. The REFERENCE
+     says so for the operation. An operation that declares no
      body (`nb`) adds no member, so its type holds its params alone, or
      nothing where it has none. apidef records `nb` from 11.0.0, and an
      earlier model takes every active field there too. A point that no
@@ -99,6 +104,12 @@ the result.
      example passes what the endpoint it reaches requires. The type goes by
      the field alone, so a call that compiled with an earlier model still
      does.
+   - **A GraphQL call takes what its document sends** — the arguments of the
+     operation, and the fields of the input object that is the whole request.
+     A document without such an object sends its arguments alone, so the type
+     of any operation holds no field of the record there. In `ts` and `js` the
+     type of an operation without arguments refuses every name, where an empty
+     type would take any value.
    - **A match op takes the body it sends** — a list, load or remove whose point
      has a method that takes a body (POST, PUT, PATCH or DELETE) and records
      `bf` takes those names after its route and query params, each optional.

@@ -2963,12 +2963,28 @@ object SdkTestMain {
     for ((status, ctype, code) <- Seq((200, "text/html", "response_content_type"), (401, EVENTS, "request_status"))) {
       val res = direct(esReply(status, ctype, STREAM))
       eq("eventStream.direct.kept." + status, B(false), res.get("ok"))
-      eq("eventStream.direct.kept." + status + ".code", code, res.get("err") match {
-        case e: RuntimeException => fhErrCode(e)
+      eq("eventStream.direct.kept." + status + ".err", code + " " + status, res.get("err") match {
+        case e: SdkError => e.code + " " + e.status
         case other => other
       })
     }
   }
+
+  private def testFailedGraphqlRequest(): Unit =
+    for ((first, code, missing) <- Seq(
+      (om("type" -> "NOT_FOUND", "message" -> "No such thing"), "request_notfound", true),
+      (om("extensions" -> om("code" -> "THROTTLED"), "message" -> "Too fast"), "request_ratelimit", false),
+      (om("message" -> "No kind"), "request_graphql", false))) {
+      val answer = Struct.jsonify(om("data" -> null, "errors" -> jl(first)))
+      val res = esServed(esReply(200, "application/json", answer)) { base =>
+        esLive(om("base" -> base)).graphql("query { a }", null, null)
+      }
+      eq("graphql.failed." + code, Seq(false, code, 200, missing, "ProjectNameSDK: graphql: " + first.get("message")).mkString("|"),
+        res.get("err") match {
+          case e: SdkError => Seq(res.get("ok"), e.code, e.status, e.notFound, e.getMessage).mkString("|")
+          case other => other
+        })
+    }
 
   // ---- what a call passes --------------------------------------------------
 
@@ -3240,8 +3256,9 @@ object SdkTestMain {
     val utility = client.getUtility()
     val ctx = utility.makeContext(om("opname" -> "update"), client.getRootCtx())
     ctx.op = new Operation(om("name" -> "update", "input" -> "data"))
-    ctx.point = om("args" -> om("params" -> jl(om("name" -> "id"))), "graphql" -> om("doc" -> "doc", "vars" ->
-      jl(om("name" -> "noteId", "from" -> "id"), om("name" -> "line", "from" -> "line"), om("name" -> "input", "from" -> ""))))
+    ctx.point = om("args" -> om("params" -> jl(om("name" -> "id"), om("name" -> "line"))), "graphql" -> om("doc" -> "doc",
+      "vars" -> jl(om("name" -> "noteId", "from" -> "id"),
+        om("name" -> "line", "from" -> "line", "json" -> java.lang.Boolean.TRUE), om("name" -> "input", "from" -> ""))))
     val line = Id("n1")
     for (id <- Seq[Object](Id("r2"), new Key("r2"))) {
       ctx.reqdata = om("id" -> id, "line" -> line, "n" -> line)
@@ -3671,6 +3688,7 @@ object SdkTestMain {
       "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
+      "failedGraphqlRequest" -> testFailedGraphqlRequest,
       "anAnswerThatBreaksOff" -> testAnAnswerThatBreaksOff, "aTextWhoseReadFails" -> testATextWhoseReadFails,
       "directMethod" -> testDirectMethod)
 

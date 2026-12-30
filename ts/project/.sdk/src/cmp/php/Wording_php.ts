@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { introCall, optionMap, stringLiteral } from '@voxgig/sdkgen'
 
@@ -11,6 +11,10 @@ const quoted = (v: string) => JSON.stringify(v)
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: '$err->sdk_code', status: '$err->status',
+    missing: '$err->notFound()', message: '$err->getMessage()',
+  }),
   entity: ({ call, op }) => `Entity operations throw a \`\\Throwable\` on failure, so wrap them in
 \`try\` / \`catch\`:
 
@@ -41,6 +45,34 @@ if (! $result["ok"]) {
 \`\`\`
 
 `,
+}
+
+
+const graphql: GraphqlWording = {
+  method: 'graphql()',
+  direct: 'direct()',
+  signature: () => 'graphql(string $query, ?array $variables = null, ?array $ctrl = null): mixed',
+  types: ['string', 'array', 'array'],
+  row: () => ['graphql', '(string $query, ?array $variables = null, ?array $ctrl = null): array'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${stringLiteral(LANG, name)} => ${stringLiteral(LANG, value)}`)
+    return `\`\`\`php
+$result = $client->graphql(
+    ${stringLiteral(LANG, x.text)},${0 === vars.length ? '' : `
+    [${vars.join(', ')}],`}
+);
+
+if ($result["ok"]) {
+    print_r($result["data"]);
+} else {
+    $err = $result["err"] ?? null;
+    echo "request failed: " . ($err ? $err->getMessage() : "HTTP " . $result["status"]);
+}
+\`\`\`
+
+`
+  },
 }
 
 
@@ -101,6 +133,7 @@ const intro: IntroWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
   intro,

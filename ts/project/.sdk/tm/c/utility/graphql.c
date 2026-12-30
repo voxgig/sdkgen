@@ -22,45 +22,42 @@
 #include <stdio.h>
 #include <string.h>
 
-// Uppercase copy, bounded. Used only to normalise an extension code.
-static void upper_copy(const char* src, char* dst, size_t cap) {
-  size_t i = 0;
-  if (src != NULL) {
-    for (; src[i] != '\0' && i + 1 < cap; i++) {
-      dst[i] = (char)ascii_upper((unsigned char)src[i]);
-    }
+// What a server calls an error's kind, less its separators, by the SDK's code.
+static const struct {
+  const char* code;
+  const char* words[5];
+} GRAPHQL_KINDS[] = {
+  { "request_notfound", { "NOTFOUND" } },
+  { "request_auth", { "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES" } },
+  { "request_ratelimit", { "RATELIMIT", "TOOMANY", "THROTTLED" } },
+  { "request_invalid", { "BADUSERINPUT", "VALIDATION", "INVALID" } },
+};
+
+// The letters and digits of a server's word, in capitals, bounded.
+static void kind_copy(voxgig_value* said, char* dst, size_t cap) {
+  size_t len = 0;
+  const char* src = voxgig_is_string(said) ? voxgig_as_string(said) : "";
+  for (; '\0' != *src && len + 1 < cap; src++) {
+    if (ascii_alnum((unsigned char)*src)) dst[len++] = (char)ascii_upper((unsigned char)*src);
   }
-  dst[i] = '\0';
+  dst[len] = '\0';
 }
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// The SDK's code for a GraphQL error. A server names its kind in
+// `extensions.code`, in `extensions.type` or beside the message in `type`;
+// the first of them that says one listed above decides.
 const char* graphql_error_code(voxgig_value* gqlerr) {
   voxgig_value* ext = getp(gqlerr, "extensions");
-
-  voxgig_value* code = getp(ext, "code");
-  if (!voxgig_is_string(code)) {
-    code = getp(ext, "type");
+  voxgig_value* kinds[] = { getp(ext, "code"), getp(ext, "type"), getp(gqlerr, "type") };
+  for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+    char said[128];
+    kind_copy(kinds[k], said, sizeof(said));
+    for (size_t i = 0; i < sizeof(GRAPHQL_KINDS) / sizeof(GRAPHQL_KINDS[0]); i++) {
+      for (const char* const* word = GRAPHQL_KINDS[i].words; NULL != *word; word++) {
+        if (strstr(said, *word)) return GRAPHQL_KINDS[i].code;
+      }
+    }
   }
-
-  char raw[128];
-  upper_copy(voxgig_is_string(code) ? voxgig_as_string(code) : "", raw, sizeof(raw));
-
-  if (strstr(raw, "AUTH") || strstr(raw, "FORBIDDEN") ||
-      strstr(raw, "UNAUTHENTICATED")) {
-    return "request_auth";
-  }
-  if (strstr(raw, "RATELIMIT") || strstr(raw, "RATE_LIMIT") ||
-      strstr(raw, "TOO_MANY")) {
-    return "request_ratelimit";
-  }
-  if (strstr(raw, "BAD_USER_INPUT") || strstr(raw, "VALIDATION") ||
-      strstr(raw, "INVALID")) {
-    return "request_invalid";
-  }
-
   return "request_graphql";
 }
 

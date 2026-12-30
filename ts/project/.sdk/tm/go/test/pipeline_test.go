@@ -726,16 +726,42 @@ func TestPipelineEventStream(t *testing.T) {
 		if res := direct(plReply(200, ctype, `{"id": "e1"}`)); !reflect.DeepEqual(map[string]any{"id": "e1"}, res["data"]) {
 			t.Errorf("one JSON value gave %#v", res)
 		}
-		for code, answer := range map[string]http.HandlerFunc{
-			"response_content_type": plReply(200, "text/html", plStream),
-			"request_status":        plReply(401, ctype, plStream),
-		} {
-			res := direct(answer)
-			if err, _ := res["err"].(error); true == res["ok"] || code != fhErrCode(err) {
-				t.Errorf("expected %s, got %#v", code, res)
+		for _, kept := range []struct {
+			status      int
+			ctype, code string
+		}{{200, "text/html", "response_content_type"}, {401, ctype, "request_status"}} {
+			res := direct(plReply(kept.status, kept.ctype, plStream))
+			err, _ := res["err"].(*core.ProjectNameError)
+			if true == res["ok"] || nil == err || kept.code != err.Code || kept.status != err.Status {
+				t.Errorf("expected %s, got %#v", kept.code, res)
 			}
 		}
 	})
+}
+
+func TestPipelineFailedGraphqlRequest(t *testing.T) {
+	for _, tc := range []struct {
+		first   map[string]any
+		code    string
+		missing bool
+	}{
+		{map[string]any{"type": "NOT_FOUND", "message": "No such thing"}, "request_notfound", true},
+		{map[string]any{"extensions": map[string]any{"code": "THROTTLED"}, "message": "Too fast"}, "request_ratelimit", false},
+		{map[string]any{"message": "No kind"}, "request_graphql", false},
+	} {
+		answer, _ := json.Marshal(map[string]any{"data": nil, "errors": []any{tc.first}})
+		server := httptest.NewServer(plReply(200, "application/json", string(answer)))
+		res, err := newClient(atPath(map[string]any{"base": server.URL})).Graphql("query { a }", nil, nil)
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed, _ := res["err"].(*core.ProjectNameError)
+		if nil == failed || false != res["ok"] || tc.code != failed.Code || 200 != failed.Status ||
+			tc.missing != failed.NotFound() || fmt.Sprintf("ProjectNameSDK: graphql: %s", tc.first["message"]) != failed.Error() {
+			t.Errorf("%s: got %#v", tc.code, res["err"])
+		}
+	}
 }
 
 func plPacked(data string, packer func(io.Writer) io.WriteCloser) string {

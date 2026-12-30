@@ -224,7 +224,7 @@ class ConcurrencyTest {
     "clienttrack" to ConcurrentFeature(count = "requests"),
     "cost" to ConcurrentFeature(count = "total.calls"),
     "idempotency" to ConcurrentFeature(
-      linkedMapOf("methods" to mutableListOf<Any?>("GET")), count = "issued"),
+      linkedMapOf("methods" to mutableListOf<Any?>("GET", "POST")), count = "issued"),
     "metrics" to ConcurrentFeature(count = "total.count"),
     "netsim" to ConcurrentFeature(count = "calls"),
     "proxy" to ConcurrentFeature(

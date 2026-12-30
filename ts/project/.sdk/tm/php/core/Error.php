@@ -66,7 +66,8 @@ class ProjectNameError extends \Exception implements \JsonSerializable
 
     public function notFound(): bool
     {
-        return 404 === $this->status;
+        // A GraphQL server says so in its errors, under any status.
+        return 404 === $this->status || 'request_notfound' === $this->sdk_code;
     }
 
     public function __toString(): string

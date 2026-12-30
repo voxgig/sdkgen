@@ -421,7 +421,7 @@ static void concurrent_test_mode_requests() {
 // Options set beside active, and the transport's answer: "fail" with a 503,
 // "slow" after the deadline.
 static std::pair<Value, std::string> featureRun(const std::string& name) {
-  if ("idempotency" == name) return {vmap({{"methods", vlist({Value(std::string("GET"))})}}), ""};
+  if ("idempotency" == name) return {vmap({{"methods", vlist({Value(std::string("GET")), Value(std::string("POST"))})}}), ""};
   if ("proxy" == name) {
     return {vmap({{"url", Value(std::string("http://proxy.concurrency.test:3128"))}}), ""};
   }

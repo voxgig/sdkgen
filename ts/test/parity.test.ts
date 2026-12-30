@@ -218,7 +218,7 @@ describe('graphql transport parity', () => {
 
       // Variable binding, and the SDK-side `$action` discriminator stripped
       // before the input object is sent as a variable.
-      ok(mapping.some((f) => /variables/.test(f.src) && /\$action/.test(f.src)),
+      ok(files.some((f) => /graphql[_.:-]?body/i.test(f.src) && /variables/.test(f.src) && /\$action/.test(f.src)),
         `${lang}: the graphql body builder does not bind variables and strip ` +
         `$action — command mutations would send the point discriminator`)
 

@@ -157,13 +157,20 @@ fn point_depth(p: &Value) -> usize {
     }
 }
 
-// The entity's own endpoint: a terminal `{param}` marks a record route, and
-// among equals the shallower path wins (the same rule as make_point).
+fn action_of(point: &Value) -> Value {
+    getpath(&["select", "$action"], point)
+}
+
+// The entity's own endpoint: one that no action names, then a terminal
+// `{param}`, which marks a record route, then the shallower path (the same
+// rule as make_point).
 fn pick_point(points: &Value) -> Value {
-    let list: Vec<Value> = match points {
+    let all: Vec<Value> = match points {
         Value::List(l) => l.borrow().clone(),
         _ => return Value::Noval,
     };
+    let plain: Vec<Value> = all.iter().filter(|p| action_of(p).is_nullish()).cloned().collect();
+    let list = if plain.is_empty() { all } else { plain };
     let mut point = match list.first() {
         Some(p) => p.clone(),
         None => return Value::Noval,
@@ -180,20 +187,26 @@ fn pick_point(points: &Value) -> Value {
     point
 }
 
-fn reqd_names(point: &Value, kind: &str) -> Value {
-    // select marks each child it reads, and the point is the shared config's.
-    let args_path = vs::clone(&crate::core::helpers::getpath(&["args", kind], point));
-    let reqd_args = vs::select(&args_path, &jo(vec![("reqd", Value::Bool(true))]));
-    vs::transform(
-        &reqd_args,
-        &ja(vec![
-            Value::str("`$EACH`"),
-            Value::str(""),
-            Value::str("`$KEY.name`"),
-        ]),
-        None,
-    )
-    .unwrap_or_else(|_| Value::empty_list())
+fn reqd_names(point: &Value, kind: &str) -> Vec<String> {
+    let mut names = vec![];
+    if let Value::List(l) = getpath(&["args", kind], point) {
+        for arg in l.borrow().iter() {
+            if let (Value::Bool(true), Value::Str(name)) = (getp(arg, "reqd"), getp(arg, "name")) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+// The record the mock keeps: the request data without `$body`, which only the
+// wire carries, and `$action`.
+fn record(ctx: &Rc<Context>) -> Value {
+    let out = vs::clone(&ctx.reqdata.borrow());
+    for name in ["$body", "$action"] {
+        vs::del_prop(out.clone(), &Value::str(name));
+    }
+    out
 }
 
 // The stored records a call means. The route it took may ask for more than
@@ -202,7 +215,7 @@ fn reqd_names(point: &Value, kind: &str) -> Value {
 fn matching(ctx: &Rc<Context>, entmap: &Value, args: &Value) -> Value {
     let found = vs::select(entmap, &build_args(ctx, args));
     let point = ctx.point.borrow().clone();
-    if point.is_nullish() || !getpath(&["select", "$action"], &point).is_nullish() {
+    if point.is_nullish() || !action_of(&point).is_nullish() {
         return found;
     }
 
@@ -272,8 +285,7 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
 
     // Path AND query: a path-only read misses a query-addressed record
     // (e.g. GET /result?trace_id=), which has no path param at all.
-    let reqd_params = reqd_names(&point, "params");
-    let reqd_query = reqd_names(&point, "query");
+    let reqd = [reqd_names(&point, "params"), reqd_names(&point, "query")].concat();
 
     let qand = Value::empty_list();
     let q = jo(vec![("`$AND`", qand.clone())]);
@@ -306,11 +318,7 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
     }
 
     for key in names {
-        let is_id = key == "id";
-        let is_reqd = !vs::is_empty(&vs::select(&reqd_params, &Value::str(key.clone())))
-            || !vs::is_empty(&vs::select(&reqd_query, &Value::str(key.clone())));
-
-        if is_id || is_reqd {
+        if key == "id" || reqd.contains(&key) {
             let v = param_value(ctx, &ctx.point.borrow().clone(), &key);
             let ka = getp(&op.alias, &key);
 
@@ -378,31 +386,12 @@ fn own_id_fields(config: &Value, entname: &str) -> Vec<String> {
 fn route_id_field(config: &Value, entname: &str) -> String {
     let mut fallback: Option<String> = None;
     for opname in ["load", "remove", "update", "patch"] {
-        let points = match crate::core::helpers::getpath(&["entity", entname, "op", opname, "points"], config) {
-            Value::List(l) => l.borrow().clone(),
-            _ => continue,
-        };
-        let canonical: Vec<Value> = points
-            .iter()
-            .filter(|pt| {
-                let action = getp(&getp(pt, "select"), "$action");
-                action.is_noval() || action.is_null()
-            })
-            .cloned()
-            .collect();
-        let best = pick_point(&Value::list(if canonical.is_empty() { points } else { canonical }));
+        let best = pick_point(&getpath(&["entity", entname, "op", opname, "points"], config));
         let last = store::path_params(&best).pop();
         if let (true, Some(name)) = (point_terminal(&best), &last) {
             return name.clone();
         }
-        let mut reqd: Vec<String> = vec![];
-        if let Value::List(l) = crate::core::helpers::getpath(&["args", "query"], &best) {
-            for arg in l.borrow().iter() {
-                if let (Value::Bool(true), Value::Str(name)) = (getp(arg, "reqd"), getp(arg, "name")) {
-                    reqd.push(name.to_string());
-                }
-            }
-        }
+        let mut reqd = reqd_names(&best, "query");
         if reqd.len() == 1 {
             return reqd.remove(0);
         }
@@ -470,10 +459,7 @@ fn test_fetch(
         }
 
         "update" | "patch" => {
-            let reqdata = ctx.reqdata.borrow().clone();
-            // `$body` travels on the wire alone; the record is the rest.
-            let rec = vs::clone(&reqdata);
-            vs::del_prop(rec.clone(), &Value::str("$body"));
+            let rec = record(ctx);
             let found = matching(ctx, &entmap, &rec);
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             if ent.is_noval() || ent.is_null() {
@@ -495,8 +481,9 @@ fn test_fetch(
             let found = matching(ctx, &entmap, &ctx.reqmatch.borrow().clone());
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             // Remove only the first matched entity. If nothing matches,
-            // succeed as a no-op rather than erroring.
-            if let Value::Map(_) = &ent {
+            // succeed as a no-op rather than erroring. An action has an
+            // endpoint of its own, which leaves the record.
+            if let (Value::Map(_), true) = (&ent, action_of(&ctx.point.borrow()).is_nullish()) {
                 let id = getp(&ent, "id");
                 vs::del_prop(entmap, &id);
             }
@@ -516,9 +503,15 @@ fn test_fetch(
                 ));
             }
 
-            let ent = vs::clone(&ctx.reqdata.borrow().clone());
+            let mut ent = record(ctx);
+            let stored = match action_of(&ctx.point.borrow()) {
+                action if action.is_nullish() => Value::Noval,
+                _ => vs::get_prop(&entmap, &id, Value::Noval),
+            };
+            if let (Value::Map(_), Value::Map(_)) = (&stored, &ent) {
+                ent = vs::merge(&Value::list(vec![stored.clone(), ent.clone()]), None);
+            }
             if let Value::Map(_) = &ent {
-                vs::del_prop(ent.clone(), &Value::str("$body"));
                 setp(&ent, "id", id.clone());
                 for id_field in own_id_fields(&ctx.config.borrow(), &op.entity) {
                     if getp(&ent, &id_field).is_noval() || getp(&ent, &id_field).is_null() {

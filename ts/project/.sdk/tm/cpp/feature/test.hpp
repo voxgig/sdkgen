@@ -212,7 +212,7 @@ private:
     Value points = Struct::getpath(config, {"entity", entityName, "op", "load", "points"});
     if (!points.is_list()) return false;
     for (const auto& p : *points.as_list()) {
-      if (sideBinary(getp(p, "response"), "raw") && !getp(getp(p, "select"), "$action").is_string()) return true;
+      if (sideBinary(getp(p, "response"), "raw") && is_nullish(actionOf(p))) return true;
     }
     return false;
   }
@@ -227,7 +227,7 @@ private:
     if ("load" == opname && sideBinary(getp(point, "response"), "raw")) return SlotKind::Read;
     Value body = getp(point, "body");
     if (writes && sideBinary(body, "raw") &&
-        (getp(getp(point, "select"), "$action").is_string() || unnamedRead(config, entityName))) {
+        (!is_nullish(actionOf(point)) || unnamedRead(config, entityName))) {
       return SlotKind::Write;
     }
     if (writes && "multipart" == as_str(getp(body, "kind"))) {
@@ -421,7 +421,7 @@ private:
     Value ent = slotRecord(ctx, entmap);
     if (!ent.is_map()) return notFound(ctx);
     std::string id = idText(getp(ent, "id"));
-    Value action = getp(getp(ctx->point, "select"), "$action");
+    Value action = actionOf(ctx->point);
     std::string slot = action.is_string() ? action.as_string() : "";
     Value headers = getp(fetchdef, "headers");
     StoredSlot* stored = find(ctx->op->entity, id, slot);
@@ -569,22 +569,10 @@ private:
   static std::string routeIdField(const Value& config, const std::string& entityName) {
     std::string fallback;
     for (const char* opname : {"load", "remove", "update", "patch"}) {
-      Value points = Struct::getpath(config, {"entity", entityName, "op", opname, "points"});
-      if (!points.is_list()) continue;
-      Value canonical = vlist();
-      for (const auto& pt : *points.as_list()) {
-        if (is_nullish(getp(getp(pt, "select"), "$action"))) canonical.as_list()->push_back(pt);
-      }
-      Value best = pickPoint(canonical.as_list()->empty() ? points : canonical);
+      Value best = pickPoint(Struct::getpath(config, {"entity", entityName, "op", opname, "points"}));
       std::vector<std::string> names = pathParams(best);
       if (pointTerminal(best) && !names.empty()) return names.back();
-      std::vector<std::string> reqd;
-      Value query = getp(getp(best, "args"), "query");
-      if (query.is_list()) {
-        for (const auto& arg : *query.as_list()) {
-          if (is_true(getp(arg, "reqd"))) reqd.push_back(as_str(getp(arg, "name")));
-        }
-      }
+      std::vector<std::string> reqd = reqdNames(best, {"query"});
       if (1 == reqd.size()) return reqd[0];
       if (fallback.empty() && !names.empty()) fallback = names.back();
     }
@@ -707,9 +695,7 @@ private:
       Value out = Struct::clone(outlist);
       return respond(ctx, 200, out, Value::undef());
     } else if (op->name == "update" || op->name == "patch") {
-      // `$body` travels on the wire alone; the record is the rest.
-      Value rec = ctx->reqdata.is_map() ? Struct::clone(ctx->reqdata) : vmap();
-      Struct::delprop(rec, Value("$body"));
+      Value rec = ctx->reqdata.is_map() ? record(ctx) : vmap();
       std::vector<Value> found = matching(ctx, entmap, rec);
       Value ent = found.empty() ? Value::undef() : found[0];
       // update miss: 404, never another record
@@ -723,7 +709,8 @@ private:
     } else if (op->name == "remove") {
       std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
       Value ent = found.empty() ? Value::undef() : found[0];
-      if (ent.is_map()) {
+      // An action has an endpoint of its own, which leaves the record.
+      if (ent.is_map() && is_nullish(actionOf(ctx->point))) {
         Value id = getp(ent, "id", Value(nullptr));
         Struct::delprop(entmap, id);
       }
@@ -744,9 +731,10 @@ private:
         std::snprintf(buf, sizeof(buf), "%04x%04x%04x%04x", nib(), nib(), nib(), nib());
         id = Value(std::string(buf));
       }
-      Value ent = Struct::clone(ctx->reqdata);
+      Value ent = record(ctx);
       if (ent.is_map()) {
-        Struct::delprop(ent, Value("$body"));
+        Value stored = is_nullish(actionOf(ctx->point)) ? Value::undef() : getp(entmap, id);
+        if (stored.is_map()) ent = Struct::merge(vlist({stored, ent}));
         map_put(ent, "id", id);
         for (const std::string& idField : ownIdFields(ctx->config, op->entity)) {
           if (is_nullish(getp(ent, idField))) map_put(ent, idField, id);
@@ -832,13 +820,42 @@ private:
     return parts.is_list() ? parts.as_list()->size() : 0;
   }
 
-  // The entity's own endpoint: a terminal `{param}` marks a record route, and
-  // among equals the shallower path wins (the same rule as makePoint).
+  static Value actionOf(const Value& point) { return getp(getp(point, "select"), "$action"); }
+
+  // The names an endpoint requires among its arguments of these kinds.
+  static std::vector<std::string> reqdNames(const Value& point, const std::vector<std::string>& kinds) {
+    std::vector<std::string> names;
+    for (const std::string& kind : kinds) {
+      Value list = getp(getp(point, "args"), kind);
+      if (!list.is_list()) continue;
+      for (const Value& arg : *list.as_list()) {
+        if (is_true(getp(arg, "reqd"))) names.push_back(as_str(getp(arg, "name")));
+      }
+    }
+    return names;
+  }
+
+  // The record the mock keeps: the request data without `$body`, which only
+  // the wire carries, and `$action`.
+  static Value record(const CtxPtr& ctx) {
+    Value out = Struct::clone(ctx->reqdata);
+    if (out.is_map()) {
+      Struct::delprop(out, Value("$body"));
+      Struct::delprop(out, Value("$action"));
+    }
+    return out;
+  }
+
+  // The entity's own endpoint: one that no action names, then a terminal
+  // `{param}`, which marks a record route, then the shallower path (the same
+  // rule as makePoint).
   static Value pickPoint(const Value& points) {
     if (!points.is_list() || points.as_list()->empty()) return Value::undef();
     Value point = (*points.as_list())[0];
     for (const Value& cand : *points.as_list()) {
-      if (pointTerminal(cand) != pointTerminal(point)) {
+      if (is_nullish(actionOf(cand)) != is_nullish(actionOf(point))) {
+        if (is_nullish(actionOf(cand))) point = cand;
+      } else if (pointTerminal(cand) != pointTerminal(point)) {
         if (pointTerminal(cand)) point = cand;
       } else if (pointDepth(cand) < pointDepth(point)) {
         point = cand;
@@ -852,7 +869,7 @@ private:
   // so that rules out only a record that holds another value.
   std::vector<Value> matching(CtxPtr ctx, const Value& entmap, const Value& args) {
     std::vector<Value> found = Struct::select(entmap, buildArgs(ctx, ctx->op, args));
-    if (!ctx->point.is_map() || !is_nullish(Struct::getpath(ctx->point, {"select", "$action"}))) {
+    if (!ctx->point.is_map() || !is_nullish(actionOf(ctx->point))) {
       return found;
     }
 
@@ -909,16 +926,8 @@ private:
 
     // Path AND query: a path-only read misses a query-addressed record
     // (e.g. GET /result?trace_id=), which has no path param at all.
-    Value reqdArgs = vlist();
-    for (const char* kind : {"params", "query"}) {
-      // select marks each child it reads, and the point is the shared config's.
-      // The copy is freed with the last of argsPath and reqdArgs.
-      Value argsPath = Struct::clone(Struct::getpath(point, {"args", kind}));
-      for (auto& p : Struct::select(argsPath, vmap({{"reqd", Value(true)}}))) {
-        reqdArgs.as_list()->push_back(p);
-      }
-    }
-    Value reqd = Struct::transform(reqdArgs, vlist({Value("`$EACH`"), Value(""), Value("`$KEY.name`")}));
+    std::vector<std::string> compared = reqdNames(point, {"params", "query"});
+    compared.push_back("id");
 
     Value qand = vlist();
     Value q = vmap({{"`$AND`", qand}});
@@ -946,13 +955,7 @@ private:
     }
 
     for (const auto& key : names) {
-      bool isId = (key == "id");
-      std::vector<Value> selected = Struct::select(reqd, Value(key));
-      Value selv = vlist();
-      for (auto& s : selected) selv.as_list()->push_back(s);
-      bool isReqd = !Struct::isempty(selv);
-
-      if (isId || isReqd) {
+      if (std::find(compared.begin(), compared.end(), key) != compared.end()) {
         Value v = util::paramValue(ctx, ctx->point, key);
         Value ka = getp(op->alias, key);
 

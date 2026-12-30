@@ -97,7 +97,7 @@ object SdkConcurrencyTestMain {
     "audit" -> ConcurrentFeature(count = "records"),
     "clienttrack" -> ConcurrentFeature(count = "requests"),
     "cost" -> ConcurrentFeature(count = "total.calls"),
-    "idempotency" -> ConcurrentFeature(om("methods" -> SdkTestSupport.jl("GET")), count = "issued"),
+    "idempotency" -> ConcurrentFeature(om("methods" -> SdkTestSupport.jl("GET", "POST")), count = "issued"),
     "metrics" -> ConcurrentFeature(count = "total.count"),
     "netsim" -> ConcurrentFeature(count = "calls"),
     "proxy" -> ConcurrentFeature(om("url" -> "http://proxy.concurrency.test:3128"), count = "routed"),

@@ -149,6 +149,7 @@ function applyFacts(model) {
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));
+    place(kit, ['document'], (0, graphqlPoint_1.exampleDocument)(model));
     return model;
 }
 const QUICK_SCOPES = ['top', 'readme', 'surface', 'data'];

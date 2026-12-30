@@ -47,8 +47,9 @@ function ProjectNameError:error()
 end
 
 
+-- A GraphQL server says so in its errors, under any status.
 function ProjectNameError:not_found()
-  return 404 == self.status
+  return 404 == self.status or "request_notfound" == self.code
 end
 
 

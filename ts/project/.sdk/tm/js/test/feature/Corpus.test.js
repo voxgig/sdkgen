@@ -235,6 +235,7 @@ async function usableOps(want, acts) {
   for (const cand of candidates(probe)) {
     if (!acts.ops.every((ops) => ops.includes(cand.op))) { continue }
     if (acts.numbered && !pagesByNumber(probe, cand)) { continue }
+    if (acts.whole && !answersWhole(probe, cand)) { continue }
     const method = await methodSent(cand)
     if (null == method || !acts.methods.every((methods) => methods.includes(method))) { continue }
     picked.push(cand)
@@ -246,7 +247,8 @@ async function usableOps(want, acts) {
 
 // What some features act on: a list for each `ops` option, which names
 // operations, and for each `methods` option, which names request methods. The
-// cases of `paging` script a list that is asked for by page number.
+// cases of `paging` script a list that is asked for by page number, and those
+// of `streaming` an answer that is the list alone.
 function actsOn(client, features) {
   const config = client._rootctx.config
   const named = (key) => features
@@ -254,6 +256,7 @@ function actsOn(client, features) {
   return {
     ops: named('ops'), methods: named('methods'),
     numbered: features.includes('paging') && config.hasFeature('paging'),
+    whole: features.includes('streaming') && config.hasFeature('streaming'),
   }
 }
 
@@ -274,6 +277,14 @@ function pagesByNumber(client, ref) {
       !body.includes(page) && !body.includes(cursor) &&
       (query.includes(page) || !query.includes(cursor))
   })
+}
+
+
+// Whether every endpoint of an operation answers with its records alone, and
+// not under a field of the body, as many APIs and all of GraphQL do.
+function answersWhole(client, ref) {
+  return pointsOf(client, ref).every((pt) =>
+    ['', '`body`'].includes(pt?.transform?.res ?? ''))
 }
 
 
@@ -1100,7 +1111,8 @@ describe('FeatureCorpus', () => {
       const usable = await actingOps([name])
       if (0 < actedOn.length && 0 === usable.length) {
         t.diagnostic(`feature.${name}: inert (this SDK has no usable operation ` +
-          `the feature acts on: ${actedOn.join(', ')}${acts.numbered ? ', by page number' : ''})`)
+          `the feature acts on: ${actedOn.join(', ')}${acts.numbered ? ', by page number' : ''}${
+            acts.whole ? ', answered with the records alone' : ''})`)
         return t.skip(`this SDK has no usable operation the ${name} feature acts on`)
       }
 

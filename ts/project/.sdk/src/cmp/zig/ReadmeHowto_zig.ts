@@ -1,5 +1,8 @@
 
-import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral,
+  credentialIds, clientPairs, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,7 +62,11 @@ switch (client.${method}(h.vnull()).${primaryOp}(${test.arg}, h.vnull())) {
 }));
 std.debug.print("{s}\\n", .{h.stringify(result)});`
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -74,9 +81,11 @@ if (h.get_bool(result, "ok") orelse false) {
     std.debug.print("{d}\\n", .{h.to_int(h.getp(result, "status"))}); // 200
     std.debug.print("{s}\\n", .{h.stringify(h.getp(result, "data"))}); // response body
 } else {
-    // A non-2xx response carries status + data (the error body); a
-    // transport-level failure carries err instead. Only one is present.
-    std.debug.print("{s}\\n", .{h.get_str(result, "err") orelse ""});
+    // A non-2xx response carries its status and its data, the error body. A
+    // request that got no answer carries err.
+    std.debug.print("{d} {s}\\n", .{
+        h.to_int(h.getp(result, "status")), h.get_str(result, "err") orelse "",
+    });
 }
 \`\`\`
 
@@ -95,7 +104,10 @@ std.debug.print("{s}\\n", .{h.get_str(fetchdef, "method") orelse ""});
 std.debug.print("{s}\\n", .{h.stringify(h.getp(fetchdef, "headers"))});
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

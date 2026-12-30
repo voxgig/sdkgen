@@ -2057,7 +2057,31 @@ public class PipelineTest
         {
             var res = Direct(Answer(status, type, EventText));
             Assert.Equal(false, res["ok"]);
-            Assert.Equal(code, Fh.ErrCode(res["err"] as Exception));
+            var err = Assert.IsType<ProjectNameError>(res["err"]);
+            Assert.Equal((code, status), (err.Code, err.Status));
+        }
+    }
+
+    [Fact]
+    public void AFailedGraphqlRequestGivesTheCodeOfTheKindItsServerNames()
+    {
+        foreach (var (first, code, missing) in new[]
+        {
+            (new Dictionary<string, object?> { ["type"] = "NOT_FOUND", ["message"] = "No such thing" },
+                "request_notfound", true),
+            (new Dictionary<string, object?>
+            {
+                ["extensions"] = new Dictionary<string, object?> { ["code"] = "THROTTLED" }, ["message"] = "Too fast",
+            }, "request_ratelimit", false),
+            (new Dictionary<string, object?> { ["message"] = "No kind" }, "request_graphql", false),
+        })
+        {
+            var body = new Dictionary<string, object?> { ["data"] = null, ["errors"] = new List<object?> { first } };
+            var res = Answering(Answer(200, "application/json", "{}", body)).Graphql("query { a }");
+            Assert.Equal(false, res["ok"]);
+            var err = Assert.IsType<ProjectNameError>(res["err"]);
+            Assert.Equal((code, 200, missing), (err.Code, err.Status, err.NotFound));
+            Assert.Equal("ProjectNameSDK: graphql: " + first["message"], err.Message);
         }
     }
 

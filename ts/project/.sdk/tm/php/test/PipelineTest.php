@@ -2463,8 +2463,9 @@ class PipelineTest extends TestCase
         $utility = $client->get_utility();
         $ctx = ($utility->make_context)(['opname' => 'update'], $client->get_root_ctx());
         $ctx->op = new ProjectNameOperation(['name' => 'update', 'entity' => 'x', 'input' => 'data']);
-        $ctx->point = ['args' => ['params' => [['name' => 'id']]], 'graphql' => ['doc' => 'doc', 'vars' => [
-            ['name' => 'noteId', 'from' => 'id'], ['name' => 'line', 'from' => 'line'], ['name' => 'input', 'from' => '']]]];
+        $ctx->point = ['args' => ['params' => [['name' => 'id'], ['name' => 'line']]], 'graphql' => ['doc' => 'doc', 'vars' => [
+            ['name' => 'noteId', 'from' => 'id'], ['name' => 'line', 'from' => 'line', 'json' => true],
+            ['name' => 'input', 'from' => '']]]];
         $own = self::label('a 1');
         $ctx->reqdata = ['id' => $own, 'line' => $own, 'n' => $own];
         $this->assertSame(['query' => 'doc', 'variables' => ['noteId' => 'a 1', 'line' => $own, 'input' => ['n' => $own]]],
@@ -2971,7 +2972,26 @@ class PipelineTest extends TestCase
         foreach ([[200, 'text/html', 'response_content_type'], [401, self::EVENTS, 'request_status']]
             as [$status, $type, $code]) {
             $res = $direct($status, $type, self::EVENTS_TEXT);
-            $this->assertSame([false, $code], [$res['ok'], self::code($res['err'])]);
+            $this->assertSame([false, $code, $status], [$res['ok'], self::code($res['err']), $res['err']->status]);
+        }
+    }
+
+    public function test_a_failed_graphql_request_gives_the_code_of_the_kind_its_server_names(): void
+    {
+        foreach ([
+            [['type' => 'NOT_FOUND', 'message' => 'No such thing'], 'request_notfound', true],
+            [['extensions' => ['code' => 'THROTTLED'], 'message' => 'Too fast'], 'request_ratelimit', false],
+            [['message' => 'No kind'], 'request_graphql', false],
+        ] as [$first, $code, $missing]) {
+            $answer = ['data' => null, 'errors' => [$first]];
+            $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://h', 'auth' => ['active' => false],
+                'system' => ['fetch' => fn (string $_url, array $_init): array => [['status' => 200,
+                    'statusText' => 'OK', 'headers' => ['content-type' => 'application/json'],
+                    'body' => (string)json_encode($answer), 'json' => fn (): array => $answer], null]]]));
+            $res = $client->graphql('query { a }');
+            $err = $res['err'];
+            $this->assertSame([false, $code, 200, $missing, 'ProjectNameSDK: graphql: ' . $first['message']],
+                [$res['ok'], self::code($err), $err->status, $err->notFound(), $err->getMessage()]);
         }
     }
 }

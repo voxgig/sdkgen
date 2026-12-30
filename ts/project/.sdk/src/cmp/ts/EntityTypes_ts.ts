@@ -106,7 +106,7 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items, actions: own } = opTypeShape(ent, opname)
+        const { items, actions: own, open, closed } = opTypeShape(ent, opname)
         const ownName = tsActionTypeName(ent, opname, entityCollection(model))
 
         Content(`export interface ${typeName} {
@@ -122,6 +122,16 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
   // A call may take ${ownName} in place of this.`}
   $action?: string
   [action: string]: any
+`)
+        }
+        else if (open) {
+          Content(`  // The API's definition names no field of the body.
+  [name: string]: any
+`)
+        }
+        else if (closed) {
+          Content(`  // The operation takes no argument.
+  [name: string]: never
 `)
         }
 

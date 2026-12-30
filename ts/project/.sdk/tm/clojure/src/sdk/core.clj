@@ -199,7 +199,8 @@
 (defn err-code [e] (when (sdk-error? e) (:code e)))
 ;; The HTTP status, -1 when there was no response.
 (defn err-status [e] (if (and (sdk-error? e) (number? (:status e))) (long (:status e)) -1))
-(defn not-found? [e] (= 404 (err-status e)))
+;; A GraphQL server says so in its errors, under any status.
+(defn not-found? [e] (or (= 404 (err-status e)) (= "request_notfound" (err-code e))))
 (defn sdk-ex [e] (ex-info (err-msg e) {::sdk-error (if (sdk-error? e) e (make-error-obj "" (str e)))}))
 (defn sdk-throw [e] (throw (sdk-ex e)))
 (defn ex->sdk [t] (::sdk-error (ex-data t)))
@@ -1874,23 +1875,23 @@
 ;; Content type every GraphQL-over-HTTP request uses.
 (def GRAPHQL-CONTENT-TYPE "application/json")
 
-;; Map a GraphQL error to the same error codes the HTTP path produces, so a
-;; caller handles auth or rate limiting identically on both transports.
-;; Servers put the machine-readable code in `extensions.code`; Linear-style
-;; APIs use `extensions.type`.
+;; What a server calls an error's kind, less its separators, by the SDK's code.
+(def ^:private graphql-kinds
+  [["request_notfound" ["NOTFOUND"]]
+   ["request_auth" ["AUTH" "FORBIDDEN" "ACCESSDENIED" "INSUFFICIENTSCOPES"]]
+   ["request_ratelimit" ["RATELIMIT" "TOOMANY" "THROTTLED"]]
+   ["request_invalid" ["BADUSERINPUT" "VALIDATION" "INVALID"]]])
+
+;; The SDK's code for a GraphQL error. A server names its kind in
+;; `extensions.code`, in `extensions.type` or beside the message in `type`;
+;; the first of them that says one listed above decides.
 (defn graphql-error-code [gqlerr]
   (let [ext (vs/getprop gqlerr "extensions")
-        code (let [c (vs/getprop ext "code")]
-               (if (and (string? c) (seq c)) c (vs/getprop ext "type")))
-        raw (upper (if (string? code) code ""))]
-    (cond
-      (or (str/includes? raw "AUTH") (str/includes? raw "FORBIDDEN")
-          (str/includes? raw "UNAUTHENTICATED")) "request_auth"
-      (or (str/includes? raw "RATELIMIT") (str/includes? raw "RATE_LIMIT")
-          (str/includes? raw "TOO_MANY")) "request_ratelimit"
-      (or (str/includes? raw "BAD_USER_INPUT") (str/includes? raw "VALIDATION")
-          (str/includes? raw "INVALID")) "request_invalid"
-      :else "request_graphql")))
+        known (fn [kind]
+                (let [said (str/replace (upper (if (string? kind) kind "")) #"[^A-Z0-9]" "")]
+                  (some (fn [[code words]] (when (some #(str/includes? said %) words) code)) graphql-kinds)))]
+    (or (some known [(vs/getprop ext "code") (vs/getprop ext "type") (vs/getprop gqlerr "type")])
+        "request_graphql")))
 
 ;; Build the request body for a GraphQL point.
 ;;

@@ -364,6 +364,9 @@ class FeatureCorpusTest extends TestCase
             if ($acts['numbered'] && !self::pagesByNumber($probe, $cand)) {
                 continue;
             }
+            if ($acts['whole'] && !self::answersWhole($probe, $cand)) {
+                continue;
+            }
             $method = self::methodSent($cand);
             if (null === $method || !self::inEach($method, $acts['methods'])) {
                 continue;
@@ -1026,7 +1029,8 @@ class FeatureCorpusTest extends TestCase
     /**
      * What some features act on: a list for each `ops` option, which names
      * operations, and for each `methods` option, which names request methods.
-     * The cases of `paging` script a list that is asked for by page number.
+     * The cases of `paging` script a list that is asked for by page number, and
+     * those of `streaming` an answer that is the list alone.
      */
     private static function actsOn(array $features): array
     {
@@ -1041,6 +1045,7 @@ class FeatureCorpusTest extends TestCase
             }
         }
         $acts['numbered'] = in_array('paging', $features, true) && self::generated('paging');
+        $acts['whole'] = in_array('streaming', $features, true) && self::generated('streaming');
         return $acts;
     }
 
@@ -1067,6 +1072,20 @@ class FeatureCorpusTest extends TestCase
                 && !in_array($page, $body, true) && !in_array($cursor, $body, true)
                 && (in_array($page, $query, true) || !in_array($cursor, $query, true));
             if (!$numbered) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether every endpoint of an operation answers with its records alone, and
+     * not under a field of the body, as many APIs and all of GraphQL do.
+     */
+    private static function answersWhole($client, array $op): bool
+    {
+        foreach (self::pointsOf($client, $op) as $point) {
+            if (!in_array($point['transform']['res'] ?? '', ['', '`body`'], true)) {
                 return false;
             }
         }
@@ -1612,8 +1631,9 @@ class FeatureCorpusTest extends TestCase
             $usable = self::actingOps([$name]);
             if ([] === $usable && [] !== $actedOn) {
                 fwrite(STDERR, sprintf(
-                    "feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s)\n",
-                    $name, implode(', ', $actedOn), $acts['numbered'] ? ', by page number' : ''));
+                    "feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s%s)\n",
+                    $name, implode(', ', $actedOn), $acts['numbered'] ? ', by page number' : '',
+                    $acts['whole'] ? ', answered with the records alone' : ''));
                 continue;
             }
 

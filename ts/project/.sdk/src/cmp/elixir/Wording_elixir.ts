@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { entityListVar, entityName, errorsDirectLead, exampleParts, explainDirect, explainState, stringLiteral } from '@voxgig/sdkgen'
 
@@ -8,6 +8,10 @@ import { LANG } from './Language_elixir'
 
 const errors: ErrorsWording = {
   feature: true,
+  error: (Name) => ({
+    code: 'err.code', status: `${Name}.Error.status(err)`,
+    missing: `${Name}.Error.not_found?(err)`, message: 'Exception.message(err)',
+  }),
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -49,6 +53,33 @@ end
 }
 
 
+const graphql: GraphqlWording = {
+  method: 'graphql/3',
+  direct: 'direct/2',
+  signature: () => 'graphql(client, query, variables \\\\ nil, ctrl \\\\ nil) :: map()',
+  types: ['String.t()', 'map()', 'map()'],
+  row: () => ['graphql', '(client, query, variables) :: map()'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${stringLiteral(LANG, name)} => ${stringLiteral(LANG, value)}`)
+    return `\`\`\`elixir
+result = ${x.Name}.graphql(sdk,
+  ${stringLiteral(LANG, x.text)}${0 === vars.length ? '' : `,
+  ${x.Name}.Helpers.deep(%{${vars.join(', ')}})`})
+
+if Voxgig.Struct.getprop(result, "ok") do
+  IO.inspect(Voxgig.Struct.getprop(result, "data"))
+else
+  IO.puts("request failed: " <> inspect(Voxgig.Struct.getprop(result, "status")) <>
+    " " <> inspect(Voxgig.Struct.getprop(result, "err")))
+end
+\`\`\`
+
+`
+  },
+}
+
+
 const explanation: ExplanationWording = {
   featureKind: `Features are the extension mechanism. A feature is a struct value node
 carrying a closure for each hook it implements, keyed by pipeline stage
@@ -80,6 +111,7 @@ const station: StationWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
 }

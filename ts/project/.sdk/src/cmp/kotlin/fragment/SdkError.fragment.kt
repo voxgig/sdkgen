@@ -32,8 +32,9 @@ class SdkError(code: String?, msg: String, ctx: Context?) : RuntimeException(msg
   @Transient
   var spec: Any? = null
 
+  // A GraphQL server says so in its errors, under any status.
   val notFound: Boolean
-    get() = 404 == this.status
+    get() = 404 == this.status || "request_notfound" == this.code
 
   override val message: String
     get() = this.msg

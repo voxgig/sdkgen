@@ -189,7 +189,7 @@ takes a field.
 #### `ReadmeRefActions` and `ReadmeEntityActions`
 
 ```ts
-ReadmeRefActions({ target, entity, call: (op, args) => rubyCall(op, args) })
+ReadmeRefActions({ target, entity, words, call: (op, args) => rubyCall(op, args) })
 ```
 
 An entity's actions in a target's documents: the endpoints that a call uses
@@ -199,14 +199,28 @@ tables of its fields. The section lists each action with its operation, its
 endpoint, and the arguments that the endpoint requires, then shows one call.
 Where the model does not say which fields of a body are required, the section
 points to the API definition for them. A model that an apidef before 11.4.0
-wrote does not say it, and no model says it of a GraphQL input. `call` writes
-the call in the target's language, from the operation's name and the arguments
-to pass, each as `{ name, type, text }`: its name, its canonical type, and the
-text to show where its type holds a text.
+wrote does not say it, and one from before 11.6.0 does not say it of a GraphQL
+input. `call` writes the call in the target's language, from the operation's
+name and the arguments to pass, each as `{ name, type, text }`: its name, its
+canonical type, and the text to show where its type holds a text.
+
+With `words` the section also says what body an action takes. It gets an
+operation's name and returns how a caller of the target gives a body:
+
+| Key | Value |
+| --- | --- |
+| `values` | The types that hold a body of bytes or of text, in words. |
+| `tier` | What `codecTier(target)` returns. |
+| `feature` | Whether the SDK has the `binary` feature. |
+| `once` | The type among `values` that can be sent only once, if there is one. |
+| `source` | How a caller makes a part of a form that is a file. |
+| `binary` | `false` for a target that sends no bytes. |
 
 Each bundled `ReadmeEntity` calls `ReadmeEntityActions({ entity })` after the
 table of operations, to say that the entity has actions and to link to
 `REFERENCE.md`. Both write nothing for an entity without an action.
+`actionUses(entity)` returns what the section lists, so a target whose
+reference has no section for each entity can tell which one needs a heading.
 
 #### `ReadmeRefServers`
 
@@ -227,6 +241,45 @@ where the API declares JSON. Each bundled `ReadmeRef` writes it before the
 entities' sections, and the component of a target whose SDK does not read such
 an answer as text leaves it out. `data` says how the target reads an entity's
 data and `direct` names its `direct()` call, both as the Markdown to print.
+
+#### `ReadmeHowtoGraphql` and `ReadmeRefGraphql`
+
+```ts
+if (graphqlApi(model)) {
+  ReadmeHowtoGraphql({ target })
+}
+```
+
+How a program sends a GraphQL document of its own, with the client's
+`graphql()` method. `graphqlApi(model)` is true for a GraphQL API, where a
+request to a path says nothing. Each bundled `ReadmeHowto` then writes
+`ReadmeHowtoGraphql` in place of its guides on `direct()` and `prepare()`, and
+each bundled `ReadmeRef` calls `ReadmeRefGraphql({ target })`, which writes the
+entry of `graphql()`, before the section on event streams. The words of the language
+are the `graphql` part of
+[the wording module](./project-layout.md#the-wording-module). Both write
+nothing for a target without it.
+
+Two functions serve the tables. `graphqlRow(model, target)` gives the line of
+`graphql()` for the table of the client's methods, and nothing for another API.
+`pathLabel(model)` names what an entity's own endpoint is: `GraphQL field` or
+`API path`.
+
+#### `ReadmeErrorsValues` and `ReadmeErrorsGraphql`
+
+```ts
+ReadmeErrorsValues({ target })
+ReadmeErrorsGraphql({ target, kinds: true })
+```
+
+The parts of the README's error section that a target with a `ReadmeErrors`
+component of its own calls from it. `ReadmeErrorsValues` writes the table of what
+the SDK's error holds, from `errors.error` of
+[the wording module](./project-layout.md#the-wording-module).
+`ReadmeErrorsGraphql` writes what a GraphQL API's errors mean, where `kinds` is
+true, and what the raw `graphql()` request does with a failure. It writes
+nothing for another API, so the component writes its own words on `direct()`
+only where `graphqlApi(model)` is false.
 
 #### `ReadmeRefValues`
 
@@ -899,6 +952,10 @@ The typed-model subsystem (full picture:
   no parameter, the type keeps those fields. `actions` holds the shape of
   each action of an op that has a plain route beside them: its name
   (`action`), its `items`, and whether its body is raw bytes (`raw`).
+  `open` is true for a create, update or patch whose definition names no
+  field of a JSON body, so that a call may give any name. `closed` is true for
+  a GraphQL operation that takes no argument and has no action, so that a call
+  may give none.
 - **`pointSelect(point) → { exist?, $action? }`** — what a call chooses a
   point by: its `q`, whose `exist` leaves out what
   [the client sends by itself](model.md#api-model-attributes). A component

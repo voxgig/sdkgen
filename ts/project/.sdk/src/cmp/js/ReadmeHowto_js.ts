@@ -1,5 +1,10 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, credentialIds, clientPairs, optionPath, requiredOptions, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
+import {
+  cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity,
+  exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget,
+  fact, directRoute, entityListVar, credentialIds, clientPairs, optionPath, requiredOptions,
+  serverVariableOption, stringLiteral, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -133,7 +138,11 @@ object's own \`active\` flag does:`
     'entity\'s name in capitals: a JSON object of the ids of existing records, for\n' +
     'the tests that do not create their own.\n\n'
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -147,6 +156,9 @@ const result = await client.direct({
 if (result.ok) {
   console.log(result.status)  // 200
   console.log(result.data)    // response body
+}
+else {
+  console.error('request failed:', result.status, result.err)
 }
 \`\`\`
 
@@ -165,7 +177,10 @@ console.log(fetchdef.method)
 console.log(fetchdef.headers)
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

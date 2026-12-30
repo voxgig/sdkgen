@@ -175,7 +175,7 @@ let feature_run (name : string) : feature_run =
   | "clienttrack" -> { run with fr_count = "clienttrack.requests" }
   | "cost" -> { run with fr_count = "cost.total.calls"; fr_sink = "sink" }
   | "idempotency" ->
-    { run with fr_options = [("methods", Sdk_helpers.ja [Str "GET"])]; fr_count = "idempotency.issued" }
+    { run with fr_options = [("methods", Sdk_helpers.ja [Str "GET"; Str "POST"])]; fr_count = "idempotency.issued" }
   | "log" -> { run with fr_options = [("logger", Func (fun _ _ _ _ -> Noval))] }
   | "metrics" -> { run with fr_count = "metrics.total.count" }
   | "netsim" -> { run with fr_count = "netsim.calls" }

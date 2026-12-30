@@ -2101,8 +2101,23 @@ for my $case (['list', 200, $EVENTS, 'response_content_type'], ['load', 200, 'te
   for my $case ([200, 'text/html', 'response_content_type'], [401, $EVENTS, 'request_status']) {
     my ($status, $type, $code) = @$case;
     my $res = $direct->($status, $type, $TEXT);
-    is_deeply([$res->{ok}, $res->{err}{code}], [0, $code], "event stream: direct keeps the error of $status $type");
+    is_deeply([$res->{ok}, $res->{err}{code}, $res->{err}{status}], [0, $code, $status],
+      "event stream: direct keeps the error of $status $type");
   }
+}
+
+for my $case ([{ 'type' => 'NOT_FOUND', 'message' => 'No such thing' }, 'request_notfound', 1],
+  [{ 'extensions' => { 'code' => 'THROTTLED' }, 'message' => 'Too fast' }, 'request_ratelimit', 0],
+  [{ 'message' => 'No kind' }, 'request_graphql', 0]) {
+  my ($first, $code, $missing) = @$case;
+  my $answer = JSON::PP->new->encode({ 'data' => undef, 'errors' => [$first] });
+  my $res = serving(200, 'application/json', $answer, sub {
+    return events_client('base' => $_[0])->graphql('query { a }');
+  });
+  my $err = $res->{err};
+  is_deeply([$res->{ok}, $err->code, $err->status, $err->not_found, "$err"],
+    [0, $code, 200, $missing, "ProjectNameSDK: graphql: $first->{message}"],
+    "a failed GraphQL request gives the code of the kind its server names: $code");
 }
 
 

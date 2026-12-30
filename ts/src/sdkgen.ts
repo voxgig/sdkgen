@@ -46,7 +46,9 @@ import { Test } from './cmp/Test'
 import { TestControl, TEST_CONTROL_EXCLUDE } from './cmp/TestControl'
 import { ReadmeInstall } from './cmp/ReadmeInstall'
 import { ReadmeQuick } from './cmp/ReadmeQuick'
-import { ReadmeErrors, errorsDirectLead } from './cmp/ReadmeErrors'
+import {
+  ReadmeErrors, ReadmeErrorsGraphql, ReadmeErrorsValues, errorsDirectLead,
+} from './cmp/ReadmeErrors'
 import { ReadmeIntro } from './cmp/ReadmeIntro'
 import { ReadmeModel } from './cmp/ReadmeModel'
 import { ReadmeOptions } from './cmp/ReadmeOptions'
@@ -56,6 +58,9 @@ import { ReadmeExplanation, explainDirect, explainFeatureClass, explainState } f
 import { ReadmeRef } from './cmp/ReadmeRef'
 import { ReadmeRefActions, ReadmeEntityActions } from './cmp/ReadmeRefActions'
 import { ReadmeRefEvents } from './cmp/ReadmeRefEvents'
+import {
+  ReadmeHowtoGraphql, ReadmeRefGraphql, graphqlApi, graphqlRow, pathLabel,
+} from './cmp/ReadmeGraphql'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefFieldUse } from './cmp/ReadmeRefFieldUse'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
@@ -105,8 +110,8 @@ import type {
   LanguageStrings, LanguageTypes, LanguageValues, PackageInput,
 } from './helpers/language'
 import type {
-  EntityExample, ErrorsWording, ExplanationWording, IntroExample, IntroWording, StateExample,
-  StationWording, Wording,
+  EntityExample, ErrorMembers, ErrorsWording, ExplanationWording, GraphqlExample, GraphqlWording,
+  IntroExample, IntroWording, StateExample, StationWording, Wording,
 } from './helpers/wording'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import {
@@ -114,7 +119,7 @@ import {
   warnIdleRequired,
 } from './helpers/optspec'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
+import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, actionUses, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, entityNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
 import { omittedMembers } from './helpers/omitted'
@@ -1101,8 +1106,11 @@ export type {
   LanguageValues,
   PackageInput,
   EntityExample,
+  ErrorMembers,
   ErrorsWording,
   ExplanationWording,
+  GraphqlExample,
+  GraphqlWording,
   IntroExample,
   IntroWording,
   StateExample,
@@ -1212,6 +1220,8 @@ export {
   ReadmeInstall,
   ReadmeQuick,
   ReadmeErrors,
+  ReadmeErrorsGraphql,
+  ReadmeErrorsValues,
   errorsDirectLead,
   ReadmeIntro,
   ReadmeModel,
@@ -1225,8 +1235,13 @@ export {
   ReadmeRef,
   ReadmeRefActions,
   ReadmeEntityActions,
+  ReadmeHowtoGraphql,
   ReadmeRefEvents,
   ReadmeRefFeatures,
+  ReadmeRefGraphql,
+  graphqlApi,
+  graphqlRow,
+  pathLabel,
   ReadmeRefFieldUse,
   ReadmeRefServers,
   ReadmeRefValues,
@@ -1337,6 +1352,7 @@ export {
   ownPoint,
   opActions,
   entityActions,
+  actionUses,
   entitySlots,
   slotMedia,
   modelCodecs,

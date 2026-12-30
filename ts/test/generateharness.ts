@@ -2238,6 +2238,73 @@ function graphqlOnly(): string {
 }
 
 
+// A record of a GraphQL API with each operation, as apidef builds one: a list
+// whose arguments may all be left out, and an input object beside an update's id.
+const GRAPHQL_RECORD = (() => {
+  const op = (name: string, field: string, args: [string, string][], input: string, picked: string, more = '') => {
+    const vars = [...args.map(([n, type]) => [n, n, type]), ...('' === input ? [] : [['input', '', input]])]
+    const optype = ['list', 'load'].includes(name) ? 'query' : 'mutation'
+    const doc = `${optype} Tier(${vars.map(([n, , type]) => `$${n}: ${type}`).join(', ')}) ` +
+      `{ ${field}(${vars.map(([n]) => `${n}: $${n}`).join(', ')}) ` + picked.split('*').join('{ ...TierFields }') + ' }' +
+      (picked.includes('*') ? ' fragment TierFields on Tier { archivedAt displayName id position }' : '')
+    const held = /\{ (\w+) \*/.exec(picked)
+    return `
+    ${name}: { name: "${name}", points: [ {
+      cr: "unspecified"${more}
+      g: { params: [${args.map(([n, type]) => `{ k: "param", n: "${n}", or: "${n}", r: ${type.endsWith('!')}, ` +
+      `t: "\`${'Int' === type ? '$INTEGER' : '$STRING'}\`" }`).join(', ')}] }
+      gq: {
+        doc: ${JSON.stringify(doc)}, field: "${field}", optype: "${optype}"
+        vars: [${vars.map(([n, from, type]) => `{ name: "${n}", from: "${from}", gqltype: "${type}" }`).join(', ')}]${
+      'list' === name ? `
+        page: { cursor: "pageInfo.endCursor", more: "pageInfo.hasNextPage", nodes: "nodes", style: "relay" }` : ''}
+      }
+      k: "graphql", m: "POST", o: "${field}"${args.some(([n]) => 'id' === n) ? ', q: { exist: ["id"] }' : ''}
+      t: { req: "\`reqdata\`", res: "\`body.data.${field}${null == held ? '' : '.' + held[1]}\`" }
+    } ] }`
+  }
+  const field = (n: string, type: string, r: boolean, ...ops: string[]) =>
+    `"${n}": { h: "${n}", n: "${n}", r: ${r}, t: "\`${type}\`"${0 === ops.length ? '' : ', op: { ' +
+      ops.map((name) => `${name}: { req: false, type: "\`${type}\`" }`).join(', ') + ' }'} }`
+  const ref = 'ref: "tier_ref01"'
+  const held = ref + ', srcdatavar: "tier_ref01_data"'
+  const mark = '[ { apply: "TextFieldMark", def: { mark: "Mark01-tier_ref01" } } ]'
+  return `
+main: kit: entity: tier: {
+  alias: field: {}
+  name: "tier"
+  id: { field: "id", name: "id" }
+  fields: {
+    ${field('archivedAt', '$ANY', false)}
+    ${field('displayName', '$STRING', true, 'create', 'update')}
+    ${field('id', '$STRING', true, 'create')}
+    ${field('position', '$NUMBER', true, 'create', 'update')}
+  }
+  op: {${op('create', 'tierCreate', [], 'TierCreateInput!', '{ tier * success }',
+    ', bf: ["displayName", "id", "position"], br: ["displayName"]')}${
+    op('list', 'tiers', [['after', 'String'], ['first', 'Int']], '', '{ nodes * pageInfo { endCursor hasNextPage } }')}${
+    op('load', 'tier', [['id', 'String!']], '', '*')}${
+    op('remove', 'tierDelete', [['id', 'String!']], '', '{ entityId success }')}${
+    op('update', 'tierUpdate', [['id', 'String!']], 'TierUpdateInput!', '{ tier * success }',
+      ', bf: ["displayName", "position"], br: false')}
+  }
+}
+
+main: kit: flow: BasicTierFlow: {
+  entity: "tier", kind: "basic", name: "BasicTierFlow"
+  step: [
+    { o: "create", i: { ${ref} } }
+    { o: "list", v: [ { apply: "ItemExists", def: { ${ref} } } ] }
+    { o: "update", i: { ${held}, suffix: "_up0", textfield: "displayName" }, s: ${mark} }
+    { o: "load", i: { ${held}, suffix: "_dt0" }, m: { id: "tier01" }, v: ${mark} }
+    { o: "remove", i: { ${ref}, suffix: "_rm0" }, m: { id: "tier01" } }
+    { o: "list", i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ${ref} } } ] }
+  ]
+}
+`
+})()
+
+
 // The fixture's own entities made inactive, but those kept, beside the given source.
 function entityOnly(source: string, ...kept: string[]): string {
   return source + [...API_MODEL.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1])
@@ -3613,6 +3680,8 @@ export {
   seedableList,
   soleOp,
   graphqlOnly,
+  GRAPHQL_ENTITY,
+  GRAPHQL_RECORD,
   entityOnly,
   entityTestData,
   FOLD_ENTITY,

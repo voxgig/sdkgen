@@ -1977,7 +1977,24 @@ defmodule ProjectName.PipelineTest do
         ] do
       res = answered.(event_answer(@event_text, status: status, type: type))
       assert S.getprop(res, "ok") == false
+      assert ProjectName.Error.status(S.getprop(res, "err")) == status
       assert String.contains?(S.getprop(res, "err").msg, said), S.getprop(res, "err").msg
+    end
+  end
+
+  test "a failed GraphQL request gives the code of the kind its server names" do
+    for {first, code, missing} <- [
+          {["type", "NOT_FOUND", "message", "No such thing"], "request_notfound", true},
+          {["extensions", S.jm(["code", "THROTTLED"]), "message", "Too fast"], "request_ratelimit", false},
+          {["message", "No kind"], "request_graphql", false}
+        ] do
+      error = S.jm(first)
+      answer = event_answer("{}", type: "application/json", json: S.jm(["errors", S.jt([error])]))
+      res = ProjectName.graphql(event_client(answer), "query { a }")
+      err = S.getprop(res, "err")
+      assert S.getprop(res, "ok") == false
+      assert {err.code, ProjectName.Error.status(err), ProjectName.Error.not_found?(err)} == {code, 200, missing}
+      assert err.msg == "ProjectNameSDK: graphql: " <> S.getprop(error, "message")
     end
   end
 

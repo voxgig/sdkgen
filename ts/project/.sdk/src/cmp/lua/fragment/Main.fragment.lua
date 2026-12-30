@@ -25,6 +25,7 @@ local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local graphql = require("utility.graphql")
 local plainmod = require("utility.plain")
 
 local option = optionmod.option
@@ -481,6 +482,7 @@ function ProjectNameSDK:_raw_request(given)
       end
     end
     if body_err ~= nil then
+      body_err.status = status
       out.err = utility.clean(ctx, body_err)
     end
     return out, nil
@@ -535,8 +537,10 @@ function ProjectNameSDK:graphql(query, variables, ctrl)
     if type(msg) ~= "string" or msg == "" then
       msg = "graphql error"
     end
+    local failed = self._rootctx:make_error(graphql.error_code(errors[1]), "ProjectNameSDK: graphql: " .. msg)
+    failed.status = res.status
     res.ok = false
-    res.err = "ProjectNameSDK: graphql: " .. msg
+    res.err = self._utility.clean(self._rootctx, failed)
     res.graphql = errors
   end
 

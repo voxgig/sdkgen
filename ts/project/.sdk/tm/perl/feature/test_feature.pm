@@ -391,8 +391,9 @@ sub init {
     elsif ('remove' eq $op->{name}) {
       my $ent = $test_self->_matching($fctx, $op, $entmap, $fctx->{reqmatch})->[0];
       # Remove only the first matched entity. If nothing matches,
-      # succeed as a no-op rather than erroring.
-      if (Voxgig::Struct::ismap($ent)) {
+      # succeed as a no-op rather than erroring. An action has an endpoint
+      # of its own, which leaves the record.
+      if (Voxgig::Struct::ismap($ent) && !defined _action_of($fctx->{point})) {
         my $id = ProjectNameHelpers::gp($ent, 'id');
         Voxgig::Struct::delprop($entmap, $id);
       }
@@ -407,6 +408,8 @@ sub init {
 
       my $ent = Voxgig::Struct::clone(_record($fctx->{reqdata}));
       if (Voxgig::Struct::ismap($ent)) {
+        my $held = defined _action_of($fctx->{point}) ? ProjectNameHelpers::gp($entmap, $id) : undef;
+        $ent = Voxgig::Struct::merge([$held, $ent]) if Voxgig::Struct::ismap($held);
         $ent->{id} = $id;
         for my $id_field (own_id_fields($fctx->{config}, $op->{entity})) {
           $ent->{$id_field} = $id unless defined $ent->{$id_field};
@@ -441,13 +444,15 @@ sub init {
 # {min,max}), a budget of first-N failures ("failTimes" -> "failStatus"),
 # first-N connection errors ("errorTimes"), or a hard "offline" outage.
 # Counter-driven, so simulations are deterministic across a test.
+sub _action_of { return ProjectNameHelpers::gpath($_[0], ['select', '$action']) }
+
 # The record the mock keeps: the request data without `$body`, which only the
-# wire carries.
+# wire carries, and `$action`.
 sub _record {
   my ($reqdata) = @_;
   return $reqdata unless ref $reqdata eq 'HASH';
   my %out = %$reqdata;
-  delete $out{'$body'};
+  delete @out{'$body', '$action'};
   return \%out;
 }
 
@@ -541,6 +546,8 @@ sub _point_depth {
 sub _pick_point {
   my ($points) = @_;
   return undef unless Voxgig::Struct::islist($points) && @$points;
+  my @plain = grep { !defined _action_of($_) } @$points;
+  $points = \@plain if @plain;
   my $point = $points->[0];
   for my $cand (@$points[1 .. $#$points]) {
     if (_point_terminal($cand) != _point_terminal($point)) {
@@ -791,11 +798,7 @@ sub build_args {
   }
 
   for my $key (@names) {
-    my $is_id = ('id' eq $key);
-    my $selected = Voxgig::Struct::select($reqd, $key);
-    my $is_reqd = !Voxgig::Struct::isempty($selected);
-
-    if ($is_id || $is_reqd) {
+    if ('id' eq $key || grep { $_ eq $key } @$reqd) {
       my $v = ProjectNameUtilities::param_value($ctx, $ctx->{point}, $key);
       my $ka = $op->{alias} ? ProjectNameHelpers::gp($op->{alias}, $key) : undef;
 

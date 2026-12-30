@@ -5,6 +5,7 @@ exports.RAW_BODY = void 0;
 exports.bodyNote = bodyNote;
 exports.configBody = configBody;
 exports.declaresNoBody = declaresNoBody;
+exports.openBody = openBody;
 exports.fieldsComment = fieldsComment;
 exports.opRawBody = opRawBody;
 exports.opRequestBody = opRequestBody;
@@ -22,6 +23,10 @@ function configBody(body) {
 // The definition declares no request body for the point (`nb`). An absent `nb` says nothing.
 function declaresNoBody(pt) {
     return true === pt?.nb && 'graphql' !== pt.k;
+}
+// A definition that names no field of a JSON body leaves the names to the caller.
+function openBody(pt) {
+    return false === pt?.bf && 'graphql' !== pt.k;
 }
 function activePoints(op) {
     const points = op?.points ? (0, jostraca_1.each)(op.points) : [];
@@ -49,14 +54,14 @@ function plainPoints(op) {
     return 0 < plain.length ? plain : points;
 }
 // How a note on a body begins: with the action, and with the endpoints it holds for if not for each.
-function noteSends(points, rb, action) {
+function noteCalls(points, rb, action, all, some) {
     const same = (other) => rb.kind === other?.kind && rb.media === other?.media;
     const routes = points.filter((pt) => same(pt.rb)).map((pt) => pt.o)
         .filter((route) => 'string' === typeof route);
     const to = 0 === routes.length || points.every((pt) => same(pt.rb)) ? '' :
         ' to ' + routes.map((route) => '`' + route + '`').join(' or ');
     const of = '' === action ? '' : ' of `' + action + '`';
-    return '' === of + to ? 'Sends' : 'A call' + of + to + ' sends';
+    return '' === of + to ? all : 'A call' + of + to + ' ' + some;
 }
 function codeList(types) {
     return types.map((t) => '`' + t + '`').join(', ');
@@ -83,21 +88,26 @@ function bodyNote(entop, target, action = '') {
             'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
                 'the operation\'s arguments.\n\n';
     }
+    if ('' === action && 0 < op.points.length && op.points.every(openBody)) {
+        return 'Declares a request body without naming its fields: a call may give any name, and ' +
+            'each that is none of the operation\'s arguments goes out in the body, as JSON.\n\n';
+    }
     const rb = opRequestBody(op);
     if (null == rb || 'string' !== typeof rb.media) {
         return '';
     }
     const encodes = ENCODING_TIERS.includes(String(target.tier));
-    const sends = noteSends(op.points, rb, action);
+    const sends = noteCalls(op.points, rb, action, 'Sends', 'sends');
+    const takes = noteCalls(op.points, rb, action, 'Declares', 'takes');
     if ('raw' !== rb.kind) {
         if (!encodes) {
-            return 'Declares a `' + rb.media + '` body, which this SDK does not encode yet: ' +
+            return takes + ' a `' + rb.media + '` body, which this SDK does not encode yet: ' +
                 'it sends the data as JSON.\n\n';
         }
         return encodedNote(rb, target, sends);
     }
     if (true === rb.binary && false === target.binary) {
-        return 'Declares a binary `' + rb.media + '` body, which this SDK cannot send yet.\n\n';
+        return takes + ' a binary `' + rb.media + '` body, which this SDK cannot send yet.\n\n';
     }
     const others = (Array.isArray(rb.alternatives) ? rb.alternatives : [])
         .map((alt) => alt?.media).filter((m) => 'string' === typeof m);

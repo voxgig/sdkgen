@@ -492,7 +492,8 @@ function actionUses(ent) {
             action: pointAction(pt),
             route: (0, graphqlPoint_1.pointIsGraphql)(pt) ? String(pt.o ?? '') : pointRoute(pt),
             needs,
-            body: (0, graphqlPoint_1.graphqlNeeds)(pt).find((v) => '' === v.from)?.type ?? (leavesBody(pt, needs) ? '' : undefined),
+            body: null != bodyRequires(pt) ? undefined :
+                (0, graphqlPoint_1.graphqlNeeds)(pt).find((v) => '' === v.from)?.type ?? (leavesBody(pt, needs) ? '' : undefined),
             file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
                 (pt.rb?.fields || []).some((part) => true === part.binary) ? 'part' : undefined,
         };
@@ -666,6 +667,10 @@ function bodyMembers(pt, opname, fields) {
     const described = null != pt?.co || null != pt?.rb;
     const says = null == named ? !described : null == pt.q?.['$action'];
     const out = new Map();
+    if (null == named && (0, graphqlPoint_1.pointIsGraphql)(pt) && !(0, graphqlPoint_1.recordFillsInput)(pt)) {
+        return out;
+    }
+    ;
     (named ?? new Map(fields.map((f) => [f.n, f]))).forEach((field, name) => {
         if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
             const required = says && null != field && !fieldOptional(field, opname, null);
@@ -752,16 +757,21 @@ function opTypeShape(ent, opname) {
     const param = Object.create(null);
     typed.items.forEach((it) => { param[it.name] = it; });
     const body = matchBodyItems(ent, opname);
-    const items = shape.items.map((it) => param[it.name] ?? it);
+    const own = shape.items.map((it) => param[it.name] ?? it);
+    const points = selectablePoints(ent?.op?.[opname]);
+    const items = [
+        typed.items,
+        body,
+        carriedItems(points),
+        rawItems(ent, opname),
+    ].reduce(withMore, shape.fromParams ? own : own.map((it) => eitherType(it, body)));
     return {
-        items: [
-            typed.items,
-            body,
-            carriedItems(selectablePoints(ent?.op?.[opname])),
-            rawItems(ent, opname),
-        ].reduce(withMore, shape.fromParams ? items : items.map((it) => eitherType(it, body))),
+        items,
         fromParams: shape.fromParams,
         actions: actionShapes(ent, opname),
+        open: ['create', 'update', 'patch'].includes(opname) && points.some(media_1.openBody),
+        closed: 0 === items.length && 0 < points.length && points.every(graphqlPoint_1.pointIsGraphql) &&
+            0 === opActions(ent.op[opname]).length,
     };
 }
 // Where every route requires the client's own credential in the query, the type keeps
@@ -805,7 +815,10 @@ function requestShape(ent, opname, typed) {
             fromParams: false,
         };
     }
-    if (0 < paramItems.length) {
+    const points = selectablePoints(op);
+    const argumentsAlone = 0 < points.length &&
+        points.every((pt) => (0, graphqlPoint_1.pointIsGraphql)(pt) && (null != pt.bf || !(0, graphqlPoint_1.recordFillsInput)(pt)));
+    if (0 < paramItems.length || argumentsAlone) {
         return { items: paramItems, fromParams: true };
     }
     return {

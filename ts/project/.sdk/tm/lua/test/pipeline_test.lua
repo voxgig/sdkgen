@@ -1676,8 +1676,9 @@ describe("pipeline", function()
 
     it("a GraphQL argument is its text, and an input object is not", function()
       local ctx = base_ctx({ op = Operation.new({ name = "update", entity = "x", input = "data" }) })
-      ctx.point = { args = { params = { { name = "id" } } }, graphql = { doc = "doc", vars = {
-        { name = "noteId", from = "id" }, { name = "line", from = "line" }, { name = "input", from = "" } } } }
+      ctx.point = { args = { params = { { name = "id" }, { name = "line" } } }, graphql = { doc = "doc", vars = {
+        { name = "noteId", from = "id" }, { name = "line", from = "line", json = true },
+        { name = "input", from = "" } } } }
       local own = labelled("a 1", { low = 1 })
       ctx.reqdata = { id = own, line = own, n = own }
       local variables = ctx.utility.graphql_body(ctx).variables
@@ -2279,6 +2280,21 @@ describe("pipeline", function()
         local res = direct(case[1], case[2], TEXT)
         assert.is_false(res.ok)
         assert.are.equal(case[3], res.err.code)
+        assert.are.equal(case[1], res.err.status)
+      end
+    end)
+
+    it("a failed GraphQL request gives the code of the kind its server names", function()
+      for _, case in ipairs({
+        { { type = "NOT_FOUND", message = "No such thing" }, "request_notfound", true },
+        { { extensions = { code = "THROTTLED" }, message = "Too fast" }, "request_ratelimit", false },
+        { { message = "No kind" }, "request_graphql", false },
+      }) do
+        local first, code, missing = case[1], case[2], case[3]
+        local answer = json.encode({ data = json.null, errors = { first } })
+        local res = client_of(200, "application/json", answer):graphql("query { a }")
+        assert.are.same({ false, code, 200, missing, "ProjectNameSDK: graphql: " .. first.message },
+          { res.ok, res.err.code, res.err.status, res.err:not_found(), tostring(res.err) })
       end
     end)
   end)

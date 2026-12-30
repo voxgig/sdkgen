@@ -22,36 +22,25 @@ import KOTLINPACKAGE.utility.struct.Struct
 // Content type every GraphQL-over-HTTP request uses.
 const val GRAPHQL_CONTENT_TYPE = "application/json"
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// What a server calls an error's kind, less its separators, by the SDK's code.
+private val GRAPHQL_KINDS = listOf(
+  "request_notfound" to listOf("NOTFOUND"),
+  "request_auth" to listOf("AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"),
+  "request_ratelimit" to listOf("RATELIMIT", "TOOMANY", "THROTTLED"),
+  "request_invalid" to listOf("BADUSERINPUT", "VALIDATION", "INVALID"),
+)
+
+// The SDK's code for a GraphQL error. A server names its kind in
+// `extensions.code`, in `extensions.type` or beside the message in `type`; the
+// first of them that says one listed above decides.
 fun graphqlErrorCode(gqlerr: Any?): String {
-  val ext = Struct.getprop(gqlerr, "extensions")
-
-  var code = Struct.getprop(ext, "code") as? String
-  if (code.isNullOrEmpty()) {
-    code = Struct.getprop(ext, "type") as? String
-  }
-  val raw = (code ?: "").uppercase()
-
-  if (raw.contains("AUTH") || raw.contains("FORBIDDEN") ||
-    raw.contains("UNAUTHENTICATED")
-  ) {
-    return "request_auth"
-  }
-  if (raw.contains("RATELIMIT") || raw.contains("RATE_LIMIT") ||
-    raw.contains("TOO_MANY")
-  ) {
-    return "request_ratelimit"
-  }
-  if (raw.contains("BAD_USER_INPUT") || raw.contains("VALIDATION") ||
-    raw.contains("INVALID")
-  ) {
-    return "request_invalid"
-  }
-
-  return "request_graphql"
+  val ext = Struct.getprop(gqlerr, "extensions", null)
+  val kinds = listOf(Struct.getprop(ext, "code", null), Struct.getprop(ext, "type", null),
+    Struct.getprop(gqlerr, "type", null))
+  return kinds.firstNotNullOfOrNull { kind ->
+    val said = (kind as? String ?: "").uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }
+    GRAPHQL_KINDS.firstOrNull { (_, words) -> words.any { it in said } }?.first
+  } ?: "request_graphql"
 }
 
 // Build the request body for a GraphQL point.
@@ -104,7 +93,8 @@ fun graphqlBody(ctx: Context): Any? {
     val value = Struct.getprop(src, from, null) ?: Struct.getprop(statesrc, from, null)
     if (null != value) {
       // An argument is its text, as in a URL; an input object keeps its JSON form.
-      variables[name] = if (from in args) sentForm(value) else value
+      val text = from in args && true != Struct.getprop(spec, "json", null)
+      variables[name] = if (text) sentForm(value) else value
     }
   }
 

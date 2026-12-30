@@ -33,26 +33,30 @@ our %REGISTRY;
 # Content type every GraphQL-over-HTTP request uses.
 our $GRAPHQL_CONTENT_TYPE = 'application/json';
 
-# Map a GraphQL error to the same error codes the HTTP path produces, so a
-# caller handles auth or rate limiting identically on both transports.
-# Servers put the machine-readable code in `extensions.code`; Linear-style
-# APIs use `extensions.type`.
+# What a server calls an error's kind, less its separators, by the SDK's code.
+my @GRAPHQL_KINDS = (
+  [ request_notfound  => qr/NOTFOUND/ ],
+  [ request_auth      => qr/AUTH|FORBIDDEN|ACCESSDENIED|INSUFFICIENTSCOPES/ ],
+  [ request_ratelimit => qr/RATELIMIT|TOOMANY|THROTTLED/ ],
+  [ request_invalid   => qr/BADUSERINPUT|VALIDATION|INVALID/ ],
+);
+
+# The SDK's code for a GraphQL error. A server names its kind in
+# `extensions.code`, in `extensions.type` or beside the message in `type`; the
+# first of them that says one listed above decides.
 # (Any $gqlerr) -> Str
 sub graphql_error_code {
   my ($gqlerr) = @_;
 
   my $ext = ProjectNameHelpers::gp($gqlerr, 'extensions');
-
-  my $raw = ProjectNameHelpers::gp($ext, 'code');
-  $raw = ProjectNameHelpers::gp($ext, 'type') if !defined $raw || '' eq $raw;
-  $raw = defined $raw ? uc("$raw") : '';
-
-  return 'request_auth'
-    if $raw =~ /AUTH/ || $raw =~ /FORBIDDEN/ || $raw =~ /UNAUTHENTICATED/;
-  return 'request_ratelimit'
-    if $raw =~ /RATELIMIT/ || $raw =~ /RATE_LIMIT/ || $raw =~ /TOO_MANY/;
-  return 'request_invalid'
-    if $raw =~ /BAD_USER_INPUT/ || $raw =~ /VALIDATION/ || $raw =~ /INVALID/;
+  for my $kind (ProjectNameHelpers::gp($ext, 'code'), ProjectNameHelpers::gp($ext, 'type'),
+    ProjectNameHelpers::gp($gqlerr, 'type')) {
+    next if !defined $kind || ref $kind;
+    (my $said = uc $kind) =~ s/[^A-Z0-9]//g;
+    for my $known (@GRAPHQL_KINDS) {
+      return $known->[0] if $said =~ $known->[1];
+    }
+  }
 
   return 'request_graphql';
 }

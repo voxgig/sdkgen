@@ -50,13 +50,17 @@ local function item_envelope_key(restf)
   return string.match(merge, "^`%.([^.`$]+)`$")
 end
 
+local function action_of(point)
+  return vs.getpath(point, { "select", "$action" })
+end
+
 -- The record the mock keeps: the request data without `$body`, which only the
--- wire carries. What the path names is the text it has there.
+-- wire carries, and `$action`. What the path names is the text it has there.
 local function record(ctx)
   if type(ctx.reqdata) ~= "table" then return ctx.reqdata end
   local out = {}
   for k, v in pairs(ctx.reqdata) do
-    if k ~= "$body" then out[k] = v end
+    if k ~= "$body" and k ~= "$action" then out[k] = v end
   end
   for _, param in ipairs(helpers.declared_args(ctx.point, "params")) do
     out[param.name] = plainmod.sent_form(out[param.name])
@@ -530,8 +534,9 @@ function TestFeature:init(ctx, options)
       local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
       local ent = vs.getelem(found, 0)
       -- Remove only the first matched entity. If nothing matches,
-      -- succeed as a no-op rather than erroring.
-      if type(ent) == "table" then
+      -- succeed as a no-op rather than erroring. An action has an endpoint
+      -- of its own, which leaves the record.
+      if type(ent) == "table" and action_of(fctx.point) == nil then
         local id = vs.getprop(ent, "id")
         vs.delprop(entmap, id)
       end
@@ -548,6 +553,8 @@ function TestFeature:init(ctx, options)
 
       local ent = vs.clone(record(fctx))
       if type(ent) == "table" then
+        local stored = action_of(fctx.point) ~= nil and entmap[ascii.text(id)] or nil
+        if type(stored) == "table" then ent = vs.merge({ stored, ent }) end
         ent["id"] = id
         for _, id_field in ipairs(own_id_fields(fctx.config, op.entity)) do
           if ent[id_field] == nil then
@@ -860,6 +867,11 @@ end
 -- among equals the shallower path wins (the same rule as make_point).
 local function pick_point(points)
   if type(points) ~= "table" or #points == 0 then return nil end
+  local plain = {}
+  for _, one in ipairs(points) do
+    if action_of(one) == nil then table.insert(plain, one) end
+  end
+  if #plain > 0 then points = plain end
   local point = points[1]
   for i = 2, #points do
     local cand = points[i]
@@ -940,13 +952,12 @@ function TestFeature:build_args(ctx, op, args)
 
   -- Path AND query: a path-only read misses a query-addressed record
   -- (e.g. GET /result?trace_id=), which has no path param at all.
-  -- select marks each child it reads, and the point is the shared config's.
-  local params_path = vs.clone(vs.getpath(point, "args.params"))
-  local reqd_params = vs.select(params_path, { reqd = true })
-  local reqd_from_params = vs.transform(reqd_params, { "`$EACH`", "", "`$KEY.name`" })
-  local query_path = vs.clone(vs.getpath(point, "args.query"))
-  local reqd_query = vs.select(query_path, { reqd = true })
-  local reqd_from_query = vs.transform(reqd_query, { "`$EACH`", "", "`$KEY.name`" })
+  local reqd = { id = true }
+  for _, kind in ipairs({ "params", "query" }) do
+    for _, arg in ipairs(vs.getpath(point, { "args", kind }) or {}) do
+      if arg.reqd == true then reqd[arg.name] = true end
+    end
+  end
 
   local qand = {}
   local q = { ["`$AND`"] = qand }
@@ -976,11 +987,7 @@ function TestFeature:build_args(ctx, op, args)
   end
 
   for _, key in ipairs(names) do
-    local is_id = (key == "id")
-    local is_reqd = not vs.isempty(vs.select(reqd_from_params, key))
-      or not vs.isempty(vs.select(reqd_from_query, key))
-
-    if is_id or is_reqd then
+    if reqd[key] then
       local v = helpers.param_value(ctx, ctx.point, key)
       local ka = nil
       if op.alias ~= nil then

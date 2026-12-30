@@ -1297,13 +1297,33 @@ static void eventStream_directAnswersItsTextAsTheData() {
   }
   Value one = evDirect(evAnswers(200, EVENTS, "{\"id\": \"e1\"}"));
   ASSERT_EQ_VAL(getp(one, "data"), vmap({{"id", Value("e1")}}), "one JSON value");
-  struct Case { int status; std::string media; std::string said; };
+  struct Case { int status; std::string media; std::string code; std::string said; };
   for (const Case& c : std::vector<Case>{
-         {200, "text/html", "expected JSON, got text/html"}, {401, EVENTS, "request: 401: Said"}}) {
+         {200, "text/html", "response_content_type", "expected JSON, got text/html"},
+         {401, EVENTS, "request_status", "request: 401: Said"}}) {
     Value res = evDirect(evAnswers(c.status, c.media, STREAM));
     ASSERT_EQ_VAL(getp(res, "ok"), Value(false), c.said);
+    ASSERT_EQ_VAL(getp(getp(res, "err"), "code"), Value(c.code), c.said);
+    ASSERT_EQ_VAL(getp(getp(res, "err"), "status"), Value(c.status), c.said);
     std::string said = as_str(getp(getp(res, "err"), "message"));
     ASSERT_TRUE(std::string::npos != said.find(c.said), said);
+  }
+}
+
+static void graphql_aFailedRequestGivesTheCodeOfTheKindItsServerNames() {
+  struct Case { std::string first; std::string code; std::string said; bool missing; };
+  for (const Case& c : std::vector<Case>{
+         {R"({"type": "NOT_FOUND", "message": "No such thing"})", "request_notfound", "No such thing", true},
+         {R"({"extensions": {"code": "THROTTLED"}, "message": "Too fast"})", "request_ratelimit", "Too fast", false},
+         {R"({"message": "No kind"})", "request_graphql", "No kind", false}}) {
+    auto client = plClient(Value::undef());
+    static_cast<SdkClient&>(*client).utility->fetcher =
+      evAnswers(200, "application/json", "{\"errors\": [" + c.first + "]}");
+    Value res = client->graphql("query { a }", Value::undef(), Value::undef());
+    ASSERT_EQ_VAL(getp(res, "ok"), Value(false), c.code);
+    ASSERT_EQ_VAL(getp(res, "err"), vmap({{"code", Value(c.code)},
+      {"message", Value("ProjectNameSDK: graphql: " + c.said)}, {"status", Value(200)}}), c.code);
+    ASSERT_TRUE(c.missing == SdkError(c.code, "", nullptr).notFound(), c.code);
   }
 }
 
@@ -1428,6 +1448,7 @@ int main() {
   T_RUN(eventStream_itIsHeldToLimitBuffer);
   T_RUN(eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile);
   T_RUN(eventStream_directAnswersItsTextAsTheData);
+  T_RUN(graphql_aFailedRequestGivesTheCodeOfTheKindItsServerNames);
   T_RUN(rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames);
   T_RUN(direct_letsGoOfABodyItDoesNotRead);
   T_RUN(makeResponse_letsGoOfAFailedCallsUnreadAnswer);

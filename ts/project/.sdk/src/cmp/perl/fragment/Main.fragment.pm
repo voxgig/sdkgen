@@ -369,7 +369,10 @@ sub _raw_request {
         ProjectNameUtilities::header_value($headers, 'content-type'));
     $out->{data} = ProjectNameUtilities::body_text($text)
       if $events && defined $out->{text} && (!defined $json_data || Voxgig::Struct::is_jnull($json_data));
-    $out->{err} = $utility->{clean}->($ctx, $body_err) if defined $body_err;
+    if (defined $body_err) {
+      $body_err->{status} = $status;
+      $out->{err} = $utility->{clean}->($ctx, $body_err);
+    }
     return $out;
   }
 
@@ -418,8 +421,11 @@ sub graphql {
     my $first = $errors->[0];
     my $msg = (ref $first eq 'HASH') ? $first->{'message'} : undef;
     $msg = 'graphql error' unless defined $msg && $msg ne '';
+    my $err = $self->{_rootctx}->make_error(ProjectNameUtilities::graphql_error_code($first),
+      "ProjectNameSDK: graphql: $msg");
+    $err->{status} = $res->{'status'};
     $res->{'ok'} = 0;
-    $res->{'err'} = "ProjectNameSDK: graphql: $msg";
+    $res->{'err'} = $self->{_utility}->{clean}->($self->{_rootctx}, $err);
     $res->{'graphql'} = $errors;
   }
 

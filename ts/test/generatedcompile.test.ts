@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -6993,7 +6993,9 @@ const LISTLESS_MODEL = loadOnlyModel(false) + Object.keys(LISTLESS_OFF)
   .map((id) => `main: kit: option: '${id}': active: false\n`).join('')
 const listlessOff = (kase: any) => Object.keys(LISTLESS_OFF)
   .find((id) => kase.feature.some((f: any) => 'retry' === f.name && LISTLESS_OFF[id] in f))
-const LISTLESS_INERT: Record<string, string> = { paging: 'list, by page number', streaming: 'list' }
+const LISTLESS_INERT: Record<string, string> = {
+  paging: 'list, by page number', streaming: 'list, answered with the records alone',
+}
 const LISTLESS_RUN = ['metrics', 'retry']
 
 function noOpLine(name: string, ops: string): RegExp {
@@ -19326,6 +19328,20 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
     })
   }
 
+  // Both READMEs send a GraphQL document of the caller's own: with a variable, and where no
+  // operation loads a record by its id, without one.
+  for (const lane of DOC_LANES) for (const [shape, source] of [
+    ['graphql', GRAPHQL_RECORD + entityOnly(GRAPHQL_ENTITY)],
+    ['graphql-bare', entityOnly(GRAPHQL_ENTITY.replaceAll('gqltype: "String!"', 'gqltype: "IssueKey!"'))],
+  ]) {
+    test(lane.target + ': every documented example compiles, ' + shape, async (t) => {
+      await docLane(t, lane, shape, source, undefined, (blocks) =>
+        ok(DOC_PAGES.filter((doc) => doc.endsWith('README.md')).every((doc) => blocks.some((b) =>
+          b.doc === doc && b.code.includes('graphql' === shape ? 'example_id' : '__typename'))),
+        lane.target + ': a README without an example that sends a document of its own'))
+    })
+  }
+
   // Binary slots, every plugin of the binary feature and both upload
   // sessions, in a project that requires its credential: the pages show a
   // slot's handle, a resume and a session, each with a client that holds it.
@@ -25336,73 +25352,6 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
 })
 
 
-// A record of a GraphQL API with each operation, as apidef builds one: a list
-// whose arguments may all be left out, and an input object beside an update's id.
-const GRAPHQL_RECORD = (() => {
-  const op = (name: string, field: string, args: [string, string][], input: string, picked: string, more = '') => {
-    const vars = [...args.map(([n, type]) => [n, n, type]), ...('' === input ? [] : [['input', '', input]])]
-    const optype = ['list', 'load'].includes(name) ? 'query' : 'mutation'
-    const doc = `${optype} Tier(${vars.map(([n, , type]) => `$${n}: ${type}`).join(', ')}) ` +
-      `{ ${field}(${vars.map(([n]) => `${n}: $${n}`).join(', ')}) ` + picked.split('*').join('{ ...TierFields }') + ' }' +
-      (picked.includes('*') ? ' fragment TierFields on Tier { archivedAt displayName id position }' : '')
-    const held = /\{ (\w+) \*/.exec(picked)
-    return `
-    ${name}: { name: "${name}", points: [ {
-      cr: "unspecified"${more}
-      g: { params: [${args.map(([n, type]) => `{ k: "param", n: "${n}", or: "${n}", r: ${type.endsWith('!')}, ` +
-      `t: "\`${'Int' === type ? '$INTEGER' : '$STRING'}\`" }`).join(', ')}] }
-      gq: {
-        doc: ${JSON.stringify(doc)}, field: "${field}", optype: "${optype}"
-        vars: [${vars.map(([n, from, type]) => `{ name: "${n}", from: "${from}", gqltype: "${type}" }`).join(', ')}]${
-      'list' === name ? `
-        page: { cursor: "pageInfo.endCursor", more: "pageInfo.hasNextPage", nodes: "nodes", style: "relay" }` : ''}
-      }
-      k: "graphql", m: "POST", o: "${field}"${args.some(([n]) => 'id' === n) ? ', q: { exist: ["id"] }' : ''}
-      t: { req: "\`reqdata\`", res: "\`body.data.${field}${null == held ? '' : '.' + held[1]}\`" }
-    } ] }`
-  }
-  const field = (n: string, type: string, r: boolean, ...ops: string[]) =>
-    `"${n}": { h: "${n}", n: "${n}", r: ${r}, t: "\`${type}\`"${0 === ops.length ? '' : ', op: { ' +
-      ops.map((name) => `${name}: { req: false, type: "\`${type}\`" }`).join(', ') + ' }'} }`
-  const ref = 'ref: "tier_ref01"'
-  const held = ref + ', srcdatavar: "tier_ref01_data"'
-  const mark = '[ { apply: "TextFieldMark", def: { mark: "Mark01-tier_ref01" } } ]'
-  return `
-main: kit: entity: tier: {
-  alias: field: {}
-  name: "tier"
-  id: { field: "id", name: "id" }
-  fields: {
-    ${field('archivedAt', '$ANY', false)}
-    ${field('displayName', '$STRING', true, 'create', 'update')}
-    ${field('id', '$STRING', true, 'create')}
-    ${field('position', '$NUMBER', true, 'create', 'update')}
-  }
-  op: {${op('create', 'tierCreate', [], 'TierCreateInput!', '{ tier * success }',
-    ', bf: ["displayName", "id", "position"], br: ["displayName"]')}${
-    op('list', 'tiers', [['after', 'String'], ['first', 'Int']], '', '{ nodes * pageInfo { endCursor hasNextPage } }')}${
-    op('load', 'tier', [['id', 'String!']], '', '*')}${
-    op('remove', 'tierDelete', [['id', 'String!']], '', '{ entityId success }')}${
-    op('update', 'tierUpdate', [['id', 'String!']], 'TierUpdateInput!', '{ tier * success }',
-      ', bf: ["displayName", "position"], br: false')}
-  }
-}
-
-main: kit: flow: BasicTierFlow: {
-  entity: "tier", kind: "basic", name: "BasicTierFlow"
-  step: [
-    { o: "create", i: { ${ref} } }
-    { o: "list", v: [ { apply: "ItemExists", def: { ${ref} } } ] }
-    { o: "update", i: { ${held}, suffix: "_up0", textfield: "displayName" }, s: ${mark} }
-    { o: "load", i: { ${held}, suffix: "_dt0" }, m: { id: "tier01" }, v: ${mark} }
-    { o: "remove", i: { ${ref}, suffix: "_rm0" }, m: { id: "tier01" } }
-    { o: "list", i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ${ref} } } ] }
-  ]
-}
-`
-})()
-
-
 describe('each generated SDK\'s whole suite passes for a GraphQL API', () => {
 
   let tmp = ''
@@ -25417,8 +25366,7 @@ describe('each generated SDK\'s whole suite passes for a GraphQL API', () => {
 
   for (const lane of WHOLE_SUITE_LANES) {
     test(lane.target + ': make test passes for a GraphQL API', async (t) => {
-      await wholeSuite(t, { ...lane, twice: false }, tmp, '',
-        graphqlOnly() + GRAPHQL_RECORD + featuresOff(['test', 'log']), ['test', 'log'])
+      await wholeSuite(t, { ...lane, twice: false }, tmp, '', graphqlOnly() + GRAPHQL_RECORD)
     })
   }
 })

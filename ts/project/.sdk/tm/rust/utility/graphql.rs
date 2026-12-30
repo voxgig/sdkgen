@@ -14,33 +14,26 @@ fn as_str(v: &Value) -> String {
     }
 }
 
-/// Map a GraphQL error to the same error codes the HTTP path produces, so
-/// a caller handles auth or rate limiting identically on both transports.
-/// Servers put the machine-readable code in `extensions.code`;
-/// Linear-style APIs use `extensions.type`.
+/// What a server calls an error's kind, less its separators, by the SDK's code.
+const GRAPHQL_KINDS: [(&str, &[&str]); 4] = [
+    ("request_notfound", &["NOTFOUND"]),
+    ("request_auth", &["AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"]),
+    ("request_ratelimit", &["RATELIMIT", "TOOMANY", "THROTTLED"]),
+    ("request_invalid", &["BADUSERINPUT", "VALIDATION", "INVALID"]),
+];
+
+/// The SDK's code for a GraphQL error. A server names its kind in
+/// `extensions.code`, in `extensions.type` or beside the message in `type`;
+/// the first of them that says one listed above decides.
 pub fn graphql_error_code(gqlerr: &Value) -> &'static str {
     let ext = getp(gqlerr, "extensions");
-
-    let mut raw = as_str(&getp(&ext, "code"));
-    if raw.is_empty() {
-        raw = as_str(&getp(&ext, "type"));
-    }
-    let raw = raw.to_uppercase();
-
-    if raw.contains("AUTH") || raw.contains("FORBIDDEN")
-        || raw.contains("UNAUTHENTICATED")
-    {
-        return "request_auth";
-    }
-    if raw.contains("RATELIMIT") || raw.contains("RATE_LIMIT")
-        || raw.contains("TOO_MANY")
-    {
-        return "request_ratelimit";
-    }
-    if raw.contains("BAD_USER_INPUT") || raw.contains("VALIDATION")
-        || raw.contains("INVALID")
-    {
-        return "request_invalid";
+    for kind in [getp(&ext, "code"), getp(&ext, "type"), getp(gqlerr, "type")] {
+        let said: String = as_str(&kind).chars().filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_uppercase()).collect();
+        let known = GRAPHQL_KINDS.iter().find(|(_, words)| words.iter().any(|word| said.contains(*word)));
+        if let Some((code, _)) = known {
+            return code;
+        }
     }
 
     "request_graphql"

@@ -23,32 +23,27 @@ module ProjectNameUtilities
   # Content type every GraphQL-over-HTTP request uses.
   GRAPHQL_CONTENT_TYPE = 'application/json'
 
-  # Map a GraphQL error to the same error codes the HTTP path produces, so
-  # a caller handles auth or rate limiting identically on both transports.
-  # Servers put the machine-readable code in `extensions.code`;
-  # Linear-style APIs use `extensions.type`.
+  # What a server calls an error's kind, less its separators, by the SDK's code.
+  GRAPHQL_KINDS = {
+    'request_notfound' => %w[NOTFOUND],
+    'request_auth' => %w[AUTH FORBIDDEN ACCESSDENIED INSUFFICIENTSCOPES],
+    'request_ratelimit' => %w[RATELIMIT TOOMANY THROTTLED],
+    'request_invalid' => %w[BADUSERINPUT VALIDATION INVALID],
+  }.freeze
+
+  # The SDK's code for a GraphQL error. A server names its kind in
+  # `extensions.code`, in `extensions.type` or beside the message in `type`;
+  # the first of them that says one listed above decides.
   # @param gqlerr [Hash]
   # @return [String]
   GraphqlErrorCode = ->(gqlerr) {
-    ext = ProjectNameStruct.getprop(gqlerr, 'extensions') || {}
-
-    raw = ProjectNameStruct.getprop(ext, 'code') ||
-          ProjectNameStruct.getprop(ext, 'type') || ''
-    raw = raw.to_s.upcase
-
-    if raw.include?('AUTH') || raw.include?('FORBIDDEN') ||
-       raw.include?('UNAUTHENTICATED')
-      next 'request_auth'
+    ext = ProjectNameStruct.getprop(gqlerr, 'extensions')
+    [[ext, 'code'], [ext, 'type'], [gqlerr, 'type']].each do |from, key|
+      kind = ProjectNameStruct.getprop(from, key)
+      said = kind.is_a?(String) ? kind.upcase.gsub(/[^A-Z0-9]/, '') : ''
+      code, = GRAPHQL_KINDS.find { |_, words| words.any? { |word| said.include?(word) } }
+      return code unless code.nil?
     end
-    if raw.include?('RATELIMIT') || raw.include?('RATE_LIMIT') ||
-       raw.include?('TOO_MANY')
-      next 'request_ratelimit'
-    end
-    if raw.include?('BAD_USER_INPUT') || raw.include?('VALIDATION') ||
-       raw.include?('INVALID')
-      next 'request_invalid'
-    end
-
     'request_graphql'
   }
 
@@ -100,7 +95,8 @@ module ProjectNameUtilities
       val = ProjectNameStruct.getprop(reqsrc, from)
       val = ProjectNameStruct.getprop(datasrc, from) if val.nil?
       # An argument is its text, as in a URL; an input object keeps its JSON form.
-      variables[name] = args.include?(from) ? ProjectNameUtilities.sent_form(val) : val unless val.nil?
+      text = args.include?(from) && !ProjectNameStruct.getprop(spec, 'json')
+      variables[name] = text ? ProjectNameUtilities.sent_form(val) : val unless val.nil?
     end
 
     {

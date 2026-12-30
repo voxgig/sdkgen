@@ -28,42 +28,41 @@ import JAVAPACKAGE.utility.struct.Struct;
  * the status-driven path in resultBasic never sees them.
  */
 @SuppressWarnings({"unchecked"})
-final class Graphql {
+public final class Graphql {
 
   /** Content type every GraphQL-over-HTTP request uses. */
   static final String GRAPHQL_CONTENT_TYPE = "application/json";
 
   private Graphql() {}
 
+  // What a server calls an error's kind, less its separators, after the SDK's code.
+  private static final String[][] KINDS = {
+    {"request_notfound", "NOTFOUND"},
+    {"request_auth", "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"},
+    {"request_ratelimit", "RATELIMIT", "TOOMANY", "THROTTLED"},
+    {"request_invalid", "BADUSERINPUT", "VALIDATION", "INVALID"},
+  };
+
   /**
-   * Map a GraphQL error to the same error codes the HTTP path produces, so
-   * a caller handles auth or rate limiting identically on both transports.
-   * Servers put the machine-readable code in {@code extensions.code};
-   * Linear-style APIs use {@code extensions.type}.
+   * The SDK's code for a GraphQL error. A server names its kind in
+   * {@code extensions.code}, in {@code extensions.type} or beside the message
+   * in {@code type}; the first of them that says one listed above decides.
    */
-  static String graphqlErrorCode(Object gqlerr) {
+  public static String graphqlErrorCode(Object gqlerr) {
     Object ext = Struct.getprop(gqlerr, "extensions", null);
-
-    Object code = Struct.getprop(ext, "code", null);
-    if (null == code || "".equals(code)) {
-      code = Struct.getprop(ext, "type", null);
+    Object[] kinds = {Struct.getprop(ext, "code", null), Struct.getprop(ext, "type", null),
+        Struct.getprop(gqlerr, "type", null)};
+    for (Object kind : kinds) {
+      String said = kind instanceof String
+          ? ((String) kind).toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "") : "";
+      for (String[] known : KINDS) {
+        for (int i = 1; i < known.length; i++) {
+          if (said.contains(known[i])) {
+            return known[0];
+          }
+        }
+      }
     }
-
-    String raw = (code instanceof String) ? ((String) code).toUpperCase(Locale.ROOT) : "";
-
-    if (raw.contains("AUTH") || raw.contains("FORBIDDEN")
-        || raw.contains("UNAUTHENTICATED")) {
-      return "request_auth";
-    }
-    if (raw.contains("RATELIMIT") || raw.contains("RATE_LIMIT")
-        || raw.contains("TOO_MANY")) {
-      return "request_ratelimit";
-    }
-    if (raw.contains("BAD_USER_INPUT") || raw.contains("VALIDATION")
-        || raw.contains("INVALID")) {
-      return "request_invalid";
-    }
-
     return "request_graphql";
   }
 
@@ -148,7 +147,8 @@ final class Graphql {
       }
       if (null != val) {
         // An argument is its text, as in a URL; an input object keeps its JSON form.
-        variables.put(name, args.contains(from) ? Plain.sentForm(val) : val);
+        boolean text = args.contains(from) && !Boolean.TRUE.equals(Struct.getprop(spec, "json", null));
+        variables.put(name, text ? Plain.sentForm(val) : val);
       }
     }
 

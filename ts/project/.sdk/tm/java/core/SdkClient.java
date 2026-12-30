@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.Graphql;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Plain;
@@ -328,9 +329,11 @@ public abstract class SdkClient {
       Object m = Struct.getprop(first, "message");
       String msg = m instanceof String && !((String) m).isEmpty()
           ? (String) m : "graphql error";
+      SdkError failed = new SdkError(Graphql.graphqlErrorCode(first),
+          "ProjectNameSDK: graphql: " + msg, this.rootctx);
+      failed.status = (Integer) res.get("status");
       res.put("ok", false);
-      res.put("err", new SdkError("graphql_error",
-          "ProjectNameSDK: graphql: " + msg, null));
+      res.put("err", this.utility.clean.apply(this.rootctx, failed));
       res.put("graphql", errors);
     }
 
@@ -442,6 +445,9 @@ public abstract class SdkClient {
         }
       }
       if (bodyErr != null) {
+        if (bodyErr instanceof SdkError) {
+          ((SdkError) bodyErr).status = status;
+        }
         out.put("err", utility.clean.apply(ctx, bodyErr));
       }
       // No reader is handed on: a body direct() did not read is let go.

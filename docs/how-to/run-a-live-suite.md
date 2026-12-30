@@ -277,9 +277,10 @@ sent, and the start of the body, with credentials masked:
 
 `direct()` returns the same error as `err`, with `ok` set to `false`. The
 Rust, C and Zig SDKs return a plain value from `direct()`, so there `err`
-holds the error's message alone. The C++ SDK also returns a plain value, but
-its `err` is a map holding the message under `message`, as every other
-failure of its `direct()` returns.
+holds the error's message alone. In the plain value of the C++ and OCaml SDKs,
+`err` is a map of the error's `code`, `message`, and `status`. In Go and Lua the
+error that stands beside the result is always `nil`: a failure is in the result,
+as in the other languages.
 
 An event stream, a body of the type `text/event-stream`, is an error for a
 `list` alone. For any other operation, an answer below 400 with such a body is
@@ -312,6 +313,29 @@ client's `headers` option. For the live suite, put it under
   }
 }
 ```
+
+## Errors a GraphQL server reports
+
+A GraphQL server answers most failures with the status `200` and a list of
+`errors`. An operation then fails with the message of the first one, and with a
+code for its kind:
+
+| `err.code` | What the server names |
+| --- | --- |
+| `request_notfound` | `NOT_FOUND` |
+| `request_auth` | `UNAUTHENTICATED`, `AUTHENTICATION_ERROR`, `FORBIDDEN`, `ACCESS_DENIED`, `INSUFFICIENT_SCOPES` |
+| `request_ratelimit` | `RATE_LIMITED`, `THROTTLED`, `TOO_MANY_REQUESTS` |
+| `request_invalid` | `BAD_USER_INPUT`, `GRAPHQL_VALIDATION_FAILED`, `INVALID_INPUT` |
+| `request_graphql` | another kind, or none |
+
+An SDK looks for the kind in `extensions.code`, in `extensions.type`, and in
+`type` beside the message, in this order. The case of the word and the signs
+between its parts make no difference. The `status` of the error stays the HTTP
+status, so for a missing record it can be `200`; `err.notFound`, or what the
+language calls it, is true for `request_notfound` as it is for a `404`.
+
+`graphql()` gives the same error as `err`, with `ok` set to `false`, and the
+whole list as `graphql`.
 
 ## `sdk-test-control.json` is write-once
 

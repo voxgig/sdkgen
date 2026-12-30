@@ -23,30 +23,31 @@ const { sentForm } = require('./PlainUtility')
 const GRAPHQL_CONTENT_TYPE = 'application/json'
 
 
-// Map a GraphQL error to the codes the HTTP path produces, so a caller handles
-// auth or rate limiting alike on both transports. Servers put the code in
-// `extensions.code`; Linear-style APIs use `extensions.type`.
+// What a server calls an error's kind, less its separators, by the SDK's code.
+/** @type {[string, string[]][]} */
+const GRAPHQL_KINDS = [
+  ['request_notfound', ['NOTFOUND']],
+  ['request_auth', ['AUTH', 'FORBIDDEN', 'ACCESSDENIED', 'INSUFFICIENTSCOPES']],
+  ['request_ratelimit', ['RATELIMIT', 'TOOMANY', 'THROTTLED']],
+  ['request_invalid', ['BADUSERINPUT', 'VALIDATION', 'INVALID']],
+]
+
+
+// A server names the kind in `extensions.code`, in `extensions.type` or beside
+// the message in `type`; the first of them that says one listed above decides.
 /**
  * @param {any} gqlerr
  * @returns {string}
  */
 function graphqlErrorCode(gqlerr) {
-  const ext = (null == gqlerr ? undefined : gqlerr.extensions) || {}
-  const raw = String(ext.code || ext.type || '').toUpperCase()
-
-  if (raw.includes('AUTH') || raw.includes('FORBIDDEN') ||
-    raw.includes('UNAUTHENTICATED')) {
-    return 'request_auth'
+  const ext = gqlerr?.extensions
+  for (const kind of [ext?.code, ext?.type, gqlerr?.type]) {
+    const said = 'string' === typeof kind ? kind.toUpperCase().replace(/[^A-Z0-9]/g, '') : ''
+    const known = GRAPHQL_KINDS.find(([, words]) => words.some((word) => said.includes(word)))
+    if (null != known) {
+      return known[0]
+    }
   }
-  if (raw.includes('RATELIMIT') || raw.includes('RATE_LIMIT') ||
-    raw.includes('TOO_MANY')) {
-    return 'request_ratelimit'
-  }
-  if (raw.includes('BAD_USER_INPUT') || raw.includes('VALIDATION') ||
-    raw.includes('INVALID')) {
-    return 'request_invalid'
-  }
-
   return 'request_graphql'
 }
 
@@ -109,7 +110,7 @@ function graphqlBody(ctx) {
       // explicit null would clear a field on many APIs.
       if (undefined !== val && null !== val) {
         // An argument is its text, as in a URL; an input object keeps its JSON form.
-        variables[spec.name] = args.includes(spec.from) ? sentForm(val) : val
+        variables[spec.name] = args.includes(spec.from) && !spec.json ? sentForm(val) : val
       }
     }
   }

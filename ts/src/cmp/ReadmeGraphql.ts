@@ -1,0 +1,103 @@
+import { Content } from 'jostraca'
+
+import { cmp } from '../helpers/component'
+import { fact } from '../helpers/facts'
+import { targetWording, wordingFor } from '../helpers/targetLanguage'
+import { KIT } from '../types'
+import type { GraphqlWording } from '../helpers/wording'
+
+
+const OWN_DOCUMENT = 'Send a GraphQL document of your own'
+const OWN_DOCUMENT_HREF = '#' + OWN_DOCUMENT.toLowerCase().replace(/ /g, '-')
+
+
+// The documents of a GraphQL API show its raw request where others show `direct()`, whose
+// path and method such an API has no use for.
+function graphqlApi(model: any): boolean {
+  return 'graphql' === fact(model.main[KIT], 'definitionKind')
+}
+
+
+// What a document calls the place an entity's own endpoint has in the API.
+function pathLabel(model: any): string {
+  return graphqlApi(model) ? 'GraphQL field' : 'API path'
+}
+
+
+// A target's example with the document that the model gives a page to show.
+function documentExample(model: any, target: any, raw: GraphqlWording): string {
+  return raw.example({ ...fact(model.main[KIT], 'document'), Name: model.const.Name, model, target })
+}
+
+
+const ReadmeHowtoGraphql = cmp(function ReadmeHowtoGraphql(props: any) {
+  const { ctx$, target } = props
+  const raw = targetWording(ctx$, target).graphql
+  if (null == raw) {
+    return
+  }
+  Content(`### ${OWN_DOCUMENT}
+
+For another selection of fields, or a field of the schema that no entity
+covers:
+
+${documentExample(ctx$.model, target, raw)}The result's \`data\` is the server's whole answer, which holds the fields of
+the document under \`data\`.
+
+`)
+})
+
+
+// The line of the raw request in a target's table of client methods.
+function graphqlRow(model: any, target: any): string {
+  const raw = wordingFor(model, target.name).graphql
+  if (null == raw || !graphqlApi(model)) {
+    return ''
+  }
+  const [name, signature] = raw.row(model.const.Name)
+  return `
+| \`${name}\` | \`${signature}\` | Send a GraphQL document of your own. Its result reads as that of \`${raw.direct}\`. |`
+}
+
+
+const ReadmeRefGraphql = cmp(function ReadmeRefGraphql(props: any) {
+  const { ctx$, target } = props
+  const { model } = ctx$
+  const raw = targetWording(ctx$, target).graphql
+  if (null == raw || !graphqlApi(model)) {
+    return
+  }
+  const [query, variables, ctrl] = raw.types
+  Content(`#### \`${raw.signature(model.const.Name)}\`
+
+Send a GraphQL document of your own to the API, with the headers and the
+credential of the client. It reaches what the entity operations leave out,
+such as another selection of fields.
+
+**Parameters:**
+
+| Name | Type | Description |
+| --- | --- | --- |
+| \`query\` | \`${query}\` | The document: a query or a mutation. |
+| \`variables\` | \`${variables}\` | The values of the document's variables, by name. |
+| \`ctrl\` | \`${ctrl}\` | Control options, as \`${raw.direct}\` takes them. |
+
+**Returns:** what \`${raw.direct}\` returns. Its \`data\` is the server's whole answer,
+which holds the fields of the document under \`data\`. Where the answer has an
+\`errors\` list, \`ok\` is false, \`err\` is ${raw.err ??
+  `the first error as the SDK's own, with a\ncode for its kind`}, and \`graphql\` is the list.
+
+`)
+})
+
+
+export {
+  OWN_DOCUMENT,
+  OWN_DOCUMENT_HREF,
+  ReadmeHowtoGraphql,
+  ReadmeRefGraphql,
+  documentExample,
+  graphqlApi,
+  graphqlRow,
+  pathLabel,
+}

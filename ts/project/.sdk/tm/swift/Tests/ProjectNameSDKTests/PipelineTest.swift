@@ -1623,7 +1623,32 @@ final class PipelineTest: XCTestCase {
     ] {
       let res = try direct(answers(status, type, Self.eventText))
       XCTAssertEqual(Value.bool(false), res.entries["ok"], type)
-      XCTAssertEqual(code, SdkRunner.errCode(res.entries["err"]?.asNative as? Error))
+      let err = res.entries["err"]?.asNative as? ProjectNameError
+      XCTAssertEqual(code, err?.code)
+      XCTAssertEqual(status, err?.status)
+    }
+  }
+
+  func testAFailedGraphqlRequestGivesTheCodeOfTheKindItsServerNames() throws {
+    let cases: [(VMap, String, Bool)] = [
+      (vm(("type", .string("NOT_FOUND")), ("message", .string("No such thing"))), "request_notfound", true),
+      (vm(("extensions", .map(vm(("code", .string("THROTTLED"))))), ("message", .string("Too fast"))),
+        "request_ratelimit", false),
+      (vm(("message", .string("No kind"))), "request_graphql", false),
+    ]
+    for (first, code, missing) in cases {
+      let fetcher = answers(200, "application/json", "{}", .map(vm(("errors", .list([.map(first)])))))
+      let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string("http://h")),
+        ("auth", .map(vm(("active", .bool(false))))),
+        ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
+      let res = client.graphql("query { a }")
+      XCTAssertEqual(Value.bool(false), res.entries["ok"], code)
+      let err = res.entries["err"]?.asNative as? ProjectNameError
+      XCTAssertEqual(code, err?.code)
+      XCTAssertEqual(200, err?.status)
+      XCTAssertEqual(missing, err?.notFound)
+      XCTAssertEqual("ProjectNameSDK: graphql: " + (first.entries["message"]?.asString ?? ""), err?.message)
     }
   }
 }

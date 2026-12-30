@@ -6,7 +6,7 @@ import Fs from 'node:fs'
 import Os from 'node:os'
 import Path from 'node:path'
 
-import { entityOnly, generateLoadable, makeModel } from './generateharness'
+import { entityOnly, generateLoadable, graphqlOnly, makeModel } from './generateharness'
 
 
 const TSC = Path.resolve(__dirname, '..', 'node_modules/typescript/bin/tsc')
@@ -85,28 +85,54 @@ exports.accessor = async (client) => {
 }
 `
 
+// The teams' list declares no argument.
+const calls = (param: string) => `
+${param}
+exports.calls = async (client) => {
+  await client.Issue().list({ after: 'c1' })
+  await client.Team().list()
+  await client.Team().list({})
+  await client.Team().list({}, { signal: undefined })
+  // @ts-expect-error the operation takes no argument
+  await client.Team().list({ id: 't1' })
+  // @ts-expect-error
+  await client.Team().list('t1')
+  // @ts-expect-error
+  await client.Team().list(1)
+}
+`
 
-describe('the JSDoc types of a generated js SDK', () => {
+
+describe('the types of a generated ts or js SDK', () => {
 
   let tmp = ''
-  let root = ''
 
-  before(async () => {
-    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-jstypes-'))
-    root = (await generateLoadable(makeModel(['js'], undefined, BLOB), tmp)).js
-  })
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-jstypes-')) })
 
   after(() => {
     if (tmp) Fs.rmSync(tmp, { recursive: true, force: true })
   })
 
-  test('js: a checked file reads the types, beside a global of the same name', () => {
-    const types = Path.join(root, 'src', 'DemoTypes.js')
-    Fs.writeFileSync(types, '// @ts-check\n' + Fs.readFileSync(types, 'utf8'))
-    Fs.writeFileSync(Path.join(root, 'src', 'use.js'), USE)
-
-    const checked = spawnSync(process.execPath, [TSC, '-p', 'jsconfig.json', '--noEmit'],
+  const check = (root: string, file: string, source: string, project: string) => {
+    Fs.writeFileSync(Path.join(root, 'src', file), source)
+    const checked = spawnSync(process.execPath, [TSC, '-p', project, '--noEmit'],
       { cwd: root, encoding: 'utf8', timeout: 120000 })
     deepStrictEqual({ status: checked.status, out: checked.stdout + checked.stderr }, { status: 0, out: '' })
+  }
+  const checkJs = (root: string, source: string) => {
+    const types = Path.join(root, 'src', 'DemoTypes.js')
+    Fs.writeFileSync(types, '// @ts-check\n' + Fs.readFileSync(types, 'utf8'))
+    check(root, 'use.js', source, 'jsconfig.json')
+  }
+
+  test('js: a checked file reads the types, beside a global of the same name', async () => {
+    checkJs((await generateLoadable(makeModel(['js'], undefined, BLOB), Path.join(tmp, 'blob'))).js, USE)
+  })
+
+  test('ts, js: a GraphQL operation without arguments refuses one', async () => {
+    const roots = await generateLoadable(makeModel(['ts', 'js'], undefined, graphqlOnly()), Path.join(tmp, 'gql'))
+    checkJs(roots.js, '// @ts-check\n' + calls("/** @param {InstanceType<typeof import('./DemoSDK').DemoSDK>} client */"))
+    check(roots.ts, 'use.ts', "import type { DemoSDK } from './DemoSDK'\n" +
+      calls('').replace('exports.calls = async (client)', 'export const calls = async (client: DemoSDK)'), 'src')
   })
 })

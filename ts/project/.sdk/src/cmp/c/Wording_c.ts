@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { entityListVar, errorsDirectLead, exampleParts, explainDirect, explainState, stringLiteral } from '@voxgig/sdkgen'
 
@@ -8,6 +8,10 @@ import { LANG } from './Language_c'
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: 'err->code', status: 'err->status',
+    missing: 'pn_error_not_found(err)', message: 'err->msg',
+  }),
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -48,6 +52,35 @@ if (!voxgig_as_bool(getp(result, "ok"))) {
 }
 
 
+const graphql: GraphqlWording = {
+  method: 'sdk_graphql()',
+  direct: 'sdk_direct()',
+  signature: (Name) => `voxgig_value* sdk_graphql(${Name}SDK* client, const char* query, voxgig_value* variables, voxgig_value* ctrl, PNError** err)`,
+  types: ['const char*', 'voxgig_value*', 'voxgig_value*'],
+  row: (Name) => ['sdk_graphql', `(${Name}SDK*, query, variables, ctrl, PNError**) -> voxgig_value*`],
+  err: 'the message of the first error',
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${stringLiteral(LANG, name)}, v_str(${stringLiteral(LANG, value)})`)
+    return `\`\`\`c
+PNError* err = NULL;
+voxgig_value* result = sdk_graphql(client,
+    ${stringLiteral(LANG, x.text)},
+    ${0 === vars.length ? 'NULL' : `cmap(${vars.length}, ${vars.join(', ')})`}, NULL, &err);
+
+if (voxgig_as_bool(getp(result, "ok"))) {
+    printf("%s\\n", voxgig_to_json(getp(result, "data")));
+} else {
+    fprintf(stderr, "request failed: %lld %s\\n",
+        (long long)to_int(getp(result, "status")), voxgig_to_json(getp(result, "err")));
+}
+\`\`\`
+
+`
+  },
+}
+
+
 const explanation: ExplanationWording = {
   featureKind: `Features are the extension mechanism. A feature is a struct whose first
 member is a \`Feature\` holding its vtable. The vtable's \`hook\` function
@@ -78,6 +111,7 @@ const station: StationWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
 }
