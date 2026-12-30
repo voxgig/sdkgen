@@ -1670,9 +1670,10 @@ describe('pipeline:event stream', () => {
         base: 'http://h', auth: { active: false },
         system: { fetch: async () => reply(answer, 'application/json') },
       }))
-      const { ok: fine, err: failed } = await client.graphql('query { a }')
+      const { ok: fine, err: failed, graphql } = await client.graphql('query { a }')
       deepStrictEqual([fine, failed.code, failed.status, failed.notFound, failed.message],
         [false, code, 200, missing, 'ProjectNameSDK: graphql: ' + first.message])
+      deepStrictEqual([graphql, failed.graphql], [[first], [first]])
     }
   })
 })

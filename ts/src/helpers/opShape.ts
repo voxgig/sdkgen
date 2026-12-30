@@ -899,24 +899,27 @@ function opTakes(ent: any, opname: string): string[] {
 // each as every route decides it, then what else a route takes, so an added
 // member never moves one a positional initializer sets.
 function opTypeShape(ent: any, opname: string):
-  { items: OpShapeItem[], fromParams: boolean, actions: ActionShape[], open: boolean } {
+  { items: OpShapeItem[], fromParams: boolean, actions: ActionShape[], open: boolean, closed: boolean } {
   const typed = requestShape(ent, opname, true)
   const shape = declaresCredential(ent?.op?.[opname]) ? typed : opRequestShape(ent, opname)
   const param: Record<string, OpShapeItem> = Object.create(null)
   typed.items.forEach((it: OpShapeItem) => { param[it.name] = it })
   const body = matchBodyItems(ent, opname)
-  const items = shape.items.map((it: OpShapeItem) => param[it.name] ?? it)
+  const own = shape.items.map((it: OpShapeItem) => param[it.name] ?? it)
+  const points = selectablePoints(ent?.op?.[opname])
+  const items = [
+    typed.items,
+    body,
+    carriedItems(points),
+    rawItems(ent, opname),
+  ].reduce(withMore, shape.fromParams ? own : own.map((it: OpShapeItem) => eitherType(it, body)))
   return {
-    items: [
-      typed.items,
-      body,
-      carriedItems(selectablePoints(ent?.op?.[opname])),
-      rawItems(ent, opname),
-    ].reduce(withMore, shape.fromParams ? items : items.map((it: OpShapeItem) => eitherType(it, body))),
+    items,
     fromParams: shape.fromParams,
     actions: actionShapes(ent, opname),
-    open: ['create', 'update', 'patch'].includes(opname) &&
-      selectablePoints(ent?.op?.[opname]).some(openBody),
+    open: ['create', 'update', 'patch'].includes(opname) && points.some(openBody),
+    closed: 0 === items.length && 0 < points.length && points.every(pointIsGraphql) &&
+      0 === opActions(ent.op[opname]).length,
   }
 }
 

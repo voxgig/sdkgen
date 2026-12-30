@@ -7986,6 +7986,9 @@ status, and the message as before.
 | `cpp` | a map with `message` | Nothing: the map holds `code` and `status` as well. |
 | `rust`, `c`, `zig` | a text | Nothing: it is still one. |
 
+In `js` and `ts`, the list of the server's errors is now on the result as
+`graphql`, as in every other language. It also stays on `err.graphql`.
+
 ### Leave out a name that a GraphQL call never sent
 
 Where a GraphQL operation takes no input object, the type of its request offered
@@ -7997,6 +8000,10 @@ The type now holds the arguments alone, so a typed call that gives another name
 no longer compiles. The name had no effect: leave it out. To choose among the
 records, look for an operation that takes the argument, or filter what the call
 returns.
+
+In `js` and `ts`, the type of an operation without any argument, such as that
+one, also refuses a value whose type can hold any name, such as a
+`Record<string, any>`. Leave the value out there too.
 
 ### Expect the status on the error of a raw request
 
