@@ -94,7 +94,7 @@ my %OPTION = %ProjectNameOption::OPTION;
 
 my $REDIRECT_MAX = 5;
 
-# The seconds a refresh has while the alarm around its call is held back.
+# The fewest seconds a refresh has while the limit of its call waits.
 our $REFRESH_LIMIT = 30;
 
 my $GRANT_CLIENT = 'client_credentials';
@@ -825,38 +825,20 @@ sub _refresh_now {
     $self->_register($token);
     $self->{cred} = $token if !defined $err;
   };
-  if (!_renews($self->{exchange}) || !$ProjectNameUtilities::ARMED) {
+  my $limit = ProjectNameUtilities::running_limit() / 1000;
+  if (!$limit) {
     $refresh->();
-  } elsif (!_unalarmed($refresh)) {
-    ($token, $err) = (undef, "secrets: token exchange failed: no answer in $REFRESH_LIMIT seconds");
+    return ($token, $err);
   }
+
+  # An endpoint that has taken a refresh token gives the next one only in the
+  # answer that a call's limit would leave unread, so that limit waits. Perl
+  # has one thread, so the call goes on until the refresh ends.
+  $limit = $REFRESH_LIMIT if $limit < $REFRESH_LIMIT;
+  my $own = { ring => sub { die "no answer\n" } };
+  ($token, $err) = (undef, "secrets: token exchange failed: no answer in $limit seconds")
+    unless ProjectNameUtilities::alarmed($limit * 1000, $own, $refresh, 1);
   return ($token, $err);
-}
-
-
-# Runs the refresh with the alarm the timeout feature set held back: an
-# endpoint that has taken a refresh token gives the next one only in the answer
-# that alarm would leave unread. Perl has one thread, so the call goes on until
-# the refresh ends, and an alarm due by then rings at once. False where the
-# refresh reached its own limit.
-sub _unalarmed {
-  my ($refresh) = @_;
-  my $began = Time::HiRes::time();
-  my $left = Time::HiRes::alarm(0);
-  my ($ok, $e, $rang);
-  {
-    local $SIG{ALRM} = sub { $rang = 1; die "no answer\n" };
-    Time::HiRes::alarm($REFRESH_LIMIT);
-    $ok = eval { $refresh->(); 1 };
-    $e = $@;
-    Time::HiRes::alarm(0);
-  }
-  if (0 < $left) {
-    $left -= Time::HiRes::time() - $began;
-    0.001 < $left ? Time::HiRes::alarm($left) : kill('ALRM', $$);
-  }
-  die $e unless $ok || $rang;
-  return !$rang;
 }
 
 
@@ -991,7 +973,7 @@ sub _refresh_once {
     if !(defined $token && !ref $token && '' ne "$token");
 
   # The endpoint may refuse the token sent from now on, or revoke both.
-  my $next = _reissued($x, $data);
+  my $next = $client ? undef : _reissued($x, $data);
   if (defined $next) {
     $self->_register($next);
     $self->{refresh} = $next if $refresh eq $self->{refresh};
@@ -1106,20 +1088,12 @@ sub _moved {
 }
 
 
-# Whether the exchange sends a refresh token, which an answer may replace. It
-# can also send a key or a password, which it is asked with again whatever the
-# answer holds.
-sub _renews {
-  my ($x) = @_;
-  return $GRANT_CLIENT ne $x->{grant} && 0 <= index(lc $x->{request}, 'refresh');
-}
-
-
 # The refresh token an answer gives in place of the one sent, by the name that
-# one had, else `refresh_token`.
+# one had, else `refresh_token`. An exchange can also send a key or a password,
+# which it is asked with again whatever the answer holds.
 sub _reissued {
   my ($x, $data) = @_;
-  return undef unless _renews($x);
+  return undef if index(lc $x->{request}, 'refresh') < 0;
   for my $name (grep { $x->{response} ne $_ } $x->{request}, 'refresh_token') {
     my $value = $data->{$name};
     return $value

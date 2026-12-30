@@ -12,7 +12,7 @@
             [voxgig.struct :as vs]
             [clojure.java.io :as io]
             [clojure.string :as str])
-  (:import [java.util.concurrent ConcurrentLinkedQueue CountDownLatch CyclicBarrier TimeUnit]))
+  (:import [java.util.concurrent ConcurrentLinkedQueue CountDownLatch CyclicBarrier Executors TimeUnit]))
 
 (def ^:private rounds 200)
 (def ^:private width 8)
@@ -503,6 +503,9 @@
                                                                         "request" "refresh_token" "response" "access_token"
                                                                         "statuses" (vs/jt 401) "retries" 1)))))))))))
 
+;; The client's secrets feature: the atom of what it holds.
+(defn- secrets-of [sdk] ((requiring-resolve 'sdk.feature.secrets/of) sdk))
+
 ;; Requests on `width` threads released together, thread n after n times
 ;; staggerms, and what each answered.
 (defn- secrets-requests [sdk staggerms]
@@ -607,8 +610,8 @@
   (when (limited-run? "unanswered")
     (let [api (token-api :release (CountDownLatch. 1))
           sdk (secrets-client api nil 3000)
-          answers (with-redefs-fn {(requiring-resolve 'sdk.feature.secrets/REFRESH-LIMIT) 200}
-                    #(secrets-requests sdk 0))
+          _ (swap! (secrets-of sdk) assoc :refreshlimit 200)
+          answers (secrets-requests sdk 0)
           ended (count (filter #(str/includes? (told [%]) "no answer in 200ms") answers))
           _ (.countDown ^CountDownLatch (:release api))
           after (client/direct sdk (vs/jm "path" "next"))]
@@ -616,6 +619,29 @@
       (t/is-eq ended width (told answers))
       (t/is-true (succeeded? after) (str "the request after: " (told [after])))
       (t/is-eq @(:refreshed api) 2 "refreshes"))))
+
+;; A refresh has no less time than the calls that wait for it, and no limit
+;; where they have none.
+(defn- a-refresh-has-the-time-of-its-calls []
+  (when (limited-run? "limit")
+    (t/is-eq (mapv #(:refreshlimit @(secrets-of (secrets-client (token-api) nil %))) [500 45500 0 nil])
+             [30000 45500 nil nil] "a refresh's limit by its calls'")))
+
+;; First requests at once whose attempts hold every thread of the agents' pool.
+(defn- a-refresh-takes-no-pooled-thread []
+  (when (limited-run? "pooled")
+    (let [before clojure.lang.Agent/soloExecutor
+          pool (Executors/newFixedThreadPool width)
+          api (token-api)
+          sdk (secrets-client api nil 3000)]
+      (try
+        (set-agent-send-off-executor! pool)
+        (let [answers (secrets-requests sdk 0)]
+          (t/is-true (every? succeeded? answers) (told answers))
+          (t/is-eq @(:refreshed api) 1 "refreshes"))
+        (finally
+          (set-agent-send-off-executor! before)
+          (.shutdownNow pool))))))
 
 ;; A request that needs no refresh is answered while one runs.
 (defn- a-request-needing-no-refresh-waits-for-none []
@@ -666,6 +692,10 @@
                  a-refresh-outlives-the-call-that-started-it)
     (t/run-check counting "concurrency-a-refresh-without-an-answer-ends"
                  a-refresh-without-an-answer-ends)
+    (t/run-check counting "concurrency-a-refresh-has-the-time-of-its-calls"
+                 a-refresh-has-the-time-of-its-calls)
+    (t/run-check counting "concurrency-a-refresh-takes-no-pooled-thread"
+                 a-refresh-takes-no-pooled-thread)
     ;; Generated where an entity's load route has a parameter the mock selects.
     (when (io/resource "sdk/test/concurrency_testmode.clj")
       (t/run-check counting "concurrency-test-mode-requests"

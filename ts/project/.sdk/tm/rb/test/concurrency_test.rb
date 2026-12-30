@@ -12,6 +12,7 @@
 # threads at random lines of feature code instead.
 
 require "minitest/autorun"
+require "timeout"
 require_relative "../ProjectName_sdk"
 require_relative "runner"
 
@@ -415,6 +416,10 @@ class ConcurrencyTest < Minitest::Test
     ProjectNameSDK.new(ProjectNameTestRunner.keyed(ProjectNameTestRunner.at_path(options)))
   end
 
+  def secrets_of(client)
+    client.features.find { |f| "secrets" == f.get_name }
+  end
+
   # As refresh_lister, for a test of calls the timeout feature limits.
   def limited_lister(label)
     accessor = refresh_lister(label)
@@ -571,21 +576,26 @@ class ConcurrencyTest < Minitest::Test
     assert_equal 2, api.refreshed
   end
 
-  # A call its time limit stops while it refreshes, at an endpoint that takes
-  # each refresh token once: the refresh goes on, and the refresh token its
-  # answer gives is the one sent next.
-  def test_concurrent_refresh_outlives_the_call_that_started_it
+  # Calls their time limit stops while they wait for one refresh, at an endpoint
+  # that takes each refresh token once: the refresh goes on, on the one thread
+  # they leave behind, and the refresh token its answer gives is the one sent
+  # next.
+  def test_concurrent_refresh_outlives_the_calls_that_wait_for_it
     accessor = limited_lister("stopped")
     ended = Queue.new
     api = RefreshApi.new(rotates: true) { |nth| ended.pop if 1 == nth }
     client = refreshing_client(api, STALE, "timeout" => { "active" => true, "ms" => 500 })
-    stopped = assert_raises(StandardError) { client.public_send(accessor).list }
+    Timeout.timeout(1) { nil } # starts the thread every time limit shares
+    threads = Thread.list
+    stopped = lists(client, accessor)
+    left = (Thread.list - threads).length
     ended << true
     raised = lists(client, accessor)
 
     puts "\nstopped: #{WIDTH - raised.length} of #{WIDTH} requests answered after a call's limit " \
          "stopped it refreshing, #{api.sent.length} refresh token(s) sent once each"
-    assert_includes stopped.message, "timeout of 500ms"
+    assert_equal WIDTH, stopped.count { |e| e.message.include?("timeout of 500ms") }, stopped.inspect
+    assert_equal 1, left, "threads left by #{WIDTH} stopped calls"
     assert_empty raised
     assert_equal %w[CONCURRENCY-REFRESH ROTATED01], api.sent
   end
@@ -596,20 +606,37 @@ class ConcurrencyTest < Minitest::Test
     accessor = limited_lister("unanswered")
     api = RefreshApi.new { |nth| sleep if 1 == nth }
     client = refreshing_client(api, nil, "timeout" => { "active" => true, "ms" => 5000 })
-    secrets = client.features.find { |f| "secrets" == f.get_name }.class
-    limit = secrets.send(:remove_const, :REFRESH_LIMIT)
-    secrets.const_set(:REFRESH_LIMIT, 0.2)
+    secrets_of(client).instance_variable_set(:@refreshlimit, 0.2)
     ended = lists(client, accessor).count { |e| e.message.include?("no answer in 0.2 seconds") }
     client.public_send(accessor).list
 
     puts "\nunanswered: #{ended} of #{WIDTH} requests ended with a refresh that got no answer"
     assert_equal WIDTH, ended
     assert_equal 2, api.refreshed
-  ensure
-    if limit
-      secrets.send(:remove_const, :REFRESH_LIMIT)
-      secrets.const_set(:REFRESH_LIMIT, limit)
+  end
+
+  # A refresh has no less time than the calls that wait for it, and no limit
+  # where they have none.
+  def test_a_refresh_has_the_time_of_its_calls
+    limited_lister("limit")
+    limits = [{ "active" => true, "ms" => 500 }, { "active" => true, "ms" => 45_500 },
+              { "active" => true, "ms" => 0 }, { "active" => false, "ms" => 45_500 }].map do |timeout|
+      client = refreshing_client(RefreshApi.new, nil, "timeout" => timeout)
+      secrets_of(client).instance_variable_get(:@refreshlimit)
     end
+    assert_equal [30, 45.5, nil, nil], limits
+  end
+
+  # A refresh whose thread is killed fails the calls that wait for it, and the
+  # next request refreshes again.
+  def test_a_killed_refresh_fails_its_calls_alone
+    accessor = limited_lister("killed")
+    api = RefreshApi.new { |nth| Thread.current.kill if 1 == nth }
+    client = refreshing_client(api, nil, "timeout" => { "active" => true, "ms" => 5000 })
+    failed = assert_raises(StandardError) { client.public_send(accessor).list }
+    client.public_send(accessor).list
+    assert_includes failed.message, "its thread was killed"
+    assert_equal 2, api.refreshed
   end
 
   # A request the API accepts while a slow refresh runs, which the refusal of
