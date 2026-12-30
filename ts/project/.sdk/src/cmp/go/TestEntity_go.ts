@@ -1217,21 +1217,23 @@ ${writes ? `		if live && os.Getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) == "TRUE
 		_, _ = at, context.Background
 ${unsized ? `
 		// Offline, a read of content the flow did not write reads what the mock is
-		// seeded with, under the record it names, or with no id the first by key.
+		// seeded with, under the record it names, or with no id under each there is.
 		seed := func(match map[string]any, slot string) {
 			if "" == slot {
 				slot = "$body"
 			}
-			id := fmt.Sprint(match["id"])
+			ids := []string{fmt.Sprint(match["id"])}
 			if nil == match["id"] {
-				if keys := vs.KeysOf(vs.GetPath(setup.data, "existing.${entity.name}")); 0 < len(keys) {
-					id = keys[0]
-				}
+				ids = ${created ? 'append(' : ''}vs.KeysOf(vs.GetPath(setup.data, "existing.${entity.name}"))${created ?
+    ', fmt.Sprint(record["id"]))' : ''}
+			}
+			seeds := map[string]any{}
+			for _, id := range ids {
+				seeds[id] = map[string]any{slot: fileContent("bytes", 64, 0)}
 			}
 			for _, f := range client.Features {
 				if store, ok := f.(interface{ SeedSlots(map[string]any) }); ok {
-					store.SeedSlots(map[string]any{${JSON.stringify(entity.name)}: map[string]any{
-						id: map[string]any{slot: fileContent("bytes", 64, 0)}}})
+					store.SeedSlots(map[string]any{${JSON.stringify(entity.name)}: seeds})
 				}
 			}
 		}

@@ -265,15 +265,19 @@ ${body.map((line) => '               ' + line).join('\n')})`)
                           (apply str (map #(format "%02x" (bit-and % 0xff))
                                           (.digest (java.security.MessageDigest/getInstance "SHA-256") data))))
                  ;; A read of content the flow did not write reads what the mock is seeded
-                 ;; with, under the record it names, or with no id the first by key.
+                 ;; with, under the record it names, or with no id under each there is.
                  seed (fn [pairs slot]
                         (let [f (some #(when (= "test" (core/feature-get-name %)) %) @(core/client-features sdk))
-                              id (or (second (first (filter #(= "id" (first %)) pairs)))
-                                     (first (vs/keysof (vs/getpath fixture ${ex('existing.' + entity.name)})))
-                                     "")]
+                              id (second (first (filter #(= "id" (first %)) pairs)))
+                              ids (if (some? id) [id]
+                                    (concat (vs/keysof (vs/getpath fixture ${ex('existing.' + entity.name)}))
+                                            ${created ? '[(vs/getprop record "id")]' : '[]'}))]
                           ((get @f "seed-slots")
-                           (vs/jm ${ex(entity.name)} (vs/jm id
-                                                     (vs/jm (if (= "" slot) "$body" slot) (fc/content "bytes" 64 0)))))))]
+                           (vs/jm ${ex(entity.name)}
+                                  (apply vs/jm (mapcat (fn [each]
+                                                         [(str each) (vs/jm (if (= "" slot) "$body" slot)
+                                                                            (fc/content "bytes" 64 0))])
+                                                       ids))))))]
 ${lines.join('\n')}
              (println (str "file: ${flow.name} moved " @moved " transfer(s), " @offline " left to a live run"))))))
 `

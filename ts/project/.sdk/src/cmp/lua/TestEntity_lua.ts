@@ -575,14 +575,20 @@ ${writes ? `    if _live and os.getenv(${lit(LIVE_GETONLY_ENV)}) == "TRUE" then
     end
 
     -- Offline, a read of content the flow did not write reads what the mock is
-    -- seeded with, under the record it names, or with no id the first by key.
+    -- seeded with, under the record it names, or with no id under each there is.
     local function seed(match, slot)
-      local sid = match.id ~= nil and tostring(match.id) or
-        (vs.keysof(vs.getpath(setup.data, "existing.${entity.name}"))[1] or "")
+      local ids = { match.id }
+      if match.id == nil then
+        ids = vs.keysof(vs.getpath(setup.data, "existing.${entity.name}"))${created ? `
+        table.insert(ids, record.id)` : ''}
+      end
+      local seeds = {}
+      for _, id in ipairs(ids) do
+        seeds[tostring(id)] = { [slot == "" and "$body" or slot] = runner.file_content("bytes", 64, 0) }
+      end
       for _, f in ipairs(client.features or {}) do
         if f.name == "test" then
-          f:_seed_slots({ [${lit(entity.name)}] = { [sid] = {
-            [slot == "" and "$body" or slot] = runner.file_content("bytes", 64, 0) } } })
+          f:_seed_slots({ [${lit(entity.name)}] = seeds })
         end
       end
     end

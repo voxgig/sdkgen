@@ -24,7 +24,7 @@ import {
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
   offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
+  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows, apiSource,
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
@@ -2699,6 +2699,59 @@ main: kit: entity: artwork: op: create: {
     for (const [target, has] of Object.entries(smoked)) {
       deepStrictEqual(['episode', 'artwork'].map(has), [true, false], target)
     }
+  })
+
+
+  // Test mode keeps a file under a record that is there, found by its parents
+  // too. A create that sends a file makes none, and a read that names none
+  // answers from the first by key, which can be the one the flow has just made.
+  test('a file flow finds the records its files are kept under, in every target that writes one', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
+    let source = ''
+    try {
+      source = await apiSource(tmp, { dir: 'fileload', file: 'archive.json', slug: 'archive' })
+    }
+    finally {
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+    const out = await generateFiles(
+      makeModel(targets, undefined, undefined, undefined, undefined, source), makeRoot())
+    const written = (target: string, flow: string) => filesFor(out, target)
+      .map(([, text]) => text).filter((text) => text.includes(flow)).join('\n')
+
+    const held: [string, RegExp][] = [
+      ['FileReportFlow', /"entity".*"report01"/],
+      ['FilePaperFlow', /"entity".*"paper01".*"box01".*"room01"/],
+    ]
+    for (const target of ['c', 'cpp', 'ocaml']) {
+      for (const [flow, record] of held) {
+        ok(record.test(written(target, flow)), target + ': ' + flow + ' has no record to keep its file under')
+      }
+    }
+
+    const seeded: Record<string, string> = {
+      ts: 'existing.scroll ?? {}), record.id]',
+      js: 'existing.scroll ?? {}), record.id]',
+      go: '"existing.scroll")), fmt.Sprint(record["id"]))',
+      py: '"existing.scroll")), record["id"]]',
+      php: '"existing.scroll")) ?? []), $record["id"]]',
+      rb: '"existing.scroll")) + [record["id"]]',
+      perl: "$existing : {} }, $record->{id});",
+      lua: 'table.insert(ids, record.id)',
+      java: 'record.get("id"), "export");',
+      kotlin: 'record["id"], "export")',
+      scala: '"existing.scroll")).toArray.toSeq :+ record.get("id")',
+      csharp: '"existing.scroll")), StructUtils.GetProp(record, "id")]',
+      clojure: '[(vs/getprop record "id")]))]',
+      elixir: 'S.keysof(existing) ++ [S.getprop(record, "id")]',
+      rust: 'last = getp(record, "id");',
+      c: 'ff_match(1, "id", getp(record, "id")), "export")',
+      cpp: 'vmap({{"id", getp(record, "id")}}), "export")',
+      ocaml: '~default:(getp !record "id")',
+    }
+    deepStrictEqual(targets.filter((t) => !written(t, 'FileScrollFlow').includes(seeded[t])).sort(),
+      ['swift', 'zig'])
   })
 
 

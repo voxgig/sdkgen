@@ -389,13 +389,15 @@ ${uses('sha256.(') ? `
     sha256 = fn data -> Base.encode16(:crypto.hash(:sha256, data), case: :lower) end
 ` : ''}${uses('seed.(') ? `
     # A read of content the flow did not write reads what the mock is seeded
-    # with, under the record it names, or with no id the first by key.
+    # with, under the record it names, or with no id under each there is.
     seed = fn pairs, slot ->
       test = Enum.find(S.getprop(sdk, "features"), &(S.getprop(&1, "name") == "test"))
-      id = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end) ||
-        List.first(S.keysof(H.or_(S.getpath(fixture(), ${ex('existing.' + entity.name)}), S.jm([])))) || ""
+      id = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end)
+      existing = H.or_(S.getpath(fixture(), ${ex('existing.' + entity.name)}), S.jm([]))
+      ids = if id, do: [id], else: S.keysof(existing)${created ? ' ++ [S.getprop(record, "id")]' : ''}
       key = if slot == "", do: "$body", else: slot
-      S.getprop(test, "seed_slots").(H.deep(%{${ex(entity.name)} => %{id => %{key => FileContent.content("bytes", 64, 0)}}}))
+      seeds = Map.new(ids, &{&1, %{key => FileContent.content("bytes", 64, 0)}})
+      S.getprop(test, "seed_slots").(H.deep(%{${ex(entity.name)} => seeds}))
     end
 ` : ''}${body}
 
