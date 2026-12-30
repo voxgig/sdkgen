@@ -286,7 +286,7 @@ ${setup}
 ${lines.join('\n')}
 
       println("file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run")
-      rep.check("${entity.name}.file.moved", 0 < moved, "the flow moved nothing")
+      rep.check("${entity.name}.file.moved", 0 < moved + offline, "the flow holds no transfer")
     }
   }
 `

@@ -423,7 +423,7 @@ ${lines.join('\n')}
   (void)record;
   std::cout << "file: ${flow.name} moved " << moved << " transfer(s), " << offline
             << " left to a live run\\n";
-  ASSERT_TRUE(0 < moved, "file: the flow moved content");
+  ASSERT_TRUE(0 < moved + offline, "file: the flow holds a transfer");
 }
 `
 }

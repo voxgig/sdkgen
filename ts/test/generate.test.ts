@@ -2679,6 +2679,29 @@ main: kit: feature: station: {
   })
 
 
+  // Test mode takes a file only for a record that is there, so a smoke create
+  // that sends the entity's own file would end in a 404.
+  test('clojure, elixir: no smoke create for an entity whose create sends its own file', async () => {
+    const out = await generate(['clojure', 'elixir'], undefined, CODEC_MODEL + `
+main: kit: entity: artwork: op: create: {
+  name: "create"
+  points: [ {
+    g: {}, m: "POST", o: "/artwork", s: [{ lit: "artwork" }]
+    rb: { kind: "raw", media: "image/png", binary: true }
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+  } ]
+}
+`)
+    const smoked: Record<string, (entity: string) => boolean> = {
+      clojure: (entity) => out['clojure/test/sdk/gentest.clj'].includes('"gen-smoke-' + entity + '"'),
+      elixir: (entity) => out['elixir/test/' + entity + '_entity_test.exs'].includes('create then read back'),
+    }
+    for (const [target, has] of Object.entries(smoked)) {
+      deepStrictEqual(['episode', 'artwork'].map(has), [true, false], target)
+    }
+  })
+
+
   // A live run takes its ids from the environment, where `*` names none.
   test('a file flow gives If-Match its `*` as it is, in every target that writes one', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))

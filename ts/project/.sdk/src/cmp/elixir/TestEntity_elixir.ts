@@ -11,8 +11,10 @@ import {
   File,
   buildIdNames,
   cmp,
+  each,
   entityCollection,
   entityRecordIdField,
+  entitySlots,
   fileContentDigest,
   flowSteps,
   invalidRequest,
@@ -20,6 +22,15 @@ import {
 } from '@voxgig/sdkgen'
 
 import { elixirAccessor } from './Language_elixir'
+
+
+// Whether a plain create sends the entity's own file, for which test mode asks
+// that the record be there.
+function createsFile(entity: any): boolean {
+  return entitySlots(entity).some((slot: any) => '' === slot.name) &&
+    each(entity.op?.create?.points || [])
+      .some((pt: any) => null == pt.q?.['$action'] && true === pt.rb?.binary)
+}
 
 
 // Emit a per-entity ExUnit test that drives the real op pipeline against the
@@ -40,7 +51,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const ops: any = entity.op || {}
   const hasLoad = opReachable(ops.load, ['id'])
   const hasList = opReachable(ops.list, [])
-  const hasCreate = opReachable(ops.create, ['name'])
+  const hasCreate = opReachable(ops.create, ['name']) && !createsFile(entity)
 
   const fixture = `${props.ctx$.stdrep.SDKREL}/.sdk/test/entity/${ename}/${EName}TestData.json`
   const bad = invalidRequest(entity)

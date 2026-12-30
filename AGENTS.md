@@ -995,9 +995,12 @@ test data under `.sdk/test/entity/` and the compiled corpus, without which
 the flow and corpus tests fail for the scratch project rather than the SDK.
 The last two need `SDKGEN_WHOLE_SUITES=1` (the nightly sets it), and the
 whole suites a corpus (`SDKGEN_CORPUS`, else a `create-sdkgen` sibling);
-without one they skip, by name. A new SDK target needs a row in
-`WHOLE_SUITE_LANES`, and a new `fullset` declaration one in `FULLSET_LANES`:
-guard tests fail until it has.
+without one they skip, by name. A whole suite runs on four APIs: the
+fixture's, the same with its options moved, a GraphQL one, and one where a
+load answers a file and a create sends one, which a generated test that
+drives any `load` or `create` it finds must pass by. A new SDK target needs a
+row in `WHOLE_SUITE_LANES`, and a new `fullset` declaration one in
+`FULLSET_LANES`: guard tests fail until it has.
 
 ### Pull-request CI runs the suite in shards
 

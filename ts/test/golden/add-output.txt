@@ -34,7 +34,7 @@ src/cmp/c/ReadmeTopTest_c.ts 7518033ab277
 src/cmp/c/Schema_c.ts b3bc7cdef322
 src/cmp/c/TestClean_c.ts f8eafa2cdd92
 src/cmp/c/TestDirect_c.ts a22969285dfd
-src/cmp/c/TestEntity_c.ts 601d906febab
+src/cmp/c/TestEntity_c.ts cf1759e5f816
 src/cmp/c/Test_c.ts f1a8a6c7a0c6
 src/cmp/c/Wording_c.ts 42f8b179fa21
 src/cmp/c/fileexample_c.ts f240395cac23
@@ -182,7 +182,7 @@ src/cmp/clojure/ReadmeTopTest_clojure.ts d89c5dc12893
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
 src/cmp/clojure/TestClean_clojure.ts 32bece05dc2d
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
-src/cmp/clojure/TestEntity_clojure.ts 443541b0518d
+src/cmp/clojure/TestEntity_clojure.ts af72c7525e9a
 src/cmp/clojure/Test_clojure.ts 1c37e88012c9
 src/cmp/clojure/Wording_clojure.ts 8f3a36f00693
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
@@ -332,7 +332,7 @@ src/cmp/cpp/ReadmeTopTest_cpp.ts 48dcc9a6c2fa
 src/cmp/cpp/Schema_cpp.ts f20255a31cce
 src/cmp/cpp/TestClean_cpp.ts d0c1ae16dd4f
 src/cmp/cpp/TestDirect_cpp.ts 905ae8153564
-src/cmp/cpp/TestEntity_cpp.ts e04ea8808eca
+src/cmp/cpp/TestEntity_cpp.ts d617ac337204
 src/cmp/cpp/Test_cpp.ts b987516c750d
 src/cmp/cpp/Wording_cpp.ts 3764adad27f1
 src/cmp/cpp/fileexample_cpp.ts 5b24b8b85a85
@@ -621,7 +621,7 @@ src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts e065a497363c
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
-src/cmp/elixir/TestEntity_elixir.ts 5925aa7cf3ad
+src/cmp/elixir/TestEntity_elixir.ts aad8e5d0fd7e
 src/cmp/elixir/TestHeap_elixir.ts e73712438ec1
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts 32a62710a3de
@@ -2242,7 +2242,7 @@ src/cmp/scala/ReadmeTopTest_scala.ts 861bc1cd2126
 src/cmp/scala/Schema_scala.ts a6a2aedbaff3
 src/cmp/scala/TestClean_scala.ts 968c03f9e783
 src/cmp/scala/TestDirect_scala.ts 15bd34ffaec3
-src/cmp/scala/TestEntity_scala.ts a44a88286392
+src/cmp/scala/TestEntity_scala.ts 5ecbf5b642c2
 src/cmp/scala/Test_scala.ts d61c44d8daca
 src/cmp/scala/Wording_scala.ts a4a3f40448a0
 src/cmp/scala/fileexample_scala.ts ff7f630d189c

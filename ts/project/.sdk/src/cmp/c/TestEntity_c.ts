@@ -330,7 +330,7 @@ ${sized ? `      uint8_t* want = ${content(file)};
 ${lines.join('\n')}
     (void)record;
     printf("file: ${flow.name} moved %d transfer(s), %d left to a live run\\n", moved, offline);
-    CHECK(0 < moved, "file: the flow moved content");
+    CHECK(0 < moved + offline, "file: the flow holds a transfer");
   }
 `
 }

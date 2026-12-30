@@ -25304,10 +25304,11 @@ describe('a project\'s test files are where its generated tests read them', () =
 
 
 // The lane's SDK in a FULL project, its model the secrets model and `extra`
-// unless `model` is another, and the last run of its whole suite; undefined
-// where the lane skipped.
+// unless `model` is another, over the fixture's API unless `api` is another,
+// and the last run of its whole suite; undefined where the lane skipped.
 async function wholeSuite(
   t: any, lane: WholeLane, tmp: string, extra = '', model = SECRETS_MODEL + extra, features = EVERY_FEATURE,
+  api?: string,
 ): Promise<Run | undefined> {
   if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
   const corpus = projectCorpus()
@@ -25323,9 +25324,9 @@ async function wholeSuite(
   const project = Path.join(tmp, lane.target)
   const sdkroot = Path.join(project, lane.target)
   try {
-    await generateTo(lane.target, sdkroot, model, features, { top: true })
+    await generateTo(lane.target, sdkroot, model, features, { top: true, api })
     materialise(projectTestFiles(
-      makeModel([lane.target], undefined, model, features), corpus), project)
+      makeModel([lane.target], undefined, model, features, undefined, api), corpus), project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
     ok(null == notready, lane.target + ': ' + notready)
 
@@ -26848,10 +26849,12 @@ describe('the generated tests of an API whose one load without an argument answe
     if ('' !== tmp) removeTree(tmp)
   })
 
+  const archiveApi = (): Promise<string> =>
+    api = api ?? apiSource(Path.join(tmp, 'def'), { dir: 'fileload', file: 'archive.json', slug: 'archive' })
+
   // The target's SDK, in a project that holds what its entity tests read.
   const archive = async (target: string): Promise<string> => {
-    api = api ?? apiSource(Path.join(tmp, 'def'), { dir: 'fileload', file: 'archive.json', slug: 'archive' })
-    const source = await api
+    const source = await archiveApi()
     const project = Path.join(tmp, target)
     const root = Path.join(project, target)
     await generateTo(target, root, undefined, undefined, { api: source })
@@ -26871,6 +26874,15 @@ describe('the generated tests of an API whose one load without an argument answe
       ok(lane.passed.test(res.out), lane.target + ': the origin suite ran no case:\n' + tail(res.out))
       ok(lane.skipped.test(res.out), lane.target + ': no case was skipped for want of a plain load:\n' + tail(res.out))
       removeTree(root)
+    })
+  }
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes where a load answers a file and a create sends one', async (t) => {
+      const ran = await wholeSuite(t, { ...lane, twice: false }, Path.join(tmp, 'whole'), '', '', EVERY_FEATURE,
+        await archiveApi())
+      if (null == ran) return
+      ok(null == lane.ran || lane.ran.test(ran.out), lane.target + ': the suite ran no test:\n' + tail(ran.out))
     })
   }
 

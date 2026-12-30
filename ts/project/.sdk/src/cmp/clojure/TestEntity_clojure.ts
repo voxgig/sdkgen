@@ -5,7 +5,9 @@ import {
   cmp,
   Content,
   buildIdNames,
+  each,
   entityRecordIdField,
+  entitySlots,
   fileContentDigest,
   flowSteps,
   invalidRequest,
@@ -23,12 +25,21 @@ function fileFlowOf(model: any, entity: any): any {
 }
 
 
+// Whether a plain create sends the entity's own file, for which test mode asks
+// that the record be there.
+function createsFile(entity: any): boolean {
+  return entitySlots(entity).some((slot: any) => '' === slot.name) &&
+    each(entity.op?.create?.points || [])
+      .some((pt: any) => null == pt.q?.['$action'] && true === pt.rb?.binary)
+}
+
+
 const TestEntity = cmp(function TestEntity(props: any) {
   const e = props.entity
 
   // Each smoke call passes only what it shows, so a bare call must reach a
   // route: a name for create, nothing for list.
-  const hasCreate = opReachable(e.op?.create, ['name'])
+  const hasCreate = opReachable(e.op?.create, ['name']) && !createsFile(e)
   const hasList = opReachable(e.op?.list, [])
 
   // Accessor existence.
