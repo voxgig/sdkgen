@@ -3,6 +3,7 @@
 from __future__ import annotations
 import base64
 import json
+import threading
 import time
 import urllib.parse
 
@@ -54,6 +55,22 @@ def _provider_entry(p):
     return p
 
 
+class _Shared:
+    """A lookup or a refresh, and what each request that waits for it gets."""
+
+    def __init__(self, what):
+        self.done = threading.Event()
+        self.value = None
+        # Stands where its thread ends without a result or an error of its own.
+        self.err = Exception("secrets: the " + what + " did not finish")
+
+    def result(self):
+        self.done.wait()
+        if self.err is not None:
+            raise self.err
+        return self.value
+
+
 # Secret access via a vendored voxgig_sekreto provider chain, and the
 # access-token exchange some APIs require on top of it. A port of the ts
 # reference (tm/ts/src/feature/secrets/SecretsFeature.ts) - semantics
@@ -84,15 +101,15 @@ def _provider_entry(p):
 # result. With the exchange off, nothing is wrapped.
 #
 # WHERE ts RESOLVES ASYNCHRONOUSLY, PYTHON IS SYNC THROUGHOUT: sekreto's
-# python port does blocking IO, so the PreSpec hook resolves in place and
-# ts's shared in-flight promise degenerates to the resolved/cache flags
-# below. The observable rules are unchanged: one resolution serves every
-# op while caching is on, `cache: False` asks the chain again each time,
-# and a provider ERROR raises and fails the op - sekreto's miss-vs-error
-# rule: never fall through to an unauthenticated request because a store
-# was broken. PreSpec runs before make_spec on every entity op, so the
-# credential is held in time for prepare_auth, which reads it through
-# credential().
+# python port does blocking IO, so the PreSpec hook resolves in place, and a
+# request that needs the lookup or the refresh another thread is making
+# waits for its result, as ts's requests share a promise. The observable
+# rules are unchanged: one resolution serves every op while caching is on,
+# `cache: False` asks the chain again each time, and a provider ERROR raises
+# and fails the op - sekreto's miss-vs-error rule: never fall through to an
+# unauthenticated request because a store was broken. PreSpec runs before
+# make_spec on every entity op, so the credential is held in time for
+# prepare_auth, which reads it through credential().
 #
 # The credential is never written into the options, so client.options
 # returns what the caller set. Every value this feature resolves or refreshes is
@@ -120,18 +137,30 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._secretname = ""
         self._refreshname = ""
         self._clientnames = [_CLIENT_ID, _CLIENT_SECRET]
-        self._resolved = False
         self._cache = True
 
+        # Guards what follows. It is never held across a lookup or an exchange.
+        self._lock = threading.Lock()
+        self._resolving = None
+        self._refreshing = None
+
+        # How many refreshes have ended, and the last of them.
+        self._refreshed = 0
+        self._last = None
+
         # The credential prepare_auth places: what the chain resolved or,
-        # when exchanging, the access token refreshed.
+        # when exchanging, the access token refreshed; `_replaced` is the one
+        # the last refresh took the place of.
         self._cred = None
+        self._replaced = None
 
         # Exchange state. `_exchange` is the resolved config (None when
-        # off) and `_refresh` the credential the chain gave us; the client
-        # grant holds the client's pair instead. `_renewat` is when a token
-        # that stated its life is refreshed again, in epoch seconds.
+        # off), `_stored` the credential the chain last gave and `_refresh`
+        # the one held, which an answer can replace; the client grant holds
+        # the client's pair instead. `_renewat` is when a token that stated
+        # its life is refreshed again, in epoch seconds.
         self._exchange = None
+        self._stored = None
         self._refresh = None
         self._clientid = None
         self._clientsecret = None
@@ -356,19 +385,41 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     # provisioned after startup - a mounted file, a policy granted a minute
     # late - would never be picked up for the life of the client. `cache`
     # is about caching a HIT; it was never a promise to keep saying no.
+    #
+    # Requests at once share one resolution, and its error.
     def resolve(self):
-        if not (self._resolved and self._cache):
-            self._resolved = self._resolve_once()
+        with self._lock:
+            resolving = self._resolving
+            mine = resolving is None
+            if mine:
+                resolving = self._resolving = _Shared("credential lookup")
+
+        if mine:
+            try:
+                resolving.value = self._resolve_once()
+                resolving.err = None
+            except Exception as err:
+                resolving.err = err
+            finally:
+                with self._lock:
+                    if not (self._cache and resolving.err is None and resolving.value):
+                        self._resolving = None
+                resolving.done.set()
+
+        resolving.result()
         self._renew()
 
     # A token past the life its refresh stated is replaced before it is
     # placed. A failed refresh leaves it held for the API to judge, as a
     # failed refresh on a refusal does.
     def _renew(self):
-        if self._renewat is None or time.time() < self._renewat:
+        with self._lock:
+            expired = self._renewat is not None and time.time() >= self._renewat
+            seen = self._refreshed
+        if not expired:
             return
         try:
-            self._cred = self._refresh_now()
+            self._refresh_now(seen)
         except Exception:
             pass
 
@@ -392,12 +443,15 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         # The client-credentials grant asks the chain for the client's pair.
         if self._exchange is not None and _GRANT_CLIENT == self._exchange["grant"]:
-            self._clientid = self._secret(self._clientnames[0])
-            self._clientsecret = self._secret(self._clientnames[1])
+            clientid = self._secret(self._clientnames[0])
+            clientsecret = self._secret(self._clientnames[1])
+            with self._lock:
+                self._clientid, self._clientsecret = clientid, clientsecret
             return self._hold() and hit
 
         if self._exchange is None:
-            self._cred = None if self._tokenid is None else self._held.get(self._tokenid)
+            with self._lock:
+                self._cred = None if self._tokenid is None else self._held.get(self._tokenid)
             return hit
 
         found = self._sekreto.try_(self._refreshname)
@@ -405,11 +459,15 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             found = self._sekreto.try_(self._secretname)
         self._register(found)
 
-        # Exchanging: what the chain resolved is the REFRESH token, kept
-        # for every later refresh. A miss is not fatal here - the credential
-        # the caller set may already be a usable access token, and the API is
-        # what gets to say whether it does.
-        self._refresh = None if found is None else str(found)
+        # Exchanging: what the chain resolved is the REFRESH token. A miss is
+        # not fatal here - the credential the caller set may already be a
+        # usable access token, and the API is what gets to say whether it
+        # does. A chain that answers as before leaves the token an exchange
+        # gave in place of it.
+        stored = None if found is None else str(found)
+        with self._lock:
+            if stored != self._stored:
+                self._stored = self._refresh = stored
 
         return self._hold() and hit
 
@@ -419,25 +477,27 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         return None if found is None else str(found)
 
     def _hold(self):
-        if isinstance(self._cred, str) and "" != self._cred:
-            return True
-
         # A starting access token was supplied. Spend it: if it is stale
         # the API answers 401 and the transport wrapper refreshes it, which
         # is the same path expiry takes anyway. It is read from the options,
         # and held here, so a token refreshed later never lands in them.
         rootctx = self._client._rootctx
         given = None if self._tokenid is None else option(rootctx, OPTION.get(self._tokenid))
-        self._cred = given if isinstance(given, str) and "" != given \
-            else self._refresh_now()
+        with self._lock:
+            if not _filled(self._cred) and _filled(given):
+                self._cred = given
+            held, seen = _filled(self._cred), self._refreshed
+
+        if not held:
+            self._refresh_now(seen)
 
         return True
 
-    # Refresh an access token by the exchange's grant. (ts shares one in-flight
-    # refresh between concurrent async callers; python resolves
-    # synchronously, so the sharing that remains observable is the
-    # spend-what-is-current rule in _with_refresh.)
-    def _refresh_now(self):
+    # Refresh an access token by the exchange's grant, one refresh at a time.
+    # `seen` is how many had ended when the caller found that it needed a
+    # token: it takes the result of the refresh in flight, or of the last
+    # where one has ended since.
+    def _refresh_now(self, seen):
         # TEST MODE REFRESHES NOTHING.
         #
         # The test feature replaces the transport so that no request
@@ -448,13 +508,46 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         # make_options gives a required server variable, for the same
         # reason.
         if "live" != self._client.mode:
-            return "test-" + self._exchange["response"]
+            token = "test-" + self._exchange["response"]
+            with self._lock:
+                self._cred = token
+            return token
 
-        return self._refresh_once()
+        with self._lock:
+            refreshing = self._refreshing
+            if refreshing is None and seen != self._refreshed:
+                refreshing = self._last
+            mine = refreshing is None
+            if mine:
+                refreshing = self._refreshing = _Shared("token refresh")
 
+        if mine:
+            try:
+                refreshing.value = self._refresh_once()
+                refreshing.err = None
+            except Exception as err:
+                refreshing.err = err
+            finally:
+                with self._lock:
+                    self._refreshing, self._last = None, refreshing
+                    self._refreshed += 1
+                    if refreshing.err is None:
+                        self._replaced = self._cred
+                        self._cred, self._renewat, sent, reissued = refreshing.value
+                        if reissued is not None and sent == self._refresh:
+                            self._refresh = reissued
+                refreshing.done.set()
+
+        return refreshing.result()[0]
+
+    # The exchange: the token, when to renew it, the refresh token sent, and
+    # the one the answer gives in its place.
     def _refresh_once(self):
         x = self._exchange
         client = _GRANT_CLIENT == x["grant"]
+        with self._lock:
+            refresh = self._refresh
+            clientid, clientsecret = self._clientid, self._clientsecret
 
         # Each named by the option the caller sets it with.
         slot = (vs.getprop(self._target, "slot") or {}) \
@@ -466,15 +559,15 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         if client:
             for value, name, at in (
-                    (self._clientid, self._clientnames[0],
+                    (clientid, self._clientnames[0],
                      path(slot.get("id"), "exchange.clientid")),
-                    (self._clientsecret, self._clientnames[1],
+                    (clientsecret, self._clientnames[1],
                      path(slot.get("secret"), "exchange.clientsecret"))):
                 if value is None or "" == value:
                     raise Exception(
                         "secrets: no client credentials: the provider chain has no '"
                         + name + "', and " + at + " is unset")
-        elif self._refresh is None or "" == self._refresh:
+        elif refresh is None or "" == refresh:
             raise Exception(
                 "secrets: no refresh token: the provider chain has no '" + self._refreshname
                 + ("' or '" + self._secretname
@@ -500,10 +593,10 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             "method": x["method"],
             "headers": {
                 "content-type": "application/x-www-form-urlencoded",
-                "authorization": "Basic " + self._clientpair(),
+                "authorization": "Basic " + self._clientpair(clientid, clientsecret),
             } if client else {"content-type": "application/json"},
             "body": self._grantbody() if client
-            else json.dumps({x["request"]: self._refresh}),
+            else json.dumps({x["request"]: refresh}),
             # Never followed by the client: a redirect would carry the
             # refresh token on.
             "redirect": "manual",
@@ -565,14 +658,17 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                 + "' field from " + url)
 
         self._register(token)
-        self._renewat = _expiry(body.get("expires_in"))
 
-        return token
+        # The endpoint may refuse the token sent from now on, or revoke both.
+        reissued = None if client else _reissued(x, body)
+        self._register(reissued)
+
+        return token, _expiry(body.get("expires_in")), refresh, reissued
 
     # RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
-    def _clientpair(self):
+    def _clientpair(self, clientid, clientsecret):
         pair = base64.b64encode(
-            (_form_part(self._clientid) + ":" + _form_part(self._clientsecret))
+            (_form_part(clientid) + ":" + _form_part(clientsecret))
             .encode("ascii")).decode("ascii")
         self._register(pair)
         return pair
@@ -601,10 +697,13 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         attempt = 0
 
         while True:
-            # The credential THIS attempt goes out with, captured before
-            # it leaves: it is what tells a stale refusal apart from a
-            # fresh one.
-            used = self._cred
+            # The token a refusal is about is the one this attempt carries,
+            # which another request's refresh may have replaced since
+            # prepare_auth placed it.
+            with self._lock:
+                used, replaced = self._cred, self._replaced
+            if self._carries(url, fetchdef, replaced):
+                used = replaced
 
             res, err = inner(ctx, url, fetchdef)
 
@@ -616,21 +715,20 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             # exchange for a token that is already current is wasted, and
             # on a provider that invalidates the previous credential on
             # issuance, one that breaks the first request's own retry.
-            current = self._cred
+            with self._lock:
+                current, seen = self._cred, self._refreshed
 
-            if isinstance(current, str) and "" != current and current != used:
+            if _filled(current) and current != used:
                 token = current
             else:
                 try:
-                    token = self._refresh_now()
+                    token = self._refresh_now(seen)
                 except Exception:
                     # The refresh failed: answer with the API's own
                     # refusal rather than this one. The caller asked for
                     # data, and the 401 is the more useful of the two -
                     # the exchange error is a symptom.
                     return res, err
-
-                self._cred = token
 
             cancel_body(res)
             url = self._reauth(url, fetchdef, token)
@@ -642,13 +740,40 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             return False
         return res.get("status") in self._exchange["statuses"]
 
+    def _placename(self):
+        given = option(self._client._rootctx, OPTION["auth.name"]) if self._lone else None
+        return given if _filled(given) else self._credname
+
+    # What the request carries where _reauth writes the credential.
+    def _carried(self, url, fetchdef):
+        headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
+        name = self._placename()
+
+        if "query" == self._where:
+            key = vs.escurl(name)
+            return next((pair for pair in part_url(url)[1][1:].split("&")
+                         if key == pair.split("=", 1)[0]), None)
+
+        if "cookie" == self._where:
+            return next((cookie for cookie in sent_cookies(headers, [])
+                         if name == cookie.split("=", 1)[0].strip()), None)
+
+        return headers.get(name.lower()) if isinstance(headers, dict) else None
+
+    # Whether the request carries this token there, as _reauth writes it.
+    def _carries(self, url, fetchdef, token):
+        if not _filled(token):
+            return False
+        headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
+        copy = {"headers": dict(headers) if isinstance(headers, dict) else {}}
+        return self._carried(url, fetchdef) == self._carried(self._reauth(url, copy, token), copy)
+
     # Where prepare_auth placed the credential the API refused: a header, the
     # query of the URL sent again, or the cookie.
     def _reauth(self, url, fetchdef, token):
         headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
         rootctx = self._client._rootctx
-        given = option(rootctx, OPTION["auth.name"]) if self._lone else None
-        name = given if isinstance(given, str) and "" != given else self._credname
+        name = self._placename()
 
         if "query" == self._where:
             return _requery(url, name, token)
@@ -687,6 +812,20 @@ _GRANT_CLIENT = "client_credentials"
 # An env store holds these as CLIENT_ID and CLIENT_SECRET.
 _CLIENT_ID = "client.id"
 _CLIENT_SECRET = "client.secret"
+
+
+def _filled(value):
+    return isinstance(value, str) and "" != value
+
+
+def _reissued(x, body):
+    """The refresh token an answer gives in place of the one sent, by the name
+    that one had, else `refresh_token`. An exchange can also send a key or a
+    password, which it is asked with again whatever the answer holds."""
+    if "refresh" not in x["request"].lower():
+        return None
+    return next((body[name] for name in (x["request"], "refresh_token")
+                 if x["response"] != name and _filled(body.get(name))), None)
 
 
 def _requery(url, name, token):
