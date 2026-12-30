@@ -30,6 +30,20 @@ forms. Wherever a registered form appears in a string that leaves the SDK,
 it is replaced by the mask. The SDK never has to guess what a secret looks
 like, because it is the code that received it.
 
+A signed storage link that a redirect names is a secret too, since whoever
+holds it can fetch the file. In `ts` and `js` the call that met it registers it
+for itself: the whole URL, the URL without its scheme, and its query. The
+registration ends with the call, so a client that moves many files does not
+collect their links. The URL of an upload session on another origin is the
+exception: the SDK keeps it for the session, so the client keeps each of these
+masked for as long as it lives. A query value is masked on its own where
+`clean.keys` covers its name, or where it is 16 characters or longer, holds no
+white space, and is not a media type. A shorter one, such as the `host` and
+`3600` that a link states beside its signature, is masked only inside the URL,
+since a mask for it alone would hide that word everywhere else in the call's
+record. In the other targets the client registers the URL and every query
+value, and keeps them for as long as it lives.
+
 **The key-name layer.** `clean.keys` names fields whose values are masked
 wherever they occur in a structure, whether or not the value is registered.
 A name matches when the field name, lower-cased with `-` and `_` removed,
@@ -206,6 +220,14 @@ checks that the transport received the body whole and that the description
 stands where the body was. With `clean` off the marker must show. It prints
 `clean: content swept N surface(s), 0 leak(s)`, which the compile lanes
 require as well. An SDK whose API has no such operation skips this sweep.
+
+A third sweep answers a file transfer with a redirect to a signed link on
+another origin and searches every surface for the link's path and signature.
+It prints `clean: capability swept N surface(s), 0 leak(s)`. In `ts` and `js`
+it also counts what the client still holds once the call has ended, and the
+calls whose mask hid an ordinary word that the link states: `clean:
+capability left N value(s) with the client, hid plain words in N call(s)`.
+Both must be zero. An SDK whose API has no file slot skips this sweep.
 
 ## See also
 

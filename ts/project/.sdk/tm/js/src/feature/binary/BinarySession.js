@@ -2,7 +2,7 @@
 
 const { BinarySourceBase, isBlob, isBytes, toBytes } = require('../../utility/BinaryUtility')
 const { RAW_BODY, headerValue } = require('../../utility/MediaUtility')
-const { numericOption, transferHosts } = require('../../utility/TransferUtility')
+const { capabilityForms, numericOption, transferHosts } = require('../../utility/TransferUtility')
 const { apiOrigin, serverUrl } = require('../../utility/OriginUtility')
 
 
@@ -304,7 +304,10 @@ class BinarySessions {
     try {
       state.origin = new URL(url).origin
       if ('' !== location) {
-        state.location = new URL(location, url).href
+        const at = new URL(location, url)
+        state.location = at.href
+        // The session keeps this URL, so its mask outlives the call that met it.
+        if (at.origin !== state.origin) this.#capability(ctx, { url: at.href })
       }
     }
     catch (_e) { }
@@ -605,7 +608,9 @@ class BinarySessions {
   #capability(ctx, token) {
     const add = ctx?.utility?.cleanAdd
     if ('function' !== typeof add) return
-    if (null != token.url) add(ctx, token.url)
+    if (null != token.url) {
+      for (const form of capabilityForms(ctx, new URL(token.url))) add(ctx, form)
+    }
     for (const value of Object.values(token.match || {})) {
       if ('string' === typeof value) add(ctx, value)
     }

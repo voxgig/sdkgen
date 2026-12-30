@@ -574,7 +574,7 @@ async function bareRequest(ctx, url, spec = {}) {
  */
 function stated(ctx, value) {
   /** @type {any} */
-  const add = ctx.utility.cleanAdd
+  const add = ctx.utility.cleanAddCall
   if ('function' !== typeof add) {
     return
   }

@@ -488,7 +488,7 @@ async function bareRequest(ctx: Context, url: string, spec: {
 
 // The whole value, and the token after a scheme word.
 function stated(ctx: Context, value: string): void {
-  const add = (ctx.utility as any).cleanAdd
+  const add = (ctx.utility as any).cleanAddCall
   if ('function' !== typeof add) {
     return
   }

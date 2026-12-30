@@ -1390,7 +1390,13 @@ emitted broken source reached the fleet unchallenged.
   read the real header to add its own. Configuration is the `clean.*` option
   records, once; `active: false` is the only opt-out. The sweep
   every SDK ships proves its own sensitivity by switching clean off and
-  finding the canary — keep that negative control when porting.
+  finding the canary — keep that negative control when porting. A secret of one
+  call alone goes through `cleanAddCall` instead, into `ctx.out.clean`, and ends
+  with the call: the URL that a redirect names, the secret values in its query,
+  and the credential that a link states for itself. A client that registered
+  those kept each one for good, and searched for them all whenever it cleaned
+  anything. ts and js do this; the other targets still register them with the
+  client.
 - **A body of bytes is DESCRIBED in a cleaned copy, never copied (ADR-006).**
   `clean` used to copy one like any other value, so a failed upload carried
   its file into the error, the explain record, the context a hook serialises

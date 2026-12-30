@@ -1636,6 +1636,8 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
 
 const SESSION_SIZE = 5000
 
+const SIGNED = 'q8Zt4LmW2xYb'
+
 function sessionContent(seed) {
   const buf = Buffer.alloc(SESSION_SIZE)
   for (let i = 0; i < SESSION_SIZE; i++) buf[i] = (i * 13 + seed) & 255
@@ -1705,7 +1707,8 @@ describe('binary: session', {
         if ('POST' === req.method) {
           const spec = JSON.parse(body.toString('utf8') || '{}')
           const id = 's' + Object.keys(kept).length
-          const location = 'elsewhere' === fault ? other + url + '/' + id : url + '/' + id
+          const location = 'elsewhere' === fault ? other + url + '/' + id + '?signature=' + SIGNED :
+            url + '/' + id
           kept[id] = { id, size: Number(spec.size), bytes: Buffer.alloc(0), dialect: String(dialect), location }
           return answer(res, 201, { 'content-type': 'application/json', location, ...own },
             { id, size: kept[id].size, offset: 0 })
@@ -1892,12 +1895,16 @@ describe('binary: session', {
     fault = 'elsewhere'
     const ent = await opened(sdk, ref)
     fault = undefined
-    const told = kept[ent.data().id].location
-    ok(!JSON.stringify(sdk._utility.clean(sdk._rootctx, { told })).includes(told))
+    const url = kept[ent.data().id].location
+    const forms = [url, url.slice('http://'.length), 'signature=' + SIGNED, SIGNED]
+    const masked = (own) =>
+      deepStrictEqual(own._utility.clean(own._rootctx, forms), forms.map(() => '[redacted]'))
+    masked(sdk)
     strictEqual((await refused(ent.send(sessionContent(7)))).code, 'binary_redirect_refused')
-    const url = ent.token().url
-    ok(url.startsWith(other), url)
-    ok(!JSON.stringify(sdk._utility.clean(sdk._rootctx, { url })).includes(url))
+    strictEqual(ent.token().url, url)
+    const later = client(base, { hosts: ['localhost'] })
+    later[ref.accessor]().resume(ent.token())
+    masked(later)
   })
 
   add('write: false refuses before any request', async (ref) => {

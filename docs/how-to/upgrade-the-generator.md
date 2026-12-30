@@ -8336,6 +8336,19 @@ Where the API has custom actions alone, it says so and names one. If your projec
 package holds a `ReadmeQuick` component of its own, let it read the entity from the
 fact `main.kit.fact.quick.readme.entity` in place of the first active one.
 
+### Expect a `ts` or `js` client to mask a signed link for its own call alone
+
+A redirect of a file transfer can name a signed link on another origin. The
+call that met the link masks it in its errors, explain records, and logs, as
+before. The client no longer keeps it afterwards. It used to hold about 14
+strings for each such link and to search for all of them whenever it cleaned
+anything, so a client that moved many files grew and slowed.
+
+A plain word in the link's query, such as `host` or `3600`, is no longer masked
+wherever it occurs. [Secret redaction](../explanation/secret-redaction.md#two-layers)
+says which values of the query are. If a hook of yours keeps such a link and
+writes it to a log in a later call, mask it there.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

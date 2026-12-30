@@ -12568,6 +12568,13 @@ const CLEAN_CAPABILITY_LINE =
 // The targets whose sweep carries the capability canary.
 const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
+// What a client is left with once the call that met the URL has ended.
+const CLEAN_CAPABILITY_LEFT_LINE =
+  /clean: capability left (\d+) value\(s\) with the client, hid plain words in (\d+) call\(s\)/
+
+// The targets whose client keeps nothing of a capability URL.
+const CAPABILITY_CALL_TARGETS = ['js', 'ts']
+
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
 const CAPABILITY_NO_TRANSPORT = ['lua']
@@ -13192,6 +13199,14 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
     }
     strictEqual(Number(capability![2]), 0,
       'the ' + lane.target + ' sweep found a capability URL that left the SDK')
+  }
+
+  if (CAPABILITY_CALL_TARGETS.includes(lane.target)) {
+    const left = ran.out.match(CLEAN_CAPABILITY_LEFT_LINE)
+    ok(null != left, 'the ' + lane.target + ' sweep did not say what a client keeps of a ' +
+      'capability URL:\n' + tail(ran.out))
+    deepStrictEqual(left!.slice(1).map(Number), [0, 0],
+      'a ' + lane.target + ' client keeps what one call was told, or hides plain words')
   }
 
   const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
