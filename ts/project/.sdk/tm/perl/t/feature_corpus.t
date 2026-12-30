@@ -447,6 +447,15 @@ sub sinks {
 }
 
 
+# The cases of `paging` start at page 1, whose number the feature sends to an
+# endpoint that declares none only where an option sets it.
+sub from_page_one {
+  my ($features) = @_;
+  return $features unless ref $features eq 'ARRAY';
+  return [ map { ref $_ eq 'HASH' && 'paging' eq ($_->{name} // '') ? { start => 1, %$_ } : $_ } @$features ];
+}
+
+
 # A `refused` case builds no client: construction fails, naming the text.
 sub refusal {
   my ($kase, $label) = @_;
@@ -918,8 +927,8 @@ sub run_case {
   my $options = { %{ $kase->{options} || {} } };
   place($options, path_of('system.fetch'), exchange_fetch($kase->{exchange}{res}, $xsent, $xgot))
     if Voxgig::Struct::ismap($kase->{exchange});
-  my $client = build_client({ %$kase, options => $options, feature => sinks($kase->{feature}, $sunk) },
-    $sent, \@at, $got);
+  my $client = build_client({ %$kase, options => $options,
+    feature => from_page_one(sinks($kase->{feature}, $sunk)) }, $sent, \@at, $got);
   my $schemes = declared_schemes($client);
 
   # A case-level ctrl is one control object every step shares.

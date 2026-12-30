@@ -1606,8 +1606,8 @@ tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
 tm/perl/t/codec_test.t 3b501fb24e54
 tm/perl/t/construction.t 82b9ca4acc26
-tm/perl/t/feature.t 724d7c9c5f31
-tm/perl/t/feature_corpus.t b0341e851f2f
+tm/perl/t/feature.t f4fd2e7f55d5
+tm/perl/t/feature_corpus.t 3b6397cfed70
 tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539

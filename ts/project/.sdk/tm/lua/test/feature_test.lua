@@ -2721,8 +2721,8 @@ describe("feature", function()
         transform = { res = "`body.items`" } }
       if c.page ~= nil then
         point.transform.page = {}
-        for part, path in pairs(c.page) do
-          point.transform.page[part] = "`" .. path .. "`"
+        for part, held in pairs(c.page) do
+          point.transform.page[part] = type(held) == "string" and "`" .. held .. "`" or held
         end
       end
       for _, name in ipairs(c.query or {}) do
@@ -2734,6 +2734,8 @@ describe("feature", function()
       end
       return point
     end
+
+    local numbered = paging_point({ query = { "page" } })
 
     for _, c in ipairs(PAGING_CASES) do
       it("follows what the config says: " .. c.name, function()
@@ -2781,7 +2783,7 @@ describe("feature", function()
       local h = make_client({ features = {
         { name = "paging", options = { limit = 2 } },
       }, server = rec.server })
-      local res = h.op({ op = "list", path = "/w" })
+      local res = h.op({ op = "list", path = "/w", point = numbered })
       assert.is_truthy(string.find(rec.calls[1].url, "[?&]page=1"))
       assert.is_truthy(string.find(rec.calls[1].url, "[?&]limit=2"))
       assert.are.equal(2, res.result.paging.nextPage)
@@ -2808,9 +2810,9 @@ describe("feature", function()
       local h = make_client({ features = { { name = "paging", options = options } }, server = rec.server })
       local paging = {}
       local ctrl = { paging = paging }
-      h.op({ op = "list", path = "/w", ctrl = ctrl })
+      h.op({ op = "list", path = "/w", ctrl = ctrl, point = numbered })
       while paging.hasMore == true and #rec.calls < 4 do
-        h.op({ op = "list", path = "/w", ctrl = ctrl })
+        h.op({ op = "list", path = "/w", ctrl = ctrl, point = numbered })
       end
       local urls = {}
       for i, call in ipairs(rec.calls) do urls[i] = call.url end
@@ -2901,7 +2903,7 @@ describe("feature", function()
       h.op({ op = "list", path = "/widget", ctrl = { paging = paging }, point = point })
       local urls = {}
       for i, call in ipairs(rec.calls) do urls[i] = call.url end
-      assert.are.same({ "http://api.test/widget?page=1", link }, urls)
+      assert.are.same({ "http://api.test/widget", link }, urls)
       assert.is_false(paging.hasMore)
 
       local other = recording_server(function()
@@ -2929,7 +2931,7 @@ describe("feature", function()
       h.op({ op = "list", path = "/widget", ctrl = { paging = paging }, point = point })
       local urls = {}
       for i, call in ipairs(rec.calls) do urls[i] = call.url end
-      assert.are.same({ "http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+      assert.are.same({ "http://api.test/widget", "https://files.api.test/v1/widget?after=b3",
         "https://files.api.test/v1/widget?after=c4" }, urls)
       assert.is_false(paging.hasMore)
     end)
@@ -2939,7 +2941,7 @@ describe("feature", function()
       local h = make_client({ features = {
         { name = "paging" },
       }, server = rec.server })
-      h.op({ op = "load", path = "/w/1" })
+      h.op({ op = "load", path = "/w/1", point = numbered })
       assert.is_nil(string.find(rec.calls[1].url, "[?&]page="))
     end)
 
@@ -2948,7 +2950,7 @@ describe("feature", function()
       local h = make_client({ features = {
         { name = "paging", options = { active = false } },
       }, server = rec.server })
-      h.op({ op = "list", path = "/w" })
+      h.op({ op = "list", path = "/w", point = numbered })
       assert.is_nil(string.find(rec.calls[1].url, "[?&]page="))
     end)
   end) end

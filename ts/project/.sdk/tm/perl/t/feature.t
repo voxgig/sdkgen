@@ -2448,13 +2448,16 @@ sub paging_point {
     'vars' => [ map { +{ 'name' => $_ } } @{ $case->{vars} } ],
     'page' => { 'connpath' => 'data.w', 'cursor' => 'pageInfo.endCursor', 'more' => 'pageInfo.hasNextPage' },
   } } if $case->{vars};
-  my $page = $case->{page};
+  my $page = { %{ $case->{page} || {} } };
+  for my $held (values %$page) {
+    $held = "`$held`" if Voxgig::Struct::T_string() & Voxgig::Struct::typify($held);
+  }
   my $point = {
     'kind' => 'http', 'method' => 'GET',
     'args' => { 'query' => [ map { +{ 'name' => $_, 'orig' => $_, 'kind' => 'query' } } @{ $case->{query} || [] } ] },
     'transform' => {
       'res' => '`body.items`',
-      $page ? ('page' => { map { $_ => "`$page->{$_}`" } keys %$page }) : (),
+      %$page ? ('page' => $page) : (),
     },
   };
   return $case->{fields} ? { %$point, 'method' => 'POST', 'fields' => $case->{fields} } : $point;
@@ -2495,7 +2498,7 @@ if (has_feature('paging')) {
       }), undef);
     });
     my $h = harness([fspec('paging', 'limit' => 2)], server => $server);
-    my $res = $h->op('opname' => 'list', 'path' => '/w');
+    my $res = $h->op('opname' => 'list', 'path' => '/w', 'point' => paging_point({ 'query' => ['page'] }));
     like($calls->[0]{url}, qr/[?&]page=1(&|$)/, 'paging stamps page');
     like($calls->[0]{url}, qr/[?&]limit=2(&|$)/, 'paging stamps limit');
     my $paging = $res->{result}{paging};
@@ -2520,7 +2523,7 @@ if (has_feature('paging')) {
   {
     my ($server, $calls) = recording_server();
     my $h = harness([fspec('paging')], server => $server);
-    my $res = $h->op('path' => '/w/1');
+    my $res = $h->op('path' => '/w/1', 'point' => paging_point({ 'query' => ['page'] }));
     unlike($calls->[0]{url}, qr/[?&]page=/, 'paging non-list op not paged (url)');
     ok(!defined $res->{result}{paging}, 'paging non-list op not paged (result)');
   }
@@ -2538,7 +2541,7 @@ if (has_feature('paging')) {
     ok(!defined $pg->{foreign}, 'the link is not foreign');
     ok($pg->{hasMore}, 'more after the first page');
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
-    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget?page=1', $link],
+    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget', $link],
       'the second page is asked of the declared server');
     ok(!$pg->{hasMore}, 'no more after the second page');
 
@@ -2565,7 +2568,7 @@ if (has_feature('paging')) {
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
     is($pg->{next}, 'https://files.api.test/v1/widget?after=c4', 'the relative link stays on the server');
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
-    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget?page=1',
+    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget',
       'https://files.api.test/v1/widget?after=b3', 'https://files.api.test/v1/widget?after=c4'],
       'every page after the first is asked of the server');
     ok(!$pg->{hasMore}, 'no more after the third page');
