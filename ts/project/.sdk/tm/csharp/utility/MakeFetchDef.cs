@@ -1,5 +1,7 @@
 // ProjectName SDK utility: makeFetchDef.
 
+using Voxgig.Struct;
+
 namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
