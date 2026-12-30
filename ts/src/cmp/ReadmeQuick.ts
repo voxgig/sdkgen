@@ -12,13 +12,10 @@ import { seriesList } from '../helpers/text'
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$ } = props
-  const said = [quickCredential(ctx$.model, 'readme'), fact(ctx$.model.main[KIT], 'quick').readme.before.text]
+  const quick = fact(ctx$.model.main[KIT], 'quick').readme
+  const said = [quickCredential(ctx$.model, 'readme'), quick.before.text]
     .filter((text) => '' !== text).join(' ')
-
-  // The entity each language's quick start takes: the first active one.
-  const entity = Object.values(getModelPath(ctx$.model, `main.${KIT}.entity`, { required: false }) || {})
-    .find((e: any) => e && e.active !== false)
-  const ops = null == entity ? [] : entityOps(entity)
+  const ops = entityOps((getModelPath(ctx$.model, `main.${KIT}.entity`, { required: false }) || {})[quick.entity])
 
   Content(`
 ## Tutorial: your first API call
@@ -34,6 +31,14 @@ This tutorial walks through ${seriesList(['creating a client',
 
   if (ReadmeQuick_sdk) {
     ReadmeQuick_sdk['ReadmeQuick']({ target })
+  }
+
+  if (quick.actions) {
+    Content(`
+Each endpoint of this API is an action, which a call asks for by name.
+[REFERENCE.md](REFERENCE.md) lists them for each entity and shows a call.
+
+`)
   }
 })
 

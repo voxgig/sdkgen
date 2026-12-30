@@ -4,6 +4,7 @@ exports.pointCredential = pointCredential;
 exports.quickCalls = quickCalls;
 exports.quickCounts = quickCounts;
 exports.quickEntities = quickEntities;
+exports.onlyActions = onlyActions;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const ancestors_1 = require("./ancestors");
@@ -47,6 +48,10 @@ function topEntity(named) {
         named.find(({ e }) => null != (0, opShape_1.entityPrimaryOp)(e)) ??
         named[0];
 }
+// The entity a target README's tutorial calls: the first with an operation.
+function readmeEntity(named) {
+    return named.find(({ e }) => 0 < (0, opShape_1.entityOps)(e).length) ?? named[0];
+}
 // The entity whose table a data consumer loads first, by key: its list needs no argument, if one's does.
 function tableEntity(named) {
     const listed = named.filter(({ e }) => (0, opShape_1.entityOps)(e).includes('list'))
@@ -55,7 +60,17 @@ function tableEntity(named) {
 }
 function quickEntities(model) {
     const named = namedEntities(model);
-    return { top: topEntity(named)?.key ?? '', data: tableEntity(named)?.key ?? '' };
+    return {
+        top: topEntity(named)?.key ?? '',
+        readme: readmeEntity(named)?.key ?? '',
+        data: tableEntity(named)?.key ?? '',
+    };
+}
+// Whether the API's calls are all actions, so that a quick start has none to show.
+function onlyActions(model) {
+    const named = namedEntities(model);
+    return named.every(({ e }) => 0 === (0, opShape_1.entityOps)(e).length) &&
+        named.some(({ e }) => 0 < (0, opShape_1.namedActions)(e).length);
 }
 // The calls each scope's quick starts make, across every target, which make a
 // subset: `top` the root README's, `readme` a target README's tutorial,
@@ -64,6 +79,7 @@ function quickEntities(model) {
 function quickCalls(model) {
     const named = namedEntities(model);
     const top = topEntity(named);
+    const readme = readmeEntity(named);
     const table = tableEntity(named);
     const nested = named.find(({ e }) => loadsNested(e));
     const call = (at, opname) => opCall(at.name, at.e.op[opname], opname);
@@ -73,7 +89,7 @@ function quickCalls(model) {
     const surface = named.flatMap((at) => (0, opShape_1.entityOps)(at.e).map((op) => call(at, op)));
     return {
         top: withNested(calls(top, ['list', 'load', String((0, opShape_1.entityPrimaryOp)(top?.e))])),
-        readme: withNested(calls(named[0], (0, opShape_1.entityOps)(named[0]?.e))),
+        readme: withNested(calls(readme, (0, opShape_1.entityOps)(readme?.e))),
         surface,
         data: null == table ? surface : [call(table, 'list')],
     };

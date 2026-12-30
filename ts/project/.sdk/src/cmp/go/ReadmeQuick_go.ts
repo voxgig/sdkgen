@@ -18,7 +18,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const gomodule = goModule(model, target.name)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const exampleEntity = entity[fact(model.main[KIT], 'quick').readme.entity]
 
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret

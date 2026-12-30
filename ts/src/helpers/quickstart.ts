@@ -2,7 +2,9 @@ import { each } from 'jostraca'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { hasParamAncestors } from './ancestors'
-import { entityIdField, entityOps, entityPrimaryOp, exampleRequired, opRequestShape } from './opShape'
+import {
+  entityIdField, entityOps, entityPrimaryOp, exampleRequired, namedActions, opRequestShape,
+} from './opShape'
 
 
 const CREDENTIALS = ['required', 'optional', 'none', 'unspecified']
@@ -68,6 +70,12 @@ function topEntity(named: NamedEntity[]): NamedEntity | undefined {
 }
 
 
+// The entity a target README's tutorial calls: the first with an operation.
+function readmeEntity(named: NamedEntity[]): NamedEntity | undefined {
+  return named.find(({ e }) => 0 < entityOps(e).length) ?? named[0]
+}
+
+
 // The entity whose table a data consumer loads first, by key: its list needs no argument, if one's does.
 function tableEntity(named: NamedEntity[]): NamedEntity | undefined {
   const listed = named.filter(({ e }) => entityOps(e).includes('list'))
@@ -76,9 +84,21 @@ function tableEntity(named: NamedEntity[]): NamedEntity | undefined {
 }
 
 
-function quickEntities(model: any): { top: string, data: string } {
+function quickEntities(model: any): { top: string, readme: string, data: string } {
   const named = namedEntities(model)
-  return { top: topEntity(named)?.key ?? '', data: tableEntity(named)?.key ?? '' }
+  return {
+    top: topEntity(named)?.key ?? '',
+    readme: readmeEntity(named)?.key ?? '',
+    data: tableEntity(named)?.key ?? '',
+  }
+}
+
+
+// Whether the API's calls are all actions, so that a quick start has none to show.
+function onlyActions(model: any): boolean {
+  const named = namedEntities(model)
+  return named.every(({ e }) => 0 === entityOps(e).length) &&
+    named.some(({ e }) => 0 < namedActions(e).length)
 }
 
 
@@ -90,6 +110,7 @@ function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
   const named = namedEntities(model)
 
   const top = topEntity(named)
+  const readme = readmeEntity(named)
   const table = tableEntity(named)
   const nested = named.find(({ e }) => loadsNested(e))
 
@@ -103,7 +124,7 @@ function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
 
   return {
     top: withNested(calls(top, ['list', 'load', String(entityPrimaryOp(top?.e))])),
-    readme: withNested(calls(named[0], entityOps(named[0]?.e))),
+    readme: withNested(calls(readme, entityOps(readme?.e))),
     surface,
     data: null == table ? surface : [call(table, 'list')],
   }
@@ -129,4 +150,5 @@ export {
   quickCalls,
   quickCounts,
   quickEntities,
+  onlyActions,
 }
