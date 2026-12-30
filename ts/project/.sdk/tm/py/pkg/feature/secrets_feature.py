@@ -71,13 +71,13 @@ def _provider_entry(p):
 # becomes a configuration change.
 #
 # SOME APIs will not take a long-lived credential at all. What the chain
-# resolves is then a REFRESH token, which buys a short-lived ACCESS token
+# resolves is then a REFRESH token, which refreshes a short-lived ACCESS token
 # from a token endpoint; the access token is what every request carries,
 # and it expires. `exchange.active` turns that round trip on: the resolved
 # secret is POSTed to `exchange.path` (relative to options.base), the
 # access token from the response is held by this feature, and a response
-# in `exchange.statuses` (401) buys another and retries once. A token past
-# the `expires_in` its purchase stated is renewed before it is sent.
+# in `exchange.statuses` (401) refreshes it and retries once. A token past
+# the `expires_in` its refresh stated is renewed before it is sent.
 #
 # The refusal is why this feature wraps the transport. A spent token is
 # only ever discovered from a RESPONSE, and the transport is the one place
@@ -96,7 +96,7 @@ def _provider_entry(p):
 # credential().
 #
 # The credential is never written into the options, so client.options
-# returns what the caller set. Every value this feature resolves or buys is
+# returns what the caller set. Every value this feature resolves or refreshes is
 # still registered with clean, which masks it in whatever the SDK emits.
 class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     def __init__(self):
@@ -125,13 +125,13 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._cache = True
 
         # The credential prepare_auth places: what the chain resolved or,
-        # when exchanging, the access token bought.
+        # when exchanging, the access token refreshed.
         self._cred = None
 
         # Exchange state. `_exchange` is the resolved config (None when
         # off) and `_refresh` the credential the chain gave us; the client
         # grant holds the client's pair instead. `_renewat` is when a token
-        # that stated its life is bought again, in epoch seconds.
+        # that stated its life is refreshed again, in epoch seconds.
         self._exchange = None
         self._refresh = None
         self._clientid = None
@@ -147,8 +147,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         # What prepare_auth places: the config declares auth only where it
         # places a credential, and the client's set gives each scheme's kind and
-        # placement, with auth on or off. A bought token goes to the scheme that
-        # buys one, else to the set's first that sends a credential.
+        # placement, with auth on or off. A refreshed token goes to the scheme that
+        # refreshes its token, else to the set's first that sends a credential.
         schemes = vs.getprop(declared_set(ctx), "scheme")
         schemes = schemes if isinstance(schemes, list) else []
         target = next((s for s in schemes if self.name == vs.getprop(s, "feature")), None)
@@ -186,7 +186,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         # Exchange config, normalised once. None when off, so every later
         # decision is a None check rather than a repeated active test. A set
-        # with no scheme to place a bought token buys none.
+        # with no scheme to place a refreshed token refreshes none.
         xopts = fopts.get("exchange")
         if target is not None and isinstance(xopts, dict) and xopts.get("active") is True:
             self._exchange = {
@@ -222,7 +222,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         #
         # WHICH option seats there depends on the exchange. Without one, each
         # record of the set is the credential the transport sends. With one,
-        # the buying scheme's secret is a REFRESH token, or the client grant's
+        # the refreshing scheme's secret is a REFRESH token, or the client grant's
         # id and secret, and its credential option means the opposite thing -
         # an access token the caller already holds - so it is left alone to
         # serve as the starting access token (see _hold below).
@@ -237,8 +237,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         def value(id):
             return None if id is None else option(ctx, OPTION.get(id))
 
-        # A scheme that buys its token is asked for that token alone, and with
-        # the exchange on, the chain holds what buys it instead.
+        # A scheme that refreshes its token is asked for that token alone, and with
+        # the exchange on, the chain holds what refreshes it instead.
         for scheme in schemes:
             if self._exchange is not None and scheme is target:
                 continue
@@ -251,7 +251,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                     if id == slot_id(scheme):
                         self._sends.add(id)
 
-        # The exchange reads the records of the scheme it buys for, where the
+        # The exchange reads the records of the scheme it refreshes for, where the
         # set has one, else the feature's own options.
         slot = (vs.getprop(target, "slot") or {}) if self.name == vs.getprop(target, "feature") else {}
         if self._exchange is not None and _GRANT_CLIENT == self._exchange["grant"]:
@@ -325,7 +325,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         return self._declared and \
             option(self._client._rootctx, OPTION["auth.active"]) is not False
 
-    # Every value this feature resolves or buys is a secret the SDK handles,
+    # Every value this feature resolves or refreshes is a secret the SDK handles,
     # and none arrives under an option key the intake registration saw.
     def _register(self, value):
         ctx = getattr(self._client, "_rootctx", None)
@@ -362,14 +362,14 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             self._resolved = self._resolve_once()
         self._renew()
 
-    # A token past the life its purchase stated is replaced before it is
-    # placed. A failed purchase leaves it held for the API to judge, as a
-    # failed purchase on a refusal does.
+    # A token past the life its refresh stated is replaced before it is
+    # placed. A failed refresh leaves it held for the API to judge, as a
+    # failed refresh on a refusal does.
     def _renew(self):
         if self._renewat is None or time.time() < self._renewat:
             return
         try:
-            self._cred = self._buy()
+            self._cred = self._refresh_now()
         except Exception:
             pass
 
@@ -407,7 +407,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._register(found)
 
         # Exchanging: what the chain resolved is the REFRESH token, kept
-        # for every later purchase. A miss is not fatal here - the credential
+        # for every later refresh. A miss is not fatal here - the credential
         # the caller set may already be a usable access token, and the API is
         # what gets to say whether it does.
         self._refresh = None if found is None else str(found)
@@ -424,22 +424,22 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             return True
 
         # A starting access token was supplied. Spend it: if it is stale
-        # the API answers 401 and the transport wrapper buys another, which
+        # the API answers 401 and the transport wrapper refreshes it, which
         # is the same path expiry takes anyway. It is read from the options,
-        # and held here, so a token bought later never lands in them.
+        # and held here, so a token refreshed later never lands in them.
         rootctx = self._client._rootctx
         given = None if self._tokenid is None else option(rootctx, OPTION.get(self._tokenid))
         self._cred = given if isinstance(given, str) and "" != given \
-            else self._buy()
+            else self._refresh_now()
 
         return True
 
-    # Buy an access token by the exchange's grant. (ts shares one in-flight
-    # purchase between concurrent async callers; python resolves
+    # Refresh an access token by the exchange's grant. (ts shares one in-flight
+    # refresh between concurrent async callers; python resolves
     # synchronously, so the sharing that remains observable is the
     # spend-what-is-current rule in _with_refresh.)
-    def _buy(self):
-        # TEST MODE BUYS NOTHING.
+    def _refresh_now(self):
+        # TEST MODE REFRESHES NOTHING.
         #
         # The test feature replaces the transport so that no request
         # leaves the process; an exchange here would be the one HTTP call
@@ -451,9 +451,9 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         if "live" != self._client.mode:
             return "test-" + self._exchange["response"]
 
-        return self._buy_once()
+        return self._refresh_once()
 
-    def _buy_once(self):
+    def _refresh_once(self):
         x = self._exchange
         client = _GRANT_CLIENT == x["grant"]
 
@@ -583,7 +583,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         return "grant_type=" + _GRANT_CLIENT + \
             ("" if "" == scope else "&scope=" + _form_part(scope))
 
-    # Buy a token and try the request again when the API says the current
+    # Refresh the token and try the request again when the API says the current
     # one is spent. Wraps the transport; installed only when exchanging.
     #
     # The retry places the credential again, because the synchronous
@@ -612,8 +612,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             if attempt >= max_retries or not self._spent(res, err):
                 return res, err
 
-            # Another request may have bought a token while this one was
-            # in flight. Spend what is current before buying: a second
+            # Another request may have refreshed a token while this one was
+            # in flight. Use what is current before refreshing: a second
             # exchange for a token that is already current is wasted, and
             # on a provider that invalidates the previous credential on
             # issuance, one that breaks the first request's own retry.
@@ -623,9 +623,9 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                 token = current
             else:
                 try:
-                    token = self._buy()
+                    token = self._refresh_now()
                 except Exception:
-                    # The purchase failed: answer with the API's own
+                    # The refresh failed: answer with the API's own
                     # refusal rather than this one. The caller asked for
                     # data, and the 401 is the more useful of the two -
                     # the exchange error is a symptom.
@@ -704,7 +704,7 @@ def _requery(url, name, token):
 
 def _expiry(expires):
     """Renewed a minute early, as sekreto renews its own tokens, and never
-    within a second of the purchase. No expires_in sets no expiry."""
+    within a second of the refresh. No expires_in sets no expiry."""
     try:
         seconds = float(expires)
     except (TypeError, ValueError):

@@ -581,7 +581,7 @@ object RunnerSupport {
     (scheme?.get("slot") as? Map<*, *>)?.entries
       ?.sortedBy { SLOTS.indexOf(it.key.toString()) }?.map { it.value.toString() } ?: listOf()
 
-  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
   fun setIds(set: Map<*, *>?): List<String> {
     val ids = mutableListOf<String>()
     for (scheme in Option.setSchemes(set)) {

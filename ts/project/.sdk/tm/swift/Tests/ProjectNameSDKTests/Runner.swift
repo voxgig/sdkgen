@@ -79,7 +79,7 @@ enum SdkRunner {
     }.map { $0.element.id }
   }
 
-  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
   static func setIds(_ set: Value?) -> [String] {
     var ids: [String] = []
     for scheme in setSchemes(set?.asMap) {

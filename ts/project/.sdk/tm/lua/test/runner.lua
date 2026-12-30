@@ -595,7 +595,7 @@ function runner.slot_ids(scheme)
   return ids
 end
 
--- A set's options, scheme by scheme; of a scheme that buys its token, the token.
+-- A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
 function runner.set_ids(set)
   local ids, seen = {}, {}
   for _, scheme in ipairs(schemes_of(set)) do

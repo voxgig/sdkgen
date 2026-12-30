@@ -772,7 +772,7 @@ func SlotIds(scheme map[string]any) []string {
 	return ids
 }
 
-// SetIds gives a set's options, scheme by scheme; of a scheme that buys its
+// SetIds gives a set's options, scheme by scheme; of a scheme that refreshes its
 // token, the token.
 func SetIds(set map[string]any) []string {
 	ids := []string{}

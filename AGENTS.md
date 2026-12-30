@@ -683,7 +683,7 @@ which is false where the model switches `secrets` or `station` on by default.
 the API's requirement in declared order, each with its `name` (the schemes'
 names joined by `+`), `scheme`, `option`, `credential` (empty unless the
 requirement is on) and `feature` (the features that stand in for a credential:
-`hmac` signs, `secrets` buys a token); the generated config carries them as
+`hmac` signs, `secrets` refreshes a token); the generated config carries them as
 `sets`. Each scheme's `kind`, `slot`, `primary`, `needs` and `credential`
 in `main.kit.fact.schemes`, `main.kit.fact.auth.needs` and `credential`, and
 the generated config's `schemes` (the primary and each scheme a set sends
@@ -757,7 +757,7 @@ for a signing scheme, since `hmac` writes the signature on each attempt,
 after the auth step, so that step places nothing and decides nothing; it
 marks a client with auth switched off before it reads the scheme. In
 every bundled SDK target it marks a signing scheme whose `hmac` feature is off, and a
-scheme that buys its token with neither the token nor `secrets`, as sent
+scheme that refreshes its token with neither the token nor `secrets`, as sent
 without, with `feature` naming the feature, and the message ends
 `: the hmac feature is not active`, after any unset options. The signing
 corpus SDKs of the lanes set the requirement (`SIGNER_REQUIRED` in
@@ -789,27 +789,27 @@ carries it (each target's mark helper).
 
 **A request carries the client's own credential where it holds one, else what
 the caller wrote**, in a header, a cookie or the query alike. Once a scheme of
-the set gets a credential of the client's, or a signature, every header,
-cookie and query parameter of the client's `headers` and `params` options
-named as a scheme's of that set or of the API's first set goes, but what is
-named as a scheme's that got none. A header's name has no case; a cookie's and
-a parameter's has one. With nothing to place, or auth off, the step touches
-none of them. What the call passes itself is never replaced or removed, and its
-refusal buys no token: a header or cookie argument its operation declares, its
-control's headers and cookies, and the headers, the `query` and the path's own
-query of a direct call. A query argument its operation declares is not among
-them, and does as the `params` option: up to 5.5.0 the types and the README
-asked for it on every call where the definition requires it, so programs pass a
-placeholder there, and the client's own credential takes its place where the
-client holds one. The `secrets` feature keeps the same rules where it places at
-the transport, through the helpers that sit beside each target's
+the set gets a credential of the client's, or a signature, every header, cookie
+and query parameter of the client's `headers` and `params` options named as a
+scheme's of that set or of the API's first set goes, but what is named as a
+scheme's that got none. A header's name has no case; a cookie's and a
+parameter's has one. With nothing to place, or auth off, the step touches none
+of them. What the call passes itself is never replaced or removed, and its
+refusal refreshes no token: a header or cookie argument its operation declares,
+its control's headers and cookies, and the headers, the `query` and the path's
+own query of a direct call. A query argument its operation declares is not
+among them, and does as the `params` option: up to 5.5.0 the types and the
+README asked for it on every call where the definition requires it, so programs
+pass a placeholder there, and the client's own credential takes its place where
+the client holds one. The `secrets` feature keeps the same rules where it
+places at the transport, through the helpers that sit beside each target's
 `prepare_headers` (ts's `ownNames`, `dropCaller` and `registerCaller`), so the
 two cannot part. Each names a credential by its place as well (`cookie:sid`),
 so one rule covers all three.
 
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
-a purchase: N, with none: N`, and the lanes read both; the shared corpus
+a refresh: N, with none: N`, and the lanes read both; the shared corpus
 cases follow in voxgig/create-sdkgen#85.
 Where the project's own config starts `secrets` or `station`, the client
 those tests build has a credential, so they skip, printing `keyless: skipped,
@@ -1376,7 +1376,7 @@ emitted broken source reached the fleet unchallenged.
   input, BEFORE validate, so the constructor's own rejection is clean),
   `prepareAuth` (the Basic composite, and each value of the caller's that goes
   out under a declared scheme's name in a header, a cookie or the query), the
-  `secrets` feature (resolved values, bought tokens, and what of the caller's
+  `secrets` feature (resolved values, refreshed tokens, and what of the caller's
   query it leaves where it places at the transport) and `proxy` (URL
   userinfo). A query argument that gives way is not registered: it may be a
   placeholder such as `example`, which a mask would then hide everywhere. The
@@ -1676,6 +1676,11 @@ tools/dep-gate.cjs     the dependency-source gate (allowlist: tools/dep-gate.jso
 tools/auth-shapes.cjs  the count of what a refusing default would stop, over the
                        public-API corpus (make auth-shapes; its rules are the
                        RULES table; snapshot: tools/auth-shapes.json)
+tools/transfer-shapes.cjs  the count of what apidef can recognise of a file
+                       that moves outside one request: links, upload
+                       sessions, parts (make transfer-shapes; its signals
+                       are the SIGNALS table; snapshot:
+                       tools/transfer-shapes.json)
 .vale.ini .vale/       the Vale half of the gate: rule levels, vocabulary, banned list
 ts/                    the self-contained npm package root (@voxgig/sdkgen)
   package.json         the npm manifest (main: dist/sdkgen.js)

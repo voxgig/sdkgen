@@ -35,15 +35,15 @@
 # report as `{ "ok" => false, "err" => ... }`.
 #
 # EXCHANGE: some APIs will not take a long-lived credential at all. What
-# the chain resolves is then a REFRESH token, which buys a short-lived
+# the chain resolves is then a REFRESH token, which refreshes a short-lived
 # ACCESS token from a token endpoint (`exchange.path`, relative to
 # options.base); the access token is what every request carries, and when a
 # response status in `exchange.statuses` (401) says it is spent the wrapper
-# buys another and retries the same request once. Test mode buys nothing
+# refreshes it and retries the same request once. Test mode refreshes nothing
 # and answers with a deterministic fake token.
 #
 # THREADS: ruby has real ones. The resolved credential, the in-flight
-# resolution and the in-flight purchase are each guarded, and the state
+# resolution and the in-flight refresh are each guarded, and the state
 # mutex is always the innermost lock so the three can never deadlock.
 
 require 'json'
@@ -83,7 +83,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   end
 
   # Renewed a minute early, as sekreto renews its own tokens, and never
-  # within a second of the purchase. No expires_in sets no expiry.
+  # within a second of the refresh. No expires_in sets no expiry.
   def self.expiry(expires)
     seconds = expires.is_a?(Numeric) ? expires.to_f : Float(expires.to_s, exception: false)
     return nil if seconds.nil? || seconds <= 0
@@ -170,7 +170,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # Exchange state: nil config when off, so every later decision is a nil
     # check; `@refresh` is the credential the chain resolved, and the client
     # grant holds the client's pair instead. `@renewat` is when a token that
-    # stated its life is bought again, in epoch seconds.
+    # stated its life is refreshed again, in epoch seconds.
     @exchange = nil
     @refresh = nil
     @clientid = nil
@@ -190,7 +190,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     @statelock = Mutex.new
     @resolvelock = Mutex.new
-    @buylock = Mutex.new
+    @refreshlock = Mutex.new
   end
 
   # Sync by feature contract: build the chain, never look anything up here.
@@ -202,8 +202,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     # What prepare_auth places: the config declares auth only where it places
     # a credential, and the client's set gives each scheme's kind and
-    # placement, with auth on or off. A bought token goes to the scheme that
-    # buys one, else to the set's first that sends a credential.
+    # placement, with auth on or off. A refreshed token goes to the scheme that
+    # refreshes its token, else to the set's first that sends a credential.
     schemes = ProjectNameStruct.getprop(ProjectNameUtilities.declared_set(ctx), "scheme")
     @schemes = schemes.is_a?(Array) ? schemes.select { |s| s.is_a?(Hash) } : []
     @target = @schemes.find { |s| @name == s["feature"] } || @schemes.find { |s| "hmac" != s["kind"] }
@@ -234,7 +234,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     xopts = {} unless xopts.is_a?(Hash)
 
     # Exchange config, normalised once. A set with no scheme to place a
-    # bought token buys none.
+    # refreshed token refreshes none.
     if !@target.nil? && xopts["active"] == true
       statuses = xopts["statuses"].is_a?(Array) ?
         xopts["statuses"].select { |s| s.is_a?(Numeric) }.map(&:to_i) : []
@@ -257,7 +257,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     #
     # WHICH options those are depends on the exchange. Without one, each
     # record of the set is resolved as the transport sends it. With one, the
-    # scheme that buys its token is asked for what buys it instead - a REFRESH
+    # scheme that refreshes its token is asked for what refreshes it instead - a REFRESH
     # token, or the client grant's id and secret - and its credential option is
     # left alone to serve as the starting access token (see _hold).
     values = {}
@@ -280,7 +280,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       end
     end
 
-    # The exchange reads the records of the scheme it buys for, where the
+    # The exchange reads the records of the scheme it refreshes for, where the
     # set has one, else the feature's own options.
     slot = _slot
     if !@exchange.nil? && GRANT_CLIENT == @exchange["grant"]
@@ -357,7 +357,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     return inner.call(ctx, url, fetchdef) unless ProjectNameUtilities.bare_of(ctx, url, fetchdef).nil?
 
     # A call that passes the client's one credential itself needs nothing
-    # resolved or bought for it.
+    # resolved or refreshed for it.
     own = ProjectNameUtilities.own_names(ctx)
     owned = !@target.nil? && _owns(own, @target)
     if @initerr.nil? && @lone && owned
@@ -439,7 +439,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     ProjectNameUtilities.option(@ctx, ProjectNameUtilities::OPTION[id])
   end
 
-  # Every value this feature resolves or buys is a secret the SDK handles,
+  # Every value this feature resolves or refreshes is a secret the SDK handles,
   # and none arrives under an option key the intake registration saw.
   def _register(value)
     ctx = @ctx
@@ -485,7 +485,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     found = _secret(@secretname) if found.nil? && !@secretname.empty? && @secretname != @refreshname
 
     # Exchanging: what the chain resolved is the REFRESH token, kept for
-    # every later purchase. A miss is not fatal here - the credential the
+    # every later refresh. A miss is not fatal here - the credential the
     # caller set may already be a usable access token, and the API is what
     # gets to say whether it does.
     @refresh = found
@@ -509,30 +509,30 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     end
 
     # A starting access token was supplied. Spend it: if it is stale the
-    # API answers with an expiry status and the wrapper buys another, which
+    # API answers with an expiry status and the wrapper refreshes it, which
     # is the same path expiry takes anyway.
     return true unless cred.nil? || cred.empty?
 
-    _buy
+    _refresh_now
 
     true
   end
 
-  # A token past the life its purchase stated is replaced before it is
-  # sent. A failed purchase leaves it held for the API to judge, as a failed
-  # purchase on a refusal does.
+  # A token past the life its refresh stated is replaced before it is
+  # sent. A failed refresh leaves it held for the API to judge, as a failed
+  # refresh on a refusal does.
   def _renew
     renewat = @statelock.synchronize { @renewat }
     return if renewat.nil? || Time.now.to_f < renewat
 
     begin
-      _buy
+      _refresh_now
     rescue StandardError
       nil
     end
   end
 
-  # Buy a token and try the request again when the API says the current one
+  # Refresh the token and try the request again when the API says the current one
   # is spent.
   #
   # The retry places the credential again, because the synchronous
@@ -555,9 +555,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
       return res, err if !err.nil? || attempt >= max || !_spent(res)
 
-      # Another request may have bought a token while this one was in
-      # flight. Concurrent expiries share the in-flight purchase, but
-      # STAGGERED ones do not - so spend what is current before buying: a
+      # Another request may have refreshed a token while this one was in
+      # flight. Concurrent expiries share the in-flight refresh, but
+      # STAGGERED ones do not - so use what is current before refreshing: a
       # second exchange for a token that is already fresh is wasted, and on
       # a provider that invalidates the previous credential on issuance it
       # breaks the first request's own retry.
@@ -567,9 +567,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         token = current
       else
         begin
-          token = _buy
+          token = _refresh_now
         rescue StandardError
-          # The purchase failed: answer with the API's own refusal rather
+          # The refresh failed: answer with the API's own refusal rather
           # than this one. The caller asked for data, and the 401 is the
           # more useful of the two - the exchange error is a symptom.
           return res, err
@@ -590,11 +590,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @exchange["statuses"].include?(status.to_i)
   end
 
-  # Buy an access token by the exchange's grant. Concurrent callers
-  # serialise on @buylock, and a caller that finds the credential already
-  # replaced while it waited takes that one rather than buying a second.
-  def _buy
-    # TEST MODE BUYS NOTHING.
+  # Refresh an access token by the exchange's grant. Concurrent callers
+  # serialise on @refreshlock, and a caller that finds the credential already
+  # replaced while it waited takes that one rather than refreshing again.
+  def _refresh_now
+    # TEST MODE REFRESHES NOTHING.
     #
     # The test feature replaces the transport so that no request leaves the
     # process; an exchange here would be the one HTTP call it could not
@@ -610,20 +610,20 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     before = credential
 
-    @buylock.synchronize do
+    @refreshlock.synchronize do
       current = credential
       if !current.nil? && !current.empty? && current != before
-        # Someone else bought while we waited.
+        # Someone else refreshed while we waited.
         return current
       end
 
-      token = _buy_once
+      token = _refresh_once
       _setcred(token)
       token
     end
   end
 
-  def _buy_once
+  def _refresh_once
     x = @exchange
     client = GRANT_CLIENT == x["grant"]
 
@@ -752,7 +752,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @statelock.synchronize { @cred = value }
   end
 
-  # The records of the scheme this feature buys a token for; none otherwise.
+  # The records of the scheme this feature refreshes a token for; none otherwise.
   def _slot
     slot = @name == ProjectNameStruct.getprop(@target, "feature") ? @target["slot"] : nil
     slot.is_a?(Hash) ? slot : {}
@@ -764,7 +764,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   end
 
   # What a scheme's credential is formed from: the token for the scheme that
-  # buys one, else the first that sends a credential, and each other scheme's
+  # refreshes its token, else the first that sends a credential, and each other scheme's
   # own record.
   def _value(scheme)
     return nil if !_authon || "hmac" == scheme["kind"]

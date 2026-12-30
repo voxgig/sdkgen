@@ -579,7 +579,7 @@ fn auth_set(config: &Value, given: &Value, opts: &Value, cfgopts: &Value, sdknam
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 fn scheme_met(scheme: &Value, value: &dyn Fn(&Value) -> bool) -> bool {
     let slot = getp(scheme, "slot");
     match text(scheme, "kind").as_str() {

@@ -289,7 +289,7 @@ inline std::vector<sdk::Value> sets() {
   return all.is_list() ? *all.as_list() : std::vector<sdk::Value>{};
 }
 
-// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+// A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
 inline std::vector<std::string> setIds(const sdk::Value& set) {
   std::vector<std::string> ids;
   sdk::Value held = set.is_map() ? sdk::mapget(set, "scheme") : sdk::Value::undef();

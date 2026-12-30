@@ -211,7 +211,7 @@ fun prepareAuth(ctx: Context): Spec {
     val cred = if (signs) null else schemeCredential(ctx, scheme)
     if (cred.isNullOrEmpty()) {
       lacking.add(scheme)
-      // A token is bought by the secrets feature where the caller holds none.
+      // A token is refreshed by the secrets feature where the caller holds none.
       feature = feature ?: (if (signs) "hmac" else if ("secrets" == scheme["feature"]) "secrets" else null)
     } else {
       // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;

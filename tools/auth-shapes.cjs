@@ -1043,6 +1043,8 @@ module.exports = {
   definitionScheme,
   readYaml,
   readAontu,
+  readDefinition,
+  pickDefinition,
   scanCorpus,
   scanSdk,
   snapshotText,

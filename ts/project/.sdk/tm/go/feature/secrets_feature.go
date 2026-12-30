@@ -52,18 +52,18 @@ type SecretsFeature struct {
 	clientid     string
 	clientsecret string
 
-	mu        sync.Mutex
-	resolving *secretsCall
-	buying    *secretsBuy
-	initerr   error
+	mu         sync.Mutex
+	resolving  *secretsCall
+	refreshing *secretsRefresh
+	initerr    error
 
 	cred string
 
-	// Unix milliseconds; zero when the token bought stated no life.
+	// Unix milliseconds; zero when the token refreshed stated no life.
 	renewat int64
 }
 
-// Milliseconds the token purchase may take.
+// Milliseconds the token refresh may take.
 const secretsExchangeTimeout = 30000
 
 type secretsExchange struct {
@@ -90,7 +90,7 @@ type secretsCall struct {
 	err  error
 }
 
-type secretsBuy struct {
+type secretsRefresh struct {
 	done  chan struct{}
 	token string
 	err   error
@@ -131,7 +131,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	f.Active = foptBool(options, "active", false)
 
 	// The client's set gives each scheme's kind and placement, auth on or off. A
-	// bought token goes to the scheme that buys one, else the first that sends one.
+	// refreshed token goes to the scheme that refreshes its token, else the first that sends one.
 	f.schemes = core.SetSchemes(core.DeclaredSet(ctx))
 	f.targetat = slices.IndexFunc(f.schemes, func(s map[string]any) bool { return f.Name == s["feature"] })
 	if f.targetat < 0 {
@@ -173,7 +173,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	}
 	f.cache = foptBool(options, "cache", true)
 
-	// A set with no scheme to place a bought token buys none.
+	// A set with no scheme to place a refreshed token refreshes none.
 	xopts := foptMap(options, "exchange")
 	if nil != target && foptBool(xopts, "active", false) {
 		statuses := []int{}
@@ -221,7 +221,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 		return text
 	}
 
-	// With the exchange on, the chain holds what buys a buying scheme's token.
+	// With the exchange on, the chain holds what refreshes a refreshing scheme's token.
 	f.names = map[string]string{}
 	f.ids = []string{}
 	f.sends = map[string]bool{}
@@ -250,7 +250,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 		}
 	}
 
-	// The exchange reads the records of the scheme it buys for, where the
+	// The exchange reads the records of the scheme it refreshes for, where the
 	// set has one, else the feature's own options.
 	f.clientnames = [2]string{secretsClientID, secretsClientSecret}
 	if nil != f.exchange && secretsGrantClient == f.exchange.grant {
@@ -335,7 +335,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	}
 }
 
-// target is the scheme a bought or resolved token goes to, if the set has one.
+// target is the scheme a refreshed or resolved token goes to, if the set has one.
 func (f *SecretsFeature) target() map[string]any {
 	if f.targetat < 0 || len(f.schemes) <= f.targetat {
 		return nil
@@ -343,7 +343,7 @@ func (f *SecretsFeature) target() map[string]any {
 	return f.schemes[f.targetat]
 }
 
-// slotid is the record a slot of the scheme this feature buys for reads, if any.
+// slotid is the record a slot of the scheme this feature refreshes for reads, if any.
 func (f *SecretsFeature) slotid(key string) string {
 	id, _ := f.slot[key].(string)
 	return id
@@ -354,7 +354,7 @@ func (f *SecretsFeature) authon() bool {
 	return f.declared && false != core.Option(f.rootctx, core.OPTION["auth.active"])
 }
 
-// Every value this feature resolves or buys is a secret the SDK handles,
+// Every value this feature resolves or refreshes is a secret the SDK handles,
 // and none arrives under an option key the intake registration saw.
 func (f *SecretsFeature) register(value string) {
 	if "" == value || nil == f.client {
@@ -451,7 +451,7 @@ func (f *SecretsFeature) resolveonce() (bool, error) {
 	}
 
 	// Exchanging: what the chain resolved is the REFRESH token, kept for
-	// every later purchase. A miss is not fatal here - the credential the
+	// every later refresh. A miss is not fatal here - the credential the
 	// caller set may already be a usable access token, and the API is
 	// what gets to say whether it does.
 	f.refresh = found
@@ -474,7 +474,7 @@ func (f *SecretsFeature) hold() (bool, error) {
 	given := f.cred
 	f.mu.Unlock()
 	if "" == given && "" != f.tokenid {
-		// A starting access token is spent first; a refusal buys another.
+		// A starting access token is spent first; a refusal refreshes it.
 		given, _ = core.Option(f.rootctx, core.OPTION[f.tokenid]).(string)
 		f.mu.Lock()
 		f.cred = given
@@ -484,18 +484,18 @@ func (f *SecretsFeature) hold() (bool, error) {
 		return true, nil
 	}
 
-	_, err := f.buy()
+	_, err := f.refreshnow()
 	return nil == err, err
 }
 
-// renew replaces a token past the life its purchase stated. A failed purchase
-// leaves the token held for the API to judge, as a failed purchase on a refusal does.
+// renew replaces a token past the life its refresh stated. A failed refresh
+// leaves the token held for the API to judge, as a failed refresh on a refusal does.
 func (f *SecretsFeature) renew() {
 	f.mu.Lock()
 	expired := 0 != f.renewat && time.Now().UnixMilli() >= f.renewat
 	f.mu.Unlock()
 	if expired {
-		f.buy()
+		f.refreshnow()
 	}
 }
 
@@ -509,7 +509,7 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 		return nil, f.initerr
 	}
 	// A call that passes the client's one credential itself needs nothing
-	// resolved or bought for it.
+	// resolved or refreshed for it.
 	own := utility.OwnNames(ctx)
 	owned := f.owns(own, f.target())
 	if f.lone && owned {
@@ -562,19 +562,19 @@ func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
 		if "" != current && current != used {
 			token = current
 		} else {
-			bought, berr := f.buy()
+			refreshed, berr := f.refreshnow()
 			if nil != berr {
-				// The purchase failed: answer with the API's own refusal
+				// The refresh failed: answer with the API's own refusal
 				// rather than this one. The caller asked for data, and
 				// the refusal is the more useful of the two - the
 				// exchange error is a symptom.
 				return res, nil
 			}
-			// buy() held the token in the feature under its mutex -
-			// the PURCHASING goroutine is the only writer, so a burst
+			// refreshnow() held the token in the feature under its mutex -
+			// the REFRESHING goroutine is the only writer, so a burst
 			// of expired requests cannot race it. Waiters use the
 			// returned value directly.
-			token = bought
+			token = refreshed
 		}
 
 		utility.CancelBody(res)
@@ -665,7 +665,7 @@ func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any
 	return url
 }
 
-// reauth places a bought token where prepareAuth placed the credential the API refused.
+// reauth places a refreshed token where prepareAuth placed the credential the API refused.
 func (f *SecretsFeature) reauth(url string, fetchdef map[string]any, token string) string {
 	return f.reauthAt(url, fetchdef, f.target(), token)
 }
@@ -752,10 +752,10 @@ func (f *SecretsFeature) pair(scheme map[string]any, token string) string {
 	return pair
 }
 
-// buy an access token with the refresh token. Concurrent callers share the
-// ONE in-flight purchase; the slot is cleared once settled, so the next
-// expiry buys a fresh token rather than replaying this result.
-func (f *SecretsFeature) buy() (string, error) {
+// refreshnow refreshes the access token. Concurrent callers share the
+// ONE in-flight refresh; the slot is cleared once settled, so the next
+// expiry refreshes the token rather than replaying this result.
+func (f *SecretsFeature) refreshnow() (string, error) {
 	if "live" != f.client.Mode {
 		token := "test-" + f.exchange.response
 		f.register(token)
@@ -766,31 +766,31 @@ func (f *SecretsFeature) buy() (string, error) {
 	}
 
 	f.mu.Lock()
-	if buying := f.buying; nil != buying {
+	if refreshing := f.refreshing; nil != refreshing {
 		f.mu.Unlock()
-		<-buying.done
-		return buying.token, buying.err
+		<-refreshing.done
+		return refreshing.token, refreshing.err
 	}
-	buying := &secretsBuy{done: make(chan struct{})}
-	f.buying = buying
+	refreshing := &secretsRefresh{done: make(chan struct{})}
+	f.refreshing = refreshing
 	f.mu.Unlock()
 
-	token, err := f.buyonce()
+	token, err := f.refreshonce()
 
 	f.mu.Lock()
-	buying.token = token
-	buying.err = err
-	f.buying = nil
+	refreshing.token = token
+	refreshing.err = err
+	f.refreshing = nil
 	if nil == err {
 		f.cred = token
 	}
 	f.mu.Unlock()
-	close(buying.done)
+	close(refreshing.done)
 
 	return token, err
 }
 
-func (f *SecretsFeature) buyonce() (string, error) {
+func (f *SecretsFeature) refreshonce() (string, error) {
 	x := f.exchange
 	client := secretsGrantClient == x.grant
 
@@ -945,7 +945,7 @@ func (f *SecretsFeature) grantbody() string {
 }
 
 // secretsExpiry renews a minute early, as sekreto renews its own tokens, and
-// never within a second of the purchase. No expires_in sets no expiry.
+// never within a second of the refresh. No expires_in sets no expiry.
 func secretsExpiry(expires any) int64 {
 	seconds := core.ToInt(expires)
 	if text, is := expires.(string); is {

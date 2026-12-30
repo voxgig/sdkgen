@@ -91,11 +91,11 @@ class ProjectNameSecretsMapProvider implements \Voxgig\Sekreto\Provider
 // report as `['ok' => false, 'err' => ...]`.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which buys a short-lived
+// the chain resolves is then a REFRESH token, which refreshes a short-lived
 // ACCESS token from a token endpoint (`exchange.path`, relative to
 // options.base); the access token is what every request carries, and when a
 // response status in `exchange.statuses` (401) says it is spent the wrapper
-// buys another and retries the same request once. Test mode buys nothing
+// refreshes it and retries the same request once. Test mode refreshes nothing
 // and answers with a deterministic fake token.
 class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 {
@@ -143,7 +143,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // Exchange state: null config when off, so every later decision is a
     // null check; `$refresh` is the credential the chain resolved, and the
     // client grant holds the client's pair instead. `$renewat` is when a
-    // token that stated its life is bought again, in epoch seconds.
+    // token that stated its life is refreshed again, in epoch seconds.
     private ?array $exchange = null;
     private ?string $refresh = null;
     private ?string $clientid = null;
@@ -173,7 +173,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     private bool $resolved = false;
 
     // The root context, whose secret registry every value this feature
-    // resolves or buys goes into.
+    // resolves or refreshes goes into.
     private ?ProjectNameContext $rootctx = null;
 
     public function __construct()
@@ -194,7 +194,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $this->active = ($options['active'] ?? null) === true;
         $this->rootctx = $ctx;
 
-        // With auth on or off. A bought token goes to the scheme that buys one,
+        // With auth on or off. A refreshed token goes to the scheme that refreshes its token,
         // else to the set's first that sends a credential.
         $set = ProjectNameOption::declaredSet($ctx);
         $this->schemes = array_values(array_filter(is_array($set['scheme'] ?? null) ? $set['scheme'] : [],
@@ -236,7 +236,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $xopts = is_array($options['exchange'] ?? null) ? $options['exchange'] : [];
 
         // Exchange config, normalised once. A set with no scheme to place a
-        // bought token buys none.
+        // refreshed token refreshes none.
         if (null !== $this->target && ($xopts['active'] ?? null) === true) {
             $statuses = [];
             if (is_array($xopts['statuses'] ?? null)) {
@@ -269,7 +269,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         //
         // WHICH options those are depends on the exchange. Without one, each
         // record of the set is resolved as the transport sends it. With one,
-        // the scheme that buys its token is asked for what buys it instead - a
+        // the scheme that refreshes its token is asked for what refreshes it instead - a
         // REFRESH token, or the client grant's id and secret - and its
         // credential option is left alone to serve as the starting access
         // token (see hold).
@@ -302,7 +302,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             }
         }
 
-        // The exchange reads the records of the scheme it buys for, where the
+        // The exchange reads the records of the scheme it refreshes for, where the
         // set has one, else the feature's own options.
         $slot = $this->slot();
         if (null !== $this->exchange && self::GRANT_CLIENT === $this->exchange['grant']) {
@@ -391,7 +391,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return null === $id || $id === $this->tokenid ? $this->cred : ($this->held[$id] ?? '');
     }
 
-    // Every value this feature resolves or buys is a secret the SDK handles,
+    // Every value this feature resolves or refreshes is a secret the SDK handles,
     // and none arrives under an option key the intake registration saw.
     private function _register(mixed $value): void
     {
@@ -409,7 +409,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         }
 
         // A call that passes the client's one credential itself needs nothing
-        // resolved or bought for it.
+        // resolved or refreshed for it.
         $own = ProjectNamePrepareHeaders::ownNames($ctx);
         $owned = null !== $this->target && $this->owns($own, $this->target);
         if (null === $this->initerr && $this->lone && $owned) {
@@ -532,7 +532,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         }
 
         // Exchanging: what the chain resolved is the REFRESH token, kept
-        // for every later purchase. A miss is not fatal here - an explicit
+        // for every later refresh. A miss is not fatal here - an explicit
         // `apikey` may already hold a usable access token, and the API is
         // what gets to say whether it does.
         $this->refresh = $found;
@@ -564,30 +564,30 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         if ('' !== $cred) {
             // A starting access token was supplied. Spend it: if it is
             // stale the API answers with an expiry status and the wrapper
-            // buys another, which is the same path expiry takes anyway.
+            // refreshes it, which is the same path expiry takes anyway.
             return true;
         }
 
-        $this->buy();
+        $this->refreshNow();
 
         return true;
     }
 
-    // A token past the life its purchase stated is replaced before it is
-    // sent. A failed purchase leaves it held for the API to judge, as a
-    // failed purchase on a refusal does.
+    // A token past the life its refresh stated is replaced before it is
+    // sent. A failed refresh leaves it held for the API to judge, as a
+    // failed refresh on a refusal does.
     private function renew(): void
     {
         if (null === $this->renewat || microtime(true) < $this->renewat) {
             return;
         }
         try {
-            $this->buy();
+            $this->refreshNow();
         } catch (\Throwable $e) {
         }
     }
 
-    // Buy a token and try the request again when the API says the current
+    // Refresh the token and try the request again when the API says the current
     // one is spent.
     //
     // The retry places the credential again, because the synchronous
@@ -616,8 +616,8 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 return [$res, $err];
             }
 
-            // Another request may have bought a token while this one was in
-            // flight. Spend what is current before buying: a second
+            // Another request may have refreshed a token while this one was in
+            // flight. Use what is current before refreshing: a second
             // exchange for a token that is already fresh is wasted, and on
             // a provider that invalidates the previous credential on
             // issuance it breaks the first request's own retry.
@@ -627,9 +627,9 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 $token = $current;
             } else {
                 try {
-                    $token = $this->buy();
+                    $token = $this->refreshNow();
                 } catch (\Throwable $e) {
-                    // The purchase failed: answer with the API's own
+                    // The refresh failed: answer with the API's own
                     // refusal rather than this one. The caller asked for
                     // data, and the 401 is the more useful of the two - the
                     // exchange error is a symptom.
@@ -656,10 +656,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return in_array((int)$status, $this->exchange['statuses'], true);
     }
 
-    // Buy an access token by the exchange's grant.
-    private function buy(): string
+    // Refresh an access token by the exchange's grant.
+    private function refreshNow(): string
     {
-        // TEST MODE BUYS NOTHING.
+        // TEST MODE REFRESHES NOTHING.
         //
         // The test feature replaces the transport so that no request leaves
         // the process; an exchange here would be the one HTTP call it could
@@ -673,13 +673,13 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return $token;
         }
 
-        $token = $this->buy_once();
+        $token = $this->refresh_once();
         $this->_register($token);
         $this->setcred($token);
         return $token;
     }
 
-    private function buy_once(): string
+    private function refresh_once(): string
     {
         $x = $this->exchange;
         $client = self::GRANT_CLIENT === $x['grant'];
@@ -826,7 +826,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     }
 
     // Renewed a minute early, as sekreto renews its own tokens, and never
-    // within a second of the purchase. No expires_in sets no expiry.
+    // within a second of the refresh. No expires_in sets no expiry.
     private static function expiry(mixed $expires): ?float
     {
         if (!is_numeric($expires) || 0 >= (float)$expires) {
@@ -851,7 +851,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $this->cred = is_string($value) ? $value : '';
     }
 
-    // The records of the scheme this feature buys a token for; none otherwise.
+    // The records of the scheme this feature refreshes a token for; none otherwise.
     private function slot(): array
     {
         $slot = $this->name === ($this->target['feature'] ?? null) ? ($this->target['slot'] ?? null) : null;
@@ -866,7 +866,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     }
 
     // What a scheme's credential is formed from: the token for the scheme that
-    // buys one, else the first that sends a credential, and each other scheme's
+    // refreshes its token, else the first that sends a credential, and each other scheme's
     // own record.
     private function value(array $scheme): ?string
     {

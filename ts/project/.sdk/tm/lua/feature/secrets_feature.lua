@@ -42,11 +42,11 @@
 -- does, from the same options.auth.prefix.
 --
 -- EXCHANGE: some APIs will not take a long-lived credential at all. What
--- the chain resolves is then a REFRESH token, which buys a short-lived
+-- the chain resolves is then a REFRESH token, which refreshes a short-lived
 -- ACCESS token from a token endpoint (`exchange.path`, relative to
 -- options.base); the access token is what every request carries, and when
 -- a response status in `exchange.statuses` (401) says it is spent the
--- wrapper buys another and retries the same request once. Test mode buys
+-- wrapper refreshes it and retries the same request once. Test mode refreshes
 -- nothing and answers with a deterministic fake token.
 --
 -- PLUGIN KINDS. The four built-in kinds (env, memory, dotenv, file) come
@@ -108,7 +108,7 @@ end
 
 
 -- Renewed a minute early, as sekreto renews its own tokens, and never within
--- a second of the purchase. A response without expires_in sets no expiry.
+-- a second of the refresh. A response without expires_in sets no expiry.
 local function expiry(expires)
   local seconds = tonumber(expires)
   if seconds == nil or seconds <= 0 then
@@ -256,7 +256,7 @@ function SecretsFeature.new()
 
   -- Exchange state: nil config when off; the refresh credential, or the
   -- client's own id and secret, the chain resolved; and when the token
-  -- bought is to be renewed.
+  -- refreshed is to be renewed.
   self._exchange = nil
   self._refresh = nil
   self._clientid = nil
@@ -277,7 +277,7 @@ function SecretsFeature.new()
 end
 
 
--- Every value this feature resolves or buys is a secret the SDK handles,
+-- Every value this feature resolves or refreshes is a secret the SDK handles,
 -- and none arrives under an option key the intake registration saw.
 function SecretsFeature:_register(value)
   local ctx = self._rootctx
@@ -297,8 +297,8 @@ function SecretsFeature:init(ctx, options)
 
   -- What prepare_auth places: the config declares auth only where it places
   -- a credential, and the client's set gives each scheme's kind and
-  -- placement, with auth on or off. A bought token goes to the scheme that
-  -- buys one, else to the set's first that sends a credential.
+  -- placement, with auth on or off. A refreshed token goes to the scheme that
+  -- refreshes its token, else to the set's first that sends a credential.
   local set = optionmod.declared_set(ctx)
   local schemes = {}
   for _, s in ipairs(type(set) == "table" and type(set.scheme) == "table" and set.scheme or {}) do
@@ -362,8 +362,8 @@ function SecretsFeature:init(ctx, options)
   self._cache = (self.options["cache"] ~= false)
 
   -- Exchange config, normalised once. Nil when off, so every later
-  -- decision is a nil check. A set with no scheme to place a bought
-  -- token buys none.
+  -- decision is a nil check. A set with no scheme to place a refreshed
+  -- token refreshes none.
   local xopts = helpers.to_map(self.options["exchange"])
   if target ~= nil and xopts ~= nil and xopts["active"] == true then
     local statuses = {}
@@ -429,8 +429,8 @@ function SecretsFeature:init(ctx, options)
     return id ~= nil and option(ctx, OPTION[id]) or nil
   end
 
-  -- A scheme that buys its token is asked for that token alone, and with
-  -- the exchange on, the chain holds what buys it instead.
+  -- A scheme that refreshes its token is asked for that token alone, and with
+  -- the exchange on, the chain holds what refreshes it instead.
   for _, s in ipairs(schemes) do
     if self._exchange == nil or s ~= target then
       local own = optionmod.slot_id(s)
@@ -466,7 +466,7 @@ function SecretsFeature:init(ctx, options)
     end
   end
 
-  -- The exchange reads the records of the scheme it buys for, where the
+  -- The exchange reads the records of the scheme it refreshes for, where the
   -- set has one, else the feature's own options.
   local slot = {}
   if type(target) == "table" and target.feature == self.name and type(target.slot) == "table" then
@@ -685,7 +685,7 @@ function SecretsFeature:_resolve_once()
   end
 
   -- Exchanging: what the chain resolved is the REFRESH token, kept for
-  -- every later purchase. A miss is not fatal here - an explicit credential
+  -- every later refresh. A miss is not fatal here - an explicit credential
   -- option may already hold a usable access token, and the API is what gets to
   -- say whether it does.
   self._refresh = found
@@ -706,12 +706,12 @@ function SecretsFeature:_hold()
   end
   if type(given) == "string" and given ~= "" then
     -- A starting access token was supplied. Spend it: if it is stale the
-    -- API answers with an expiry status and the transport wrapper buys
-    -- another, which is the same path expiry takes anyway.
+    -- API answers with an expiry status and the transport wrapper refreshes
+    -- it, which is the same path expiry takes anyway.
     return nil
   end
 
-  local _, err = self:_buy()
+  local _, err = self:_refresh_now()
   return err
 end
 
@@ -724,7 +724,7 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   end
 
   -- A call that passes the client's one credential itself needs nothing
-  -- resolved or bought for it.
+  -- resolved or refreshed for it.
   local own = helpers.own_names(ctx)
   local owned = self._target ~= nil and self:_owns(own, self._target)
   if self._initerr == nil and self._lone and owned then
@@ -811,17 +811,17 @@ function SecretsFeature:_place(own, url, fetchdef)
 end
 
 
--- Replaces a token past the life its purchase stated. A failed purchase
--- leaves the token held for the API to judge, as a failed purchase on a
+-- Replaces a token past the life its refresh stated. A failed refresh
+-- leaves the token held for the API to judge, as a failed refresh on a
 -- refusal does.
 function SecretsFeature:_renew()
   if self._renewat ~= nil and os.time() >= self._renewat then
-    self:_buy()
+    self:_refresh_now()
   end
 end
 
 
--- Buy a token and try the request again when the API says the current one
+-- Refresh the token and try the request again when the API says the current one
 -- is spent. The retry places the credential again, because prepare_auth
 -- placed it before this request left and it carries the token that just
 -- failed.
@@ -846,9 +846,9 @@ function SecretsFeature:_with_refresh(ctx, fullurl, fetchdef, inner)
       return res, err
     end
 
-    -- Another request may have bought a token while this one was in
-    -- flight (a coroutine-driven caller): spend what is current before
-    -- buying, because a second exchange for a token that is already fresh
+    -- Another request may have refreshed a token while this one was in
+    -- flight (a coroutine-driven caller): use what is current before
+    -- refreshing, because a second exchange for a token that is already fresh
     -- is wasted, and on a provider that invalidates the previous
     -- credential on issuance it breaks the first request's own retry.
     local current = self._cred
@@ -857,14 +857,14 @@ function SecretsFeature:_with_refresh(ctx, fullurl, fetchdef, inner)
     if type(current) == "string" and current ~= "" and current ~= used then
       token = current
     else
-      local bought, berr = self:_buy()
+      local refreshed, berr = self:_refresh_now()
       if berr ~= nil then
-        -- The purchase failed: answer with the API's own refusal rather
+        -- The refresh failed: answer with the API's own refusal rather
         -- than this one. The caller asked for data, and the refusal is
         -- the more useful of the two - the exchange error is a symptom.
         return res, nil
       end
-      token = bought
+      token = refreshed
     end
 
     transfer.cancel_body(res)
@@ -953,9 +953,9 @@ function SecretsFeature:_pair(token, scheme)
 end
 
 
--- Buy an access token with the refresh token.
-function SecretsFeature:_buy()
-  -- TEST MODE BUYS NOTHING. The test feature replaces the transport so no
+-- Refresh an access token with the refresh token.
+function SecretsFeature:_refresh_now()
+  -- TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
   -- request leaves the process; an exchange here would be the one HTTP
   -- call it could not stop, and it would need a live token endpoint for a
   -- suite whose whole point is not needing one. A deterministic,
@@ -967,7 +967,7 @@ function SecretsFeature:_buy()
     return token, nil
   end
 
-  local token, err = self:_buy_once()
+  local token, err = self:_refresh_once()
   if err ~= nil then
     return nil, err
   end
@@ -977,7 +977,7 @@ function SecretsFeature:_buy()
 end
 
 
-function SecretsFeature:_buy_once()
+function SecretsFeature:_refresh_once()
   local x = self._exchange
   local client = x.grant == GRANT_CLIENT
 

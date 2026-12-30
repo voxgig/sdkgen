@@ -1282,7 +1282,7 @@ SKIP: {
 
 
 # A set whose scheme needs a feature that is off, the signer or the secrets
-# feature that buys a token the caller does not hold, constructs where the
+# feature that refreshes a token the caller does not hold, constructs where the
 # project does not require its credential, and a 401 to it names the feature.
 # What the caller sets under the scheme's name goes out in its place.
 SKIP: {

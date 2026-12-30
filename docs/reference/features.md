@@ -2008,12 +2008,12 @@ are asked in order for the option's id, which an `env` store reads as
 credential out of code becomes a configuration change.
 
 **Exchange.** Some APIs will not take a long-lived credential at all: what
-the chain resolves is a REFRESH token, which buys a short-lived ACCESS token
-from a token endpoint, and the access token expires. With
+the chain resolves is a REFRESH token, which the SDK exchanges at a token
+endpoint for a short-lived ACCESS token, and the access token expires. With
 `exchange.active`, the resolved secret is POSTed to the token endpoint, the
 feature holds the access token that comes back and every request carries it,
-and a response in `exchange.statuses` buys another and retries the request
-once.
+and a response in `exchange.statuses` refreshes the access token and retries
+the request once.
 
 The token endpoint is `exchange.path`, relative to `base`, so a templated
 server URL's account or tenant segment is already in it. A token server on
@@ -2024,10 +2024,10 @@ error that names `feature.secrets` and quotes the `url`, so no token
 request goes to a relative address.
 
 When the token response states `expires_in`, the feature renews the token
-a minute before it expires, and no sooner than a second after the purchase:
-the first request at or past that point buys the next token before it is
+a minute before it expires, and no sooner than a second after the refresh:
+the first request at or past that point refreshes the token before it is
 sent, so the API is not asked to refuse one first. A response in
-`exchange.statuses` still buys another, and a renewal that fails leaves the
+`exchange.statuses` still refreshes it, and a renewal that fails leaves the
 token in place for the API to judge. Without `expires_in` a token is
 replaced only on a refusal. Both grants renew this way.
 
@@ -2052,22 +2052,22 @@ with reports no response headers, so the option takes effect there only
 with a `system.fetch` of the caller's own, and without one the exchange
 refuses as it does by default.
 
-The purchase goes through the SDK's own transport, beneath every feature
-that wraps it, so it is held to what that transport refuses. A GET-only live
-run (`VOXGIG_GETONLY_GUARD=TRUE`) refuses it with `fetch_getonly_block` before
-anything is sent, redirect hops included, and a client with the `test`
-feature active refuses it with `fetch_test_block`, so an offline suite never
-buys a real token; either refusal is the operation's error. A `system.fetch`
-you supply carries the purchase unguarded, as it carries every other request.
-`cpp`, `zig` and `ocaml` are the deliberate exception: their core ships no
-HTTP client, so the purchase goes out through the vendored sekreto client,
-which only the GET-only guard is applied before. The purchase has its own
-30-second limit; the timeout feature's wrappers do not see it. In `cpp`, `zig`
-and `ocaml` the vendored client's own 10-second limit applies instead. A vault
-provider's own requests meet the same guard: the feature hands it to sekreto,
-which asks it before each request a provider sends, so a GET-only run refuses
-a provider's login or other POST with `fetch_getonly_block` before anything is
-sent, and that refusal is the operation's error as well.
+The refresh goes through the SDK's own transport, beneath every feature that
+wraps it, so it is held to what that transport refuses. A GET-only live run
+(`VOXGIG_GETONLY_GUARD=TRUE`) refuses it with `fetch_getonly_block` before
+anything is sent, redirect hops included, and a client with the `test` feature
+active refuses it with `fetch_test_block`, so an offline suite never refreshes
+a real token; either refusal is the operation's error. A `system.fetch` you
+supply carries the refresh unguarded, as it carries every other request. `cpp`,
+`zig` and `ocaml` are the deliberate exception: their core ships no HTTP
+client, so the refresh goes out through the vendored sekreto client, which only
+the GET-only guard is applied before. The refresh has its own 30-second limit;
+the timeout feature's wrappers do not see it. In `cpp`, `zig` and `ocaml` the
+vendored client's own 10-second limit applies instead. A vault provider's own
+requests meet the same guard: the feature hands it to sekreto, which asks it
+before each request a provider sends, so a GET-only run refuses a provider's
+login or other POST with `fetch_getonly_block` before anything is sent, and
+that refusal is the operation's error as well.
 
 Set `name` to the refresh secret when exchanging — `name` is what the chain
 is asked for.
@@ -2084,16 +2084,16 @@ exchange makes the client-credentials grant that RFC 6749 defines in section
 `client.secret`, which an `env` store reads as `CLIENT_ID` and
 `CLIENT_SECRET` under its prefix, and the `client.id` and `client.secret`
 options given in code are seated first, as the `refresh` option is. The
-purchase sends the pair as HTTP Basic client authentication: each half
+refresh sends the pair as HTTP Basic client authentication: each half
 form-encoded, the two joined by a colon, and the result base64-encoded, as
 section 2.3.1 says. Its body is form-encoded: `grant_type=client_credentials`,
 and `scope` when the `client.scope` option is set or the generated config
 gives one.
 The access token comes back in `exchange.response`, as for the refresh
 grant, and `name` is not asked for. Where the client's set holds a scheme
-that buys its token, the scheme's own options are the ones read: the id,
+that refreshes its token, the scheme's own options are the ones read: the id,
 secret and scope its records name, and its `token` option as the starting
-access token, spent before anything is bought. The exchange the definition
+access token, used before anything is refreshed. The exchange the definition
 declares for that scheme is the default beneath the caller's own
 `exchange` options. The renewal on `expires_in`, the
 redirect rule, the GET-only guard, the `test` feature's block and test mode
@@ -2116,17 +2116,17 @@ then supplies the client id and secret alone, as the `client.id` and
 `client.secret` options. An `exchange` passed in code is merged with the
 configured one key by key, so a caller names only the fields it changes.
 
-**Auth off.** The feature places a credential only where `prepareAuth`
-places one: the generated config declares auth, and the caller has not set
-`auth.active` to `false`. The config declares none for an API whose spec declares
-no authentication, unless the project switches auth on. Where auth is off,
-the feature asks the chain for nothing, buys no access token, and retries no
-refusal; `sdk.secrets()` still answers arbitrary lookups. The secret keeps its
-name: with `name` empty it is the id of the option the declared scheme reads,
-with auth on or off, so a `refresh` given in code is seated in the chain under
-it as usual. Where the config declares no auth, it declares no scheme either,
-and an empty `name` names no secret: construction goes ahead, and a `refresh`
-given in code stays out of the chain unless `name` is set.
+**Auth off.** The feature places a credential only where `prepareAuth` places
+one: the generated config declares auth, and the caller has not set
+`auth.active` to `false`. The config declares none for an API whose spec
+declares no authentication, unless the project switches auth on. Where auth is
+off, the feature asks the chain for nothing, refreshes no access token, and
+retries no refusal; `sdk.secrets()` still answers arbitrary lookups. The secret
+keeps its name: with `name` empty it is the id of the option the declared
+scheme reads, with auth on or off, so a `refresh` given in code is seated in
+the chain under it as usual. Where the config declares no auth, it declares no
+scheme either, and an empty `name` names no secret: construction goes ahead,
+and a `refresh` given in code stays out of the chain unless `name` is set.
 
 **The message of a refusal.** Where the feature is active, a `401` or `403`
 reads as the server sent it, with no ending added to the message. The
@@ -2135,26 +2135,26 @@ targets, so the auth step, which decides the ending, leaves no mark of whether
 one went out.
 
 **HTTP Basic.** The value the chain resolves, or the access token the
-exchange buys, is the user half of the pair, as the `username` option is.
+exchange refreshes, is the user half of the pair, as the `username` option is.
 The feature writes the header `prepareAuth` writes for it: `Basic` and the
 base64 of the value joined to the `password` option by a colon, so the
-password survives a token bought on a refusal.
+password survives a token refreshed on a refusal.
 
 **Where the credential goes.** The value the chain resolves, and a token the
-exchange buys on a refusal, go where `prepareAuth` places a credential for
+exchange refreshes on a refusal, go where `prepareAuth` places a credential for
 the scheme the API declares: the header the scheme names, a parameter of the
-query, or a pair in the `cookie` header beside the request's other cookies.
-The request sent again after a refusal carries the new token there, and no
-longer the one refused. A set whose every scheme signs has no place for a
-token, so with the exchange on, its client buys none, and the `hmac` feature
-signs each request.
+query, or a pair in the `cookie` header beside the request's other cookies. The
+request sent again after a refusal carries the new token there, and no longer
+the one refused. A set whose every scheme signs has no place for a token, so
+with the exchange on, its client refreshes none, and the `hmac` feature signs
+each request.
 
 **A credential the caller sets.** A call can pass the scheme's credential
 itself, in the header, the cookie or the query parameter that the scheme
 names: as a header or cookie argument its operation declares, in the `headers`
 of its control argument or of `direct()`, or in the `query` or the path of
 `direct()`. It goes out as passed. The feature neither replaces it nor removes
-it, and buys no token when the API refuses it. Where that scheme is the
+it, and refreshes no token when the API refuses it. Where that scheme is the
 client's whole set, the feature asks the chain for nothing on such a call. A
 value of that name in the client's `headers` or `params` option, or in a query
 argument that the operation declares, goes out while the feature holds no
@@ -2170,8 +2170,8 @@ and runs no transport, so the request it returns carries what the feature
 places only where the auth step already has it. In `ts`, `js` and `py` it
 asks the chain first, as a call does, so the request carries the credential
 the chain resolves, or the token the feature holds; where the exchange is
-on, that can buy a token. In `rb` and `php` the auth step reads what the
-feature holds, so the request carries a value resolved, or a token bought,
+on, that can refresh a token. In `rb` and `php` the auth step reads what the
+feature holds, so the request carries a value resolved, or a token refreshed,
 for an earlier call, and the credential option before any call. In the
 other fifteen targets it carries the credential option alone. Where the
 caller sets that option, every target shows it, since a value given in code
@@ -2267,7 +2267,7 @@ rather than hidden.
 | `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. |
 | `exchange.response` | `'access_token'` | JSON field the access token comes back in. |
 | `exchange.statuses` | `[401]` | Statuses meaning "your access token is spent". |
-| `exchange.retries` | `1` | Purchases-and-retries per request. One: a second refusal on a token bought moments ago is a real failure. |
+| `exchange.retries` | `1` | Refreshes and retries per request. One: a second refusal on a token refreshed moments ago is a real failure. |
 | `exchange.redirect` | `'refuse'` | What the exchange does with a redirect. `'refuse'`: a redirect is a failed exchange. `'same-origin'`: a `307` or `308` is followed while it stays on the exchange's own origin. |
 
 Four client options serve the exchange. A caller sets them at the top level
@@ -2310,8 +2310,8 @@ const client = new MyapiSDK({
 **Notes.** A provider ERROR (an unreachable vault, bad credentials) fails the
 operation rather than falling through to an unauthenticated request —
 sekreto's miss-vs-error rule. Concurrent operations share the single
-in-flight lookup and the single in-flight token purchase, so four calls at
-once do not open four token requests. In TEST MODE nothing is bought: the
+in-flight lookup and the single in-flight token refresh, so four calls at
+once do not open four token requests. In TEST MODE nothing is refreshed: the
 credential becomes the deterministic `test-<response-field>`, the same answer
 `makeOptions` gives a required server variable, so offline suites need no
 token endpoint. `sdk.secrets()` returns the live `Sekreto` for arbitrary

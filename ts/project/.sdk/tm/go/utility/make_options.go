@@ -695,7 +695,7 @@ func authSet(ctx *core.Context, cleanctx *core.Context, config map[string]any, g
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 func schemeMet(scheme map[string]any, value func(id string) bool) bool {
 	slot := core.ToMapAny(scheme["slot"])
 	id := func(key string) string {
