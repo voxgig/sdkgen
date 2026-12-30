@@ -691,7 +691,7 @@ tm/elixir/lib/utility/struct/voxgig_struct.ex 47ac9ffd6939
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
-tm/elixir/test/codec_test.exs a1f97644d1f4
+tm/elixir/test/codec_test.exs 19622b1ce970
 tm/elixir/test/concurrency_test.exs c0862b0ae5fb
 tm/elixir/test/construction_test.exs 6a2f93eef8f5
 tm/elixir/test/feature_test.exs de1a5864dca0
@@ -1906,7 +1906,7 @@ tm/py/test/feature_harness.py 983af696aee7
 tm/py/test/omni.py 0d5abfefe941
 tm/py/test/runner.py 34b8300a7c7f
 tm/py/test/sdk-test-control.json ea9bf9046c8a
-tm/py/test/test_codec.py 8d65b04d9e46
+tm/py/test/test_codec.py 1dbb3d7a98c1
 tm/py/test/test_concurrency.py 0472a288d5e2
 tm/py/test/test_construction.py 4e2a6f76c5e9
 tm/py/test/test_feature.py 7966de809479

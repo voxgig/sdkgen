@@ -637,7 +637,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture(scope="module")
+# For every test: the tally is printed where the suite drives no case too.
+@pytest.fixture(scope="module", autouse=True)
 def base():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

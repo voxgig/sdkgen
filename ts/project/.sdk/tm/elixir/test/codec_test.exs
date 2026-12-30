@@ -227,15 +227,17 @@ defmodule ProjectName.CodecTest do
     %{net: net, base: "http://127.0.0.1:#{port}"}
   end
 
-  if Enum.any?(@coded) and not Enum.any?(@coded, &elem(&1, 1)) do
-    @tag skip:
-           "the suite sends what a write sends and reads what a load reads, so it drives none of " <>
-             Enum.map_join(@coded, ", ", &elem(&1, 0))
-  end
-
+  # ExUnit has no runtime skip, and a module whose tests all skip prints no tally.
   test "this SDK has a point to drive" do
     refute Enum.empty?(@coded), "no form, multipart or raw point was found"
     assert Enum.empty?(@missed), "no case drives " <> Enum.join(@missed, ", ")
+
+    unless Enum.any?(@coded, &elem(&1, 1)) do
+      IO.puts(
+        "codec: skipped, the suite sends what a write sends and reads what a load reads, " <>
+          "so it drives none of " <> Enum.map_join(@coded, ", ", &elem(&1, 0))
+      )
+    end
   end
 
   for {label, kind, ename, opname, action} <- @cases do
