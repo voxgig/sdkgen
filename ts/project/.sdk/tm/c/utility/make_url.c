@@ -66,15 +66,6 @@ static char* url_esc_items(voxgig_value* val, const char* delimiter) {
   return out;
 }
 
-// Whether a value is a list that holds no list or map.
-static bool is_flat(voxgig_value* val) {
-  bool flat = voxgig_is_list(val);
-  for (size_t i = 0; flat && i < voxgig_as_list(val)->len; i++) {
-    flat = !voxgig_isnode(voxgig_as_list(val)->items[i]);
-  }
-  return flat;
-}
-
 static const char* url_query_delimiter(const char* style) {
   if (0 == strcmp(style, "spaceDelimited")) return "%20";
   if (0 == strcmp(style, "pipeDelimited")) return "%7C";
@@ -109,9 +100,20 @@ static char* url_append_pair(char* url, const char** qsep, char* name, char* val
   return url;
 }
 
+// Appends the pairs that brackets send for a value.
+static char* url_append_deep(char* url, const char** qsep, const char* name, voxgig_value* val) {
+  voxgig_list* pairs = voxgig_as_list(deep_pairs(name, val));
+  for (size_t i = 0; i < pairs->len; i++) {
+    voxgig_list* pair = voxgig_as_list(pairs->items[i]);
+    url = url_append_pair(url, qsep, url_esc_text(voxgig_as_string(pair->items[0])),
+                          url_esc_value(pair->items[1]));
+  }
+  return url;
+}
+
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing. A list in a
-// deepObject's map goes out as its items, unless one of them is a list or a map.
+// default is form and exploded. An empty list or map sends nothing. A list of
+// plain values under a name of a deepObject's map is one pair, with commas.
 static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
                               const char* key, voxgig_value* val) {
   bool is_list = voxgig_is_list(val);
@@ -122,6 +124,8 @@ static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
   const char* style = voxgig_is_string(style_v) ? voxgig_as_string(style_v) : "form";
   voxgig_value* explode_v = NULL == arg ? NULL : getp(arg, "explode");
   bool explode = voxgig_is_bool(explode_v) ? voxgig_as_bool(explode_v) : 0 == strcmp(style, "form");
+  bool deep = 0 == strcmp(style, "deepObject");
+  if (deep && is_list) return url_append_deep(url, qsep, key, val);
   voxgig_strvec keys;
   voxgig_strvec_init(&keys);
   if (is_map) keys = voxgig_keysof(val);
@@ -130,13 +134,14 @@ static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
   for (size_t i = 0; i < n; i++) {
     const char* k = is_map ? keys.data[i] : NULL;
     voxgig_value* v = is_map ? getp(val, k) : voxgig_as_list(val)->items[i];
-    if (is_map && 0 == strcmp(style, "deepObject")) {
-      char* text = is_flat(v) ? url_esc_items(v, "%2C") : url_esc_value(v);
-      if (NULL == text) continue;
+    if (deep) {
       size_t size = strlen(key) + strlen(k) + 3;
       char* name = (char*)malloc(size);
       snprintf(name, size, "%s[%s]", key, k);
-      url = url_append_pair(url, qsep, url_esc_text(name), text);
+      bool flat = is_flat(v);
+      char* text = flat ? url_esc_items(v, "%2C") : v_is_noval(v) ? strdup("") : NULL;
+      if (NULL != text) url = url_append_pair(url, qsep, url_esc_text(name), text);
+      else if (!flat) url = url_append_deep(url, qsep, name, v);
       free(name);
     }
     else if (explode) {

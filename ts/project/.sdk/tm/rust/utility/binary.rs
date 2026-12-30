@@ -786,7 +786,8 @@ pub fn body_items(body: &Value, data: &Value, lifted: &[(String, Lifted)]) -> Ve
             })
             .collect();
         if !sources.is_empty() {
-            let at = if deep && 1 < sources.len() { format!("{name}[]") } else { name.clone() };
+            let many = 1 < sources.len() || getp(&field, "list") == Value::Bool(true);
+            let at = if deep && many { format!("{name}[]") } else { name.clone() };
             items.extend(sources.into_iter().map(|s| named(&at, ItemValue::Source(s.clone()))));
             continue;
         }

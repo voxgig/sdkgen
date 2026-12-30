@@ -62,10 +62,10 @@ tm/c/core/point.c 77f7aaddcc50
 tm/c/core/response.c 4c8fd6b7c5fb
 tm/c/core/result.c a3bf3c9fab62
 tm/c/core/resume_token.c b32150e5c78d
-tm/c/core/scope.c da8b59146c87
+tm/c/core/scope.c 0e186a4600a4
 tm/c/core/scope.h 5b3e14fc4673
-tm/c/core/scope_names.h 839560427fb0
-tm/c/core/sdk.h 4920845cc6fe
+tm/c/core/scope_names.h 9815a2e1e89b
+tm/c/core/sdk.h e73e965d9b56
 tm/c/core/spec.c 1bef3a99f323
 tm/c/core/utility.c 4905bcbd596e
 tm/c/feature/base.c beece50c8593
@@ -74,7 +74,7 @@ tm/c/feature/test.c 2bd164565476
 tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
-tm/c/tests/codec_test.c 9f8f5f5fcd2a
+tm/c/tests/codec_test.c cc9073011f8a
 tm/c/tests/construction_test.c 32bad2db7719
 tm/c/tests/ctest.h 018ed0de0cb9
 tm/c/tests/feature_harness.h 0f61eb1f5965
@@ -82,7 +82,7 @@ tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
 tm/c/tests/omni_resolver.h 914c8eb0f8c4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
-tm/c/tests/pipeline_test.c d310ec2d6025
+tm/c/tests/pipeline_test.c 9cc95d78257d
 tm/c/tests/primary_corpus_test.c 4bd0bad4db1d
 tm/c/tests/primary_utility_test.c f9586053f784
 tm/c/tests/server_variable_test.c 1e502bb7c6de
@@ -95,7 +95,7 @@ tm/c/tests/vendor/omni/runner.c eba7d8f2c7fc
 tm/c/tests/vendor/omni/util.c 51667cb63999
 tm/c/tests/windows/regex.c a507790090ef
 tm/c/tests/windows/regex.h dcd45b244562
-tm/c/utility/binary.c 12a0ebacc640
+tm/c/utility/binary.c acf2951b58ef
 tm/c/utility/clean.c 15714b08a9a0
 tm/c/utility/codec/form.c e14795b2a61b
 tm/c/utility/codec/handle.c 60fc1531affb
@@ -118,7 +118,7 @@ tm/c/utility/make_request.c 2b26bf30f13e
 tm/c/utility/make_response.c b95f23c92469
 tm/c/utility/make_result.c 0e06f45aa576
 tm/c/utility/make_spec.c 446fe1ab2852
-tm/c/utility/make_url.c 70c2e34acace
+tm/c/utility/make_url.c 646e2e79d9bb
 tm/c/utility/media.c 50bf6b506fcd
 tm/c/utility/op_key.c 1489183e7f20
 tm/c/utility/option.c d300730e2b1f
@@ -358,7 +358,7 @@ tm/cpp/src/feature/README.md 3f39917d4bcf
 tm/cpp/src/feature/base/.gitkeep e3b0c44298fc
 tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
 tm/cpp/test/auth_credential.hpp 1e29073dc792
-tm/cpp/test/codec_test.cpp 91fea4d05b4f
+tm/cpp/test/codec_test.cpp c766db9e3d46
 tm/cpp/test/concurrency_test.cpp 19fb4883b9f1
 tm/cpp/test/construction_test.cpp cf67507c73ef
 tm/cpp/test/custom_utility_test.cpp de15d95f471c
@@ -369,7 +369,7 @@ tm/cpp/test/harness.hpp 70a1df0f2a8f
 tm/cpp/test/netsim_test.cpp 98dce09eb736
 tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
-tm/cpp/test/pipeline_test.cpp f9eb78ea4a0d
+tm/cpp/test/pipeline_test.cpp 9712ec9ffb0b
 tm/cpp/test/primary_utility_test.cpp 9c7bf3249840
 tm/cpp/test/runner_support.hpp 1e6720a8a6cb
 tm/cpp/test/sdk-test-control.json acadc87764f6
@@ -380,8 +380,8 @@ tm/cpp/test/testlib.hpp f215374bfa73
 tm/cpp/test/vendor/omni/json.hpp 73c93dec563e
 tm/cpp/test/vendor/omni/omni.hpp 032be93e3cc3
 tm/cpp/test/vendor/omni/util.hpp e92c4f4c4f16
-tm/cpp/utility/binary.cpp 4e9889cb7a8a
-tm/cpp/utility/binary.hpp 61c3bfb7b2c1
+tm/cpp/utility/binary.cpp 53bb2579a2a8
+tm/cpp/utility/binary.hpp 1148d75fbffc
 tm/cpp/utility/clean.cpp 14ff438e8399
 tm/cpp/utility/clean.hpp 09133a07550d
 tm/cpp/utility/codec/form.hpp dd83053c7e86
@@ -418,7 +418,7 @@ tm/cpp/utility/make_result.cpp c2cd6215536d
 tm/cpp/utility/make_result.hpp 899697e6c23c
 tm/cpp/utility/make_spec.cpp 8888d238b84a
 tm/cpp/utility/make_spec.hpp 73610106c7b8
-tm/cpp/utility/make_url.cpp aca9ed1803eb
+tm/cpp/utility/make_url.cpp 4093cb07b451
 tm/cpp/utility/make_url.hpp 94f215b4c485
 tm/cpp/utility/media.cpp dd43626b78a1
 tm/cpp/utility/media.hpp 9c3d22b20fd1
@@ -2161,7 +2161,7 @@ tm/rust/tests/vendor/omni/mod.rs 32459357cf8f
 tm/rust/tests/vendor/omni/regex.rs cc871f420873
 tm/rust/tests/vendor/omni/runner.rs 0a2af1b6811c
 tm/rust/tests/vendor/omni/util.rs d628aa640c8b
-tm/rust/utility/binary.rs 5369265f3d1c
+tm/rust/utility/binary.rs 618386c2d133
 tm/rust/utility/clean.rs 01b46408138e
 tm/rust/utility/codec/form.rs a3a61defd98f
 tm/rust/utility/codec/handle.rs 1101f4f47837

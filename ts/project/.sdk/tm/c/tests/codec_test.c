@@ -523,6 +523,14 @@ static void encoded_case(const char* ename, const char* op, voxgig_value* point,
       part_add(&expect, name, contents[nsrc].data, contents[nsrc].len, form ? NULL : filename,
         type);
       nsrc++;
+    } else if (v_str_eq(getp(field, "style"), "deepObject")) {
+      voxgig_value* items = clist(1, cmap(1, "e", clist(1, v_str("f"))));
+      setp(data, name, list ? clist(2, v_str("a"), v_str("b c")) : cmap(2, "a", v_str("b c"), "d", items));
+      char at[2][160];
+      snprintf(at[0], sizeof(at[0]), "%s%s", name, list ? "[]" : "[a]");
+      snprintf(at[1], sizeof(at[1]), "%s%s", name, list ? "[]" : "[d][0][e][]");
+      part_add(&expect, at[0], list ? "a" : "b c", list ? 1 : 3, NULL, NULL);
+      part_add(&expect, at[1], list ? "b c" : "f", list ? 3 : 1, NULL, NULL);
     } else if (list) {
       setp(data, name, clist(2, v_str("a"), v_str("b c")));
       part_add(&expect, name, "a", 1, NULL, NULL);

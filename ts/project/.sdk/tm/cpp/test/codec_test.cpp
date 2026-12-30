@@ -319,6 +319,14 @@ void encodedCase(const std::string& ename, const std::string& op, const Value& p
           p.type = *type;
         }
         expect.push_back(p);
+      } else if ("deepObject" == as_str(getp(field, "style"))) {
+        const Value list = vlist({ Value("a"), Value("b c") });
+        const Value map = vmap({ { "a", Value("b c") },
+          { "d", vlist({ vmap({ { "e", vlist({ Value("f") }) } }) }) } });
+        const bool listed = is_true(getp(field, "list"));
+        map_put(data, name, listed ? list : map);
+        expect.push_back(listed ? textPart(name + "[]", "a") : textPart(name + "[a]", "b c"));
+        expect.push_back(listed ? textPart(name + "[]", "b c") : textPart(name + "[d][0][e][]", "f"));
       } else if (is_true(getp(field, "list"))) {
         map_put(data, name, vlist({ Value("a"), Value("b c") }));
         expect.push_back(textPart(name, "a"));
