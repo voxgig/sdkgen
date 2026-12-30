@@ -2349,7 +2349,7 @@ tm/scala/sdktest/SdkTestMain.scala 1e0eee4eba7f
 tm/scala/sdktest/SdkTestSupport.scala 65cee46afeb4
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
-tm/scala/sdktest/feature/binary/BinaryTest.scala 0451134157ec
+tm/scala/sdktest/feature/binary/BinaryTest.scala aca92829581e
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala b67297cc4592
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 25bc6b8e235e
 tm/scala/sdktest/sdk-test-control.json acadc87764f6

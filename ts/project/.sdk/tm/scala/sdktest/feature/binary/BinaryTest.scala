@@ -1853,7 +1853,7 @@ object SdkBinaryTestMain {
     }
 
     m.foreach { m =>
-      if (has("fs") || has("stream")) add("H21: a multipart create answered 302 is refused; a 303 is followed") { s =>
+      add("H21: a multipart create answered 302 is refused; a 303 is followed") { s =>
         val field = listOf(prop(m.point, "body").asInstanceOf[JMap[String, Object]].get("fields"))
           .find(f => java.lang.Boolean.TRUE == prop(f, "binary")).map(f => String.valueOf(prop(f, "name"))).getOrElse("")
         def send(): Any = {
