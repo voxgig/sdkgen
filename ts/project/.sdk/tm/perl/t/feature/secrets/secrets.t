@@ -286,7 +286,7 @@ sub live_sdk {
   my ($stub, $opts) = @_;
   my %o = %{ $opts || {} };
   $o{base} = $RAWBASE unless exists $o{base};
-  $o{allow} = { 'op' => [qw(direct graphql list load create update remove)] }
+  $o{allow} = { 'op' => [qw(direct graphql list load create update patch remove)] }
     unless exists $o{allow};
   $o{system} = { 'fetch' => $stub->{fetch} };
   return ProjectNameTestRunner::extended_client(keyed(\%o));
@@ -1495,7 +1495,7 @@ sub redirect_exchange {
   my $sdk = ProjectNameSDK->new(keyed({
     'base' => $base,
     'refresh' => 'REFRESH01',
-    'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
+    'allow' => { 'op' => [qw(direct graphql list load create update patch remove)] },
     'feature' => { 'secrets' => {
       'active' => 1,
       'name' => 'refresh_token',
@@ -1723,7 +1723,7 @@ SKIP: {
     local $ENV{'VOXGIG_GETONLY_GUARD'} = 'TRUE';
     my $guarded = ProjectNameSDK->new(keyed({
       'base' => 'http://127.0.0.1:9/api',
-      'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
+      'allow' => { 'op' => [qw(direct graphql list load create update patch remove)] },
       'feature' => { 'secrets' => {
         'active' => 1,
         'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
@@ -2025,7 +2025,7 @@ sub set_sdk {
   my ($stub, $set, $sopts, $extra) = @_;
   my %o = %{ $extra || {} };
   $o{base} = $RAWBASE unless exists $o{base};
-  $o{allow} = { 'op' => [qw(direct graphql list load create update remove)] };
+  $o{allow} = { 'op' => [qw(direct graphql list load create update patch remove)] };
   $o{system} = { 'fetch' => $stub->{fetch} };
   $o{auth} = { 'scheme' => $set->{name} };
   $o{feature} = { 'secrets' => { 'active' => 1, %$sopts } };

@@ -40,7 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-import java.lang.reflect.Method;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -66,7 +65,6 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
-import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.SecretsFeature;
@@ -361,16 +359,21 @@ public class SecretsFeatureTest {
     return out;
   }
 
+  // `allow.op` is named explicitly: a project that narrows the default set
+  // would otherwise turn the raw cases into a false RED (the control leg
+  // refused before it reached the transport), and the rule under test lives
+  // at the transport, downstream of the allow gate either way.
+  static Map<String, Object> allow() {
+    return map("op",
+        List.of("direct", "graphql", "load", "list", "create", "update", "patch", "remove"));
+  }
+
   // A LIVE client wired to the recording transport, with raw access
-  // allowed. `allow.op` is named explicitly: a project that narrows the
-  // default set would otherwise turn the raw cases into a false RED (the
-  // control leg refused before it reached the transport), and the rule
-  // under test lives at the transport, downstream of the allow gate either
-  // way.
+  // allowed.
   static ProjectNameSDK liveClient(Wire wire, Map<String, Object> extra) {
     Map<String, Object> opts = map(
         "base", BASE,
-        "allow", map("op", List.of("direct", "graphql", "load", "list")),
+        "allow", allow(),
         "system", map("fetch", wire));
     if (extra != null) {
       opts.putAll(extra);
@@ -436,46 +439,23 @@ public class SecretsFeatureTest {
   // driveEntityOpUntil performs real entity operations - the path that
   // runs the whole pipeline - until `stop` reports the observable state a
   // test is waiting for. Each op's own outcome is irrelevant (no seeded
-  // data, a scripted response); an op the API does not define fails BEFORE
-  // the transport, which is why several may need driving. Entity
-  // accessors are found by SHAPE rather than by name, because this file is
-  // a TEMPLATE and no project's entity names are known here.
+  // data, a scripted response); an op may fail BEFORE the transport, which is
+  // why several may need driving. The calls are read off the SDK's config,
+  // because this file is a TEMPLATE and no project's entity names are known
+  // here.
   static void driveEntityOpUntil(ProjectNameSDK client, String what, BooleanSupplier stop) {
-    for (Method m : client.getClass().getMethods()) {
-      if (!SdkEntity.class.isAssignableFrom(m.getReturnType())) {
-        continue;
-      }
-      if (1 != m.getParameterCount() || !Map.class.isAssignableFrom(m.getParameterTypes()[0])) {
-        continue;
-      }
-
-      SdkEntity ent;
+    List<Runnable> calls = RunnerSupport.calls(client);
+    Assumptions.assumeFalse(calls.isEmpty(), RunnerSupport.UNCALLED);
+    for (Runnable call : calls) {
       try {
-        ent = (SdkEntity) m.invoke(client, (Object) null);
+        call.run();
       }
-      catch (ReflectiveOperationException e) {
-        continue;
-      }
-      if (ent == null) {
-        continue;
+      catch (RuntimeException err) {
+        lasterr.set(err);
       }
 
-      for (int op = 0; op < 2; op++) {
-        try {
-          if (0 == op) {
-            ent.list(null, null);
-          }
-          else {
-            ent.load(map("id", "x"), null);
-          }
-        }
-        catch (RuntimeException err) {
-          lasterr.set(err);
-        }
-
-        if (stop.getAsBoolean()) {
-          return;
-        }
+      if (stop.getAsBoolean()) {
+        return;
       }
     }
 
@@ -1483,7 +1463,7 @@ public class SecretsFeatureTest {
     Map<String, Object> opts = map(
         "base", o.base,
         "refresh", "REFRESH01",
-        "allow", map("op", List.of("direct", "graphql", "load", "list")),
+        "allow", allow(),
         "feature", map("secrets", map(
             "active", true,
             "name", "refresh_token",
@@ -2325,7 +2305,7 @@ public class SecretsFeatureTest {
   static ProjectNameSDK setClient(Wire wire, Map<String, Object> set, Map<String, Object>... more) {
     Map<String, Object> opts = map(
         "base", BASE,
-        "allow", map("op", List.of("direct", "graphql", "load", "list")),
+        "allow", allow(),
         "system", map("fetch", wire),
         "auth", map("scheme", set.get("name")));
     for (Map<String, Object> m : more) {
