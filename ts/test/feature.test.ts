@@ -504,6 +504,20 @@ describe('feature:cache', () => {
     const texted = (text: string) => ({ ...makeResponse(200), text: async () => text,
       json: async () => JSON.parse(text) })
 
+    test(lang + ': the answer of a point that hands out a link to a file is asked for each time', async () => {
+      const c = cached({}, (_path, n) => texted('{"url":"https://files.example.test/e1?sig=' + n + '"}'))
+      const load = async (point: any) => (await c.h.op({ op: 'load', path: '/episode/e1/audio-link', point })).data.url
+      const links = [{ url: 'url', slot: 'audio', dir: 'read' }]
+      strictEqual(await load({ links }), 'https://files.example.test/e1?sig=1')
+      strictEqual(await load({ links }), 'https://files.example.test/e1?sig=2', 'a stored link was handed out')
+      deepStrictEqual(c.entries(), [])
+      strictEqual(c.h.client._cache.bypass, 2)
+
+      // Another point's answer is stored as before.
+      strictEqual(await load({}), 'https://files.example.test/e1?sig=3')
+      strictEqual(await load({}), 'https://files.example.test/e1?sig=3')
+    })
+
     test(lang + ': each answer has a body of its own, and the entry holds only the text', async () => {
       const text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"b":1,"a":2}'
       const c = cached({}, () => texted(text))

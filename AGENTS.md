@@ -1397,9 +1397,15 @@ emitted broken source reached the fleet unchallenged.
   those kept each one for good, and searched for them all whenever it cleaned
   anything. ts and js do this; the other targets still register them with the
   client. A string that holds JSON is masked by field name as well, by
-  `cleanFields` in ts and js: the text of an answer is kept beside the body
+  `fieldSpans` in ts and js: the text of an answer is kept beside the body
   parsed from it, and a field that is masked in the one must not show in the
-  other. The other targets still mask a text by registered values alone.
+  other. The other targets still mask a text by registered values alone. A link
+  to a file that an answer hands out (`bn.link`; `links` in the generated config)
+  is a secret whose name need not say so. ts and js look the links up in the
+  call's own records whenever they clean (`callLinks`) and register none, since a
+  list holds many. What a text holds to mask is found in the text as it came, and
+  masked at once (`maskSpans`): masked one kind after another, the first mask
+  hides what the next looks for.
 - **A body of bytes is DESCRIBED in a cleaned copy, never copied (ADR-006).**
   `clean` used to copy one like any other value, so a failed upload carried
   its file into the error, the explain record, the context a hook serialises
@@ -1448,7 +1454,8 @@ emitted broken source reached the fleet unchallenged.
 - **A file is not the cache's to read, and `stream()` sends no body.** The
   `cache` feature decides from the declared media type before it touches a
   body: one that declares a type other than JSON is passed on as the
-  transport returned it, the same value, unread and unstored. Each target's
+  transport returned it, the same value, unread and unstored. In ts and js it
+  asks each time where the answer hands out a link to a file, too. Each target's
   `stream()` once attached a caller's `body` to the request under `body$`
   with a marker, and documented an upload that nothing sent;
   `ts/test/streamclaim.test.ts` fails on any line that names either again.

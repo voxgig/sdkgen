@@ -351,6 +351,37 @@ describe('otherorigin: a point carries the servers it declares into the config',
 })
 
 
+// apidef records the links to a file that an answer hands out in a point's `bn`.
+describe('otherorigin: a point carries the links its answer hands out into the config', () => {
+  const audio = { url: 'url', slot: 'audio', dir: 'read', expires: 'expires_at', origins: ['https://files.example.test'] }
+  const upload = { url: 'upload.url', slot: 'audio', dir: 'write', fields: 'upload.fields', digest: 'upload.sha256' }
+
+  const linkModel = (...links: any[]): any => {
+    const model = serverModel()
+    const file = model.main.kit.entity.file
+    const [point] = file.op.create.points
+    file.op.create.points = links.map((link) => ({ ...point, ...(undefined === link ? {} : { bn: { max: 9, link } }) }))
+    file.op.load = { name: 'load', points: [{ ...point, m: 'GET', a: false, bn: { link: [{ ...audio, url: 'off' }] } }] }
+    return model
+  }
+
+  test('each link, as the model states it, and the entity names where its answers hold one', () => {
+    const def = configDefinition(linkModel([audio, upload], [{ ...audio, url: 'header:location' }, audio])).def.entity.file
+    assert.deepEqual(def.op.create.points.map((point: any) => point.links),
+      [[audio, upload], [{ ...audio, url: 'header:location' }, audio]])
+    assert.deepEqual(def.links, ['header:location', 'upload.url', 'url'])
+  })
+
+  test('a point and an entity without a link hold no links key', () => {
+    for (const link of [undefined, [], [{ slot: 'audio', dir: 'read' }], 'url']) {
+      const def = configDefinition(linkModel(link)).def.entity.file
+      assert.equal('links' in def.op.create.points[0], false, JSON.stringify(link))
+      assert.equal('links' in def, false, JSON.stringify(link))
+    }
+  })
+})
+
+
 describe('otherorigin: apiOrigin', () => {
   for (const lang of LANGS) {
     test(lang + ': the client\'s base origin, by scheme, host and port exactly', () => {
