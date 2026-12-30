@@ -21,7 +21,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
-require(Cwd::abs_path("$__dir/../utility/option.pm"));
+require(Cwd::abs_path("$__dir/../utility/origin.pm"));
 
 package ProjectNamePagingFeature;
 
@@ -86,7 +86,7 @@ sub PreRequest {
   }
 
   my $linked = defined $paging->{next} && !ref $paging->{next}
-    && !_foreign($paging->{next}, $spec->{base});
+    && !_foreign($ctx, $paging->{next});
   my ($part) = grep { 'next' eq $_ ? $linked : defined $paging->{$_} } $self->_order($ctx->{point});
   $part //= '';
 
@@ -94,6 +94,7 @@ sub PreRequest {
     _place($ctx, $cursor_param)->{$cursor_param} = $paging->{cursor};
   }
   elsif ('next' eq $part) {
+    $ctx->{out}{paging} = { 'origin' => _origin($spec->{base}) };
     _follow($spec, $paging->{next});
   }
   else {
@@ -265,13 +266,13 @@ sub _read {
     $flag->($keyed->{$_}) for qw(has_more hasMore);
   }
 
-  # A link to another origin is recorded, never followed, and ends the walk.
-  my $base = $ctx->{spec} ? $ctx->{spec}{base}
-    : ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
+  # A link to an origin that is not the API's is recorded, never followed,
+  # and ends the walk.
   if (defined $paging->{next} && !ref $paging->{next} && $ctx->{spec}) {
-    $paging->{next} = _resolve($paging->{next}, $ctx->{spec}{url});
+    my $followed = Voxgig::Struct::ismap($ctx->{out}{paging}) ? $ctx->{out}{paging}{origin} : undef;
+    $paging->{next} = _resolve($paging->{next}, $ctx->{spec}{url}, $followed);
   }
-  if (defined $paging->{next} && _foreign($paging->{next}, $base)) {
+  if (defined $paging->{next} && _foreign($ctx, $paging->{next})) {
     $paging->{foreign} = $paging->{next};
     $paging->{next} = undef;
   }
@@ -489,13 +490,15 @@ sub _repeats {
   my $limit_param = $self->{options}{limitParam} // 'limit';
   my $limit = $self->{options}{limit};
   my %auth = map { $_ => 1 } @{ $ctx->{spec}{authquery} || [] };
+  my $followed = Voxgig::Struct::ismap($ctx->{out}{paging}) ? $ctx->{out}{paging}{origin} : undef;
+  my $home = ProjectNameUtilities::url_origin($followed) // ProjectNameUtilities::url_origin($url) // '';
   my ($next, $sent) = map {
     my ($path, $query) = _split($_);
     push @$query, [$limit_param, $limit]
       if defined $limit && !grep { $limit_param eq $_->[0] } @$query;
     $path =~ s{\A/+}{};
     my @pairs = sort map { "$_->[0]=$_->[1]" } grep { !$auth{ $_->[0] } } @$query;
-    join("\n", $path, @pairs);
+    join("\n", ProjectNameUtilities::url_origin($_) // $home, $path, @pairs);
   } $link, $url;
   return $next eq $sent ? 1 : 0;
 }
@@ -562,17 +565,16 @@ sub _origin {
 }
 
 sub _foreign {
-  my ($link, $base) = @_;
-  my $origin = _origin($link);
-  return '' ne $origin && $origin ne _origin($base);
+  my ($ctx, $link) = @_;
+  return '' ne _origin($link) && !ProjectNameUtilities::api_origin($ctx, $link);
 }
 
 # RFC 3986 reference resolution against the URL of the request that returned
-# the link, by hand: URI is not a core module. A link on that URL's origin
-# comes back as its path and query; an absolute link is left as the server
-# wrote it.
+# the link, by hand: URI is not a core module. A link on the operation's own
+# origin, which a followed request passes as own, comes back as its path and
+# query, any other whole; an absolute link is left as the server wrote it.
 sub _resolve {
-  my ($link, $url) = @_;
+  my ($link, $url, $own) = @_;
   return $link if !defined $url || ref $url || $url eq '' || $link =~ /\A[a-z][a-z0-9+.-]*:/i;
   $link =~ s/#.*\z//s;
   my ($origin) = $url =~ /($ORIGIN)/;
@@ -599,7 +601,8 @@ sub _resolve {
     $path = _remove_dots($rpath);
   }
   $path = '/' . $path if $path !~ m{\A/};
-  return $path . (defined $query ? '?' . $query : '');
+  my $out = $path . (defined $query ? '?' . $query : '');
+  return defined $own && '' ne $own && '' ne $origin && lc($origin) ne $own ? $origin . $out : $out;
 }
 
 # RFC 3986 section 5.2.4.
@@ -637,7 +640,8 @@ sub _split {
   return ($path // '', \@query);
 }
 
-# The request goes to the link's path and query, on the SDK's own origin.
+# The request goes to the link's path and query, on its base's origin unless
+# the link names another of the API's.
 sub _follow {
   my ($spec, $next) = @_;
   my ($path, $pairs) = _split($next);
@@ -647,7 +651,8 @@ sub _follow {
   }
 
   my ($origin) = ($spec->{base} // '') =~ /($ORIGIN)/;
-  $spec->{base} = $origin // '';
+  my ($other) = $next =~ /($ORIGIN)/;
+  $spec->{base} = defined $other && lc($other) ne lc($origin // '') ? $other : $origin // '';
   $spec->{prefix} = '';
   $spec->{path} = $path;
   $spec->{suffix} = '';

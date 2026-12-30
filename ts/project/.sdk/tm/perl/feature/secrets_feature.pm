@@ -80,6 +80,7 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/make_url.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
+require(Cwd::abs_path("$__dir/../utility/origin.pm"));
 require(Cwd::abs_path("$__dir/../utility/prepare_headers.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
@@ -444,6 +445,7 @@ sub credential {
 # transport wraps whatever transport was current at init.
 sub transport {
   my ($self, $ctx, $url, $fetchdef, $inner) = @_;
+  return $inner->($ctx, $url, $fetchdef) if defined ProjectNameUtilities::bare_of($ctx, $url, $fetchdef);
 
   # A call that passes the client's one credential itself needs nothing
   # resolved or refreshed for it.

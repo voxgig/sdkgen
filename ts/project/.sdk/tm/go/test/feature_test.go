@@ -3032,6 +3032,71 @@ func TestFeaturePaging(t *testing.T) {
 			t.Errorf("inactive paging must not stamp, got %s", rec.url(0))
 		}
 	})
+
+	t.Run("a-link-to-a-server-the-operation-declares-is-followed-there", func(t *testing.T) {
+		point := map[string]any{"servers": []any{map[string]any{"url": "https://files.api.test/v1"}}}
+		link := `<https://files.api.test/v1/widget?after=b3>; rel="next"`
+		rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+			if 1 == n {
+				return fhResponse(200, []any{1}, map[string]any{"link": link}), nil
+			}
+			return fhResponse(200, []any{2}, nil), nil
+		}}
+		h := fhMake(rec.fetch, fhF(feat.NewPagingFeature(), nil))
+		pg := map[string]any{}
+		ctrl := map[string]any{"paging": pg}
+		h.op(fhOpSpec{op: "list", path: "/widget", ctrl: ctrl, point: point})
+		if nil != pg["foreign"] || true != pg["hasMore"] {
+			t.Fatalf("the declared server's link was not kept: %v", pg)
+		}
+		h.op(fhOpSpec{op: "list", path: "/widget", ctrl: ctrl, point: point})
+		urls := []string{rec.url(0), rec.url(1)}
+		if want := []string{"http://api.test/widget?page=1",
+			"https://files.api.test/v1/widget?after=b3"}; !reflect.DeepEqual(want, urls) {
+			t.Errorf("urls %v, want %v", urls, want)
+		}
+		if false != pg["hasMore"] {
+			t.Errorf("hasMore %v", pg["hasMore"])
+		}
+
+		other := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+			return fhResponse(200, []any{1}, map[string]any{"link": link}), nil
+		}}
+		without := fhMake(other.fetch, fhF(feat.NewPagingFeature(), nil))
+		alone := map[string]any{}
+		without.op(fhOpSpec{op: "list", path: "/widget", ctrl: map[string]any{"paging": alone}})
+		if "https://files.api.test/v1/widget?after=b3" != alone["foreign"] || false != alone["hasMore"] {
+			t.Errorf("without the point: %v", alone)
+		}
+	})
+
+	t.Run("a-path-in-a-link-from-a-declared-server-it-followed-stays-on-that-server", func(t *testing.T) {
+		point := map[string]any{"servers": []any{map[string]any{"url": "https://files.api.test/v1"}}}
+		links := []string{`<https://files.api.test/v1/widget?after=b3>; rel="next"`, `</v1/widget?after=c4>; rel="next"`}
+		rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+			if n <= len(links) {
+				return fhResponse(200, []any{n}, map[string]any{"link": links[n-1]}), nil
+			}
+			return fhResponse(200, []any{n}, nil), nil
+		}}
+		h := fhMake(rec.fetch, fhF(feat.NewPagingFeature(), nil))
+		pg := map[string]any{}
+		ctrl := map[string]any{"paging": pg}
+		h.op(fhOpSpec{op: "list", path: "/widget", ctrl: ctrl, point: point})
+		h.op(fhOpSpec{op: "list", path: "/widget", ctrl: ctrl, point: point})
+		if "https://files.api.test/v1/widget?after=c4" != pg["next"] {
+			t.Errorf("next %v", pg["next"])
+		}
+		h.op(fhOpSpec{op: "list", path: "/widget", ctrl: ctrl, point: point})
+		urls := []string{rec.url(0), rec.url(1), rec.url(2)}
+		if want := []string{"http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+			"https://files.api.test/v1/widget?after=c4"}; !reflect.DeepEqual(want, urls) {
+			t.Errorf("urls %v, want %v", urls, want)
+		}
+		if false != pg["hasMore"] {
+			t.Errorf("hasMore %v", pg["hasMore"])
+		}
+	})
 }
 
 // --- streaming ------------------------------------------------------------------

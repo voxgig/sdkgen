@@ -502,6 +502,9 @@ func (f *SecretsFeature) renew() {
 func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	fetchdef map[string]any, inner core.FetcherFunc) (any, error) {
 
+	if nil != utility.BareOf(ctx, url, fetchdef) {
+		return inner(ctx, url, fetchdef)
+	}
 	if nil != f.initerr {
 		return nil, f.initerr
 	}

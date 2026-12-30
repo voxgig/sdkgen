@@ -41,6 +41,10 @@ DERIVED: dict[str, dict[str, Any]] = {
     "set": {"slot": _SIZE + 2},
     "allowmethod": {"slot": _SIZE + 3, "derive": _derive("allow.method")},
     "allowop": {"slot": _SIZE + 4, "derive": _derive("allow.op")},
+    # A base the caller gave wins over a point's servers; its variables fill theirs.
+    "server": {"slot": _SIZE + 5,
+               "derive": lambda options: {
+                   "base": True, "variable": _given(options, OPTION["server.variable"])}},
 }
 
 # The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
@@ -167,7 +171,7 @@ def make_option_table(opts: dict[str, Any], derived: dict[str, Any]) -> list[Any
     table = [vs.getpath(opts, entry["path"]) if entry["active"] is True
              else vs.clone(entry.get("default")) for entry in _ENTRIES]
     table.extend([derived["featureorder"], derived["testmode"], derived["set"],
-                  derived["allowmethod"], derived["allowop"]])
+                  derived["allowmethod"], derived["allowop"], derived.get("server")])
     return table
 
 

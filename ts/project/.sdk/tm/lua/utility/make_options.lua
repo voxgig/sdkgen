@@ -627,6 +627,19 @@ local function custom_utility(utility, custom_utils)
 end
 
 
+-- The caller's own variables, else the option's own default; never the base URL's.
+---@param given table
+---@return any
+local function own_variables(given)
+  local own = read(given, "server.variable")
+  local entry = OPTION["server.variable"]
+  if own == nil and entry ~= nil and entry.active == true then
+    return entry.default
+  end
+  return own
+end
+
+
 ---@param ctx ProjectNameContext
 ---@return table
 local function make_options_util(ctx)
@@ -1079,6 +1092,8 @@ local function make_options_util(ctx)
     set = (set ~= nil and not authoff) and vs.clone(set) or nil,
     allowmethod = option.allow_set(read(opts, "allow.method")),
     allowop = option.allow_set(read(opts, "allow.op")),
+    server = { base = type(givenbase) == "string" and givenbase ~= "",
+      variable = vs.clone(own_variables(given)) },
   })
 
   return opts

@@ -14,6 +14,7 @@ local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local bare_of = require("utility.origin").bare_of
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -240,6 +241,9 @@ end
 
 
 function HmacFeature:_sign(ctx, url, fetchdef)
+  if bare_of(ctx, url, fetchdef) ~= nil then
+    return fetchdef
+  end
   local format = self._format
   local testmode = option(ctx, DERIVED.testmode) == true
   local scheme = signing_scheme(ctx)

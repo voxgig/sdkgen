@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit
 from projectname_sdk.core.binary_source import BinarySourceBase, is_bytes, is_source, to_bytes
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.utility.media import RAW_BODY, header_value
-from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.origin import api_origin, server_url
 from projectname_sdk.utility.transfer import (
     MAX_SAFE_INTEGER, numeric_option, transfer_hosts, transfer_origin)
 
@@ -99,13 +99,18 @@ def _origin(url):
         return None
 
 
-def _api_origin(ctx):
-    return _origin(str(option(ctx, OPTION["base"]) or ""))
+# The URL is on an origin the entity's operations go to: the client's base, or
+# a server one of them declares.
+def _own_origin(ctx, entity, url):
+    ops = (((ctx.config or {}).get("entity") or {}).get(entity) or {}).get("op") or {}
+    servers = [server for op in ops.values() for point in op.get("points") or []
+               for server in point.get("servers") or []]
+    return api_origin(ctx, url, {"origins": [server_url(ctx, server)["url"] for server in servers]})
 
 
 # The API's own origin, or a host the hosts option names.
-def _reachable(ctx, origin, url):
-    if origin is not None and _origin(url) == origin:
+def _reachable(ctx, own, url):
+    if own:
         return True
     parts = urlsplit(url)
     hosts = transfer_hosts(ctx)
@@ -365,7 +370,7 @@ class BinarySessions:
             parts = urlsplit(url)
             if parts.username is not None or parts.password is not None:
                 raise invalid("holds a session URL with credentials in it")
-            if not _reachable(ctx, _api_origin(ctx), url):
+            if not _reachable(ctx, _own_origin(ctx, entity.get_name(), url), url):
                 raise invalid("holds a session URL on an origin this client does not reach")
         self._capability(ctx, token)
 
@@ -377,7 +382,7 @@ class BinarySessions:
         state["size"] = token.get("size")
         state["sha256"] = sha
         state["location"] = url
-        state["origin"] = _api_origin(ctx)
+        state["origin"] = None if url is None else _origin(url)
         state["resumed"] = True
         return fresh
 
@@ -569,7 +574,7 @@ class BinarySessions:
     def _origins(self, ctx, state):
         if state.get("location") is None:
             return
-        if not _reachable(ctx, state.get("origin"), state["location"]):
+        if not _reachable(ctx, _origin(state["location"]) == state.get("origin"), state["location"]):
             raise ctx.make_error("binary_redirect_refused", "The upload session is on another "
                                  "origin, which no append reaches unless the binary feature's hosts "
                                  "option names it.")

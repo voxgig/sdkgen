@@ -2114,6 +2114,50 @@ class FeatureTest < Minitest::Test
     assert_equal false, pg["hasMore"]
   end
 
+  def test_paging_follows_a_link_to_a_server_the_operation_declares
+    skip_unless_feature("paging")
+    point = { "servers" => [{ "url" => "https://files.api.test/v1" }] }
+    link = "https://files.api.test/v1/widget?after=b3"
+    server, calls = H.recording_server { |n, _fd|
+      [H.make_response(200, [n], 1 == n ? { "link" => "<#{link}>; rel=\"next\"" } : {}), nil]
+    }
+    h = harness([fspec("paging")], server: server)
+    pg = {}
+    h.op(opname: "list", path: "/widget", ctrl: { "paging" => pg }, point: point)
+    assert_nil pg["foreign"]
+    assert_equal true, pg["hasMore"]
+    h.op(opname: "list", path: "/widget", ctrl: { "paging" => pg }, point: point)
+    assert_equal ["http://api.test/widget?page=1", link], calls.map { |c| c["url"] }
+    assert_equal false, pg["hasMore"]
+
+    other, = H.recording_server { |_n, _fd|
+      [H.make_response(200, [1], "link" => "<#{link}>; rel=\"next\""), nil]
+    }
+    without = harness([fspec("paging")], server: other)
+    pg = {}
+    without.op(opname: "list", path: "/widget", ctrl: { "paging" => pg })
+    assert_equal link, pg["foreign"]
+    assert_equal false, pg["hasMore"]
+  end
+
+  def test_paging_keeps_a_path_from_a_declared_server_it_followed_on_that_server
+    skip_unless_feature("paging")
+    point = { "servers" => [{ "url" => "https://files.api.test/v1" }] }
+    links = ["<https://files.api.test/v1/widget?after=b3>; rel=\"next\"", "</v1/widget?after=c4>; rel=\"next\""]
+    server, calls = H.recording_server { |n, _fd|
+      [H.make_response(200, [n], links[n - 1].nil? ? {} : { "link" => links[n - 1] }), nil]
+    }
+    h = harness([fspec("paging")], server: server)
+    pg = {}
+    h.op(opname: "list", path: "/widget", ctrl: { "paging" => pg }, point: point)
+    h.op(opname: "list", path: "/widget", ctrl: { "paging" => pg }, point: point)
+    assert_equal "https://files.api.test/v1/widget?after=c4", pg["next"]
+    h.op(opname: "list", path: "/widget", ctrl: { "paging" => pg }, point: point)
+    assert_equal ["http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+                  "https://files.api.test/v1/widget?after=c4"], calls.map { |c| c["url"] }
+    assert_equal false, pg["hasMore"]
+  end
+
   def test_paging_non_list_op_is_not_paged
     skip_unless_feature("paging")
     server, calls = H.recording_server
