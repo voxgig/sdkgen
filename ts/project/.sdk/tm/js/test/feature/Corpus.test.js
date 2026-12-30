@@ -373,7 +373,7 @@ function signingScheme(client, format) {
 
 
 // The other scheme tokens: the first declared scheme of the kind that a set
-// sends alone, read from the sets, where a scheme that buys its token has its
+// sends alone, read from the sets, where a scheme that refreshes its token has its
 // own kind.
 const KIND_TOKENS = {
   '#APIKEY': 'apikey', '#BEARER': 'bearer', '#BASIC': 'basic', '#CLIENT': 'client', '#REFRESH': 'refresh',

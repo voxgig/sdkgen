@@ -43,7 +43,7 @@ var DERIVED = struct {
 }
 
 // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`,
-// the token of a kind that buys one.
+// the token of a kind that refreshes its token.
 var credentialSlot = map[string]string{
 	"apikey": "key", "bearer": "token", "basic": "user", "hmac": "id",
 	"client": "token", "refresh": "token",

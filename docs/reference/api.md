@@ -953,7 +953,9 @@ The typed-model subsystem (full picture:
   each action of an op that has a plain route beside them: its name
   (`action`), its `items`, and whether its body is raw bytes (`raw`).
   `open` is true for a create, update or patch whose definition names no
-  field of a JSON body, so that a call may give any name.
+  field of a JSON body, so that a call may give any name. `closed` is true for
+  a GraphQL operation that takes no argument and has no action, so that a call
+  may give none.
 - **`pointSelect(point) → { exist?, $action? }`** — what a call chooses a
   point by: its `q`, whose `exist` leaves out what
   [the client sends by itself](model.md#api-model-attributes). A component

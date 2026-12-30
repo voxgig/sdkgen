@@ -30,7 +30,7 @@ jsSchema()
 const KEY = 'APIKEY-canary-k4f8w2'
 const BEARER = 'BEARER-canary-b7d2x5'
 const REFRESH = 'REFRESH-canary-r3n6y8'
-const BOUGHT = 'BOUGHT-canary-t9q1z4'
+const REFRESHED = 'REFRESHED-canary-t9q1z4'
 const OPT = 'OPTION-canary-o5h3j7'
 const COOKIE = 'COOKIE-canary-c2m8l6'
 const HSECRET = 'HMAC-secret-s6v4p9'
@@ -38,7 +38,7 @@ const STATED = 'STATED-canary-l1k5m3'
 
 const HMAC_SCHEME = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, header: 'x-hmac' } }
 
-// The scheme a bought token goes to, beside the one that signs.
+// The scheme a refreshed token goes to, beside the one that signs.
 const BEARER_TOKEN = {
   name: 'bearer', kind: 'bearer', slot: { token: 'token' }, credential: ['token'],
   auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' },
@@ -201,7 +201,7 @@ function at(where: string): Arrival[] {
 
 // Every canary a request to another origin must not carry, wherever it hides.
 function canaries(): string[] {
-  return [KEY, BEARER, REFRESH, BOUGHT, OPT, COOKIE, HSECRET, ...signatures]
+  return [KEY, BEARER, REFRESH, REFRESHED, OPT, COOKIE, HSECRET, ...signatures]
 }
 
 function leaked(arrival: Arrival): string[] {
@@ -217,10 +217,10 @@ function route(where: string, full: string, headers: any): [number, Record<strin
   if ('api' === where) {
     if ('/token' === url) {
       tokens++
-      return [200, json, JSON.stringify({ access_token: BOUGHT })]
+      return [200, json, JSON.stringify({ access_token: REFRESHED })]
     }
     if ('/guarded' === url) {
-      return 'Bearer ' + BOUGHT === headers.authorization ? [200, json, '{"ok":true}'] : [403, json, '{}']
+      return 'Bearer ' + REFRESHED === headers.authorization ? [200, json, '{"ok":true}'] : [403, json, '{}']
     }
     if ('/up' === url) {
       return [307, { location: declared + '/landed' }, '']
@@ -500,10 +500,10 @@ describe('otherorigin: a bare request', () => {
       })
     }
 
-    test(lang + ': the API itself is sent every credential, and a 403 there buys a token', async () => {
+    test(lang + ': the API itself is sent every credential, and a 403 there refreshes a token', async () => {
       arrivals.length = 0
       const s = signed()
-      // The chain buys the scheme's first token as it resolves.
+      // The chain refreshes the scheme's first token as it resolves.
       await s.feature('secrets').resolve()
       tokens = 0
       const res = await s.utility.fetcher(s.ctx(), apibase + '/guarded', { method: 'GET', headers: apiHeaders() })
@@ -511,14 +511,14 @@ describe('otherorigin: a bare request', () => {
       assert.equal(tokens, 1)
       const guarded = at('api').filter((a) => '/guarded' === a.url)
       assert.equal(guarded.length, 2)
-      assert.equal(guarded[1].headers.authorization, 'Bearer ' + BOUGHT)
+      assert.equal(guarded[1].headers.authorization, 'Bearer ' + REFRESHED)
       for (const a of guarded) {
         assert.ok(null != a.headers['x-hmac'], 'the API was not sent a signature')
         assert.equal(a.headers['x-opt'], OPT)
       }
     })
 
-    test(lang + ': another origin is sent no credential, and its 403 buys nothing', async () => {
+    test(lang + ': another origin is sent no credential, and its 403 refreshes nothing', async () => {
       arrivals.length = 0
       const s = signed()
       await s.feature('secrets').resolve()
@@ -535,7 +535,7 @@ describe('otherorigin: a bare request', () => {
           { method, headers: STATED_HEADERS(), ...('PUT' === method ? { body: 'BYTES' } : {}) })
         assert.equal(res.status, status, method + ' ' + path)
       }
-      assert.equal(tokens, 0, 'a refusal from another origin bought a token')
+      assert.equal(tokens, 0, 'a refusal from another origin refreshed a token')
       assert.equal(s.client._hmac.signed, count, 'a request to another origin was signed')
       assert.equal(at('api').length, 0)
       assert.equal(at('other').length, 4)
@@ -650,7 +650,7 @@ describe('otherorigin: a bare request', () => {
         { method: 'GET', headers: { range: 'bytes=0-9' } })
       assert.equal(res.status, 401)
       assert.equal(s.client._hmac.signed, 0, 'a request to another origin was signed')
-      assert.equal(tokens, 0, 'a refusal from another origin bought a token')
+      assert.equal(tokens, 0, 'a refusal from another origin refreshed a token')
       assert.equal(at('other').length, 1)
       assert.deepEqual(leaked(at('other')[0]), [])
       assert.equal(at('other')[0].headers.range, 'bytes=0-9')

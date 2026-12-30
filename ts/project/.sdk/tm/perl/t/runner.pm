@@ -722,7 +722,7 @@ sub slot_ids {
   return map { $slot->{$_} } sort { ($rank{$a} // @SLOTS) <=> ($rank{$b} // @SLOTS) } keys %$slot;
 }
 
-# A set's options, scheme by scheme; of a scheme that buys its token, the token.
+# A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
 sub set_ids {
   my ($set) = @_;
   my (@ids, %seen);

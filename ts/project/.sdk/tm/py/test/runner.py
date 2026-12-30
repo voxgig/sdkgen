@@ -348,7 +348,7 @@ def slot_ids(scheme):
 
 
 def set_ids(found):
-    """A set's options, scheme by scheme; of a scheme that buys its token, the token."""
+    """A set's options, scheme by scheme; of a scheme that refreshes its token, the token."""
     ids = []
     for scheme in (found.get("scheme") if isinstance(found, dict) else None) or []:
         each = [(scheme.get("slot") or {}).get("token")] \

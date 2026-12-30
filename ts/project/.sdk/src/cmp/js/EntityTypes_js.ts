@@ -28,15 +28,15 @@ function memberType(m: { name: string, type: unknown }): string {
 
 // A @property takes an identifier alone. A star on an object type's line joins a quoted name.
 function typedef(typeName: string, members: { name: string, type: unknown, optional: boolean }[],
-  open = false): string {
-  if (!open && members.every((m) => IDENT.test(m.name))) {
+  others?: 'any' | 'never'): string {
+  if (null == others && members.every((m) => IDENT.test(m.name))) {
     return `/**\n * @typedef {Object} ${typeName}\n` + members.map((m) =>
       ` * @property {${memberType(m)}} ${m.optional ? '[' + m.name + ']' : m.name}\n`).join('') +
       ' */\n\n'
   }
   return `/**\n * @typedef ${typeName}\n * @type {{\n` + members.map((m) =>
     '     ' + (IDENT.test(m.name) ? m.name : JSON.stringify(m.name)) + (m.optional ? '?' : '') + ': ' +
-    memberType(m) + ',\n').join('') + (open ? '     [name: string]: any,\n' : '') + '   }}\n */\n\n'
+    memberType(m) + ',\n').join('') + (null == others ? '' : `     [name: string]: ${others},\n`) + '   }}\n */\n\n'
 }
 
 
@@ -80,8 +80,8 @@ module.exports = {}
           return
         }
 
-        const { items, open } = opTypeShape(ent, opname)
-        Content(typedef(opTypeName(Name, opname), items, open))
+        const { items, open, closed } = opTypeShape(ent, opname)
+        Content(typedef(opTypeName(Name, opname), items, open ? 'any' : closed ? 'never' : undefined))
       })
     })
   })

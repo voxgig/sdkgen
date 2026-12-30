@@ -705,7 +705,7 @@ public static partial class SdkUtility
     }
 
     // A scheme has what it sends with: every slot's credential, or for a kind
-    // that buys its token, the token or what buys one.
+    // that refreshes its token, the token or what refreshes it.
     private static bool SchemeMet(Dictionary<string, object?> scheme, Func<object?, bool> value)
     {
         var slot = Helpers.ToMapAny(StructUtils.GetProp(scheme, "slot")) ?? new Dictionary<string, object?>();

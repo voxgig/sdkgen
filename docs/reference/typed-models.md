@@ -107,7 +107,9 @@ the result.
    - **A GraphQL call takes what its document sends** — the arguments of the
      operation, and the fields of the input object that is the whole request.
      A document without such an object sends its arguments alone, so the type
-     of any operation holds no field of the record there.
+     of any operation holds no field of the record there. In `ts` and `js` the
+     type of an operation without arguments refuses every name, where an empty
+     type would take any value.
    - **A match op takes the body it sends** — a list, load or remove whose point
      has a method that takes a body (POST, PUT, PATCH or DELETE) and records
      `bf` takes those names after its route and query params, each optional.

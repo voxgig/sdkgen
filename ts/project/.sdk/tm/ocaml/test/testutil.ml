@@ -91,7 +91,7 @@ let sets () : value list = config_list "sets"
 (* The schemes of a set, in order. *)
 let schemes_of (set : value) : value list = Sdk_option.schemes_of set
 
-(* A set's options, scheme by scheme; of a scheme that buys its token, the token. *)
+(* A set's options, scheme by scheme; of a scheme that refreshes its token, the token. *)
 let set_ids (set : value) : string list =
   List.fold_left (fun ids scheme ->
       let each = match Sdk_helpers.getp scheme "kind" with

@@ -266,7 +266,7 @@ module ProjectNameTestRunner
     slots.sort_by { |slot, _| SLOTS.index(slot) || -1 }.map { |_, id| id }
   end
 
-  # A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  # A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
   def self.set_ids(found)
     ids = []
     schemes = found.is_a?(Hash) ? found["scheme"] : nil

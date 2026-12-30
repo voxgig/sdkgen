@@ -555,7 +555,7 @@ def _auth_set(ctx: ProjectNameContext, cleanctx: _CleanCtx, config: Any, given: 
 
 
 # A scheme has what it sends with: every slot's credential, or for a kind
-# that buys its token, the token or what buys one.
+# that refreshes its token, the token or what refreshes it.
 def _scheme_met(scheme: dict[str, Any], value: Callable[[Any], bool]) -> bool:
     found = scheme.get("slot")
     slot: dict[str, Any] = found if isinstance(found, dict) else {}

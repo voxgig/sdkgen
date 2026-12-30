@@ -280,7 +280,7 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 		cred := credential(ctx, scheme)
 		if "" == cred {
 			lacking = append(lacking, scheme)
-			// A token is bought by the secrets feature where the caller holds none.
+			// A token is refreshed by the secrets feature where the caller holds none.
 			if "" == feature && "secrets" == scheme["feature"] {
 				feature = "secrets"
 			}

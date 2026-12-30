@@ -5097,26 +5097,26 @@ function exchangeRefused(target: string, out: string) {
 
 
 // The shipped secrets suite makes the client-credentials grant and says what
-// it bought: tokens with the client's own credentials, one more on a refusal
-// and one once a token's stated life was spent, a purchase the GET-only guard
+// it refreshed: tokens with the client's own credentials, one more on a refusal
+// and one once a token's stated life was spent, a refresh the GET-only guard
 // refused before it was sent, and how many credentials it found carried out.
-const GRANT_LINE = new RegExp('secrets: client credentials grant bought (\\d+) token\\(s\\), ' +
+const GRANT_LINE = new RegExp('secrets: client credentials grant refreshed (\\d+) token\\(s\\), ' +
   'renewed (\\d+) on a refusal and (\\d+) on expiry, refused (\\d+) under GET-only, (\\d+) leak\\(s\\)')
 
 function clientGrant(target: string, out: string) {
   const line = GRANT_LINE.exec(out)
   ok(null != line, target + ': the secrets suite did not say what its client-credentials ' +
-    'grant bought:\n' + tail(out))
-  ok(0 < Number(line![1]), target + ': the grant bought no token')
-  ok(0 < Number(line![2]), target + ': the grant bought nothing on a refusal')
+    'grant refreshed:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': the grant refreshed no token')
+  ok(0 < Number(line![2]), target + ': the grant refreshed nothing on a refusal')
   ok(0 < Number(line![3]), target + ': a token past its expires_in was not renewed')
-  ok(0 < Number(line![4]), target + ': the GET-only guard refused no purchase')
+  ok(0 < Number(line![4]), target + ': the GET-only guard refused no refresh')
   strictEqual(Number(line![5]), 0, target + ': the grant carried a client credential out')
 }
 
 
 // Each secrets suite says how many tokens its refresh grant renewed once the
-// expires_in their purchase stated had passed.
+// expires_in their refresh stated had passed.
 const REFRESH_EXPIRY_LINE = /secrets: refresh grant renewed (\d+) token\(s\) on expiry/
 
 function refreshExpiry(target: string, out: string) {
@@ -5127,16 +5127,16 @@ function refreshExpiry(target: string, out: string) {
 }
 
 
-// Each secrets suite sends a purchase to exchange.url, and says how many urls
+// Each secrets suite sends a refresh to exchange.url, and says how many urls
 // that are not absolute http(s) its client refused to be built with.
-const EXCHANGE_URL_LINE = new RegExp('secrets: exchange\\.url bought (\\d+) token\\(s\\) at its ' +
+const EXCHANGE_URL_LINE = new RegExp('secrets: exchange\\.url refreshed (\\d+) token\\(s\\) at its ' +
   'endpoint, and construction refused (\\d+) url\\(s\\)')
 
 function exchangeUrl(target: string, out: string) {
   const line = EXCHANGE_URL_LINE.exec(out)
-  ok(null != line, target + ': the secrets suite did not say what exchange.url bought:\n' +
+  ok(null != line, target + ': the secrets suite did not say what exchange.url refreshed:\n' +
     tail(out))
-  ok(0 < Number(line![1]), target + ': nothing was bought at exchange.url')
+  ok(0 < Number(line![1]), target + ': nothing was refreshed at exchange.url')
   strictEqual(Number(line![2]), 6, target + ': a url that is not absolute http(s) was accepted')
 }
 
@@ -5157,7 +5157,7 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
   strictEqual(line![1], by, target + ': auth was off by the ' + line![1] + ', not the ' + by)
   ok(0 < Number(line![2]), target + ': the auth-off case sent no request')
   strictEqual(Number(line![3]), 0, target + ': a credential was sent with auth off')
-  strictEqual(Number(line![4]), 0, target + ': a token was bought with auth off')
+  strictEqual(Number(line![4]), 0, target + ': a token was refreshed with auth off')
   const unnamed = UNNAMED_LINE.exec(out)
   ok(null != unnamed, target + ': the secrets suite did not say what an unnamed exchange ' +
     'built with auth off:\n' + tail(out))
@@ -5166,10 +5166,10 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
 
 
 // Each secrets suite answers 401 to the credential its chain resolved, to a
-// token the exchange bought and to none, and says how each message read: with
+// token the exchange refreshed and to none, and says how each message read: with
 // the feature active the auth step leaves no mark, so each reads bare.
 const BARE_LINE = new RegExp('secrets: 401 bare with a resolved credential: (\\d+), ' +
-  'after a purchase: (\\d+), with none: (\\d+)')
+  'after a refresh: (\\d+), with none: (\\d+)')
 
 // What a secrets suite prints once a client of a signing scheme has sent its
 // requests: the header the signature went in, and how many others carried a
@@ -5213,7 +5213,7 @@ function refusalBare(target: string, out: string) {
   ok(null != line, target + ': the secrets suite did not say how its 401 messages read:\n' +
     tail(out))
   ok(0 < Number(line![1]), target + ': no 401 to a resolved credential read bare')
-  ok(0 < Number(line![2]), target + ': no 401 after a purchase read bare')
+  ok(0 < Number(line![2]), target + ': no 401 after a refresh read bare')
   ok(0 < Number(line![3]), target + ': no 401 with no credential read bare')
 }
 
@@ -5597,7 +5597,7 @@ describe('the elixir struct heap stays bounded across calls', () => {
 
 // The secrets suites assert the credential an SDK places, so for an API that
 // declares no auth each skips those cases and says why, and asserts in their
-// place that the feature places nothing and buys nothing; exit zero alone
+// place that the feature places nothing and refreshes nothing; exit zero alone
 // cannot show either. No plugin matters to that, so this model selects none
 // and no lane needs a TLS or HTTP library.
 const SECRETS_NOAUTH_MODEL = 'main: kit: feature: secrets: active: true'
@@ -5664,7 +5664,7 @@ const SECRETS_SKIP_LANES: SecretsSkipLane[] = [
       new RegExp('^ok \\d+ - secrets # SKIP ' + SECRETS_SKIP + '$', 'm'),
       new RegExp('^ok \\d+ - secrets exchange # SKIP ' + SECRETS_SKIP + '$', 'm'),
     ],
-    ran: /# Subtest: ((in)?active: |the refresh token buys an access token)/m,
+    ran: /# Subtest: ((in)?active: |the refresh token refreshes an access token)/m,
   },
   {
     target: 'go',
@@ -5793,8 +5793,8 @@ const SECRETS_SKIP_LANES: SecretsSkipLane[] = [
     skipped: [new RegExp('SKIP secrets: ' + SECRETS_SKIP + '$', 'm')],
     // libtest counts a test that returned early as passed, so only the lines a
     // test asserting the placed credential prints can say one ran.
-    ran: /secrets: (refresh grant|exchange|client credentials|the token bought)/,
-    basic: /secrets: the token bought on a refusal was placed as a Basic pair, 0 leak\(s\)/,
+    ran: /secrets: (refresh grant|exchange|client credentials|the token refreshed)/,
+    basic: /secrets: the token refreshed on a refusal was placed as a Basic pair, 0 leak\(s\)/,
   },
 ]
 
@@ -6019,7 +6019,7 @@ const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
 // PayConex with the secrets feature beside a signer that signs into a header
 // of its own, where a credential sent beside the signature would show. A client
 // of the primary signs, so each suite pins the HTTP Basic alternative, and a
-// token bought on a refusal must be placed as prepareAuth places it for the
+// token refreshed on a refusal must be placed as prepareAuth places it for the
 // same options: a Basic pair, not the raw token.
 describe('a secrets suite places the key by the scheme it pins where the primary signs', () => {
 
@@ -6083,7 +6083,7 @@ main: kit: info: servers: [
 ]
 `
 
-// A key, then an OAuth scheme that buys its token with the client's credentials.
+// A key, then an OAuth scheme that refreshes its token with the client's credentials.
 const SET_CLIENT = `
 main: kit: info: scheme: {
   key: { type: 'apiKey', in: 'query', name: 'key' }
@@ -6131,7 +6131,7 @@ main: kit: config: auth: active: true
 `
 
 // A key of its own, keys bound to records that meet as environment names,
-// client schemes that each declare a scope, a key beside each kind that buys
+// client schemes that each declare a scope, a key beside each kind that refreshes
 // its token, and a scheme whose name is another's with a `+` after it.
 const SET_BOUND = `
 main: kit: info: scheme: {
@@ -6461,12 +6461,12 @@ function secretsSuiteOut(t: TestContext, lane: SecretsSuiteLane, sdkroot: string
 }
 
 
-// Each secrets suite says where it found a token the exchange bought on a
+// Each secrets suite says where it found a token the exchange refreshed on a
 // refusal: where prepareAuth places the credential for the same options.
 function replaced(target: string, out: string, place: string) {
-  ok(new RegExp('secrets: re-placed [1-9]\\d* bought token\\(s\\) in the ' + place +
+  ok(new RegExp('secrets: re-placed [1-9]\\d* refreshed token\\(s\\) in the ' + place +
     ' as prepareAuth places one').test(out),
-  target + ': the secrets suite did not re-place a bought token in the ' + place + ':\n' +
+  target + ': the secrets suite did not re-place a refreshed token in the ' + place + ':\n' +
     tail(out))
 }
 
@@ -6485,7 +6485,7 @@ const SECRETS_PLACE_MODELS = [
   { place: 'header', where: 'where the project starts the feature', extra: SECRETS_STARTED },
 ]
 
-describe('a secrets suite re-places a bought token where the scheme carries the credential', () => {
+describe('a secrets suite re-places a refreshed token where the scheme carries the credential', () => {
 
   let tmp = ''
 
@@ -6993,7 +6993,9 @@ const LISTLESS_MODEL = loadOnlyModel(false) + Object.keys(LISTLESS_OFF)
   .map((id) => `main: kit: option: '${id}': active: false\n`).join('')
 const listlessOff = (kase: any) => Object.keys(LISTLESS_OFF)
   .find((id) => kase.feature.some((f: any) => 'retry' === f.name && LISTLESS_OFF[id] in f))
-const LISTLESS_INERT: Record<string, string> = { paging: 'list, by page number', streaming: 'list' }
+const LISTLESS_INERT: Record<string, string> = {
+  paging: 'list, by page number', streaming: 'list, answered with the records alone',
+}
 const LISTLESS_RUN = ['metrics', 'retry']
 
 function noOpLine(name: string, ops: string): RegExp {
@@ -13834,8 +13836,8 @@ const OCAML_CONCURRENCY_LANE: ConcurrencyLane = {
     /^features: ran ([1-9]\d*) of \1$/m,
     /^test mode: kept ([1-9]\d*) of \1 records$/m,
     /^cache: max 0 answered 2 of 2 requests$/m,
-    /^signing: ([1-9]\d*) signing clients signed ([1-9]\d*) and resolved \2 of \2 requests and bought 0 token\(s\); \1 buying clients bought \1 token\(s\)$/m,
-    /^purchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
+    /^signing: ([1-9]\d*) signing clients signed ([1-9]\d*) and resolved \2 of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
+    /^refresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/m,
     /concurrency_test: 8 passed, 0 failed/,
   ],
   unsupported: /Cannot find file .*threads\.cma/,
@@ -14061,15 +14063,15 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\* test concurrent requests survive registration \(/,
       /\* test concurrent requests count once in each feature's record \(/,
       /\* test concurrent requests on one test-mode client keep every record \(/,
-      /\* test concurrent first requests buy one token and are each signed once \(/,
-      /\* test concurrent first requests share one failed purchase \(/,
+      /\* test concurrent first requests refresh one token and are each signed once \(/,
+      /\* test concurrent first requests share one failed refresh \(/,
       /\* test the lock server outlives the application of the process that started it \(/,
       /\* test concurrent: an abandoned attempt leaves its call alone \(/,
       /\* test concurrent: an abandoned attempt is charged to its operation \(/,
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
-      /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and bought 0 token\(s\); \1 buying clients bought \1 token\(s\)$/m,
-      /\bpurchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
+      /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
+      /\brefresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/m,
       /\block: the server outlived its starter's application$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
@@ -14115,7 +14117,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^test mode: kept ([1-9]\d*) of \1 records$/m,
       /^cache: skipped, this SDK lacks the cache feature$/m,
       /^signing: skipped, this SDK lacks the hmac or the secrets feature$/m,
-      /^purchase: skipped, this SDK lacks the secrets feature$/m,
+      /^refresh: skipped, this SDK lacks the secrets feature$/m,
       /concurrency_test: 8 passed, 0 failed/,
     ],
   },
@@ -15759,18 +15761,18 @@ describe('the secrets suite runs from a generated SDK', () => {
       ok(ran.ok, 'ts: the declared exchange probe failed:\n' + tail(ran.out))
 
       const calls: any[] = JSON.parse(ran.out.trim().split('\n').pop()!)
-      const bought = calls.filter((c) => c.url === DECLARED_TOKEN_URL)
-      strictEqual(bought.length, 1, 'expected one purchase at the declared url:\n' + ran.out)
-      strictEqual(bought[0].method, 'POST')
-      strictEqual(bought[0].body, 'grant_type=client_credentials&scope=read+write')
-      strictEqual(bought[0].headers.authorization,
+      const refreshed = calls.filter((c) => c.url === DECLARED_TOKEN_URL)
+      strictEqual(refreshed.length, 1, 'expected one refresh at the declared url:\n' + ran.out)
+      strictEqual(refreshed[0].method, 'POST')
+      strictEqual(refreshed[0].body, 'grant_type=client_credentials&scope=read+write')
+      strictEqual(refreshed[0].headers.authorization,
         'Basic ' + Buffer.from('CLIENT01:SECRET01').toString('base64'))
 
       const api = calls.filter((c) => c.url !== DECLARED_TOKEN_URL)
       ok(1 === api.length && api[0].url.startsWith('http://api.example.com/api/'),
         'expected the one API call, and no token request under the server url:\n' + ran.out)
       ok(Object.values(api[0].headers).some((v: any) => String(v).includes('ACCESS01')),
-        'the API call does not carry the bought token:\n' + ran.out)
+        'the API call does not carry the refreshed token:\n' + ran.out)
       removeTree(sdkroot)
     })
 })
@@ -20700,7 +20702,7 @@ describe('probes driven through a generated SDK', () => {
           ok(outcome!.message.includes('[GET-ONLY GUARD] blocked POST ' + GETONLY_PATH),
             lane.target + ' probe output:\n' + tail(guarded.ran.out))
 
-          // A token endpoint that accepts and never answers fails the purchase
+          // A token endpoint that accepts and never answers fails the refresh
           // at the exchange's own limit.
           const silent = await silentServer(sdkroot)
           let stalled: ReturnType<typeof run>
@@ -20718,10 +20720,10 @@ describe('probes driven through a generated SDK', () => {
           const stall = getOnlyOutcome(stalled.out)
           ok(null != stall && 'ok' !== stall.code, lane.target + ': a silent token endpoint did ' +
             'not fail the load:\n' + tail(stalled.out))
-          ok(waited < baseline + GETONLY_STALL_MS, lane.target + ': the stalled purchase took ' +
+          ok(waited < baseline + GETONLY_STALL_MS, lane.target + ': the stalled refresh took ' +
             waited + 'ms against ' + baseline + 'ms answered, past the exchange limit')
 
-          // The test feature makes the client a test-mode one, which buys no token.
+          // The test feature makes the client a test-mode one, which refreshes no token.
           const offline = await probe(false, true)()
           ok(offline.ran.ok, lane.target + ': the offline probe failed:\n' + tail(offline.ran.out, 60))
           ok(null != getOnlyOutcome(offline.ran.out), lane.target + ': the offline probe printed ' +

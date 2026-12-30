@@ -425,7 +425,7 @@ function authSet(
 
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 function schemeMet(scheme: any, value: (id: string) => boolean): boolean {
   const slot = scheme.slot ?? {}
   return 'client' === scheme.kind ? value(slot.token) || (value(slot.id) && value(slot.secret)) :

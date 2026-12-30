@@ -545,7 +545,7 @@ object SdkTestSupport {
       case slots => slots.asScala.toList.sortBy(slot => SLOTS.indexOf(slot._1)).map(slot => String.valueOf(slot._2))
     }
 
-  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
   def setIds(set: JMap[String, Object]): List[String] =
     OptionUtility.setSchemes(set).flatMap { scheme =>
       if ("client" == scheme.get("kind") || "refresh" == scheme.get("kind"))

@@ -447,7 +447,7 @@ private func authSet(_ ctx: Context, _ cleanctx: Context, _ config: VMap, _ give
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 private func schemeMet(_ scheme: VMap, _ value: (Value) -> Bool) -> Bool {
   let slot = gp(scheme, "slot").asMap ?? VMap()
   switch gp(scheme, "kind").asString ?? "" {

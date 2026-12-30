@@ -740,7 +740,7 @@ public static class TestRunner
             .Select(kv => Convert.ToString(kv.Value, CultureInfo.InvariantCulture) ?? "").ToList();
     }
 
-    // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+    // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
     public static List<string> SetIds(object? set)
     {
         var ids = new List<string>();

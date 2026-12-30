@@ -194,7 +194,7 @@ defmodule ProjectName.SecretsTest do
 
   defp calls(r), do: :ets.lookup(r.table, :calls) |> hd() |> elem(1)
 
-  # Only the calls that went to the API, in order - a token purchase is not
+  # Only the calls that went to the API, in order - a token refresh is not
   # an API call and must never be counted as one.
   defp api(r), do: calls(r) |> Enum.reject(&String.ends_with?(&1.url, "/" <> r.path))
   defp token(r), do: calls(r) |> Enum.filter(&String.ends_with?(&1.url, "/" <> r.path))
@@ -990,11 +990,11 @@ defmodule ProjectName.SecretsTest do
   # The shape these tests pin: what the chain resolves is a REFRESH token,
   # which is POSTed to a token endpoint for a short-lived ACCESS token; the
   # access token is what the credential header carries; and when the API
-  # answers 401 the client buys another and tries the same request again,
+  # answers 401 the client refreshes it and tries the same request again,
   # once.
   #
   # A LIVE client throughout. Test mode is deliberately excluded here - it
-  # buys nothing, which is the subject of its own test at the end.
+  # refreshes nothing, which is the subject of its own test at the end.
   describe "secrets exchange" do
     if @noauth, do: @describetag(skip: @noauth)
     if @keyless, do: @describetag(skip: @keyless)
@@ -1015,13 +1015,13 @@ defmodule ProjectName.SecretsTest do
       sdk(r, [{"feature", fopts} | extra])
     end
 
-    test "the refresh token buys an access token, and the request carries it" do
+    test "the refresh token refreshes an access token, and the request carries it" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       r = recorder()
       ProjectName.direct(exchange_sdk(r), S.jm(["path", "/thing"]))
 
-      assert length(token(r)) == 1, "expected exactly one token purchase"
+      assert length(token(r)) == 1, "expected exactly one token refresh"
 
       assert S.getprop(ProjectName.Json.parse(hd(token(r)).body), "refresh_token") == @refresh,
              "the refresh token is sent in the request field"
@@ -1037,18 +1037,18 @@ defmodule ProjectName.SecretsTest do
 
       r = recorder()
 
-      # Pinned, since a scheme holding `refresh` buys where its definition says.
+      # Pinned, since a scheme holding `refresh` is exchanged where its definition says.
       ProjectName.direct(exchange_sdk(r, [{"url", @base <> "/auth/token"}], [{"refresh", "EXPLICIT01"}]),
         S.jm(["path", "/thing"]))
 
       assert S.getprop(ProjectName.Json.parse(hd(token(r)).body), "refresh_token") == "EXPLICIT01"
     end
 
-    # The exchange side of the same invariant: the ACCESS token the purchase
-    # buys is held in feature state too. `buy/2` is a second writer of the
+    # The exchange side of the same invariant: the ACCESS token the refresh
+    # refreshes is held in feature state too. `refresh/2` is a second writer of the
     # credential, so the rule is pinned at this seam as well as at the plain
     # resolution above.
-    test "a bought access token lives in feature state, never in the options map" do
+    test "a refreshed access token lives in feature state, never in the options map" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       r = recorder()
@@ -1057,8 +1057,8 @@ defmodule ProjectName.SecretsTest do
 
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
-      # CONTROL: bought once, sent once, carrying what was bought.
-      assert length(token(r)) == 1, "expected exactly one token purchase"
+      # CONTROL: refreshed once, sent once, carrying what was refreshed.
+      assert length(token(r)) == 1, "expected exactly one token refresh"
       assert length(api(r)) == 1
       auth_is(hd(api(r)), "ACCESS01")
       assert Secrets.credential(client) == "ACCESS01"
@@ -1066,17 +1066,17 @@ defmodule ProjectName.SecretsTest do
       after_ = held(client, @credid)
 
       assert after_ == before,
-             "the token purchase changed options." <> @credid <> " from " <> inspect(before) <>
+             "the token refresh changed options." <> @credid <> " from " <> inspect(before) <>
                " to " <> inspect(after_)
 
       refute credential?(after_, "ACCESS01"),
-             "the bought access token was published into the options map"
+             "the refreshed access token was published into the options map"
 
       refute credential?(after_, @refresh),
              "the refresh token was published into the options map"
     end
 
-    test "one purchase serves many requests" do
+    test "one refresh serves many requests" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       r = recorder()
@@ -1085,17 +1085,17 @@ defmodule ProjectName.SecretsTest do
       ProjectName.direct(client, S.jm(["path", "/two"]))
       ProjectName.direct(client, S.jm(["path", "/three"]))
 
-      assert length(token(r)) == 1, "a token still working must not be re-bought"
+      assert length(token(r)) == 1, "a token still working must not be refreshed"
       assert length(api(r)) == 3
     end
 
-    test "a 401 buys another token and retries the SAME request" do
+    test "a 401 refreshes the token and retries the SAME request" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       r = recorder(%{api: [401, 200]})
       res = ProjectName.direct(exchange_sdk(r), S.jm(["path", "/thing"]))
 
-      assert length(token(r)) == 2, "expected a second token purchase"
+      assert length(token(r)) == 2, "expected a second token refresh"
       assert length(api(r)) == 2, "expected the request to be retried"
 
       auth_is(Enum.at(api(r), 0), "ACCESS01")
@@ -1105,7 +1105,7 @@ defmodule ProjectName.SecretsTest do
       assert S.getprop(res, "ok") == true, "the caller sees the successful retry"
     end
 
-    test "a token bought on a refusal is placed as prepare_auth places it" do
+    test "a token refreshed on a refusal is placed as prepare_auth places it" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       r = recorder(%{api: [401, 200]})
@@ -1118,7 +1118,7 @@ defmodule ProjectName.SecretsTest do
 
     # Whichever scheme the client chose, the re-placed token is what
     # prepare_auth places with it as the credential.
-    test "a token bought on a refusal is re-placed as prepare_auth places it for the same options" do
+    test "a token refreshed on a refusal is re-placed as prepare_auth places it for the same options" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
       found = S.getprop(ProjectName.Config.shared_config(), "schemes")
       schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
@@ -1156,7 +1156,7 @@ defmodule ProjectName.SecretsTest do
                "auth " <> S.jsonify(auth) <> ": the re-placed token differs from prepare_auth's"
       end)
 
-      IO.puts("\nsecrets: re-placed #{length(auths)} bought token(s) in the #{@credin} " <>
+      IO.puts("\nsecrets: re-placed #{length(auths)} refreshed token(s) in the #{@credin} " <>
                 "as prepareAuth places one")
     end
 
@@ -1169,7 +1169,7 @@ defmodule ProjectName.SecretsTest do
       client = exchange_sdk(r)
       ProjectName.direct(client, S.jm(["path", "/one"]))
       ProjectName.direct(client, S.jm(["path", "/two"]))
-      assert length(token(r)) == 1, "a token still in its life was rebought"
+      assert length(token(r)) == 1, "a token still in its life was refreshed"
 
       r = recorder(%{expires: 1})
       client = exchange_sdk(r)
@@ -1182,7 +1182,7 @@ defmodule ProjectName.SecretsTest do
 
       Enum.each(token(r), fn call ->
         assert S.getprop(ProjectName.Json.parse(call.body), "refresh_token") == @refresh,
-               "the renewal is bought with the refresh token"
+               "the renewal sends the refresh token"
       end)
 
       assert length(api(r)) == 2, "the renewal waited for a refusal"
@@ -1200,7 +1200,7 @@ defmodule ProjectName.SecretsTest do
       client = exchange_sdk(r, [{"url", url}, {"path", "not/here"}])
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
-      assert Enum.map(token(r), & &1.url) == [url], "the purchase did not go to exchange.url: " <> wire(r)
+      assert Enum.map(token(r), & &1.url) == [url], "the refresh did not go to exchange.url: " <> wire(r)
       assert length(api(r)) == 1, "expected one API call: " <> wire(r)
       assert String.starts_with?(hd(api(r)).url, @base <> "/"), "the API left the base: " <> wire(r)
       auth_is(hd(api(r)), "ACCESS01")
@@ -1223,14 +1223,14 @@ defmodule ProjectName.SecretsTest do
                "exchange.url #{b} was not refused at construction: " <> message
       end)
 
-      IO.puts("\nsecrets: exchange.url bought #{length(token(r))} token(s) at its endpoint, " <>
+      IO.puts("\nsecrets: exchange.url refreshed #{length(token(r))} token(s) at its endpoint, " <>
                 "and construction refused #{length(bad)} url(s)")
     end
 
     test "the retry happens once, not in a loop" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
-      # Every API call is refused: a second 401 on a token bought moments ago
+      # Every API call is refused: a second 401 on a token refreshed moments ago
       # is a real failure, and spinning on it would hang instead of failing.
       r = recorder(%{api: [401]})
       ProjectName.direct(exchange_sdk(r), S.jm(["path", "/thing"]))
@@ -1281,7 +1281,7 @@ defmodule ProjectName.SecretsTest do
       auth_is(hd(api(r)), "ACCESS01")
     end
 
-    test "an explicit credential is spent before anything is bought" do
+    test "an explicit credential is used before anything is refreshed" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       # A caller who already holds an access token should use it; expiry is
@@ -1289,7 +1289,7 @@ defmodule ProjectName.SecretsTest do
       r = recorder()
       ProjectName.direct(exchange_sdk(r, [], cred("HELDTOKEN01")), S.jm(["path", "/thing"]))
 
-      assert token(r) == [], "nothing needed buying"
+      assert token(r) == [], "nothing needed refreshing"
       auth_is(hd(api(r)), "HELDTOKEN01")
     end
 
@@ -1317,12 +1317,12 @@ defmodule ProjectName.SecretsTest do
     test "a failing token endpoint surfaces the API refusal, not a spin" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
-      # The first purchase succeeds; the second (after the 401) does not.
+      # The first refresh succeeds; the second (after the 401) does not.
       r = recorder(%{api: [401], tokenfail: 2})
       res = ProjectName.direct(exchange_sdk(r), S.jm(["path", "/thing"]))
 
       assert res != nil, "the caller got an answer rather than a hang"
-      assert length(api(r)) == 1, "no retry after a failed purchase"
+      assert length(api(r)) == 1, "no retry after a failed refresh"
     end
 
     # Real listeners and the feature's own transport: a stub follows nothing.
@@ -1352,7 +1352,7 @@ defmodule ProjectName.SecretsTest do
                 "feature",
                 secrets([
                   {"name", "refresh_token"},
-                  # Pinned, since a scheme holding `refresh` buys where its definition says.
+                  # Pinned, since a scheme holding `refresh` is exchanged where its definition says.
                   {"exchange", S.jm(["active", true, "url", base <> "/auth/token"])}
                 ])
               ])))
@@ -1428,7 +1428,7 @@ defmodule ProjectName.SecretsTest do
                 "feature",
                 secrets([
                   {"name", "refresh_token"},
-                  # Pinned, since a scheme holding `refresh` buys where its definition says.
+                  # Pinned, since a scheme holding `refresh` is exchanged where its definition says.
                   {"exchange", S.jm(["active", true, "redirect", "same-origin", "url", base <> "/auth/token"])}
                 ])
               ])))
@@ -1614,14 +1614,14 @@ defmodule ProjectName.SecretsTest do
 
       # `auth.active: false` is the way to send no credential at all. A
       # refusal of a deliberately unauthenticated request is not an expired
-      # token: buying one and retrying would transmit exactly the credential
+      # token: refreshing it and retrying would transmit exactly the credential
       # the caller suppressed.
       r = recorder(%{api: [401]})
       ProjectName.direct(exchange_sdk(r, [], [{"auth", ProjectName.Omni.auth_off()}]), S.jm(["path", "/thing"]))
 
       assert length(api(r)) == 1, "a suppressed request must not be retried"
       assert hd(api(r)).auth == nil, "no credential may be sent when auth is suppressed"
-      assert token(r) == [], "a suppressed request must not buy a token either"
+      assert token(r) == [], "a suppressed request must not refresh a token either"
     end
 
     test "exchange off leaves the feature exactly as it was" do
@@ -1634,7 +1634,7 @@ defmodule ProjectName.SecretsTest do
       auth_is(hd(api(r)), "PLAINKEY01")
     end
 
-    test "test mode buys nothing and needs no token endpoint" do
+    test "test mode refreshes nothing and needs no token endpoint" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       r = recorder()
@@ -1694,7 +1694,7 @@ defmodule ProjectName.SecretsTest do
 
     defp grant_sdk(r, xextra \\ [], extra \\ []), do: sdk(r, extra ++ [{"feature", grant_feature(xextra)}])
 
-    # Every purchase was the grant: this form body, and the client's own Basic
+    # Every refresh was the grant: this form body, and the client's own Basic
     # credentials. Answers how many there were.
     defp granted(r, body, basic, what) do
       for c <- token(r) do
@@ -1726,14 +1726,14 @@ defmodule ProjectName.SecretsTest do
       |> String.replace("%20", "+")
     end
 
-    test "the grant buys a token with the client's own credentials, renewed on a refusal and on expiry" do
+    test "the grant refreshes a token with the client's own credentials, renewed on a refusal and on expiry" do
       path = S.jm(["path", "/thing"])
 
       r = recorder()
       res = ProjectName.direct(grant_sdk(r, [], [{"client.scope", "payments:read accounts"}]), path)
       assert S.getprop(res, "ok") == true, "grant: " <> err_message(res)
-      assert length(token(r)) == 1, "grant: one purchase"
-      bought = granted(r, @grantform <> "&scope=payments%3Aread+accounts", @clientpair, "with a scope")
+      assert length(token(r)) == 1, "grant: one refresh"
+      refreshed = granted(r, @grantform <> "&scope=payments%3Aread+accounts", @clientpair, "with a scope")
       assert length(api(r)) == 1
       auth_is(hd(api(r)), "ACCESS01")
 
@@ -1741,32 +1741,32 @@ defmodule ProjectName.SecretsTest do
       client = grant_sdk(r)
       ProjectName.direct(client, path)
       ProjectName.direct(client, S.jm(["path", "/next"]))
-      assert length(token(r)) == 1, "a token still in its life is not rebought"
-      bought = bought + granted(r, @grantform, @clientpair, "without a scope")
+      assert length(token(r)) == 1, "a token still in its life is not refreshed"
+      refreshed = refreshed + granted(r, @grantform, @clientpair, "without a scope")
       auth_is(Enum.at(api(r), 1), "ACCESS01")
 
       explicit = [{"client.id", "EXPLICITID01"}, {"client.secret", "EXPLICITSECRET01"}]
-      # The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+      # The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
       exchange = declared_exchange(explicit)
       url = if exchange, do: S.getprop(exchange, "url")
       r = recorder(%{path: token_path(url)})
       client = grant_sdk(r, [], explicit)
       res = ProjectName.direct(client, path)
       assert S.getprop(res, "ok") == true, "explicit options: " <> err_message(res)
-      assert length(token(r)) == 1, "explicit options: one purchase"
+      assert length(token(r)) == 1, "explicit options: one refresh"
       if url != nil, do: assert(hd(token(r)).url == url)
       scope = if exchange, do: S.getprop(exchange, "scope")
       body = if is_binary(scope), do: @grantform <> "&scope=" <> form(scope), else: @grantform
-      bought = bought + granted(r, body, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+      refreshed = refreshed + granted(r, body, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
       assert Sekreto.getfrom(Secrets.sekreto(client), "options", "client.id") == "EXPLICITID01"
 
       r = recorder(%{api: [401, 200]})
       res = ProjectName.direct(grant_sdk(r), path)
       assert S.getprop(res, "ok") == true, "the retried request succeeds"
-      assert length(token(r)) == 2, "a refusal buys another token"
+      assert length(token(r)) == 2, "a refusal refreshes the token"
       assert length(api(r)) == 2, "the request is retried"
       auth_is(Enum.at(api(r), 1), "ACCESS02")
-      bought = bought + granted(r, @grantform, @clientpair, "on a refusal")
+      refreshed = refreshed + granted(r, @grantform, @clientpair, "on a refusal")
       refusal = length(token(r)) - 1
 
       r = recorder(%{expires: 1})
@@ -1777,7 +1777,7 @@ defmodule ProjectName.SecretsTest do
       assert length(token(r)) == 2, "an expired token is renewed before it is sent"
       assert length(api(r)) == 2, "the renewal waits for no refusal"
       auth_is(Enum.at(api(r), 1), "ACCESS02")
-      bought = bought + granted(r, @grantform, @clientpair, "on expiry")
+      refreshed = refreshed + granted(r, @grantform, @clientpair, "on expiry")
       expiry = length(token(r)) - 1
 
       r = recorder()
@@ -1791,7 +1791,7 @@ defmodule ProjectName.SecretsTest do
       assert calls(r) == [], "nothing went out: " <> wire(r)
 
       # No system.fetch: a supplied one is the caller's, and is not guarded.
-      # Nothing listens on port 9, so a purchase the guard let through fails
+      # Nothing listens on port 9, so a refresh the guard let through fails
       # there.
       prior = System.get_env("VOXGIG_GETONLY_GUARD")
       System.put_env("VOXGIG_GETONLY_GUARD", "TRUE")
@@ -1816,8 +1816,8 @@ defmodule ProjectName.SecretsTest do
       assert err_message(res) =~ "[GET-ONLY GUARD] blocked POST /api/auth/token"
       getonly = 1
 
-      # Bought, refused, and the second purchase fails: the refusal is the
-      # answer. Then the first purchase fails.
+      # Refreshed, refused, and the second refresh fails: the refusal is the
+      # answer. Then the first refresh fails.
       r = recorder(%{api: [401], tokenfail: 2})
       client = grant_sdk(r)
       failed = ProjectName.direct(client, path)
@@ -1846,7 +1846,7 @@ defmodule ProjectName.SecretsTest do
       assert leaks == 0, "a client credential was carried out: " <> inspect(surfaces)
 
       IO.puts(
-        "\nsecrets: client credentials grant bought #{bought} token(s), renewed #{refusal} on a " <>
+        "\nsecrets: client credentials grant refreshed #{refreshed} token(s), renewed #{refusal} on a " <>
           "refusal and #{expiry} on expiry, refused #{getonly} under GET-only, #{leaks} leak(s)"
       )
     end
@@ -1861,7 +1861,7 @@ defmodule ProjectName.SecretsTest do
     @states [:option, :empty, :key, :token]
 
     # A client: the key as its option with the feature off, or the feature on
-    # with a chain that resolves nothing, the key, or a refresh token that buys
+    # with a chain that resolves nothing, the key, or a refresh token that gets
     # one.
     defp client_in(r, :option, extra), do: sdk(r, cred("HELDKEY01", "PASS01") ++ extra)
     defp client_in(r, state, extra), do: sdk(r, [{"feature", secrets(chained(state))} | extra])
@@ -1880,7 +1880,7 @@ defmodule ProjectName.SecretsTest do
       not String.contains?(cleaned, value)
     end
 
-    test "what a call passes itself goes out as passed, and its refusal buys nothing" do
+    test "what a call passes itself goes out as passed, and its refusal refreshes nothing" do
       kept =
         for state <- @states, {at, value} = way <- ProjectName.Omni.ways(owned(), "OWN01") do
           r = recorder(%{api: [401]})
@@ -1901,7 +1901,7 @@ defmodule ProjectName.SecretsTest do
           argued = @credin != "query"
           if argued, do: operate(client, owned(), [credname(), "OWN01"])
 
-          assert token(r) == [], "#{state}: a token was bought"
+          assert token(r) == [], "#{state}: a token was refreshed"
           assert length(api(r)) == if(argued, do: 3, else: 2), "#{state}: a refusal was retried"
 
           for call <- api(r) do
@@ -1928,17 +1928,17 @@ defmodule ProjectName.SecretsTest do
 
           shown = Enum.map_join(set, ", ", &ProjectName.Omni.shown_way/1)
           which = "auth #{if(on, do: "on", else: "off")}, #{state}: #{shown}"
-          bought = on and state == :token
+          refreshed = on and state == :token
           held = on and state != :empty
-          assert length(token(r)) == if(bought, do: 2, else: 0), which
-          assert length(api(r)) == if(bought, do: 2, else: 1), which
+          assert length(token(r)) == if(refreshed, do: 2, else: 0), which
+          assert length(api(r)) == if(refreshed, do: 2, else: 1), which
           assert match == [] or held != registered?(client, "OWN01"), which <> ": registered"
 
           for {call, i} <- Enum.with_index(api(r)) do
             pass = if state == :option, do: "PASS01", else: ""
 
             if held,
-              do: credential_is(carried(call, owned()), if(bought, do: "ACCESS0#{i + 1}", else: "HELDKEY01"), pass),
+              do: credential_is(carried(call, owned()), if(refreshed, do: "ACCESS0#{i + 1}", else: "HELDKEY01"), pass),
               else: assert(carried(call, owned()) == "OWN01", which <> ": #{call.url} #{inspect(call.headers)}")
 
             held
@@ -1980,10 +1980,10 @@ defmodule ProjectName.SecretsTest do
         refused.([{"REFRESH_TOKEN", "BAREREFRESH01"}],
           [{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}], [401, 401])
 
-      assert length(token(r)) == 2, "expected the first purchase and one on the refusal"
+      assert length(token(r)) == 2, "expected the first refresh and one on the refusal"
       assert length(api(r)) == 2, "expected the request to be retried once"
       auth_is(Enum.at(api(r), 1), "ACCESS02")
-      purchased = 1
+      refreshed = 1
 
       r = refused.([], [], [401])
       assert hd(api(r)).auth == nil, "nothing resolved, yet a credential went out"
@@ -1991,7 +1991,7 @@ defmodule ProjectName.SecretsTest do
 
       IO.puts(
         "\nsecrets: 401 bare with a resolved credential: #{resolved}, " <>
-          "after a purchase: #{purchased}, with none: #{none}"
+          "after a refresh: #{refreshed}, with none: #{none}"
       )
     end
   end
@@ -2001,10 +2001,10 @@ defmodule ProjectName.SecretsTest do
   # A listener on 127.0.0.1 that answers by `route` and sends the test
   # {:req, tag, method, path, body} for each request. {socket, port}.
   # Off by the config where it declares no auth, else by the auth.active
-  # option: either way the feature places no credential, buys no token and
+  # option: either way the feature places no credential, refreshes no token and
   # retries nothing.
   describe "secrets with auth off" do
-    test "places no credential and buys no token" do
+    test "places no credential and refreshes no token" do
       off = if @noauth, do: [], else: [{"auth", ProjectName.Omni.auth_off()}]
       secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
       # The credential prepare_auth places, or a header or the URL holding a secret.
@@ -2035,8 +2035,8 @@ defmodule ProjectName.SecretsTest do
          [{"exchange", S.jm(["active", true, "grant", "client_credentials"])}], [401]}
       ]
 
-      {sent, bought} =
-        Enum.reduce(scenarios, {[], 0}, fn {what, env, extra, fextra, statuses}, {sent, bought} ->
+      {sent, refreshed} =
+        Enum.reduce(scenarios, {[], 0}, fn {what, env, extra, fextra, statuses}, {sent, refreshed} ->
           Enum.each(env, fn {k, v} -> System.put_env(@envprefix <> k, v) end)
           r = recorder(%{api: statuses})
           client = sdk(r, [{"feature", envchain(fextra)} | extra ++ off])
@@ -2044,16 +2044,16 @@ defmodule ProjectName.SecretsTest do
           Enum.each(env, fn {k, _v} -> System.delete_env(@envprefix <> k) end)
 
           assert length(api(r)) == 1, what <> ": a request was retried with auth off"
-          assert token(r) == [], what <> ": a token was bought with auth off"
+          assert token(r) == [], what <> ": a token was refreshed with auth off"
           refute Enum.any?(api(r), carries), what <> ": a credential was sent with auth off: " <> wire(r)
           assert Secrets.credential(client) == "", what <> ": the feature resolved a credential with auth off"
 
-          {sent ++ api(r), bought + length(token(r))}
+          {sent ++ api(r), refreshed + length(token(r))}
         end)
 
       IO.puts(
         "\nsecrets: auth off by " <> if(@noauth, do: "config", else: "option") <> ": " <>
-          "#{length(sent)} request(s), #{Enum.count(sent, carries)} credential(s), #{bought} token(s)"
+          "#{length(sent)} request(s), #{Enum.count(sent, carries)} credential(s), #{refreshed} token(s)"
       )
 
       unnamed = Enum.count(scenarios, fn {what, _, _, _, _} -> String.starts_with?(what, "an unnamed") end)
@@ -2065,7 +2065,7 @@ defmodule ProjectName.SecretsTest do
 
 
   @rawkinds ["apikey", "bearer"]
-  @buying ["client", "refresh"]
+  @refreshing ["client", "refresh"]
 
   # A set test whose set this SDK lacks says so by name, and passes.
   defp set_skip(why), do: IO.puts("SKIP secrets: " <> why)
@@ -2234,8 +2234,8 @@ defmodule ProjectName.SecretsTest do
           withchain = named(set)
           S.setprop(withchain, "feature", envchain())
           {chained, withchain} = signed_by(set, header, withchain)
-          # With the exchange on, the set has no scheme to place a bought token:
-          # it buys none, and its request goes out signed as before.
+          # With the exchange on, the set has no scheme to place a refreshed token:
+          # it refreshes none, and its request goes out signed as before.
           exchanging = named(set, [{id, "SIGNID01"}, {secret, "SIGNSECRET01"}])
           S.setprop(exchanging, "refresh", "REFRESH01")
           S.setprop(exchanging, "feature", secrets([{"exchange", S.jm(["active", true])}]))
@@ -2266,7 +2266,7 @@ defmodule ProjectName.SecretsTest do
       end
     end
 
-    test "a client scheme spends the caller's token first, then buys with its declared exchange" do
+    test "a client scheme spends the caller's token first, then refreshes with its declared exchange" do
       case Enum.find(ProjectName.Omni.sets(), &exchanging?(&1, "client")) do
         nil ->
           set_skip("no set of this SDK sends a client credentials scheme with a declared exchange")
@@ -2291,11 +2291,11 @@ defmodule ProjectName.SecretsTest do
           assert length(sent) == 2, "expected the refused request and its retry: " <> wire(r)
           assert carried(Enum.at(sent, 0), scheme) == formed(scheme, "CALLER01")
           assert carried(Enum.at(sent, 1), scheme) == formed(scheme, "ACCESS01")
-          bought = token(r)
-          assert length(bought) == 1, "expected one purchase, on the refusal: " <> wire(r)
-          if url != nil, do: assert(hd(bought).url == url)
-          assert String.starts_with?(to_string(hd(bought).body), "grant_type=client_credentials"), inspect(hd(bought).body)
-          assert hd(bought).authz == "Basic " <> Base.encode64("CLIENT01:SECRET01")
+          refreshed = token(r)
+          assert length(refreshed) == 1, "expected one refresh, on the refusal: " <> wire(r)
+          if url != nil, do: assert(hd(refreshed).url == url)
+          assert String.starts_with?(to_string(hd(refreshed).body), "grant_type=client_credentials"), inspect(hd(refreshed).body)
+          assert hd(refreshed).authz == "Basic " <> Base.encode64("CLIENT01:SECRET01")
           seen(5, 1)
       end
     end
@@ -2317,7 +2317,7 @@ defmodule ProjectName.SecretsTest do
         refresh = S.getpath(scheme, "slot.refresh")
         field = S.getprop(exchange, "request") || "refresh_token"
 
-        bought = fn ->
+        refreshed = fn ->
           r = recorder(%{api: [401, 200], path: path, response: response})
           opts = named(set, [{tok, "CALLER01"}])
           S.setprop(opts, "feature", envchain([{"exchange", S.jm(["active", true])}]))
@@ -2327,7 +2327,7 @@ defmodule ProjectName.SecretsTest do
           assert length(sent) == 2, "expected the refused request and its retry: " <> wire(r)
           assert carried(Enum.at(sent, 0), scheme) == formed(scheme, "CALLER01")
           assert carried(Enum.at(sent, 1), scheme) == formed(scheme, "ACCESS01")
-          assert length(token(r)) == 1, "expected one purchase, on the refusal: " <> wire(r)
+          assert length(token(r)) == 1, "expected one refresh, on the refusal: " <> wire(r)
           S.getprop(ProjectName.Json.parse(hd(token(r)).body), field)
         end
 
@@ -2335,14 +2335,14 @@ defmodule ProjectName.SecretsTest do
         System.put_env(env_of(tok), "WRONGREFRESH01")
 
         try do
-          assert bought.() == "CHAINREFRESH01"
+          assert refreshed.() == "CHAINREFRESH01"
           seen(6, 1)
 
           # Where the chain holds it under the credential's name alone, as 5.1.0
           # asked for it, the exchange still finds it.
           System.delete_env(env_of(refresh))
           System.put_env(env_of(tok), "OLDREFRESH01")
-          assert bought.() == "OLDREFRESH01"
+          assert refreshed.() == "OLDREFRESH01"
           seen(7, 1)
         after
           System.delete_env(env_of(refresh))
@@ -2393,9 +2393,9 @@ defmodule ProjectName.SecretsTest do
           S.setprop(opts, "feature", secrets([{"providers", providers([])}, {"exchange", S.jm(["active", true])}]))
           res = ProjectName.direct(set_client(r, "http://grant.test/api", opts), S.jm(["path", "/thing"]))
           assert S.getprop(res, "ok") == true, err_message(res)
-          bought = token(r)
-          assert length(bought) == 1, S.getprop(set, "name") <> ": " <> wire(r)
-          body = to_string(hd(bought).body)
+          refreshed = token(r)
+          assert length(refreshed) == 1, S.getprop(set, "name") <> ": " <> wire(r)
+          body = to_string(hd(refreshed).body)
           assert URI.decode_query(body)["scope"] == S.getprop(exchange, "scope"), S.getprop(set, "name") <> ": " <> body
           seen(9, 1)
         end
@@ -2408,25 +2408,25 @@ defmodule ProjectName.SecretsTest do
           members = schemes_of(set)
 
           length(members) == 2 and
-            Enum.any?(members, &(S.getprop(&1, "kind") in @buying and S.ismap(S.getprop(&1, "exchange")))) and
+            Enum.any?(members, &(S.getprop(&1, "kind") in @refreshing and S.ismap(S.getprop(&1, "exchange")))) and
             Enum.any?(members, &(S.getprop(&1, "kind") in @rawkinds))
         end)
 
       if sets == [] do
-        set_skip("no set of this SDK sends a key beside a scheme that buys its token")
+        set_skip("no set of this SDK sends a key beside a scheme that refreshes its token")
       else
         for set <- sets do
           members = schemes_of(set)
-          buyer = Enum.find(members, &(S.getprop(&1, "kind") in @buying))
+          refresher = Enum.find(members, &(S.getprop(&1, "kind") in @refreshing))
           key = Enum.find(members, &(S.getprop(&1, "kind") in @rawkinds))
           keyenv = env_of(hd(ProjectName.Omni.slot_ids(key)))
-          exchange = S.getprop(buyer, "exchange")
+          exchange = S.getprop(refresher, "exchange")
           name = S.getprop(set, "name")
 
           given =
-            if S.getprop(buyer, "kind") == "client",
-              do: [{S.getpath(buyer, "slot.id"), "CLIENT01"}, {S.getpath(buyer, "slot.secret"), "SECRET01"}],
-              else: [{S.getpath(buyer, "slot.refresh"), "REFRESH01"}]
+            if S.getprop(refresher, "kind") == "client",
+              do: [{S.getpath(refresher, "slot.id"), "CLIENT01"}, {S.getpath(refresher, "slot.secret"), "SECRET01"}],
+              else: [{S.getpath(refresher, "slot.refresh"), "REFRESH01"}]
 
           r = recorder(%{path: token_path(S.getprop(exchange, "url")), response: S.getprop(exchange, "response") || "access_token"})
           System.delete_env(keyenv)
@@ -2445,7 +2445,7 @@ defmodule ProjectName.SecretsTest do
             assert length(sent) == 2, name <> ": expected two requests: " <> wire(r)
             assert carried(Enum.at(sent, 0), key) == nil, name
             assert carried(Enum.at(sent, 1), key) == formed(key, "LATEKEY01"), name <> ": the second request"
-            assert carried(Enum.at(sent, 1), buyer) == formed(buyer, "ACCESS01"), name
+            assert carried(Enum.at(sent, 1), refresher) == formed(refresher, "ACCESS01"), name
             seen(10, 1)
           after
             System.delete_env(keyenv)
