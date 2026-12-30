@@ -25343,7 +25343,7 @@ const GRAPHQL_RECORD = (() => {
     const vars = [...args.map(([n, type]) => [n, n, type]), ...('' === input ? [] : [['input', '', input]])]
     const optype = ['list', 'load'].includes(name) ? 'query' : 'mutation'
     const doc = `${optype} Tier(${vars.map(([n, , type]) => `$${n}: ${type}`).join(', ')}) ` +
-      `{ ${field}(${vars.map(([n]) => `${n}: $${n}`).join(', ')}) ` + picked.replace('*', '{ ...TierFields }') + ' }' +
+      `{ ${field}(${vars.map(([n]) => `${n}: $${n}`).join(', ')}) ` + picked.split('*').join('{ ...TierFields }') + ' }' +
       (picked.includes('*') ? ' fragment TierFields on Tier { archivedAt displayName id position }' : '')
     const held = /\{ (\w+) \*/.exec(picked)
     return `
