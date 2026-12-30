@@ -8232,6 +8232,41 @@ an entry for the API's host in the machine's `netrc` file used to replace the
 SDK's own now goes out. The entry still supplies one to a request that has
 none.
 
+### Expect a `ts` or `js` client to mask a signed link for its own call alone
+
+A redirect of a file transfer can name a signed link on another origin. The
+call that met the link masks it in its errors, explain records, and logs, as
+before. The client no longer keeps it afterwards. It used to hold about 14
+strings for each such link and to search for all of them whenever it cleaned
+anything, so a client that moved many files grew and slowed.
+
+A plain word in the link's query, such as `host` or `3600`, is no longer masked
+wherever it occurs. [Secret redaction](../explanation/secret-redaction.md#two-layers)
+says which values of the query are. If a hook of yours keeps such a link and
+writes it to a log in a later call, mask it there.
+
+### Expect a `ts` or `js` client to mask the fields of an answer in its text
+
+A result keeps the answer of the server twice: parsed, as `body`, and as the
+`text` it came in. A field whose name `clean.keys` covers, such as
+`access_token`, was masked in `body` and shown in `text`, in each of these:
+
+- `explain.result.text`
+- `err.result.text`
+- the lines that the `log` feature writes
+
+These clients now mask the field in the text as well. The name decides, as it
+does in `body`: `nextPageToken` and `total_tokens` hold `token`, so their values
+are masked too. The data of an entity, `result.text` as a hook reads it inside
+the pipeline, and what `direct()` returns are not masked. If a program of yours
+reads such a field out of `err.result.text` or `explain.result.text`, read it
+from one of those instead.
+
+## Upgrade to 5.13.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
 ### Expect a list or a map inside another as its JSON text
 
 An argument can be a list or a map that holds another one, such as
@@ -8405,36 +8440,6 @@ The first example of a `README.md` now takes the first entity that has an operat
 Where the API has custom actions alone, it says so and names one. If your project or a
 package holds a `ReadmeQuick` component of its own, let it read the entity from the
 fact `main.kit.fact.quick.readme.entity` in place of the first active one.
-
-### Expect a `ts` or `js` client to mask a signed link for its own call alone
-
-A redirect of a file transfer can name a signed link on another origin. The
-call that met the link masks it in its errors, explain records, and logs, as
-before. The client no longer keeps it afterwards. It used to hold about 14
-strings for each such link and to search for all of them whenever it cleaned
-anything, so a client that moved many files grew and slowed.
-
-A plain word in the link's query, such as `host` or `3600`, is no longer masked
-wherever it occurs. [Secret redaction](../explanation/secret-redaction.md#two-layers)
-says which values of the query are. If a hook of yours keeps such a link and
-writes it to a log in a later call, mask it there.
-
-### Expect a `ts` or `js` client to mask the fields of an answer in its text
-
-A result keeps the answer of the server twice: parsed, as `body`, and as the
-`text` it came in. A field whose name `clean.keys` covers, such as
-`access_token`, was masked in `body` and shown in `text`, in each of these:
-
-- `explain.result.text`
-- `err.result.text`
-- the lines that the `log` feature writes
-
-These clients now mask the field in the text as well. The name decides, as it
-does in `body`: `nextPageToken` and `total_tokens` hold `token`, so their values
-are masked too. The data of an entity, `result.text` as a hook reads it inside
-the pipeline, and what `direct()` returns are not masked. If a program of yours
-reads such a field out of `err.result.text` or `explain.result.text`, read it
-from one of those instead.
 
 ## The Python SDK sends with the standard library
 
