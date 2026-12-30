@@ -463,7 +463,10 @@ SKIP: {
       'entity' => $ent, %given }, undef);
     $ctx->{op} = ProjectNameOperation->new({ 'name' => $op, 'entity' => $ent->get_name, 'input' => 'data' });
     my ($res, $err) = $sdk->get_root_ctx->{utility}{fetcher}->($ctx, '', {});
-    return defined $err ? coded($err) : $res->{json}->();
+    return coded($err) if defined $err;
+    my $record = $res->{json}->();
+    # The mock answers the key under the API's own name for it as well.
+    return { map { ($_ => $record->{$_}) } grep { $_ eq 'id' || $record->{$_} ne $record->{id} } keys %$record };
   };
   my $first = an_entity(ProjectNameSDK->test);
   skip 'a call passes: this SDK has no entity', 4 unless defined $first;

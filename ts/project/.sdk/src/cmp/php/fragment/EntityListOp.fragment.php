@@ -9,7 +9,7 @@
      * @return EntyClass[] The EntityName entities, one per record, each read
      *   with data_get(); throws ProjectNameError on failure.
      */
-    public function list(?array $reqmatch = null, $ctrl = null): mixed
+    public function list(array|object|null $reqmatch = null, $ctrl = null): mixed
     {
         $utility = $this->_utility;
         $ctx = ($utility->make_context)([

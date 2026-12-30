@@ -182,10 +182,12 @@ describe('ts match type names', () => {
     const named = (...Names: string[]) => Object.fromEntries(Names.map((Name) =>
       [Name.toLowerCase(), { name: Name.toLowerCase(), Name, fields: {}, op: { create: {}, load: {} } }]))
     const alone = named('Job')
-    deepStrictEqual(['create', 'load'].map((op) => tsActionTypeName(alone.job, op, alone)),
-      ['JobCreateAction', 'JobLoadAction'])
     const held = named('Job', 'JobCreateAction', 'JobCreateAction2')
-    deepStrictEqual(['create', 'load'].map((op) => tsActionTypeName(held.job, op, held)),
-      ['JobCreateAction3', 'JobLoadAction'])
+    for (const actionTypeName of [tsActionTypeName, bundledModule('js').jsActionTypeName]) {
+      deepStrictEqual(['create', 'load'].map((op) => actionTypeName(alone.job, op, alone)),
+        ['JobCreateAction', 'JobLoadAction'])
+      deepStrictEqual(['create', 'load'].map((op) => actionTypeName(held.job, op, held)),
+        ['JobCreateAction3', 'JobLoadAction'])
+    }
   })
 })

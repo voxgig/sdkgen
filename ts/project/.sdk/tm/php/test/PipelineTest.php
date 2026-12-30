@@ -888,6 +888,62 @@ class PipelineTest extends TestCase
     }
 
 
+    // The stream wrapper sends the request where PHP has no cURL.
+    public function test_a_header_whose_value_is_an_empty_text_is_sent(): void
+    {
+        if (!function_exists('proc_open')) {
+            $this->markTestSkipped('the server runs in a child process');
+        }
+        $server = <<<'SERVER'
+            $srv = stream_socket_server('tcp://127.0.0.1:0');
+            fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
+            fflush(STDOUT);
+            for ($i = 0; $i < 3 && ($sock = @stream_socket_accept($srv, 20)); $i++) {
+                $got = [];
+                fgets($sock);
+                while (!in_array($line = fgets($sock), ["\r\n", "\n", false], true)) {
+                    [$name, $value] = explode(':', $line, 2);
+                    $got[strtolower($name)] = trim($value);
+                }
+                $body = json_encode($got);
+                fwrite($sock, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    . 'Content-Length: ' . strlen($body) . "\r\nConnection: close\r\n\r\n" . $body);
+                fclose($sock);
+            }
+            SERVER;
+        $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
+        try {
+            $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
+            $options = Runner::atPath(['base' => $base, 'auth' => ['active' => false],
+                'feature' => ['cache' => ['active' => false]]]);
+            $sent = ['x-empty' => '', 'x-blank' => ' ', 'x-text' => 'a'];
+            $got = fn (array $headers): array => array_map(fn ($name) => $headers[$name] ?? null, array_keys($sent));
+            $client = new ProjectNameSDK($options);
+            $utility = $client->get_utility();
+            $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
+                'utility' => $utility], null);
+            foreach (['a request' => [], 'a transfer' => ['transfer' => ['slot' => 'a', 'direction' => 'write']]]
+                as $form => $more) {
+                [$res, $err] = ($utility->fetcher)($ctx, $base . '/a', ['method' => 'GET', 'headers' => $sent] + $more);
+                $this->assertNull($err, $form);
+                $this->assertSame(['', '', 'a'], $got(($res['json'])()), $form);
+            }
+
+            $code = 'require ' . var_export(realpath(__DIR__ . '/../projectname_sdk.php'), true) . ';'
+                . ' $client = new ProjectNameSDK(' . var_export($options, true) . ');'
+                . ' $res = $client->direct(["path" => "a", "headers" => ' . var_export($sent, true) . ']);'
+                . ' echo json_encode([function_exists("curl_init"), $res["data"] ?? []]);';
+            $child = proc_open([PHP_BINARY, '-d', 'disable_functions=curl_init', '-r', $code], [1 => ['pipe', 'w']], $out);
+            [$curl, $headers] = json_decode((string)stream_get_contents($out[1]), true) ?? [null, []];
+            proc_close($child);
+            $this->assertSame([false, ['', '', 'a']], [$curl, $got($headers)]);
+        } finally {
+            proc_terminate($proc);
+            proc_close($proc);
+        }
+    }
+
+
     private const REDIRECT_SECRET = 'REDIRECT-SECRET-q7w3e9r1';
     private const REDIRECT_CREDENTIALS = ['authorization', 'cookie', 'x-api-key', 'private-token', 'x-acme-auth'];
 
@@ -1513,7 +1569,10 @@ class PipelineTest extends TestCase
             $ctx->point = ['parts' => ['{id}'], 'args' => ['params' => [['name' => 'id', 'reqd' => true]]]];
             [$res, $err] = ($ctx->utility->fetcher)($ctx, '', []);
             $this->assertNull($err);
-            return ($res['json'])();
+            $record = ($res['json'])();
+            // The mock answers the key under the API's own name for it as well.
+            return null === $record ? null : array_filter((array)$record,
+                fn ($val, $field) => 'id' === $field || $val !== ((array)$record)['id'], ARRAY_FILTER_USE_BOTH);
         };
         $name = $this->an_entity(ProjectNameSDK::test())->get_name();
         $seed = ['e1' => ['at' => self::day(), 'home' => self::home(PlWord::Open), 'tags' => self::given([1])]];
@@ -1720,6 +1779,41 @@ class PipelineTest extends TestCase
             $ent->$op([]);
             $this->assertSame('http://h/a/5', $sdk->asked[0], "{$op} with an entity's own match");
         }
+    }
+
+    // Two objects of a typed model, one with nothing set and one with one member,
+    // and what the second holds. Null where no model has a member it may leave out.
+    private static function typedModels(): ?array
+    {
+        foreach (glob(__DIR__ . '/../types/*.php') ?: [] as $file) {
+            require_once $file;
+        }
+        $values = ['string' => 't', 'int' => 1, 'float' => 1.5, 'bool' => true, 'array' => ['t'], 'mixed' => 't'];
+        foreach (get_declared_classes() as $cls) {
+            if (str_starts_with($cls, 'ProjectNameSDK\\') && [] === get_class_methods($cls) &&
+                [] !== ($unset = get_class_vars($cls))) {
+                $name = array_key_first($unset);
+                $kind = ltrim((string)(new \ReflectionProperty($cls, $name))->getType(), '?');
+                $model = new $cls();
+                $model->$name = $values[$kind];
+                return [new $cls(), $model, [$name => $values[$kind]]];
+            }
+        }
+        return null;
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_passed_an_operation_takes_a_typed_model_without_its_unset_members(string $op): void
+    {
+        [$bare, $model, $held] = self::typedModels() ??
+            $this->markTestSkipped('this SDK has no typed model with an optional member');
+        foreach ([[$bare, []], [$model, $held], [(object)$held, $held]] as [$given, $want]) {
+            $sdk = self::driven(['req' => '`reqdata`']);
+            $this->an_entity($sdk->client, $op)->$op($given);
+            $this->assertSame($want, $sdk->ctx->reqdata + $sdk->ctx->reqmatch);
+        }
+        $this->assertSame(json_encode(['held' => $held]), self::passedRecord(['held' => $model]));
     }
 
     public function test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(): void

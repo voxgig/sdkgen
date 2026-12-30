@@ -29,7 +29,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     entityOps(e).includes('list') && 0 < requiredItems(e, 'list').length)
   const opRowDefs: Record<string, string> = {
     load: '| `load` | `($reqmatch, $ctrl): mixed` | Load a single entity by match criteria, and return it. |',
-    list: '| `list` | `(?array $reqmatch = null, $ctrl): mixed` | List entities matching the criteria' + (listAll ? ' (call with no argument to list all)' : '') + ', one per record. |',
+    list: '| `list` | `($reqmatch = null, $ctrl): mixed` | List entities matching the criteria' + (listAll ? ' (call with no argument to list all)' : '') + ', one per record. |',
     create: '| `create` | `($reqdata, $ctrl): mixed` | Create a new entity, and return it. |',
     update: '| `update` | `($reqdata, $ctrl): mixed` | Update an existing entity, and return it. |',
     patch: '| `patch` | `($reqdata, $ctrl): mixed` | Change part of an existing entity, and return it. |',

@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -3373,6 +3373,23 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
   })
 
 
+  // The macro reaches the SDK's sources alone, since macOS's C++ library reads
+  // it too: a file read first holds the system's headers, then the macro.
+  const asOnWindows = (sdkroot: string): string[] => {
+    if ('win32' === process.platform) {
+      return []
+    }
+    const headers = new Set((Fs.readdirSync(sdkroot, { recursive: true }) as string[])
+      .filter((file) => /\.(c|cpp|h|hpp)$/.test(file))
+      .flatMap((file) => Array.from(Fs.readFileSync(Path.join(sdkroot, file), 'utf8')
+        .matchAll(/^\s*#\s*include\s*<([^>]+)>/gm), (m) => m[1])))
+    const first = Path.join(sdkroot, 'as_on_windows.h')
+    Fs.writeFileSync(first, Array.from(headers, (name) =>
+      `#if __has_include(<${name}>)\n#include <${name}>\n#endif\n`).join('') + '#define _WIN32 1\n')
+    return ['-D_GNU_SOURCE', '-include', first]
+  }
+
+
   // The sources a build compiles, read from make's plan as Windows makes it,
   // and the wiring file compiled as it is there.
   for (const [target, wiring, compiler] of [
@@ -3401,7 +3418,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       ok(0 < kinds(compiled('OS=')).length, target + ': no build compiles a provider kind')
 
       const include = ['core', 'utility/struct', 'feature', 'feature/secrets/sekreto', 'feature/secrets/plugin']
-      const built = run(cc, ['c' === target ? '-std=c11' : '-std=c++17', '-D_WIN32',
+      const built = run(cc, ['c' === target ? '-std=c11' : '-std=c++17', ...asOnWindows(sdkroot),
         '-DDEMO_SDK_UNPREFIXED', '-fsyntax-only', ...('c' === target ? include : [])
           .flatMap((dir) => ['-iquote', dir]), Path.join('feature', 'secrets', wiring)], sdkroot)
       ok(built.ok, target + ': ' + wiring + ' does not compile as on Windows:\n' + tail(built.out))
@@ -21130,6 +21147,9 @@ const MYPY_LINE = /^mypy: (\d+) utility file\(s\), (\d+) error\(s\)$/m
 
 const MYPY_PROBE = 'check_probe.py'
 
+// A vendored library's types are its own repository's to repair.
+const VENDORED_TYPES = /\/voxgig_(sekreto|plugin|struct)\//
+
 const MYPY_MODELS: [string, string | undefined, string[] | undefined][] = [
   ...CHECKJS_MODELS.map(([name, extra]): [string, string | undefined, undefined] => [name, extra, undefined]),
   ['auth basic', BASIC_TEMPLATED, undefined],
@@ -21148,7 +21168,7 @@ function mypyCommand(): { bin: string, args: string[] } | null {
 
 
 function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
-  { line: string, errors: string[], probed: boolean } {
+  { line: string, errors: string[], probed: boolean, whole: Run } {
   const pkg = Fs.readdirSync(sdkroot).find((name) =>
     name.endsWith('_sdk') && Fs.existsSync(Path.join(sdkroot, name, 'utility')))!
   const context = Fs.readFileSync(Path.join(sdkroot, pkg, 'core', 'context.py'), 'utf8')
@@ -21158,6 +21178,8 @@ function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
     .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
     .filter((file) => !file.includes('/voxgig_struct/'))
     .sort()
+
+  const whole = run(mypy.bin, [...mypy.args, pkg], sdkroot, pythonEnv())
 
   Fs.writeFileSync(Path.join(sdkroot, 'mypy.ini'),
     '[mypy]\nstrict = True\nfollow_imports = silent\n\n' +
@@ -21177,7 +21199,7 @@ function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
   const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + ':')))
   const probed = diagnostics.some((line) => line.startsWith(probe + ':') && line.includes('"nosuchfield"'))
 
-  return { line: 'mypy: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+  return { line: 'mypy: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed, whole }
 }
 
 
@@ -21209,6 +21231,11 @@ describe('the py utilities type-check from a generated SDK', () => {
       ok(null != line && 0 < Number(line[1]), 'py: no utility was checked: ' + checked.line)
       strictEqual(Number(line![2]), 0, 'py: the utilities fail mypy --strict:\n' +
         checked.errors.slice(0, 60).join('\n'))
+
+      const found = checked.whole.out.split(/\r?\n/).filter((l) => /: error: /.test(l) && !VENDORED_TYPES.test(l))
+      ok(/^(Success: no issues found in|Found \d+ errors? in .* \(checked) [1-9]\d* source files/m.test(checked.whole.out),
+        'py: mypy did not check the package:\n' + tail(checked.whole.out))
+      deepStrictEqual(found, [], 'py: the package fails mypy at its defaults')
     })
   }
 })
@@ -25367,6 +25394,26 @@ describe('each generated SDK\'s whole suite passes for a GraphQL API', () => {
   for (const lane of WHOLE_SUITE_LANES) {
     test(lane.target + ': make test passes for a GraphQL API', async (t) => {
       await wholeSuite(t, { ...lane, twice: false }, tmp, '', graphqlOnly() + GRAPHQL_RECORD)
+    })
+  }
+})
+
+
+describe('each generated SDK\'s whole suite passes where records are keyed by another name than id', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholekeyed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes for records keyed by another name than id', async (t) => {
+      await wholeSuite(t, { ...lane, twice: false }, tmp, '', entityOnly(KEYED_RECORD))
     })
   }
 })

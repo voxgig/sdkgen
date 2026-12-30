@@ -174,7 +174,10 @@ class ProjectNamePlain
             return $val;
         }
         $items = get_object_vars($val);
-        $out = self::plainItems($items, $depth, $walk);
+        // A typed model holds null for each member the program left unset.
+        $given = str_starts_with($val::class, 'ProjectNameSDK\\') ?
+            array_filter($items, static fn (mixed $item): bool => null !== $item) : $items;
+        $out = self::plainItems($given, $depth, $walk);
         if ($walk->copies) {
             return [] === $out ? new \ArrayObject() : $out;
         }

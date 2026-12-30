@@ -420,6 +420,24 @@ function M.match(val)
 end
 
 
+-- A record as an answer has it once it is read, where a null is nil.
+---@param val any
+---@return any
+function M.answered(val)
+  if M.is_null(val) then
+    return nil
+  end
+  if type(val) ~= "table" or binary.is_source(val) then
+    return val
+  end
+  local out = M.copied(val, {}, false)
+  for name, item in pairs(val) do
+    out[name] = M.answered(item)
+  end
+  return out
+end
+
+
 -- Names with their values, from a table of names or a list of pairs. Nil for
 -- anything else.
 ---@param val any

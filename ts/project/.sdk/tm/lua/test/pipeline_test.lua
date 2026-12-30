@@ -1836,14 +1836,21 @@ describe("pipeline", function()
       ctx.op = Operation.new({ name = op, entity = ent:get_name(), input = "data" })
       ctx.point = { args = { params = { { name = "id", reqd = true } } } }
       local res, err = root.utility.fetcher(ctx, "", {})
-      return err ~= nil and coded(err) or res.json()
+      if err ~= nil then return coded(err) end
+      local record = res.json()
+      -- The mock answers the key under the API's own name for it as well.
+      for field, val in pairs(record or {}) do
+        if field ~= "id" and val == record.id then record[field] = nil end
+      end
+      return record
     end
 
     it("test mode seeds and keeps its records so", function()
       local first = an_entity(sdk.test({}))
       if first == nil then return pending("this SDK has no entity") end
       local name = first:get_name()
-      local seeds = { [name] = { e1 = { at = day(), home = locked({ tags = { labelled("t") } }) } } }
+      local seeds = { [name] = { e1 = { at = day(), home = locked({ tags = { labelled("t") }, none = json.null }),
+        none = json.null } } }
       local want = { id = "e1", at = DAY, home = { tags = { "t" } } }
       for form, client in pairs({
         test = sdk.test({ entity = seeds }),
@@ -1852,7 +1859,12 @@ describe("pipeline", function()
       }) do
         local ent = an_entity(client)
         assert.are.same(want, mocked(ent, "load", { reqmatch = { id = "e1" } }), form)
-        assert.are.same({ id = "e2", at = DAY }, mocked(ent, "create", { reqdata = { id = "e2", at = day() } }), form)
+        assert.are.same({ id = "e2", at = DAY },
+          mocked(ent, "create", { reqdata = { id = "e2", at = day(), none = json.null } }), form)
+        assert.are.same({ id = "e1", home = { tags = { "t" }, v = 1 } }, mocked(ent, "update", {
+          reqdata = { id = "e1", at = json.null, home = { v = 1, none = json.null } } }), form)
+        assert.are.same({ id = "e1", home = {} }, mocked(ent, "update", {
+          reqdata = { id = "e1", home = { v = json.null, tags = json.null } } }), form)
       end
       assert.are.equal("table", type(seeds[name].e1.at), "the caller's own seeds changed")
     end)
