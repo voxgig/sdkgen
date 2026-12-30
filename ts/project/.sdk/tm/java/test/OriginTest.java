@@ -60,6 +60,8 @@ public class OriginTest {
   static final String COOKIE = "COOKIE-canary-c2m8l6";
   static final String STATED = "STATED-canary-l1k5m3";
   static final String SECRET = "SECRET-canary-s9p4v1";
+  // Under a name no scheme places its credential in.
+  static final String CRUMB = "origin-probe=" + COOKIE;
 
   record Arrival(String where, String host, String method, String path,
       Map<String, String> headers, String body) {}
@@ -151,12 +153,21 @@ public class OriginTest {
         null != keyed ? keyed : RunnerSupport.signed(opts)));
   }
 
+  // Whether this SDK's credential is itself a header named Cookie, which the
+  // API is then sent in place of the options'.
+  static boolean replaced() {
+    Map<String, Object> keyed = RunnerSupport.keyed(RunnerSupport.credential(KEY, SECRET));
+    Object auth = null == keyed ? null : Struct.getprop(RunnerSupport.schemeOf(keyed), "auth", null);
+    return !List.of("query", "cookie").contains(Struct.getprop(auth, "in", "header"))
+        && "cookie".equalsIgnoreCase(String.valueOf(Struct.getprop(auth, "name", null)));
+  }
+
   // A live client of the API listener, its credential placed where this SDK
   // places one, beside a header and a cookie set as options.
   static ProjectNameSDK client(Map<String, Object> extra) {
     Map<String, Object> opts = RunnerSupport.credential(KEY, SECRET);
     opts.put("base", apibase);
-    opts.put("headers", map("x-opt", OPT, "cookie", "sid=" + COOKIE));
+    opts.put("headers", map("x-opt", OPT, "cookie", CRUMB));
     if (null != extra) {
       opts.putAll(extra);
     }
@@ -270,7 +281,7 @@ public class OriginTest {
         prepared)));
     Arrival control = at("api").get(0);
     assertEquals(OPT, control.headers().get("x-opt"));
-    assertTrue(String.valueOf(control.headers().get("cookie")).contains(COOKIE));
+    assertTrue(replaced() || String.valueOf(control.headers().get("cookie")).contains(CRUMB));
     for (String canary : canaries.subList(3, canaries.size())) {
       assertTrue(control.headers().containsValue(canary), "the API was not sent " + canary);
     }
@@ -463,8 +474,7 @@ public class OriginTest {
   // --- the redirect loop ------------------------------------------------------
 
   static Map<String, Object> apiHeaders() {
-    return map("authorization", "Bearer " + BEARER, "x-api-key", KEY,
-        "cookie", "sid=" + COOKIE, "x-opt", OPT);
+    return map("authorization", "Bearer " + BEARER, "x-api-key", KEY, "cookie", CRUMB, "x-opt", OPT);
   }
 
   @Test
@@ -479,7 +489,7 @@ public class OriginTest {
     assertEquals(declared.substring(7), landed.get(0).host());
     assertEquals("Bearer " + BEARER, landed.get(0).headers().get("authorization"));
     assertEquals(KEY, landed.get(0).headers().get("x-api-key"));
-    assertEquals("sid=" + COOKIE, landed.get(0).headers().get("cookie"));
+    assertEquals(CRUMB, landed.get(0).headers().get("cookie"));
     assertEquals(OPT, landed.get(0).headers().get("x-opt"));
   }
 
@@ -529,13 +539,21 @@ public class OriginTest {
 
   // --- apiOrigin without a base -------------------------------------------------
 
+  // A live client of no credential, which a project may require, and of a base
+  // where none is given, since the API's own may name a variable.
+  static ProjectNameSDK open(Map<String, Object> opts) {
+    Map<String, Object> out = map("base", apibase, "auth", map("active", false));
+    out.putAll(opts);
+    return new ProjectNameSDK(RunnerSupport.atPath(out));
+  }
+
   static Context live(Map<String, Object> opts) {
-    return ctx(new ProjectNameSDK(RunnerSupport.atPath(null == opts ? map() : opts)), null);
+    return ctx(open(null == opts ? map() : opts), null);
   }
 
   @Test
   public void apiOrigin_withoutABaseNeitherTheBaseNorARelativeServerNamesAnOrigin() {
-    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(map("base", "")));
+    ProjectNameSDK client = open(map("base", ""));
     assertFalse(Origin.apiOrigin(ctx(client, null), apibase + "/x"));
     assertFalse(Origin.apiOrigin(ctx(client, map("servers", List.of(map("url", "/relative")))),
         apibase + "/x"));
@@ -627,12 +645,12 @@ public class OriginTest {
   public void serverUrl_aServerIsAnOriginOfTheApiAsFilledAndNoneWhileAVariableIsMissing() {
     Map<String, Object> opts = variables("region", "us");
     opts.put("base", "https://api.example.test");
-    ProjectNameSDK given = new ProjectNameSDK(RunnerSupport.atPath(opts));
+    ProjectNameSDK given = open(opts);
     Map<String, Object> point = map("servers", List.of(SERVER));
     assertTrue(Origin.apiOrigin(ctx(given, point), "https://us.files.example.test/f"));
     assertFalse(Origin.apiOrigin(ctx(given, point), "https://eu.files.example.test/f"));
-    ProjectNameSDK open = new ProjectNameSDK(RunnerSupport.atPath(map("base", "https://api.example.test")));
-    assertFalse(Origin.apiOrigin(ctx(open, map("servers",
+    ProjectNameSDK unset = open(map("base", "https://api.example.test"));
+    assertFalse(Origin.apiOrigin(ctx(unset, map("servers",
         List.of(map("url", "https://{tenant}.example.test")))), "https://acme.example.test/f"));
   }
 
@@ -695,6 +713,57 @@ public class OriginTest {
     assertEquals(List.of(), List.copyOf(ARRIVALS), "a refused request was sent");
   }
 
+  // A signer as the hmac feature is one, which not every SDK carries: it
+  // leaves a bare request alone.
+  static Utility.FetcherFn signing(Utility.FetcherFn inner, List<String> signed) {
+    return (ctx, url, def) -> {
+      if (null != Origin.bareOf(ctx, url, def)) {
+        return inner.fetch(ctx, url, def);
+      }
+      signed.add(url);
+      return inner.fetch(ctx, url, plus(def, "x-hmac", "signed"));
+    };
+  }
+
+  @Test
+  public void bareRequest_aWrapperThatRebuildsItAndMovesItFailsIt() {
+    Map<String, Function<String, String>> moves = new LinkedHashMap<>();
+    moves.put("adds a query", (url) -> url + "?added=1");
+    moves.put("another host", (url) -> otherhost + "/moved");
+    for (Map.Entry<String, Function<String, String>> move : moves.entrySet()) {
+      for (Map<String, Object> added : List.of(map(), map("authorization", "Bearer " + BEARER))) {
+        ARRIVALS.clear();
+        List<String> signed = new ArrayList<>();
+        Context ctx = ctx(wrapping((inner) -> (c, url, def) -> {
+          Map<String, Object> headers = new LinkedHashMap<>((Map<String, Object>) def.get("headers"));
+          headers.putAll(added);
+          return signing(inner, signed).fetch(c, move.getValue().apply(url),
+              map("method", def.get("method"), "headers", headers));
+        }), null);
+        SdkError err = refused(() -> Fetcher.bareRequest(ctx, declared + "/landed", map("method", "GET")));
+        assertEquals("binary_link_refused", err.code, move.getKey());
+        assertTrue(err.getMessage().contains("URL") && !err.getMessage().contains(BEARER),
+            err.getMessage());
+        assertEquals(List.of(), signed, move.getKey() + ": a request to another origin was signed");
+        assertEquals(List.of(), List.copyOf(ARRIVALS), move.getKey() + ": a refused request was sent");
+      }
+    }
+  }
+
+  @Test
+  public void bareRequest_aRequestToTheApiBesideOneOfTheSameCallIsTheApis() {
+    ARRIVALS.clear();
+    List<String> signed = new ArrayList<>();
+    Context ctx = ctx(wrapping((inner) -> (c, url, def) -> {
+      Utility.FetcherFn signer = signing(inner, signed);
+      assertEquals(200, status(signer.fetch(c, apibase + "/ok", map("method", "GET", "headers", map()))));
+      return signer.fetch(c, url, def);
+    }), null);
+    assertEquals(200, status(Fetcher.bareRequest(ctx, declared + "/landed", map("method", "GET"))));
+    assertEquals(List.of("api /ok signed", "other /landed"), List.copyOf(ARRIVALS).stream().map((a) ->
+        a.where() + " " + a.path() + (a.headers().containsKey("x-hmac") ? " signed" : "")).toList());
+  }
+
   // --- what a client sends to another origin, through its operations ----------
 
   record Op(Method accessor, Method call) {}
@@ -724,17 +793,17 @@ public class OriginTest {
     }
   }
 
-  static Op found = null;
+  static final Map<Boolean, Op> FOUND = new HashMap<>();
 
-  // An operation of this SDK that completes with no arguments, found by
-  // driving each in turn, since no case names an entity.
-  static synchronized Op usable() {
-    if (null != found) {
-      return found;
+  // An operation of this SDK that the API answers with no arguments, or one
+  // that also sends no body, found by driving each in turn, since no case
+  // names an entity.
+  static synchronized Op usable(boolean bodiless) {
+    if (FOUND.containsKey(bodiless)) {
+      return FOUND.get(bodiless);
     }
     List<Op> ops = new ArrayList<>();
-    ProjectNameSDK probe = sdk(map("base", apibase,
-        "utility", map("fetcher", (Utility.FetcherFn) (c, url, def) -> answer())));
+    ProjectNameSDK probe = client(null);
     Map<String, Method> accessors = new TreeMap<>();
     for (Method m : probe.getClass().getMethods()) {
       if (1 == m.getParameterCount() && Map.class.isAssignableFrom(m.getParameterTypes()[0])
@@ -754,30 +823,44 @@ public class OriginTest {
       }
     }
     for (Op op : ops) {
-      List<String> sent = new ArrayList<>();
-      ProjectNameSDK driven = sdk(map("base", apibase,
-          "utility", map("fetcher", (Utility.FetcherFn) (c, url, def) -> {
-            sent.add(url);
-            return answer();
-          })));
+      ARRIVALS.clear();
       try {
-        call(driven, op);
+        call(client(null), op);
       }
       catch (RuntimeException e) {
         continue;
       }
-      if (1 == sent.size()) {
-        found = op;
+      if (1 == ARRIVALS.size() && (!bodiless || ARRIVALS.get(0).body().isEmpty())) {
+        FOUND.put(bodiless, op);
         return op;
       }
     }
+    FOUND.put(bodiless, null);
     return null;
   }
 
   static Op op() {
-    Op op = usable();
+    Op op = usable(false);
     Assumptions.assumeTrue(null != op, "no operation of this SDK completes with no arguments");
     return op;
+  }
+
+  // A redirect to another origin is not followed with a body, which every
+  // operation of a GraphQL API sends.
+  static Op hopping() {
+    Op op = usable(true);
+    Assumptions.assumeTrue(null != op,
+        "no operation of this SDK completes with no arguments and sends no body");
+    return op;
+  }
+
+  // The path an operation adds to its server's own: none for a GraphQL one.
+  static String route(Op op) {
+    ARRIVALS.clear();
+    call(bearing(apibase + "/control", null, null, null), op);
+    String path = at("api").get(0).path();
+    assertTrue(path.startsWith("/control"), path);
+    return path.substring("/control".length());
   }
 
   // The point each call selects, with the server added, as a model that
@@ -793,16 +876,16 @@ public class OriginTest {
   }
 
   static Map<String, Object> headers(String route) {
-    Map<String, Object> out = map("x-opt", OPT, "cookie", "sid=" + COOKIE);
+    Map<String, Object> out = map("x-opt", OPT, "cookie", CRUMB);
     if (null != route) {
       out.put("x-origin-route", route);
     }
     return out;
   }
 
-  // A live client carrying this SDK's first scheme's credential, where it
-  // declares one, beside a header and a cookie set as options. Without a base
-  // it has none, whatever the model's default.
+  // A live client, its credential placed where this SDK places one, beside a
+  // header and a cookie set as options. Without a base it has none, whatever
+  // the model's default.
   static ProjectNameSDK bearing(String base, String route, Map<String, Object> server,
       Map<String, Object> extra) {
     Map<String, Object> opts = RunnerSupport.credential(BEARER, SECRET);
@@ -814,20 +897,23 @@ public class OriginTest {
     if (null != extra) {
       opts.putAll(extra);
     }
-    return new ProjectNameSDK(RunnerSupport.atPath(opts));
+    return sdk(opts);
   }
 
-  // The headers this client sends the API that carry a credential.
+  // The headers this client sends the API that carry a credential, and its
+  // cookie, which a scheme may place one beside.
   static Map<String, Object> credentials(ProjectNameSDK client) {
     Context ctx = ctx(client, null);
     Map<String, Object> out = new TreeMap<>();
     Map<String, Object> prepared = client.prepare(map("path", "/ok", "method", "GET"));
     for (Map.Entry<String, Object> h : ((Map<String, Object>) prepared.get("headers")).entrySet()) {
-      if (h.getValue() instanceof String && !"cookie".equalsIgnoreCase(h.getKey())
-          && ctx.utility.cleanSecret.apply(ctx, "x-probe", h.getValue())) {
+      if (h.getValue() instanceof String && ("cookie".equalsIgnoreCase(h.getKey())
+          || ctx.utility.cleanSecret.apply(ctx, "x-probe", h.getValue()))) {
         out.put(h.getKey().toLowerCase(Locale.ROOT), h.getValue());
       }
     }
+    String cookie = String.valueOf(out.get("cookie"));
+    assertTrue(replaced() || cookie.contains(CRUMB), cookie);
     return out;
   }
 
@@ -835,7 +921,6 @@ public class OriginTest {
     for (Map.Entry<String, Object> c : credentials.entrySet()) {
       assertEquals(c.getValue(), got.headers().get(c.getKey()), c.getKey());
     }
-    assertEquals("sid=" + COOKIE, got.headers().get("cookie"));
     assertEquals(OPT, got.headers().get("x-opt"));
   }
 
@@ -862,7 +947,7 @@ public class OriginTest {
 
   @Test
   public void client_anOperationRedirectedToItsPointsDeclaredServerCarriesTheCredential() {
-    Op op = op();
+    Op op = hopping();
     ARRIVALS.clear();
     ProjectNameSDK client = bearing(apibase, "declared", map("url", declared), null);
     call(client, op);
@@ -893,18 +978,19 @@ public class OriginTest {
   @Test
   public void client_aServerVariableTakesTheServerOptionAndACallFailsWhereItHasNoValue() {
     Op op = op();
+    String route = route(op);
     ARRIVALS.clear();
     call(bearing(null, null, map("url", declared + "/{ver}"), variables("ver", "v9")), op);
     List<Arrival> got = at("other");
     assertEquals(1, got.size());
-    assertTrue(got.get(0).path().startsWith("/v9/"), got.get(0).path());
+    assertEquals("/v9" + route, got.get(0).path());
 
     ARRIVALS.clear();
     ProjectNameSDK unset = bearing(null, null, map("url", declared + "/{ver}"), null);
     SdkError err = refused(() -> call(unset, op));
     assertEquals("server_var_required", err.code);
-    assertTrue(err.getMessage().contains("'ver'") && err.getMessage().contains("server.variable"),
-        err.getMessage());
+    assertTrue(err.getMessage().contains("'ver'")
+        && err.getMessage().contains(Option.path("server.variable")), err.getMessage());
     assertEquals(List.of(), List.copyOf(ARRIVALS));
   }
 
@@ -917,17 +1003,17 @@ public class OriginTest {
     Map.Entry<String, Object> first = ((Map<String, Object>) dflt).entrySet().iterator().next();
     Map<String, Object> server = map("url", declared + "/{" + first.getKey() + "}");
     Op op = op();
+    String route = route(op);
 
     ARRIVALS.clear();
     call(bearing(null, null, server, null), op);
     assertEquals(1, at("other").size());
-    assertTrue(at("other").get(0).path().startsWith("/" + first.getValue() + "/"),
-        at("other").get(0).path());
+    assertEquals("/" + first.getValue() + route, at("other").get(0).path());
 
     ARRIVALS.clear();
     call(bearing(null, null, server, variables(first.getKey(), "given-value")), op);
     assertEquals(1, at("other").size());
-    assertTrue(at("other").get(0).path().startsWith("/given-value/"), at("other").get(0).path());
+    assertEquals("/given-value" + route, at("other").get(0).path());
 
     ARRIVALS.clear();
     ProjectNameSDK other = bearing(null, null, server, variables("not-" + first.getKey(), "v9"));
@@ -974,7 +1060,7 @@ public class OriginTest {
 
   @Test
   public void client_redirectedElsewhereOrFromAPointThatDeclaresNoServerItCarriesNoneButTheHeadersOption() {
-    Op op = op();
+    Op op = hopping();
     List<ProjectNameSDK> clients = List.of(
         bearing(apibase, "elsewhere", map("url", declared), null),
         bearing(apibase, "declared", null, null));

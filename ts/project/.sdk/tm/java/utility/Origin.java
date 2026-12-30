@@ -194,19 +194,23 @@ public final class Origin {
   }
 
   // The record of a bare request: its definition's, else its call's for the URL.
+  // While a call has one on its way, a request to neither its URL nor one of
+  // the API's origins is that request with its URL changed.
   public static Map<String, Object> bareOf(Context ctx, String url, Object fetchdef) {
     if (isBare(fetchdef)) {
       return (Map<String, Object>) ((Map<String, Object>) fetchdef).get("bare");
     }
     Object calls = null == ctx || null == ctx.out ? null : ctx.out.get("bare");
+    Map<String, Object> newest = null;
     if (calls instanceof List) {
       for (Object record : (List<Object>) calls) {
-        if (record instanceof Map && Objects.equals(url, ((Map<String, Object>) record).get("url"))) {
-          return (Map<String, Object>) record;
+        newest = (Map<String, Object>) record;
+        if (Objects.equals(url, newest.get("url"))) {
+          return newest;
         }
       }
     }
-    return null;
+    return null == newest || apiOrigin(ctx, url) ? null : newest;
   }
 
   private static String methodOf(Map<String, Object> fetchdef) {
