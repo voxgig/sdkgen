@@ -229,6 +229,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     snap.status = FeatureOptions.fresStatus(res)
     snap.statusText = res["statusText"] as? String ?: ""
     snap.text = res["body"] as? String
+    snap.url = res["url"] as? String
     snap.empty = !Response.hasBody(res)
     if (snap.text == null && (snap.empty || res["json"] !is Supplier<*>)) {
       release(res)
@@ -238,7 +239,6 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
       for ((name, value) in headers) {
         snap.headers[name.toString().lowercase()] = value
       }
-      (rm["url"] as? String)?.let { snap.url = it }
     }
     return snap
   }

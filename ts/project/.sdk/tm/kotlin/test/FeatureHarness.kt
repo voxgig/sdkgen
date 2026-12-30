@@ -154,7 +154,6 @@ object FeatureHarness {
     var ctrlVal: MutableMap<String, Any?>? = null
     var reqmatchVal: MutableMap<String, Any?>? = null
     var reqdataVal: MutableMap<String, Any?>? = null
-    var pointVal: MutableMap<String, Any?>? = null
 
     fun op(v: String): FhOpSpec = apply { opVal = v }
     fun entity(v: String): FhOpSpec = apply { entityVal = v }
@@ -167,7 +166,6 @@ object FeatureHarness {
     fun ctrl(v: MutableMap<String, Any?>): FhOpSpec = apply { ctrlVal = v }
     fun reqmatch(v: MutableMap<String, Any?>): FhOpSpec = apply { reqmatchVal = v }
     fun reqdata(v: MutableMap<String, Any?>): FhOpSpec = apply { reqdataVal = v }
-    fun point(v: MutableMap<String, Any?>?): FhOpSpec = apply { pointVal = v }
   }
 
   fun fhOp(op: String): FhOpSpec = FhOpSpec().op(op)

@@ -17,8 +17,10 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
-import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Transfer
+import KOTLINPACKAGE.utility.apiOrigin
+import KOTLINPACKAGE.utility.serverUrl
+import KOTLINPACKAGE.utility.struct.Struct
 
 private val PLUGIN = mapOf("tus" to "session-tus", "ietf" to "session-rufh")
 
@@ -108,17 +110,19 @@ private fun originOf(uri: URI): String {
   return scheme + "://" + uri.host.lowercase() + ":" + port
 }
 
-private fun baseOrigin(ctx: Context): String? = try {
-  val base = Option.option(ctx, Option.OPTION["base"]) as? String
-  base?.let { URI(it) }?.takeIf { it.scheme != null && it.host != null }?.let { originOf(it) }
-} catch (e: Exception) {
-  null
+// The URL is on an origin the entity's operations go to: the client's base, or
+// a server that one of them declares.
+private fun ownOrigin(ctx: Context, entity: String, url: URI): Boolean {
+  val ops = (Struct.getpath(ctx.config, listOf("entity", entity, "op")) as? Map<*, *>)?.values ?: listOf()
+  val servers = ops.flatMap { Struct.getprop(it, "points") as? List<*> ?: listOf() }
+    .flatMap { Struct.getprop(it, "servers") as? List<*> ?: listOf() }
+  return apiOrigin(ctx, url.toString(), mapOf("origins" to servers.map { serverUrl(ctx, it).url }))
 }
 
 // The API's own origin, or a host the hosts option names.
-private fun reachable(ctx: Context, origin: String?, url: URI): Boolean {
+private fun reachable(ctx: Context, own: Boolean, url: URI): Boolean {
   if (url.host == null || url.scheme == null) return false
-  if (origin != null && originOf(url) == origin) return true
+  if (own) return true
   val hosts = Transfer.hosts(ctx)
   val authority = url.host.lowercase() + (if (url.port < 0) "" else ":" + url.port)
   return hosts.contains(url.host.lowercase()) || hosts.contains(authority)
@@ -380,7 +384,7 @@ internal class BinarySessions(
         throw invalid("holds a session URL that is not http or https")
       }
       if (u.rawUserInfo != null) throw invalid("holds a session URL with credentials in it")
-      if (!reachable(ctx, baseOrigin(ctx), u)) {
+      if (!reachable(ctx, ownOrigin(ctx, entity.name, u), u)) {
         throw invalid("holds a session URL on an origin this client does not reach")
       }
     }
@@ -394,7 +398,7 @@ internal class BinarySessions(
     state.size = size
     state.sha256 = digest
     state.location = url?.toString()
-    state.origin = baseOrigin(ctx)
+    state.origin = url?.let { originOf(it) }
     state.resumed = true
     return next
   }
@@ -415,7 +419,7 @@ internal class BinarySessions(
       } catch (e: Exception) {
         null
       }
-      if (u == null || !reachable(ctx, state.origin, u)) {
+      if (u == null || u.host == null || u.scheme == null || !reachable(ctx, originOf(u) == state.origin, u)) {
         throw ctx.makeError("binary_redirect_refused", "The upload session is on another " +
           "origin, which no append reaches unless the binary feature's hosts option names it.")
       }
