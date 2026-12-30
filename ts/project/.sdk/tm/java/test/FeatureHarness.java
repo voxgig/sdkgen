@@ -188,7 +188,6 @@ public final class FeatureHarness {
     public Map<String, Object> ctrl;
     public Map<String, Object> reqmatch;
     public Map<String, Object> reqdata;
-    public Map<String, Object> point;
 
     public FhOpSpec op(String op) {
       this.op = op;
@@ -242,11 +241,6 @@ public final class FeatureHarness {
 
     public FhOpSpec reqdata(Map<String, Object> reqdata) {
       this.reqdata = reqdata;
-      return this;
-    }
-
-    public FhOpSpec point(Map<String, Object> point) {
-      this.point = point;
       return this;
     }
   }
