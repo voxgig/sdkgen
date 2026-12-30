@@ -3,7 +3,7 @@
 defmodule ProjectName.PrepareBody do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, PreparePath, Utility}
+  alias ProjectName.{Binary, Context, Media, Plain, PreparePath, Utility}
 
   @spec prepare_body_impl(Utility.vmap()) :: term()
   def prepare_body_impl(ctx) do
@@ -14,7 +14,7 @@ defmodule ProjectName.PrepareBody do
       if S.getprop(op, "input") != "data" do
         match_body(ctx)
       else
-        refused = ProjectName.Binary.lift_sources(ctx)
+        refused = Binary.lift_sources(ctx)
 
         cond do
           refused != nil ->
@@ -24,7 +24,7 @@ defmodule ProjectName.PrepareBody do
             case Map.get(S.getprop(ctx, "sources") || %{}, Media.raw_body_key()) do
               %ProjectName.BinarySource{kind: "bytes", data: data} -> data
               %ProjectName.BinarySource{} = src -> ProjectName.BodyPlan.new([src], src.type)
-              raw -> if ProjectName.Transfer.streamed?(raw), do: read_within(ctx, raw), else: raw
+              raw -> if Plain.chunks?(raw), do: read_within(ctx, raw), else: raw
             end
 
           kind in ["form", "multipart"] ->
@@ -69,10 +69,11 @@ defmodule ProjectName.PrepareBody do
   # a multipart boundary is the encoder's alone to choose.
   defp encode_body(ctx, kind, data) do
     encode = S.getprop(S.getprop(S.getprop(ctx, "utility"), "codec"), kind)
+    files = S.getprop(ctx, "sources") || %{}
 
     encoded =
       if is_function(encode, 3),
-        do: encode.(ctx, data, S.getprop(ctx, "sources") || %{}),
+        do: refused_field(ctx, data, files) || encode.(ctx, data, files),
         else: Context.make_error(ctx, "body_codec_missing", "This SDK was generated without a " <> kind <> " encoder.")
 
     headers = S.getprop(S.getprop(ctx, "spec"), "headers")
@@ -92,6 +93,15 @@ defmodule ProjectName.PrepareBody do
 
         encoded["body"]
     end
+  end
+
+  # The error that names a field, or a file, which JSON has no form for, or nil.
+  defp refused_field(ctx, data, files) do
+    Binary.check_fields(data, false)
+    Binary.check_fields(files, true)
+    nil
+  rescue
+    err in ArgumentError -> Context.make_error(ctx, "request_body_encode", Exception.message(err))
   end
 
   # A list, load or remove routed to a method with a body sends the match

@@ -103,7 +103,7 @@ class ProjectNameContext
     @data = ProjectNameUtilities.held_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "data"))
     @reqdata = ProjectNameUtilities.record(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqdata"))
     @match = ProjectNameUtilities.held_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "match"))
-    @reqmatch = ProjectNameUtilities.record(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqmatch"))
+    @reqmatch = ProjectNameUtilities.plain(ProjectNameUtilities.record(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqmatch")))
     # The values of the point's binary fields, lifted out of reqdata.
     @sources = nil
     # A binary handle's transfer: the control's own record, counted in place.

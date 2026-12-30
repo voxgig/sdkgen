@@ -4,6 +4,12 @@ const { sourceIn } = require('./utility/BinaryUtility')
 const { sentForm } = require('./utility/PlainUtility')
 
 
+// A copy describes a file source, which a call has to refuse.
+function matchCopy(struct, match) {
+  return null == sourceIn(match) ? struct.clone(match) : match
+}
+
+
 // TODO: needs Entity superclass
 class ProjectNameEntityBase {
   name = ''
@@ -39,7 +45,7 @@ class ProjectNameEntityBase {
     this._utility = client._rootctx.utility
     this._data = {}
     this._deleted = false
-    this._match = this._utility.struct.clone(sentForm(match))
+    this._match = matchCopy(this._utility.struct, sentForm(match))
 
     const makeContext = this._utility.makeContext
 
@@ -109,7 +115,7 @@ class ProjectNameEntityBase {
     const featureHook = this._utility.featureHook
 
     if (null != match) {
-      this._match = struct.clone(sentForm(match, match))
+      this._match = matchCopy(struct, sentForm(match, match))
       featureHook(this._entctx, 'SetMatch')
     }
 

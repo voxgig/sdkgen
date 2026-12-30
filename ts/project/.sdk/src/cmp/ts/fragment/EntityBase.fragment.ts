@@ -17,6 +17,12 @@ import type {
 } from './types'
 
 
+// A copy describes a file source, which a call has to refuse.
+function matchCopy(struct: any, match: any): any {
+  return null == sourceIn(match) ? struct.clone(match) : match
+}
+
+
 class ProjectNameEntityBase<D = any, M = Partial<D>> {
   name = ''
   name_ = ''
@@ -55,7 +61,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
     // The client's own utility, as every context of the client holds it.
     this._utility = client._rootctx.utility
     this._data = {}
-    this._match = this._utility.struct.clone(sentForm(match))
+    this._match = matchCopy(this._utility.struct, sentForm(match))
     this._deleted = false
 
     const makeContext = this._utility.makeContext
@@ -124,7 +130,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
     const featureHook = this._utility.featureHook
 
     if (null != match) {
-      this._match = struct.clone(sentForm(match, match))
+      this._match = matchCopy(struct, sentForm(match, match))
       featureHook(this._entctx, 'SetMatch')
     }
 

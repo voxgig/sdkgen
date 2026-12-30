@@ -51,7 +51,13 @@ end
 ---@param v any
 ---@return string
 function ascii.text(v)
-  return type(v) == "number" and vs.jsonify(v) or tostring(v)
+  if type(v) ~= "number" then
+    return tostring(v)
+  end
+  if v ~= v or math.abs(v) == math.huge then
+    return v ~= v and "NaN" or 0 < v and "Infinity" or "-Infinity"
+  end
+  return vs.jsonify(v)
 end
 
 

@@ -73,7 +73,7 @@ public final class MultipartCodec {
 
     if (Binary.isStream(content)) {
       throw ctx.makeError("binary_feature_inactive", "The multipart field \"" + name
-          + "\" holds a stream, which needs the binary feature: pass bytes, a Blob or a source.");
+          + "\" holds a stream, which needs the binary feature: pass bytes or a source.");
     }
 
     Object media = field.get("media");

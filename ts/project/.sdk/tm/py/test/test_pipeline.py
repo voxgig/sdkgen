@@ -42,7 +42,7 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
-from projectname_sdk.core.binary_source import item_text, source_at
+from projectname_sdk.core.binary_source import binary, item_text, source_at
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.operation import ProjectNameOperation
 from projectname_sdk.core.result import ProjectNameResult
@@ -54,7 +54,7 @@ from projectname_sdk.utility.codec import CODEC
 from projectname_sdk.utility.fetcher import _request_data, _request_headers
 from projectname_sdk.utility.media import request_body
 from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, option
-from projectname_sdk.utility.plain import header_text, plain
+from projectname_sdk.utility.plain import header_text, plain, record
 from projectname_sdk.utility.result_body import read_text
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -771,6 +771,13 @@ class _Written:
         return {"written": DAY}
 
 
+class _Digits(list):
+    """A list with a text of its own."""
+
+    def __str__(self):
+        return "".join(map(str, self))
+
+
 class _Strict:
     """Raises an error of its own for a name it does not know."""
 
@@ -898,6 +905,8 @@ class TestWhatACallPasses:
             ({"list": [file]}, 'the value of "list.0" has no JSON form (BinarySource)'),
             ({"file": io.BytesIO(b"hi")}, 'the value of "file" has no JSON form (BytesIO)'),
             (file, "the value has no JSON form (BinarySource)"),
+            ({"v": json}, 'the value of "v" has no JSON form (module)'),
+            ({"v": ProjectNameError}, 'the value of "v" has no JSON form (type)'),
         ):
             code, text = self._body(body)
             assert "request_body_encode" == code and "request body: " + said in text, text
@@ -927,22 +936,22 @@ class TestWhatACallPasses:
         sdk, began = _Driven(monkeypatch, _PATHS), monotonic()
         if hooked:
             sdk.hooks["PreRequest"] = lambda ctx: setattr(ctx.spec, "body", self._linked())
-        sent = not hooked and op in ("load", "remove")
-        if sent:
-            sdk.run(op, self._linked())
-        else:
-            with pytest.raises(ProjectNameError) as raised:
-                sdk.run(op, {} if hooked else self._linked())
-            assert "request_body_encode" == raised.value.code
-            assert 'the value of "near.0" has no JSON form (a circular reference)' in str(raised.value)
-        assert len(sdk.sent) == sent and monotonic() - began < 5
+        code, has = ("request_param_encode", "text") if not hooked and op in ("load", "remove") else \
+            ("request_body_encode", "JSON form")
+        with pytest.raises(ProjectNameError) as raised:
+            sdk.run(op, {} if hooked else self._linked())
+        assert code == raised.value.code
+        assert f'the value of "near.0" has no {has} (a circular reference)' in str(raised.value)
+        assert [] == sdk.sent and monotonic() - began < 5
 
     @pytest.mark.parametrize("op, stage, place, sent", [
         ("create", "PreSpec", ["reqdata"], '{"v":"2026-01-02T03:04:00+00:00","w":[1,2]}'),
         ("load", "PreSpec", ["reqmatch"], "?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2"),
         ("load", "PreRequest", ["spec", "query"], "?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2"),
         ("load", "PreRequest", ["spec", "params"], "/2026-01-02T03%3A04%3A00%2B00%3A00/1,2"),
-        ("load", "PreSpec", ["ctrl", "headers"], " 2026-01-02T03:04:00+00:00 1,2")])
+        ("load", "PreSpec", ["ctrl", "headers"], " 2026-01-02T03:04:00+00:00 1,2"),
+        # The SDK's own transport writes the text of these.
+        ("load", "PreRequest", ["spec", "headers"], "")])
     def test_what_a_hook_sets_is_read_as_what_a_call_passes(self, monkeypatch, op, stage, place, sent):
         sdk, held = _Driven(monkeypatch, _PATHS), []
 
@@ -957,11 +966,8 @@ class TestWhatACallPasses:
         assert sent in f"{url} {fetchdef.get('body')} {fetchdef['headers'].get('v')} {fetchdef['headers'].get('w')}"
 
         held.append({"v": self._linked(), "w": 1})
-        began = monotonic()
-        if "create" == op:
-            with pytest.raises(ProjectNameError, match='"v.near.0" has no JSON form [(]a circular reference[)]'):
-                sdk.run(op, {}, {"explain": {"on": True}})
-        else:
+        began, has = monotonic(), "JSON form" if "create" == op else "text"
+        with pytest.raises(ProjectNameError, match='"v.near.0" has no ' + has + " [(]a circular reference[)]"):
             sdk.run(op, {}, {"explain": {"on": True}})
         assert monotonic() - began < 5
 
@@ -995,8 +1001,8 @@ class TestWhatACallPasses:
         ctx = _ctx(client, opname="create")
         ctx.op = ProjectNameOperation({"name": "create", "entity": "x", "input": "data"})
         ctx.point = {"method": "POST", "parts": ["x"], "transform": {"req": "`reqdata`", "res": "`body`"},
-                     "body": {"kind": kind, "field": []}}
-        ctx.reqdata = data
+                     "body": {"kind": kind, "field": [], "fields": [{"name": "file", "binary": True}]}}
+        ctx.reqdata = record(data)
         ctx.spec = _full_spec()
         ctx.spec.method = "POST"
         try:
@@ -1016,8 +1022,44 @@ class TestWhatACallPasses:
     def test_a_form_field_keeps_a_numbers_text_and_refuses_what_has_none(self):
         assert self._record({"cost": Decimal("1.50"), "at": DAY}, "form") == \
             "at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=1.50"
-        code, text = self._record({"v": [1, object()]}, "form")
-        assert "request_body_encode" == code and '"v.1" has no JSON form (object)' in text, text
+        assert self._record({"l": [{"a": Decimal("2")}, [3]], "m": {"at": DAY}}, "form") == \
+            "l=" + "&l=".join(map(quote, ('{"a":2}', "[3]"))) + "&m=" + quote('{"at":"' + DAY_TEXT + '"}')
+        loop = {"n": 1}
+        loop["self"] = loop
+        assert self._record({"file": [{"a": 1}, "b", b"c"]}, "form") == "file=" + quote('{"a":1}') + "&file=b&file=c"
+        for val, at, kind in (([1, object()], ".1", "object"), (loop, ".self", "a circular reference"),
+                              ([[loop]], ".0.0.self", "a circular reference"), (print, "", "builtin_function_or_method")):
+            for name in ("v", "file"):
+                code, text = self._record({name: val}, "form")
+                assert "request_body_encode" == code and f'"{name}{at}" has no JSON form ({kind})' in text, text
+
+    @pytest.mark.skipif("multipart" not in CODEC, reason="this SDK sends no multipart")
+    def test_a_file_in_a_multipart_is_taken_or_refused_as_a_whole_body_is(self):
+        def parts(val):
+            sent = self._record({"file": val}, "multipart")
+            return sent if isinstance(sent, tuple) else \
+                [part.split(b"\r\n\r\n", 1)[1] for part in sent.split(b"\r\n--")[:-1]]
+
+        for val, want in (("hi", [b"hi"]), (b"hi", [b"hi"]), (binary.bytes("hi"), [b"hi"]), (7, [b"7"]), (True, [b"true"]),
+                          ({"a": [1]}, [b'{"a":[1]}']), (["a", b"b", None, 2], [b"a", b"b", b"2"])):
+            assert want == parts(val), val
+        for val in (io.BytesIO(b"hi"), (part for part in (b"h", b"i")), iter(["h"]), iter([]), ["a", iter(["h"])]):
+            code, text = parts(val)
+            assert "binary_feature_inactive" == code and text.endswith(
+                '"file" holds a stream, which needs the binary feature: pass bytes or a source.'), text
+        for val, at, kind in ((PurePosixPath("a.txt"), "", "PurePosixPath"), (_Own(), "", "_Own"), (object(), "", "object"),
+                              (print, "", "builtin_function_or_method"), (["a", PurePosixPath("b")], ".1", "PurePosixPath"),
+                              ({"of": io.BytesIO(b"hi")}, ".of", "BytesIO")):
+            code, text = parts(val)
+            assert "request_body_encode" == code and f'"file{at}" has no JSON form ({kind})' in text, text
+        code, text = self._record({"v": io.BytesIO(b"hi")}, "multipart")
+        assert "request_body_encode" == code and '"v" has no JSON form (BytesIO)' in text, text
+
+    @pytest.mark.skipif("form" not in CODEC, reason="this SDK sends no form")
+    def test_a_value_in_pieces_is_a_list_in_any_other_field(self):
+        assert "v=a&v=b" == self._record({"v": iter(["a", "b"])}, "form")
+        code, _ = self._record({"file": iter(["a", "b"])}, "form")
+        assert "binary_source_refused" == code
 
     def test_test_mode_keeps_a_record_as_a_server_reads_it(self):
         client = _client()
@@ -1150,7 +1192,7 @@ class TestWhatACallPasses:
     def test_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(self):
         for id, route in ((["a", "b c"], "a,b%20c"), ((1, None, 2.5), "1,2.5"),
                           ({"r": 1, "g": True, "n": None}, "g,true,r,1"), ("a,b", "a%2Cb"), (_Own(), "own"),
-                          (_Strict(), "strict")):
+                          (_Strict(), "strict"), (_Digits([1, 2]), "12")):
             url = self._asked({"path": "x/{id}", "params": {"id": id}})[1]
             assert url.endswith("x/" + route), url
         for id in ([], [None], None):
@@ -1170,7 +1212,8 @@ class TestWhatACallPasses:
     def test_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(self):
         client = _client()
         for given, text in (("a b", "sid=a%20b"), (DAY, "sid=2026-01-02T03%3A04%3A05%2B09%3A00"),
-                            ((1, None, _Level.LOW), "sid=1; sid=null; sid=low"),
+                            ((1, None, _Level.LOW), "sid=1; sid=null; sid=low"), (_Own(), "sid=own"),
+                            (_Digits([1, 2]), "sid=12"),
                             (MappingProxyType({"b": 2.5, "a": True}), "a=true; b=2.5"), ([], None), (None, None)):
             ctx = _ctx(client)
             ctx.reqmatch = {"sid": given}
@@ -1205,6 +1248,156 @@ class TestWhatACallPasses:
         clean_add_sensitive(ctx, {"apikey": 0.00005})
         for text in (str(0.00005), vs.stringify(0.00005), "0.00005"):
             assert client._utility.clean(ctx, "q=" + text) == "q=[redacted]", text
+
+    def test_a_number_that_is_not_finite_goes_out_as_javascript_writes_it(self):
+        for given, text in ((float("nan"), "NaN"), (float("inf"), "Infinity"), (float("-inf"), "-Infinity")):
+            sent = self._asked({"path": "x/{id}", "params": {"id": given}, "query": {"q": given},
+                                "headers": {"x-a": [given, 1]}})
+            assert sent[1].endswith("x/" + text + "?q=" + text) and text + ",1" == sent[2], sent
+
+    @staticmethod
+    def _without_text():
+        """What has no text, with where in it that is and what the error calls it."""
+        ring, listed = {"n": 1}, []
+        ring["self"] = ring
+        listed.append(listed)
+        source = _client().binary.bytes(b"hi")
+        return [
+            (lambda: 1, "", "function"), (print, "", "builtin_function_or_method"), (object(), "", "object"),
+            (object, "", "type"), (io.BytesIO(b"hi"), "", "BytesIO"), (1 + 2j, "", "complex"),
+            (json, "", "module"), (ProjectNameError, "", "type"),
+            (ring, ".self", "a circular reference"), (listed, ".0", "a circular reference"),
+            ([1, print], ".1", "builtin_function_or_method"), ({"a": object()}, ".a", "object"),
+            ([ring], ".0.self", "a circular reference"), ({"a": [{"b": object()}]}, ".a.0.b", "object"),
+            ({"a": {"b": b"hi"}}, ".a.b", "bytes"), ({(1, 2): 3}, "", "a name of type tuple"),
+            ([{"k": {(1, 2): 3}}], ".0.k", "a name of type tuple"), (source, "", "BinarySource"),
+            ((MappingProxyType({"k": source}),), ".0.k", "BinarySource"),
+        ]
+
+    @staticmethod
+    def _refusal(err):
+        return err.code, str(err)[str(err).find("the value of "):]
+
+    def test_a_raw_request_refuses_a_value_that_has_no_text_and_names_its_place(self):
+        calls = []
+
+        def fetch(url, fetchdef):
+            calls.append(url)
+            return make_response(200, {}), None
+
+        client = ProjectNameSDK(at_path({"base": "http://direct.test", "auth": {"active": False},
+                                         "feature": {"cache": {"active": False}}, "system": {"fetch": fetch}}))
+        for val, at, kind in self._without_text():
+            want = "request_param_encode", f'the value of "v{at}" has no text ({kind})'
+            for args in ({"path": "x/{v}", "params": {"v": val}}, {"path": "x", "query": {"q": 1, "v": val}},
+                         {"path": "x", "headers": {"v": val}}, {"path": "x", "ctrl": {"headers": {"v": val}}}):
+                res = client.direct(args)
+                assert res["ok"] is False and want == self._refusal(res["err"])
+                with pytest.raises(ProjectNameError) as raised:
+                    client.prepare(args)
+                assert want == self._refusal(raised.value)
+        assert [] == calls
+
+    @pytest.mark.parametrize("op", ["load", "create", "update", "patch", "remove"])
+    def test_so_does_an_operation_under_the_name_the_call_gives_the_argument(self, monkeypatch, op):
+        sdk = _Driven(monkeypatch, _PATHS)
+
+        def declared(name):
+            return [{"name": name, "orig": "X-" + name}]
+        sdk.hooks["PrePoint"] = lambda ctx: ctx.out["point"].update(parts=["a", "{id}"], args={
+            "params": [{"name": "id", "orig": "id"}], "query": declared("filter"), "header": declared("trace"),
+            "cookie": declared("sid")})
+
+        def refused(name, run):
+            with pytest.raises(ProjectNameError) as raised:
+                run()
+            # A source given as an argument is refused earlier, as one in any field that is not binary.
+            return self._refusal(raised.value) == ("request_param_encode", f'the value of "{name}{at}" has no text ({kind})') \
+                or "BinarySource" == kind and "binary_source_refused" == raised.value.code
+
+        def write(ctx):
+            setattr(ctx.spec, place, {**(getattr(ctx.spec, place) or {}), "v": val})
+
+        for val, at, kind in self._without_text():
+            for name in ("id", "filter", "trace", "sid"):
+                assert refused(name, lambda: sdk.run(op, {"id": "i1", name: val})), (name, val)
+            assert refused("x-a", lambda: sdk.run(op, {"id": "i1"}, {"headers": {"x-a": val}})), val
+            # An entity's match holds bytes as their text.
+            if "bytes" != kind:
+                ent = TestListedRecords._entity(sdk.client, op)
+                ent.match_set({"id": val})
+                assert ent.match_get() is not None and refused("id", lambda: getattr(ent, op)({})), val
+            for place in ("params", "query", "headers"):
+                sdk.hooks["PreRequest"] = write
+                assert refused("v", lambda: sdk.run(op, {"id": "i1"})), (place, val)
+                del sdk.hooks["PreRequest"]
+        assert [] == sdk.sent
+
+    @pytest.mark.parametrize("op", ["load", "remove"])
+    def test_test_mode_refuses_it_too_and_retry_does_not_repeat_it(self, monkeypatch, op):
+        waits, known = [], shared_config()["feature"]
+        sdk = _Driven(monkeypatch, _PATHS, {"feature": {
+            "test": {"active": True}, "cache": {"active": "cache" in known},
+            "retry": {"active": "retry" in known, "sleep": waits.append}}})
+        with pytest.raises(ProjectNameError) as raised:
+            sdk.run(op, {"q": print})
+        assert self._refusal(raised.value) == (
+            "request_param_encode", 'the value of "q" has no text (builtin_function_or_method)')
+        assert [] == waits
+
+    def test_a_list_or_a_map_inside_another_goes_out_as_its_json_text(self):
+        client = _client()
+        for given, items, query in (
+            ({"a": {"b": 1}}, ["a", '{"b":1}'], [("a", '{"b":1}')]),
+            ([{"a": 1}, 2], ['{"a":1}', "2"], [("q", '{"a":1}'), ("q", "2")]),
+            (((1, 2), [3]), ["[1,2]", "[3]"], [("q", "[1,2]"), ("q", "[3]")]),
+            ({"a": [1, 2]}, ["a", "[1,2]"], [("a", "[1,2]")]),
+            ([[], {}], ["[]", "{}"], [("q", "[]"), ("q", "{}")]),
+            ([{"t": 'a"b, c', "n": None, "d": DAY}], ['{"t":"a\\"b, c","n":null,"d":"' + DAY_TEXT + '"}'],
+             [("q", '{"t":"a\\"b, c","n":null,"d":"' + DAY_TEXT + '"}')]),
+            (MappingProxyType({"a": ({"n": Decimal("2.50")},)}), ["a", '[{"n":2.5}]'], [("a", '[{"n":2.5}]')]),
+            ([_Own(), 2], ["own", "2"], [("q", "own"), ("q", "2")]),
+            ({"a": _Own()}, ["a", "own"], [("a", "own")]),
+        ):
+            pairs = ["=".join(quote(part, safe="") for part in pair) for pair in query]
+            _, url, header = self._asked({"path": "x/{id}", "params": {"id": given}, "query": {"q": given},
+                                          "headers": {"x-a": given}})
+            assert url.endswith("x/" + ",".join(quote(item, safe="") for item in items) + "?" + "&".join(pairs)), url
+            assert ",".join(items) == header
+            ctx = _ctx(client)
+            ctx.reqmatch = {"q": given}
+            ctx.point = {"args": {"cookie": [{"name": "q", "orig": "q", "kind": "cookie"}]}}
+            assert client._utility.prepare_headers(ctx)["cookie"] == "; ".join(pairs)
+
+    # The query of a request whose one argument is declared so, or the error's message.
+    def _query_of(self, val, **arg):
+        client = _client()
+        ctx = _ctx(client)
+        ctx.point = {"args": {"query": [{"name": "q", "orig": "q", **arg}]}}
+        ctx.spec = ProjectNameSpec({"base": "http://h", "path": "a", "params": {}, "query": {"q": val}})
+        fetchdef, err = client._utility.make_fetch_def(ctx)
+        return self._refusal(err)[1] if fetchdef is None else fetchdef["url"].partition("?")[2]
+
+    def test_it_does_so_under_every_style_of_a_query(self):
+        one, two = quote('{"b":1}'), quote("[1,2]")
+        given = {"a": {"b": 1}, "c": [1, 2]}
+        assert self._query_of(given, style="form", explode=False) == f"q=a,{one},c,{two}"
+        assert self._query_of(given) == f"a={one}&c={two}"
+        for style, sep in (("form", ","), ("spaceDelimited", "%20"), ("pipeDelimited", "%7C"), ("tabDelimited", "%09")):
+            assert self._query_of([{"b": 1}, [1, 2], 3], style=style, explode=False) == "q=" + sep.join((one, two, "3"))
+
+    @pytest.mark.parametrize("val, text", [
+        ([500, 1000], "500,1000"), (("Brand", "a, b"), "Brand,a, b"), ([1, None, True], "1,true"),
+        ([_Own(), DAY, Decimal("2.50")], "own," + DAY_TEXT + ",2.50"), ({"b": 1}, '{"b":1}'),
+        ([Decimal("2.50"), {"b": 1}], '[2.5,{"b":1}]'), ([[1], 2], "[[1],2]"), (None, "")])
+    def test_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items(self, val, text):
+        sent = self._query_of({"a": val, "z": 1}, style="deepObject")
+        assert sent == f"q%5Ba%5D={quote(text, safe='')}&q%5Bz%5D=1"
+
+    def test_under_deep_object_a_list_without_an_item_is_not_sent_and_one_without_a_text_is_refused(self):
+        for none in ([], [None]):
+            assert "q%5Bz%5D=1" == self._query_of({"a": none, "z": 1}, style="deepObject")
+        assert 'the value of "q.a.1" has no text (object)' == self._query_of({"a": [1, object()]}, style="deepObject")
 
     def test_a_transport_writes_a_header_a_hook_set_as_its_text(self):
         sent = _request_headers({"headers": {"x-a": ["a", 1], "x-b": True, "x-c": None, "x-d": b"d"}})

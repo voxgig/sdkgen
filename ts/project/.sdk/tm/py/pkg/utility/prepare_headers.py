@@ -11,7 +11,7 @@ from projectname_sdk.utility.media import media_headers
 from projectname_sdk.utility.option import OPTION, declared_set, option
 from projectname_sdk.utility.clean import clean_add_sensitive
 from projectname_sdk.utility.make_url import escaped, part_url
-from projectname_sdk.utility.plain import header_map, header_text, wire_text
+from projectname_sdk.utility.plain import header_map, header_text, own_text, wire_text
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -21,11 +21,11 @@ if TYPE_CHECKING:
 # its own keys, and every value is percent-encoded.
 def _cookie_pair(wire: str, val: Any) -> str:
     def esc(v: Any) -> str:
-        return escaped("null" if v is None else wire_text(v) if vs.isnode(v) else v)
-    if vs.islist(val):
+        return escaped("null" if v is None else v)
+    if vs.islist(val) and not own_text(val):
         pairs = [wire + "=" + esc(item) for item in val]
     elif vs.ismap(val):
-        pairs = [vs.escurl(key) + "=" + esc(val[key]) for key in vs.keysof(val)]
+        pairs = [vs.escurl(wire_text(key)) + "=" + esc(val[key]) for key in vs.keysof(val)]
     else:
         pairs = [wire + "=" + esc(val)]
     return "; ".join(pairs)
@@ -46,18 +46,18 @@ def prepare_headers_util(ctx: ProjectNameContext) -> dict[str, Any]:
     out = media_headers(ctx.point, out)
 
     # A header argument replaces a default of the same name, whatever its case.
-    for orig, val in _carried_args(ctx, "header"):
+    for _name, orig, val in carried_args(ctx, "header"):
         wire = orig.lower()
         drop_headers(out, [wire])
         out[wire] = header_text(wire, val)
 
     # A cookie argument travels in the cookie header, form serialized and
     # percent-encoded, replacing a same-named cookie the caller's headers send.
-    sent = _carried_args(ctx, "cookie")
+    sent = carried_args(ctx, "cookie")
     if sent:
-        names = [n for orig, val in sent
-                 for n in ([vs.escurl(k) for k in vs.keysof(val)] if vs.ismap(val) else [orig])]
-        pairs = [_cookie_pair(orig, val) for orig, val in sent]
+        names = [n for _name, orig, val in sent
+                 for n in ([escaped(k) for k in vs.keysof(val)] if vs.ismap(val) else [orig])]
+        pairs = [_cookie_pair(orig, val) for _name, orig, val in sent]
         set_cookies(out, sent_cookies(out, names) + [pair for pair in pairs if "" != pair])
 
     # One cookie header goes out, however often the caller spells its name.
@@ -71,13 +71,13 @@ def _call_headers(ctx: ProjectNameContext) -> dict[str, Any] | None:
     return header_map(getattr(getattr(ctx, "ctrl", None), "headers", None))
 
 
-# The arguments of one kind that go out, each by the name it is sent under. One
+# The arguments of one kind that go out, each with the name it is sent under. One
 # that the entity's match holds gives way to the call's own headers.
-def _carried_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, Any]]:
+def carried_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, str, Any]]:
     headers = _call_headers(ctx)
     own = [placed("header", name) for name in headers or {}] + \
         _cookie_names(sent_cookies(headers, []))
-    return [(wire, val) for _name, wire, val, held in call_args(ctx, kind)
+    return [(name, wire, val) for name, wire, val, held in call_args(ctx, kind)
             if val is not None and not (held and placed(kind, wire) in own)]
 
 
@@ -164,10 +164,10 @@ def _names_in(headers: Any, query: Any, path: Any) -> list[str]:
 def own_names(ctx: ProjectNameContext) -> list[str]:
     point = getattr(ctx, "point", None)
 
-    cookies = [_cookie_pair(wire, val) for wire, val in _carried_args(ctx, "cookie")]
+    cookies = [_cookie_pair(wire, val) for _name, wire, val in carried_args(ctx, "cookie")]
     direct = (getattr(ctx, "out", None) or {}).get("direct") or {}
     path = direct.get("path")
-    return ([placed("header", wire) for wire, _val in _carried_args(ctx, "header")]
+    return ([placed("header", wire) for _name, wire, _val in carried_args(ctx, "header")]
             + _cookie_names(cookie_keep(";".join(cookies), []))
             + _names_in(_call_headers(ctx), direct.get("query"),
                         vs.getprop(point, "orig") if path is None else path))

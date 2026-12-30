@@ -89,6 +89,37 @@ local function linked()
 end
 
 
+-- What has no text, with where in it that is and what the error calls it.
+local function without_text()
+  local ring, listed, closed = { n = 1 }, { 1 }, assert(io.open(string.sub(debug.getinfo(1, "S").source, 2)))
+  ring.self, listed[2] = ring, listed
+  closed:close()
+  local thread, source = coroutine.create(print), require("utility.binary").binary.bytes("hi")
+  return {
+    { print, "", "function" }, { thread, "", "thread" }, { io.stdout, "", "FILE*" }, { closed, "", "FILE*" },
+    { debug.upvalueid(an_entity, 1), "", "userdata" }, { ring, ".self", "a circular reference" },
+    { listed, ".1", "a circular reference" }, { { 1, print }, ".1", "function" }, { { a = thread }, ".a", "thread" },
+    { { ring }, ".0.self", "a circular reference" }, { { a = { { b = io.stdout } } }, ".a.0.b", "FILE*" },
+    { { "x", y = 1 }, "", "a table of names and numbers" }, { { a = { [{}] = 1 } }, ".a", "a name of type table" },
+    { source, "", "BinarySource" }, { { { k = source } }, ".0.k", "BinarySource" },
+  }
+end
+
+
+---@param at string
+---@param kind string
+---@return string
+local function no_text(at, kind)
+  return 'request_param_encode: the value of "' .. at .. '" has no text (' .. kind .. ")"
+end
+
+
+-- An error's code and what it says of a value, else what the call answered.
+local function refusal(err)
+  return err == nil and "sent" or (string.gsub(err.code .. ": " .. err.msg, ": .-(the value of)", ": %1", 1))
+end
+
+
 -- A transport's answer that counts the times it is let go; `reads` keeps its json().
 local function counted(status, reads)
   local answer = transport_resp(status, { ok = status < 400 })
@@ -1451,12 +1482,11 @@ describe("pipeline", function()
           local began = os.clock()
           local _, err = ent[op](ent, hooked and {} or linked())
           assert.is_true(os.clock() - began < 5)
+          local said = 'request_body_encode: the value of "near.0" has no JSON form (a circular reference)'
           if not hooked and (op == "load" or op == "remove") then
-            assert.are.same({ 1 }, { #run.sent, err })
-          else
-            assert.are.same({ 0, "request_body_encode" }, { #run.sent, err.code })
-            assert.is_truthy(string.find(err.msg, 'the value of "near.0" has no JSON form (a circular reference)', 1, true))
+            said = no_text("near.0", "a circular reference")
           end
+          assert.are.same({ 0, said }, { #run.sent, refusal(err) })
         end
       end)
     end
@@ -1469,6 +1499,8 @@ describe("pipeline", function()
         ctx.spec.params, ctx.spec.path = val, ctx.spec.path .. "/{v}/{w}"
       end, "/a%20b/1,true" },
       { "headers", "load", "PreSpec", function(ctx, val) ctx.ctrl.headers = val end, " a b 1,true" },
+      -- The SDK's own transport writes the text of these.
+      { "headers of the request", "load", "PreRequest", function(ctx, val) ctx.spec.headers = val end, "" },
     }) do
       local place, op, stage, put, sent = table.unpack(case)
       it("what a hook sets as the " .. place .. " is read as what a call passes", function()
@@ -1480,21 +1512,72 @@ describe("pipeline", function()
         local _, err = ent[op](ent, {})
         assert.is_nil(err)
         local def = run.asked.fetchdef
-        local went = table.concat({ run.asked.url, def.body or "", def.headers.v or "", def.headers.w or "" }, " ")
+        local went = string.format("%s %s %s %s", run.asked.url, def.body or "", def.headers.v or "", def.headers.w or "")
         assert.is_truthy(string.find(went, sent, 1, true), went)
 
         held = { v = linked(), w = 1 }
         local began = os.clock()
         _, err = ent[op](ent, {}, { explain = { on = true } })
         assert.is_true(os.clock() - began < 5)
-        if op == "create" then
-          assert.are.equal("request_body_encode", err.code)
-          assert.is_truthy(string.find(err.msg, '"v.near.0" has no JSON form (a circular reference)', 1, true))
-        else
-          assert.is_nil(err)
-        end
+        assert.are.equal(op ~= "create" and no_text("v.near.0", "a circular reference") or
+          'request_body_encode: the value of "v.near.0" has no JSON form (a circular reference)', refusal(err))
       end)
     end
+
+    for _, op in ipairs({ "load", "create", "update", "patch", "remove" }) do
+      it("a " .. op .. " refuses a value that has no text, under the name the call gives the argument", function()
+        local run = driven(ONE_PATH)
+        local ent = an_entity(run.client, op)
+        if ent == nil then return pending("this SDK has no entity with a " .. op) end
+        local function declared(name) return { { name = name, orig = "X-" .. name } } end
+        run.hooks.PrePoint = function(ctx)
+          ctx.out.point.parts = { "a", "{id}" }
+          ctx.out.point.args = { params = { { name = "id", orig = "id" } }, query = declared("filter"),
+            header = declared("trace"), cookie = declared("sid") }
+        end
+        local function said(by, args, ctrl)
+          return refusal(select(2, by[op](by, args, ctrl)))
+        end
+        for _, case in ipairs(without_text()) do
+          local val, at, kind = table.unpack(case)
+          for _, name in ipairs({ "id", "filter", "trace", "sid" }) do
+            local args = { id = "i1" }
+            args[name] = val
+            -- A source given as an argument is refused earlier, as one in any field that is not binary.
+            local text = said(ent, args)
+            if kind ~= "BinarySource" or not string.find(text, "^binary_source_refused: ") then
+              assert.are.equal(no_text(name .. at, kind), text)
+            end
+          end
+          assert.are.equal(no_text("x-a" .. at, kind), said(ent, { id = "i1" }, { headers = { ["x-a"] = val } }))
+          for _, place in ipairs({ "params", "query", "headers" }) do
+            run.hooks.PreRequest = function(ctx) ctx.spec[place] = vs.merge({ {}, ctx.spec[place], {} }) ctx.spec[place].v = val end
+            assert.are.equal(no_text("v" .. at, kind), said(ent, { id = "i1" }), "what a hook puts in the " .. place)
+          end
+          run.hooks.PreRequest = nil
+          local held = an_entity(run.client, op)
+          held:match_set({ id = val })
+          assert.are.equal("table", type(held:match_get()))
+          assert.are.equal(no_text("id" .. at, kind), said(held, {}), "what the entity's own match holds")
+        end
+        assert.are.same({}, run.sent)
+      end)
+    end
+
+    it("test mode refuses it too, and retry does not repeat the call", function()
+      for _, op in ipairs({ "load", "remove" }) do
+        local waits = {}
+        local run = driven(ONE_PATH, { feature = {
+          test = { active = true }, cache = { active = CONFIG.feature.cache ~= nil },
+          retry = { active = CONFIG.feature.retry ~= nil, sleep = function(ms) waits[#waits + 1] = ms end },
+        } })
+        local ent = an_entity(run.client, op)
+        if ent ~= nil then
+          local _, err = ent[op](ent, { q = print })
+          assert.are.same({ no_text("q", "function"), 0 }, { refusal(err), #waits })
+        end
+      end
+    end)
 
     it("an explain record holds data of its own, with clean off too", function()
       for _, active in ipairs({ true, false }) do
@@ -1665,7 +1748,8 @@ describe("pipeline", function()
     local function recorded(data, kind, req)
       local ctx = base_ctx({ opname = "create",
         op = Operation.new({ name = "create", entity = "x", input = "data" }) })
-      ctx.point = { method = "POST", parts = { "x" }, params = {}, args = {}, body = { kind = kind or "json", field = {} },
+      ctx.point = { method = "POST", parts = { "x" }, params = {}, args = {},
+        body = { kind = kind or "json", field = {}, fields = { { name = "file", binary = true } } },
         transform = { req = req or "`reqdata`", res = "`body`" } }
       ctx.reqdata = plainmod.record(data)
       ctx.spec = Spec.new({ base = "http://h", path = "x", method = "POST", headers = {} })
@@ -1751,9 +1835,6 @@ describe("pipeline", function()
         '^request_body_encode: .*"v%.more%.more%..*has no JSON form %(a circular reference%)$'))
       assert.is_nil(require("utility.binary").source_in(linked()))
       assert.is_true(os.clock() - began < 5, "each of many values that hold each other is read once")
-      local list = { 1 }
-      list[2] = { list }
-      assert.are.equal("1,[a circular reference]", plainmod.header_text("x", list))
     end)
 
     -- A client whose raw requests a scripted transport answers, and what that was sent.
@@ -1800,17 +1881,61 @@ describe("pipeline", function()
     -- the count of what passed there takes none.
     local codec = Utility.new().codec or {}
     local form_it = codec.form ~= nil and it or function() end
-    form_it("a form field keeps a value's text, and refuses a value without one", function()
+    form_it("a form field keeps a value's text", function()
       assert.are.equal("at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=5%20EUR&held=%7B%22a%22%3Anull%7D&n=2.5",
         (string.gsub(recorded({ at = day(), cost = labelled("5 EUR"), held = { { a = json.null } }, n = 2.5, none = json.null },
           "form"), "%+", "%%20")))
-      assert.are.equal('request_body_encode: request body: the value of "v.1" has no JSON form (thread)',
-        recorded({ v = { 1, thread() } }, "form"))
-      assert.are.equal("binary_source_refused", string.match(recorded({ v = print }, "form"), "^[^:]+"))
-      if codec.multipart ~= nil then
-        assert.are.equal('request_body_encode: request body: the value of "v" has no JSON form (function)',
-          recorded({ v = print }, "multipart"))
+    end)
+
+    local function no_form(at, kind)
+      return 'request_body_encode: request body: the value of "' .. at .. '" has no JSON form (' .. kind .. ")"
+    end
+
+    form_it("a form field takes a list or a map as JSON text, and refuses what has no form", function()
+      local around = {}
+      around.self = around
+      for _, name in ipairs({ "v", "file" }) do
+        local out = {}
+        for at, text in ipairs({ '{"a":["5 EUR"]}', '["a",2]', "b" }) do
+          out[at] = name .. "=" .. require("utility.codec.form").form_escape(text)
+        end
+        assert.are.equal(table.concat(out, "&"), recorded({ [name] = { { a = { labelled("5 EUR") } }, { "a", 2 }, "b" } }, "form"))
+        for _, case in ipairs({
+          { { 1, thread() }, ".1", "thread" }, { thread(), "", "thread" }, { around, ".self", "a circular reference" },
+          { { { around } }, ".0.0.self", "a circular reference" }, { { { "a", print } }, ".0.1", "function" },
+        }) do
+          assert.are.equal(no_form(name .. case[2], case[3]), recorded({ [name] = case[1] }, "form"))
+        end
       end
+      assert.are.equal(no_form("v", "function"), recorded({ v = print }, "form"))
+      assert.are.equal("binary_source_refused", string.match(recorded({ file = print }, "form"), "^[^:]+"))
+    end)
+
+    local multipart_it = codec.multipart ~= nil and it or function() end
+    multipart_it("a file of a multipart body is taken or refused as a whole body is", function()
+      local function parts(val)
+        local sent, out = recorded({ file = val }, "multipart"), {}
+        if string.sub(sent, 1, 2) ~= "--" then return sent end
+        for part in string.gmatch(sent, "\r\n\r\n(.-)\r\n%-%-") do out[#out + 1] = part end
+        return out
+      end
+      for _, case in ipairs({
+        { "hi", "hi" }, { "\255", "\255" }, { binary.bytes("hi"), "hi" }, { 7, "7" }, { 2.5, "2.5" }, { true, "true" },
+        { labelled("hi"), "hi" }, { { a = { 1 } }, '{"a":[1]}' }, { { "a", json.null, 2 }, "a", "2" },
+      }) do
+        assert.are.same({ table.unpack(case, 2) }, parts(case[1]))
+      end
+      local file = assert(io.open(string.sub(debug.getinfo(1, "S").source, 2)))
+      for _, stream in ipairs({ file, function() end, { "a", file } }) do
+        assert.are.equal('binary_feature_inactive: The multipart field "file" holds a stream, ' ..
+          "which needs the binary feature: pass bytes or a source.", parts(stream))
+      end
+      file:close()
+      for _, case in ipairs({ { thread(), "", "thread" }, { file, "", "FILE*" }, { { "a", thread() }, ".1", "thread" },
+        { { of = io.stdout }, ".of", "FILE*" }, { { "x", y = 1 }, "", "a table of names and numbers" } }) do
+        assert.are.equal(no_form("file" .. case[2], case[3]), parts(case[1]))
+      end
+      assert.are.equal(no_form("v", "function"), recorded({ v = print }, "multipart"))
     end)
 
     it("a null in a record chooses no route and fills none", function()
@@ -1898,6 +2023,14 @@ describe("pipeline", function()
       assert.are.same({ id = DAY }, getmetatable(ent).new(ent._client, giving({ { "id", day() } })):match_get())
     end)
 
+    -- The cookie header of a call that gives one cookie argument.
+    local function cookie_of(name, given)
+      local ctx = Context.new({ opname = "load" }, base_ctx({}))
+      ctx.reqmatch = { [name] = given }
+      ctx.point = { args = { cookie = { { name = name, orig = name, kind = "cookie" } } } }
+      return ctx.utility.prepare_headers(ctx).cookie
+    end
+
     -- What a direct call sends: its method, its URL and its x-a header, or the code of its error.
     local function asked(args, options)
       local run = askable(options)
@@ -1947,7 +2080,7 @@ describe("pipeline", function()
     it("a query's text follows the one in the path, and a list and a map in one keep their names", function()
       for _, case in ipairs({
         { "x?z=0#end", "q=1", "x?z=0&q=1#end" }, { "x?", "q=1", "x?q=1" }, { "x", "", "x" },
-        { "x", { v = { { a = 1 }, json.null, day() } }, "x?v=%7Ba%3A1%7D&v=&v=2026-01-02T03%3A04%3A05%2B09%3A00" },
+        { "x", { v = { { a = 1 }, json.null, day() } }, "x?v=%7B%22a%22%3A1%7D&v=&v=2026-01-02T03%3A04%3A05%2B09%3A00" },
         { "x", { v = { b = json.null, a = 1, f = print }, w = json.null }, "x?a=1&b=" },
       }) do
         local url = asked({ path = case[1], query = case[2] })[2]
@@ -1967,7 +2100,7 @@ describe("pipeline", function()
         { 0.0000005, "5e-7" }, { -0.0000000015, "-1.5e-9" }, { 1767225600.123456, "1767225600.123456" },
         { 0.1 + 0.2, "0.30000000000000004" }, { 2.0, "2" }, { -0.0, "0" }, { 1e20, "100000000000000000000" },
         { 123456789012345683968.0, "123456789012345680000" }, { 1e21, "1e+21" }, { 1.5e300, "1.5e+300" },
-        { 9007199254740993, "9007199254740993" },
+        { 9007199254740993, "9007199254740993" }, { 0 / 0, "NaN" }, { math.huge, "Infinity" }, { -math.huge, "-Infinity" },
       }) do
         local given, text = case[1], case[2]
         local sent = string.gsub(text, "+", "%%2B")
@@ -2000,7 +2133,7 @@ describe("pipeline", function()
     it("a list or a map in a path goes out in the simple style, and an empty one fills nothing", function()
       for _, case in ipairs({
         { { "a", "b c" }, "a,b%20c" }, { { r = 1, g = true, n = json.null }, "g,true,r,1" }, { "a,b", "a%2Cb" },
-        { table.pack(2.5, nil, { a = 1 }), "2.5,%7Ba%3A1%7D" }, { day(), "2026-01-02T03%3A04%3A05%2B09%3A00" },
+        { table.pack(2.5, nil, { a = 1 }), "2.5,%7B%22a%22%3A1%7D" }, { day(), "2026-01-02T03%3A04%3A05%2B09%3A00" },
         { labelled("a/b", { a = 1 }), "a%2Fb" }, { locked({ a = 1 }, "a/b"), "a%2Fb" }, { {}, nil }, { { json.null }, nil },
         { json.null, nil }, { nil, nil },
       }) do
@@ -2033,13 +2166,89 @@ describe("pipeline", function()
       for _, case in ipairs({
         { "a b", "sid=a%20b" }, { day(), "sid=2026-01-02T03%3A04%3A05%2B09%3A00" }, { open, "sid=x; sid=y" },
         { table.pack(1, nil, true), "sid=1; sid=; sid=true" }, { { b = 2.5, a = true }, "a=true; b=2.5" },
-        { {}, nil }, { json.null, nil }, { nil, nil },
+        { labelled("5 EUR", { low = 1 }), "sid=5%20EUR" }, { {}, nil }, { json.null, nil }, { nil, nil },
       }) do
-        local ctx = Context.new({ opname = "load" }, base_ctx({}))
-        ctx.reqmatch = { sid = case[1] }
-        ctx.point = { args = { cookie = { { name = "sid", orig = "sid", kind = "cookie" } } } }
-        assert.are.equal(case[2], ctx.utility.prepare_headers(ctx).cookie)
+        assert.are.equal(case[2], cookie_of("sid", case[1]))
       end
+    end)
+
+    it("a raw request refuses a value that has no text, names its place, and sends nothing", function()
+      local run = askable()
+      for _, case in ipairs(without_text()) do
+        local val, at, kind = table.unpack(case)
+        for where, args in pairs({
+          params = { path = "x/{v}", params = { v = val } }, query = { path = "x", query = { q = 1, v = val } },
+          headers = { path = "x", headers = { v = val } }, control = { path = "x", ctrl = { headers = { v = val } } },
+        }) do
+          local _, err = run.client:prepare(args)
+          local res = run.client:direct(args)
+          assert.are.same({ no_text("v" .. at, kind), no_text("v" .. at, kind), false },
+            { refusal(err), refusal(res.err), res.ok }, where)
+        end
+      end
+      assert.is_nil(run.url)
+      run.client:direct({ path = "x", query = { v = labelled("5 EUR", { a = 1 }) } })
+      assert.are.equal("x?a=1", string.match(run.url, "x%?.*$"))
+      local _, err = run.client:prepare({ path = "x", query = { v = labelled("5 EUR", { a = thread() }) } })
+      assert.are.equal(no_text("v.a", "thread"), refusal(err), "a query has an object's fields")
+    end)
+
+    it("a list or a map inside another goes out as its JSON text", function()
+      local held = '{"d":"' .. DAY .. '","n":null,"t":"a\\"b, c"}'
+      for _, case in ipairs({
+        { { a = { b = 1 } }, { "a", '{"b":1}' }, { { "a", '{"b":1}' } } },
+        { { { a = 1 }, 2 }, { '{"a":1}', "2" }, { { "q", '{"a":1}' }, { "q", "2" } } },
+        { { { 1, 2 }, array(3) }, { "[1,2]", "[3]" }, { { "q", "[1,2]" }, { "q", "[3]" } } },
+        { { a = { 1, 2.5 } }, { "a", "[1,2.5]" }, { { "a", "[1,2.5]" } } },
+        { { array(), {} }, { "[]", "{}" }, { { "q", "[]" }, { "q", "{}" } } },
+        { { { t = 'a"b, c', n = json.null, d = day() } }, { held }, { { "q", held } } },
+        { home({ a = { { n = labelled("5 EUR", { of = 5 }) } } }), { "a", '[{"n":{"of":5}}]' }, { { "a", '[{"n":{"of":5}}]' } } },
+        { { { a = print, b = 0 / 0 } }, { '{"b":null}' }, { { "q", '{"b":null}' } } },
+        { { labelled("5 EUR", { of = 5 }), 2 }, { "5 EUR", "2" }, { { "q", "5 EUR" }, { "q", "2" } } },
+        { { a = labelled("5 EUR", { of = 5 }) }, { "a", "5 EUR" }, { { "a", "5 EUR" } } },
+      }) do
+        local given, items, query = table.unpack(case)
+        local path, pairs_ = {}, {}
+        for at, item in ipairs(items) do path[at] = vs.escurl(item) end
+        for at, pair in ipairs(query) do pairs_[at] = pair[1] .. "=" .. vs.escurl(pair[2]) end
+        local out = asked({ path = "x/{id}", params = { id = given }, query = { q = given }, headers = { ["x-a"] = given } })
+        assert.are.same({ table.concat(path, ",") .. "?" .. table.concat(pairs_, "&"), table.concat(items, ","),
+          table.concat(pairs_, "; ") }, { string.match(out[2], ".*/x/(.*)$"), out[3], cookie_of("q", given) })
+      end
+    end)
+
+    -- The query of a request whose one argument is declared so, or the refusal.
+    local function query_of(val, style, explode)
+      local ctx = base_ctx({ opname = "load" })
+      ctx.point = { args = { query = { { name = "q", orig = "q", style = style, explode = explode } } } }
+      ctx.spec = Spec.new({ base = "http://h", path = "a", query = { q = val } })
+      local fetchdef, err = ctx.utility.make_fetch_def(ctx)
+      return err ~= nil and refusal(err) or (string.gsub(fetchdef.url, "^[^?]*%?", ""))
+    end
+
+    it("and so it does under every style of a query", function()
+      local one, two = vs.escurl('{"b":1}'), vs.escurl("[1,2]")
+      local given = { a = { b = 1 }, c = { 1, 2 } }
+      assert.are.equal("q=a," .. one .. ",c," .. two, query_of(given, "form", false))
+      assert.are.equal("a=" .. one .. "&c=" .. two, query_of(given))
+      for style, between in pairs({ form = ",", spaceDelimited = "%20", pipeDelimited = "%7C", tabDelimited = "%09" }) do
+        assert.are.equal("q=" .. table.concat({ one, two, "3" }, between), query_of({ { b = 1 }, { 1, 2 }, 3 }, style, false))
+      end
+    end)
+
+    it("under deepObject a list of plain values in a map is its items", function()
+      for _, case in ipairs({
+        { { 500, 1000 }, "500,1000" }, { array("Brand", "a, b"), "Brand,a, b" }, { { 1, json.null, true }, "1,true" },
+        { { labelled("5 EUR", { of = 5 }), day() }, "5 EUR," .. DAY }, { { b = 1 }, '{"b":1}' },
+        { { labelled("5 EUR", { of = 5 }), { b = 1 } }, '[{"of":5},{"b":1}]' }, { { { 1 }, 2 }, "[[1],2]" },
+        { json.null, "" },
+      }) do
+        assert.are.equal("q%5Ba%5D=" .. vs.escurl(case[2]) .. "&q%5Bz%5D=1", query_of({ a = case[1], z = 1 }, "deepObject"))
+      end
+      for _, none in ipairs({ array(), { json.null } }) do
+        assert.are.equal("q%5Bz%5D=1", query_of({ a = none, z = 1 }, "deepObject"))
+      end
+      assert.are.equal(no_text("q.a.1", "thread"), query_of({ a = { 1, thread() } }, "deepObject"))
     end)
 
     local has_socket, http = pcall(require, "socket.http")

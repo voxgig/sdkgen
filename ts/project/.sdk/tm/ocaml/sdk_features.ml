@@ -1933,12 +1933,15 @@ let paging_asked (options : value) (ctx : ctx) (part : string) : value = match c
     else if ismap spec.sp_body && paging_in_body ctx.c_point name then getp spec.sp_body name
     else getp spec.sp_query name
 
+(* A cursor's text, whatever the order of the names in one that is a map. *)
+let paging_text (v : value) : string = if isnode v then stringify v else wire_text v
+
 (* Whether a part holds what the request just answered was asked for with. *)
 let paging_same (options : value) (ctx : ctx) (part : string) (v : value) : bool = match part, v with
   | "next", Str link -> paging_repeats options ctx link
   | _ ->
     let was = paging_asked options ctx part in
-    given was && given v && wire_text was = wire_text v
+    given was && given v && paging_text was = paging_text v
 
 (* The walk goes on with the first part that asks for something new, else with
  * the cursor of a scroll. A part that comes before it leaves the record. *)

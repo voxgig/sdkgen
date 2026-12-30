@@ -441,8 +441,13 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             return $this->_repeats($ctx, $val);
         }
         $asked = $this->_asked($ctx, $part);
-        return $asked !== null && $val !== null &&
-            ProjectNamePlain::wireText($asked) === ProjectNamePlain::wireText($val);
+        return $asked !== null && $val !== null && self::_text($asked) === self::_text($val);
+    }
+
+    // A cursor's text, whatever the order of the names in one that is a map.
+    private static function _text(mixed $val): string
+    {
+        return ProjectNamePlain::isNode($val) ? \Voxgig\Struct\Struct::stringify($val) : ProjectNamePlain::wireText($val);
     }
 
     private function _asked(ProjectNameContext $ctx, string $part): mixed

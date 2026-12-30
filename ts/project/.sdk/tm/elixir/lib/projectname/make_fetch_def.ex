@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeFetchDef do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, Plain, Result, Utility}
+  alias ProjectName.{Context, Media, Param, Plain, Result, Utility}
   alias ProjectName.PrepareHeaders, as: P
 
   @spec make_fetch_def_impl(Utility.vmap()) :: Utility.pair(Utility.vmap())
@@ -20,7 +20,7 @@ defmodule ProjectName.MakeFetchDef do
       for part <- ["params", "query"],
           do: S.setprop(spec, part, Plain.name_map(S.getprop(spec, part)) || S.jm([]))
 
-      {url, err} = Utility.make_url(ctx)
+      {url, err} = refused(ctx, spec) || Utility.make_url(ctx)
 
       if err != nil do
         {nil, err}
@@ -86,6 +86,37 @@ defmodule ProjectName.MakeFetchDef do
         end
       end
     end
+  end
+
+  # The refusal of a value that the URL or a header has no text for, or nil. Its
+  # error holds a copy of the headers, which one that holds itself would never end.
+  defp refused(ctx, spec) do
+    text = refused_text(ctx, spec)
+
+    if text != nil do
+      S.setprop(spec, "headers", Plain.name_map(S.getprop(spec, "headers")) || S.jm([]))
+      {nil, Context.make_error(ctx, "request_param_encode", text)}
+    end
+  end
+
+  # Each value goes by the name its call gives it. A GraphQL operation's
+  # parameters travel in its body.
+  defp refused_text(ctx, spec) do
+    point = S.getprop(ctx, "point")
+    graphql = S.getprop(point, "kind") == "graphql"
+
+    params =
+      for {name, val} <- H.entries(S.getprop(spec, "params")), not graphql,
+          do: {Param.given_name(ctx, name, Param.param_alias(point, name)), val}
+
+    query =
+      for {wire, val} <- H.entries(S.getprop(spec, "query")),
+          do: {Param.given_name(ctx, H.str_or(S.getprop(Param.query_arg(point, wire), "name"), wire), wire), val}
+
+    args = for kind <- ["header", "cookie"], {name, _wire, val} <- P.carried_args(ctx, kind), do: {name, val}
+    headers = for held <- [S.getpath(ctx, "ctrl.headers"), S.getprop(spec, "headers")], do: H.entries(Plain.named(held))
+
+    Enum.find_value(params ++ query ++ args ++ Enum.concat(headers), fn {name, val} -> Plain.textless(val, name) end)
   end
 
   defp json_text(ctx, body, fetchdef) do

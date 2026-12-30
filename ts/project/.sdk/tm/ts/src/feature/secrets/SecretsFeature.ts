@@ -2,7 +2,7 @@ import type { Context, FeatureOptions } from '../../types'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
-import { partUrl } from '../../utility/MakeUrlUtility'
+import { partUrl } from '../../utility/PlainUtility'
 import { cancelBody } from '../../utility/TransferUtility'
 import {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,

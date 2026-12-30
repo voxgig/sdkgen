@@ -586,6 +586,121 @@ fn pipeline_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_
     assert_eq!(asked(ja(vec![])), "url_param_missing");
 }
 
+fn pl_json(text: &str) -> Value {
+    RUSTCRATE::json_parse(text).expect("a JSON text")
+}
+
+// The one argument a point declares, named q.
+fn pl_point(kind: &str, more: Vec<(&str, Value)>) -> Value {
+    let own = jo(vec![("name", Value::str("q")), ("orig", Value::str("q"))]);
+    for (key, val) in more {
+        setp(&own, key, val);
+    }
+    jo(vec![("args", jo(vec![(kind, ja(vec![own]))]))])
+}
+
+// The path and the query of a request that sends a value in both.
+fn pl_asked(val: &Value, point: Value) -> String {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    *ctx.point.borrow_mut() = point;
+    *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+        ("base", Value::str("http://h")),
+        ("path", Value::str("/x/{id}")),
+        ("params", jo(vec![("id", val.clone())])),
+        ("query", jo(vec![("q", val.clone())])),
+    ])))));
+    *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
+    let url = utility.make_url(&ctx).unwrap_or_else(|e| e.code);
+    url.strip_prefix("http://h/x/").unwrap_or(&url).to_string()
+}
+
+fn pl_query(val: &Value, style: &str, explode: Value) -> String {
+    let sent = pl_asked(val, pl_point("query", vec![("style", Value::str(style)), ("explode", explode)]));
+    sent[sent.find('?').map_or(0, |at| at + 1)..].to_string()
+}
+
+#[test]
+fn pipeline_a_list_or_a_map_inside_another_goes_out_as_its_json_text() {
+    let (client, utility) = pl_client(Value::Noval);
+    let one = "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":[1,2.5]}";
+    for (val, items, names) in [
+        ("{\"a\":{\"b\":1}}", vec!["a", "{\"b\":1}"], vec!["a"]),
+        ("[{\"a\":1},2]", vec!["{\"a\":1}", "2"], vec!["q", "q"]),
+        ("[[1,2],[3]]", vec!["[1,2]", "[3]"], vec!["q", "q"]),
+        ("{\"a\":[1,2]}", vec!["a", "[1,2]"], vec!["a"]),
+        ("[[],{}]", vec!["[]", "{}"], vec!["q", "q"]),
+        (format!("[{one}]").as_str(), vec![one], vec!["q"]),
+    ] {
+        let val = pl_json(val);
+        let esc = |text: &str| vs::esc_url(&Value::str(text));
+        let path: Vec<String> = items.iter().map(|text| esc(text)).collect();
+        // The names of a map stand beside its values.
+        let texts = &items[items.len() - names.len()..];
+        let pairs: Vec<String> = names.iter().zip(texts).map(|(name, text)| format!("{name}={}", esc(text))).collect();
+        assert_eq!(pl_asked(&val, Value::Noval), format!("{}?{}", path.join(","), pairs.join("&")));
+
+        let ctx = pl_ctx(&client, &utility, None);
+        *ctx.point.borrow_mut() = pl_point("cookie", vec![]);
+        *ctx.reqmatch.borrow_mut() = jo(vec![("q", val.clone())]);
+        let control = ctx.ctrl.borrow().clone();
+        control.borrow_mut().headers = jo(vec![("x-a", val)]);
+        let headers = utility.prepare_headers(&ctx);
+        assert_eq!(getp(&headers, "x-a").as_str(), Some(items.join(",").as_str()));
+        assert_eq!(getp(&headers, "cookie").as_str(), Some(pairs.join("; ").as_str()));
+    }
+}
+
+#[test]
+fn pipeline_a_list_or_a_map_inside_another_goes_out_so_under_each_style_of_a_query() {
+    let (one, two) = ("%7B%22b%22%3A1%7D", "%5B1%2C2%5D");
+    let names = pl_json("{\"a\":{\"b\":1},\"c\":[1,2]}");
+    let items = pl_json("[{\"b\":1},[1,2],3]");
+    for (val, style, explode, want) in [
+        (&names, "form", Value::Null, format!("a={one}&c={two}")),
+        (&names, "form", Value::Bool(false), format!("q=a,{one},c,{two}")),
+        (&items, "form", Value::Bool(false), format!("q={one},{two},3")),
+        (&items, "spaceDelimited", Value::Bool(false), format!("q={one}%20{two}%203")),
+        (&items, "pipeDelimited", Value::Bool(false), format!("q={one}%7C{two}%7C3")),
+        (&items, "tabDelimited", Value::Bool(false), format!("q={one}%09{two}%093")),
+    ] {
+        assert_eq!(pl_query(val, style, explode), want, "{}", style);
+    }
+}
+
+#[test]
+fn pipeline_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items() {
+    for (val, want) in [
+        ("[500,1000]", "500,1000"),
+        ("[\"Brand\",\"a, b\"]", "Brand,a, b"),
+        ("[1,null,true]", "1,true"),
+        ("{\"b\":1}", "{\"b\":1}"),
+        ("[5,{\"b\":1}]", "[5,{\"b\":1}]"),
+        ("[[1],2]", "[[1],2]"),
+        ("null", ""),
+    ] {
+        let sent = pl_query(&pl_json(&format!("{{\"a\":{val},\"z\":1}}")), "deepObject", Value::Noval);
+        assert_eq!(sent, format!("q%5Ba%5D={}&q%5Bz%5D=1", vs::esc_url(&Value::str(want))));
+    }
+    for none in ["[]", "[null]"] {
+        let sent = pl_query(&pl_json(&format!("{{\"a\":{none},\"z\":1}}")), "deepObject", Value::Noval);
+        assert_eq!(sent, "q%5Bz%5D=1");
+    }
+}
+
+// It would end the program in the JSON writer.
+#[test]
+fn pipeline_a_list_that_holds_itself_still_goes_out_in_a_url() {
+    let ring = ja(vec![Value::Num(1.0)]);
+    if let Value::List(list) = &ring {
+        list.borrow_mut().push(ring.clone());
+    }
+    assert!(pl_asked(&ring, Value::Noval).starts_with("1,"));
+    if let Value::List(list) = &ring {
+        list.borrow_mut().clear();
+    }
+}
+
 #[test]
 fn pipeline_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives() {
     let (client, utility) = pl_client(Value::Noval);

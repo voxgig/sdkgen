@@ -346,8 +346,12 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     case link: String if part == "next" => repeats(ctx, link)
     case _ =>
       val sent = asked(ctx, part)
-      sent != null && value != null && Plain.wireText(sent) == Plain.wireText(value)
+      sent != null && value != null && text(sent) == text(value)
   }
+
+  // A cursor's text, whatever the order of the names in one that is a map.
+  private def text(value: Object): String =
+    if (Struct.isnode(value)) Struct.stringify(value) else Plain.wireText(value)
 
   private def asked(ctx: Context, part: String): Object = {
     val spec = ctx.spec

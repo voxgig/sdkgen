@@ -49,8 +49,11 @@
   [val]
   (let [text (text-of val)] (if (nil? text) val text)))
 
+;; What no text stands for, whatever its toString says.
+(definterface Textless)
+
 ;; Stands where a value holds itself, so that no later walk runs on and on.
-(def ^:private LOOP (reify Object (toString [_] "a circular reference")))
+(def ^:private LOOP (reify Textless Object (toString [_] "a circular reference")))
 
 ;; One reading of a value. The forms hold what it has reached: the loop until a
 ;; form is known, and from then on where that form holds a loop, so what a walk
@@ -166,6 +169,19 @@
               (.put out (name-of (.getKey e)) (.getValue e)))
             out)))
 
+(defn match-form
+  "What an entity holds as its match: the values as they are, but for one that
+  holds itself. That has no copy, and stays as its plain form for the call to
+  refuse. Nil for what is no map."
+  [m]
+  (when-let [m (named m)]
+    (let [out (java.util.LinkedHashMap. ^java.util.Map m)]
+      (doseq [^java.util.Map$Entry e (.entrySet ^java.util.Map m)
+              :let [walk (reading) form (plain-in (.getValue e) walk)]
+              :when (pos? @(:loops walk))]
+        (.put out (.getKey e) form))
+      out)))
+
 (defn name-map
   "Names with their values, plain, from any map or a list of pairs, in which a
   name may come more than once. Nil for anything else."
@@ -210,9 +226,13 @@
       :else (.toLowerCase (str dec) java.util.Locale/ROOT))))
 
 (defn wire-text
-  "The text that goes out."
+  "The text that goes out: a value's own, or the JSON text of a list or a map."
   [val]
-  (if (and (number? val) (not (endless? val))) (number-text val) (vs/stringify val)))
+  (cond
+    (number? val) (number-text val)
+    (vs/isnode val) (let [walk (reading) form (plain-in val walk)]
+                      (if @(:formless walk) "" (vs/jsonify form (vs/jm "indent" 0))))
+    :else (vs/stringify val)))
 
 (defn simple-items
   "What the simple style of a path or a header sends of a value, a sequence: a
@@ -227,26 +247,71 @@
   [name val]
   (str/join (if (.equalsIgnoreCase "cookie" (str name)) "; " ",") (map wire-text (simple-items val))))
 
-(defn header-map
-  "The names and values of a call's own headers, each value as the text that
-  goes out. A nil stays, since it drops the client's header of its name. Nil
-  for what holds no names."
-  [val]
-  (when-let [names (name-map val)]
-    (apply vs/jm (mapcat (fn [[name val]] [name (when (some? val) (header-text name val))]) names))))
+(defn- kind-of [val] (if (identical? LOOP val) (str val) (.getTypeName (class val))))
 
 (defn formless
   "What the refusal of a value says that JSON has no form for."
   [val & [at]]
   (str "request body: the value" (when (seq at) (str " of \"" (str/join "." at) "\""))
-       " has no JSON form (" (if (identical? LOOP val) val (.getTypeName (class val))) ")"))
+       " has no JSON form (" (kind-of val) ")"))
 
-(defn- refuse-formless [val at]
+(defn- form? [val] (or (scalar? val) (vs/isnode val)))
+
+;; The items of a list or a map with the names or the positions they have in it.
+(defn- items-of [val] (if (vs/ismap val) val (map-indexed vector val)))
+
+;; The first value JSON has no form for, as [names value], or nil.
+(defn- first-formless [val at]
   (cond
-    (scalar? val) nil
-    (not (vs/isnode val)) (throw (IllegalArgumentException. ^String (formless val at)))
-    :else (doseq [[key held] (if (vs/ismap val) val (map-indexed vector val))]
-            (refuse-formless held (conj at key)))))
+    (not (form? val)) [at val]
+    (vs/isnode val) (some (fn [[key held]] (first-formless held (conj at key))) (items-of val))))
+
+(defn refuse-formless
+  "Throws an IllegalArgumentException that names the first value JSON has no
+  form for. at: the names that lead to the value, a vector."
+  [val at]
+  (when-let [[at found] (first-formless val at)]
+    (throw (IllegalArgumentException. ^String (formless found at)))))
+
+;; The toString that Object has says nothing of the value.
+(defn- own-text? [val]
+  (not (or (some #(instance? % val) [Textless java.io.InputStream java.nio.ByteBuffer])
+           (= Object (.getDeclaringClass (.getMethod ^Class (class val) "toString" (make-array Class 0)))))))
+
+(defn- textless-item [val at]
+  (when-not (and (not (form? val)) (own-text? val))
+    (when-let [[at found] (first-formless val at)]
+      (str "the value of \"" (str/join "." at) "\" has no text (" (kind-of found) ")"))))
+
+(defn flat?
+  "Whether a value is a list that holds no list or map."
+  [val]
+  (and (vs/islist val) (not-any? vs/isnode val)))
+
+(defn textless
+  "What of an argument a path, a query, a header or a cookie has no text for,
+  in the words of the call's refusal, or nil. An item goes out by its own text,
+  what is deeper as JSON. In a deepObject's map, so does an item of a flat list.
+  at: the argument's name, in a vector; deep: whether its style is deepObject."
+  [val at deep]
+  (let [val (plain val)]
+    (if-not (vs/isnode val)
+      (textless-item val at)
+      (some (fn [[key held]]
+              (let [at (conj at key)]
+                (if (and deep (vs/ismap val) (flat? held)) (textless held at false) (textless-item held at))))
+            (items-of val)))))
+
+(defn header-map
+  "The names and values of a call's own headers, each value as the text that
+  goes out. A nil stays, since it drops the client's header of its name, and so
+  does a value without a text, for the call to refuse. Nil for what holds no
+  names."
+  [val]
+  (when-let [names (name-map val)]
+    (apply vs/jm (mapcat (fn [[name val]]
+                           [name (if (or (nil? val) (textless val [name] false)) val (header-text name val))])
+                         names))))
 
 (defn json-body
   "A body's JSON text. One that JSON has no form for as a whole stays as it is

@@ -34,7 +34,7 @@ class ProjectNamePrepareHeaders
         $out = ProjectNameMedia::headers($ctx->point, $out);
         // A header argument replaces a default of the same name, whatever its
         // case.
-        foreach (self::carriedArgs($ctx, 'header') as [$orig, $val]) {
+        foreach (self::carriedArgs($ctx, 'header') as [, $orig, $val]) {
             $wire = strtolower($orig);
             self::dropHeaders($out, [$wire]);
             $out[$wire] = ProjectNamePlain::headerText($wire, $val);
@@ -43,8 +43,8 @@ class ProjectNamePrepareHeaders
         // percent-encoded, replacing a same-named cookie the caller's headers send.
         $names = [];
         $pairs = [];
-        foreach (self::carriedArgs($ctx, 'cookie') as [$orig, $val]) {
-            array_push($names, ...(\Voxgig\Struct\Struct::ismap($val)
+        foreach (self::carriedArgs($ctx, 'cookie') as [, $orig, $val]) {
+            array_push($names, ...(ProjectNamePlain::isNode($val) && !\Voxgig\Struct\Struct::islist($val)
                 ? array_map(fn($key) => \Voxgig\Struct\Struct::escurl((string) $key),
                     \Voxgig\Struct\Struct::keysof($val))
                 : [$orig]));
@@ -60,18 +60,18 @@ class ProjectNamePrepareHeaders
         return $out;
     }
 
-    // The arguments a call gives in its headers or cookies, each by its wire
+    // The arguments a call gives in its headers or cookies, each with its wire
     // name. One that the entity's match holds gives way to the call's own headers.
-    /** @return list<array{0: string, 1: mixed}> */
-    private static function carriedArgs(ProjectNameContext $ctx, string $kind): array
+    /** @return list<array{0: string, 1: string, 2: mixed}> */
+    public static function carriedArgs(ProjectNameContext $ctx, string $kind): array
     {
         $headers = $ctx->ctrl->headers ?? [];
         $own = array_merge(self::cookieNames(self::sentCookies($headers, [])),
             array_map(fn ($name) => self::placed('header', $name), array_keys($headers)));
         $out = [];
-        foreach (ProjectNameParam::callArgs($ctx, $kind) as [, $wire, $val, $held]) {
+        foreach (ProjectNameParam::callArgs($ctx, $kind) as [$name, $wire, $val, $held]) {
             if (null !== $val && !($held && in_array(self::placed($kind, $wire), $own, true))) {
-                $out[] = [$wire, $val];
+                $out[] = [$name, $wire, $val];
             }
         }
         return $out;
@@ -82,16 +82,16 @@ class ProjectNamePrepareHeaders
     private static function cookiePair(string $wire, mixed $val): string
     {
         $esc = fn($v) => \Voxgig\Struct\Struct::escurl(null === $v ? 'null' : ProjectNamePlain::wireText($v));
-        if (\Voxgig\Struct\Struct::islist($val)) {
+        if (!ProjectNamePlain::isNode($val)) {
+            $pairs = [$wire . '=' . $esc($val)];
+        } elseif (\Voxgig\Struct\Struct::islist($val)) {
             $pairs = array_map(fn($item) => $wire . '=' . $esc($item), $val);
-        } elseif (\Voxgig\Struct\Struct::ismap($val)) {
+        } else {
             $pairs = array_map(
                 fn($key) => \Voxgig\Struct\Struct::escurl((string) $key) . '='
                     . $esc(\Voxgig\Struct\Struct::getprop($val, $key)),
                 \Voxgig\Struct\Struct::keysof($val)
             );
-        } else {
-            $pairs = [$wire . '=' . $esc($val)];
         }
         return implode('; ', $pairs);
     }
@@ -240,7 +240,7 @@ class ProjectNamePrepareHeaders
     {
         $own = [];
         foreach (['header', 'cookie'] as $where) {
-            foreach (self::carriedArgs($ctx, $where) as [$wire, $val]) {
+            foreach (self::carriedArgs($ctx, $where) as [, $wire, $val]) {
                 array_push($own, ...('cookie' === $where
                     ? self::cookieNames(self::cookieKeep(self::cookiePair($wire, $val), []))
                     : [self::placed($where, $wire)]));

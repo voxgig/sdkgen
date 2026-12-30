@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Currency;
 import java.util.Date;
 import java.util.IdentityHashMap;
@@ -38,7 +39,9 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Entity;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /** The values of a call's own types as the ones JSON has, and what a raw request takes. */
@@ -192,6 +195,9 @@ public final class Plain {
   // The toString that Object has says nothing of the value, and the one the
   // compiler gives a record, which is final, names its components.
   private static boolean hasText(Object val) {
+    if (Binary.isBytes(val) || Binary.isStream(val) || val instanceof BinarySourceBase) {
+      return false;
+    }
     try {
       Method text = val.getClass().getMethod("toString");
       return text.getDeclaringClass() != Object.class
@@ -354,7 +360,8 @@ public final class Plain {
 
   /**
    * The names and values of a call's own headers, each value as the text that
-   * goes out. A null stays, since it drops the client's header of its name.
+   * goes out. A null stays, since it drops the client's header of its name, and
+   * so does a value without a text, for the call to refuse.
    */
   public static Map<String, Object> headerMap(Object val) {
     Map<String, Object> map = nameMap(val);
@@ -362,7 +369,8 @@ public final class Plain {
       return null;
     }
     Map<String, Object> out = new LinkedHashMap<>();
-    map.forEach((name, item) -> out.put(name, item == null ? null : headerText(name, item)));
+    map.forEach((name, item) ->
+        out.put(name, item == null || textless(item, name, false) != null ? item : headerText(name, item)));
     return out;
   }
 
@@ -371,9 +379,17 @@ public final class Plain {
         .collect(Collectors.joining("cookie".equalsIgnoreCase(name) ? "; " : ","));
   }
 
-  /** The text that goes out. */
+  /** The text that goes out: a value's own, or the JSON text of a list or a map. */
   public static String wireText(Object val) {
-    return val instanceof Number num && Double.isFinite(num.doubleValue()) ? numberText(num) : Struct.stringify(val);
+    if (val instanceof Number num) {
+      return numberText(num);
+    }
+    if (!(val instanceof Map || val instanceof List)) {
+      return Struct.stringify(val);
+    }
+    Walk walk = new Walk(null, null);
+    Object form = plainIn(val, walk);
+    return walk.formless ? "" : Struct.jsonify(form, Map.of("indent", 0));
   }
 
   /** A number as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on. */
@@ -437,7 +453,74 @@ public final class Plain {
 
   static String formless(Object val, String at) {
     return "request body: the value" + (at.isEmpty() ? "" : " of \"" + at + "\"") + " has no JSON form ("
-        + (val == Loop.LOOP ? val : val.getClass().getTypeName()) + ")";
+        + kindOf(val) + ")";
+  }
+
+  private static String kindOf(Object val) {
+    return val == Loop.LOOP ? val.toString() : val.getClass().getTypeName();
+  }
+
+  /**
+   * What of an argument a path, a query, a header or a cookie has no text for,
+   * in the words of the call's refusal. Null where it has one for all of it. An
+   * item goes out by its own text, what is deeper as JSON. In a deepObject's
+   * map, so does an item of a flat list.
+   */
+  static String textless(Object given, String name, boolean deep) {
+    Object val = plain(given);
+    if (!(val instanceof Map || val instanceof List)) {
+      return textlessItem(val, name);
+    }
+    for (Map.Entry<String, Object> item : itemsOf(val).entrySet()) {
+      String at = name + "." + item.getKey();
+      Object held = item.getValue();
+      String found = deep && val instanceof Map && isFlat(held) ? textless(held, at, false) : textlessItem(held, at);
+      if (found != null) {
+        return found;
+      }
+    }
+    return null;
+  }
+
+  /** Whether a value is a list that holds no list or map. */
+  static boolean isFlat(Object val) {
+    return val instanceof List<?> list && list.stream().noneMatch((item) -> item instanceof Map || item instanceof List);
+  }
+
+  private static String textlessItem(Object val, String at) {
+    if (val != Loop.LOOP && !hasForm(val) && hasText(val)) {
+      return null;
+    }
+    Map.Entry<String, Object> found = firstFormless(bodyForm(val), at);
+    return found == null ? null
+        : "the value of \"" + found.getKey() + "\" has no text (" + kindOf(found.getValue()) + ")";
+  }
+
+  // The items of a list or a map, by the names or the positions they have in it.
+  private static Map<String, Object> itemsOf(Object val) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    if (val instanceof Map<?, ?> map) {
+      map.forEach((name, item) -> out.put(String.valueOf(name), item));
+    }
+    else if (val instanceof List<?> list) {
+      list.forEach((item) -> out.put(String.valueOf(out.size()), item));
+    }
+    return out;
+  }
+
+  // The first value that JSON has no form for, by its place.
+  private static Map.Entry<String, Object> firstFormless(Object val, String at) {
+    if (!hasForm(val)) {
+      return Map.entry(at, val);
+    }
+    for (Map.Entry<String, Object> item : itemsOf(val).entrySet()) {
+      Map.Entry<String, Object> found =
+          firstFormless(item.getValue(), at.isEmpty() ? item.getKey() : at + "." + item.getKey());
+      if (found != null) {
+        return found;
+      }
+    }
+    return null;
   }
 
   /**
@@ -463,18 +546,33 @@ public final class Plain {
   }
 
   private static void refuseFormless(Object val, String at) {
-    if (!hasForm(val)) {
-      throw new IllegalArgumentException(formless(val, at));
+    Map.Entry<String, Object> found = firstFormless(val, at);
+    if (found != null) {
+      throw new IllegalArgumentException(formless(found.getValue(), found.getKey()));
     }
-    String start = at.isEmpty() ? "" : at + ".";
-    if (val instanceof Map<?, ?> map) {
-      map.forEach((name, item) -> refuseFormless(item, start + name));
+  }
+
+  /**
+   * The fields of a form or a multipart body, or its files, as the values JSON
+   * has. A file may hold a stream, which is its encoder's to refuse or to send.
+   *
+   * @throws IllegalArgumentException naming the first value JSON has no form for
+   */
+  static Map<String, Object> formFields(Object given, boolean files) {
+    Map<String, Object> fields = Helpers.toMapAny(bodyForm(given));
+    if (fields == null) {
+      return new LinkedHashMap<>();
     }
-    else if (val instanceof List<?> list) {
-      int i = 0;
-      for (Object item : list) {
-        refuseFormless(item, start + i++);
+    for (Map.Entry<String, Object> field : fields.entrySet()) {
+      Object val = field.getValue();
+      Map<String, Object> items = val instanceof List ? itemsOf(val) : Collections.singletonMap("", val);
+      for (Map.Entry<String, Object> item : items.entrySet()) {
+        Object one = item.getValue();
+        if (!Binary.isBytes(one) && !(one instanceof BinarySourceBase) && !(files && Binary.isStream(one))) {
+          refuseFormless(one, field.getKey() + (val instanceof List ? "." + item.getKey() : ""));
+        }
       }
     }
+    return fields;
   }
 }

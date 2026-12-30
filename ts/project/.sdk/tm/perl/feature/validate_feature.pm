@@ -266,7 +266,7 @@ sub _describe_content {
     return (grep { !defined $_ } @items) ? undef : \@items;
   }
   return $value->TO_JSON if ProjectNameUtilities::is_source($value);
-  return { 'binary$' => 'stream' } if ProjectNameUtilities::is_stream_value($value);
+  return { 'binary$' => 'stream' } if ProjectNameUtilities::read_once($value);
   return undef if !defined $value || ref $value || Scalar::Util::looks_like_number($value)
     && !Voxgig::Struct::_is_string_sv($value);
   return { 'binary$' => 'bytes', size => length(ProjectNameBinary::to_bytes($value)) };

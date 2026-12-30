@@ -15,9 +15,8 @@ from urllib.parse import ParseResult, SplitResult
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, number_text
+from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, number_text, read_once
 from projectname_sdk.core.helpers import get_attr, settled
-from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
 _JSON = (str, int, float, bool, type(None))
@@ -31,9 +30,10 @@ _TEXT = (UUID, IPv4Address, IPv4Network, IPv6Address, IPv6Network, ZoneInfo)
 # no form for stays, or is what rest makes of it. An object whose type has a
 # __str__ of its own stays too, as a URL or a header sends its text, but not in
 # a body, where it is what it holds.
-def plain(val: Any, rest: Callable[[Any], Any] | None = None, body: bool = False) -> Any:
+def plain(val: Any, rest: Callable[[Any], Any] | None = None, body: bool = False,
+          kept: dict[int, tuple[Any, Any]] | None = None) -> Any:
     try:
-        return val if settled(val) else _plain(val, _Walk(rest, body))
+        return val if settled(val) else _plain(val, _Walk(rest, body, kept or {}))
     except RecursionError:
         return val
 
@@ -54,10 +54,10 @@ _LOOP = CircularReference()
 # where that form holds a loop, so what a walk gives never outgrows what it was
 # given.
 class _Walk:
-    def __init__(self, rest: Callable[[Any], Any] | None, body: bool) -> None:
+    def __init__(self, rest: Callable[[Any], Any] | None, body: bool, kept: dict[int, tuple[Any, Any]]) -> None:
         self.rest = rest
         self.body = body
-        self.forms: dict[int, tuple[Any, Any]] = {id(_LOOP): (_LOOP, _LOOP)}
+        self.forms: dict[int, tuple[Any, Any]] = {id(_LOOP): (_LOOP, _LOOP), **kept}
         self.loops = 0
 
     # What stands for a value JSON has no form for.
@@ -130,7 +130,7 @@ def _form(val: Any, body: bool) -> Any:
         return str(val)
     if isinstance(val, (SplitResult, ParseResult)):
         return val.geturl()
-    if not body and _own_text(val):
+    if not body and own_text(val):
         return val
 
     form = get_attr(val, "to_json")
@@ -164,11 +164,20 @@ def _is_content(val: Any) -> bool:
 
 # Whether the program gave the value's type its text. A map, an array of numpy's
 # or a model of pydantic's has one that is made to be read by a person.
-def _own_text(val: Any) -> bool:
+def own_text(val: Any) -> bool:
     if isinstance(val, Enum) or get_attr(val, "keys") is not None or get_attr(val, "dtype") is not None:
         return False
-    owner = next(kind for kind in type(val).__mro__ if "__str__" in vars(kind))
+    owner = _text_owner(val)
     return owner is not object and "model_dump" not in vars(owner)
+
+
+def _has_text(val: Any) -> bool:
+    return isinstance(val, _JSON) or is_bytes(val) or _text_owner(val) is not object
+
+
+# The type that says how a value reads. Python's own text for any object tells only its type.
+def _text_owner(val: Any) -> type:
+    return next(kind for kind in type(val).__mro__ if "__str__" in vars(kind))
 
 
 # A set has no order of its own, so its items go out sorted where they can be.
@@ -237,7 +246,20 @@ def json_number(val: Any) -> Any:
 # A value JSON has no form for, as the server that gets it reads it: a number, or text.
 def sent_form(val: Any) -> Any:
     num = json_number(val)
-    return num if isinstance(num, (int, float)) else wire_text(val)
+    return num if isinstance(num, (int, float)) else text_form(val)
+
+
+# Such a value as its text. One that has none stays, for the call to refuse.
+def text_form(val: Any) -> Any:
+    return wire_text(val) if _has_text(val) else val
+
+
+# A copy of an entity's match, each value in it as its text. A match that holds
+# one with no text is kept as given, for the call to refuse.
+def match_form(match: Any) -> Any:
+    form = plain(match, text_form)
+    text = _json_text(form)
+    return json.loads(text) if isinstance(text, str) else form
 
 
 # The attributes of a program's own object, which a record sends; None for a value of any other kind.
@@ -250,19 +272,28 @@ def attributes(val: Any) -> dict[str, Any] | None:
 
 
 # A call's match or data, from a map of any type, a data class or a program's
-# own object. None for a value that holds no names.
+# own object. None for a value that holds no names. A value in pieces stays an
+# iterator, which the field it is given for may take as a file.
 def record(val: Any) -> dict[str, Any] | None:
     if val is None:
         return None
     out = val if isinstance(val, dict) else _form(val, True)
-    given = out.get("$body") if isinstance(out, dict) else None
-    body = whole_body(given)
-    if body is not given:
-        out = plain({name: item for name, item in out.items() if "$body" != name})
-        return {**out, "$body": body if isinstance(body, Iterator) else plain(body)}
-    out = plain(out)
-    out = out if isinstance(out, dict) else plain(attributes(out))
-    return out if isinstance(out, dict) else None
+    if not isinstance(out, dict):
+        out = plain(out)
+        return record(out if isinstance(out, dict) else attributes(out))
+    kept: dict[int, tuple[Any, Any]] = {}
+    for item in [out.get("$body"), *iterators(out)]:
+        form = item if id(item) in kept else whole_body(item)
+        if form is not item:
+            kept[id(item)] = (item, form if isinstance(form, Iterator) else plain(form))
+    data: dict[str, Any] = plain(out, kept=kept)
+    return data
+
+
+# The iterators among a call's values, and among the items of a list.
+def iterators(data: dict[Any, Any]) -> list[Any]:
+    return [item for val in data.values() for item in (val if isinstance(val, list) else [val])
+            if isinstance(item, Iterator)]
 
 
 # A whole body in pieces, which gives bytes or text, stays an iterator, since a
@@ -291,11 +322,13 @@ def name_map(val: Any) -> dict[str, Any] | None:
 
 
 # The names and values of a call's own headers, each value as the text that
-# goes out. A None stays, since it drops the client's header of its name.
+# goes out. A None stays, since it drops the client's header of its name, and so
+# does a value with no text, for the call to refuse.
 def header_map(val: Any) -> dict[str, Any] | None:
     names = name_map(val)
     return None if names is None else \
-        {name: None if item is None else header_text(name, item) for name, item in names.items()}
+        {name: item if item is None or textless(item, []) is not None else header_text(name, item)
+         for name, item in names.items()}
 
 
 def header_text(name: Any, val: Any) -> str:
@@ -306,15 +339,16 @@ def header_text(name: Any, val: Any) -> str:
 
 # The simple style of a path or a header: a list's items, or a map's names and values in turn.
 def simple_items(val: Any) -> list[Any]:
-    val = val if _own_text(val) else plain(val)
+    val = val if own_text(val) else plain(val)
     if isinstance(val, dict):
         return [part for name in sorted(val, key=str) if val[name] is not None
                 for part in (name, val[name])]
-    return [item for item in (val if isinstance(val, list) and not _own_text(val) else [val])
+    return [item for item in (val if isinstance(val, list) and not own_text(val) else [val])
             if item is not None]
 
 
-# A value's text in a header or a URL, where a boolean is JSON's word and not Python's.
+# A value's text in a header or a URL, where a boolean is JSON's word and not
+# Python's, and a list or a map its JSON text.
 def wire_text(val: Any) -> str:
     if val is None:
         return ""
@@ -322,9 +356,36 @@ def wire_text(val: Any) -> str:
         return "true" if val else "false"
     if is_bytes(val):
         return bytes(val).decode("latin-1")
-    if isinstance(val, Number) and not (isinstance(val, float) and _own_text(val)):
+    if isinstance(val, Number) and not (isinstance(val, float) and own_text(val)):
         return number_text(val)
-    return str(vs.stringify(plain(val, wire_text)) if isinstance(val, (dict, list)) else val)
+    text = json_body(val) if isinstance(val, (dict, list)) and not own_text(val) else str(val)
+    return text if isinstance(text, str) else ""
+
+
+# Whether a list holds no list or map, but for objects with a text of their own.
+def is_flat(val: Any) -> bool:
+    return isinstance(val, list) and not own_text(val) and \
+        all(own_text(item) or not isinstance(item, (dict, list)) for item in val)
+
+
+# Where the first value in an argument that has no text is, and what it is: an
+# item goes out by its own, what is deeper as JSON. In a deepObject's map, so
+# does an item of a flat list.
+def textless(val: Any, path: list[str], whole: bool = True, deep: bool = False) -> tuple[list[str], str] | None:
+    val = plain(val) if whole and not own_text(val) else val
+    try:
+        if not isinstance(val, (dict, list)) or own_text(val):
+            return None if _has_text(val) else (path, _kind(val))
+        if not whole:
+            return _formless(plain(val, json_number, True), path)
+        for key, item in _pairs(val):
+            found = _bad_name(key, path) or \
+                textless(item, path + [str(key)], deep and isinstance(val, dict) and is_flat(item))
+            if found is not None:
+                return found
+    except RecursionError:
+        return path, "a value nested too deep"
+    return None
 
 
 # A raw request's arguments as the pipeline reads them: its headers, query and
@@ -393,19 +454,30 @@ def unknown_body(body: Any) -> bool:
 
 
 # A form's fields: a number of another type as its text, and a map as JSON has
-# it. A ValueError names the first value a field cannot hold.
-def form_data(data: Any) -> dict[str, Any] | ValueError:
+# it. In place of a file, one that can be read once is the encoder's to refuse. A
+# ValueError names the first value a field cannot hold.
+def form_data(data: Any, files: bool = False) -> dict[str, Any] | ValueError:
     out: dict[str, Any] = {}
     for name, val in data.items() if isinstance(data, dict) else ():
         listed = isinstance(val, list)
-        items = [wire_text(item) if isinstance(item, Number) and not isinstance(item, _JSON) else
-                 plain(item, json_number, True) for item in (val if listed else [val])]
+        items = [_form_item(item, files) for item in (val if listed else [val])]
         for at, item in enumerate(items):
-            refused = None if _is_content(item) else _refusal(item, [name, str(at)] if listed else [name])
+            refused = None if _sent_as_is(item, files) else _refusal(item, [name, str(at)] if listed else [name])
             if refused is not None:
                 return refused
         out[name] = items if listed else items[0]
     return out
+
+
+def _form_item(val: Any, file: bool) -> Any:
+    if _sent_as_is(val, file):
+        return val
+    return wire_text(val) if isinstance(val, Number) and not isinstance(val, _JSON) and _has_text(val) else \
+        plain(val, json_number, True)
+
+
+def _sent_as_is(val: Any, file: bool) -> bool:
+    return is_bytes(val) or is_source(val) or file and read_once(val)
 
 
 # Names the first value of a body that JSON has no form for, and what it is.
@@ -421,12 +493,22 @@ def _refusal(val: Any, path: list[str]) -> ValueError | None:
 
 def _formless(val: Any, path: list[str]) -> tuple[list[str], str] | None:
     if not isinstance(val, (dict, list)):
-        return None if isinstance(val, _JSON) else \
-            (path, str(val) if val is _LOOP else type(val).__name__)
-    for key, item in val.items() if isinstance(val, dict) else enumerate(val):
-        if not isinstance(key, _JSON) and not isinstance(_name(key), str):
-            return path, "a name of type " + type(key).__name__
-        found = _formless(item, path + [str(key)])
+        return None if isinstance(val, _JSON) else (path, _kind(val))
+    for key, item in _pairs(val):
+        found = _bad_name(key, path) or _formless(item, path + [str(key)])
         if found is not None:
             return found
     return None
+
+
+def _pairs(val: dict[Any, Any] | list[Any]) -> Iterable[tuple[Any, Any]]:
+    return val.items() if isinstance(val, dict) else enumerate(val)
+
+
+def _bad_name(key: Any, path: list[str]) -> tuple[list[str], str] | None:
+    return None if isinstance(key, _JSON) or isinstance(_name(key), str) else \
+        (path, "a name of type " + type(key).__name__)
+
+
+def _kind(val: Any) -> str:
+    return str(val) if val is _LOOP else type(val).__name__

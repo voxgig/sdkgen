@@ -504,7 +504,23 @@ function M.simple_items(val)
 end
 
 
--- A value's text in a URL, a header or a cookie.
+-- Whether a list holds no list or map, but for objects with a text of their own.
+---@param val any
+---@return boolean
+function M.is_flat(val)
+  if type(val) ~= "table" or own_text(val) ~= nil or shape_of(val) ~= "list" then
+    return false
+  end
+  for _, item in ipairs(val) do
+    if type(item) == "table" and not M.is_null(item) and own_text(item) == nil then
+      return false
+    end
+  end
+  return true
+end
+
+
+-- A value's text in a URL, a header or a cookie: that of a list or a map is JSON.
 ---@param val any
 ---@return string
 function M.wire_text(val)
@@ -512,8 +528,7 @@ function M.wire_text(val)
     return ""
   end
   if type(val) == "table" and own_text(val) == nil then
-    local form = plain_in(val, new_walk(tostring(LOOP)))
-    return (string.gsub(M.json_body(form) or vs.jsonify(form, { indent = 0 }), '"', ""))
+    return (M.json_body(val)) or ""
   end
   return ascii.text(val)
 end
@@ -532,13 +547,16 @@ end
 
 
 -- The names and values of a call's own headers, each value as the text that goes
--- out. A null is a false, which drops the client's header.
+-- out. A null is a false, which drops the client's header. A value with no text
+-- stays, for the call to refuse.
 ---@param val any
----@return table<string, string|boolean>?
+---@return table<string, any>?
 function M.header_map(val)
   local map = M.name_map(val)
   for name, item in pairs(map or {}) do
-    map[name] = item ~= false and M.given(item) and M.header_text(name, item)
+    if M.textless(item, name) == nil then
+      map[name] = item ~= false and M.given(item) and M.header_text(name, item)
+    end
   end
   return map
 end
@@ -666,8 +684,7 @@ local function writable(val, walk, path)
   end
   local kind = formless(val)
   if kind ~= nil then
-    walk.refused = "request body: the value" ..
-      (0 < #path and ' of "' .. table.concat(path, ".") .. '"' or "") .. " has no JSON form (" .. kind .. ")"
+    walk.refused = { place = { table.unpack(path) }, kind = kind }
     return NULL
   end
 
@@ -682,28 +699,80 @@ local function writable(val, walk, path)
 end
 
 
--- A body's JSON text. The second answer names the first value JSON has no form for.
+-- A value's JSON text. The second answer is where the first value is that JSON has
+-- no form for, and what it is.
 ---@param body any
----@param path string[]?
+---@param path string[]
 ---@return string?
----@return string?
-function M.json_body(body, path)
+---@return { place: string[], kind: string? }?
+local function written(body, path)
   local walk = new_walk()
   local val = body
   if type(body) == "table" or type(body) == "userdata" then
     val = plain_in(body, walk)
   end
   if walk.odd or (type(val) ~= "table" and formless(val) ~= nil) then
-    val = writable(val, walk, path or {})
+    val = writable(val, walk, path)
     if walk.refused ~= nil then
       return nil, walk.refused
     end
   end
   local text = vs.jsonify(val, { indent = 0 })
   if text == "__JSONIFY_FAILED__" then
-    return nil, "request body: the value has no JSON form"
+    return nil, { place = {} }
   end
   return text, nil
+end
+
+
+-- A body's JSON text. The second answer names the first value JSON has no form for.
+---@param body any
+---@param path string[]?
+---@return string?
+---@return string?
+function M.json_body(body, path)
+  local text, found = written(body, path or {})
+  if found == nil then
+    return text, nil
+  end
+  return nil, "request body: the value" ..
+    (0 < #found.place and ' of "' .. table.concat(found.place, ".") .. '"' or "") ..
+    " has no JSON form" .. (found.kind ~= nil and " (" .. found.kind .. ")" or "")
+end
+
+
+-- Where the first value in an argument that has no text is, and what a refusal
+-- calls it: an item goes out by its own, and what is deeper as JSON. A query sends
+-- the fields of an object that has a text of its own, and in a deepObject's map
+-- an item of a flat list by its own as well.
+---@param val any
+---@param name string
+---@param query boolean?
+---@param deep boolean?
+---@return string?
+---@return string?
+function M.textless(val, name, query, deep)
+  val = M.plain(val)
+  local kind = formless(val)
+  if kind ~= nil then
+    return name, kind
+  end
+  if M.settled(val) or M.is_null(val) or (not query and own_text(val) ~= nil) then
+    return nil
+  end
+  local entries, listed = M.entries(val)
+  for _, entry in ipairs(entries) do
+    local flat = deep and not listed and M.is_flat(entry[2])
+    for _, held in ipairs(flat and M.entries(entry[2]) or { { nil, entry[2] } }) do
+      if formless(held[2]) ~= nil or own_text(held[2]) == nil then
+        local _, found = written(held[2], { name, entry[1], held[1] })
+        if found ~= nil then
+          return table.concat(found.place, "."), found.kind or type(held[2])
+        end
+      end
+    end
+  end
+  return nil
 end
 
 
@@ -724,20 +793,20 @@ function M.sent_body(body)
 end
 
 
--- Names the first field of a form that holds a value without a text, or nil. With
--- `streams` a stream is the encoder's to refuse.
+-- Names the first field of a form that holds a value without a text, or nil. In
+-- place of a file, a stream is the encoder's to refuse.
 ---@param data any
----@param streams boolean
+---@param files boolean?
 ---@return string?
-function M.form_refusal(data, streams)
+function M.form_refusal(data, files)
+  local chunks = require("utility.media").chunk_reader
   for _, name in ipairs(vs.ismap(data) and vs.keysof(data) or {}) do
     local val = data[name]
-    local listed = vs.islist(val)
+    local listed = vs.islist(val) and formless(val) == nil
     for at, item in ipairs(listed and val or { val }) do
-      local kind = type(item)
-      if kind == "table" or kind == "thread" or (not streams and (kind == "function" or kind == "userdata")) then
+      if not M.settled(item) and not binary.is_source(item) and not (files and chunks(item) ~= nil) then
         local _, refused = M.json_body(item, { name, listed and tostring(at - 1) or nil })
-        if refused ~= nil and not binary.is_source(item) then
+        if refused ~= nil then
           return refused
         end
       end

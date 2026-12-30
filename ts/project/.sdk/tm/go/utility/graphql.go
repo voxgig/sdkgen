@@ -35,6 +35,10 @@ func graphqlBodyUtil(ctx *core.Context) any {
 	variables := map[string]any{}
 
 	varlist, _ := vs.GetProp(gql, "vars").([]any)
+	args := map[any]bool{}
+	for _, arg := range DeclaredArgs(ctx.Point, "params") {
+		args[vs.GetProp(arg, "name")] = true
+	}
 	taken := map[string]bool{"$action": true}
 	for _, v := range varlist {
 		from, _ := vs.GetProp(v, "from").(string)
@@ -66,6 +70,10 @@ func graphqlBodyUtil(ctx *core.Context) any {
 		val := vs.GetProp(reqsrc, from)
 		if val == nil {
 			val = vs.GetProp(datasrc, from)
+		}
+		// An argument is its text, as in a URL; an input object keeps its JSON form.
+		if args[from] && true != spec["json"] {
+			val = core.SentForm(val)
 		}
 		if val != nil {
 			variables[name] = val

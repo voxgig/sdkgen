@@ -4,7 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { apiOrigin, originOf } from '../../utility/OriginUtility'
-import { wireText } from '../../utility/PlainUtility'
+import { sentForm } from '../../utility/PlainUtility'
 
 
 // What the next page can be asked for with, best first.
@@ -308,7 +308,8 @@ class PagingFeature extends BaseFeature {
   _same(this: any, ctx: any, part: string, val: any): boolean {
     if ('next' === part && null != val) { return this._repeats(ctx, val) }
     const asked = this._asked(ctx, part)
-    return null != asked && null != val && wireText(asked) === wireText(val)
+    const text = (one: any) => ctx.utility.struct.stringify(sentForm(one))
+    return null != asked && null != val && text(asked) === text(val)
   }
 
 

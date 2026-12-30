@@ -413,8 +413,11 @@ public class PagingFeature : BaseFeature
             return Repeats(ctx, link);
         }
         var asked = Asked(ctx, part);
-        return asked != null && val != null && SdkUtility.WireText(asked) == SdkUtility.WireText(val);
+        return asked != null && val != null && Text(asked) == Text(val);
     }
+
+    // A cursor's text, whatever the order of the names in one that is a map.
+    private static string Text(object val) => StructUtils.IsNode(val) ? StructUtils.Stringify(val) : SdkUtility.WireText(val);
 
     private object? Asked(Context ctx, string part)
     {

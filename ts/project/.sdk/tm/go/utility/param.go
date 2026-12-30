@@ -77,6 +77,22 @@ func ParamValue(ctx *core.Context, point map[string]any, key string) any {
 	return core.Plain(val)
 }
 
+// The name a call gives an argument: the model's, unless only the other is given.
+func givenName(ctx *core.Context, name string, other string) string {
+	gives := func(key string) bool {
+		for _, held := range []map[string]any{ctx.Reqmatch, ctx.Reqdata, ctx.Match, ctx.Data} {
+			if nil != held[key] {
+				return true
+			}
+		}
+		return false
+	}
+	if "" != other && !gives(name) && gives(other) {
+		return other
+	}
+	return name
+}
+
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 func paramDefault(ctx *core.Context, name string, orig string) any {

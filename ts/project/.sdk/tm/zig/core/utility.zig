@@ -1195,11 +1195,8 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
         while (it.next()) |kv| {
             const key = kv.key_ptr.*;
             const val = kv.value_ptr.*;
-            const items = simple_items(val);
-            if (0 < items.len) {
+            if (esc_items(val, ",")) |text| {
                 // A whole . or .. is a dot segment, which moves the request to another route.
-                for (items) |*item| item.* = h.esc_url(item.*);
-                const text = std.mem.join(h.A(), ",", items) catch "";
                 if (std.mem.eql(u8, text, ".") or std.mem.eql(u8, text, "..")) {
                     return ctx.fail("url_param_invalid", fmt("URL path parameter {s} cannot be \"{s}\".", .{ key, text }));
                 }
@@ -1278,17 +1275,36 @@ fn simple_items(val: Value) [][]const u8 {
         const item = entry.array.data.items[1];
         if (h.is_noval(item)) continue;
         if (val == .object) out.append(h.A(), entry.array.data.items[0].string) catch {};
-        out.append(h.A(), h.scalar_str(item)) catch {};
+        out.append(h.A(), h.wire_text(item)) catch {};
     }
     return out.items;
 }
 
+// What the simple style sends of a value, each item escaped, or null where it
+// sends none.
+fn esc_items(val: Value, delimiter: []const u8) ?[]const u8 {
+    const texts = simple_items(val);
+    if (0 == texts.len) return null;
+    for (texts) |*text| text.* = h.esc_url(text.*);
+    return std.mem.join(h.A(), delimiter, texts) catch "";
+}
+
+// Whether a value is a list that holds no list or map.
+fn is_flat(val: Value) bool {
+    if (val != .array) return false;
+    for (val.array.data.items) |item| {
+        if (item == .array or item == .object) return false;
+    }
+    return true;
+}
+
 fn esc_query(v: Value) []const u8 {
-    return if (h.is_noval(v)) "" else h.esc_url(h.scalar_str(v));
+    return if (h.is_noval(v)) "" else h.esc_url(h.wire_text(v));
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     var pairs = std.array_list.Managed([]const u8).init(h.A());
     const is_list = val == .array;
@@ -1308,8 +1324,10 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
         const k = entry.array.data.items[0].string;
         const v = entry.array.data.items[1];
         if (is_map and std.mem.eql(u8, style, "deepObject")) {
+            const held: ?[]const u8 = if (is_flat(v)) esc_items(v, "%2C") else esc_query(v);
+            const text = held orelse continue;
             const name = fmt("{s}[{s}]", .{ key, k });
-            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), esc_query(v) })) catch {};
+            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), text })) catch {};
         } else if (explode) {
             const name = if (is_list) key else k;
             pairs.append(fmt("{s}={s}", .{ h.esc_url(name), esc_query(v) })) catch {};
@@ -2366,7 +2384,7 @@ pub fn register_query(ctx: *Context, url: []const u8, params: Value) void {
 fn register_named(ctx: *Context, names: []const []const u8, where: []const u8, name: []const u8, values: []const Value) void {
     if (!among(placed(where, name), names)) return;
     for (values) |value| {
-        if (!h.is_noval(value)) clean_add_util(ctx, h.scalar_str(value));
+        if (!h.is_noval(value)) clean_add_util(ctx, h.wire_text(value));
     }
 }
 
@@ -2376,7 +2394,7 @@ fn keyLessThan(_: void, a: []const u8, b: []const u8) bool {
 
 // JSON has no form for a number that is not finite, and its null stands for one.
 fn cookie_text(val: Value) []const u8 {
-    return h.esc_url(if (val == .float and !std.math.isFinite(val.float)) h.stringify(val) else h.scalar_str(val));
+    return h.esc_url(if (val == .float and !std.math.isFinite(val.float)) h.stringify(val) else h.wire_text(val));
 }
 
 // The form style of a cookie parameter: a list repeats the name, a map sends
