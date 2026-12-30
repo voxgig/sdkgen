@@ -14112,9 +14112,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 7 check\(s\), 0 failed$/m,
+      /^concurrency: 12 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
+      /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],

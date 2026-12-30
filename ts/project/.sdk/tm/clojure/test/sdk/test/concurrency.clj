@@ -2,7 +2,8 @@
 ;; client. Each resolves its operation through the cache the client's root
 ;; context shares with every request, registers and cleans secrets through
 ;; the one registry the client holds, and updates the one record each of the
-;; client's features keeps.
+;; client's features keeps. Those that need an access token share one refresh
+;; of it.
 (ns sdk.test.concurrency
   (:require [sdk.core :as core]
             [sdk.client :as client]
@@ -11,7 +12,7 @@
             [voxgig.struct :as vs]
             [clojure.java.io :as io]
             [clojure.string :as str])
-  (:import [java.util.concurrent ConcurrentLinkedQueue CountDownLatch CyclicBarrier]))
+  (:import [java.util.concurrent ConcurrentLinkedQueue CountDownLatch CyclicBarrier TimeUnit]))
 
 (def ^:private rounds 200)
 (def ^:private width 8)
@@ -399,6 +400,192 @@
                     " attempt(s) to their operation, " direct " to _.direct"))
       (t/is-eq [charged direct] [abandoned-rounds 0] "attempt(s) filed under their operation and _.direct"))))
 
+(def ^:private stale "STALE-TOKEN")
+
+;; Whether a request carries the token: in its URL, in a header, or as the key
+;; half of a Basic pair.
+(defn- carries? [url fetchdef token]
+  (let [pair? (fn [text]
+                (when-let [[_ pair] (re-find #"(?i)^Basic (\S+)$" text)]
+                  (try (str/starts-with? (String. (.decode (java.util.Base64/getDecoder) ^String pair) "UTF-8")
+                                         (str token ":"))
+                       (catch IllegalArgumentException _ false))))]
+    (boolean (some #(or (str/includes? % token) (pair? %))
+                   (map str (cons url (vals (or (vs/getprop fetchdef "headers") {}))))))))
+
+;; A token endpoint, and an API that refuses `stale` except on a path ending in
+;; /fine. A refresh takes 10 ms, or waits for `release` where there is one, and
+;; answers the next token, or 300 ms and a 503 while `failing` is set. A request
+;; carrying `stale` is refused once `held` such requests have come, the nth of
+;; them n times gapms later.
+(defn- token-api [& {:keys [held gapms release] :or {held 0 gapms 0}}]
+  (let [[refreshed refused] (repeatedly #(atom 0))
+        [failing running] (repeatedly #(atom false))
+        expires (atom 3600)
+        entered (CountDownLatch. 1)
+        holding (CountDownLatch. (int held))
+        answer (fn [status body]
+                 [(vs/jm "status" status "statusText" (if (= 200 status) "OK" "Refused")
+                         "headers" (vs/jm "content-type" "application/json")
+                         "json" (fn [] body))
+                  nil])
+        refresh (fn []
+                  (let [n (dec (swap! refreshed inc))
+                        fails @failing]
+                    (reset! running true)
+                    (.countDown entered)
+                    (if (some? release)
+                      (.await ^CountDownLatch release 5 TimeUnit/SECONDS)
+                      (Thread/sleep (if fails 300 10)))
+                    (reset! running false)
+                    (if fails
+                      (answer 503 (vs/jm))
+                      (answer 200 (vs/jm "access_token" (str "ACCESS" n) "expires_in" @expires)))))
+        refuse (fn []
+                 (let [n (dec (swap! refused inc))]
+                   (.countDown holding)
+                   (.await holding 10 TimeUnit/SECONDS)
+                   (Thread/sleep (long (* n gapms)))
+                   (answer 401 (vs/jm))))]
+    {:refreshed refreshed :refused refused :failing failing :running running
+     :expires expires :entered entered :release release
+     :fetch (fn [url fetchdef]
+              (let [path (first (str/split url #"\?" 2))]
+                (cond
+                  (str/ends-with? path "/auth/token") (refresh)
+                  (and (carries? url fetchdef stale) (not (str/ends-with? path "/fine"))) (refuse)
+                  :else (answer 200 (vs/jm "ok" true)))))}))
+
+;; Whether the secrets tests can run on this SDK, having said why after label
+;; where they cannot.
+(defn- secrets-run? [label]
+  (let [shared (config/shared-config)
+        skip (cond
+               (nil? (vs/getprop (vs/getprop shared "feature") "secrets")) "this SDK lacks the secrets feature"
+               (not (vs/ismap (vs/getprop (t/at-home (vs/getprop shared "options")) "auth")))
+               "this SDK's config declares no auth, so it places no credential"
+               (nil? (t/keyed)) t/UNKEYED)]
+    (when skip (println (str label ": skipped, " skip)))
+    (nil? skip)))
+
+;; A live client whose secrets feature refreshes its tokens from api, holding
+;; `token` to start with where one is given.
+(defn- secrets-client [api token]
+  (client/make-sdk
+   (t/at-path
+    (t/keyed
+     (doto ^java.util.Map (t/credential token nil (t/scheme-of (t/keyed)))
+       (.putAll (vs/jm "base" "http://concurrency.test/api"
+                       "allow" (vs/jm "op" (vs/jt "direct"))
+                       "system" (vs/jm "fetch" (:fetch api))
+                       "feature" (doto (bare)
+                                   (vs/setprop "secrets"
+                                               (vs/jm "active" true
+                                                      "name" "refresh_token"
+                                                      "providers" (vs/jt (vs/jm "kind" "memory"
+                                                                                "values" (vs/jm "REFRESH_TOKEN" "REFRESH01")))
+                                                      "exchange" (vs/jm "active" true "grant" "refresh_token"
+                                                                        "url" "http://concurrency.test/api/auth/token"
+                                                                        "request" "refresh_token" "response" "access_token"
+                                                                        "statuses" (vs/jt 401) "retries" 1)))))))))))
+
+;; Requests on `width` threads released together, thread n after n times
+;; staggerms, and what each answered.
+(defn- secrets-requests [sdk staggerms]
+  (let [answers (object-array width)
+        thrown (at-once (fn [n]
+                          (Thread/sleep (long (* n staggerms)))
+                          (aset answers n (client/direct sdk (vs/jm "path" (str "p" n))))))]
+    (t/is-true (empty? thrown) (str "threw: " (pr-str thrown)))
+    (vec answers)))
+
+(defn- succeeded? [res] (true? (vs/getprop res "ok")))
+
+;; What each request answered: a result carries its client, which does not print.
+(defn- told [answers]
+  (str/join "; " (map #(if (succeeded? %) "ok" (str (vs/getprop % "status") " " (core/err-msg (vs/getprop % "err"))))
+                      answers)))
+
+;; First requests at once on one client while its token endpoint fails: they
+;; make one refresh between them and each fails with its error, and the first
+;; request after it refreshes again.
+(defn- first-requests-share-one-failed-refresh []
+  (when (secrets-run? "refresh")
+    (let [api (token-api)
+          _ (reset! (:failing api) true)
+          sdk (secrets-client api nil)
+          answers (secrets-requests sdk 0)
+          first-refreshes @(:refreshed api)
+          shared (count (filter #(str/includes? (str (core/err-msg (vs/getprop % "err"))) "token exchange failed: 503")
+                                answers))
+          _ (reset! (:failing api) false)
+          after (client/direct sdk (vs/jm "path" "next"))]
+      (println (str "refresh: " shared " of " width " first requests shared " first-refreshes
+                    " failed refresh(s)"))
+      (t/is-eq first-refreshes 1 "refreshes by the first requests")
+      (t/is-eq shared width (str "first requests failed with the refresh's error: " (told answers)))
+      (t/is-true (succeeded? after) (str "the request after the failure: " (told [after])))
+      (t/is-eq @(:refreshed api) 2 "refreshes"))))
+
+;; Requests at once whose token the API refuses, each refusal answered later
+;; than the last: they make one refresh between them.
+(defn- refused-requests-share-one-refresh []
+  (when (secrets-run? "refusal")
+    (let [api (token-api :held width :gapms 5)
+          answers (secrets-requests (secrets-client api stale) 0)]
+      (println (str "refusal: " (count (filter succeeded? answers)) " of " @(:refused api)
+                    " refused requests shared " @(:refreshed api) " refresh(s)"))
+      (t/is-eq @(:refused api) width "requests refused")
+      (t/is-true (every? succeeded? answers) (told answers))
+      (t/is-eq @(:refreshed api) 1 "refreshes"))))
+
+;; Requests begun one after another while a token is refreshed, each carrying
+;; the token held when it began: a request refused for its token takes the
+;; token refreshed since, rather than refreshing again.
+(defn- requests-compare-the-token-they-sent []
+  (when (secrets-run? "placement")
+    (let [api (token-api)
+          answers (secrets-requests (secrets-client api stale) 5)]
+      (println (str "placement: " (count (filter succeeded? answers)) " of " width
+                    " requests made while a token was refreshed shared " @(:refreshed api) " refresh(s)"))
+      (t/is-true (every? succeeded? answers) (told answers))
+      (t/is-eq @(:refreshed api) 1 "refreshes"))))
+
+;; Requests begun one after another once the token is past its life: they make
+;; one renewal between them.
+(defn- renewals-share-one-refresh []
+  (when (secrets-run? "renewal")
+    (let [api (token-api)
+          _ (reset! (:expires api) 1)
+          sdk (secrets-client api nil)
+          start (client/direct sdk (vs/jm "path" "start"))
+          before @(:refreshed api)
+          _ (reset! (:expires api) 3600)
+          _ (Thread/sleep 1100)
+          answers (secrets-requests sdk 5)
+          renewed (- @(:refreshed api) before)]
+      (println (str "renewal: " (count (filter succeeded? answers)) " of " width
+                    " requests past their token's life shared " renewed " refresh(s)"))
+      (t/is-true (succeeded? start) (str "the first request: " (told [start])))
+      (t/is-true (every? succeeded? answers) (told answers))
+      (t/is-eq renewed 1 "renewals"))))
+
+;; A request that needs no refresh is answered while one runs.
+(defn- a-request-needing-no-refresh-waits-for-none []
+  (when (secrets-run? "waiting")
+    (let [api (token-api :release (CountDownLatch. 1))
+          sdk (secrets-client api stale)
+          refused (future (client/direct sdk (vs/jm "path" "refused")))
+          entered (.await ^CountDownLatch (:entered api) 10 TimeUnit/SECONDS)
+          fine (client/direct sdk (vs/jm "path" "fine"))
+          during (and entered (succeeded? fine) @(:running api))]
+      (.countDown ^CountDownLatch (:release api))
+      (let [answers [fine @refused]]
+        (println (str "waiting: " (if during 1 0) " of 1 requests needing no refresh answered while one ran"))
+        (t/is-true during (str "answered once the refresh ended: " (told answers)))
+        (t/is-true (every? succeeded? answers) (told answers))
+        (t/is-eq @(:refreshed api) 1 "refreshes")))))
+
 (defn run [rec]
   (let [ran (atom 0)
         failed (atom 0)
@@ -418,6 +605,16 @@
                  abandoned-attempt-leaves-its-call-alone)
     (t/run-check counting "concurrency-abandoned-attempt-is-charged-to-its-operation"
                  abandoned-attempt-is-charged-to-its-operation)
+    (t/run-check counting "concurrency-first-requests-share-one-failed-refresh"
+                 first-requests-share-one-failed-refresh)
+    (t/run-check counting "concurrency-refused-requests-share-one-refresh"
+                 refused-requests-share-one-refresh)
+    (t/run-check counting "concurrency-requests-compare-the-token-they-sent"
+                 requests-compare-the-token-they-sent)
+    (t/run-check counting "concurrency-renewals-share-one-refresh"
+                 renewals-share-one-refresh)
+    (t/run-check counting "concurrency-a-request-needing-no-refresh-waits-for-none"
+                 a-request-needing-no-refresh-waits-for-none)
     ;; Generated where an entity's load route has a parameter the mock selects.
     (when (io/resource "sdk/test/concurrency_testmode.clj")
       (t/run-check counting "concurrency-test-mode-requests"
