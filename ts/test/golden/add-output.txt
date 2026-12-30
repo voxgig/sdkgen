@@ -1372,7 +1372,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/origin_test.lua c2fe52e312df
+tm/lua/test/origin_test.lua 84f49d841778
 tm/lua/test/pipeline_test.lua 82bd6f78dc6e
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 605f196aa82b

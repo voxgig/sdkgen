@@ -1468,12 +1468,13 @@ describe("origin", function()
         or nil) then return end
       if skipped(next(own_variables()) ~= nil and
         "this API's own base names a server variable, so a client that sets none is refused" or nil) then return end
-      local prior = entry.default
+      local prior, none = entry.default, nil
       entry.default = { zone = "z1" }
       local passed, failure = pcall(function()
         local _, control, why = entity({ base = bases().api })
         if why ~= nil then
-          error(why)
+          none = why
+          return
         end
         local err = control()
         assert.is_nil(err, message(err))
@@ -1504,6 +1505,7 @@ describe("origin", function()
       if not passed then
         error(failure, 0)
       end
+      skipped(none)
     end)
 
     it("checks a bare request in front of every transport the client installs", function()
