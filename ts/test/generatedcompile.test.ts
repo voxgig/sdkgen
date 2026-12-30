@@ -12542,6 +12542,12 @@ const CLEAN_CONTENT_LINE = /clean: content swept (\d+) surface\(s\), (\d+) leak\
 // The third: the same search, for a response of bytes.
 const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
+// An answer whose text states a secret that only its field's name gives away.
+const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
+
+// The targets that mask it.
+const ANSWER_TARGETS = ['js', 'ts']
+
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
 // says so.
@@ -13166,6 +13172,15 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
   ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
   strictEqual(Number(answered![2]), 0,
     'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
+
+  if (ANSWER_TARGETS.includes(lane.target)) {
+    const answer = ran.out.match(CLEAN_ANSWER_LINE)
+    ok(null != answer, 'the ' + lane.target + ' sweep did not report a search ' +
+      'for a field of an answer:\n' + tail(ran.out))
+    ok(0 < Number(answer![1]), 'the ' + lane.target + ' sweep searched no answer')
+    strictEqual(Number(answer![2]), 0,
+      'the ' + lane.target + ' sweep found a field of an answer that left the SDK')
+  }
 
   if (CAPABILITY_TARGETS.includes(lane.target)) {
     const capability = ran.out.match(CLEAN_CAPABILITY_LINE)

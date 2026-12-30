@@ -87,6 +87,9 @@ const CONTENT_BYTES = [...Buffer.from(CONTENT)]
 // body into text hands it on.
 const RESPONSE = 'CANARY-RESPONSE-k2m8q4w6z0'
 
+// A secret that the SDK is never told of, which only its field's name gives away.
+const FIELD = 'CANARY-FIELD-h4g7j2k9l1'
+
 // Every value this SDK accepts as a raw body.
 const CARRIERS = {
   Uint8Array: () => new Uint8Array(CONTENT_BYTES),
@@ -176,16 +179,16 @@ function response(status, data, headers) {
   }
 }
 
-// A response of bytes under the type it declares, read into text, which
-// result.text keeps.
-function bytesResponse(status, type) {
+// A response under the type it declares, read into text, which result.text
+// keeps. Bytes unless the caller says what it holds.
+function textResponse(status, type, text = RESPONSE) {
   const h = { 'content-type': type }
   return {
     status,
     statusText: status < 400 ? 'OK' : 'ERR',
     // As fetch's: the body is a stream, and only the text holds the bytes.
-    body: new Blob([RESPONSE]).stream(),
-    text: async () => RESPONSE,
+    body: new Blob([text]).stream(),
+    text: async () => text,
     headers: {
       get(key) { return h[String(key).toLowerCase()] },
       forEach(cb) { Object.keys(h).forEach((k) => cb(h[k], k, this)) },
@@ -915,7 +918,7 @@ describe('clean', () => {
         { name: 'explain', ctrl: () => ({ explain: {} }) },
         { name: 'nothrow', ctrl: () => ({ throw: false, explain: {} }) },
       ]) {
-        const scenario = { name: 'bytes', respond: () => bytesResponse(status, 'audio/wav') }
+        const scenario = { name: 'bytes', respond: () => textResponse(status, 'audio/wav') }
         const sdk = makeSdk(scenario, sinks)
         const err = await drive(sdk, target, variant.ctrl(), sinks)
         if (null != err) errors[status + '/' + variant.name] = err
@@ -947,12 +950,73 @@ describe('clean', () => {
     }
 
     const sinks = []
-    const scenario = { name: 'bytes', respond: () => bytesResponse(200, 'audio/wav') }
+    const scenario = { name: 'bytes', respond: () => textResponse(200, 'audio/wav') }
     const err = await drive(makeSdk(scenario, sinks, { active: false }), target, {}, sinks)
     ok(null != err, 'a response of bytes must fail the operation')
     const leaked = sinks.filter((s) => 0 < contentLeaks(s.text, RESPONSE).length)
     ok(0 < leaked.length, 'with clean off, nothing showed the response: the sweep is blind')
   })
+
+  // Each text states the canary in a field that a cleaned structure masks by name.
+  const ANSWERS = {
+    json: ['application/json', '{ "id":"i1", "access_token" : "' + FIELD + '", "size": 12345678901234567890 }'],
+    nested: ['application/json', JSON.stringify({ id: 'i1', note: JSON.stringify({ password: FIELD }) })],
+    events: ['text/event-stream', 'data: {"token":"' + FIELD + '"}\\n\\ndata: {"id":"i1"}\\n'],
+    lines: ['application/json', '{"id":"i1"}\\n{"apikey":"' + FIELD + '"}\\n'],
+    cut: ['application/json', '{"id":"i1","access_token":"' + FIELD],
+  }
+
+  test('no field of an answer leaves the SDK in its text', async (t) => {
+    const target = await usableOp()
+    if (null == target) {
+      return t.skip('no operation of this SDK completes against a plain 200; nothing to sweep')
+    }
+
+    const sinks = []
+    const texts = {}
+
+    for (const [name, [type, text]] of Object.entries(ANSWERS)) {
+      for (const status of [200, 404]) {
+        for (const ctrl of [{}, { explain: {} }, { throw: false, explain: {} }]) {
+          await drive(makeSdk({ name, respond: () => textResponse(status, type, text) }, sinks), target, ctrl, sinks)
+          if (null != ctrl.explain?.result) texts[name + '/' + status] = ctrl.explain.result.text
+        }
+      }
+    }
+
+    // The entity that a call resolves to is the caller's data, not a diagnostic.
+    const left = sinks.filter((s) => !s.name.startsWith('result:'))
+    const leaked = left
+      .map((s) => ({ name: s.name, found: contentLeaks(s.text, FIELD) }))
+      .filter((s) => 0 < s.found.length)
+
+    console.log('clean: answer swept ' + left.length + ' surface(s), ' + leaked.length + ' leak(s)')
+
+    equal(leaked.length, 0, 'a field of an answer leaked through: ' +
+      leaked.map((l) => l.name + ' [' + l.found.join(', ') + ']').join('; '))
+
+    // The rest of the text is kept as the server wrote it.
+    for (const status of [200, 404]) {
+      equal(texts['json/' + status], ANSWERS.json[1].replace(FIELD, MASK))
+    }
+  })
+
+
+  test('the sweep can see a field: clean switched off shows it', async (t) => {
+    const target = await usableOp()
+    if (null == target) {
+      return t.skip('no operation of this SDK completes against a plain 200; nothing to sweep')
+    }
+
+    for (const [name, [type, text]] of Object.entries(ANSWERS)) {
+      const sinks = []
+      const scenario = { name, respond: () => textResponse(404, type, text) }
+      await drive(makeSdk(scenario, sinks, { active: false }), target, { explain: {} }, sinks)
+      ok(sinks.some((s) => 0 < contentLeaks(s.text, FIELD).length),
+        name + ': with clean off, nothing showed the field: the sweep is blind')
+    }
+  })
+
 
   test('no capability URL leaves the SDK in any form', async (t) => {
     const slots = binarySlots()

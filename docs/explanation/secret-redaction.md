@@ -52,6 +52,15 @@ contains it: `key` covers `apikey`, `x-api-key` and `idempotency-key`;
 covers `set-cookie`. This is what masks a session token in a response
 header the SDK never issued.
 
+A field can also sit in a text: a result keeps the answer of the server as
+`text` beside the `body` parsed from it. In `ts` and `js` this layer reads the
+JSON inside a text and masks the same fields there, each where it stands, and
+the rest of the text stays as the server wrote it. That holds for an event
+stream, for a list of JSON lines, for JSON held in a JSON string, and for a
+text that is cut short. In the other targets only registered values are masked
+in a text, so an access token that the server sent under `access_token` shows in
+`text` where `body` masks it.
+
 ## One choke point
 
 The `clean` utility applies both layers, and every egress calls it:
@@ -158,6 +167,8 @@ The `debug` feature's `redact` option adds header names on top of
 - A user payload value quoted in a message is masked only when it sits
   under a sensitive key or was registered through `clean.values`. The
   registry covers what the SDK handles, not what the caller sends.
+- A text that is not JSON, such as a form-encoded answer, is masked by its
+  registered values alone. The SDK does not search it for field names.
 - `client.options()` returns the raw credential. It is the documented way
   to read it back, and it is neither a log nor an error. It returns only
   what the caller set: the registry is held beside the options, so a
@@ -228,6 +239,12 @@ it also counts what the client still holds once the call has ended, and the
 calls whose mask hid an ordinary word that the link states: `clean:
 capability left N value(s) with the client, hid plain words in N call(s)`.
 Both must be zero. An SDK whose API has no file slot skips this sweep.
+
+In `ts` and `js`, a fourth sweep answers an operation with texts that state a
+marker under a sensitive name: JSON, JSON in a JSON string, an event stream,
+JSON lines, and a text cut short. It searches every surface for the marker and
+prints `clean: answer swept N surface(s), 0 leak(s)`. The entity that the
+operation returns holds the marker, since it is the caller's data.
 
 ## See also
 

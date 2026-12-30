@@ -8176,6 +8176,23 @@ wherever it occurs. [Secret redaction](../explanation/secret-redaction.md#two-la
 says which values of the query are. If a hook of yours keeps such a link and
 writes it to a log in a later call, mask it there.
 
+### Expect a `ts` or `js` client to mask the fields of an answer in its text
+
+A result keeps the answer of the server twice: parsed, as `body`, and as the
+`text` it came in. A field whose name `clean.keys` covers, such as
+`access_token`, was masked in `body` and shown in `text`, in each of these:
+
+- `explain.result.text`
+- `err.result.text`
+- the lines that the `log` feature writes
+
+These clients now mask the field in the text as well. The name decides, as it
+does in `body`: `nextPageToken` and `total_tokens` hold `token`, so their values
+are masked too. The data of an entity, `result.text` as a hook reads it inside
+the pipeline, and what `direct()` returns are not masked. If a program of yours
+reads such a field out of `err.result.text` or `explain.result.text`, read it
+from one of those instead.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests
