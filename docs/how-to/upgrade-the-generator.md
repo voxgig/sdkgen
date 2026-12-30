@@ -8401,6 +8401,15 @@ three of them. To see whether yours does, search the SDK's generated configurati
 such as `src/Config.js`, for `unless`. If a program of yours calls such an operation
 with the further argument and means the other endpoint, leave that argument out.
 
+The rule also covers a record's identity. A call can name a record by `id` or by the
+field that holds its identity. An inventory API, for example, reads the stock of an
+item with `GET /inventories/{sku}` and with `GET /inventory`, which requires a `sku`
+in its query. The call `client.Inventory().load({ sku: 'A1' })` went to the first, and
+no call reached the second. It now goes to the second, and `load({ id: 'A1' })` goes
+to the first. The `update` of that API has the same two endpoints and follows the same
+rule. One of the 2,636 definitions has such a pair. If a program of yours names such a
+record by its field and means the endpoint that holds it in its path, use `id`.
+
 ### Read a null as `nil` in the test mode of a Lua SDK
 
 In test mode, a null that a seed or a call holds read back as a table. It now reads

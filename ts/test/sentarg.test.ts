@@ -28,11 +28,11 @@ const open = point('/open/books', [])
 
 
 // The one entity of an API with these points, its facts applied.
-function book(opname: string, points: any[], kit: any = {}): any {
+function book(opname: string, points: any[], kit: any = {}, id: any = { field: 'id' }): any {
   const model = applyFacts({ name: 'shop', const: { Name: 'Shop' }, main: { kit: {
     info: { security: KEY }, config: {}, ...kit,
     entity: { book: {
-      name: 'book', Name: 'Book', id: { field: 'id' }, fields: { title: { n: 'title', t: '`$STRING`', r: true } },
+      name: 'book', Name: 'Book', id, fields: { title: { n: 'title', t: '`$STRING`', r: true } },
       op: { [opname]: { name: opname, points: structuredClone(points) } },
     } },
   } } } as any)
@@ -136,6 +136,26 @@ describe('what a call chooses a point by', () => {
     const isbn = point('/books/isbn', ['isbn'], { query: asks('isbn') })
     deepStrictEqual(unless('list', [list, isbn]), [[['isbn']], undefined])
     deepStrictEqual(unless('list', [isbn, list]), [undefined, undefined])
+  })
+
+  // The SDK takes a record's identity from the call under its field's name as well.
+  test('names the field of the identity, where another point asks for that', () => {
+    const own = point('/books/{isbn}', ['id'], { params: [arg('param', 'id', { or: 'isbn' })] })
+    const stock = point('/stock', ['isbn'], { query: [arg('query', 'isbn')] })
+    const unless = (opname: string, points: any[], id: any = { field: 'isbn', name: 'id' }) =>
+      book(opname, points, {}, id).op[opname].points.map((pt: any) => pointSelect(pt)?.unless)
+
+    for (const opname of ['load', 'list', 'remove']) {
+      deepStrictEqual(unless(opname, [own, stock]), [[['isbn']], undefined], opname)
+      deepStrictEqual(unless(opname, [stock, own]), [undefined, [['isbn']]], opname)
+    }
+    // An identity under its own name takes no other point's call.
+    deepStrictEqual(unless('load', [own, stock], { field: 'id', name: 'id' }), [undefined, undefined])
+    deepStrictEqual(unless('load', [own, stock], null), [undefined, undefined])
+    // A write may send the name in its body: only a list of the body's fields rules it out.
+    deepStrictEqual(unless('update', [own, stock]), [undefined, undefined])
+    deepStrictEqual(unless('update', [{ ...own, bf: ['title', 'isbn'] }, stock]), [undefined, undefined])
+    deepStrictEqual(unless('update', [{ ...own, bf: ['title'] }, stock]), [[['isbn']], undefined])
   })
 
   test('is not read from a variable of a GraphQL operation', () => {

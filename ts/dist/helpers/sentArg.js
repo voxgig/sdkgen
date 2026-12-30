@@ -26,12 +26,12 @@ function sentArgFacts(kit) {
         }
     };
     // The arguments of a GraphQL operation are variables of its body.
-    for (const op of values(kit.entity).flatMap((ent) => values(ent?.op))) {
+    for (const [ent, op] of values(kit.entity).flatMap((ent) => values(ent?.op).map((op) => [ent, op]))) {
         const points = values(op?.points).filter((pt) => null != pt && 'graphql' !== pt.k);
         points.forEach((pt) => MARKED.forEach((kind) => values(pt.g?.[kind]).forEach((arg) => mark(kind, arg))));
         const active = points.filter((pt) => false !== pt.a);
         existFacts(active);
-        unlessFacts(op, active);
+        unlessFacts(op, active, ent.id);
     }
 }
 // A call leaves out what its client sends. A point asks for that only where it would
@@ -57,20 +57,23 @@ function existFacts(points) {
         }
     });
 }
-// The SDK takes the point whose path the call names most, then the first. That passes over
-// a point that asks for all another does and more, as a query argument: the names it adds,
-// where the call gives them, set the other aside. A write's other names are its body's.
-function unlessFacts(op, points) {
+// The SDK takes the point whose path the call names most, then the first. A point it passes
+// over can ask for all that one does, its identity by the field's name included, and more:
+// a call that gives the rest sets that one aside. A write's body may hold any name it lists.
+function unlessFacts(op, points, id) {
     const path = points.map((pt) => argNames({ params: pt.g?.params }));
     const asked = points.map((pt, i) => [...new Set([...path[i], ...pointSelect(pt)?.exist ?? []])]);
+    const byField = (names) => names.map((name) => (id?.name ?? 'id') === name ? id?.field ?? name : name);
+    const mayAsk = (pt, names) => READS.includes(op.name) ||
+        Array.isArray(pt.bf) && !names.some((name) => pt.bf.includes(name));
     const wins = (i, j) => points[i].q?.$action === points[j].q?.$action &&
         (path[i].length === path[j].length ? i < j : path[i].length > path[j].length);
     points.forEach((pt, i) => {
         const taken = argNames(pt.g);
-        const more = !READS.includes(op.name) ? [] : points
-            .map((_, j) => wins(i, j) && within(asked[i], asked[j]) ?
+        const more = points
+            .map((_, j) => wins(i, j) && within(byField(asked[i]), byField(asked[j])) ?
             asked[j].filter((name) => !asked[i].includes(name)) : [])
-            .filter((names) => !within(names, taken));
+            .filter((names) => !within(names, taken) && mayAsk(pt, names));
         const unless = 0 < more.length ? more : undefined;
         if (JSON.stringify(unless) !== JSON.stringify(pt.fact?.unless)) {
             pt.fact = { ...pt.fact, unless };
