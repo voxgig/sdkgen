@@ -175,6 +175,12 @@
              [(conj data [n (binary/bytes (content n) {:name (str "/local/dir/" n ".bin") :type type})])
               (conj expect (if form [n (latin1 (content n))] [n (latin1 (content n)) (str n ".bin") type]))])
 
+           (= "deepObject" (vs/getprop field "style"))
+           (if (true? (vs/getprop field "list"))
+             [(conj data [n (vs/jt "a" "b c")]) (conj expect [(str n "[]") "a"] [(str n "[]") "b c"])]
+             [(conj data [n (vs/jm "a" "b c" "d" (vs/jt (vs/jm "e" (vs/jt "f"))))])
+              (conj expect [(str n "[a]") "b c"] [(str n "[d][0][e][]") "f"])])
+
            (true? (vs/getprop field "list"))
            [(conj data [n (vs/jt "a" "b c")]) (conj expect [n "a"] [n "b c"])]
 
