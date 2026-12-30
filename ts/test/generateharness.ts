@@ -3567,7 +3567,7 @@ function neededPoint(route: string, action: string, args: any[] = [], more: any 
 function entitiesOf(entities: Record<string, Record<string, any[]>>, ids: Record<string, string> = {}): string {
   const field = (n: string, type = 'STRING') => ({ h: n, n, r: false, t: '`$' + type + '`' })
   return Object.entries(entities).map(([name, ops]) => {
-    const flow = 'Basic' + name.charAt(0).toUpperCase() + name.slice(1) + 'Flow'
+    const flow = 'Basic' + name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()) + 'Flow'
     return `
 main: kit: entity: ${name}: ${JSON.stringify({
       alias: { field: {} }, name, id: { field: 'id', name: 'id' },
@@ -3623,7 +3623,7 @@ function actionEntities(): string {
 
 // An API shaped as Petstore's. Every list and load needs an argument, and none
 // an `id` alone: `pet` lists through an action and loads by a number beneath its
-// shop, and `user` loads by its name. Its one file is a part of a form.
+// shop, and `pet_owner` loads by a `username`. Its one file is a part of a form.
 function argumentEntities(): string {
   const id = neededArg('param', 'id', 'INTEGER')
   return entitiesOf({
@@ -3636,7 +3636,7 @@ function argumentEntities(): string {
       list: [neededPoint('GET /pet/findByStatus', 'find_by_status', [neededArg('query', 'status', 'ARRAY')])],
       load: [neededPoint('GET /shop/{shop_id}/pet/{id}', '', [neededArg('param', 'shop_id'), id])],
     },
-    user: { load: [neededPoint('GET /user/{username}', '', [neededArg('param', 'username')])] },
+    pet_owner: { load: [neededPoint('GET /owner/{username}', '', [neededArg('param', 'username')])] },
   }, { pet: 'INTEGER' })
 }
 
