@@ -22,6 +22,7 @@ exports.opReachable = opReachable;
 exports.opPointAt = opPointAt;
 exports.opReachableAt = opReachableAt;
 exports.routeParams = routeParams;
+exports.routeCall = routeCall;
 exports.routeDirectPath = routeDirectPath;
 exports.opNeedsHandle = opNeedsHandle;
 exports.opNeedsAction = opNeedsAction;
@@ -36,6 +37,7 @@ exports.handlePoints = handlePoints;
 exports.slotMedia = slotMedia;
 exports.modelCodecs = modelCodecs;
 exports.modelRawBody = modelRawBody;
+exports.cleanSkips = cleanSkips;
 exports.entityPath = entityPath;
 exports.directRoute = directRoute;
 exports.opRequestShape = opRequestShape;
@@ -210,6 +212,29 @@ function modelRawBody(model) {
             .some((pt) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind);
     });
 }
+// Why a clean suite sweeps no body of bytes, '' where a write sends one, and why it sweeps
+// no answer, each with the operations that declare one it cannot use.
+function cleanSkips(model) {
+    const named = (takes) => activeEntities(model).flatMap((entity) => Object.keys(entity.op || {}).sort()
+        .filter((opname) => (0, jostraca_1.each)(entity.op[opname]?.points || [])
+        .some((pt) => false !== pt?.a && takes(opname, pt)))
+        .map((opname) => entity.name + '.' + opname));
+    const listed = (names) => 1 < names.length ?
+        names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');
+    const sends = (pt) => 'raw' === pt.rb?.kind && true === pt.rb.binary;
+    const writes = named((opname, pt) => SLOT_WRITERS.includes(opname) && sends(pt));
+    const declares = named((opname, pt) => !SLOT_WRITERS.includes(opname) && sends(pt));
+    const texts = named((_, pt) => '' === pointAction(pt) && 'raw' === pt.rs?.kind && !answersBytes(pt));
+    return {
+        body: 0 < writes.length ? '' : 0 === declares.length ?
+            'no operation of this SDK sends a binary body; nothing to sweep' :
+            'no write of this SDK sends a binary body, which ' + listed(declares) + ' declare' +
+                (1 < declares.length ? '' : 's') + '; nothing to sweep',
+        answer: 'no operation of this SDK that answers JSON completes against a plain 200' +
+            (0 === texts.length ? '' : ', and ' + listed(texts) + ' answer' + (1 < texts.length ? '' : 's') + ' text') +
+            '; nothing to sweep',
+    };
+}
 // An operation's plain endpoint that is the entity's own, else its first action's.
 function ownRoute(op, opname) {
     const points = (0, jostraca_1.each)(op?.points || [])
@@ -316,6 +341,22 @@ function routeParams(op) {
             value: 'INTEGER' === key || 'NUMBER' === key ? 101 + i : 'route' + (101 + i),
         };
     });
+}
+// What a call gives beside those path parameters to reach that route, and how many routes a
+// call without an action chooses among: a lone one is reached whatever the call lacks.
+function routeCall(op) {
+    const pt = routePoint(op);
+    const routes = selectablePoints(op).length;
+    const path = null == pt ? [] : (0, pointPath_1.pointPlaceholders)(pt);
+    const names = 1 === routes ? [] :
+        ((0, sentArg_1.pointSelect)(pt)?.exist ?? []).filter((name) => !path.includes(name));
+    return { rest: names.map((name) => ({ name, value: sampleValue(pt, name) })), routes };
+}
+// A value a test gives an argument, by the type its endpoint declares, or a body's field.
+function sampleValue(pt, name) {
+    const arg = Object.values(activeArgs(pt?.g)).flat().find((a) => name === a.n);
+    const key = (0, canonType_1.canonScalarKey)(arg?.t);
+    return 'INTEGER' === key || 'NUMBER' === key ? 1 : 'BOOLEAN' === key ? 'true' : 'x01';
 }
 // The path of the route routeParams describes, as the API names its
 // placeholders, when a direct() call of it fills each from those parameters

@@ -202,7 +202,7 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
           ...(null == rawBody ? {} : { rawBody }),
           ...(declaresNoBody(point) && !declaresBody(facts) ? { noBody: true as const } : {}),
           ...(null == slot ? {} : { slot }),
-          query: params.filter((p: any) => 'query' === p?.in).map((p: any) => p.name),
+          query: params.filter((p: any) => 'query' === p?.in).map((p: any) => p.name).concat(pathQueryNames(point.o)),
           queryArgs,
           ...(0 === bodyArgs.length ? {} : { bodyArgs }),
           auth: unchecked || given ? null : credentialSets(facts, schemes, own),
@@ -247,8 +247,16 @@ function pathPlaceholders(point: any): Record<string, string> {
 }
 
 
+// An argument's example, on one line, since no header holds a break.
 function scalar(value: any): any {
-  return 'string' === typeof value || 'number' === typeof value ? value : undefined
+  return 'string' === typeof value ? value.trim().replace(/\s*[\r\n]\s*/g, ' ') :
+    'number' === typeof value ? value : undefined
+}
+
+
+function pathQueryNames(path: any): string[] {
+  const [, own] = String(path).split('?')
+  return [...new URLSearchParams(own ?? '').keys()]
 }
 
 

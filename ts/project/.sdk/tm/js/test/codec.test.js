@@ -52,6 +52,36 @@ function transferHeader(points, point) {
 const LEFT = []
 
 
+const WRITES = ['create', 'update', 'patch']
+const CODED = ['form', 'multipart', 'raw']
+
+function labelOf(ename, opname, point) {
+  return ename + '.' + opname + (null == point.select?.$action ? '' : ':' + point.select.$action)
+}
+
+// Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+// sends the body of a write and reads the answer of a load.
+function coded() {
+  const out = []
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    const ops = CONFIG.entity[ename].op || {}
+    for (const opname of Object.keys(ops).sort()) {
+      for (const point of ops[opname].points || []) {
+        const sends = CODED.includes(point.body?.kind)
+        const answers = 'raw' === point.response?.kind
+        if (sends || answers) {
+          out.push({
+            label: labelOf(ename, opname, point),
+            driven: (sends && WRITES.includes(opname)) || (answers && 'load' === opname),
+          })
+        }
+      }
+    }
+  }
+  return out
+}
+
+
 // What a call on a point needs: a value for each path parameter and each
 // field its selector requires (the match), and those with its action (the data).
 function needs(point) {
@@ -121,7 +151,7 @@ function plan(client, body) {
       data[name] = client.binary.bytes(new Uint8Array(content(name)),
         { name: '/local/dir/' + name + '.bin', type })
       expect.push('form' === body.kind ? { name, value: content(name).toString('latin1') } :
-        { name, file: content(name), filename: name + '.bin', type })
+        { name, file: content(name), filename: name.split(/[\\/]/).pop() + '.bin', type })
     }
     else if (true === field.list) {
       data[name] = ['a', 'b c']
@@ -178,14 +208,13 @@ function cases() {
 
     for (const opname of Object.keys(ops).sort()) {
       for (const point of ops[opname].points || []) {
-        const label = ename + '.' + opname + (null == point.select?.$action ? '' :
-          ':' + point.select.$action)
+        const label = labelOf(ename, opname, point)
         const rb = point.body
         const rs = point.response
 
         const header = transferHeader(ops[opname].points, point)
         if (null != header) {
-          if (['form', 'multipart', 'raw'].includes(rb?.kind) || 'raw' === rs?.kind) {
+          if (CODED.includes(rb?.kind) || 'raw' === rs?.kind) {
             LEFT.push(label)
             console.log('codec: ' + label + ' left out, its endpoint requires ' + header)
           }
@@ -496,8 +525,16 @@ describe('codec', () => {
     await new Promise((resolve) => server.close(resolve))
   })
 
-  test('this SDK has a point to drive', () => {
-    ok(0 < CASES.length + LEFT.length, 'no form, multipart or raw point was found')
+  test('this SDK has a point to drive', (t) => {
+    const points = coded()
+    ok(0 < points.length, 'no form, multipart or raw point was found')
+    deepStrictEqual(points.filter((it) => it.driven && !LEFT.includes(it.label) &&
+      !CASES.some((kase) => kase.name.startsWith(it.label + ' '))).map((it) => it.label), [],
+      'no case drives these')
+    if (!points.some((it) => it.driven)) {
+      t.skip('the suite sends what a write sends and reads what a load reads, so it drives none of ' +
+        points.map((it) => it.label).join(', '))
+    }
   })
 
   for (const kase of CASES) {

@@ -71,7 +71,11 @@ async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
   })
   // Read as the request was, so a backslash in the definition's path, as in
   // GitLab's `Packages\(\)`, is the slash the URL parser makes it.
-  assert.equal(url.pathname, new URL(BASE + route).pathname, 'route')
+  const target = new URL(BASE + route)
+  assert.equal(url.pathname, target.pathname, 'route')
+  for (const [name, value] of target.searchParams) {
+    assert.equal(url.searchParams.get(name), value, 'the query of the path: ' + name)
+  }
 
   // Only what the definition declares, so never a path parameter again.
   const credentialQuery = (point.auth || []).flat()
@@ -199,7 +203,7 @@ async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
     'patch' === point.op) {
     const record = recordOf(point.sample, point.idField, point.entity)
     if (null != record) {
-      assert.equal(result?.data?.()?.[point.idField], record[point.idField],
+      assert.deepEqual(result?.data?.()?.[point.idField], record[point.idField],
         'the entity does not hold the record the definition example returns')
     }
   }

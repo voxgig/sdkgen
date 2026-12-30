@@ -2,6 +2,7 @@ import {
   cmp,
   File,
   Content,
+  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -27,13 +28,13 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean.test.ts' }, () => Content(render(auth)))
+  File({ name: 'clean.test.ts' }, () => Content(render(auth, cleanSkips(model))))
 })
 
 
 function render(auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, skips: { body: string, answer: string }): string {
   return `import { test, describe } from 'node:test'
 import { ok, equal, deepStrictEqual } from 'node:assert'
 import { inspect } from 'node:util'
@@ -50,6 +51,10 @@ import { OPTION } from '../dist/Schema'
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
 const AUTH = ${JSON.stringify(auth)}
+
+// Why no body of bytes is swept, '' where a write sends one, and why no answer is.
+const NO_BODY: string = ${JSON.stringify(skips.body)}
+const NO_ANSWER = ${JSON.stringify(skips.answer)}
 
 const CANARY = {
   credential: 'CANARY-APIKEY-k9x2m7q4p1',
@@ -305,11 +310,20 @@ function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any
 }
 
 
-// The first operation that completes against a plain 200: with no
-// arguments, else with every path parameter its points declare filled in.
 type Target = { accessor: string, op: string, match: any }
 
-async function usableOp(): Promise<Target | null> {
+// Whether the SDK reads what answers a plain call of an operation: one declared
+// as text reaches the caller as it is.
+function answersData(opdef: any): boolean {
+  return (opdef.points || []).every((point: any) =>
+    null != point?.select?.$action || 'raw' !== point?.response?.kind)
+}
+
+
+// The first operation that completes against a plain 200: with no
+// arguments, else with every path parameter its points declare filled in.
+// With data asked for, the first whose answer the SDK reads.
+async function usableOp(data = false): Promise<Target | null> {
   const plain = construct({
     ...credential(CANARY.credential),
     utility: { fetcher: async () => response(200, { id: 'i1' }) },
@@ -322,7 +336,8 @@ async function usableOp(): Promise<Target | null> {
     try { inst = plain[m]() } catch (_e) { continue }
     if (null == inst || 'string' !== typeof inst.name || null == entities[inst.name]) { continue }
     const opdefs = entities[inst.name].op || {}
-    for (const op of Object.keys(opdefs).sort((a, b) => rank(a) - rank(b))) {
+    for (const op of Object.keys(opdefs).filter((name) => !data || answersData(opdefs[name]))
+      .sort((a, b) => rank(a) - rank(b))) {
       const filled: any = {}
       for (const point of opdefs[op].points || []) {
         for (const p of point?.args?.params || []) {
@@ -342,8 +357,8 @@ async function usableOp(): Promise<Target | null> {
 }
 
 
-// The first operation with a point that sends a raw body the model marks
-// binary, with all that a call on that point needs filled in.
+// The first write with a point that sends a raw body the model marks binary,
+// with all that a call on that point needs filled in.
 function binaryOp(): (Target & { media: string }) | null {
   const plain = construct(credential(CANARY.credential))
   const entities: Record<string, any> = plain._rootctx.config.entity || {}
@@ -353,7 +368,7 @@ function binaryOp(): (Target & { media: string }) | null {
     try { inst = plain[m]() } catch (_e) { continue }
     if (null == inst || 'string' !== typeof inst.name || null == entities[inst.name]) { continue }
     const opdefs = entities[inst.name].op || {}
-    for (const op of Object.keys(opdefs).sort()) {
+    for (const op of ['create', 'patch', 'update'].filter((name) => null != opdefs[name])) {
       for (const point of opdefs[op].points || []) {
         if ('raw' !== point?.body?.kind || true !== point.body.binary) { continue }
         const match = pointMatch(point)
@@ -364,6 +379,13 @@ function binaryOp(): (Target & { media: string }) | null {
     }
   }
   return null
+}
+
+
+// Skips a sweep of a body of bytes, where no write sends one.
+function skipBody(t: any): void {
+  ok('' !== NO_BODY, 'a write of this SDK sends a binary body, and no accessor reaches it')
+  t.skip(NO_BODY)
 }
 
 
@@ -810,8 +832,10 @@ describe('clean', () => {
 
     if (!AUTH.suppressed && !SIGNS) {
       const text = JSON.stringify(err.spec)
-      ok(text.includes(CANARY.credential) || RECORDS.some(([, v]) => text.includes(v)) ||
-        text.includes(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64')),
+      // Of two schemes that share a name, only the later one's value goes out.
+      const given = [CANARY.credential, CANARY.secret, ...RECORDS.map(([, v]) => v),
+        Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64')]
+      ok(given.some((v) => text.includes(v)),
         'the raw spec should carry the credential when clean is off')
     }
   })
@@ -820,7 +844,7 @@ describe('clean', () => {
   test('no body of bytes leaves the SDK in any form', async (t) => {
     const target = binaryOp()
     if (null == target) {
-      return t.skip('no operation of this SDK sends a binary body; nothing to sweep')
+      return skipBody(t)
     }
 
     // A signer that hashes the body cannot read a stream, so the stream goes
@@ -897,7 +921,7 @@ describe('clean', () => {
   test('the sweep can see a body: clean switched off shows the bytes', async (t) => {
     const target = binaryOp()
     if (null == target) {
-      return t.skip('no operation of this SDK sends a binary body; nothing to sweep')
+      return skipBody(t)
     }
 
     for (const [carrier, make] of Object.entries(CARRIERS)) {
@@ -913,9 +937,9 @@ describe('clean', () => {
 
 
   test('no response of bytes leaves the SDK in any form', async (t) => {
-    const target = await usableOp()
+    const target = await usableOp(true)
     if (null == target) {
-      return t.skip('no operation of this SDK completes against a plain 200; nothing to sweep')
+      return t.skip(NO_ANSWER)
     }
 
     const sinks: Sink[] = []
@@ -953,9 +977,9 @@ describe('clean', () => {
 
 
   test('the sweep can see a response: clean switched off shows the bytes', async (t) => {
-    const target = await usableOp()
+    const target = await usableOp(true)
     if (null == target) {
-      return t.skip('no operation of this SDK completes against a plain 200; nothing to sweep')
+      return t.skip(NO_ANSWER)
     }
 
     const sinks: Sink[] = []

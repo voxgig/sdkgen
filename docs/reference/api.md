@@ -874,6 +874,10 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
 - **`codecExcludes(model) → RegExp[]`** — the patterns a target's `Copy`
   excludes: the source of each codec the model does not use, and the codec
   suite when `codecSuite` says no.
+- **`cleanSkips(model) → { body, answer }`** — what a target's clean suite
+  prints where it sweeps nothing. `body` says why no write sends a body of
+  bytes, and is empty where one does; `answer` says why no operation answers
+  data. Each names the operations whose body or answer the suite cannot use.
 - **`entitySlots(entity)`** — the entity's binary slots, sorted by name. A
   slot is an action whose points answer or take bytes, and the entity's own
   bytes are the slot with the empty name. Each holds its `name`, the
@@ -1039,6 +1043,10 @@ The typed-model subsystem (full picture:
   parameters in the `params` option under the model's names, because no other
   of them stands for the same placeholder on any route of the model; else an
   empty string.
+  **`routeCall(op) → { rest: { name, value }[], routes }`** — what a call
+  gives beside those parameters to reach that route, each with a test value,
+  and how many routes a call without an action chooses among. Only a route
+  among several needs anything beside them.
 - **`opReachableAt(op, given, action) → boolean`** — whether a call that
   gives these parameter names and names this action reaches a route of the
   op; `''` is the plain route. A file flow's step is reached this way, since
@@ -1046,6 +1054,8 @@ The typed-model subsystem (full picture:
   **`fileContentDigest(content, size, seed) → string`** — the SHA-256, as
   hex, of the content a file flow step describes (`bytes` or `text`), by the
   rule the model states. A generated test compares what it read with this.
+  **`leftWrites(flow) → string[]`** — each write that the test of a file flow
+  leaves out, with the reason, as the test prints it.
 - **`activeArgs(g) → object`** — a point's arguments by kind, without those
   the model switches off (`a: false`), such as the headers an upload
   session's dialect sends itself. **`liveArgs(point) → object`** — the ones a

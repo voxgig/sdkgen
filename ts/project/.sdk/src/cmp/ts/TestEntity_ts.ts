@@ -1,6 +1,6 @@
 import { boundedFacts, pointFacts } from '@voxgig/sdkgen'
 import { buildIdNames } from '@voxgig/sdkgen'
-import { flowSteps, opReachable, invalidRequest, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, leftWrites, opReachable, invalidRequest, fileContentDigest, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import * as Path from 'node:path'
@@ -239,7 +239,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote. Steps switched off are left
-// out, as in a basic flow.
+// out, as in a basic flow, and a write among them is named.
 function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
   const Name = nom(entity, 'Name')
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
@@ -306,7 +306,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       }
       else if ('slot' === file.via) {
         if (null == file.size) {
-          lines.push(`    if (!setup.live) seed(${match}, ${JSON.stringify(file.action ?? '')})`)
+          lines.push(`    if (!setup.live) seed(${true === file.first ? '{}' : match}, ${JSON.stringify(file.action ?? '')})`)
         }
         lines.push(`    const got${step.i?.suffix ?? ''} = await at(${match}).${handle(file)}.bytes()`)
         lines.push(null == file.size ? `    assert(0 < got${step.i?.suffix ?? ''}.length)` :
@@ -355,18 +355,19 @@ ${writes ? `    if (live && 'TRUE' === process.env.${LIVE_GETONLY_ENV}) {
     // The model's digest of what a read must return, independent of fileContent.
     const sha256 = (data: any) => createHash('sha256').update(data).digest('hex')
 
-    // Offline, a read of content the flow did not write reads what the mock is
-    // seeded with, under the record it names, or with no id the first by key.
-    const seed = (match: any, slot: string) => client._features
-      .find((f: any) => 'test' === f.name)?._seedSlots({
-        ${JSON.stringify(entity.name)}: {
-          [match.id ?? Object.keys(setup.data.existing.${entity.name} ?? {}).sort()[0]]:
-            { ['' === slot ? '$body' : slot]: fileContent('bytes', 64, 0) },
-        },
+    // Offline, a read of content the flow did not write reads what the mock is seeded
+    // with: under the record it names, or the first by key, and under the flow's own.
+    const seed = (match: any, slot: string) => {
+      const first = Object.keys(setup.data.existing.${entity.name} ?? {}).sort()[0]
+      const content = { ['' === slot ? '$body' : slot]: fileContent('bytes', 64, 0) }
+      client._features.find((f: any) => 'test' === f.name)?._seedSlots({
+        ${JSON.stringify(entity.name)}: Object.fromEntries([match.id ?? first, record.id]
+          .filter((id) => null != id).map((id) => [id, content])),
       })
+    }
 ${lines.join('\n')}
 
-    console.log('file: ${flow.name} moved ' + moved + ' transfer(s), ' + offline + ' left to a live run')
+${leftWrites(flow).map((text) => `    console.log(${JSON.stringify('file: ' + flow.name + ' ' + text)})\n`).join('')}    console.log('file: ${flow.name} moved ' + moved + ' transfer(s), ' + offline + ' left to a live run')
   })
 `
 }
@@ -936,22 +937,30 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity, in the data, or by the
-// client's params option.
+// A create's path parameters are given on the entity, in the data, or, where it has one
+// route, by the client's params option, which chooses none of several. A parameter may have
+// a secret's name, so the URL is read with cleaning off.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const args = '{ ' + params.map((p) => `${jsKey(p.name)}: ${JSON.stringify(p.value)}`).join(', ') + ' }'
+  const { rest, routes } = routeCall((entity.op as any)?.create)
+  const literal = (args: { name: string, value: string | number }[]) => 0 === args.length ? '{}' :
+    '{ ' + args.map((p) => `${jsKey(p.name)}: ${JSON.stringify(p.value)}`).join(', ') + ' }'
   const SDK = model.Name + 'SDK'
   const E = nom(entity, 'Name')
+  const lone = 1 === routes
   return `
   test('create-route', async () => {
-    const client = ${SDK}.test()
-    const given: any = ${args}
-    const dflt = ${SDK}.test(undefined, atPath({ params: given }))
-    for (const [ent, data] of [[client.${E}(given), {}], [client.${E}(), given], [dflt.${E}(), {}]] as any[]) {
+    const clean = { active: false }
+    const given: any = ${literal(params)}
+    const rest: any = ${literal(rest)}
+    const client = ${SDK}.test(undefined, atPath({ clean }))
+${lone ? `    const dflt = ${SDK}.test(undefined, atPath({ clean, params: given }))` :
+      `    console.log('create-route: ${entity.name}.create has ${routes} routes, and the params option chooses none')`}
+    for (const [ent, data] of [[client.${E}(given), rest], [client.${E}(), { ...given, ...rest }]${
+      lone ? `, [dflt.${E}(), {}]` : ''}] as any[]) {
       const explain: any = {}
       await ent.create({ ...data }, { explain })
       for (const val of Object.values(given)) {

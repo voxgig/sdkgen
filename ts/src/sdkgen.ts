@@ -86,7 +86,7 @@ import { getMatchEntries } from './helpers/getMatchEntries'
 import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
 import { deriveSecurity, infoSecurity } from './helpers/security'
-import { guardFlowSteps, warnUntaggedWrites } from './helpers/flowGuard'
+import { guardFlowSteps, leftWrites, warnLeftWrites } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
@@ -119,7 +119,7 @@ import {
   warnIdleRequired,
 } from './helpers/optspec'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, actionUses, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
+import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, actionUses, entityActions, entitySlots, slotMedia, modelCodecs, cleanSkips, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeCall, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, entityNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
 import { omittedMembers } from './helpers/omitted'
@@ -404,7 +404,7 @@ function SdkGen(opts: SdkGenOptions) {
     warnUnusedCredentials(model, log)
     warnFeatureDefaults(model, log)
     warnIdleRequired(model, log)
-    warnUntaggedWrites(model, log)
+    warnLeftWrites(model, log)
 
     const jopts = {
       fs: () => fs,
@@ -1345,6 +1345,7 @@ export {
   entitySession,
   fileContentDigest,
   routeParams,
+  routeCall,
   routeDirectPath,
   invalidRequest,
   opNeedsAction,
@@ -1356,6 +1357,7 @@ export {
   entitySlots,
   slotMedia,
   modelCodecs,
+  cleanSkips,
   entityPath,
   directRoute,
   opRequestShape,
@@ -1378,6 +1380,7 @@ export {
   entityCollection,
   guardModelNames,
   guardFlowSteps,
+  leftWrites,
   guardModel,
   envLocalAt,
   readerDir,
