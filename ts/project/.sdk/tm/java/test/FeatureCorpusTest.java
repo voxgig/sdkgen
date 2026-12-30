@@ -1409,7 +1409,7 @@ public class FeatureCorpusTest {
     return null != option;
   }
 
-  /** A binary slot the corpus can drive, and the path parameters its read needs. */
+  /** A binary slot the corpus can drive, and the path parameters its endpoints need. */
   private static final class SlotRef {
     final Method accessor;
     final String slot;
@@ -1443,9 +1443,9 @@ public class FeatureCorpusTest {
   }
 
   /**
-   * The first read slot, by entity then slot name, whose entity can also
-   * write one. `#SLOT1` names it, and `#MEDIA` is the media type its read
-   * declares.
+   * The first read slot, by entity then slot name, that its entity can also
+   * write, neither way needing an argument outside its path. `#SLOT1` names
+   * it, and `#MEDIA` is the media type its read declares.
    */
   private static SlotRef slotFor(ProjectNameSDK client) {
     Object entraw = Config.sharedConfig().get("entity");
@@ -1460,39 +1460,61 @@ public class FeatureCorpusTest {
       }
       Object opsraw = ((Map<String, Object>) entities.get(entity)).get("op");
       Map<String, Object> ops = opsraw instanceof Map ? (Map<String, Object>) opsraw : Map.of();
-      List<String> writes = new ArrayList<>();
+      Map<String, List<Object>> reads = new TreeMap<>();
+      for (Object pt : pointsOf(ops, "load")) {
+        if (binaryPart(pt, "response")) {
+          reads.computeIfAbsent(slotOf(pt), slot -> new ArrayList<>()).add(pt);
+        }
+      }
+      Map<String, List<Object>> writes = new TreeMap<>();
       for (String name : List.of("update", "patch", "create")) {
         for (Object pt : pointsOf(ops, name)) {
           if (binaryPart(pt, "body")) {
-            writes.add(slotOf(pt));
+            writes.computeIfAbsent(slotOf(pt), slot -> new ArrayList<>()).add(pt);
           }
         }
       }
-      List<Object> reads = new ArrayList<>();
-      for (Object pt : pointsOf(ops, "load")) {
-        if (binaryPart(pt, "response")) {
-          reads.add(pt);
-        }
-      }
-      reads.sort(java.util.Comparator.comparing(FeatureCorpusTest::slotOf));
-      for (Object read : reads) {
-        if (!writes.contains(slotOf(read))) {
+      for (Map.Entry<String, List<Object>> slot : reads.entrySet()) {
+        List<Object> write = writes.getOrDefault(slot.getKey(), List.of());
+        List<Object> ends = new ArrayList<>(slot.getValue());
+        ends.addAll(write);
+        Map<String, Object> params = pathParams(ends);
+        if (write.isEmpty() || null == params) {
           continue;
         }
-        Map<String, Object> params = new LinkedHashMap<>();
-        Object parts = ((Map<String, Object>) read).get("parts");
-        for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
-          Matcher m = Pattern.compile("^\\{(.+)\\}$").matcher(String.valueOf(part));
-          if (m.matches()) {
-            params.put(m.group(1), "p1");
-          }
-        }
-        Object media = ((Map<String, Object>) ((Map<String, Object>) read).get("response")).get("media");
-        return new SlotRef(accessor.get(entity), slotOf(read),
+        Object media = ((Map<String, Object>)
+            ((Map<String, Object>) slot.getValue().get(0)).get("response")).get("media");
+        return new SlotRef(accessor.get(entity), slot.getKey(),
             null == media ? "" : String.valueOf(media), params);
       }
     }
     return null;
+  }
+
+  /**
+   * A value for each parameter in the paths of some endpoints; null where one
+   * of them needs an argument besides, which no case gives.
+   */
+  private static Map<String, Object> pathParams(List<Object> points) {
+    Map<String, Object> params = new LinkedHashMap<>();
+    for (Object pt : points) {
+      Map<String, Object> point = (Map<String, Object>) pt;
+      Map<String, Object> names = new LinkedHashMap<>();
+      Object parts = point.get("parts");
+      for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
+        Matcher m = Pattern.compile("^\\{(.+)\\}$").matcher(String.valueOf(part));
+        if (m.matches()) {
+          names.put(m.group(1), "p1");
+        }
+      }
+      Object select = point.get("select");
+      Object exist = select instanceof Map ? ((Map<String, Object>) select).get("exist") : null;
+      if (exist instanceof List && !names.keySet().containsAll((List<Object>) exist)) {
+        return null;
+      }
+      params.putAll(names);
+    }
+    return params;
   }
 
   /** The text a case states as a string or as a repeat rule. */

@@ -721,9 +721,9 @@ function inert(t: any, section: string) {
 }
 
 
-// A binary slot the corpus can drive: the first read slot, by entity then
-// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
-// is the media type its read declares.
+// The slot the corpus drives: the first read slot, by entity then slot name,
+// that its entity can also write, neither way needing an argument outside its
+// path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 type SlotRef = {
   accessor: string
   slot: string
@@ -743,19 +743,28 @@ function slotFor(client: any): SlotRef | undefined {
     const points = (name: string) => (ops[name]?.points || []) as any[]
     const reads = points('load').filter((pt) => 'raw' === pt.response?.kind && true === pt.response.binary)
     const writes = ['update', 'patch', 'create'].flatMap(points)
-      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary).map(slotOf)
-    const read = reads.sort((a, b) => slotOf(a).localeCompare(slotOf(b)))
-      .find((pt) => writes.includes(slotOf(pt)))
-    if (null != read) {
-      const params: Record<string, string> = {}
-      for (const part of read.parts || []) {
-        const m = /^\{(.+)\}$/.exec(String(part))
-        if (null != m) { params[m[1]] = 'p1' }
-      }
-      return { accessor: accessor[entity], slot: slotOf(read), media: String(read.response.media), params }
+      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary)
+    for (const slot of [...new Set(reads.map(slotOf))].sort()) {
+      const [read, write] = [reads, writes].map((pts) => pts.filter((pt) => slot === slotOf(pt)))
+      const params = pathParams([...read, ...write])
+      if (0 === write.length || null == params) { continue }
+      return { accessor: accessor[entity], slot, media: String(read[0].response.media), params }
     }
   }
   return undefined
+}
+
+
+// A value for each parameter in the paths of some endpoints; undefined where
+// one of them needs an argument besides, which no case gives.
+function pathParams(points: any[]): Record<string, string> | undefined {
+  const params: Record<string, string> = {}
+  for (const point of points) {
+    const names = (point.parts || []).flatMap((part: any) => /^\{(.+)\}$/.exec(String(part))?.[1] ?? [])
+    if (!(point.select?.exist || []).every((name: any) => names.includes(name))) { return undefined }
+    for (const name of names) { params[name] = 'p1' }
+  }
+  return params
 }
 
 

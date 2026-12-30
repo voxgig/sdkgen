@@ -1257,9 +1257,9 @@ func fcMember(actual any, key string) (any, bool) {
 	return nil, false
 }
 
-// A binary slot the corpus can drive: the first read slot, by entity then
-// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
-// is the media type its read declares.
+// The slot the corpus drives: the first read slot, by entity then slot name,
+// that its entity can also write, neither way needing an argument outside its
+// path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 type fcSlotRef struct {
 	entity string
 	slot   string
@@ -1320,38 +1320,60 @@ func fcSlotFor(client *sdk.ProjectNameSDK) *fcSlotRef {
 		}
 		entity, _ := entities[name].(map[string]any)
 		ops, _ := entity["op"].(map[string]any)
-		writes := map[string]bool{}
+		reads, writes := map[string][]map[string]any{}, map[string][]map[string]any{}
+		for _, pt := range fcOpPoints(ops, "load") {
+			if fcRawBinary(pt["response"]) {
+				reads[fcSlotOf(pt)] = append(reads[fcSlotOf(pt)], pt)
+			}
+		}
 		for _, opname := range []string{"update", "patch", "create"} {
 			for _, pt := range fcOpPoints(ops, opname) {
 				if fcRawBinary(pt["body"]) {
-					writes[fcSlotOf(pt)] = true
+					writes[fcSlotOf(pt)] = append(writes[fcSlotOf(pt)], pt)
 				}
 			}
 		}
-		reads := []map[string]any{}
-		for _, pt := range fcOpPoints(ops, "load") {
-			if fcRawBinary(pt["response"]) {
-				reads = append(reads, pt)
-			}
+		slots := []string{}
+		for slot := range reads {
+			slots = append(slots, slot)
 		}
-		sort.SliceStable(reads, func(i, j int) bool { return fcSlotOf(reads[i]) < fcSlotOf(reads[j]) })
-		for _, read := range reads {
-			if !writes[fcSlotOf(read)] {
+		sort.Strings(slots)
+		for _, slot := range slots {
+			read, write := reads[slot], writes[slot]
+			params := fcPathParams(append(append([]map[string]any{}, read...), write...))
+			if 0 == len(write) || nil == params {
 				continue
 			}
-			params := map[string]any{}
-			parts, _ := read["parts"].([]any)
-			for _, part := range parts {
-				if m := fcParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
-					params[m[1]] = "p1"
-				}
-			}
-			response, _ := read["response"].(map[string]any)
-			return &fcSlotRef{entity: name, slot: fcSlotOf(read),
+			response, _ := read[0]["response"].(map[string]any)
+			return &fcSlotRef{entity: name, slot: slot,
 				media: fmt.Sprint(response["media"]), params: params}
 		}
 	}
 	return nil
+}
+
+// A value for each parameter in the paths of some endpoints; nil where one of
+// them needs an argument besides, which no case gives.
+func fcPathParams(points []map[string]any) map[string]any {
+	params := map[string]any{}
+	for _, point := range points {
+		names := map[string]bool{}
+		parts, _ := point["parts"].([]any)
+		for _, part := range parts {
+			if m := fcParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+				names[m[1]] = true
+				params[m[1]] = "p1"
+			}
+		}
+		sel, _ := point["select"].(map[string]any)
+		exist, _ := sel["exist"].([]any)
+		for _, name := range exist {
+			if !names[fmt.Sprint(name)] {
+				return nil
+			}
+		}
+	}
+	return params
 }
 
 // The text a case states as a string or as a repeat rule.

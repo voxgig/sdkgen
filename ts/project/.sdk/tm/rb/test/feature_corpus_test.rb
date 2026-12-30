@@ -815,9 +815,9 @@ class FeatureCorpusTest < Minitest::Test
     puts "#{section}: inert (this SDK can drive none of its cases)"
   end
 
-  # A binary slot the corpus can drive: the first read slot, by entity then
-  # slot name, whose entity can also write one. `#SLOT1` names it, and
-  # `#MEDIA` is the media type its read declares.
+  # The slot the corpus drives: the first read slot, by entity then slot name,
+  # that its entity can also write, neither way needing an argument outside its
+  # path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
   def slot_for(client)
     entities = ProjectNameConfig.shared_config["entity"] || {}
     accessor = {}
@@ -830,18 +830,25 @@ class FeatureCorpusTest < Minitest::Test
       reads = points.call("load").select { |pt| (pt["response"] || {})["kind"] == "raw" && (pt["response"] || {})["binary"] == true }
       writes = %w[update patch create].flat_map { |n| points.call(n) }
         .select { |pt| (pt["body"] || {})["kind"] == "raw" && (pt["body"] || {})["binary"] == true }
-        .map { |pt| slot_of.call(pt) }
-      read = reads.sort_by { |pt| slot_of.call(pt) }.find { |pt| writes.include?(slot_of.call(pt)) }
-      next if read.nil?
-      params = {}
-      (read["parts"] || []).each do |part|
-        m = /\A\{(.+)\}\z/.match(part.to_s)
-        params[m[1]] = "p1" unless m.nil?
+      reads.map(&slot_of).uniq.sort.each do |slot|
+        read, write = [reads, writes].map { |pts| pts.select { |pt| slot_of.call(pt) == slot } }
+        params = path_params(read + write)
+        next if write.empty? || params.nil?
+        return { "accessor" => accessor[entity], "slot" => slot,
+                 "media" => read[0]["response"]["media"].to_s, "params" => params }
       end
-      return { "accessor" => accessor[entity], "slot" => slot_of.call(read),
-               "media" => read["response"]["media"].to_s, "params" => params }
     end
     nil
+  end
+
+  # A value for each parameter in the paths of some endpoints; nil where one of
+  # them needs an argument besides, which no case gives.
+  def path_params(points)
+    points.reduce({}) do |params, pt|
+      names = (pt["parts"] || []).filter_map { |part| part.to_s[/\A\{(.+)\}\z/, 1] }
+      return nil unless (((pt["select"] || {})["exist"] || []) - names).empty?
+      params.merge(names.to_h { |name| [name, "p1"] })
+    end
   end
 
   # The text a case states as a string or as a repeat rule.

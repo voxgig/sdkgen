@@ -6955,8 +6955,16 @@ describe('the feature corpus runs from a generated SDK', () => {
 // The targets whose corpus runner drives the binary section.
 const BINCORPUS_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
 
-// The binary section runs where the SDK has the feature and a slot: generated
-// from the codec model, with that section alone.
+// The codec model's slots, and before them by name two that no case can drive:
+// the read of the one requires a header, and the write of the other.
+const bincorpusModel = () => CODEC_MODEL + ['acorn', 'agate'].map((name) => shapeEntity(name,
+  shapePoints('load', shapePoint(name, 'GET', '', ''),
+    shapePoint(name, 'GET', 'scan', 'acorn' === name ? 'X-Lang' : '', 'rs')) +
+  shapePoints('update', shapePoint(name, 'PATCH', '', ''),
+    shapePoint(name, 'PUT', 'scan', 'agate' === name ? 'X-Lang' : '', 'rb')))).join('')
+
+// The binary section runs where the SDK has the feature and a slot that a case
+// can drive, with that section alone.
 describe('the binary corpus section runs from a generated SDK', () => {
 
   let tmp = ''
@@ -6977,7 +6985,7 @@ describe('the binary corpus section runs from a generated SDK', () => {
     test(target + ': the binary corpus section executes against the generated client', async (t) => {
       const lane = CORPUS_LANES.find((l) => target === l.target)!
       const sdkroot = Path.join(tmp, target)
-      const files = await generateTo(target, sdkroot, CODEC_MODEL, ['test', 'log', 'binary'])
+      const files = await generateTo(target, sdkroot, bincorpusModel(), ['test', 'log', 'binary'])
       ok(null != files[lane.runner], target + ': no corpus runner')
       const cmd = lane.command()
       if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')

@@ -584,7 +584,16 @@ Rules:
   scripts the token endpoint a feature reaches through `system.fetch`, and
   an `extend` entry in a case's options becomes a feature of that name whose
   stages do nothing, so the `station` exemption is an option case. All
-  eight runners read these credential fields and tokens.
+  eight runners read these credential fields and tokens. A case of the
+  `binary` section makes one call on a file slot's handle, `slot: { call,
+  opts, source, ctrl }` with `call` as `bytes` or `put`. The slot is
+  `#SLOT1`: the first, by entity and then by name, that its entity both reads
+  and writes and whose endpoints need no argument outside their path, since no
+  case gives one. `#MEDIA` is the type its read declares. A `res` may state
+  its body as `{ repeat, times }`, and `out` names what was read (`bytes`),
+  what the handle records (`info`), the code or `status:N` it failed with
+  (`err`), and the last request or how many were sent (`sent`). The section
+  skips, by name, on an SDK with no such slot.
   A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
