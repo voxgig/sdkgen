@@ -872,6 +872,41 @@
                (t/is-eq (sent stub) 1 "the recovered op reaches the wire")
                (credential-is (:auth (call-at stub 0)) "RECOVERED01" "recovered")))))
 
+    ;; A lookup its call's limit interrupts is no answer to the request that
+    ;; waits for it, which asks the chain itself.
+    (chk "secrets-an-interrupted-lookup-is-asked-again"
+         (fn []
+           (let [entered (java.util.concurrent.CountDownLatch. 1)
+                 asked (atom 0)
+                 slow (reify provider/Provider
+                        (lookup [_ n]
+                          (when (= n CREDID)
+                            (when (= 1 (swap! asked inc))
+                              (.countDown entered)
+                              (try (Thread/sleep 10000)
+                                   (catch InterruptedException _
+                                     (.interrupt (Thread/currentThread))
+                                     (throw (sekreto/sekretoerror "the lookup was interrupted")))))
+                            "WAITKEY01"))
+                        (describe [_] "slow:test"))
+                 stub (counting-fetch)
+                 sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt slow)))
+                 answers (atom {})
+                 asking (fn [at]
+                          (doto (Thread. ^Runnable #(swap! answers assoc at (client/direct sdk (vs/jm "path" at))))
+                            (.start)))
+                 stopped (asking "/stopped")
+                 _ (.await entered)
+                 waiting (asking "/thing")]
+             (while (= Thread$State/RUNNABLE (.getState ^Thread waiting)) (Thread/sleep 1))
+             (.interrupt ^Thread stopped)
+             (doseq [^Thread thread [stopped waiting]] (.join thread))
+             (t/is-eq (vs/getprop (get @answers "/stopped") "ok") false "the interrupted request fails")
+             (t/is-eq (vs/getprop (get @answers "/thing") "ok") true
+                      (str "the request that waited: " (brief (get @answers "/thing"))))
+             (credential-is (:auth (call-at stub 0)) "WAITKEY01" "the request that waited")
+             (t/is-eq @asked 2 "lookups"))))
+
     ;; ---- DECLARATIVE SPECS, IN BOTH SPELLINGS ----
     ;;
     ;; The option pipeline delivers string-keyed struct maps; a caller may

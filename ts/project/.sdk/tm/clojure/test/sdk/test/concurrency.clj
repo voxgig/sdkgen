@@ -417,9 +417,11 @@
 ;; /fine. A refresh takes 10 ms, or waits for `release` where there is one, and
 ;; answers the next token, or 300 ms and a 503 while `failing` is set. A request
 ;; carrying `stale` is refused once `held` such requests have come, the nth of
-;; them n times gapms later.
-(defn- token-api [& {:keys [held gapms release] :or {held 0 gapms 0}}]
+;; them n times gapms later. Where it `rotates`, it takes each refresh token
+;; once, answering with the next, and the API refuses ACCESS0 too.
+(defn- token-api [& {:keys [held gapms release rotates] :or {held 0 gapms 0}}]
   (let [[refreshed refused] (repeatedly #(atom 0))
+        sent (atom [])
         [failing running] (repeatedly #(atom false))
         expires (atom 3600)
         entered (CountDownLatch. 1)
@@ -429,9 +431,12 @@
                          "headers" (vs/jm "content-type" "application/json")
                          "json" (fn [] body))
                   nil])
-        refresh (fn []
+        refresh (fn [fetchdef]
                   (let [n (dec (swap! refreshed inc))
-                        fails @failing]
+                        token (second (re-find #"\"refresh_token\":\"([^\"]+)\"" (str (vs/getprop fetchdef "body"))))
+                        spent (and rotates (not= token (if (zero? n) "REFRESH01" (str "ROTATED" (dec n)))))
+                        fails (or spent @failing)]
+                    (swap! sent conj token)
                     (reset! running true)
                     (.countDown entered)
                     (if (some? release)
@@ -439,21 +444,23 @@
                       (Thread/sleep (if fails 300 10)))
                     (reset! running false)
                     (if fails
-                      (answer 503 (vs/jm))
-                      (answer 200 (vs/jm "access_token" (str "ACCESS" n) "expires_in" @expires)))))
+                      (answer (if spent 401 503) (vs/jm))
+                      (answer 200 (cond-> (vs/jm "access_token" (str "ACCESS" n) "expires_in" @expires)
+                                    rotates (vs/setprop "refresh_token" (str "ROTATED" n)))))))
+        refuses (if rotates [stale "ACCESS0"] [stale])
         refuse (fn []
                  (let [n (dec (swap! refused inc))]
                    (.countDown holding)
                    (.await holding 10 TimeUnit/SECONDS)
                    (Thread/sleep (long (* n gapms)))
                    (answer 401 (vs/jm))))]
-    {:refreshed refreshed :refused refused :failing failing :running running
+    {:refreshed refreshed :sent sent :refused refused :failing failing :running running
      :expires expires :entered entered :release release
      :fetch (fn [url fetchdef]
               (let [path (first (str/split url #"\?" 2))]
                 (cond
-                  (str/ends-with? path "/auth/token") (refresh)
-                  (and (carries? url fetchdef stale) (not (str/ends-with? path "/fine"))) (refuse)
+                  (str/ends-with? path "/auth/token") (refresh fetchdef)
+                  (and (some #(carries? url fetchdef %) refuses) (not (str/ends-with? path "/fine"))) (refuse)
                   :else (answer 200 (vs/jm "ok" true)))))}))
 
 ;; Whether the secrets tests can run on this SDK, having said why after label
@@ -468,9 +475,15 @@
     (when skip (println (str label ": skipped, " skip)))
     (nil? skip)))
 
+;; As secrets-run?, for a test of calls the timeout feature limits.
+(defn- limited-run? [label]
+  (when (secrets-run? label)
+    (or (some? (vs/getprop (vs/getprop (config/shared-config) "feature") "timeout"))
+        (println (str label ": skipped, this SDK lacks the timeout feature")))))
+
 ;; A live client whose secrets feature refreshes its tokens from api, holding
-;; `token` to start with where one is given.
-(defn- secrets-client [api token]
+;; `token` to start with where one is given. With ms, each call ends after that.
+(defn- secrets-client [api token & [ms]]
   (client/make-sdk
    (t/at-path
     (t/keyed
@@ -479,6 +492,7 @@
                        "allow" (vs/jm "op" (vs/jt "direct"))
                        "system" (vs/jm "fetch" (:fetch api))
                        "feature" (doto (bare)
+                                   (cond-> (some? ms) (vs/setprop "timeout" (vs/jm "active" true "ms" ms)))
                                    (vs/setprop "secrets"
                                                (vs/jm "active" true
                                                       "name" "refresh_token"
@@ -570,6 +584,39 @@
       (t/is-true (every? succeeded? answers) (told answers))
       (t/is-eq renewed 1 "renewals"))))
 
+;; A call its time limit stops while it refreshes, at an endpoint that takes
+;; each refresh token once: the refresh goes on, and the refresh token its
+;; answer gives is the one sent next.
+(defn- a-refresh-outlives-the-call-that-started-it []
+  (when (limited-run? "stopped")
+    (let [api (token-api :rotates true :release (CountDownLatch. 1))
+          sdk (secrets-client api nil 500)
+          stopped (client/direct sdk (vs/jm "path" "stopped"))
+          _ (.countDown ^CountDownLatch (:release api))
+          answers (secrets-requests sdk 0)]
+      (println (str "stopped: " (count (filter succeeded? answers)) " of " width
+                    " requests answered after a call's limit stopped it refreshing, " (count @(:sent api))
+                    " refresh token(s) sent once each"))
+      (t/is-true (str/includes? (told [stopped]) "timeout of 500ms") (told [stopped]))
+      (t/is-true (every? succeeded? answers) (told answers))
+      (t/is-eq @(:sent api) ["REFRESH01" "ROTATED0"] "refresh tokens sent"))))
+
+;; A refresh its endpoint never answers ends at a limit of its own, and the next
+;; request refreshes again.
+(defn- a-refresh-without-an-answer-ends []
+  (when (limited-run? "unanswered")
+    (let [api (token-api :release (CountDownLatch. 1))
+          sdk (secrets-client api nil 3000)
+          answers (with-redefs-fn {(requiring-resolve 'sdk.feature.secrets/REFRESH-LIMIT) 200}
+                    #(secrets-requests sdk 0))
+          ended (count (filter #(str/includes? (told [%]) "no answer in 200ms") answers))
+          _ (.countDown ^CountDownLatch (:release api))
+          after (client/direct sdk (vs/jm "path" "next"))]
+      (println (str "unanswered: " ended " of " width " requests ended with a refresh that got no answer"))
+      (t/is-eq ended width (told answers))
+      (t/is-true (succeeded? after) (str "the request after: " (told [after])))
+      (t/is-eq @(:refreshed api) 2 "refreshes"))))
+
 ;; A request that needs no refresh is answered while one runs.
 (defn- a-request-needing-no-refresh-waits-for-none []
   (when (secrets-run? "waiting")
@@ -615,6 +662,10 @@
                  renewals-share-one-refresh)
     (t/run-check counting "concurrency-a-request-needing-no-refresh-waits-for-none"
                  a-request-needing-no-refresh-waits-for-none)
+    (t/run-check counting "concurrency-a-refresh-outlives-the-call-that-started-it"
+                 a-refresh-outlives-the-call-that-started-it)
+    (t/run-check counting "concurrency-a-refresh-without-an-answer-ends"
+                 a-refresh-without-an-answer-ends)
     ;; Generated where an entity's load route has a parameter the mock selects.
     (when (io/resource "sdk/test/concurrency_testmode.clj")
       (t/run-check counting "concurrency-test-mode-requests"

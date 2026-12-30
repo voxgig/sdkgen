@@ -64,6 +64,9 @@
 
 (def ^:private REDIRECT-MAX 5)
 
+;; The milliseconds a refresh has where no call's own limit ends it.
+(def ^:private REFRESH-LIMIT 30000)
+
 (def ^:private GRANT-CLIENT "client_credentials")
 
 ;; An env store holds these as CLIENT_ID and CLIENT_SECRET.
@@ -176,6 +179,14 @@
 
 (defn- st [fa k] (clojure.core/get (deref fa) k))
 
+
+;; The end of a call others share: what work gives, or its error. One that an
+;; interrupt ended, as the timeout feature's does, is no answer to the others,
+;; and the first of them to find it so does the work again.
+(defn- attempt [work]
+  (try (work)
+       (catch Throwable e
+         {:err e :again (or (instance? InterruptedException e) (.isInterrupted (Thread/currentThread)))})))
 
 ;; What a shared call ended with. An interrupt ends the wait, as it ends a
 ;; request.
@@ -415,6 +426,18 @@
              :sent refresh :next next}))))))
 
 
+;; A supplied fetch may never answer, and every later call waits for this one.
+(defn- refresh-limited [fa]
+  (let [work (future (refresh-once fa))]
+    (try
+      (or (deref work REFRESH-LIMIT nil)
+          (do (future-cancel work)
+              (throw (sekreto/sekretoerror (str "secrets: token exchange failed: no answer in "
+                                                REFRESH-LIMIT "ms")))))
+      (catch java.util.concurrent.ExecutionException e
+        (throw (or (.getCause e) e))))))
+
+
 ;; Refresh an access token and publish it, one refresh at a time. A request
 ;; that needs a token while a refresh runs takes its token or its error, and
 ;; so does one that found it needed a token (when `seen` refreshes had ended)
@@ -433,18 +456,29 @@
     (let [mine (promise)
           s (swap! fa (fn [s]
                         (if (or (:refreshing s) (not= seen (:refreshed s))) s (assoc s :refreshing mine))))
-          shared (or (:refreshing s) (:last s))]
-      (when (identical? mine shared)
-        (let [got (try (refresh-once fa) (catch Throwable e {:err e}))]
-          (swap! fa (fn [s]
-                      (cond-> (assoc s :refreshing nil :last mine :refreshed (inc (:refreshed s)))
-                        (:token got) (assoc :cred (:token got) :renewat (:renewat got))
-                        ;; Not in place of one the store gave since the exchange began.
-                        (and (:next got) (= (:sent got) (:refresh s))) (assoc :refresh (:next got)))))
-          (deliver mine got)))
-      (let [{:keys [token err]} (outcome shared)]
-        (when err (throw err))
-        token))))
+          shared (or (:refreshing s) (:last s))
+          starts (identical? mine shared)
+          run (fn [work]
+                (let [got (attempt #(work fa))]
+                  (swap! fa (fn [s]
+                              (cond-> (assoc s :refreshing nil)
+                                (not (:again got)) (assoc :last mine :refreshed (inc (:refreshed s)))
+                                (:token got) (assoc :cred (:token got) :renewat (:renewat got))
+                                ;; Not in place of one the store gave since the exchange began.
+                                (and (:next got) (= (:sent got) (:refresh s))) (assoc :refresh (:next got)))))
+                  (deliver mine got)))]
+      (when starts
+        ;; The timeout feature interrupts a call's thread, and an endpoint that
+        ;; has taken a refresh token gives the next one only in the answer that
+        ;; call would not read: there the refresh has a thread of its own.
+        (if (true? (core/feature-option (st fa :rootctx) "timeout" "active"))
+          (future (run refresh-limited))
+          (run refresh-once)))
+      (let [{:keys [token err again]} (outcome shared)]
+        (cond
+          (and again (not starts)) (recur fa seen)
+          err (throw err)
+          :else token)))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -533,12 +567,15 @@
   (or (st fa :initerr)
       (let [mine (promise)
             {shared :resolving :keys [resolved]}
-            (swap! fa (fn [s] (if (or (:resolved s) (:resolving s)) s (assoc s :resolving mine))))]
-        (when (identical? mine shared)
-          (let [got (try {:hit (resolve-once fa)} (catch Throwable e {:err e}))]
+            (swap! fa (fn [s] (if (or (:resolved s) (:resolving s)) s (assoc s :resolving mine))))
+            starts (identical? mine shared)]
+        (when starts
+          (let [got (attempt (fn [] {:hit (resolve-once fa)}))]
             (swap! fa (fn [s] (assoc s :resolving nil :resolved (boolean (and (:cache s) (:hit got))))))
             (deliver mine got)))
-        (when-not resolved (:err (outcome shared))))))
+        (when-not resolved
+          (let [{:keys [err again]} (outcome shared)]
+            (if (and again (not starts)) (recur fa) err))))))
 
 
 ;; ---------------------------------------------------------------------------
