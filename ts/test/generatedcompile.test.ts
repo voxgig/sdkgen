@@ -6993,7 +6993,9 @@ const LISTLESS_MODEL = loadOnlyModel(false) + Object.keys(LISTLESS_OFF)
   .map((id) => `main: kit: option: '${id}': active: false\n`).join('')
 const listlessOff = (kase: any) => Object.keys(LISTLESS_OFF)
   .find((id) => kase.feature.some((f: any) => 'retry' === f.name && LISTLESS_OFF[id] in f))
-const LISTLESS_INERT: Record<string, string> = { paging: 'list, by page number', streaming: 'list' }
+const LISTLESS_INERT: Record<string, string> = {
+  paging: 'list, by page number', streaming: 'list, answered with the records alone',
+}
 const LISTLESS_RUN = ['metrics', 'retry']
 
 function noOpLine(name: string, ops: string): RegExp {
