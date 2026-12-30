@@ -779,6 +779,7 @@ class OriginTest extends TestCase
         return $out;
     }
 
+    /** @dataProvider wrappers */
     #[DataProvider('wrappers')]
     public function testBareWrapped(string $label, callable $wrap, string $name, array $features): void
     {
@@ -909,6 +910,7 @@ class OriginTest extends TestCase
         ];
     }
 
+    /** @dataProvider carriers */
     #[DataProvider('carriers')]
     public function testBareCarried(string $label, callable $carry): void
     {
@@ -931,6 +933,7 @@ class OriginTest extends TestCase
         ];
     }
 
+    /** @dataProvider unreadable */
     #[DataProvider('unreadable')]
     public function testBareUnreadable(string $label, callable $carry): void
     {
@@ -959,6 +962,7 @@ class OriginTest extends TestCase
         ];
     }
 
+    /** @dataProvider streams */
     #[DataProvider('streams')]
     public function testBareStream(callable $body): void
     {
@@ -986,6 +990,7 @@ class OriginTest extends TestCase
         ];
     }
 
+    /** @dataProvider features */
     #[DataProvider('features')]
     public function testBareFeatures(string $name, ?array $fopts): void
     {
@@ -1037,6 +1042,7 @@ class OriginTest extends TestCase
         ];
     }
 
+    /** @dataProvider elsewhere */
     #[DataProvider('elsewhere')]
     public function testRedirectElsewhere(string $path, string|array|null $point): void
     {
@@ -1091,6 +1097,7 @@ class OriginTest extends TestCase
         ];
     }
 
+    /** @dataProvider priced */
     #[DataProvider('priced')]
     public function testRedirectCostPrice(string $path, bool $declares, string $source): void
     {
@@ -1410,6 +1417,7 @@ class OriginTest extends TestCase
         return ['from a declared server' => [true], 'from the base' => [false]];
     }
 
+    /** @dataProvider moves */
     #[DataProvider('moves')]
     public function testClientRedirectElsewhere(bool $declares): void
     {
