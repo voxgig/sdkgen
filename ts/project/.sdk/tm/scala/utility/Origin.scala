@@ -140,18 +140,19 @@ object Origin {
   }
 
   // The record of a bare request: its definition's, else its call's for the URL.
+  // While a call has one on its way, a request to neither its URL nor one of
+  // the API's origins is that request with its URL changed.
   def bareOf(ctx: Context, url: String, fetchdef: Object): JMap[String, Object] = {
     if (isBare(fetchdef)) {
       return fetchdef.asInstanceOf[JMap[String, Object]].get("bare").asInstanceOf[JMap[String, Object]]
     }
-    (if (ctx == null || ctx.out == null) null else ctx.out.get("bare")) match {
-      case calls: JList[_] =>
-        calls.toArray.collectFirst {
-          case record: JMap[_, _] if Objects.equals(url, record.get("url")) =>
-            record.asInstanceOf[JMap[String, Object]]
-        }.orNull
-      case _ => null
+    val calls = (if (ctx == null || ctx.out == null) null else ctx.out.get("bare")) match {
+      case held: JList[_] => held.toArray.map(_.asInstanceOf[JMap[String, Object]])
+      case _ => Array[JMap[String, Object]]()
     }
+    if (calls.isEmpty) null
+    else calls.find(record => Objects.equals(url, record.get("url")))
+      .getOrElse(if (apiOrigin(ctx, url)) null else calls.last)
   }
 
   private def methodOf(fetchdef: JMap[String, Object]): String = (fetchdef.get("method") match {
