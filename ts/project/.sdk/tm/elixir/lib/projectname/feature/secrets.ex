@@ -164,6 +164,9 @@ defmodule ProjectName.Feature.Secrets do
       S.setprop(f, "_resolved", false)
       S.setprop(f, "_refreshed", 0)
 
+      # The milliseconds a refresh has where no call's own limit ends it.
+      S.setprop(f, "_refreshlimit", 30_000)
+
       # Exchange config, normalised once. nil when off, so every later
       # decision is a nil check rather than a repeated active test. A set
       # with no scheme to place a refreshed token refreshes none.
@@ -957,17 +960,69 @@ defmodule ProjectName.Feature.Secrets do
       F.locked(f, fn -> S.setprop(f, "_cred", token) end)
       {:ok, token}
     else
+      # The timeout feature kills a call's process, and an endpoint that has
+      # taken a refresh token gives the next one only in the answer that call
+      # would not read: there the refresh has a process of its own.
       {ended, result} =
-        F.flight(f, fn ->
-          case F.locked(f, fn -> {S.getprop(f, "_refreshed"), S.getprop(f, "_last")} end) do
-            {^seen, _} -> publish(f, seen + 1, refresh_once(f, x))
-            last -> last
-          end
-        end)
+        if O.feature_option(S.getprop(f, "_rootctx"), "timeout", "active") == true,
+          do: apart(fn -> fly(f, x, seen, &refresh_limited/2) end),
+          else: fly(f, x, seen, &refresh_once/2)
 
       if ended > seen, do: result, else: refresh_now(f, x, seen)
     end
   end
+
+  defp fly(f, x, seen, refresh) do
+    F.flight(f, fn ->
+      case F.locked(f, fn -> {S.getprop(f, "_refreshed"), S.getprop(f, "_last")} end) do
+        {^seen, _} -> publish(f, seen + 1, refresh.(f, x))
+        last -> last
+      end
+    end)
+  end
+
+  # Ends as fun does, which runs in a process and a struct scope that outlive
+  # this one's.
+  defp apart(fun) do
+    caller = self()
+    ref = make_ref()
+    {:ok, pid} = Task.start(fn -> send(caller, {ref, S.scope(fn -> attempt(fun) end)}) end)
+    monitor = Process.monitor(pid)
+
+    receive do
+      {^ref, got} ->
+        Process.demonitor(monitor, [:flush])
+        outcome(got)
+
+      {:DOWN, ^monitor, :process, _, reason} ->
+        exit(reason)
+    end
+  end
+
+  # A supplied fetch may never answer, and every later call waits for this one.
+  defp refresh_limited(f, x) do
+    limit = S.getprop(f, "_refreshlimit")
+    token = S.scope_token()
+    task = Task.async(fn -> attempt(fn -> S.scope_join(token, fn -> refresh_once(f, x) end) end) end)
+
+    case Task.yield(task, limit) || Task.shutdown(task, :brutal_kill) do
+      {:ok, got} ->
+        outcome(got)
+
+      _ ->
+        {:error, err("secrets_exchange_failed",
+           "secrets: token exchange failed: no answer in " <> Integer.to_string(limit) <> "ms")}
+    end
+  end
+
+  defp attempt(fun) do
+    {:ok, fun.()}
+  catch
+    kind, reason -> {kind, reason, __STACKTRACE__}
+  end
+
+  defp outcome({:ok, got}), do: got
+  defp outcome({kind, reason, trace}), do: :erlang.raise(kind, reason, trace)
 
   # The end of a refresh, written at once. A new refresh token is the one sent
   # next, unless the chain gave another since.
