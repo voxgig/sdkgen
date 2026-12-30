@@ -304,7 +304,10 @@ class BinarySessions {
     try {
       state.origin = new URL(url).origin
       if ('' !== location) {
-        state.location = new URL(location, url).href
+        const at = new URL(location, url)
+        state.location = at.href
+        // The session keeps this URL, so its mask outlives the call that met it.
+        if (at.origin !== state.origin) this.#capability(ctx, { url: at.href })
       }
     }
     catch (_e) { }
