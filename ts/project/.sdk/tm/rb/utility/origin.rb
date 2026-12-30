@@ -2,6 +2,7 @@
 require 'uri'
 require_relative 'struct/voxgig_struct'
 require_relative 'option'
+require_relative 'plain'
 
 module ProjectNameUtilities
   DEFAULT_PORT = { "http" => 80, "https" => 443 }.freeze
@@ -151,8 +152,9 @@ module ProjectNameUtilities
     method.empty? ? "GET" : method
   end
 
-  # The transport sends each string value its headers yield, under the name
-  # lower-cased, so a name spelled twice is read joined, in the order given.
+  # The transport sends the text of each value its headers yield that is not
+  # nil, under the name lower-cased, so a name spelled twice is read joined,
+  # in the order given.
   # @param headers [Object]
   # @return [Hash, nil]
   def self.header_record(headers)
@@ -160,8 +162,9 @@ module ProjectNameUtilities
     return nil unless headers.respond_to?(:each)
     out = {}
     headers.each do |name, value|
-      next unless value.is_a?(String)
+      next if value.nil?
       return nil unless name.is_a?(String) || name.is_a?(Symbol)
+      value = header_text(name, value)
       name = name.to_s.downcase
       out[name] = out.key?(name) ? "#{out[name]}, #{value}" : value
     end

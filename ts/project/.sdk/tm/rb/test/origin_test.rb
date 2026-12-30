@@ -570,6 +570,8 @@ class ProjectNameOriginTest < Minitest::Test
     "adds" => [HEADED.call(->(h) { h.merge("x-added" => "added-value") }), "x-added"],
     "adds, spelled otherwise" => [HEADED.call(->(h) { h.merge("X-Added" => "added-value") }), "x-added"],
     "adds, as a symbol" => [HEADED.call(->(h) { h.merge("x-added": "added-value") }), "x-added"],
+    "adds, as a number" => [HEADED.call(->(h) { h.merge("x-added" => 99999) }), "x-added"],
+    "adds, as a list" => [HEADED.call(->(h) { h.merge("x-added" => ["added-value", "b"]) }), "x-added"],
     "changes" => [HEADED.call(->(h) { h.merge("range" => "bytes=0-99999") }), "range"],
     "changes, spelled otherwise" => [HEADED.call(->(h) { h.merge("Range" => "bytes=0-99999") }), "range"],
     "removes" => [HEADED.call(->(h) { h.reject { |k, _| k == "content-type" } }), "content-type"],
