@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, argumentEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, argumentEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, DECLARED_SHAPES, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -6193,12 +6193,47 @@ main: kit: config: auth: {
 }
 `
 
+// Tokens sent together in one header, so a request carries the last one's alone.
+const SET_ALIKE = `
+main: kit: info: scheme: {
+  person: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+  partner: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+}
+main: kit: info: requirement: [ [ 'person', 'partner' ] ]
+main: kit: config: auth: active: true
+`
+
+// Keys sent together, some of them under one name in the query.
+const SET_THREE = `
+main: kit: info: scheme: {
+  header_key: { type: 'apiKey', in: 'header', name: 'X-Api-Key', prefix: '' }
+  query_key: { type: 'apiKey', in: 'query', name: 'api_key', prefix: '' }
+  page_key: { type: 'apiKey', in: 'query', name: 'api_key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'header_key', 'query_key', 'page_key' ] ]
+main: kit: config: auth: active: true
+`
+
+// An OAuth scheme alone, which buys its token with the client's credentials.
+const SET_GRANT = `
+main: kit: info: scheme: oauth: {
+  type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+  exchange: {
+    grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'widgets:read'
+    url: 'https://vault.example.com/oauth/token'
+  }
+}
+main: kit: info: requirement: [ [ 'oauth' ] ]
+main: kit: config: auth: active: true
+`
+
 // Each model, and the lines its construction suite and, where it runs, its
 // secrets suite print once every case of the sets has run.
 const SET_MODELS: {
   name: string, dir: string, extra: string, features: string[], construction: RegExp[], secrets?: RegExp[],
-  // No set sends a key as given where the primary places one, so the corpus case skips.
-  unraw?: true,
+  // No set sends a key as given where the primary places one, or none sends one alone,
+  // so the corpus case skips.
+  unraw?: true, unkeyed?: true,
 }[] = [
   {
     name: 'three sets whose credential the project requires',
@@ -6319,6 +6354,43 @@ const SET_MODELS: {
       /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
     ],
   },
+  {
+    name: 'two tokens that share a header',
+    dir: 'alike',
+    extra: SET_ALIKE,
+    features: ['test'],
+    unkeyed: true,
+    construction: [
+      /sets: placed 2 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /keyless: sent 1 request, no credential/,
+      /keyless: 401 names person and partner$/m,
+      /keyless: 401 with partner set names person$/m,
+    ],
+  },
+  {
+    name: 'three keys, two of them under one name',
+    dir: 'three',
+    extra: SET_THREE,
+    features: ['test'],
+    unkeyed: true,
+    construction: [
+      /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's credential went out beside 2 credential\(s\), gave way to 0 other set\(s\), and went out for 0 that sent none/,
+      /keyless: 401 names headerkey and querykey and pagekey$/m,
+      /keyless: 401 with querykey and pagekey set names headerkey$/m,
+    ],
+  },
+  {
+    name: 'a client credentials scheme alone',
+    dir: 'grant',
+    extra: SET_GRANT,
+    features: ['test'],
+    construction: [
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
+      /keyless: sent 1 request, no credential/,
+      /keyless: 401 names token$/m,
+    ],
+  },
 ]
 
 // Why a set test of a secrets suite skips: this SDK has no such set.
@@ -6406,11 +6478,11 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
             failureExcerpt(ran.out))
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.corpus) {
-            ok(model.unraw ? seen.includes(UNRAW_REASON) : step.passed?.test(seen),
-              target + ': ' + step.name + (model.unraw
-                ? ' did not skip saying no scheme sends a key as given, '
-                : ' did not pass: its client sent a set that holds none of the case\'s credential, ') +
-              model.name + ':\n' + tail(seen))
+            const why = model.unkeyed ? step.unkeyed ?? UNKEYED_REASON : model.unraw ? UNRAW_REASON : undefined
+            ok(null == why ? step.passed?.test(seen) : 'string' === typeof why ? seen.includes(why) : why.test(seen),
+              target + ': ' + step.name + (null == why
+                ? ' did not pass: its client sent a set that holds none of the case\'s credential, '
+                : ' did not skip as ' + why + ', ') + model.name + ':\n' + tail(seen))
           }
           out += seen
         }
@@ -7355,8 +7427,8 @@ const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
 
 // What a suite prints, skipping, where a client of its options would sign
 // and no declared scheme places a key where the primary does.
-const UNKEYED_REASON = 'a client of these options signs, and this SDK declares no scheme ' +
-  'placing a credential where its primary does'
+const UNKEYED_REASON = 'a client of these options signs or sends several credentials, and this SDK declares no scheme ' +
+  'placing one alone where its primary does'
 // And where each scheme placing one there encodes or signs the key a raw case sends as given.
 const UNRAW_REASON = 'this SDK declares no scheme sending a key as given where its primary places one'
 
@@ -25434,6 +25506,26 @@ describe('each generated SDK\'s whole suite passes where records are keyed by an
 })
 
 
+describe('each generated SDK\'s whole suite passes for shapes that real definitions declare', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholeshapes-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes for shapes that real definitions declare', async (t) => {
+      await wholeSuite(t, { ...lane, twice: false }, tmp, '', entityOnly(DECLARED_SHAPES))
+    })
+  }
+})
+
+
 // An npm SDK installed alone: no peer, and nothing else beside it.
 const ALONE_TARGETS = ['js', 'ts']
 
@@ -26155,6 +26247,35 @@ const SHAPE_BADGE = shapeEntity('badge', `
     }`)
 
 
+// Coded points of which a codec suite drives none: it sends the body of a write, and reads
+// the answer of a load.
+const SHAPE_QUOTE = shapeEntity('quote', `
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [ ${shapeId('q01')} ] }
+        m: "GET", o: "/quote/{id}", s: [{ lit: "quote" }, { var: "id" }]
+        rb: { kind: "raw", media: "text/plain", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    create: {
+      name: "create"
+      points: [
+        {
+          g: {}, m: "POST", o: "/quote", s: [{ lit: "quote" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: {}, m: "POST", o: "/quote/verify", s: [{ lit: "quote" }, { lit: "verify" }]
+          q: { "$action": "verify" }
+          rs: { kind: "raw", media: "text/plain" }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }`)
+
+
 // A model apidef built from one of its own definitions (the file says
 // which), as model text. `rename` takes only the entities it names, each
 // under another name, with its flows.
@@ -26204,6 +26325,8 @@ const SHAPES: Shape[] = [
     codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
     codec: true, slot: false, nightly: [] },
+  { key: 'undriven', holds: 'only coded points its codec suite drives none of', model: () => SHAPE_QUOTE,
+    codec: true, slot: false, nightly: ['codec'] },
   // An append is a raw request body, but its session driver's, so no codec
   // suite is generated for it.
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,

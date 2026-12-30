@@ -1337,7 +1337,9 @@ static void headers_in_a_call_s_control_reach_that_call_alone() {
   Value auth = getp(scheme, "auth").is_map() ? getp(scheme, "auth")
                                              : getp(sdktest::atHome(getp(config, "options")), "auth");
   std::string where = textOf(getp(auth, "in"));
-  if (!auth.is_map() || !sdktest::kinded(scheme, sdktest::RAW) || !(where.empty() || "header" == where)) {
+  // A first set of several schemes takes no auth.name.
+  if (!auth.is_map() || !sdktest::kinded(scheme, sdktest::RAW) || 1 < firstSchemes().size() ||
+      !(where.empty() || "header" == where)) {
     std::cout << "construction: no scheme sends a credential header, so a call's own goes unpinned\n";
     return;
   }
