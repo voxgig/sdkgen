@@ -8124,13 +8124,14 @@ cases:
 In Clojure, Elixir, Perl and Ruby, the `timeout` feature also stopped a refresh
 with the call that was making it, so the new refresh token was lost and every
 later call failed. The refresh now goes on, as in the other languages, and the
-calls after it use what it brings. Two things follow:
+calls after it use what it brings. It ends after 30 seconds at the latest, or
+after the limit you set where that is longer. Two things follow:
 
 - **Ruby:** with `timeout` active, a refresh runs on a thread of its own. A
   `system.fetch` that reads a value local to the calling thread does not find it
   there.
 - **Perl:** the call fails once the refresh has ended, so it can last longer than
-  the limit you set. A refresh has 30 seconds of its own.
+  the limit you set.
 
 An exchange that sends another kind of credential, such as an API key in the
 field `api_key`, sends the same value each time, as before. The
@@ -8160,6 +8161,15 @@ The feature gives a refresh 30 seconds. In `c`, `cpp`, `ocaml`, and `zig`, it di
 not tell a `system.fetch` of yours. The fetch definition of a refresh now holds
 `timeout` there too, in milliseconds, and in OCaml in seconds. A `system.fetch`
 that does not read it works as before.
+
+### Expect your own alarm to ring during a Perl call
+
+A Perl process has one alarm. A call with the `timeout` feature active, and any
+file transfer, used to cancel the alarm that your program had set, so it never
+rang. It now rings at its time, during the call or after it, and the call keeps
+its own limit. If your program guards a call with `alarm`, it now gets the stop
+it asked for. An alarm that has no handler ends the program, as it does anywhere
+else in Perl.
 
 ### Expect a number or a boolean to go out as its text
 
