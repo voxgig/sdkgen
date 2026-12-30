@@ -18,7 +18,7 @@ defmodule ProjectName.EntityBase do
 
     if entarg != nil do
       Pipeline.scoped(fn ->
-        Enum.each(H.entries(native(entarg)), fn {k, v} ->
+        Enum.each(H.entries(matched(entarg)), fn {k, v} ->
           S.setprop(if("active" == k, do: entopts, else: start), k, v)
         end)
       end)
@@ -51,6 +51,8 @@ defmodule ProjectName.EntityBase do
   # A map as a caller gives it, as a map node: itself where it is one, nil where
   # it holds no names.
   defp native(given), do: Plain.named(H.deep(given))
+
+  defp matched(given), do: Plain.match_form(H.deep(given))
 
   def get_name(ent), do: S.getprop(ent, "_name")
 
@@ -113,7 +115,7 @@ defmodule ProjectName.EntityBase do
 
   def match_set(ent, args) do
     if args != nil do
-      S.setprop(ent, "_match", Pipeline.scoped(fn -> S.clone(native(args)) || S.jm([]) end))
+      S.setprop(ent, "_match", Pipeline.scoped(fn -> S.clone(matched(args)) || S.jm([]) end))
       Utility.feature_hook(S.getprop(ent, "_entctx"), "SetMatch")
     end
 

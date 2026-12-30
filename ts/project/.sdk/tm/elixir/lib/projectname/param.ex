@@ -88,6 +88,24 @@ defmodule ProjectName.Param do
     if S.islist(defs), do: Enum.map(H.entries(defs), &elem(&1, 1)), else: []
   end
 
+  # The query parameter of a name: the one sent under it, else the one the model
+  # calls so.
+  @spec query_arg(Utility.vmap() | nil, binary()) :: term()
+  def query_arg(point, name) do
+    args = declared_args(point, "query")
+    Enum.find(args, &(S.getprop(&1, "orig") == name)) || Enum.find(args, &(S.getprop(&1, "name") == name))
+  end
+
+  # The name a call gives an argument: the model's, unless only the other is given.
+  @spec given_name(Utility.vmap(), binary(), binary()) :: binary()
+  def given_name(ctx, name, other) do
+    gives? = fn key ->
+      Enum.any?(["reqmatch", "reqdata", "match", "data"], &(S.getprop(S.getprop(ctx, &1), key) != nil))
+    end
+
+    if other != "" and not gives?.(name) and gives?.(other), do: other, else: name
+  end
+
   # What the entity's match holds for an argument of a call through a handle,
   # by its name or the name it is sent by, unless that is another argument's
   # name.

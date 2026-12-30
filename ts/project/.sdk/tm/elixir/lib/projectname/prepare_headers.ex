@@ -26,7 +26,7 @@ defmodule ProjectName.PrepareHeaders do
     out = Media.media_headers(S.getprop(ctx, "point"), out)
 
     # A header argument replaces a default of the same name, whatever its case.
-    Enum.each(carried_args(ctx, "header"), fn {wire, val} ->
+    Enum.each(carried_args(ctx, "header"), fn {_name, wire, val} ->
       key = String.downcase(wire)
       drop_headers(out, [key])
       S.setprop(out, key, Plain.header_text(key, val))
@@ -37,11 +37,11 @@ defmodule ProjectName.PrepareHeaders do
     args = carried_args(ctx, "cookie")
 
     names =
-      Enum.flat_map(args, fn {wire, val} ->
+      Enum.flat_map(args, fn {_name, wire, val} ->
         if S.ismap(val), do: Enum.map(S.keysof(val), &S.escurl/1), else: [wire]
       end)
 
-    pairs = for {wire, val} <- args, pair = cookie_pair(wire, val), pair != "", do: pair
+    pairs = for {_name, wire, val} <- args, pair = cookie_pair(wire, val), pair != "", do: pair
 
     # One cookie header goes out, however often the caller spells its name.
     spelled = Enum.count(S.keysof(out), &(String.downcase(&1) == "cookie"))
@@ -53,14 +53,16 @@ defmodule ProjectName.PrepareHeaders do
   # The headers a call passes, each value as the text that goes out.
   defp own_headers(ctx), do: Plain.header_map(S.getpath(ctx, "ctrl.headers"))
 
-  # An argument that the entity's match holds gives way to the call's own headers.
-  defp carried_args(ctx, kind) do
+  # The arguments a call gives in its headers or cookies, each as {name, wire,
+  # val}. One that the entity's match holds gives way to the call's own headers.
+  @spec carried_args(Utility.vmap(), binary()) :: [{binary(), binary(), term()}]
+  def carried_args(ctx, kind) do
     headers = own_headers(ctx)
     own = Enum.map(S.keysof(headers), &placed("header", &1)) ++ cookie_names(sent_cookies(headers, []))
 
-    for {_name, wire, val, held} <- Param.call_args(ctx, kind),
+    for {name, wire, val, held} <- Param.call_args(ctx, kind),
         val != nil and not (held and placed(kind, wire) in own),
-        do: {wire, val}
+        do: {name, wire, val}
   end
 
   # The cookies these headers send, however the header is spelled, less the named ones.
@@ -156,9 +158,11 @@ defmodule ProjectName.PrepareHeaders do
   def own_names(ctx) do
     point = S.getprop(ctx, "point")
     direct = S.getprop(S.getprop(ctx, "out"), "direct")
-    cookies = Enum.flat_map(carried_args(ctx, "cookie"), fn {wire, val} -> cookie_keep(cookie_pair(wire, val), []) end)
 
-    Enum.map(carried_args(ctx, "header"), fn {wire, _val} -> placed("header", wire) end) ++
+    cookies =
+      Enum.flat_map(carried_args(ctx, "cookie"), fn {_name, wire, val} -> cookie_keep(cookie_pair(wire, val), []) end)
+
+    Enum.map(carried_args(ctx, "header"), fn {_name, wire, _val} -> placed("header", wire) end) ++
       cookie_names(cookies) ++
       names_in(own_headers(ctx), S.getprop(direct, "query"),
         S.getprop(direct, "path") || S.getprop(point, "orig"))
