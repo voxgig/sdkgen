@@ -379,7 +379,7 @@ class ProjectNamePlain
         if (is_bool($val)) {
             return $val ? 'true' : 'false';
         }
-        if (is_float($val) && is_finite($val)) {
+        if (is_float($val)) {
             return self::numberText($val);
         }
         if ($val instanceof \SplFileInfo) {
@@ -420,9 +420,13 @@ class ProjectNamePlain
     }
 
     // A number as JavaScript writes it: an exponent only below 0.000001 and from
-    // 1e21 on. PHP's own text has fewer digits than JSON's.
+    // 1e21 on. PHP's own text has fewer digits than JSON's, and PHP 8.5 warns of a
+    // NAN that it turns into text.
     private static function numberText(float $num): string
     {
+        if (!is_finite($num)) {
+            return is_nan($num) ? 'NAN' : ($num < 0 ? '-INF' : 'INF');
+        }
         [$text, $exp] = explode('e', json_encode(abs($num)) . 'e0');
         [$whole, $part] = explode('.', $text . '.');
         $digits = ltrim($whole . $part, '0');
@@ -789,7 +793,7 @@ class ProjectNamePlain
             return self::isText($val) ? null : [[], 'binary string'];
         }
         if (is_float($val)) {
-            return is_finite($val) ? null : [[], 'float ' . $val];
+            return is_finite($val) ? null : [[], 'float ' . self::numberText($val)];
         }
         if (ProjectNameLoop::Mark === $val) {
             return [[], $val->value];
