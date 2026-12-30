@@ -2153,7 +2153,11 @@ defmodule ProjectName.FeatureTest do
     page = S.getprop(c, "page")
 
     if S.ismap(page) do
-      parts = Enum.flat_map(H.entries(page), fn {part, path} -> [part, "`" <> path <> "`"] end)
+      parts =
+        Enum.flat_map(H.entries(page), fn {part, held} ->
+          [part, if(is_binary(held), do: "`" <> held <> "`", else: held)]
+        end)
+
       S.setprop(transform, "page", S.jm(parts))
     end
 
@@ -2170,6 +2174,9 @@ defmodule ProjectName.FeatureTest do
 
     point
   end
+
+  # A route that declares the number of a page.
+  defp numbered, do: http_point(S.jm(["query", S.jt(["page"])]))
 
   defp elems(list) do
     if S.islist(list) and S.size(list) > 0,
@@ -2238,7 +2245,7 @@ defmodule ProjectName.FeatureTest do
         end)
 
       h = harness([fspec("paging", %{"limit" => 2})], %{server: server})
-      res = FH.op(h, %{op: "list", path: "/w"})
+      res = FH.op(h, %{op: "list", path: "/w", point: numbered()})
       assert String.match?(call_url(calls, 0), ~r/[?&]page=1(&|$)/)
       assert String.match?(call_url(calls, 0), ~r/[?&]limit=2(&|$)/)
       paging = S.getprop(res.result, "paging")
@@ -2270,11 +2277,12 @@ defmodule ProjectName.FeatureTest do
     h = harness([fspec("paging", options)], %{server: server})
     paging = S.jm([])
     ctrl = S.jm(["paging", paging])
-    FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+    ask = fn -> FH.op(h, %{op: "list", path: "/w", point: numbered(), ctrl: ctrl}) end
+    ask.()
 
     Enum.reduce_while(1..3, nil, fn _, _ ->
       if S.getprop(paging, "hasMore") == true and S.size(calls) < 4 do
-        FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+        ask.()
         {:cont, nil}
       else
         {:halt, nil}
@@ -2386,7 +2394,7 @@ defmodule ProjectName.FeatureTest do
     if has?("paging") do
       {server, calls} = FH.recording_server()
       h = harness([fspec("paging", %{"ops" => []})], %{server: server})
-      FH.op(h, %{op: "list", path: "/w"})
+      FH.op(h, %{op: "list", path: "/w", point: numbered()})
       assert not String.match?(call_url(calls, 0), ~r/[?&]page=/)
     end
   end
@@ -2395,7 +2403,7 @@ defmodule ProjectName.FeatureTest do
     if has?("paging") do
       {server, calls} = FH.recording_server()
       h = harness([fspec("paging")], %{server: server})
-      res = FH.op(h, %{path: "/w/1"})
+      res = FH.op(h, %{path: "/w/1", point: numbered()})
       assert not String.match?(call_url(calls, 0), ~r/[?&]page=/)
       assert S.getprop(res.result, "paging") == nil
     end

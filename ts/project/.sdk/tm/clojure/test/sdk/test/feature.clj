@@ -442,7 +442,8 @@
 
 ;; A point as the generated config writes it.
 (defn- http-point [c]
-  (let [page (into {} (map (fn [[part path]] [part (str "`" path "`")]) (get c "page")))
+  (let [quoted #(if (string? %) (str "`" % "`") %)
+        page (into {} (map (fn [[part held]] [part (quoted held)]) (get c "page")))
         point {"kind" "http" "method" "GET"
                "args" {"query" (mapv (fn [n] {"name" n "orig" n "kind" "query"}) (get c "query"))}
                "transform" (cond-> {"res" "`body.items`"} (seq page) (assoc "page" page))}
@@ -452,15 +453,18 @@
 (defn- paging-point [c]
   (if-let [names (get c "vars")] (graphql-point names) (http-point c)))
 
+;; A route that declares the number of a page.
+(defn- numbered [] (http-point {"query" ["page"]}))
+
 ;; The documented hasMore loop, one request per page.
 (defn- paging-walk [reply & opts]
   (let [[server calls] (recording-server (fn [n _fd] [(reply n) nil]))
         h (make-harness [(apply fspec "paging" opts)] :server server)
         paging (vs/jm)
-        ctrl (vs/jm "paging" paging)]
-    (h-op h :opname "list" :path "/w" :ctrl ctrl)
-    (while (and (= true (mget paging "hasMore")) (< (count @calls) 4))
-      (h-op h :opname "list" :path "/w" :ctrl ctrl))
+        ctrl (vs/jm "paging" paging)
+        ask #(h-op h :opname "list" :path "/w" :point (numbered) :ctrl ctrl)]
+    (ask)
+    (while (and (= true (mget paging "hasMore")) (< (count @calls) 4)) (ask))
     [(mapv #(str (vs/getprop % "url")) @calls) paging]))
 
 ;; What a feature that lists its records on the client keeps of them: the
@@ -1789,7 +1793,7 @@
                                         (fn [_n _fd] [(make-response 200 (vs/jm "items" (vs/jt 1 2))
                                                                      (vs/jm "x-next-page" "2" "x-total-count" "5" "link" "</w?page=2>; rel=\"next\"")) nil]))
                         h (make-harness [(fspec "paging" "limit" 2)] :server server)
-                        res (h-op h :opname "list" :path "/w")]
+                        res (h-op h :opname "list" :path "/w" :point (numbered))]
                     (t/is-true (boolean (re-find #"[?&]page=1(&|$)" (str (vs/getprop (nth @calls 0) "url")))) "page=1")
                     (t/is-true (boolean (re-find #"[?&]limit=2(&|$)" (str (vs/getprop (nth @calls 0) "url")))) "limit=2")
                     (let [paging (core/oget (get res "result") :paging)]
@@ -1855,7 +1859,7 @@
     (check "paging-non-list-not-paged" "paging"
            (fn [] (let [[server calls] (recording-server nil)
                         h (make-harness [(fspec "paging")] :server server)
-                        res (h-op h :path "/w/1")]
+                        res (h-op h :path "/w/1" :point (numbered))]
                     (t/is-false (boolean (re-find #"[?&]page=" (str (vs/getprop (nth @calls 0) "url")))) "no page")
                     (t/is-nil (core/oget (get res "result") :paging) "no paging"))))
 

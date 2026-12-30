@@ -1517,7 +1517,9 @@ let () =
       let transform = jo [("res", Str "`body.items`")] in
       (match getp c "page" with
        | Map _ as page ->
-         let quoted part = (part, Str ("`" ^ vs_str (getp page part) ^ "`")) in
+         let quoted part = (part, match getp page part with
+             | Str path -> Str ("`" ^ path ^ "`")
+             | held -> held) in
          setp transform "page" (jo (List.map quoted (keysof page)))
        | _ -> ());
       let query = List.map (fun n -> jo [("name", n); ("orig", n); ("kind", Str "query")])
@@ -1531,6 +1533,7 @@ let () =
     let paging_point c = match getp c "vars" with
       | List names -> graphql_point !names
       | _ -> http_point c in
+    let numbered = http_point (jo [("query", ja [Str "page"])]) in
     List.iter (fun c ->
         test ("paging.follows_what_the_config_says: " ^ vs_str (getp c "name")) (fun () ->
             let answers = match getp c "answers" with List l -> !l | _ -> [c] in
@@ -1561,7 +1564,7 @@ let () =
         let (srv, calls) = recording_server ~reply:(fun _ _ ->
             (make_response ~headers:[("x-next-page", Str "2"); ("x-total-count", Str "5"); ("link", Str "</w?page=2>; rel=\"next\"")] 200 (jo [("items", ja [Num 1.; Num 2.])]), None)) () in
         let h = make_client ~server:srv [("paging", jo [("limit", Num 2.)])] in
-        let r = op h ~op:"list" ~path:"/w" () in
+        let r = op h ~op:"list" ~path:"/w" ~point:numbered () in
         let url = vs_str (getp (List.nth !calls 0) "url") in
         check "page=1" (has url "page=1"); check "limit=2" (has url "limit=2");
         let pg = match r.or_result with Some x -> x.rt_paging | None -> Noval in
@@ -1583,10 +1586,9 @@ let () =
       let h = make_client ~server:srv [("paging", options)] in
       let paging = empty_map () in
       let ctrl = jo [("paging", paging)] in
-      ignore (op h ~op:"list" ~path:"/w" ~ctrl ());
-      while getp paging "hasMore" = Bool true && List.length !calls < 4 do
-        ignore (op h ~op:"list" ~path:"/w" ~ctrl ())
-      done;
+      let ask () = ignore (op h ~op:"list" ~path:"/w" ~point:numbered ~ctrl ()) in
+      ask ();
+      while getp paging "hasMore" = Bool true && List.length !calls < 4 do ask () done;
       (List.map (fun c -> vs_str (getp c "url")) !calls, paging) in
     let nth_or l n d = if n >= 1 && n <= List.length l then List.nth l (n - 1) else d in
     test "paging.body_next_is_the_cursor" (fun () ->
@@ -1644,12 +1646,12 @@ let () =
     test "paging.non_list_not_paged" (fun () ->
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("paging", empty_map ())] in
-        ignore (op h ~op:"load" ~path:"/w/1" ());
+        ignore (op h ~op:"load" ~path:"/w/1" ~point:numbered ());
         check "no page" (not (has (vs_str (getp (List.nth !calls 0) "url")) "page=")));
     test "paging.inactive" (fun () ->
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("paging", jo [("active", Bool false)])] in
-        ignore (op h ~op:"list" ~path:"/w" ());
+        ignore (op h ~op:"list" ~path:"/w" ~point:numbered ());
         check "no page" (not (has (vs_str (getp (List.nth !calls 0) "url")) "page=")))
   end;
 

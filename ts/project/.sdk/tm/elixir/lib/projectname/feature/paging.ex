@@ -6,9 +6,9 @@
 # header, `X-Page`/`X-Next-Page`/`X-Total-Count` headers, or
 # `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case forms
 # too) — and records them on `ctx.result.paging` and the caller's ctrl paging. A per-call cursor/page supplied via ctrl paging
-# takes priority (used by auto-iteration). Parameter names
-# (`pageParam`/`limitParam`/`cursorParam`), `startPage` and page size
-# (`limit`) are configurable.
+# takes priority (used by auto-iteration). Parameter names (`pageParam`,
+# `limitParam`, `cursorParam`) and the start page (`startPage`) are the model's
+# where no option sets them.
 
 defmodule ProjectName.Feature.Paging do
   alias Voxgig.Struct, as: S
@@ -52,11 +52,6 @@ defmodule ProjectName.Feature.Paging do
       if spec != nil do
         if S.getprop(spec, "query") == nil, do: S.setprop(spec, "query", S.jm([]))
 
-        opts = F.opts(f)
-        page_param = por(S.getprop(opts, "pageParam"), "page")
-        limit_param = por(S.getprop(opts, "limitParam"), "limit")
-        cursor_param = por(S.getprop(opts, "cursorParam"), "cursor")
-
         # A per-call cursor/page from ctrl takes priority (auto-iteration).
         ctrl = S.getprop(ctx, "ctrl")
         paging = if ctrl != nil, do: S.getprop(ctrl, "paging"), else: nil
@@ -76,7 +71,8 @@ defmodule ProjectName.Feature.Paging do
 
           case Enum.find(order(f, point), &if(&1 == "next", do: linked, else: S.getprop(paging, &1) != nil)) do
             "cursor" ->
-              S.setprop(place(ctx, cursor_param), cursor_param, S.getprop(paging, "cursor"))
+              name = param(f, point, "cursor")
+              S.setprop(place(ctx, name), name, S.getprop(paging, "cursor"))
 
             "next" ->
               follow(spec, next)
@@ -84,18 +80,14 @@ defmodule ProjectName.Feature.Paging do
             _ ->
               # A record written back by pre_result holds the page just fetched
               # as "page" and the one to fetch as "nextPage", so nextPage wins.
+              page_param = param(f, point, "nextPage")
               page = S.getprop(paging, "nextPage")
               page = if page == nil, do: S.getprop(paging, "page"), else: page
-
-              page =
-                if page == nil and not by_cursor?(point, cursor_param, page_param),
-                  do: start_page(f),
-                  else: page
-
+              page = if page == nil, do: first(f, point), else: page
               fill(ctx, page_param, page)
           end
 
-          fill(ctx, limit_param, S.getprop(opts, "limit"))
+          fill(ctx, param(f, point, "limit"), S.getprop(F.opts(f), "limit"))
         end
       end
     end
@@ -309,9 +301,19 @@ defmodule ProjectName.Feature.Paging do
   # Where the model says a list on this point puts the parts of a page.
   defp form(point), do: S.getpath(point, "transform.page")
 
-  # What the answer holds at a path the model writes between backticks.
-  defp at(result, path) when is_binary(path) and path != "", do: S.getpath(result, String.replace(path, "`", ""))
+  # What the answer holds at a path the model writes between backticks. The last
+  # name can hold dots, as `@odata.nextLink` does.
+  defp at(result, path) when is_binary(path) and path != "", do: beneath(result, String.replace(path, "`", ""))
   defp at(_, _), do: nil
+
+  defp beneath(held, path) do
+    val = S.getprop(held, path)
+
+    case String.split(path, ".", parts: 2) do
+      [name, rest] when val == nil -> beneath(S.getprop(held, name), rest)
+      _ -> val
+    end
+  end
 
   # A link, a page number or a count is text or a number. A last page often holds
   # blank text where the others hold a cursor.
@@ -363,20 +365,32 @@ defmodule ProjectName.Feature.Paging do
       not declares?(point, param(f, point, "cursor"))
   end
 
-  # The name a cursor or a page number travels under.
+  # What a route calls a part: an option's name for it, else the model's.
   defp param(f, point, part) do
     opts = F.opts(f)
 
-    cond do
-      part == "nextPage" -> por(S.getprop(opts, "pageParam"), "page")
-      graphql?(point) -> por(S.getprop(opts, "afterVar"), "after")
-      true -> por(S.getprop(opts, "cursorParam"), "cursor")
+    if part == "cursor" and graphql?(point) do
+      por(S.getprop(opts, "afterVar"), "after")
+    else
+      kind = if part == "nextPage", do: "page", else: part
+      named = S.getprop(S.getprop(form(point), "param"), kind)
+      por(S.getprop(opts, kind <> "Param"), por(named, kind))
     end
   end
 
-  defp start_page(f) do
+  defp start_page(f, point) do
     start = S.getprop(F.opts(f), "startPage")
+    start = if start == nil, do: S.getprop(form(point), "start"), else: start
     if start == nil, do: 1, else: start
+  end
+
+  # The number that asks for the first page, where the route declares one or an
+  # option does. Else none, as a server may refuse what it does not declare.
+  defp first(f, point) do
+    declares = &declares?(point, param(f, point, &1))
+    cursor = S.getprop(form(point), "cursor") != nil or declares.("cursor")
+    set = Enum.any?(["pageParam", "startPage"], &(S.getprop(F.opts(f), &1) != nil))
+    if declares.("nextPage") or (set and not cursor), do: start_page(f, point), else: nil
   end
 
   # The parts a route can be asked with, best first. A link holds its own
@@ -444,7 +458,8 @@ defmodule ProjectName.Feature.Paging do
   defp counts?(f, ctx, total) do
     result = S.getprop(ctx, "result")
     body = S.getprop(result, "body")
-    parts = form(S.getprop(ctx, "point"))
+    point = S.getprop(ctx, "point")
+    parts = form(point)
     page = page_after(f, ctx)
 
     said =
@@ -461,7 +476,7 @@ defmodule ProjectName.Feature.Paging do
         Enum.find_value(vals, &whole/1)
       end
 
-      asked = page - start_page(f)
+      asked = page - start_page(f, point)
       pages = count.("pages", @pages)
       size = count.("size", @sizes) || 0
       if pages == nil, do: 0 < size and asked * size < (total || 0), else: asked < pages
@@ -471,15 +486,16 @@ defmodule ProjectName.Feature.Paging do
   # Whether following a link would send the request just answered once more.
   defp repeats?(f, ctx, link) do
     spec = S.getprop(ctx, "spec")
+    point = S.getprop(ctx, "point")
     url = S.getprop(spec, "url")
-    is_binary(url) and url != "" and own(f, spec, url) == own(f, spec, link)
+    is_binary(url) and url != "" and own(f, spec, point, url) == own(f, spec, point, link)
   end
 
   # A URL's path and the pairs of its query in order, without the credential and
   # with the page size a followed link is given.
-  defp own(f, spec, text) do
+  defp own(f, spec, point, text) do
     {path, query} = split(text)
-    name = por(S.getprop(F.opts(f), "limitParam"), "limit")
+    name = param(f, point, "limit")
     limit = S.getprop(F.opts(f), "limit")
     sized = limit == nil or List.keymember?(query, name, 0)
     query = if sized, do: query, else: [{name, Plain.wire_text(limit)} | query]
@@ -516,13 +532,6 @@ defmodule ProjectName.Feature.Paging do
           name in [S.getprop(arg, "name"), S.getprop(arg, "orig")]
         end)
       end)
-  end
-
-  # A route that takes or answers a cursor and declares no page number starts
-  # without one, since its server may refuse a parameter it does not declare.
-  defp by_cursor?(point, cursor_param, page_param) do
-    not declares?(point, page_param) and
-      (S.getprop(form(point), "cursor") != nil or declares?(point, cursor_param))
   end
 
   # The Context shares the caller's paging map by reference, so refill it in

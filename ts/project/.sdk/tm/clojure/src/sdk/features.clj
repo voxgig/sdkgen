@@ -1337,9 +1337,14 @@
 ;; Where the model says a list on this point puts the parts of a page.
 (defn- paging-form [point] (vs/getpath point "transform.page"))
 
-;; What the answer holds at a path the model writes between backticks.
+;; What the answer holds at a path the model writes between backticks. The last
+;; name can hold dots, as `@odata.nextLink` does.
 (defn- paging-at [answer path]
-  (when (and (string? path) (seq path)) (vs/getpath answer (str/replace path "`" ""))))
+  (when (and (string? path) (seq path))
+    (loop [held answer path (str/replace path "`" "")]
+      (let [v (vs/getprop held path)
+            [name beneath] (str/split path #"\." 2)]
+        (if (or (some? v) (nil? beneath)) v (recur (vs/getprop held name) beneath))))))
 
 ;; What the next page can be asked for with, best first.
 (def ^:private paging-parts ["cursor" "next" "nextPage"])
@@ -1385,12 +1390,23 @@
     (or (paging-in-body? point name)
         (boolean (some #(or (= name (mget % "name")) (= name (mget % "orig"))) (mapcat vec args))))))
 
-;; The name a cursor or a page number travels under.
+;; What a route calls a part: an option's name for it, else the model's.
 (defn- paging-param [fa point part]
-  (cond
-    (= "nextPage" part) (opt fa "pageParam" "page")
-    (paging-graphql? point) (opt fa "afterVar" "after")
-    :else (opt fa "cursorParam" "cursor")))
+  (if (and (= "cursor" part) (paging-graphql? point))
+    (opt fa "afterVar" "after")
+    (let [kind (if (= "nextPage" part) "page" part)]
+      (opt fa (str kind "Param") (mget (mget (paging-form point) "param") kind kind)))))
+
+(defn- paging-start [fa point]
+  (opt fa "startPage" (mget (paging-form point) "start" 1)))
+
+;; The number that asks for the first page, where the route declares one or an
+;; option does. Else none, as a server may refuse what it does not declare.
+(defn- paging-first [fa point]
+  (let [declares? #(paging-declares? point (paging-param fa point %))
+        cursor? (or (some? (mget (paging-form point) "cursor")) (declares? "cursor"))
+        given? (or (some? (opt fa "pageParam")) (some? (opt fa "startPage")))]
+    (when (or (declares? "nextPage") (and given? (not cursor?))) (paging-start fa point))))
 
 ;; The link a value holds. HAL writes one as an object.
 (defn- paging-link-of [v mode]
@@ -1422,10 +1438,10 @@
 
 ;; A URL's path and the pairs of its query in order, without the credential and
 ;; with the page size a followed link is given.
-(defn- paging-own [fa spec url]
+(defn- paging-own [fa spec point url]
   (let [[path pairs] (paging-split url)
         limit (opt fa "limit")
-        limit-param (opt fa "limitParam" "limit")
+        limit-param (paging-param fa point "limit")
         sized? (or (nil? limit) (some #(= limit-param (first %)) pairs))
         auth (set (core/oget spec :authquery []))]
     [(str/replace (or path "") #"^/+" "")
@@ -1435,8 +1451,10 @@
 ;; Whether following a link would send the request just answered once more.
 (defn- paging-repeats? [fa ctx link]
   (let [spec (core/oget ctx :spec)
+        point (core/oget ctx :point)
         url (when spec (core/oget spec :url))]
-    (and (string? url) (not= "" url) (= (paging-own fa spec url) (paging-own fa spec link)))))
+    (and (string? url) (not= "" url)
+         (= (paging-own fa spec point url) (paging-own fa spec point link)))))
 
 (defn- paging-asked [fa ctx part]
   (when-let [spec (core/oget ctx :spec)]
@@ -1479,12 +1497,6 @@
                (paging-declares? point (paging-param fa point "nextPage")))
       (some-> (to-num (paging-asked fa ctx "nextPage")) inc))))
 
-;; A route that takes or answers a cursor and declares no page number starts
-;; without one, since its server may refuse a parameter it does not declare.
-(defn- paging-by-cursor? [point cursor-param page-param]
-  (and (not (paging-declares? point page-param))
-       (or (some? (mget (paging-form point) "cursor")) (paging-declares? point cursor-param))))
-
 ;; Where a name travels: in the body where the route's body declares it, else
 ;; in the query.
 (defn- paging-place [ctx name]
@@ -1502,7 +1514,8 @@
 ;; Whether the counts in an answer leave a page after this one: the number of
 ;; pages, else a page's size and the total.
 (defn- paging-counts? [fa ctx answer total]
-  (let [parts (paging-form (core/oget ctx :point))
+  (let [point (core/oget ctx :point)
+        parts (paging-form point)
         headers (mget answer "headers")
         body (mget answer "body")
         page (paging-page-after fa ctx)
@@ -1513,7 +1526,7 @@
                (not-any? #(some? (mget parts %)) ["cursor" "next" "more"])
                (not-any? #(some? (header-of headers %)) ["link" "x-next-page"])
                (not-any? #(paging-has? body %) paging-places))
-      (let [asked (- page (opt fa "startPage" 1))
+      (let [asked (- page (paging-start fa point))
             pages (tally "pages" paging-pages)
             size (or (tally "size" paging-sizes) 0)]
         (if (some? pages)
@@ -1653,36 +1666,35 @@
                (let [spec (core/oget ctx :spec)]
                  (when spec
                    (when (nil? (core/oget spec :query)) (core/oset! spec :query (vs/jm)))
-                   (let [page-param (opt fa "pageParam" "page")
-                         limit-param (opt fa "limitParam" "limit")
-                         cursor-param (opt fa "cursorParam" "cursor")
+                   (let [point (core/oget ctx :point)
                          ctrl (core/oget ctx :ctrl)
                          paging (let [p (when ctrl (core/oget ctrl :paging))] (if (vs/ismap p) p (vs/jm)))]
                      ;; GraphQL paginates through operation VARIABLES, not
                      ;; the query string. This hook runs after make-spec, so
                      ;; spec.body already holds the { query, variables }
                      ;; envelope, and before make-fetch-def serialises it.
-                     (if (paging-graphql? (core/oget ctx :point))
-                       (graphql-pre-request fa spec (core/oget ctx :point) paging)
+                     (if (paging-graphql? point)
+                       (graphql-pre-request fa spec point paging)
                        (let [nxt (mget paging "next")
                              linked? (and (string? nxt) (not (paging-foreign? nxt (core/oget spec :base))))
                              part (first (filter #(if (= "next" %) linked? (some? (mget paging %)))
-                                                 (paging-order fa (core/oget ctx :point))))]
+                                                 (paging-order fa point)))]
                          (case part
                            "cursor"
-                           (.put ^java.util.Map (paging-place ctx cursor-param) cursor-param (mget paging "cursor"))
+                           (let [name (paging-param fa point part)]
+                             (.put ^java.util.Map (paging-place ctx name) name (mget paging "cursor")))
                            "next"
                            (paging-follow! spec nxt)
                            ;; A record written back by PreResult holds the page
                            ;; just fetched as `page` and the one to fetch as
                            ;; `nextPage`, so nextPage wins.
-                           (paging-fill! ctx page-param
-                                         (cond
-                                           (some? (mget paging "nextPage")) (mget paging "nextPage")
-                                           (some? (mget paging "page")) (mget paging "page")
-                                           (not (paging-by-cursor? (core/oget ctx :point) cursor-param page-param))
-                                           (opt fa "startPage" 1))))
-                         (paging-fill! ctx limit-param (opt fa "limit")))))))))
+                           (let [page-param (paging-param fa point "nextPage")]
+                             (paging-fill! ctx page-param
+                                           (cond
+                                             (some? (mget paging "nextPage")) (mget paging "nextPage")
+                                             (some? (mget paging "page")) (mget paging "page")
+                                             :else (paging-first fa point)))))
+                         (paging-fill! ctx (paging-param fa point "limit") (opt fa "limit")))))))))
            "PreResult"
            (fn [ctx]
              (when (and (active? fa) (list? ctx) (core/oget ctx :result)) (paging-read! fa ctx false)))
