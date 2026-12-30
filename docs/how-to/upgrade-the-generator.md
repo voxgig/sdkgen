@@ -8162,6 +8162,7 @@ an entry for the API's host in the machine's `netrc` file used to replace the
 `Authorization` the SDK sends, so the API received the file's credential. The
 SDK's own now goes out. The entry still supplies one to a request that has
 none.
+
 ### Expect a list or a map inside another as its JSON text
 
 An argument can be a list or a map that holds another one, such as
