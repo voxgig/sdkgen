@@ -24,7 +24,8 @@ import type { Slot } from './BinarySupport'
 // is the only record that will.
 type Kind = 'action' | 'load' | 'record'
 
-type LinkSlot = Slot & { way: string, kind: Kind }
+// `complete` is the operation that ends a write, as the model states it.
+type LinkSlot = Slot & { way: string, kind: Kind, complete?: any }
 
 type Arrived = { method: string, url: string, headers: Record<string, any>, body: Buffer }
 
@@ -35,7 +36,8 @@ type Said = {
 }
 
 type Link = {
-  url?: any, until?: any, method?: any, headers?: Record<string, any>, digest?: any
+  url?: any, until?: any, method?: any, headers?: Record<string, any>, digest?: any,
+  fields?: Record<string, any>, part?: any
 }
 
 type Plan = {
@@ -83,8 +85,8 @@ function linkSlots(): LinkSlot[] {
         const plain = null == point.select?.$action
         const kind: Kind = !plain ? 'action' : 'load' === op ? 'load' : 'record'
         const rank = !plain ? 0 : 'load' === op ? 1 : 'create' === op ? 2 : 3
-        for (const { slot, dir: way, session } of point.links || []) {
-          if (null == session) found.push({ entity, accessor, slot, op, point, way, kind, rank })
+        for (const { slot, dir: way, session, complete } of point.links || []) {
+          if (null == session) found.push({ entity, accessor, slot, op, point, way, kind, complete, rank })
         }
       }
     }
@@ -98,14 +100,43 @@ function linkSlots(): LinkSlot[] {
 }
 
 
-// Whether an operation moves the slot's bytes itself.
-function directly(entity: string, slot: string, way: string): boolean {
-  return ('read' === way ? ['load'] : ['create', 'update', 'patch']).some((op) =>
+// The operations that move the slot's bytes themselves.
+function directOps(entity: string, slot: string, way: string): string[] {
+  return ('read' === way ? ['load'] : ['create', 'update', 'patch']).filter((op) =>
     (CONFIG.entity[entity].op?.[op]?.points || []).some((point: any) => {
       const moved = 'read' === way ? point.response : point.body
       return 'raw' === moved?.kind && true === moved.binary && slot === (point.select?.$action ?? '')
     }))
 }
+
+const directly = (entity: string, slot: string, way: string) => 0 < directOps(entity, slot, way).length
+
+
+// The parts of a form that a request carries, in their order.
+function formParts(req: Arrived): { name: string, type?: string, body: Buffer }[] {
+  const boundary = /boundary=(.+)$/.exec(String(req.headers['content-type']))?.[1]
+  return req.body.toString('latin1').split('--' + boundary).slice(1, -1).map((part) => {
+    const at = part.indexOf('\r\n\r\n')
+    const head = part.slice(0, at)
+    return { name: String(/name="([^"]*)"/.exec(head)?.[1]), type: /content-type: (.*)/i.exec(head)?.[1],
+      body: Buffer.from(part.slice(at + 4, -2), 'latin1') }
+  })
+}
+
+
+// A feature that notes each step of the pipeline.
+const probing = (note: (step: string) => void): any => Object.assign(new BaseFeature(), {
+  name: 'probe', active: true,
+  ...Object.fromEntries(['PrePoint', 'PreSpec', 'PreRequest', 'PreResponse', 'PreResult', 'PreDone',
+    'PreUnexpected'].map((step) => [step, () => { note(step) }])),
+})
+
+// A feature that adds a header to every request, below the rule of a bare one.
+const adding = (): any => Object.assign(new BaseFeature(), { name: 'adding', active: true, init(ctx: any) {
+  const inner = ctx.utility.fetcher
+  ctx.utility.fetcher = (c: any, url: string, def: any) =>
+    inner(c, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
+} })
 
 
 // A request sent on by a proxy that is reached over plain http.
@@ -136,8 +167,9 @@ const label = (slot: LinkSlot) => slot.entity + '.' + slot.op + ('' === slot.slo
 
 const SLOTS = linkSlots()
 const READS = SLOTS.filter(({ entity, slot, way }) => 'read' === way && !directly(entity, slot, way))
-// The ways in which this SDK moves a slot's bytes by a link.
-const WAYS = ['read']
+const WRITES = SLOTS.filter(({ entity, slot, way }) => 'write' === way && !directly(entity, slot, way))
+// A link's form takes the encoder that only an SDK with such a body has.
+const FORMS = 'function' === typeof PROBE._rootctx.utility.codec?.multipart
 const OFF: string | false = has('indirect') ? false : 'this SDK does not have the indirect plugin active'
 
 
@@ -180,6 +212,9 @@ const file = (req: Arrived, over: Record<string, any> = {}): Said => {
     headers: { ...headers, 'content-range': 'bytes ' + start + '-' + end + '/' + SIZE } }
 }
 
+// What a file is answered by, or what stored one.
+const moved = (req: Arrived): Said => 'GET' === req.method ? file(req) : { headers: { etag: ETAG } }
+
 // What an answer that hands out a link holds: each part where the point's
 // link says it stands, in the record that the response transform takes.
 const handed = (point: any, link: Link): Said => {
@@ -195,7 +230,9 @@ const handed = (point: any, link: Link): Said => {
   put(fact.expires, link.until)
   put(fact.method, link.method)
   put(fact.digest, link.digest)
+  put(fact.fields, link.fields)
   put(fact.headers, link.headers)
+  Object.values(fact.complete?.fields || {}).forEach((path) => put(path, link.part ?? 'part'))
   if (null != fact.headers && 'object' === typeof fact.headers) {
     Object.values(fact.headers).forEach((path, i) => put(path, 'h' + i))
   }
@@ -225,7 +262,7 @@ before(async () => {
   api = await listen('127.0.0.1', (req) => {
     if (req.url.startsWith('/files/')) {
       own.push(req)
-      return file(req)
+      return moved(req)
     }
     asked.push(req)
     return plan.api?.(req, asked.length) ?? (null != current ? handed(current.point, link(++links)) :
@@ -233,7 +270,7 @@ before(async () => {
   })
   elsewhere = await listen('localhost', (req) => {
     gets.push(req)
-    return plan.far?.(req, gets.length) ?? file(req)
+    return plan.far?.(req, gets.length) ?? moved(req)
   })
   base = 'http://127.0.0.1:' + (api.address() as AddressInfo).port
   far = 'http://localhost:' + (elsewhere.address() as AddressInfo).port
@@ -324,7 +361,7 @@ describe('binary: indirect', {
 }, () => {
   const counted = counting('indirect')
 
-  type Case = { name: string, facts?: any, kinds: Kind[], run: () => Promise<void> }
+  type Case = { name: string, facts?: any, kinds: Kind[], form?: boolean, run: () => Promise<void> }
 
   const CASES: Case[] = []
   const ALL: Kind[] = ['action', 'load', 'record']
@@ -1127,7 +1164,6 @@ describe('binary: indirect', {
     })
   }
 
-  const driving = new Set<string>()
   for (const slot of READS) {
     test(label(slot) + ': bytes() goes by the link that the model states', async () => {
       await driven(slot, undefined, async () => {
@@ -1140,27 +1176,870 @@ describe('binary: indirect', {
         deepStrictEqual(strange(gets[0], 'string' === typeof headers ? ['x-ref'] : Object.keys(headers)), [])
       })
     })
+  }
 
-    // The model's own facts are each slot's to prove, and a case is the first
-    // slot's of a kind whose operation reads, or writes.
-    const kind = slot.kind + ' ' + ('GET' === slot.point.method)
-    if (driving.has(kind)) continue
-    driving.add(kind)
-    for (const kase of CASES) {
-      if (kase.kinds.includes(slot.kind)) {
-        test(label(slot) + ': ' + kase.name, async () => {
-          await driven(slot, { ...STATED, slot: slot.slot, dir: slot.way, media: 'audio/wav' }, kase.run)
-        })
+  drive(READS, CASES)
+
+
+  // What the request that carries a file states of it.
+  const SENT = ['content-length', 'content-type', 'transfer-encoding']
+  const KEEPS: Case[] = []
+  const put = (name: string, run: () => Promise<void>, over: Partial<Case> = {}) =>
+    KEEPS.push({ name, run, kinds: ALL, ...over })
+  const flowing = () => new Blob([new Uint8Array(FILE)]).stream()
+  const onDisk = (name = 'take.wav') => {
+    const path = Path.join(tmpdir(), name)
+    Fs.writeFileSync(path, FILE)
+    return path
+  }
+  const cleared = () => { links = asked.length = own.length = gets.length = 0 }
+  const last = (reqs: Arrived[]) => reqs[reqs.length - 1]
+  const unretried = () => featured('retry') ? { retry: { active: false } } : {}
+
+
+  put('each thing that holds a file is sent as it is, and nothing of the API goes with it', async () => {
+    const sdk = client(base, {}, { headers: { 'x-canary': CANARY, cookie: 'sid=' + CANARY } })
+    const { ent, h } = await holding(sdk)
+    const held = JSON.stringify(ent.data())
+    const typed = { type: 'audio/x-take' }
+    const given: { source: any, type?: string, unsized?: boolean }[] = [
+      { source: new Uint8Array(FILE) },
+      { source: new Blob([new Uint8Array(FILE)], typed), ...typed },
+      { source: sdk.binary.bytes(FILE, typed), ...typed },
+      { source: flowing() },
+      ...(has('fs') ? [{ source: sdk.binary.path(onDisk()) }] : []),
+      ...(has('stream') ? [{ source: sdk.binary.stream(flowing(), { size: SIZE }) },
+        { source: sdk.binary.stream(flowing()), unsized: true }] : []),
+    ]
+    for (const { source, type = 'audio/wav', unsized } of given) {
+      strictEqual(await h.put(source), ent)
+      const req = last(gets)
+      deepStrictEqual([req.method, req.headers['content-type'], req.headers['content-length']],
+        ['PUT', type, unsized ? undefined : String(SIZE)])
+      ok(FILE.equals(req.body))
+      deepStrictEqual(h.info(), { status: 200, size: SIZE, etag: ETAG })
+    }
+    for (const text of ['héllo', '']) {
+      await h.put(text)
+      deepStrictEqual([last(gets).body.toString(), last(gets).headers['content-length']],
+        [text, String(Buffer.byteLength(text))])
+    }
+    const calls = given.length + 2
+    deepStrictEqual([asked.length, gets.length],
+      [{ action: calls, load: 1, record: 0 }[current.kind], calls])
+    'load' === current.kind ? ok(held !== JSON.stringify(ent.data()), 'the record is the answer') :
+      strictEqual(JSON.stringify(ent.data()), held, 'the record is untouched')
+    gets.forEach((req) => deepStrictEqual([strange(req, SENT), carries(req)], [[], []]))
+  })
+
+  put('what is no file, or was sent before, is refused before a link is asked for', async () => {
+    const sdk = client(base, {}, { limit: { buffer: 1000 } })
+    const { h } = await holding(sdk)
+    for (const source of [undefined, null, 7, {}, new Map()]) {
+      strictEqual((await refused(h.put(source))).code, 'binary_source_refused')
+    }
+    strictEqual((await refused(h.put(flowing()))).code, 'binary_too_large')
+    strictEqual((await refused(h.put(FILE, { digest: 'sha-256' }))).code, 'binary_link_refused')
+    if (has('stream')) {
+      const once = sdk.binary.stream(flowing())
+      for await (const _chunk of once.open(sdk._rootctx)) { }
+      strictEqual((await refused(h.put(once))).code, 'binary_source_spent')
+    }
+    strictEqual(asked.length + gets.length, 0)
+  })
+
+  put('a condition goes to the API', async () => {
+    const { h } = await holding(client(base))
+    const opts = { ifMatch: '"r1"' }
+    if ('record' === current.kind) {
+      strictEqual((await refused(h.put(FILE, opts))).code, 'binary_link_refused')
+      strictEqual(asked.length + gets.length, 0)
+      return
+    }
+    await h.put(FILE, opts)
+    strictEqual(asked[0].headers['if-match'], '"r1"')
+    deepStrictEqual(strange(gets[0], SENT), [])
+  })
+
+  put('the file\'s type is the link\'s to state, then the model\'s, the source\'s, and the slot\'s', async () => {
+    const [fact] = current.point.links
+    const typed = new Blob([new Uint8Array(FILE)], { type: 'audio/x-take' })
+    const fixed = { headers: { 'Content-Type': 'audio/fixed', 'x-kind': 'take' } }
+    for (const [stated, send, media, source, type] of [
+      [{ 'Content-Type': 'audio/stated' }, fixed, 'audio/wav', typed, 'audio/stated'],
+      [undefined, fixed, 'audio/wav', typed, 'audio/fixed'],
+      [undefined, undefined, 'audio/wav', typed, 'audio/x-take'],
+      [undefined, undefined, 'audio/wav', FILE, 'audio/wav'],
+      [undefined, undefined, 'audio/*', FILE, 'application/octet-stream'],
+      [undefined, undefined, undefined, FILE, 'application/octet-stream'],
+    ] as [any, any, any, any, string][]) {
+      Object.assign(fact, { send, media })
+      plan = { link: () => ({ headers: stated }) }
+      await (await holding(client(base))).h.put(source)
+      const { headers } = last(gets)
+      deepStrictEqual([headers['content-type'], headers['x-kind']], [type, send?.headers['x-kind']])
+    }
+  })
+
+  put('the method is the link\'s to state, then the model\'s, and is one that writes', async () => {
+    const [fact] = current.point.links
+    for (const [method, send, expected] of [
+      [undefined, undefined, 'PUT'], ['post', { method: 'PATCH' }, 'POST'], [undefined, { method: 'PATCH' }, 'PATCH'],
+    ] as [any, any, string][]) {
+      Object.assign(fact, { send })
+      plan = { link: () => ({ method }) }
+      await (await holding(client(base))).h.put(FILE)
+      strictEqual(last(gets).method, expected)
+      ok(FILE.equals(last(gets).body))
+    }
+    gets.length = 0
+    for (const method of ['GET', 'DELETE', 'CONNECT']) {
+      plan = { link: () => ({ method }) }
+      const err = await refused((await holding(client(base))).h.put(FILE))
+      strictEqual(err.code, 'binary_link_refused', err.message)
+    }
+    strictEqual(gets.length, 0)
+  })
+
+  put('a link that states form fields takes the file after them, in a form', async () => {
+    const [fact] = current.point.links
+    const sdk = client(base)
+    const sources: [any, string, boolean?][] = [
+      [FILE, 'audio/wav'],
+      [new Blob([new Uint8Array(FILE)], { type: 'audio/x-take' }), 'audio/x-take'],
+      ...(has('fs') ? [[sdk.binary.path(onDisk()), 'audio/wav']] : []) as any,
+      ...(has('stream') ? [[sdk.binary.stream(flowing()), 'audio/wav', true]] : []) as any,
+    ]
+    for (const [send, name] of [[undefined, 'file'], [{ file: 'content' }, 'content']] as [any, string][]) {
+      Object.assign(fact, { send })
+      for (const [source, type, unsized] of sources) {
+        if (source.spent) continue
+        plan = { link: () => ({ fields: { key: 'take/1', [name]: 'left out', policy: 'cG9saWN5', size: 7 },
+          headers: { 'Content-Type': 'text/plain' } }) }
+        const seen: any[] = []
+        const { h } = await holding(sdk)
+        await h.put(source, undefined, { progress: (p: any) => seen.push(p) })
+        const req = last(gets)
+        deepStrictEqual([req.method, strange(req, SENT)], ['POST', []])
+        strictEqual(req.headers['content-length'], unsized ? undefined : String(req.body.byteLength))
+        const parts = formParts(req)
+        deepStrictEqual(parts.map((part) => part.name), ['key', 'policy', 'size', name])
+        deepStrictEqual(parts.slice(0, 3).map(({ body }) => body.toString()), ['take/1', 'cG9saWN5', '7'])
+        ok(FILE.equals(parts[3].body))
+        strictEqual(parts[3].type, type)
+        // The bytes of the file, not of the form around it.
+        strictEqual(h.info().size, SIZE)
+        strictEqual(seen[seen.length - 1].count, SIZE)
       }
     }
+    // A form of the file alone.
+    plan = {}
+    await (await holding(sdk)).h.put(FILE)
+    deepStrictEqual([last(gets).method, formParts(last(gets)).map((part) => part.name)], ['POST', ['content']])
+    // No field, and no name for the file: no form.
+    Object.assign(fact, { send: undefined })
+    plan = { link: () => ({ fields: {} }) }
+    await (await holding(sdk)).h.put(FILE)
+    deepStrictEqual([last(gets).method, FILE.equals(last(gets).body)], ['PUT', true])
+  }, { form: true })
+
+  put('a link about to end is asked for again before it is used', async () => {
+    plan = { link: (n) => ({ until: inFuture(1 === n ? 30000 : 3600000) }) }
+    const sdk = client(base)
+    const { h } = await holding(sdk)
+    // A stream too, which nothing has read yet.
+    await h.put(has('stream') ? sdk.binary.stream(flowing()) : FILE)
+    ok(FILE.equals(gets[0].body))
+    deepStrictEqual([asked.length, sigs()], [2, '2'])
+  }, { kinds: ASKING })
+
+  put('a link refused once is asked for again, and the file sent by the next', async () => {
+    const sdk = client(base)
+    for (const source of [FILE, ...(has('fs') ? [sdk.binary.path(onDisk())] : [])]) {
+      cleared()
+      plan = { far: (_req, n) => 1 === n ? { status: 403, body: 'expired' } : undefined }
+      const seen: any[] = []
+      const { h } = await holding(sdk)
+      await h.put(source, undefined, { progress: (p: any) => seen.push(p) })
+      deepStrictEqual([asked.length, sigs()], [2, '1,2'])
+      gets.forEach((req) => ok(FILE.equals(req.body)))
+      const { count, total, attempt, direction } = seen[seen.length - 1]
+      deepStrictEqual({ count, total, attempt, direction },
+        { count: SIZE, total: SIZE, attempt: 2, direction: 'write' })
+      strictEqual(h.info().size, SIZE)
+    }
+  }, { kinds: ASKING })
+
+  if (has('stream')) {
+    put('a stream that a refused link has read is not sent again', async () => {
+      plan = { far: () => ({ status: 403 }) }
+      const sdk = client(base)
+      const { h } = await holding(sdk)
+      const err = await refused(h.put(sdk.binary.stream(flowing())))
+      deepStrictEqual([err.code, err.status], ['binary_link_expired', 403])
+      deepStrictEqual([asked.length, gets.length], [asks(), 1])
+    })
+
+    put('a stream that no request came to read is let go', async () => {
+      let stopped = 0
+      const open = () => new ReadableStream({ pull: () => undefined, cancel: () => { stopped++ } })
+      const sdk = client(base, {}, {}, unretried())
+      plan = { link: () => ({ method: 'GET' }) }
+      const { h } = await holding(sdk)
+      await refused(h.put(sdk.binary.stream(open())))
+      plan = { api: () => ({ status: 500 }) }
+      if ('record' !== current.kind) await refused(h.put(sdk.binary.stream(open())))
+      deepStrictEqual([stopped, gets.length], ['record' === current.kind ? 1 : 2, 0])
+    })
+
+    put('a source that fails as it is sent fails the call with its own error', async () => {
+      const sdk = client(base, {}, {}, unretried())
+      const { h } = await holding(sdk)
+      const failing = new ReadableStream({ start: (c) => { c.enqueue(new Uint8Array(9)) },
+        pull: (c) => { c.error(new Error('the tape broke')) } })
+      const broken = await refused(h.put(sdk.binary.stream(failing)))
+      deepStrictEqual([broken.code, broken.cause?.message], ['binary_source_refused', 'the tape broke'])
+      const short = await refused(h.put(sdk.binary.stream(flowing(), { size: SIZE + 9 })))
+      deepStrictEqual([short.code, short.status], ['binary_source_refused', -1], short.message)
+    })
   }
+
+  put('a second refusal fails with the far end\'s status', async () => {
+    for (const status of [401, 403, 410, 400, 404, 409]) {
+      cleared()
+      plan = { far: () => ({ status, headers: { 'content-type': 'application/json' },
+        body: '{"id":"stranger","reason":"not today"}' }) }
+      const { ent, h } = await holding(client(base))
+      const err = await refused(h.put(FILE))
+      strictEqual(err.code, [401, 403, 410].includes(status) ? 'binary_link_expired' : 'binary_link_failed')
+      strictEqual(err.status, status)
+      ok(err.message.includes('not today'), err.message)
+      ok(!JSON.stringify(ent.data()).includes('stranger'))
+      deepStrictEqual([asked.length, gets.length], 'record' === current.kind ? [0, 1] : [2, 2])
+    }
+  })
+
+  put('an answer that another link would not change is final, as is the last of the attempts', async () => {
+    for (const [status, opts] of [[413, {}], [416, {}], [429, {}], [500, {}], [302, {}], [403, { attempts: 1 }]] as
+      [number, any][]) {
+      cleared()
+      plan = { far: () => ({ status }) }
+      const { h } = await holding(client(base, opts, {}, unretried()))
+      const err = await refused(h.put(FILE))
+      deepStrictEqual([err.code, err.status],
+        [403 === status ? 'binary_link_expired' : 'binary_link_failed', status])
+      ok(403 === status || err.message.includes('written'), err.message)
+      deepStrictEqual([asked.length, gets.length], [asks(), 1])
+    }
+  })
+
+  put('a far end that does not answer is given up on', async () => {
+    plan = { far: () => ({ wait: 1000 }) }
+    const sdk = client(base, { connect: 200, idle: 200 }, {}, unretried())
+    const { h } = await holding(sdk)
+    const given = [FILE, ...(has('fs') ? [sdk.binary.path(onDisk())] : [])]
+    for (const source of given) {
+      const err = await refused(h.put(source))
+      deepStrictEqual([err.code, err.status], ['timeout', -1])
+    }
+    strictEqual(asked.length, asks() * given.length)
+  })
+
+  put('any answer that says the file is there is one', async () => {
+    for (const status of [200, 201, 202, 204]) {
+      plan = { far: () => ({ status, headers: { etag: ETAG } }) }
+      const { h } = await holding(client(base))
+      await h.put(FILE)
+      deepStrictEqual(h.info(), { status, size: SIZE, etag: ETAG })
+    }
+  })
+
+  put('an answer with no link in it fails, and says where one was looked for', async () => {
+    plan = { link: () => ({ url: undefined }) }
+    const { h } = await holding(client(base))
+    const err = await refused(h.put(FILE))
+    strictEqual(err.code, 'binary_link_missing')
+    ok(err.message.includes('link.href') && err.message.includes('written'), err.message)
+    deepStrictEqual([asked.length, gets.length], [asks(), 0])
+  })
+
+  put('a link that a file does not go by is refused before a request there', async () => {
+    const at = far.slice('http://'.length)
+    for (const [why, over, opts] of [
+      ['leaves http', { url: 'ftp://' + at + '/take' }],
+      ['holds a user name', { url: 'http://user:pw@' + at + '/take' }],
+      ['is at a host that hosts does not name', {}, { hosts: ['files.example.test'] }],
+      ['is past http', { url: far.replace('localhost', '0.0.0.0') + '/take' }],
+    ] as [string, Link, any][]) {
+      cleared()
+      plan = { link: () => over }
+      const { h } = await holding(client(base, opts))
+      const err = await refused(h.put(FILE))
+      strictEqual(err.code, 'binary_link_refused', why + ': ' + err.message)
+      deepStrictEqual([asked.length, gets.length], [asks(), 0], why)
+    }
+    plan = {}
+    await (await holding(client(base, { hosts: ['localhost'] }))).h.put(FILE)
+    ok(FILE.equals(gets[0].body))
+  })
+
+  put('a redirect is followed with the file, at the link\'s own origin', async () => {
+    const turned = (status: number, location: string): Plan =>
+      ({ far: (_req, n) => 1 === n ? { status, headers: { location } } : undefined })
+    plan = turned(307, '/files/next')
+    await (await holding(client(base))).h.put(FILE)
+    deepStrictEqual(gets.map((req) => [req.method, FILE.equals(req.body)]), [['PUT', true], ['PUT', true]])
+    // Without its file, or to another origin that no option lists, it is not.
+    const [fact] = current.point.links
+    for (const [status, location, method] of [[302, '/files/next', 'POST'], [301, '/files/next', 'POST'],
+      [307, base + '/files/back', 'PUT']] as [number, string, string][]) {
+      cleared()
+      Object.assign(fact, { send: { method } })
+      plan = turned(status, location)
+      const err = await refused((await holding(client(base))).h.put(FILE))
+      deepStrictEqual([err.code, gets.length, own.length], ['binary_redirect_refused', 1, 0], err.message)
+    }
+    cleared()
+    const sdk = client(base, { hosts: ['localhost', '127.0.0.1'] }, { headers: { 'x-canary': CANARY } })
+    await (await holding(sdk)).h.put(FILE)
+    ok(FILE.equals(own[0].body))
+    deepStrictEqual([strange(own[0], [...SENT, 'referer']), carries(own[0])], [[], []])
+  })
+
+  put('link() gives the link as data, and moves nothing', async () => {
+    const until = inFuture(3600000)
+    plan = { link: () => ({ until, headers: { 'X-Ref': 'r1' } }) }
+    const { ent, h } = await holding(client(base))
+    const held = JSON.stringify(ent.data())
+    deepStrictEqual(await h.link('write'), { url: far + '/files/take?sig=' + signature(1), method: 'PUT',
+      headers: { 'x-ref': 'r1' }, expires: until })
+    strictEqual(JSON.stringify(ent.data()), held)
+    deepStrictEqual([asked.length, gets.length], [asks(), 0])
+  })
+
+  put('link() gives the form that takes the file', async () => {
+    plan = { link: () => ({ fields: { key: 'take/1' } }) }
+    const { method, fields, file: name } = await (await holding(client(base))).h.link('write')
+    deepStrictEqual({ method, fields, name }, { method: 'POST', fields: { key: 'take/1' }, name: 'file' })
+  }, { form: true })
+
+  put('write: false refuses the link and the file before any request', async () => {
+    const { h } = await holding(client(base, { write: false }))
+    strictEqual((await refused(h.link('write'))).code, 'binary_denied')
+    strictEqual((await refused(h.put(FILE))).code, 'binary_denied')
+    strictEqual(asked.length + gets.length, 0)
+  })
+
+  put('args go to the operation that hands the link out', async () => {
+    const { h } = await holding(client(base))
+    const opts = { args: { quality: 'high' } }
+    for (const call of [() => h.put(FILE, opts), () => h.link('write', opts)]) {
+      asked.length = 0
+      await call()
+      ok('record' === current.kind || (asked[0].url + asked[0].body).includes('high'),
+        asked[0]?.url + ' ' + asked[0]?.body)
+    }
+    ok(gets.every((req) => !req.url.includes('high') && FILE.equals(req.body)))
+    asked.length = 0
+    strictEqual((await refused(h.put(FILE, { args: 'quality' }))).code, 'request_args_invalid')
+    strictEqual(asked.length, 0)
+  }, { kinds: ['action', 'record'] })
+
+  put('a call is one run of the pipeline, done after the file', async () => {
+    const seen: string[] = []
+    const { h } = await holding(client(base, {}, { extend: [probing((step) => seen.push(step + ':' + gets.length))] }))
+    seen.length = 0
+    await h.put(FILE)
+    deepStrictEqual(seen, ['PrePoint:0', 'PreSpec:0', 'PreRequest:0', 'PreResponse:0', 'PreResult:1', 'PreDone:1'])
+  })
+
+  put('a link at one of the API\'s origins is asked as the API is', async () => {
+    const [fact] = current.point.links
+    const sdk = () => client(base, {}, { headers: { 'x-canary': CANARY } })
+    const headers = { 'Idempotency-Key': 'mine', 'x-call': 'c1' }
+    const carried = (req: Arrived) => [req.headers['x-canary'], req.headers['x-call'],
+      req.headers['idempotency-key'], req.headers['content-length'], FILE.equals(req.body)]
+    fact.origins = [far]
+    await (await holding(sdk())).h.put(FILE, undefined, { headers })
+    deepStrictEqual(carried(gets[0]), [CANARY, 'c1', undefined, String(SIZE), true])
+    if (has('fs')) {
+      await (await holding(sdk())).h.put(sdk().binary.path(onDisk()), undefined, { headers })
+      deepStrictEqual(carried(gets[1]), [CANARY, 'c1', undefined, String(SIZE), true])
+    }
+    fact.origins = undefined
+    gets.length = 0
+    plan = { link: (n) => ({ url: '/files/take?sig=' + signature(n) }) }
+    await (await holding(sdk())).h.put(FILE, undefined, { headers })
+    deepStrictEqual([carried(own[0]), own[0].method, gets.length],
+      [[CANARY, 'c1', undefined, String(SIZE), true], 'PUT', 0])
+  })
+
+  put('a wrapper that adds a header to every request makes each file\'s request fail', async () => {
+    const { h } = await holding(client(base, {}, { extend: [adding()] }, { adding: { active: true } }))
+    strictEqual((await refused(h.put(FILE))).code, 'binary_link_refused')
+    strictEqual(gets.length, 0)
+  })
+
+  put('allow.method holds the request at the link', async () => {
+    const method = String(current.point.method)
+    const { h } = await holding(client(base, {}, { allow: { method: [method] } }))
+    const err = await refused(h.put(FILE))
+    strictEqual(err.code, 'spec_method_allow', err.message)
+    ok(err.message.includes('"PUT"'), err.message)
+    strictEqual(gets.length, 0)
+  })
+
+  // A file as its text, and as bytes come out in JSON.
+  const CONTENT = 'content-Vb5Nq2Xc8Zt'
+  const content = [CONTENT, '"0":99,"1":111', '[99,111']
+
+  put('no failure shows the link, what it states as a header or a field, or the file', async () => {
+    const ref = 'part-Kd83nQz1'
+    const policy = 'cG9saWN5LVg3a1Fh'
+    plan = { link: () => ({ headers: { 'x-ref': ref }, fields: { policy } }), far: (req) => ({ status: 500,
+      headers: { 'content-type': 'text/plain' },
+      body: 'no such object: ' + req.url + ' ' + req.headers['x-ref'] + (FORMS ? formParts(req)[0].body : '') }) }
+    const { h } = await holding(client(base, {}, {}, unretried()))
+    const ctrl: any = { explain: {} }
+    const err = await refused(h.put(CONTENT, undefined, ctrl))
+    ok(err.message.includes('no such object'), err.message)
+    for (const text of [quoted(err), JSON.stringify(ctrl.explain)]) {
+      for (const secret of [signature(1), '/files/take?sig', ref, policy, ...content]) {
+        ok(!text.includes(secret), text)
+      }
+    }
+  })
+
+  put('a call given up on sends no more of the file', async () => {
+    const stop = new AbortController()
+    plan = { far: () => { stop.abort(new Error('changed my mind')); return { wait: 200 } } }
+    const err = await refused((await holding(client(base))).h.put(FILE, undefined, { signal: stop.signal }))
+    deepStrictEqual([err.code, gets.length], ['request_aborted', 1])
+  })
+
+
+  // The operation that a write is filed under, and the key it has there.
+  const writing = () => ['create', 'update', 'patch'].includes(current.op) ? current.op : 'update'
+  const keyOf = (op: string, action: any) => current.entity + '.' + op + (action ? ':' + action : '')
+
+  put('nothing that the client or its features add to a request reaches a file\'s', async () => {
+    const feature = turnedOn({}, ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'hmac', 'idempotency',
+      'metrics', 'ratelimit', 'retry', 'secrets', 'telemetry', 'timeout'])
+    const sdk = client(base, {}, held(), feature)
+    const { h } = await holding(sdk)
+    await h.put(FILE)
+    if (has('fs')) await h.put(sdk.binary.path(onDisk()))
+    gets.forEach((req) => deepStrictEqual([strange(req, SENT), carries(req), FILE.equals(req.body)], [[], [], true]))
+    ok(!kept(sdk).includes(signature(1)), kept(sdk))
+    // An origin the model declares is the API's: the same call is sent what the API is.
+    cleared()
+    current.point.links[0].origins = [far]
+    await (await holding(client(base, {}, held(), feature))).h.put(FILE)
+    ok(FILE.equals(gets[0].body))
+    ok(carries(gets[0]).includes(CANARY))
+    const name = CONFIG.schemes?.[0]?.hmac?.header
+    if ('record' !== current.kind) {
+      deepStrictEqual(carries(gets[0]), carries(asked[0]))
+      strictEqual(null == gets[0].headers[name], null == asked[0].headers[name])
+    }
+  })
+
+  if (featured('secrets') && AUTH && undefined !== keyed({})) {
+    put('a refusal at another origin buys no token', async () => {
+      plan = { far: () => ({ status: 403 }) }
+      const { h } = await holding(client(base, {}, keyed(held({ refresh: 'cred-w8Vz4Cs6' })), turnedOn({ secrets: {
+        exchange: { active: true, url: base + '/token', statuses: [401, 403] },
+      } })))
+      strictEqual((await refused(h.put(FILE))).code, 'binary_link_expired')
+      deepStrictEqual([asked.filter((req) => '/token' === req.url).length, gets.length],
+        [0, 'record' === current.kind ? 1 : 2])
+      gets.forEach((req) => deepStrictEqual([strange(req, SENT), carries(req)], [[], []]))
+    })
+  }
+
+  if (featured('retry')) {
+    put('a file\'s request is tried again where that stores it once', async () => {
+      const [fact] = current.point.links
+      const feature = turnedOn({ retry: { delay: { min: 1, max: 2 } } })
+      plan = { far: (_req, n) => 1 === n ? { status: 503 } : undefined }
+      const sdk = client(base, {}, {}, feature)
+      for (const source of [FILE, ...(has('fs') ? [sdk.binary.path(onDisk())] : [])]) {
+        cleared()
+        const seen: any[] = []
+        await (await holding(sdk)).h.put(source, undefined, { progress: (p: any) => seen.push(p) })
+        deepStrictEqual([asked.length, gets.length, FILE.equals(gets[1].body)], [asks(), 2, true])
+        strictEqual(seen[seen.length - 1].count, SIZE)
+      }
+      // A form or a part of a file may be stored twice, and a stream is read once.
+      const once = has('stream') ? [['PUT', () => sdk.binary.stream(flowing(), { size: SIZE })]] : []
+      for (const [method, source] of [['POST', () => FILE], ['PATCH', () => FILE], ...once] as [string, any][]) {
+        cleared()
+        Object.assign(fact, { send: { method } })
+        const err = await refused((await holding(client(base, {}, {}, feature))).h.put(source()))
+        strictEqual(gets.length, 1, method + ': ' + err.message)
+      }
+    })
+  }
+
+  if (featured('timeout')) {
+    put('the deadline does not hold the file', async () => {
+      plan = { far: () => ({ wait: 400 }) }
+      await (await holding(client(base, {}, {}, turnedOn({ timeout: { ms: 150 } })))).h.put(FILE)
+      ok(FILE.equals(gets[0].body))
+    })
+  }
+
+  if (featured('metrics') && featured('audit')) {
+    put('a call is counted once, as the slot\'s own operation, by a link', async () => {
+      const filed = keyOf(writing(), current.slot)
+      const sdk = client(base, {}, {}, turnedOn({ metrics: {}, audit: {} }))
+      const { h } = await holding(sdk)
+      const before = { ops: Object.keys(sdk._metrics.ops), records: sdk._audit.records.length }
+      await h.put(FILE)
+      deepStrictEqual(Object.keys(sdk._metrics.ops).filter((key) => !before.ops.includes(key)), [filed])
+      const { count, ok: right, bytes, via } = sdk._metrics.ops[filed]
+      deepStrictEqual({ count, right, bytes, via },
+        { count: 1, right: 1, bytes: { read: 0, written: SIZE }, via: { link: 1 } })
+      strictEqual(sdk._audit.records.length, before.records + 1)
+      const { entity, op, action, slot, via: by, bytes: moved, outcome, status } = sdk._audit.records.at(-1)
+      deepStrictEqual({ entity, op, action, slot, by, moved, outcome, status }, { entity: current.entity,
+        op: writing(), action: current.slot || undefined, slot: current.slot, by: 'link', moved: SIZE,
+        outcome: 'ok', status: 200 })
+    })
+  }
+
+  if (featured('cost')) {
+    put('a call is priced by what it asks of the API, and the file is not', async () => {
+      const sdk = client(base, {}, {}, turnedOn({ cost: { unit: 1 } }))
+      const { h } = await holding(sdk)
+      const before = sdk._cost.total.amount
+      await h.put(FILE)
+      strictEqual(sdk._cost.total.amount - before, asks())
+    })
+  }
+
+  if (featured('rbac')) {
+    put('the rules of the slot\'s own operation hold the call, and those of the link\'s', async () => {
+      const [slotted, linked] = [keyOf(writing(), current.slot), keyOf(current.op, current.point.select?.$action)]
+      const rules = { [slotted]: 'file.write', [linked]: 'link.write' }
+      for (const [permissions, missing] of [
+        [['file.write', 'link.write'], undefined], [['link.write'], 'file.write'], [['file.write'], 'link.write'],
+      ] as [string[], string | undefined][]) {
+        // What a record comes from is the operation itself, which its own rule holds.
+        if ('record' === current.kind && 'link.write' === missing) continue
+        const { h } = await holding(client(base, {}, {}, turnedOn({ rbac: { rules, permissions, deny: false } })))
+        cleared()
+        if (null == missing) {
+          await h.put(FILE)
+          strictEqual(gets.length, 1)
+          continue
+        }
+        const err = await refused(h.put(FILE))
+        strictEqual(err.code, 'rbac_denied')
+        ok(err.message.includes('"' + missing + '"'), err.message)
+        strictEqual(asked.length + gets.length, 0)
+      }
+    })
+  }
+
+  if (featured('validate')) {
+    put('a call that passes args is checked as its operation is', async () => {
+      const { h } = await holding(client(base, {}, {}, turnedOn({ validate: { response: true } })))
+      // What any endpoint of the operation requires is asked of each call.
+      const names = CONFIG.entity[current.entity].op[current.op].points
+        .flatMap((point: any) => Object.keys(needs(point).match))
+      const args = Object.fromEntries(names.map((name: string) => [name, 'p1']))
+      await h.put(FILE, { args })
+      strictEqual(asked.length, asks())
+      ok(FILE.equals(gets[0].body))
+      const text = (CONFIG.entity[current.entity].fields || []).find((field: any) =>
+        '`$STRING`' === field.type && !names.includes(field.name))?.name
+      if ('action' === current.kind && 'GET' !== current.point.method && null != text) {
+        strictEqual((await refused(h.put(FILE, { args: { ...args, [text]: 7 } }))).code, 'validate_failed')
+        deepStrictEqual([asked.length, gets.length], [1, 1])
+      }
+    })
+  }
+
+  if (featured('proxy')) {
+    put('a proxy is sent its own header with a file, and nothing else', async () => {
+      const seen: Arrived[] = []
+      const hop = await listen('127.0.0.1', (req) => {
+        seen.push(req)
+        return req.url.startsWith(far) ? moved(req) : handed(current.point, link(++links))
+      })
+      try {
+        const at = 'http://puser:pw-e2Hc7Dv5@127.0.0.1:' + (hop.address() as AddressInfo).port
+        const through = async (url: string, { proxy, ...def }: any) => {
+          if (null == proxy) return fetch(url, def)
+          const { origin, username, password } = new URL(proxy)
+          return proxied(origin, url, { ...def, headers: { ...def.headers, 'proxy-authorization':
+            'Basic ' + Buffer.from(username + ':' + password).toString('base64') } })
+        }
+        const { h } = await holding(client(base, {}, held({ system: { fetch: through } }),
+          turnedOn({ proxy: { url: at } })))
+        seen.length = 0
+        await h.put(FILE)
+        const leg = last(seen)
+        ok(leg.url.startsWith(far) && FILE.equals(leg.body))
+        ok(null != leg.headers['proxy-authorization'])
+        deepStrictEqual([strange(leg, [...SENT, 'proxy-authorization']), carries(leg), gets.length], [[], [], 0])
+      }
+      finally {
+        hop.closeAllConnections?.()
+        await new Promise((resolve) => hop.close(resolve))
+      }
+    })
+  }
+
+  put('nothing that a call records or logs shows the link', async () => {
+    const lines: any[] = []
+    const line = (rec: any) => { lines.push(rec) }
+    const logger = Object.fromEntries(['trace', 'debug', 'info', 'warn', 'error', 'fatal']
+      .map((name) => [name, line]))
+    const sdk = client(base, {}, held(), turnedOn({ log: { logger }, debug: {}, telemetry: {}, audit: {} }))
+    const policy = 'cG9saWN5LVg3a1Fh'
+    plan = { link: () => ({ fields: { policy } }) }
+    const { h } = await holding(sdk)
+    await h.put(CONTENT)
+    plan = { ...plan, far: () => ({ status: 410 }) }
+    await refused(h.put(CONTENT))
+    const text = JSON.stringify(lines) + kept(sdk)
+    ok(!featured('log') || 0 < lines.length)
+    // What a record states beside its URL is its data.
+    ok('action' !== current.kind || !text.includes(policy), text)
+    ok(!content.some((part) => text.includes(part)), text)
+    for (let n = 1; n <= links; n++) {
+      ok(!text.includes(signature(n)), text)
+    }
+  })
+
+
+  // The operation that ends a write: each case states one that the model does,
+  // with an argument from the link's answer.
+  const ENDS: Case[] = []
+  const end = (name: string, run: () => Promise<void>, over: Partial<Case> = {}) =>
+    ENDS.push({ name, run, kinds: ALL, ...over })
+  // A completion is the request that carries what the link stated for it.
+  const ending = (req: Arrived) => (req.url + req.body).includes('part-')
+  const ended = (record: any, over: Said = {}): Plan => ({
+    link: (n) => ({ part: 'part-' + n }),
+    api: (req) => !ending(req) ? undefined : { headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(record), ...over },
+  })
+  const endings = () => asked.filter(ending)
+
+  end('the operation that ends a write is called once the file is there', async () => {
+    const at: number[] = []
+    const plain = ended({ id: 'p1', title: 'finished' })
+    plan = { ...plain, api: (req, n) => { if (ending(req)) at.push(gets.length); return plain.api!(req, n) } }
+    const { ent, h } = await holding(client(base))
+    strictEqual(await h.put(FILE), ent)
+    deepStrictEqual([endings().length, at, asked.length], [1, [1], asks() + 1])
+    const { op, action, fields } = current.complete
+    const point = CONFIG.entity[current.entity].op[op].points
+      .find((one: any) => (action ?? null) === (one.select?.$action ?? null))
+    const path = '/' + point.parts.map((part: string) => /^\{/.test(part) ? 'p1' : part).join('/')
+    deepStrictEqual([endings()[0].method, endings()[0].url.split('?')[0]], [point.method, path])
+    for (const name of Object.keys(fields)) {
+      ok((endings()[0].url + endings()[0].body).includes(name), name)
+    }
+    ok(!String(endings()[0].body).includes('$action'))
+    // Its answer is the entity's own record.
+    strictEqual(ent.data().title, 'finished')
+    strictEqual(h.info().size, SIZE)
+  })
+
+  end('an answer that is not the entity\'s own record leaves it as it is', async () => {
+    for (const [record, over] of [[{ id: 'p2', title: 'other' }], [{ title: 'none' }], [{ id: null, title: 'null' }],
+      [{}, { status: 204, body: '' }]] as [any, Said?][]) {
+      plan = ended(record, over)
+      const { ent, h } = await holding(client(base))
+      if ('load' === current.kind) await ent.load(ent.match())
+      const held = JSON.stringify([ent.data(), ent.match()])
+      await h.put(FILE)
+      strictEqual(JSON.stringify([ent.data(), ent.match()]), held)
+    }
+    strictEqual(endings().length, 4)
+  })
+
+  end('it takes what the last link stated', async () => {
+    plan = { ...ended({ id: 'p1' }), far: (_req, n) => 1 === n ? { status: 403 } : undefined }
+    await (await holding(client(base))).h.put(FILE)
+    deepStrictEqual([sigs(), endings().length, String(endings()[0].body + endings()[0].url).includes('part-2')],
+      ['1,2', 1, true])
+  }, { kinds: ASKING })
+
+  end('nothing ends a write that did not happen', async () => {
+    plan = { ...ended({ id: 'p1' }), far: () => ({ status: 410 }) }
+    const { ent, h } = await holding(client(base))
+    await refused(h.put(FILE))
+    strictEqual(await h.put(FILE, undefined, { throw: false }), ent)
+    plan = ended({ id: 'p1' })
+    await h.link('write')
+    strictEqual(endings().length, 0)
+  })
+
+  end('an end that fails, fails the call with its own error', async () => {
+    plan = ended({ reason: 'no such part' }, { status: 409 })
+    const { ent, h } = await holding(client(base, {}, {}, unretried()))
+    const held = 'load' === current.kind ? undefined : JSON.stringify(ent.data())
+    const err = await refused(h.put(FILE))
+    deepStrictEqual([err.code, err.status, gets.length], ['request_status', 409, 1])
+    ok(err.message.includes(': ' + current.complete.op + ': '), err.message)
+    ok(null == held || held === JSON.stringify(ent.data()))
+  })
+
+  end('it is a call of its own, with a key of its own', async () => {
+    plan = ended({ id: 'p1' })
+    const steps: string[] = []
+    const { h } = await holding(client(base, {}, { extend: [probing((step) => steps.push(step + ':' + gets.length))] },
+      turnedOn({ idempotency: {} })))
+    steps.length = 0
+    const seen: any[] = []
+    await h.put(FILE, undefined, { headers: { 'Idempotency-Key': 'mine', 'x-call': 'c1' },
+      progress: (p: any) => seen.push(p) })
+    strictEqual(steps.filter((step) => step.startsWith('PreDone')).join(), 'PreDone:1,PreDone:1')
+    ok(steps.indexOf('PrePoint:1') > steps.indexOf('PreDone:1'))
+    const [req] = endings()
+    ok('mine' !== req.headers['idempotency-key'])
+    strictEqual(req.headers['x-call'], 'c1')
+    strictEqual(gets[0].headers['idempotency-key'], undefined)
+    if (featured('idempotency')) ok(null != req.headers['idempotency-key'])
+    if ('record' !== current.kind) strictEqual(asked[0].headers['idempotency-key'], 'mine')
+    strictEqual(seen[seen.length - 1].count, SIZE)
+  })
+
+  if (featured('metrics') && featured('rbac')) {
+    end('a record and a rule are its operation\'s own', async () => {
+      const { op, action } = current.complete
+      const key = keyOf(op, action)
+      plan = ended({ id: 'p1' })
+      const permissions = ['file.end']
+      const opts = (allowed: string[]) => turnedOn({ metrics: {},
+        rbac: { rules: { [key]: 'file.end' }, permissions: allowed, deny: false } })
+      const sdk = client(base, {}, {}, opts(permissions))
+      await (await holding(sdk)).h.put(FILE)
+      deepStrictEqual([sdk._metrics.ops[key].count, sdk._metrics.ops[key].via], [1, undefined])
+      cleared()
+      const err = await refused((await holding(client(base, {}, {}, opts([])))).h.put(FILE))
+      deepStrictEqual([err.code, gets.length, endings().length], ['rbac_denied', 1, 0])
+    })
+  }
+
+
+  // Test mode: the mock keeps what is put at a link.
+  const stored = (sdk: any) => sdk._features.find((one: any) => 'test' === one.name)
+    .slots()[current.entity]?.p1?.[current.slot]
+
+  put('in test mode a link to write by is signed for that, and ends as a real one does', async () => {
+    const sdk = offline()
+    const { h } = await holding(sdk, current, seeded)
+    const { url, expires } = await h.link('write')
+    ok(/^https:\/\/[^/]+\.invalid\//.test(url) && Date.now() < Date.parse(expires), url + ' ' + expires)
+    const by = sdk.binary.link(url)
+    strictEqual(await by.put('another take'), by)
+    deepStrictEqual([stored(sdk).size, stored(sdk).etag], [12, by.info().etag])
+    const stale = async (moving: Promise<any>) => {
+      const err = await refused(moving)
+      deepStrictEqual([err.code, err.status], ['binary_link_expired', 403])
+    }
+    await stale(by.bytes())
+    await stale(sdk.binary.link(url.replace('/p1/', '/p2/')).put('x'))
+    mock.timers.enable({ apis: ['Date'], now: Date.now() + 86400000 })
+    try {
+      await stale(by.put('x'))
+      if ('record' === current.kind) await stale(h.put('x'))
+      else await h.put('a third take')
+    }
+    finally {
+      mock.timers.reset()
+    }
+    strictEqual(asked.length + gets.length, 0)
+  })
+
+  put('in test mode a file in a form is kept without the form', async () => {
+    const sdk = offline()
+    const { h } = await holding(sdk, current, seeded)
+    const { method, fields } = await h.link('write')
+    deepStrictEqual([method, Object.keys(fields)], ['POST', ['key']])
+    await h.put(new Blob(['another take'], { type: 'audio/x-take' }))
+    deepStrictEqual([stored(sdk).size, stored(sdk).type], [12, 'audio/x-take'])
+    // One that holds no file of that name stores none.
+    strictEqual((await refused(sdk.binary.link((await h.link('write')).url,
+      { headers: { 'content-type': 'multipart/form-data; boundary=x' } }).put('--x--'))).status, 400)
+  }, { form: true })
+
+
+  // The slots that a link writes, with the facts that the model states of it.
+  for (const slot of SLOTS.filter((one) => 'write' === one.way)) {
+    const direct = directOps(slot.entity, slot.slot, 'write')
+    const action = slot.point.select?.$action ?? ''
+    // The slot's handle, where its own operation takes no more than so many bytes.
+    const within = ({ ent, h }: any, max: number) => 0 === direct.length ? h :
+      new h.constructor(ent, { [slot.slot]: { action: slot.slot, write: direct[0], max,
+        link: { write: { op: slot.op, action } } } }, slot.slot)
+
+    test(label(slot) + ': put() goes by the link that the model states', async () => {
+      await driven(slot, undefined, async () => {
+        plan = { link: () => ({ until: inFuture(3600000), method: 'PUT', headers: { 'x-ref': 'r1' },
+          fields: { key: 'take/1' } }) }
+        const [{ headers = {}, send, fields, method, complete }] = slot.point.links
+        await within(await holding(client(base, {}, { headers: { 'x-canary': CANARY } })), 0).put(FILE)
+        const form = null != fields || null != send?.file
+        const [req] = gets
+        strictEqual(req.method, null != method ? 'PUT' : send?.method ?? (form ? 'POST' : 'PUT'))
+        ok(FILE.equals(form ? formParts(req).at(-1)!.body : req.body))
+        const named = 'string' === typeof headers ? ['x-ref'] : Object.keys(headers)
+        deepStrictEqual(strange(req, [...SENT, ...named, ...Object.keys(send?.headers ?? {})]), [])
+        deepStrictEqual([asked.length, gets.length], [asks() + (null == complete ? 0 : 1), 1])
+      })
+    })
+
+    test(label(slot) + ': in test mode a file put by the link is the one that is read', () => counted(async () => {
+      const read = SLOTS.find((one) => slot.entity === one.entity && slot.slot === one.slot && 'read' === one.way)
+      current = read ?? slot
+      const type = media()
+      current = slot
+      const sdk = offline()
+      const both = await holding(sdk, slot, seeded)
+      strictEqual(await within(both, 0).put(sdk.binary.bytes('another take', { type })), both.ent)
+      deepStrictEqual([stored(sdk).size, stored(sdk).type], [12, type])
+      if (null != read || directly(slot.entity, slot.slot, 'read')) {
+        strictEqual(Buffer.from(await both.h.bytes()).toString(), 'another take')
+      }
+    }))
+
+    if (0 === direct.length) continue
+    test(label(slot) + ': what its own operation takes goes to it, and a larger file by the link', async () => {
+      await driven(slot, undefined, async () => {
+        const sdk = client(base)
+        const goes = async (max: number, source: any) => {
+          cleared()
+          await within(handle(sdk, slot), max).put(source)
+          return 0 === gets.length ? 'direct' : 'link'
+        }
+        deepStrictEqual([await goes(SIZE, FILE), asked.length, FILE.equals(asked[0].body)], ['direct', 1, true])
+        strictEqual(await goes(SIZE - 1, FILE), 'link')
+        deepStrictEqual([await goes(6, '€€'), await goes(5, '€€')], ['direct', 'link'])
+        if (has('fs')) strictEqual(await goes(SIZE - 1, sdk.binary.path(onDisk())), 'link')
+        if (has('stream')) strictEqual(await goes(1, sdk.binary.stream(flowing())), 'direct')
+        // A handle with its own operation alone, or a plugin that is off, has no other way.
+        strictEqual((await refused(handle(client(base, { active: false }), slot).h.link('write'))).code,
+          'binary_feature_inactive')
+      })
+    })
+  }
+
+  drive(WRITES, KEEPS)
+  drive(WRITES.filter(({ complete }) => null != complete), ENDS, true)
 
 
   for (const { entity, slot, op, ...one } of SLOTS) {
     const named = SLOTS.filter((other) => entity === other.entity && slot === other.slot)
     if (op !== named[0].op) continue
     for (const way of ['read', 'write']) {
-      if (WAYS.includes(way) && named.some((other) => way === other.way)) continue
+      if (named.some((other) => way === other.way)) continue
       test(entity + ('' === slot ? '' : '.' + slot) + ': no link is to ' + way + ' it, which is refused before a request',
         () => counted(async () => {
           const { h } = handle(client(base), { entity, slot, op, ...one })
@@ -1170,6 +2049,29 @@ describe('binary: indirect', {
           }
           strictEqual(asked.length + gets.length, 0)
         }))
+    }
+  }
+
+
+  // The model's own facts are each slot's to prove, and a case is the first
+  // slot's of a kind whose operation reads, or writes. With `ends`, a write is
+  // ended by the operation that the model names.
+  function drive(slots: LinkSlot[], cases: Case[], ends = false): void {
+    const driving = new Set<string>()
+    for (const slot of slots) {
+      const kind = slot.kind + ' ' + ('GET' === slot.point.method)
+      if (driving.has(kind)) continue
+      driving.add(kind)
+      const written = 'write' === slot.way && FORMS ? { fields: 'link.fields' } : {}
+      const complete = !ends ? undefined : { ...slot.complete, fields: Object.fromEntries(
+        Object.keys(slot.complete.fields || {}).map((name) => [name, 'link.part'])) }
+      for (const kase of cases) {
+        if (!kase.kinds.includes(slot.kind) || (kase.form && !FORMS)) continue
+        test(label(slot) + ('write' === slot.way ? ' write' : '') + ': ' + kase.name, async () => {
+          await driven(slot, { ...STATED, ...written, ...(ends ? { complete } : {}), slot: slot.slot,
+            dir: slot.way, media: 'audio/wav' }, kase.run)
+        })
+      }
     }
   }
 
@@ -1299,6 +2201,57 @@ describe('binary: link', { skip: lacking('link', OFF) }, () => {
       strictEqual(own.length, 2)
     })
   }
+
+  linked('put() sends a file as the link says, and answers the link', async (url) => {
+    const sdk = client(base, {}, held())
+    const typed = new Blob([new Uint8Array(FILE)], { type: 'audio/x-take' })
+    const by = sdk.binary.link(url, { method: 'post', type: 'audio/wav', headers: { 'X-Ref': 'r1' } })
+    strictEqual(await by.put(FILE), by)
+    deepStrictEqual(by.info(), { status: 200, size: SIZE, etag: ETAG })
+    await sdk.binary.link(url).put(typed)
+    await sdk.binary.link(url).put(FILE)
+    deepStrictEqual(gets.map((req) => [req.method, req.headers['content-type'], FILE.equals(req.body)]),
+      [['POST', 'audio/wav', true], ['PUT', 'audio/x-take', true], ['PUT', 'application/octet-stream', true]])
+    strictEqual(asked.length, 0)
+    gets.forEach((req) => deepStrictEqual([strange(req, ['x-ref', 'content-length', 'content-type']), carries(req)],
+      [[], []]))
+    // It is read with a GET, whatever its file is written with.
+    ok(FILE.equals(Buffer.from(await sdk.binary.link(url, { method: 'PUT' }).bytes())))
+  })
+
+  linked('a file it does not take is refused as a slot\'s is', async (url) => {
+    const code = async (opts: any, put: any = undefined, options: any = {}, sdkopts: any = {}) =>
+      (await refused(client(base, options, sdkopts).binary.link(url, opts).put(FILE, put))).code
+    strictEqual(await code({ method: 'GET' }), 'binary_link_refused')
+    strictEqual(await code({}, { digest: 'sha-256' }), 'binary_link_refused')
+    strictEqual(await code({}, { ifMatch: '"r1"' }), 'binary_link_refused')
+    strictEqual((await refused(client(base).binary.link(url).bytes({ ifNoneMatch: '"r1"' }))).code, 'binary_link_refused')
+    strictEqual(await code({}, undefined, { hosts: ['files.example.test'] }), 'binary_link_refused')
+    strictEqual(await code({}, undefined, { write: false }), 'binary_denied')
+    strictEqual(await code({}, undefined, {}, { allow: { method: ['GET'] } }), 'spec_method_allow')
+    ok((await refused(client(base, {}, { allow: { op: ['update'] } }).binary.link(url).put(FILE)))
+      .message.includes('direct: operation not allowed'))
+    strictEqual(gets.length, 0)
+    plan = { far: (req) => ({ status: 403, headers: { 'content-type': 'text/plain' }, body: 'gone: ' + req.url }) }
+    const err = await refused(client(base).binary.link(url).put(FILE))
+    deepStrictEqual([err.code, err.status, gets.length], ['binary_link_expired', 403, 1])
+    ok(!quoted(err).includes(signature(1)), quoted(err))
+  })
+
+  linked('at the API\'s origin a file goes to it as a request of the API\'s does', async () => {
+    await client(base, {}, held()).binary.link(base + '/files/take').put(FILE)
+    ok(carries(own[0]).includes(CANARY) && FILE.equals(own[0].body))
+  })
+
+  linked('in test mode what is put at a URL is read there, and is in no slot', async () => {
+    const sdk = (ProjectNameSDK as any).test({}, atPath({ feature: { binary: { active: true } } }))
+    const url = 'https://files.example.test/take?sig=' + signature(1)
+    strictEqual((await refused(sdk.binary.link(url).bytes())).status, 404)
+    await sdk.binary.link(url).put(FILE)
+    ok(FILE.equals(Buffer.from(await sdk.binary.link(url).bytes())))
+    deepStrictEqual(sdk._features.find((one: any) => 'test' === one.name).slots(), {})
+    strictEqual(gets.length, 0)
+  })
 
   if (has('fs') && has('resume')) {
     linked('a kept partial\'s token names it, and goes on by one signed anew', async (url) => {

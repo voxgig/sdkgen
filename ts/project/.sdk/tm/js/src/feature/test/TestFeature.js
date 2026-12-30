@@ -661,9 +661,10 @@ class TestFeature extends BaseFeature {
 
 
   // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+  // A file at a URL that a caller gave is in none.
   slots() {
     const out = {}
-    for (const [key, stored] of this._bytes) {
+    for (const [key, stored] of [...this._bytes].filter(([held]) => held.startsWith('['))) {
       const [entity, id, slot] = JSON.parse(key)
       out[entity] = out[entity] || {}
       out[entity][id] = out[entity][id] || {}
@@ -822,14 +823,15 @@ class TestFeature extends BaseFeature {
   }
 
 
-  // Puts a link into the record, or its headers, for each slot the point names.
-  // An action's is always new. Any other record keeps the one it states, and
-  // has none for a slot that holds nothing to read.
+  // Puts a link into the record, or its headers, for each slot the point names,
+  // and with one to write by what its form and its completion take. An action's
+  // is always new. Any other record keeps the one it states, and has none for
+  // a slot that holds nothing to read.
   async _linked(ctx, answer) {
     const { getpath, getprop, setpath } = ctx.utility.struct
     const headers = {}
     for (const record of [answer].flat()) {
-      for (const { url, slot, dir, expires, session } of ctx.point.links) {
+      for (const { url, slot, dir, expires, session, fields, complete } of ctx.point.links) {
         const key = this._slotKey(ctx.op.entity, getprop(record, 'id'), slot)
         if (null != session || (null == actionOf(ctx.point) &&
           (null != getpath(record, url) || ('read' === dir && !this._bytes.has(key))))) {
@@ -843,6 +845,14 @@ class TestFeature extends BaseFeature {
           const type = getpath(ctx.config, ['entity', ctx.op.entity, 'fields'])
             ?.find((field) => expires === field.name)?.type
           put(expires, endStated(expires, type, at))
+        }
+        if (null != fields) {
+          put(fields, { key: mintId() })
+        }
+        for (const path of Object.values(complete?.fields || {})) {
+          if (null == getpath(record, path)) {
+            put(path, mintId())
+          }
         }
       }
     }
@@ -860,24 +870,47 @@ class TestFeature extends BaseFeature {
 
 
   // What storage beside the API answers at a link: a minted one for the slot
-  // it was signed for, any other for the slot of the call it is a part of.
+  // it was signed for, one that an answer held for the slot of its call, and
+  // one that the caller gave for what was put there.
   async _linkAnswer(ctx, url, fetchdef) {
     const fact = transferOf(ctx, fetchdef)?.link
-    let key = this._slotKey(ctx.op?.entity, (ctx.result?.resdata ?? ctx.entity?._data)?.id, fact?.slot)
+    const writes = 'GET' !== (fetchdef?.method ?? 'GET')
+    let key = null == ctx.entity ? url :
+      this._slotKey(ctx.op.entity, (ctx.result?.resdata ?? ctx.entity._data)?.id, fact?.slot)
     if (url.startsWith(LINK_ORIGIN)) {
       const at = new URL(url)
       const ends = Number(at.searchParams.get('expires'))
       key = JSON.stringify(at.pathname.slice(1).split('/').map(decodeURIComponent))
-      if (url !== await this._minted(key, 'read', ends)) {
+      if (url !== await this._minted(key, writes ? 'write' : 'read', ends)) {
         return textAnswer(403, 'Forbidden', 'The signature does not match.')
       }
       if (ends <= Date.now()) {
         return textAnswer(403, 'Forbidden', 'The link has expired.')
       }
     }
+    if (writes) {
+      return this._linkTakes(key, fact?.send?.file, fetchdef)
+    }
     const stored = this._bytes.get(key)
     return null == stored ? textAnswer(404, S_NOT_FOUND, 'The link names no file.') :
       this._readAnswer(ctx, await this._tagged(stored), fetchdef?.headers || {}, fact?.media)
+  }
+
+
+  // Keeps the file that a write at a link carries: its body, or that part of a form.
+  async _linkTakes(key, field, fetchdef) {
+    const sent = headerValue(fetchdef.headers, 'content-type').trim()
+    const body = await bodyBytes(fetchdef.body)
+    const file = !/^multipart\/form-data/i.test(sent) ? { data: body, type: sent } :
+      multipartParts(body, sent)?.find((part) => (field || 'file') === part.name)
+    if (null == file) {
+      return textAnswer(400, 'Bad Request', 'The form holds no file.')
+    }
+    const stored = await this._tagged({
+      data: file.data, type: file.type || 'application/octet-stream',
+    })
+    this._bytes.set(key, stored)
+    return bytesAnswer(200, 'OK', { etag: stored.etag })
   }
 
 

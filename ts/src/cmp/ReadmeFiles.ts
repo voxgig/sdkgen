@@ -5,7 +5,7 @@ import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
 import { codeCell } from '../helpers/doctext'
 import {
-  carriedItems, carriedUses, entitySession, entitySlots, handlePoints, slotMedia,
+  carriedItems, carriedUses, entitySession, entitySlots, handlePoints, linkFact, slotMedia,
 } from '../helpers/opShape'
 import type { BinarySlot, OpShapeItem, SlotWay } from '../helpers/opShape'
 import { fileCallItems, isIfMatch, sessionMatchItems, slotMatchItems } from '../helpers/opExample'
@@ -38,8 +38,9 @@ type FileLang = {
   handle: (slot: string) => string
   methods: Record<FileMethod, FileMethodDoc> & Partial<Record<PluginMethod, FileMethodDoc>>
   control?: string
-  // What gives a file at a URL that the caller holds.
+  // What gives a file at a URL that the caller holds, and the options it takes.
   far?: string
+  farOptions?: string
   read?: string
   write?: string
   // The save() option that keeps a broken download's partial, where a failed
@@ -62,7 +63,7 @@ const PLUGIN_METHODS: Record<string, (FileMethod | PluginMethod)[]> = {
 }
 
 // The ways in which a handle moves a slot's bytes by a link.
-const LINK_WAYS: SlotWay[] = ['read']
+const LINK_WAYS: SlotWay[] = ['read', 'write']
 
 // The plugin that speaks each session dialect, and how prose names it.
 const SESSION_DIALECT: Record<string, { plugin: string, name: string }> = {
@@ -99,10 +100,23 @@ function fileMethods(model: any, target: any): {
 }
 
 
+// Whether a slot's bytes move one way by a link: all of them, or, beside a
+// direct write with a bound, those above it.
+function byLink(slot: BinarySlot, way: SlotWay): boolean {
+  return null != slot.link?.[way] && (null == slot[way] || ('write' === way && null != slot.max))
+}
+
+
+function callCell(call: { op: string, action?: string }): string {
+  return codeCell(call.op) + (null == call.action || '' === call.action ? '' :
+    ' (action ' + codeCell(call.action) + ')')
+}
+
+
 function movesBy(slot: BinarySlot, way: SlotWay): string {
-  const link = slot.link?.[way]
-  return null != slot[way] ? '`' + slot[way] + '`' : null == link ? '' : codeCell(link.op) +
-    ('' === link.action ? '' : ' (action ' + codeCell(link.action) + ')') + ', by a link'
+  const link = byLink(slot, way) ? callCell(slot.link![way]!) + ', by a link' : ''
+  return null == slot[way] ? link :
+    '`' + slot[way] + '`' + ('' === link ? '' : '; above the size bound, ' + link)
 }
 
 
@@ -180,31 +194,54 @@ function askable(link: { op: string, action: string }): boolean {
 }
 
 
+function slotNames(slots: BinarySlot[]): string {
+  return codeListOf(slots.map((slot) => slotName(slot.name)))
+}
+
+
 function slotsAre(slots: BinarySlot[]): string {
-  return 1 === slots.length ? 'The slot ' + slotName(slots[0].name) + ' is' :
-    'The slots ' + codeListOf(slots.map((slot) => slotName(slot.name))) + ' are'
+  return (1 === slots.length ? 'The slot ' : 'The slots ') + slotNames(slots) +
+    (1 === slots.length ? ' is' : ' are')
 }
 
 
 // What a handle does where an operation answers with a link to the bytes.
-function linkNote(slots: BinarySlot[], far?: string): string {
-  const linked = slotsMoved(slots, 'read').filter((slot) => null == slot.read)
-  if (0 === linked.length) {
+function linkNote(entity: any, slots: BinarySlot[], lang: FileLang): string {
+  const read = slots.filter((slot) => byLink(slot, 'read'))
+  const written = slots.filter((slot) => byLink(slot, 'write'))
+  const ways = [...read.map((slot) => ({ slot, way: 'read' as SlotWay })),
+    ...written.map((slot) => ({ slot, way: 'write' as SlotWay }))]
+  if (0 === ways.length) {
     return ''
   }
-  const held = linked.filter((slot) => !askable(slot.link!.read!))
-  return `${slotsAre(linked)} read by a link: an operation answers with the URL of
+  const held = ways.filter(({ slot, way }) => !askable(slot.link![way]!))
+  const over = written.filter((slot) => null != slot.write)
+  const told = written.map((slot) => ({ slot, call: linkFact(entity, slot, 'write')?.complete }))
+    .filter(({ call }) => null != call?.op)
+
+  return `${0 === read.length ? '' : `${slotsAre(read)} read by a link: an operation answers with the URL of
 the file, often at another host, and the handle downloads the file from there
-in the same call. A host that is not one of the API's gets neither the
-client's headers nor its credential, and nothing it answers becomes a record.
-${held.length === linked.length ? '' : `The handle asks for another link where the one it has is about to expire or is
+in the same call.
+
+`}${0 === written.length ? '' : `${slotsAre(written)} written by a link${0 === over.length ? '' :
+    over.length === written.length ? ' where the file is above the size bound' :
+      ` (${slotNames(over)} where the file is above the size bound)`}: an operation
+answers with a URL that takes the file, and the handle uploads the file there in the
+same call, with the method, the headers and the form fields that the link states.
+${told.map(({ slot, call }) => `After it uploads ${slotName(slot.name)}, the handle calls ${callCell(call)} to
+tell the API that the file is there. A program that uploads the file itself makes both
+calls itself: the one that answers with the link, and this one.
+`).join('')}
+`}A host that is not one of the API's gets neither the client's headers nor its
+credential, and nothing it answers becomes a record.
+${held.length === ways.length ? '' : `The handle asks for another link where the one it has is about to expire or is
 refused. The entity's match gives the operation its path, query and header
 arguments; what else the operation takes goes in the call's \`args\` option, a
 plain object.
-`}${0 === held.length ? '' : `The link of ${codeListOf(held.map((slot) => slotName(slot.name)))} is only in the record that its operation answered with,
+`}${0 === held.length ? '' : `The link of ${codeListOf([...new Set(held.map(({ slot }) => slotName(slot.name)))])} is only in the record that its operation answered with,
 so the handle asks for no other.
-`}${null == far ? '' : `For a file at a URL that you hold, ${far} has these methods
-too, except \`link()\`.
+`}${null == lang.far ? '' : `For a file at a URL that you hold, ${lang.far} has these methods
+too, except \`link()\`.${null == lang.farOptions ? '' : ' ' + lang.farOptions}
 `}
 `
 }
@@ -285,7 +322,7 @@ hook and every active feature applies to it. ${HANDLE_ARGS}
 `)
   }
 
-  const note = linkNote(slots, lang.far)
+  const note = linkNote(entity, slots, lang)
   Content(`
 ${note}#### Handle methods
 
@@ -298,7 +335,8 @@ ${note}#### Handle methods
     methodRow(lang.methods[key] as FileMethodDoc)
   }
 
-  const core = coreSentence(lang, feature, shown.includes('token'), '' !== note,
+  const linked = slots.some((slot) => LINK_WAYS.some((way) => null == slot[way] && byLink(slot, way)))
+  const core = coreSentence(lang, feature, shown.includes('token'), linked,
     optionPath(ctx$.model, 'limit.buffer'))
   Content(`
 ${core}${feature && 0 < plugins.length ? ' This SDK carries the ' +
@@ -337,7 +375,7 @@ ${slotNote(entity, slots, 'write')}`)
 
 
 function methodRow(m: FileMethodDoc): void {
-  Content(`| \`${m.sig}\` | ${codeCell(m.returns)} | ${m.desc} |
+  Content(`| ${codeCell(m.sig)} | ${codeCell(m.returns)} | ${m.desc} |
 `)
 }
 
@@ -511,5 +549,6 @@ export {
   ReadmeRefSession,
   ReadmeEntityFiles,
   ReadmeFeatureFiles,
+  byLink,
   fileMethods,
 }

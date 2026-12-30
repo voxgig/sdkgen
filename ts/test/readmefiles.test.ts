@@ -390,6 +390,36 @@ describe('readme files', () => {
   })
 
 
+  test('a slot that a link writes says so, what ends the write, and from which size', async () => {
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'indirect'], INDIRECT_MODEL), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    deepStrictEqual((fileMethods(model, target) as any).links, ['read', 'write'])
+    const files = async (name: string) =>
+      render(model, () => ReadmeRefFiles({ target, entity: entity(model, name), lang: { ...LINKING, farOptions: 'FAR-OPTIONS' } }))
+
+    const clip = await files('clip')
+    const flat = clip.replace(/\s+/g, ' ')
+    for (const row of ['(action `audio_link`), by a link | `create` (action `audio_upload_link`), by a link |',
+      '| `cover` | `load`, by a link | `load`, by a link |', '(action `export_link`), by a link |  |',
+      '| `preview` | `create`, by a link | `create`, by a link |']) {
+      ok(clip.includes(row), row + '\n' + clip)
+    }
+    ok(flat.includes('The slots `audio`, `cover` and `preview` are written by a link: an operation answers with a ' +
+      'URL that takes the file'), clip)
+    strictEqual(flat.split('After it uploads').length, 2, clip)
+    ok(flat.includes('After it uploads `audio`, the handle calls `update` (action `audio_done`) to tell the API'), clip)
+    ok(flat.includes('The link of `preview` is only in'), clip)
+    ok(flat.includes('too, except `link()`. FAR-OPTIONS '), clip)
+
+    const reel = (await files('reel')).replace(/\s+/g, ' ')
+    ok(reel.includes('| `master` | `load` | `update`; above the size bound, `update` (action `master_upload_link`), ' +
+      'by a link | `application/octet-stream` | 2097152 |'), reel)
+    ok(reel.includes('The slot `master` is written by a link where the file is above the size bound: an operation'), reel)
+    ok(!/read by a link|After it uploads|moved by a link|only in the record/.test(reel), reel)
+    ok(reel.includes('| `link-sig` |'), reel)
+  })
+
+
   test('without the plugin, or in a target that has none, nothing is said of links', async () => {
     const files = async (model: any, target: any, name: string) =>
       await render(model, () => ReadmeRefFiles({ target, entity: entity(model, name), lang: LINKING })) +

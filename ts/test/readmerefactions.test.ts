@@ -122,6 +122,11 @@ describe('the actions section of each REFERENCE', () => {
       'to a file. To read the file, use the entity\'s slot `poster`: see Files below.'))
     const word = targets.filter((target) => /link to a file/.test(files[target + '/REFERENCE.md']))
     deepStrictEqual([says, word], [['js', 'ts'], ['js', 'ts']])
+    for (const [action, slot] of [['audio_upload_link', 'audio'], ['master_upload_link', 'master']]) {
+      const writes = targets.filter((target) => files[target + '/REFERENCE.md'].includes('`' + action + '` answers with ' +
+        'a link to a file. To write the file, use the entity\'s slot `' + slot + '`: see Files below.'))
+      deepStrictEqual(writes, ['js', 'ts'], action)
+    }
   })
 
 

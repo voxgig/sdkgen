@@ -196,9 +196,19 @@ function slotPoints(entity: any, slot: BinarySlot, way: SlotWay): any[] {
 function slotLinkPoints(entity: any, slot: BinarySlot, way: SlotWay): any[] {
   const link = slot.link?.[way]
   return null == link ? [] : linkingPoints(entity)
-    .filter((at) => link.op === at.op && link.action === at.action &&
-      slotLinks(at.pt).some((one) => slot.name === one.slot && way === one.dir))
+    .filter((at) => link.op === at.op && link.action === at.action && 0 < linksTo(at.pt, slot, way).length)
     .map((at) => at.pt)
+}
+
+
+function linksTo(pt: any, slot: BinarySlot, way: SlotWay): any[] {
+  return slotLinks(pt).filter((one) => slot.name === one.slot && way === one.dir)
+}
+
+
+// What the model says of the link that a slot's bytes move by, one way.
+function linkFact(entity: any, slot: BinarySlot, way: SlotWay): any {
+  return slotLinkPoints(entity, slot, way).flatMap((pt) => linksTo(pt, slot, way))[0]
 }
 
 
@@ -224,8 +234,7 @@ function slotMedia(entity: any, slot: BinarySlot): { read?: string, write?: stri
   for (const [way, side] of [['read', 'rs'], ['write', 'rb']] as const) {
     const { points } = slotCall(entity, slot, way)
     const media = null != slot[way] ? points.map((pt: any) => pt[side].media) :
-      points.flatMap(slotLinks).filter((one) => slot.name === one.slot && way === one.dir)
-        .map((one) => one.media)
+      points.flatMap((pt) => linksTo(pt, slot, way)).map((one) => one.media)
     const stated = media.find((one: any) => 'string' === typeof one)
     if (null != stated) {
       out[way] = stated
@@ -252,7 +261,7 @@ function activePoints(entity: any): any[] {
 
 
 // The body codecs a model's active points need: a request of each kind
-// besides JSON, and a raw response.
+// besides JSON, the form that a link takes its file in, and a raw response.
 function modelCodecs(model: any, opts: SlotOptions = {}):
   { form: boolean, multipart: boolean, raw: boolean, slots: boolean } {
   const out = { form: false, multipart: false, raw: false, slots: false }
@@ -265,6 +274,10 @@ function modelCodecs(model: any, opts: SlotOptions = {}):
       if ('multipart' === pt?.rb?.kind) out.multipart = true
       if ('raw' === pt?.rs?.kind) out.raw = true
     })
+    if ((opts.links ?? []).includes('write') && linkingPoints(entity).flatMap(({ pt }) => slotLinks(pt))
+      .some((link) => 'write' === link.dir && (null != link.fields || null != link.send?.file))) {
+      out.multipart = true
+    }
   })
   return out
 }
@@ -1631,6 +1644,7 @@ export {
   opActions,
   entityActions,
   entitySlots,
+  linkFact,
   slotCall,
   slotLinks,
   slotPoints,

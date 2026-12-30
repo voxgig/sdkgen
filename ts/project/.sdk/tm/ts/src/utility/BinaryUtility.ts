@@ -146,6 +146,14 @@ function isSource(value: any): boolean {
 }
 
 
+// What a write was handed, as a source. Undefined for what is none, such as
+// a bare stream.
+function asSource(value: any): BinarySourceBase | undefined {
+  return value instanceof BinarySourceBase ? value :
+    isBlob(value) || isBytes(value) || 'string' === typeof value ? binary.bytes(value) : undefined
+}
+
+
 // A source read from memory: core sends its bytes or Blob as they are.
 function inMemory(value: any): boolean {
   return value instanceof BinarySource || isBlob(value)
@@ -158,6 +166,7 @@ type MoveOptions = Record<string, any>
 // A file at a URL the caller holds, moved as a slot handle moves an entity's.
 type BinaryFar = {
   bytes(opts?: MoveOptions, ctrl?: MoveOptions): Promise<Uint8Array>
+  put(source: any, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
   stream(opts?: MoveOptions, ctrl?: MoveOptions): Promise<any>
   open(opts?: MoveOptions, ctrl?: MoveOptions): Promise<any>
   pipe(sink: any, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
@@ -240,6 +249,7 @@ class BodyPlan {
     return this.parts.every((part) => !(part instanceof BinarySourceBase) || part.replayable)
   }
 
+  // Counts the bytes of its sources, not those of a form around them.
   open(ctx: Context): ReadableStream<Uint8Array> {
     const plan = this
     const parts = this.parts
@@ -281,7 +291,7 @@ class BodyPlan {
           plan.#open.add(reader)
         }
         else if (0 < part.byteLength) {
-          return count(part)
+          return part
         }
       }
     }
@@ -490,6 +500,7 @@ function bodyItems(body: Record<string, any> | undefined, data: any, lifted: Rec
 
 
 export {
+  asSource,
   cutUtf8,
   BinarySource,
   BinarySourceBase,

@@ -29,6 +29,7 @@ exports.ownPoint = ownPoint;
 exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
+exports.linkFact = linkFact;
 exports.slotCall = slotCall;
 exports.slotLinks = slotLinks;
 exports.slotPoints = slotPoints;
@@ -183,9 +184,15 @@ function slotPoints(entity, slot, way) {
 function slotLinkPoints(entity, slot, way) {
     const link = slot.link?.[way];
     return null == link ? [] : linkingPoints(entity)
-        .filter((at) => link.op === at.op && link.action === at.action &&
-        slotLinks(at.pt).some((one) => slot.name === one.slot && way === one.dir))
+        .filter((at) => link.op === at.op && link.action === at.action && 0 < linksTo(at.pt, slot, way).length)
         .map((at) => at.pt);
+}
+function linksTo(pt, slot, way) {
+    return slotLinks(pt).filter((one) => slot.name === one.slot && way === one.dir);
+}
+// What the model says of the link that a slot's bytes move by, one way.
+function linkFact(entity, slot, way) {
+    return slotLinkPoints(entity, slot, way).flatMap((pt) => linksTo(pt, slot, way))[0];
 }
 // The operation that moves a slot's bytes one way, else the one that hands out its link.
 function slotCall(entity, slot, way) {
@@ -204,8 +211,7 @@ function slotMedia(entity, slot) {
     for (const [way, side] of [['read', 'rs'], ['write', 'rb']]) {
         const { points } = slotCall(entity, slot, way);
         const media = null != slot[way] ? points.map((pt) => pt[side].media) :
-            points.flatMap(slotLinks).filter((one) => slot.name === one.slot && way === one.dir)
-                .map((one) => one.media);
+            points.flatMap((pt) => linksTo(pt, slot, way)).map((one) => one.media);
         const stated = media.find((one) => 'string' === typeof one);
         if (null != stated) {
             out[way] = stated;
@@ -224,7 +230,7 @@ function activePoints(entity) {
     return (0, jostraca_1.each)(entity?.op || {}).flatMap((op) => (0, jostraca_1.each)(op?.points || []).filter((pt) => false !== pt?.a));
 }
 // The body codecs a model's active points need: a request of each kind
-// besides JSON, and a raw response.
+// besides JSON, the form that a link takes its file in, and a raw response.
 function modelCodecs(model, opts = {}) {
     const out = { form: false, multipart: false, raw: false, slots: false };
     activeEntities(model).forEach((entity) => {
@@ -239,6 +245,10 @@ function modelCodecs(model, opts = {}) {
             if ('raw' === pt?.rs?.kind)
                 out.raw = true;
         });
+        if ((opts.links ?? []).includes('write') && linkingPoints(entity).flatMap(({ pt }) => slotLinks(pt))
+            .some((link) => 'write' === link.dir && (null != link.fields || null != link.send?.file))) {
+            out.multipart = true;
+        }
     });
     return out;
 }

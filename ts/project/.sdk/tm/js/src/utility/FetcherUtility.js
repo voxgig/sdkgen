@@ -88,6 +88,18 @@ function carriesFile(ctx) {
 }
 
 
+// Whether a request's body is a file, its operation's or one written by a link.
+/**
+ * @param {Context} ctx
+ * @param {Record<string, any>} fetchdef
+ * @returns {boolean}
+ */
+function sendsFile(ctx, fetchdef) {
+  return carriesFile(ctx) ||
+    (null != fetchdef.body && 'write' === transferOf(ctx, fetchdef)?.direction)
+}
+
+
 // What another origin is not sent: a secret, by its name or by its value.
 /**
  * @param {Context} ctx
@@ -158,7 +170,7 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
     const leaves = cross && !(apiOrigin(ctx, url, link) && apiOrigin(ctx, next, link))
     let body = toget ? undefined : def.body
 
-    if (toget && 303 !== res.status && carriesFile(ctx)) {
+    if (toget && 303 !== res.status && sendsFile(ctx, def)) {
       await cancelBody(res)
       return redirectRefused(ctx, res.status, 'it would send the request again without its file')
     }

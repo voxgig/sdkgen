@@ -1,10 +1,14 @@
 
 const { Response } = require('../../../../Response')
 const { Result } = require('../../../../Result')
+const {
+  BinarySource, BinarySourceBase, BodyPlan, asSource,
+} = require('../../../../utility/BinaryUtility')
 const { setMessage } = require('../../../../utility/CleanUtility')
 const { bareRequest } = require('../../../../utility/FetcherUtility')
-const { abortError } = require('../../../../utility/MakeRequestUtility')
-const { headerValue } = require('../../../../utility/MediaUtility')
+const { planBody } = require('../../../../utility/MakeFetchDefUtility')
+const { abortError, streamBytes } = require('../../../../utility/MakeRequestUtility')
+const { headerValue, isStream } = require('../../../../utility/MediaUtility')
 const {
   DERIVED, OPTION, allows, featureOption, isMap, option,
 } = require('../../../../utility/OptionUtility')
@@ -33,6 +37,13 @@ const STANDING = [413, 416, 429]
 
 const GONE = [401, 403, 410]
 
+// The methods that move a file, by its direction.
+const METHODS = { read: ['GET'], write: ['PUT', 'POST', 'PATCH'] }
+
+const FORM_FILE = 'file'
+
+const OCTET_MEDIA = 'application/octet-stream'
+
 const HEX = { 64: 'sha-256', 128: 'sha-512' }
 const BASE64 = { 43: 'sha-256', 86: 'sha-512' }
 
@@ -56,6 +67,15 @@ function headerTexts(given) {
     }
   }
   return out
+}
+
+
+// Undefined where the link states no field, and names none for the file.
+function formOf(stated, named) {
+  const file = named || FORM_FILE
+  const fields = Object.fromEntries(Object.entries(nameMap(stated) || {})
+    .filter(([name, value]) => null != value && file !== name))
+  return null == named && 0 === Object.keys(fields).length ? undefined : { fields, file }
 }
 
 
@@ -105,7 +125,7 @@ class LinkCall {
   #links = 0
   #legs = 0
 
-  constructor(feature, call, transfer, peek) {
+  constructor(feature, call, transfer, peek = false) {
     this.#feature = feature
     this.#call = call
     this.#transfer = transfer
@@ -113,8 +133,47 @@ class LinkCall {
   }
 
 
+  async run(opts, ctrl) {
+    await (this.#call.entity instanceof BinaryLink ? this.#alone(ctrl) : this.#operate(opts, ctrl))
+  }
+
+
+  async write(source, opts, ctrl) {
+    const transfer = this.#transfer
+    transfer.source = await this.#sourceOf(source, opts?.digest)
+    transfer.total = transfer.source.size
+    try {
+      await this.run(opts, ctrl)
+    }
+    finally {
+      // A stream that no request came to read is let go all the same.
+      await transfer.source.release?.()
+    }
+  }
+
+
+  // What a write was handed, checked before a link to it is asked for.
+  async #sourceOf(given, digest) {
+    const ctx = this.#call.entity._entctx
+    if (null != digest) {
+      throw ctx.error('binary_link_refused', 'The digest option sends a header, and a file sent ' +
+        'to a link goes with none but those that the link states.')
+    }
+    const source = asSource(isStream(given) ? await streamBytes(ctx, given) : given)
+    if (null == source) {
+      throw ctx.error('binary_source_refused', 'put() takes bytes, a Blob, a string, a stream or ' +
+        'a source built by client.binary.')
+    }
+    if (source.spent) {
+      throw ctx.error('binary_source_spent', 'A stream source is read once, and this one ' +
+        'has been: build a new one to send it again.')
+    }
+    return source
+  }
+
+
   // The run of the link's own operation, which the leg is a part of.
-  async operate(opts, ctrl) {
+  async #operate(opts, ctrl) {
     const { entity, op, select, filed } = this.#call
     const args = opts?.args
     if (null != args && !isMap(args)) {
@@ -129,13 +188,48 @@ class LinkCall {
     transfer.before = (ctx) => this.#before(ctx)
     transfer.answered = (ctx) => this.#answered(ctx)
     transfer.again = (ctx, headers) => this.#fetch(ctx, this.#asking(headers))
-    await entity[op]({ ...args, ...select }, { ...(ctrl || {}), transfer })
+    const passed = { ...(ctrl || {}), transfer }
+    await entity[op]({ ...args, ...select }, passed)
+    if (this.#writes() && !this.#peek && null == passed.err) {
+      await this.#complete(ctrl)
+    }
+  }
+
+
+  // The operation that tells the API its bytes have arrived, as any other call
+  // of it. The entity takes the answer only where that is its own record.
+  async #complete(ctrl) {
+    const { entity } = this.#call
+    const link = this.#link
+    if (null == link?.fact.complete) {
+      return
+    }
+    const { op, action } = link.fact.complete
+    const ctx = entity._entctx
+    const { clone } = entity._utility.struct
+    const told = entity.make()
+    told._data = clone(entity._data)
+    told._match = clone(entity._match)
+
+    const { accept: _accept, explain: _explain, progress: _progress, ...passed } = ctrl || {}
+    if (null != passed.headers) {
+      passed.headers = { ...nameMap(passed.headers) }
+      dropHeaders(passed.headers, [keyHeader(ctx).toLowerCase()])
+    }
+    await told[op]({ ...(null == action ? {} : { $action: action }), ...link.completes }, passed)
+
+    const field = ctx.config?.entity?.[entity.name]?.id?.field
+    const id = entity._data?.[field] ?? entity._match?.[field]
+    if (null == passed.err && null != id && String(id) === String(told._data?.[field])) {
+      entity._data = told._data
+      entity._match = told._match
+    }
   }
 
 
   // A link the caller gave: no operation, so no hooks, and held by the
   // client's allow options as direct() is.
-  async alone(ctrl) {
+  async #alone(ctrl) {
     const transfer = this.#transfer
     const link = this.#call.entity
     const root = link._entctx.client._rootctx
@@ -152,7 +246,11 @@ class LinkCall {
     transfer.owner = link
     transfer.again = (at, headers) => this.#fetch(at, this.#asking(headers))
     try {
-      this.#take(link._link(ctx))
+      if (null != transfer.ifMatch || null != transfer.ifNoneMatch) {
+        throw ctx.error('binary_link_refused', 'ifMatch and ifNoneMatch go with the request ' +
+          'for a link, and none is asked for here.')
+      }
+      this.#take(link._link(ctx, this.#call.direction))
       await this.#move(ctx)
       ctx.result.ok = true
     }
@@ -168,6 +266,11 @@ class LinkCall {
         throw ctx.ctrl.err
       }
     }
+  }
+
+
+  #writes() {
+    return 'write' === this.#call.direction
   }
 
 
@@ -254,6 +357,11 @@ class LinkCall {
     const transfer = this.#transfer
     try {
       const response = await this.#fetch(ctx, this.#asking())
+      if (this.#writes()) {
+        await cancelBody(response)
+        this.#feature._stored(transfer, response)
+        return
+      }
       // The reader counts the body it reads as an attempt.
       transfer.attempt = this.#legs - 1
       await transfer.receive(ctx, response)
@@ -264,9 +372,10 @@ class LinkCall {
   }
 
 
-  // What the leg asks of the file, a resume's own part and validator over the call's.
+  // What a read's leg asks of the file, a resume's own part and validator over
+  // the call's.
   #asking(over = {}) {
-    return { ...this.#feature._fileHeaders(this.#transfer), ...over }
+    return this.#writes() ? {} : { ...this.#feature._fileHeaders(this.#transfer), ...over }
   }
 
 
@@ -304,18 +413,22 @@ class LinkCall {
         continue
       }
       const stated = (path) => valueAt(path, record, headers)
+      const each = (paths) => Object.fromEntries(Object.entries(paths || {})
+        .map(([name, path]) => [name, stated(path)]).filter(([, value]) => null != value))
       const base = parsed(from)
+      const form = this.#writes() ? formOf(stated(fact.fields), fact.send?.file) : undefined
       return {
         url: urlOf(ctx, url, base),
         from: base,
         fact,
-        method: String(stated(fact.method) || fact.send?.method || 'GET').toUpperCase(),
+        method: String(stated(fact.method) || fact.send?.method ||
+          (!this.#writes() ? 'GET' : null == form ? 'PUT' : 'POST')).toUpperCase(),
         headers: {
           ...headerTexts(fact.send?.headers),
-          ...headerTexts('string' === typeof fact.headers ? stated(fact.headers) :
-            Object.fromEntries(Object.entries(fact.headers || {})
-              .map(([name, path]) => [name, stated(path)]))),
+          ...headerTexts('string' === typeof fact.headers ? stated(fact.headers) : each(fact.headers)),
         },
+        form,
+        completes: each(fact.complete?.fields),
         digest: digestOf(stated(fact.digest)),
         ends: endOf(stated(fact.expires)),
         used: false,
@@ -369,20 +482,21 @@ class LinkCall {
   }
 
 
-  // The answer that carries the file, by a new link where the one in hand is
-  // about to end or the far end refuses it: once each.
+  // The answer that carries the file, or takes it, by a new link where the one
+  // in hand is about to end or the far end refuses it: once each.
   async #fetch(ctx, headers) {
+    const writes = this.#writes()
     if (due(this.#link) && this.#renewable()) {
       await this.#renew(ctx)
     }
     for (let renewed = false; ; renewed = true) {
       const response = await this.#leg(ctx, headers)
       const status = Number(response.status)
-      if (200 === status || 206 === status) {
+      if (200 === status || 206 === status || (writes && 200 <= status && status < 300)) {
         return response
       }
       if (!renewed && 400 <= status && status < 500 && !STANDING.includes(status) &&
-        this.#renewable()) {
+        this.#renewable() && (!writes || this.#transfer.source.replayable)) {
         await cancelBody(response)
         await this.#renew(ctx)
         continue
@@ -390,7 +504,8 @@ class LinkCall {
       const detail = ' (' + await answerDetail(ctx, response) + ').'
       throw GONE.includes(status) ?
         ctx.error('binary_link_expired', 'The link to the file is no longer accepted' + detail) :
-        ctx.error('binary_link_failed', 'The file could not be read by its link' + detail)
+        ctx.error('binary_link_failed', 'The file could not be ' + (writes ? 'written' : 'read') +
+          ' by its link' + detail)
     }
   }
 
@@ -398,17 +513,21 @@ class LinkCall {
   async #leg(ctx, headers) {
     const link = this.#link
     const transfer = this.#transfer
-    const { url, fact, from } = link
+    const { url, fact, from, method } = link
+    const writes = this.#writes()
     registerCapability(ctx, url)
     registerStated(ctx, link.headers)
+    registerStated(ctx, link.form?.fields)
 
-    const why = linkRefusal(ctx, from, url) ??
-      ('GET' === link.method ? undefined : 'it is for a ' + link.method + ', and a file is read with GET')
+    const moving = METHODS[this.#call.direction]
+    const why = linkRefusal(ctx, from, url) ?? (moving.includes(method) ? undefined :
+      'it is for a ' + method + ', and a file is ' + (writes ? 'written' : 'read') + ' with ' +
+      moving.join(' or '))
     if (null != why) {
       throw ctx.error('binary_link_refused', 'The file transfer does not use its link: ' + why + '.')
     }
-    if (!allows(option(ctx, DERIVED.allowmethod), 'GET')) {
-      throw ctx.error('spec_method_allow', 'Method "GET" not allowed by SDK option ' +
+    if (!allows(option(ctx, DERIVED.allowmethod), method)) {
+      throw ctx.error('spec_method_allow', 'Method "' + method + '" not allowed by SDK option ' +
         OPTION['allow.method'].path + ' value: "' + option(ctx, OPTION['allow.method']) + '"')
     }
 
@@ -419,20 +538,38 @@ class LinkCall {
 
     link.used = true
     this.#legs += 1
-    transfer.attempt = this.#legs
     transfer.link = fact
     transfer.leg = true
     ctx.result.status = -1
 
-    const sent = { ...link.headers, ...headers }
-    const response = apiOrigin(ctx, url.href, fact) ? await this.#own(ctx, url, sent) :
-      await bareRequest(ctx, url.href,
-        { method: 'GET', headers: sent, signal, transfer })
-    if (null == response) {
-      throw ctx.error('request_no_response', 'response: undefined')
+    let plan
+    let response
+    try {
+      const sent = { method, signal, transfer, headers: { ...link.headers, ...headers } }
+      if (writes) {
+        plan = this.#load(ctx, link, sent)
+      }
+      else {
+        transfer.attempt = this.#legs
+      }
+      response = apiOrigin(ctx, url.href, fact) ? await this.#own(ctx, url, sent) :
+        await bareRequest(ctx, url.href, sent)
+      if (null == response) {
+        throw ctx.error('request_no_response', 'response: undefined')
+      }
+      if (response instanceof Error) {
+        throw response
+      }
     }
-    if (response instanceof Error) {
-      throw response
+    catch (err) {
+      // A source that failed as it was read says why; the transport names itself.
+      throw null != plan?.failure && true !== signal?.aborted ? plan.failure : err
+    }
+    finally {
+      plan?.release().catch(() => undefined)
+    }
+    if (writes && null == plan) {
+      transfer.count = transfer.total
     }
     registerLocation(ctx, url.href, response)
     const { status, statusText } = response
@@ -443,8 +580,50 @@ class LinkCall {
   }
 
 
+  // Puts the file into a write's request, as it is or in the link's form.
+  // A source read as it is sent goes by a plan, any other from memory.
+  #load(ctx, link, sent) {
+    const transfer = this.#transfer
+    const source = transfer.source
+    const { form } = link
+    const { headers } = sent
+    const media = this.#media(ctx, link.fact)
+    let body
+    if (null == form) {
+      headers['content-type'] = headers['content-type'] || source.type || media || OCTET_MEDIA
+      body = source instanceof BinarySource ? source.data :
+        new BodyPlan([source], headers['content-type'])
+    }
+    else {
+      const encoded = encodeForm(ctx, form, source, media)
+      headers['content-type'] = encoded.type
+      body = encoded.body
+    }
+    delete headers['content-length']
+    if (body instanceof BodyPlan) {
+      planBody(ctx, body, sent)
+      return body
+    }
+    transfer.attempt += 1
+    transfer.count = 0
+    sent.body = body
+    return undefined
+  }
+
+
+  // The type the model declares for the slot, where it is one and no pattern:
+  // that of the operation that writes it directly, else the link's.
+  #media(ctx, fact) {
+    const { entity, slot, filed } = this.#call
+    const direct = (ctx.config?.entity?.[entity.name]?.op?.[filed.op]?.points || [])
+      .find((point) => 'raw' === point.body?.kind && slot === (point.select?.$action ?? ''))
+    return [direct?.body.media, fact.media]
+      .find((media) => 'string' === typeof media && '' !== media && !media.includes('*'))
+  }
+
+
   // A leg at one of the API's origins, with what direct() sends there.
-  async #own(ctx, url, headers) {
+  async #own(ctx, url, given) {
     const { client, utility } = ctx
     const path = url.pathname + url.search.replace(/[{}]/g, encodeURIComponent)
     const own = utility.makeContext({
@@ -453,12 +632,12 @@ class LinkCall {
     own.out.direct = { path }
     const sent = utility.prepareHeaders(own)
     dropHeaders(sent, [keyHeader(ctx).toLowerCase()])
-    if ('' === headerValue(sent, 'accept')) {
+    if (!this.#writes() && '' === headerValue(sent, 'accept')) {
       sent.accept = this.#transfer.media
     }
     own.spec = {
-      base: url.origin, path, followed: true, method: 'GET', params: {}, query: {}, headers: sent,
-      step: 'start',
+      base: url.origin, path, followed: true, method: given.method, params: {}, query: {},
+      headers: sent, step: 'start',
     }
     await client._secrets?.PreSpec(own)
     const spec = utility.prepareAuth(own)
@@ -469,10 +648,30 @@ class LinkCall {
     if (def instanceof Error) {
       throw def
     }
-    dropHeaders(def.headers, Object.keys(headers))
-    Object.assign(def.headers, headers)
-    return utility.fetcher(ctx, def.url, { ...def, transfer: this.#transfer })
+    dropHeaders(def.headers, Object.keys(given.headers))
+    return utility.fetcher(ctx, def.url,
+      { ...def, ...given, headers: { ...def.headers, ...given.headers } })
   }
+}
+
+
+// The form that a link takes its file in, by the encoder that the SDK's own
+// multipart bodies have.
+function encodeForm(ctx, form, source, media) {
+  const encode = ctx.utility.codec?.multipart
+  if ('function' !== typeof encode) {
+    throw ctx.error('body_codec_missing', 'This SDK was generated without a multipart encoder.')
+  }
+  const fields = [...Object.keys(form.fields).map((name) => ({ name })),
+    { name: form.file, binary: true, media }]
+  const encoded = encode({
+    utility: ctx.utility, point: { body: { kind: 'multipart', fields } },
+    error: (code, msg) => ctx.error(code, msg),
+  }, form.fields, { [form.file]: source })
+  if (encoded instanceof Error) {
+    throw encoded
+  }
+  return encoded
 }
 
 
@@ -513,6 +712,7 @@ function due(link) {
 function shown(link) {
   return {
     url: link.url.href, method: link.method, headers: { ...link.headers },
+    ...(null == link.form ? {} : { fields: { ...link.form.fields }, file: link.form.file }),
     ...(null == link.ends ? {} : { expires: new Date(link.ends.at).toISOString() }),
   }
 }
@@ -556,6 +756,10 @@ class BinaryLink {
 
   async bytes(opts, ctrl) {
     return this.#feature().bytes(this.#call('read'), opts, ctrl)
+  }
+
+  async put(source, opts, ctrl) {
+    return this.#feature().put(this.#call('write'), source, opts, ctrl)
   }
 
   async stream(opts, ctrl) {
@@ -603,8 +807,9 @@ class BinaryLink {
   }
 
   // The link as a call uses it, one past the end its caller stated refused.
-  _link(ctx) {
-    const { type, headers, digest, expires } = this.#opts
+  // The method given is that of a write.
+  _link(ctx, dir) {
+    const { method, type, headers, digest, expires } = this.#opts
     const ends = endOf(expires)
     if (null != ends && ends.at <= Date.now()) {
       throw ctx.error('binary_link_expired', 'The link to the file ended at ' +
@@ -613,8 +818,8 @@ class BinaryLink {
     return {
       url: this.#url,
       from: parsed(String(option(ctx, OPTION.base) ?? '')),
-      fact: { url: '', slot: '', dir: 'read', media: type },
-      method: 'GET',
+      fact: { url: '', slot: '', dir, media: type },
+      method: 'read' === dir ? 'GET' : String(method || 'PUT').toUpperCase(),
       headers: headerTexts(headers),
       digest: digestOf(digest),
       used: false,
@@ -639,11 +844,13 @@ class BinaryLink {
 const binaryIndirect = {
   name: 'indirect',
   source: (ctx, url, opts) => new BinaryLink(ctx, url, opts),
-  // `peek` reads the link and moves nothing.
-  run: (feature, call, opts, ctrl, transfer, peek = false) => {
-    const by = new LinkCall(feature, call, transfer, peek)
-    return call.entity instanceof BinaryLink ? by.alone(ctrl) : by.operate(opts, ctrl)
-  },
+  read: (feature, call, opts, ctrl, transfer) =>
+    new LinkCall(feature, call, transfer).run(opts, ctrl),
+  write: (feature, call, source, opts, ctrl, transfer) =>
+    new LinkCall(feature, call, transfer).write(source, opts, ctrl),
+  // The link as data; no byte moves.
+  show: (feature, call, opts, ctrl, transfer) =>
+    new LinkCall(feature, call, transfer, true).run(opts, ctrl),
 }
 
 

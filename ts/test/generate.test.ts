@@ -650,6 +650,22 @@ describe('generate', () => {
   })
 
 
+  // The fixture has no operation that takes a form.
+  test('a link that takes its file in a form brings the encoder of one, where a target moves a file by a link', async () => {
+    const formless = INDIRECT_MODEL.replace(', fields: "upload.fields"', '').replace(', file: "content"', '')
+    const encodes = async (target: string, model: string) => {
+      const files = await generate([target], undefined, model)
+      const at = target + '/src/utility/codec/'
+      return [files[at + 'index.' + target].includes('multipart: encodeMultipart'), null != files[at + 'MultipartCodec.' + target]]
+    }
+    for (const target of ['ts', 'js']) {
+      deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
+        [[true, true], [false, false]], target)
+    }
+    ok(!Object.keys(await generate(['py'], undefined, INDIRECT_MODEL)).some((path) => /multipart/i.test(path)))
+  })
+
+
   test('a digit-leading entity name generates legal identifiers', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
 

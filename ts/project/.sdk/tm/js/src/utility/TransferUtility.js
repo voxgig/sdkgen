@@ -319,16 +319,17 @@ function registerCapability(ctx, url) {
 }
 
 
-// What a link states as a header is a secret of its call too, but for a media
-// type or a short word.
+// What a link states as a header or a form field is a secret of its call too,
+// but for a media type or a short word.
 /**
  * @param {Context} ctx
- * @param {Record<string, string>} headers
+ * @param {Record<string, any>} [stated]
  * @returns {void}
  */
-function registerStated(ctx, headers) {
+function registerStated(ctx, stated = {}) {
   const add = ctx?.utility?.cleanAddCall
-  for (const [name, value] of 'function' === typeof add ? Object.entries(headers) : []) {
+  for (const [name, given] of 'function' === typeof add ? Object.entries(stated) : []) {
+    const value = String(given)
     const held = value.split(/\s+/).filter((part) => secretValue(ctx, name, part, STATED_LENGTH))
     if (0 < held.length) {
       [value, ...held].forEach((form) => add(ctx, form))

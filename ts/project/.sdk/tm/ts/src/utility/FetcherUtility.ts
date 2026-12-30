@@ -68,6 +68,13 @@ function carriesFile(ctx: Context): boolean {
 }
 
 
+// Whether a request's body is a file, its operation's or one written by a link.
+function sendsFile(ctx: Context, fetchdef: any): boolean {
+  return carriesFile(ctx) ||
+    (null != fetchdef.body && 'write' === transferOf(ctx, fetchdef)?.direction)
+}
+
+
 // What another origin is not sent: a secret, by its name or by its value.
 function isCredential(ctx: Context, name: string, value: any): boolean {
   return CREDENTIAL_HEADERS.includes(name.toLowerCase()) ||
@@ -126,7 +133,7 @@ async function followRedirects(
     const leaves = cross && !(apiOrigin(ctx, url, link) && apiOrigin(ctx, next, link))
     let body = toget ? undefined : def.body
 
-    if (toget && 303 !== res.status && carriesFile(ctx)) {
+    if (toget && 303 !== res.status && sendsFile(ctx, def)) {
       await cancelBody(res)
       return redirectRefused(ctx, res.status, 'it would send the request again without its file')
     }

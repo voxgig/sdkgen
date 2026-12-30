@@ -87,11 +87,11 @@ class RetryFeature extends BaseFeature {
       }
 
       // A stream body is sent again only from its reopen, and only where the
-      // method may be repeated; nothing buffers it to make it so. A form sent
-      // to a link would leave the file there twice.
+      // method may be repeated; nothing buffers it to make it so. A file sent
+      // to a link by a POST or a PATCH could be there twice.
       const streamed = isStream(fetchdef?.body)
       const posted = 'link' === transferOf(ctx, fetchdef)?.via &&
-        'POST' === String(fetchdef.method).toUpperCase()
+        ['PATCH', 'POST'].includes(String(fetchdef.method).toUpperCase())
       if (posted || (streamed && !idempotent(ctx, fetchdef))) {
         if (threw) {
           throw res

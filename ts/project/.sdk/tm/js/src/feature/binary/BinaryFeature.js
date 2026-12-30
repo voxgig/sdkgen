@@ -358,18 +358,22 @@ class BinaryFeature extends BaseFeature {
     }
   }
 
-  // What an upload's answer says of the stored version.
   PreDone(ctx) {
     const transfer = ctx.transfer
     sessionAnswer(transfer, ctx.result?.headers)
     this._sessions.done(ctx)
-    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction) {
+    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction ||
+      'link' === transfer.via) {
       return
     }
     sent(transfer)
-    const headers = ctx.result?.headers
-    const info = { status: ctx.result?.status, size: transfer.count }
-    const etag = headerValue(headers, 'etag')
+    this._stored(transfer, ctx.result)
+  }
+
+  // What an upload's answer says of the stored version.
+  _stored(transfer, answer) {
+    const info = { status: answer?.status, size: transfer.count }
+    const etag = headerValue(answer?.headers, 'etag')
     if ('' !== etag) {
       info.etag = etag
     }
@@ -393,7 +397,7 @@ class BinaryFeature extends BaseFeature {
   async link(call, opts, ctrl) {
     this._allowed(call)
     const transfer = this._transfer(call, opts, ctrl)
-    await this._plugins.indirect.run(this, call, opts, ctrl, transfer, true)
+    await this._plugins.indirect.show(this, call, opts, ctrl, transfer)
     return transfer.stated
   }
 
@@ -489,6 +493,11 @@ class BinaryFeature extends BaseFeature {
   async put(call, source, opts, ctrl) {
     this._allowed(call)
     const transfer = this._transfer(call, opts, ctrl)
+    if (null != call.filed) {
+      await this._plugins.indirect.write(this, call, source, opts, ctrl, transfer)
+      this._finish(call, transfer)
+      return call.entity
+    }
     transfer.total = isSource(source) ? source.size :
       isBytes(source) ? toBytes(source).byteLength : undefined
 
@@ -595,7 +604,7 @@ class BinaryFeature extends BaseFeature {
       this._receive(ctx, response, transfer, sink, mode)
 
     if (null != call.filed) {
-      await this._plugins.indirect.run(this, call, opts, ctrl, transfer)
+      await this._plugins.indirect.read(this, call, opts, ctrl, transfer)
     }
     else {
       await call.entity[call.op](call.select, { ...(ctrl || {}), transfer })

@@ -9,6 +9,7 @@ const { RAW_BODY, isStream } = require('./MediaUtility')
 /**
  * @typedef {{
  *   bytes: (opts?: MoveOptions, ctrl?: MoveOptions) => Promise<Uint8Array>,
+ *   put: (source: any, opts?: MoveOptions, ctrl?: MoveOptions) => Promise<BinaryFar>,
  *   stream: (opts?: MoveOptions, ctrl?: MoveOptions) => Promise<any>,
  *   open: (opts?: MoveOptions, ctrl?: MoveOptions) => Promise<any>,
  *   pipe: (sink: any, opts?: MoveOptions, ctrl?: MoveOptions) => Promise<BinaryFar>,
@@ -230,6 +231,18 @@ function isSource(value) {
 }
 
 
+// What a write was handed, as a source. Undefined for what is none, such as
+// a bare stream.
+/**
+ * @param {any} value
+ * @returns {BinarySourceBase | undefined}
+ */
+function asSource(value) {
+  return value instanceof BinarySourceBase ? value :
+    isBlob(value) || isBytes(value) || 'string' === typeof value ? binary.bytes(value) : undefined
+}
+
+
 // A source read from memory: core sends its bytes or Blob as they are.
 /**
  * @param {any} value
@@ -318,6 +331,7 @@ class BodyPlan {
     return this.parts.every((part) => !(part instanceof BinarySourceBase) || part.replayable)
   }
 
+  // Counts the bytes of its sources, not those of a form around them.
   /**
    * @param {Context} ctx
    * @returns {ReadableStream<Uint8Array>}
@@ -366,7 +380,7 @@ class BodyPlan {
           plan.#open.add(opened)
         }
         else if (0 < part.byteLength) {
-          return count(part)
+          return part
         }
       }
     }
@@ -607,6 +621,7 @@ function bodyItems(body, data, lifted) {
 
 
 module.exports = {
+  asSource,
   cutUtf8,
   BinarySource,
   BinarySourceBase,

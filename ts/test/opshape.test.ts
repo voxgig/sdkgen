@@ -1841,6 +1841,25 @@ describe('entitySlots: the files of an entity that an answer hands out links to'
     deepStrictEqual([kept(), kept(both)], [false, true])
   })
 
+  test('a link that takes its file in a form needs the encoder of one, where such links are asked for', () => {
+    const form = (links: any[], extra: any = {}, opts: any = both) => modelCodecs({ main: { kit: { entity: {
+      e: { name: 'e', active: true, ...entity({ update: [pt('send', links, extra)] }) } } } } }, opts).multipart
+    const fields = link('take', 'write', { fields: 'fields' })
+    const named = link('take', 'write', { send: { file: 'content' } })
+    deepStrictEqual([form([fields]), form([named]), form([link('other', 'read'), named])], [true, true, true])
+    for (const [links, extra, opts] of [
+      [[link('take', 'write', { send: { method: 'POST' } })]], [[link('take', 'read', { fields: 'fields' })]],
+      [[link('take', 'write', { fields: 'fields', session: 'tus' })]], [[fields], { a: false }],
+      [[fields], {}, {}], [[fields], {}, { links: ['read'] }],
+    ] as [any[], any?, any?][]) {
+      strictEqual(form(links, extra, opts), false, JSON.stringify([links, extra, opts]))
+    }
+    const model = { main: { kit: { entity: { e: { name: 'e', active: true, ...entity({ update: [pt('send', [fields])] }) } } } } }
+    const kept = (opts?: any) => !codecExcludes(model, opts)
+      .some((re: RegExp) => re.test('src/utility/codec/MultipartCodec.ts'))
+    deepStrictEqual([kept(), kept(both)], [false, true])
+  })
+
   test('its operation takes its own arguments from the match, and what goes in its body as args', () => {
     const arg = (k: string, n: string, r = true) => ({ k, n, or: n, r, t: '`$STRING`' })
     const ent: any = { Name: 'Clip', name: 'clip', id: { field: 'id', name: 'id' },

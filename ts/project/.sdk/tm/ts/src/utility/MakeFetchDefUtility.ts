@@ -126,5 +126,6 @@ function planBody(ctx: Context, plan: BodyPlan, fetchdef: any) {
 
 
 export {
-  makeFetchDef
+  makeFetchDef,
+  planBody,
 }

@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReadmeFeatureFiles = exports.ReadmeEntityFiles = exports.ReadmeRefSession = exports.ReadmeRefFiles = void 0;
+exports.byLink = byLink;
 exports.fileMethods = fileMethods;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
@@ -19,7 +20,7 @@ const PLUGIN_METHODS = {
     indirect: ['link'],
 };
 // The ways in which a handle moves a slot's bytes by a link.
-const LINK_WAYS = ['read'];
+const LINK_WAYS = ['read', 'write'];
 // The plugin that speaks each session dialect, and how prose names it.
 const SESSION_DIALECT = {
     tus: { plugin: 'session-tus', name: '`tus` 1.0.0' },
@@ -46,10 +47,19 @@ function fileMethods(model, target) {
     }
     return { feature, plugins, methods, ...(plugins.includes('indirect') ? { links: LINK_WAYS } : {}) };
 }
+// Whether a slot's bytes move one way by a link: all of them, or, beside a
+// direct write with a bound, those above it.
+function byLink(slot, way) {
+    return null != slot.link?.[way] && (null == slot[way] || ('write' === way && null != slot.max));
+}
+function callCell(call) {
+    return (0, doctext_1.codeCell)(call.op) + (null == call.action || '' === call.action ? '' :
+        ' (action ' + (0, doctext_1.codeCell)(call.action) + ')');
+}
 function movesBy(slot, way) {
-    const link = slot.link?.[way];
-    return null != slot[way] ? '`' + slot[way] + '`' : null == link ? '' : (0, doctext_1.codeCell)(link.op) +
-        ('' === link.action ? '' : ' (action ' + (0, doctext_1.codeCell)(link.action) + ')') + ', by a link';
+    const link = byLink(slot, way) ? callCell(slot.link[way]) + ', by a link' : '';
+    return null == slot[way] ? link :
+        '`' + slot[way] + '`' + ('' === link ? '' : '; above the size bound, ' + link);
 }
 // The slots a handle moves one way, by an operation that takes the bytes or by a link.
 function slotsMoved(slots, way) {
@@ -106,29 +116,49 @@ function slotNote(entity, slots, way) {
 function askable(link) {
     return '' !== link.action || 'load' === link.op;
 }
+function slotNames(slots) {
+    return codeListOf(slots.map((slot) => slotName(slot.name)));
+}
 function slotsAre(slots) {
-    return 1 === slots.length ? 'The slot ' + slotName(slots[0].name) + ' is' :
-        'The slots ' + codeListOf(slots.map((slot) => slotName(slot.name))) + ' are';
+    return (1 === slots.length ? 'The slot ' : 'The slots ') + slotNames(slots) +
+        (1 === slots.length ? ' is' : ' are');
 }
 // What a handle does where an operation answers with a link to the bytes.
-function linkNote(slots, far) {
-    const linked = slotsMoved(slots, 'read').filter((slot) => null == slot.read);
-    if (0 === linked.length) {
+function linkNote(entity, slots, lang) {
+    const read = slots.filter((slot) => byLink(slot, 'read'));
+    const written = slots.filter((slot) => byLink(slot, 'write'));
+    const ways = [...read.map((slot) => ({ slot, way: 'read' })),
+        ...written.map((slot) => ({ slot, way: 'write' }))];
+    if (0 === ways.length) {
         return '';
     }
-    const held = linked.filter((slot) => !askable(slot.link.read));
-    return `${slotsAre(linked)} read by a link: an operation answers with the URL of
+    const held = ways.filter(({ slot, way }) => !askable(slot.link[way]));
+    const over = written.filter((slot) => null != slot.write);
+    const told = written.map((slot) => ({ slot, call: (0, opShape_1.linkFact)(entity, slot, 'write')?.complete }))
+        .filter(({ call }) => null != call?.op);
+    return `${0 === read.length ? '' : `${slotsAre(read)} read by a link: an operation answers with the URL of
 the file, often at another host, and the handle downloads the file from there
-in the same call. A host that is not one of the API's gets neither the
-client's headers nor its credential, and nothing it answers becomes a record.
-${held.length === linked.length ? '' : `The handle asks for another link where the one it has is about to expire or is
+in the same call.
+
+`}${0 === written.length ? '' : `${slotsAre(written)} written by a link${0 === over.length ? '' :
+        over.length === written.length ? ' where the file is above the size bound' :
+            ` (${slotNames(over)} where the file is above the size bound)`}: an operation
+answers with a URL that takes the file, and the handle uploads the file there in the
+same call, with the method, the headers and the form fields that the link states.
+${told.map(({ slot, call }) => `After it uploads ${slotName(slot.name)}, the handle calls ${callCell(call)} to
+tell the API that the file is there. A program that uploads the file itself makes both
+calls itself: the one that answers with the link, and this one.
+`).join('')}
+`}A host that is not one of the API's gets neither the client's headers nor its
+credential, and nothing it answers becomes a record.
+${held.length === ways.length ? '' : `The handle asks for another link where the one it has is about to expire or is
 refused. The entity's match gives the operation its path, query and header
 arguments; what else the operation takes goes in the call's \`args\` option, a
 plain object.
-`}${0 === held.length ? '' : `The link of ${codeListOf(held.map((slot) => slotName(slot.name)))} is only in the record that its operation answered with,
+`}${0 === held.length ? '' : `The link of ${codeListOf([...new Set(held.map(({ slot }) => slotName(slot.name)))])} is only in the record that its operation answered with,
 so the handle asks for no other.
-`}${null == far ? '' : `For a file at a URL that you hold, ${far} has these methods
-too, except \`link()\`.
+`}${null == lang.far ? '' : `For a file at a URL that you hold, ${lang.far} has these methods
+too, except \`link()\`.${null == lang.farOptions ? '' : ' ' + lang.farOptions}
 `}
 `;
 }
@@ -193,7 +223,7 @@ hook and every active feature applies to it. ${HANDLE_ARGS}
         (0, jostraca_1.Content)(`| ${slotName(r.slot.name)} | ${movesBy(r.slot, 'read')} | ${movesBy(r.slot, 'write')} | ${slotMediaCell(r.media)} |${bounded ? ' ' + (r.media.max ?? '') + ' |' : ''}
 `);
     }
-    const note = linkNote(slots, lang.far);
+    const note = linkNote(entity, slots, lang);
     (0, jostraca_1.Content)(`
 ${note}#### Handle methods
 
@@ -204,7 +234,8 @@ ${note}#### Handle methods
     for (const key of shown) {
         methodRow(lang.methods[key]);
     }
-    const core = coreSentence(lang, feature, shown.includes('token'), '' !== note, (0, optionkey_1.optionPath)(ctx$.model, 'limit.buffer'));
+    const linked = slots.some((slot) => LINK_WAYS.some((way) => null == slot[way] && byLink(slot, way)));
+    const core = coreSentence(lang, feature, shown.includes('token'), linked, (0, optionkey_1.optionPath)(ctx$.model, 'limit.buffer'));
     (0, jostraca_1.Content)(`
 ${core}${feature && 0 < plugins.length ? ' This SDK carries the ' +
         (0, FeatureDocs_1.codeList)(plugins) + ' plugin' + (1 === plugins.length ? '' : 's') + ' of the feature.' : ''}${null == lang.control ? '' : '\n' + lang.control}
@@ -236,7 +267,7 @@ ${slotNote(entity, slots, 'write')}`);
     }
 });
 function methodRow(m) {
-    (0, jostraca_1.Content)(`| \`${m.sig}\` | ${(0, doctext_1.codeCell)(m.returns)} | ${m.desc} |
+    (0, jostraca_1.Content)(`| ${(0, doctext_1.codeCell)(m.sig)} | ${(0, doctext_1.codeCell)(m.returns)} | ${m.desc} |
 `);
 }
 // How a broken download is continued, where the resume plugin is active.

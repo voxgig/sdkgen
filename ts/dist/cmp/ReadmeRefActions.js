@@ -63,7 +63,7 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
     const slots = !files ? [] :
         (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``);
     const { links = [] } = (0, ReadmeFiles_1.fileMethods)(ctx$.model, target);
-    const linking = (!files ? [] : (0, opShape_1.entitySlots)(entity, { links })).flatMap((slot) => links.filter((way) => null == slot[way] && '' !== (slot.link?.[way]?.action ?? ''))
+    const linking = (!files ? [] : (0, opShape_1.entitySlots)(entity, { links })).flatMap((slot) => links.filter((way) => (0, ReadmeFiles_1.byLink)(slot, way) && '' !== slot.link[way].action)
         .map((way) => ({ way, slot: slot.name, action: slot.link[way].action })));
     (0, jostraca_1.Content)(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.

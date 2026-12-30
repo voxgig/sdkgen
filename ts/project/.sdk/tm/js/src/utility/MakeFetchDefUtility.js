@@ -146,5 +146,6 @@ function planBody(ctx, plan, fetchdef) {
 
 
 module.exports = {
-  makeFetchDef
+  makeFetchDef,
+  planBody,
 }

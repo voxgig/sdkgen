@@ -39,18 +39,9 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
       throw fetchdef.signal.reason
     }
 
-    // A caller's bare stream can be read once; read it now, within maxBuffer,
-    // so that a retry sends the same bytes. A source's stream is never buffered.
+    // A source's stream is never buffered.
     if (isStream(fetchdef.body) && !(spec.body instanceof BodyPlan)) {
-      const max = maxBuffer(ctx)
-      const bytes = await readStreamWithin(fetchdef.body, max)
-      if (null == bytes) {
-        throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
-          'before it is sent, and this one is longer than ' + OPTION['limit.buffer'].path +
-          ' (' + max + ' bytes): send it as client.binary.stream(...), which the binary ' +
-          'feature streams.')
-      }
-      fetchdef.body = bytes
+      fetchdef.body = await streamBytes(ctx, fetchdef.body)
       delete fetchdef.duplex
     }
 
@@ -103,6 +94,21 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
 }
 
 
+// A caller's bare stream can be read once; read into memory, within maxBuffer,
+// so that a retry sends the same bytes.
+async function streamBytes(ctx: Context, stream: any): Promise<Uint8Array> {
+  const max = maxBuffer(ctx)
+  const bytes = await readStreamWithin(stream, max)
+  if (null == bytes) {
+    throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
+      'before it is sent, and this one is longer than ' + OPTION['limit.buffer'].path +
+      ' (' + max + ' bytes): send it as client.binary.stream(...), which the binary ' +
+      'feature streams.')
+  }
+  return bytes
+}
+
+
 function maxBuffer(ctx: Context): number {
   return numericOption(option(ctx, OPTION['limit.buffer']), 16777216)
 }
@@ -123,5 +129,6 @@ function abortError(ctx: Context, err: any): any {
 
 export {
   abortError,
-  makeRequest
+  makeRequest,
+  streamBytes,
 }
