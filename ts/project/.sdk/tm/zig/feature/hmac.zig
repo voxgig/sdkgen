@@ -8,6 +8,7 @@ const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
 const option = @import("../utility/option.zig");
+const origin = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -109,6 +110,7 @@ fn signCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.
 }
 
 fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
+    if (null != origin.bare_of(ctx, url, fetchdef)) return fetchdef;
     const format = w.format;
     const testmode = h.veq(option.held(ctx, &option.DERIVED.testmode), h.vbool(true));
 

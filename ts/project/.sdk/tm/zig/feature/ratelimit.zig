@@ -10,6 +10,7 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+const origin = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -92,6 +93,8 @@ const WrapCtx = struct {
 
 fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
     const w: *WrapCtx = @ptrCast(@alignCast(p));
+    // A request to another origin is not the API's to pace.
+    if (null != origin.bare_of(ctx, url, fetchdef)) return w.inner.invoke(ctx, url, fetchdef);
     if (acquire(w.track, w.options, fetchdef)) return ctx.fail("request_aborted", "request aborted");
     return w.inner.invoke(ctx, url, fetchdef);
 }

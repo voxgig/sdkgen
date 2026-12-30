@@ -76,7 +76,7 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
     'OpKey', 'Option', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
-  zig: { missing: allBut('MakeOptions', 'Option', 'PrepareAuth'),
+  zig: { missing: allBut('MakeOptions', 'Option', 'Origin', 'PrepareAuth'),
     reason: 'the pipeline beyond the option utilities is one file, core/utility.zig' },
   go: { missing: ['Option', 'Origin', 'Plain', 'Random'],
     reason: 'the accessors are in core/option.go, where templates call them; ' +

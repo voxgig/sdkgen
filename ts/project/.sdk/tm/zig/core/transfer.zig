@@ -9,6 +9,7 @@ const errmod = @import("error.zig");
 const ctxmod = @import("context.zig");
 const control = @import("control.zig");
 const option = @import("../utility/option.zig");
+const origin_mod = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -406,10 +407,6 @@ pub fn originOf(url: []const u8) ?Origin {
     return .{ .scheme = scheme, .hostname = hostname, .host = host };
 }
 
-pub fn sameOrigin(a: Origin, b: Origin) bool {
-    return std.mem.eql(u8, a.scheme, b.scheme) and std.mem.eql(u8, a.host, b.host);
-}
-
 fn loopback(o: Origin) bool {
     for (LOOPBACK) |l| {
         if (std.mem.eql(u8, o.hostname, l)) return true;
@@ -418,9 +415,8 @@ fn loopback(o: Origin) bool {
 }
 
 pub fn crossOrigin(from: []const u8, to: []const u8) bool {
-    const a = originOf(from) orelse return true;
-    const b = originOf(to) orelse return true;
-    return !sameOrigin(a, b);
+    const at = origin_mod.origin_of(from);
+    return 0 == at.len or !std.mem.eql(u8, at, origin_mod.origin_of(to));
 }
 
 pub fn transferHosts(ctx: *Context) []const []const u8 {
@@ -442,7 +438,7 @@ pub fn hopRefusal(from: []const u8, to: []const u8, upload: bool, hosts: []const
     const t = originOf(to) orelse return "it leaves http and https";
     if (!std.mem.eql(u8, t.scheme, "http") and !std.mem.eql(u8, t.scheme, "https")) return "it leaves http and https";
     if (std.mem.eql(u8, f.scheme, "https") and std.mem.eql(u8, t.scheme, "http")) return "it leaves https for http";
-    if (sameOrigin(f, t)) return null;
+    if (!crossOrigin(from, to)) return null;
     var listed = false;
     for (hosts) |name| {
         if (std.mem.eql(u8, name, t.hostname) or std.mem.eql(u8, name, t.host)) listed = true;
@@ -512,11 +508,12 @@ pub fn governed(ctx: *Context) bool {
     return ctx.transfer() != null or carriesFile(ctx);
 }
 
-pub fn isCredential(ctx: *Context, name: []const u8) bool {
+// What another origin is not sent: a secret, by its name or by its value.
+pub fn isCredential(ctx: *Context, name: []const u8, value: []const u8) bool {
     for (CREDENTIAL_HEADERS) |c| {
         if (std.ascii.eqlIgnoreCase(c, name)) return true;
     }
-    return @import("utility.zig").clean_key_util(ctx, name);
+    return @import("utility.zig").clean_secret_util(ctx, name, value);
 }
 
 pub const HopAsk = struct {
