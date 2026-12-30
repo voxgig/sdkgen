@@ -1156,7 +1156,7 @@ tm/js/test/sdk-test-control.json 91aad509f363
 tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b5c8d83ad502
 tm/js/test/utility/Custom.test.js c64571cd29d9
-tm/js/test/utility/PrimaryUtility.test.js b02e817723f9
+tm/js/test/utility/PrimaryUtility.test.js dc8bb775199c
 tm/js/test/utility/StructUtility.test.js 5af8547cc9c4
 tm/js/test/utility/index.js 24a915f4b4a1
 tm/js/test/vendor/omni/index.js 5a17f4edb719
@@ -2666,7 +2666,7 @@ tm/ts/test/tsconfig.json 919b2e464c0b
 tm/ts/test/utility.ts 69217fb37533
 tm/ts/test/utility/Corpus.test.ts e7efaa88df0f
 tm/ts/test/utility/Custom.test.ts 393baf6dd541
-tm/ts/test/utility/PrimaryUtility.test.ts a8bea12be75b
+tm/ts/test/utility/PrimaryUtility.test.ts 99148d26bc1c
 tm/ts/test/utility/StructUtility.test.ts 63decac1f19d
 tm/ts/test/utility/index.ts d4ed81311131
 tm/ts/test/vendor/omni/Runner.ts dde1d9809b3d

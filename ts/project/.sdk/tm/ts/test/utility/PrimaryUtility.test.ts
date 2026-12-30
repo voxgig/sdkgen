@@ -422,6 +422,37 @@ describe('PrimaryUtility', async () => {
   })
 
 
+  // The clean settings a case is written for, whatever this project sets.
+  const CLEANING = {
+    active: true,
+    hint: 0,
+    keys: ['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie',
+      'credential', 'signature'],
+    mask: '[redacted]',
+    min: 4,
+  }
+
+
+  // A call that holds what a case says it does: its client's clean settings,
+  // the places of its entity's links, the entity's data, and the answer.
+  function holding({ clean, links, data, reqdata, result, response }: any): any {
+    const { cleancfg } = (SDK as any).test({}, translated({ clean: { ...CLEANING, ...clean } }))._rootctx
+    return {
+      cleancfg, reqdata, result, response,
+      out: {},
+      config: { entity: { file: { links } } },
+      entity: { name: 'file', _data: data },
+    }
+  }
+
+
+  for (const kind of ['text', 'link']) {
+    test('clean-' + kind, async (t) => {
+      await runcodec(t, 'clean', kind, null, (held: any) => utility.clean(holding(held), held.value))
+    })
+  }
+
+
   // An accepted delete answers 202 with an empty body, which is no body.
   test('resbody-empty', async () => {
     const read = async (res: any) => {
