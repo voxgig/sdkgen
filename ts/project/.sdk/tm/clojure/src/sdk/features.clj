@@ -414,7 +414,7 @@
             :else (bytes-answer 200 "OK" (into tags [["content-type" type] ["content-length" (str size)]])
                                 (:data stored))))))))
 
-(defn- slot-answer [fa fctx op entmap fetchdef way respond]
+(defn- slot-answer [fa fctx op entmap fetchdef way respond data]
   (let [ent (slot-record fctx op entmap)]
     (if (nil? ent)
       (respond 404 nil (vs/jm "statusText" "Not found"))
@@ -423,25 +423,25 @@
             headers (vs/getprop fetchdef "headers")
             stored (some-> (get (:bytes @fa) key) tagged)]
         (if (= "write" way)
-          (let [data (body-bytes (vs/getprop fetchdef "body"))]
-            (cond
-              (some? (precondition stored headers false)) (respond 412 nil (vs/jm "statusText" "Precondition Failed"))
-              (not (digest-holds? (slot-header headers "repr-digest") data)) (respond 400 nil (vs/jm "statusText" "Digest Mismatch"))
-              :else (let [ctype (slot-header headers "content-type")
-                          stored (tagged {:data data :type (if (= "" ctype) "application/octet-stream" ctype)})]
-                      (put-slot! fa key stored)
-                      (explain-slot fctx stored)
-                      (respond 200 (vs/clone ent) (vs/jm "headers" (vs/jm "etag" (:etag stored)))))))
+          (cond
+            (nil? data) nil
+            (some? (precondition stored headers false)) (respond 412 nil (vs/jm "statusText" "Precondition Failed"))
+            (not (digest-holds? (slot-header headers "repr-digest") data)) (respond 400 nil (vs/jm "statusText" "Digest Mismatch"))
+            :else (let [ctype (slot-header headers "content-type")
+                        stored (tagged {:data data :type (if (= "" ctype) "application/octet-stream" ctype)})]
+                    (put-slot! fa key stored)
+                    (explain-slot fctx stored)
+                    (respond 200 (vs/clone ent) (vs/jm "headers" (vs/jm "etag" (:etag stored))))))
           (read-slot fctx stored headers))))))
 
 ;; A multipart write fills a slot per binary field, named for the field; a
 ;; list field keeps its last part.
-(defn- store-parts! [fa fctx op id fetchdef]
+(defn- store-parts! [fa fctx op id fetchdef body]
   (let [fields (vs/getprop (vs/getprop (core/oget fctx :point) "body") "fields")
         binary (set (for [f (vec fields) :when (true? (vs/getprop f "binary"))] (vs/getprop f "name")))
         ctype (slot-header (vs/getprop fetchdef "headers") "content-type")]
     (if-let [[_ q b] (re-find #"(?i)boundary=(?:\"([^\"]+)\"|([^;\s]+))" ctype)]
-      (let [text (String. (body-bytes (vs/getprop fetchdef "body")) "ISO-8859-1")
+      (let [text (String. ^bytes body "ISO-8859-1")
             delim (str "--" (or q b))]
         (doseq [part (rest (str/split text (re-pattern (java.util.regex.Pattern/quote delim)) -1))
                 :when (str/starts-with? part "\r\n")
@@ -503,7 +503,8 @@
                       ;; test that reads content it did not write.
                       "seed-slots" (fn [seeds] (swap! fa update :bytes merge (seed-slots seeds))))
                (let [answer
-                     (fn [fctx _fullurl fetchdef]
+                     ;; Answers nil where it needs the request's body and was not given it.
+                     (fn [fctx fetchdef body]
                        ;; THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
                        ;; `transform.res: `body.item`` describes an API that answers
                        ;; {"item": {...}}, and the response transform unwraps that key
@@ -543,13 +544,14 @@
                                             (when (string? (core/op-entity op)) (.put ^java.util.Map entity (core/op-entity op) made))
                                             made)))
                              opn (core/op-name op)
-                             way (slot-kind (core/oget fctx :point) opn (core/oget fctx :config) (core/op-entity op))]
+                             way (slot-kind (core/oget fctx :point) opn (core/oget fctx :config) (core/op-entity op))
+                             unread (and (= "parts" way) (nil? body))]
                          (doto-answer
                           fctx way
-                          (fn [rec] (store-parts! fa fctx op (record-id rec) fetchdef))
+                          (fn [rec] (store-parts! fa fctx op (record-id rec) fetchdef body))
                           (cond
                            (#{"read" "write"} way)
-                           (slot-answer fa fctx op entmap fetchdef way respond)
+                           (slot-answer fa fctx op entmap fetchdef way respond body)
 
                            (= opn "load")
                            (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))
@@ -566,12 +568,14 @@
                                  rec (if (vs/ismap reqdata) (kept-record fctx) (vs/jm))
                                  found (test-matching fctx op entmap rec)
                                  ent (vs/getelem found 0)]
-                             ;; update miss: 404, never another record
-                             (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
-                                 (do (when (and (vs/ismap ent) (vs/ismap reqdata))
-                                       (vs/merge (vs/jt ent rec)))
-                                     (vs/delprop ent "$KEY")
-                                     (respond 200 (vs/clone ent) nil))))
+                             (cond
+                               ;; update miss: 404, never another record
+                               (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
+                               unread nil
+                               :else (do (when (and (vs/ismap ent) (vs/ismap reqdata))
+                                           (vs/merge (vs/jt ent rec)))
+                                         (vs/delprop ent "$KEY")
+                                         (respond 200 (vs/clone ent) nil))))
                            (= opn "remove")
                            (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))
                                  ent (vs/getelem found 0)]
@@ -579,6 +583,7 @@
                              (when (and (vs/ismap ent) (nil? (action-of (core/oget fctx :point))))
                                (vs/delprop entmap (vs/stringify (vs/getprop ent "id"))))
                              (respond 200 nil nil))
+                           (and unread (= opn "create")) nil
                            (= opn "create")
                            (do (test-build-args fctx op (core/oget fctx :reqdata))
                                (let [id (or (core/param-value fctx (core/oget fctx :point) "id")
@@ -597,8 +602,14 @@
                                        (respond 200 (vs/clone ent) nil))
                                    (respond 200 ent nil))))
                            :else (respond 404 nil (vs/jm "statusText" "Unknown operation"))))))
-                     ;; Requests at once read and write the records one at a time.
-                     test-fetcher (fn [fctx fullurl fetchdef] (locking fa (answer fctx fullurl fetchdef)))
+                     ;; Requests at once read and write the records one at a time. A body
+                     ;; is read only for a record that is there, and outside the lock, as
+                     ;; its source can make a request of its own; the answer then looks the
+                     ;; record up again.
+                     test-fetcher (fn [fctx _fullurl fetchdef]
+                                    (or (locking fa (answer fctx fetchdef nil))
+                                        (let [body (body-bytes (vs/getprop fetchdef "body"))]
+                                          (locking fa (answer fctx fetchdef body)))))
                      net (let [nn (vs/getprop options "net")] (when (vs/ismap nn) nn))]
                  (core/oset! (core/oget ctx :utility) :fetcher
                              (if (nil? net) test-fetcher (make-netsim fa net test-fetcher)))))))
