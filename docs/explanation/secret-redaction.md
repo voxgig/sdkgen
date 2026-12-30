@@ -44,6 +44,18 @@ since a mask for it alone would hide that word everywhere else in the call's
 record. In the other targets the client registers the URL and every query
 value, and keeps them for as long as it lives.
 
+An answer can hand out such a link itself: the URL to send a file to, or to
+read one from. The model says where it stands, as
+[`bn.link`](../reference/model.md#files-what-a-project-declares-and-reads). `ts`
+and `js` read the links from the records of the call each time they clean
+something, and mask each one wherever it occurs: in the body, the text, and the
+headers of the answer, in what the entity holds, and in what a later call of
+that entity sends. The encoded forms are masked as well. Nothing is registered,
+so a list of a thousand records adds nothing to the client. The entity holds
+each link as the server sent it, since that is what the caller asked for. In the
+other targets such a link shows in what leaves the SDK, unless its field has a
+sensitive name.
+
 **The key-name layer.** `clean.keys` names fields whose values are masked
 wherever they occur in a structure, whether or not the value is registered.
 A name matches when the field name, lower-cased with `-` and `_` removed,
@@ -169,6 +181,11 @@ The `debug` feature's `redact` option adds header names on top of
   registry covers what the SDK handles, not what the caller sends.
 - A text that is not JSON, such as a form-encoded answer, is masked by its
   registered values alone. The SDK does not search it for field names.
+- A link in an answer is found by the name the model gives it. An ordinary URL
+  under the same name, anywhere in the records of the same call, is masked as
+  well. A link that names no host, or a scheme other than `http` and `https`, is
+  masked as a whole string and not inside a sentence. A `direct()` call and a
+  call of another entity do not look for the link.
 - `client.options()` returns the raw credential. It is the documented way
   to read it back, and it is neither a log nor an error. It returns only
   what the caller set: the registry is held beside the options, so a
@@ -245,6 +262,12 @@ marker under a sensitive name: JSON, JSON in a JSON string, an event stream,
 JSON lines, and a text cut short. It searches every surface for the marker and
 prints `clean: answer swept N surface(s), 0 leak(s)`. The entity that the
 operation returns holds the marker, since it is the caller's data.
+
+A fifth, also in `ts` and `js`, answers an operation with a link in each place
+the model names, under a status of success and then under one of an error. It
+searches every surface for the link in each form, and the client for what it
+kept, and prints `clean: link swept N surface(s), 0 leak(s)`. An SDK whose API
+hands out no link skips it.
 
 ## See also
 

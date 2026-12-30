@@ -345,9 +345,9 @@ async function usableOp(): Promise<Target | null> {
 }
 
 
-// The first operation with a point that sends a raw body the model marks
-// binary, with all that a call on that point needs filled in.
-function binaryOp(): (Target & { media: string }) | null {
+// The first operation with a point that is wanted, with all that a call on
+// that point needs filled in.
+function pointOp(wanted: (point: any) => boolean): (Target & { point: any }) | null {
   const plain = construct(credential(CANARY.credential))
   const entities: Record<string, any> = plain._rootctx.config.entity || {}
   for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(plain)).sort()) {
@@ -358,16 +358,22 @@ function binaryOp(): (Target & { media: string }) | null {
     const opdefs = entities[inst.name].op || {}
     for (const op of Object.keys(opdefs).sort()) {
       for (const point of opdefs[op].points || []) {
-        if ('raw' !== point?.body?.kind || true !== point.body.binary) { continue }
+        if (!wanted(point)) { continue }
         const match = pointMatch(point)
         const action = point?.select?.$action
         if (null != action) match.$action = action
-        return { accessor: m, op, match, media: point.body.media }
+        return { accessor: m, op, match, point }
       }
     }
   }
   return null
 }
+
+// One that sends a raw body the model marks binary.
+const binaryOp = () => pointOp((point) => 'raw' === point?.body?.kind && true === point.body.binary)
+
+// One whose answer hands out a link to a file.
+const linkOp = () => pointOp((point) => Array.isArray(point?.links))
 
 
 // A feature that throws from inside the pipeline, quoting the request it
@@ -884,7 +890,8 @@ describe('clean', () => {
     }
 
     // The positive half: where the body was, what describes it now is.
-    const desc = { binary$: 'bytes', size: CONTENT_BYTES.length, type: target.media }
+    const type = target.point.body.media
+    const desc = { binary$: 'bytes', size: CONTENT_BYTES.length, type }
     for (const carrier of ['Uint8Array', 'Buffer', 'ArrayBuffer', 'Blob', 'string']) {
       const failed = errors[carrier + '/notfound/throw']
       ok(null != failed, carrier + ': the 404 scenario must throw')
@@ -892,7 +899,7 @@ describe('clean', () => {
       deepStrictEqual(explains[carrier + '/ok/explain']?.spec?.body, desc, carrier + ': the explain record')
     }
     if (carriers.includes('stream')) {
-      deepStrictEqual(errors['stream/notfound/throw']?.spec?.body, { binary$: 'stream', type: target.media })
+      deepStrictEqual(errors['stream/notfound/throw']?.spec?.body, { binary$: 'stream', type })
     }
   })
 
@@ -1027,6 +1034,70 @@ describe('clean', () => {
       ok(sinks.some((s) => 0 < contentLeaks(s.text, FIELD).length),
         name + ': with clean off, nothing showed the field: the sweep is blind')
     }
+  })
+
+
+  // An answer that holds the link wherever the point says one stands, in the
+  // record its response transform takes.
+  const handed = (target: Target & { point: any }, status: number): any => {
+    const record: any = { id: 'i1' }
+    const headers: Record<string, string> = {}
+    for (const { url } of target.point.links) {
+      if (url.startsWith('header:')) headers[url.slice(7).toLowerCase()] = CAPABILITY
+      else place(record, url, CAPABILITY)
+    }
+    const answer = 'list' === target.op ? [record] : record
+    const at = /^\`body\\.(.+)\`$/.exec(target.point.transform?.res)?.[1]
+    const body: any = null == at ? answer : {}
+    if (null != at) place(body, at, answer)
+    return response(status, body, headers)
+  }
+
+  test('no link to a file leaves the SDK in any form', async (t) => {
+    const target = linkOp()
+    if (null == target) {
+      console.log('clean: link skipped, no answer of this SDK hands out a link to a file')
+      console.log('clean: link swept 0 surface(s), 0 leak(s)')
+      return t.skip('no answer of this SDK hands out a link to a file; nothing to sweep')
+    }
+
+    const sinks: Sink[] = []
+    let kept = 0
+
+    for (const status of [200, 404]) {
+      for (const ctrl of [{}, { explain: {} }, { throw: false, explain: {} }] as any[]) {
+        const sdk = makeSdk({ name: 'link', respond: () => handed(target, status) }, sinks)
+        await drive(sdk, target, ctrl, sinks)
+        sinks.push(...forms('sdk', sdk))
+        kept += sdk._rootctx.cleancfg.values.filter(ofCapability).length
+      }
+    }
+
+    // The entity that a call resolves to is the caller's data, not a diagnostic.
+    const left = sinks.filter((s) => !s.name.startsWith('result:'))
+    const leaked = left
+      .map((s) => ({ name: s.name, found: capabilityLeaks(s.text) }))
+      .filter((s) => 0 < s.found.length)
+
+    console.log('clean: link swept ' + left.length + ' surface(s), ' + leaked.length + ' leak(s)')
+
+    equal(leaked.length, 0, 'a link to a file leaked through: ' +
+      leaked.map((l) => l.name + ' [' + l.found.join(', ') + ']').join('; '))
+    equal(kept, 0, 'a client kept what a link holds after its call')
+  })
+
+
+  test('the sweep can see a link: clean switched off shows it', async (t) => {
+    const target = linkOp()
+    if (null == target) {
+      return t.skip('no answer of this SDK hands out a link to a file; nothing to sweep')
+    }
+
+    const sinks: Sink[] = []
+    const sdk = makeSdk({ name: 'link', respond: () => handed(target, 200) }, sinks, { active: false })
+    await drive(sdk, target, { explain: {} }, sinks)
+    ok(sinks.some((s) => !s.name.startsWith('result:') && 0 < capabilityLeaks(s.text).length),
+      'with clean off, nothing showed the link: the sweep is blind')
   })
 
 
