@@ -58,6 +58,9 @@ public final class HmacFeature: BaseFeature {
 
   private func sign(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                     _ format: VMap) throws -> VMap {
+    if nil != bareOf(ctx, url, fetchdef) {
+      return fetchdef
+    }
     let testmode = option(ctx, DERIVED.testmode) == .bool(true)
 
     let scheme = hmacSigningScheme(ctx)

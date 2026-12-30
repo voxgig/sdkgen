@@ -7535,7 +7535,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'java',
     needs: 'java and maven',
-    tests: 15,
+    tests: 18,
     command: () => maven(['-Dtest=HmacFeatureTest']),
     tally: (out) => {
       const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
@@ -7618,7 +7618,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
-    tests: 15,
+    tests: 18,
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     command: () => gradleTest('*.HmacTest'),
     passed: (out) => counted(out,
@@ -7628,7 +7628,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'csharp',
     runner: 'test/feature/hmac/HmacFeatureTest.cs',
-    tests: 15,
+    tests: 18,
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
     command: () => {
@@ -7647,7 +7647,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'scala',
     runner: 'sdktest/feature/hmac/HmacTestMain.scala',
-    tests: 15,
+    tests: 18,
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     command: () => {
       const scalacli = toolchain('scala-cli')
@@ -7659,7 +7659,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
-    tests: 15,
+    tests: 18,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
@@ -7776,7 +7776,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
     needs: 'swift',
-    tests: 15,
+    tests: 18,
     command: () => {
       const swift = toolchain('swift')
       return null == swift ? null

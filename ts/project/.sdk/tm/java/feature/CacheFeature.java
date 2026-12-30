@@ -23,6 +23,7 @@ import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -60,6 +61,7 @@ public class CacheFeature extends BaseFeature {
     String statusText = "";
     Map<String, Object> headers = new LinkedHashMap<>();
     String text;
+    String url;
     boolean empty;
     // Whether the body is these values rather than the text.
     boolean valued;
@@ -88,8 +90,9 @@ public class CacheFeature extends BaseFeature {
 
     final Utility.FetcherFn inner = ctx.utility.fetcher;
 
-    ctx.utility.fetcher = (ctx2, url, fetchdef) ->
-        through(ctx2, url, fetchdef, inner);
+    // A request to another origin is not the API's to keep.
+    ctx.utility.fetcher = (ctx2, url, fetchdef) -> null != Origin.bareOf(ctx2, url, fetchdef)
+        ? inner.fetch(ctx2, url, fetchdef) : through(ctx2, url, fetchdef, inner);
   }
 
   private Object through(Context ctx, String url, Map<String, Object> fetchdef,
@@ -329,6 +332,9 @@ public class CacheFeature extends BaseFeature {
         snap.headers.put(String.valueOf(h.getKey()).toLowerCase(Locale.ROOT), h.getValue());
       }
     }
+    if (res.get("url") instanceof String url) {
+      snap.url = url;
+    }
     return snap;
   }
 
@@ -391,6 +397,10 @@ public class CacheFeature extends BaseFeature {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("status", snap.status);
     out.put("statusText", snap.statusText);
+    // Where the answer came from, which the cost feature checks before it reads a price.
+    if (null != snap.url) {
+      out.put("url", snap.url);
+    }
     out.put("body", snap.empty ? null
         : null == snap.text ? "not-used".getBytes(StandardCharsets.UTF_8) : snap.text);
     out.put("json", (Supplier<Object>) () -> data);

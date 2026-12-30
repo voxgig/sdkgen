@@ -725,14 +725,17 @@
   ;; resolving HERE is what gives the raw paths - which run no feature
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
-  ;; and never an unauthenticated send.
-  (let [own (core/own-names ctx)
+  ;; and never an unauthenticated send. A bare request carries nothing of the
+  ;; client's: no credential is resolved, placed or refreshed for it.
+  (let [bare (some? (core/bare-of ctx url fetchdef))
+        own (core/own-names ctx)
         owned (owns? fa (st fa :target) own)
         ;; A call that passes the client's one credential itself needs nothing
         ;; resolved or refreshed for it.
         alone (and owned (st fa :lone) (nil? (st fa :initerr)))
-        failed (when-not alone (resolve! fa))]
+        failed (when-not (or bare alone) (resolve! fa))]
     (cond
+      bare (inner ctx url fetchdef)
       alone (do (core/register-query! (st fa :rootctx) url)
                 (inner ctx url fetchdef))
       (core/sdk-error? (core/ex->sdk failed)) [nil (core/ex->sdk failed)]

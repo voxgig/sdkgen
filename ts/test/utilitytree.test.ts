@@ -67,14 +67,14 @@ const RANDOM = 'random hex digits come from a function of the helpers or the fea
 // entry that differs from what the target lacks fails, so the list shrinks
 // as each target is split.
 const PENDING: Record<string, { missing: string[], reason: string }> = {
-  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'Plain', 'PrepareAuth'),
+  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'Origin', 'Plain', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeOptions', 'MakeSpec', 'Media',
-    'Option', 'Plain', 'PrepareAuth', 'Transfer'),
+    'Option', 'Origin', 'Plain', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
-    'OpKey', 'Option', 'PrepareAuth', 'Transfer'),
+    'OpKey', 'Option', 'Origin', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('MakeOptions', 'Option', 'PrepareAuth'),
     reason: 'the pipeline beyond the option utilities is one file, core/utility.zig' },
@@ -82,10 +82,9 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'the accessors are in core/option.go, where templates call them; ' +
       'moving them waits for 5.0.0; core/plain.go reads the values of a call, ' +
       'since the context calls it; and ' + RANDOM },
-  ...Object.fromEntries(['lua', 'perl', 'php', 'py', 'rb'].map((target) =>
+  ...Object.fromEntries(['csharp', 'java', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb'].map((target) =>
     [target, { missing: ['Random'], reason: RANDOM }])),
-  ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin'].map((target) =>
-    [target, { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM }])),
+  elixir: { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM },
   ...Object.fromEntries(['c', 'cpp', 'ocaml', 'rust'].map((target) =>
     [target, { missing: ['Origin', 'Plain', 'Random'], reason: ORIGIN + '; ' + PLAIN + '; and ' + RANDOM }])),
 }

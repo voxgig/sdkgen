@@ -10,7 +10,7 @@ import java.security.cert.{CertificateException, CertificateFactory, X509Certifi
 import javax.net.ssl.{SSLContext, TrustManager, TrustManagerFactory, X509TrustManager}
 import java.util.zip.{GZIPInputStream, Inflater, InflaterInputStream}
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.{ConcurrentHashMap, CopyOnWriteArrayList}
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.{BiFunction, Function => JFunction}
 import SCALAPACKAGE.core._
@@ -252,6 +252,8 @@ object Fetcher {
     }
     val toget = 303 == status || ("POST" == method && 307 != status && 308 != status)
     val cross = originOf(next) != originOf(from)
+    // A credential crosses origins only between two of the API's own.
+    val leaves = cross && !(Origin.apiOrigin(ctx, fullurl) && Origin.apiOrigin(ctx, next.toString))
     var body = if (toget) null else fetchdef.get("body")
 
     if (toget && 303 != status && carriesFile(ctx)) unfollowed("it would send the request again without its file")
@@ -290,7 +292,7 @@ object Fetcher {
           val h = it.next()
           val dropped =
             (toget && h.getKey.toLowerCase(java.util.Locale.ROOT).startsWith("content-")) ||
-              (cross && isCredential(ctx, h.getKey, h.getValue))
+              (leaves && isCredential(ctx, h.getKey, h.getValue))
           if (!dropped) headers.put(h.getKey, h.getValue)
         }
       case _ =>
@@ -304,10 +306,11 @@ object Fetcher {
     closeBody(res)
 
     // A signature covers one request, so a hop is signed afresh while the
-    // chain is on its first origin; once it has left, no hop is signed.
-    // A hop the GET-only guard refuses is refused unsigned, as it is sent.
-    val gone = left || cross
-    val signer = if (ctx == null || ctx.client == null) null else ctx.client.signer
+    // chain stays on the API's origins; once it has left them, no hop is
+    // signed, and a bare request never is. A hop the GET-only guard refuses
+    // is refused unsigned, as it is sent.
+    val gone = left || leaves
+    val signer = if (ctx == null || ctx.client == null || Origin.isBare(fetchdef)) null else ctx.client.signer
     val signed =
       if (gone || signer == null || getOnlyRefusal(next.toString, String.valueOf(nextdef.get("method"))) != null)
         nextdef
@@ -398,8 +401,9 @@ object Fetcher {
         }
       case _ =>
     }
-    // The default User-Agent is recorded with the headers the request sent.
-    if (!hasUA) {
+    // The default User-Agent, unless the request is bare, is recorded with the
+    // headers the request sent.
+    if (!hasUA && !Origin.isBare(fetchdef)) {
       val agent = "PROJECTUSERAGENT"
       reqb.setHeader("User-Agent", agent)
       fetchdef.get("headers") match {
@@ -445,6 +449,7 @@ object Fetcher {
         out.put("statusText", statusText(resp.statusCode()))
         out.put("headers", headers)
         out.put("body", decodedStream(in, encoding))
+        out.put("url", fullurl)
         return out
       case in: java.io.InputStream if raw && java.lang.Boolean.TRUE ==
           Struct.getprop(Struct.getprop(ctx.point, "response"), "binary") =>
@@ -472,6 +477,8 @@ object Fetcher {
     out.put("json", new Media.TextJson(bodyText, jsonBody))
     out.put("body", bodyText)
     out.put("unreadable", java.lang.Boolean.valueOf(unreadable))
+    // Where the answer came from, which the cost feature checks before it reads a price.
+    out.put("url", fullurl)
     out
   }
 
@@ -595,7 +602,9 @@ object Fetcher {
     case _ => ""
   }
 
-  def fetcher(ctx: Context, fullurl: String, fetchdef: JMap[String, Object]): Object = {
+  def fetcher(ctx: Context, fullurl: String, sent: JMap[String, Object]): Object = {
+    val fetchdef = Origin.bareChecked(ctx, fullurl, sent)
+
     if ("live" != ctx.client.mode) {
       throw ctx.makeError("fetch_mode_block",
         "Request blocked by mode: \"" + ctx.client.mode + "\" (URL was: \"" + fullurl + "\")")
@@ -624,5 +633,50 @@ object Fetcher {
         throw ctx.makeError("fetch_invalid", OptionUtility.path("system.fetch") + " is not a valid function")
     }
     if (transfer == null) send(fetchdef) else Transfer.timed(ctx, fetchdef, send)
+  }
+
+  // The one way to send a request to another origin: bare, with the headers
+  // given and nothing of the client's. A credential among them is the link's
+  // own, sent as stated and masked from then on.
+  def bareRequest(ctx: Context, url: String, spec: JMap[String, Object]): Object = {
+    val asked = if (spec == null) new LinkedHashMap[String, Object]() else spec
+    val headers = new LinkedHashMap[String, Object]()
+    asked.get("headers") match {
+      case hm: JMap[_, _] =>
+        hm.forEach((name, raw) => {
+          val value = if (raw == null) "null" else Plain.headerText(String.valueOf(name), raw.asInstanceOf[Object])
+          headers.put(String.valueOf(name).toLowerCase(java.util.Locale.ROOT), value)
+          if (isCredential(ctx, String.valueOf(name), value)) stated(ctx, value)
+        })
+      case _ =>
+    }
+    val fetchdef = new LinkedHashMap[String, Object]()
+    fetchdef.put("method", (asked.get("method") match {
+      case m: String if m.nonEmpty => m
+      case _ => "GET"
+    }).toUpperCase(java.util.Locale.ROOT))
+    fetchdef.put("headers", headers)
+    for (key <- List("body", "signal", "transfer") if asked.get(key) != null) fetchdef.put(key, asked.get(key))
+    val record = Origin.markBare(url, fetchdef).get("bare")
+    val calls = ctx.out.get("bare") match {
+      case held: CopyOnWriteArrayList[_] => held.asInstanceOf[CopyOnWriteArrayList[Object]]
+      case _ => new CopyOnWriteArrayList[Object]()
+    }
+    ctx.out.put("bare", calls)
+    calls.add(record)
+    try ctx.utility.fetcher(ctx, url, fetchdef)
+    finally calls.removeIf(one => one eq record)
+  }
+
+  private val SCHEME_TOKEN = "^[A-Za-z][\\w.+-]*\\s+(\\S+)$".r
+
+  // The whole value, and the token after a scheme word.
+  private def stated(ctx: Context, value: String): Unit = {
+    if (ctx.utility == null || ctx.utility.cleanAdd == null) return
+    ctx.utility.cleanAdd(ctx, value)
+    value.trim match {
+      case SCHEME_TOKEN(token) => ctx.utility.cleanAdd(ctx, token)
+      case _ =>
+    }
   }
 }
