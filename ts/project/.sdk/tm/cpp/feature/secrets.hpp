@@ -395,7 +395,7 @@ public:
             try {
               specs.push_back(sekreto::specof(toPluginValue(p)));
             } catch (const std::exception& e) {
-              fail(e.what());
+              fail(said(e));
             }
           }
         } else {
@@ -460,7 +460,7 @@ public:
       // the transport gate refuses to send instead, which keeps a
       // misconfigured chain fail-closed rather than silently
       // unauthenticated.
-      fail(e.what());
+      fail(said(e));
     }
   }
 
@@ -595,6 +595,13 @@ private:
   Track track_;
   mutable std::mutex mu_;
   std::condition_variable ended_;
+
+  // What a failure says. The empty message means success in this feature, so a
+  // failure that has none is given one.
+  static std::string said(const std::exception& e) {
+    std::string msg = e.what();
+    return msg.empty() ? "secrets: a provider failed without a message" : msg;
+  }
 
   // The FIRST failure stands: it names the entry the caller has to fix.
   void fail(const std::string& msg) {
@@ -1303,7 +1310,7 @@ private:
     try {
       found = sek_->tryget(name);
     } catch (const std::exception& e) {
-      flight.err = e.what();
+      flight.err = said(e);
       return false;
     }
     if (found.has_value()) registerSecret(found.value());

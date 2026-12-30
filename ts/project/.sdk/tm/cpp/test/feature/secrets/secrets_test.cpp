@@ -534,6 +534,17 @@ static void t_recovers_after_transient_failure() {
   ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "BACK"), "transient: with the recovered credential");
 }
 
+// A provider can fail without saying why, which is a failure all the same.
+static void t_error_without_a_message_fails() {
+  auto rec = std::make_shared<Rec>();
+  auto s = std::make_shared<Script>();
+  s->values = {"!"};
+  Value res = direct(liveClient(rec, secretsOpts(vlist({scripted(s)}))));
+  ASSERT_FALSE(okOf(res), "silent error: the request fails");
+  ASSERT_TRUE(contains(errOf(res), "without a message"), "silent error: and says so, got: " + errOf(res));
+  ASSERT_EQ(rec->api, 0, "silent error: nothing was sent");
+}
+
 // ---- caching ---------------------------------------------------------------------
 
 static void t_cache_false_asks_every_time() {
@@ -2578,6 +2589,7 @@ int main() {
     RUN(t_provider_error_fails_graphql);
     RUN(t_provider_error_fails_entity_op);
     RUN(t_recovers_after_transient_failure);
+    RUN(t_error_without_a_message_fails);
     RUN(t_cache_false_asks_every_time);
     RUN(t_cache_false_miss_retracts);
     RUN(t_secret_name_configurable);
