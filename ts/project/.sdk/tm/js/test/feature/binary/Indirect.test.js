@@ -494,6 +494,11 @@ describe('binary: indirect', {
       plan = { link: () => ({ digest: SHA256.toString('hex').replace(/^./, (c) => '0' === c ? '1' : '0') }) }
       strictEqual((await refused((await holding(client(base))).h.bytes())).code, 'binary_digest_mismatch')
     }
+    // It is one of the whole file.
+    plan = { link: () => ({ digest: hex }) }
+    const { h } = await holding(client(base))
+    ok(FILE.subarray(10, 15).equals(Buffer.from(await h.bytes({ range: { start: 10, length: 5 } }))))
+    strictEqual(h.info().digest, undefined)
   })
 
   add('the type that the link declares is held, and any where it declares none', async () => {
@@ -540,10 +545,21 @@ describe('binary: indirect', {
       // Refused only when it is used again.
       asked.length = gets.length = links = 0
       plan = { far: (req, n) => 1 === n ? { ...file(req), cut: 1000 } : 2 === n ? { status: 403 } : undefined }
-      const again = await saved((await holding(client(base))).h)
+      const seen = []
+      const again = await saved((await holding(client(base))).h, undefined, { progress: (p) => seen.push(p) })
       ok(FILE.equals(Fs.readFileSync(again.path)))
-      deepStrictEqual([asked.length, sigs()], [2, '1,1,2'])
+      deepStrictEqual([asked.length, sigs(), seen[seen.length - 1].attempt], [2, '1,1,2', 3])
     }, { kinds: ASKING })
+
+    add('a save that breaks, and whose link is then refused, asks no further', async () => {
+      plan = { far: (req, n) => 1 === n ? { ...file(req), cut: 1000 } : { status: 403 } }
+      const { h } = await holding(client(base))
+      const dir = tmpdir()
+      const err = await refused(h.save(Path.join(dir, 'out.bin'), { keepPartial: true }))
+      deepStrictEqual([err.code, err.status], ['binary_link_expired', 403])
+      deepStrictEqual([asked.length, gets.length], 'record' === current.kind ? [0, 2] : [2, 3])
+      deepStrictEqual([partials(dir).length, err.resume?.offset], [1, 1000])
+    })
 
     add('a kept partial\'s token holds no link, and resumes in another client by a new one', async () => {
       plan = { far: (req) => ({ ...file(req), cut: 1000 }) }
@@ -605,6 +621,32 @@ describe('binary: indirect', {
     strictEqual(asked.length, 0)
   }, { kinds: ['action', 'record'] })
 
+  add('of an operation\'s endpoints, the one that states the link is asked', async () => {
+    const { points } = CONFIG.entity[current.entity].op[current.op]
+    points.unshift({ ...current.point, links: undefined })
+    try {
+      ok(FILE.equals(Buffer.from(await (await holding(client(base))).h.bytes())))
+    }
+    finally {
+      points.shift()
+    }
+  })
+
+  add('a link that the record holds needs no route', async () => {
+    const { points } = CONFIG.entity[current.entity].op[current.op]
+    const { parts } = current.point
+    const { h } = await holding(client(base))
+    current.point.parts = [...parts, '{unknown}']
+    points.unshift({ ...current.point })
+    try {
+      ok(FILE.equals(Buffer.from(await h.bytes())))
+    }
+    finally {
+      points.shift()
+      current.point.parts = parts
+    }
+  }, { kinds: ['record'] })
+
   add('a call is one run of the pipeline, done after the file', async () => {
     const seen = []
     const note = (step) => (_ctx) => { seen.push(step + ':' + gets.length) }
@@ -626,8 +668,11 @@ describe('binary: indirect', {
   add('a link at an origin that the model declares is asked as the API is', async () => {
     const sdk = () => client(base, {}, { headers: { 'x-canary': CANARY } })
     current.point.links[0].origins = [far]
-    ok(FILE.equals(Buffer.from(await (await holding(sdk())).h.bytes())))
+    const headers = { 'Idempotency-Key': 'mine', 'x-call': 'c1' }
+    ok(FILE.equals(Buffer.from(await (await holding(sdk())).h.bytes(undefined, { headers }))))
     strictEqual(gets[0].headers['x-canary'], CANARY)
+    strictEqual(gets[0].headers['x-call'], 'c1')
+    strictEqual(gets[0].headers['idempotency-key'], undefined)
     strictEqual(gets[0].headers['accept-encoding'], 'identity')
     current.point.links[0].origins = ['https://files.example.test']
     await (await holding(sdk())).h.bytes()
@@ -675,18 +720,52 @@ describe('binary: indirect', {
     strictEqual(gets.length, 0)
   })
 
-  add('no failure shows the link', async () => {
-    plan = { far: (req) => ({ status: 500, headers: { 'content-type': 'text/plain' },
-      body: 'no such object: ' + req.url }) }
+  add('no failure shows the link, or what it states as a header', async () => {
+    const ref = 'part-Kd83nQz1'
+    plan = { link: () => ({ headers: { 'x-ref': ref } }), far: (req) => ({ status: 500,
+      headers: { 'content-type': 'text/plain' }, body: 'no such object: ' + req.url + ' ' + req.headers['x-ref'] }) }
     const { h } = await holding(client(base, {}, {}, featured('retry') ? { retry: { active: false } } : {}))
     const ctrl = { explain: {} }
     const err = await refused(h.bytes(undefined, ctrl))
     ok(err.message.includes('no such object'), err.message)
+    strictEqual(gets[0].headers['x-ref'], ref)
     for (const text of [quoted(err), JSON.stringify(ctrl.explain)]) {
       ok(!text.includes(signature(1)), text)
       ok(!text.includes('/files/take?sig'), text)
+      ok(!text.includes(ref), text)
     }
   })
+
+  add('a request that no answer comes to has no status of the link\'s', async () => {
+    plan = { link: () => ({ url: 'http://localhost:1/files/take' }) }
+    const err = await refused((await holding(client(base))).h.bytes())
+    deepStrictEqual([err.status, gets.length], [-1, 0], err.message)
+  })
+
+  add('a call given up on after its answer sends no request for the file', async () => {
+    const sent = []
+    const stop = new AbortController()
+    const stopping = Object.assign(new BaseFeature(), { name: 'stopping', active: true,
+      PreResponse: () => stop.abort(new Error('changed my mind')) })
+    const { h } = await holding(client(base, {}, { extend: [stopping], system: {
+      fetch: (url, { signal, ...def }) => { sent.push(url); return fetch(url, def) },
+    } }))
+    sent.length = 0
+    strictEqual((await refused(h.bytes(undefined, { signal: stop.signal }))).code, 'request_aborted')
+    ok(sent.every((url) => !url.startsWith(far)), sent.join(' '))
+  })
+
+  add('a link that opens an upload session is not the slot\'s', async () => {
+    const [fact] = current.point.links
+    current.point.links = [{ ...fact, url: 'link.part', session: { dialect: 'offset' } }, fact]
+    const { h } = await holding(client(base))
+    plan = { api: () => {
+      const said = handed({ ...current.point, links: [fact] }, link(++links))
+      return { ...said, body: said.body.replace('"link":{', '"link":{"part":"' + far + '/part",') }
+    } }
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    deepStrictEqual(gets.map((req) => req.url), ['/files/take?sig=' + signature(1)])
+  }, { kinds: ASKING })
 
 
   const filed = () => current.entity + '.load' + ('' === current.slot ? '' : ':' + current.slot)
@@ -805,6 +884,21 @@ describe('binary: indirect', {
       if ('load' === current.kind) {
         await h.bytes()
         strictEqual(sdk._cost.total.attempts - before.attempts, 1, 'a link in hand asks nothing')
+      }
+    })
+  }
+
+  if (featured('cost')) {
+    add('a price that the file\'s answer states counts where the model makes its origin the API\'s', async () => {
+      const opts = turnedOn({ cost: { unit: 1, header: 'x-price', price: 1 } })
+      plan = { far: (req) => file(req, { 'x-price': '3' }) }
+      for (const [origins, amount] of [[[far], 3], [undefined, 0]]) {
+        current.point.links[0].origins = origins
+        const sdk = client(base, {}, {}, opts)
+        const { h } = await holding(sdk)
+        const before = sdk._cost.total.amount
+        await h.bytes()
+        strictEqual(sdk._cost.total.amount - before, asks() + amount)
       }
     })
   }
@@ -1164,15 +1258,34 @@ describe('binary: link', { skip: lacking('link', OFF) }, () => {
     strictEqual(gets.length, 0)
   })
 
+  if (featured('secrets') && AUTH) {
+    linked('at the API\'s origin it carries what direct() sends, a provider\'s credential among it', async () => {
+      // A signature is of its one request.
+      const signed = CONFIG.schemes?.[0]?.hmac?.header
+      const given = (req) => [req.url, Object.entries(req.headers).filter(([name]) => !BARE.includes(name))
+        .map(([name, value]) => signed === name ? [name] : [name, value])]
+      const asking = () => client(base, {}, { auth: { active: true } }, turnedOn({ secrets: {
+        providers: [{ lookup: () => SECRETS[0], describe: () => 'the case' }],
+      } }))
+      await asking().direct({ path: '/files/take' })
+      await asking().binary.link(base + '/files/take').bytes()
+      deepStrictEqual(given(own[1]), given(own[0]))
+      strictEqual(own.length, 2)
+    })
+  }
+
   if (has('fs') && has('resume')) {
     linked('a kept partial\'s token names it, and goes on by one signed anew', async (url) => {
       plan = { far: (req) => ({ ...file(req), cut: 1000 }) }
-      const by = client(base, { attempts: 1 }).binary.link(url)
+      const { binary, _rootctx: root } = client(base, { attempts: 1 })
+      const by = binary.link(url)
       const path = Path.join(tmpdir(), 'out.bin')
       const err = await refused(by.save(path, { keepPartial: true }))
       const token = JSON.parse(JSON.stringify(by.token()))
       strictEqual(token.url, url)
       ok(!quoted(err).includes(signature(1)), quoted(err))
+      // A token is kept for later, so its URL is a secret from then on.
+      ok(!String(root.utility.clean(root, url)).includes(signature(1)))
       plan = {}
       gets.length = 0
       const sdk = client(base)
