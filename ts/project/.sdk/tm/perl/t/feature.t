@@ -775,7 +775,7 @@ if (has_feature('timeout')) {
   # whether the transport ignores alarms.
   SKIP: {
     require Time::HiRes;
-    skip('no alarm here', 24) unless $ProjectNameUtilities::ALARM;
+    skip('no alarm here', 29) unless $ProjectNameUtilities::ALARM;
     my $rang;
     my $guarded = sub {
       my ($due, $ms, $takes, $deaf) = @_;
@@ -858,6 +858,34 @@ if (has_feature('timeout')) {
       local $SIG{ALRM} = 'their_alarm';
       ($end) = $guarded->(0.05, 5000, 0.2);
       is("$end $rang", 'ok 1', "$says a handler set by its name");
+    }
+
+    # In a fetch of its own, the application may guard a call of another client.
+    for my $due (0.1, 20) {
+      my $h = harness([fspec('timeout', 'ms' => 5000)], server => sub {
+        local $SIG{ALRM} = sub { $rang++ };
+        ($end, $left) = $guarded->($due, 400, 1 < $due ? 0 : 5);
+        return (make_response(200, { 'ok' => 1 }), undef);
+      });
+      my $res = $h->op;
+      is("$end $rang", 1 < $due ? 'ok 0' : 'timeout 1', "$says one set in a callback, due in $due, rings as due");
+      ok(1 < $due ? 15 < $left && $left <= 20 : $res->{ok}, "$says and leaves both calls alone: $left seconds left");
+    }
+
+    {
+      my $h = harness([fspec('timeout', 'ms' => 300)], server => sub {
+        {
+          local $SIG{ALRM} = 'IGNORE';
+          harness([fspec('timeout', 'ms' => 5000)])->op;
+        }
+        my $ends = Time::HiRes::time() + 5;
+        while (0 < (my $wait = $ends - Time::HiRes::time())) { select(undef, undef, undef, $wait) }
+        return (make_response(200, { 'ok' => 1 }), undef);
+      });
+      my $began = Time::HiRes::time();
+      $h->op;
+      $took = Time::HiRes::time() - $began;
+      ok($took < 4, "$says a call in a callback leaves the limit around it: $took seconds for 0.3");
     }
 
     # A refresh of the secrets feature may outlive the limit of its call.

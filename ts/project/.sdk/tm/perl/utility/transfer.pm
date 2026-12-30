@@ -39,7 +39,6 @@ our $ALARM = eval { my $left = Time::HiRes::alarm(0); Time::HiRes::alarm($left) 
 our @LIMITS;
 our $HELD = 0;
 our $THEIRS;
-my $NEXT;
 
 # What HTTP::Tiny and the download's reader say when a socket wait ends.
 my $SOCKET_TIMEOUT = qr/Timed out while waiting for socket|Could not connect to .*timed out/i;
@@ -467,19 +466,22 @@ sub _once {
   return sub { $cancel->(@_) unless $done++ };
 }
 
+sub _next_due {
+  my ($next) = sort { $a->{due} <=> $b->{due} }
+    grep { $_ && defined $_->{due} } $THEIRS, @LIMITS[$HELD .. $#LIMITS];
+  return $next;
+}
+
 sub _next_alarm {
   return unless @LIMITS || $THEIRS;
-  ($NEXT) = sort { $a->{due} <=> $b->{due} }
-    grep { $_ && defined $_->{due} } $THEIRS, @LIMITS[$HELD .. $#LIMITS];
-  return Time::HiRes::alarm(0) unless $NEXT;
-  my $left = $NEXT->{due} - Time::HiRes::time();
+  my $next = _next_due() or return Time::HiRes::alarm(0);
+  my $left = $next->{due} - Time::HiRes::time();
   return 0.0001 < $left ? Time::HiRes::alarm($left) : kill('ALRM', $$);
 }
 
 # A signal can come late, for a limit that has ended or was moved on.
 sub _ring_alarm {
-  my $alarm = $NEXT;
-  return unless $alarm && defined $alarm->{due};
+  my $alarm = _next_due() or return;
   return _next_alarm() if 0.001 < $alarm->{due} - Time::HiRes::time();
   $alarm->{due} = undef;
   $alarm->{rang} = 1;
@@ -523,8 +525,16 @@ sub _ring_theirs {
 # (HashRef $own, Int $ms) -> Any
 sub _limit {
   my ($own, $ms) = @_;
+  $own->{ms} = $ms;
   $own->{due} = 0 < $ms ? Time::HiRes::time() + $ms / 1000 : undef;
   return _next_alarm();
+}
+
+# The longest of the limits that run, in milliseconds, 0 where none does.
+# () -> Num
+sub running_limit {
+  my ($most) = sort { $b <=> $a } map { $_->{ms} } grep { defined $_->{due} } @LIMITS[$HELD .. $#LIMITS];
+  return $most // 0;
 }
 
 # Runs the work under a limit, whose `ring` dies. False where the limit passed.
@@ -533,8 +543,13 @@ sub _limit {
 # (Int $ms, HashRef $own, CodeRef $work, Bool $hold) -> Bool
 sub alarmed {
   my ($ms, $own, $work, $hold) = @_;
-  my $left = @LIMITS ? 0 : Time::HiRes::alarm(0);
-  local $THEIRS = $THEIRS;
+  # In a callback, such as a fetch of its own, the application may have taken
+  # the alarm: a call from there starts as with no other going on.
+  my $within = @LIMITS && ref $SIG{ALRM} && \&_ring_alarm == $SIG{ALRM};
+  my $left = $within ? 0 : Time::HiRes::alarm(0);
+  local @LIMITS = $within ? @LIMITS : ();
+  local $HELD = $within ? $HELD : 0;
+  local $THEIRS = $within ? $THEIRS : undef;
   $THEIRS = { due => Time::HiRes::time() + $left, handler => $SIG{ALRM} || 'DEFAULT', ring => \&_ring_theirs }
     if 0 < $left;
   my ($ok, $e);
@@ -548,7 +563,6 @@ sub alarmed {
   }
   $SIG{ALRM} = $THEIRS->{handler} if $THEIRS && !@LIMITS;
   _next_alarm();
-  $NEXT = undef unless @LIMITS;
   die $e unless $ok || $own->{threw};
   return !$own->{rang};
 }
