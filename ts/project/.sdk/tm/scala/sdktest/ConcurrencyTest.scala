@@ -1,10 +1,13 @@
 // Requests in flight at once on one client. Each resolves its operation
 // through the cache the client's root context shares with every request, and
 // registers and cleans secrets through the one registry the client holds.
+// Those that need an access token share one refresh of it.
 
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, CyclicBarrier, ForkJoinPool, TimeUnit}
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import java.util.function.{BiFunction, Supplier}
-import java.util.{Map => JMap}
+import java.util.{Base64, Map => JMap}
 
 import scala.jdk.CollectionConverters.*
 
@@ -299,6 +302,118 @@ object SdkConcurrencyTestMain {
     (amount(own), amount(direct))
   }
 
+  private val Stale = "STALE-TOKEN"
+
+  // Whether a request carries the token: in its URL, in a header, or as the
+  // key half of a Basic pair.
+  private def carries(url: String, fetchdef: JMap[String, Object], token: String): Boolean = {
+    val headers = fetchdef.get("headers") match {
+      case m: JMap[?, ?] => m.values().asScala.map(String.valueOf).toList
+      case _ => Nil
+    }
+    (url :: headers).exists(text => text.contains(token) || text.split(" ").exists { word =>
+      try new String(Base64.getDecoder.decode(word), StandardCharsets.UTF_8).startsWith(token + ":")
+      catch { case _: IllegalArgumentException => false }
+    })
+  }
+
+  // A token endpoint, and an API that refuses Stale except on a path ending in
+  // /fine. A refresh takes 10 ms, or waits for release where there is one, and
+  // answers the next token, or 300 ms and a 503 while failing is set. A request
+  // carrying Stale is refused once `held` such requests have come, the nth of
+  // them n times gapms later.
+  private final class TokenApi(held: Int = 0, gapms: Long = 0, val release: CountDownLatch = null) {
+    val refreshed = new AtomicInteger()
+    val refused = new AtomicInteger()
+    val entered = new CountDownLatch(1)
+    @volatile var running = false
+    @volatile var failing = false
+    @volatile var expires = 3600
+    private val holding = new CountDownLatch(held)
+
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+      val path = url.takeWhile(_ != '?')
+      if (path.endsWith("/auth/token")) {
+        val n = refreshed.getAndIncrement()
+        val refuse = failing
+        running = true
+        entered.countDown()
+        if (release != null) release.await(5, TimeUnit.SECONDS)
+        else Thread.sleep(if (refuse) 300 else 10)
+        running = false
+        if (refuse) answer(503, om())
+        else answer(200, om("access_token" -> ("ACCESS" + n), "expires_in" -> SdkTestSupport.I(expires)))
+      }
+      else if (carries(url, fetchdef, Stale) && !path.endsWith("/fine")) {
+        val n = refused.getAndIncrement()
+        holding.countDown()
+        holding.await(10, TimeUnit.SECONDS)
+        Thread.sleep(n * gapms)
+        answer(401, om())
+      }
+      else answer(200, om("ok" -> SdkTestSupport.B(true)))
+    }
+
+    private def answer(status: Int, body: JMap[String, Object]): JMap[String, Object] = {
+      val json: Supplier[Object] = () => body
+      om("status" -> SdkTestSupport.I(status), "statusText" -> (if (200 == status) "OK" else "Refused"),
+        "headers" -> om("content-type" -> "application/json"), "json" -> json)
+    }
+  }
+
+  // Whether the secrets tests can run on this SDK, having said why after label
+  // where they cannot.
+  private def secretsRun(label: String): Boolean = {
+    val config = Config.sharedConfig()
+    val options = SdkTestSupport.atHome(Helpers.toMapAny(config.get("options")))
+    val features = Helpers.toMapAny(config.get("feature"))
+    val skip =
+      if (features == null || !features.containsKey("secrets")) "this SDK lacks the secrets feature"
+      else if (options == null || !options.containsKey("auth"))
+        "this SDK's config declares no auth, so it places no credential"
+      else if (null == SdkTestSupport.keyed(null)) SdkTestSupport.UNKEYED
+      else null
+    if (skip != null) println(label + ": skipped, " + skip)
+    skip == null
+  }
+
+  // A live client whose secrets feature refreshes its tokens from api, holding
+  // `token` to start with where one is given.
+  private def secretsClient(api: TokenApi, token: String): ProjectNameSDK = {
+    val on = SdkTestSupport.B(true)
+    val features = bare()
+    features.put("secrets", om(
+      "active" -> on,
+      "name" -> "refresh_token",
+      "providers" -> SdkTestSupport.jl(om("kind" -> "memory", "values" -> om("REFRESH_TOKEN" -> "REFRESH01"))),
+      "exchange" -> om(
+        "active" -> on, "grant" -> "refresh_token",
+        "url" -> "http://concurrency.test/api/auth/token",
+        "request" -> "refresh_token", "response" -> "access_token",
+        "statuses" -> SdkTestSupport.jl(SdkTestSupport.I(401)), "retries" -> SdkTestSupport.I(1))))
+    val opts = SdkTestSupport.credential(token, null, SdkTestSupport.schemeOf(SdkTestSupport.keyed(null)))
+    opts.putAll(om(
+      "base" -> "http://concurrency.test/api",
+      "allow" -> om("op" -> SdkTestSupport.jl("direct")),
+      "system" -> om("fetch" -> api.fetch),
+      "feature" -> features))
+    new ProjectNameSDK(SdkTestSupport.keyed(SdkTestSupport.atPath(opts)))
+  }
+
+  // Requests on Width threads released together, thread n after n times
+  // staggerms, and what each answered.
+  private def secretsRequests(client: ProjectNameSDK, staggerms: Long): List[JMap[String, Object]] = {
+    val answers = new Array[JMap[String, Object]](Width)
+    val thrown = atOnce { n =>
+      Thread.sleep(n * staggerms)
+      answers(n) = client.direct(om("path" -> ("p" + n)))
+    }
+    if (thrown.nonEmpty) throw new IllegalStateException("threw: " + thrown)
+    answers.toList
+  }
+
+  private def succeeded(res: JMap[String, Object]): Boolean = java.lang.Boolean.TRUE == res.get("ok")
+
   def main(args: Array[String]): Unit = {
     val rep = new SdkTestReport()
 
@@ -527,6 +642,81 @@ object SdkConcurrencyTestMain {
             AbandonedRounds == charged && 0 == direct && AbandonedRounds == calls && AbandonedRounds / 2 == early,
             line + "; " + calls + " call(s), " + early + " attempt(s) charged as the caller gave up")
       }
+    }
+
+    // First requests at once on one client while its token endpoint fails:
+    // they make one refresh between them and each fails with its error, and
+    // the first request after it refreshes again.
+    if (secretsRun("refresh")) rep.scope("concurrency.refresh") {
+      val api = new TokenApi()
+      api.failing = true
+      val client = secretsClient(api, null)
+      val answers = secretsRequests(client, 0)
+      val first = api.refreshed.get
+      val shared = answers.count(res => String.valueOf(res.get("err")).contains("token exchange failed: 503"))
+      api.failing = false
+      val next = client.direct(om("path" -> "next"))
+      println("refresh: " + shared + " of " + Width + " first requests shared " + first + " failed refresh(s)")
+      rep.check("concurrency.refresh", 1 == first && Width == shared && succeeded(next) && 2 == api.refreshed.get,
+        first + " refresh(s) by " + answers + ", then " + next + " after " + api.refreshed.get)
+    }
+
+    // Requests at once whose token the API refuses, each refusal answered later
+    // than the last: they make one refresh between them.
+    if (secretsRun("refusal")) rep.scope("concurrency.refusal") {
+      val api = new TokenApi(Width, 5)
+      val answers = secretsRequests(secretsClient(api, Stale), 0)
+      println("refusal: " + answers.count(succeeded) + " of " + api.refused.get + " refused requests shared " +
+        api.refreshed.get + " refresh(s)")
+      rep.check("concurrency.refusal", Width == api.refused.get && answers.forall(succeeded) && 1 == api.refreshed.get,
+        api.refused.get + " refused, " + api.refreshed.get + " refresh(s): " + answers)
+    }
+
+    // Requests begun one after another while a token is refreshed, each carrying
+    // the token held when it began: a request refused for its token takes the
+    // token refreshed since, rather than refreshing again.
+    if (secretsRun("placement")) rep.scope("concurrency.placement") {
+      val api = new TokenApi()
+      val answers = secretsRequests(secretsClient(api, Stale), 5)
+      println("placement: " + answers.count(succeeded) + " of " + Width +
+        " requests made while a token was refreshed shared " + api.refreshed.get + " refresh(s)")
+      rep.check("concurrency.placement", answers.forall(succeeded) && 1 == api.refreshed.get,
+        api.refreshed.get + " refresh(s): " + answers)
+    }
+
+    // Requests begun one after another once the token is past its life: they
+    // make one renewal between them.
+    if (secretsRun("renewal")) rep.scope("concurrency.renewal") {
+      val api = new TokenApi()
+      api.expires = 1
+      val client = secretsClient(api, null)
+      val start = client.direct(om("path" -> "start"))
+      val before = api.refreshed.get
+      api.expires = 3600
+      Thread.sleep(1100)
+      val answers = secretsRequests(client, 5)
+      val renewed = api.refreshed.get - before
+      println("renewal: " + answers.count(succeeded) + " of " + Width +
+        " requests past their token's life shared " + renewed + " refresh(s)")
+      rep.check("concurrency.renewal", succeeded(start) && answers.forall(succeeded) && 1 == renewed,
+        "first " + start + ", then " + renewed + " refresh(s): " + answers)
+    }
+
+    // A request that needs no refresh is answered while one runs.
+    if (secretsRun("waiting")) rep.scope("concurrency.waiting") {
+      val api = new TokenApi(release = new CountDownLatch(1))
+      val client = secretsClient(api, Stale)
+      val refused = new AtomicReference[JMap[String, Object]]()
+      val refresher = new Thread(() => refused.set(client.direct(om("path" -> "refused"))))
+      refresher.start()
+      val entered = api.entered.await(10, TimeUnit.SECONDS)
+      val fine = client.direct(om("path" -> "fine"))
+      val during = entered && succeeded(fine) && api.running
+      api.release.countDown()
+      refresher.join()
+      println("waiting: " + (if (during) 1 else 0) + " of 1 requests needing no refresh answered while one ran")
+      rep.check("concurrency.waiting", during && succeeded(refused.get) && 1 == api.refreshed.get,
+        "answered " + fine + ", then " + refused.get + " after " + api.refreshed.get + " refresh(s)")
     }
 
     rep.finish("CONCURRENCY")

@@ -33,6 +33,10 @@ Hash::Util::FieldHash::fieldhash(my %TIMED);
 # alarm, so the remainder is armed again.
 my $ALARM = eval { my $left = Time::HiRes::alarm(0); Time::HiRes::alarm($left) if $left; 1 } ? 1 : 0;
 
+# Set while an alarm of the SDK's own runs, which the secrets feature may hold
+# back. An application's own is never its to touch.
+our $ARMED = 0;
+
 # What HTTP::Tiny and the download's reader say when a socket wait ends.
 my $SOCKET_TIMEOUT = qr/Timed out while waiting for socket|Could not connect to .*timed out/i;
 
@@ -503,6 +507,7 @@ sub timed_transfer {
   my ($res, $err);
   {
     local $SIG{ALRM} = $ring;
+    local $ARMED = 1;
     $arm->('connect');
     my $ok = eval { ($res, $err) = $send->(\%def); 1 };
     my $e = $@;

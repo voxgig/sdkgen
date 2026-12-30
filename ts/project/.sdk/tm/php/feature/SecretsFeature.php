@@ -141,10 +141,12 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     private ?\Throwable $initerr = null;
 
     // Exchange state: null config when off, so every later decision is a
-    // null check; `$refresh` is the credential the chain resolved, and the
-    // client grant holds the client's pair instead. `$renewat` is when a
-    // token that stated its life is refreshed again, in epoch seconds.
+    // null check; `$stored` is the refresh token the chain gave last,
+    // `$refresh` the one the next refresh sends, and the client grant holds
+    // the client's pair instead. `$renewat` is when a token that stated its
+    // life is refreshed again, in epoch seconds.
     private ?array $exchange = null;
+    private ?string $stored = null;
     private ?string $refresh = null;
     private ?string $clientid = null;
     private ?string $clientsecret = null;
@@ -531,11 +533,14 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             $found = $this->secret($this->secretname);
         }
 
-        // Exchanging: what the chain resolved is the REFRESH token, kept
-        // for every later refresh. A miss is not fatal here - an explicit
-        // `apikey` may already hold a usable access token, and the API is
-        // what gets to say whether it does.
-        $this->refresh = $found;
+        // Exchanging: the chain resolves the REFRESH token. A miss is not
+        // fatal: an explicit `apikey` may hold a usable access token. A chain
+        // that answers as before leaves the token an exchange gave in place
+        // of it.
+        if ($found !== $this->stored) {
+            $this->stored = $found;
+            $this->refresh = $found;
+        }
 
         return $this->hold() && $hit;
     }
@@ -683,6 +688,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     {
         $x = $this->exchange;
         $client = self::GRANT_CLIENT === $x['grant'];
+        $refresh = $this->refresh;
 
         // Each named by the option the caller sets it with.
         $slot = $this->slot();
@@ -701,7 +707,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                         $name . "', and " . $at . ' is unset');
                 }
             }
-        } elseif (null === $this->refresh || '' === $this->refresh) {
+        } elseif (null === $refresh || '' === $refresh) {
             throw new \Voxgig\Sekreto\SekretoError(
                 "secrets: no refresh token: the provider chain has no '" . $this->refreshname .
                 ('' !== $this->secretname && $this->secretname !== $this->refreshname
@@ -723,7 +729,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // The body is ENCODED, never concatenated: a refresh token (or a
         // configured request-field name) carrying a quote, backslash or
         // newline must arrive as that literal value, not as malformed JSON.
-        $body = $client ? $this->grantbody() : json_encode([$x['request'] => $this->refresh]);
+        $body = $client ? $this->grantbody() : json_encode([$x['request'] => $refresh]);
         if (false === $body) {
             throw new \Voxgig\Sekreto\SekretoError(
                 'secrets: token exchange request could not be encoded');
@@ -802,6 +808,15 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             throw new \Voxgig\Sekreto\SekretoError(
                 "secrets: token exchange returned no '" . $x['response'] .
                 "' field from " . $url);
+        }
+
+        // The endpoint may refuse the token sent from now on, or revoke both.
+        $next = $client ? null : self::reissued($x, $payload);
+        if (null !== $next) {
+            $this->_register($next);
+            if ($refresh === $this->refresh) {
+                $this->refresh = $next;
+            }
         }
 
         $this->renewat = self::expiry($payload['expires_in'] ?? null);
@@ -1104,6 +1119,23 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         };
         $here = $origin($url);
         return null !== $here && $here === $origin($next) ? $next : null;
+    }
+
+    // The refresh token an answer gives in place of the one sent, by the name
+    // that one had, else `refresh_token`. An exchange can also send a key or a
+    // password, which it is asked with again whatever the answer holds.
+    private static function reissued(array $x, array $payload): ?string
+    {
+        if (false === stripos($x['request'], 'refresh')) {
+            return null;
+        }
+        foreach (array_diff([$x['request'], 'refresh_token'], [$x['response']]) as $name) {
+            $value = $payload[$name] ?? null;
+            if (is_string($value) && '' !== $value) {
+                return $value;
+            }
+        }
+        return null;
     }
 
     // The URL with the credential's pair in its query, as MakeUrl writes one,

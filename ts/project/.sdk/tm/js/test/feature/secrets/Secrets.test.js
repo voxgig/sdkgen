@@ -131,10 +131,15 @@ const CREDFORM = (() => {
 })()
 
 
-function credentialIs(header, token, secret) {
+function credentialFor(token, secret) {
   const value = CREDFORM.basic ?
     Buffer.from(token + ':' + (secret || '')).toString('base64') : token
-  assert.equal(header, '' === CREDFORM.prefix ? value : CREDFORM.prefix + ' ' + value,
+  return '' === CREDFORM.prefix ? value : CREDFORM.prefix + ' ' + value
+}
+
+
+function credentialIs(header, token, secret) {
+  assert.equal(header, credentialFor(token, secret),
     'expected the ' + CREDIN + ' ' + CREDNAME + ' to carry ' + token)
 }
 
@@ -1313,6 +1318,203 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
   // The feature HOLDS what it refreshes: client.options() returns what the
   // caller set, and the clean registry, not the options, masks every token.
+  // A client holding a token the API refuses, and what the API answers.
+  function staleSdk(stub, answer) {
+    const fetch = async (url, init) => {
+      const res = await stub.fetch(url, init)
+      const stale = credentialFor('STALE01') === placed(url, init.headers)
+      await answer?.(url)
+      return stale ? { status: 401, json: async () => ({}), headers: {} } : res
+    }
+    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+    return exchangeSdk({ ...stub, fetch }, { exchange: { active: true, url: BASE + '/auth/token' } },
+      cred('STALE01'))
+  }
+
+
+  // Another request's refresh ends after this request's auth step placed the
+  // token and before it is sent: the API refuses the token it carried.
+  test('a refusal is about the token the request carried, not one refreshed after the auth step',
+    async () => {
+      process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+      const stub = stubfetch()
+      const sdk = staleSdk(stub)
+
+      const send = sdk._utility.fetcher
+      sdk._utility.fetcher = async (ctx, url, fetchdef) => {
+        if (url.includes('/held')) {
+          await sdk.direct({ path: '/other' })
+        }
+        return send(ctx, url, fetchdef)
+      }
+
+      const res = await sdk.direct({ path: '/held' })
+
+      assert.equal(res.ok, true, 'the held request failed: ' + JSON.stringify(res))
+      const held = stub.api().filter((call) => call.url.includes('/held'))
+      assert.equal(held.length, 2, 'the held request was not retried once')
+      authIs(held[0], 'STALE01')
+      authIs(held[1], 'ACCESS01')
+      assert.equal(stub.token().length, 1,
+        'the refusal of the token the held request carried refreshed another')
+
+      console.log('secrets: a request refused on the token it carried took the one refreshed since: ' +
+        stub.token().length + ' exchange(s)')
+    })
+
+
+  // While one refused request refreshes the token, another is refused at each
+  // step around the end of that refresh.
+  test('a refusal that arrives as a refresh ends takes its token', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    const steps = 24
+    for (let step = 0; step < steps; step++) {
+      const stub = stubfetch()
+      let ended = () => { }
+      const ending = new Promise((resolve) => { ended = resolve })
+      const sdk = staleSdk(stub, async (url) => {
+        if (url.endsWith('/auth/token')) {
+          ended()
+        }
+        else if (url.includes('/late') && 0 === stub.token().length) {
+          await ending
+          for (let i = 0; i < step; i++) {
+            await undefined
+          }
+        }
+      })
+
+      const all = await Promise.all([sdk.direct({ path: '/late' }), sdk.direct({ path: '/first' })])
+
+      assert.ok(all.every((res) => true === res.ok), 'step ' + step + ': ' + JSON.stringify(all))
+      assert.equal(stub.token().length, 1,
+        'a refusal ' + step + ' step(s) after the answer refreshed another token')
+    }
+
+    console.log('secrets: a refusal at ' + steps + ' step(s) around the end of a refresh took its token')
+  })
+
+
+  // A project's hook can write the credential its own way, here before the
+  // feature sees the request. The API takes the newest token alone.
+  test('a refusal of a credential a hook rewrote refreshes the token', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    const stub = stubfetch()
+    let newest = 'ACCESS01'
+    const fetch = async (url, init) => {
+      const res = await stub.fetch(url, init)
+      const sent = placed(url, init.headers)
+      return url.endsWith('/auth/token') || credentialFor(newest) === sent?.replace('hook.', '') ?
+        res : { status: 401, json: async () => ({}), headers: {} }
+    }
+    const sdk = exchangeSdk({ ...stub, fetch },
+      { exchange: { active: true, url: BASE + '/auth/token' } }, cred('STALE01'))
+
+    const send = sdk._utility.fetcher
+    sdk._utility.fetcher = (ctx, url, fetchdef) => {
+      const held = placed(url, fetchdef.headers)
+      const form = (text) => text.replace(held, 'hook.' + held)
+      const headers = Object.fromEntries(Object.entries(fetchdef.headers)
+        .map(([name, value]) => [name, form(value)]))
+      return send(ctx, form(url), { ...fetchdef, headers })
+    }
+
+    for (newest of ['ACCESS01', 'ACCESS02']) {
+      const res = await sdk.direct({ path: '/planet' })
+      assert.equal(res.ok, true, 'refused although a refresh would do: ' + JSON.stringify(res))
+    }
+
+    assert.equal(stub.api().filter((call) => call.auth?.startsWith('hook.')).length, 2,
+      'no request carried the form the hook wrote')
+    assert.equal(stub.token().length, 2, 'a refusal refreshed no token, or more than one')
+  })
+
+
+  // An endpoint that takes each refresh token once, and answers with the next.
+  function rotating() {
+    const stub = stubfetch({ apiStatus: [401, 200, 401, 200, 401, 200] })
+    const sent = []
+    const out = {
+      ...stub, sent, takes: REFRESH,
+      fetch: async (url, init) => {
+        const res = await stub.fetch(url, init)
+        if (!url.endsWith('/auth/token')) {
+          return res
+        }
+        const token = JSON.parse(init.body).refresh_token
+        sent.push(token)
+        if (out.takes !== token) {
+          return { status: 401, json: async () => ({}), headers: {} }
+        }
+        out.takes = 'ROTATED0' + sent.length
+        const body = { ...(await res.json()), refresh_token: out.takes }
+        return { ...res, json: async () => body }
+      },
+    }
+    return out
+  }
+
+
+  test('a new refresh token an answer gives is the one sent next, until the store changes its own',
+    async () => {
+      const seen = { held: 0, uncached: 0, changed: 0, kept: 0 }
+
+      for (const cache of [true, false]) {
+        process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+        const stub = rotating()
+        const sdk = exchangeSdk(stub, { cache })
+
+        for (const path of ['/one', '/two']) {
+          const res = await sdk.direct({ path })
+          assert.equal(res.ok, true, path + ', cache ' + cache + ': sent ' + stub.sent)
+        }
+        assert.deepEqual(stub.sent, [REFRESH, 'ROTATED01', 'ROTATED02'], 'cache ' + cache)
+        seen[cache ? 'held' : 'uncached'] += 2
+
+        const said = sdk._utility.clean(sdk._rootctx, 'sent ROTATED01, then ROTATED02')
+        assert.ok(!/ROTATED0/.test(said), 'the clean registry lacks a new refresh token: ' + said)
+
+        if (!cache) {
+          process.env[ENVPREFIX + 'REFRESH_TOKEN'] = stub.takes = 'REFRESH02'
+          const res = await sdk.direct({ path: '/three' })
+          assert.equal(res.ok, true, 'a changed store: sent ' + stub.sent)
+          assert.equal(stub.sent[3], 'REFRESH02')
+          seen.changed++
+        }
+      }
+
+      // What each kind of request sends next, by what the answer holds.
+      const kinds = [
+        ['refresh', { refresh: 'NEXT01' }, 'NEXT01'],
+        ['refreshToken', { refreshToken: 'NEXT01', refresh_token: 'OTHER01' }, 'NEXT01'],
+        ['refreshToken', { refresh_token: 'NEXT01' }, 'NEXT01'],
+        ['refresh_token', { refresh_token: '' }, REFRESH],
+        ['api_key', { api_key: 'OTHER01', refresh_token: 'OTHER01' }, REFRESH],
+      ]
+      process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+      for (const [request, answer, next] of kinds) {
+        const stub = stubfetch({ apiStatus: [401, 200] })
+        const fetch = async (url, init) => {
+          const res = await stub.fetch(url, init)
+          const body = { ...(await res.json()), ...answer }
+          return { ...res, json: async () => body }
+        }
+        await exchangeSdk({ ...stub, fetch }, { exchange: { active: true, request } })
+          .direct({ path: '/thing' })
+        assert.deepEqual(stub.token().map((call) => JSON.parse(call.init.body)),
+          [{ [request]: REFRESH }, { [request]: next }], request + ' answered ' + JSON.stringify(answer))
+        seen.kept += REFRESH === next ? 1 : 0
+      }
+
+      console.log('secrets: rotated refresh tokens: sent next ' + seen.held + ' of 2, with cache off ' +
+        seen.uncached + ' of 2, a changed store\'s ' + seen.changed + ' of 1, another kind\'s kept ' +
+        seen.kept + ' of 2')
+    })
+
+
   test('a refreshed token is held by the feature, never written into the options', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
@@ -1677,6 +1879,45 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
     authIs(stub.api()[1], 'ACCESS02')
     assert.equal(res.ok, true)
     seen.refusal++
+  })
+
+
+  // With caching off a store can answer with a new pair, one half at a time.
+  test('a refresh between the two halves of a changed pair sends the pair it held', async () => {
+    const stub = stubfetch({ apiStatus: [200, 401, 200] })
+    const wait = {}
+    const pair = { 'client.id': 'ID01', 'client.secret': 'SECRET01' }
+    const sdk = keyedSdk({
+      base: BASE,
+      system: { fetch: stub.fetch },
+      feature: {
+        secrets: {
+          active: true,
+          cache: false,
+          providers: [{
+            lookup: async (name) => { await wait[name]; return pair[name] },
+            describe: () => 'changing:test',
+          }],
+          exchange: { active: true, grant: 'client_credentials' },
+        },
+      },
+    })
+    await sdk.direct({ path: '/one' })
+
+    let answer = () => { }
+    wait['client.secret'] = new Promise((resolve) => { answer = resolve })
+    pair['client.id'] = 'ID02'
+    pair['client.secret'] = 'SECRET02'
+    const resolving = sdk._secrets.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await sdk._secrets._refreshnow()
+    answer()
+    await resolving
+    await sdk._secrets._refreshnow()
+
+    assert.deepEqual(stub.token().map((call) =>
+      Buffer.from(call.init.headers.authorization.slice(6), 'base64').toString()),
+      ['ID01:SECRET01', 'ID01:SECRET01', 'ID02:SECRET02'])
   })
 
 

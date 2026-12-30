@@ -417,7 +417,8 @@ private:
     return s.untyped && media.is_string() && !media.as_string().empty() ? media.as_string() : s.type;
   }
 
-  Value slotAnswer(CtxPtr ctx, const Value& entmap, const Value& fetchdef, SlotKind way) {
+  Value slotAnswer(CtxPtr ctx, const Value& entmap, const Value& fetchdef, SlotKind way,
+                   const std::string* body) {
     Value ent = slotRecord(ctx, entmap);
     if (!ent.is_map()) return notFound(ctx);
     std::string id = idText(getp(ent, "id"));
@@ -428,7 +429,8 @@ private:
     if (nullptr != stored) tagged(*stored);
 
     if (SlotKind::Write == way) {
-      std::string data = bodyBytes(getp(fetchdef, "body"));
+      if (nullptr == body) return Value::undef();
+      const std::string& data = *body;
       if (0 != precondition(stored, headers, false)) {
         return respond(ctx, 412, Value(nullptr), extra1("statusText", Value("Precondition Failed")));
       }
@@ -473,7 +475,7 @@ private:
 
   // A multipart write fills a slot per binary field, named for the field: a
   // list field keeps its last part.
-  bool partsStored(CtxPtr ctx, const std::string& id, const Value& fetchdef) {
+  bool partsStored(CtxPtr ctx, const std::string& id, const Value& fetchdef, const std::string& raw) {
     std::string type = util::headerValue(getp(fetchdef, "headers"), "content-type");
     size_t b = type.find("boundary=");
     if (std::string::npos == b) return false;
@@ -482,7 +484,6 @@ private:
     if (quoted) b++;
     size_t bend = type.find_first_of(quoted ? "\"" : "; \t", b);
     std::string delim = "--" + type.substr(b, std::string::npos == bend ? std::string::npos : bend - b);
-    std::string raw = bodyBytes(getp(fetchdef, "body"));
     Value fields = getp(getp(ctx->point, "body"), "fields");
 
     size_t at = raw.find(delim);
@@ -524,8 +525,9 @@ private:
     return false;
   }
 
-  Value partsAnswer(CtxPtr ctx, const Value& ent, const Value& fetchdef, const Value& answer) {
-    if (!partsStored(ctx, idText(getp(ent, "id")), fetchdef)) {
+  Value partsAnswer(CtxPtr ctx, const Value& ent, const Value& fetchdef, const std::string& body,
+                    const Value& answer) {
+    if (!partsStored(ctx, idText(getp(ent, "id")), fetchdef, body)) {
       return respond(ctx, 400, Value(nullptr), extra1("statusText", Value("Bad Request")));
     }
     return answer;
@@ -664,9 +666,23 @@ private:
     return !is_nullish(v) && !(v.is_string() && v.as_string() == "__UNDEFINED__");
   }
 
+  // Requests at once read and write the records one at a time. A body is read
+  // only for a record that is there, and outside the lock, as its source can
+  // make a request of its own; the answer then looks the record up again.
   Value serve(CtxPtr ctx, const Value& fetchdef) {
-    OperationPtr op = ctx->op;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      Value out = serve(ctx, fetchdef, nullptr);
+      if (!out.is_undef()) return out;
+    }
+    std::string body = bodyBytes(getp(fetchdef, "body"));
     std::lock_guard<std::mutex> hold(lock);
+    return serve(ctx, fetchdef, &body);
+  }
+
+  // Answers undef where it needs the request's body and was not given it.
+  Value serve(CtxPtr ctx, const Value& fetchdef, const std::string* body) {
+    OperationPtr op = ctx->op;
     // A record created for an entity nothing seeded is kept for the next call.
     Value entmap = getp(entities, op->entity);
     if (!entmap.is_map()) {
@@ -675,8 +691,9 @@ private:
     }
     SlotKind slotkind = slotKind(ctx->config, op->entity, ctx->point, op->name);
     if (SlotKind::Read == slotkind || SlotKind::Write == slotkind) {
-      return slotAnswer(ctx, entmap, fetchdef, slotkind);
+      return slotAnswer(ctx, entmap, fetchdef, slotkind, body);
     }
+    bool unread = SlotKind::Parts == slotkind && nullptr == body;
 
     if (op->name == "load") {
       std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
@@ -700,12 +717,13 @@ private:
       Value ent = found.empty() ? Value::undef() : found[0];
       // update miss: 404, never another record
       if (is_nullish(ent)) return respond(ctx, 404, Value(nullptr), extra1("statusText", Value("Not found")));
+      if (unread) return Value::undef();
       if (ent.is_map() && ctx->reqdata.is_map()) {
         Struct::merge(vlist({ent, rec}));
       }
       Struct::delprop(ent, Value("$KEY"));
       Value out = respond(ctx, 200, Struct::clone(ent), Value::undef());
-      return SlotKind::Parts == slotkind ? partsAnswer(ctx, ent, fetchdef, out) : out;
+      return SlotKind::Parts == slotkind ? partsAnswer(ctx, ent, fetchdef, *body, out) : out;
     } else if (op->name == "remove") {
       std::vector<Value> found = matching(ctx, entmap, ctx->reqmatch);
       Value ent = found.empty() ? Value::undef() : found[0];
@@ -716,6 +734,7 @@ private:
       }
       return respond(ctx, 200, Value(nullptr), Value::undef());
     } else if (op->name == "create") {
+      if (unread) return Value::undef();
       buildArgs(ctx, op, ctx->reqdata);
       Value id = util::paramValue(ctx, ctx->point, "id");
       if (is_nullish(id)) {
@@ -742,7 +761,7 @@ private:
         Struct::setprop(entmap, id, ent);
         Struct::delprop(ent, Value("$KEY"));
         Value out = respond(ctx, 200, Struct::clone(ent), Value::undef());
-        return SlotKind::Parts == slotkind ? partsAnswer(ctx, ent, fetchdef, out) : out;
+        return SlotKind::Parts == slotkind ? partsAnswer(ctx, ent, fetchdef, *body, out) : out;
       }
       return respond(ctx, 200, ent, Value::undef());
     }

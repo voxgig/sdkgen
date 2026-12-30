@@ -3,6 +3,7 @@ package SCALAPACKAGE.feature
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.{Base64, LinkedHashMap, Locale, List => JList, Map => JMap}
+import java.util.concurrent.{CompletableFuture, CompletionException}
 import java.util.function.{BiFunction, Supplier}
 
 import scala.collection.immutable.ListMap
@@ -113,8 +114,9 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   private var xclient: Boolean = false
   private var xscope: String = ""
 
-  // The refresh credential, or the client's own id and secret, the chain
-  // resolved, for every later refresh.
+  // The refresh token the chain gave last and the one to send, which an
+  // exchange can replace, or the client's own id and secret.
+  private var stored: String = ""
   private var refresh: String = ""
   private var clientid: String = ""
   private var clientsecret: String = ""
@@ -131,13 +133,18 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // client permanently - the next operation asks the chain again.
   private var settled: Boolean = false
 
-  // Concurrency: go shares one in-flight resolution over a channel; the
-  // scala pipeline is blocking throughout, so the same contract is reached
-  // by BLOCKING on one monitor - concurrent callers wait for the attempt in
-  // flight and then see its result, instead of each opening their own. The
-  // monitor is reentrant, which is what lets resolveonce() refresh a token
-  // through the same lock the retry path takes.
+  // Held only to read or write this state, never across the provider chain
+  // or a token exchange. A resolution and a refresh are each shared: a
+  // request that needs one while it runs waits for it and takes its result,
+  // its error included.
   private val lock = new Object()
+  private var resolving: CompletableFuture[Unit] = null
+  private var refreshing: CompletableFuture[String] = null
+
+  // How many refreshes have ended, and the last of them: a request that found
+  // it needed a token before a refresh ended takes that refresh's result.
+  private var refreshed: Int = 0
+  private var last: CompletableFuture[String] = null
 
   // The LIVE Sekreto instance, for callers who want arbitrary secrets or
   // redaction (the scala spelling of ts's public sekreto() accessor). Never
@@ -362,12 +369,13 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // placed the credential option; the chain-resolved value lives in feature
     // state instead, so the wrapper writes it here - same construction, same
     // suppression rules - and the shared options map stays untouched.
-    val sendurl = place(own, url, fetchdef)
+    val token = credential()
+    val sendurl = place(own, url, fetchdef, token)
     PrepareHeaders.registerQuery(this.rootctx, sendurl)
 
     // A refusal of the call's own credential is not one of an expired token.
     if (!this.xactive || owned) inner(ctx, sendurl, fetchdef)
-    else withrefresh(ctx, sendurl, fetchdef, inner)
+    else withrefresh(ctx, sendurl, fetchdef, inner, token)
   }
 
   // One resolution, shared by every concurrent caller. A settled HIT is
@@ -381,19 +389,38 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // startup - a mounted file, a policy granted a minute late - would never
   // be picked up for the life of the client. `cache` is about caching a
   // HIT; it was never a promise to keep saying no.
-  private def resolve(): Unit = lock.synchronized {
-    if (!this.settled) {
-      val hit = resolveonce()
-      if (this.docache && hit) this.settled = true
+  private def resolve(): Unit = {
+    var mine = false
+    val call = lock.synchronized {
+      if (this.settled) null
+      else if (this.resolving != null) this.resolving
+      else {
+        mine = true
+        this.resolving = new CompletableFuture[Unit]()
+        this.resolving
+      }
     }
+    if (call == null) return
+    if (mine) {
+      val result = try Right(resolveonce()) catch { case err: Throwable => Left(err) }
+      lock.synchronized {
+        if (this.docache && result.getOrElse(false)) this.settled = true
+        this.resolving = null
+      }
+      result.fold(call.completeExceptionally, _ => call.complete(()))
+    }
+    SecretsFeature.outcome(call)
   }
 
   // Replaces a token past the life its refresh stated. A failed refresh
   // leaves the token held for the API to judge, as a failed refresh on a
   // refusal does.
-  private def renew(): Unit = lock.synchronized {
-    if (0L != this.renewat && System.currentTimeMillis() >= this.renewat) {
-      try refreshonce()
+  private def renew(): Unit = {
+    val seen = lock.synchronized {
+      if (0L != this.renewat && System.currentTimeMillis() >= this.renewat) this.refreshed else -1
+    }
+    if (0 <= seen) {
+      try refreshNow(seen)
       catch { case _: RuntimeException => }
     }
   }
@@ -412,21 +439,26 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // whole miss-vs-error rule, and it is sekreto's, not this feature's. A
     // miss after a hit, with caching off, withdraws the credential. A
     // credential each scheme sends decides the hit.
-    var hit = true
-    for ((id, name) <- this.names) {
+    val resolved = this.names.toList.map { case (id, name) =>
       val found = this.sek.tryget(name)
       register(found.orNull)
-      found match {
+      (id, found)
+    }
+    val hit = !resolved.exists { case (id, found) => found.isEmpty && this.sends.contains(id) }
+    lock.synchronized {
+      for ((id, found) <- resolved) found match {
         case Some(v) => this.held.put(id, v)
-        case None =>
-          this.held.remove(id)
-          if (this.sends.contains(id)) hit = false
+        case None => this.held.remove(id)
       }
     }
 
     if (this.xactive && this.xclient) {
-      this.clientid = secret(this.clientnames._1)
-      this.clientsecret = secret(this.clientnames._2)
+      val id = secret(this.clientnames._1)
+      val key = secret(this.clientnames._2)
+      lock.synchronized {
+        this.clientid = id
+        this.clientsecret = key
+      }
       return hold() && hit
     }
 
@@ -436,7 +468,9 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       // going out on the wire. (An explicit credential OPTION is never lost
       // here - it seats FIRST in the chain as the `options` provider, so the
       // chain HITS while one is set.)
-      this.cred = if (this.tokenid == null) "" else this.held.getOrElse(this.tokenid, "")
+      lock.synchronized {
+        this.cred = if (this.tokenid == null) "" else this.held.getOrElse(this.tokenid, "")
+      }
       return hit
     }
 
@@ -444,13 +478,20 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // every later refresh, asked for by its record's id and then by the
     // credential's name. A miss is not fatal here - the credential the caller
     // set may already be a usable access token, and the API is what gets to
-    // say whether it does.
+    // say whether it does. A chain that answers as before leaves the token an
+    // exchange gave in place of this one.
     var found = this.sek.tryget(this.refreshname)
     if (found.isEmpty && "" != this.secretname && this.secretname != this.refreshname) {
       found = this.sek.tryget(this.secretname)
     }
     register(found.orNull)
-    this.refresh = found.getOrElse("")
+    val stored = found.getOrElse("")
+    lock.synchronized {
+      if (stored != this.stored) {
+        this.stored = stored
+        this.refresh = stored
+      }
+    }
 
     hold() && hit
   }
@@ -463,14 +504,16 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
   private def hold(): Boolean = {
     // A starting access token supplied as the OPTION.
-    if ("" == this.cred && this.tokenid != null) this.cred = optstr(this.tokenid)
+    val starting = if (this.tokenid == null) "" else optstr(this.tokenid)
+    val (held, seen) = lock.synchronized {
+      if ("" == this.cred) this.cred = starting
+      (this.cred, this.refreshed)
+    }
 
-    // A starting access token was supplied. Spend it: if it is stale the API
-    // answers with an expiry status and the wrapper refreshes it, which is
-    // the same path expiry takes anyway.
-    if ("" != this.cred) return true
-
-    refreshonce()
+    // A token held is spent: if it is stale the API answers with an expiry
+    // status and the wrapper refreshes it, which is the same path expiry
+    // takes anyway.
+    if ("" == held) refreshNow(seen)
 
     true
   }
@@ -483,11 +526,15 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
   // sent again. Rebuilt the way prepareAuth builds it, from the same options
   // auth name and prefix, so the two cannot drift.
+  //
+  // `placed` is the token the request carries, which is what tells a stale
+  // refusal apart from a fresh one.
   private def withrefresh(
     ctx: Context,
     url: String,
     fetchdef: JMap[String, Object],
     inner: FetcherFn,
+    placed: String,
   ): Object = {
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
@@ -496,40 +543,36 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
 
     var sendurl = url
+    var used = placed
     var attempt = 0
     while (true) {
-      // The credential THIS attempt goes out with, captured before it
-      // leaves: it is what tells a stale refusal apart from a fresh one.
-      val used = credential()
-
       val res = inner(ctx, sendurl, fetchdef)
 
       if (attempt >= this.xretries || !spent(res)) return res
 
-      // Another request may have refreshed a token while this one was in
-      // flight. Use what is current before refreshing: a second exchange for a
+      // Another request may have refreshed a token since this one's was
+      // placed. Use what is current before refreshing: a second exchange for a
       // token that is already fresh is wasted, and on a provider that
       // invalidates the previous credential on issuance it breaks the first
       // request's own retry.
-      var token: String = null
-      lock.synchronized {
-        val current = this.cred
-        if ("" != current && current != used) token = current
+      val (current, seen) = lock.synchronized { (this.cred, this.refreshed) }
+      val token =
+        if ("" != current && current != used) current
         else {
-          try token = refreshonce()
+          try refreshNow(seen)
           catch {
             // The refresh failed: answer with the API's own refusal rather
             // than this one. The caller asked for data, and the refusal is
             // the more useful of the two - the exchange error is a symptom.
-            case _: RuntimeException => token = null
+            case _: RuntimeException => null
           }
         }
-      }
 
       if (token == null) return res
 
       Fetcher.closeBody(res)
       sendurl = reauth(sendurl, fetchdef, this.target, token)
+      used = token
       attempt += 1
     }
 
@@ -543,15 +586,15 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
   // Puts what the chain resolved, and the exchange refreshed, where prepareAuth
   // placed each scheme's credential, over what the caller set under a scheme's
-  // name and beside what the call passes: the token held for the scheme it goes
-  // to, each other scheme's record. The hmac feature reads a signing scheme's
+  // name and beside what the call passes: `cred` for the scheme it goes to,
+  // each other scheme's record. The hmac feature reads a signing scheme's
   // records itself, beneath this wrapper.
-  private def place(own: List[String], url: String, fetchdef: JMap[String, Object]): String = {
+  private def place(own: List[String], url: String, fetchdef: JMap[String, Object], cred: String): String = {
     val signing = java.lang.Boolean.TRUE == OptionUtility.featureOption(this.rootctx, "hmac", "active")
     val targeted = if (this.target == null) null else this.target.get("name")
     def tokenOf(scheme: JMap[String, Object]): String = {
       val id = OptionUtility.slotId(scheme)
-      if (targeted != null && targeted == scheme.get("name")) credential()
+      if (targeted != null && targeted == scheme.get("name")) cred
       else if ("hmac" == scheme.get("kind") || id == null) ""
       else lock.synchronized { this.held.getOrElse(id, "") }
     }
@@ -623,11 +666,11 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
   // ---- the access-token exchange -----------------------------------------
 
-  // Refresh an access token with the refresh token, and publish it. ALWAYS
-  // called holding `lock`, which is what makes concurrent expiries share one
-  // refresh: the second caller blocks, then finds a credential that differs
-  // from the one it spent and reuses it (see withrefresh).
-  private def refreshonce(): String = {
+  // Refresh an access token and publish it, one refresh at a time. A request
+  // that needs a token while a refresh runs takes its token or its error, and
+  // so does one that found it needed a token (when `seen` refreshes had ended)
+  // before a refresh ended.
+  private def refreshNow(seen: Int): String = {
     // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
     // request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
@@ -635,10 +678,43 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // obviously-fake token instead - the same answer makeOptions gives a
     // required server variable, for the same reason.
     if ("live" != this.client.mode) {
-      this.cred = "test-" + this.xresponse
-      register(this.cred)
-      return this.cred
+      val token = "test-" + this.xresponse
+      register(token)
+      lock.synchronized { this.cred = token }
+      return token
     }
+
+    var mine = false
+    val shared = lock.synchronized {
+      if (this.refreshing != null) this.refreshing
+      else if (this.refreshed != seen) this.last
+      else {
+        mine = true
+        this.refreshing = new CompletableFuture[String]()
+        this.refreshing
+      }
+    }
+    if (mine) {
+      val result = try Right(refreshonce()) catch { case err: Throwable => Left(err) }
+      lock.synchronized {
+        this.refreshing = null
+        this.last = shared
+        this.refreshed += 1
+        for (got <- result) {
+          this.cred = got.token
+          this.renewat = got.renewat
+          // Not in place of one the store gave since the exchange began.
+          if (got.next != null && got.sent == this.refresh) this.refresh = got.next
+        }
+      }
+      result.fold(shared.completeExceptionally, got => shared.complete(got.token))
+    }
+    SecretsFeature.outcome(shared)
+  }
+
+  private def refreshonce(): SecretsFeature.Refreshed = {
+    val (refresh, clientid, clientsecret) =
+      lock.synchronized { (this.refresh, this.clientid, this.clientsecret) }
 
     // Each named by the option the caller sets it with.
     def pathOf(key: String, fallback: String): String = {
@@ -648,15 +724,15 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
     if (this.xclient) {
       for ((held, name, at) <- List(
-        (this.clientid, this.clientnames._1, pathOf("id", "exchange.clientid")),
-        (this.clientsecret, this.clientnames._2, pathOf("secret", "exchange.clientsecret")),
+        (clientid, this.clientnames._1, pathOf("id", "exchange.clientid")),
+        (clientsecret, this.clientnames._2, pathOf("secret", "exchange.clientsecret")),
       ) if "" == held) {
         throw new SekretoError(
           "secrets: no client credentials: the provider chain has no '" + name +
             "', and " + at + " is unset")
       }
     }
-    else if ("" == this.refresh) {
+    else if ("" == refresh) {
       throw new SekretoError(
         "secrets: no refresh token: the provider chain has no '" + this.refreshname +
           (if ("" != this.secretname && this.secretname != this.refreshname) "' or '" + this.secretname else "") +
@@ -672,14 +748,14 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // configured request-field name) carrying a quote, backslash or newline
     // must arrive as that literal value, not as malformed JSON.
     val bodymap = new LinkedHashMap[String, Object]()
-    bodymap.put(this.xrequest, this.refresh)
+    bodymap.put(this.xrequest, refresh)
     val flags = new LinkedHashMap[String, Object]()
     flags.put("indent", java.lang.Integer.valueOf(0))
 
     val headers = new LinkedHashMap[String, Object]()
     if (this.xclient) {
       headers.put("content-type", "application/x-www-form-urlencoded")
-      headers.put("authorization", "Basic " + clientpair())
+      headers.put("authorization", "Basic " + clientpair(clientid, clientsecret))
     }
     else headers.put("content-type", "application/json")
 
@@ -725,12 +801,12 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       case _ => res.get("body")
     }
 
-    val token = body match {
-      case m: JMap[_, _] =>
-        m.asInstanceOf[JMap[String, Object]].get(this.xresponse) match {
-          case s: String => s
-          case _ => ""
-        }
+    val answer = body match {
+      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
+      case _ => new LinkedHashMap[String, Object]()
+    }
+    val token = answer.get(this.xresponse) match {
+      case s: String => s
       case _ => ""
     }
 
@@ -743,17 +819,24 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
 
     register(token)
-    this.cred = token
-    this.renewat = body match {
-      case m: JMap[_, _] => SecretsFeature.expiry(m.get("expires_in"))
-      case _ => 0L
-    }
-    token
+
+    // The endpoint may refuse the token sent from now on, or revoke both.
+    val fresh = if (this.xclient) null else reissued(answer)
+    register(fresh)
+    SecretsFeature.Refreshed(token, SecretsFeature.expiry(answer.get("expires_in")), refresh, fresh)
   }
 
+  // The refresh token an answer gives in place of the one sent, by the name
+  // that one had, else `refresh_token`. An exchange can also send a key or a
+  // password, which it is asked with again whatever the answer holds.
+  private def reissued(answer: JMap[String, Object]): String =
+    if (!this.xrequest.toLowerCase(Locale.ROOT).contains("refresh")) null
+    else List(this.xrequest, "refresh_token").filter(_ != this.xresponse).map(answer.get)
+      .collectFirst { case next: String if next.nonEmpty => next }.orNull
+
   // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
-  private def clientpair(): String = {
-    val joined = SecretsFeature.formPart(this.clientid) + ":" + SecretsFeature.formPart(this.clientsecret)
+  private def clientpair(clientid: String, clientsecret: String): String = {
+    val joined = SecretsFeature.formPart(clientid) + ":" + SecretsFeature.formPart(clientsecret)
     val pair = Base64.getEncoder.encodeToString(joined.getBytes(StandardCharsets.UTF_8))
     register(pair)
     pair
@@ -849,6 +932,15 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
 object SecretsFeature {
   private val REDIRECT_MAX = 5
+
+  // What an exchange gave: a token, its renewal time, the refresh token it sent
+  // and, where the endpoint gave one, the one to send next.
+  private final case class Refreshed(token: String, renewat: Long, sent: String, next: String)
+
+  // What a shared call ended with: its value, or its error thrown again.
+  private def outcome[T](call: CompletableFuture[T]): T =
+    try call.join()
+    catch { case err: CompletionException if err.getCause != null => throw err.getCause }
 
   private val GRANT_CLIENT = "client_credentials"
 

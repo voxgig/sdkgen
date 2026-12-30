@@ -77,7 +77,8 @@ public class TestFeature : BaseFeature
             return val;
         });
 
-        FetcherFunc testFetcher = (ctx2, _fullurl, _fetchdef) =>
+        // Answers null where it needs the request's body and was not given it.
+        Dictionary<string, object?>? Answer(Context ctx2, Dictionary<string, object?> _fetchdef, byte[]? body)
         {
             // THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
             // `transform.res: `body.item`` describes an API that answers
@@ -154,7 +155,7 @@ public class TestFeature : BaseFeature
             var slotkind = SlotKind(ctx2.Config, op.Entity, ctx2.Point, op.Name);
             if ("read" == slotkind || "write" == slotkind)
             {
-                return SlotAnswer(ctx2, op, entmap, _fetchdef, slotkind, Respond);
+                return SlotAnswer(ctx2, op, entmap, _fetchdef, slotkind, Respond, body);
             }
 
             if (op.Name == "load")
@@ -201,6 +202,10 @@ public class TestFeature : BaseFeature
                         ["statusText"] = "Not found",
                     });
                 }
+                if ("parts" == slotkind && body == null)
+                {
+                    return null;
+                }
                 if (ent is Dictionary<string, object?> && ctx2.Reqdata != null)
                 {
                     StructUtils.Merge(new List<object?> { ent, Record(ctx2.Reqdata) });
@@ -209,7 +214,7 @@ public class TestFeature : BaseFeature
                 var outval = StructUtils.Clone(ent);
                 return "parts" == slotkind
                     ? PartsAnswer(ctx2, op.Entity, StructUtils.GetProp(ent, "id"), _fetchdef,
-                        () => Respond(200, outval, null))
+                        () => Respond(200, outval, null), body!)
                     : Respond(200, outval, null);
             }
             else if (op.Name == "remove")
@@ -228,6 +233,10 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "create")
             {
+                if ("parts" == slotkind && body == null)
+                {
+                    return null;
+                }
                 _ = BuildArgs(ctx2, op, ctx2.Reqdata);
                 var id = SdkUtility.ParamValue(ctx2, ctx2.Point, "id");
                 id ??= string.Format("{0:x4}{1:x4}{2:x4}{3:x4}",
@@ -254,7 +263,7 @@ public class TestFeature : BaseFeature
                     StructUtils.DelProp(entm, "$KEY");
                     var outval = StructUtils.Clone(entm);
                     return "parts" == slotkind
-                        ? PartsAnswer(ctx2, op.Entity, id, _fetchdef, () => Respond(200, outval, null))
+                        ? PartsAnswer(ctx2, op.Entity, id, _fetchdef, () => Respond(200, outval, null), body!)
                         : Respond(200, outval, null);
                 }
                 return Respond(200, ent, null);
@@ -264,12 +273,25 @@ public class TestFeature : BaseFeature
             {
                 ["statusText"] = "Unknown operation",
             });
-        };
-        FetcherFunc shared = (ctx2, fullurl, fetchdef) =>
+        }
+        FetcherFunc shared = (ctx2, _fullurl, fetchdef) =>
         {
+            Dictionary<string, object?>? answered;
             lock (_lock)
             {
-                return testFetcher(ctx2, fullurl, fetchdef);
+                answered = Answer(ctx2, fetchdef, null);
+            }
+            if (answered != null)
+            {
+                return answered;
+            }
+            // A body is read only for a record that is there, and outside the
+            // lock, as its source can make a request of its own; the answer
+            // then looks the record up again.
+            var body = BodyBytes(fetchdef.GetValueOrDefault("body"));
+            lock (_lock)
+            {
+                return Answer(ctx2, fetchdef, body);
             }
         };
 
@@ -653,9 +675,9 @@ public class TestFeature : BaseFeature
         return ent;
     }
 
-    private Dictionary<string, object?> SlotAnswer(Context ctx, Operation op,
+    private Dictionary<string, object?>? SlotAnswer(Context ctx, Operation op,
         Dictionary<string, object?> entmap, Dictionary<string, object?> fetchdef, string way,
-        Func<int, object?, Dictionary<string, object?>?, Dictionary<string, object?>> respond)
+        Func<int, object?, Dictionary<string, object?>?, Dictionary<string, object?>> respond, byte[]? data)
     {
         var notFound = new Dictionary<string, object?> { ["statusText"] = "Not found" };
         var ent = SlotRecord(ctx, op, entmap);
@@ -680,7 +702,10 @@ public class TestFeature : BaseFeature
 
         if ("write" == way)
         {
-            var data = BodyBytes(fetchdef.GetValueOrDefault("body"));
+            if (data == null)
+            {
+                return null;
+            }
             if (Precondition(stored, headers, false) != null)
             {
                 return respond(412, null, new Dictionary<string, object?> { ["statusText"] = "Precondition Failed" });
@@ -796,15 +821,14 @@ public class TestFeature : BaseFeature
 
     // A multipart write fills a slot per binary field, named for the field.
     private Dictionary<string, object?> PartsAnswer(Context ctx, string entity, object? id,
-        Dictionary<string, object?> fetchdef, Func<Dictionary<string, object?>> answer)
+        Dictionary<string, object?> fetchdef, Func<Dictionary<string, object?>> answer, byte[] body)
     {
         var binary = (StructUtils.GetPath(ctx.Point, StructUtils.Jt("body", "fields")) as List<object?> ??
             new List<object?>())
             .Where(field => true.Equals(StructUtils.GetProp(field, "binary")))
             .Select(field => StructUtils.GetProp(field, "name") as string)
             .ToList();
-        var parts = MultipartParts(BodyBytes(fetchdef.GetValueOrDefault("body")),
-            Header(fetchdef.GetValueOrDefault("headers"), "content-type"));
+        var parts = MultipartParts(body, Header(fetchdef.GetValueOrDefault("headers"), "content-type"));
         if (parts == null)
         {
             return new Dictionary<string, object?>

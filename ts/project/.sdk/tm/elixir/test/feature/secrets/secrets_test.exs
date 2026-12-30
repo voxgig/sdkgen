@@ -137,6 +137,9 @@ defmodule ProjectName.SecretsTest do
     resfield = Map.get(opts, :response, "access_token")
     tokenfail = Map.get(opts, :tokenfail, nil)
     expires = Map.get(opts, :expires, nil)
+    # What a token answer holds beside the token, by the body sent and the
+    # refreshes before it, or nil where it is refused.
+    beside = Map.get(opts, :beside, fn _body, _i -> [] end)
     # Read here, so no request builds the default client.
     credname()
 
@@ -163,12 +166,13 @@ defmodule ProjectName.SecretsTest do
       if String.ends_with?(url, "/" <> path) do
         [{:issued, i}] = :ets.lookup(t, :issued)
         :ets.insert(t, {:issued, i + 1})
+        beside = beside.(S.getprop(fetchdef, "body"), i)
 
-        if tokenfail != nil and i + 1 >= tokenfail do
+        if beside == nil or (tokenfail != nil and i + 1 >= tokenfail) do
           {S.jm(["status", 500, "json", fn -> S.jm([]) end, "headers", S.jm([])]), nil}
         else
           token = Enum.at(tokens, min(i, length(tokens) - 1))
-          body = [resfield, token] ++ if(expires, do: ["expires_in", expires], else: [])
+          body = [resfield, token] ++ if(expires, do: ["expires_in", expires], else: []) ++ beside
           {S.jm(["status", 200, "json", fn -> S.jm(body) end, "headers", S.jm([])]), nil}
         end
       else
@@ -1191,6 +1195,56 @@ defmodule ProjectName.SecretsTest do
       assert length(api(r)) == 2, "the renewal waited for a refusal"
       auth_is(Enum.at(api(r), 1), "ACCESS0" <> Integer.to_string(length(token(r))))
       IO.puts("\nsecrets: refresh grant renewed #{renewed} token(s) on expiry")
+    end
+
+    test "a new refresh token an answer gives is the one sent next, until the store changes its own" do
+      sent_as = fn request, token -> S.jsonify(S.jm([request, token]), S.jm(["indent", 0])) end
+
+      [held, uncached] =
+        for cache <- [true, false] do
+          System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+          # An endpoint that takes each refresh token once, and answers with the next.
+          takes = for token <- [@refresh, "ROTATED01", "ROTATED02", "REFRESH02"], do: sent_as.("refresh_token", token)
+          beside = fn body, i -> if body == Enum.at(takes, i), do: ["refresh_token", "ROTATED0#{i + 1}"] end
+
+          r = recorder(%{api: [401, 200, 401, 200, 401, 200], beside: beside})
+          client = exchange_sdk(r, [], [{"feature.secrets.cache", cache}])
+          got = for path <- ["/one", "/two"], do: ProjectName.direct(client, S.jm(["path", path]))
+          assert Enum.all?(got, &(S.getprop(&1, "ok") == true)), "a request failed: " <> wire(r)
+          assert Enum.map(token(r), & &1.body) == Enum.take(takes, 3)
+
+          said = ProjectName.Utility.clean(ProjectName.get_root_ctx(client), "sent ROTATED01, then ROTATED02")
+          refute String.contains?(said, "ROTATED0"), "the diagnostics leaked a refresh token: " <> said
+
+          if not cache do
+            System.put_env(@envprefix <> "REFRESH_TOKEN", "REFRESH02")
+            assert S.getprop(ProjectName.direct(client, S.jm(["path", "/three"])), "ok") == true
+            assert Enum.map(token(r), & &1.body) == takes, "the store's new token was not sent"
+          end
+
+          length(got)
+        end
+
+      # What each kind of request sends next, by what the answer holds.
+      kinds = [
+        {"refresh", ["refresh", "NEXT01"], "NEXT01"},
+        {"refreshToken", ["refreshToken", "NEXT01", "refresh_token", "OTHER01"], "NEXT01"},
+        {"refreshToken", ["refresh_token", "NEXT01"], "NEXT01"},
+        {"refresh_token", ["refresh_token", ""], @refresh},
+        {"api_key", ["api_key", "OTHER01", "refresh_token", "OTHER01"], @refresh}
+      ]
+
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      for {request, answer, next} <- kinds do
+        r = recorder(%{api: [401, 200], beside: fn _body, _i -> answer end})
+        ProjectName.direct(exchange_sdk(r, [{"request", request}]), S.jm(["path", "/thing"]))
+        assert Enum.map(token(r), & &1.body) == [sent_as.(request, @refresh), sent_as.(request, next)]
+      end
+
+      IO.puts("\nsecrets: rotated refresh tokens: sent next #{held} of 2, with cache off #{uncached} of 2, " <>
+                "a changed store's 1 of 1, another kind's kept #{Enum.count(kinds, &(elem(&1, 2) == @refresh))} of 2")
     end
 
     # exchange.url is the token endpoint and path is not read, and a client

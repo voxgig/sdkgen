@@ -118,6 +118,8 @@ class ProjectNameSecretsWire
     // endpoint answers 500.
     public ?int $expires = null;
     public ?int $tokenok = null;
+    // What each of its answers holds beside the token.
+    public array $answer = [];
     // The token endpoint answers by its text alone, after a byte-order mark.
     public bool $marked = false;
 
@@ -157,7 +159,7 @@ class ProjectNameSecretsWire
             }
             $token = $this->tokens[min($this->issued, count($this->tokens) - 1)];
             $this->issued++;
-            $payload = [$this->respfield => $token];
+            $payload = [$this->respfield => $token] + $this->answer;
             if (null !== $this->expires) {
                 $payload['expires_in'] = $this->expires;
             }
@@ -1087,6 +1089,89 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCount(2, $wire->api(), 'the renewal waited for a refusal');
         $this->assertCredential($wire->api()[1]['auth'], 'ACCESS0' . count($wire->token()));
         print("\nsecrets: refresh grant renewed " . $renewed . " token(s) on expiry\n");
+    }
+
+    // An endpoint that takes each refresh token once, and answers with the next.
+    private static function rotating(): ProjectNameSecretsWire
+    {
+        return new class extends ProjectNameSecretsWire {
+            public array $apistatus = [401, 200, 401, 200, 401, 200];
+            public array $sent = [];
+            public string $takes = 'REFRESH01';
+
+            public function record(string $fullurl, array $fetchdef): array
+            {
+                if (str_ends_with($fullurl, '/' . $this->tokenpath)) {
+                    $token = json_decode((string)$fetchdef['body'], true)['refresh_token'] ?? null;
+                    $this->sent[] = $token;
+                    if ($token !== $this->takes) {
+                        return [['status' => 401, 'statusText' => 'X', 'headers' => [],
+                            'json' => fn() => []], null];
+                    }
+                    $this->takes = 'ROTATED0' . count($this->sent);
+                    $this->answer = ['refresh_token' => $this->takes];
+                }
+                return parent::record($fullurl, $fetchdef);
+            }
+        };
+    }
+
+    public function testANewRefreshTokenAnAnswerGivesIsTheOneSentNextUntilTheStoreChangesItsOwn(): void
+    {
+        $seen = ['held' => 0, 'uncached' => 0, 'changed' => 0, 'kept' => 0];
+        $exchanging = fn(ProjectNameSecretsWire $wire, array $fopts, array $exchange = []) =>
+            $this->secretsClient($wire, ['feature' => $this->secretsOpts($fopts + [
+                'name' => 'refresh_token',
+                'exchange' => ['active' => true] + $exchange,
+            ])]);
+
+        foreach ([true, false] as $cache) {
+            $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+            $wire = self::rotating();
+            $client = $exchanging($wire, ['cache' => $cache]);
+            $label = 'cache ' . json_encode($cache);
+            foreach (['/one', '/two'] as $path) {
+                $res = $client->direct(['path' => $path]);
+                $this->assertTrue($res['ok'], $label . ', ' . $path . ': sent ' . implode(' ', $wire->sent));
+            }
+            $this->assertSame(['REFRESH01', 'ROTATED01', 'ROTATED02'], $wire->sent, $label);
+            $seen[$cache ? 'held' : 'uncached'] += 2;
+            foreach (['ROTATED01', 'ROTATED02'] as $token) {
+                $this->assertTrue(self::registered($client, $token), 'the clean registry lacks ' . $token);
+            }
+
+            if (!$cache) {
+                $this->setenv('REFRESH_TOKEN', 'REFRESH02');
+                $wire->takes = 'REFRESH02';
+                $res = $client->direct(['path' => '/three']);
+                $this->assertTrue($res['ok'], 'a changed store: sent ' . implode(' ', $wire->sent));
+                $this->assertSame('REFRESH02', $wire->sent[3]);
+                $seen['changed']++;
+            }
+        }
+
+        // What each kind of request sends next, by what the answer holds.
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        foreach ([
+            ['refresh', ['refresh' => 'NEXT01'], 'NEXT01'],
+            ['refreshToken', ['refreshToken' => 'NEXT01', 'refresh_token' => 'OTHER01'], 'NEXT01'],
+            ['refreshToken', ['refresh_token' => 'NEXT01'], 'NEXT01'],
+            ['refresh_token', ['refresh_token' => ''], 'REFRESH01'],
+            ['api_key', ['api_key' => 'OTHER01', 'refresh_token' => 'OTHER01'], 'REFRESH01'],
+        ] as [$request, $answer, $next]) {
+            $wire = new ProjectNameSecretsWire();
+            $wire->apistatus = [401, 200];
+            $wire->answer = $answer;
+            $exchanging($wire, [], ['request' => $request])->direct(['path' => '/thing']);
+            $this->assertSame([[$request => 'REFRESH01'], [$request => $next]],
+                array_map(fn(array $c) => json_decode((string)$c['body'], true), $wire->token()),
+                $request . ' answered ' . json_encode($answer));
+            $seen['kept'] += 'REFRESH01' === $next ? 1 : 0;
+        }
+
+        print("\nsecrets: rotated refresh tokens: sent next " . $seen['held'] . ' of 2, with cache off ' .
+            $seen['uncached'] . " of 2, a changed store's " . $seen['changed'] . " of 1, another kind's kept " .
+            $seen['kept'] . " of 2\n");
     }
 
     public function testExchangeUrlIsTheTokenEndpointAndARelativeOneIsRefused(): void
