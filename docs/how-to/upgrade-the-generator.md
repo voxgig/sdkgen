@@ -8093,6 +8093,10 @@ text:
 | `signing:`, in Elixir and OCaml | `refreshed 0 token(s)` and `refreshing clients refreshed N token(s)` |
 | `refresh:`, in Elixir and OCaml | `first requests shared 1 failed refresh(s)` |
 
+In C, C++, and OCaml, a program can read how many tokens the feature has
+fetched. That count is now `refreshes`, where it was `buys`: the member of the
+feature's `track()` in C++, and the key of its record in C and OCaml.
+
 The private names in the code changed with it, such as `_refreshnow` in
 TypeScript. An SDK that keeps an edited copy of the feature takes them in the
 merge that `package update` makes.
