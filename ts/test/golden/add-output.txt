@@ -1888,7 +1888,7 @@ tm/py/pkg/utility/prepare_params.py c8b5ace9bb74
 tm/py/pkg/utility/prepare_path.py 435362784dd5
 tm/py/pkg/utility/prepare_query.py 040ee52e360d
 tm/py/pkg/utility/register.py 9f4e89513fff
-tm/py/pkg/utility/requests_fetch.py 68918b6a1949
+tm/py/pkg/utility/requests_fetch.py d3857677138c
 tm/py/pkg/utility/result_basic.py a569ceae13b4
 tm/py/pkg/utility/result_body.py 5c089cd0a15a
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
@@ -1914,7 +1914,7 @@ tm/py/test/test_feature_corpus.py 9f84dd6fe74e
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_origin.py 9684b5e0516a
+tm/py/test/test_origin.py f1f2591d5088
 tm/py/test/test_pipeline.py b498b3ff1de1
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620

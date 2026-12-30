@@ -29,8 +29,10 @@ from projectname_sdk.utility.result_body import event_answer, max_buffer
 _SESSION: _Session | None = None
 _SESSION_LOCK = threading.Lock()
 
-# Whether the request being sent is bare, for the hops requests follows.
+# Whether the request being sent is bare, and whether the machine's netrc
+# file has no part in it, for the hops requests follows.
 _BARE: ContextVar[bool] = ContextVar("bare", default=False)
+_OWN_AUTH: ContextVar[bool] = ContextVar("own_auth", default=False)
 
 
 # A hop the client's signer refused, carried out of requests' redirect loop.
@@ -40,8 +42,16 @@ class _Refused(Exception):
         self.err = err
 
 
+# Given to a request as its auth: with none, requests looks in the netrc
+# file, whose credential is not for a bare request, and would replace the
+# Authorization of one that states it.
+def _own_headers(request: requests.PreparedRequest) -> requests.PreparedRequest:
+    return request
+
+
 # requests rebuilds each hop from the one before it, without its Cookie
-# and, on a change of host or port, without its Authorization.
+# and, on a change of host or port, without its Authorization, and adds the
+# netrc credential of the next host.
 class _Session(requests.Session):
     # A credential crosses origins only between two of the API's own, under
     # any name; a hop that keeps it keeps the Cookie and Authorization too.
@@ -59,7 +69,8 @@ class _Session(requests.Session):
                     del headers[name]
         elif "Cookie" in sent.headers:
             headers.setdefault("Cookie", sent.headers["Cookie"])
-        super().rebuild_auth(prepared_request, response)
+        if not _OWN_AUTH.get():
+            super().rebuild_auth(prepared_request, response)
         if not leaves and "Authorization" in sent.headers:
             headers.setdefault("Authorization", sent.headers["Authorization"])
 
@@ -149,6 +160,9 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
         return None, data
 
     kwargs: dict[str, Any] = {"allow_redirects": fetchdef.get("redirect") != "manual"}
+    own_auth = is_bare(fetchdef) or any("authorization" == name.lower() for name in headers)
+    if own_auth:
+        kwargs["auth"] = _own_headers
 
     proxy = fetchdef.get("proxy")
     if isinstance(proxy, str) and proxy:
@@ -169,7 +183,7 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
     if point is not None or until is not None:
         kwargs["stream"] = True
 
-    bare = _BARE.set(is_bare(fetchdef))
+    bare, own = _BARE.set(is_bare(fetchdef)), _OWN_AUTH.set(own_auth)
     try:
         resp = _session().request(method, fullurl, data=data, headers=headers, **kwargs)
         if until is not None:
@@ -196,5 +210,6 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
         return None, str(e)
     finally:
         _BARE.reset(bare)
+        _OWN_AUTH.reset(own)
 
     return dict(_response(resp.status_code, resp.reason, resp_headers, body), url=resp.url), None

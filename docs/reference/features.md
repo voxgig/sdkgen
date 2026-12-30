@@ -312,7 +312,9 @@ client = AcmeSDK({"system": {"fetch": requests_fetch}})
 ```
 
 The module imports `requests` when it loads, so a missing package fails
-at that import rather than at the first request.
+at that import rather than at the first request. That library reads the
+machine's `netrc` file: an entry for the API's host gives a request its
+`Authorization` where the SDK sends none, and never replaces the SDK's own.
 
 To use a client of your own, whether to tune its pool, share it with the
 rest of an application or replace it in a test, set `options.system.fetch`

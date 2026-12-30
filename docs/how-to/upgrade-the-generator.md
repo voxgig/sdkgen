@@ -8138,6 +8138,15 @@ reads the response header that `header` names from an answer on another origin
 than the API's. An attempt that a redirect took to another origin is priced by
 the rate table, else by `unit`, as `ts` and `js` have priced it since 5.7.0.
 
+### Expect a `py` client on the `requests` transport to send its own `Authorization`
+
+With the
+[optional `requests` transport](../reference/features.md#connections-are-reused),
+an entry for the API's host in the machine's `netrc` file used to replace the
+`Authorization` the SDK sends, so the API received the file's credential. The
+SDK's own now goes out. The entry still supplies one to a request that has
+none.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

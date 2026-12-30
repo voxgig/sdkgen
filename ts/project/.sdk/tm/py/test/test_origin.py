@@ -552,6 +552,36 @@ def test_bare_redirected(world, transport):
         assert "x-hmac" not in a["headers"], a["url"]
 
 
+# A credential of the machine's own, for every host.
+@pytest.fixture
+def ambient(monkeypatch, tmp_path):
+    netrc = tmp_path / "netrc"
+    netrc.write_text("default login ambient password ambient-secret\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_bare_ambient(world, transport, ambient):
+    s = stack(world, transport=transport)
+    for headers in [{}, {"authorization": "Token " + STATED}]:
+        res, err = bare_request(s.ctx(), world.declared + "/hop", {"method": "GET", "headers": headers})
+        assert err is None and 200 == status(res), repr((res, err))
+    assert [a["url"] + " " + a["headers"].get("authorization", "-") for a in world.all()] == [
+        "/hop -", "/landed -", "/hop Token " + STATED, "/landed -"]
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+@pytest.mark.parametrize("path,lands", [("/moved", "/home"), ("/up", "/landed")])
+def test_api_ambient(world, transport, path, lands, ambient):
+    world.move = "/home"
+    s = stack(world, transport=transport)
+    res, err = s.utility.fetcher(s.ctx(declaring(world.declared)), world.api + path,
+                                 {"method": "GET", "headers": api_headers()})
+    assert err is None and 200 == status(res), repr((res, err))
+    assert [a["url"] + " " + a["headers"].get("authorization", "-") for a in world.all()] == [
+        path + " Bearer " + BEARER, lands + " Bearer " + BEARER]
+
+
 def adds(inner):
     def fetcher(ctx, url, fetchdef):
         headers = dict(fetchdef["headers"], **{"x-added": "added-value"})
