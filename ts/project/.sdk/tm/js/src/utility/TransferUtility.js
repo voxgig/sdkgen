@@ -25,14 +25,25 @@ const TIMED = new WeakSet()
 
 
 // The transfer record a request carries: the fetch definition's mark, else
-// the call's own.
+// the call's own. A call by a link also sends the request that asks for the
+// link, which carries none: its record is the leg's, while one is on its way.
 /**
  * @param {Context | undefined} ctx
  * @param {Record<string, any>} [fetchdef]
  * @returns {Record<string, any> | undefined}
  */
 function transferOf(ctx, fetchdef) {
-  return fetchdef?.transfer ?? ctx?.transfer ?? ctx?.ctrl?.transfer
+  const own = callTransfer(ctx)
+  return fetchdef?.transfer ?? ('link' === own?.via && true !== own.leg ? undefined : own)
+}
+
+
+/**
+ * @param {Context | undefined} ctx
+ * @returns {Record<string, any> | undefined}
+ */
+function callTransfer(ctx) {
+  return ctx?.transfer ?? ctx?.ctrl?.transfer
 }
 
 
@@ -249,13 +260,14 @@ function isUpload(transfer, fetchdef) {
  * @returns {Record<string, any> | undefined}
  */
 function transferMoved(ctx) {
-  const transfer = transferOf(ctx)
+  const transfer = callTransfer(ctx)
   if (null == transfer || 'object' !== typeof transfer) {
     return undefined
   }
+  const moved = { slot: String(transfer.slot ?? ''), direction: String(transfer.direction ?? ''),
+    ...('link' === transfer.via ? { via: 'link' } : {}) }
   if (true === transfer.streamed) {
-    return { slot: String(transfer.slot ?? ''), direction: String(transfer.direction ?? ''),
-      streamed: true }
+    return { ...moved, streamed: true }
   }
   let bytes = transfer.count
   if ('number' !== typeof bytes) {
@@ -264,7 +276,7 @@ function transferMoved(ctx) {
       body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? body.byteLength :
         'undefined' !== typeof Blob && body instanceof Blob ? body.size : 0
   }
-  return { slot: String(transfer.slot ?? ''), direction: String(transfer.direction ?? ''), bytes }
+  return { ...moved, bytes }
 }
 
 
@@ -353,6 +365,50 @@ function loopback(url) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @param {URL} url
+ * @returns {boolean}
+ */
+function hostListed(ctx, url) {
+  const hosts = transferHosts(ctx)
+  return hosts.includes(url.hostname.toLowerCase()) || hosts.includes(url.host.toLowerCase())
+}
+
+
+// Why a file transfer may not go from one URL to another by its scheme.
+/**
+ * @param {URL | undefined} from
+ * @param {URL} to
+ * @returns {string | undefined}
+ */
+function schemeRefusal(from, to) {
+  if ('http:' !== to.protocol && 'https:' !== to.protocol) {
+    return 'it leaves http and https'
+  }
+  return 'https:' === from?.protocol && 'http:' === to.protocol ? 'it leaves https for http' : undefined
+}
+
+
+// Why a file transfer may not reach a URL on another origin.
+/**
+ * @param {Context} ctx
+ * @param {URL | undefined} from
+ * @param {URL} to
+ * @returns {string | undefined}
+ */
+function hostRefusal(ctx, from, to) {
+  const listed = hostListed(ctx, to)
+  if (0 < transferHosts(ctx).length && !listed) {
+    return 'its host is not one the binary feature\'s hosts option names'
+  }
+  if ('http:' === to.protocol && !listed && !(null != from && loopback(from) && loopback(to))) {
+    return 'another origin is reached only over https'
+  }
+  return undefined
+}
+
+
 // Why a file transfer may not take a redirect hop, or undefined.
 /**
  * @param {Context} ctx
@@ -363,27 +419,28 @@ function loopback(url) {
  * @returns {string | undefined}
  */
 function hopRefusal(ctx, transfer, fetchdef, from, to) {
-  if ('http:' !== to.protocol && 'https:' !== to.protocol) {
-    return 'it leaves http and https'
+  const scheme = schemeRefusal(from, to)
+  if (null != scheme || from.origin === to.origin) {
+    return scheme
   }
-  if ('https:' === from.protocol && 'http:' === to.protocol) {
-    return 'it leaves https for http'
-  }
-  if (from.origin === to.origin) {
-    return undefined
-  }
-  const hosts = transferHosts(ctx)
-  const listed = hosts.includes(to.hostname.toLowerCase()) || hosts.includes(to.host.toLowerCase())
-  if (isUpload(transfer, fetchdef) && !listed) {
-    return 'an upload never follows a redirect to another origin'
-  }
-  if (0 < hosts.length && !listed) {
-    return 'its host is not one the binary feature\'s hosts option names'
-  }
-  if ('http:' === to.protocol && !listed && !(loopback(from) && loopback(to))) {
-    return 'another origin is reached only over https'
-  }
-  return undefined
+  return isUpload(transfer, fetchdef) && !hostListed(ctx, to) ?
+    'an upload never follows a redirect to another origin' : hostRefusal(ctx, from, to)
+}
+
+
+// Why a file transfer may not go to the URL a link states, or undefined.
+// `from` is the request that answered the link, where its URL can be read. An
+// upload may go to another origin: the API's own answer names it.
+/**
+ * @param {Context} ctx
+ * @param {URL | undefined} from
+ * @param {URL} to
+ * @returns {string | undefined}
+ */
+function linkRefusal(ctx, from, to) {
+  return schemeRefusal(from, to) ??
+    ('' !== to.username || '' !== to.password ? 'it holds a user name or a password' : undefined) ??
+    (from?.origin === to.origin ? undefined : hostRefusal(ctx, from, to))
 }
 
 
@@ -852,6 +909,7 @@ module.exports = {
   hopRefusal,
   idempotent,
   isUpload,
+  linkRefusal,
   redirectRefused,
   capabilityForms,
   registerCapability,

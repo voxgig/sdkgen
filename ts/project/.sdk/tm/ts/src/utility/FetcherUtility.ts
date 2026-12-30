@@ -6,7 +6,7 @@ import {
   cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } from './TransferUtility'
 import { OPTION, featureOption, option } from './OptionUtility'
-import { apiOrigin, bareChecked, isBare, markBare, originOf } from './OriginUtility'
+import { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf } from './OriginUtility'
 
 
 // Outside a browser a request without an agent carries the project's
@@ -84,6 +84,7 @@ async function followRedirects(
   let url = fullurl
   let def: Record<string, any> = { ...fetchdef, redirect: 'manual' }
   let left = false
+  const link = linkOf(ctx, fetchdef)
 
   for (let hops = 0; ; hops++) {
     const res = await fetch(url, def)
@@ -122,7 +123,7 @@ async function followRedirects(
       'POST' === method && 307 !== res.status && 308 !== res.status
     const cross = originOf(next) !== originOf(url)
     // A credential crosses origins only between two of the API's own.
-    const leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next))
+    const leaves = cross && !(apiOrigin(ctx, url, link) && apiOrigin(ctx, next, link))
     let body = toget ? undefined : def.body
 
     if (toget && 303 !== res.status && carriesFile(ctx)) {
@@ -447,7 +448,7 @@ async function fetcher(
 // given and nothing of the client's. A credential among them is the link's
 // own, sent as stated and masked from then on.
 async function bareRequest(ctx: Context, url: string, spec: {
-  method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any,
+  method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any, reopen?: any,
 } = {}): Promise<Response | Error> {
   const headers: Record<string, string> = {}
   for (const name of Object.keys(spec.headers || {})) {
@@ -462,7 +463,7 @@ async function bareRequest(ctx: Context, url: string, spec: {
     headers,
     credentials: 'omit',
   }
-  for (const key of ['body', 'signal', 'transfer'] as const) {
+  for (const key of ['body', 'signal', 'transfer', 'reopen'] as const) {
     if (null != spec[key]) {
       fetchdef[key] = spec[key]
     }
@@ -474,6 +475,9 @@ async function bareRequest(ctx: Context, url: string, spec: {
   const record = markBare(url, fetchdef).bare
   const calls: any[] = ctx.out.bare = Array.isArray(ctx.out.bare) ? ctx.out.bare : []
   calls.push(record)
+  // What bareOf asks once this has returned.
+  const sent: any[] = ctx.out.bared = Array.isArray(ctx.out.bared) ? ctx.out.bared : []
+  sent.push(record)
   try {
     return await ctx.utility.fetcher(ctx, url, fetchdef)
   }

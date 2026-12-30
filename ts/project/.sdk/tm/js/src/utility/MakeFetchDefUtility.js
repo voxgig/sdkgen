@@ -6,6 +6,7 @@ const {
 } = require('./MediaUtility')
 const { bodyForm, jsonBody, plainRecord, queryForm } = require('./PlainUtility')
 const { dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
+const { transferOf } = require('./TransferUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
@@ -53,12 +54,13 @@ function makeFetchDef(ctx) {
     fetchdef.signal = ctx.ctrl.signal
   }
 
-  if (null != ctx.transfer) {
-    fetchdef.transfer = ctx.transfer
+  const transfer = transferOf(ctx)
+  if (null != transfer) {
+    fetchdef.transfer = transfer
   }
 
   // The core read, without the binary feature, asks for the bytes as stored.
-  if ('read' === ctx.transfer?.direction && 'function' !== typeof ctx.transfer.receive) {
+  if ('read' === transfer?.direction && 'function' !== typeof transfer.receive) {
     const headers = {}
     for (const [name, value] of Object.entries(fetchdef.headers || {})) {
       if ('accept-encoding' !== name.toLowerCase()) {
