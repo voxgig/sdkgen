@@ -34,7 +34,7 @@ const TestClean = cmp(function TestClean(props: any) {
 
 function render(auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}, skips: { body: string, answer: string }): string {
+}, skips: { body: string, raw: string[], answer: string }): string {
   return `import { test, describe } from 'node:test'
 import { ok, equal, deepStrictEqual } from 'node:assert'
 import { inspect } from 'node:util'
@@ -55,6 +55,9 @@ const AUTH = ${JSON.stringify(auth)}
 // Why no body of bytes is swept, '' where a write sends one, and why no answer is.
 const NO_BODY: string = ${JSON.stringify(skips.body)}
 const NO_ANSWER = ${JSON.stringify(skips.answer)}
+
+// The operations that answer a plain call with text or bytes.
+const RAW_ANSWERS: string[] = ${JSON.stringify(skips.raw)}
 
 const CANARY = {
   credential: 'CANARY-APIKEY-k9x2m7q4p1',
@@ -312,14 +315,6 @@ function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any
 
 type Target = { accessor: string, op: string, match: any }
 
-// Whether the SDK reads what answers a plain call of an operation: one declared
-// as text reaches the caller as it is.
-function answersData(opdef: any): boolean {
-  return (opdef.points || []).every((point: any) =>
-    null != point?.select?.$action || 'raw' !== point?.response?.kind)
-}
-
-
 // The first operation that completes against a plain 200: with no
 // arguments, else with every path parameter its points declare filled in.
 // With data asked for, the first whose answer the SDK reads.
@@ -336,7 +331,7 @@ async function usableOp(data = false): Promise<Target | null> {
     try { inst = plain[m]() } catch (_e) { continue }
     if (null == inst || 'string' !== typeof inst.name || null == entities[inst.name]) { continue }
     const opdefs = entities[inst.name].op || {}
-    for (const op of Object.keys(opdefs).filter((name) => !data || answersData(opdefs[name]))
+    for (const op of Object.keys(opdefs).filter((name) => !data || !RAW_ANSWERS.includes(inst.name + '.' + name))
       .sort((a, b) => rank(a) - rank(b))) {
       const filled: any = {}
       for (const point of opdefs[op].points || []) {

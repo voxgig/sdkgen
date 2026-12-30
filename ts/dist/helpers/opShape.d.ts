@@ -45,6 +45,7 @@ declare function modelCodecs(model: any): {
 declare function modelRawBody(model: any): boolean;
 declare function cleanSkips(model: any): {
     body: string;
+    raw: string[];
     answer: string;
 };
 declare function ownRoute(op: any, opname: string): any;
@@ -69,7 +70,7 @@ declare function routeCall(op: any): {
         name: string;
         value: string | number;
     }[];
-    routes: number;
+    rivals: string[];
 };
 declare function routeDirectPath(model: any, op: any): string;
 declare function answersBytes(pt: any): boolean;

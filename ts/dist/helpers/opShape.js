@@ -212,8 +212,8 @@ function modelRawBody(model) {
             .some((pt) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind);
     });
 }
-// Why a clean suite sweeps no body of bytes, '' where a write sends one, and why it sweeps
-// no answer, each with the operations that declare one it cannot use.
+// Why a clean suite sweeps no body of bytes, '' where a write sends one, and why it sweeps no
+// answer; `raw` names the operations whose answer to a plain call is text or bytes.
 function cleanSkips(model) {
     const named = (takes) => activeEntities(model).flatMap((entity) => Object.keys(entity.op || {}).sort()
         .filter((opname) => (0, jostraca_1.each)(entity.op[opname]?.points || [])
@@ -224,14 +224,16 @@ function cleanSkips(model) {
     const sends = (pt) => 'raw' === pt.rb?.kind && true === pt.rb.binary;
     const writes = named((opname, pt) => SLOT_WRITERS.includes(opname) && sends(pt));
     const declares = named((opname, pt) => !SLOT_WRITERS.includes(opname) && sends(pt));
-    const texts = named((_, pt) => '' === pointAction(pt) && 'raw' === pt.rs?.kind && !answersBytes(pt));
+    const raw = named((_, pt) => '' === pointAction(pt) && 'raw' === pt.rs?.kind);
     return {
         body: 0 < writes.length ? '' : 0 === declares.length ?
             'no operation of this SDK sends a binary body; nothing to sweep' :
             'no write of this SDK sends a binary body, which ' + listed(declares) + ' declare' +
                 (1 < declares.length ? '' : 's') + '; nothing to sweep',
+        raw,
         answer: 'no operation of this SDK that answers JSON completes against a plain 200' +
-            (0 === texts.length ? '' : ', and ' + listed(texts) + ' answer' + (1 < texts.length ? '' : 's') + ' text') +
+            (0 === raw.length ? '' :
+                ', and ' + listed(raw) + ' answer' + (1 < raw.length ? '' : 's') + ' text or bytes') +
             '; nothing to sweep',
     };
 }
@@ -342,15 +344,18 @@ function routeParams(op) {
         };
     });
 }
-// What a call gives beside those path parameters to reach that route, and how many routes a
-// call without an action chooses among: a lone one is reached whatever the call lacks.
+// What a call gives beside those path parameters to reach that route, and which of it names
+// another route's parameter: the SDK takes that one, unless the data names this one's too.
 function routeCall(op) {
     const pt = routePoint(op);
-    const routes = selectablePoints(op).length;
+    const others = selectablePoints(op).filter((other) => pt !== other);
     const path = null == pt ? [] : (0, pointPath_1.pointPlaceholders)(pt);
-    const names = 1 === routes ? [] :
+    const names = 0 === others.length ? [] :
         ((0, sentArg_1.pointSelect)(pt)?.exist ?? []).filter((name) => !path.includes(name));
-    return { rest: names.map((name) => ({ name, value: sampleValue(pt, name) })), routes };
+    return {
+        rest: names.map((name) => ({ name, value: sampleValue(pt, name) })),
+        rivals: names.filter((name) => others.some((other) => (0, pointPath_1.pointPlaceholders)(other).includes(name))),
+    };
 }
 // A value a test gives an argument, by the type its endpoint declares, or a body's field.
 function sampleValue(pt, name) {

@@ -13,7 +13,7 @@ import {
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
   entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
-  fileExampleText, entityPath, routeParams,
+  fileExampleText, entityPath, routeParams, routeCall, cleanSkips,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, leftWrites, warnLeftWrites } from '../dist/helpers/flowGuard.js'
 import { actionUses, carriedUses, exampleReach, handlePoints, ownRoute, slotPoints } from '../dist/helpers/opShape.js'
@@ -2103,6 +2103,69 @@ describe('routeDirectPath: a route a direct() call fills from the params option'
     deepStrictEqual(routeParams(op(rest)).map((p) => [p.name, p.value]), [['name', 'route101']])
     deepStrictEqual(routeParams(op(field)), [])
     strictEqual(routeDirectPath(model(field), op(field)), '')
+  })
+})
+
+
+describe('routeCall: what a call gives beside a route\'s own parameters to reach it', () => {
+  const point = (vars: string[], exist: string[], more: any = {}) => ({
+    o: '/' + vars.map((v) => 'x/{' + v + '}').join('/'), m: 'POST', s: vars.flatMap((v) => [{ lit: 'x' }, { var: v }]),
+    g: { params: vars.map((n) => ({ n, or: n, r: true, t: '`$STRING`' })), ...(more.g ?? {}) },
+    q: { exist, ...(more.q ?? {}) },
+  })
+  const call = (...points: any[]) => routeCall({ name: 'create', points })
+
+  test('nothing where the operation has the one route', () => {
+    deepStrictEqual(call(point(['a_id'], ['a_id', 'title'])), { rest: [], rivals: [] })
+    deepStrictEqual(call(point(['a_id'], ['a_id', 'title']), point([], [], { q: { $action: 'scan' } })),
+      { rest: [], rivals: [] })
+    deepStrictEqual(routeCall(undefined), { rest: [], rivals: [] })
+  })
+
+  test('the other names its selector asks for, each with a value of its type', () => {
+    const header = { header: [{ n: 'X-Customer', t: '`$STRING`' }, { n: 'depth', t: '`$INTEGER`' }] }
+    deepStrictEqual(call(point(['a_id'], ['X-Customer', 'a_id', 'depth'], { g: header }), point([], [])),
+      { rest: [{ name: 'X-Customer', value: 'x01' }, { name: 'depth', value: 1 }], rivals: [] })
+  })
+
+  test('and which of them name a parameter of another route', () => {
+    deepStrictEqual(call(point(['project_id'], ['project_id', 'user_id']), point(['user_id'], ['user_id'])),
+      { rest: [{ name: 'user_id', value: 'x01' }], rivals: ['user_id'] })
+  })
+})
+
+
+describe('cleanSkips: what a clean suite leaves out, and why', () => {
+  const FILE = { kind: 'raw', media: 'application/zip', binary: true }
+  const PAGE = { kind: 'raw', media: 'text/html' }
+  const model = (entity: Record<string, Record<string, any>>) => ({ main: { kit: { entity:
+    Object.fromEntries(Object.entries(entity).map(([name, op]) => [name, { name, active: true, op:
+      Object.fromEntries(Object.entries(op).map(([opname, points]) =>
+        [opname, { name: opname, points: [points].flat() }])) }])) } } })
+  const NONE = 'no operation of this SDK that answers JSON completes against a plain 200'
+
+  test('nothing is left out where a write sends bytes and each operation answers JSON', () => {
+    deepStrictEqual(cleanSkips(model({ asset: { load: {}, update: { rb: FILE } } })),
+      { body: '', raw: [], answer: NONE + '; nothing to sweep' })
+  })
+
+  test('a body of bytes beside a read is named, and is no write\'s', () => {
+    strictEqual(cleanSkips(model({ asset: { load: {} } })).body,
+      'no operation of this SDK sends a binary body; nothing to sweep')
+    strictEqual(cleanSkips(model({ asset: { load: { rb: FILE } } })).body,
+      'no write of this SDK sends a binary body, which asset.load declares; nothing to sweep')
+    strictEqual(cleanSkips(model({ asset: { create: { rb: PAGE }, load: { rb: FILE }, remove: { rb: FILE } } })).body,
+      'no write of this SDK sends a binary body, which asset.load and asset.remove declare; nothing to sweep')
+  })
+
+  test('an operation is named where a plain call of it is answered by text or bytes', () => {
+    const action = { q: { $action: 'scan' } }
+    const out = cleanSkips(model({
+      asset: { create: { ...action, rs: PAGE }, load: [{}, { rs: FILE }], remove: { a: false, rs: PAGE } },
+      note: { list: { rs: { kind: 'json' } }, load: { rs: PAGE } },
+    }))
+    deepStrictEqual(out.raw, ['asset.load', 'note.load'])
+    strictEqual(out.answer, NONE + ', and asset.load and note.load answer text or bytes; nothing to sweep')
   })
 })
 

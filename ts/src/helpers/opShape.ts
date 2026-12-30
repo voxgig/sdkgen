@@ -215,9 +215,9 @@ function modelRawBody(model: any): boolean {
 }
 
 
-// Why a clean suite sweeps no body of bytes, '' where a write sends one, and why it sweeps
-// no answer, each with the operations that declare one it cannot use.
-function cleanSkips(model: any): { body: string, answer: string } {
+// Why a clean suite sweeps no body of bytes, '' where a write sends one, and why it sweeps no
+// answer; `raw` names the operations whose answer to a plain call is text or bytes.
+function cleanSkips(model: any): { body: string, raw: string[], answer: string } {
   const named = (takes: (opname: string, pt: any) => boolean): string[] =>
     activeEntities(model).flatMap((entity: any) => Object.keys(entity.op || {}).sort()
       .filter((opname) => each(entity.op[opname]?.points || [])
@@ -229,14 +229,16 @@ function cleanSkips(model: any): { body: string, answer: string } {
 
   const writes = named((opname, pt) => SLOT_WRITERS.includes(opname) && sends(pt))
   const declares = named((opname, pt) => !SLOT_WRITERS.includes(opname) && sends(pt))
-  const texts = named((_, pt) => '' === pointAction(pt) && 'raw' === pt.rs?.kind && !answersBytes(pt))
+  const raw = named((_, pt) => '' === pointAction(pt) && 'raw' === pt.rs?.kind)
   return {
     body: 0 < writes.length ? '' : 0 === declares.length ?
       'no operation of this SDK sends a binary body; nothing to sweep' :
       'no write of this SDK sends a binary body, which ' + listed(declares) + ' declare' +
       (1 < declares.length ? '' : 's') + '; nothing to sweep',
+    raw,
     answer: 'no operation of this SDK that answers JSON completes against a plain 200' +
-      (0 === texts.length ? '' : ', and ' + listed(texts) + ' answer' + (1 < texts.length ? '' : 's') + ' text') +
+      (0 === raw.length ? '' :
+        ', and ' + listed(raw) + ' answer' + (1 < raw.length ? '' : 's') + ' text or bytes') +
       '; nothing to sweep',
   }
 }
@@ -380,15 +382,18 @@ function routeParams(op: any): { name: string, type: any, value: string | number
 }
 
 
-// What a call gives beside those path parameters to reach that route, and how many routes a
-// call without an action chooses among: a lone one is reached whatever the call lacks.
-function routeCall(op: any): { rest: { name: string, value: string | number }[], routes: number } {
+// What a call gives beside those path parameters to reach that route, and which of it names
+// another route's parameter: the SDK takes that one, unless the data names this one's too.
+function routeCall(op: any): { rest: { name: string, value: string | number }[], rivals: string[] } {
   const pt = routePoint(op)
-  const routes = selectablePoints(op).length
+  const others = selectablePoints(op).filter((other) => pt !== other)
   const path = null == pt ? [] : pointPlaceholders(pt)
-  const names: string[] = 1 === routes ? [] :
+  const names: string[] = 0 === others.length ? [] :
     (pointSelect(pt)?.exist ?? []).filter((name: string) => !path.includes(name))
-  return { rest: names.map((name) => ({ name, value: sampleValue(pt, name) })), routes }
+  return {
+    rest: names.map((name) => ({ name, value: sampleValue(pt, name) })),
+    rivals: names.filter((name) => others.some((other) => pointPlaceholders(other).includes(name))),
+  }
 }
 
 

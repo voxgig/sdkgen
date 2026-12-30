@@ -258,6 +258,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       }
       lines.push(`    record = (await client.${Name}().create(create${step.i?.suffix ?? ''})).data()
     assert(null != ${recid('record')})
+    own.push(record.id)
     moved += ${files.length}`)
       continue
     }
@@ -314,6 +315,7 @@ ${writes ? `    if (live && 'TRUE' === process.env.${LIVE_GETONLY_ENV}) {
 ` : ''}    const setup = basicSetup()
     const client = setup.client
     let record = {}
+    const own = []
     let moved = 0
     let offline = 0
 
@@ -329,12 +331,12 @@ ${writes ? `    if (live && 'TRUE' === process.env.${LIVE_GETONLY_ENV}) {
     const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 
     // Offline, a read of content the flow did not write reads what the mock is seeded
-    // with: under the record it names, or the first by key, and under the flow's own.
+    // with: under the record it names, or the first by key, and under each the flow made.
     const seed = (match, slot) => {
       const first = Object.keys(setup.data.existing.${entity.name} ?? {}).sort()[0]
       const content = { ['' === slot ? '$body' : slot]: fileContent('bytes', 64, 0) }
       client._features.find((f) => 'test' === f.name)?._seedSlots({
-        ${JSON.stringify(entity.name)}: Object.fromEntries([match.id ?? first, record.id]
+        ${JSON.stringify(entity.name)}: Object.fromEntries([match.id ?? first, ...own]
           .filter((id) => null != id).map((id) => [id, content])),
       })
     }
@@ -884,30 +886,30 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity, in the data, or, where it has one
-// route, by the client's params option, which chooses none of several. A parameter may have
-// a secret's name, so the URL is read with cleaning off.
+// A create's path parameters are given on the entity, in the data or by the client's
+// params option; in the data alone where the rest of the call names another route's. A
+// parameter may have a secret's name, so the URL is read with cleaning off.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const { rest, routes } = routeCall((entity.op as any)?.create)
+  const { rest, rivals } = routeCall((entity.op as any)?.create)
   const literal = (args: { name: string, value: string | number }[]) => 0 === args.length ? '{}' :
     '{ ' + args.map((p) => `${jsKey(p.name)}: ${JSON.stringify(p.value)}`).join(', ') + ' }'
   const SDK = model.Name + 'SDK'
   const E = nom(entity, 'Name')
-  const lone = 1 === routes
+  const open = 0 === rivals.length
   return `
   test('create-route', async () => {
     const clean = { active: false }
     const given = ${literal(params)}
     const rest = ${literal(rest)}
     const client = ${SDK}.test(undefined, atPath({ clean }))
-${lone ? `    const dflt = ${SDK}.test(undefined, atPath({ clean, params: given }))` :
-      `    console.log('create-route: ${entity.name}.create has ${routes} routes, and the params option chooses none')`}
-    for (const [ent, data] of [[client.${E}(given), rest], [client.${E}(), { ...given, ...rest }]${
-      lone ? `, [dflt.${E}(), {}]` : ''}]) {
+${open ? `    const dflt = ${SDK}.test(undefined, atPath({ clean, params: given }))` :
+      `    console.log('create-route: ${entity.name}.create takes its route parameters from the data alone, as another route takes ${rivals.join(' and ')}')`}
+    for (const [ent, data] of [[client.${E}(), { ...given, ...rest }]${
+      open ? `, [client.${E}(given), rest], [dflt.${E}(), rest]` : ''}]) {
       const explain = {}
       await ent.create({ ...data }, { explain })
       for (const val of Object.values(given)) {
