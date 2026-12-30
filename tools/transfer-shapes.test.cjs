@@ -106,6 +106,31 @@ test('references and compositions are read through, and a schema within itself e
 })
 
 
+test('alternatives are records of their own, each with the fields declared beside them', () => {
+  for (const union of ['oneOf', 'anyOf']) {
+    assert.deepEqual(reads({ [union]: [props('download_url'), props('expires_at')] }),
+      { 'link-weak': ['download_url'] }, union)
+    assert.deepEqual(reads({ ...props('expires_at'), [union]: [props('download_url'), props('state')] }).link,
+      ['download_url'], union)
+    assert.deepEqual(reads({ [union]: [props('download_url', 'expires_at'), { type: 'null' }] }).link,
+      ['download_url'], union)
+  }
+})
+
+
+test('an array within itself ends, and what else the answer holds is read', () => {
+  const schemas = {
+    Nested: { type: 'array', items: { $ref: '#/components/schemas/Nested' } },
+    Holder: {
+      type: 'object',
+      properties: { rows: { $ref: '#/components/schemas/Nested' }, download_url: TEXT, expires_at: TEXT },
+    },
+  }
+  assert.deepEqual(reads({ $ref: '#/components/schemas/Nested' }, '/a', schemas), {})
+  assert.deepEqual(reads({ $ref: '#/components/schemas/Holder' }, '/a', schemas).link, ['download_url'])
+})
+
+
 test('an upload session is read by the names of its answer, or a parameter and a file', () => {
   assert.deepEqual(signalsOf('/items/{id}/createUploadSession', 'post',
     { responses: answer(props('uploadUrl', 'expirationDateTime', 'nextExpectedRanges')) }), {
@@ -164,6 +189,36 @@ test('Swagger 2 answers, bodies and form fields are read as OpenAPI 3 ones are',
     },
   })
   assert.deepEqual([row.ops, Object.keys(row.found)], [2, ['link-guess', 'link', 'numbered-part']])
+})
+
+
+test('a Swagger 2 body is a file by the media types it takes, the operation\'s before the document\'s', () => {
+  const found = (consumes, own, schema = TEXT) => {
+    const row = shapes.classify({
+      slug: 'x',
+      unread: '',
+      def: {
+        swagger: '2.0',
+        ...(consumes ? { consumes } : {}),
+        paths: {
+          '/uploads/{id}': {
+            put: {
+              ...(own ? { consumes: own } : {}),
+              parameters: [{ name: 'partNumber', in: 'query', type: 'integer' }, { name: 'body', in: 'body', schema }],
+            },
+          },
+        },
+      },
+    })
+    return Object.keys(row.found)
+  }
+  const FILE = ['application/octet-stream']
+  const JSON_ONLY = ['application/json']
+  assert.deepEqual(found(undefined, FILE), ['numbered-part'])
+  assert.deepEqual(found(FILE, undefined), ['numbered-part'])
+  assert.deepEqual(found(FILE, JSON_ONLY), [])
+  assert.deepEqual(found(JSON_ONLY, undefined), [])
+  assert.deepEqual(found(undefined, undefined), [])
 })
 
 

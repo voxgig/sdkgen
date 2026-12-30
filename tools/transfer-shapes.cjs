@@ -119,16 +119,21 @@ function deref(def, node) {
 }
 
 
-function propertiesOf(def, schema, out = new Map(), hop = 0) {
+// The records a schema describes: one, or one for each alternative it offers.
+function recordsOf(def, schema, hop = 0) {
   const s = deref(def, schema)
-  if (undefined === s || 8 < hop) return out
-  for (const [name, prop] of Object.entries(isObject(s.properties) ? s.properties : {})) {
-    if (!out.has(name)) out.set(name, prop)
+  if (undefined === s || 8 < hop) return []
+  let records = [new Map(Object.entries(isObject(s.properties) ? s.properties : {}))]
+  const join = (others) => {
+    const held = others.filter((other) => 0 < other.size)
+    if (0 === held.length) return
+    records = records.flatMap((record) => held.map((other) => new Map([...other, ...record])))
+      .slice(0, OBJECTS)
   }
-  for (const key of ['allOf', 'oneOf', 'anyOf']) {
-    for (const part of Array.isArray(s[key]) ? s[key] : []) propertiesOf(def, part, out, hop + 1)
-  }
-  return out
+  const partsOf = (key) => (Array.isArray(s[key]) ? s[key] : []).map((part) => recordsOf(def, part, hop + 1))
+  partsOf('allOf').forEach(join)
+  for (const key of ['oneOf', 'anyOf']) join(partsOf(key).flat())
+  return records
 }
 
 
@@ -149,12 +154,11 @@ function isText(def, schema) {
 function objectsOf(def, schema, depth = 0, listed = false, seen = new Set(), out = []) {
   const s = deref(def, schema)
   if (undefined === s || DEPTH < depth || seen.has(s) || OBJECTS < out.length) return out
-  if (s.items) return objectsOf(def, s.items, depth, true, seen, out)
-  const props = propertiesOf(def, s)
-  if (0 === props.size) return out
-  out.push({ props, own: !listed && depth < 2 })
   const within = new Set(seen).add(s)
-  for (const prop of props.values()) {
+  if (s.items) return objectsOf(def, s.items, depth, true, within, out)
+  const records = recordsOf(def, s).filter((props) => 0 < props.size)
+  for (const props of records) out.push({ props, own: !listed && depth < 2 })
+  for (const prop of new Set(records.flatMap((props) => [...props.values()]))) {
     if (nests(deref(def, prop))) objectsOf(def, prop, depth + 1, listed, within, out)
   }
   return out
@@ -181,11 +185,12 @@ function isFile(def, type, schema) {
 
 
 function bodyOf(def, op, params) {
+  const consumes = [op.consumes, def.consumes].find(Array.isArray) ?? []
   let file = false
   const names = []
   const lists = []
   const read = (schema) => {
-    for (const [name, prop] of propertiesOf(def, schema)) {
+    for (const [name, prop] of recordsOf(def, schema).flatMap((props) => [...props])) {
       names.push(name)
       if (undefined !== deref(def, prop)?.items) lists.push(name)
       if (isFile(def, '', prop)) file = true
@@ -197,7 +202,7 @@ function bodyOf(def, op, params) {
   }
   for (const param of params) {
     if ('body' === param.in) {
-      if (isFile(def, '', param.schema)) file = true
+      if (['', ...consumes].some((type) => isFile(def, type, param.schema))) file = true
       read(param.schema)
     }
     if ('formData' === param.in) {

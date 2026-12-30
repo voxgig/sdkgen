@@ -3,7 +3,7 @@
   "source": "the preferred version of each API in https://api.apis.guru/v2/list.json",
   "totals": {"apis":2521,"ops":122774,"unread":0},
   "rows": [
-    {"slug":"adyen.com__CheckoutService","ops":24,"found":{"link-guess":{"ops":2,"names":["downloadUrl","instructionsUrl","url"]},"link":{"ops":1,"names":["downloadUrl"]}}},
+    {"slug":"adyen.com__CheckoutService","ops":24,"found":{"link-guess":{"ops":2,"names":["downloadUrl"]},"link":{"ops":1,"names":["downloadUrl"]}}},
     {"slug":"amazonaws.com__glacier","ops":33,"found":{"range-part":{"ops":1,"names":["Content-Range"]}}},
     {"slug":"apacta.com","ops":290,"found":{"link-weak":{"ops":1,"names":["download_link"]}}},
     {"slug":"api.video","ops":47,"found":{"range-part":{"ops":2,"names":["Content-Range"]}}},
