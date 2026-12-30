@@ -51,13 +51,14 @@
 # refreshes it and retries the same request once. Test mode refreshes nothing
 # and answers with a deterministic fake token.
 #
-# CONCURRENCY. A struct write rewrites the whole node, so each write of this
-# feature's state takes the feature's lock, for that write alone. A refresh
-# is a flight, as go's is: a request that needs a token while one is being
-# refreshed, or that found it needed one before a refresh ended, takes that
-# refresh's token or its error, and a request after it refreshes again. The chain
-# is asked outside every lock, so two concurrent FIRST resolutions may each
-# ask it; sekreto's own read cache absorbs that from the second hit onwards.
+# CONCURRENCY. A struct write rewrites the whole node, so what this feature
+# writes of its state, and what it reads of it together, takes the feature's
+# lock, for that alone. A refresh is a flight, as go's is: a request that needs
+# a token while one is being refreshed, or whose own token was read before a
+# refresh ended, takes that refresh's token or its error, and a request after it
+# refreshes again. The chain is asked and the token endpoint answers outside
+# every lock, so two concurrent FIRST resolutions may each ask the chain;
+# sekreto's own read cache absorbs that from the second hit onwards.
 #
 # THE DEAD CELL. `Sekreto.Cell.new/1` is `Agent.start_link`, so the chain's
 # state process is LINKED to whichever process built the client. A client
@@ -156,6 +157,7 @@ defmodule ProjectName.Feature.Secrets do
       S.setprop(f, "_cache", S.getprop(options, "cache") != false)
       S.setprop(f, "_held", %{})
       S.setprop(f, "_cred", "")
+      S.setprop(f, "_stored", "")
       S.setprop(f, "_refresh", "")
       S.setprop(f, "_clientid", "")
       S.setprop(f, "_clientsecret", "")
@@ -255,12 +257,11 @@ defmodule ProjectName.Feature.Secrets do
   # credential; nil when none.
   def credential(client_or_feature, id) do
     f = feature(client_or_feature)
+    if f != nil, do: value_of(f, id, getcred(f))
+  end
 
-    cond do
-      f == nil -> nil
-      id == nil or id == S.getprop(f, "_tokenid") -> getcred(f)
-      true -> Map.get(held_map(f), id)
-    end
+  defp value_of(f, id, token) do
+    if id == nil or id == S.getprop(f, "_tokenid"), do: token, else: Map.get(held_map(f), id)
   end
 
   defp held_map(f) do
@@ -662,11 +663,18 @@ defmodule ProjectName.Feature.Secrets do
       if hit, do: keep(f)
       :ok
     else
-      # Exchanging: what the chain resolved is the REFRESH token, kept for
-      # every later refresh. A miss is not fatal here - the credential the
-      # caller set may already be a usable access token, and the API is what
-      # gets to say whether it does.
-      F.locked(f, fn -> S.setprop(f, "_refresh", tostr(found)) end)
+      # Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
+      # the credential the caller set may be a usable access token. A chain that
+      # answers as before leaves the token an exchange gave in place of it.
+      stored = tostr(found)
+
+      F.locked(f, fn ->
+        if S.getprop(f, "_stored") != stored do
+          S.setprop(f, "_stored", stored)
+          S.setprop(f, "_refresh", stored)
+        end
+      end)
+
       hold(f, x, hit)
     end
   end
@@ -700,18 +708,14 @@ defmodule ProjectName.Feature.Secrets do
   # credential option the scheme binds; and the refreshes ended when it looked.
   defp held(f) do
     F.locked(f, fn ->
-      cred = getcred(f)
-
-      if cred != "" do
-        {cred, S.getprop(f, "_refreshed")}
-      else
-        tokenid = S.getprop(f, "_tokenid")
-        k = if tokenid == nil, do: "", else: tostr(opt(f, tokenid))
-        S.setprop(f, "_cred", k)
-        {k, S.getprop(f, "_refreshed")}
-      end
+      tokenid = S.getprop(f, "_tokenid")
+      if getcred(f) == "" and tokenid != nil, do: S.setprop(f, "_cred", tostr(opt(f, tokenid)))
+      taken(f)
     end)
   end
+
+  # The token held, and the refreshes that had ended when it was read.
+  defp taken(f), do: F.locked(f, fn -> {getcred(f), S.getprop(f, "_refreshed")} end)
 
   defp keep(f) do
     if S.getprop(f, "_cache") == true, do: F.locked(f, fn -> S.setprop(f, "_resolved", true) end)
@@ -728,8 +732,8 @@ defmodule ProjectName.Feature.Secrets do
   # A failed renewal leaves the token held for the API to judge, as a failed
   # refresh on a refusal does.
   defp renew(f, x) do
-    seen = S.getprop(f, "_refreshed")
-    if x != nil and expired?(f), do: refresh_now(f, x, seen)
+    seen = F.locked(f, fn -> if expired?(f), do: S.getprop(f, "_refreshed") end)
+    if seen != nil, do: refresh_now(f, x, seen)
     nil
   end
 
@@ -766,14 +770,15 @@ defmodule ProjectName.Feature.Secrets do
             {nil, err}
 
           :ok ->
-            renew(f, x)
-            url = place(f, own, url, fetchdef)
+            if x != nil, do: renew(f, x)
+            {token, seen} = taken(f)
+            url = place(f, own, url, fetchdef, token)
             P.register_query(S.getprop(f, "_rootctx"), url)
 
             # A refusal of the call's own credential is not one of an expired token.
             if x == nil or owned,
               do: inner.(ctx, url, fetchdef),
-              else: exchange_loop(f, ctx, url, fetchdef, inner, x, 0)
+              else: exchange_loop(f, ctx, url, fetchdef, inner, x, token, seen, 0)
         end
     end
   end
@@ -783,8 +788,9 @@ defmodule ProjectName.Feature.Secrets do
   # name and beside what the call passes; the chain-resolved values live in
   # feature state instead, so the wrapper places them here - same
   # construction, same suppression rules - and the shared options node stays
-  # untouched. A MISS leaves what prepare_auth built.
-  defp place(f, own, url, fetchdef) do
+  # untouched. A MISS leaves what prepare_auth built. `carried` is the token the
+  # request takes for the target.
+  defp place(f, own, url, fetchdef, carried) do
     root = S.getprop(f, "_rootctx")
     signing = O.feature_option(root, "hmac", "active") == true
 
@@ -795,7 +801,7 @@ defmodule ProjectName.Feature.Secrets do
         if (signs and signing) or owns?(f, scheme, own) do
           {tokens, lacking}
         else
-          case if(signs, do: "", else: tostr(credential(f, O.slot_id(scheme)))) do
+          case if(signs, do: "", else: tostr(value_of(f, O.slot_id(scheme), carried))) do
             "" -> {tokens, lacking ++ [scheme]}
             token -> {tokens ++ [{scheme, token}], lacking}
           end
@@ -826,12 +832,10 @@ defmodule ProjectName.Feature.Secrets do
   # The retry places the credential again, because the synchronous
   # prepare_auth placed it before this request left and it carries the token
   # that just failed. Placed the way prepare_auth places it, from the same
-  # options auth, so the two cannot drift.
-  defp exchange_loop(f, ctx, url, fetchdef, inner, x, attempt) do
-    # The credential THIS attempt goes out with, captured before it leaves:
-    # it is what tells a stale refusal apart from a fresh one.
-    used = getcred(f)
-
+  # options auth, so the two cannot drift. `used` is the token this attempt
+  # carries, which tells a stale refusal apart from a fresh one, and `seen` the
+  # refreshes that had ended when it was taken.
+  defp exchange_loop(f, ctx, url, fetchdef, inner, x, used, seen, attempt) do
     {res, err} = inner.(ctx, url, fetchdef)
 
     if err != nil or attempt >= x.retries or not spent?(x, res) do
@@ -842,15 +846,15 @@ defmodule ProjectName.Feature.Secrets do
       # token that is already fresh is wasted, and on a provider that
       # invalidates the previous credential on issuance it breaks the first
       # request's own retry.
-      seen = S.getprop(f, "_refreshed")
-      current = getcred(f)
+      {current, _} = taken(f)
       refreshed = if current != "" and current != used, do: {:ok, current}, else: refresh_now(f, x, seen)
 
       case refreshed do
-        {:ok, token} ->
+        {:ok, _token} ->
           ProjectName.Transfer.cancel_body(res)
+          {token, seen} = taken(f)
           url = reauth(f, S.getprop(f, "_target"), url, fetchdef, token)
-          exchange_loop(f, ctx, url, fetchdef, inner, x, attempt + 1)
+          exchange_loop(f, ctx, url, fetchdef, inner, x, token, seen, attempt + 1)
 
         {:error, _err} ->
           # The refresh failed: answer with the API's own refusal rather
@@ -936,8 +940,8 @@ defmodule ProjectName.Feature.Secrets do
   # ---- the exchange --------------------------------------------------------
 
   # Refresh an access token with the refresh token, one refresh at a time. `seen`
-  # counts the refreshes that had ended when the request found it needed one:
-  # the result of any that ended since is its result too.
+  # counts the refreshes that had ended when the request read the token it needs
+  # another for: the result of any that ended since is its result too.
   defp refresh_now(f, x, seen) do
     client = S.getprop(f, "client")
 
@@ -955,22 +959,9 @@ defmodule ProjectName.Feature.Secrets do
     else
       {ended, result} =
         F.flight(f, fn ->
-          ended = S.getprop(f, "_refreshed")
-
-          if ended != seen do
-            {ended, S.getprop(f, "_last")}
-          else
-            result = refresh_once(f, x)
-
-            with {:ok, token} <- result, do: register(f, token)
-
-            F.locked(f, fn ->
-              with {:ok, token} <- result, do: S.setprop(f, "_cred", token)
-              S.setprop(f, "_last", result)
-              S.setprop(f, "_refreshed", ended + 1)
-            end)
-
-            {ended + 1, result}
+          case F.locked(f, fn -> {S.getprop(f, "_refreshed"), S.getprop(f, "_last")} end) do
+            {^seen, _} -> publish(f, seen + 1, refresh_once(f, x))
+            last -> last
           end
         end)
 
@@ -978,10 +969,32 @@ defmodule ProjectName.Feature.Secrets do
     end
   end
 
+  # The end of a refresh, written at once. A new refresh token is the one sent
+  # next, unless the chain gave another since.
+  defp publish(f, ended, got) do
+    F.locked(f, fn ->
+      result =
+        with {:ok, token, renewat, {sent, next}} <- got do
+          if next != nil and S.getprop(f, "_refresh") == sent, do: S.setprop(f, "_refresh", next)
+          S.setprop(f, "_cred", token)
+          S.setprop(f, "_renewat", renewat)
+          {:ok, token}
+        end
+
+      S.setprop(f, "_last", result)
+      S.setprop(f, "_refreshed", ended)
+      {ended, result}
+    end)
+  end
+
   defp refresh_once(f, x) do
-    refresh = tostr(S.getprop(f, "_refresh"))
+    {refresh, id, secret} =
+      F.locked(f, fn ->
+        {S.getprop(f, "_refresh"), S.getprop(f, "_clientid"), S.getprop(f, "_clientsecret")}
+      end)
+
     clientgrant = x.grant == @grant_client
-    lacking = lacking(f, clientgrant, refresh)
+    lacking = if clientgrant, do: lacking_client(f, id, secret), else: lacking_refresh(f, refresh)
 
     if lacking != nil do
       {:error, lacking}
@@ -1001,7 +1014,7 @@ defmodule ProjectName.Feature.Secrets do
           if(clientgrant,
             do: S.jm([
               "content-type", "application/x-www-form-urlencoded",
-              "authorization", "Basic " <> clientpair(f)
+              "authorization", "Basic " <> clientpair(f, id, secret)
             ]),
             else: S.jm(["content-type", "application/json"])),
           "body",
@@ -1052,7 +1065,8 @@ defmodule ProjectName.Feature.Secrets do
              err("secrets_exchange_failed",
                "secrets: token exchange failed: " <> Integer.to_string(status) <> " from " <> url)}
           else
-            token = tostr(bodyfield(res, x.response))
+            body = answer(res)
+            token = tostr(S.getprop(body, x.response))
 
             if not S.isfunc(S.getprop(res, "json")), do: ProjectName.Transfer.cancel_body(res)
 
@@ -1061,9 +1075,11 @@ defmodule ProjectName.Feature.Secrets do
                err("secrets_exchange_failed",
                  "secrets: token exchange returned no '" <> x.response <> "' field from " <> url)}
             else
-              renewat = expiry(bodyfield(res, "expires_in"))
-              F.locked(f, fn -> S.setprop(f, "_renewat", renewat) end)
-              {:ok, token}
+              # The endpoint may refuse the token sent from now on, or revoke both.
+              next = if not clientgrant, do: reissued(x, body)
+              register(f, token)
+              register(f, next)
+              {:ok, token, expiry(S.getprop(body, "expires_in")), {refresh, next}}
             end
           end
       end
@@ -1072,15 +1088,15 @@ defmodule ProjectName.Feature.Secrets do
 
   # The error naming what a refresh lacks, or nil. Each is named by the
   # option the caller sets it with.
-  defp lacking(f, true, _refresh) do
+  defp lacking_client(f, id, secret) do
     slot = refresher_slot(f)
     {idname, secretname} = S.getprop(f, "_clientnames")
 
     Enum.find_value(
-      [{"_clientid", idname, record_path(O.walk(slot, "id"), "exchange.clientid")},
-       {"_clientsecret", secretname, record_path(O.walk(slot, "secret"), "exchange.clientsecret")}],
+      [{id, idname, record_path(O.walk(slot, "id"), "exchange.clientid")},
+       {secret, secretname, record_path(O.walk(slot, "secret"), "exchange.clientsecret")}],
       fn {held, name, at} ->
-        if tostr(S.getprop(f, held)) == "",
+        if held == "",
           do: err("secrets_no_client",
                 "secrets: no client credentials: the provider chain has no '" <> name <>
                   "', and " <> at <> " is unset")
@@ -1088,7 +1104,7 @@ defmodule ProjectName.Feature.Secrets do
     )
   end
 
-  defp lacking(f, false, "") do
+  defp lacking_refresh(f, "") do
     refreshname = tostr(S.getprop(f, "_refreshname"))
     secretname = tostr(S.getprop(f, "_secretname"))
     also = if secretname != "" and secretname != refreshname, do: "' or '" <> secretname, else: ""
@@ -1098,7 +1114,7 @@ defmodule ProjectName.Feature.Secrets do
         "', and " <> record_path(O.walk(refresher_slot(f), "refresh"), "exchange.refresh") <> " is unset")
   end
 
-  defp lacking(_f, false, _refresh), do: nil
+  defp lacking_refresh(_f, _refresh), do: nil
 
   # Where the caller sets a record: its option's path, else the feature's own.
   defp record_path(id, key) do
@@ -1109,12 +1125,8 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
-  defp clientpair(f) do
-    pair =
-      Base.encode64(
-        form_part(tostr(S.getprop(f, "_clientid"))) <> ":" <>
-          form_part(tostr(S.getprop(f, "_clientsecret"))))
-
+  defp clientpair(f, id, secret) do
+    pair = Base.encode64(form_part(id) <> ":" <> form_part(secret))
     register(f, pair)
     pair
   end
@@ -1183,7 +1195,19 @@ defmodule ProjectName.Feature.Secrets do
 
   defp origin(uri), do: {uri.scheme, uri.host, uri.port}
 
-  defp bodyfield(res, name) do
+  # The refresh token an answer gives in place of the one sent, by the name that
+  # one had, else `refresh_token`. An exchange can also send a key or a password,
+  # which it is asked with again whatever the answer holds.
+  defp reissued(x, body) do
+    if String.contains?(String.downcase(x.request, :ascii), "refresh") do
+      Enum.find_value([x.request, "refresh_token"], fn name ->
+        value = if name != x.response, do: S.getprop(body, name)
+        if is_binary(value) and value != "", do: value
+      end)
+    end
+  end
+
+  defp answer(res) do
     jf = S.getprop(res, "json")
 
     body =
@@ -1197,7 +1221,7 @@ defmodule ProjectName.Feature.Secrets do
         S.getprop(res, "body")
       end
 
-    if S.ismap(body), do: S.getprop(body, name), else: nil
+    if S.ismap(body), do: body
   end
 
   # ---- small helpers -------------------------------------------------------

@@ -14157,7 +14157,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\block: the server outlived its starter's application$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      exunitPassed('9'),
+      exunitPassed('12'),
     ],
   },
   {

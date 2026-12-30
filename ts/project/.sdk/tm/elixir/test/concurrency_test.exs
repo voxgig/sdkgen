@@ -2,7 +2,8 @@
 #
 # Requests in flight at once on one client, each in its own process, register
 # and clean secrets through the one registry the client holds, and update the
-# one record each of the client's features keeps.
+# one record each of the client's features keeps. Those that need an access token
+# share one refresh of it.
 
 defmodule ProjectName.ConcurrencyTest do
   use ExUnit.Case
@@ -15,6 +16,8 @@ defmodule ProjectName.ConcurrencyTest do
   @abandoned_rounds 10
   @signing_rounds 20
   @refresh_ms 300
+  @token_ms 20
+  @stagger_ms 5
   @width 8
   @added 16
   @masked "a [redacted] b [redacted] c"
@@ -673,47 +676,201 @@ defmodule ProjectName.ConcurrencyTest do
     end
   end
 
+  # The set and the entity a test of refreshes lists with, or nil, saying why.
+  defp refreshing_lister(name) do
+    config = ProjectName.Config.shared_config()
+    set = refreshing_set()
+
+    why =
+      cond do
+        nil == S.getprop(S.getprop(config, "feature"), "secrets") -> "this SDK lacks the secrets feature"
+        nil == S.getprop(ProjectName.Omni.at_home(S.getprop(config, "options")), "auth") ->
+          "this SDK's config declares no auth"
+        nil == set -> "this SDK declares no set a refreshed token goes to"
+        true -> nil
+      end
+
+    entname = if nil == why, do: first_lister()
+    if nil == entname, do: IO.puts("#{name}: skipped, " <> (why || "no entity of this SDK lists"))
+    if nil != entname, do: {set, entname}
+  end
+
   # First requests at once on one client while its token endpoint fails: they
   # make one refresh between them and each fails with its error, and the
   # first request after it refreshes again.
   @tag timeout: 120_000
   test "concurrent first requests share one failed refresh" do
-    features = S.getprop(ProjectName.Config.shared_config(), "feature")
-    entname = first_lister()
-    set = refreshing_set()
+    with {set, entname} <- refreshing_lister("refresh") do
+      made = :atomics.new(1, [])
+      sent = :atomics.new(1, [])
+      failing = :atomics.new(1, [])
+      :atomics.put(failing, 1, 1)
+      client = refreshing_client(set, signing_fetch(made, sent, failing))
+      raised = at_once(fn _n -> listed(client, entname) end)
 
-    cond do
-      nil == S.getprop(features, "secrets") ->
-        IO.puts("refresh: skipped, this SDK lacks the secrets feature")
+      shared =
+        Enum.count(raised, &String.contains?(Exception.message(&1), "token exchange failed: 503"))
 
-      nil == set ->
-        IO.puts("refresh: skipped, this SDK declares no set a refreshed token goes to")
+      first = :atomics.get(made, 1)
+      :atomics.put(failing, 1, 0)
+      after_failure = list_on(client, entname)
 
-      nil == entname ->
-        IO.puts("refresh: skipped, no entity of this SDK lists")
+      IO.puts("refresh: #{shared} of #{@width} first requests shared #{first} failed refresh(s)")
 
-      true ->
-        made = :atomics.new(1, [])
-        sent = :atomics.new(1, [])
-        failing = :atomics.new(1, [])
-        :atomics.put(failing, 1, 1)
-        client = refreshing_client(set, signing_fetch(made, sent, failing))
-        raised = at_once(fn _n -> listed(client, entname) end)
-
-        shared =
-          Enum.count(raised, &String.contains?(Exception.message(&1), "token exchange failed: 503"))
-
-        first = :atomics.get(made, 1)
-        :atomics.put(failing, 1, 0)
-        after_failure = list_on(client, entname)
-
-        IO.puts("refresh: #{shared} of #{@width} first requests shared #{first} failed refresh(s)")
-
-        assert 1 == first, "#{@width} first requests made #{first} refreshes"
-        assert @width == shared, "#{shared} of #{@width} first requests failed with the refresh's error"
-        assert nil == after_failure, "the request after the failure failed: " <> inspect(after_failure)
-        assert 2 == :atomics.get(made, 1)
+      assert 1 == first, "#{@width} first requests made #{first} refreshes"
+      assert @width == shared, "#{shared} of #{@width} first requests failed with the refresh's error"
+      assert nil == after_failure, "the request after the failure failed: " <> inspect(after_failure)
+      assert 2 == :atomics.get(made, 1)
     end
+  end
+
+  # Whether a request carries token where a credential goes: its URL or a
+  # header, a Basic pair decoded.
+  defp carries?(url, fetchdef, token) do
+    headers = S.getprop(fetchdef, "headers")
+    values = if S.ismap(headers), do: Enum.map(S.keysof(headers), &to_string(S.getprop(headers, &1))), else: []
+
+    Enum.any?([url | values], fn text ->
+      text =
+        with "Basic " <> pair <- text, {:ok, raw} <- Base.decode64(pair) do
+          raw
+        else
+          _ -> text
+        end
+
+      String.contains?(text, token)
+    end)
+  end
+
+  # A client that holds FIRST-ACCESS, good for `life` seconds and refused by the
+  # API from now on, with what its endpoint and its API count. Under `gap` the
+  # refusals wait for every request to arrive, then come that many ms apart.
+  defp spent_client({set, entname}, opts \\ []) do
+    counts = Map.new([:refreshed, :refused, :spent, :failing], &{&1, :atomics.new(1, [])})
+    count = fn name -> :atomics.get(counts[name], 1) end
+    gap = opts[:gap]
+
+    refresh = fn ->
+      n = :atomics.add_get(counts.refreshed, 1, 1)
+      Process.sleep(@token_ms)
+
+      cond do
+        1 == count.(:failing) -> {503, nil}
+        1 == count.(:spent) -> {200, S.jm(["access_token", "NEXT-ACCESS-#{n}"])}
+        true -> {200, S.jm(["access_token", "FIRST-ACCESS", "expires_in", opts[:life] || 3600])}
+      end
+    end
+
+    refuse = fn ->
+      n = :atomics.add_get(counts.refused, 1, 1)
+
+      if nil != gap do
+        arrived(counts.refused)
+        Process.sleep((n - 1) * gap)
+      end
+
+      {401, nil}
+    end
+
+    fetch = fn url, fetchdef ->
+      {status, body} =
+        cond do
+          String.ends_with?(url, "/auth/token") -> refresh.()
+          1 == count.(:spent) and carries?(url, fetchdef, "FIRST-ACCESS") -> refuse.()
+          true -> {200, S.jt([S.jm(["id", "c1"])])}
+        end
+
+      {S.jm([
+         "status", status,
+         "statusText", if(200 == status, do: "OK", else: "Refused"),
+         "headers", S.jm(["content-type", "application/json"]),
+         "json", fn -> body end
+       ]), nil}
+    end
+
+    client = refreshing_client(set, fetch)
+    listed(client, entname)
+    :atomics.put(counts.refreshed, 1, 0)
+    :atomics.put(counts.spent, 1, 1)
+    {client, counts}
+  end
+
+  defp arrived(counter) do
+    if @width > :atomics.get(counter, 1) do
+      Process.sleep(1)
+      arrived(counter)
+    end
+  end
+
+  # Requests at once whose token the API refuses, each refusal later than the one
+  # before: they make one refresh between them. Where it fails, each is answered
+  # with the API's refusal, and the next request refreshes again.
+  test "concurrent refused requests share one refresh" do
+    with {_set, entname} = lister <- refreshing_lister("refusal") do
+      {client, counts} = spent_client(lister, gap: @stagger_ms)
+      raised = at_once(fn _n -> listed(client, entname) end)
+      refused = :atomics.get(counts.refused, 1)
+      refreshed = :atomics.get(counts.refreshed, 1)
+
+      IO.puts("refusal: #{@width - length(raised)} of #{refused} refused requests shared " <>
+                "#{refreshed} refresh(s)")
+
+      assert [] == raised
+      assert {@width, 1} == {refused, refreshed}
+
+      {client, counts} = spent_client(lister, gap: @stagger_ms)
+      :atomics.put(counts.failing, 1, 1)
+      raised = at_once(fn _n -> listed(client, entname) end)
+      answered = Enum.count(raised, &String.contains?(Exception.message(&1), "401"))
+      refreshed = :atomics.get(counts.refreshed, 1)
+      IO.puts("refusal: #{answered} of #{@width} refused requests shared #{refreshed} failed refresh(s)")
+      assert {@width, 1} == {answered, refreshed}
+
+      :atomics.put(counts.failing, 1, 0)
+      assert nil == list_on(client, entname)
+      assert 2 == :atomics.get(counts.refreshed, 1)
+    end
+  end
+
+  # Requests begun one after another while a token is refreshed, each with the
+  # token held when it began: one refused for its token takes the one refreshed
+  # since, rather than refreshing again.
+  test "concurrent requests made while a token is refreshed share that refresh" do
+    with {_set, entname} = lister <- refreshing_lister("placement") do
+      {client, counts} = spent_client(lister)
+      raised = one_by_one(client, entname)
+      refreshed = :atomics.get(counts.refreshed, 1)
+
+      IO.puts("placement: #{@width - length(raised)} of #{@width} requests made while a token was " <>
+                "refreshed shared #{refreshed} refresh(s)")
+
+      assert [] == raised
+      assert 1 == refreshed
+    end
+  end
+
+  # Requests begun one after another once the token is past its life: they make
+  # one renewal between them, and none sends the spent token.
+  test "concurrent requests past their token's life share one renewal" do
+    with {_set, entname} = lister <- refreshing_lister("renewal") do
+      {client, counts} = spent_client(lister, life: 1)
+      Process.sleep(1100)
+      raised = one_by_one(client, entname)
+      refreshed = :atomics.get(counts.refreshed, 1)
+
+      IO.puts("renewal: #{@width - length(raised)} of #{@width} requests past their token's life " <>
+                "shared #{refreshed} refresh(s)")
+
+      assert [] == raised
+      assert {1, 0} == {refreshed, :atomics.get(counts.refused, 1)}
+    end
+  end
+
+  defp one_by_one(client, entname) do
+    at_once(fn n ->
+      Process.sleep(n * @stagger_ms)
+      listed(client, entname)
+    end)
   end
 
   # An application stops by killing each process its group leader leads, and
