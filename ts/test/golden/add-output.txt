@@ -34,7 +34,7 @@ src/cmp/c/ReadmeTopTest_c.ts 7518033ab277
 src/cmp/c/Schema_c.ts b3bc7cdef322
 src/cmp/c/TestClean_c.ts b422fb5f79ee
 src/cmp/c/TestDirect_c.ts a22969285dfd
-src/cmp/c/TestEntity_c.ts 601d906febab
+src/cmp/c/TestEntity_c.ts 9de00055245f
 src/cmp/c/Test_c.ts f1a8a6c7a0c6
 src/cmp/c/Wording_c.ts 42f8b179fa21
 src/cmp/c/fileexample_c.ts f240395cac23
@@ -78,7 +78,7 @@ tm/c/tests/codec_test.c f90d80a8d001
 tm/c/tests/construction_test.c 32bad2db7719
 tm/c/tests/ctest.h 018ed0de0cb9
 tm/c/tests/feature_harness.h 0f61eb1f5965
-tm/c/tests/filecontent.h 9054e222270b
+tm/c/tests/filecontent.h 174fb7569516
 tm/c/tests/filecontent_test.c a85140319d8e
 tm/c/tests/omni_resolver.h 914c8eb0f8c4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
@@ -332,7 +332,7 @@ src/cmp/cpp/ReadmeTopTest_cpp.ts 48dcc9a6c2fa
 src/cmp/cpp/Schema_cpp.ts f20255a31cce
 src/cmp/cpp/TestClean_cpp.ts c782d87b4a0b
 src/cmp/cpp/TestDirect_cpp.ts 905ae8153564
-src/cmp/cpp/TestEntity_cpp.ts e04ea8808eca
+src/cmp/cpp/TestEntity_cpp.ts 508a3e5a284d
 src/cmp/cpp/Test_cpp.ts b987516c750d
 src/cmp/cpp/Wording_cpp.ts 3764adad27f1
 src/cmp/cpp/fileexample_cpp.ts 5b24b8b85a85
@@ -363,7 +363,7 @@ tm/cpp/test/concurrency_test.cpp 6cd4abca2d9c
 tm/cpp/test/construction_test.cpp cf67507c73ef
 tm/cpp/test/custom_utility_test.cpp de15d95f471c
 tm/cpp/test/exists_test.cpp 9e03ef43cc67
-tm/cpp/test/filecontent.hpp ae20441a10ee
+tm/cpp/test/filecontent.hpp 7d354ea6e899
 tm/cpp/test/filecontent_test.cpp 6fe3b866643d
 tm/cpp/test/harness.hpp 70a1df0f2a8f
 tm/cpp/test/netsim_test.cpp 98dce09eb736
@@ -744,7 +744,7 @@ src/cmp/go/ReadmeTopTest_go.ts 01ecbcf23092
 src/cmp/go/Schema_go.ts d8ec67252837
 src/cmp/go/TestClean_go.ts fa0eb9af68ae
 src/cmp/go/TestDirect_go.ts 6a4fa8214b8e
-src/cmp/go/TestEntity_go.ts a848150beed6
+src/cmp/go/TestEntity_go.ts c8a68a54b0e8
 src/cmp/go/TestSetup_go.ts b2044000a9f3
 src/cmp/go/Test_go.ts 745e1253ed70
 src/cmp/go/Wording_go.ts f3d7933c2206
@@ -912,7 +912,7 @@ src/cmp/java/Schema_java.ts b1642a263dd5
 src/cmp/java/SdkError_java.ts 2957202451b0
 src/cmp/java/TestClean_java.ts 814438068991
 src/cmp/java/TestDirect_java.ts d949de62c28a
-src/cmp/java/TestEntity_java.ts 9839c77d9f6f
+src/cmp/java/TestEntity_java.ts df6c8a659fbf
 src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/Wording_java.ts 1a8a936b5baf
 src/cmp/java/fileexample_java.ts b13e020ceeb4
@@ -1197,7 +1197,7 @@ src/cmp/kotlin/Schema_kotlin.ts bfef969df3e5
 src/cmp/kotlin/SdkError_kotlin.ts dc0cd7ddcc31
 src/cmp/kotlin/TestClean_kotlin.ts 7dcf8a845564
 src/cmp/kotlin/TestDirect_kotlin.ts ba7996b344a3
-src/cmp/kotlin/TestEntity_kotlin.ts 9d73322188b8
+src/cmp/kotlin/TestEntity_kotlin.ts aab5194f0faa
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
 src/cmp/kotlin/Wording_kotlin.ts ded236b1843b
 src/cmp/kotlin/fileexample_kotlin.ts 7ab9a126e977
@@ -2107,7 +2107,7 @@ src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts 3616b618c4b6
 src/cmp/rust/TestCodec_rust.ts 2fbf7d8e6dce
 src/cmp/rust/TestDirect_rust.ts dd6a3f325388
-src/cmp/rust/TestEntity_rust.ts 99810068dcf3
+src/cmp/rust/TestEntity_rust.ts 28859e1a4ab5
 src/cmp/rust/Test_rust.ts ce11f9593120
 src/cmp/rust/Wording_rust.ts f49749b51fc5
 src/cmp/rust/fileexample_rust.ts 85d03d78c063

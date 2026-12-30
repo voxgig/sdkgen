@@ -49,10 +49,17 @@ inline SdkEntityPtr at(const std::shared_ptr<ProjectNameSDK>& sdk, const std::st
 }
 
 // What the mock serves for a slot the flow did not write: 64 bytes of the
-// content rule, under the record the binding names.
-inline Value seed(const std::string& entity, const Value& match, const std::string& slot) {
-  return vmap({ { entity, vmap({ { as_str(getp(match, "id")), vmap({ { slot.empty() ? "$body" : slot,
-    Value(fileContent("bytes", 64, 0)) } }) } }) } });
+// content rule, under the record the binding names and under each the flow made.
+inline Value seed(const std::string& entity, const Value& match, const Value& made,
+                  const std::string& slot) {
+  Value held = vmap();
+  std::vector<Value> ids(made.as_list()->begin(), made.as_list()->end());
+  ids.push_back(getp(match, "id"));
+  for (const Value& id : ids) {
+    if (!id.is_string()) continue;
+    map_put(held, id.as_string(), vmap({ { slot.empty() ? "$body" : slot, Value(fileContent("bytes", 64, 0)) } }));
+  }
+  return vmap({ { entity, held } });
 }
 
 }  // namespace ff
