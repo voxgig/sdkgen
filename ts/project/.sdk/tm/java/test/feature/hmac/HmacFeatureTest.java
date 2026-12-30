@@ -456,13 +456,21 @@ public class HmacFeatureTest {
   }
 
   @Test
-  void aPostHashesItsBodyExactlyAsSent() {
+  void aPostHashesItsBodyExactlyAsSent() throws Exception {
     skipUnless(NO_VENDOR);
     Client c = new Client();
     Map<String, Object> res = c.sdk.direct(map("method", "POST", "path", PATH, "body", POSTED_BODY));
     assertEquals(true, res.get("ok"), String.valueOf(res.get("err")));
     assertEquals(POSTED_BODY, c.sent.get(0).get("body"));
     assertEquals(POSTED_HEADER, c.sentHeader(0));
+
+    for (Object body : List.<Object>of(42, 2.5, true, false)) {
+      c = new Client();
+      res = c.sdk.direct(map("method", "POST", "path", PATH, "body", body));
+      assertEquals(true, res.get("ok"), String.valueOf(res.get("err")));
+      assertEquals(String.valueOf(body), c.sent.get(0).get("body"));
+      verify(c.sent.get(0));
+    }
   }
 
   @Test

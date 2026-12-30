@@ -112,6 +112,9 @@ local DERIVED = {
     derive = function(options) return allow_set(given(options, OPTION["allow.method"])) end },
   allowop = { slot = SIZE + 4,
     derive = function(options) return allow_set(given(options, OPTION["allow.op"])) end },
+  -- A base the caller gave wins over a point's servers; its variables fill theirs.
+  server = { slot = SIZE + 5,
+    derive = function(options) return { base = true, variable = given(options, OPTION["server.variable"]) } end },
 }
 
 -- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.

@@ -2349,6 +2349,52 @@ if (has_feature('paging')) {
     unlike($calls->[0]{url}, qr/[?&]page=/, 'paging non-list op not paged (url)');
     ok(!defined $res->{result}{paging}, 'paging non-list op not paged (result)');
   }
+
+  subtest 'paging follows a link to a server the operation declares' => sub {
+    my $point = { 'servers' => [{ 'url' => 'https://files.api.test/v1' }] };
+    my $link = 'https://files.api.test/v1/widget?after=b3';
+    my ($server, $calls) = recording_server(sub {
+      my ($n) = @_;
+      (make_response(200, [$n], 1 == $n ? { 'link' => "<$link>; rel=\"next\"" } : {}), undef);
+    });
+    my $h = harness([fspec('paging')], server => $server);
+    my $pg = {};
+    $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
+    ok(!defined $pg->{foreign}, 'the link is not foreign');
+    ok($pg->{hasMore}, 'more after the first page');
+    $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
+    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget?page=1', $link],
+      'the second page is asked of the declared server');
+    ok(!$pg->{hasMore}, 'no more after the second page');
+
+    my ($other) = recording_server(sub {
+      (make_response(200, [1], { 'link' => "<$link>; rel=\"next\"" }), undef);
+    });
+    my $without = harness([fspec('paging')], server => $other);
+    $pg = {};
+    $without->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg });
+    is($pg->{foreign}, $link, 'without the server the link is foreign');
+    ok(!$pg->{hasMore}, 'and the walk ends');
+  };
+
+  subtest 'paging keeps a path from a declared server it followed on that server' => sub {
+    my $point = { 'servers' => [{ 'url' => 'https://files.api.test/v1' }] };
+    my @links = ('<https://files.api.test/v1/widget?after=b3>; rel="next"', '</v1/widget?after=c4>; rel="next"');
+    my ($server, $calls) = recording_server(sub {
+      my ($n) = @_;
+      (make_response(200, [$n], defined $links[$n - 1] ? { 'link' => $links[$n - 1] } : {}), undef);
+    });
+    my $h = harness([fspec('paging')], server => $server);
+    my $pg = {};
+    $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
+    $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
+    is($pg->{next}, 'https://files.api.test/v1/widget?after=c4', 'the relative link stays on the server');
+    $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
+    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget?page=1',
+      'https://files.api.test/v1/widget?after=b3', 'https://files.api.test/v1/widget?after=c4'],
+      'every page after the first is asked of the server');
+    ok(!$pg->{hasMore}, 'no more after the third page');
+  };
 }
 else { note('feature "paging" not present in this SDK') }
 

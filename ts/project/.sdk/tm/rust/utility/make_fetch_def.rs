@@ -110,20 +110,18 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
         return Ok(fetchdef);
     }
 
-    // A list is a raw or encoded body's bytes. A map, any other list, and a scalar on a
-    // point that declares a JSON body are JSON.
+    // A list is a raw or encoded body's bytes, and a text goes as given unless the
+    // point declares a JSON body. Any other value is JSON, a number's own text.
     let body = spec.borrow().body.clone();
     if !body.is_noval() {
         let point = ctx.point.borrow();
         let encode = match body {
-            Value::Map(_) => true,
+            Value::Map(_) | Value::Bool(_) | Value::Num(_) => true,
             Value::List(_) => {
                 !crate::utility::media::is_raw_request(&point)
                     && !crate::utility::media::is_encoded_request(&point)
             }
-            Value::Bool(_) | Value::Num(_) | Value::Str(_) => {
-                crate::utility::media::is_json_request(&point)
-            }
+            Value::Str(_) => crate::utility::media::is_json_request(&point),
             _ => false,
         };
         if encode {

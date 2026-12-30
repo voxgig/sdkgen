@@ -16,6 +16,7 @@ require(Cwd::abs_path("$__dir/prepare_method.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
 require(Cwd::abs_path("$__dir/prepare_headers.pm"));
+require(Cwd::abs_path("$__dir/origin.pm"));
 
 package ProjectNameUtilities;
 
@@ -38,7 +39,8 @@ $REGISTRY{make_spec} = sub {
   my $point = $ctx->{point};
   my $utility = $ctx->{utility};
 
-  my $base = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
+  my ($base, $unfilled) = spec_base($ctx);
+  return (undef, $unfilled) if defined $unfilled;
   $base = '' unless defined $base;
   my $prefix = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'path.prefix'});
   $prefix = '' unless defined $prefix;
@@ -131,5 +133,30 @@ $REGISTRY{make_spec} = sub {
   $ctx->{spec} = $spec;
   return ($spec, undef);
 };
+
+# An operation that declares servers goes to the first, unless the caller
+# gave a base; any other goes to the client's base.
+# (ProjectNameContext $ctx) -> (Str|undef, ProjectNameError|undef)
+sub spec_base {
+  my ($ctx) = @_;
+  my $servers = ProjectNameHelpers::gp($ctx->{point}, 'servers');
+  my $server = Voxgig::Struct::islist($servers) ? $servers->[0] : undef;
+  my $derived = ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{server});
+  if (!Voxgig::Struct::ismap($server) || !Voxgig::Struct::ismap($derived) || $derived->{base}) {
+    return (ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base}), undef);
+  }
+  my $filled = server_url($ctx, $server);
+  if (@{ $filled->{missing} }) {
+    my $declared = defined $server->{template} && !ref $server->{template} && '' ne $server->{template}
+      ? $server->{template} : $server->{url} // '';
+    my $entry = $ProjectNameOption::OPTION{'server.variable'};
+    my $path = Voxgig::Struct::ismap($entry) && defined $entry->{path} ? $entry->{path} : 'server.variable';
+    my $opname = ref $ctx->{op} ? $ctx->{op}{name} // '' : '';
+    return (undef, $ctx->make_error('server_var_required', "The server variable '$filled->{missing}[0]' "
+      . "is required: operation \"$opname\" is sent to $declared, which has no default for it. "
+      . "Pass it in the SDK option $path."));
+  }
+  return ($filled->{url}, undef);
+}
 
 1;

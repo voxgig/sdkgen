@@ -7,9 +7,38 @@ local Spec = require("core.spec")
 local media = require("utility.media")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local server_url = require("utility.origin").server_url
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
+local DERIVED = optionmod.DERIVED
+
+
+-- An operation that declares servers goes to the first, unless the caller
+-- gave a base; any other goes to the client's base.
+---@param ctx ProjectNameContext
+---@return any
+---@return ProjectNameError?
+local function spec_base(ctx)
+  local servers = type(ctx.point) == "table" and ctx.point.servers or nil
+  local server = type(servers) == "table" and servers[1] or nil
+  local derived = option(ctx, DERIVED.server)
+  if type(server) ~= "table" or not (type(derived) == "table" and derived.base == false) then
+    return option(ctx, OPTION.base), nil
+  end
+  local filled = server_url(ctx, server)
+  if 0 < #filled.missing then
+    local entry = OPTION["server.variable"]
+    local declared = type(server.template) == "string" and server.template ~= "" and server.template
+      or tostring(server.url)
+    return nil, ctx:make_error("server_var_required", "The server variable '" .. filled.missing[1] ..
+      "' is required: operation \"" .. tostring(ctx.op.name) .. "\" is sent to " .. declared ..
+      ", which has no default for it. Pass it in the SDK option " ..
+      (entry ~= nil and entry.path or "server.variable") .. ".")
+  end
+  return filled.url, nil
+end
+
 
 ---@param ctx ProjectNameContext
 ---@return ProjectNameSpec?
@@ -31,7 +60,10 @@ local function make_spec_util(ctx)
   local utility = ctx.utility
 
   local base = ""
-  local b = option(ctx, OPTION.base)
+  local b, berr = spec_base(ctx)
+  if berr ~= nil then
+    return nil, berr
+  end
   if type(b) == "string" then base = b end
 
   local prefix = ""

@@ -1,6 +1,6 @@
 
 
-const { clean, cleanAdd, cleanSecret } = require('./CleanUtility')
+const { clean, cleanAdd, cleanAddCall, cleanSecret } = require('./CleanUtility')
 const { CODEC } = require('./codec')
 const { cleanExplain, done } = require('./DoneUtility')
 const { makeError } = require('./MakeErrorUtility')
@@ -39,6 +39,7 @@ class Utility {
 
   clean = clean
   cleanAdd = cleanAdd
+  cleanAddCall = cleanAddCall
   cleanSecret = cleanSecret
   cleanExplain = cleanExplain
   done = done

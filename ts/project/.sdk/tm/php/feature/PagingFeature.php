@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK paging feature
 
 require_once __DIR__ . '/BaseFeature.php';
-require_once __DIR__ . '/../utility/Option.php';
+require_once __DIR__ . '/../utility/Origin.php';
 require_once __DIR__ . '/../utility/Plain.php';
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -82,7 +82,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             return;
         }
 
-        $linked = is_string($paging['next'] ?? null) && !self::_foreign($paging['next'], $spec->base);
+        $linked = is_string($paging['next'] ?? null) && !self::_foreign($ctx, $paging['next']);
         $held = array_filter($this->_order($ctx->point), fn($part) =>
             'next' === $part ? $linked : ($paging[$part] ?? null) !== null);
         $part = [...$held][0] ?? null;
@@ -90,6 +90,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         if ('cursor' === $part) {
             self::_put($ctx, $cursor_param, $paging['cursor']);
         } elseif ('next' === $part) {
+            $ctx->out['paging'] = ['origin' => ProjectNameOrigin::originOf($spec->base)];
             self::_follow($spec, $paging['next']);
         } else {
             // A record written back by PreResult holds the page just fetched
@@ -271,13 +272,13 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             }
         }
 
-        // A link to another origin is recorded, never followed, and ends the walk.
-        $base = $ctx->spec !== null ? $ctx->spec->base
-            : (ProjectNameOption::option($ctx, ProjectNameOption::entry('base')) ?? '');
+        // A link to an origin that is not the API's is recorded, never followed,
+        // and ends the walk.
         if (is_string($paging['next']) && $ctx->spec !== null) {
-            $paging['next'] = self::_resolve($paging['next'], $ctx->spec->url ?? '');
+            $paging['next'] = self::_resolve($paging['next'], $ctx->spec->url ?? '',
+                $ctx->out['paging']['origin'] ?? null);
         }
-        if ($paging['next'] !== null && self::_foreign($paging['next'], $base)) {
+        if ($paging['next'] !== null && self::_foreign($ctx, $paging['next'])) {
             $paging['foreign'] = $paging['next'];
             $paging['next'] = null;
         }
@@ -506,7 +507,9 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         }
         $limit_param = $this->options['limitParam'] ?? 'limit';
         $limit = $this->options['limit'] ?? null;
-        $own = function (string $text) use ($ctx, $limit_param, $limit): array {
+        $home = $ctx->out['paging']['origin'] ?? '';
+        $home = '' !== $home ? $home : ProjectNameOrigin::originOf($url);
+        $own = function (string $text) use ($ctx, $limit_param, $limit, $home): array {
             [$path, $query] = self::_split($text);
             if ($limit !== null && !in_array($limit_param, array_column($query, 0), true)) {
                 $query[] = [$limit_param, ProjectNamePlain::wireText($limit)];
@@ -514,7 +517,8 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             $pairs = array_filter($query, fn($pair) => !in_array($pair[0], $ctx->spec->authquery, true));
             $pairs = array_map(fn($pair) => $pair[0] . '=' . $pair[1], $pairs);
             sort($pairs, SORT_STRING);
-            return [ltrim($path, '/'), ...$pairs];
+            $origin = ProjectNameOrigin::originOf($text);
+            return ['' !== $origin ? $origin : $home, ltrim($path, '/'), ...$pairs];
         };
         return $own($link) === $own($url);
     }
@@ -591,17 +595,17 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return is_string($text) && preg_match(self::ORIGIN, $text, $m) === 1 ? strtolower($m[0]) : '';
     }
 
-    private static function _foreign(mixed $link, mixed $base): bool
+    private static function _foreign(ProjectNameContext $ctx, mixed $link): bool
     {
-        $origin = self::_origin($link);
-        return $origin !== '' && $origin !== self::_origin($base);
+        return self::_origin($link) !== '' && !ProjectNameOrigin::apiOrigin($ctx, $link);
     }
 
     // RFC 3986 reference resolution against the URL of the request that
-    // returned the link, by hand: PHP has no resolver. A link on that URL's
-    // origin comes back as its path and query; an absolute link is left as
-    // the server wrote it.
-    private static function _resolve(string $link, mixed $url): string
+    // returned the link, by hand: PHP has no resolver. A link on the
+    // operation's own origin, which a followed request passes as own, comes
+    // back as its path and query, any other whole; an absolute link is left
+    // as the server wrote it.
+    private static function _resolve(string $link, mixed $url, ?string $own = null): string
     {
         if (!is_string($url) || $url === '' || preg_match('~^[a-z][a-z0-9+.-]*:~i', $link) === 1) {
             return $link;
@@ -629,7 +633,9 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         if (!str_starts_with($path, '/')) {
             $path = '/' . $path;
         }
-        return $path . ($query === null ? '' : '?' . $query);
+        $rel = $path . ($query === null ? '' : '?' . $query);
+        return $origin !== '' && null !== $own && '' !== $own &&
+            ProjectNameOrigin::originOf($origin . $rel) !== $own ? $origin . $rel : $rel;
     }
 
     // RFC 3986 section 5.2.4.
@@ -671,7 +677,8 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return [$parts[0], $query];
     }
 
-    // The request goes to the link's path and query, on the SDK's own origin.
+    // The request goes to the link's path and query, on its base's origin
+    // unless the link names another of the API's.
     private static function _follow(ProjectNameSpec $spec, string $next): void
     {
         [$path, $pairs] = self::_split($next);
@@ -683,7 +690,9 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             $query[$key] = $spec->query[$key] ?? null;
         }
 
-        $spec->base = preg_match(self::ORIGIN, $spec->base, $m) === 1 ? $m[0] : '';
+        $other = ProjectNameOrigin::originOf($next);
+        $spec->base = '' !== $other && $other !== ProjectNameOrigin::originOf($spec->base) ? $other :
+            (preg_match(self::ORIGIN, $spec->base, $m) === 1 ? $m[0] : '');
         $spec->prefix = '';
         $spec->path = $path;
         $spec->suffix = '';

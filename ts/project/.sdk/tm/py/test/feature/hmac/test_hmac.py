@@ -284,6 +284,13 @@ def test_a_post_hashes_its_body_exactly_as_sent():
     assert sent[0]["body"] == POSTED["body"]
     assert sent[0]["headers"]["authorization"] == POSTED["header"]
 
+    for body in (42, 2.5, True, False):
+        sdk, sent = client()
+        res = sdk.direct({"method": "POST", "path": VENDOR["path"], "body": body})
+        assert res["ok"] is True, str(res.get("err"))
+        assert sent[0]["body"] == json.dumps(body)
+        verify(sent[0])
+
 
 @skip_unless(NO_SCHEME)
 def test_an_untyped_body_is_signed_with_the_type_it_is_sent_with():

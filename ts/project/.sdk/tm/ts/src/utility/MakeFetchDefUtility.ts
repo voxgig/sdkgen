@@ -70,10 +70,10 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   }
   else if (null != spec.body) {
     const body = spec.body
-    // A JSON point's body is JSON whatever its value; a scalar elsewhere goes as given.
-    fetchdef.body = isRawValue(body) || isForm(body) ||
-      ('object' !== typeof body && !isJsonRequest(ctx.point)) ?
-      body : jsonBody(body)
+    // A JSON point's body is JSON whatever its value; a scalar elsewhere goes as its text.
+    fetchdef.body = isRawValue(body) || isForm(body) ? body :
+      'object' === typeof body || isJsonRequest(ctx.point) ? jsonBody(body) :
+        ['number', 'boolean', 'bigint'].includes(typeof body) ? String(body) : body
     if (fetchdef.body instanceof Error) {
       // The error holds a copy of the body, which one that holds itself would never end.
       spec.body = bodyForm(body)

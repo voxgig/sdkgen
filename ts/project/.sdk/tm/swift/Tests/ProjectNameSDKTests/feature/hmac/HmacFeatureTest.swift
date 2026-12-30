@@ -219,6 +219,19 @@ final class HmacFeatureTest: XCTestCase {
     XCTAssertTrue(ok(direct(sdk, "POST", POSTED_BODY)), "post: the request completes")
     XCTAssertEqual(gp(w.sent.first, "body").asString, POSTED_BODY, "post: the body as sent")
     XCTAssertEqual(w.header(0, "authorization"), POSTED_HEADER, "post: the body's signature")
+
+    let bodies: [(Value, String)] = [(.int(42), "42"), (.double(2.5), "2.5"), (.bool(true), "true"),
+                                     (.bool(false), "false")]
+    for (body, text) in bodies {
+      let w = HmacWire()
+      let res = try client(HmacOver(), w)
+        .direct(vm(("method", .string("POST")), ("path", .string(PATH)), ("body", body)))
+      XCTAssertTrue(ok(res), "post: \(text) completes")
+      XCTAssertEqual(gp(w.sent.first, "body").asString, text, "post: \(text) as sent")
+      _ = verify("POST", PATH, w.header(0, "authorization") ?? "", SECRET, text)
+    }
+    // What a hook leaves in the definition is sent, and so signed, as its JSON.
+    XCTAssertEqual(sentBytes(.map(vm(("a", .bool(true))))), Data("{\"a\":true}".utf8))
   }
 
   // The client signing with the format given in place of its API's.
@@ -243,12 +256,13 @@ final class HmacFeatureTest: XCTestCase {
     hexDigest(HmacFeature.hmac(Array(key.utf8), Array(data.utf8)))
   }
 
-  // What the vendor's format signs for a bodiless request, keyed by the
-  // secret given; the nonce it was signed with.
-  private func verify(_ method: String, _ path: String, _ value: String, _ secret: String) -> String {
+  // What the vendor's format signs for a request, keyed by the secret given;
+  // the nonce it was signed with.
+  private func verify(_ method: String, _ path: String, _ value: String, _ secret: String,
+                      _ body: String = "") -> String {
     let nonce = field(value, "nonce")
     let signing = method + " " + path + "\n" + nonce + "\n" + field(value, "timestamp") + "\n\n"
-      + hexDigest(digestSHA256([]))
+      + hexDigest(digestSHA256(Array(body.utf8)))
     XCTAssertEqual(field(value, "response"), hexMac(secret, signing), "verifies over " + path)
     return nonce
   }

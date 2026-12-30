@@ -46,7 +46,7 @@ local function register_all(u)
   u.feature_add = feature_add
   u.feature_hook = feature_hook
   u.feature_init = feature_init
-  u.fetcher = fetcher
+  u.fetcher = fetcher.fetcher
   u.make_fetch_def = make_fetch_def
   u.make_context = make_context
   u.make_options = make_options

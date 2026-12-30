@@ -426,18 +426,16 @@ private func sendOnce(
 
   let body = gp(fetchdef, "body")
   var streamedBody: (() throws -> Data?)? = nil
-  if let text = body.asString, text != "" {
-    req.httpBody = text.data(using: .utf8)
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-  } else if case .native(let ref) = body {
-    if let data = ref.value as? Data {
+  if let data = sentBytes(body) {
+    if body.asNative != nil {
       req.httpBody = data
-    } else if let bytes = ref.value as? [UInt8] {
-      req.httpBody = Data(bytes)
-    } else if let reader = ref.value as? (() throws -> Data?) {
-      // Read as the connection takes it, by the exchange below.
-      streamedBody = reader
+    } else if !data.isEmpty {
+      req.httpBody = data
+      req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }
+  } else if let reader = body.asNative as? (() throws -> Data?) {
+    // Read as the connection takes it, by the exchange below.
+    streamedBody = reader
   }
 
   var hasUA = false
