@@ -9,7 +9,7 @@ local binary = require("utility.binary")
 local xfer = require("utility.transfer")
 local sha = require("utility.sha")
 local Control = require("core.control")
-local optionmod = require("utility.option")
+local originmod = require("utility.origin")
 local ascii = require("utility.ascii")
 
 local PLUGIN = { tus = "session-tus", ietf = "session-rufh" }
@@ -76,16 +76,25 @@ local function code_of(err)
 end
 
 
-local function base_origin(ctx)
-  local base = optionmod.option(ctx, optionmod.OPTION.base)
-  local u = type(base) == "string" and xfer.parse_url(base) or nil
-  return u ~= nil and u.hostname ~= "" and xfer.url_origin(u) or nil
+-- The URL is on an origin the entity's operations go to: the client's base, or
+-- a server one of them declares.
+local function own_origin(ctx, entity, url)
+  local entities = type(ctx.config) == "table" and ctx.config.entity or {}
+  local origins = {}
+  for _, op in pairs((entities[entity] or {}).op or {}) do
+    for _, point in ipairs(op.points or {}) do
+      for _, server in ipairs(point.servers or {}) do
+        origins[#origins + 1] = originmod.server_url(ctx, server).url
+      end
+    end
+  end
+  return originmod.api_origin(ctx, url, { origins = origins })
 end
 
 
 -- The API's own origin, or a host the hosts option names.
-local function reachable(ctx, origin, u)
-  if origin ~= nil and xfer.url_origin(u) == origin then
+local function reachable(ctx, own, u)
+  if own then
     return true
   end
   for _, h in ipairs(xfer.hosts(ctx)) do
@@ -418,7 +427,7 @@ function Sessions:resume(entity, def, token)
       and string.match(token.sha256, DIGEST) ~= nil) then
     invalid("holds a digest that is not a SHA-256 value")
   end
-  local url = nil
+  local url, origin = nil, nil
   if token.url ~= nil then
     local u = type(token.url) == "string" and xfer.parse_url(token.url) or nil
     if u == nil or (u.scheme ~= "http" and u.scheme ~= "https") or u.hostname == ""
@@ -428,10 +437,10 @@ function Sessions:resume(entity, def, token)
     if string.find(string.match(token.url, "^[^:]*://([^/?#]*)") or "", "@", 1, true) then
       invalid("holds a session URL with credentials in it")
     end
-    if not reachable(ctx, base_origin(ctx), u) then
+    if not reachable(ctx, own_origin(ctx, entity:get_name(), token.url), u) then
       invalid("holds a session URL on an origin this client does not reach")
     end
-    url = token.url
+    url, origin = token.url, xfer.url_origin(u)
   end
   capability(ctx, { url = url, match = match })
 
@@ -443,7 +452,7 @@ function Sessions:resume(entity, def, token)
   state.size = size
   state.sha256 = token.sha256
   state.location = url
-  state.origin = base_origin(ctx)
+  state.origin = origin
   state.resumed = true
   return fresh
 end
@@ -456,7 +465,7 @@ local function origins(ctx, state)
     return
   end
   local u = xfer.parse_url(state.location)
-  if u == nil or not reachable(ctx, state.origin, u) then
+  if u == nil or not reachable(ctx, xfer.url_origin(u) == state.origin, u) then
     raise(ctx:make_error("binary_redirect_refused", "The upload session is on another origin, " ..
       "which no append reaches unless the binary feature's hosts option names it."))
   end

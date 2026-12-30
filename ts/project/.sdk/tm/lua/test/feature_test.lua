@@ -2843,6 +2843,15 @@ describe("feature", function()
       assert.are.equal("https://elsewhere.test/w?after=b3", paging.foreign)
     end)
 
+    it("a link that asks for the same page, its port spelled out, ends the walk", function()
+      local urls, paging = walk(function()
+        return make_response(200, {}, { link = '<http://api.test:80/w?page=1>; rel="next"' })
+      end)
+      assert.are.same({ "http://api.test/w?page=1" }, urls)
+      assert.is_false(paging.hasMore)
+      assert.is_nil(paging.foreign)
+    end)
+
     it("next cursor sends a value starting with a slash as the cursor", function()
       local pages = { "/c3" }
       local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end,

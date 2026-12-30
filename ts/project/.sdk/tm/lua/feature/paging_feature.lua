@@ -17,7 +17,9 @@ local json = require("dkjson")
 local BaseFeature = require("feature.base_feature")
 local vs = require("utility.struct.struct")
 local ascii = require("utility.ascii")
-local api_origin = require("utility.origin").api_origin
+local originmod = require("utility.origin")
+local api_origin = originmod.api_origin
+local url_origin = originmod.url_origin
 
 local PagingFeature = {}
 PagingFeature.__index = PagingFeature
@@ -804,10 +806,7 @@ function PagingFeature:_repeats(ctx, link)
     return false
   end
   local paging = ctx.out["paging"]
-  local home = type(paging) == "table" and type(paging.origin) == "string" and paging.origin or ""
-  if home == "" then
-    home = ascii.lower(origin_of(spec.url))
-  end
+  local home = url_origin(type(paging) == "table" and paging.origin or nil) or url_origin(spec.url) or ""
   return self:_own(spec, spec.url, home) == self:_own(spec, link, home)
 end
 
@@ -832,8 +831,7 @@ function PagingFeature:_own(spec, text, home)
     table.insert(own, limit_param .. "=" .. text_of(self.options["limit"]))
   end
   table.sort(own, ascii.less)
-  local origin = ascii.lower(origin_of(text))
-  return (origin ~= "" and origin or home) .. "/" .. string.gsub(path, "^/+", "") .. "?" .. table.concat(own, "&")
+  return (url_origin(text) or home) .. "/" .. string.gsub(path, "^/+", "") .. "?" .. table.concat(own, "&")
 end
 
 
