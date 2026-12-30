@@ -364,34 +364,26 @@ class SecretsFeatureTest < Minitest::Test
     end
   end
 
-  # The entity accessors this SDK generated (client.Moon, client.Planet,
-  # ...). Read off the class rather than from a name convention: this file
-  # is a TEMPLATE and no project's entity names are known here.
-  def entity_accessors(client)
-    client.class.instance_methods(false).select { |m| m.to_s =~ /\A[A-Z]/ }
+  # The calls that can reach the API. Read off the SDK's config rather than
+  # named: this file is a TEMPLATE and no project's entity names are known here.
+  def calls(client)
+    found = ProjectNameTestRunner.calls(client)
+    skip(ProjectNameTestRunner::UNCALLED) if found.empty?
+    found
   end
 
   # Perform real entity operations until `stop` reports the observable state
   # the test is waiting for. Each op's own outcome is irrelevant (no seeded
-  # data, a scripted response); an op the API does not define fails before
-  # it reaches the transport, which is why several may need driving.
+  # data, a scripted response); an op may fail before it reaches the
+  # transport, which is why several may need driving.
   def drive_until(client, what)
-    entity_accessors(client).each do |accessor|
-      ent = begin
-        client.public_send(accessor)
+    calls(client).each do |call|
+      begin
+        call.call
       rescue StandardError
-        next
+        # The op's own failure is not the assertion.
       end
-
-      ["list", "load"].each do |opname|
-        next unless ent.respond_to?(opname)
-        begin
-          ent.public_send(opname)
-        rescue StandardError
-          # The op's own failure is not the assertion.
-        end
-        return if yield
-      end
+      return if yield
     end
 
     flunk "no entity operation #{what} - nothing to assert on"
@@ -404,38 +396,23 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # Drive real entity operations until ONE of them is refused, returning
-  # what that op raised (nil if it returned instead). Same search as
-  # drive_until and for the same reason: this file is a TEMPLATE and no
-  # project's entity names or operations are known here, so `accessor[0].list`
-  # is a guess - the fixture's first entity defines `load` and no `list` at
-  # all, and the NoMethodError that guess raises satisfies a bare
-  # `assert_raises` for entirely the wrong reason while every assertion
-  # after it goes unreached.
+  # what that op raised (nil if it returned instead).
   #
-  # ONE op, not all of them: driving the whole accessor list would consult
-  # the chain once per op, which would make 'refused once, not retried'
-  # unassertable. The block reports the caller's own observable state
-  # saying the chain was actually reached - an op that fails before the
-  # transport never consults it at all, so the search moves on rather than
-  # asserting on an outcome the feature never took part in.
+  # ONE op, not all of them: driving every call would consult the chain once
+  # per op, which would make 'refused once, not retried' unassertable. The
+  # block reports the caller's own observable state saying the chain was
+  # actually reached - an op that fails before the transport never consults it
+  # at all, so the search moves on rather than asserting on an outcome the
+  # feature never took part in.
   def drive_refusal(client)
-    entity_accessors(client).each do |accessor|
-      ent = begin
-        client.public_send(accessor)
-      rescue StandardError
-        next
+    calls(client).each do |call|
+      caught = begin
+        call.call
+        nil
+      rescue StandardError => e
+        e
       end
-
-      ["list", "load"].each do |opname|
-        next unless ent.respond_to?(opname)
-        caught = begin
-          ent.public_send(opname)
-          nil
-        rescue StandardError => e
-          e
-        end
-        return caught if yield
-      end
+      return caught if yield
     end
 
     flunk "no entity operation consulted the chain - nothing to assert on"

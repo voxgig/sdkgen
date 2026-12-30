@@ -835,3 +835,60 @@ def signed(opts=None):
     feature = dict(opts.get("feature") or {})
     feature["hmac"] = {**(feature.get("hmac") or {}), "active": True}
     return {**opts, "feature": feature}
+
+
+def _endpoints(opnames):
+    """Every endpoint of these operations, entity by entity."""
+    entities = _config().get("entity") or {}
+    return [(entity, op, point) for entity in sorted(entities) for op in opnames
+            for point in ((entities[entity].get("op") or {}).get(op) or {}).get("points") or []]
+
+
+def askable():
+    """What this SDK can be asked: its lists and loads, or its writes where it
+    declares neither."""
+    return _endpoints(("list", "load")) or _endpoints(("remove", "update", "patch", "create"))
+
+
+# Why a test that calls an operation skips.
+UNCALLED = "this SDK declares no operation to call"
+
+_SAMPLE = {"INTEGER": 1, "NUMBER": 1, "BOOLEAN": True}
+
+
+def needed_args(point):
+    """What a call has to give an endpoint: each argument it requires, by its
+    type, any other name that chooses the endpoint but one the client sends,
+    and its action."""
+    declared = point.get("args") or {}
+    select = point.get("select") or {}
+    routed = [arg for kind in ("query", "header", "cookie") for arg in declared.get(kind) or []]
+    args = {name: "x01" for name in select.get("exist") or []
+            if all(name != arg["name"] for arg in routed)}
+    for arg in [*(declared.get("params") or []), *routed]:
+        if arg.get("reqd") is True:
+            args[arg["name"]] = _SAMPLE.get(re.sub("[^A-Z]", "", str(arg.get("type"))), "x01")
+    if select.get("$action") is not None:
+        args["$action"] = select["$action"]
+    return args
+
+
+def calls(client):
+    """The calls of a client that can reach the API, each to be run with what
+    its endpoint needs. An operation the config declares and no accessor
+    answers is an error."""
+    found = {}
+    for attr in dir(client):
+        if not attr[:1].isupper():
+            continue
+        try:
+            found[getattr(client, attr)().get_name()] = attr
+        except Exception:
+            continue
+
+    def call(entity, op, point):
+        assert entity in found and callable(getattr(getattr(client, found[entity])(), op, None)), \
+            "no accessor of this client answers " + entity + "." + op
+        return lambda: getattr(getattr(client, found[entity])(), op)(needed_args(point))
+
+    return [call(*one) for one in askable()]

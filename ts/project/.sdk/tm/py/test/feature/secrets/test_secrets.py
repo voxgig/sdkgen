@@ -42,8 +42,8 @@ from projectname_sdk.feature.secrets_feature import ProjectNameSecretsFeature
 from projectname_sdk.schema import OPTION
 
 from test.runner import (
-    at_home, at_path, credential as bound, extended_client, keyed, path_of, place, scheme_of,
-    set_ids, set_of, slot_ids, walk, UNKEYED)
+    askable, at_home, at_path, calls, credential as bound, extended_client, keyed, path_of, place,
+    scheme_of, set_ids, set_of, slot_ids, walk, UNCALLED, UNKEYED)
 
 
 ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
@@ -57,6 +57,8 @@ placing = pytest.mark.skipif(
 
 # Where the API's scheme signs, each client is pinned to one placing a key.
 keying = pytest.mark.skipif(keyed() is None, reason=UNKEYED)
+
+calling = pytest.mark.skipif(not askable(), reason=UNCALLED)
 
 # The scheme these clients use, the option it reads its credential from, and
 # the variable an env provider finds it in.
@@ -1411,6 +1413,7 @@ class TestSecretsAuthOff(unittest.TestCase):
             self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
 
 
+@calling
 @keying
 @placing
 class TestSecretsRefusalReadsBare(unittest.TestCase):
@@ -1440,22 +1443,14 @@ class TestSecretsRefusalReadsBare(unittest.TestCase):
         secrets.update(fopts)
         sdk = secrets_sdk({"base": "http://bare.test/api", "system": {"fetch": stub},
                            "feature": {"secrets": secrets}})
-        for attr in sorted(dir(sdk)):
-            accessor = getattr(sdk, attr, None)
-            if not attr[:1].isupper() or not callable(accessor):
-                continue
-            ent = accessor()
-            for opname in ("list", "load"):
-                op = getattr(ent, opname, None)
-                if not callable(op):
-                    continue
-                before = len(stub.api())
-                try:
-                    op({})
-                except Exception as err:
-                    if before < len(stub.api()):
-                        self.assertRegex(str(err), self.BARE)
-                        return str(err)
+        for call in calls(sdk):
+            before = len(stub.api())
+            try:
+                call()
+            except Exception as err:
+                if before < len(stub.api()):
+                    self.assertRegex(str(err), self.BARE)
+                    return str(err)
         self.fail("no entity operation reached the API and failed")
 
     def test_a_credential_the_chain_resolved(self):
