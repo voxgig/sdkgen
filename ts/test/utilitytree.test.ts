@@ -85,9 +85,9 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
   ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin', 'lua', 'perl', 'php', 'py',
     'rb'].map((target) =>
     [target, { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM }])),
-  ...Object.fromEntries(['c', 'cpp', 'ocaml'].map((target) =>
+  ...Object.fromEntries(['c', 'ocaml'].map((target) =>
     [target, { missing: ['Origin', 'Plain', 'Random'], reason: ORIGIN + '; ' + PLAIN + '; and ' + RANDOM }])),
-  ...Object.fromEntries(['rust'].map((target) =>
+  ...Object.fromEntries(['cpp', 'rust'].map((target) =>
     [target, { missing: ['Plain', 'Random'], reason: PLAIN + '; and ' + RANDOM }])),
 }
 

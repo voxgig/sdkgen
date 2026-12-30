@@ -115,6 +115,7 @@
 #include "../core/types.hpp"
 #include "../utility/make_url.hpp"
 #include "../utility/option.hpp"
+#include "../utility/origin.hpp"
 #include "../utility/prepare_headers.hpp"
 #include "base.hpp"
 #include "options.hpp"
@@ -1174,6 +1175,8 @@ private:
 
   Value transport(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                   const Fetcher& inner) {
+    if (util::bareOf(ctx, url, fetchdef)) return inner(ctx, url, fetchdef);
+
     // A call that passes the client's one credential itself needs nothing
     // resolved or refreshed for it.
     std::vector<std::string> own = util::ownNames(ctx);
