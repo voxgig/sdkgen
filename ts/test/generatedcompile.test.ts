@@ -14097,7 +14097,8 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /ConcurrencyTest#test_concurrent_test_mode_requests_succeed = [\d.]+ s = \./,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
-      /^5 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
+      /^11 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {
