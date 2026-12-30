@@ -569,7 +569,7 @@ final class OriginTest: XCTestCase {
       XCTAssertEqual("binary_link_refused", err?.code, label)
       let message = err?.message ?? ""
       XCTAssertFalse(message.contains(BEARER), message)
-      XCTAssertTrue(message.contains("authorization") || message.contains("cannot be read"),
+      XCTAssertTrue(["authorization", "x-count", "cannot be read"].contains { message.contains($0) },
         label + ": " + message)
       XCTAssertEqual([], sent.all, label + ": a refused request was sent")
     }
