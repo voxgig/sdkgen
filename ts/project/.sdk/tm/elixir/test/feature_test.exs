@@ -14,6 +14,7 @@ defmodule ProjectName.FeatureTest do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.FeatureHarness, as: FH
+  alias ProjectName.{Context, Fetcher, Origin}
 
   # ---- helpers -------------------------------------------------------------
 
@@ -2237,17 +2238,18 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
-  # The documented hasMore loop, one request per page.
-  defp paging_walk(reply, options \\ %{}) do
+  # The documented hasMore loop, one request per page, of an operation whose
+  # point is given where the case has one.
+  defp paging_walk(reply, options \\ %{}, point \\ nil) do
     {server, calls} = FH.recording_server(fn n, _fd -> {reply.(n), nil} end)
     h = harness([fspec("paging", options)], %{server: server})
     paging = S.jm([])
     ctrl = S.jm(["paging", paging])
-    FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+    FH.op(h, %{op: "list", path: "/w", point: point, ctrl: ctrl})
 
     Enum.reduce_while(1..3, nil, fn _, _ ->
       if S.getprop(paging, "hasMore") == true and S.size(calls) < 4 do
-        FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+        FH.op(h, %{op: "list", path: "/w", point: point, ctrl: ctrl})
         {:cont, nil}
       else
         {:halt, nil}
@@ -2340,6 +2342,51 @@ defmodule ProjectName.FeatureTest do
       assert urls == ["http://api.test/w?page=1"]
       assert S.getprop(paging, "hasMore") == false
       assert S.getprop(paging, "foreign") == "https://elsewhere.test/w?after=b3"
+    end
+  end
+
+  # A walk whose pages link to each of these in turn, then to nothing.
+  defp link_walk(links, point) do
+    paging_walk(fn n ->
+      link = Enum.at(links, n - 1)
+      FH.make_response(200, H.deep([]), link && H.deep(%{"link" => "<#{link}>; rel=\"next\""}))
+    end, %{}, point)
+  end
+
+  # A point whose operation declares this server.
+  defp declaring(url), do: H.deep(%{"servers" => [%{"url" => url}]})
+
+  test "paging a link to a server the operation declares is followed there" do
+    if has?("paging") do
+      link = "https://files.api.test/v1/w?after=b3"
+      {urls, paging} = link_walk([link], declaring("https://files.api.test/v1"))
+      assert urls == ["http://api.test/w?page=1", link]
+      assert S.getprop(paging, "hasMore") == false
+      assert S.getprop(paging, "foreign") == nil
+
+      {urls, paging} = link_walk([link], nil)
+      assert urls == ["http://api.test/w?page=1"]
+      assert S.getprop(paging, "hasMore") == false
+      assert S.getprop(paging, "foreign") == link
+    end
+  end
+
+  test "paging one path on two of the servers is two requests" do
+    if has?("paging") do
+      again = "https://files.api.test/w?page=1"
+      {urls, paging} = link_walk([again, again, again], declaring("https://files.api.test"))
+      assert urls == ["http://api.test/w?page=1", again]
+      assert S.getprop(paging, "hasMore") == false
+      assert S.getprop(paging, "unreachable") == true
+    end
+  end
+
+  test "paging a path in a link from a declared server it followed stays on that server" do
+    if has?("paging") do
+      links = ["https://files.api.test/v1/w?after=b3", "/v1/w?after=c4"]
+      {urls, paging} = link_walk(links, declaring("https://files.api.test/v1"))
+      assert urls == ["http://api.test/w?page=1", hd(links), "https://files.api.test/v1/w?after=c4"]
+      assert S.getprop(paging, "hasMore") == false
     end
   end
 
@@ -2813,6 +2860,99 @@ defmodule ProjectName.FeatureTest do
       assert S.keysof(S.getpath(S.getprop(f, "slots").(), "doc.d1.file")) == ["etag", "size", "type"]
       refute S.jsonify(S.getprop(f, "slots").()) =~ "abc"
       refute S.jsonify(explain) =~ "abc"
+    end
+  end
+
+  # === the origins of the API ===
+
+  test "origin cost, ratelimit and cache leave a bare request out of what they count" do
+    if has?("cost") and has?("ratelimit") and has?("cache") do
+      # Prices itself, and notes each request as bare or the API's.
+      test = self()
+
+      server = fn _ctx, _url, fd ->
+        send(test, {:sent, if(Origin.bare?(fd), do: "bare", else: "api")})
+        {FH.make_response(200, S.jm([]), S.jm(["x-cost", "5"])), nil}
+      end
+
+      clock = FH.make_clock()
+      bucket = %{"rate" => 1, "burst" => 3, "now" => FH.clock_now(clock), "sleep" => FH.clock_sleep(clock)}
+
+      h =
+        harness([fspec("cost", %{"header" => "x-cost"}), fspec("ratelimit", bucket), fspec("cache", %{"ttl" => 10_000})],
+          %{server: server})
+
+      for _ <- 1..2 do
+        ctx = Context.new(S.jm(["opname", "load"]), h.rootctx)
+        {res, nil} = Fetcher.bare_request(ctx, "https://files.test/file", S.jm(["method", "GET"]))
+        assert S.getprop(res, "status") == 200
+        assert_received {:sent, "bare"}
+      end
+
+      cost = track(h, "_cost")
+      assert S.getpath(cost, "total.attempts") == 0
+      assert S.getprop(cost, "last") == nil
+      assert track(h, "_cache") == nil
+
+      FH.op(h, %{path: "/w/1"})
+      assert S.getpath(cost, "last.source") == "header"
+      FH.op(h, %{path: "/w/1"})
+      assert_received {:sent, "api"}
+      refute_received {:sent, _}
+      assert S.getpath(cost, "total.attempts") == 1
+      assert {S.getprop(track(h, "_cache"), "miss"), S.getprop(track(h, "_cache"), "hit")} == {1, 1}
+
+      # The bucket holds three, so what is left of it shows what was taken.
+      for n <- 2..3, do: FH.op(h, %{path: "/w/#{n}"})
+      assert track(h, "_ratelimit") == nil
+      FH.op(h, %{path: "/w/4"})
+      assert S.getprop(track(h, "_ratelimit"), "throttled") == 1
+    end
+  end
+
+  # Prices itself, and names the URL that gave it, as this SDK's transport does,
+  # where the case has one.
+  defp priced(answered) do
+    fn _ctx, _url, _fd ->
+      res = FH.make_response(200, S.jm([]), S.jm(["x-cost", "5"]))
+      if answered, do: S.setprop(res, "url", answered)
+      {res, nil}
+    end
+  end
+
+  defp pricing, do: fspec("cost", %{"header" => "x-cost", "unit" => 1})
+
+  # The source of the price of a load on this point.
+  defp priced_by(h, point) do
+    assert FH.op(h, %{path: "/planet/p01", point: point}).ok
+    S.getpath(track(h, "_cost"), "last.source")
+  end
+
+  test "origin cost reads a price only from an answer on the API's origins" do
+    if has?("cost") do
+      for {answered, point, source} <- [
+            {"https://files.test/landed", declaring("https://files.test/v1"), "header"},
+            {"https://elsewhere.test/landed", declaring("https://files.test/v1"), "unit"},
+            {"https://files.test/landed", nil, "unit"}
+          ],
+          do: assert(priced_by(harness([pricing()], %{server: priced(answered)}), point) == source, answered)
+    end
+  end
+
+  test "origin cost reads a price from an answer that names no origin" do
+    if has?("cost") do
+      # A transport given a relative URL, which its answer does not name either.
+      for base <- ["", "http://api.test"],
+          do: assert(priced_by(%{harness([pricing()], %{server: priced(nil), base: base}) | base: ""}, nil) == "header")
+    end
+  end
+
+  test "origin cost behind the cache reads no price from another origin's answer" do
+    if has?("cache") and has?("cost") do
+      server = priced("https://elsewhere.test/landed")
+      h = harness([fspec("cache", %{"ttl" => 10_000}), pricing()], %{server: server})
+      for round <- ["stored", "replayed"], do: assert(priced_by(h, declaring("https://files.test/v1")) == "unit", round)
+      assert {S.getprop(track(h, "_cache"), "miss"), S.getprop(track(h, "_cache"), "hit")} == {1, 1}
     end
   end
 end

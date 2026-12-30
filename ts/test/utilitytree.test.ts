@@ -82,9 +82,10 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'the accessors are in core/option.go, where templates call them; ' +
       'moving them waits for 5.0.0; ' + ORIGIN + '; core/plain.go reads the values of a call, ' +
       'since the context calls it; and ' + RANDOM },
-  ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin', 'lua', 'perl', 'php', 'py',
+  ...Object.fromEntries(['csharp', 'java', 'kotlin', 'lua', 'perl', 'php', 'py',
     'rb'].map((target) =>
     [target, { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM }])),
+  elixir: { missing: ['Random'], reason: RANDOM },
   ocaml: { missing: ['Origin', 'Plain', 'Random'], reason: ORIGIN + '; ' + PLAIN + '; and ' + RANDOM },
   ...Object.fromEntries(['c', 'cpp', 'rust'].map((target) =>
     [target, { missing: ['Plain', 'Random'], reason: PLAIN + '; and ' + RANDOM }])),
