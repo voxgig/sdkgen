@@ -12,6 +12,11 @@ const TRANSFER_IDLE = 30000
 
 const LOOPBACK = ['127.0.0.1', '[::1]', 'localhost']
 
+// The shortest text in a URL's query that is taken for a secret by its length.
+const SECRET_LENGTH = 16
+
+const MEDIA_TYPE = /^(application|audio|font|image|message|model|multipart|text|video)\//
+
 const IDEMPOTENT = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE']
 
 const NULL_BODY_STATUS = [101, 103, 204, 205, 304]
@@ -263,15 +268,15 @@ function transferMoved(ctx) {
 }
 
 
-// A capability URL on another origin is a secret from the moment it is
-// seen: the whole of it, and what its query carries.
+// A capability URL on another origin is a secret of this call from the moment
+// it is seen: the whole of it, its query, and each value there that may be one.
 /**
  * @param {Context} ctx
  * @param {URL} url
  * @returns {void}
  */
 function registerCapability(ctx, url) {
-  const add = ctx?.utility?.cleanAdd
+  const add = ctx?.utility?.cleanAddCall
   if ('function' !== typeof add) {
     return
   }
@@ -279,8 +284,24 @@ function registerCapability(ctx, url) {
   add(ctx, url.host + url.pathname + url.search)
   if ('' !== url.search) {
     add(ctx, url.search.slice(1))
-    url.searchParams.forEach((/** @type {string} */ value) => add(ctx, value))
+    url.searchParams.forEach((/** @type {string} */ value, /** @type {string} */ name) => {
+      if (secretValue(ctx, name, value)) add(ctx, value)
+    })
   }
+}
+
+
+// By its name, or as text too long for a word. A signed URL states plain values
+// too, such as `host` and `3600`, which a mask would hide wherever they occur.
+/**
+ * @param {Context} ctx
+ * @param {string} name
+ * @param {string} value
+ * @returns {boolean}
+ */
+function secretValue(ctx, name, value) {
+  return true === ctx.utility.cleanSecret?.(ctx, name, '') ||
+    (SECRET_LENGTH <= value.length && !/\s/.test(value) && !MEDIA_TYPE.test(value))
 }
 
 

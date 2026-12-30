@@ -145,7 +145,8 @@ function stack(lang: Lang, spec: {
   // The constructor's check of a bare request sits in front of the transport.
   const utility: any = {
     struct, fetcher: mods.bareGuard(spec.base || mods.fetcher),
-    clean: cleanmod.clean, cleanAdd: cleanmod.cleanAdd, cleanSecret: cleanmod.cleanSecret,
+    clean: cleanmod.clean, cleanAdd: cleanmod.cleanAdd, cleanAddCall: cleanmod.cleanAddCall,
+    cleanSecret: cleanmod.cleanSecret,
   }
   const cleancfg = cleanmod.makeCleanConfig({ ...CLEAN_DEFAULTS })
   const client: any = {
@@ -547,7 +548,7 @@ describe('otherorigin: a bare request', () => {
       }
     })
 
-    test(lang + ': a credential the link states is sent as stated, and masked from then on', async () => {
+    test(lang + ': a credential the link states is sent as stated, and masked for its call alone', async () => {
       arrivals.length = 0
       const s = stack(lang, { features: [{ name: 'hmac' }] })
       const ctx = s.ctx()
@@ -561,6 +562,8 @@ describe('otherorigin: a bare request', () => {
       assert.equal(at('other')[0].headers['x-hmac'], undefined)
       assert.equal(s.clean.cleanSecret(ctx, 'x-note', 'Token ' + STATED), true)
       assert.ok(!JSON.stringify(s.clean.clean(ctx, { note: 'the token is ' + STATED })).includes(STATED))
+      assert.equal(s.clean.cleanSecret(s.ctx(), 'x-note', 'Token ' + STATED), false)
+      assert.deepEqual(ctx.cleancfg.values.filter((v: string) => v.includes(STATED)), [])
     })
 
     test(lang + ': a bare request that is redirected is never signed, and its credential stays on its origin',

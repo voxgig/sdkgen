@@ -430,7 +430,10 @@ async function drive(sdk, target, ctrl, sinks, data) {
 const CAP_HOST = 'files.example.net'
 const CAP_PATH = 'CANARY-CAPPATH-r6t1y8u3i5'
 const CAP_SIG = 'CANARY-CAPSIG-o2p7a4s9d3'
-const CAPABILITY = 'https://' + CAP_HOST + '/' + CAP_PATH + '/object.bin?sig=' + CAP_SIG + '&x=1'
+// What a signed URL states beside its signature, which no mask may hide.
+const PLAIN = ['host', '3600', 'application/x-canary-plain', 'attachment; filename=plain.bin']
+const CAPABILITY = 'https://' + CAP_HOST + '/' + CAP_PATH + '/object.bin?sig=' + CAP_SIG +
+  PLAIN.map((word, i) => '&x' + i + '=' + encodeURIComponent(word)).join('')
 
 const CAP_FORMS = []
 for (const v of [CAP_PATH, CAP_SIG]) {
@@ -531,9 +534,27 @@ async function withFetch(far, slot, hops, fn) {
 }
 
 
+// Whether a text the client registered is one that the capability URL holds.
+function ofCapability(text) {
+  return [CAPABILITY, ...PLAIN].some((held) => held.includes(text))
+}
+
+
+// Asks each call, once it has its answer, whether it hides the plain words.
+class PlainFeature extends BaseFeature {
+  name = 'plain'
+  version = '0.0.1'
+  active = true
+  _seen
+  constructor(seen) { super(); this._seen = seen }
+  init() { }
+  PreResponse(ctx) { this._seen.push(ctx.utility.clean(ctx, PLAIN.join(' '))) }
+}
+
+
 // A live client, as a transfer's redirect is followed only live; the other
 // origin is one a write may follow to when listed.
-function capabilitySdk(sinks, listed, cleanopts) {
+function capabilitySdk(sinks, listed, cleanopts, seen = []) {
   const feature = diagnostics(sinks)
   feature.binary = { active: false, hosts: listed ? [CAP_HOST] : [] }
   // Live, a signing scheme is refused without its feature.
@@ -542,7 +563,7 @@ function capabilitySdk(sinks, listed, cleanopts) {
     base: 'https://api.example.test',
     ...credential(CANARY.credential, CANARY.secret),
     feature,
-    extend: [new CaptureFeature(sinks)],
+    extend: [new CaptureFeature(sinks), new PlainFeature(seen)],
     clean: { values: VALUES, ...(cleanopts || {}) },
   }
   return extendedClient(opts)
@@ -944,6 +965,8 @@ describe('clean', () => {
     const sinks = []
     const hops = []
     const errors = {}
+    const seen = []
+    let kept = 0
 
     for (const slot of slots) {
       // A write follows to another origin only where its host is listed.
@@ -957,8 +980,12 @@ describe('clean', () => {
             const key = slot.accessor + '/' + slot.way + '/' + slot.slot + '/' +
               (listed ? 'listed' : 'unlisted') + '/' +
               far.name + '/' + variant.name
-            const err = await withFetch(far, slot, hops, () =>
-              transfer(capabilitySdk(sinks, listed), slot, variant.ctrl(), sinks))
+            const err = await withFetch(far, slot, hops, async () => {
+              const sdk = capabilitySdk(sinks, listed, undefined, seen)
+              const failed = await transfer(sdk, slot, variant.ctrl(), sinks)
+              kept += sdk._rootctx.cleancfg.values.filter(ofCapability).length
+              return failed
+            })
             if (null != err) errors[key] = err
           }
         }
@@ -973,6 +1000,15 @@ describe('clean', () => {
 
     equal(leaked.length, 0, 'a capability URL leaked through: ' +
       leaked.map((l) => l.name + ' [' + l.found.join(', ') + ']').join('; '))
+
+    // The URL is a secret of its call: the client keeps none of it, and the
+    // plain words beside its signature stay readable.
+    const hid = seen.filter((text) => PLAIN.join(' ') !== text).length
+    console.log('clean: capability left ' + kept + ' value(s) with the client, hid plain words in ' +
+      hid + ' call(s)')
+    equal(kept, 0, 'a client kept what a capability URL holds after its call')
+    ok(0 < seen.length, 'no call was asked what it hides')
+    equal(hid, 0, 'a call hides plain words: ' + seen.find((text) => PLAIN.join(' ') !== text))
 
     // The positive half: the redirect was followed, and what was refused says so.
     ok(hops.some((h) => h === CAPABILITY), 'no transfer reached the other origin: the sweep followed nothing')

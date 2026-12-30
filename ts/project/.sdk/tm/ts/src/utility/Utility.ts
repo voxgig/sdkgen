@@ -1,6 +1,6 @@
 
 
-import { clean, cleanAdd, cleanSecret } from './CleanUtility'
+import { clean, cleanAdd, cleanAddCall, cleanSecret } from './CleanUtility'
 import { CODEC } from './codec'
 import { cleanExplain, done } from './DoneUtility'
 import { makeError } from './MakeErrorUtility'
@@ -39,6 +39,7 @@ class Utility {
 
   clean = clean
   cleanAdd = cleanAdd
+  cleanAddCall = cleanAddCall
   cleanSecret = cleanSecret
   cleanExplain = cleanExplain
   done = done

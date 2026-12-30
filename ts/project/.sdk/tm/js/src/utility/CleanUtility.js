@@ -89,6 +89,18 @@ function cleanConfig(ctx) {
 }
 
 
+// The client's registry, and what this call alone masks beside it.
+/**
+ * @param {Partial<Context>} [ctx]
+ * @returns {CleanConfig}
+ */
+function callConfig(ctx) {
+  const cfg = cleanConfig(ctx)
+  const own = ctx?.out?.clean
+  return null == own ? cfg : { ...cfg, values: longestFirst([...cfg.values, ...own]) }
+}
+
+
 /**
  * @param {any} cleanopts
  * @returns {CleanConfig}
@@ -122,8 +134,40 @@ function forms(value) {
 }
 
 
-// Register a secret value. Idempotent; shorter than `min` is not a secret
-// the SDK can mask without blanking ordinary text.
+// Longest first, so a prefix of one value cannot break another.
+/**
+ * @param {string[]} values
+ * @returns {string[]}
+ */
+function longestFirst(values) {
+  return values.sort((a, b) => b.length - a.length)
+}
+
+
+// Idempotent; shorter than `min` is not a secret the SDK can mask without
+// blanking ordinary text.
+/**
+ * @param {string[]} values
+ * @param {number} min
+ * @param {any} value
+ * @returns {void}
+ */
+function register(values, min, value) {
+  if ('string' !== typeof value || value.length < min) {
+    return
+  }
+  const held = values.length
+  for (const form of forms(value)) {
+    if (form.length >= min && !values.includes(form)) {
+      values.push(form)
+    }
+  }
+  if (held < values.length) {
+    longestFirst(values)
+  }
+}
+
+
 /**
  * @param {Partial<Context>} ctx
  * @param {any} value
@@ -131,19 +175,20 @@ function forms(value) {
  */
 function cleanAdd(ctx, value) {
   const cfg = cleanConfig(ctx)
-  if ('string' !== typeof value || value.length < cfg.min) {
-    return
-  }
-  let changed = false
-  for (const form of forms(value)) {
-    if (form.length >= cfg.min && !cfg.values.includes(form)) {
-      cfg.values.push(form)
-      changed = true
-    }
-  }
-  if (changed) {
-    cfg.values.sort((a, b) => b.length - a.length)
-  }
+  register(cfg.values, cfg.min, value)
+}
+
+
+// For a value that is a secret of this call alone, which ends with it: a
+// client that kept each would hold and search more with every download.
+/**
+ * @param {Partial<Context>} ctx
+ * @param {any} value
+ * @returns {void}
+ */
+function cleanAddCall(ctx, value) {
+  const cfg = cleanConfig(ctx)
+  register(null == ctx.out ? cfg.values : ctx.out.clean ??= [], cfg.min, value)
 }
 
 
@@ -421,7 +466,7 @@ function cleanName(cfg, out, key) {
  * @returns {any}
  */
 function clean(ctx, val) {
-  const cfg = cleanConfig(ctx)
+  const cfg = callConfig(ctx)
 
   if (false === cfg.active) {
     return val
@@ -507,7 +552,7 @@ function cleanKey(ctx, key) {
  * @returns {boolean}
  */
 function cleanSecret(ctx, key, value) {
-  const cfg = cleanConfig(ctx)
+  const cfg = callConfig(ctx)
   return sensitiveKey(cfg, key) ||
     ('string' === typeof value && cfg.values.some((v) => value.includes(v)))
 }
@@ -549,6 +594,7 @@ function cleanAddSensitive(ctx, val, under = false, depth = 0, seen = [], parent
 module.exports = {
   clean,
   cleanAdd,
+  cleanAddCall,
   cleanAddSensitive,
   cleanDefaults,
   cleanKey,
