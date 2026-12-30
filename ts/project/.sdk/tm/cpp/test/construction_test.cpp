@@ -628,6 +628,27 @@ static Value firstKeys(const std::string& value) {
   return keys;
 }
 
+// What an unauthorized answer says where the first set lacks these options, and
+// the feature that would place a credential for one of its schemes.
+static std::string unset(const std::vector<std::string>& names) {
+  bool many = 1 < names.size();
+  std::string said = ": the ";
+  for (size_t i = 0; i < names.size(); i++) {
+    said += (0 == i ? "" : i + 1 < names.size() ? ", " : " and ") + names[i];
+  }
+  said += many ? " options are not set" : " option is not set";
+  for (const Value& scheme : firstSchemes()) {
+    std::vector<std::string> ids = sdktest::slotIds(scheme);
+    Value feature = getp(scheme, "feature");
+    if (feature.is_string() && std::any_of(ids.begin(), ids.end(), [&names](const std::string& id) {
+          return names.end() != std::find(names.begin(), names.end(), util::optionPath(id));
+        })) {
+      return said + (many ? ", and" : " and") + " the " + feature.as_string() + " feature is not active";
+    }
+  }
+  return said;
+}
+
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -653,11 +674,6 @@ static void keyless_401() {
   const std::string bare = "request: 401: Unauthorized";
   std::string named;
   for (const auto& name : needs) named += (named.empty() ? "" : " and ") + name;
-  auto unset = [](const std::vector<std::string>& names) {
-    std::string joined;
-    for (const auto& name : names) joined += (joined.empty() ? "" : " and ") + name;
-    return ": the " + joined + (1 < names.size() ? " options are" : " option is") + " not set";
-  };
   if (credential.empty()) {
     ASSERT_EQ(answer(vmap()), needs.empty() ? bare : bare + unset(needs), "keyless: the keyless client's error");
     if (fails != sdktest::fails()) return;
@@ -1645,7 +1661,7 @@ static std::string formed(const Value& scheme, const std::string& value) {
 
 // With no feature placing it, each scheme of a set of several sends its own
 // options where the API declares it, whether the set is named or chosen by
-// its values.
+// its values. Of schemes that share a place the last one's credential is there.
 static void a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it() {
   int fails = sdktest::fails();
   std::vector<Value> several;
@@ -1678,6 +1694,7 @@ static void a_set_of_several_schemes_places_each_credential_where_its_scheme_dec
       KeylessRequest wire = sentWith(quietly(options)).wire;
       std::string shown = wire.shown();
       for (size_t i = 0; i < held.size(); i++) {
+        if (sdktest::placeShared(held, i, i + 1)) continue;
         std::string value = "basic" == textOf(getp(held[i], "kind")) ?
           util::cleanBase64(own[i].first + ":" + own[i].second) : own[i].first;
         ASSERT_EQ_VAL(carried(wire, held[i]), Value(formed(held[i], value)),
@@ -1794,7 +1811,7 @@ static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case() {
   if (fails == sdktest::fails()) std::cout << "call: what a call passed went out " << sent << " time(s)\n";
 }
 
-// In a set of several, what the caller sets stands in for the scheme it names
+// In a set of several, what the caller sets stands in for the one scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
 static void what_a_caller_sets_beside_a_set() {
@@ -1816,6 +1833,7 @@ static void what_a_caller_sets_beside_a_set() {
       continue;
     }
     for (size_t i = 0; 1 < held.size() && i < held.size(); i++) {
+      if (sdktest::placeShared(held, i, 0)) continue;
       Value keys = vmap();
       for (size_t j = 0; j < held.size(); j++) {
         if (j != i) sdktest::withCredential(keys, "SETKEY01", "SETKEY01", held[j]);
