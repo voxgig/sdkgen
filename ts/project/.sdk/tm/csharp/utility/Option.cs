@@ -44,6 +44,14 @@ public static class SdkOption
         {
             Slot = SIZE + 4, Derive = options => AllowSet(Given(options, OPTION["allow.op"])),
         };
+        // A base the caller gave wins over a point's servers; its variables fill theirs.
+        public readonly OptionSlot Server = new()
+        {
+            Slot = SIZE + 5, Derive = options => new Dictionary<string, object?>
+            {
+                ["base"] = true, ["variable"] = Given(options, OPTION["server.variable"]),
+            },
+        };
 
         internal Derived() { }
     }
@@ -233,9 +241,10 @@ public static class SdkOption
 
     // Each option read once at its path, or its default where it is off, then the derived values.
     internal static object?[] MakeOptionTable(Dictionary<string, object?> opts, List<string> featureorder,
-        bool testmode, object? set, HashSet<string> allowmethod, HashSet<string> allowop)
+        bool testmode, object? set, HashSet<string> allowmethod, HashSet<string> allowop,
+        Dictionary<string, object?> server)
     {
-        var table = new object?[SIZE + 5];
+        var table = new object?[SIZE + 6];
         foreach (var entry in ENTRIES)
         {
             table[entry.Slot] = entry.Active ? Walk(opts, entry.Path) : StructUtils.Clone(entry.Default);
@@ -245,6 +254,7 @@ public static class SdkOption
         table[DERIVED.Set.Slot] = set;
         table[DERIVED.AllowMethod.Slot] = allowmethod;
         table[DERIVED.AllowOp.Slot] = allowop;
+        table[DERIVED.Server.Slot] = server;
         return table;
     }
 

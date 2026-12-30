@@ -991,7 +991,11 @@
                     (when (active? fa)
                       (let [burst (opt fa "burst" (opt fa "rate" 5))]
                         (swap! fa assoc :tokens burst :last (now-ms fa)))
-                      (wrap-fetcher! ctx (fn [fctx url fd inner] (if (acquire fctx fd) (aborted fctx) (inner fctx url fd)))))))
+                      ;; A request to another origin is not the API's to pace.
+                      (wrap-fetcher! ctx (fn [fctx url fd inner]
+                                           (if (and (nil? (core/bare-of fctx url fd)) (acquire fctx fd))
+                                             (aborted fctx)
+                                             (inner fctx url fd)))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1091,6 +1095,7 @@
                        (core/cancel-body res))
                      {:status (vs/getprop res "status") :status-text (vs/getprop res "statusText")
                       :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)
+                      :url (let [url (vs/getprop res "url")] (when (string? url) url))
                       :empty (not full)}))
         ;; What the answer's json gave, and what it threw.
         read-of (fn [res]
@@ -1114,10 +1119,12 @@
         ;; The text the transport read, or bytes when it read none: a replay
         ;; offers no text the original did not.
         replay (fn [snap data]
-                 (vs/jm "status" (:status snap) "statusText" (:status-text snap)
-                        "body" (when-not (:empty snap) (or (:text snap) (.getBytes "not-used" "UTF-8")))
-                        "json" (fn [] data)
-                        "headers" (vs/clone (:headers snap))))
+                 (cond-> (vs/jm "status" (:status snap) "statusText" (:status-text snap)
+                                "body" (when-not (:empty snap) (or (:text snap) (.getBytes "not-used" "UTF-8")))
+                                "json" (fn [] data)
+                                "headers" (vs/clone (:headers snap)))
+                   ;; Where the answer came from, which the cost feature checks before it reads a price.
+                   (:url snap) (doto (vs/setprop "url" (:url snap)))))
         ;; put! and drop! run under the lock. The oldest entries go first.
         drop! (fn [key]
                 (when-let [entry (.remove ^java.util.Map (:store @fa) key)]
@@ -1192,7 +1199,11 @@
                                      (.nextBytes (java.security.SecureRandom.) bytes)
                                      (javax.crypto.spec.SecretKeySpec. bytes "HmacSHA256")))
                     (when (active? fa)
-                      (wrap-fetcher! ctx (fn [fctx url fd inner] (through fctx url fd inner))))))
+                      ;; A request to another origin is not the API's to keep.
+                      (wrap-fetcher! ctx (fn [fctx url fd inner]
+                                           (if (core/bare-of fctx url fd)
+                                             (inner fctx url fd)
+                                             (through fctx url fd inner)))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1266,9 +1277,12 @@
 (defn- paging-origin-of [text]
   (core/lower (or (when (string? text) (re-find paging-origin text)) "")))
 
-(defn- paging-foreign? [link base]
-  (let [origin (paging-origin-of link)]
-    (and (seq origin) (not= origin (paging-origin-of base)))))
+(defn- paging-foreign? [ctx link]
+  (and (not= "" (paging-origin-of link)) (not (core/api-origin ctx link))))
+
+;; The operation's own origin, on a request that followed a link.
+(defn- paging-home [ctx]
+  (or (mget (core/out-get ctx "paging") "origin") ""))
 
 (defn- paging-unescape [text]
   (try (java.net.URLDecoder/decode ^String text "UTF-8") (catch Exception _ text)))
@@ -1289,9 +1303,10 @@
 
 ;; RFC 3986 reference resolution against the URL of the request that returned
 ;; the link, by hand: java.net.URI resolves a query-only reference by RFC 2396
-;; and drops the last path segment. A link on that URL's origin comes back as
-;; its path and query; an absolute link is left as it is.
-(defn- paging-resolve [link url]
+;; and drops the last path segment. A link on the operation's own origin,
+;; which a followed request passes as own, comes back as its path and query,
+;; any other whole; an absolute link is left as it is.
+(defn- paging-resolve [link url own]
   (if (or (not (string? url)) (= "" url) (re-find #"(?i)^[a-z][a-z0-9+.-]*:" link))
     link
     (let [link (first (.split ^String link "#" 2))
@@ -1308,8 +1323,9 @@
                      (str/starts-with? rpath "/") (paging-remove-dots rpath)
                      :else (paging-remove-dots
                              (str (subs bpath 0 (inc (or (str/last-index-of bpath "/") -1))) rpath)))
-              rooted (if (str/starts-with? path "/") path (str "/" path))]
-          (if (nil? query) rooted (str rooted "?" query)))))))
+              rooted (if (str/starts-with? path "/") path (str "/" path))
+              out (if (nil? query) rooted (str rooted "?" query))]
+          (if (or (= "" origin) (= "" own) (= own (core/origin-of url))) out (str origin out)))))))
 
 ;; A URL's path as it is written, and the pairs of its query decoded.
 (defn- paging-split [url]
@@ -1319,15 +1335,20 @@
                  (let [[k v] (str/split pair #"=" 2)]
                    [(paging-unescape k) (paging-unescape (or v ""))])))]))
 
-;; The request goes to the link's path and query, on the SDK's own origin.
+;; The request goes to the link's path and query, on its base's origin unless
+;; the link names another of the API's.
 (defn- paging-follow! [spec nxt]
   (let [[path pairs] (paging-split nxt)
         q (vs/jm)
-        old (core/oget spec :query)]
+        old (core/oget spec :query)
+        base (str (or (core/oget spec :base) ""))
+        other (core/origin-of nxt)]
     (doseq [[k v] pairs] (.put ^java.util.Map q k v))
     (doseq [k (core/oget spec :authquery [])]
       (.put ^java.util.Map q k (mget old k)))
-    (core/oset! spec :base (or (re-find paging-origin (str (or (core/oget spec :base) ""))) ""))
+    (core/oset! spec :base (if (and (not= "" other) (not= other (core/origin-of base)))
+                             other
+                             (or (re-find paging-origin base) "")))
     (core/oset! spec :prefix "")
     (core/oset! spec :path (or path ""))
     (core/oset! spec :suffix "")
@@ -1421,22 +1442,27 @@
       (into (filterv known? paging-parts) (remove known? paging-parts)))))
 
 ;; A URL's path and the pairs of its query in order, without the credential and
-;; with the page size a followed link is given.
-(defn- paging-own [fa spec url]
+;; with the page size a followed link is given. One that names no origin is on
+;; the base's own.
+(defn- paging-own [fa spec url home]
   (let [[path pairs] (paging-split url)
         limit (opt fa "limit")
         limit-param (opt fa "limitParam" "limit")
         sized? (or (nil? limit) (some #(= limit-param (first %)) pairs))
         auth (set (core/oget spec :authquery []))]
-    [(str/replace (or path "") #"^/+" "")
+    [(let [origin (core/origin-of url)] (if (= "" origin) home origin))
+     (str/replace (or path "") #"^/+" "")
      (sort (remove #(auth (first %))
                    (if sized? pairs (conj pairs [limit-param (plain/wire-text limit)]))))]))
 
 ;; Whether following a link would send the request just answered once more.
 (defn- paging-repeats? [fa ctx link]
   (let [spec (core/oget ctx :spec)
-        url (when spec (core/oget spec :url))]
-    (and (string? url) (not= "" url) (= (paging-own fa spec url) (paging-own fa spec link)))))
+        url (when spec (core/oget spec :url))
+        home (paging-home ctx)
+        home (if (= "" home) (core/origin-of url) home)]
+    (and (string? url) (not= "" url)
+         (= (paging-own fa spec url home) (paging-own fa spec link home)))))
 
 (defn- paging-asked [fa ctx part]
   (when-let [spec (core/oget ctx :spec)]
@@ -1584,13 +1610,13 @@
       (when-not (own? "more")
         (flag! (mget body "has_more"))
         (flag! (mget body "hasMore"))))
-    ;; A link to another origin is recorded, never followed, and ends the walk.
-    (let [base (if spec (core/oget spec :base) (core/option ctx (core/OPTION "base")))]
-      (when (and spec (string? (mget paging "next")))
-        (put! "next" (paging-resolve (mget paging "next") (core/oget spec :url))))
-      (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
-        (put! "foreign" (mget paging "next"))
-        (put! "next" nil)))
+    ;; A link to an origin that is not the API's is recorded, never followed,
+    ;; and ends the walk.
+    (when (and spec (string? (mget paging "next")))
+      (put! "next" (paging-resolve (mget paging "next") (core/oget spec :url) (paging-home ctx))))
+    (when (and (string? (mget paging "next")) (paging-foreign? ctx (mget paging "next")))
+      (put! "foreign" (mget paging "next"))
+      (put! "next" nil))
     ;; An unchanged cursor is no next one where no record came with it, or where
     ;; the link that was followed held it.
     (when (and (or no-records? (and spec (core/oget spec :followed)))
@@ -1665,14 +1691,15 @@
                      (if (paging-graphql? (core/oget ctx :point))
                        (graphql-pre-request fa spec (core/oget ctx :point) paging)
                        (let [nxt (mget paging "next")
-                             linked? (and (string? nxt) (not (paging-foreign? nxt (core/oget spec :base))))
+                             linked? (and (string? nxt) (not (paging-foreign? ctx nxt)))
                              part (first (filter #(if (= "next" %) linked? (some? (mget paging %)))
                                                  (paging-order fa (core/oget ctx :point))))]
                          (case part
                            "cursor"
                            (.put ^java.util.Map (paging-place ctx cursor-param) cursor-param (mget paging "cursor"))
                            "next"
-                           (paging-follow! spec nxt)
+                           (do (core/out-set! ctx "paging" (vs/jm "origin" (core/origin-of (core/oget spec :base))))
+                               (paging-follow! spec nxt))
                            ;; A record written back by PreResult holds the page
                            ;; just fetched as `page` and the one to fetch as
                            ;; `nextPage`, so nextPage wins.
@@ -1731,9 +1758,16 @@
         new-pending (fn [] (vs/jm "attempts" 0 "amount" 0 "reported" 0 "estimated" 0
                                   "source" "none" "open" 0 "closed" false "called" false))
         pending (fn [ctx] (core/out-get ctx "cost_pending"))
-        price-header (fn [res]
-                       (let [name (opt fa "header")]
-                         (when (and (string? name) (seq name))
+        ;; A header figure the API reported. A redirect can leave the answer
+        ;; with another origin; one with no origin, which a transport given
+        ;; relative URLs reports, is the API's.
+        price-header (fn [ctx res url]
+                       (let [name (opt fa "header")
+                             landed (vs/getprop res "url")
+                             answered (if (and (string? landed) (seq landed)) landed url)
+                             foreign (and (not= "" (core/origin-of answered))
+                                          (not (core/api-origin ctx answered)))]
+                         (when (and (string? name) (seq name) (not foreign))
                            (let [v (header-of (vs/getprop res "headers") name)
                                  n (to-num v)]
                              (when (number? n) [(* n (per-unit)) "header"])))))
@@ -1743,8 +1777,8 @@
                            pick (fn [k] (let [v (vs/getprop rates k)] (when (number? v) v)))]
                        (when-let [n (some pick (core/op-keys ctx))]
                          [n "table"])))
-        price (fn [ctx res]
-                (or (price-header res)
+        price (fn [ctx res url]
+                (or (price-header ctx res url)
                     (price-rate ctx)
                     (let [u (opt fa "unit")]
                       (if (and (number? u) (not= 0 u)) [u "unit"] [0 "none"]))))
@@ -1786,8 +1820,8 @@
                      :action (core/op-action ctx)}))
         ;; Adds one attempt, priced by its answer where one was read; runs
         ;; under the lock.
-        tally! (fn [ctx p res]
-                 (let [[amount source] (price ctx res)]
+        tally! (fn [ctx p res url]
+                 (let [[amount source] (price ctx res url)]
                    (bump! p "attempts" 1)
                    (bump! p "amount" amount)
                    (bump! p (if (or (= source "header") (= source "body")) "reported" "estimated") amount)
@@ -1837,7 +1871,7 @@
                                          ;; as one that got no answer. It names
                                          ;; the source only where no other did.
                                          (let [source (mget p "source")]
-                                           (dotimes [_ (mget p "open")] (tally! ctx p nil))
+                                           (dotimes [_ (mget p "open")] (tally! ctx p nil nil))
                                            (when-not (= "none" source)
                                              (.put ^java.util.Map p "source" source)))
                                          true)))]
@@ -1868,7 +1902,7 @@
                    (locking fa
                      (when-not (mget p "closed")
                        (bump! p "open" -1)
-                       (tally! ctx p res)))
+                       (tally! ctx p res url)))
                    (when-not (identical? p op)
                      (commit! ctx p (if (nil? op) {:key "_.direct" :entity "_" :op "direct"} (call-of ctx)) op))
                    (when threw (throw threw))
@@ -1881,7 +1915,10 @@
                            :active (opts-active? options) :seq 0)
                     (when (active? fa)
                       (record!)
-                      (wrap-fetcher! ctx (fn [fctx url fd inner] (charge fctx url fd inner)))))
+                      (wrap-fetcher! ctx (fn [fctx url fd inner]
+                                           (if (core/bare-of fctx url fd)
+                                             (inner fctx url fd)
+                                             (charge fctx url fd inner))))))
            "PrePoint"
            (fn [ctx]
              (when (active? fa)
@@ -2873,6 +2910,7 @@
         sign
         (fn [ctx url fetchdef inner]
           (let [fmt (:format @fa)
+                bare (some? (core/bare-of ctx url fetchdef))
                 testmode (true? (core/option ctx (core/DERIVED "testmode")))
                 scheme (hmac-signing-scheme ctx)
                 ;; Each read as the secrets feature resolved it, where it is on.
@@ -2882,13 +2920,16 @@
                 sign-parts (vec (mget fmt "sign"))
                 value-parts (vec (mget fmt "value"))
                 hashed (some #(= "bodyhash" %) (concat sign-parts value-parts))]
-            (if (or (= "" id) (= "" secret))
+            (cond
+              bare (inner ctx url fetchdef)
+              (or (= "" id) (= "" secret))
               (if testmode
                 (inner ctx url fetchdef)
                 (refuse ctx "hmac_credential"
                         (str "the hmac scheme signs with the " (hmac-slot-path scheme "id") " and "
                              (hmac-slot-path scheme "secret") " options, and "
                              (hmac-slot-path scheme (if (not= "" id) "secret" "id")) " is not set")))
+              :else
               (let [key (hmac-key-bytes secret (mget fmt "decode"))
                     body (if hashed (hmac-body-bytes ctx fetchdef) (byte-array 0))]
                 (cond

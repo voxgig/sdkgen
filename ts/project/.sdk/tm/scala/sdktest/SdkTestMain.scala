@@ -9,7 +9,7 @@ import java.util.function.{BiFunction, Consumer, Function => JFunction, IntConsu
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.{Binary, Json, Media, OptionUtility, Plain}
+import SCALAPACKAGE.utility.{Binary, Fetcher, Json, Media, OptionUtility, Origin, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 object SdkTestMain {
@@ -271,7 +271,10 @@ object SdkTestMain {
   // fhMakeWith is fhMake over a client built with the given SDK options, so a
   // test can reach the SDK's real clean with a registered secret.
   def fhMakeWith(sdkopts: JMap[String, Object], server: FetcherFn, features: FhFeature*): FhHarness = {
-    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(sdkopts))
+    // The client's base is the harness's own, the origin its requests go to.
+    val opts = om("base" -> "http://api.test")
+    if (sdkopts != null) opts.putAll(sdkopts)
+    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(opts))
     client.features = new ArrayList[Feature]()
 
     val utility = client.getUtility()
@@ -1630,6 +1633,173 @@ object SdkTestMain {
     eq("paging.foreignLink.kept", "https://elsewhere.test/w?after=b3", foreign.get("foreign"))
     walk("paging.cursorMode", n => fhResponse(200, if (n == 1) om("next" -> "/c3") else om(), null),
       Seq("http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"), om("next" -> "cursor"))
+  }
+
+  private def testPagingDeclaredServer(): Unit = {
+    val point = om("servers" -> jl(om("url" -> "https://files.api.test/v1")))
+    val rec = new FhRecorder()
+    rec.reply = (n, fd) =>
+      if (1 == n.intValue) fhResponse(200, jl(I(1)), om("link" -> "<https://files.api.test/v1/widget?after=b3>; rel=\"next\""))
+      else fhResponse(200, jl(I(2)), null)
+    val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), null))
+    val pg = om()
+    val ctrl = om("paging" -> pg)
+    h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
+    eq("paging.declaredServer.followed", null, pg.get("foreign"))
+    eq("paging.declaredServer.more", B(true), pg.get("hasMore"))
+    h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
+    eq("paging.declaredServer.urls", "http://api.test/widget?page=1 | https://files.api.test/v1/widget?after=b3",
+      (0 until rec.calls.size).map(rec.url).mkString(" | "))
+    eq("paging.declaredServer.end", B(false), pg.get("hasMore"))
+
+    val other = new FhRecorder()
+    other.reply = (n, fd) =>
+      fhResponse(200, jl(I(1)), om("link" -> "<https://files.api.test/v1/widget?after=b3>; rel=\"next\""))
+    val without = fhMake((c, u, fd) => other.fetch(c, u, fd), fhF(new PagingFeature(), null))
+    val alone = om()
+    without.op(fhOp("list").withPath("/widget").withCtrl(om("paging" -> alone)))
+    eq("paging.declaredServer.undeclared", "https://files.api.test/v1/widget?after=b3", alone.get("foreign"))
+    eq("paging.declaredServer.undeclaredEnd", B(false), alone.get("hasMore"))
+  }
+
+  private def testPagingFollowedServer(): Unit = {
+    val point = om("servers" -> jl(om("url" -> "https://files.api.test/v1")))
+    val links = Seq("<https://files.api.test/v1/widget?after=b3>; rel=\"next\"", "</v1/widget?after=c4>; rel=\"next\"")
+    val rec = new FhRecorder()
+    rec.reply = (n, fd) =>
+      fhResponse(200, jl(n), if (n.intValue <= links.size) om("link" -> links(n.intValue - 1)) else null)
+    val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), null))
+    val pg = om()
+    val ctrl = om("paging" -> pg)
+    h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
+    h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
+    eq("paging.followedServer.next", "https://files.api.test/v1/widget?after=c4", pg.get("next"))
+    h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
+    eq("paging.followedServer.urls", "http://api.test/widget?page=1 | https://files.api.test/v1/widget?after=b3" +
+      " | https://files.api.test/v1/widget?after=c4", (0 until rec.calls.size).map(rec.url).mkString(" | "))
+    eq("paging.followedServer.end", B(false), pg.get("hasMore"))
+  }
+
+  // ---- requests to other origins --------------------------------------------
+
+  private def originCall(h: FhHarness, point: JMap[String, Object]): Context = {
+    val ctx = h.utility.makeContext(om("opname" -> "load"), h.rootctx)
+    ctx.point = point
+    ctx
+  }
+
+  // As a transport that followed a redirect reports the answer: with the URL
+  // it came from.
+  private def landed(url: String, cost: Object): JMap[String, Object] = {
+    val res = fhResponse(200, om("ok" -> B(true)), om("x-cost" -> String.valueOf(cost)))
+    if (url != null) res.put("url", url)
+    res
+  }
+
+  private def costSource(cost: CostFeature): String = if (cost.last == null) null else cost.last.source
+
+  private def testOriginBareUncounted(): Unit = {
+    val sent = java.util.Collections.synchronizedList(new ArrayList[String]())
+    val clk = new FhClock()
+    val cost = new CostFeature()
+    val ratelimit = new RatelimitFeature()
+    val cache = new CacheFeature()
+    val h = fhMake((c, u, fd) => { sent.add((if (Origin.isBare(fd)) "bare " else "api ") + u); landed(null, I(5)) },
+      fhF(cost, om("header" -> "x-cost")),
+      fhF(ratelimit, om("rate" -> I(1), "burst" -> I(3), "now" -> f0(clk.nowFn), "sleep" -> f0(clk.sleepFn))),
+      fhF(cache, om("ttl" -> I(10000))))
+    for (_ <- 1 to 4) {
+      val res = Fetcher.bareRequest(originCall(h, null), "http://files.elsewhere.test/file", om("method" -> "GET"))
+      eq("origin.bareUncounted.status", I(200), Struct.getprop(res, "status", null))
+    }
+    eq("origin.bareUncounted.sent", Seq.fill(4)("bare http://files.elsewhere.test/file").mkString(" | "),
+      sent.toArray.mkString(" | "))
+    eqI("origin.bareUncounted.attempts", 0, cost.total.attempts)
+    eq("origin.bareUncounted.last", null, costSource(cost))
+    eqI("origin.bareUncounted.throttled", 0, ratelimit.throttled)
+    eqI("origin.bareUncounted.cache", 0, cache.hit + cache.miss)
+
+    for (_ <- 1 to 4) h.utility.fetcher(originCall(h, null), "http://api.test/ok", om("method" -> "GET", "headers" -> om()))
+    eq("origin.bareUncounted.api", "api http://api.test/ok", sent.toArray.drop(4).mkString(" | "))
+    eqI("origin.bareUncounted.apiAttempts", 1, cost.total.attempts)
+    eq("origin.bareUncounted.apiSource", "header", costSource(cost))
+    eqI("origin.bareUncounted.hit", 3, cache.hit)
+    eqI("origin.bareUncounted.miss", 1, cache.miss)
+  }
+
+  private def testOriginRatelimitApiAlone(): Unit = {
+    val clk = new FhClock()
+    val ratelimit = new RatelimitFeature()
+    val h = fhMake((c, u, fd) => landed(null, I(0)),
+      fhF(ratelimit, om("rate" -> I(1), "burst" -> I(3), "now" -> f0(clk.nowFn), "sleep" -> f0(clk.sleepFn))))
+    for (_ <- 1 to 4) Fetcher.bareRequest(originCall(h, null), "http://files.elsewhere.test/file", om("method" -> "GET"))
+    eqI("origin.ratelimitApiAlone.bare", 0, ratelimit.throttled)
+    for (_ <- 1 to 4) h.utility.fetcher(originCall(h, null), "http://api.test/ok", om("method" -> "GET", "headers" -> om()))
+    eqI("origin.ratelimitApiAlone.api", 1, ratelimit.throttled)
+  }
+
+  private def testOriginWrappersPassBare(): Unit = {
+    val features: Seq[(String, () => FhFeature)] = Seq(
+      "cache" -> (() => fhF(new CacheFeature(), null)),
+      "cost" -> (() => fhF(new CostFeature(), om("header" -> "x-cost"))),
+      "netsim" -> (() => fhF(new NetsimFeature(), null)),
+      "proxy" -> (() => fhF(new ProxyFeature(), om("url" -> "http://proxy.example.test:3128"))),
+      "ratelimit" -> (() => fhF(new RatelimitFeature(), om("rate" -> I(100)))),
+      "retry" -> (() => fhF(new RetryFeature(), null)),
+      "timeout" -> (() => fhF(new TimeoutFeature(), om("ms" -> I(5000)))))
+    for ((name, make) <- features) {
+      val sent = java.util.Collections.synchronizedList(new ArrayList[JMap[String, Object]]())
+      val h = fhMake((c, u, fd) => { sent.add(om("url" -> u, "def" -> fd)); fhResponse(403, om(), null) }, make())
+      val stated = om("content-type" -> "application/octet-stream", "range" -> "bytes=0-9")
+      val res = Fetcher.bareRequest(originCall(h, null), "http://files.elsewhere.test/denied",
+        om("method" -> "GET", "headers" -> new LinkedHashMap[String, Object](stated)))
+      eq("origin.wrappersPassBare.status " + name, I(403), Struct.getprop(res, "status", null))
+      eqI("origin.wrappersPassBare.sent " + name, 1, sent.size)
+      if (!sent.isEmpty) {
+        val fd = sent.get(0).get("def").asInstanceOf[JMap[String, Object]]
+        eq("origin.wrappersPassBare.headers " + name, stated, fd.get("headers"))
+        check("origin.wrappersPassBare.bare " + name, Origin.isBare(fd), "the request lost its mark")
+      }
+    }
+  }
+
+  private def testOriginCostApiOrigins(): Unit = {
+    val point = om("servers" -> jl(om("url" -> "https://files.api.test/v1")))
+    val cases: Seq[(String, JMap[String, Object], String)] = Seq(
+      ("http://api.test/landed", point, "header"),
+      ("https://files.api.test/landed", point, "header"),
+      ("https://elsewhere.test/landed", point, "unit"),
+      ("https://files.api.test/landed", om(), "unit"))
+    for ((at, served, want) <- cases) {
+      val cost = new CostFeature()
+      val h = fhMake((c, u, fd) => landed(at, I(5)), fhF(cost, om("header" -> "x-cost", "unit" -> I(1))))
+      h.utility.fetcher(originCall(h, served), "http://api.test/up", om("method" -> "GET", "headers" -> om()))
+      eq("origin.costApiOrigins " + at + " " + served, want, costSource(cost))
+    }
+  }
+
+  private def testOriginCostNoOrigin(): Unit = {
+    for (base <- Seq("", "http://api.test")) {
+      val cost = new CostFeature()
+      val h = fhMakeWith(om("base" -> base), (c, u, fd) => landed(null, I(5)),
+        fhF(cost, om("header" -> "x-cost", "unit" -> I(1))))
+      h.utility.fetcher(originCall(h, null), "/widget/w1", om("method" -> "GET", "headers" -> om()))
+      eq("origin.costNoOrigin " + base, "header", costSource(cost))
+    }
+  }
+
+  private def testOriginCostBehindCache(): Unit = {
+    val cost = new CostFeature()
+    val cache = new CacheFeature()
+    val h = fhMake((c, u, fd) => landed("https://elsewhere.test/landed", I(5)),
+      fhF(cache, om("ttl" -> I(10000))), fhF(cost, om("header" -> "x-cost", "unit" -> I(1))))
+    for (round <- Seq("stored", "replayed")) {
+      val res = h.utility.fetcher(originCall(h, null), "http://api.test/up-other", om("method" -> "GET", "headers" -> om()))
+      eq("origin.costBehindCache.status " + round, I(200), Struct.getprop(res, "status", null))
+      eq("origin.costBehindCache.url " + round, "https://elsewhere.test/landed", Struct.getprop(res, "url", null))
+      eq("origin.costBehindCache.source " + round, "unit", costSource(cost))
+    }
+    eqI("origin.costBehindCache.hit", 1, cache.hit)
   }
 
   private def testStreaming(): Unit = {
@@ -3915,7 +4085,12 @@ object SdkTestMain {
       "metrics" -> testMetrics, "sensitiveNames" -> testSensitiveNames, "telemetry" -> testTelemetry,
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,
       "clienttrack" -> testClienttrack,
-      "paging" -> testPaging, "streaming" -> testStreaming, "proxy" -> testProxy,
+      "paging" -> testPaging, "pagingDeclaredServer" -> testPagingDeclaredServer,
+      "pagingFollowedServer" -> testPagingFollowedServer,
+      "originBareUncounted" -> testOriginBareUncounted, "originRatelimitApiAlone" -> testOriginRatelimitApiAlone,
+      "originWrappersPassBare" -> testOriginWrappersPassBare, "originCostApiOrigins" -> testOriginCostApiOrigins,
+      "originCostNoOrigin" -> testOriginCostNoOrigin, "originCostBehindCache" -> testOriginCostBehindCache,
+      "streaming" -> testStreaming, "proxy" -> testProxy,
       "mockOffersNoText" -> testMockOffersNoText,
       "composition" -> testComposition, "featureAdd" -> testFeatureAdd,
       "featureOrder" -> testFeatureOrder, "entityCrud" -> testEntityCrud,

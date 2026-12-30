@@ -36,6 +36,7 @@ public final class CacheFeature: BaseFeature {
     var statusText: String = ""
     var headers: VMap = VMap()
     var text: String? = nil
+    var url: String? = nil
     var empty = false
     // The body, where it is these values rather than the text.
     var data: Value? = nil
@@ -65,8 +66,10 @@ public final class CacheFeature: BaseFeature {
 
     let inner = ctx.utility!.fetcher!
 
+    // A request to another origin is not the API's to keep.
     ctx.utility!.fetcher = { ctx2, url, fetchdef in
-      try self.through(ctx2, url, fetchdef, inner)
+      try nil != bareOf(ctx2, url, fetchdef) ? inner(ctx2, url, fetchdef)
+        : self.through(ctx2, url, fetchdef, inner)
     }
   }
 
@@ -295,6 +298,7 @@ public final class CacheFeature: BaseFeature {
           snap.headers.entries[k.lowercased()] = v
         }
       }
+      snap.url = rm.entries["url"]?.asString
     }
 
     return snap
@@ -371,6 +375,10 @@ public final class CacheFeature: BaseFeature {
     let r = VMap()
     r.entries["status"] = .int(Int64(snap.status))
     r.entries["statusText"] = .string(snap.statusText)
+    // Where the answer came from, which the cost feature checks before it reads a price.
+    if let url = snap.url {
+      r.entries["url"] = .string(url)
+    }
     let body: Value = snap.text.map { Value.string($0) } ?? Value.nat(Data("not-used".utf8))
     r.entries["body"] = snap.empty ? .null : body
     r.entries["json"] = .nat({ () -> Value in data } as NativeCall0)
