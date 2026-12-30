@@ -115,6 +115,9 @@ struct Wire {
     tokenstatus: Rc<Vec<i64>>,
     /// The expires_in each token states, when set.
     expires: Option<f64>,
+    /// What the token endpoint answers beside the access token, by the body it
+    /// is sent, or None where it refuses that one.
+    beside: Rc<dyn Fn(&Value) -> Option<Value>>,
     issued: Rc<RefCell<usize>>,
     apicalls: Rc<RefCell<usize>>,
 }
@@ -133,6 +136,7 @@ impl Wire {
             tokenfield: "access_token".to_string(),
             tokenstatus: Rc::new(vec![200]),
             expires: None,
+            beside: Rc::new(|_| Some(Value::empty_map())),
             issued: Rc::new(RefCell::new(0)),
             apicalls: Rc::new(RefCell::new(0)),
         }
@@ -140,6 +144,14 @@ impl Wire {
 
     fn expires(mut self, seconds: f64) -> Wire {
         self.expires = Some(seconds);
+        self
+    }
+
+    fn beside<F>(mut self, beside: F) -> Wire
+    where
+        F: Fn(&Value) -> Option<Value> + 'static,
+    {
+        self.beside = Rc::new(beside);
         self
     }
 
@@ -206,7 +218,9 @@ impl Wire {
             if w.istoken(&url) {
                 let n = *w.issued.borrow();
                 *w.issued.borrow_mut() = n + 1;
-                let status = pick(&w.tokenstatus, n);
+                let asked = get_str(&fetchdef, "body").and_then(|raw| RUSTCRATE::json_parse(&raw).ok());
+                let beside = (w.beside)(&asked.unwrap_or(Value::Noval));
+                let status = if beside.is_some() { pick(&w.tokenstatus, n) } else { 401 };
                 let body = if (200..300).contains(&status) {
                     let body = jo(vec![(
                         w.tokenfield.as_str(),
@@ -214,6 +228,11 @@ impl Wire {
                     )]);
                     if let Some(seconds) = w.expires {
                         RUSTCRATE::core::helpers::setp(&body, "expires_in", Value::Num(seconds));
+                    }
+                    if let Some(Value::Map(beside)) = &beside {
+                        for (k, v) in beside.borrow().iter() {
+                            RUSTCRATE::core::helpers::setp(&body, k, v.clone());
+                        }
                     }
                     body
                 } else {
@@ -1714,6 +1733,94 @@ fn a_token_past_its_expires_in_is_renewed_before_it_is_sent() {
     assert_eq!(wire.api().len(), 2, "the renewal waited for a refusal");
     credential_is(call_auth(&wire.api(), 1), &format!("ACCESS0{}", wire.token().len()));
     println!("secrets: refresh grant renewed {} token(s) on expiry", renewed);
+}
+
+// An endpoint that takes each refresh token once, and answers with the next.
+fn rotating(takes: &Rc<RefCell<String>>, sent: &Rc<RefCell<Vec<String>>>) -> Wire {
+    let (takes, sent) = (takes.clone(), sent.clone());
+    Wire::new().apistatus(&[401, 200, 401, 200, 401, 200]).beside(move |asked| {
+        let token = get_str(asked, "refresh_token").unwrap_or_default();
+        sent.borrow_mut().push(token.clone());
+        if *takes.borrow() != token {
+            return None;
+        }
+        let next = format!("ROTATED0{}", sent.borrow().len());
+        *takes.borrow_mut() = next.clone();
+        Some(jo(vec![("refresh_token", Value::str(next))]))
+    })
+}
+
+#[test]
+fn a_new_refresh_token_is_the_one_sent_next_until_the_store_changes_its_own() {
+    if skipped_without_auth() {
+        return;
+    }
+    let ok = |client: &Rc<ProjectNameSDK>, path: &str| {
+        let res = client.direct(jo(vec![("path", Value::str(path))])).expect("direct");
+        Value::Bool(true) == getp(&res, "ok")
+    };
+    let (mut held, mut uncached, mut changed, mut kept) = (0, 0, 0, 0);
+
+    for cache in [true, false] {
+        let stored = Rc::new(RefCell::new(REFRESH.to_string()));
+        let takes = Rc::new(RefCell::new(REFRESH.to_string()));
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let wire = rotating(&takes, &sent);
+        let store = stored.clone();
+        let chain = callable(move |name| match name {
+            "refresh_token" => Value::str(store.borrow().as_str()),
+            _ => Value::Noval,
+        });
+        let client = exchange_sdk(
+            &wire,
+            vec![("cache", Value::Bool(cache)), providers(vec![chain]), exchange(vec![])],
+        );
+
+        for path in ["/one", "/two"] {
+            assert!(ok(&client, path), "{}, cache {}: sent {:?}", path, cache, sent.borrow());
+        }
+        assert_eq!(*sent.borrow(), [REFRESH, "ROTATED01", "ROTATED02"], "cache {}", cache);
+        *(if cache { &mut held } else { &mut uncached }) += 2;
+
+        for token in ["ROTATED01", "ROTATED02"] {
+            assert!(registered(&client, token), "the clean registry lacks a new refresh token: {}", token);
+        }
+
+        if !cache {
+            *stored.borrow_mut() = "REFRESH02".to_string();
+            *takes.borrow_mut() = "REFRESH02".to_string();
+            assert!(ok(&client, "/three"), "a changed store: sent {:?}", sent.borrow());
+            assert_eq!(sent.borrow()[3], "REFRESH02");
+            changed += 1;
+        }
+    }
+
+    // What each kind of request sends next, by what the answer holds.
+    for (request, answer, next) in [
+        ("refresh", vec![("refresh", "NEXT01")], "NEXT01"),
+        ("refreshToken", vec![("refreshToken", "NEXT01"), ("refresh_token", "OTHER01")], "NEXT01"),
+        ("refreshToken", vec![("refresh_token", "NEXT01")], "NEXT01"),
+        ("refresh_token", vec![("refresh_token", "")], REFRESH),
+        ("api_key", vec![("api_key", "OTHER01"), ("refresh_token", "OTHER01")], REFRESH),
+    ] {
+        let beside = jo(answer.iter().map(|(name, value)| (*name, Value::str(*value))).collect());
+        let wire = Wire::new().apistatus(&[401, 200]).beside(move |_| Some(beside.clone()));
+        let client = exchange_sdk(&wire, vec![exchange(vec![("request", Value::str(request))])]);
+        assert!(ok(&client, "/thing"), "{} answered {:?}", request, answer);
+
+        let sent: Vec<String> = wire.token().iter().map(|call| call.body.clone().unwrap_or_default()).collect();
+        let body = |token: &str| format!("{{\"{}\":\"{}\"}}", request, token);
+        assert_eq!(sent, [body(REFRESH), body(next)], "{} answered {:?}", request, answer);
+        if REFRESH == next {
+            kept += 1;
+        }
+    }
+
+    println!(
+        "secrets: rotated refresh tokens: sent next {} of 2, with cache off {} of 2, a changed store's {} of 1, \
+         another kind's kept {} of 2",
+        held, uncached, changed, kept
+    );
 }
 
 // exchange.url is the token endpoint and path is not read, and a client cannot

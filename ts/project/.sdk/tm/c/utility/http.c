@@ -302,7 +302,7 @@ typedef struct {
   int64_t last;
   int moved;
   const char* lapsed; // "connect" or "idle" once a limit expired
-  int64_t bound;      // the timeout feature's deadline in ms, else 0
+  int64_t bound;      // the limit the definition sets in ms, else 0
   int expired;        // a record request outlived its deadline
   // The call whose signal a blocked transfer read or write listens for.
   Context* ctx;
@@ -1547,7 +1547,8 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   c.transfer = transfer_view(ctx, fetchdef, &view);
   c.connect_ms = c.transfer ? transfer_limit(ctx, "connect") : 0;
   c.idle_ms = c.transfer ? transfer_limit(ctx, "idle") : 0;
-  // The timeout feature's deadline, where it set one, bounds a record request.
+  // The definition's limit, the timeout feature's or a token refresh's, bounds a
+  // record request.
   int64_t deadline = HTTP_TIMEOUT_MS;
   voxgig_value* bounded = getp(fetchdef, "timeout");
   if (voxgig_is_number(bounded) && 0 < to_int(bounded) && to_int(bounded) <= deadline) {

@@ -94,9 +94,10 @@ public final class SecretsFeature: BaseFeature {
   private var sek: Sekreto?
 
   // Exchange state: nil config when off; the refresh credential, or the
-  // client's own id and secret, the chain resolved; the single in-flight
-  // refresh.
+  // client's own id and secret, the chain resolved. `stored` is the refresh
+  // credential the chain last gave, `refresh` the one held.
   private var exchange: SecretsExchange?
+  private var stored = ""
   private var refresh = ""
   private var clientid = ""
   private var clientsecret = ""
@@ -107,17 +108,20 @@ public final class SecretsFeature: BaseFeature {
   // file - and read by the transport gate on every request.
   private var initerr: Error?
 
-  // `mu` guards `cred`; `cond` coordinates the shared in-flight resolution
-  // and refresh (waiters block on it until the one caller doing the work
-  // publishes the outcome).
-  private let mu = NSLock()
+  // `cond` guards what the chain and the exchange resolved, for short reads
+  // and writes and never across either: the one caller doing the work publishes
+  // the outcome under it, and waiters block on it until then.
   private let cond = NSCondition()
   private var resolving: SecretsCall?
   private var refreshing: SecretsRefresh?
 
+  // The refreshes ended, and the last of them.
+  private var refreshed = 0
+  private var last: SecretsRefresh?
+
   // The RESOLVED credential, injected into each request at the transport
-  // seam, and when a token refreshed is to be renewed. Guarded by `mu`; see the
-  // note at the head of this file.
+  // seam, and when a token refreshed is to be renewed. Guarded by `cond`; see
+  // the note at the head of this file.
   private var cred = ""
   private var renewat: Double?
 
@@ -152,10 +156,22 @@ public final class SecretsFeature: BaseFeature {
     var err: Error?
   }
 
+  // One token refresh, shared: the token it was given and when to renew it, the
+  // refresh token it sent, and the one given in its place.
   private final class SecretsRefresh {
     var done = false
     var token = ""
+    var renewat: Double?
+    var sent = ""
+    var next = ""
     var err: Error?
+
+    func result() throws -> String {
+      if let e = err {
+        throw e
+      }
+      return token
+    }
   }
 
   public override init() {
@@ -493,15 +509,19 @@ public final class SecretsFeature: BaseFeature {
         hit = false
       }
     }
-    mu.lock()
+    cond.lock()
     for (id, value) in found {
       held[id] = value
     }
-    mu.unlock()
+    cond.unlock()
 
     if let x = exchange, x.client {
-      clientid = try secret(s, clientnames.id)
-      clientsecret = try secret(s, clientnames.secret)
+      let id = try secret(s, clientnames.id)
+      let key = try secret(s, clientnames.secret)
+      cond.lock()
+      clientid = id
+      clientsecret = key
+      cond.unlock()
       try hold()
       return hit
     }
@@ -512,7 +532,9 @@ public final class SecretsFeature: BaseFeature {
       // not keep going out on the wire. (An explicit credential OPTION is
       // never lost here - it seats FIRST in the chain as the `options`
       // provider, so the chain HITS while one is set.)
-      setcred(heldValue(tokenid))
+      cond.lock()
+      cred = tokenid.flatMap { held[$0] } ?? ""
+      cond.unlock()
       return hit
     }
 
@@ -520,13 +542,19 @@ public final class SecretsFeature: BaseFeature {
     // every later refresh, asked for by its record's id and then by the
     // credential's name. A miss is not fatal here - the credential the caller
     // set may already be a usable access token, and the API is what gets to
-    // say whether it does.
+    // say whether it does. A chain that answers as before leaves the token an
+    // exchange gave in place of it.
     var token = try s.tryget(refreshname)
     if nil == token && "" != secretname && secretname != refreshname {
       token = try s.tryget(secretname)
     }
     register(token)
-    refresh = token ?? ""
+    cond.lock()
+    if stored != (token ?? "") {
+      stored = token ?? ""
+      refresh = stored
+    }
+    cond.unlock()
 
     try hold()
     return hit
@@ -539,21 +567,25 @@ public final class SecretsFeature: BaseFeature {
   }
 
   private func hold() throws {
-    var apikey = getcred()
-    if "" == apikey {
-      // A starting access token supplied as the OPTION: read from the
-      // frozen option table (no feature ever writes it).
-      apikey = tokenid.flatMap { option(rootctx, OPTION[$0]).asString } ?? ""
-      setcred(apikey)
+    // A starting access token supplied as the OPTION: read from the
+    // frozen option table (no feature ever writes it).
+    let given = tokenid.flatMap { option(rootctx, OPTION[$0]).asString } ?? ""
+    cond.lock()
+    if "" == cred {
+      cred = given
     }
+    let apikey = cred
+    let seen = refreshed
+    cond.unlock()
+
     if "" != apikey {
-      // A starting access token was supplied. Spend it: if it is stale the
-      // API answers with an expiry status and the transport wrapper refreshes
-      // it, which is the same path expiry takes anyway.
+      // Spend it: if it is stale the API answers with an expiry status and the
+      // transport wrapper refreshes it, which is the same path expiry takes
+      // anyway.
       return
     }
 
-    _ = try refreshNow()
+    _ = try refreshNow(seen)
   }
 
   // transport wraps whatever transport was current at init.
@@ -591,8 +623,9 @@ public final class SecretsFeature: BaseFeature {
     // placed the credential option; the chain-resolved value lives in feature
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
-    // stays untouched.
-    let sendurl = place(own, url, fetchdef)
+    // stays untouched. The token placed is the one a refusal is about.
+    let token = getcred()
+    let sendurl = place(own, url, fetchdef, token)
     registerQuery(rootctx, sendurl)
 
     // A refusal of the call's own credential is not one of an expired token.
@@ -600,18 +633,19 @@ public final class SecretsFeature: BaseFeature {
       return try inner(ctx, sendurl, fetchdef)
     }
 
-    return try withrefresh(ctx, sendurl, fetchdef, inner)
+    return try withrefresh(ctx, sendurl, fetchdef, inner, token)
   }
 
   // renew replaces a token past the life its refresh stated. A failed
   // refresh leaves the token held for the API to judge, as a failed refresh
   // on a refusal does.
   private func renew() {
-    mu.lock()
+    cond.lock()
     let expired = nil != renewat && Date().timeIntervalSince1970 >= renewat!
-    mu.unlock()
+    let seen = refreshed
+    cond.unlock()
     if expired {
-      _ = try? refreshNow()
+      _ = try? refreshNow(seen)
     }
   }
 
@@ -621,9 +655,10 @@ public final class SecretsFeature: BaseFeature {
   // The retry rewrites the credential where the synchronous prepareAuth
   // placed it before this request left, holding the token that just failed:
   // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
-  // sent again.
+  // sent again. `placed` is the token the request carries: it tells a stale
+  // refusal from a fresh one.
   private func withrefresh(_ ctx: Context, _ url: String, _ fetchdef: VMap,
-                           _ inner: FetcherFunc) throws -> Value {
+                           _ inner: FetcherFunc, _ placed: String) throws -> Value {
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
     if !authon() {
@@ -633,12 +668,9 @@ public final class SecretsFeature: BaseFeature {
     let x = exchange!
     var attempt = 0
     var sendurl = url
+    var used = placed
 
     while true {
-      // The credential THIS attempt goes out with, captured before it
-      // leaves: it is what tells a stale refusal apart from a fresh one.
-      let used = getcred()
-
       let res = try inner(ctx, sendurl, fetchdef)
 
       if attempt >= x.retries || !spent(res) {
@@ -651,14 +683,14 @@ public final class SecretsFeature: BaseFeature {
       // second exchange for a token that is already fresh is wasted, and on
       // a provider that invalidates the previous credential on issuance it
       // breaks the first request's own retry.
-      let current = getcred()
-      var token = ""
+      cond.lock()
+      var token = cred
+      let seen = refreshed
+      cond.unlock()
 
-      if "" != current && current != used {
-        token = current
-      } else {
+      if "" == token || token == used {
         do {
-          token = try refreshNow()
+          token = try refreshNow(seen)
         } catch {
           // The refresh failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the refusal is
@@ -669,6 +701,7 @@ public final class SecretsFeature: BaseFeature {
 
       releaseBody(res)
       sendurl = reauth(sendurl, fetchdef, target, token)
+      used = token
 
       attempt += 1
     }
@@ -683,32 +716,26 @@ public final class SecretsFeature: BaseFeature {
   }
 
   private func getcred() -> String {
-    mu.lock()
-    defer { mu.unlock() }
+    cond.lock()
+    defer { cond.unlock() }
     return cred
-  }
-
-  private func setcred(_ value: String) {
-    mu.lock()
-    cred = value
-    mu.unlock()
   }
 
   private func heldValue(_ id: String?) -> String {
     guard let id = id else {
       return ""
     }
-    mu.lock()
-    defer { mu.unlock() }
+    cond.lock()
+    defer { cond.unlock() }
     return held[id] ?? ""
   }
 
   // Puts what the chain resolved, and the exchange refreshed, where prepareAuth
   // placed each scheme's credential, over what the caller set under a scheme's
-  // name and beside what the call passes: the token held for the scheme it goes
-  // to, each other scheme's record. The hmac feature reads a signing scheme's
-  // records itself, beneath this wrapper.
-  private func place(_ own: [String], _ url: String, _ fetchdef: VMap) -> String {
+  // name and beside what the call passes: the token (`cred`) for the scheme it
+  // goes to, each other scheme's record. The hmac feature reads a signing
+  // scheme's records itself, beneath this wrapper.
+  private func place(_ own: [String], _ url: String, _ fetchdef: VMap, _ cred: String) -> String {
     let signing = featureOption(rootctx, "hmac", "active") == .bool(true)
     var tokens: [(scheme: VMap, token: String)] = []
     var lacking: [VMap] = []
@@ -718,7 +745,7 @@ public final class SecretsFeature: BaseFeature {
         continue
       }
       let refreshes = gp(scheme, "name") == gp(target, "name")
-      let token = refreshes ? getcred() : signs ? "" : heldValue(slotId(scheme))
+      let token = refreshes ? cred : signs ? "" : heldValue(slotId(scheme))
       if token.isEmpty {
         lacking.append(scheme)
       } else {
@@ -787,10 +814,10 @@ public final class SecretsFeature: BaseFeature {
     return pair
   }
 
-  // refresh an access token with the refresh token. Concurrent callers share the
-  // ONE in-flight refresh; the slot is cleared once settled, so the next
-  // expiry refreshes the token rather than replaying this result.
-  private func refreshNow() throws -> String {
+  // Refresh an access token by the exchange's grant, and publish it. A request
+  // that needs one while a refresh runs takes that refresh, and so does one
+  // that found it needed one (`seen` refreshes had ended) before it ended.
+  private func refreshNow(_ seen: Int) throws -> String {
     // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
     // request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
@@ -802,56 +829,56 @@ public final class SecretsFeature: BaseFeature {
     }
     if "live" != client.mode {
       let token = "test-" + exchange!.response
-      setcred(token)
+      cond.lock()
+      cred = token
+      cond.unlock()
       return token
     }
 
     cond.lock()
-    if let b = refreshing {
+    if let b = refreshing ?? (seen < refreshed ? last : nil) {
       while !b.done {
         cond.wait()
       }
-      let err = b.err
-      let token = b.token
       cond.unlock()
-      if let e = err {
-        throw e
-      }
-      return token
+      return try b.result()
     }
     let b = SecretsRefresh()
     refreshing = b
     cond.unlock()
 
-    var token = ""
-    var err: Error? = nil
     do {
-      token = try refreshonce()
+      try refreshonce(b)
     } catch {
-      err = error
+      b.err = error
     }
 
     cond.lock()
-    b.token = token
-    b.err = err
+    if nil == b.err {
+      cred = b.token
+      renewat = b.renewat
+      if "" != b.next && b.sent == refresh {
+        refresh = b.next
+      }
+    }
     b.done = true
     refreshing = nil
-    if nil == err {
-      // Publish HERE, before the waiters wake: one writer, under the lock
-      // - waiters consume the returned value.
-      setcred(token)
-    }
+    last = b
+    refreshed += 1
     cond.broadcast()
     cond.unlock()
 
-    if let e = err {
-      throw e
-    }
-    return token
+    return try b.result()
   }
 
-  private func refreshonce() throws -> String {
+  // One exchange, what it sent and what it was given written to `b`.
+  private func refreshonce(_ b: SecretsRefresh) throws {
     let x = exchange!
+
+    cond.lock()
+    b.sent = refresh
+    let (id, key) = (clientid, clientsecret)
+    cond.unlock()
 
     // Each named by the option the caller sets it with.
     let slot = name == gp(target, "feature").asString ? gp(target, "slot").asMap : nil
@@ -862,14 +889,14 @@ public final class SecretsFeature: BaseFeature {
       return featurePath("secrets", fallback)
     }
     if x.client {
-      for (value, asked, at) in [(clientid, clientnames.id, pathOf("id", "exchange.clientid")),
-                                 (clientsecret, clientnames.secret, pathOf("secret", "exchange.clientsecret"))]
+      for (value, asked, at) in [(id, clientnames.id, pathOf("id", "exchange.clientid")),
+                                 (key, clientnames.secret, pathOf("secret", "exchange.clientsecret"))]
       where "" == value {
         throw SekretoError(
           "secrets: no client credentials: the provider chain has no '" + asked +
             "', and " + at + " is unset")
       }
-    } else if "" == refresh {
+    } else if "" == b.sent {
       let also = "" != secretname && secretname != refreshname ? "' or '" + secretname : ""
       throw SekretoError(
         "secrets: no refresh token: the provider chain has no '" + refreshname + also +
@@ -893,13 +920,13 @@ public final class SecretsFeature: BaseFeature {
     // must arrive as that literal value, not as malformed JSON.
     let body = x.client
       ? grantbody(x)
-      : JSON.stringify(.map(vm((x.request, .string(refresh)))))
+      : JSON.stringify(.map(vm((x.request, .string(b.sent)))))
 
     let fetchdef = VMap()
     fetchdef.entries["method"] = .string(x.method)
     fetchdef.entries["headers"] = .map(x.client
       ? vm(("content-type", .string("application/x-www-form-urlencoded")),
-           ("authorization", .string("Basic " + clientpair())))
+           ("authorization", .string("Basic " + clientpair(id, key))))
       : vm(("content-type", .string("application/json"))))
     fetchdef.entries["body"] = .string(body)
     // Never followed by the client: a redirect would carry the refresh token on.
@@ -956,18 +983,32 @@ public final class SecretsFeature: BaseFeature {
     }
 
     register(token)
+    b.token = token
+    b.renewat = SecretsFeature.expiry(gp(payload, "expires_in"))
 
-    let renewal = SecretsFeature.expiry(gp(payload, "expires_in"))
-    mu.lock()
-    renewat = renewal
-    mu.unlock()
+    // The endpoint may refuse the token sent from now on, or revoke both.
+    if !x.client, let next = SecretsFeature.reissued(x, payload) {
+      register(next)
+      b.next = next
+    }
+  }
 
-    return token
+  // The refresh token an answer gives in place of the one sent, by the name
+  // that one had, else `refresh_token`. An exchange can also send a key or a
+  // password, which it is asked with again whatever the answer holds.
+  private static func reissued(_ x: SecretsExchange, _ payload: Value) -> String? {
+    guard x.request.lowercased().contains("refresh") else {
+      return nil
+    }
+    return [x.request, "refresh_token"]
+      .filter { $0 != x.response }
+      .compactMap { gp(payload, $0).asString }
+      .first { !$0.isEmpty }
   }
 
   // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
-  private func clientpair() -> String {
-    let joined = SecretsFeature.formPart(clientid) + ":" + SecretsFeature.formPart(clientsecret)
+  private func clientpair(_ id: String, _ key: String) -> String {
+    let joined = SecretsFeature.formPart(id) + ":" + SecretsFeature.formPart(key)
     let pair = Data(joined.utf8).base64EncodedString()
     register(pair)
     return pair

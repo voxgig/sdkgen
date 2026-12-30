@@ -3,8 +3,10 @@
 # Requests in flight at once on one client. Each resolves its operation
 # through the cache the client's root context shares with every request,
 # registers and cleans secrets through the one registry the client holds, and
-# updates what each active feature keeps for the client.
+# updates what each active feature keeps for the client. Those that need an
+# access token share one refresh of it.
 
+import base64
 import sys
 import threading
 import time
@@ -14,7 +16,7 @@ import pytest
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 
-from test.runner import at_path
+from test.runner import UNKEYED, at_home, at_path, credential, keyed
 
 
 ROUNDS = 50
@@ -47,6 +49,7 @@ FEATURE_ROUNDS = 50
 # A project may start these for every client: a cache would answer some of
 # these requests, and a rate limit would hold them.
 BARE = {"cache": {"active": False}, "ratelimit": {"active": False}}
+STALE = "CONCURRENCY-STALE"
 
 
 # Runs body on WIDTH threads released together, and returns what they raised.
@@ -201,6 +204,123 @@ def _miscounted(client, name, run, total):
         elif total != numbered:
             return "%s: %s is %r after %d requests" % (name, seq, numbered, total)
     return None
+
+
+# A token endpoint, and an API that refuses STALE. A refresh answers the next
+# token, the first of which lives `expires` seconds where that is given; while
+# `failing` is set it is a 503, after 300 ms. With a `gap`, no request that
+# carries STALE is refused before all have arrived, and each that much later
+# than the last.
+class _RefreshApi:
+
+    def __init__(self, gap=0, expires=None):
+        self.refreshed = 0
+        self.refused = 0
+        self.failing = False
+        self._gap = gap
+        self._expires = expires
+        self._arrived = threading.Barrier(WIDTH)
+        self._lock = threading.Lock()
+
+    def __call__(self, url, fetchdef):
+        if url.endswith("/auth/token"):
+            with self._lock:
+                self.refreshed += 1
+                nth = self.refreshed
+            if self.failing:
+                time.sleep(0.3)
+                return _answer(503, {})
+            time.sleep(0.01)
+            token = {"access_token": "ACCESS%02d" % nth}
+            if 1 == nth and self._expires is not None:
+                token["expires_in"] = self._expires
+            return _answer(200, token)
+
+        if _carries(url, fetchdef, STALE):
+            with self._lock:
+                self.refused += 1
+                nth = self.refused
+            if 0 < self._gap:
+                self._arrived.wait(10)
+                time.sleep(nth * self._gap)
+            return _answer(401, {})
+
+        return _answer(200, [{"id": "c1"}])
+
+
+def _answer(status, body):
+    return {
+        "status": status,
+        "statusText": {200: "OK", 401: "Unauthorized", 503: "Service Unavailable"}[status],
+        "headers": {"content-type": "application/json"},
+        "json": lambda: body,
+    }, None
+
+
+# Whether a request carries the token: in its URL, in a header, or as the user
+# of a Basic pair.
+def _carries(url, fetchdef, token):
+    for text in [url] + [str(value) for value in (fetchdef.get("headers") or {}).values()]:
+        if token in text:
+            return True
+        if text.lower().startswith("basic "):
+            try:
+                pair = base64.b64decode(text[6:]).decode("utf-8")
+            except ValueError:
+                continue
+            if pair.startswith(token + ":"):
+                return True
+    return False
+
+
+# The accessor the refresh tests list with. Where one cannot run on this SDK it
+# skips, saying why after label.
+def _refresh_lister(label):
+    config = shared_config()
+    accessor = None
+    if "secrets" not in (config.get("feature") or {}):
+        why = "this SDK lacks the secrets feature"
+    elif "auth" not in at_home(config.get("options") or {}):
+        why = "this SDK's config declares no auth"
+    elif keyed() is None:
+        why = UNKEYED
+    else:
+        why = "no entity of this SDK lists"
+        accessor = _lister(_feature_client(None, {}))
+    if accessor is None:
+        print("%s: skipped, %s" % (label, why))
+        pytest.skip(why)
+    return accessor
+
+
+# A live client whose secrets feature refreshes its token at api, holding one to
+# start with where token is given. A project may start retry, which would send
+# another request.
+def _refreshing_client(api, token=None):
+    exchange = {
+        "active": True, "grant": "refresh_token",
+        "url": "http://concurrency.test/api/auth/token",
+        "request": "refresh_token", "response": "access_token",
+        "statuses": [401], "retries": 1,
+    }
+    return ProjectNameSDK(keyed(at_path({
+        **credential(token),
+        "refresh": "CONCURRENCY-REFRESH",
+        "base": "http://concurrency.test/api",
+        "system": {"fetch": api},
+        "feature": {**BARE, "retry": {"active": False},
+                    "secrets": {"active": True, "exchange": exchange}},
+    })))
+
+
+# Lists on WIDTH threads released together, the nth after n times gap, and
+# returns what they raised.
+def _lists(client, accessor, gap=0):
+    def lists(n):
+        time.sleep(n * gap)
+        getattr(client, accessor)().list()
+
+    return _at_once(lists)
 
 
 # The first secret registered in the round that a clean leaves raw.
@@ -387,3 +507,66 @@ class TestConcurrency:
 
         assert [] == raised, "raised: %r" % raised
         assert [] == wrong
+
+    # First requests at once on one client while its token endpoint fails: they
+    # make one refresh between them and each fails with its error, and the first
+    # request after it refreshes again.
+    def test_concurrent_first_requests_share_one_failed_refresh(self):
+        accessor = _refresh_lister("refresh")
+        api = _RefreshApi()
+        api.failing = True
+        client = _refreshing_client(api)
+        raised = _lists(client, accessor)
+        first = api.refreshed
+        shared = sum("token exchange failed: 503" in str(err) for err in raised)
+
+        print("refresh: %d of %d first requests shared %d failed refresh(s)"
+              % (shared, WIDTH, first))
+        assert 1 == first
+        assert WIDTH == shared, "raised: %r" % raised
+
+        api.failing = False
+        getattr(client, accessor)().list()
+        assert 2 == api.refreshed
+
+    # Requests at once whose token the API refuses, each refusal answered later
+    # than the last: they make one refresh between them.
+    def test_concurrent_refused_requests_share_one_refresh(self):
+        accessor = _refresh_lister("refusal")
+        api = _RefreshApi(gap=0.005)
+        raised = _lists(_refreshing_client(api, STALE), accessor)
+
+        print("refusal: %d of %d refused requests shared %d refresh(s)"
+              % (WIDTH - len(raised), api.refused, api.refreshed))
+        assert [] == raised
+        assert WIDTH == api.refused
+        assert 1 == api.refreshed
+
+    # Requests begun one after another while a token is refreshed, each carrying
+    # the token held when it began: one refused for its token takes the one
+    # refreshed since, rather than refreshing again.
+    def test_concurrent_requests_compare_the_token_they_sent(self):
+        accessor = _refresh_lister("placement")
+        api = _RefreshApi()
+        raised = _lists(_refreshing_client(api, STALE), accessor, 0.005)
+
+        print("placement: %d of %d requests made while a token was refreshed shared %d refresh(s)"
+              % (WIDTH - len(raised), WIDTH, api.refreshed))
+        assert [] == raised
+        assert 1 == api.refreshed
+
+    # Requests begun one after another once the token is past its life: they
+    # make one renewal between them.
+    def test_concurrent_renewals_share_one_refresh(self):
+        accessor = _refresh_lister("renewal")
+        api = _RefreshApi(expires=1)
+        client = _refreshing_client(api)
+        getattr(client, accessor)().list()
+        time.sleep(1.1)
+        raised = _lists(client, accessor, 0.005)
+        renewed = api.refreshed - 1
+
+        print("renewal: %d of %d requests past their token's life shared %d refresh(s)"
+              % (WIDTH - len(raised), WIDTH, renewed))
+        assert [] == raised
+        assert 1 == renewed

@@ -114,7 +114,9 @@ public class SecretsFeature : BaseFeature
     private Exception? _initerr;
 
     private SecretsExchange? _exchange;
+    // The refresh token held, and the one the chain last gave.
     private string _refresh = "";
+    private string _stored = "";
     private string _clientid = "";
     private string _clientsecret = "";
     private long? _renewat;
@@ -125,15 +127,18 @@ public class SecretsFeature : BaseFeature
     private const string ClientIdName = "client.id";
     private const string ClientSecretName = "client.secret";
 
-    // The state lock. It guards `_cred`, `_refresh`, the client credentials,
-    // `_renewat`, `_resolving` and `_refreshing` - AND it serialises every call
-    // into Sekreto, which is not
-    // internally thread-safe (Resolve() appends to plain List<T> caches
-    // with no lock of its own). Only the owner of an in-flight resolution
-    // runs ResolveOnce, so at most one thread is ever inside the chain.
+    // The state lock, held for short reads and writes of this state and never
+    // across the chain or an exchange. Sekreto is not internally thread-safe
+    // (Resolve() appends to plain List<T> caches with no lock of its own), and
+    // only the owner of an in-flight resolution runs ResolveOnce, so at most
+    // one thread is ever inside the chain.
     private readonly object _mu = new();
     private SecretsCall? _resolving;
     private SecretsRefresh? _refreshing;
+
+    // The refreshes ended, and the last of them.
+    private int _refreshed;
+    private SecretsRefresh? _last;
 
     // The RESOLVED credential - what the transport injects.
     private string _cred = "";
@@ -577,7 +582,8 @@ public class SecretsFeature : BaseFeature
         // every later refresh, asked for by its record's id and then by the
         // credential's name. A miss is not fatal here - the credential the
         // caller set may already be a usable access token, and the API is what
-        // gets to say whether it does.
+        // gets to say whether it does. A chain that answers as before leaves
+        // the token an exchange gave in place of it.
         var refresh = _sek.TryGet(_refreshname);
         if (null == refresh && "" != _secretname && _secretname != _refreshname)
         {
@@ -586,7 +592,10 @@ public class SecretsFeature : BaseFeature
         Register(refresh);
         lock (_mu)
         {
-            _refresh = refresh ?? "";
+            if (_stored != (refresh ?? ""))
+            {
+                _refresh = _stored = refresh ?? "";
+            }
         }
 
         return Hold() && hit;
@@ -601,33 +610,27 @@ public class SecretsFeature : BaseFeature
 
     private bool Hold()
     {
-        string apikey;
+        // A starting access token supplied as the OPTION: read from the
+        // option table (nothing writes it).
+        var given = (null == _tokenid ? null : SdkOption.Option(_rootctx, SdkOption.OPTION[_tokenid])) as string ?? "";
+        int seen;
         lock (_mu)
         {
-            apikey = _cred;
-        }
-
-        if ("" == apikey)
-        {
-            // A starting access token supplied as the OPTION: read from
-            // the option table (nothing writes it).
-            apikey = (null == _tokenid ? null : SdkOption.Option(_rootctx, SdkOption.OPTION[_tokenid])) as string ?? "";
-            lock (_mu)
+            if ("" == _cred)
             {
-                _cred = apikey;
+                _cred = given;
             }
+            if ("" != _cred)
+            {
+                // Spend it: if it is stale the API answers with an expiry
+                // status and the transport wrapper refreshes it, which is the
+                // same path expiry takes anyway.
+                return true;
+            }
+            seen = _refreshed;
         }
 
-        if ("" != apikey)
-        {
-            // A starting access token was supplied. Spend it: if it is
-            // stale the API answers with an expiry status and the transport
-            // wrapper refreshes it, which is the same path expiry takes
-            // anyway.
-            return true;
-        }
-
-        RefreshNow();
+        RefreshNow(seen);
 
         return true;
     }
@@ -669,8 +672,9 @@ public class SecretsFeature : BaseFeature
         // PrepareAuth placed the options apikey; the chain-resolved value
         // lives in feature state instead, so the wrapper writes it here -
         // same construction, same suppression rules - and the shared options
-        // map stays untouched.
-        url = Place(own, url, fetchdef);
+        // map stays untouched. The token placed is the one a refusal is about.
+        var token = Credential();
+        url = Place(own, url, fetchdef, token);
         SdkUtility.RegisterQuery(_rootctx!, url);
 
         // A refusal of the call's own credential is not one of an expired token.
@@ -679,7 +683,7 @@ public class SecretsFeature : BaseFeature
             return inner(ctx, url, fetchdef);
         }
 
-        return WithRefresh(ctx, url, fetchdef, inner);
+        return WithRefresh(ctx, url, fetchdef, inner, token);
     }
 
     // Replaces a token past the life its refresh stated. A failed refresh
@@ -687,21 +691,22 @@ public class SecretsFeature : BaseFeature
     // refusal does.
     private void Renew()
     {
-        bool expired;
+        int seen;
         lock (_mu)
         {
-            expired = null != _renewat && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= _renewat;
+            if (null == _renewat || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < _renewat)
+            {
+                return;
+            }
+            seen = _refreshed;
         }
 
-        if (expired)
+        try
         {
-            try
-            {
-                RefreshNow();
-            }
-            catch (Exception)
-            {
-            }
+            RefreshNow(seen);
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -712,9 +717,10 @@ public class SecretsFeature : BaseFeature
     // placed it before this request left, holding the token that just
     // failed: a header or the cookie IN PLACE on the fetchdef, or the query
     // of the URL sent again. Rebuilt the way PrepareAuth builds it, from the
-    // same options auth name and prefix, so the two cannot drift.
+    // same options auth name and prefix, so the two cannot drift. `used` is the
+    // token the request carries: it tells a stale refusal from a fresh one.
     private object? WithRefresh(Context ctx, string url,
-        Dictionary<string, object?> fetchdef, FetcherFunc inner)
+        Dictionary<string, object?> fetchdef, FetcherFunc inner, string used)
     {
         // A refusal of an unauthenticated request is not an expired token,
         // and retrying would transmit the credential that auth off withholds.
@@ -728,11 +734,6 @@ public class SecretsFeature : BaseFeature
 
         while (true)
         {
-            // The credential THIS attempt goes out with, captured before it
-            // leaves: it is what tells a stale refusal apart from a fresh
-            // one.
-            var used = Credential();
-
             var res = inner(ctx, url, fetchdef);
 
             if (attempt >= max || !Spent(res))
@@ -747,18 +748,19 @@ public class SecretsFeature : BaseFeature
             // is wasted, and on a provider that invalidates the previous
             // credential on issuance it breaks the first request's own
             // retry.
-            var current = Credential();
             string token;
-
-            if ("" != current && current != used)
+            int seen;
+            lock (_mu)
             {
-                token = current;
+                token = _cred;
+                seen = _refreshed;
             }
-            else
+
+            if ("" == token || token == used)
             {
                 try
                 {
-                    token = RefreshNow();
+                    token = RefreshNow(seen);
                 }
                 catch (Exception)
                 {
@@ -772,6 +774,7 @@ public class SecretsFeature : BaseFeature
 
             SdkUtility.Release(res);
             url = Reauth(url, fetchdef, _target, token);
+            used = token;
 
             attempt++;
         }
@@ -802,10 +805,10 @@ public class SecretsFeature : BaseFeature
 
     // Puts what the chain resolved, and the exchange refreshed, where PrepareAuth
     // placed each scheme's credential, over what the caller set under a scheme's
-    // name and beside what the call passes: the token held for the scheme it
+    // name and beside what the call passes: the token (`cred`) for the scheme it
     // goes to, each other scheme's record. The hmac feature reads a signing
     // scheme's records itself, beneath this wrapper.
-    private string Place(List<string> own, string url, Dictionary<string, object?>? fetchdef)
+    private string Place(List<string> own, string url, Dictionary<string, object?>? fetchdef, string cred)
     {
         var signing = SdkOption.FeatureOption(_rootctx, "hmac", "active") is true;
         var tokens = new List<(Dictionary<string, object?> Scheme, string Token)>();
@@ -818,7 +821,7 @@ public class SecretsFeature : BaseFeature
                 continue;
             }
             var token = Equals(StructUtils.GetProp(scheme, "name"), StructUtils.GetProp(_target, "name"))
-                ? Credential() : signs ? "" : Held(SdkOption.SlotId(scheme));
+                ? cred : signs ? "" : Held(SdkOption.SlotId(scheme));
             if ("" == token)
             {
                 lacking.Add(scheme);
@@ -929,10 +932,10 @@ public class SecretsFeature : BaseFeature
     // ---------------------------------------------------------------
     // The access-token exchange.
 
-    // Refresh an access token with the refresh token. Concurrent callers share
-    // the ONE in-flight refresh; the slot is cleared once settled, so the
-    // next expiry refreshes the token rather than replaying this result.
-    private string RefreshNow()
+    // Refresh an access token by the exchange's grant, and publish it. A request
+    // that needs one while a refresh runs takes that refresh, and so does one
+    // that found it needed one (`seen` refreshes had ended) before it ended.
+    private string RefreshNow(int seen)
     {
         // TEST MODE REFRESHES NOTHING. The test feature replaces the transport
         // so no request leaves the process; an exchange here would be the
@@ -960,57 +963,56 @@ public class SecretsFeature : BaseFeature
             {
                 refreshing = _refreshing;
             }
+            else if (seen < _refreshed)
+            {
+                refreshing = _last!;
+            }
             else
             {
-                refreshing = new SecretsRefresh();
-                _refreshing = refreshing;
+                refreshing = _refreshing = new SecretsRefresh();
                 owner = true;
             }
         }
 
-        if (!owner)
+        if (owner)
         {
-            refreshing.Done.Wait();
-            if (null != refreshing.Err)
+            try
             {
-                throw refreshing.Err;
+                RefreshOnce(refreshing);
             }
-            return refreshing.Token;
-        }
-
-        var token = "";
-        Exception? err = null;
-        try
-        {
-            token = RefreshOnce();
-        }
-        catch (Exception ex)
-        {
-            err = ex;
-        }
-
-        lock (_mu)
-        {
-            refreshing.Token = token;
-            refreshing.Err = err;
-            _refreshing = null;
-            if (null == err)
+            catch (Exception ex)
             {
-                // Publish HERE, before the waiters wake: one writer, under
-                // the lock - waiters consume the returned value.
-                _cred = token;
+                refreshing.Err = ex;
             }
-        }
-        refreshing.Done.Set();
 
-        if (null != err)
-        {
-            throw err;
+            lock (_mu)
+            {
+                if (null == refreshing.Err)
+                {
+                    _cred = refreshing.Token;
+                    _renewat = refreshing.Renewat;
+                    if ("" != refreshing.Next && refreshing.Refresh == _refresh)
+                    {
+                        _refresh = refreshing.Next;
+                    }
+                }
+                _refreshing = null;
+                _last = refreshing;
+                _refreshed++;
+            }
+            refreshing.Done.Set();
         }
-        return token;
+
+        refreshing.Done.Wait();
+        if (null != refreshing.Err)
+        {
+            throw refreshing.Err;
+        }
+        return refreshing.Token;
     }
 
-    private string RefreshOnce()
+    // One exchange, what it sent and what it was given written to `refreshing`.
+    private void RefreshOnce(SecretsRefresh refreshing)
     {
         var x = _exchange!;
 
@@ -1019,7 +1021,7 @@ public class SecretsFeature : BaseFeature
         string clientsecret;
         lock (_mu)
         {
-            refresh = _refresh;
+            refresh = refreshing.Refresh = _refresh;
             clientid = _clientid;
             clientsecret = _clientsecret;
         }
@@ -1143,14 +1145,34 @@ public class SecretsFeature : BaseFeature
         }
 
         Register(token);
+        refreshing.Token = token;
+        refreshing.Renewat = Expiry(BodyField(payload, "expires_in"));
 
-        var renewal = Expiry(BodyField(payload, "expires_in"));
-        lock (_mu)
+        // The endpoint may refuse the token sent from now on, or revoke both.
+        refreshing.Next = x.Client ? "" : Reissued(x, payload);
+        if ("" != refreshing.Next)
         {
-            _renewat = renewal;
+            Register(refreshing.Next);
         }
+    }
 
-        return token;
+    // The refresh token an answer gives in place of the one sent, by the name
+    // that one had, else `refresh_token`; "" for none. An exchange can also send
+    // a key or a password, which it is asked with again whatever the answer holds.
+    private static string Reissued(SecretsExchange x, object? payload)
+    {
+        if (!x.Request.Contains("refresh", StringComparison.OrdinalIgnoreCase))
+        {
+            return "";
+        }
+        foreach (var name in new[] { x.Request, "refresh_token" })
+        {
+            if (name != x.Response && BodyField(payload, name) is string next && "" != next)
+            {
+                return next;
+            }
+        }
+        return "";
     }
 
     // Read BOTH closed generics. The SDK's own fetchers hand back the loose
@@ -1324,11 +1346,15 @@ internal sealed class SecretsCall
     public Exception? Err;
 }
 
-// One shared in-flight token refresh.
+// One token refresh, shared: the token it was given and when to renew it, the
+// refresh token it sent, and the one given in its place.
 internal sealed class SecretsRefresh
 {
     public readonly ManualResetEventSlim Done = new(false);
     public string Token = "";
+    public long? Renewat;
+    public string Refresh = "";
+    public string Next = "";
     public Exception? Err;
 }
 

@@ -175,6 +175,8 @@ typedef struct {
   const char* tokenpath;  // substring that marks the token endpoint
   const char* tokenfield; // the response field name
   int64_t expires;  // expires_in on each token; 0 means none
+  voxgig_value* answer; // what each token's answer holds beside it; NULL for nothing
+  char takes[32];   // the one refresh token it takes, each answer giving the next; "" for any
   int tokenfail;    // refreshes from this one (1-based) answer 500; 0 means none
   bool marked;      // the endpoint answers by its text alone, after a byte-order mark
 } Rec;
@@ -221,8 +223,16 @@ static voxgig_value* live_fetch(void* ud, voxgig_value* args) {
       snprintf(text, sizeof(text), "\xEF\xBB\xBF{\"%s\":\"%s\"}", r->tokenfield, tok);
       return cmap(2, "status", v_num((double)st), "body", v_str(text));
     }
-    voxgig_value* body = cmap(1, r->tokenfield, v_str(tok));
+    voxgig_value* body = NULL == r->answer ? v_map() : v_clone(r->answer);
+    setp(body, r->tokenfield, v_str(tok));
     if (0 != r->expires) setp(body, "expires_in", v_num((double)r->expires));
+    if ('\0' != r->takes[0]) {
+      if (!v_str_eq(getp(json_parse(get_str(fetchdef, "body")), "refresh_token"), r->takes)) {
+        return respond(401, v_map());
+      }
+      snprintf(r->takes, sizeof(r->takes), "ROTATED0%d", n + 1);
+      setp(body, "refresh_token", v_str(r->takes));
+    }
     return respond(st, body);
   }
 
@@ -776,6 +786,7 @@ static void t_exchange_refreshes_and_carries(void) {
   CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "exchange: the request carries the refreshed access token");
   CHECK(NULL != strstr(get_str(call_fetchdef(r, 0), "method"), "POST"), "exchange: the refresh is a POST");
   CHECK_STR_EQ(get_str(call_fetchdef(r, 0), "redirect"), "manual", "exchange: the refresh follows no redirect");
+  CHECK_INT_EQ(to_int(getp(call_fetchdef(r, 0), "timeout")), 30000, "exchange: the refresh is bound, in milliseconds");
 }
 
 static void t_exchange_reads_a_text_past_a_byte_order_mark(void) {
@@ -911,6 +922,71 @@ static void t_exchange_renews_on_expiry(void) {
   CHECK(credential_is(call_auth(r, r->api + r->token - 1, NULL), want),
         "expiry: the renewed token is sent");
   printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed);
+}
+
+// 1 where call i sent this value alone, in this field; else 0, saying what it sent.
+static int call_sent(Rec* r, int i, const char* field, const char* value) {
+  char want[64];
+  snprintf(want, sizeof(want), "{\"%s\":\"%s\"}", field, value);
+  CHECK_STR_EQ(call_body(r, i), want, "rotated: the token a refresh sends");
+  return 0 == strcmp(call_body(r, i), want);
+}
+
+// A new refresh token an answer gives is the one sent next, until the store
+// changes its own.
+static void t_exchange_new_refresh_token_sent_next(void) {
+  int next[2] = { 0, 0 };
+  int changed = 0;
+  int kept = 0;
+  for (int cache = 1; 0 <= cache; cache--) {
+    // The endpoint takes each refresh token once, and answers with the next.
+    Rec* r = rec_new();
+    snprintf(r->takes, sizeof(r->takes), "REFRESH01");
+    r->script[0] = r->script[2] = r->script[4] = 401;
+    Custom* store = custom_new("REFRESH01", 0);
+    voxgig_value* fopts = exchange_opts(clist(1, custom_spec(store, NULL)), v_undef());
+    setp(fopts, "cache", v_bool(1 == cache));
+    ProjectNameSDK* sdk = live(r, fopts, v_map());
+    CHECK(res_ok(direct_at(sdk, "/one")), "rotated: the first request is answered");
+    CHECK(res_ok(direct_at(sdk, "/two")), "rotated: the second request is answered");
+    // calls: 0 token, 1 api(401), 2 token, 3 api(200), 4 api(401), 5 token, 6 api(200)
+    call_sent(r, 0, "refresh_token", "REFRESH01");
+    next[cache] += call_sent(r, 2, "refresh_token", "ROTATED01");
+    next[cache] += call_sent(r, 5, "refresh_token", "ROTATED02");
+    char* said = clean_str(sdk->rootctx, "sent ROTATED01, then ROTATED02");
+    CHECK(NULL == strstr(said, "ROTATED0"), "rotated: the clean registry holds each new refresh token");
+    free(said);
+
+    if (0 == cache) {
+      store->value = "REFRESH02";
+      snprintf(r->takes, sizeof(r->takes), "REFRESH02");
+      CHECK(res_ok(direct_at(sdk, "/three")), "rotated: a changed store is answered");
+      // calls: 7 api(401), 8 token, 9 api(200)
+      changed += call_sent(r, 8, "refresh_token", "REFRESH02");
+    }
+  }
+
+  // What each kind of request sends next, by what the answer holds.
+  const struct { const char* request; voxgig_value* answer; const char* next; } kinds[] = {
+    { "refresh", cmap(1, "refresh", v_str("NEXT01")), "NEXT01" },
+    { "refreshToken", cmap(2, "refreshToken", v_str("NEXT01"), "refresh_token", v_str("OTHER01")), "NEXT01" },
+    { "refreshToken", cmap(1, "refresh_token", v_str("NEXT01")), "NEXT01" },
+    { "refresh_token", cmap(1, "refresh_token", v_str("")), "REFRESH01" },
+    { "api_key", cmap(2, "api_key", v_str("OTHER01"), "refresh_token", v_str("OTHER01")), "REFRESH01" },
+  };
+  for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+    Rec* r = rec_new();
+    r->script[0] = 401;
+    r->answer = kinds[i].answer;
+    direct(live(r, exchange_opts(refresh_store(), cmap(1, "request", v_str(kinds[i].request))), v_map()));
+    // calls: 0 token, 1 api(401), 2 token, 3 api(200)
+    call_sent(r, 0, kinds[i].request, "REFRESH01");
+    int right = call_sent(r, 2, kinds[i].request, kinds[i].next);
+    if (0 == strcmp(kinds[i].next, "REFRESH01")) kept += right;
+  }
+
+  printf("secrets: rotated refresh tokens: sent next %d of 2, with cache off %d of 2, a changed store's %d of 1, "
+         "another kind's kept %d of 2\n", next[1], next[0], changed, kept);
 }
 
 // exchange.url is the token endpoint and path is not read, and a client cannot
@@ -1604,6 +1680,7 @@ static int granted(Rec* r, const char* body, const char* pair, const char* what)
     CHECK_STR_EQ(get_str(headers, "authorization"), authz, what);
     CHECK_STR_EQ(get_str(fetchdef, "body"), body, what);
     CHECK_STR_EQ(get_str(fetchdef, "redirect"), "manual", what);
+    CHECK_INT_EQ(to_int(getp(fetchdef, "timeout")), 30000, what);
     refreshed++;
   }
   return refreshed;
@@ -2757,6 +2834,7 @@ int main(void) {
     RUN(t_exchange_retry_paired);
     RUN(t_exchange_retry_as_prepare_auth);
     RUN(t_exchange_renews_on_expiry);
+    RUN(t_exchange_new_refresh_token_sent_next);
     RUN(t_exchange_url);
     RUN(t_exchange_retry_once_not_loop);
     RUN(t_exchange_other_status_not_expiry);

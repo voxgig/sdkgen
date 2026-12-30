@@ -166,6 +166,11 @@ final class SecretsWire {
   // The expires_in each token answer states, when set.
   var expires: Int?
 
+  // Fields each token answer holds beside the token; and the one refresh
+  // token taken, each answer giving the next.
+  var beside = VMap()
+  var takes: String?
+
   private var issued = 0
   private var apicalls = 0
 
@@ -212,6 +217,16 @@ final class SecretsWire {
       if let seconds = expires {
         answer.entries["expires_in"] = .int(Int64(seconds))
       }
+      for (k, v) in beside.entries {
+        answer.entries[k] = v
+      }
+      if let taken = takes {
+        guard taken == SecretsWire.field(body, "refresh_token") else {
+          return SecretsWire.response(401, VMap())
+        }
+        takes = "ROTATED0\(issued)"
+        answer.entries["refresh_token"] = .string("ROTATED0\(issued)")
+      }
       return SecretsWire.response(200, answer)
     }
 
@@ -229,6 +244,10 @@ final class SecretsWire {
       ("json", .nat({ () -> Value in captured } as NativeCall0))))
   }
 
+  private static func field(_ body: String, _ name: String) -> String? {
+    return (try? JSON.parse(body)).flatMap { gp($0, name).asString }
+  }
+
   func calls() -> [Call] {
     lock.lock()
     defer { lock.unlock() }
@@ -242,6 +261,11 @@ final class SecretsWire {
 
   func token() -> [Call] {
     return calls().filter { $0.url.hasSuffix("/" + tokenpath) }
+  }
+
+  // What each token request held under a name.
+  func sent(_ name: String) -> [String?] {
+    return token().map { SecretsWire.field($0.body, name) }
   }
 
   // What went out, for a message that names the leak rather than counting it.
@@ -1095,6 +1119,72 @@ final class SecretsFeatureTest: XCTestCase {
       credentialIs(w.api()[0].auth, "ACCESS01", "PASS01")
       credentialIs(w.api()[1].auth, "ACCESS02", "PASS01")
     }
+  }
+
+  // A new refresh token an answer gives is the one sent next, until the store
+  // changes its own.
+  func testANewRefreshTokenAnAnswerGivesIsTheOneSentNextUntilTheStoreChangesItsOwn() {
+    var seen = (held: 0, uncached: 0, changed: 0, kept: 0)
+    for cache in [true, false] {
+      var stored = "REFRESH01"
+      let w = SecretsWire()
+      w.apistatus = [401, 200, 401, 200, 401, 200]
+      w.takes = stored
+      let client = secretsClient(w, [
+        ("feature", chainOpts(.nat(SecretsProbeProvider("store:test") { name in
+          secretsKey == name ? stored : nil
+        }), [("cache", .bool(cache)), exchangeOn()])),
+      ])
+
+      for path in ["/one", "/two"] {
+        let res = client.direct(vm(("path", .string(path))))
+        XCTAssertEqual(.bool(true), res.entries["ok"], "\(path), cache \(cache): " + messageOf(errOf(res)))
+      }
+      let sent = w.sent("refresh_token")
+      XCTAssertEqual(["REFRESH01", "ROTATED01", "ROTATED02"], sent, "cache \(cache)")
+      let next = zip(sent.dropFirst(), ["ROTATED01", "ROTATED02"]).filter { $0 == $1 }.count
+      if cache {
+        seen.held = next
+      } else {
+        seen.uncached = next
+      }
+
+      let said = client.getUtility().clean(client.getRootCtx(), .string("sent ROTATED01, then ROTATED02"))
+      XCTAssertFalse(stringify(said).contains("ROTATED0"),
+        "the clean registry lacks a new refresh token: " + stringify(said))
+
+      if !cache {
+        stored = "REFRESH02"
+        w.takes = stored
+        let res = client.direct(vm(("path", .string("/three"))))
+        XCTAssertEqual(.bool(true), res.entries["ok"], "a changed store: " + messageOf(errOf(res)))
+        XCTAssertEqual(stored, w.sent("refresh_token").last, "a changed store: sent \(w.sent("refresh_token"))")
+        seen.changed = stored == w.sent("refresh_token").last ? 1 : 0
+      }
+    }
+
+    // What each kind of request sends next, by what the answer holds.
+    let kinds: [(request: String, beside: VMap, next: String)] = [
+      ("refresh", vm(("refresh", .string("NEXT01"))), "NEXT01"),
+      ("refreshToken", vm(("refreshToken", .string("NEXT01")), ("refresh_token", .string("OTHER01"))), "NEXT01"),
+      ("refreshToken", vm(("refresh_token", .string("NEXT01"))), "NEXT01"),
+      ("refresh_token", vm(("refresh_token", .string(""))), "REFRESH01"),
+      ("api_key", vm(("api_key", .string("OTHER01")), ("refresh_token", .string("OTHER01"))), "REFRESH01"),
+    ]
+    for kind in kinds {
+      let w = SecretsWire()
+      w.apistatus = [401, 200]
+      w.beside = kind.beside
+      _ = secretsClient(w, [
+        ("feature", chainOpts(working("REFRESH01"), [exchangeOn([("request", .string(kind.request))])])),
+      ]).direct(vm(("path", .string("/thing"))))
+      let sent = w.sent(kind.request)
+      XCTAssertEqual(["REFRESH01", kind.next], sent, "\(kind.request) answered \(stringify(.map(kind.beside)))")
+      seen.kept += "REFRESH01" == kind.next && ["REFRESH01", kind.next] == sent ? 1 : 0
+    }
+
+    print("secrets: rotated refresh tokens: sent next \(seen.held) of 2, with cache off \(seen.uncached) of 2, "
+      + "a changed store's \(seen.changed) of 1, another kind's kept \(seen.kept) of 2")
   }
 
   // Whichever scheme the client chose, the re-placed token is what

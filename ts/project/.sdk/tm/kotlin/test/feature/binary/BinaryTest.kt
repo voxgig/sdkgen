@@ -25,6 +25,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.stream.Stream
@@ -52,6 +53,7 @@ import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
+import KOTLINPACKAGE.feature.TestFeature
 import KOTLINPACKAGE.utility.struct.Struct
 
 private const val ETAG = "\"v1\""
@@ -979,6 +981,29 @@ class BinaryTest {
     return seeding(slot, seed)
   }
 
+  // What a call answers on a thread of its own, within 20 seconds.
+  private fun <T> apart(call: () -> T): T {
+    val made = FutureTask { call() }
+    Thread(made).apply { isDaemon = true }.start()
+    return made.get(20, TimeUnit.SECONDS)
+  }
+
+  // A source whose bytes another thread makes, as a pipe's are: the lock a
+  // request holds admits its own thread again.
+  private fun asked(bytes: () -> ByteArray): InputStream = object : InputStream() {
+    private var from: InputStream? = null
+
+    override fun read(): Int {
+      val one = ByteArray(1)
+      return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
+    }
+
+    override fun read(buf: ByteArray, off: Int, len: Int): Int {
+      val src = from ?: ByteArrayInputStream(apart(bytes)).also { from = it }
+      return src.read(buf, off, len)
+    }
+  }
+
   private fun storeCases(): List<Case> {
     val found = slots()
     val out = mutableListOf<Case>()
@@ -1093,6 +1118,39 @@ class BinaryTest {
             ByteArrayInputStream(content, 3, content.size - 3))))
           assertArrayEquals(content, h.bytes())
         }
+
+        add(slot, "put() of a source that reads from the same client stores it whole") {
+          val sdk = offline(read)
+          val h = H(sdk, slot, both)
+          val copied = java.io.SequenceInputStream(asked { H(sdk, slot, both).bytes() },
+            ByteArrayInputStream(content))
+          apart { h.put(sdk.binary.stream(copied)) }
+          assertArrayEquals(seeded(read) + content, h.bytes())
+        }
+      }
+    }
+
+    for (slot in if (has("stream")) found["multipart"]!! else listOf()) {
+      val field = (sub(slot.point, "body")["fields"] as List<*>)
+        .map { it as Map<String, Any?> }.first { true == it["binary"] }["name"] as String
+      add(slot, "a file part whose source writes with the same client is stored whole") {
+        val sdk = ProjectNameSDK.testSDK(
+          linkedMapOf("entity" to linkedMapOf(slot.entity to linkedMapOf("p1" to params(slot.point)))),
+          RunnerSupport.atPath(linkedMapOf("feature" to linkedMapOf("binary" to linkedMapOf("active" to true)))))
+        val write = { source: InputStream ->
+          val data = params(slot.point)
+          if ("" != slot.slot) data["\$action"] = slot.slot
+          data[field] = sdk.binary.stream(source, linkedMapOf("name" to "part.bin"))
+          val ent = slot.accessor.invoke(sdk, *arrayOf<Any?>(null)) as SdkEntity
+          call(ent, slot.op, arrayOf(MutableMap::class.java, MutableMap::class.java), data, null) as SdkEntity
+        }
+        val copied = java.io.SequenceInputStream("whole ".byteInputStream(), asked {
+          write("other".byteInputStream())
+          "part".toByteArray()
+        })
+        val id = (apart { write(copied) }.data() as Map<*, *>)["id"].toString()
+        val test = sdk.features.first { "test" == it.name } as TestFeature
+        assertEquals(10L, num(sub(sub(sub(test.slots(), slot.entity), id), field)["size"]))
       }
     }
     return out

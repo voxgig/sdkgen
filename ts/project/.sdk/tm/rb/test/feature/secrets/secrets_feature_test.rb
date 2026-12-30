@@ -175,6 +175,20 @@ class SecretsFeatureTest < Minitest::Test
       end
     end
 
+    # This transport with a token endpoint `answer` has the last word on: given
+    # what a refresh sent, it gives the fields it adds, or nil to refuse it.
+    def answering(answer)
+      lambda do |fullurl, fetchdef|
+        res, err = record(fullurl, fetchdef)
+        if _istoken(fullurl)
+          added = answer.call(JSON.parse(fetchdef["body"]))
+          payload = added.nil? ? {} : res["json"].call.merge(added)
+          res = res.merge("status" => added.nil? ? 401 : 200, "json" => -> { payload })
+        end
+        [res, err]
+      end
+    end
+
     def calls
       @lock.synchronize { @calls.dup }
     end
@@ -1007,6 +1021,81 @@ class SecretsFeatureTest < Minitest::Test
     assert_equal 2, wire.api.length, "the renewal waited for a refusal"
     assert_credential(wire.api[1]["auth"], "ACCESS0#{wire.token.length}")
     puts "secrets: refresh grant renewed #{renewed} token(s) on expiry"
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
+  def test_a_new_refresh_token_an_answer_gives_is_the_one_sent_next_until_the_store_changes_its_own
+    exchanging = lambda do |wire, answer, extra|
+      secrets_client(wire, {
+        "system" => { "fetch" => wire.answering(answer) },
+        "feature" => secrets_opts({
+          "name" => "refresh_token",
+          "exchange" => { "active" => true },
+        }.merge(extra)),
+      })
+    end
+
+    # What each refresh sends a token endpoint that takes each refresh token
+    # once, and answers with the next.
+    rotated = lambda do |cache|
+      setenv("REFRESH_TOKEN", "REFRESH01")
+      takes = "REFRESH01"
+      sent = []
+      rotate = lambda do |body|
+        sent << body["refresh_token"]
+        next nil if takes != sent.last
+        takes = "ROTATED0#{sent.length}"
+        { "refresh_token" => takes }
+      end
+      wire = Wire.new
+      wire.apistatus = [401, 200, 401, 200, 401, 200]
+      client = exchanging.call(wire, rotate, { "cache" => cache })
+      direct = lambda do |path|
+        res = client.direct({ "path" => path })
+        assert_equal true, res["ok"], "#{path}, cache #{cache}: sent #{sent}"
+      end
+
+      direct.call("/one")
+      direct.call("/two")
+      assert_equal %w[REFRESH01 ROTATED01 ROTATED02], sent, "cache #{cache}"
+      said = client.get_utility.clean.call(client.get_root_ctx, "sent ROTATED01, then ROTATED02")
+      refute_includes said, "ROTATED0", "the clean registry lacks a new refresh token"
+
+      unless cache
+        takes = "REFRESH02"
+        setenv("REFRESH_TOKEN", takes)
+        direct.call("/three")
+      end
+      sent.drop(1)
+    end
+
+    held = rotated.call(true)
+    uncached = rotated.call(false)
+    assert_equal "REFRESH02", uncached[2]
+
+    # What each kind of request sends next, by what the answer holds.
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    kept = 0
+    [
+      ["refresh", { "refresh" => "NEXT01" }, "NEXT01"],
+      ["refreshToken", { "refreshToken" => "NEXT01", "refresh_token" => "OTHER01" }, "NEXT01"],
+      ["refreshToken", { "refresh_token" => "NEXT01" }, "NEXT01"],
+      ["refresh_token", { "refresh_token" => "" }, "REFRESH01"],
+      ["api_key", { "api_key" => "OTHER01", "refresh_token" => "OTHER01" }, "REFRESH01"],
+    ].each do |request, answer, following|
+      wire = Wire.new
+      wire.apistatus = [401, 200]
+      exchanging.call(wire, ->(_body) { answer }, { "exchange" => { "active" => true, "request" => request } })
+        .direct({ "path" => "/thing" })
+      assert_equal [{ request => "REFRESH01" }, { request => following }],
+        wire.token.map { |call| JSON.parse(call["body"]) }, "#{request} answered #{answer}"
+      kept += 1 if "REFRESH01" == following
+    end
+
+    puts "secrets: rotated refresh tokens: sent next #{held.length} of 2, " \
+         "with cache off #{uncached.first(2).length} of 2, " \
+         "a changed store's #{uncached.drop(2).length} of 1, another kind's kept #{kept} of 2"
   ensure
     clearenv("REFRESH_TOKEN")
   end

@@ -8102,6 +8102,65 @@ The private names in the code changed with it, such as `_refreshnow` in
 TypeScript. An SDK that keeps an edited copy of the feature takes them in the
 merge that `package update` makes.
 
+### Expect a new refresh token to take the old one's place
+
+With `exchange.active` and the default grant, the `secrets` feature sends a
+refresh token to a token endpoint. Some endpoints answer with a new refresh token
+beside the access token. The SDK dropped the new one and sent the first one
+again, so an endpoint that takes each refresh token once refused the second
+refresh. The SDK now sends the new one at its next refresh.
+
+The SDK holds the new token in memory, and writes it to no store. If your
+endpoint refuses a refresh token once its successor has been used, look at two
+cases:
+
+- **Several processes start from one stored refresh token.** The first of them to
+  use a new token ends the stored one for the others. Give each process a refresh
+  token of its own.
+- **A program restarts.** Its store still holds the first token. Store each new
+  one as the endpoint returns it: every answer of the endpoint passes through a
+  `system.fetch` of your own.
+
+In Clojure, Elixir, Perl and Ruby, the `timeout` feature also stopped a refresh
+with the call that was making it, so the new refresh token was lost and every
+later call failed. The refresh now goes on, as in the other languages, and the
+calls after it use what it brings. Two things follow:
+
+- **Ruby:** with `timeout` active, a refresh runs on a thread of its own. A
+  `system.fetch` that reads a value local to the calling thread does not find it
+  there.
+- **Perl:** the call fails once the refresh has ended, so it can last longer than
+  the limit you set. A refresh has 30 seconds of its own.
+
+An exchange that sends another kind of credential, such as an API key in the
+field `api_key`, sends the same value each time, as before. The
+[features reference](../reference/features.md#secrets) says which field of the
+answer the SDK reads.
+
+### Expect calls at once to share one refresh
+
+Calls that run at once on one client, and that need a new access token, now share
+one refresh: its token where it succeeds, and its error where it fails. What
+differed before depended on the language:
+
+| Target | Before |
+| --- | --- |
+| `py` | Each call refreshed a token of its own. |
+| `clojure` | The calls waited for one another, and each then refreshed a token of its own. For a client's first token, each did so only where the refresh before it had failed. |
+| `cpp`, `rb`, `scala` | The calls waited for one another. Where the refresh failed, each of them tried again. |
+| `cpp`, `scala` | A call that needed no new token waited as well. |
+| `csharp`, `elixir`, `go`, `java`, `js`, `kotlin`, `ocaml`, `swift`, `ts` | A call could refresh again right after another call had. |
+
+If a test of yours counts the requests to the token endpoint while calls run at
+once, expect fewer.
+
+### Find the limit of a refresh in the fetch definition
+
+The feature gives a refresh 30 seconds. In `c`, `cpp`, `ocaml`, and `zig`, it did
+not tell a `system.fetch` of yours. The fetch definition of a refresh now holds
+`timeout` there too, in milliseconds, and in OCaml in seconds. A `system.fetch`
+that does not read it works as before.
+
 ### Expect a number or a boolean to go out as its text
 
 A body can be a number or a boolean where its endpoint declares a type other than
@@ -8177,6 +8236,23 @@ A plain word in the link's query, such as `host` or `3600`, is no longer masked
 wherever it occurs. [Secret redaction](../explanation/secret-redaction.md#two-layers)
 says which values of the query are. If a hook of yours keeps such a link and
 writes it to a log in a later call, mask it there.
+
+### Expect a `ts` or `js` client to mask the fields of an answer in its text
+
+A result keeps the answer of the server twice: parsed, as `body`, and as the
+`text` it came in. A field whose name `clean.keys` covers, such as
+`access_token`, was masked in `body` and shown in `text`, in each of these:
+
+- `explain.result.text`
+- `err.result.text`
+- the lines that the `log` feature writes
+
+These clients now mask the field in the text as well. The name decides, as it
+does in `body`: `nextPageToken` and `total_tokens` hold `token`, so their values
+are masked too. The data of an entity, `result.text` as a hook reads it inside
+the pipeline, and what `direct()` returns are not masked. If a program of yours
+reads such a field out of `err.result.text` or `explain.result.text`, read it
+from one of those instead.
 
 ## The Python SDK sends with the standard library
 

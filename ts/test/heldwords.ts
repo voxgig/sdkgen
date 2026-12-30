@@ -26,7 +26,7 @@ const LEFT_OUT_ENDPOINT = new RegExp('^(binary|codec): \\w+\\.\\w+(:\\S+)? left 
 // The lines a suite prints that say how much it ran, and one per case.
 const TALLY_LINES = [
   /^(binary|codec|clean): ([a-z]+ ){0,2}ran \d+ case\(s\), \d+ failed$/,
-  /^clean: ((content|response|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
+  /^clean: ((content|response|answer|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
   /^clean: capability left \d+ value\(s\) with the client, hid plain words in \d+ call\(s\)$/,
   /^clean: \d+ other credential record\(s\) carried a canary(: \S.*)?$/,
   /^binary: origins refused \d+ redirect\(s\), followed \d+, leaked \d+ credential\(s\)$/,

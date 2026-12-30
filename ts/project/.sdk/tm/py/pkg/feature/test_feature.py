@@ -144,7 +144,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
         test_self = self
 
-        def answer(fctx, _fullurl, _fetchdef):
+        # Answers None where it needs the request's body and was not given it.
+        def answer(fctx, _fetchdef, data):
             # Shape the mock payload the way the real API would, so the op's
             # response transform recovers the entity from it. A point carrying
             # transform.res of `body.item` describes an API that answers
@@ -198,7 +199,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
             slotkind = _slot_kind(fctx.config, op.entity, getattr(fctx, "point", None), op.name)
             if slotkind in ("read", "write"):
-                return test_self._slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
+                return test_self._slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond, data)
 
             if op.name == "load":
                 found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
@@ -225,13 +226,15 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 if ent is None:
                     # update miss: 404, never another record
                     return respond(404, None, {"statusText": "Not found"})
+                if slotkind == "parts" and data is None:
+                    return None
                 if isinstance(ent, dict) and isinstance(fctx.reqdata, dict):
                     vs.merge([ent, _record(fctx)])
                 vs.delprop(ent, "$KEY")
                 out = vs.clone(ent)
                 if slotkind == "parts":
                     return test_self._parts_answer(fctx, op.entity, vs.getprop(ent, "id"),
-                                                   _fetchdef, respond(200, out))
+                                                   _fetchdef, respond(200, out), data)
                 return respond(200, out)
 
             elif op.name == "remove":
@@ -246,6 +249,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, None)
 
             elif op.name == "create":
+                if slotkind == "parts" and data is None:
+                    return None
                 test_self.build_args(fctx, op, fctx.reqdata)
                 eid = plain(param_value(fctx, fctx.point, "id"), wire_text)
                 if eid is None:
@@ -267,15 +272,23 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     out = vs.clone(ent)
                     if slotkind == "parts":
                         return test_self._parts_answer(fctx, op.entity, eid, _fetchdef,
-                                                       respond(200, out))
+                                                       respond(200, out), data)
                     return respond(200, out)
                 return respond(200, ent)
 
             return respond(404, None, {"statusText": "Unknown operation"})
 
-        def test_fetcher(fctx, fullurl, fetchdef):
+        def test_fetcher(fctx, _fullurl, fetchdef):
             with test_self._mock_lock:
-                return answer(fctx, fullurl, fetchdef)
+                out = answer(fctx, fetchdef, None)
+            if out is not None:
+                return out
+            # A body is read only for a record that is there, and outside the
+            # lock, as its source can make a request of its own; the answer
+            # then looks the record up again.
+            data = _body_bytes(fetchdef.get("body"))
+            with test_self._mock_lock:
+                return answer(fctx, fetchdef, data)
 
         # Optional network behaviour simulation over the mock transport.
         # Enable per test via SDK.test({"net": {"latency": ..., ...}}). When
@@ -339,7 +352,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             vs.delprop(ent, "$KEY")
         return ent
 
-    def _slot_answer(self, ctx, op, entmap, fetchdef, way, respond):
+    def _slot_answer(self, ctx, op, entmap, fetchdef, way, respond, data):
         ent = self._slot_record(ctx, op, entmap)
         if ent is None:
             return respond(404, None, {"statusText": "Not found"})
@@ -352,7 +365,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 _tagged(stored)
 
         if way == "write":
-            data = _body_bytes(fetchdef.get("body"))
+            if data is None:
+                return None
             if 0 != _precondition(stored, headers, False):
                 return respond(412, None, {"statusText": "Precondition Failed"})
             if not _digest_holds(_header(headers, "repr-digest"), data):
@@ -395,9 +409,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         return _bytes_answer(200, "OK", tags, stored["data"]), None
 
     # A multipart write fills a slot per binary field, named for the field.
-    def _parts_answer(self, ctx, entity, eid, fetchdef, answer):
+    def _parts_answer(self, ctx, entity, eid, fetchdef, answer, data):
         binary = _binary_fields(ctx.point)
-        data = _body_bytes(fetchdef.get("body"))
         m = _BOUNDARY.search(_header(fetchdef.get("headers"), "content-type"))
         if m is None:
             return {"status": 400, "statusText": "Bad Request", "headers": {}}, None

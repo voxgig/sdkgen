@@ -16,6 +16,12 @@ const CIRCULAR = '[circular]'
 // The key of what stands in for a body of bytes; its value is the kind.
 const BINARY = 'binary$'
 
+// An escape that can hide what a JSON string says from a search of the text.
+const ESCAPED = /\\["/u\\]/
+
+// An escape that the end of a text cuts short.
+const CUT = /\\(u[0-9a-f]{0,3})?$/i
+
 
 type CleanConfig = {
   active: boolean
@@ -24,6 +30,14 @@ type CleanConfig = {
   mask: string
   hint: number
   min: number
+}
+
+
+// What stands in a text from one place to another, and what to write there.
+type Span = {
+  from: number
+  to: number
+  clear: string
 }
 
 
@@ -155,13 +169,145 @@ function maskValue(cfg: CleanConfig, value: string): string {
 
 
 function cleanString(cfg: CleanConfig, text: string): string {
-  let out = text
+  let out = cleanFields(cfg, text)
   for (const value of cfg.values) {
     if (out.includes(value)) {
       out = out.split(value).join(maskValue(cfg, value))
     }
   }
   return out
+}
+
+
+// JSON inside a text: a value under a sensitive name is masked where it
+// stands, as the same field of a structure is, and the rest of the text stays
+// as it was written. The names are read before a mask can hide one, and a
+// registered value that holds a field, as a key file does, is masked whole.
+function cleanFields(cfg: CleanConfig, text: string): string {
+  const spans = fieldSpans(cfg, text)
+  if (0 === spans.length) {
+    return text
+  }
+
+  for (const value of cfg.values) {
+    for (let from = text.indexOf(value); -1 < from; from = text.indexOf(value, from + value.length)) {
+      spans.push({ from, to: from + value.length, clear: maskValue(cfg, value) })
+    }
+  }
+
+  let out = ''
+  let last: Span = { from: 0, to: 0, clear: '' }
+  for (const span of spans.sort((a, b) => a.from - b.from || b.to - a.to)) {
+    if (last.to <= span.from) {
+      out += last.clear + text.slice(last.to, span.from)
+      last = span
+    }
+    else if (last.to < span.to) {
+      last = { from: last.from, to: span.to, clear: cfg.mask }
+    }
+  }
+  return out + last.clear + text.slice(last.to)
+}
+
+
+// The values of sensitive names, and the strings that hold one in turn. A text
+// need not begin where a string does, so each quote may open one: every second
+// quote belongs to the same reading, which masks a value within another once.
+function fieldSpans(cfg: CleanConfig, text: string): Span[] {
+  const spans: Span[] = []
+  const named = new Map<string, boolean>()
+  const masked = [0, 0]
+  let reading = 0
+  for (let at = text.indexOf('"'), next; -1 < at; at = text.indexOf('"', Math.max(at + 1, next - 1))) {
+    next = stringEnd(text, at)
+    const token = text.slice(at, next)
+    const from = fieldValue(text, next)
+    if (masked[reading] <= from) {
+      let secret = named.get(token)
+      if (undefined === secret) {
+        secret = sensitiveKey(cfg, unquote(token))
+        named.set(token, secret)
+      }
+      if (secret) {
+        const to = masked[reading] = valueEnd(text, from)
+        const value = text.slice(from, to)
+        if ('' !== value && 'null' !== value) {
+          const held = unquote(value)
+          spans.push({ from, to, clear: JSON.stringify(undefined === held ? cfg.mask : maskValue(cfg, held)) })
+        }
+      }
+    }
+    const held = ESCAPED.test(token) ? unquoteCut(token) : undefined
+    const clear = undefined === held ? held : cleanString(cfg, held)
+    if (held !== clear) {
+      spans.push({ from: at, to: next, clear: JSON.stringify(clear) })
+    }
+    reading = 1 - reading
+  }
+  return spans
+}
+
+
+// Where the value of a JSON field begins, for a name that ends at `end`; -1
+// where no value follows it.
+function fieldValue(text: string, end: number): number {
+  const colon = pastSpace(text, end)
+  return ':' === text[colon] ? pastSpace(text, colon + 1) : -1
+}
+
+
+function pastSpace(text: string, at: number): number {
+  while (at < text.length && text.charCodeAt(at) <= 32) at++
+  return at
+}
+
+
+// Past the JSON string that begins at `at`.
+function stringEnd(text: string, at: number): number {
+  for (let i = at + 1; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (92 === c) i++
+    else if (34 === c) return i + 1
+  }
+  return text.length
+}
+
+
+// Past the JSON value that begins at `at`, a list or a map whole.
+function valueEnd(text: string, at: number): number {
+  let depth = 0
+  for (let i = at; i < text.length; i++) {
+    const c = text[i]
+    if ('"' === c) {
+      i = stringEnd(text, i) - 1
+      if (0 === depth) return i + 1
+    }
+    else if ('{' === c || '[' === c) depth++
+    else if ('}' === c || ']' === c) {
+      if (0 === depth) return i
+      if (0 === --depth) return i + 1
+    }
+    else if (0 === depth && (',' === c || c <= ' ')) return i
+  }
+  return text.length
+}
+
+
+// What a JSON string says; undefined where the text is no whole one.
+function unquote(token: string): string | undefined {
+  if (token.length < 2 || !token.startsWith('"') || !token.endsWith('"')) {
+    return undefined
+  }
+  if (!token.includes('\\')) {
+    return token.slice(1, -1)
+  }
+  try { return JSON.parse(token) } catch (_e) { return undefined }
+}
+
+
+// As unquote, for a string that may run past the end of its text.
+function unquoteCut(token: string): string | undefined {
+  return unquote(token) ?? unquote(token + '"') ?? unquote(token.replace(CUT, '') + '"')
 }
 
 

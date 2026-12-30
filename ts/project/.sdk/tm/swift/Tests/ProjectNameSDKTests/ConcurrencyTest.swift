@@ -616,4 +616,224 @@ final class ConcurrencyTest: XCTestCase {
     XCTAssertEqual(charged.own, rounds, "attempt(s) charged to their operation")
     XCTAssertEqual(charged.direct, 0, "attempt(s) filed under _.direct")
   }
+
+  // A token endpoint and an API behind one fetch. A refresh takes pause and
+  // answers the next token, or a 503 after 0.3 s while failing. The API refuses
+  // stale, the nth such request after n times gap.
+  private final class TokenApi {
+    static let url = "http://concurrency.test/auth/token"
+    static let stale = "CONCURRENCY-STALE"
+    // Under HTTP Basic: in whole groups with its colon, whatever secret comes after.
+    private static let encoded = Data((stale + ":").utf8).base64EncodedString()
+
+    var failing = false
+    var pause = 0.01
+    var gap = 0.0
+    var expires = 0
+    // Refusals are answered once this many requests have met one.
+    var together = 0
+
+    private let gate = NSCondition()
+    private var counts = (refreshes: 0, refused: 0)
+
+    var refreshes: Int {
+      gate.lock()
+      defer { gate.unlock() }
+      return counts.refreshes
+    }
+
+    var refused: Int {
+      gate.lock()
+      defer { gate.unlock() }
+      return counts.refused
+    }
+
+    func fetch(_ url: String, _ fetchdef: VMap) -> Value {
+      if TokenApi.url == url {
+        return refresh()
+      }
+      let sent = (gp(fetchdef, "headers").asMap?.entries.values.compactMap { $0.asString } ?? []) + [url]
+      if sent.contains(where: { $0.contains(TokenApi.stale) || $0.contains(TokenApi.encoded) }) {
+        return refuse()
+      }
+      return TokenApi.reply(200, vm(("ok", .bool(true))))
+    }
+
+    private func refresh() -> Value {
+      gate.lock()
+      counts.refreshes += 1
+      let body = vm(("access_token", .string("CONCURRENCY-ACCESS-\(counts.refreshes)")))
+      gate.unlock()
+      if failing {
+        Thread.sleep(forTimeInterval: 0.3)
+        return TokenApi.reply(503, VMap())
+      }
+      Thread.sleep(forTimeInterval: pause)
+      if 0 < expires {
+        body.entries["expires_in"] = .int(Int64(expires))
+      }
+      return TokenApi.reply(200, body)
+    }
+
+    private func refuse() -> Value {
+      let deadline = Date().addingTimeInterval(5)
+      gate.lock()
+      let before = counts.refused
+      counts.refused += 1
+      gate.broadcast()
+      while counts.refused < together, gate.wait(until: deadline) {}
+      gate.unlock()
+      Thread.sleep(forTimeInterval: Double(before) * gap)
+      return TokenApi.reply(401, VMap())
+    }
+
+    private static func reply(_ status: Int, _ body: VMap) -> Value {
+      return .map(vm(
+        ("status", .int(Int64(status))),
+        ("statusText", .string("X")),
+        ("headers", .map(VMap())),
+        ("json", .nat({ () -> Value in .map(body) } as NativeCall0))))
+    }
+  }
+
+  // Skips a test of the refresh, having said why after label, where this SDK
+  // cannot run it.
+  private static func needsRefresh(_ label: String) throws {
+    let config = SdkConfig.sharedConfig()
+    let lacking: String? =
+      nil == gp(config, "feature").asMap?.entries["secrets"] ? "this SDK lacks the secrets feature"
+      : nil == SdkRunner.atHome(gp(config, "options").asMap).entries["auth"] ? "this SDK's config declares no auth"
+      : nil == SdkRunner.keyed(nil) ? SdkRunner.UNKEYED : nil
+    if let lacking = lacking {
+      print("\(label): skipped, \(lacking)")
+      throw XCTSkip(lacking)
+    }
+  }
+
+  // A live client whose secrets feature refreshes its token from api, holding
+  // token to start with where one is given.
+  private static func refreshClient(_ api: TokenApi, _ token: String? = nil) throws -> ProjectNameSDK {
+    let features = bare()
+    features.entries["secrets"] = .map(vm(
+      ("active", .bool(true)),
+      ("cache", .bool(true)),
+      ("exchange", .map(vm(
+        ("active", .bool(true)),
+        ("grant", .string("refresh_token")),
+        ("url", .string(TokenApi.url)),
+        ("request", .string("refresh_token")),
+        ("response", .string("access_token")),
+        ("statuses", .list([.int(401)])),
+        ("retries", .int(1)))))))
+    let fetch: SystemFetch = { url, fetchdef in api.fetch(url, fetchdef) }
+    let options = SdkRunner.credential(
+      token.map { .string($0) } ?? .noval, .noval, SdkRunner.schemeOf(SdkRunner.keyed(nil)))
+    options.entries["base"] = .string("http://concurrency.test/api")
+    options.entries["allow"] = .map(vm(("op", .list([.string("direct")]))))
+    options.entries["refresh"] = .string("CONCURRENCY-REFRESH")
+    options.entries["feature"] = .map(features)
+    options.entries["system"] = .map(vm(("fetch", .nat(fetch))))
+    return try ProjectNameSDK(SdkRunner.atPath(SdkRunner.keyed(options)))
+  }
+
+  // What width requests answered, on threads released together, the nth begun
+  // after n times gap.
+  private static func requestsAtOnce(_ client: ProjectNameSDK, _ gap: Double = 0) -> [VMap] {
+    let lock = NSLock()
+    var results: [VMap] = []
+    atOnce(Outcome(registering: 0)) { n in
+      Thread.sleep(forTimeInterval: Double(n) * gap)
+      let res = client.direct(vm(("path", .string("p\(n)"))))
+      lock.lock()
+      defer { lock.unlock() }
+      results.append(res)
+    }
+    return results
+  }
+
+  private static func succeeded(_ results: [VMap]) -> Int {
+    return results.filter { .bool(true) == gp($0, "ok") }.count
+  }
+
+  // First requests at once on a new client while its token endpoint fails: they
+  // share one refresh and its error, and the request after them refreshes again.
+  func testConcurrentFirstRequestsShareOneFailedRefresh() throws {
+    try ConcurrencyTest.needsRefresh("refresh")
+
+    let api = TokenApi()
+    api.failing = true
+    let client = try ConcurrencyTest.refreshClient(api)
+    let results = ConcurrencyTest.requestsAtOnce(client)
+    let first = api.refreshes
+    let shared = results.filter {
+      String(describing: $0.entries["err"]?.asNative).contains("token exchange failed: 503")
+    }.count
+    api.failing = false
+    let next = client.direct(vm(("path", .string("next"))))
+
+    let width = ConcurrencyTest.width
+    print("refresh: \(shared) of \(width) first requests shared \(first) failed refresh(s)")
+    XCTAssertEqual(first, 1, "refresh(es) by the first requests")
+    XCTAssertEqual(shared, width, "first requests that failed with the refresh's error")
+    XCTAssertEqual(ConcurrencyTest.succeeded([next]), 1, "of the next request: \(stringify(.map(next)))")
+    XCTAssertEqual(api.refreshes, 2, "refresh(es) in all")
+  }
+
+  // Requests at once whose token the API refuses, each refusal answered later
+  // than the one before: they share one refresh.
+  func testConcurrentRefusedRequestsShareOneRefresh() throws {
+    try ConcurrencyTest.needsRefresh("refusal")
+
+    let api = TokenApi()
+    api.gap = 0.005
+    api.together = ConcurrencyTest.width
+    let results = ConcurrencyTest.requestsAtOnce(try ConcurrencyTest.refreshClient(api, TokenApi.stale))
+    let served = ConcurrencyTest.succeeded(results)
+
+    print("refusal: \(served) of \(api.refused) refused requests shared \(api.refreshes) refresh(s)")
+    XCTAssertEqual(api.refused, ConcurrencyTest.width, "requests refused")
+    XCTAssertEqual(served, ConcurrencyTest.width, "requests that succeeded")
+    XCTAssertEqual(api.refreshes, 1, "refresh(es)")
+  }
+
+  // Requests begun one after another while a token is refreshed, each carrying
+  // the token held as it began: refused for that one, it takes the token
+  // refreshed since.
+  func testConcurrentRefusalsAreJudgedByTheTokenCarried() throws {
+    try ConcurrencyTest.needsRefresh("placement")
+
+    let api = TokenApi()
+    api.pause = 0.02
+    api.gap = 0.005
+    let results = ConcurrencyTest.requestsAtOnce(
+      try ConcurrencyTest.refreshClient(api, TokenApi.stale), 0.005)
+    let served = ConcurrencyTest.succeeded(results)
+
+    print("placement: \(served) of \(ConcurrencyTest.width) requests made while a token was refreshed "
+      + "shared \(api.refreshes) refresh(s)")
+    XCTAssertEqual(served, ConcurrencyTest.width, "requests that succeeded")
+    XCTAssertEqual(api.refreshes, 1, "refresh(es)")
+  }
+
+  // Requests begun one after another once the token is past its life: they share
+  // one renewal.
+  func testConcurrentRequestsPastATokensLifeShareOneRenewal() throws {
+    try ConcurrencyTest.needsRefresh("renewal")
+
+    let api = TokenApi()
+    api.pause = 0.02
+    api.expires = 1
+    let client = try ConcurrencyTest.refreshClient(api)
+    let first = client.direct(vm(("path", .string("first"))))
+    api.expires = 0
+    Thread.sleep(forTimeInterval: 1.1)
+    let served = ConcurrencyTest.succeeded(ConcurrencyTest.requestsAtOnce(client, 0.005))
+    let renewed = api.refreshes - 1
+
+    print("renewal: \(served) of \(ConcurrencyTest.width) requests past their token's life "
+      + "shared \(renewed) refresh(s)")
+    XCTAssertEqual(ConcurrencyTest.succeeded([first]), 1, "of the first request: \(stringify(.map(first)))")
+    XCTAssertEqual(served, ConcurrencyTest.width, "requests that succeeded")
+    XCTAssertEqual(renewed, 1, "renewal(s)")
+  }
 }
