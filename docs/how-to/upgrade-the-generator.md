@@ -7801,7 +7801,7 @@ send the request with `direct()`.
 
 A `create`, `update`, or `patch` with a form-encoded or multipart body sent a
 path parameter twice where the record has a field of its name: in the URL, and
-as a field of the form. For Petstore's `POST /pet/{petId}`,
+as a field of the form. For an endpoint `POST /pet/{petId}` that takes a form,
 `create({ id: 5, name: 'n' })` sent `name=n&id=5` to `/pet/5`. An API that
 refuses a field it does not declare refused the call. The parameter now goes
 out in the URL alone, as it does for a JSON body, unless the form declares a
@@ -7898,10 +7898,14 @@ of a call names the record, and `graphql()` sends a request that sets the field.
 An id of a type of your own, such as a class with a `toString()`, now goes out
 as its text there too, as it does in a URL.
 
-If your project reads a GraphQL schema, move to apidef 11.4.1 and regenerate it.
-An earlier apidef writes documents that a server refuses where a type has no
-`id`, where a field returns a union, and where a mutation takes a list of input
-objects, such as `cartLinesAdd(lines:)` of the Shopify Storefront API.
+If your project reads a GraphQL schema, move to apidef 11.5.0 and regenerate it.
+An apidef before 11.4.1 writes documents that a server refuses where a type has
+no `id`, where a field returns a union, and where a mutation takes a list of
+input objects, such as `cartLinesAdd(lines:)` of the Shopify Storefront API. One
+before 11.5.0 gives two fields of an operation the same call, so that the second
+can't be reached: in the Linear API `client.Issue().list({ query: 'x' })` asked
+for a page of all `issues`, and not for `issueSearch`. The second now has an
+action of its own, here `search`, which the `REFERENCE.md` lists.
 
 ### Expect text outside ASCII in a Perl or Ruby URL as UTF-8
 
