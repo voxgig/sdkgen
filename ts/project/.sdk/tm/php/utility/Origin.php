@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: origin
 
 require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/Plain.php';
 require_once __DIR__ . '/Fetcher.php';
 
 final class ProjectNameBareRecord
@@ -203,8 +204,9 @@ class ProjectNameOrigin
         return strtoupper(is_string($method) && '' !== $method ? $method : 'GET');
     }
 
-    // The transport sends each string value under its name as given, so a
-    // name spelled twice is read joined, in the order the headers give them.
+    // The transport sends the text of each value that is not null under its
+    // name as given, so a name spelled twice is read joined, in the order the
+    // headers give them.
     private static function headerRecord(mixed $headers): ?array
     {
         if (null === $headers) {
@@ -216,12 +218,13 @@ class ProjectNameOrigin
         $out = [];
         try {
             foreach ($headers as $name => $value) {
-                if (!is_string($value)) {
+                if (null === $value) {
                     continue;
                 }
                 if (!is_string($name) && !is_int($name)) {
                     return null;
                 }
+                $value = ProjectNamePlain::headerText($name, $value);
                 $name = strtolower((string)$name);
                 $out[$name] = array_key_exists($name, $out) ? $out[$name] . ', ' . $value : $value;
             }

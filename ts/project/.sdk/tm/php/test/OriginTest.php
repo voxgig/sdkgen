@@ -765,6 +765,8 @@ class OriginTest extends TestCase
         $cases = [
             'adds' => [$headed(fn (array $h) => $h + ['x-added' => 'added-value']), 'x-added'],
             'adds, spelled otherwise' => [$headed(fn (array $h) => $h + ['X-Added' => 'added-value']), 'x-added'],
+            'adds, as a number' => [$headed(fn (array $h) => $h + ['x-added' => 99999]), 'x-added'],
+            'adds, as a list' => [$headed(fn (array $h) => $h + ['x-added' => ['added-value', 'b']]), 'x-added'],
             'changes' => [$headed(fn (array $h) => array_merge($h, ['range' => 'bytes=0-99999'])), 'range'],
             'removes' => [$headed(fn (array $h) => array_diff_key($h, ['content-type' => true])), 'content-type'],
         ];
