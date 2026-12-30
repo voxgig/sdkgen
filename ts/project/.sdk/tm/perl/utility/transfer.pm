@@ -31,11 +31,15 @@ Hash::Util::FieldHash::fieldhash(my %TIMED);
 
 # Windows perl has no Time::HiRes::alarm. Probing it cancels a pending
 # alarm, so the remainder is armed again.
-my $ALARM = eval { my $left = Time::HiRes::alarm(0); Time::HiRes::alarm($left) if $left; 1 } ? 1 : 0;
+our $ALARM = eval { my $left = Time::HiRes::alarm(0); Time::HiRes::alarm($left) if $left; 1 } ? 1 : 0;
 
-# Set while an alarm of the SDK's own runs, which the secrets feature may hold
-# back. An application's own is never its to touch.
-our $ARMED = 0;
+# The process has one alarm, which stands for the next of these to fall due:
+# the limits that run, the outermost first, of which the first $HELD wait, and
+# an alarm that the application had set.
+our @LIMITS;
+our $HELD = 0;
+our $THEIRS;
+my $NEXT;
 
 # What HTTP::Tiny and the download's reader say when a socket wait ends.
 my $SOCKET_TIMEOUT = qr/Timed out while waiting for socket|Could not connect to .*timed out/i;
@@ -463,6 +467,92 @@ sub _once {
   return sub { $cancel->(@_) unless $done++ };
 }
 
+sub _next_alarm {
+  return unless @LIMITS || $THEIRS;
+  ($NEXT) = sort { $a->{due} <=> $b->{due} }
+    grep { $_ && defined $_->{due} } $THEIRS, @LIMITS[$HELD .. $#LIMITS];
+  return Time::HiRes::alarm(0) unless $NEXT;
+  my $left = $NEXT->{due} - Time::HiRes::time();
+  return 0.0001 < $left ? Time::HiRes::alarm($left) : kill('ALRM', $$);
+}
+
+# A signal can come late, for a limit that has ended or was moved on.
+sub _ring_alarm {
+  my $alarm = $NEXT;
+  return unless $alarm && defined $alarm->{due};
+  return _next_alarm() if 0.001 < $alarm->{due} - Time::HiRes::time();
+  $alarm->{due} = undef;
+  $alarm->{rang} = 1;
+  my $ok = eval { $alarm->{ring}->(); 1 };
+  my $e = $@;
+  # What their handler throws gets out of the work before a limit that has
+  # passed as well ends it.
+  my $soon = !$ok && $THEIRS && $alarm == $THEIRS ? Time::HiRes::time() + 1 : 0;
+  $_->{due} = $soon for grep { defined $_->{due} && $_->{due} < $soon } @LIMITS;
+  _next_alarm();
+  return if $ok;
+  $_->{threw} = $_ == $alarm for grep { $_ } $THEIRS, @LIMITS;
+  die $e;
+}
+
+# The application's handler runs as with no call going on: it may set the next
+# alarm, or another handler. The default action, which ends the program, waits
+# until the handler that calls this has returned.
+sub _ring_theirs {
+  my $theirs = $THEIRS;
+  my $handler = $theirs->{handler};
+  return if 'IGNORE' eq $handler;
+  if ('DEFAULT' eq $handler) {
+    $SIG{ALRM} = 'DEFAULT';
+    return kill('ALRM', $$);
+  }
+  local @LIMITS;
+  local $HELD = 0;
+  local $THEIRS;
+  local $SIG{ALRM} = $handler;
+  no strict 'refs';
+  my $ok = eval { &$handler('ALRM'); 1 };
+  my $e = $@;
+  my $left = Time::HiRes::alarm(0);
+  $theirs->{due} = Time::HiRes::time() + $left if 0 < $left;
+  $theirs->{handler} = $SIG{ALRM} || 'DEFAULT';
+  die $e unless $ok;
+  return;
+}
+
+# (HashRef $own, Int $ms) -> Any
+sub _limit {
+  my ($own, $ms) = @_;
+  $own->{due} = 0 < $ms ? Time::HiRes::time() + $ms / 1000 : undef;
+  return _next_alarm();
+}
+
+# Runs the work under a limit, whose `ring` dies. False where the limit passed.
+# An alarm that the application had set goes on, in the work and after it. With
+# $hold the limits around this one wait until the work has ended.
+# (Int $ms, HashRef $own, CodeRef $work, Bool $hold) -> Bool
+sub alarmed {
+  my ($ms, $own, $work, $hold) = @_;
+  my $left = @LIMITS ? 0 : Time::HiRes::alarm(0);
+  local $THEIRS = $THEIRS;
+  $THEIRS = { due => Time::HiRes::time() + $left, handler => $SIG{ALRM} || 'DEFAULT', ring => \&_ring_theirs }
+    if 0 < $left;
+  my ($ok, $e);
+  {
+    local @LIMITS = (@LIMITS, $own);
+    local $HELD = $hold ? $#LIMITS : $HELD;
+    local $SIG{ALRM} = \&_ring_alarm;
+    # One statement, so that no signal falls between the work and its end.
+    ($ok, $e, $own->{due}) = (scalar(eval { _limit($own, $ms); $work->(); 1 }), $@, undef);
+    Time::HiRes::alarm(0);
+  }
+  $SIG{ALRM} = $THEIRS->{handler} if $THEIRS && !@LIMITS;
+  _next_alarm();
+  $NEXT = undef unless @LIMITS;
+  die $e unless $ok || $own->{threw};
+  return !$own->{rang};
+}
+
 # Runs one exchange of a file transfer under its connect and idle limits:
 # connect until the first byte moves either way (a request body chunk pulled
 # or the response headers read), then idle between bytes, the response body
@@ -478,23 +568,18 @@ sub timed_transfer {
 
   my $phase = 'connect';
   my $expired;
-  my $ms = sub { 'connect' eq $_[0] ? $connect : $idle };
-  my $arm = sub {
-    my ($kind) = @_;
-    $phase = $kind;
-    Time::HiRes::alarm(0 < $ms->($kind) ? $ms->($kind) / 1000 : 0);
-  };
-  my $ring = sub {
-    $expired //= timeout_error($ctx, $phase, $ms->($phase));
+  my $own = { ring => sub {
+    $expired //= timeout_error($ctx, $phase, 'connect' eq $phase ? $connect : $idle);
     die $expired;
-  };
+  } };
 
   my $tick = sub {
     my ($source) = @_;
     return sub {
       die $expired if $expired;
       my $chunk = $source->();
-      $arm->('idle');
+      $phase = 'idle';
+      _limit($own, $idle);
       return $chunk;
     };
   };
@@ -505,18 +590,12 @@ sub timed_transfer {
   $TIMED{ \%def } = 1;
 
   my ($res, $err);
-  {
-    local $SIG{ALRM} = $ring;
-    local $ARMED = 1;
-    $arm->('connect');
-    my $ok = eval { ($res, $err) = $send->(\%def); 1 };
-    my $e = $@;
-    Time::HiRes::alarm(0);
-    if ($expired) {
-      cancel_body($res);
-      return (undef, $expired);
-    }
+  my $ok = eval { alarmed($connect, $own, sub { ($res, $err) = $send->(\%def) }); 1 };
+  my $e = $@;
+  if (!$ok || $expired) {
+    cancel_body($res);
     die $e unless $ok;
+    return (undef, $expired);
   }
   return ($res, $err) if defined $err || ref $res ne 'HASH' || ref $res->{stream} ne 'CODE'
     || 0 >= $idle;
@@ -527,20 +606,14 @@ sub timed_transfer {
   my $cancel = _once($res->{cancel});
   $res->{cancel} = $cancel if ref $cancel eq 'CODE';
   my $stalled = timeout_error($ctx, 'idle', $idle);
-  my $ring_idle = sub { $expired //= $stalled; die $expired };
+  my $wait = { ring => sub { $expired //= $stalled; die $expired } };
   $res->{stream} = sub {
     die $expired if $expired;
-    local $SIG{ALRM} = $ring_idle;
-    $arm->('idle');
     my $chunk;
-    my $ok = eval { $chunk = $stream->(); 1 };
-    my $e = $@;
-    Time::HiRes::alarm(0);
-    if ($expired) {
-      eval { $cancel->() } if ref $cancel eq 'CODE';
-      die $expired;
-    }
-    die $e unless $ok;
+    my $ok = eval { alarmed($idle, $wait, sub { $chunk = $stream->() }); 1 };
+    my $e = $ok ? $expired : $@;
+    eval { $cancel->() } if $expired && ref $cancel eq 'CODE';
+    die $e if !$ok || $expired;
     return $chunk;
   };
   return ($res, $err);

@@ -825,38 +825,18 @@ sub _refresh_now {
     $self->_register($token);
     $self->{cred} = $token if !defined $err;
   };
-  if (!_renews($self->{exchange}) || !$ProjectNameUtilities::ARMED) {
+  if (!_renews($self->{exchange}) || !@ProjectNameUtilities::LIMITS) {
     $refresh->();
-  } elsif (!_unalarmed($refresh)) {
-    ($token, $err) = (undef, "secrets: token exchange failed: no answer in $REFRESH_LIMIT seconds");
+    return ($token, $err);
   }
+
+  # An endpoint that has taken a refresh token gives the next one only in the
+  # answer that the timeout feature's limit would leave unread, so that limit
+  # waits. Perl has one thread, so the call goes on until the refresh ends.
+  my $own = { ring => sub { die "no answer\n" } };
+  ($token, $err) = (undef, "secrets: token exchange failed: no answer in $REFRESH_LIMIT seconds")
+    unless ProjectNameUtilities::alarmed($REFRESH_LIMIT * 1000, $own, $refresh, 1);
   return ($token, $err);
-}
-
-
-# Runs the refresh with the alarm the timeout feature set held back: an
-# endpoint that has taken a refresh token gives the next one only in the answer
-# that alarm would leave unread. Perl has one thread, so the call goes on until
-# the refresh ends, and an alarm due by then rings at once. False where the
-# refresh reached its own limit.
-sub _unalarmed {
-  my ($refresh) = @_;
-  my $began = Time::HiRes::time();
-  my $left = Time::HiRes::alarm(0);
-  my ($ok, $e, $rang);
-  {
-    local $SIG{ALRM} = sub { $rang = 1; die "no answer\n" };
-    Time::HiRes::alarm($REFRESH_LIMIT);
-    $ok = eval { $refresh->(); 1 };
-    $e = $@;
-    Time::HiRes::alarm(0);
-  }
-  if (0 < $left) {
-    $left -= Time::HiRes::time() - $began;
-    0.001 < $left ? Time::HiRes::alarm($left) : kill('ALRM', $$);
-  }
-  die $e unless $ok || $rang;
-  return !$rang;
 }
 
 

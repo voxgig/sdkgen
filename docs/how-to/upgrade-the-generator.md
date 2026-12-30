@@ -8161,6 +8161,15 @@ not tell a `system.fetch` of yours. The fetch definition of a refresh now holds
 `timeout` there too, in milliseconds, and in OCaml in seconds. A `system.fetch`
 that does not read it works as before.
 
+### Expect your own alarm to ring during a Perl call
+
+A Perl process has one alarm. A call with the `timeout` feature active, and any
+file transfer, used to cancel the alarm that your program had set, so it never
+rang. It now rings at its time, during the call or after it, and the call keeps
+its own limit. If your program guards a call with `alarm`, it now gets the stop
+it asked for. An alarm that has no handler ends the program, as it does anywhere
+else in Perl.
+
 ### Expect a number or a boolean to go out as its text
 
 A body can be a number or a boolean where its endpoint declares a type other than

@@ -782,6 +782,11 @@ definition carries `timeout`, the milliseconds the whole request has, and
 `deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
 own transport holds every wait to it but the lookup of the host name.
 
+A Perl process has one alarm, and the feature leaves an application its own. An
+alarm that the application has set rings at its time, during a call or after it,
+and what its handler throws ends the request as it would without the feature. A
+file transfer, which has the limits below, leaves it alone in the same way.
+
 **A file transfer has no deadline.** In `ts` and `js` a request that moves
 a binary slot's bytes is bounded instead by two limits, whether `timeout`
 is active or not: `connect`, from the start of the request to the first
