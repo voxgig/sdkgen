@@ -409,6 +409,16 @@ subtest 'a GraphQL argument is its text' => sub {
   is_deeply($utility->{graphql_body}->($ctx), { 'query' => 'doc', 'variables' => { 'noteId' => 'a 1', 'input' => { 'n' => 1 } } });
 };
 
+subtest 'a GraphQL variable is the call\'s, else the entity\'s own, and else it is left out' => sub {
+  my $ctx = make_ctx(opname => 'update');
+  $ctx->{op} = ProjectNameOperation->new({ 'name' => 'update', 'entity' => 'x', 'input' => 'data' });
+  $ctx->{point} = { 'args' => { 'params' => [{ 'name' => 'id' }, { 'name' => 'after' }] }, 'graphql' => { 'doc' => 'doc',
+    'vars' => [map { { 'name' => $_ || 'input', 'from' => $_ } } 'id', 'after', ''] } };
+  ($ctx->{reqdata}, $ctx->{data}) = ({ 'title' => 'T' }, { 'id' => 'i1', 'title' => 'S' });
+  is_deeply($utility->{graphql_body}->($ctx),
+    { 'query' => 'doc', 'variables' => { 'id' => 'i1', 'input' => { 'title' => 'T' } } });
+};
+
 # What an operation sends for a record: the body, or the code and the text of its error.
 sub passed_record {
   my ($data, $kind, $req) = @_;

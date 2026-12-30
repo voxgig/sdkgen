@@ -1889,6 +1889,23 @@ object SdkTestMain {
     }
   }
 
+  // A transport of a program's own may state neither headers nor a status text.
+  private def testDirectBareAnswer(): Unit = {
+    val cut: Supplier[Object] = () => throw new RuntimeException("cut")
+    val whole: Supplier[Object] = () => om("id" -> "a")
+    for (status <- Seq(200, 503)) {
+      val fetch: BiFunction[String, JMap[String, Object], Object] =
+        (_, _) => om("status" -> I(status), "json" -> (if (200 == status) whole else cut))
+      val res = new ProjectNameSDK(SdkTestSupport.atPath(om("auth" -> om("active" -> B(false)),
+        "base" -> "http://direct.test/api", "allow" -> om("op" -> jl("direct")),
+        "feature" -> om("retry" -> om("active" -> B(false))),
+        "system" -> om("fetch" -> fetch)))).direct(om("path" -> "/thing"))
+      eq("direct.bare." + status + ".ok", B(200 == status), res.get("ok"))
+      check("direct.bare." + status + ".headers", res.containsKey("headers") && null == res.get("headers"), "" + res)
+      check("direct.bare." + status + ".err", !String.valueOf(res.get("err")).contains("java.lang.Object"), "" + res)
+    }
+  }
+
   // A failed call's answer that offers no json(): no step reads its body.
   private def testFailedAnswerLetsGo(): Unit = {
     val shapes = new LinkedHashMap[String, Object]()
@@ -3233,6 +3250,20 @@ object SdkTestMain {
     }
   }
 
+  // A GraphQL variable is the call's, else the entity's own, and else it is left out.
+  private def testPassedGraphqlVariable(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "update"), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> "update", "input" -> "data"))
+    ctx.point = om("args" -> om("params" -> jl(om("name" -> "id"), om("name" -> "after"))), "graphql" -> om("doc" -> "doc",
+      "vars" -> jl(om("name" -> "id", "from" -> "id"), om("name" -> "after", "from" -> "after"), om("name" -> "input", "from" -> ""))))
+    ctx.reqdata = om("title" -> "T")
+    ctx.data = om("id" -> "i1", "title" -> "S")
+    eq("passed.graphql.variable", om("query" -> "doc", "variables" ->
+      om("id" -> "i1", "input" -> om("title" -> "T"))), utility.graphqlBody(ctx))
+  }
+
   // Test mode finds the record such an id names, where an entity is loaded by its id alone.
   private def testPassedOwnTextInTestMode(): Unit = {
     val plain = ProjectNameSDK.testSDK()
@@ -3616,7 +3647,8 @@ object SdkTestMain {
       "transformResponseNoValue" -> testTransformResponseNoValue,
       "filePointErrorPastAByteOrderMark" -> testFilePointErrorPastAByteOrderMark,
       "answerBody" -> testAnswerBody, "answerBodyCached" -> testAnswerBodyCached,
-      "directLetsGo" -> testDirectLetsGo, "failedAnswerLetsGo" -> testFailedAnswerLetsGo,
+      "directLetsGo" -> testDirectLetsGo, "directBareAnswer" -> testDirectBareAnswer,
+      "failedAnswerLetsGo" -> testFailedAnswerLetsGo,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "makeUrlPathQuery" -> testMakeUrlPathQuery,
@@ -3635,6 +3667,7 @@ object SdkTestMain {
       "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
       "passedNumbers" -> testPassedNumbers, "passedAsOptions" -> testPassedAsOptions, "passedOwnText" -> testPassedOwnText,
       "passedGraphqlArgument" -> testPassedGraphqlArgument,
+      "passedGraphqlVariable" -> testPassedGraphqlVariable,
       "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,

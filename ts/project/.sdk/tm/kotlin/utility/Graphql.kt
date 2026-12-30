@@ -101,7 +101,7 @@ fun graphqlBody(ctx: Context): Any? {
 
     // Only send variables the caller actually supplied: sending an explicit
     // null would clear a field on many APIs.
-    val value = Struct.getprop(src, from) ?: Struct.getprop(statesrc, from)
+    val value = Struct.getprop(src, from, null) ?: Struct.getprop(statesrc, from, null)
     if (null != value) {
       // An argument is its text, as in a URL; an input object keeps its JSON form.
       variables[name] = if (from in args) sentForm(value) else value

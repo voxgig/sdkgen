@@ -328,7 +328,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
       case fm0: JMap[_, _] =>
         val fm = fm0.asInstanceOf[JMap[String, Object]]
         val status = Helpers.toInt(Struct.getprop(fm, "status"))
-        val headers = Struct.getprop(fm, "headers")
+        val headers = Struct.getprop(fm, "headers", null)
 
         var contentLength = ""
         headers match {
@@ -354,7 +354,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
           if ((thrown != null || java.lang.Boolean.TRUE == Struct.getprop(fm, "unreadable")) &&
               !(events && body.isInstanceOf[String])) {
             val failed = if (status >= 200 && status < 300) null else ctx.makeError(
-              "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText"))
+              "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText", ""))
             val sent = fetchdef.get("headers")
             bodyErr =
               if (thrown == null) Response.unreadableBody(ctx, status, headers, body, sent, failed)

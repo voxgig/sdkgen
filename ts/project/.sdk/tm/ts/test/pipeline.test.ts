@@ -1509,6 +1509,15 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
+  test('a GraphQL variable is the call\'s, else the entity\'s own, and else it is left out', () => {
+    const vars = ['id', 'after', ''].map((from) => ({ name: from || 'input', from }))
+    const ctx = base({
+      op: { name: 'update', entity: 'x', input: 'data' }, reqdata: { title: 'T' }, data: { id: 'i1', title: 'S' },
+      point: { args: { params: [{ name: 'id' }, { name: 'after' }] }, graphql: { doc: 'doc', vars } },
+    })
+    deepStrictEqual((stdutil as any).graphqlBody(ctx), { query: 'doc', variables: { id: 'i1', input: { title: 'T' } } })
+  })
+
   test('a header goes out as text, whatever the call gives', async () => {
     const texts: [any, string][] = [[5, '5'], [2.5, '2.5'], [false, 'false'], [['a', 1], 'a,1'],
       [{ a: 1 }, 'a,1'], [new Date(DAY), DAY]]

@@ -979,6 +979,16 @@ class PipelineTest < Minitest::Test
       @utility.graphql_body.call(ctx))
   end
 
+  def test_passed_a_graphql_variable_is_the_calls_else_the_entitys_and_else_left_out
+    ctx = make_ctx(opname: "update")
+    ctx.op = ProjectNameOperation.new({ "name" => "update", "entity" => "x", "input" => "data" })
+    ctx.point = { "args" => { "params" => [{ "name" => "id" }, { "name" => "after" }] }, "graphql" => { "doc" => "doc",
+      "vars" => [["id", "id"], ["after", "after"], ["input", ""]].map { |name, from| { "name" => name, "from" => from } } } }
+    ctx.reqdata, ctx.data = { "title" => "T" }, { "id" => "i1", "title" => "S" }
+    assert_equal({ "query" => "doc", "variables" => { "id" => "i1", "input" => { "title" => "T" } } },
+      @utility.graphql_body.call(ctx))
+  end
+
   def test_passed_test_mode_knows_a_record_by_the_text_its_id_has
     name = an_entity(@client).get_name
     client = ProjectNameSDK.test({ "entity" => { name => {} } })

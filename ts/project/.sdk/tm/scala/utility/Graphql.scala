@@ -112,8 +112,8 @@ object Graphql {
           } else {
             // Only send variables the caller actually supplied: sending an
             // explicit null would clear a field on many APIs.
-            var v = Struct.getprop(reqsrc, from)
-            if (v == null) v = Struct.getprop(datasrc, from)
+            var v = Struct.getprop(reqsrc, from, null)
+            if (v == null) v = Struct.getprop(datasrc, from, null)
             // An argument is its text, as in a URL; an input object keeps its JSON form.
             if (v != null) variables.put(name, if (args.contains(from)) Plain.sentForm(v) else v)
           }

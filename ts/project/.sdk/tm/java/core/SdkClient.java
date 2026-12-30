@@ -388,7 +388,7 @@ public abstract class SdkClient {
     if (fetched instanceof Map) {
       Map<String, Object> fm = (Map<String, Object>) fetched;
       int status = Helpers.toInt(Struct.getprop(fm, "status"));
-      Object headers = Struct.getprop(fm, "headers");
+      Object headers = Struct.getprop(fm, "headers", null);
 
       // No-body responses (204, 304) and explicit zero content-length
       // must skip JSON parsing — parsing an empty body errors.
@@ -420,7 +420,7 @@ public abstract class SdkClient {
             && !(events && body instanceof String)) {
           RuntimeException failed = status >= 200 && status < 300 ? null
               : ctx.makeError("request_status",
-                  "request: " + status + ": " + Struct.getprop(fm, "statusText"));
+                  "request: " + status + ": " + Struct.getprop(fm, "statusText", ""));
           Object sent = fetchdef.get("headers");
           bodyErr = thrown == null
               ? Response.unreadableBody(ctx, status, headers, body, sent, failed)

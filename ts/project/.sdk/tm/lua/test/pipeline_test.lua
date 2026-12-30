@@ -1685,6 +1685,14 @@ describe("pipeline", function()
       assert.is_true(rawequal(own, variables.line) and rawequal(own, variables.input.n))
     end)
 
+    it("a GraphQL variable is the call's, else the entity's own, and else it is left out", function()
+      local ctx = base_ctx({ op = Operation.new({ name = "update", entity = "x", input = "data" }) })
+      ctx.point = { args = { params = { { name = "id" }, { name = "after" } } }, graphql = { doc = "doc", vars = {
+        { name = "id", from = "id" }, { name = "after", from = "after" }, { name = "input", from = "" } } } }
+      ctx.reqdata, ctx.data = { title = "T" }, { id = "i1", title = "S" }
+      assert.are.same({ id = "i1", input = { title = "T" } }, ctx.utility.graphql_body(ctx).variables)
+    end)
+
     it("a body is written as JSON, and a text goes out as it is", function()
       for _, case in ipairs({
         { { at = day(), none = json.null, on = { true, 2.5 } }, '{"at":"' .. DAY .. '","none":null,"on":[true,2.5]}' },
