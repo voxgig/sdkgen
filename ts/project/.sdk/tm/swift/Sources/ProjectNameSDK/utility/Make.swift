@@ -56,6 +56,13 @@ private func pointHas(_ ctx: Context, _ reqselector: VMap, _ selector: VMap, _ p
   }
 }
 
+// Whether the call gives what another point asks for beyond all this one does.
+private func pointOutdone(_ ctx: Context, _ reqselector: VMap, _ point: VMap) -> Bool {
+  return (gpath(point, "select", "unless").asList?.items ?? []).contains { names in
+    (names.asList?.items ?? []).allSatisfy { pointHas(ctx, reqselector, VMap(), point, $0.asString ?? "") }
+  }
+}
+
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 private func pointNamed(_ reqselector: VMap, _ point: VMap) -> Int {
@@ -138,7 +145,7 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
         if reqAction != selectAction { found = false }
       }
 
-      if found {
+      if found && !pointOutdone(ctx, reqselector, candidate) {
         let score = pointNamed(reqselector, candidate)
         if best < score {
           point = candidate

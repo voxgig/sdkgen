@@ -2,6 +2,7 @@ package SCALAPACKAGE.utility
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.Objects
+import scala.jdk.CollectionConverters._
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -138,6 +139,18 @@ object MakePoint {
       Seq("query", "header", "cookie").exists(kind => Param.declaredArgs(point, kind).exists(arg =>
         key == Struct.getprop(arg, "name", null) && Param.handleArg(ctx, point, kind, arg) != null))
 
+  // Whether the call gives what another point asks for beyond all this one does.
+  private def pointOutdone(ctx: Context, reqselector: JMap[String, Object],
+    point: JMap[String, Object]): Boolean =
+    Struct.getprop(Struct.getprop(point, "select", null), "unless", null) match {
+      case others: JList[_] => others.asScala.exists {
+        case names: JList[_] => names.asScala.forall(name =>
+          pointHas(ctx, reqselector, null, point, String.valueOf(name)))
+        case _ => false
+      }
+      case _ => false
+    }
+
   // How many of a point's path parameters the call's own argument names,
   // under the parameter's name or the point's alias for it.
   private def pointNamed(reqselector: JMap[String, Object], point: JMap[String, Object]): Int =
@@ -222,7 +235,7 @@ object MakePoint {
           if (!Objects.equals(reqAction, selectAction)) found = false
         }
 
-        if (found) {
+        if (found && !pointOutdone(ctx, reqselector, cand)) {
           val score = pointNamed(reqselector, cand)
           if (best < score) { point = cand; best = score }
         }

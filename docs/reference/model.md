@@ -120,6 +120,19 @@ as apidef wrote it. [`pointSelect`](api.md#typing-helpers) reads the two
 together, and `configDefinition` gives the result to the runtime as the point's
 `select`. Pinned by `ts/test/sentarg.test.ts` and `ts/test/routing.test.ts`.
 
+**An endpoint gives way to one that asks for more of what a call gives.** The
+runtime takes the endpoint whose path a call names most closely, and among equals
+the first. For a `load`, a `list`, or a `remove`, that can pass over an endpoint
+that asks for all the chosen one does and for more, where the rest isn't in its
+path. The fact pass writes the names it asks for beyond the other's on the other
+point, as `fact.unless`: a list with one list of names for each such endpoint. A
+call whose own argument gives every name of one of those lists does not take the
+point. The fact leaves out an endpoint whose further names the point itself
+declares, and every write, since a body can hold a field of that name.
+[`pointSelect`](api.md#typing-helpers) gives it as `unless`. Pinned by
+`ts/test/sentarg.test.ts` and `ts/test/makepoint.test.ts`, and through every
+target's own SDK by the media probe.
+
 A point's request transform `t.req` can map each body field to one field of
 the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
 The key is the API's original name and the reference holds the SDK's

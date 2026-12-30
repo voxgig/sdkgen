@@ -113,7 +113,7 @@ tm/c/utility/make_context.c 1ab52f590bf9
 tm/c/utility/make_error.c 22aa6a631b8e
 tm/c/utility/make_fetch_def.c 813a6b1c3583
 tm/c/utility/make_options.c 360b46a07288
-tm/c/utility/make_point.c c1f11585ea39
+tm/c/utility/make_point.c ed1203dbe6ee
 tm/c/utility/make_request.c 2b26bf30f13e
 tm/c/utility/make_response.c b95f23c92469
 tm/c/utility/make_result.c 0e06f45aa576
@@ -273,7 +273,7 @@ tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj 140f7bda355e
+tm/clojure/src/sdk/core.clj 8535b22db83b
 tm/clojure/src/sdk/features.clj e1741c67e1b5
 tm/clojure/src/sdk/make_options.clj d2866e6c9b3d
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
@@ -408,7 +408,7 @@ tm/cpp/utility/make_fetch_def.cpp c38a52f08461
 tm/cpp/utility/make_fetch_def.hpp a5773ef0a879
 tm/cpp/utility/make_options.cpp 7699e5623432
 tm/cpp/utility/make_options.hpp 3ed89c1cf1c6
-tm/cpp/utility/make_point.cpp 8b2154041df9
+tm/cpp/utility/make_point.cpp d2636996f642
 tm/cpp/utility/make_point.hpp 362c3580fed0
 tm/cpp/utility/make_request.cpp 16b2d7e402c9
 tm/cpp/utility/make_request.hpp e0f600bfd107
@@ -559,7 +559,7 @@ tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs fa4b230a859c
 tm/csharp/utility/MakeFetchDef.cs c847a83383aa
 tm/csharp/utility/MakeOptions.cs b71f2b29279d
-tm/csharp/utility/MakePoint.cs 1585f0969813
+tm/csharp/utility/MakePoint.cs 8b8a474d6ede
 tm/csharp/utility/MakeRequest.cs 5dfabedb56d0
 tm/csharp/utility/MakeResponse.cs 86cf8db8ebd2
 tm/csharp/utility/MakeResult.cs 0b5b57e3d2c3
@@ -663,7 +663,7 @@ tm/elixir/lib/projectname/make_context.ex bccc11ec52a6
 tm/elixir/lib/projectname/make_error.ex b63bf956e320
 tm/elixir/lib/projectname/make_fetch_def.ex 354807696f41
 tm/elixir/lib/projectname/make_options.ex 5e87d94a9bc1
-tm/elixir/lib/projectname/make_point.ex 3cb9c5684ac6
+tm/elixir/lib/projectname/make_point.ex e275d7b67dce
 tm/elixir/lib/projectname/make_request.ex 0454cb1bb421
 tm/elixir/lib/projectname/make_response.ex cece2f009f62
 tm/elixir/lib/projectname/make_result.ex a20bdadf178e
@@ -821,7 +821,7 @@ tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 783b316515f4
 tm/go/utility/make_fetch_def.go c7c5351ccb15
 tm/go/utility/make_options.go a4d3d519cfd0
-tm/go/utility/make_point.go 88d8a53e22ec
+tm/go/utility/make_point.go ee0607ad9ea2
 tm/go/utility/make_request.go 947548c634f6
 tm/go/utility/make_response.go 57ad84a7b3be
 tm/go/utility/make_result.go 14a9ef2f5b73
@@ -989,7 +989,7 @@ tm/java/utility/MakeContext.java c7789b287936
 tm/java/utility/MakeError.java 5698aa3b3249
 tm/java/utility/MakeFetchDef.java 6a1950dee867
 tm/java/utility/MakeOptions.java 7939064d7dfa
-tm/java/utility/MakePoint.java 5421967cd71e
+tm/java/utility/MakePoint.java 04443bae33ca
 tm/java/utility/MakeRequest.java 4ccf68ba305d
 tm/java/utility/MakeResponse.java bce6807c2f70
 tm/java/utility/MakeResult.java 4dd36dacaeb1
@@ -1101,7 +1101,7 @@ tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
 tm/js/src/utility/MakeFetchDefUtility.js 05f8639e88e9
 tm/js/src/utility/MakeOptionsUtility.js e1c40dc4b447
-tm/js/src/utility/MakePointUtility.js 2dda829e244e
+tm/js/src/utility/MakePointUtility.js ce242d6607e4
 tm/js/src/utility/MakeRequestUtility.js 2d307907a1ff
 tm/js/src/utility/MakeResponseUtility.js 643560d88b96
 tm/js/src/utility/MakeResultUtility.js b0df1fbc1b9e
@@ -1271,7 +1271,7 @@ tm/kotlin/utility/MakeContext.kt 9427aebf13c1
 tm/kotlin/utility/MakeError.kt 36ca236ed01e
 tm/kotlin/utility/MakeFetchDef.kt ada6c631475e
 tm/kotlin/utility/MakeOptions.kt 7a27aa0a15e8
-tm/kotlin/utility/MakePoint.kt 2237ae93c813
+tm/kotlin/utility/MakePoint.kt 0d7059a18644
 tm/kotlin/utility/MakeRequest.kt 1bcbe47b942b
 tm/kotlin/utility/MakeResponse.kt 4dedf6097917
 tm/kotlin/utility/MakeResult.kt d4bf0c60b53f
@@ -1399,7 +1399,7 @@ tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua ee99c13d1324
 tm/lua/utility/make_fetch_def.lua d4931a20dba6
 tm/lua/utility/make_options.lua 29743fbf6e63
-tm/lua/utility/make_point.lua f026f6330492
+tm/lua/utility/make_point.lua d56b946714ff
 tm/lua/utility/make_request.lua 9a1e4900ed84
 tm/lua/utility/make_response.lua 3da76d967ae6
 tm/lua/utility/make_result.lua 4bf6d8ddab3b
@@ -1490,7 +1490,7 @@ tm/ocaml/sdk_make_context.ml 14db3c7479fe
 tm/ocaml/sdk_make_error.ml 2eaecbad25ca
 tm/ocaml/sdk_make_fetch_def.ml 97ad8d18f3fe
 tm/ocaml/sdk_make_options.ml 4addec67a2ee
-tm/ocaml/sdk_make_point.ml e68d5c796f9c
+tm/ocaml/sdk_make_point.ml 46304317d1c1
 tm/ocaml/sdk_make_request.ml 665ca9bad410
 tm/ocaml/sdk_make_response.ml a0b54a5f3c54
 tm/ocaml/sdk_make_result.ml 8fb48e8e4fd3
@@ -1635,7 +1635,7 @@ tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm 8c42cee541e7
 tm/perl/utility/make_fetch_def.pm 1c663b753cd4
 tm/perl/utility/make_options.pm 8f133a18c914
-tm/perl/utility/make_point.pm d514c8da1ff3
+tm/perl/utility/make_point.pm bdb7a1cf30f1
 tm/perl/utility/make_request.pm 9839c92806b4
 tm/perl/utility/make_response.pm 59d1ebd61353
 tm/perl/utility/make_result.pm 95cf45b704eb
@@ -1750,7 +1750,7 @@ tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
 tm/php/utility/MakeFetchDef.php 65200ecff562
 tm/php/utility/MakeOptions.php 1991bfd70f6b
-tm/php/utility/MakePoint.php 978f16663a7b
+tm/php/utility/MakePoint.php 54bf6fd43186
 tm/php/utility/MakeRequest.php 9c38e355d6d9
 tm/php/utility/MakeResponse.php df7020149617
 tm/php/utility/MakeResult.php 4ff27145e096
@@ -1861,7 +1861,7 @@ tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py 4b1382bc6a50
 tm/py/pkg/utility/make_fetch_def.py c31d225c72d5
 tm/py/pkg/utility/make_options.py 5ebb5dfe3c33
-tm/py/pkg/utility/make_point.py 0311c7f97f57
+tm/py/pkg/utility/make_point.py 377bac1170ca
 tm/py/pkg/utility/make_request.py 6b3b4cfb0fb5
 tm/py/pkg/utility/make_response.py 6fc497b9fa5c
 tm/py/pkg/utility/make_result.py ee675e7690df
@@ -2034,7 +2034,7 @@ tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
 tm/rb/utility/make_fetch_def.rb 5513b14db625
 tm/rb/utility/make_options.rb f66125a83ea9
-tm/rb/utility/make_point.rb 4920e58e3276
+tm/rb/utility/make_point.rb 77d39e124201
 tm/rb/utility/make_request.rb 0a4f67a0e1b2
 tm/rb/utility/make_response.rb 76b03558312e
 tm/rb/utility/make_result.rb 4f658827795e
@@ -2166,7 +2166,7 @@ tm/rust/utility/make_context.rs 04f34b592c9c
 tm/rust/utility/make_error.rs ed9f553cc69c
 tm/rust/utility/make_fetch_def.rs eb6a6f330284
 tm/rust/utility/make_options.rs 97e2285be889
-tm/rust/utility/make_point.rs 29befeff46a2
+tm/rust/utility/make_point.rs 63129ab33b50
 tm/rust/utility/make_request.rs baf36ea28f5f
 tm/rust/utility/make_response.rs 87ae886eda3b
 tm/rust/utility/make_result.rs 46b897f1d682
@@ -2373,7 +2373,7 @@ tm/scala/utility/FeatureUtils.scala a0bcdd4c33c4
 tm/scala/utility/Fetcher.scala 33b68ec47e52
 tm/scala/utility/Graphql.scala aa3cf3f73b7e
 tm/scala/utility/Json.java dd5c2c0f42a2
-tm/scala/utility/Make.scala eab30221f59d
+tm/scala/utility/Make.scala 4c2ac031e686
 tm/scala/utility/MakeOptions.scala 57e6356b1c1f
 tm/scala/utility/MakeSpec.scala 86c622155769
 tm/scala/utility/Media.scala f6752f4334cf
@@ -2478,7 +2478,7 @@ tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift b290c82208fb
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 6f458f6f318a
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
-tm/swift/Sources/ProjectNameSDK/utility/Make.swift bea94e417d36
+tm/swift/Sources/ProjectNameSDK/utility/Make.swift 225034186f6e
 tm/swift/Sources/ProjectNameSDK/utility/MakeError.swift f89a13ab705a
 tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 7be8e085033f
 tm/swift/Sources/ProjectNameSDK/utility/Media.swift b196f8ab542c
@@ -2599,7 +2599,7 @@ tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts a46aae6ee4a4
 tm/ts/src/utility/MakeOptionsUtility.ts 5ad6461b9167
-tm/ts/src/utility/MakePointUtility.ts 59312718945c
+tm/ts/src/utility/MakePointUtility.ts 75daafbcbcd9
 tm/ts/src/utility/MakeRequestUtility.ts 04b5e7e4bd1d
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1
 tm/ts/src/utility/MakeResultUtility.ts 12ba4647d7b9
@@ -2725,7 +2725,7 @@ tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 361b857bf854
 tm/zig/core/transfer.zig 491b5d807ad6
 tm/zig/core/types.zig 1fcfc70b4645
-tm/zig/core/utility.zig c1b12e5a2a23
+tm/zig/core/utility.zig 95b2964491f1
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/binary.zig 1a13f4df4357

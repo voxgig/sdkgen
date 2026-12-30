@@ -179,7 +179,9 @@ const MEDIA_MODEL =
           alternatives: [ { kind: "raw", media: "image/png", binary: true } ] }
         ${JSON_RS}`),
     update: point('PUT', '/cat/{id}', 'rb: { kind: "raw", media: "text/plain" }'),
-    remove: point('DELETE', '/cat/{id}', ''),
+    // By its id, or by its id with a reason, neither of which the second's path holds.
+    remove: point('DELETE', '/cat/{id}', '') + ' ' + point('DELETE', '/stray',
+      'q: { exist: ["id", "reason"] }', undefined, `query: [${arg('query', 'id', 'id')} ${arg('query', 'reason', 'reason')}]`),
   }) +
   entity('picture', {
     // Text, so that a plain load may read it: bytes are read through a slot's handle.
@@ -571,6 +573,13 @@ const MEDIA_CASES: MediaCase[] = [
     name: 'a DELETE without a body states no content type',
     entity: 'cat', op: 'remove', input: { id: 'c01' },
     expect: { method: 'DELETE', path: '/cat/c01', accept: null, noBody: true },
+  },
+  {
+    name: 'a call that gives what another route asks for beyond its own takes that one',
+    entity: 'cat', op: 'remove', input: { id: 'c01', reason: 'lost' },
+    expect: {
+      method: 'DELETE', path: '/stray', accept: null, noBody: true, query: { id: 'c01', reason: 'lost' },
+    },
   },
   {
     name: 'a direct DELETE without a body states no content type',

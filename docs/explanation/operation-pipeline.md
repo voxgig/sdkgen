@@ -71,6 +71,14 @@ rather than a shorter route the model declares after it, and a list that
 names `seat_id` reaches `/seats/{seat_id}/users` rather than a route
 that every call satisfies.
 
+A `load`, `list`, or `remove` can satisfy two endpoints of which one requires
+all that the other does and more. If the call's own argument gives the rest, and
+the endpoint with fewer fields declares no parameter of those names, the call
+takes the one that requires more, even where its path holds fewer parameters. So
+`remove({ id: 'p1' })` reaches `/payments/{id}`, and
+`remove({ id: 'p1', type: 'invoice' })` reaches `/reconcile?id=p1&type=invoice`,
+the only one of the two that takes a `type`.
+
 A call without `$action` that satisfies no endpoint takes the entity's
 own endpoint among those it can fill; when none can be filled, it fails
 with `point_no_match`, naming the missing path parameters. A call that names

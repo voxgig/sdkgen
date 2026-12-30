@@ -1996,6 +1996,13 @@
                                (declared-args point kind)))
                        ["query" "header" "cookie"])))))
 
+;; Whether the call gives what another point asks for beyond all this one does.
+(defn- point-outdone? [ctx reqselector point]
+  (let [others (vs/getprop (vs/getprop point "select") "unless")]
+    (boolean (and (vs/islist others)
+                  (some (fn [names] (every? #(point-has? ctx reqselector nil point (str %)) (vec names)))
+                        (vec others))))))
+
 ;; How many of a point's path parameters the call's own argument names, under
 ;; the parameter's name or the point's alias for it.
 (defn- point-named [reqselector point]
@@ -2079,7 +2086,7 @@
                       (let [ra (vs/getprop reqselector "$action")
                             sa (vs/getprop select-def "$action")]
                         (when (not= ra sa) (reset! found false))))
-                    @found))
+                    (and @found (not (point-outdone? ctx reqselector p)))))
                 ;; How many path segments a point has, and whether its path
                 ;; ends in a parameter. A record route ends in the record's
                 ;; identifier (/boards/{id}); a cross-reference that also

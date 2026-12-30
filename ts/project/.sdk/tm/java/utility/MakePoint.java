@@ -108,6 +108,14 @@ final class MakePoint {
     return false;
   }
 
+  // Whether the call gives what another point asks for beyond all this one does.
+  private static boolean outdone(Context ctx, Map<String, Object> reqselector,
+      Map<String, Object> point) {
+    return Struct.getprop(Struct.getprop(point, "select", null), "unless", null) instanceof List<?> others
+        && others.stream().anyMatch(names -> ((List<?>) names).stream()
+            .allMatch(name -> present(ctx, reqselector, null, point, String.valueOf(name))));
+  }
+
   // How many of a point's path parameters the call's own argument names,
   // under the parameter's name or the point's alias for it.
   private static int named(Map<String, Object> reqselector, Map<String, Object> point) {
@@ -218,7 +226,7 @@ final class MakePoint {
           }
         }
 
-        if (found) {
+        if (found && !outdone(ctx, reqselector, cand)) {
           int score = named(reqselector, cand);
           if (best < score) {
             point = cand;

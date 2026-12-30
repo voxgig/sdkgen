@@ -89,6 +89,15 @@ public static partial class SdkUtility
                 key == ArgText(arg, "name") && HandleArg(ctx, point, kind, arg) != null));
     }
 
+    // Whether the call gives what another point asks for beyond all this one does.
+    private static bool PointOutdone(Context ctx, Dictionary<string, object?>? reqselector,
+        Dictionary<string, object?>? point)
+    {
+        return StructUtils.GetProp(StructUtils.GetProp(point, "select"), "unless") is List<object?> others &&
+            others.OfType<List<object?>>().Any(names =>
+                names.All(name => PointHas(ctx, reqselector, null, point, name as string ?? "")));
+    }
+
     // How many of a point's path parameters the call's own argument names,
     // under the parameter's name or the point's alias for it.
     private static int PointNamed(Dictionary<string, object?>? reqselector, Dictionary<string, object?>? point)
@@ -214,7 +223,7 @@ public static partial class SdkUtility
                     }
                 }
 
-                if (found)
+                if (found && !PointOutdone(ctx, reqselector, candidate))
                 {
                     var score = PointNamed(reqselector, candidate);
                     if (best < score)

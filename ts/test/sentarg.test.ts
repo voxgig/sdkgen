@@ -97,6 +97,47 @@ describe('what a call chooses a point by', () => {
     }
   })
 
+  // The SDK takes the point whose path a call names most, and of equals the first.
+  test('names what a call gives another point, where that one is passed over', () => {
+    const appid = arg('param', 'app_id')
+    const id = arg('param', 'id')
+    const asks = (...names: string[]) => names.map((name) => arg('query', name))
+    const own = point('/apps/{app_id}/books/{id}', ['app_id', 'id'], { params: [appid, id] })
+    const typed = point('/apps/{app_id}/reconcile', ['app_id', 'id', 'type'],
+      { params: [appid], query: asks('id', 'type') })
+    const unless = (opname: string, points: any[]) =>
+      book(opname, points).op[opname].points.map((pt: any) => pointSelect(pt)?.unless)
+
+    for (const opname of ['load', 'list', 'remove']) {
+      deepStrictEqual(unless(opname, [typed, own]), [undefined, [['type']]])
+      deepStrictEqual(unless(opname, [own, typed]), [[['type']], undefined])
+    }
+    deepStrictEqual(book('remove', [typed, own]).op.remove.points.map(pointSelect),
+      [typed.q, { ...own.q, unless: [['type']] }])
+
+    // A field of a write's body may have the name.
+    deepStrictEqual(unless('create', [typed, own]), [undefined, undefined])
+    // Another action is another call, and an inactive point is none.
+    deepStrictEqual(unless('load', [{ ...typed, q: { ...typed.q, $action: 'mine' } }, own]), [undefined, undefined])
+    deepStrictEqual(unless('load', [{ ...typed, a: false }, own]), [undefined, undefined])
+    // The point takes the name itself.
+    const both = { ...own, g: { ...own.g, query: [{ ...asks('type')[0], r: false }] } }
+    deepStrictEqual(unless('load', [typed, both]), [undefined, undefined])
+    // The other names as much of its path.
+    const deeper = point('/apps/{app_id}/{type}/{id}', ['app_id', 'id', 'type'],
+      { params: [appid, id, arg('param', 'type')] })
+    deepStrictEqual(unless('load', [own, deeper]), [undefined, undefined])
+    // A path asks for what it holds, whether the model lists it or not.
+    const byid = point('/books/{id}', [], { params: [id] })
+    const shelf = point('/shelf/{shelf_id}/top', ['shelf_id'], { params: [arg('param', 'shelf_id')] })
+    deepStrictEqual(unless('load', [byid, shelf]), [undefined, undefined])
+    // Of equals the first is taken.
+    const list = point('/books', [])
+    const isbn = point('/books/isbn', ['isbn'], { query: asks('isbn') })
+    deepStrictEqual(unless('list', [list, isbn]), [[['isbn']], undefined])
+    deepStrictEqual(unless('list', [isbn, list]), [undefined, undefined])
+  })
+
   test('is not read from a variable of a GraphQL operation', () => {
     const [pt] = book('list', [{ ...plain, k: 'graphql', gq: { field: 'books' } }]).op.list.points
     deepStrictEqual([pointSelect(pt), pt.g.query[0].fact], [plain.q, undefined])

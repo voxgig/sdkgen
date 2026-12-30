@@ -829,6 +829,19 @@ fn point_has(ctx: *Context, reqselector: Value, selector: Value, point: Value, k
     return false;
 }
 
+// Whether the call gives what another point asks for beyond all this one does.
+fn point_outdone(ctx: *Context, reqselector: Value, point: Value) bool {
+    const others: Value = h.getpath(&.{ "select", "unless" }, point);
+    if (others != .array) return false;
+    for (others.array.data.items) |names| {
+        if (names != .array) continue;
+        for (names.array.data.items) |name| {
+            if (name != .string or !point_has(ctx, reqselector, h.vnull(), point, name.string)) break;
+        } else return true;
+    }
+    return false;
+}
+
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 fn point_named(reqselector: Value, point: Value) i64 {
@@ -952,7 +965,7 @@ fn select_point(ctx: *Context) E!Value {
                 if (!h.veq(req_action, select_action)) found = false;
             }
 
-            if (found) {
+            if (found and !point_outdone(ctx, reqselector, cand)) {
                 const score = point_named(reqselector, cand);
                 if (best < score) {
                     point = cand;
