@@ -151,7 +151,7 @@ the result.
      returns `actions`, the shape of each action of such an op: the params,
      headers and cookies of that action's points as they require them, and the
      names of their body, each optional and of any type, with `requiredBy` for
-     one that an endpoint's body requires. ts writes them as a
+     one that an endpoint's body requires. `ts` and `js` write them as a
      union on `$action`, `<Name><Op>Action`, which the op's argument takes in
      place of the plain type. The plain type keeps its index signature and an
      optional `$action` of any string, so a call that types its action as a
