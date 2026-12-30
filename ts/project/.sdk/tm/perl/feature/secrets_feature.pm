@@ -94,6 +94,9 @@ my %OPTION = %ProjectNameOption::OPTION;
 
 my $REDIRECT_MAX = 5;
 
+# The seconds a refresh has while the alarm around its call is held back.
+our $REFRESH_LIMIT = 30;
+
 my $GRANT_CLIENT = 'client_credentials';
 
 # An env store holds these as CLIENT_ID and CLIENT_SECRET.
@@ -641,11 +644,8 @@ sub _hold {
   # the same path expiry takes anyway.
   return (undef, 1) if '' ne $self->{cred};
 
-  my ($token, $err) = $self->_refresh_now();
-  return ($err, 0) if defined $err;
-
-  $self->{cred} = $token;
-  return (undef, 1);
+  my (undef, $err) = $self->_refresh_now();
+  return defined $err ? ($err, 0) : (undef, 1);
 }
 
 
@@ -655,8 +655,7 @@ sub _hold {
 sub _renew {
   my ($self) = @_;
   return if !defined $self->{renewat} || Time::HiRes::time() < $self->{renewat};
-  my ($token, $err) = $self->_refresh_now();
-  $self->{cred} = $token if !defined $err;
+  $self->_refresh_now();
   return;
 }
 
@@ -708,7 +707,6 @@ sub _with_refresh {
         return ($res, undef);
       }
       $token = $refreshed;
-      $self->{cred} = $token;
     }
 
     ProjectNameUtilities::cancel_body($res);
@@ -804,8 +802,8 @@ sub _pair {
 }
 
 
-# Refresh an access token by the exchange's grant. Returns (token, undef) or
-# (undef, message).
+# Refresh an access token by the exchange's grant, and hold it. Returns
+# (token, undef) or (undef, message).
 sub _refresh_now {
   my ($self) = @_;
 
@@ -819,11 +817,46 @@ sub _refresh_now {
   # required server variable, for the same reason.
   my $mode = $self->{client}{mode};
   $mode = '' unless defined $mode;
-  return ('test-' . $self->{exchange}{response}, undef) if 'live' ne $mode;
+  return ($self->{cred} = 'test-' . $self->{exchange}{response}, undef) if 'live' ne $mode;
 
-  my ($token, $err) = $self->_refresh_once();
-  $self->_register($token);
+  my ($token, $err);
+  my $refresh = sub {
+    ($token, $err) = $self->_refresh_once();
+    $self->_register($token);
+    $self->{cred} = $token if !defined $err;
+  };
+  if (!_renews($self->{exchange}) || !$ProjectNameUtilities::ARMED) {
+    $refresh->();
+  } elsif (!_unalarmed($refresh)) {
+    ($token, $err) = (undef, "secrets: token exchange failed: no answer in $REFRESH_LIMIT seconds");
+  }
   return ($token, $err);
+}
+
+
+# Runs the refresh with the alarm the timeout feature set held back: an
+# endpoint that has taken a refresh token gives the next one only in the answer
+# that alarm would leave unread. Perl has one thread, so the call goes on until
+# the refresh ends, and an alarm due by then rings at once. False where the
+# refresh reached its own limit.
+sub _unalarmed {
+  my ($refresh) = @_;
+  my $began = Time::HiRes::time();
+  my $left = Time::HiRes::alarm(0);
+  my ($ok, $e, $rang);
+  {
+    local $SIG{ALRM} = sub { $rang = 1; die "no answer\n" };
+    Time::HiRes::alarm($REFRESH_LIMIT);
+    $ok = eval { $refresh->(); 1 };
+    $e = $@;
+    Time::HiRes::alarm(0);
+  }
+  if (0 < $left) {
+    $left -= Time::HiRes::time() - $began;
+    0.001 < $left ? Time::HiRes::alarm($left) : kill('ALRM', $$);
+  }
+  die $e unless $ok || $rang;
+  return !$rang;
 }
 
 
@@ -958,7 +991,7 @@ sub _refresh_once {
     if !(defined $token && !ref $token && '' ne "$token");
 
   # The endpoint may refuse the token sent from now on, or revoke both.
-  my $next = $client ? undef : _reissued($x, $data);
+  my $next = _reissued($x, $data);
   if (defined $next) {
     $self->_register($next);
     $self->{refresh} = $next if $refresh eq $self->{refresh};
@@ -1073,12 +1106,20 @@ sub _moved {
 }
 
 
+# Whether the exchange sends a refresh token, which an answer may replace. It
+# can also send a key or a password, which it is asked with again whatever the
+# answer holds.
+sub _renews {
+  my ($x) = @_;
+  return $GRANT_CLIENT ne $x->{grant} && 0 <= index(lc $x->{request}, 'refresh');
+}
+
+
 # The refresh token an answer gives in place of the one sent, by the name that
-# one had, else `refresh_token`. An exchange can also send a key or a password,
-# which it is asked with again whatever the answer holds.
+# one had, else `refresh_token`.
 sub _reissued {
   my ($x, $data) = @_;
-  return undef if index(lc $x->{request}, 'refresh') < 0;
+  return undef unless _renews($x);
   for my $name (grep { $x->{response} ne $_ } $x->{request}, 'refresh_token') {
     my $value = $data->{$name};
     return $value

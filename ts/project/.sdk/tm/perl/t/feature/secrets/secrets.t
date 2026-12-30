@@ -1143,6 +1143,56 @@ sub rotating {
   clear_env();
 }
 
+# A call's time limit and a refresh. The endpoint takes each refresh token
+# once, and answers its first request after `slow` seconds.
+SKIP: {
+  skip('this SDK lacks the timeout feature', 6)
+    unless ProjectNameConfig::make_config()->{feature}{timeout};
+
+  my $limited = sub {
+    my ($ms, $slow) = @_;
+    clear_env();
+    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+    my $stub = rotating();
+    my $fetch = $stub->{fetch};
+    $stub->{fetch} = sub {
+      my @answer = $fetch->(@_);
+      Time::HiRes::sleep($slow) if 1 == @{ $stub->{sent} } && $_[0] =~ m{/auth/token\z};
+      return @answer;
+    };
+    my $sdk = live_sdk($stub, { 'base' => $XBASE, 'feature' => {
+      'secrets' => { 'active' => 1, %{ envchain('name' => 'refresh_token',
+        'exchange' => { 'active' => 1 }) } },
+      'timeout' => { 'active' => 1, 'ms' => $ms },
+    } });
+    return ($stub, sub { $sdk->direct({ 'path' => '/thing' }) });
+  };
+
+  # Passing as the refresh runs, it ends the call once the refresh has ended,
+  # and the refresh token the answer gives is the one sent next.
+  my ($stub, $call) = $limited->(200, 0.4);
+  my $stopped = $call->();
+  like("$stopped->{err}", qr/timeout of 200ms/, 'exchange: a refresh past the limit ends its call');
+  is(scalar @{ api_calls($stub) }, 0, 'exchange: and the call sends no request');
+  my $after = $call->();
+  ok($after->{ok}, 'exchange: the call after it is answered') or diag("sent @{ $stub->{sent} }");
+  is_deeply($stub->{sent}, ['REFRESH01', 'ROTATED01'],
+    'exchange: the refresh token its answer gave is the one sent next');
+  print STDERR 'secrets: stopped: ' . ($after->{ok} ? 1 : 0) . " of 1 requests answered after a call's "
+    . 'limit stopped it refreshing, ' . @{ $stub->{sent} } . " refresh token(s) sent once each\n";
+
+  # A refresh its endpoint never answers ends at a limit of its own.
+  ($stub, $call) = $limited->(5000, 60);
+  local $ProjectNameSecretsFeature::REFRESH_LIMIT = 0.2;
+  my $unanswered = $call->();
+  my $ended = like("$unanswered->{err}", qr/token exchange failed: no answer in 0\.2 seconds/,
+    'exchange: a refresh without an answer ends');
+  print STDERR 'secrets: unanswered: ' . ($ended ? 1 : 0)
+    . " of 1 requests ended with a refresh that got no answer\n";
+  is(scalar @{ api_calls($stub) }, 0, 'exchange: and the call sends no request without a token');
+  clear_env();
+}
+
 # exchange.url is the token endpoint and path is not read, and a client cannot
 # be built with a url that is not absolute http(s).
 {
