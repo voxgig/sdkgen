@@ -28,6 +28,11 @@ module ProjectNameUtilities
   end
   LOOP = CircularReference.new.freeze
 
+  # Whose own text only says what they are: a function, a class, a thread, a file source.
+  TEXTLESS = [
+    CircularReference, Proc, Method, UnboundMethod, Module, Thread, ProjectNameBinarySourceBase
+  ].freeze
+
   # One reading of a value. The forms hold what it has reached, by identity: a
   # loop until a form is known, and from then on where that form holds a loop,
   # so what a walk gives never outgrows what it was given.
@@ -246,11 +251,19 @@ module ProjectNameUtilities
   end
 
   # Whether a value's class has a text of its own, as a range and a version
-  # number have.
+  # number have. A list's is made to be read by a person.
   # @param val [Object]
   # @return [Boolean]
   def self.own_text?(val)
-    val.is_a?(Range) || (!val.respond_to?(:keys) && own_method?(val, :to_s))
+    val.is_a?(Range) || (!val.is_a?(Array) && !val.respond_to?(:keys) && own_method?(val, :to_s))
+  end
+
+  # Whether a value has a text for a URL or a header. What Ruby says of any
+  # object is none.
+  # @param val [Object]
+  # @return [Boolean]
+  def self.text?(val)
+    TEXTLESS.none? { |kind| kind === val } && own_text?(val)
   end
 
   # @param val [Object]
@@ -278,7 +291,7 @@ module ProjectNameUtilities
   end
 
   # A value as the server that gets it in a URL reads it: one JSON has no form
-  # for as its text.
+  # for as its text. One that has none stays, for the call to refuse.
   # @param val [Object]
   # @return [Object]
   def self.sent_form(val)
@@ -288,7 +301,7 @@ module ProjectNameUtilities
     when Array then val.map { |item| sent_form(item) }
     when String then utf8(val)
     when nil, true, false, Numeric then val
-    else kept?(val) ? val : val.to_s
+    else text?(val) ? val.to_s : val
     end
   end
 
@@ -359,18 +372,48 @@ module ProjectNameUtilities
   end
 
   # The names and values of a call's own headers, each value as the text that
-  # goes out. A nil stays, since it drops the client's header of its name.
+  # goes out. A nil stays, since it drops the client's header of its name, and so
+  # does a value with no text, for the call to refuse.
   # @param val [Object]
   # @return [Hash, nil]
   def self.header_map(val)
-    name_map(val)&.to_h { |name, item| [name, item.nil? ? nil : header_text(name, item)] }
+    name_map(val)&.to_h do |name, item|
+      [name, item.nil? || !textless(item, []).nil? ? item : header_text(name, item)]
+    end
   end
 
-  # One item's text in a header or a cookie.
+  # A value's text in a URL, a header or a cookie. That of a list or a map is JSON's.
   # @param val [Object]
   # @return [String]
   def self.wire_text(val)
-    val.is_a?(Numeric) ? scalar_text(val) : ProjectNameStruct.stringify(val)
+    return scalar_text(val) if val.is_a?(Numeric)
+    return val.nil? ? "null" : val.to_s unless val.is_a?(Hash) || val.is_a?(Array)
+    text = json_body(val)
+    text.is_a?(String) ? text : ""
+  end
+
+  # Where the first value in an argument that has no text is, and what it is: an
+  # item goes out by its own, what is deeper as JSON.
+  # @param val [Object]
+  # @param path [Array<String>]
+  # @param whole [Boolean]
+  # @return [Array(Array<String>, String), nil]
+  def self.textless(val, path, whole = true)
+    val = plain(val) if whole
+    unless val.is_a?(Hash) || val.is_a?(Array)
+      return text?(val) ? nil : [path, kind_name(val)]
+    end
+    unless whole
+      place, kind = formless(plain(val, true))
+      return kind.nil? ? nil : [path + place, kind]
+    end
+    pairs_of(val).each do |name, item|
+      found = textless(item, path + [name.to_s], false)
+      return found unless found.nil?
+    end
+    nil
+  rescue SystemStackError
+    [path, "a value nested too deep"]
   end
 
   # @param name [Object]
@@ -378,21 +421,29 @@ module ProjectNameUtilities
   # @return [String]
   def self.header_text(name, val)
     return val if val.is_a?(String)
-    simple_items(val).map { |item| wire_text(sent_form(item)) }
+    simple_items(val).map { |item| utf8(wire_text(item)) }
       .join("cookie" == name.to_s.downcase ? "; " : ",")
   end
 
   # A call's match or data, from a map of any type. Nil for a value that holds
-  # no names.
+  # no names. A value in pieces stays, which the field it is given for may take
+  # as a file.
   # @param val [Object]
   # @return [Hash, nil]
   def self.record(val)
     return nil if val.nil?
     out = val.is_a?(Hash) ? val : plain_form(val, true)
     return nil unless out.is_a?(Hash)
-    name = [RAW_BODY, RAW_BODY.to_sym].find { |key| pieces?(out.fetch(key, nil)) }
-    return plain(out) if name.nil?
-    plain(out.reject { |key, _| name == key }).merge(RAW_BODY => out[name])
+    walk = Walk.new(false)
+    in_pieces(out).each { |item| walk.forms[item] = item }
+    walked(out, walk)
+  end
+
+  # The values in pieces among a call's, and among the items of a list.
+  # @param data [Hash]
+  # @return [Array<Object>]
+  def self.in_pieces(data)
+    data.values.flat_map { |val| val.is_a?(Array) ? val : [val] }.select { |item| pieces?(item) }
   end
 
   # What an entity holds stays as the program gave it, but a map of another
@@ -400,7 +451,18 @@ module ProjectNameUtilities
   # @param val [Object]
   # @return [Hash, nil]
   def self.held_map(val)
-    val.is_a?(Hash) ? val : record(val)
+    val.is_a?(Hash) ? val : plain(record(val))
+  end
+
+  # An entity's copy of its match, where a value that holds itself ends at a
+  # mark, for the call to refuse.
+  # @param val [Object]
+  # @return [Hash]
+  def self.match_copy(val)
+    held = held_map(val) || {}
+    ProjectNameStruct.clone(held)
+  rescue SystemStackError
+    plain(held)
   end
 
   # A whole body in pieces, which a supplied transport can send as each comes:
@@ -414,6 +476,13 @@ module ProjectNameUtilities
       val.respond_to?(:to_ary)
     size = val.respond_to?(:size) ? val.size : nil
     !size.is_a?(Integer) || 0 == size || !val.respond_to?(:first) || val.first.is_a?(String)
+  end
+
+  # Whether a value can be read a single time, and so not be a part as it is.
+  # @param val [Object]
+  # @return [Boolean]
+  def self.read_once?(val)
+    stream?(val) || pieces?(val)
   end
 
   # A body as the SDK's own transport sends it: one in pieces whole, its text or
@@ -493,17 +562,19 @@ module ProjectNameUtilities
     !place.nil? && place.empty?
   end
 
-  # A form's fields: a value with a text of its own as that text, and a map as
-  # JSON has it. An ArgumentError names the first value a field cannot hold.
+  # A form's fields: a value with a text of its own as that text, but as JSON in
+  # place of a file, and a map as JSON has it. An ArgumentError names the first
+  # value a field cannot hold.
   # @param data [Object]
+  # @param files [Boolean]
   # @return [Object, ArgumentError]
-  def self.form_data(data)
+  def self.form_data(data, files = false)
     return data unless data.is_a?(Hash)
     data.to_h do |name, val|
       listed = val.is_a?(Array)
-      items = (listed ? val : [val]).map { |item| form_item(item) }
+      items = (listed ? val : [val]).map { |item| form_item(item, files) }
       items.each_with_index do |item, at|
-        next if item.is_a?(String) || item.is_a?(Numeric) || source?(item) || stream?(item)
+        next if item.is_a?(String) || item.is_a?(Numeric) || source?(item) || read_once?(item)
         refused = refusal(item, listed ? [name, at.to_s] : [name])
         return refused unless refused.nil?
       end
@@ -512,11 +583,13 @@ module ProjectNameUtilities
   end
 
   # @param val [Object]
+  # @param file [Boolean]
   # @return [Object]
-  def self.form_item(val)
+  def self.form_item(val, file)
+    return val if file && pieces?(val)
     val = plain(val)
     return val if val.nil? || true == val || false == val || val.is_a?(Numeric) || kept?(val)
-    own_text?(val) ? val.to_s : plain(val, true)
+    own_text?(val) && !file ? val.to_s : plain(val, true)
   end
 
   # Names the first value of a body that JSON has no form for, and what it is.
@@ -526,11 +599,30 @@ module ProjectNameUtilities
   def self.refusal(val, path)
     place, kind = formless(val)
     return nil if kind.nil?
-    names = (path + place).map { |name| name.dup.force_encoding(Encoding::UTF_8).scrub }
-    ArgumentError.new("request body: the value#{names.empty? ? "" : " of \"#{names.join(".")}\""} " \
+    names = path + place
+    ArgumentError.new("request body: the value#{names.empty? ? "" : " of \"#{place_text(names)}\""} " \
       "has no JSON form (#{kind})")
   rescue SystemStackError
     nil
+  end
+
+  # @param names [Array<String>]
+  # @return [String]
+  def self.place_text(names)
+    names.map { |name| name.dup.force_encoding(Encoding::UTF_8).scrub }.join(".")
+  end
+
+  # What an error calls a value.
+  # @param val [Object]
+  # @return [String]
+  def self.kind_name(val)
+    LOOP.equal?(val) ? val.to_s : source?(val) ? "BinarySource" : val.class.to_s
+  end
+
+  # @param val [Hash, Array]
+  # @return [Hash, Array<Array(Integer, Object)>]
+  def self.pairs_of(val)
+    val.is_a?(Hash) ? val : val.each_with_index.map { |item, at| [at, item] }
   end
 
   # @param val [Object]
@@ -539,17 +631,14 @@ module ProjectNameUtilities
     case val
     when nil, true, false, Integer, Float then nil
     when String then json_string?(val) ? nil : [[], "binary String"]
-    when LOOP then [[], val.to_s]
     when Hash, Array
-      pairs = val.is_a?(Hash) ? val : val.each_with_index.map { |item, at| [at, item] }
-      pairs.each do |name, item|
+      pairs_of(val).each do |name, item|
         found = name.is_a?(String) && !json_string?(name) ? [[], "binary String"] : formless(item)
         return [[name.to_s] + found[0], found[1]] unless found.nil?
       end
       nil
     else
-      return nil if val.is_a?(Numeric) && NUMBER_TEXT.match?(val.to_s)
-      [[], source?(val) ? "BinarySource" : val.class.to_s]
+      val.is_a?(Numeric) && NUMBER_TEXT.match?(val.to_s) ? nil : [[], kind_name(val)]
     end
   end
 

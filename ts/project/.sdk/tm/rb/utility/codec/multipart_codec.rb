@@ -43,7 +43,7 @@ module ProjectNameUtilities
       type = value.type
     end
 
-    if stream?(content)
+    if read_once?(content)
       return ctx.make_error("binary_feature_inactive",
         "The multipart field \"#{name}\" holds a stream, which needs the binary feature: " \
         "pass bytes, a Blob or a source.")

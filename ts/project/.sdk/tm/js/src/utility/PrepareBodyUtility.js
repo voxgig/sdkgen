@@ -78,11 +78,12 @@ function encodeBody(ctx, kind, data) {
   }
 
   const fields = formData(data)
-  if (fields instanceof Error) {
-    return ctx.utility.makeError(ctx, ctx.error('request_body_encode', fields.message))
+  const files = fields instanceof Error ? fields : formData(ctx.sources ?? {}, true)
+  if (files instanceof Error) {
+    return ctx.utility.makeError(ctx, ctx.error('request_body_encode', files.message))
   }
 
-  const encoded = encode(ctx, fields, ctx.sources || {})
+  const encoded = encode(ctx, fields, files)
   if (encoded instanceof Error) {
     return ctx.utility.makeError(ctx, encoded)
   }

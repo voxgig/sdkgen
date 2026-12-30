@@ -12,7 +12,7 @@ from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.helpers import get_ctx_prop, to_map
-from projectname_sdk.utility.plain import header_map, record
+from projectname_sdk.utility.plain import header_map, plain, record
 
 
 class _OpMap:
@@ -217,7 +217,7 @@ class ProjectNameContext:
         self.data = to_map(get_ctx_prop(ctxmap, "data")) or None
         self.reqdata = record(get_ctx_prop(ctxmap, "reqdata")) or None
         self.match = to_map(get_ctx_prop(ctxmap, "match")) or None
-        self.reqmatch = record(get_ctx_prop(ctxmap, "reqmatch")) or None
+        self.reqmatch = plain(record(get_ctx_prop(ctxmap, "reqmatch"))) or None
 
         # The values of the point's binary fields, lifted out of reqdata;
         # None until the lift has run.

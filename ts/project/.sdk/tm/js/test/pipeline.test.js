@@ -1330,6 +1330,8 @@ describe('pipeline:what a call passes', () => {
       [{ list: [file] }, 'the value of "list.0" has no JSON form (BinarySource)'],
       [{ file: new Blob(['hi']) }, 'the value of "file" has no JSON form (Blob)'],
       [file, 'the value has no JSON form (BinarySource)'],
+      [() => 1, 'the value has no JSON form (Function)'],
+      [Symbol('x'), 'the value has no JSON form (Symbol)'],
     ]) {
       const refused = sent(body)
       deepStrictEqual([refused.code, refused.message.includes(want)], ['request_body_encode', true], want)
@@ -1685,21 +1687,28 @@ describe('pipeline:what a call passes', () => {
   })
 
   test('a field of a form takes a list or a map as JSON text, and refuses one JSON has no form for', async (t) => {
-    const sdk = driven('{}', { body: { kind: 'form', fields: [] }, transform: { req: '`reqdata`' } })
+    const sdk = driven('{}', { body: { kind: 'form', fields: [{ name: 'file', binary: true }] }, transform: { req: '`reqdata`' } })
     const ops = sdk.ops.filter((name) => ['create', 'update', 'patch'].includes(name))
     if (0 === ops.length) { return t.skip('this SDK has no such operation') }
-    let fields
-    sdk.client._rootctx.utility.codec = { form: (_ctx, data) => (fields = data, { type: 'a/form', body: '' }) }
+    let fields, files
+    sdk.client._rootctx.utility.codec = {
+      form: (_ctx, data, lifted) => ([fields, files] = [data, lifted], { type: 'a/form', body: '' })
+    }
     const loop = { n: 1 }
     loop.self = loop
+    const bytes = new Uint8Array([1])
     for (const op of ops) {
-      await sdk.run(op, { m: { a: [new Own(7n)] }, l: [{ b: new Date(DAY) }, [3], 'c', null, 4], f: () => 1, g: [() => 1] })
+      await sdk.run(op, { m: { a: [new Own(7n)] }, l: [{ b: new Date(DAY) }, [3], 'c', null, 4], f: () => 1, g: [() => 1],
+        file: [{ a: 1 }, 'c', bytes] })
       strictEqual(JSON.stringify(fields), JSON.stringify(
         { m: '{"a":[{"low":7}]}', l: [`{"b":"${DAY}"}`, '[3]', 'c', null, 4], g: [null] }), op)
-      for (const [name, val, at] of [['m', loop, '.self'], ['l', [1, loop], '.1.self'], ['l', [[loop]], '.0.0.self']]) {
+      deepStrictEqual([files.file.slice(0, 2), files.file[2] === bytes], [['{"a":1}', 'c'], true], op)
+      for (const [name, val, at, kind = 'a circular reference'] of [['m', loop, '.self'], ['l', [1, loop], '.1.self'],
+        ['l', [[loop]], '.0.0.self'], ['file', loop, '.self'], ['file', () => 1, '', 'Function'],
+        ['file', ['c', Symbol('x')], '.1', 'Symbol']]) {
         await rejects(sdk.run(op, { [name]: val }), (err) => {
           deepStrictEqual([err.code, err.message.replace(/^.*(?=the value)/s, '')],
-            ['request_body_encode', `the value of "${name}${at}" has no JSON form (a circular reference)`], op)
+            ['request_body_encode', `the value of "${name}${at}" has no JSON form (${kind})`], op)
           return true
         })
       }

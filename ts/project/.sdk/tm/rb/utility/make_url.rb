@@ -11,10 +11,6 @@ module ProjectNameUtilities
     return "", ctx.make_error("url_no_spec", "Expected context spec property to be defined.") unless spec
     return "", ctx.make_error("url_no_result", "Expected context result property to be defined.") unless result
 
-    # A hook may have set these.
-    spec.params = ProjectNameUtilities.plain(spec.params)
-    spec.query = ProjectNameUtilities.plain(spec.query) if spec.respond_to?(:query=)
-
     # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
     path = spec.path.is_a?(String) ? spec.path : ""
     route = PartUrl.call(path)[0]
@@ -44,7 +40,7 @@ module ProjectNameUtilities
       param_items.each do |item|
         key = item[0]
         val = item[1]
-        sent = ProjectNameUtilities.simple_items(val).map { |part| ProjectNameUtilities.utf8(ProjectNameUtilities.scalar_text(part)) }
+        sent = ProjectNameUtilities.simple_items(val).map { |part| ProjectNameUtilities.utf8(ProjectNameUtilities.wire_text(part)) }
         if !sent.empty? && key.is_a?(String)
           placeholder = "{#{key}}"
           val_str = sent.join(",")
@@ -111,9 +107,10 @@ module ProjectNameUtilities
   }.freeze
 
   # A query value as its parameter's style and explode send it, where OpenAPI's
-  # default is form and exploded. An empty list or map sends nothing.
+  # default is form and exploded. An empty list or map sends nothing, and a nil
+  # no text.
   MakeUrlQueryPairs = ->(ctx, key, val) {
-    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameUtilities.utf8(ProjectNameUtilities.scalar_text(v))) }
+    esc = ->(v) { v.nil? ? "" : ProjectNameStruct.escurl(ProjectNameUtilities.utf8(ProjectNameUtilities.wire_text(v))) }
     islist = ProjectNameStruct.islist(val)
     ismap = ProjectNameStruct.ismap(val)
     return [esc.(key) + "=" + esc.(val)] unless islist || ismap

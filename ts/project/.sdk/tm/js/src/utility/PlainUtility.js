@@ -475,17 +475,20 @@ function withQuery(path, text) {
 function jsonBody(body, path = []) {
   const walk = newWalk()
   const val = plainIn(body, walk)
+  let at = unwritten(val) ? { path, kind: kindOf(val) } : undefined
   try {
-    return (walk.own ? JSON.stringify(val) : JSON.stringify(val, jsonForm)) ?? 'null'
+    if (null == at) {
+      return (walk.own ? JSON.stringify(val) : JSON.stringify(val, jsonForm)) ?? 'null'
+    }
   }
   catch (err) {
-    const at = formless(val, path)
+    at = formless(val, path)
     if (null == at) {
       return /** @type {Error} */ (err)
     }
-    const where = 0 === at.path.length ? '' : ' of "' + at.path.join('.') + '"'
-    return new Error('request body: the value' + where + ' has no JSON form (' + at.kind + ')')
   }
+  const where = 0 === at.path.length ? '' : ' of "' + at.path.join('.') + '"'
+  return new Error('request body: the value' + where + ' has no JSON form (' + at.kind + ')')
 }
 
 
@@ -518,19 +521,22 @@ function writesDigits() {
 
 
 // A form's fields, with a list's items by their own text and any other list or
-// map as JSON. An Error names the first value JSON has no form for.
+// map as JSON. An Error names the first value JSON has no form for: a function
+// is one in place of a file, and in any other field is left out.
 /**
  * @param {any} data
+ * @param {boolean} files
  * @returns {any}
  */
-function formData(data) {
+function formData(data, files = false) {
   const out = {}
   for (const name of ismap(data) ? Object.keys(data) : []) {
     const listed = islist(data[name])
     /** @type {any[]} */
     const items = (listed ? data[name] : [data[name]]).map((/** @type {any} */ item, /** @type {number} */ at) =>
-      unwritten(item) ? undefined : !isnode(item) || isRawValue(item) || isSource(item) ? item :
-        jsonBody(item, listed ? [name, String(at)] : [name]))
+      unwritten(item) && !files ? undefined :
+        !(isnode(item) || unwritten(item)) || isRawValue(item) || isSource(item) ? item :
+          jsonBody(item, listed ? [name, String(at)] : [name]))
     const refused = items.find((item) => item instanceof Error)
     if (null != refused) {
       return refused

@@ -5,8 +5,10 @@ from typing import TYPE_CHECKING, Any
 
 from projectname_sdk.core.binary_source import BodyPlan
 from projectname_sdk.utility.media import request_body
-from projectname_sdk.utility.plain import plain
-from projectname_sdk.utility.prepare_headers import drop_headers, own_names, placed
+from projectname_sdk.utility.param import declared_args, given_name
+from projectname_sdk.utility.plain import name_map, plain, textless
+from projectname_sdk.utility.prepare_headers import carried_args, drop_headers, own_names, placed
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -24,6 +26,14 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
         ctx.result = ProjectNameResult({})
 
     spec.step = "prepare"
+
+    # A hook may have set these.
+    spec.params = plain(spec.params)
+    spec.query = plain(getattr(spec, "query", None))
+
+    refused = _refused_text(ctx, spec)
+    if refused is not None:
+        return None, refused
 
     url, err = ctx.utility.make_url(ctx)
     if err is not None:
@@ -67,6 +77,28 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
         fetchdef["body"] = body
 
     return fetchdef, None
+
+
+# The refusal of a value that the URL or a header has no text for, by the name
+# its call gives it. A GraphQL operation's parameters travel in its body.
+def _refused_text(ctx: ProjectNameContext, spec: ProjectNameSpec) -> Exception | None:
+    point = ctx.point
+    alias = vs.getprop(point, "alias") or {}
+    names = {vs.getprop(arg, "orig"): vs.getprop(arg, "name") for arg in declared_args(point, "query")}
+    params = {} if "graphql" == vs.getprop(point, "kind") else spec.params or {}
+
+    given = [(given_name(ctx, name, alias.get(name)), val) for name, val in params.items()]
+    given += [(given_name(ctx, names.get(wire) or wire, wire), val) for wire, val in (spec.query or {}).items()]
+    given += [(name, val) for kind in ("header", "cookie") for name, _wire, val in carried_args(ctx, kind)]
+    for headers in (getattr(ctx.ctrl, "headers", None), spec.headers):
+        given += (name_map(headers) or {}).items()
+
+    for name, val in given:
+        found = textless(val, [str(name)])
+        if found is not None:
+            return ctx.make_error("request_param_encode", 'the value of "' + ".".join(found[0]) +
+                                  '" has no text (' + found[1] + ")")
+    return None
 
 
 # A server may refuse a content type without a body. None does for a GET or a

@@ -356,7 +356,12 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
   def _same?(ctx, part, val)
     return _repeats?(ctx, val) if "next" == part && !val.nil?
     asked = _asked(ctx, part)
-    !asked.nil? && !val.nil? && ProjectNameUtilities.wire_text(asked) == ProjectNameUtilities.wire_text(val)
+    !asked.nil? && !val.nil? && _text(asked) == _text(val)
+  end
+
+  # A cursor's text, whatever the order of the names in one that is a map.
+  def _text(val)
+    ProjectNameStruct.isnode(val) ? ProjectNameStruct.stringify(val) : ProjectNameUtilities.wire_text(val)
   end
 
   def _asked(ctx, part)

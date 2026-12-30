@@ -59,10 +59,11 @@ def _encode_body(ctx: ProjectNameContext, kind: str, data: Any) -> Any:
             "body_codec_missing", "This SDK was generated without a " + kind + " encoder."))
 
     fields = form_data(data)
-    if isinstance(fields, ValueError):
-        return ctx.utility.make_error(ctx, ctx.make_error("request_body_encode", str(fields)))
+    files = fields if isinstance(fields, ValueError) else form_data(ctx.sources or {})
+    if isinstance(files, ValueError):
+        return ctx.utility.make_error(ctx, ctx.make_error("request_body_encode", str(files)))
 
-    encoded, err = encode(ctx, fields, ctx.sources or {})
+    encoded, err = encode(ctx, fields, files)
     if err is not None:
         return ctx.utility.make_error(ctx, err)
 

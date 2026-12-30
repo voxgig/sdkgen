@@ -66,6 +66,18 @@ module ProjectNameUtilities
     plain(val)
   end
 
+  # The name a call gives an argument: the model's, unless only the other is given.
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @param other [String]
+  # @return [String]
+  def self.given_name(ctx, name, other)
+    gives = lambda do |key|
+      [ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data].any? { |bag| !ProjectNameStruct.getprop(bag, key).nil? }
+    end
+    other.empty? || gives.call(name) || !gives.call(other) ? name : other
+  end
+
   # The client's params option for a parameter, under the model's name for it,
   # else the API's.
   # @param ctx [ProjectNameContext]

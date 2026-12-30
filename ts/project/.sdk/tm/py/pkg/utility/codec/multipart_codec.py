@@ -7,7 +7,7 @@ import secrets
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import (
-    BodyPlan, body_items, in_memory, is_bytes, is_source, is_stream, item_text, to_bytes,
+    BodyPlan, body_items, in_memory, is_bytes, is_source, item_text, read_once, to_bytes,
 )
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ def _file_part(ctx: ProjectNameContext, name: str, field: dict[str, Any],
         filename = base_name(value.name)
         mtype = value.type
 
-    if is_stream(content):
+    if read_once(content):
         return None, ctx.make_error("binary_feature_inactive", 'The multipart field "' + name +
                                     '" holds a stream, which needs the binary feature: ' +
                                     "pass bytes, a Blob or a source.")
