@@ -1140,8 +1140,8 @@ tm/js/test/codec.test.js 434528312687
 tm/js/test/construction.test.js 6ca56d6274db
 tm/js/test/definition-runner.js 9aadf2bca965
 tm/js/test/exists.test.js ba7655664d5c
-tm/js/test/feature.test.js 94ac36e6a387
-tm/js/test/feature/Corpus.test.js 63454aa2f343
+tm/js/test/feature.test.js 244de7da5edd
+tm/js/test/feature/Corpus.test.js 7c306479818f
 tm/js/test/feature/harness.js b073f49f1393
 tm/js/test/filecontent.test.js 4180b10b4e15
 tm/js/test/live-contract.js 348bc8916e69
@@ -2648,8 +2648,8 @@ tm/ts/test/codec.test.ts e67fb044b74e
 tm/ts/test/construction.test.ts 26b30e950223
 tm/ts/test/definition-runner.ts 4d96023f63f2
 tm/ts/test/exists.test.ts 0b0e94cf2d76
-tm/ts/test/feature.test.ts 3a7a988ed913
-tm/ts/test/feature/Corpus.test.ts ab39632b5475
+tm/ts/test/feature.test.ts cbafd4fb6744
+tm/ts/test/feature/Corpus.test.ts 3dce9c6cc36e
 tm/ts/test/feature/harness.ts f47a33cb4321
 tm/ts/test/filecontent.test.ts d764cb1c43b2
 tm/ts/test/live-contract.ts 54ee4d2e6fe6

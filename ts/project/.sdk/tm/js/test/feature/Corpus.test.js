@@ -528,6 +528,14 @@ function sinks(node, sunk) {
 }
 
 
+// The cases of `paging` start at page 1, whose number the feature sends to an
+// endpoint that declares none only where an option sets it.
+function fromPageOne(features) {
+  return !Array.isArray(features) ? features :
+    features.map((item) => 'paging' === item?.name ? { start: 1, ...item } : item)
+}
+
+
 // A `refused` case builds no client: construction fails, naming the text.
 function refusal(kase) {
   let client
@@ -917,7 +925,7 @@ async function runCase(kase, byKey, feature) {
   if (null != kase.exchange) {
     place(options, pathOf('system.fetch'), exchangeFetch(kase.exchange.res, xsent, xgot))
   }
-  const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk), options },
+  const client = makeClient({ res: kase.res, feature: fromPageOne(sinks(kase.feature, sunk)), options },
     sent, at, got)
   const schemes = declaredSchemes(client)
 
