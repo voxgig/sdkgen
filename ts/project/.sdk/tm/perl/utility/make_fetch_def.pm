@@ -14,6 +14,8 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../core/result.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/param.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 require(Cwd::abs_path("$__dir/prepare_headers.pm"));
 
 package ProjectNameUtilities;
@@ -36,6 +38,29 @@ sub _plan_body {
   return;
 }
 
+# The refusal of a value that the URL or a header has no text for, by the name its
+# call gives it. A GraphQL operation's parameters travel in its body.
+# (ProjectNameContext $ctx, ProjectNameSpec $spec) -> ProjectNameError|undef
+sub _refused_text {
+  my ($ctx, $spec) = @_;
+  my $point = $ctx->{point};
+  my $held = sub { return @{ Voxgig::Struct::items($_[0]) || [] } };
+  my @given = map { [given_name($ctx, $_->[0], _param_alias($point, $_->[0])), $_->[1]] }
+    'graphql' eq (ProjectNameHelpers::gp($point, 'kind') // '') ? () : $held->($spec->{params});
+  my %named = map { (ProjectNameHelpers::gp($_, 'orig') // '') => ProjectNameHelpers::gp($_, 'name') }
+    declared_args($point, 'query');
+  push @given, map { [given_name($ctx, $named{ $_->[0] } // $_->[0], $_->[0]), $_->[1]] } $held->($spec->{query});
+  push @given, map { [@$_[0, 2]] } map { carried_args($ctx, $_) } qw(header cookie);
+  push @given, map { $held->(name_map($_)) } ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef, $spec->{headers};
+
+  for my $arg (@given) {
+    my ($place, $kind) = textless($arg->[1], [$arg->[0]]);
+    return $ctx->make_error('request_param_encode',
+      'the value of "' . join('.', @$place) . "\" has no text ($kind)") if defined $kind;
+  }
+  return undef;
+}
+
 # A server may refuse a content type without a body. None does for a GET or a
 # HEAD, which keep the client's, and a call that passes a type itself keeps it.
 sub _drop_unused_type {
@@ -56,6 +81,12 @@ $REGISTRY{make_fetch_def} = sub {
 
   $ctx->{result} = ProjectNameResult->new({}) unless $ctx->{result};
   $spec->{step} = 'prepare';
+
+  # A hook may have set these.
+  $spec->{$_} = plain($spec->{$_}) for qw(params query);
+
+  my $refused = _refused_text($ctx, $spec);
+  return (undef, $refused) if $refused;
 
   my ($url, $err) = $ctx->{utility}{make_url}->($ctx);
   return (undef, $err) if $err;

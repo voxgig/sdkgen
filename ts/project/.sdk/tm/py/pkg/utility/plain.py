@@ -15,7 +15,7 @@ from urllib.parse import ParseResult, SplitResult
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, number_text
+from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, number_text, read_once
 from projectname_sdk.core.helpers import get_attr, settled
 
 
@@ -446,30 +446,30 @@ def unknown_body(body: Any) -> bool:
 
 
 # A form's fields: a number of another type as its text, and a map as JSON has
-# it. A ValueError names the first value a field cannot hold.
-def form_data(data: Any) -> dict[str, Any] | ValueError:
+# it. In place of a file, one that can be read once is the encoder's to refuse. A
+# ValueError names the first value a field cannot hold.
+def form_data(data: Any, files: bool = False) -> dict[str, Any] | ValueError:
     out: dict[str, Any] = {}
     for name, val in data.items() if isinstance(data, dict) else ():
         listed = isinstance(val, list)
-        items = list(map(_form_item, val if listed else [val]))
+        items = [_form_item(item, files) for item in (val if listed else [val])]
         for at, item in enumerate(items):
-            refused = None if _sent_as_is(item) else _refusal(item, [name, str(at)] if listed else [name])
+            refused = None if _sent_as_is(item, files) else _refusal(item, [name, str(at)] if listed else [name])
             if refused is not None:
                 return refused
         out[name] = items if listed else items[0]
     return out
 
 
-def _form_item(val: Any) -> Any:
-    if _sent_as_is(val):
+def _form_item(val: Any, file: bool) -> Any:
+    if _sent_as_is(val, file):
         return val
     return wire_text(val) if isinstance(val, Number) and not isinstance(val, _JSON) and _has_text(val) else \
         plain(val, json_number, True)
 
 
-# A file's content, for the form's encoder to take or to refuse.
-def _sent_as_is(val: Any) -> bool:
-    return _is_content(val) or isinstance(val, Iterator)
+def _sent_as_is(val: Any, file: bool) -> bool:
+    return is_bytes(val) or is_source(val) or file and read_once(val)
 
 
 # Names the first value of a body that JSON has no form for, and what it is.

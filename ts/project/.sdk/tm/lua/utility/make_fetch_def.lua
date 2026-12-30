@@ -1,5 +1,6 @@
 -- ProjectName SDK utility: make_fetch_def
 
+local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local helpers = require("core.helpers")
@@ -29,6 +30,47 @@ local function plan_body(ctx, plan, fetchdef)
   end
 end
 
+-- The refusal of a value that the URL or a header has no text for, by the name its
+-- call gives it. A GraphQL operation's parameters travel in its body.
+---@param ctx ProjectNameContext
+---@param spec ProjectNameSpec
+---@return ProjectNameError?
+local function refused_text(ctx, spec)
+  local point, refused = ctx.point, nil
+  local function check(name, val, query)
+    local place, kind = nil, nil
+    if refused == nil then
+      place, kind = plainmod.textless(val, name, query)
+    end
+    if place ~= nil then
+      refused = ctx:make_error("request_param_encode",
+        'the value of "' .. place .. '" has no text (' .. kind .. ")")
+    end
+  end
+
+  for _, item in ipairs(vs.getprop(point, "kind") ~= "graphql" and vs.items(spec.params) or {}) do
+    check(helpers.given_name(ctx, item[1], helpers.param_alias(point, item[1])), item[2])
+  end
+  local named = {}
+  for _, arg in ipairs(helpers.declared_args(point, "query")) do
+    named[vs.getprop(arg, "orig") or ""] = vs.getprop(arg, "name")
+  end
+  for _, item in ipairs(vs.items(spec.query)) do
+    check(helpers.given_name(ctx, named[item[1]] or item[1], item[1]), item[2], true)
+  end
+  for _, kind in ipairs({ "header", "cookie" }) do
+    for _, arg in ipairs(helpers.carried_args(ctx, kind)) do
+      check(arg.name, arg.val)
+    end
+  end
+  for _, headers in ipairs({ type(ctx.ctrl) == "table" and ctx.ctrl.headers or {}, spec.headers or {} }) do
+    for _, item in ipairs(vs.items(plainmod.name_map(headers))) do
+      check(item[1], item[2])
+    end
+  end
+  return refused
+end
+
 -- A server may refuse a content type without a body. None does for a GET or a
 -- HEAD, which keep the client's, and a call that passes a type itself keeps it.
 local function drop_unused_type(ctx, spec)
@@ -54,6 +96,14 @@ local function make_fetch_def_util(ctx)
   end
 
   spec.step = "prepare"
+
+  -- A hook may have set these.
+  spec.params, spec.query = plainmod.plain(spec.params), plainmod.plain(spec.query)
+
+  local refused_value = refused_text(ctx, spec)
+  if refused_value ~= nil then
+    return nil, refused_value
+  end
 
   local url, err = ctx.utility.make_url(ctx)
   if err ~= nil then

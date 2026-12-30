@@ -24,12 +24,11 @@ final class ProjectNameWalk
     // Whether it met a value JSON has no form for.
     public bool $formless = false;
 
-    // A copy shares nothing with what the program holds. A URL and a header hold
-    // the mark's text. `text` gives what an object with a text of its own becomes,
-    // where it is not what it holds, and `root` is read for its names, whatever its text.
+    // A copy shares nothing with what the program holds. `text` gives what an
+    // object with a text of its own becomes, where it is not what it holds, and
+    // `root` is read for its names, whatever its text.
     public function __construct(
         public readonly bool $copies = false,
-        public readonly string|ProjectNameLoop $mark = ProjectNameLoop::Mark,
         public readonly ?\Closure $text = null,
         public readonly mixed $root = null
     ) {
@@ -82,6 +81,7 @@ class ProjectNamePlain
     {
         return self::plainIn($val, 0, new ProjectNameWalk(root: $val, text: static function (object $own): mixed {
             $form = self::bodyForm($own);
+            $form = $form === $own ? (object)get_object_vars($own) : $form;
             return \Voxgig\Struct\Struct::isnode($form) ? $form : (string)$own;
         }));
     }
@@ -143,7 +143,7 @@ class ProjectNamePlain
         if (2 * self::MAXDEPTH < $depth || ProjectNameLoop::Mark === $val || ProjectNameLoop::Mark === $known) {
             $walk->loops++;
             $walk->formless = true;
-            return $walk->mark;
+            return ProjectNameLoop::Mark;
         }
         if (null !== $known || (!$walk->copies && self::settled($val))) {
             return $known ?? $val;
@@ -246,6 +246,22 @@ class ProjectNamePlain
             !($val instanceof \Traversable) && !self::kept($val);
     }
 
+    // Whether an object goes out by a text, its own or a file's path.
+    private static function goesAsText(object $val): bool
+    {
+        return self::hasText($val) || $val instanceof \SplFileInfo;
+    }
+
+    // Whether a value is a list or a map, and not an object with a text.
+    /**
+     * @param mixed $val
+     * @return bool
+     */
+    public static function isNode(mixed $val): bool
+    {
+        return \Voxgig\Struct\Struct::isnode($val) && !(is_object($val) && self::goesAsText($val));
+    }
+
     private static function kept(object $val): bool
     {
         foreach (self::KEPT as $kind) {
@@ -319,8 +335,8 @@ class ProjectNamePlain
         return array_map(static fn (array $vals): mixed => 1 === count($vals) ? $vals[0] : $vals, $held);
     }
 
-    // A value as its text in a URL, a header or a form. PHP's own text for a boolean
-    // is 1 or nothing.
+    // A value as its text in a URL, a header or a form, that of a list or a map
+    // JSON's. PHP's own text for a boolean is 1 or nothing.
     /**
      * @param mixed $val
      * @return string
@@ -339,8 +355,35 @@ class ProjectNamePlain
         if (self::hasText($val)) {
             return (string)$val;
         }
-        return null === $val || is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify(
-            self::plainIn($val, 0, new ProjectNameWalk(false, ProjectNameLoop::Mark->value)));
+        $text = null === $val || is_scalar($val) ? (string)$val : self::jsonBody($val);
+        return is_string($text) ? $text : '';
+    }
+
+    // Where the first value in an argument that has no text is, and what it is:
+    // an item goes out by its own, what is deeper as JSON.
+    /**
+     * @param mixed $val
+     * @param list<int|string> $path
+     * @param bool $whole
+     * @return ?array{0: list<int|string>, 1: string}
+     */
+    public static function textless(mixed $val, array $path, bool $whole = true): ?array
+    {
+        $val = $whole ? self::plain($val) : $val;
+        if (is_string($val) || (is_object($val) && self::goesAsText($val))) {
+            return null;
+        }
+        if ($whole && (is_array($val) || (is_object($val) && !self::hollow($val)))) {
+            foreach (\Voxgig\Struct\Struct::items($val) as [$name, $item]) {
+                $found = self::textless($item, [...$path, $name], false);
+                if (null !== $found) {
+                    return $found;
+                }
+            }
+            return null;
+        }
+        $found = self::written($val);
+        return is_string($found) ? null : [[...$path, ...$found[0]], $found[1]];
     }
 
     // A number as JavaScript writes it: an exponent only below 0.000001 and from
@@ -375,7 +418,7 @@ class ProjectNamePlain
     public static function simpleItems(mixed $val): array
     {
         $val = self::plain($val);
-        if (!\Voxgig\Struct\Struct::isnode($val) || $val instanceof \SplFileInfo || self::hasText($val)) {
+        if (!self::isNode($val)) {
             return null === $val ? [] : [$val];
         }
         $out = [];
@@ -395,7 +438,11 @@ class ProjectNamePlain
      */
     public static function nameMap(mixed $val): ?array
     {
-        $out = self::plain($val, $val);
+        return self::namesOf(self::plain($val, $val));
+    }
+
+    private static function namesOf(mixed $out): ?array
+    {
         if (is_object($out) && !self::hollow($out)) {
             return get_object_vars($out);
         }
@@ -411,17 +458,18 @@ class ProjectNamePlain
     }
 
     // The names and values of a call's own headers, each value as the text that
-    // goes out. A null stays, since it drops the client's header of its name.
+    // goes out. A null stays, since it drops the client's header of its name, and
+    // so does a value with no text, for the call to refuse.
     /**
      * @param mixed $val
-     * @return ?array<?string>
+     * @return ?array<mixed>
      */
     public static function headerMap(mixed $val): ?array
     {
         $out = [];
         $map = self::nameMap($val);
         foreach ($map ?? [] as $name => $item) {
-            $out[$name] = null === $item ? null : self::headerText($name, $item);
+            $out[$name] = null === $item || null !== self::textless($item, []) ? $item : self::headerText($name, $item);
         }
         return null === $map ? null : $out;
     }
@@ -440,20 +488,50 @@ class ProjectNamePlain
         return implode('cookie' === strtolower((string)$name) ? '; ' : ',', $texts);
     }
 
-    // A call's match or data. A raw body in pieces stays as given, to be read once.
+    // A call's match or data. A value in pieces stays, which the field it is given
+    // for may take as a file.
     /**
      * @param mixed $val
      * @return ?array<mixed>
      */
     public static function record(mixed $val): ?array
     {
-        $names = self::heldMap($val);
-        $raw = $names[ProjectNameMedia::RAW_BODY] ?? null;
-        if (!($raw instanceof \Traversable)) {
-            return self::plain($names);
+        $walk = new ProjectNameWalk(text: static fn (object $own): object => $own, root: $val);
+        foreach (self::inPieces($val) as $item) {
+            $walk->forms[spl_object_id($item)] = [$item, $item];
         }
-        unset($names[ProjectNameMedia::RAW_BODY]);
-        return [ProjectNameMedia::RAW_BODY => $raw] + self::plain($names);
+        $out = self::plainIn($val, 0, $walk);
+        return is_array($val) ? $out : self::namesOf($out);
+    }
+
+    // The values in pieces among a call's, and among the items of a list.
+    /**
+     * @param mixed $data
+     * @return list<object>
+     */
+    public static function inPieces(mixed $data): array
+    {
+        $found = [];
+        foreach (is_object($data) ? get_object_vars($data) : (is_array($data) ? $data : []) as $val) {
+            foreach (is_array($val) && array_is_list($val) ? $val : [$val] as $item) {
+                if (self::pieces($item)) {
+                    $found[] = $item;
+                }
+            }
+        }
+        return $found;
+    }
+
+    // A copy of an entity's match, each value in it as its text. A match that
+    // holds one with no text is kept as given, for the call to refuse.
+    /**
+     * @param mixed $val
+     * @return array<mixed>
+     */
+    public static function matchCopy(mixed $val): array
+    {
+        $form = self::sentForm(self::record($val)) ?? [];
+        return is_string(self::written($form)) ? \Voxgig\Struct\Struct::clone($form) : $form;
     }
 
     // An array as the program gave it, and an object that holds names as one.
@@ -585,45 +663,88 @@ class ProjectNamePlain
         return self::jsonText($body, []);
     }
 
-    // The first of a form's fields that JSON has no form for: a field holds a
-    // text, a number, a file, or JSON.
+    // Whether a value can be read a single time, and so not be a part as it is.
+    /**
+     * @param mixed $val
+     * @return bool
+     */
+    public static function readOnce(mixed $val): bool
+    {
+        return is_resource($val) || self::pieces($val);
+    }
+
+    // A form's fields, each item of a list a text, a number, a file or JSON. An
+    // error names the first value JSON has no form for.
     /**
      * @param mixed $data
-     * @return ?\InvalidArgumentException
+     * @param bool $files whether they stand in place of files
+     * @return array<mixed>|\InvalidArgumentException
      */
-    public static function formRefusal(mixed $data): ?\InvalidArgumentException
+    public static function formData(mixed $data, bool $files = false): array|\InvalidArgumentException
     {
+        $out = [];
         foreach (is_array($data) ? $data : [] as $name => $val) {
             $listed = is_array($val) && array_is_list($val);
+            $items = [];
             foreach ($listed ? $val : [$val] as $at => $item) {
-                if ((is_array($item) || is_object($item)) && !ProjectNameBinaryUtility::isSource($item)) {
-                    $text = self::jsonText($item, $listed ? [$name, $at] : [$name]);
-                    if ($text instanceof \InvalidArgumentException) {
-                        return $text;
-                    }
+                $items[] = self::formItem($item, $listed ? [$name, $at] : [$name], $files);
+                if (end($items) instanceof \InvalidArgumentException) {
+                    return end($items);
                 }
             }
+            $out[$name] = $listed ? $items : $items[0];
         }
-        return null;
+        return $out;
+    }
+
+    private static function formItem(mixed $val, array $path, bool $file): mixed
+    {
+        if (null === $val || (is_scalar($val) && !(is_float($val) && !is_finite($val))) ||
+            ProjectNameBinaryUtility::isSource($val) || ($file && self::readOnce($val))) {
+            return $val;
+        }
+        $form = self::bodyForm($val);
+        return is_string($form) && !($val instanceof \JsonSerializable) ? $form : self::jsonText($form, $path);
     }
 
     private static function jsonText(mixed $body, array $path): string|\InvalidArgumentException
     {
+        $found = self::written($body);
+        if (is_string($found)) {
+            return $found;
+        }
+        $place = self::placeText([...$path, ...$found[0]]);
+        return new \InvalidArgumentException('request body: the value' .
+            ('' === $place ? '' : " of \"{$place}\"") . " has no JSON form ({$found[1]})");
+    }
+
+    // A value's JSON text, or the place of the first that JSON has no form for,
+    // and what it is.
+    /** @return string|array{0: list<int|string>, 1: string} */
+    private static function written(mixed $body): string|array
+    {
         $walk = new ProjectNameWalk();
         $val = self::plainIn($body, 0, $walk);
         $found = $walk->formless ? self::formless($val, 0) : null;
-        if (null === $found) {
-            $text = \Voxgig\Struct\Struct::jsonify($val, ['indent' => 0]);
-            if ('__JSONIFY_FAILED__' !== $text) {
-                return $text;
-            }
-            $reason = json_last_error_msg();
-            $found = self::formless($val, 0) ?? [[], $reason];
+        if (null !== $found) {
+            return $found;
         }
-        $names = array_map(static fn (int|string $name): string =>
-            self::isText((string)$name) ? (string)$name : rawurlencode($name), [...$path, ...$found[0]]);
-        return new \InvalidArgumentException('request body: the value' .
-            ([] === $names ? '' : ' of "' . implode('.', $names) . '"') . " has no JSON form ({$found[1]})");
+        $text = \Voxgig\Struct\Struct::jsonify($val, ['indent' => 0]);
+        if ('__JSONIFY_FAILED__' !== $text) {
+            return $text;
+        }
+        $reason = json_last_error_msg();
+        return self::formless($val, 0) ?? [[], $reason];
+    }
+
+    /**
+     * @param list<int|string> $path
+     * @return string
+     */
+    public static function placeText(array $path): string
+    {
+        return implode('.', array_map(static fn (int|string $name): string =>
+            self::isText((string)$name) ? (string)$name : rawurlencode($name), $path));
     }
 
     // The place of the first value JSON has no form for, and what it is. None is

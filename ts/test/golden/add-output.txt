@@ -271,7 +271,7 @@ tm/clojure/src/sdk/binary.clj 334f38814b22
 tm/clojure/src/sdk/client.clj e380707071e6
 tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
-tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
+tm/clojure/src/sdk/codec/multipart.clj 00fcf3faf5ab
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
 tm/clojure/src/sdk/core.clj 140f7bda355e
 tm/clojure/src/sdk/features.clj e1741c67e1b5
@@ -585,7 +585,7 @@ tm/csharp/utility/TransformRequest.cs 816e4c685880
 tm/csharp/utility/TransformResponse.cs 2cdb732f954c
 tm/csharp/utility/codec/FormCodec.cs 3ea2b42bf6c8
 tm/csharp/utility/codec/HandleCodec.cs 0163688e17ba
-tm/csharp/utility/codec/MultipartCodec.cs 8d3b686f8b4f
+tm/csharp/utility/codec/MultipartCodec.cs 0553f6c076c5
 tm/csharp/utility/codec/RawCodec.cs 50dd1d992bd8
 tm/csharp/utility/struct/Struct.cs 67a7a8fbdf45
 
@@ -643,7 +643,7 @@ tm/elixir/lib/projectname/binary.ex 079724a45d05
 tm/elixir/lib/projectname/clean.ex 10c1cb3c2828
 tm/elixir/lib/projectname/codec/form.ex ba5793313dd4
 tm/elixir/lib/projectname/codec/handle.ex 3e2f81d8bb27
-tm/elixir/lib/projectname/codec/multipart.ex a8f0eabbd862
+tm/elixir/lib/projectname/codec/multipart.ex aed2e7ba3cf8
 tm/elixir/lib/projectname/codec/raw.ex b508d47caa55
 tm/elixir/lib/projectname/context.ex 6565f501c602
 tm/elixir/lib/projectname/core.ex 42d0ecdccb9a
@@ -809,7 +809,7 @@ tm/go/utility/binary.go faa248f602e4
 tm/go/utility/clean.go 89863e9aca05
 tm/go/utility/codec/form_codec.go e58b4324ae4e
 tm/go/utility/codec/handle_codec.go 6d240abd5293
-tm/go/utility/codec/multipart_codec.go d07e67a8451f
+tm/go/utility/codec/multipart_codec.go a91c72b5e668
 tm/go/utility/codec/raw_codec.go 5af44dc18bd9
 tm/go/utility/done.go f6b6969cae89
 tm/go/utility/feature_add.go 0b62e5d1c8db
@@ -1015,7 +1015,7 @@ tm/java/utility/TransformRequest.java 5522b40a862b
 tm/java/utility/TransformResponse.java 342dd1702956
 tm/java/utility/codec/FormCodec.java 36c51f6b780c
 tm/java/utility/codec/HandleCodec.java f29dc866b997
-tm/java/utility/codec/MultipartCodec.java 422cb6a0db34
+tm/java/utility/codec/MultipartCodec.java 6df9dc475e2a
 tm/java/utility/codec/RawCodec.java c82791c982d6
 tm/java/utility/struct/Struct.java b24b68cb8aa0
 
@@ -1297,7 +1297,7 @@ tm/kotlin/utility/TransformRequest.kt 28f2a29d7499
 tm/kotlin/utility/TransformResponse.kt a1076459d776
 tm/kotlin/utility/codec/FormCodec.kt f7b0715d65ca
 tm/kotlin/utility/codec/HandleCodec.kt f03c8aeb147f
-tm/kotlin/utility/codec/MultipartCodec.kt 0fdd216f5209
+tm/kotlin/utility/codec/MultipartCodec.kt f9065a5d5e2c
 tm/kotlin/utility/codec/RawCodec.kt a1c918789ac5
 tm/kotlin/utility/struct/Struct.kt 9f3dc299ebf9
 
@@ -1352,7 +1352,7 @@ tm/lua/Makefile 4f9abe61d384
 tm/lua/core/context.lua ec668d863481
 tm/lua/core/control.lua 1e28b645526f
 tm/lua/core/error.lua ab732687726d
-tm/lua/core/helpers.lua f7624821b8a5
+tm/lua/core/helpers.lua b642d8407f48
 tm/lua/core/operation.lua dc1ee0de0695
 tm/lua/core/response.lua 26ae57b4b282
 tm/lua/core/result.lua bd744baa768a
@@ -1370,7 +1370,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/pipeline_test.lua 87391effb891
+tm/lua/test/pipeline_test.lua 54273f9d7927
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 2c163a396df6
 tm/lua/test/sdk-test-control.json da0a617f04f6
@@ -1380,13 +1380,13 @@ tm/lua/test/vendor/omni/json.lua 377669b7a632
 tm/lua/test/vendor/omni/regex.lua 81c15b890138
 tm/lua/test/vendor/omni/runner.lua 6d9fa4e998f8
 tm/lua/test/vendor/omni/util.lua 4c4cfba2248c
-tm/lua/utility/ascii.lua 248903ef7a1e
+tm/lua/utility/ascii.lua 84cdfc5e1c6c
 tm/lua/utility/binary.lua 509bf4b6143b
 tm/lua/utility/clean.lua 4753a24c1075
 tm/lua/utility/clean_explain.lua 3be1c500a8c5
 tm/lua/utility/codec/form.lua b5747050ace7
 tm/lua/utility/codec/handle.lua 47812488acb2
-tm/lua/utility/codec/multipart.lua 851e6936a423
+tm/lua/utility/codec/multipart.lua 77869fe5a569
 tm/lua/utility/codec/raw.lua 50f486d06c59
 tm/lua/utility/done.lua ce18eebd8efa
 tm/lua/utility/feature_add.lua 62698b02d140
@@ -1397,21 +1397,21 @@ tm/lua/utility/getonly.lua d6109bd6e738
 tm/lua/utility/graphql.lua d1a09cb88930
 tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua ee99c13d1324
-tm/lua/utility/make_fetch_def.lua d4931a20dba6
+tm/lua/utility/make_fetch_def.lua 7756fb814705
 tm/lua/utility/make_options.lua 8cd6983f326c
 tm/lua/utility/make_point.lua f026f6330492
 tm/lua/utility/make_request.lua 9a1e4900ed84
 tm/lua/utility/make_response.lua 3da76d967ae6
 tm/lua/utility/make_result.lua 4bf6d8ddab3b
 tm/lua/utility/make_spec.lua 4eeca50f7cec
-tm/lua/utility/make_url.lua b228d3535a5f
+tm/lua/utility/make_url.lua 06b009501c50
 tm/lua/utility/media.lua 3baca05f45df
 tm/lua/utility/op_key.lua 04ceb0af3295
 tm/lua/utility/option.lua a955df68a515
 tm/lua/utility/param.lua 419dfec17de9
-tm/lua/utility/plain.lua 13f4c75369d9
-tm/lua/utility/prepare_body.lua 94faf753d9cb
-tm/lua/utility/prepare_headers.lua 61a321ba3bc7
+tm/lua/utility/plain.lua 97b71f616e5c
+tm/lua/utility/prepare_body.lua ae5b19b1c2f0
+tm/lua/utility/prepare_headers.lua 4c712e704ae1
 tm/lua/utility/prepare_method.lua 21f9bbc7f1e9
 tm/lua/utility/prepare_params.lua aa89f97a8d7f
 tm/lua/utility/prepare_path.lua 4282a8ee922c
@@ -1588,7 +1588,7 @@ tm/perl/Makefile db4bffbd4bb1
 tm/perl/core/context.pm f72ca0625805
 tm/perl/core/control.pm 0dbf33a3e7d5
 tm/perl/core/error.pm b138ec1b6803
-tm/perl/core/helpers.pm 2b56823b1512
+tm/perl/core/helpers.pm f86dd35a379a
 tm/perl/core/operation.pm c15d6df50079
 tm/perl/core/response.pm 8926e0f268b9
 tm/perl/core/result.pm e2b4b324246e
@@ -1608,7 +1608,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/pipeline.t 4dda1fc5ab98
+tm/perl/t/pipeline.t 3ec52b568901
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm 0c697244c381
 tm/perl/t/sdk-test-control.json b75ea700c514
@@ -1621,9 +1621,9 @@ tm/perl/t/vendor/omni/Voxgig/Omni/Runner.pm f74dd4c61f27
 tm/perl/t/vendor/omni/Voxgig/Omni/Util.pm 55ca57849b89
 tm/perl/utility/binary.pm 3343c36a17e9
 tm/perl/utility/clean.pm 0475a0cb58f5
-tm/perl/utility/codec/form.pm 501839917dce
+tm/perl/utility/codec/form.pm 785815d12557
 tm/perl/utility/codec/handle.pm 6b466461922b
-tm/perl/utility/codec/multipart.pm 29b164a76665
+tm/perl/utility/codec/multipart.pm 339a2bf732a1
 tm/perl/utility/codec/raw.pm ebd9d5dc2662
 tm/perl/utility/done.pm 39805a50b510
 tm/perl/utility/feature_add.pm 92734ba5a343
@@ -1633,21 +1633,21 @@ tm/perl/utility/fetcher.pm 78c930f970d1
 tm/perl/utility/graphql.pm 89e2330e48a5
 tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm 8c42cee541e7
-tm/perl/utility/make_fetch_def.pm 1c663b753cd4
+tm/perl/utility/make_fetch_def.pm dfb0e53c9611
 tm/perl/utility/make_options.pm cea34e9a96fb
 tm/perl/utility/make_point.pm d514c8da1ff3
 tm/perl/utility/make_request.pm 9839c92806b4
 tm/perl/utility/make_response.pm 59d1ebd61353
 tm/perl/utility/make_result.pm 95cf45b704eb
 tm/perl/utility/make_spec.pm 4a129944be43
-tm/perl/utility/make_url.pm c1f01d21b626
+tm/perl/utility/make_url.pm 53130e73e382
 tm/perl/utility/media.pm cd238fe1a7d9
 tm/perl/utility/op_key.pm 3f511ddd2ebe
 tm/perl/utility/option.pm 4c6364eaac9b
-tm/perl/utility/param.pm fcd0dd870796
-tm/perl/utility/plain.pm 9cfb063a5547
-tm/perl/utility/prepare_body.pm 49250314425e
-tm/perl/utility/prepare_headers.pm f5b1c377681a
+tm/perl/utility/param.pm 58baa7700166
+tm/perl/utility/plain.pm 530ed5a61440
+tm/perl/utility/prepare_body.pm 671b5f2fcac4
+tm/perl/utility/prepare_headers.pm 89f6e3743cc1
 tm/perl/utility/prepare_method.pm 772bf5eb53d8
 tm/perl/utility/prepare_params.pm aa62e790b5c0
 tm/perl/utility/prepare_path.pm c59966ad1aa5
@@ -1696,7 +1696,7 @@ src/cmp/php/TestEntity_php.ts 233541ec9c52
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts 31d6f7828547
 src/cmp/php/fileexample_php.ts 0d5baaf875ce
-src/cmp/php/fragment/Entity.fragment.php eba9c566d5c0
+src/cmp/php/fragment/Entity.fragment.php c9e80fc4efff
 src/cmp/php/fragment/EntityCreateOp.fragment.php 950d207a66e9
 src/cmp/php/fragment/EntityListOp.fragment.php 637b252a605f
 src/cmp/php/fragment/EntityLoadOp.fragment.php bf80fdea0ac5
@@ -1708,7 +1708,7 @@ src/cmp/php/fragment/MainStation.fragment.php b26393055d95
 src/cmp/php/tsconfig.json 720a3f229019
 src/cmp/php/utility_php.ts 40c125e015d3
 tm/php/Makefile 8f40f7c1e571
-tm/php/core/Context.php 88b6d06532f3
+tm/php/core/Context.php 3a921868e875
 tm/php/core/Control.php 71de88717c35
 tm/php/core/Error.php 4e6c083a260f
 tm/php/core/Helpers.php a24c7c9e1aba
@@ -1730,7 +1730,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/PipelineTest.php a013ad5bbd0d
+tm/php/test/PipelineTest.php f0ecc0c3ab5d
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php ab02723110bb
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1738,7 +1738,7 @@ tm/php/test/TransferTest.php b7b6b7b42ce7
 tm/php/test/sdk-test-control.json 0ef7278caec2
 tm/php/test/vendor/omni/Runner.php 5aaf0fb4aefe
 tm/php/test/vendor/omni/Util.php 16af98315533
-tm/php/utility/Binary.php e85ef0cabb12
+tm/php/utility/Binary.php 9ef6ed546840
 tm/php/utility/Clean.php cc543bb23718
 tm/php/utility/Done.php e255bb022cd0
 tm/php/utility/FeatureAdd.php 56fa1de6b948
@@ -1748,21 +1748,21 @@ tm/php/utility/Fetcher.php 9617ecd6d921
 tm/php/utility/Graphql.php 2509e74f0c1d
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
-tm/php/utility/MakeFetchDef.php 65200ecff562
+tm/php/utility/MakeFetchDef.php fb131c5f4c26
 tm/php/utility/MakeOptions.php a63c5b8c5c0d
 tm/php/utility/MakePoint.php 978f16663a7b
 tm/php/utility/MakeRequest.php 9c38e355d6d9
 tm/php/utility/MakeResponse.php df7020149617
 tm/php/utility/MakeResult.php 4ff27145e096
 tm/php/utility/MakeSpec.php c89da3732763
-tm/php/utility/MakeUrl.php f5b3781ef566
+tm/php/utility/MakeUrl.php e9d935371522
 tm/php/utility/Media.php 0e63fa4566ac
 tm/php/utility/OpKey.php d635980d9ee9
 tm/php/utility/Option.php deb28989a429
-tm/php/utility/Param.php 970ca85a2e6d
-tm/php/utility/Plain.php c65046362d94
-tm/php/utility/PrepareBody.php d0f560795db2
-tm/php/utility/PrepareHeaders.php e2a0effe9f68
+tm/php/utility/Param.php 8ede8a18d860
+tm/php/utility/Plain.php e9e545663afb
+tm/php/utility/PrepareBody.php 984d2ac71d19
+tm/php/utility/PrepareHeaders.php 0b3ac6d43a69
 tm/php/utility/PrepareMethod.php f3720caeaa32
 tm/php/utility/PrepareParams.php aad2cc0ed2a8
 tm/php/utility/PreparePath.php 895f6c05c5de
@@ -1774,9 +1774,9 @@ tm/php/utility/ResultHeaders.php a5ab7101e632
 tm/php/utility/Transfer.php 520898a96d8c
 tm/php/utility/TransformRequest.php e69bec67d01e
 tm/php/utility/TransformResponse.php 732fc615321b
-tm/php/utility/codec/FormCodec.php bc60ef960073
+tm/php/utility/codec/FormCodec.php d71a4192a22c
 tm/php/utility/codec/HandleCodec.php c2069d2d1193
-tm/php/utility/codec/MultipartCodec.php 642aff9b24d7
+tm/php/utility/codec/MultipartCodec.php 17e2d26fdf96
 tm/php/utility/codec/RawCodec.php 741b56d1b017
 tm/php/utility/struct/Struct.php ace8fd0d4e2e
 
@@ -1849,7 +1849,7 @@ tm/py/pkg/utility/binary.py ca13ddd6dde5
 tm/py/pkg/utility/clean.py 3400a427627d
 tm/py/pkg/utility/codec/form_codec.py 0c01d1e007e4
 tm/py/pkg/utility/codec/handle_codec.py 3c9cf608f37a
-tm/py/pkg/utility/codec/multipart_codec.py 4102ad7ba5b8
+tm/py/pkg/utility/codec/multipart_codec.py d38d40ee251a
 tm/py/pkg/utility/codec/raw_codec.py b03f33866a64
 tm/py/pkg/utility/done.py 99479d3aeeea
 tm/py/pkg/utility/feature_add.py 57b992e90246
@@ -1871,8 +1871,8 @@ tm/py/pkg/utility/media.py 1d6a40f3fbc7
 tm/py/pkg/utility/op_key.py eeecd3d2136d
 tm/py/pkg/utility/option.py c943cceb8e0e
 tm/py/pkg/utility/param.py 6c6977ceea12
-tm/py/pkg/utility/plain.py 44226bc6d056
-tm/py/pkg/utility/prepare_body.py e8e695cb0b61
+tm/py/pkg/utility/plain.py a97291e61dda
+tm/py/pkg/utility/prepare_body.py ade8c8fdf53f
 tm/py/pkg/utility/prepare_headers.py fa7797fff067
 tm/py/pkg/utility/prepare_method.py 285c9685ee51
 tm/py/pkg/utility/prepare_params.py c8b5ace9bb74
@@ -1905,7 +1905,7 @@ tm/py/test/test_feature_corpus.py 3db42522bb6d
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_pipeline.py 90c02470a866
+tm/py/test/test_pipeline.py 034e38ec3ff8
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620
 tm/py/test/test_struct_utility.py d4f26a920054
@@ -2009,7 +2009,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/pipeline_test.rb c21cceec9dfa
+tm/rb/test/pipeline_test.rb 41fc23f76bae
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb 656c1d5f0604
 tm/rb/test/sdk-test-control.json 9b96054952f6
@@ -2022,7 +2022,7 @@ tm/rb/utility/binary.rb 64ebcac2d5e4
 tm/rb/utility/clean.rb 87d8d4bf1fa0
 tm/rb/utility/codec/form_codec.rb 1d5ec2e7062a
 tm/rb/utility/codec/handle_codec.rb 96d8b72d31b9
-tm/rb/utility/codec/multipart_codec.rb 4e82b51582ae
+tm/rb/utility/codec/multipart_codec.rb d57f2e03f02f
 tm/rb/utility/codec/raw_codec.rb c09fae61064e
 tm/rb/utility/done.rb 7ed10ffc621e
 tm/rb/utility/feature_add.rb e47bc76b2e97
@@ -2044,7 +2044,7 @@ tm/rb/utility/media.rb 77f5f71d2d77
 tm/rb/utility/op_key.rb 7e33c0851930
 tm/rb/utility/option.rb 6a06c0b2fffc
 tm/rb/utility/param.rb c7e73f24a827
-tm/rb/utility/plain.rb e8f33d9548a1
+tm/rb/utility/plain.rb 3955977df9d2
 tm/rb/utility/prepare_body.rb 23f03344523b
 tm/rb/utility/prepare_headers.rb f46aeb1017a2
 tm/rb/utility/prepare_method.rb db0f6c3cee35
@@ -2388,7 +2388,7 @@ tm/scala/utility/Transfer.scala c52c4c299b8d
 tm/scala/utility/Transform.scala 4afd27c6fa56
 tm/scala/utility/codec/FormCodec.scala 97fb0d1c1fa1
 tm/scala/utility/codec/HandleCodec.scala 603aea4da45d
-tm/scala/utility/codec/MultipartCodec.scala 16f0eb9f7a7b
+tm/scala/utility/codec/MultipartCodec.scala ac482fca8bd6
 tm/scala/utility/codec/RawCodec.scala 3cb2a0b405b5
 tm/scala/utility/struct/Struct.java b5db053f9d2f
 tm/scala/utility/struct/voxgig_struct.scala 4f82ea575175

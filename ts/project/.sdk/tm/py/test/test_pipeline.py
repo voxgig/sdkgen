@@ -1041,12 +1041,15 @@ class TestWhatACallPasses:
             assert want == parts(val), val
         for val in (io.BytesIO(b"hi"), (part for part in (b"h", b"i")), iter(["h"]), iter([]), ["a", iter(["h"])]):
             code, text = parts(val)
-            assert "binary_feature_inactive" == code and '"file" holds a stream' in text, text
+            assert "binary_feature_inactive" == code and text.endswith(
+                '"file" holds a stream, which needs the binary feature: pass bytes or a source.'), text
         for val, at, kind in ((PurePosixPath("a.txt"), "", "PurePosixPath"), (_Own(), "", "_Own"), (object(), "", "object"),
                               (print, "", "builtin_function_or_method"), (["a", PurePosixPath("b")], ".1", "PurePosixPath"),
                               ({"of": io.BytesIO(b"hi")}, ".of", "BytesIO")):
             code, text = parts(val)
             assert "request_body_encode" == code and f'"file{at}" has no JSON form ({kind})' in text, text
+        code, text = self._record({"v": io.BytesIO(b"hi")}, "multipart")
+        assert "request_body_encode" == code and '"v" has no JSON form (BytesIO)' in text, text
 
     @pytest.mark.skipif("form" not in CODEC, reason="this SDK sends no form")
     def test_a_value_in_pieces_is_a_list_in_any_other_field(self):

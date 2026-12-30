@@ -718,6 +718,10 @@ class PipelineTest < Minitest::Test
   end
 
   # A list with a text of its own.
+  # As a Tempfile, whose class has a method for each of the file it hands on to.
+  class Handed < DelegateClass(StringIO)
+  end
+
   class Tags < SimpleDelegator
     def to_s
       join("-")
@@ -991,12 +995,13 @@ class PipelineTest < Minitest::Test
     [StringIO.new("hi"), Pathname.new(__FILE__), pieces, ["a", pieces], [].each].each do |val|
       code, text = parts.call(val)
       assert_equal "binary_feature_inactive", code, val.inspect
-      assert_includes text, '"file" holds a stream'
+      assert_includes text, '"file" holds a stream, which needs the binary feature: pass bytes or a source.'
     end
     [[Object.new, "", "Object"], [/a/, "", "Regexp"], [-> {}, "", "Proc"], [["a", /a/], ".1", "Regexp"],
      [{ "of" => StringIO.new }, ".of", "StringIO"]].each do |val, at, kind|
       assert_unsendable "of \"file#{at}\" has no JSON form (#{kind})", parts.call(val)
     end
+    assert_unsendable 'of "v" has no JSON form (StringIO)', passed_record({ v: StringIO.new("hi") }, "multipart")
   end
 
   def test_passed_a_value_in_pieces_is_a_list_in_any_other_field
@@ -1227,7 +1232,8 @@ class PipelineTest < Minitest::Test
     source = @client.binary.bytes("hi")
     [
       [-> { 1 }, "", "Proc"], [method(:puts), "", "Method"], [Object.new, "", "Object"], [Object, "", "Class"],
-      [Thread.current, "", "Thread"], [StringIO.new("hi"), "", "StringIO"], [ring, ".self", "a circular reference"],
+      [Thread.current, "", "Thread"], [StringIO.new("hi"), "", "StringIO"], [Handed.new(StringIO.new("hi")), "", "PipelineTest::Handed"],
+      [ring, ".self", "a circular reference"],
       [listed, ".0", "a circular reference"], [[1, -> {}], ".1", "Proc"], [{ a: Object.new }, ".a", "Object"],
       [[ring], ".0.self", "a circular reference"], [{ "a" => [{ b: Object.new }] }, ".a.0.b", "Object"],
       [{ "a" => { "b" => "\xff" } }, ".a.b", "binary String"], [[[1r / 2]], ".0.0", "Rational"],

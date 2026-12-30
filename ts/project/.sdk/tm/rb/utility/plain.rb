@@ -234,12 +234,21 @@ module ProjectNameUtilities
   # @return [Module, nil]
   def self.owner_of(val, name)
     return nil unless val.respond_to?(name)
-    while defined?(::Delegator) && ::Delegator === val && !val.class.method_defined?(name)
-      val = val.__getobj__
-    end
+    val = val.__getobj__ while delegated?(val, name)
     Kernel.instance_method(:method).bind_call(val, name).owner
   rescue NameError
     nil
+  end
+
+  # Whether a delegator hands a call on, as those of a DelegateClass do by a
+  # method they define.
+  # @param val [Object]
+  # @param name [Symbol]
+  # @return [Boolean]
+  def self.delegated?(val, name)
+    return false unless defined?(::Delegator) && ::Delegator === val
+    owner = val.class.method_defined?(name) ? val.class.instance_method(name).owner : nil
+    owner.nil? || (owner.is_a?(Class) && owner.name.nil? && ::Delegator.equal?(owner.superclass))
   end
 
   # @param val [Object]
@@ -574,7 +583,7 @@ module ProjectNameUtilities
       listed = val.is_a?(Array)
       items = (listed ? val : [val]).map { |item| form_item(item, files) }
       items.each_with_index do |item, at|
-        next if item.is_a?(String) || item.is_a?(Numeric) || source?(item) || read_once?(item)
+        next if item.is_a?(String) || item.is_a?(Numeric) || source?(item) || (files && read_once?(item))
         refused = refusal(item, listed ? [name, at.to_s] : [name])
         return refused unless refused.nil?
       end
@@ -588,8 +597,9 @@ module ProjectNameUtilities
   def self.form_item(val, file)
     return val if file && pieces?(val)
     val = plain(val)
-    return val if val.nil? || true == val || false == val || val.is_a?(Numeric) || kept?(val)
-    own_text?(val) && !file ? val.to_s : plain(val, true)
+    return val if val.nil? || true == val || false == val || val.is_a?(Numeric)
+    return val.to_s if text?(val) && !file
+    kept?(val) ? val : plain(val, true)
   end
 
   # Names the first value of a body that JSON has no form for, and what it is.

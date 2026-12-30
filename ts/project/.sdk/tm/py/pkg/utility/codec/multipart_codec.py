@@ -54,7 +54,7 @@ def _file_part(ctx: ProjectNameContext, name: str, field: dict[str, Any],
     if read_once(content):
         return None, ctx.make_error("binary_feature_inactive", 'The multipart field "' + name +
                                     '" holds a stream, which needs the binary feature: ' +
-                                    "pass bytes, a Blob or a source.")
+                                    "pass bytes or a source.")
 
     if mtype is None:
         mtype = field.get("media") if isinstance(field.get("media"), str) else OCTET_MEDIA
