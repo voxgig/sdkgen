@@ -2,6 +2,7 @@ import {
   cmp,
   File,
   Content,
+  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -30,14 +31,14 @@ const TestClean = cmp(function TestClean(props: any) {
   }
 
   File({ name: 'CleanTest.' + target.ext }, () => {
-    Content(render(javapackage, model.const.Name + 'SDK', auth))
+    Content(render(javapackage, model.const.Name + 'SDK', auth, cleanSkips(model)))
   })
 })
 
 
 function render(jp: string, sdk: string, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, skips: { body: string, raw: string[], answer: string }): string {
   return `package ${jp}.sdktest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -80,7 +81,6 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
@@ -143,8 +143,13 @@ public class CleanTest {
   static final String NO_OP =
       "no operation of this SDK completes against a plain 200; nothing to sweep";
 
-  static final String NO_BINARY_OP =
-      "no operation of this SDK sends a binary body; nothing to sweep";
+  // Generated: why no body of bytes is swept, "" where a write sends one, and
+  // why no answer is.
+  static final String NO_BODY = ${JSON.stringify(skips.body)};
+  static final String NO_ANSWER = ${JSON.stringify(skips.answer)};
+
+  // Generated: the operations that answer a plain call with text or bytes.
+  static final List<String> RAW_ANSWERS = List.of(${skips.raw.map((name) => JSON.stringify(name)).join(', ')});
 
   // The logger the log feature builds when handed none.
   static final String LOGGER_NAME = "${sdk}.log";
@@ -804,7 +809,8 @@ public class CleanTest {
 
   // The first operation that completes against a plain 200: with no
   // arguments, else with every path parameter its points declare filled in.
-  static Op usableOp() {
+  // With data asked for, the first whose answer the SDK reads.
+  static Op usableOp(boolean data) {
     Utility.FetcherFn ok = (ctx, url, fetchdef) -> response(200, jm("id", "i1"), null);
     Map<String, Object> plainOpts = RunnerSupport.credential(CANARY_CREDENTIAL);
     plainOpts.put("utility", jm("fetcher", ok));
@@ -827,6 +833,9 @@ public class CleanTest {
         catch (NoSuchMethodException ex) {
           continue;
         }
+        if (data && RAW_ANSWERS.contains(e.getKey() + "." + opname)) {
+          continue;
+        }
         List<Map<String, Object>> matches =
             List.of(new LinkedHashMap<>(), filled(e.getKey(), opname));
         for (Map<String, Object> match : matches) {
@@ -846,13 +855,19 @@ public class CleanTest {
 
   // Nothing usable is a visible skip; the lane then misses the swept line.
   static Op usableOrSkip() {
-    Op op = usableOp();
+    Op op = usableOp(false);
     assumeTrue(op != null, NO_OP);
     return op;
   }
 
-  // The first operation with a point that sends a raw body the model marks
-  // binary, with every path parameter of that point filled in.
+  static Op answeringOrSkip() {
+    Op op = usableOp(true);
+    assumeTrue(op != null, NO_ANSWER);
+    return op;
+  }
+
+  // The first write with a point that sends a raw body the model marks binary,
+  // with every path parameter of that point filled in.
   static Op binaryOp() {
     ${sdk} probe = construct(RunnerSupport.credential(CANARY_CREDENTIAL));
     for (Map.Entry<String, Method> e : accessors(probe).entrySet()) {
@@ -861,7 +876,7 @@ public class CleanTest {
       if (opdefs == null) {
         continue;
       }
-      for (String opname : new TreeSet<>(opdefs.keySet())) {
+      for (String opname : List.of("create", "patch", "update")) {
         Object points = Struct.getprop(opdefs.get(opname), "points");
         if (!(points instanceof List)) {
           continue;
@@ -906,10 +921,14 @@ public class CleanTest {
     return null;
   }
 
-  // No such operation is a visible skip, which prints no content line.
+  // An SDK without such a write is a visible skip, which prints no content line.
   static Op binaryOrSkip() {
     Op op = binaryOp();
-    assumeTrue(op != null, NO_BINARY_OP);
+    if (null == op) {
+      assertFalse(NO_BODY.isEmpty(),
+          "a write of this SDK sends a binary body, and no accessor reaches it");
+      assumeTrue(false, NO_BODY);
+    }
     return op;
   }
 
@@ -1583,7 +1602,8 @@ public class CleanTest {
     if (!AUTH_SUPPRESSED && !SIGNS) {
       assertTrue(err instanceof SdkError, "expected the SDK error: " + err);
       String text = Struct.jsonify(plain(((SdkError) err).spec, 0, new IdentityHashMap<>()));
-      boolean carries = text.contains(CANARY_CREDENTIAL)
+      // Of two schemes that share a name, only the later one's value goes out.
+      boolean carries = text.contains(CANARY_CREDENTIAL) || text.contains(CANARY_SECRET)
           || text.contains(base64(CANARY_CREDENTIAL + ":" + CANARY_SECRET));
       for (String[] record : RECORDS) {
         carries = carries || text.contains(record[1]);
@@ -1724,7 +1744,7 @@ public class CleanTest {
 
   @Test
   public void noResponseOfBytesLeavesTheSdkInAnyForm() {
-    Op op = usableOrSkip();
+    Op op = answeringOrSkip();
 
     List<Sink> sinks = new ArrayList<>();
     Map<String, Exception> errors = new LinkedHashMap<>();
@@ -1777,7 +1797,7 @@ public class CleanTest {
 
   @Test
   public void theSweepCanSeeAResponseCleanSwitchedOffShowsTheBytes() {
-    Op op = usableOrSkip();
+    Op op = answeringOrSkip();
 
     List<Sink> sinks = new ArrayList<>();
     ${sdk} sdk = makeSdk(bytesScenario(200, "audio/wav"), sinks, jm("active", false));

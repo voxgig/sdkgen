@@ -32,7 +32,7 @@ src/cmp/c/ReadmeTopHowto_c.ts 29dab568ebe0
 src/cmp/c/ReadmeTopQuick_c.ts a6ddf135fe1d
 src/cmp/c/ReadmeTopTest_c.ts 7518033ab277
 src/cmp/c/Schema_c.ts b3bc7cdef322
-src/cmp/c/TestClean_c.ts f8eafa2cdd92
+src/cmp/c/TestClean_c.ts b422fb5f79ee
 src/cmp/c/TestDirect_c.ts a22969285dfd
 src/cmp/c/TestEntity_c.ts 601d906febab
 src/cmp/c/Test_c.ts f1a8a6c7a0c6
@@ -180,7 +180,7 @@ src/cmp/clojure/ReadmeTopHowto_clojure.ts ea5788a0847e
 src/cmp/clojure/ReadmeTopQuick_clojure.ts 73350c6e0dd8
 src/cmp/clojure/ReadmeTopTest_clojure.ts d89c5dc12893
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
-src/cmp/clojure/TestClean_clojure.ts 32bece05dc2d
+src/cmp/clojure/TestClean_clojure.ts 9aba0e7b5005
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
 src/cmp/clojure/TestEntity_clojure.ts 443541b0518d
 src/cmp/clojure/Test_clojure.ts 1c37e88012c9
@@ -330,7 +330,7 @@ src/cmp/cpp/ReadmeTopHowto_cpp.ts 8c2b80557967
 src/cmp/cpp/ReadmeTopQuick_cpp.ts 1c21a808a5cc
 src/cmp/cpp/ReadmeTopTest_cpp.ts 48dcc9a6c2fa
 src/cmp/cpp/Schema_cpp.ts f20255a31cce
-src/cmp/cpp/TestClean_cpp.ts d0c1ae16dd4f
+src/cmp/cpp/TestClean_cpp.ts c782d87b4a0b
 src/cmp/cpp/TestDirect_cpp.ts 905ae8153564
 src/cmp/cpp/TestEntity_cpp.ts e04ea8808eca
 src/cmp/cpp/Test_cpp.ts b987516c750d
@@ -491,7 +491,7 @@ src/cmp/csharp/ReadmeTopQuick_csharp.ts ca0e538b4a5f
 src/cmp/csharp/ReadmeTopTest_csharp.ts 1f8e5aab1bdb
 src/cmp/csharp/Schema_csharp.ts f39c67ccb310
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
-src/cmp/csharp/TestClean_csharp.ts dc0a7ad66357
+src/cmp/csharp/TestClean_csharp.ts 9cca0ec045ed
 src/cmp/csharp/TestDirect_csharp.ts adb7d34dd255
 src/cmp/csharp/TestEntity_csharp.ts f43bbd251f8f
 src/cmp/csharp/Test_csharp.ts 22c26390aa7a
@@ -619,7 +619,7 @@ src/cmp/elixir/ReadmeTopHowto_elixir.ts b7b8d64b1cd3
 src/cmp/elixir/ReadmeTopQuick_elixir.ts d6b84bfa0456
 src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
-src/cmp/elixir/TestClean_elixir.ts 552a12795b31
+src/cmp/elixir/TestClean_elixir.ts 5c017db988a2
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
 src/cmp/elixir/TestEntity_elixir.ts 5925aa7cf3ad
 src/cmp/elixir/TestHeap_elixir.ts 4c2d36283fda
@@ -742,7 +742,7 @@ src/cmp/go/ReadmeTopHowto_go.ts 8f7abd744473
 src/cmp/go/ReadmeTopQuick_go.ts ae7db16b8377
 src/cmp/go/ReadmeTopTest_go.ts 01ecbcf23092
 src/cmp/go/Schema_go.ts d8ec67252837
-src/cmp/go/TestClean_go.ts 8d34de8d481b
+src/cmp/go/TestClean_go.ts fa0eb9af68ae
 src/cmp/go/TestDirect_go.ts 6a4fa8214b8e
 src/cmp/go/TestEntity_go.ts a848150beed6
 src/cmp/go/TestSetup_go.ts b2044000a9f3
@@ -910,7 +910,7 @@ src/cmp/java/ReadmeTopQuick_java.ts 0b2064b5f4d1
 src/cmp/java/ReadmeTopTest_java.ts 6197ae905000
 src/cmp/java/Schema_java.ts b1642a263dd5
 src/cmp/java/SdkError_java.ts 2957202451b0
-src/cmp/java/TestClean_java.ts 317f0014e6c5
+src/cmp/java/TestClean_java.ts 814438068991
 src/cmp/java/TestDirect_java.ts d949de62c28a
 src/cmp/java/TestEntity_java.ts 9839c77d9f6f
 src/cmp/java/Test_java.ts 941460b7f312
@@ -1195,7 +1195,7 @@ src/cmp/kotlin/ReadmeTopQuick_kotlin.ts bbaa032d1543
 src/cmp/kotlin/ReadmeTopTest_kotlin.ts 8ec77129509d
 src/cmp/kotlin/Schema_kotlin.ts bfef969df3e5
 src/cmp/kotlin/SdkError_kotlin.ts dc0cd7ddcc31
-src/cmp/kotlin/TestClean_kotlin.ts bbab5140d73b
+src/cmp/kotlin/TestClean_kotlin.ts 7dcf8a845564
 src/cmp/kotlin/TestDirect_kotlin.ts ba7996b344a3
 src/cmp/kotlin/TestEntity_kotlin.ts 9d73322188b8
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
@@ -1333,7 +1333,7 @@ src/cmp/lua/ReadmeTopHowto_lua.ts 29ebb061b646
 src/cmp/lua/ReadmeTopQuick_lua.ts ea22e690b612
 src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
 src/cmp/lua/Schema_lua.ts 72a977412e6f
-src/cmp/lua/TestClean_lua.ts 797375ea6426
+src/cmp/lua/TestClean_lua.ts 9dad6eac5588
 src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
 src/cmp/lua/TestEntity_lua.ts a8b13883c422
 src/cmp/lua/Test_lua.ts c206f43dff79
@@ -1465,7 +1465,7 @@ src/cmp/ocaml/ReadmeTopQuick_ocaml.ts cae731f8f5a2
 src/cmp/ocaml/ReadmeTopTest_ocaml.ts e4f4e2794da5
 src/cmp/ocaml/Schema_ocaml.ts 5e0c30e4729c
 src/cmp/ocaml/SdkError_ocaml.ts 677f11abc4e2
-src/cmp/ocaml/TestClean_ocaml.ts c93105667f92
+src/cmp/ocaml/TestClean_ocaml.ts 6949c0b67e7a
 src/cmp/ocaml/TestDirect_ocaml.ts d03232835473
 src/cmp/ocaml/TestEntity_ocaml.ts a08a71bf1605
 src/cmp/ocaml/Test_ocaml.ts 97451223ef72
@@ -1571,7 +1571,7 @@ src/cmp/perl/ReadmeTopHowto_perl.ts 002c5075e649
 src/cmp/perl/ReadmeTopQuick_perl.ts e384b9d1dd5e
 src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
-src/cmp/perl/TestClean_perl.ts 1fc8abea02b0
+src/cmp/perl/TestClean_perl.ts a519138773e2
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
 src/cmp/perl/TestEntity_perl.ts 0299c1721337
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
@@ -1696,7 +1696,7 @@ src/cmp/php/ReadmeTopHowto_php.ts b17c19be0fd3
 src/cmp/php/ReadmeTopQuick_php.ts b720d7ad383f
 src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
 src/cmp/php/Schema_php.ts b3a838d0fe7f
-src/cmp/php/TestClean_php.ts 0c1a838183bc
+src/cmp/php/TestClean_php.ts 21646cf45ea0
 src/cmp/php/TestDirect_php.ts 4981e9037bd5
 src/cmp/php/TestEntity_php.ts 233541ec9c52
 src/cmp/php/Test_php.ts 4b04d7202c7a
@@ -1818,7 +1818,7 @@ src/cmp/py/ReadmeTopHowto_py.ts c2abfcdd8a97
 src/cmp/py/ReadmeTopQuick_py.ts c39756024f68
 src/cmp/py/ReadmeTopTest_py.ts 2a9a1dfdf195
 src/cmp/py/Schema_py.ts 63e0d9cba053
-src/cmp/py/TestClean_py.ts 48802beab407
+src/cmp/py/TestClean_py.ts 81a6d72f7014
 src/cmp/py/TestDirect_py.ts e6ce3249c86a
 src/cmp/py/TestEntity_py.ts 218aa18f8c9c
 src/cmp/py/Test_py.ts 637c586815a4
@@ -1977,7 +1977,7 @@ src/cmp/rb/ReadmeTopHowto_rb.ts 950f3f66a875
 src/cmp/rb/ReadmeTopQuick_rb.ts 513a1b307800
 src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
 src/cmp/rb/Schema_rb.ts 50f99635beef
-src/cmp/rb/TestClean_rb.ts 46a8e026587e
+src/cmp/rb/TestClean_rb.ts 4d615d3b48cb
 src/cmp/rb/TestDirect_rb.ts 18b8894aec62
 src/cmp/rb/TestEntity_rb.ts 0a61626c7b15
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
@@ -2104,7 +2104,7 @@ src/cmp/rust/ReadmeTopQuick_rust.ts 06ac786a420a
 src/cmp/rust/ReadmeTopTest_rust.ts d79d23215d5e
 src/cmp/rust/Schema_rust.ts f47c2c1d2b6d
 src/cmp/rust/SdkError_rust.ts 44f812a8460e
-src/cmp/rust/TestClean_rust.ts 712559c6106b
+src/cmp/rust/TestClean_rust.ts 3616b618c4b6
 src/cmp/rust/TestCodec_rust.ts 2fbf7d8e6dce
 src/cmp/rust/TestDirect_rust.ts dd6a3f325388
 src/cmp/rust/TestEntity_rust.ts 99810068dcf3
@@ -2240,7 +2240,7 @@ src/cmp/scala/ReadmeTopHowto_scala.ts 8b1654aa31bf
 src/cmp/scala/ReadmeTopQuick_scala.ts 9cfa49378061
 src/cmp/scala/ReadmeTopTest_scala.ts 861bc1cd2126
 src/cmp/scala/Schema_scala.ts a6a2aedbaff3
-src/cmp/scala/TestClean_scala.ts 968c03f9e783
+src/cmp/scala/TestClean_scala.ts ab284d1b4e7c
 src/cmp/scala/TestDirect_scala.ts 15bd34ffaec3
 src/cmp/scala/TestEntity_scala.ts a44a88286392
 src/cmp/scala/Test_scala.ts d61c44d8daca
@@ -2438,7 +2438,7 @@ src/cmp/swift/ReadmeTopQuick_swift.ts 9cfc1b1b3256
 src/cmp/swift/ReadmeTopTest_swift.ts c5341e72dc7a
 src/cmp/swift/Schema_swift.ts c3296ddea0a9
 src/cmp/swift/SdkError_swift.ts eb21c3a56459
-src/cmp/swift/TestClean_swift.ts 0a4e34363ab5
+src/cmp/swift/TestClean_swift.ts 31156b896802
 src/cmp/swift/TestDirect_swift.ts bf04792863cf
 src/cmp/swift/TestEntity_swift.ts e81cf6fe79f9
 src/cmp/swift/Test_swift.ts 4d8e9b8155ce
@@ -2703,7 +2703,7 @@ src/cmp/zig/ReadmeTopHowto_zig.ts 82b80f7a5795
 src/cmp/zig/ReadmeTopQuick_zig.ts 73a4c8faaf6b
 src/cmp/zig/ReadmeTopTest_zig.ts 6fbb997e505a
 src/cmp/zig/Schema_zig.ts 1b8ca79de827
-src/cmp/zig/TestClean_zig.ts 0e750a3880ff
+src/cmp/zig/TestClean_zig.ts b408b7555c29
 src/cmp/zig/TestCodec_zig.ts 10f561b36789
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
 src/cmp/zig/TestEntity_zig.ts 3c7d87ac5d64
