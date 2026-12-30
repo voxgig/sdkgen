@@ -1341,7 +1341,8 @@ func TestOriginRedirectCostCached(t *testing.T) {
 // --- what a generated client sends to another origin ----------------------------
 
 // The first entity, by name, whose load the config declares at one point with
-// no path parameter, and that point; "" where none.
+// no path parameter, and that point; "" where none. A plain load takes no
+// action and gives no bytes.
 func ooLoad(client *sdk.ProjectNameSDK) (string, map[string]any) {
 	entities := core.ToMapAny(client.GetRootCtx().Config["entity"])
 	names := []string{}
@@ -1355,6 +1356,9 @@ func ooLoad(client *sdk.ProjectNameSDK) (string, map[string]any) {
 			continue
 		}
 		point := core.ToMapAny(points[0])
+		if nil != core.ToMapAny(point["select"])["$action"] || true == core.ToMapAny(point["response"])["binary"] {
+			continue
+		}
 		parts, _ := point["parts"].([]any)
 		params := false
 		for _, part := range parts {
