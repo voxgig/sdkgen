@@ -954,7 +954,8 @@ fn before(_: void, a: []const u8, b: []const u8) bool {
 }
 
 fn textOf(ent: anytype, name: []const u8) []const u8 {
-    return h.scalar_str(h.getp(ent.asEntity().data(null), name));
+    const val = h.getp(ent.asEntity().data(null), name);
+    return if (h.is_noval(val)) "" else h.scalar_str(val);
 }
 
 fn idOf(ent: anytype) []const u8 {

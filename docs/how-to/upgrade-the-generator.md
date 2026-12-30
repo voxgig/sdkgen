@@ -8045,6 +8045,9 @@ The record no longer holds the `$action`. Change a test that expects the empty
 list or the `404`. The mock does not run the action, so seed what your test reads
 after it.
 
+In Zig, the mock now also keeps what an `update` or a `patch` writes. A `load`
+after it gave the record as it was before.
+
 ### Expect more in the documents of an SDK
 
 Each `README.md` now says what the SDK's error holds: its code, its HTTP status,

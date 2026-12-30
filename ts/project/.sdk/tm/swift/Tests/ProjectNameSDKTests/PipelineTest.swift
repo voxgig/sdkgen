@@ -1648,7 +1648,7 @@ final class PipelineTest: XCTestCase {
       XCTAssertEqual(code, err?.code)
       XCTAssertEqual(200, err?.status)
       XCTAssertEqual(missing, err?.notFound)
-      XCTAssertEqual("ProjectNameSDK: graphql: " + (first.entries["message"]?.asString ?? ""), err?.msg)
+      XCTAssertEqual("ProjectNameSDK: graphql: " + (first.entries["message"]?.asString ?? ""), err?.message)
     }
   }
 }

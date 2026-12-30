@@ -518,8 +518,12 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
             // update miss: 404, never another record
             return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
         }
+        // This port's merge answers a new record, where the others write into
+        // the first one.
+        const key = h.scalar_str(h.getp(ent, "$KEY"));
         if (ent == .object and ctx.reqdata == .object) {
             ent = h.merge(h.ja(&.{ ent, rec }));
+            h.setp(entmap, key, ent);
         }
         h.del_prop(ent, h.vstr("$KEY"));
         return withParts(bs, ctx, kind, h.getp(ent, "id"), fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
