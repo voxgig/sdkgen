@@ -800,7 +800,8 @@ fn copy_map(map: &Value) -> Value {
 
 // A supplied fetch is asked not to follow, and the hop rule runs around it:
 // a 3xx it returns is decided here, and an answer that shows it followed a
-// redirect itself is refused. Values hold no body to release.
+// redirect itself is refused. Values hold no body to release. An answer after
+// a hop names the URL that gave it, where the fetch did not.
 fn supplied_hops(
     ctx: &Rc<Context>,
     fetch: &Value,
@@ -837,14 +838,22 @@ fn supplied_hops(
             final_url: final_url.as_deref(),
         };
         match next_hop(ctx, &ask) {
-            Hop::Answer => return Ok(out),
+            Hop::Answer => {
+                let named = 0 == hops || final_url.is_some_and(|url| !url.is_empty());
+                if named || !matches!(out, Value::Map(_)) {
+                    return Ok(out);
+                }
+                let answer = copy_map(&out);
+                setp(&answer, "url", Value::str(url));
+                return Ok(answer);
+            }
             Hop::Refuse(why) => return Err(redirect_refused(ctx, status, why)),
             Hop::Follow { next, method: next_method, toget, cross } => {
                 let leaves = cross && leaves_api(ctx, &url, &next);
                 let headers = Value::empty_map();
                 if let Value::Map(m) = getp(&def, "headers") {
                     for (name, value) in m.borrow().iter() {
-                        let text = value.as_str().unwrap_or_default().to_string();
+                        let text = header_text(name, value);
                         let dropped = (toget && name.to_ascii_lowercase().starts_with("content-"))
                             || (leaves && is_credential(ctx, name, &text));
                         if !dropped {

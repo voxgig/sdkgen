@@ -811,6 +811,40 @@ fn origin_every_answer_names_the_url_that_gave_it() {
         assert_eq!(Some(format!("{}/landed", world.otherhost)), get_str(&answer, "url"), "{}", label);
         assert_eq!(reads, ctx.stream_in.borrow().is_some(), "{}", label);
     }
+    a_supplied_answer_names_the_url_that_gave_it();
+}
+
+// A caller's fetch, whose answers name no URL, reading a file past a redirect
+// to another origin, which is sent no secret, one given as a number among them.
+fn a_supplied_answer_names_the_url_that_gave_it() {
+    let world = World::new();
+    let landed = format!("{}/landed", world.otherhost);
+    let location = landed.clone();
+    let sent: Rc<RefCell<Vec<Value>>> = Default::default();
+    let calls = sent.clone();
+    let fetch = vfn(move |arg| {
+        calls.borrow_mut().push(getp(&getp(&getp(arg, "1"), "headers"), "x-pin"));
+        let moves = get_str(arg, "0").is_some_and(|url| url.ends_with("/up"));
+        let (status, headers) = if moves { (302.0, vec![("location", text(&location))]) } else { (200.0, vec![]) };
+        jo(vec![("status", Value::Num(status)), ("headers", jo(headers)), ("json", json_thunk())])
+    });
+    let options = jo(vec![("system", jo(vec![("fetch", fetch)]))]);
+    let stack = Stack::new(&world, Case { options: Some(options), ..Default::default() });
+    let spec = CtxSpec {
+        transfer: Some(Rc::new(RefCell::new(Transfer::new("body", "read")))),
+        ..Default::default()
+    };
+    let ctx = stack.utility.make_context(spec, Some(&stack.rootctx));
+    let pin = Value::Num(48151623.0);
+    stack.utility.clean_add(&ctx, "48151623");
+    for (path, named) in [("up", Some(landed)), ("ok", None)] {
+        let headers = api_headers();
+        setp(&headers, "x-pin", pin.clone());
+        let answer = stack.utility.fetch(&ctx, &format!("{}/{}", world.api, path), &sent_as("GET", headers));
+        assert_eq!(200, status_of(&answer), "{}", path);
+        assert_eq!(named, get_str(&answer.unwrap_or(Value::Noval), "url"), "{}", path);
+    }
+    assert_eq!(vec![pin.clone(), Value::Noval, pin], *sent.borrow());
 }
 
 // --- what a generated client sends to another origin ----------------------------
@@ -920,11 +954,12 @@ fn loaded(options: &Value, name: &str, declared: Option<Value>) {
 }
 
 // The options of a client holding a credential its scheme sends as given, where
-// this SDK declares one.
+// this SDK declares one, else its auth is off.
 fn credentialed(over: Vec<(&str, Value)>) -> (Value, bool) {
     let headers = jo(vec![("x-opt", text(OPT)), ("cookie", text(format!("sid={}", COOKIE)))]);
     let held = if sets().is_empty() { None } else { keyed(&key(BEARER), &RAW) };
     let (options, keyed) = (held.clone().unwrap_or_else(Value::empty_map), held.is_some());
+    place(&options, "auth.active", Value::Bool(keyed), true);
     setp(&options, "headers", headers);
     for (name, value) in over {
         setp(&options, name, value);
@@ -982,15 +1017,6 @@ fn route(world: &World, name: &str) -> Arrival {
     sent
 }
 
-// A redirect of a request with a body is not followed to another origin.
-fn bodiless(world: &World, name: &str) -> bool {
-    let bodiless = route(world, name).body.is_empty();
-    if !bodiless {
-        println!("SKIP this SDK's load sends a body, which no redirect carries to another origin");
-    }
-    bodiless
-}
-
 fn header_held(arrival: &Arrival) -> bool {
     arrival.headers.values().any(|value| value.contains(BEARER))
 }
@@ -1002,12 +1028,17 @@ fn origin_a_clients_redirect_to_a_declared_server_keeps_its_credential() {
     };
     let world = World::new();
     let (options, keyed) = credentialed(based(&world));
-    if unkeyed(keyed) || !bodiless(&world, &name) {
+    if unkeyed(keyed) {
         return;
     }
     world.move_to(format!("{}/landed", world.declared));
     loaded(&options, &name, Some(ja(vec![server(&world.declared)])));
     let (api, sent) = (world.at("api"), world.at("other"));
+    // A redirect to another origin carries no body, and so ends there.
+    if !api[0].body.is_empty() {
+        assert_eq!(0, sent.len());
+        return;
+    }
     if !header_held(&api[0]) {
         println!("SKIP this SDK places its credential outside the headers, where a redirect's Location replaces it");
         return;
@@ -1019,20 +1050,32 @@ fn origin_a_clients_redirect_to_a_declared_server_keeps_its_credential() {
     assert_eq!(OPT, sent[0].header("x-opt"));
 }
 
-// The options of a client that names no base: the API's own can leave
-// variables to the caller, whichever server its calls go to.
+// The server variables the API's own base names and leaves empty, each at test
+// mode's value: a client that gives no base is refused where one is missing.
+fn own_variables(more: Vec<(&str, Value)>) -> Value {
+    let defaults = getp(&RUSTCRATE::make_config(), "options");
+    let held = walk(&defaults, &path_of("server.variable"));
+    let out = Value::empty_map();
+    for part in walk(&defaults, &path_of("base")).as_str().unwrap_or("").split('{').skip(1) {
+        let name = part.split('}').next().unwrap_or("");
+        if get_str(&held, name).map_or(true, |value| value.is_empty()) {
+            setp(&out, name, text(format!("test-{}", name)));
+        }
+    }
+    for (name, value) in more {
+        setp(&out, name, value);
+    }
+    out
+}
+
+fn empty(map: &Value) -> bool {
+    matches!(map, Value::Map(map) if map.borrow().is_empty())
+}
+
+// The options of a client that gives no base.
 fn baseless(variable: Vec<(&str, Value)>) -> (Value, bool) {
-    let base = walk(&getp(&RUSTCRATE::make_config(), "options"), &path_of("base"));
-    let given = jo(variable);
-    for part in base.as_str().unwrap_or("").split('{').skip(1) {
-        setp(&given, part.split('}').next().unwrap_or(""), text("own"));
-    }
-    let empty = matches!(&given, Value::Map(given) if given.borrow().is_empty());
-    let (options, keyed) = credentialed(vec![]);
-    if !empty {
-        setp(&options, "server", jo(vec![("variable", given)]));
-    }
-    (options, keyed)
+    let own = own_variables(variable);
+    credentialed(if empty(&own) { vec![] } else { vec![("server", jo(vec![("variable", own)]))] })
 }
 
 fn elsewhere(world: &World) -> Vec<String> {
@@ -1115,6 +1158,10 @@ fn origin_a_server_variables_own_default_fills_a_declared_server() {
         println!("SKIP this SDK's server.variable option has no default of its own");
         return;
     };
+    if !empty(&own_variables(vec![])) {
+        println!("SKIP this API's own base names a server variable, so a client that sets none is refused");
+        return;
+    }
     let Some(name) = loader() else {
         return;
     };
@@ -1180,14 +1227,16 @@ fn origin_a_clients_redirect_elsewhere_drops_its_credential() {
     };
     for declares in [true, false] {
         let world = World::new();
-        if !bodiless(&world, &name) {
-            return;
-        }
         let to = if declares { &world.otherhost } else { &world.declared };
         world.move_to(format!("{}/landed", to));
         let declared = declares.then(|| ja(vec![server(&world.declared)]));
         loaded(&credentialed(based(&world)).0, &name, declared);
         let sent = world.at("other");
+        // A redirect to another origin carries no body, and so ends there.
+        if !world.at("api")[0].body.is_empty() {
+            assert_eq!(0, sent.len(), "{}", declares);
+            continue;
+        }
         assert_eq!(1, sent.len(), "{}", declares);
         for name in ["authorization", "cookie"] {
             assert!(!sent[0].headers.contains_key(name), "{}: carried {}", declares, name);
