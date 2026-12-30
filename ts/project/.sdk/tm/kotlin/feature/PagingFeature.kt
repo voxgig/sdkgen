@@ -37,10 +37,6 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     }
     val spec = ctx.spec ?: return
 
-    val pageParam = FeatureOptions.foptStr(this.options, "pageParam", "page")
-    val limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit")
-    val cursorParam = FeatureOptions.foptStr(this.options, "cursorParam", "cursor")
-
     // A per-call cursor/page from ctrl takes priority (auto-iteration).
     var paging = ctx.ctrl.paging
     if (paging == null) {
@@ -59,21 +55,19 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     val part = order(ctx.point).firstOrNull { null != (if ("next" == it) linked else paging[it]) }
 
     if ("cursor" == part) {
-      place(ctx, cursorParam)[cursorParam] = paging["cursor"]
+      val name = name(ctx.point, part)
+      place(ctx, name)[name] = paging["cursor"]
     } else if ("next" == part) {
       follow(spec, linked!!)
     } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
-      var page = paging["nextPage"] ?: paging["page"]
-      if (page == null && !byCursor(ctx.point, cursorParam, pageParam)) {
-        page = FeatureOptions.foptInt(this.options, "startPage", 1)
-      }
-      fill(ctx, pageParam, page)
+      val pageParam = name(ctx.point, "nextPage")
+      fill(ctx, pageParam, paging["nextPage"] ?: paging["page"] ?: first(ctx.point))
     }
 
     if (this.options?.get("limit") != null) {
-      fill(ctx, limitParam, FeatureOptions.foptInt(this.options, "limit", 0))
+      fill(ctx, name(ctx.point, "limit"), FeatureOptions.foptInt(this.options, "limit", 0))
     }
   }
 
@@ -289,11 +283,25 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     return if (graphql(point)) declared.filter { "cursor" == it } else declared + loose
   }
 
-  // The name a cursor or a page number travels under.
-  private fun name(point: Any?, part: String): String = when {
-    "nextPage" == part -> FeatureOptions.foptStr(this.options, "pageParam", "page")
-    graphql(point) -> FeatureOptions.foptStr(this.options, "afterVar", "after")
-    else -> FeatureOptions.foptStr(this.options, "cursorParam", "cursor")
+  // What a route calls a part: an option's name for it, else the model's.
+  private fun name(point: Any?, part: String): String {
+    if ("cursor" == part && graphql(point)) {
+      return FeatureOptions.foptStr(this.options, "afterVar", "after")
+    }
+    val kind = if ("nextPage" == part) "page" else part
+    val param = FeatureOptions.foptMap(form(point), "param")
+    return FeatureOptions.foptStr(this.options, kind + "Param", FeatureOptions.foptStr(param, kind, kind))
+  }
+
+  private fun start(point: Any?): Int =
+    FeatureOptions.foptInt(this.options, "startPage", FeatureOptions.foptInt(form(point), "start", 1))
+
+  // The number that asks for the first page, where the route declares one or an
+  // option does. Else none, as a server may refuse what it does not declare.
+  private fun first(point: Any?): Int? {
+    val cursor = form(point)["cursor"] != null || declares(point, name(point, "cursor"))
+    val set = this.options?.get("pageParam") != null || this.options?.get("startPage") != null
+    return if (declares(point, name(point, "nextPage")) || (set && !cursor)) start(point) else null
   }
 
   // Whether a part holds what the request just answered was asked for with.
@@ -341,7 +349,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     ) {
       return false
     }
-    val sent = (after - FeatureOptions.foptInt(this.options, "startPage", 1)).toLong()
+    val sent = (after - start(ctx.point)).toLong()
     val pages = count(ctx, "pages", PAGES)
     if (pages != null) {
       return sent < pages.toLong()
@@ -375,12 +383,12 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
   // with the credential and the page size a followed link is given.
   private fun repeats(ctx: Context, link: String): Boolean {
     val spec = ctx.spec
-    return spec != null && spec.url.isNotEmpty() && own(spec, link) == own(spec, spec.url)
+    return spec != null && spec.url.isNotEmpty() && own(ctx, spec, link) == own(ctx, spec, spec.url)
   }
 
-  private fun own(spec: Spec, text: String): List<String> {
+  private fun own(ctx: Context, spec: Spec, text: String): List<String> {
     val (path, pairs) = split(text)
-    val limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit")
+    val limitParam = name(ctx.point, "limit")
     val query = pairs.toMutableList()
     if (this.options?.get("limit") != null && query.none { limitParam == it.first }) {
       query.add(Pair(limitParam, "" + FeatureOptions.foptInt(this.options, "limit", 0)))
@@ -441,13 +449,21 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     fun graphql(point: Any?): Boolean = "graphql" == Struct.getprop(point, "kind")
 
     // Where the model says a list on this point puts the parts of a page.
-    fun form(point: Any?): Map<*, *> =
-      Struct.getpath(point, listOf("transform", "page")) as? Map<*, *> ?: emptyMap<String, Any?>()
+    fun form(point: Any?): Map<String, Any?> =
+      Struct.getpath(point, listOf("transform", "page")) as? Map<String, Any?> ?: emptyMap()
 
-    // What the answer holds at a path the model writes between backticks.
-    fun at(result: Result, path: Any?): Any? =
-      if (path !is String) null
-      else held(linkedMapOf("headers" to result.headers, "body" to result.body), path.replace("`", ""))
+    // What the answer holds at a path the model writes between backticks. The
+    // last name can hold dots, as `@odata.nextLink` does.
+    fun at(result: Result, path: Any?): Any? {
+      if (path !is String) return null
+      var held: Any? = linkedMapOf("headers" to result.headers, "body" to result.body)
+      var rest: String = path.replace("`", "")
+      while (Struct.getprop(held, rest, null) == null && rest.contains('.')) {
+        held = Struct.getprop(held, rest.substringBefore('.'), null)
+        rest = rest.substringAfter('.')
+      }
+      return Struct.getprop(held, rest, null)
+    }
 
     // What a value holds at a path. The struct library answers a stored null
     // with a marker of its own.
@@ -514,12 +530,6 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
           name == Struct.getprop(it, "name") || name == Struct.getprop(it, "orig")
         } == true
       }
-
-    // A route that takes or answers a cursor and declares no page number starts
-    // without one, since its server may refuse a parameter it does not declare.
-    fun byCursor(point: Any?, cursorParam: String, pageParam: String): Boolean =
-      !declares(point, pageParam) &&
-        (form(point)["cursor"] != null || declares(point, cursorParam))
 
     private val ORIGIN_RE: Pattern =
       Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)

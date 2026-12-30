@@ -2484,7 +2484,8 @@ public class FeatureTest {
     Map<String, Object> transform = fhMap("res", "`body.items`");
     if (c.get("page") instanceof Map<?, ?> page) {
       Map<String, Object> parts = new LinkedHashMap<>();
-      page.forEach((part, path) -> parts.put((String) part, "`" + path + "`"));
+      page.forEach((part, held) ->
+          parts.put((String) part, held instanceof String ? "`" + held + "`" : held));
       transform.put("page", parts);
     }
     List<Object> query = new ArrayList<>();
@@ -2498,6 +2499,10 @@ public class FeatureTest {
       point.put("fields", c.get("fields"));
     }
     return point;
+  }
+
+  private static Map<String, Object> numbered() {
+    return pagingPoint(fhMap("query", List.of("page")));
   }
 
   @Test
@@ -2553,7 +2558,7 @@ public class FeatureTest {
     };
     PagingFeature f = new PagingFeature();
     FhHarness h = fhMake(rec::fetch, fhF(f, fhMap("limit", 2)));
-    FhOpResult res = h.op(fhOp("list").path("/w"));
+    FhOpResult res = h.op(fhOp("list").path("/w").point(numbered()));
     assertTrue(rec.url(0).contains("page=1"), "expected page=1 stamped: " + rec.url(0));
     assertTrue(rec.url(0).contains("limit=2"), "expected limit=2 stamped: " + rec.url(0));
     Map<String, Object> paging = res.result.paging;
@@ -2624,7 +2629,7 @@ public class FeatureTest {
     assumeFeatures("paging");
     FhRecorder rec = new FhRecorder();
     FhHarness h = fhMake(rec::fetch, fhF(new PagingFeature(), null));
-    h.op(fhOp("load").path("/w/1"));
+    h.op(fhOp("load").path("/w/1").point(numbered()));
     assertFalse(rec.url(0).contains("page="), "expected no page param: " + rec.url(0));
   }
 
@@ -2633,7 +2638,7 @@ public class FeatureTest {
     assumeFeatures("paging");
     FhRecorder rec = new FhRecorder();
     FhHarness h = fhMake(rec::fetch, fhF(new PagingFeature(), fhMap("active", false)));
-    h.op(fhOp("list").path("/w"));
+    h.op(fhOp("list").path("/w").point(numbered()));
     assertFalse(rec.url(0).contains("page="),
         "inactive paging must not stamp: " + rec.url(0));
   }

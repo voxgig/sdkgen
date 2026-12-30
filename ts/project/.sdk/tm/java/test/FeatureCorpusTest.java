@@ -726,6 +726,22 @@ public class FeatureCorpusTest {
     return node;
   }
 
+  /**
+   * The cases of `paging` start at page 1, whose number the feature sends to an
+   * endpoint that declares none only where an option sets it.
+   */
+  private static Object fromPageOne(Object features) {
+    if (features instanceof List) {
+      for (Object item : (List<Object>) features) {
+        Map<String, Object> entry = mapOrNull(item);
+        if (null != entry && "paging".equals(entry.get("name"))) {
+          entry.putIfAbsent("start", 1);
+        }
+      }
+    }
+    return features;
+  }
+
   /** A `refused` case builds no client: construction fails, naming the text. */
   private static void refusal(Map<String, Object> kase, String label) {
     String want = String.valueOf(kase.get("refused"));
@@ -1686,7 +1702,7 @@ public class FeatureCorpusTest {
     List<Object> sunk = java.util.Collections.synchronizedList(new ArrayList<>());
     List<String> xsent = java.util.Collections.synchronizedList(new ArrayList<>());
     List<Map<String, Object>> xgot = java.util.Collections.synchronizedList(new ArrayList<>());
-    kase.put("feature", sinks(kase.get("feature"), sunk));
+    kase.put("feature", fromPageOne(sinks(kase.get("feature"), sunk)));
     Map<String, Object> exchange = mapOrNull(kase.get("exchange"));
     if (null != exchange) {
       Map<String, Object> options = new LinkedHashMap<>();

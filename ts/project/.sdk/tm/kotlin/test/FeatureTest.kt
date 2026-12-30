@@ -2315,7 +2315,7 @@ class FeatureTest {
     }
     val transform = fhMap("res", "`body.items`")
     (c["page"] as? Map<String, Any?>)?.let { page ->
-      transform["page"] = page.mapValues { "`${it.value}`" }
+      transform["page"] = page.mapValues { if (it.value is String) "`${it.value}`" else it.value }
     }
     val query = (c["query"] as? List<Any?> ?: listOf())
       .map { fhMap("name", it, "orig", it, "kind", "query") }
@@ -2327,6 +2327,8 @@ class FeatureTest {
     }
     return point
   }
+
+  private fun numbered(): MutableMap<String, Any?> = pagingPoint(fhMap("query", listOf("page")))
 
   @Test
   fun paging_followsWhatTheConfigSays() {
@@ -2371,7 +2373,7 @@ class FeatureTest {
     }
     val f = PagingFeature()
     val h = fhMake(rec::fetch, fhF(f, fhMap("limit", 2)))
-    val res = h.op(fhOp("list").path("/w"))
+    val res = h.op(fhOp("list").path("/w").point(numbered()))
     assertTrue(rec.url(0).contains("page=1"), "expected page=1 stamped: ${rec.url(0)}")
     assertTrue(rec.url(0).contains("limit=2"), "expected limit=2 stamped: ${rec.url(0)}")
     val paging = res.result!!.paging!!
@@ -2402,9 +2404,9 @@ class FeatureTest {
     val h = fhMake(rec::fetch, fhF(PagingFeature(), options))
     val paging = linkedMapOf<String, Any?>()
     val ctrl = fhMap("paging", paging)
-    h.op(fhOp("list").path("/w").ctrl(ctrl))
+    h.op(fhOp("list").path("/w").point(numbered()).ctrl(ctrl))
     while (paging["hasMore"] == true && rec.calls.size < 4) {
-      h.op(fhOp("list").path("/w").ctrl(ctrl))
+      h.op(fhOp("list").path("/w").point(numbered()).ctrl(ctrl))
     }
     return Pair(rec.calls.indices.map { rec.url(it) }, paging)
   }
@@ -2488,7 +2490,7 @@ class FeatureTest {
     assumeFeatures("paging")
     val rec = FhRecorder()
     val h = fhMake(rec::fetch, fhF(PagingFeature(), null))
-    h.op(fhOp("load").path("/w/1"))
+    h.op(fhOp("load").path("/w/1").point(numbered()))
     assertFalse(rec.url(0).contains("page="), "expected no page param: ${rec.url(0)}")
   }
 
@@ -2497,7 +2499,7 @@ class FeatureTest {
     assumeFeatures("paging")
     val rec = FhRecorder()
     val h = fhMake(rec::fetch, fhF(PagingFeature(), fhMap("active", false)))
-    h.op(fhOp("list").path("/w"))
+    h.op(fhOp("list").path("/w").point(numbered()))
     assertFalse(rec.url(0).contains("page="), "inactive paging must not stamp: ${rec.url(0)}")
   }
 
