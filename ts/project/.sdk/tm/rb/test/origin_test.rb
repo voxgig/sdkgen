@@ -272,10 +272,13 @@ class ProjectNameOriginTest < Minitest::Test
       needs(name)
       fmap[name] = { "active" => true }
     end
+    # Auth is off where no feature supplies the credential, which this SDK may
+    # require, and on in the table the features read.
     options = {
       "base" => bases["api"],
       "headers" => { "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" },
       "feature" => fmap,
+      "auth" => { "active" => fmap.key?("secrets") },
     }.merge(options)
     client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(options))
     utility = client.get_utility
@@ -285,6 +288,7 @@ class ProjectNameOriginTest < Minitest::Test
     table = root.optable.dup
     table[ProjectNameUtilities::DERIVED["set"]["slot"]] = set || self.class.set(HMAC_SCHEME)
     table[ProjectNameUtilities::DERIVED["testmode"]["slot"]] = testmode
+    table[ProjectNameUtilities::OPTION["auth.active"]["slot"]] = true
     table[ProjectNameUtilities::DERIVED["server"]["slot"]] = {
       "base" => true, "variable" => ProjectNameTestRunner.walk(options, "server.variable") }
     table[ProjectNameUtilities::OPTION["key.id"]["slot"]] = KEY
@@ -647,6 +651,44 @@ class ProjectNameOriginTest < Minitest::Test
     assert_equal 0, all.length, "a refused request was sent"
   end
 
+  def test_bare_rebuilt_moved
+    { "adds a query" => ->(url) { "#{url}?added=1" },
+      "another host" => ->(_url) { "#{bases["otherhost"]}/moved" } }.each do |label, move|
+      [{}, { "authorization" => "Bearer #{BEARER}" }].each do |added|
+        reset
+        wrap = lambda do |inner|
+          lambda do |fctx, url, fetchdef|
+            inner.call(fctx, move.call(url), { "method" => fetchdef["method"],
+                                               "headers" => fetchdef["headers"].merge(added) })
+          end
+        end
+        s = stack(features: {
+          "hmac" => nil,
+          "secrets" => { "exchange" => { "active" => true, "url" => "#{bases["api"]}/token", "statuses" => [401, 403] } },
+        }, wrap: wrap, set: self.class.set(HMAC_SCHEME, BEARER_TOKEN))
+        _, err = ProjectNameUtilities.bare_request(s.ctx, "#{bases["declared"]}/landed", { "method" => "GET" })
+        refused(label, err, "URL", BEARER)
+        assert_equal 0, s.signed, "#{label}: a request to another origin was signed"
+        assert_equal 0, all.length, "#{label}: a refused request was sent"
+      end
+    end
+  end
+
+  def test_bare_beside_api
+    wrap = lambda do |inner|
+      lambda do |fctx, url, fetchdef|
+        own, err = inner.call(fctx, "#{bases["api"]}/ok", { "method" => "GET", "headers" => {} })
+        ok("the API request beside it", own, err)
+        inner.call(fctx, url, fetchdef)
+      end
+    end
+    s = stack(features: { "hmac" => nil }, wrap: wrap)
+    res, err = ProjectNameUtilities.bare_request(s.ctx, "#{bases["declared"]}/landed", { "method" => "GET" })
+    ok("bare", res, err)
+    assert_equal [["api", "/ok", true], ["other", "/landed", false]],
+      all.map { |a| [a["where"], a["url"], a["headers"].key?("x-hmac")] }
+  end
+
   def test_bare_uncounted
     sent = []
     answer = lambda do |_fctx, url, fetchdef|
@@ -918,10 +960,11 @@ class ProjectNameOriginTest < Minitest::Test
     nil
   end
 
-  # A client of these options whose entity's load declares these servers, and
-  # the load itself, which answers the error it raised, if any.
+  # A client of these options, its auth off unless they say otherwise, whose
+  # entity's load declares these servers, and the load itself, which answers the
+  # error it raised, if any.
   def entity(options, servers = nil)
-    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(options))
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => { "active" => false } }.merge(options)))
     found = self.class.load_point(client)
     skip "this SDK has no entity whose load takes no path parameter" if found.nil?
     name, point = found
@@ -962,18 +1005,23 @@ class ProjectNameOriginTest < Minitest::Test
   end
 
   # The options of a client holding a credential its scheme sends as given,
-  # where this SDK declares one.
+  # where this SDK declares one; else its auth is off.
   def self.credentialed(over = {})
-    options = { "headers" => { "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" } }
+    options = { "headers" => { "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" }, "auth" => { "active" => false } }
     keyed = false
     unless (ProjectNameConfig.shared_config["sets"] || []).empty?
       opts = ProjectNameTestRunner.keyed(ProjectNameTestRunner.credential(BEARER), ProjectNameTestRunner::RAW)
       unless opts.nil?
-        options = options.merge(opts)
+        options = options.merge("auth" => { "active" => true }).merge(opts)
         keyed = true
       end
     end
     [options.merge(over), keyed]
+  end
+
+  # The caller's own cookie, beside which the SDK may place its credential's.
+  def self.cookie_held(arrival)
+    (arrival["headers"]["cookie"] || "").split("; ").include?("sid=#{COOKIE}")
   end
 
   def skip_unkeyed(keyed)
@@ -996,7 +1044,7 @@ class ProjectNameOriginTest < Minitest::Test
     assert_equal bases["otherhost"], got[0]["origin"]
     assert self.class.holds(got[0], BEARER), "not sent with its credential"
     assert_equal OPT, got[0]["headers"]["x-opt"]
-    assert_equal "sid=#{COOKIE}", got[0]["headers"]["cookie"]
+    assert self.class.cookie_held(got[0]), got[0]["headers"]["cookie"].inspect
   end
 
   def test_client_direct_with_base
@@ -1024,16 +1072,21 @@ class ProjectNameOriginTest < Minitest::Test
     if 1 != api.length || !self.class.header_held(api[0])
       skip "this SDK places its credential outside the headers, where a redirect's Location replaces it"
     end
+    # A redirect to another origin carries no body, and so ends there.
+    unless api[0]["body"].empty?
+      assert_equal 0, got.length, JSON.generate(all)
+      return
+    end
     assert_equal 1, got.length
     assert_equal "#{bases["declared"]}/landed", got[0]["origin"] + got[0]["url"]
     assert self.class.header_held(got[0]), "not carried to the declared server"
-    assert_equal "sid=#{COOKIE}", got[0]["headers"]["cookie"]
+    assert self.class.cookie_held(got[0]), got[0]["headers"]["cookie"].inspect
     assert_equal OPT, got[0]["headers"]["x-opt"]
   end
 
   def test_client_declared_server
-    options, keyed = self.class.credentialed
-    _, control = entity({ "base" => bases["api"] })
+    options, keyed = self.class.credentialed(self.class.baseless)
+    _, control = entity(options.merge("base" => bases["api"]))
     err = control.call
     assert_nil err, self.class.failed(err)
     path = at("api")[0]["url"]
@@ -1057,6 +1110,28 @@ class ProjectNameOriginTest < Minitest::Test
     assert_equal path, at("api")[0]["url"]
   end
 
+  # The server variables the API's own base names and leaves empty, each at test
+  # mode's value: a client that gives no base is refused where one is missing.
+  def self.own_variables(more = {})
+    own = ProjectNameConfig.shared_config["options"] || {}
+    base = ProjectNameTestRunner.walk(own, ProjectNameTestRunner.path_of("base"))
+    held = ProjectNameTestRunner.walk(own, ProjectNameTestRunner.path_of("server.variable")) || {}
+    names = base.is_a?(String) ? base.scan(/\{([A-Za-z0-9_]+)\}/).flatten : []
+    names.select { |name| [nil, ""].include?(held[name]) }.to_h { |name| [name, "test-#{name}"] }.merge(more)
+  end
+
+  # Options that give no base.
+  def self.baseless(variable = {})
+    own = own_variables(variable)
+    own.empty? ? {} : variables(own)
+  end
+
+  # An operation with no route of its own, as a GraphQL one has none, arrives at
+  # "/", and at a server's own path without that slash.
+  def self.own_route(arrival)
+    "/" == arrival["url"] ? "" : arrival["url"]
+  end
+
   def sent
     at("other").map { |a| "#{a["method"]} #{a["origin"]}#{a["url"]}" }
   end
@@ -1076,13 +1151,13 @@ class ProjectNameOriginTest < Minitest::Test
     reset
 
     servers = [{ "url" => "#{bases["declared"]}/{ver}", "variables" => { "ver" => "" } }]
-    _, load = entity(self.class.variables({ "ver" => "v9" }), servers)
+    _, load = entity(self.class.baseless({ "ver" => "v9" }), servers)
     err = load.call
     assert_nil err, self.class.failed(err)
-    assert_equal ["#{arrival["method"]} #{bases["declared"]}/v9#{arrival["url"]}"], sent
+    assert_equal ["#{arrival["method"]} #{bases["declared"]}/v9#{self.class.own_route(arrival)}"], sent
 
     reset
-    _, load = entity({}, servers)
+    _, load = entity(self.class.baseless, servers)
     required(load.call, "ver")
     assert_equal 0, all.length, "a call without its server variable was sent"
   end
@@ -1090,6 +1165,9 @@ class ProjectNameOriginTest < Minitest::Test
   def test_client_server_variable_default
     entry = ProjectNameUtilities::OPTION["server.variable"]
     skip "this SDK has no server.variable option" unless entry.is_a?(Hash) && true == entry["active"]
+    unless self.class.own_variables.empty?
+      skip "this API's own base names a server variable, so a client that sets none is refused"
+    end
     had = entry.key?("default")
     prior = entry["default"]
     entry["default"] = { "zone" => "z1" }
@@ -1098,7 +1176,7 @@ class ProjectNameOriginTest < Minitest::Test
       err = control.call
       assert_nil err, self.class.failed(err)
       arrival = at("api")[0]
-      at_zone = ->(zone) { ["#{arrival["method"]} #{bases["declared"]}/#{zone}#{arrival["url"]}"] }
+      at_zone = ->(zone) { ["#{arrival["method"]} #{bases["declared"]}/#{zone}#{self.class.own_route(arrival)}"] }
       servers = [{ "url" => "#{bases["declared"]}/{zone}", "variables" => { "zone" => "" } }]
 
       reset
@@ -1108,13 +1186,13 @@ class ProjectNameOriginTest < Minitest::Test
       assert_equal at_zone.call("z1"), sent
 
       reset
-      _, load = entity(self.class.variables({ "zone" => "z2" }), servers)
+      _, load = entity(self.class.baseless({ "zone" => "z2" }), servers)
       err = load.call
       assert_nil err, self.class.failed(err)
       assert_equal at_zone.call("z2"), sent
 
       reset
-      _, load = entity(self.class.variables({ "ver" => "v9" }), servers)
+      _, load = entity(self.class.baseless({ "ver" => "v9" }), servers)
       required(load.call, "zone")
       assert_equal 0, all.length, "a call without its server variable was sent"
     ensure
@@ -1132,7 +1210,7 @@ class ProjectNameOriginTest < Minitest::Test
       ProjectNameUtilities.mark_bare("#{bases["declared"]}/file",
         { "method" => "GET", "headers" => { "range" => "bytes=0-9" } })
     end
-    supplied = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => bases["api"],
+    supplied = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => bases["api"], "auth" => { "active" => false },
                                                                   "utility" => { "fetcher" => mine } }))
     [supplied, ProjectNameSDK.test].each do |client|
       utility = client.get_utility
@@ -1166,6 +1244,11 @@ class ProjectNameOriginTest < Minitest::Test
       err = load.call
       assert_nil err, self.class.failed(err)
       got = at("other")
+      # A redirect to another origin carries no body, and so ends there.
+      unless at("api")[0]["body"].empty?
+        assert_equal 0, got.length, JSON.generate(all)
+        next
+      end
       assert_equal 1, got.length, JSON.generate(all)
       %w[authorization cookie].each do |name|
         refute got[0]["headers"].key?(name), "carried #{name}"

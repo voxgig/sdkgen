@@ -135,6 +135,8 @@ module ProjectNameUtilities
   end
 
   # The record of a bare request: its definition's, else its call's for the URL.
+  # While a call has one on its way, a request to neither its URL nor one of the
+  # API's origins is that request with its URL changed.
   # @param ctx [ProjectNameContext, nil]
   # @param url [String]
   # @param fetchdef [Object]
@@ -142,7 +144,8 @@ module ProjectNameUtilities
   def self.bare_of(ctx, url, fetchdef)
     return fetchdef["bare"] if bare?(fetchdef)
     calls = ctx.respond_to?(:out) && ctx.out.is_a?(Hash) ? ctx.out["bare"] : nil
-    calls.is_a?(Array) ? calls.find { |record| url == record["url"] } : nil
+    return nil unless calls.is_a?(Array) && !calls.empty?
+    calls.find { |record| url == record["url"] } || (api_origin?(ctx, url) ? nil : calls.last)
   end
 
   # @param fetchdef [Hash]

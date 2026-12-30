@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -273,10 +274,13 @@ func ooMake(t *testing.T, w *ooWorld, spec ooSpec) *ooStack {
 		fmap[feature.name] = map[string]any{"active": true}
 		given[feature.name] = fopts
 	}
+	// Auth is off where no feature supplies the credential, which this SDK may
+	// require, and on in the table the features read.
 	options := map[string]any{
 		"base":    w.api,
 		"headers": map[string]any{"x-opt": ooOPT, "cookie": "sid=" + ooCOOKIE},
 		"feature": fmap,
+		"auth":    map[string]any{"active": nil != fmap["secrets"]},
 	}
 	for k, v := range spec.options {
 		options[k] = v
@@ -299,6 +303,7 @@ func ooMake(t *testing.T, w *ooWorld, spec ooSpec) *ooStack {
 	}
 	table[core.DERIVED.Set.Slot] = set
 	table[core.DERIVED.TestMode.Slot] = spec.testmode
+	table[core.OPTION["auth.active"].Slot] = true
 	variable, _ := core.OptionLookup(options, "server.variable")
 	table[core.DERIVED.Server.Slot] = map[string]any{"base": true, "variable": variable}
 	table[core.OPTION["key.id"].Slot] = ooKEY
@@ -915,6 +920,70 @@ func TestOriginBareRebuilt(t *testing.T) {
 	}
 }
 
+func TestOriginBareRebuiltMoved(t *testing.T) {
+	w := ooListen(t)
+	for _, move := range []struct {
+		label string
+		to    func(url string) string
+	}{
+		{"adds a query", func(url string) string { return url + "?added=1" }},
+		{"another host", func(string) string { return w.otherhost + "/moved" }},
+	} {
+		for _, added := range []map[string]any{{}, {"authorization": "Bearer " + ooBEARER}} {
+			w.reset()
+			wrap := func(inner sdk.FetcherFunc) sdk.FetcherFunc {
+				return func(ctx *sdk.Context, url string, def map[string]any) (any, error) {
+					headers := ooEdited(def, func(h map[string]any) {
+						for k, v := range added {
+							h[k] = v
+						}
+					})["headers"]
+					return inner(ctx, move.to(url), map[string]any{"method": def["method"], "headers": headers})
+				}
+			}
+			s := ooMake(t, w, ooSpec{features: []ooFeature{
+				{name: "hmac"},
+				{name: "secrets", options: map[string]any{"exchange": map[string]any{"active": true,
+					"url": w.api + "/token", "statuses": []any{401, 403}}}},
+			}, wrap: wrap, set: ooSet(ooHmacScheme, ooBearerToken)})
+			res, err := util.BareRequest(s.ctx(nil), w.declared+"/landed", map[string]any{"method": "GET"})
+			ooRefused(t, move.label, res, err, "URL", ooBEARER)
+			if 0 != s.signed() {
+				t.Errorf("%s: a request to another origin was signed", move.label)
+			}
+			if 0 != len(w.all()) {
+				t.Errorf("%s: a refused request was sent", move.label)
+			}
+		}
+	}
+}
+
+func TestOriginBareBesideAPI(t *testing.T) {
+	w := ooListen(t)
+	wrap := func(inner sdk.FetcherFunc) sdk.FetcherFunc {
+		return func(ctx *sdk.Context, url string, def map[string]any) (any, error) {
+			own, err := inner(ctx, w.api+"/ok", map[string]any{"method": "GET", "headers": map[string]any{}})
+			if nil != err || 200 != ooStatus(own) {
+				t.Errorf("the API request beside it: %v %v", own, err)
+			}
+			return inner(ctx, url, def)
+		}
+	}
+	s := ooMake(t, w, ooSpec{features: []ooFeature{{name: "hmac"}}, wrap: wrap})
+	res, err := util.BareRequest(s.ctx(nil), w.declared+"/landed", map[string]any{"method": "GET"})
+	if nil != err || 200 != ooStatus(res) {
+		t.Fatalf("%v %v", res, err)
+	}
+	sent := []string{}
+	for _, arrival := range w.all() {
+		_, signed := arrival.headers["x-hmac"]
+		sent = append(sent, fmt.Sprintf("%s %s %v", arrival.where, arrival.url, signed))
+	}
+	if want := []string{"api /ok true", "other /landed false"}; !reflect.DeepEqual(want, sent) {
+		t.Errorf("sent %v", sent)
+	}
+}
+
 func TestOriginBareUncounted(t *testing.T) {
 	w := ooListen(t)
 	sent := []string{}
@@ -1325,11 +1394,15 @@ func ooDeclare(client *sdk.ProjectNameSDK, name string, point map[string]any, se
 	rootctx.Config = config
 }
 
-// A client of these options whose entity's load declares these servers, and
-// the load itself.
+// A client of these options, its auth off unless they say otherwise, whose
+// entity's load declares these servers, and the load itself.
 func ooEntity(t *testing.T, options map[string]any, servers []any) (*sdk.ProjectNameSDK, func() error) {
 	t.Helper()
-	client, err := sdk.NewProjectNameSDK(atPath(options))
+	given := map[string]any{"auth": map[string]any{"active": false}}
+	for k, v := range options {
+		given[k] = v
+	}
+	client, err := sdk.NewProjectNameSDK(atPath(given))
 	if nil != err {
 		t.Fatal(err)
 	}
@@ -1364,12 +1437,14 @@ func ooEntity(t *testing.T, options map[string]any, servers []any) (*sdk.Project
 }
 
 // The options of a client holding a credential its scheme sends as given,
-// where this SDK declares one.
+// where this SDK declares one; else its auth is off.
 func ooCredentialed(w *ooWorld, over map[string]any) (map[string]any, bool) {
-	options := map[string]any{"headers": map[string]any{"x-opt": ooOPT, "cookie": "sid=" + ooCOOKIE}}
+	options := map[string]any{"headers": map[string]any{"x-opt": ooOPT, "cookie": "sid=" + ooCOOKIE},
+		"auth": map[string]any{"active": false}}
 	keyed := false
 	if 0 < len(testsupport.Sets()) {
 		if opts := testsupport.Keyed(credential(ooBEARER), testsupport.Raw...); nil != opts {
+			options["auth"] = map[string]any{"active": true}
 			for k, v := range opts {
 				options[k] = v
 			}
@@ -1380,6 +1455,16 @@ func ooCredentialed(w *ooWorld, over map[string]any) (map[string]any, bool) {
 		options[k] = v
 	}
 	return options, keyed
+}
+
+// The caller's own cookie, beside which the SDK may place its credential's.
+func ooCookieHeld(arrival ooArrival) bool {
+	for _, one := range strings.Split(arrival.headers["cookie"], "; ") {
+		if "sid="+ooCOOKIE == one {
+			return true
+		}
+	}
+	return false
 }
 
 func ooSkipUnkeyed(t *testing.T, keyed bool) {
@@ -1406,7 +1491,7 @@ func TestOriginClientDirectWithoutBase(t *testing.T) {
 		t.Fatalf("arrivals %v", w.all())
 	}
 	if !ooHolds(got[0].url, got[0].headers, ooBEARER) || ooOPT != got[0].headers["x-opt"] ||
-		"sid="+ooCOOKIE != got[0].headers["cookie"] {
+		!ooCookieHeld(got[0]) {
 		t.Errorf("not sent with its credential: %v %v", got[0].url, got[0].headers)
 	}
 }
@@ -1447,18 +1532,31 @@ func TestOriginClientRedirectDeclared(t *testing.T) {
 	if 1 != len(api) || !ooHeaderHeld(api[0]) {
 		t.Skip("this SDK places its credential outside the headers, where a redirect's Location replaces it")
 	}
+	// A redirect to another origin carries no body, and so ends there.
+	if "" != api[0].body {
+		if 0 != len(got) {
+			t.Errorf("arrivals %v", w.all())
+		}
+		return
+	}
 	if 1 != len(got) || w.declared+"/landed" != got[0].origin+got[0].url {
 		t.Fatalf("arrivals %v", w.all())
 	}
-	if !ooHeaderHeld(got[0]) || "sid="+ooCOOKIE != got[0].headers["cookie"] || ooOPT != got[0].headers["x-opt"] {
+	if !ooHeaderHeld(got[0]) || !ooCookieHeld(got[0]) || ooOPT != got[0].headers["x-opt"] {
 		t.Errorf("not carried to the declared server: %v", got[0].headers)
 	}
 }
 
 func TestOriginClientDeclaredServer(t *testing.T) {
 	w := ooListen(t)
-	options, keyed := ooCredentialed(w, nil)
-	_, control := ooEntity(t, map[string]any{"base": w.api}, nil)
+	options, keyed := ooCredentialed(w, ooBaseless(nil))
+	based := map[string]any{"base": w.api}
+	for k, v := range options {
+		if "base" != k {
+			based[k] = v
+		}
+	}
+	_, control := ooEntity(t, based, nil)
 	if err := control(); nil != err {
 		t.Fatal(err)
 	}
@@ -1478,12 +1576,6 @@ func TestOriginClientDeclaredServer(t *testing.T) {
 	}
 
 	w.reset()
-	based := map[string]any{"base": w.api}
-	for k, v := range options {
-		if "base" != k {
-			based[k] = v
-		}
-	}
 	_, load = ooEntity(t, based, []any{map[string]any{"url": w.declared}})
 	if err := load(); nil != err {
 		t.Fatal(err)
@@ -1491,6 +1583,42 @@ func TestOriginClientDeclaredServer(t *testing.T) {
 	if 0 != len(w.at("other")) || 1 != len(w.at("api")) || path != w.at("api")[0].url {
 		t.Errorf("the caller's base did not win: %v", w.all())
 	}
+}
+
+var ooVariable = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
+
+// The server variables the API's own base names and leaves empty, each at test
+// mode's value: a client that gives no base is refused where one is missing.
+func ooOwnVariables(more map[string]any) map[string]any {
+	own := core.ToMapAny(sdk.MakeConfig()["options"])
+	base, _ := core.OptionWalk(own, core.OptionPath("base")).(string)
+	out := map[string]any{}
+	for _, m := range ooVariable.FindAllStringSubmatch(base, -1) {
+		if held := core.OptionWalk(own, core.OptionPath("server.variable")+"."+m[1]); nil == held || "" == held {
+			out[m[1]] = "test-" + m[1]
+		}
+	}
+	for name, val := range more {
+		out[name] = val
+	}
+	return out
+}
+
+// Options that give no base.
+func ooBaseless(variable map[string]any) map[string]any {
+	if own := ooOwnVariables(variable); 0 < len(own) {
+		return ooVariables(own)
+	}
+	return map[string]any{}
+}
+
+// An operation with no route of its own, as a GraphQL one has none, arrives at
+// "/", and at a server's own path without that slash.
+func ooOwnRoute(arrival ooArrival) string {
+	if "/" == arrival.url {
+		return ""
+	}
+	return arrival.url
 }
 
 func ooSent(w *ooWorld) []string {
@@ -1519,16 +1647,16 @@ func TestOriginClientServerVariable(t *testing.T) {
 	w.reset()
 
 	servers := []any{map[string]any{"url": w.declared + "/{ver}", "variables": map[string]any{"ver": ""}}}
-	_, load := ooEntity(t, ooVariables(map[string]any{"ver": "v9"}), servers)
+	_, load := ooEntity(t, ooBaseless(map[string]any{"ver": "v9"}), servers)
 	if err := load(); nil != err {
 		t.Fatal(err)
 	}
-	if want := []string{arrival.method + " " + w.declared + "/v9" + arrival.url}; !reflect.DeepEqual(want, ooSent(w)) {
+	if want := []string{arrival.method + " " + w.declared + "/v9" + ooOwnRoute(arrival)}; !reflect.DeepEqual(want, ooSent(w)) {
 		t.Errorf("sent %v, want %v", ooSent(w), want)
 	}
 
 	w.reset()
-	_, load = ooEntity(t, map[string]any{}, servers)
+	_, load = ooEntity(t, ooBaseless(nil), servers)
 	ooRequired(t, load(), "ver")
 	if 0 != len(w.all()) {
 		t.Error("a call without its server variable was sent")
@@ -1539,6 +1667,9 @@ func TestOriginClientServerVariableDefault(t *testing.T) {
 	entry := core.OPTION["server.variable"]
 	if nil == entry || !entry.Active {
 		t.Skip("this SDK has no server.variable option")
+	}
+	if 0 < len(ooOwnVariables(nil)) {
+		t.Skip("this API's own base names a server variable, so a client that sets none is refused")
 	}
 	prior := entry.Default
 	entry.Default = map[string]any{"zone": "z1"}
@@ -1551,7 +1682,7 @@ func TestOriginClientServerVariableDefault(t *testing.T) {
 	}
 	arrival := w.at("api")[0]
 	at := func(zone string) []string {
-		return []string{arrival.method + " " + w.declared + "/" + zone + arrival.url}
+		return []string{arrival.method + " " + w.declared + "/" + zone + ooOwnRoute(arrival)}
 	}
 	servers := []any{map[string]any{"url": w.declared + "/{zone}", "variables": map[string]any{"zone": ""}}}
 
@@ -1565,7 +1696,7 @@ func TestOriginClientServerVariableDefault(t *testing.T) {
 	}
 
 	w.reset()
-	_, load = ooEntity(t, ooVariables(map[string]any{"zone": "z2"}), servers)
+	_, load = ooEntity(t, ooBaseless(map[string]any{"zone": "z2"}), servers)
 	if err := load(); nil != err {
 		t.Fatal(err)
 	}
@@ -1574,7 +1705,7 @@ func TestOriginClientServerVariableDefault(t *testing.T) {
 	}
 
 	w.reset()
-	_, load = ooEntity(t, ooVariables(map[string]any{"ver": "v9"}), servers)
+	_, load = ooEntity(t, ooBaseless(map[string]any{"ver": "v9"}), servers)
 	ooRequired(t, load(), "zone")
 	if 0 != len(w.all()) {
 		t.Error("a call without its server variable was sent")
@@ -1593,7 +1724,7 @@ func TestOriginClientGuarded(t *testing.T) {
 		return util.MarkBare(w.declared+"/file",
 			map[string]any{"method": "GET", "headers": map[string]any{"range": "bytes=0-9"}})
 	}
-	caller, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": w.api,
+	caller, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": w.api, "auth": map[string]any{"active": false},
 		"utility": map[string]any{"fetcher": sdk.FetcherFunc(mine)}}))
 	if nil != err {
 		t.Fatal(err)
@@ -1639,6 +1770,13 @@ func TestOriginClientRedirectElsewhere(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := w.at("other")
+		// A redirect to another origin carries no body, and so ends there.
+		if "" != w.at("api")[0].body {
+			if 0 != len(got) {
+				t.Errorf("%v: arrivals %v", declares, w.all())
+			}
+			continue
+		}
 		if 1 != len(got) {
 			t.Fatalf("%v: arrivals %v", declares, w.all())
 		}

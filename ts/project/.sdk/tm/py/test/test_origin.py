@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import threading
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,7 +24,7 @@ from projectname_sdk.utility.origin import api_origin, bare_guard, is_bare, mark
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.feature_harness import make_response
-from test.runner import RAW, UNRAW, at_home, at_path, credential, keyed
+from test.runner import RAW, UNRAW, at_home, at_path, credential, keyed, path_of
 
 
 KEY = "APIKEY-canary-k4f8w2"
@@ -257,10 +258,13 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
             pytest.skip(reason)
         fmap[name] = {"active": True}
         given[name] = dict({"active": True}, **(fopts or {}))
+    # Auth is off where no feature supplies the credential, which this SDK may
+    # require, and on in the table the features read.
     options = {
         "base": world.api,
         "headers": {"x-opt": OPT, "cookie": "sid=" + COOKIE},
         "feature": fmap,
+        "auth": {"active": "secrets" in fmap},
     }
     if "requests" == transport:
         from projectname_sdk.utility.requests_fetch import requests_fetch
@@ -272,6 +276,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
     table = list(client.get_root_ctx().optable)
     table[DERIVED["set"]["slot"]] = scheme_set(HMAC_SCHEME) if set is None else set
     table[DERIVED["testmode"]["slot"]] = testmode
+    table[OPTION["auth.active"]["slot"]] = True
     table[DERIVED["server"]["slot"]] = {
         "base": True, "variable": ((over or {}).get("server") or {}).get("variable")}
     table[OPTION["key.id"]["slot"]] = KEY
@@ -641,6 +646,42 @@ def test_bare_rebuilt(world):
     assert 0 == len(world.all()), "a refused request was sent"
 
 
+def test_bare_rebuilt_moved(world):
+    for label, move in [("adds a query", lambda url: url + "?added=1"),
+                        ("another host", lambda url: world.otherhost + "/moved")]:
+        for added in [{}, {"authorization": "Bearer " + BEARER}]:
+            def wrap(inner):
+                def fetcher(ctx, url, fetchdef):
+                    return inner(ctx, move(url), {"method": fetchdef["method"],
+                                                  "headers": dict(fetchdef["headers"], **added)})
+                return fetcher
+
+            world.reset()
+            s = stack(world, [("hmac", None),
+                              ("secrets", {"exchange": {"active": True, "url": world.api + "/token",
+                                                        "statuses": [401, 403]}})],
+                      wrap=wrap, set=scheme_set(HMAC_SCHEME, BEARER_TOKEN))
+            res, err = bare_request(s.ctx(), world.declared + "/landed", {"method": "GET"})
+            refused(label, err, "URL", BEARER)
+            assert 0 == s.signed(), label + ": a request to another origin was signed"
+            assert 0 == len(world.all()), label + ": a refused request was sent"
+
+
+def test_bare_beside_api(world):
+    def wrap(inner):
+        def fetcher(ctx, url, fetchdef):
+            own, err = inner(ctx, world.api + "/ok", {"method": "GET", "headers": {}})
+            assert err is None and 200 == status(own), repr((own, err))
+            return inner(ctx, url, fetchdef)
+        return fetcher
+
+    s = stack(world, [("hmac", None)], wrap=wrap)
+    res, err = bare_request(s.ctx(), world.declared + "/landed", {"method": "GET"})
+    assert err is None and 200 == status(res), repr((res, err))
+    assert [("api", "/ok", True), ("other", "/landed", False)] == \
+        [(a["where"], a["url"], "x-hmac" in a["headers"]) for a in world.all()]
+
+
 def test_bare_uncounted(world):
     sent = []
 
@@ -898,10 +939,11 @@ def declare(client, name, point, servers):
     rootctx.config = config
 
 
-# A client of these options whose entity's load declares these servers, and
-# the load itself, which answers the error it raised.
+# A client of these options, its auth off unless they say otherwise, whose
+# entity's load declares these servers, and the load itself, which answers the
+# error it raised.
 def entity(options, servers=None):
-    client = ProjectNameSDK(at_path(options))
+    client = ProjectNameSDK(at_path(dict({"auth": {"active": False}}, **options)))
     name, point = load_point(client)
     if name is None:
         pytest.skip("this SDK has no entity whose load takes no path parameter")
@@ -927,14 +969,14 @@ def entity(options, servers=None):
 
 
 # The options of a client holding a credential its scheme sends as given,
-# where this SDK declares one.
+# where this SDK declares one; else its auth is off.
 def credentialed(over=None):
-    options = {"headers": {"x-opt": OPT, "cookie": "sid=" + COOKIE}}
+    options = {"headers": {"x-opt": OPT, "cookie": "sid=" + COOKIE}, "auth": {"active": False}}
     found = False
     if shared_config().get("sets"):
         opts = keyed(credential(BEARER), RAW)
         if opts is not None:
-            options.update(opts)
+            options.update(dict({"auth": {"active": True}}, **opts))
             found = True
     options.update(over or {})
     return options, found
@@ -957,6 +999,11 @@ def header_held(arrival):
     return any(BEARER in one for one in arrival["headers"].values())
 
 
+# The caller's own cookie, beside which the SDK may place its credential's.
+def cookie_held(arrival):
+    return "sid=" + COOKIE in arrival["headers"].get("cookie", "").split("; ")
+
+
 def test_client_redirect_declared(world):
     options, found = credentialed({"base": world.api})
     skip_unkeyed(found)
@@ -967,16 +1014,20 @@ def test_client_redirect_declared(world):
     if 1 != len(api) or not header_held(api[0]):
         pytest.skip("this SDK places its credential outside the headers, "
                     "where a redirect's Location replaces it")
+    # A redirect to another origin carries no body, and so ends there.
+    if api[0]["body"]:
+        assert 0 == len(got), repr(world.all())
+        return
     assert 1 == len(got) and world.declared + "/landed" == got[0]["origin"] + got[0]["url"], \
         repr(world.all())
     assert header_held(got[0]), "not carried to the declared server: " + repr(got[0]["headers"])
-    assert "sid=" + COOKIE == got[0]["headers"].get("cookie")
+    assert cookie_held(got[0]), repr(got[0]["headers"])
     assert OPT == got[0]["headers"].get("x-opt")
 
 
 def test_client_declared_server(world):
-    options, found = credentialed()
-    _client, control = entity({"base": world.api})
+    options, found = credentialed(baseless())
+    _client, control = entity(dict(options, base=world.api))
     assert control() is None
     path = world.at("api")[0]["url"]
     world.reset()
@@ -997,6 +1048,32 @@ def test_client_declared_server(world):
         path == world.at("api")[0]["url"], "the caller's base did not win: " + repr(world.all())
 
 
+# The server variables the API's own base names and leaves empty, each at test
+# mode's value: a client that gives no base is refused where one is missing.
+def own_variables(more=None):
+    own = shared_config().get("options") or {}
+    base = vs.getpath(own, path_of("base"))
+    held = vs.getpath(own, path_of("server.variable")) or {}
+    names = re.findall(r"\{([A-Za-z0-9_]+)\}", base if isinstance(base, str) else "")
+    out = {name: "test-" + name for name in names if held.get(name) in (None, "")}
+    return dict(out, **(more or {}))
+
+
+OWN_BASE = "this API's own base names a server variable, so a client that sets none is refused"
+
+
+# Options that give no base.
+def baseless(variable=None):
+    own = own_variables(variable)
+    return variables(own) if own else {}
+
+
+# An operation with no route of its own, as a GraphQL one has none, arrives at
+# "/", and at a server's own path without that slash.
+def own_route(arrival):
+    return "" if "/" == arrival["url"] else arrival["url"]
+
+
 def sent_elsewhere(world):
     return [a["method"] + " " + a["origin"] + a["url"] for a in world.at("other")]
 
@@ -1014,12 +1091,12 @@ def test_client_server_variable(world):
     world.reset()
 
     servers = [{"url": world.declared + "/{ver}", "variables": {"ver": ""}}]
-    _client, load = entity(variables({"ver": "v9"}), servers)
+    _client, load = entity(baseless({"ver": "v9"}), servers)
     assert load() is None
-    assert [arrival["method"] + " " + world.declared + "/v9" + arrival["url"]] == sent_elsewhere(world)
+    assert [arrival["method"] + " " + world.declared + "/v9" + own_route(arrival)] == sent_elsewhere(world)
 
     world.reset()
-    _client, load = entity({}, servers)
+    _client, load = entity(baseless(), servers)
     required(load(), "ver")
     assert 0 == len(world.all()), "a call without its server variable was sent"
 
@@ -1028,6 +1105,8 @@ def test_client_server_variable_default(world, monkeypatch):
     entry = OPTION.get("server.variable")
     if entry is None or entry.get("active") is not True:
         pytest.skip("this SDK has no server.variable option")
+    if own_variables():
+        pytest.skip(OWN_BASE)
     monkeypatch.setitem(entry, "default", {"zone": "z1"})
 
     _client, control = entity({"base": world.api})
@@ -1035,7 +1114,7 @@ def test_client_server_variable_default(world, monkeypatch):
     arrival = world.at("api")[0]
 
     def at(zone):
-        return [arrival["method"] + " " + world.declared + "/" + zone + arrival["url"]]
+        return [arrival["method"] + " " + world.declared + "/" + zone + own_route(arrival)]
 
     servers = [{"url": world.declared + "/{zone}", "variables": {"zone": ""}}]
 
@@ -1045,12 +1124,12 @@ def test_client_server_variable_default(world, monkeypatch):
     assert at("z1") == sent_elsewhere(world)
 
     world.reset()
-    _client, load = entity(variables({"zone": "z2"}), servers)
+    _client, load = entity(baseless({"zone": "z2"}), servers)
     assert load() is None
     assert at("z2") == sent_elsewhere(world)
 
     world.reset()
-    _client, load = entity(variables({"ver": "v9"}), servers)
+    _client, load = entity(baseless({"ver": "v9"}), servers)
     required(load(), "zone")
     assert 0 == len(world.all()), "a call without its server variable was sent"
 
@@ -1067,7 +1146,8 @@ def test_client_guarded(world):
         return mark_bare(world.declared + "/file",
                          {"method": "GET", "headers": {"range": "bytes=0-9"}})
 
-    caller = ProjectNameSDK(at_path({"base": world.api, "utility": {"fetcher": mine}}))
+    caller = ProjectNameSDK(at_path({
+        "base": world.api, "auth": {"active": False}, "utility": {"fetcher": mine}}))
     for client in [caller, ProjectNameSDK.test()]:
         utility = client.get_utility()
         ctx = utility.make_context({"opname": "direct"}, client.get_root_ctx())
@@ -1097,6 +1177,10 @@ def test_client_redirect_elsewhere(world, declares):
     _client, load = entity(options, servers)
     assert load() is None
     got = world.at("other")
+    # A redirect to another origin carries no body, and so ends there.
+    if world.at("api")[0]["body"]:
+        assert 0 == len(got), repr(world.all())
+        return
     assert 1 == len(got), repr(world.all())
     for name in ["authorization", "cookie"]:
         assert name not in got[0]["headers"], name

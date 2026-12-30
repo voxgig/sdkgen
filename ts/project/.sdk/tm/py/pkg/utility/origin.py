@@ -125,13 +125,17 @@ def is_bare(fetchdef: Any) -> bool:
 
 
 # The record of a bare request: its definition's, else its call's for the URL.
+# While a call has one on its way, a request to neither its URL nor one of the
+# API's origins is that request with its URL changed.
 def bare_of(ctx: Any, url: Any, fetchdef: Any) -> BareRecord | None:
     if is_bare(fetchdef):
         record: BareRecord = fetchdef["bare"]
         return record
     calls = vs.getprop(getattr(ctx, "out", None), "bare")
-    return next((record for record in calls if url == record.url), None) \
-        if isinstance(calls, list) else None
+    if not isinstance(calls, list) or 0 == len(calls):
+        return None
+    held = next((one for one in calls if url == one.url), None)
+    return held if held is not None or api_origin(ctx, url) else calls[-1]
 
 
 def _method_of(fetchdef: dict[str, Any]) -> str:

@@ -192,7 +192,9 @@ func IsBare(fetchdef map[string]any) bool {
 }
 
 // BareOf is the record of a bare request: its definition's, else the one its
-// call holds for the URL.
+// call holds for the URL. While a call has one on its way, a request to
+// neither its URL nor one of the API's origins is that request with its URL
+// changed.
 func BareOf(ctx *core.Context, fullurl string, fetchdef map[string]any) *BareRecord {
 	if record, _ := fetchdef["bare"].(*BareRecord); nil != record {
 		return record
@@ -206,7 +208,10 @@ func BareOf(ctx *core.Context, fullurl string, fetchdef map[string]any) *BareRec
 			return record
 		}
 	}
-	return nil
+	if 0 == len(calls) || ApiOrigin(ctx, fullurl, nil) {
+		return nil
+	}
+	return calls[len(calls)-1]
 }
 
 func methodOf(fetchdef map[string]any) string {

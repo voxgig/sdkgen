@@ -796,7 +796,7 @@ tm/go/test/omni/omni.go e352bc323de5
 tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
-tm/go/test/origin_test.go a6c7f948df6b
+tm/go/test/origin_test.go bd3f5b1f3bb9
 tm/go/test/pipeline_test.go d15f906926fc
 tm/go/test/plain_test.go bf60fa44bb68
 tm/go/test/primary_utility_test.go b0fd7521f168
@@ -830,7 +830,7 @@ tm/go/utility/make_spec.go e96d5504a408
 tm/go/utility/make_url.go 79180b797808
 tm/go/utility/media.go cfbb54c60019
 tm/go/utility/op_key.go 71546d09b817
-tm/go/utility/origin.go 0fb5c10bbcdf
+tm/go/utility/origin.go 71457da58d02
 tm/go/utility/param.go 283ed021de3a
 tm/go/utility/prepare_body.go b310b94c7045
 tm/go/utility/prepare_headers.go 422b4f19b910
@@ -1112,7 +1112,7 @@ tm/js/src/utility/MakeUrlUtility.js 6fa46214515e
 tm/js/src/utility/MediaUtility.js f13d77c78bc0
 tm/js/src/utility/OpKeyUtility.js 675160be785a
 tm/js/src/utility/OptionUtility.js 1a806df03363
-tm/js/src/utility/OriginUtility.js 690a7861a679
+tm/js/src/utility/OriginUtility.js 19830012cd36
 tm/js/src/utility/ParamUtility.js 66c3b419d4b3
 tm/js/src/utility/PlainUtility.js 0a458bab1b59
 tm/js/src/utility/PrepareBodyUtility.js b8a6f7ed504f
@@ -1372,7 +1372,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/origin_test.lua 75415bfffba1
+tm/lua/test/origin_test.lua c3790ea75d68
 tm/lua/test/pipeline_test.lua 87391effb891
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 5ede06840a81
@@ -1411,7 +1411,7 @@ tm/lua/utility/make_url.lua b228d3535a5f
 tm/lua/utility/media.lua 3baca05f45df
 tm/lua/utility/op_key.lua 04ceb0af3295
 tm/lua/utility/option.lua 6e5eb3c8d525
-tm/lua/utility/origin.lua b27092b99347
+tm/lua/utility/origin.lua ee4e50a6135a
 tm/lua/utility/param.lua 419dfec17de9
 tm/lua/utility/plain.lua 13f4c75369d9
 tm/lua/utility/prepare_body.lua 94faf753d9cb
@@ -1612,7 +1612,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/origin.t fe0fe2805f5e
+tm/perl/t/origin.t 9ff056f0e5e3
 tm/perl/t/pipeline.t 4dda1fc5ab98
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm a5a8b4fa2f44
@@ -1649,7 +1649,7 @@ tm/perl/utility/make_url.pm c1f01d21b626
 tm/perl/utility/media.pm cd238fe1a7d9
 tm/perl/utility/op_key.pm 3f511ddd2ebe
 tm/perl/utility/option.pm f3fddac210fa
-tm/perl/utility/origin.pm 3a75e15b7edb
+tm/perl/utility/origin.pm 968032888e79
 tm/perl/utility/param.pm fcd0dd870796
 tm/perl/utility/plain.pm 9cfb063a5547
 tm/perl/utility/prepare_body.pm 49250314425e
@@ -1736,7 +1736,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/OriginTest.php 97113e7dffc5
+tm/php/test/OriginTest.php 57f3c062e3e1
 tm/php/test/PipelineTest.php a013ad5bbd0d
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php 3be9c5eebfc1
@@ -1766,7 +1766,7 @@ tm/php/utility/MakeUrl.php f5b3781ef566
 tm/php/utility/Media.php 0e63fa4566ac
 tm/php/utility/OpKey.php d635980d9ee9
 tm/php/utility/Option.php 7d153d67285b
-tm/php/utility/Origin.php 4eac3a638897
+tm/php/utility/Origin.php 790935dc7e16
 tm/php/utility/Param.php 970ca85a2e6d
 tm/php/utility/Plain.php c65046362d94
 tm/php/utility/PrepareBody.php d0f560795db2
@@ -1878,7 +1878,7 @@ tm/py/pkg/utility/make_url.py e3d2bc8aa975
 tm/py/pkg/utility/media.py 1d6a40f3fbc7
 tm/py/pkg/utility/op_key.py eeecd3d2136d
 tm/py/pkg/utility/option.py 6df64a5c37dc
-tm/py/pkg/utility/origin.py 2aa07d2d3ea6
+tm/py/pkg/utility/origin.py 4de4825282fe
 tm/py/pkg/utility/param.py f5f368c62400
 tm/py/pkg/utility/plain.py d80e3e41d22b
 tm/py/pkg/utility/prepare_body.py e7a211eecf25
@@ -1914,7 +1914,7 @@ tm/py/test/test_feature_corpus.py 9f84dd6fe74e
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_origin.py f45ee2f7425f
+tm/py/test/test_origin.py 9684b5e0516a
 tm/py/test/test_pipeline.py b498b3ff1de1
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620
@@ -2019,7 +2019,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/origin_test.rb 85d613ccdd22
+tm/rb/test/origin_test.rb bb2a62122bfe
 tm/rb/test/pipeline_test.rb 1214a0eb85ec
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb b3028c02a101
@@ -2054,7 +2054,7 @@ tm/rb/utility/make_url.rb cdbd81837ec7
 tm/rb/utility/media.rb 77f5f71d2d77
 tm/rb/utility/op_key.rb 7e33c0851930
 tm/rb/utility/option.rb 552e3245f306
-tm/rb/utility/origin.rb 6076029fafdf
+tm/rb/utility/origin.rb 98a0913e5d92
 tm/rb/utility/param.rb 747c224d2fc3
 tm/rb/utility/plain.rb 8a386536d822
 tm/rb/utility/prepare_body.rb d03525ef99f4
@@ -2620,7 +2620,7 @@ tm/ts/src/utility/MakeUrlUtility.ts a3b371fb2c5e
 tm/ts/src/utility/MediaUtility.ts 7d84c2455609
 tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
 tm/ts/src/utility/OptionUtility.ts 31a99a66c5ed
-tm/ts/src/utility/OriginUtility.ts 8ba6d7ff4916
+tm/ts/src/utility/OriginUtility.ts 17d4bf838109
 tm/ts/src/utility/ParamUtility.ts 8f913ee6cc0d
 tm/ts/src/utility/PlainUtility.ts 62fda275d58b
 tm/ts/src/utility/PrepareBodyUtility.ts ceb3ab78f194

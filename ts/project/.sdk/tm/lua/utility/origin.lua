@@ -251,6 +251,8 @@ end
 
 
 -- The record of a bare request: its definition's, else its call's for the URL.
+-- While a call has one on its way, a request to neither its URL nor one of the
+-- API's origins is that request with its URL changed.
 ---@param ctx ProjectNameContext?
 ---@param url string
 ---@param fetchdef any
@@ -260,13 +262,16 @@ local function bare_of(ctx, url, fetchdef)
     return fetchdef["bare"]
   end
   local out = type(ctx) == "table" and ctx.out or nil
-  local calls = type(out) == "table" and out.bare or nil
-  for _, record in ipairs(type(calls) == "table" and calls or {}) do
+  local calls = type(out) == "table" and type(out.bare) == "table" and out.bare or {}
+  for _, record in ipairs(calls) do
     if url == record.url then
       return record
     end
   end
-  return nil
+  if #calls == 0 or api_origin(ctx, url) then
+    return nil
+  end
+  return calls[#calls]
 end
 
 

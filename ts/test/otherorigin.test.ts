@@ -665,6 +665,46 @@ describe('otherorigin: a bare request', () => {
       assert.equal(arrivals.length, 0, 'a refused request was sent')
     })
 
+    test(lang + ': a wrapper that rebuilds a bare request and moves it fails it', async () => {
+      const moves: [string, (url: string) => string][] = [
+        ['adds a query', (url) => url + '?added=1'],
+        ['another host', () => otherhost + '/moved'],
+      ]
+      const features = [
+        { name: 'hmac' },
+        { name: 'secrets', options: { exchange: { active: true, url: apibase + '/token', statuses: [401, 403] } } },
+      ]
+      for (const [label, move] of moves) {
+        for (const added of [{}, { authorization: 'Bearer ' + BEARER }] as Record<string, string>[]) {
+          arrivals.length = 0
+          tokens = 0
+          const wrap = (inner: any) => async (ctx: any, url: string, def: any) =>
+            inner(ctx, move(url), { method: def.method, headers: { ...def.headers, ...added } })
+          const s = stack(lang, { features, wrap, set: credentialSet(HMAC_SCHEME, BEARER_TOKEN) })
+          const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed', { method: 'GET' })
+          assert.equal(res instanceof Error, true, label + ': not refused')
+          assert.equal(res.code, 'binary_link_refused', label)
+          assert.ok(res.message.includes('URL') && !res.message.includes(BEARER), res.message)
+          assert.equal(s.client._hmac.signed, 0, label + ': a request to another origin was signed')
+          assert.equal(arrivals.length, 0, label + ': a refused request was sent')
+        }
+      }
+    })
+
+    test(lang + ': a request to the API beside a bare one of the same call is the API\'s', async () => {
+      arrivals.length = 0
+      const wrap = (inner: any) => async (ctx: any, url: string, def: any) => {
+        const own = await inner(ctx, apibase + '/ok', { method: 'GET', headers: {} })
+        assert.equal(own.status, 200, own?.message)
+        return inner(ctx, url, def)
+      }
+      const s = stack(lang, { features: [{ name: 'hmac' }], wrap })
+      const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed', { method: 'GET' })
+      assert.equal(res.status, 200, res?.message)
+      assert.deepEqual(arrivals.map((a) => a.origin + a.url + (null == a.headers['x-hmac'] ? '' : ' signed')),
+        [apibase + '/ok signed', declared + '/landed'])
+    })
+
     test(lang + ': cost, ratelimit and cache leave a bare request out of what they count', async () => {
       const sent: string[] = []
       const answer = async (_ctx: any, url: string, def: any) => {

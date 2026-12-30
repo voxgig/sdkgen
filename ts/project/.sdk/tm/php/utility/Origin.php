@@ -179,6 +179,8 @@ class ProjectNameOrigin
     }
 
     // The record of a bare request: its definition's, else its call's for the URL.
+    // While a call has one on its way, a request to neither its URL nor one of the
+    // API's origins is that request with its URL changed.
     /**
      * @param ?ProjectNameContext $ctx
      * @param mixed $url
@@ -190,12 +192,13 @@ class ProjectNameOrigin
         if (self::isBare($fetchdef)) {
             return $fetchdef['bare'];
         }
-        foreach ($ctx?->out['bare'] ?? [] as $record) {
+        $calls = $ctx?->out['bare'] ?? [];
+        foreach ($calls as $record) {
             if ($record instanceof ProjectNameBareRecord && $url === $record->url) {
                 return $record;
             }
         }
-        return null;
+        return [] === $calls || self::apiOrigin($ctx, $url) ? null : end($calls);
     }
 
     private static function methodOf(array $fetchdef): string

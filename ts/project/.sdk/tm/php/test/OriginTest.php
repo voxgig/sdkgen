@@ -367,14 +367,14 @@ class OriginTest extends TestCase
         self::$arrivals = [];
     }
 
-    private function at(string $where): array
+    private function arrived(string $where): array
     {
         return array_values(array_filter($this->all(), fn ($a) => $where === $a['where']));
     }
 
     private function refreshed(): int
     {
-        return count(array_filter($this->at('api'), fn ($a) => '/token' === explode('?', $a['url'])[0]));
+        return count(array_filter($this->arrived('api'), fn ($a) => '/token' === explode('?', $a['url'])[0]));
     }
 
     // Wherever the config places the credential: a header, the query or the cookie.
@@ -424,10 +424,13 @@ class OriginTest extends TestCase
             $this->needs($name);
             $fmap[$name] = ['active' => true];
         }
+        // Auth is off where no feature supplies the credential, which this SDK may
+        // require, and on in the table the features read.
         $options = array_merge([
             'base' => self::$bases['api'],
             'headers' => ['x-opt' => self::OPT, 'cookie' => 'sid=' . self::COOKIE],
             'feature' => $fmap,
+            'auth' => ['active' => array_key_exists('secrets', $fmap)],
         ], $options);
         $client = new ProjectNameSDK(ProjectNameTestRunner::atPath($options));
         $utility = $client->get_utility();
@@ -436,6 +439,7 @@ class OriginTest extends TestCase
         $table = $client->get_root_ctx()->optable;
         $table[ProjectNameOption::derived('set')['slot']] = $set ?? self::set(self::HMAC_SCHEME);
         $table[ProjectNameOption::derived('testmode')['slot']] = $testmode;
+        $table[ProjectNameOption::entry('auth.active')['slot']] = true;
         $table[ProjectNameOption::derived('server')['slot']] = ['base' => true,
             'variable' => ProjectNameTestRunner::walk($options, 'server.variable')];
         $table[ProjectNameOption::entry('key.id')['slot']] = self::KEY;
@@ -674,7 +678,7 @@ class OriginTest extends TestCase
             ['method' => 'GET', 'headers' => self::apiHeaders()]);
         $this->ok('the API refused its own credential', $res, $err);
         $this->assertSame(1, $this->refreshed(), 'tokens refreshed');
-        $guarded = array_values(array_filter($this->at('api'), fn ($a) => '/guarded' === explode('?', $a['url'])[0]));
+        $guarded = array_values(array_filter($this->arrived('api'), fn ($a) => '/guarded' === explode('?', $a['url'])[0]));
         $this->assertCount(2, $guarded);
         $this->assertTrue(self::holds($guarded[1], self::REFRESHED), 'the refreshed token was not sent again');
         foreach ($guarded as $a) {
@@ -704,9 +708,9 @@ class OriginTest extends TestCase
         }
         $this->assertSame(0, $this->refreshed(), 'a refusal from another origin refreshed a token');
         $this->assertSame($count, $s->signed(), 'a request to another origin was signed');
-        $this->assertCount(0, $this->at('api'));
-        $this->assertCount(4, $this->at('other'));
-        foreach ($this->at('other') as $a) {
+        $this->assertCount(0, $this->arrived('api'));
+        $this->assertCount(4, $this->arrived('other'));
+        foreach ($this->arrived('other') as $a) {
             $this->assertSame([], $this->leaked($a), $a['method'] . ' ' . $a['url']);
             $this->assertSame('bytes=0-9', $a['headers']['range'] ?? null);
             $this->assertSame('application/octet-stream', $a['headers']['content-type'] ?? null);
@@ -724,7 +728,7 @@ class OriginTest extends TestCase
         [$res, $err] = ProjectNameFetcher::bareRequest($ctx, self::$bases['declared'] . '/landed', [
             'method' => 'GET', 'headers' => ['authorization' => 'Token ' . self::STATED, 'x-amz-meta-note' => 'kept']]);
         $this->ok('stated', $res, $err);
-        $other = $this->at('other');
+        $other = $this->arrived('other');
         $this->assertCount(1, $other);
         $this->assertSame('Token ' . self::STATED, $other[0]['headers']['authorization'] ?? null);
         $this->assertSame('kept', $other[0]['headers']['x-amz-meta-note'] ?? null);
@@ -751,8 +755,8 @@ class OriginTest extends TestCase
             self::$bases['declared'] . '/hop Token ' . self::STATED,
             self::$bases['otherhost'] . '/landed -',
         ], array_map(fn ($a) => $a['origin'] . $a['url'] . ' ' . ($a['headers']['authorization'] ?? '-'),
-            $this->at('other')));
-        foreach ($this->at('other') as $a) {
+            $this->arrived('other')));
+        foreach ($this->arrived('other') as $a) {
             $this->assertArrayNotHasKey('x-hmac', $a['headers'], $a['url']);
         }
     }
@@ -792,11 +796,11 @@ class OriginTest extends TestCase
             [, $err] = ProjectNameFetcher::bareRequest($s->ctx(), self::$bases['declared'] . '/landed', $spec);
             $this->refused($label . ' ' . $method, $err, $name, 'added-value', '99999');
         }
-        $this->assertCount(0, $this->at('other'), $label . ': a refused request was sent');
+        $this->assertCount(0, $this->arrived('other'), $label . ': a refused request was sent');
         [$res, $err] = ($s->utility->fetcher)($s->ctx(), self::$bases['api'] . '/ok',
             ['method' => 'GET', 'headers' => self::apiHeaders()]);
         $this->ok($label . ': the wrapper broke an API request', $res, $err);
-        $this->assertCount(1, $this->at('api'));
+        $this->assertCount(1, $this->arrived('api'));
     }
 
     public function testBareMoved(): void
@@ -835,7 +839,7 @@ class OriginTest extends TestCase
         $this->ok('rebuilt', $res, $err, 401);
         $this->assertSame(0, $s->signed(), 'a request to another origin was signed');
         $this->assertSame(0, $this->refreshed(), 'a refusal from another origin refreshed a token');
-        $other = $this->at('other');
+        $other = $this->arrived('other');
         $this->assertCount(1, $other);
         $this->assertSame([], $this->leaked($other[0]));
         $this->assertSame('bytes=0-9', $other[0]['headers']['range'] ?? null);
@@ -847,6 +851,47 @@ class OriginTest extends TestCase
             ['method' => 'GET']);
         $this->refused('added', $err, 'authorization', self::BEARER);
         $this->assertCount(0, $this->all(), 'a refused request was sent');
+    }
+
+    public function testBareRebuiltMoved(): void
+    {
+        $moves = [
+            'adds a query' => fn (string $url): string => $url . '?added=1',
+            'another host' => fn (string $url): string => self::$bases['otherhost'] . '/moved',
+        ];
+        foreach ($moves as $label => $move) {
+            foreach ([[], ['authorization' => 'Bearer ' . self::BEARER]] as $added) {
+                $this->reset();
+                $wrap = fn (callable $inner) => fn (ProjectNameContext $ctx, string $url, array $fetchdef): array =>
+                    $inner($ctx, $move($url), ['method' => $fetchdef['method'],
+                        'headers' => $fetchdef['headers'] + $added]);
+                $s = $this->stack(features: [
+                    'hmac' => null,
+                    'secrets' => ['exchange' => ['active' => true, 'url' => self::$bases['api'] . '/token',
+                        'statuses' => [401, 403]]],
+                ], wrap: $wrap, set: self::set(self::HMAC_SCHEME, self::BEARER_TOKEN));
+                [, $err] = ProjectNameFetcher::bareRequest($s->ctx(), self::$bases['declared'] . '/landed',
+                    ['method' => 'GET']);
+                $this->refused($label, $err, 'URL', self::BEARER);
+                $this->assertSame(0, $s->signed(), $label . ': a request to another origin was signed');
+                $this->assertCount(0, $this->all(), $label . ': a refused request was sent');
+            }
+        }
+    }
+
+    public function testBareBesideApi(): void
+    {
+        $wrap = fn (callable $inner) => function (ProjectNameContext $ctx, string $url, array $fetchdef) use ($inner): array {
+            [$own, $err] = $inner($ctx, self::$bases['api'] . '/ok', ['method' => 'GET', 'headers' => []]);
+            $this->ok('the API request beside it', $own, $err);
+            return $inner($ctx, $url, $fetchdef);
+        };
+        $s = $this->stack(features: ['hmac' => null], wrap: $wrap);
+        [$res, $err] = ProjectNameFetcher::bareRequest($s->ctx(), self::$bases['declared'] . '/landed',
+            ['method' => 'GET']);
+        $this->ok('bare', $res, $err);
+        $this->assertSame([['api', '/ok', true], ['other', '/landed', false]],
+            array_map(fn ($a) => [$a['where'], $a['url'], isset($a['headers']['x-hmac'])], $this->all()));
     }
 
     public function testBareUncounted(): void
@@ -894,7 +939,7 @@ class OriginTest extends TestCase
         [, $err] = ProjectNameFetcher::bareRequest($s->ctx(), self::$bases['declared'] . '/landed',
             ['method' => 'GET', 'headers' => ['authorization' => 'Token ' . self::STATED]]);
         $this->refused('respelled', $err, 'authorization', self::BEARER, self::STATED);
-        $this->assertCount(0, $this->at('other'), 'a refused request was sent');
+        $this->assertCount(0, $this->arrived('other'), 'a refused request was sent');
     }
 
     // The transport sends the string values of whatever its headers iterate.
@@ -920,7 +965,7 @@ class OriginTest extends TestCase
         [, $err] = ProjectNameFetcher::bareRequest($s->ctx(), self::$bases['declared'] . '/landed',
             ['method' => 'GET', 'headers' => self::statedHeaders()]);
         $this->refused($label, $err, 'authorization', self::BEARER);
-        $this->assertCount(0, $this->at('other'), $label . ': a refused request was sent');
+        $this->assertCount(0, $this->arrived('other'), $label . ': a refused request was sent');
     }
 
     public static function unreadable(): array
@@ -943,7 +988,7 @@ class OriginTest extends TestCase
         [, $err] = ProjectNameFetcher::bareRequest($s->ctx(), self::$bases['declared'] . '/landed',
             ['method' => 'GET']);
         $this->refused($label, $err, 'cannot be read', self::BEARER);
-        $this->assertCount(0, $this->at('other'), $label . ': a refused request was sent');
+        $this->assertCount(0, $this->arrived('other'), $label . ': a refused request was sent');
     }
 
     public static function streams(): array
@@ -970,7 +1015,7 @@ class OriginTest extends TestCase
         [$res, $err] = ProjectNameFetcher::bareRequest($ctx, self::$bases['declared'] . '/landed', [
             'method' => 'PUT', 'headers' => ['content-type' => 'application/octet-stream'], 'body' => $body($ctx)]);
         $this->ok('stream', $res, $err);
-        $other = $this->at('other');
+        $other = $this->arrived('other');
         $this->assertCount(1, $other);
         $this->assertSame('STREAMED-BYTES', $other[0]['body']);
     }
@@ -1025,7 +1070,7 @@ class OriginTest extends TestCase
         [$res, $err] = ProjectNameFetcher::call($s->ctx(self::declaring(self::$bases['declared'])),
             self::$bases['api'] . '/up', ['method' => 'GET', 'headers' => self::apiHeaders()]);
         $this->ok('declared', $res, $err);
-        $landed = $this->at('other');
+        $landed = $this->arrived('other');
         $this->assertCount(1, $landed);
         $this->assertSame(self::$bases['declared'], $landed[0]['origin']);
         foreach (self::apiHeaders() as $name => $value) {
@@ -1051,7 +1096,7 @@ class OriginTest extends TestCase
         [$res, $err] = ProjectNameFetcher::call($s->ctx($point), self::$bases['api'] . $path,
             ['method' => 'GET', 'headers' => self::apiHeaders()]);
         $this->ok($path, $res, $err);
-        $landed = $this->at('other');
+        $landed = $this->arrived('other');
         $this->assertCount(1, $landed);
         foreach (['authorization', 'x-api-key', 'cookie'] as $name) {
             $this->assertArrayNotHasKey($name, $landed[0]['headers'], $path . ': carried ' . $name);
@@ -1066,7 +1111,7 @@ class OriginTest extends TestCase
             self::$bases['api'] . '/up', ['method' => 'GET', 'headers' => self::apiHeaders()]);
         $this->ok('signed again', $res, $err);
         $this->assertSame(2, $s->signed());
-        [$api, $other] = [$this->at('api'), $this->at('other')];
+        [$api, $other] = [$this->arrived('api'), $this->arrived('other')];
         $this->assertCount(1, $api);
         $this->assertCount(1, $other);
         $first = $api[0]['headers']['x-hmac'] ?? '';
@@ -1155,11 +1200,12 @@ class OriginTest extends TestCase
         return null;
     }
 
-    // A client of these options whose entity's load declares these servers, and
-    // the load itself, which answers the error it raised, if any.
+    // A client of these options, its auth off unless they say otherwise, whose
+    // entity's load declares these servers, and the load itself, which answers the
+    // error it raised, if any.
     private function entity(array $options, ?array $servers = null): array
     {
-        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath($options));
+        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath($options + ['auth' => ['active' => false]]));
         $found = self::load($client);
         if (null === $found) {
             $this->markTestSkipped('this SDK has no entity whose load takes no path parameter');
@@ -1197,20 +1243,27 @@ class OriginTest extends TestCase
     }
 
     // The options of a client holding a credential its scheme sends as given,
-    // where this SDK declares one.
+    // where this SDK declares one; else its auth is off.
     private static function credentialed(array $over = []): array
     {
-        $options = ['headers' => ['x-opt' => self::OPT, 'cookie' => 'sid=' . self::COOKIE]];
+        $options = ['headers' => ['x-opt' => self::OPT, 'cookie' => 'sid=' . self::COOKIE],
+            'auth' => ['active' => false]];
         $keyed = false;
         if ([] !== (ProjectNameConfig::shared_config()['sets'] ?? [])) {
             $opts = ProjectNameTestRunner::keyed(ProjectNameTestRunner::credential(self::BEARER),
                 ProjectNameTestRunner::RAW);
             if (null !== $opts) {
-                $options = array_merge($options, $opts);
+                $options = array_merge($options, ['auth' => ['active' => true]], $opts);
                 $keyed = true;
             }
         }
         return [array_merge($options, $over), $keyed];
+    }
+
+    // The caller's own cookie, beside which the SDK may place its credential's.
+    private static function cookieHeld(array $arrival): bool
+    {
+        return in_array('sid=' . self::COOKIE, explode('; ', $arrival['headers']['cookie'] ?? ''), true);
     }
 
     private function skipUnkeyed(bool $keyed): void
@@ -1232,13 +1285,13 @@ class OriginTest extends TestCase
         $client = new ProjectNameSDK(ProjectNameTestRunner::atPath($options));
         $res = $client->direct(['path' => self::$bases['otherhost'] . '/direct', 'method' => 'GET']);
         $this->assertTrue($res['ok'] ?? null, json_encode($res));
-        $got = $this->at('other');
-        $this->assertCount(0, $this->at('api'));
+        $got = $this->arrived('other');
+        $this->assertCount(0, $this->arrived('api'));
         $this->assertCount(1, $got);
         $this->assertSame(self::$bases['otherhost'], $got[0]['origin']);
         $this->assertTrue(self::holds($got[0], self::BEARER), 'not sent with its credential');
         $this->assertSame(self::OPT, $got[0]['headers']['x-opt'] ?? null);
-        $this->assertSame('sid=' . self::COOKIE, $got[0]['headers']['cookie'] ?? null);
+        $this->assertTrue(self::cookieHeld($got[0]), json_encode($got[0]['headers']));
     }
 
     public function testClientDirectWithBase(): void
@@ -1246,8 +1299,8 @@ class OriginTest extends TestCase
         [$options] = self::credentialed(['base' => self::$bases['api']]);
         $client = new ProjectNameSDK(ProjectNameTestRunner::atPath($options));
         $client->direct(['path' => self::$bases['otherhost'] . '/direct', 'method' => 'GET']);
-        $this->assertCount(0, $this->at('other'));
-        $this->assertCount(1, $this->at('api'));
+        $this->assertCount(0, $this->arrived('other'));
+        $this->assertCount(1, $this->arrived('api'));
     }
 
     // Where the SDK places its credential in a header, a redirect carries it.
@@ -1264,32 +1317,37 @@ class OriginTest extends TestCase
         $this->move(self::$bases['declared'] . '/landed');
         $err = $load();
         $this->assertNull($err, self::failed($err));
-        [$api, $got] = [$this->at('api'), $this->at('other')];
+        [$api, $got] = [$this->arrived('api'), $this->arrived('other')];
         if (1 !== count($api) || !self::headerHeld($api[0])) {
             $this->markTestSkipped("this SDK places its credential outside the headers, where a redirect's " .
                 'Location replaces it');
         }
+        // A redirect to another origin carries no body, and so ends there.
+        if ('' !== $api[0]['body']) {
+            $this->assertCount(0, $got, json_encode($this->all()));
+            return;
+        }
         $this->assertCount(1, $got);
         $this->assertSame(self::$bases['declared'] . '/landed', $got[0]['origin'] . $got[0]['url']);
         $this->assertTrue(self::headerHeld($got[0]), 'not carried to the declared server');
-        $this->assertSame('sid=' . self::COOKIE, $got[0]['headers']['cookie'] ?? null);
+        $this->assertTrue(self::cookieHeld($got[0]), json_encode($got[0]['headers']));
         $this->assertSame(self::OPT, $got[0]['headers']['x-opt'] ?? null);
     }
 
     public function testClientDeclaredServer(): void
     {
-        [$options, $keyed] = self::credentialed();
-        [, $control] = $this->entity(['base' => self::$bases['api']]);
+        [$options, $keyed] = self::credentialed(self::baseless());
+        [, $control] = $this->entity(array_merge($options, ['base' => self::$bases['api']]));
         $err = $control();
         $this->assertNull($err, self::failed($err));
-        $path = $this->at('api')[0]['url'];
+        $path = $this->arrived('api')[0]['url'];
         $this->reset();
 
         [, $load] = $this->entity($options, [['url' => self::$bases['declared']]]);
         $err = $load();
         $this->assertNull($err, self::failed($err));
-        $got = $this->at('other');
-        $this->assertCount(0, $this->at('api'), 'not sent to the declared server');
+        $got = $this->arrived('other');
+        $this->assertCount(0, $this->arrived('api'), 'not sent to the declared server');
         $this->assertCount(1, $got);
         $this->assertSame(self::$bases['declared'] . $path, $got[0]['origin'] . $got[0]['url']);
         if ($keyed) {
@@ -1301,14 +1359,40 @@ class OriginTest extends TestCase
             [['url' => self::$bases['declared']]]);
         $err = $load();
         $this->assertNull($err, self::failed($err));
-        $this->assertCount(0, $this->at('other'), "the caller's base did not win");
-        $this->assertCount(1, $this->at('api'));
-        $this->assertSame($path, $this->at('api')[0]['url']);
+        $this->assertCount(0, $this->arrived('other'), "the caller's base did not win");
+        $this->assertCount(1, $this->arrived('api'));
+        $this->assertSame($path, $this->arrived('api')[0]['url']);
+    }
+
+    // The server variables the API's own base names and leaves empty, each at test
+    // mode's value: a client that gives no base is refused where one is missing.
+    private static function ownVariables(array $more = []): array
+    {
+        $own = ProjectNameConfig::shared_config()['options'] ?? [];
+        $base = ProjectNameTestRunner::walk($own, ProjectNameTestRunner::pathOf('base'));
+        $held = ProjectNameTestRunner::walk($own, ProjectNameTestRunner::pathOf('server.variable')) ?? [];
+        preg_match_all('/\{([A-Za-z0-9_]+)\}/', is_string($base) ? $base : '', $found);
+        $names = array_filter($found[1], fn ($name) => in_array($held[$name] ?? null, [null, ''], true));
+        return array_merge(array_combine($names, array_map(fn ($name) => 'test-' . $name, $names)), $more);
+    }
+
+    // Options that give no base.
+    private static function baseless(array $variable = []): array
+    {
+        $own = self::ownVariables($variable);
+        return [] === $own ? [] : self::variables($own);
+    }
+
+    // An operation with no route of its own, as a GraphQL one has none, arrives at
+    // "/", and at a server's own path without that slash.
+    private static function ownRoute(array $arrival): string
+    {
+        return '/' === $arrival['url'] ? '' : $arrival['url'];
     }
 
     private function sent(): array
     {
-        return array_map(fn ($a) => $a['method'] . ' ' . $a['origin'] . $a['url'], $this->at('other'));
+        return array_map(fn ($a) => $a['method'] . ' ' . $a['origin'] . $a['url'], $this->arrived('other'));
     }
 
     private function required(?\Throwable $err, string $name): void
@@ -1324,18 +1408,18 @@ class OriginTest extends TestCase
         [, $control] = $this->entity(['base' => self::$bases['api']]);
         $err = $control();
         $this->assertNull($err, self::failed($err));
-        $arrival = $this->at('api')[0];
+        $arrival = $this->arrived('api')[0];
         $this->reset();
 
         $servers = [['url' => self::$bases['declared'] . '/{ver}', 'variables' => ['ver' => '']]];
-        [, $load] = $this->entity(self::variables(['ver' => 'v9']), $servers);
+        [, $load] = $this->entity(self::baseless(['ver' => 'v9']), $servers);
         $err = $load();
         $this->assertNull($err, self::failed($err));
-        $this->assertSame([$arrival['method'] . ' ' . self::$bases['declared'] . '/v9' . $arrival['url']],
+        $this->assertSame([$arrival['method'] . ' ' . self::$bases['declared'] . '/v9' . self::ownRoute($arrival)],
             $this->sent());
 
         $this->reset();
-        [, $load] = $this->entity([], $servers);
+        [, $load] = $this->entity(self::baseless(), $servers);
         $this->required($load(), 'ver');
         $this->assertCount(0, $this->all(), 'a call without its server variable was sent');
     }
@@ -1346,6 +1430,10 @@ class OriginTest extends TestCase
         if (true !== ($entry['active'] ?? null)) {
             $this->markTestSkipped('this SDK has no server.variable option');
         }
+        if ([] !== self::ownVariables()) {
+            $this->markTestSkipped("this API's own base names a server variable, so a client that sets none " .
+                'is refused');
+        }
         $records = new \ReflectionProperty(ProjectNameSchema::class, 'option');
         $prior = ProjectNameSchema::option();
         $changed = $prior;
@@ -1355,9 +1443,9 @@ class OriginTest extends TestCase
             [, $control] = $this->entity(['base' => self::$bases['api']]);
             $err = $control();
             $this->assertNull($err, self::failed($err));
-            $arrival = $this->at('api')[0];
+            $arrival = $this->arrived('api')[0];
             $at = fn (string $zone) => [$arrival['method'] . ' ' . self::$bases['declared'] . '/' . $zone .
-                $arrival['url']];
+                self::ownRoute($arrival)];
             $servers = [['url' => self::$bases['declared'] . '/{zone}', 'variables' => ['zone' => '']]];
 
             $this->reset();
@@ -1367,13 +1455,13 @@ class OriginTest extends TestCase
             $this->assertSame($at('z1'), $this->sent());
 
             $this->reset();
-            [, $load] = $this->entity(self::variables(['zone' => 'z2']), $servers);
+            [, $load] = $this->entity(self::baseless(['zone' => 'z2']), $servers);
             $err = $load();
             $this->assertNull($err, self::failed($err));
             $this->assertSame($at('z2'), $this->sent());
 
             $this->reset();
-            [, $load] = $this->entity(self::variables(['ver' => 'v9']), $servers);
+            [, $load] = $this->entity(self::baseless(['ver' => 'v9']), $servers);
             $this->required($load(), 'zone');
             $this->assertCount(0, $this->all(), 'a call without its server variable was sent');
         } finally {
@@ -1391,7 +1479,7 @@ class OriginTest extends TestCase
         $built = fn () => ProjectNameOrigin::markBare(self::$bases['declared'] . '/file',
             ['method' => 'GET', 'headers' => ['range' => 'bytes=0-9']]);
         $caller = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::$bases['api'],
-            'utility' => ['fetcher' => $mine]]));
+            'auth' => ['active' => false], 'utility' => ['fetcher' => $mine]]));
         foreach ([$caller, ProjectNameSDK::test()] as $client) {
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'direct'], $client->get_root_ctx());
@@ -1432,7 +1520,12 @@ class OriginTest extends TestCase
         [, $load] = $this->entity($options, $servers);
         $err = $load();
         $this->assertNull($err, self::failed($err));
-        $got = $this->at('other');
+        $got = $this->arrived('other');
+        // A redirect to another origin carries no body, and so ends there.
+        if ('' !== $this->arrived('api')[0]['body']) {
+            $this->assertCount(0, $got, json_encode($this->all()));
+            return;
+        }
         $this->assertCount(1, $got, json_encode($this->all()));
         foreach (['authorization', 'cookie'] as $name) {
             $this->assertArrayNotHasKey($name, $got[0]['headers'], 'carried ' . $name);

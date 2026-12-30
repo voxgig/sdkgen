@@ -154,15 +154,18 @@ sub is_bare {
 }
 
 # The record of a bare request: its definition's, else its call's for the URL.
+# While a call has one on its way, a request to neither its URL nor one of the
+# API's origins is that request with its URL changed.
 # (ProjectNameContext|undef $ctx, Str $url, Any $fetchdef) -> HashRef|undef
 sub bare_of {
   my ($ctx, $url, $fetchdef) = @_;
   return $fetchdef->{bare} if is_bare($fetchdef);
   my $out = Voxgig::Struct::ismap($ctx) ? $ctx->{out} : undef;
   my $calls = Voxgig::Struct::ismap($out) ? $out->{bare} : undef;
-  return undef unless Voxgig::Struct::islist($calls);
+  return undef unless Voxgig::Struct::islist($calls) && @$calls;
   my ($record) = grep { defined $url && $url eq $_->{url} } @$calls;
-  return $record;
+  return $record if defined $record;
+  return api_origin($ctx, $url) ? undef : $calls->[-1];
 }
 
 sub _bare_method {
