@@ -448,9 +448,29 @@ func TestPlainNumberGoesOutAsJavaScriptWritesIt(t *testing.T) {
 	}
 }
 
+// pnTaken tells whether a request takes one of the names a call gives. A GraphQL request
+// takes what the variables of its document do, one of which may be the whole call.
+func pnTaken(config map[string]any, entity string, op string, names []string, doc string) bool {
+	ops := core.ToMapAny(core.ToMapAny(core.ToMapAny(config["entity"])[entity])["op"])
+	points, _ := core.ToMapAny(ops[op])["points"].([]any)
+	for _, point := range points {
+		graphql := core.ToMapAny(core.ToMapAny(point)["graphql"])
+		if "" == doc || doc != graphql["doc"] {
+			continue
+		}
+		vars, _ := graphql["vars"].([]any)
+		return slices.ContainsFunc(vars, func(v any) bool {
+			from, _ := core.ToMapAny(v)["from"].(string)
+			return "" == from || slices.Contains(names, from)
+		})
+	}
+	return true
+}
+
 func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 	off := map[string]any{"active": false}
 	var sent string
+	var asked struct{ Query string }
 	client := newClient(atPath(map[string]any{"base": "http://h", "auth": off,
 		"feature": map[string]any{"retry": off, "cache": off, "validate": off},
 		"system": map[string]any{"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
@@ -459,6 +479,8 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				body, _ = io.ReadAll(stream)
 			}
 			sent = fmt.Sprintf("%s %v %s", url, fetchdef["headers"], body)
+			asked.Query = ""
+			_ = json.Unmarshal(fmt.Appendf(nil, "%s", body), &asked)
 			return map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
 				"json": func() any { return map[string]any{} }}, nil
 		}}}))
@@ -471,7 +493,7 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				continue
 			}
 			arg := reflect.New(call.Type().In(0)).Elem()
-			numbers := 0
+			numbers := []string{}
 			for i := 0; i < arg.NumField(); i++ {
 				field := arg.Field(i)
 				if reflect.Pointer == field.Kind() {
@@ -481,14 +503,16 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				switch field.Kind() {
 				case reflect.Int:
 					field.SetInt(pnLarge)
-					numbers++
+					name, _, _ := strings.Cut(arg.Type().Field(i).Tag.Get("json"), ",")
+					numbers = append(numbers, name)
 				case reflect.String:
 					field.SetString("s1")
 				}
 			}
 			sent = ""
 			call.Call([]reflect.Value{arg, reflect.ValueOf(map[string]any{})})
-			if 0 == numbers || "" == sent {
+			if 0 == len(numbers) || "" == sent ||
+				!pnTaken(client.GetRootCtx().Config, ent.GetName(), strings.ToLower(op), numbers, asked.Query) {
 				continue
 			}
 			ran++
