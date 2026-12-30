@@ -47,6 +47,7 @@ function steps(part) {
       { args: ['../tools/dep-gate.cjs'] },
       { args: ['--test', '../tools/dep-gate.test.cjs'] },
       { args: ['--test', '../tools/auth-shapes.test.cjs'] },
+      { args: ['--test', '../tools/transfer-shapes.test.cjs'] },
       {
         args: [...FLAGS, ...testFiles().filter((f) => LANES !== f)],
         show: FLAGS.join(' ') + ' <' + TESTS + ' but ' + LANES + '>',
