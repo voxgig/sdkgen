@@ -121,12 +121,13 @@ class ProjectNamePrepareBody
             return $ctx->make_error('body_codec_missing', "This SDK was generated without a {$kind} encoder.");
         }
 
-        $refused = ProjectNamePlain::formRefusal($data);
-        if (null !== $refused) {
-            return $ctx->make_error('request_body_encode', $refused->getMessage());
+        $fields = ProjectNamePlain::formData($data);
+        $files = is_array($fields) ? ProjectNamePlain::formData($ctx->sources, true) : $fields;
+        if (!is_array($files)) {
+            return $ctx->make_error('request_body_encode', $files->getMessage());
         }
 
-        $encoded = $encode($ctx, $data, $ctx->sources ?? []);
+        $encoded = $encode($ctx, $fields, $files);
         if ($encoded instanceof ProjectNameError) {
             return $encoded;
         }

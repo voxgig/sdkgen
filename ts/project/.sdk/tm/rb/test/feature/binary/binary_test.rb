@@ -840,17 +840,18 @@ class ProjectNameBinaryTest < Minitest::Test
   def self.multipart_cases(slot)
     action = (slot["point"]["select"] || {})["$action"]
     label = "#{slot['entity']}.#{slot['op']}#{action.nil? ? '' : ':' + action}"
-    return [] unless has?("fs") || has?("stream")
     field = slot["point"]["body"]["fields"].find { |f| f["binary"] == true }
     content = "part\x00\xFF".b + label.b
-    [["#{label}: a multipart body streams its file part", lambda do |t|
+    [["#{label}: a multipart body carries its file part", lambda do |t|
       sdk = client
       src = if has?("fs")
               file = File.join(tmpdir, "part.bin")
               File.binwrite(file, content)
               sdk.binary.path(file, { "type" => "application/octet-stream" })
-            else
+            elsif has?("stream")
               sdk.binary.stream([content], { "name" => "part.bin" })
+            else
+              sdk.binary.bytes(content, { "name" => "part.bin" })
             end
       sdk.public_send(slot["accessor"]).public_send(slot["op"], call_args(slot["point"], field["name"] => src))
       body = NET.arrivals[0]["body"]

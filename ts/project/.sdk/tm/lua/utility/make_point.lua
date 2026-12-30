@@ -108,6 +108,21 @@ local function present(ctx, reqselector, selector, point, key)
 end
 
 
+-- Whether the call gives what another point asks for beyond all this one does.
+local function outdone(ctx, reqselector, point)
+  for _, names in ipairs(vs.getpath(point, "select.unless") or {}) do
+    local given = true
+    for _, name in ipairs(names) do
+      given = given and present(ctx, reqselector, nil, point, name)
+    end
+    if given then
+      return true
+    end
+  end
+  return false
+end
+
+
 -- How many of a point's path parameters the call's own argument names, under
 -- the parameter's name or the point's alias for it.
 local function named(reqselector, point)
@@ -203,7 +218,7 @@ local function select_point(ctx)
         end
       end
 
-      if found then
+      if found and not outdone(ctx, reqselector, cand) then
         local score = named(reqselector, cand)
         if best < score then
           point = cand

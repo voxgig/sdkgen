@@ -64,7 +64,7 @@ func filePart(ctx *core.Context, name string, field map[string]any, value any) (
 
 	if core.IsStream(content) {
 		return nil, ctx.MakeError("binary_feature_inactive", "The multipart field \""+name+
-			"\" holds a stream, which needs the binary feature: pass bytes, a Blob or a source.")
+			"\" holds a stream, which needs the binary feature: pass bytes or a source.")
 	}
 
 	if "" == part.mtype {

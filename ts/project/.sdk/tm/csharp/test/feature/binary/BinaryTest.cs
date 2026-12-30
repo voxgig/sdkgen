@@ -1197,16 +1197,12 @@ public partial class BinaryTest
         var action = ActionOf(slot.Point);
         var label = slot.Entity + "." + slot.Op + (action == null ? "" : ":" + action);
         var out_ = new List<Case>();
-        if (!Has("fs") && !Has("stream"))
-        {
-            return out_;
-        }
         var rb = (Dictionary<string, object?>)slot.Point["body"]!;
         var field = (rb["fields"] as List<object?>)!.OfType<Dictionary<string, object?>>()
             .First(f => f.GetValueOrDefault("binary") is true);
         var content = Latin1.GetBytes("part\u0000\u00ff" + label);
 
-        out_.Add(new Case(label + ": a multipart body streams its file part", net =>
+        out_.Add(new Case(label + ": a multipart body carries its file part", net =>
         {
             var sdk = Client(net);
             BinarySourceBase src;
@@ -1216,9 +1212,13 @@ public partial class BinaryTest
                 File.WriteAllBytes(file, content);
                 src = BinarySource.Path(sdk, file, type: "application/octet-stream");
             }
-            else
+            else if (Has("stream"))
             {
                 src = BinarySource.Stream(sdk, new List<byte[]> { content }, name: "part.bin");
+            }
+            else
+            {
+                src = BinarySource.Bytes(content, name: "part.bin");
             }
             var ent = (ProjectNameEntityBase)slot.Accessor.Invoke(sdk, new object?[] { null })!;
             var args = new Dictionary<string, object?>(Params(slot.Point)) { [(string)field["name"]!] = src };

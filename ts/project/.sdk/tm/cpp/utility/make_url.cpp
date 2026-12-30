@@ -21,10 +21,23 @@ const char* queryDelimiter(const std::string& style) {
 
 std::string escKey(const std::string& key) { return Struct::escurl(Value(key)); }
 
-std::string escVal(const Value& val) { return val.is_null() ? "" : Struct::escurl(Value(Struct::stringify(val))); }
+std::string escVal(const Value& val) { return val.is_null() ? "" : escKey(wireText(val)); }
+
+// What the simple style sends of a value, each item escaped.
+std::string escItems(const std::vector<std::string>& items, const std::string& delimiter) {
+  std::string out;
+  for (size_t i = 0; i < items.size(); i++) out += (0 == i ? "" : delimiter) + escKey(items[i]);
+  return out;
+}
+
+// Whether a value is a list that holds no list or map.
+bool isFlat(const Value& val) {
+  return val.is_list() && std::none_of(val.as_list()->begin(), val.as_list()->end(), Struct::isnode);
+}
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 std::vector<std::string> queryPairs(const Value& point, const std::string& key, const Value& val) {
   const bool isList = val.is_list();
   const bool isMap = val.is_map();
@@ -48,7 +61,9 @@ std::vector<std::string> queryPairs(const Value& point, const std::string& key, 
     const std::string k = as_str(pair_key(item));
     Value v = pair_val(item);
     if (isMap && "deepObject" == style) {
-      pairs.push_back(escKey(key + "[" + k + "]") + "=" + escVal(v));
+      const std::vector<std::string> held =
+          isFlat(v) ? simpleItems(v) : std::vector<std::string>{v.is_null() ? "" : wireText(v)};
+      if (!held.empty()) pairs.push_back(escKey(key + "[" + k + "]") + "=" + escItems(held, "%2C"));
     } else if (explode) {
       pairs.push_back(escKey(isList ? key : k) + "=" + escVal(v));
     } else if (isList) {
@@ -111,8 +126,7 @@ std::string makeUrl(CtxPtr ctx) {
     const std::vector<std::string> sent = simpleItems(val);
     if (!sent.empty()) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      std::string fill;
-      for (size_t i = 0; i < sent.size(); i++) fill += (0 == i ? "" : ",") + escKey(sent[i]);
+      const std::string fill = escItems(sent, ",");
       if ("." == fill || ".." == fill) {
         throw ctx->makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + fill + "\".");
       }
@@ -167,16 +181,18 @@ std::vector<std::string> simpleItems(const Value& val) {
     for (const Value& item : Struct::items(val)) {
       if (is_nullish(pair_val(item))) continue;
       out.push_back(as_str(pair_key(item)));
-      out.push_back(Struct::stringify(pair_val(item)));
+      out.push_back(wireText(pair_val(item)));
     }
     return out;
   }
   const std::vector<Value> items = val.is_list() ? *val.as_list() : std::vector<Value>{val};
   for (const Value& item : items) {
-    if (!is_nullish(item)) out.push_back(Struct::stringify(item));
+    if (!is_nullish(item)) out.push_back(wireText(item));
   }
   return out;
 }
+
+std::string wireText(const Value& val) { return Struct::isnode(val) ? Struct::jsonify(val) : Struct::stringify(val); }
 
 std::array<std::string, 3> partUrl(const std::string& url) {
   const std::string bare = url.substr(0, url.find('#'));

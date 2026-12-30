@@ -469,7 +469,8 @@ module ProjectNameUtilities
 
   # Moves the values of binary fields out of the request data, before a hook,
   # a transform, validation or clean reads it. A source anywhere else is
-  # refused. Answers the refusal, or nil.
+  # refused, and a value in pieces is the list of them. Answers the refusal, or
+  # nil.
   # @param ctx [ProjectNameContext]
   # @return [ProjectNameError, nil]
   def self.lift_sources(ctx)
@@ -485,6 +486,7 @@ module ProjectNameUtilities
         lifted[name] = reqdata.delete(name) if reqdata.key?(name)
       end
     end
+    reqdata = plain(reqdata) if reqdata.is_a?(Hash) && !in_pieces(reqdata).empty?
 
     stray = source_at(reqdata) || source_at(ctx.reqmatch)
     unless stray.nil?

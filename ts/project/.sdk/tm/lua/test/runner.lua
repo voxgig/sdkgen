@@ -1110,6 +1110,84 @@ function runner.signed(opts)
   return out
 end
 
+-- Every endpoint of these operations, entity by entity.
+local function endpoints(opnames)
+  local entities = require("config_shared")().entity or {}
+  local names = {}
+  for name in pairs(entities) do names[#names + 1] = name end
+  table.sort(names, ascii.less)
+  local out = {}
+  for _, entity in ipairs(names) do
+    for _, op in ipairs(opnames) do
+      local def = (entities[entity].op or {})[op] or {}
+      for _, point in ipairs(def.points or {}) do
+        out[#out + 1] = { entity = entity, op = op, point = point }
+      end
+    end
+  end
+  return out
+end
+
+-- What this SDK can be asked: its lists and loads, or its writes where it
+-- declares neither.
+function runner.askable()
+  local reads = endpoints({ "list", "load" })
+  return 0 < #reads and reads or endpoints({ "remove", "update", "patch", "create" })
+end
+
+-- Why a test that calls an operation skips.
+runner.UNCALLED = "this SDK declares no operation to call"
+
+local SAMPLE = { INTEGER = 1, NUMBER = 1, BOOLEAN = true }
+
+-- What a call has to give an endpoint: each argument it requires, by its type,
+-- any other name that chooses the endpoint but one the client sends, and its
+-- action.
+function runner.needed_args(point)
+  local declared, chosen = point.args or {}, point.select or {}
+  local out = {}
+  for _, name in ipairs(chosen.exist or {}) do out[name] = "x01" end
+  for _, kind in ipairs({ "query", "header", "cookie" }) do
+    for _, arg in ipairs(declared[kind] or {}) do out[arg.name] = nil end
+  end
+  for _, kind in ipairs({ "params", "query", "header", "cookie" }) do
+    for _, arg in ipairs(declared[kind] or {}) do
+      if true == arg.reqd then
+        local type_name = tostring(arg.type):gsub("[^A-Z]", "")
+        out[arg.name] = SAMPLE[type_name] or "x01"
+      end
+    end
+  end
+  out["$action"] = chosen["$action"]
+  return out
+end
+
+-- The calls of a client that can reach the API, each to be run with what its
+-- endpoint needs. An operation the config declares and no accessor answers is
+-- an error. The accessors are methods of the class, the client's metatable:
+-- its __index is a function that hides the options.
+function runner.calls(client)
+  local found = {}
+  for name, method in pairs(getmetatable(client)) do
+    if type(name) == "string" and name:match("^[A-Z]") and type(method) == "function" then
+      local ok, ent = pcall(method, client)
+      if ok and type(ent) == "table" and ent.get_name ~= nil then found[ent:get_name()] = method end
+    end
+  end
+  local out = {}
+  for _, one in ipairs(runner.askable()) do
+    local accessor = found[one.entity]
+    if accessor == nil or type(accessor(client)[one.op]) ~= "function" then
+      error("no accessor of this client answers " .. one.entity .. "." .. one.op, 0)
+    end
+    out[#out + 1] = function()
+      local ent = accessor(client)
+      return ent[one.op](ent, runner.needed_args(one.point))
+    end
+  end
+  return out
+end
+
 -- The content a file flow moves, by the rule apidef writes its steps with.
 function runner.file_content(content, size, seed)
   local n = content == "text" and 96 or 256

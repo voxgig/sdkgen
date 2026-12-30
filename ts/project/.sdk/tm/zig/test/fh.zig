@@ -939,6 +939,141 @@ pub fn signed(opts: Value) Value {
     return given;
 }
 
+// ---- calling the SDK's own operations ------------------------------------
+
+/// Why a test that calls an operation skips.
+pub const UNCALLED = "this SDK declares no operation to call";
+
+// What this SDK can be asked: its lists and loads, or its writes where it
+// declares neither.
+const READS = [_][]const u8{ "list", "load" };
+const WRITES = [_][]const u8{ "remove", "update", "patch", "create" };
+
+// Enough for a loop over the client's declarations where the API has thousands of entities.
+const EVAL_BRANCHES = 100_000;
+
+/// A call of an operation the config declares, with what its endpoint needs.
+pub const Call = struct {
+    accessor: []const u8,
+    op: []const u8,
+    args: Value,
+
+    /// The operation's error, or null when it completed.
+    pub fn run(self: Call, client: *sdk.SDK) ?*SdkError {
+        @setEvalBranchQuota(EVAL_BRANCHES);
+        inline for (@typeInfo(sdk.SDK).@"struct".decls) |d| {
+            if (comptime is_accessor(d.name)) {
+                if (std.mem.eql(u8, d.name, self.accessor)) {
+                    const ent = @field(sdk.SDK, d.name)(client, vnull());
+                    const Ent = @typeInfo(@TypeOf(ent)).pointer.child;
+                    inline for (READS ++ WRITES) |op| {
+                        if (@hasDecl(Ent, op) and std.mem.eql(u8, op, self.op)) {
+                            return switch (@field(Ent, op)(ent, h.clone(self.args), vnull())) {
+                                .err => |e| e,
+                                .ok => null,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        return SdkError.make("no_op", "no such op");
+    }
+};
+
+/// The calls of a client that can reach the API, each to be run with what its
+/// endpoint needs. An operation the config declares and no accessor answers
+/// is an error.
+pub fn calls(client: *sdk.SDK) ![]const Call {
+    var out: std.ArrayList(Call) = .empty;
+    try endpoints(client, &READS, &out);
+    if (0 == out.items.len) try endpoints(client, &WRITES, &out);
+    return out.items;
+}
+
+// Every endpoint of these operations, entity by entity.
+fn endpoints(client: *sdk.SDK, ops: []const []const u8, out: *std.ArrayList(Call)) !void {
+    const entities = h.getp(sdk.make_config(), "entity");
+    if (entities != .object) return;
+    const opened = try accessors(client);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = entities.object.iterator();
+    while (it.next()) |kv| try names.append(h.A(), kv.key_ptr.*);
+    std.mem.sort([]const u8, names.items, {}, str_less);
+    for (names.items) |name| {
+        for (ops) |op| {
+            for (items_of(h.getpath(&.{ name, "op", op, "points" }, entities))) |point| {
+                const accessor = opened.get(name) orelse {
+                    std.debug.print("no accessor of this client answers {s}.{s}\n", .{ name, op });
+                    return error.NoAccessor;
+                };
+                try out.append(h.A(), .{ .accessor = accessor, .op = op, .args = needed_args(point) });
+            }
+        }
+    }
+}
+
+// Each accessor by the name of the entity it opens.
+fn accessors(client: *sdk.SDK) !std.StringHashMap([]const u8) {
+    @setEvalBranchQuota(EVAL_BRANCHES);
+    var out = std.StringHashMap([]const u8).init(h.A());
+    inline for (@typeInfo(sdk.SDK).@"struct".decls) |d| {
+        if (comptime is_accessor(d.name)) try out.put(@field(sdk.SDK, d.name)(client, vnull()).name, d.name);
+    }
+    return out;
+}
+
+fn is_accessor(comptime name: []const u8) bool {
+    const F = @TypeOf(@field(sdk.SDK, name));
+    const fi = @typeInfo(F);
+    if (fi != .@"fn") return false;
+    const params = fi.@"fn".params;
+    if (params.len != 2 or params[0].type != *sdk.SDK or params[1].type != Value) return false;
+    const R = fi.@"fn".return_type orelse return false;
+    if (@typeInfo(R) != .pointer) return false;
+    const Ent = @typeInfo(R).pointer.child;
+    return @typeInfo(Ent) == .@"struct" and @hasDecl(Ent, "asEntity");
+}
+
+/// What a call has to give an endpoint: each argument it requires, by its
+/// type, any other name that chooses the endpoint but one the client sends,
+/// and its action.
+pub fn needed_args(point: Value) Value {
+    const out = h.omap();
+    for (items_of(h.getpath(&.{ "select", "exist" }, point))) |field| {
+        if (field == .string and !is_routed(point, field.string)) h.setp(out, field.string, h.vstr("x01"));
+    }
+    for ([_][]const u8{ "params", "query", "header", "cookie" }) |kind| {
+        for (items_of(h.getpath(&.{ "args", kind }, point))) |arg| {
+            const name = h.get_str(arg, "name") orelse continue;
+            if (h.get_bool(arg, "reqd") orelse false) h.setp(out, name, sample(h.get_str(arg, "type") orelse ""));
+        }
+    }
+    const action = h.getp(h.getp(point, "select"), "$action");
+    if (action != .null) h.setp(out, "$action", action);
+    return out;
+}
+
+fn is_routed(point: Value, name: []const u8) bool {
+    for ([_][]const u8{ "query", "header", "cookie" }) |kind| {
+        for (items_of(h.getpath(&.{ "args", kind }, point))) |arg| {
+            if (std.mem.eql(u8, name, h.get_str(arg, "name") orelse "")) return true;
+        }
+    }
+    return false;
+}
+
+fn sample(ty: []const u8) Value {
+    const name = std.mem.trim(u8, ty, "`$");
+    if (std.mem.eql(u8, name, "INTEGER") or std.mem.eql(u8, name, "NUMBER")) return h.vnum(1);
+    if (std.mem.eql(u8, name, "BOOLEAN")) return h.vbool(true);
+    return h.vstr("x01");
+}
+
+fn items_of(list: Value) []const Value {
+    return if (list == .array) list.array.data.items else &.{};
+}
+
 pub fn fh_has_feature(name: []const u8) bool {
     const cfg = sdk.make_config();
     const fm = h.getp(cfg, "feature");

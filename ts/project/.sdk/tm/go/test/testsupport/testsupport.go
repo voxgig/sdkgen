@@ -4,11 +4,13 @@ package testsupport
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
@@ -676,7 +678,11 @@ func Sets() []map[string]any {
 }
 
 func configList(key string) []map[string]any {
-	list, _ := sdk.MakeConfig()[key].([]any)
+	return mapsIn(sdk.MakeConfig()[key])
+}
+
+func mapsIn(val any) []map[string]any {
+	list, _ := val.([]any)
 	out := make([]map[string]any, 0, len(list))
 	for _, s := range list {
 		if item, ok := s.(map[string]any); ok {
@@ -902,4 +908,112 @@ func Signed(opts map[string]any) map[string]any {
 	out := copyMap(opts)
 	Place(out, "feature.hmac.active", true)
 	return out
+}
+
+type entityOf = func(map[string]any) sdk.ProjectNameEntityBase
+
+type endpoint struct {
+	entity string
+	op     string
+	point  map[string]any
+}
+
+// Every endpoint of these operations, entity by entity.
+func endpoints(opnames ...string) []endpoint {
+	entities := core.ToMapAny(sdk.MakeConfig()["entity"])
+	out := []endpoint{}
+	for _, entity := range sortedKeys(entities) {
+		ops := core.ToMapAny(core.ToMapAny(entities[entity])["op"])
+		for _, op := range opnames {
+			for _, point := range mapsIn(core.ToMapAny(ops[op])["points"]) {
+				out = append(out, endpoint{entity, op, point})
+			}
+		}
+	}
+	return out
+}
+
+// NeededArgs is what a call has to give an endpoint: each argument it
+// requires, by its type, any other name that chooses the endpoint but one the
+// client sends, and its action.
+func NeededArgs(point map[string]any) map[string]any {
+	declared, chosen := core.ToMapAny(point["args"]), core.ToMapAny(point["select"])
+	routed := []map[string]any{}
+	for _, kind := range []string{"query", "header", "cookie"} {
+		routed = append(routed, mapsIn(declared[kind])...)
+	}
+	out := map[string]any{}
+	exist, _ := chosen["exist"].([]any)
+	for _, name := range exist {
+		if !slices.ContainsFunc(routed, func(arg map[string]any) bool { return name == arg["name"] }) {
+			out[fmt.Sprint(name)] = "x01"
+		}
+	}
+	for _, arg := range append(mapsIn(declared["params"]), routed...) {
+		if true == arg["reqd"] {
+			out[fmt.Sprint(arg["name"])] = sample(arg["type"])
+		}
+	}
+	if action := chosen["$action"]; nil != action {
+		out["$action"] = action
+	}
+	return out
+}
+
+func sample(kind any) any {
+	switch strings.Trim(fmt.Sprint(kind), "`$") {
+	case "INTEGER", "NUMBER":
+		return 1
+	case "BOOLEAN":
+		return true
+	}
+	return "x01"
+}
+
+// Call is one call of a client that can reach the API.
+type Call struct {
+	accessor string
+	op       string
+	point    map[string]any
+}
+
+// Calls lists what this SDK can be asked: its lists and loads, or its writes
+// where it declares neither. An operation the config declares and no accessor
+// of the client answers fails the test, which skips where there is none.
+func Calls(t testing.TB, client *sdk.ProjectNameSDK) []Call {
+	t.Helper()
+	askable := endpoints("list", "load")
+	if 0 == len(askable) {
+		askable = endpoints("remove", "update", "patch", "create")
+	}
+	if 0 == len(askable) {
+		t.Skip("this SDK declares no operation to call")
+	}
+	found := map[string]string{}
+	methods := reflect.ValueOf(client)
+	for i := 0; i < methods.NumMethod(); i++ {
+		if open, is := methods.Method(i).Interface().(entityOf); is {
+			found[open(nil).GetName()] = methods.Type().Method(i).Name
+		}
+	}
+	calls := []Call{}
+	for _, one := range askable {
+		if "" == found[one.entity] {
+			t.Fatalf("no accessor of this client answers %s.%s", one.entity, one.op)
+		}
+		calls = append(calls, Call{found[one.entity], one.op, one.point})
+	}
+	return calls
+}
+
+// Run makes the call on a client, with what its endpoint needs, and returns
+// the operation's error. It ends no test, so any goroutine of one may use it.
+func (c Call) Run(client *sdk.ProjectNameSDK) error {
+	ent := reflect.ValueOf(client).MethodByName(c.accessor).Interface().(entityOf)(nil)
+	run := map[string]func(map[string]any, map[string]any) (any, error){
+		"list": ent.List, "load": ent.Load, "remove": ent.Remove,
+		"update": ent.Update, "patch": ent.Patch, "create": ent.Create,
+	}[c.op]
+	_, err := run(NeededArgs(c.point), nil)
+	return err
 }

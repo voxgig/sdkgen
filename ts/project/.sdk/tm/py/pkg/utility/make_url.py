@@ -4,8 +4,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 import re
 
-from projectname_sdk.utility.param import through_handle
-from projectname_sdk.utility.plain import plain, simple_items, wire_text
+from projectname_sdk.utility.param import query_arg, through_handle
+from projectname_sdk.utility.plain import is_flat, plain, simple_items, wire_text
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 if TYPE_CHECKING:
@@ -25,10 +25,6 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
     if result is None:
         return "", ctx.make_error("url_no_result",
             "Expected context result property to be defined.")
-
-    # A hook may have set these.
-    spec.params = plain(spec.params)
-    spec.query = plain(getattr(spec, "query", None))
 
     # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
     path = spec.path if isinstance(spec.path, str) else ""
@@ -112,26 +108,25 @@ _QUERY_DELIMITER = {
 }
 
 
-# A value percent-encoded, where a list or a map inside another is as Python writes it.
+# A value percent-encoded, where a list or a map inside another is its JSON text.
 def escaped(val: Any) -> str:
-    return str(vs.escurl(val if isinstance(val, bytes) else str(val) if vs.isnode(val) else wire_text(val)))
+    return str(vs.escurl(val if isinstance(val, bytes) else wire_text(val)))
 
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
-# default is form and exploded. An empty list or map sends nothing.
+# default is form and exploded. An empty list or map sends nothing. A list in a
+# deepObject's map goes out as its items, unless one of them is a list or a map.
 def _query_pairs(ctx: ProjectNameContext, key: str, val: Any) -> list[str]:
     if not vs.islist(val) and not vs.ismap(val):
         return [escaped(key) + "=" + escaped(val)]
-    args = vs.getpath(ctx.point, "args.query") if ctx.point is not None else None
-    args = args if isinstance(args, list) else []
-    arg = next((a for a in args if isinstance(a, dict) and key == a.get("orig")), None) or \
-        next((a for a in args if isinstance(a, dict) and key == a.get("name")), None) or {}
+    arg = query_arg(ctx.point, key)
     style_val = arg.get("style")
     style = style_val if isinstance(style_val, str) else "form"
     explode = arg.get("explode") if isinstance(arg.get("explode"), bool) else "form" == style
     entries = vs.items(val) or []
     if vs.ismap(val) and "deepObject" == style:
-        return [escaped(key + "[" + k + "]") + "=" + escaped(v) for k, v in entries]
+        held = [(k, simple_items(v) if is_flat(v) else [v]) for k, v in entries]
+        return [escaped(key + "[" + k + "]") + "=" + "%2C".join(map(escaped, items)) for k, items in held if items]
     if explode:
         return [escaped(key if vs.islist(val) else k) + "=" + escaped(v) for k, v in entries]
     parts = [p for k, v in entries for p in ([escaped(v)] if vs.islist(val) else [escaped(k), escaped(v)])]

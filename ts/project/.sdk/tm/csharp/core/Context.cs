@@ -202,9 +202,9 @@ public class Context
 
         // Data maps
         Data = Helpers.ToMapAny(Helpers.GetCtxProp(ctxmap, "data")) ?? new Dictionary<string, object?>();
-        Reqdata = Helpers.ToMapAny(SdkUtility.Plain(Helpers.GetCtxProp(ctxmap, "reqdata"))) ?? new Dictionary<string, object?>();
+        Reqdata = Helpers.ToMapAny(SdkUtility.PlainRecord(Helpers.GetCtxProp(ctxmap, "reqdata"))) ?? new Dictionary<string, object?>();
         Match = Helpers.ToMapAny(Helpers.GetCtxProp(ctxmap, "match")) ?? new Dictionary<string, object?>();
-        Reqmatch = Helpers.ToMapAny(SdkUtility.Plain(Helpers.GetCtxProp(ctxmap, "reqmatch"))) ?? new Dictionary<string, object?>();
+        Reqmatch = Helpers.ToMapAny(SdkUtility.PlainRecord(Helpers.GetCtxProp(ctxmap, "reqmatch"))) ?? new Dictionary<string, object?>();
 
         // Point
         if (Helpers.GetCtxProp(ctxmap, "point") is Dictionary<string, object?> tm)

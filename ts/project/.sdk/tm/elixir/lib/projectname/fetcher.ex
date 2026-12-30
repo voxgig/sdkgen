@@ -112,7 +112,7 @@ defmodule ProjectName.Fetcher do
   defp body_refusal(ctx, fetchdef) do
     body = S.getprop(fetchdef, "body")
 
-    if body != nil and not is_binary(body) and Enumerable.impl_for(body) == nil,
+    if body != nil and not is_binary(body) and not is_list(body) and not Plain.chunks?(body),
       do: {nil, Context.make_error(ctx, "request_body_encode", Plain.refusal_of(body))}
   end
 

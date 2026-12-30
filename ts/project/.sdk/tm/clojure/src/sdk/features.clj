@@ -1474,12 +1474,15 @@
         (and (vs/ismap body) (paging-in-body? point name)) (mget body name)
         :else (mget (core/oget spec :query) name)))))
 
+;; A cursor's text, whatever the order of the names in one that is a map.
+(defn- paging-text [v] (if (vs/isnode v) (vs/stringify v) (plain/wire-text v)))
+
 ;; Whether a part holds what the request just answered was asked for with.
 (defn- paging-same? [fa ctx part v]
   (if (and (= "next" part) (string? v))
     (paging-repeats? fa ctx v)
     (let [was (paging-asked fa ctx part)]
-      (and (some? was) (some? v) (= (plain/wire-text was) (plain/wire-text v))))))
+      (and (some? was) (some? v) (= (paging-text was) (paging-text v))))))
 
 ;; The walk goes on with the first part that asks for something new, else with
 ;; the cursor of a scroll. A part that comes before it leaves the record.

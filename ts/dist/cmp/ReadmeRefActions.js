@@ -43,10 +43,10 @@ which ones are required.` : ''}
 `);
     }
     // Shown is the action that a call can give the most of: a file counts against it most, then
-    // needs left to the definition, then one of an unknown type. A whole file is shown by its slot.
+    // needs left to the definition, then one of an unknown type.
     const lacks = (use) => (null == use.file ? 0 : 4) + (null == use.body ? 0 : 2) +
         (use.needs.some((it) => 'ANY' === (0, canonType_1.canonScalarKey)(it.type)) ? 1 : 0);
-    const shown = uses.filter((use) => 'whole' !== use.file).sort((a, b) => lacks(a) - lacks(b))[0];
+    const shown = (0, opShape_1.namedActions)(entity).sort((a, b) => lacks(a) - lacks(b))[0];
     if (null != shown) {
         const args = shown.needs.map((it) => ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }));
         (0, jostraca_1.Content)(`

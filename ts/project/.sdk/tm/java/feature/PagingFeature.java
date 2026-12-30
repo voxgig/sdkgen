@@ -397,7 +397,12 @@ public class PagingFeature extends BaseFeature {
       return repeats(ctx, link);
     }
     Object asked = asked(ctx, part);
-    return asked != null && val != null && Plain.wireText(asked).equals(Plain.wireText(val));
+    return asked != null && val != null && text(asked).equals(text(val));
+  }
+
+  // A cursor's text, whatever the order of the names in one that is a map.
+  private static String text(Object val) {
+    return Struct.isnode(val) ? Struct.stringify(val) : Plain.wireText(val);
   }
 
   private Object asked(Context ctx, String part) {

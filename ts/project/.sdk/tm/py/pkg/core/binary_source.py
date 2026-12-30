@@ -315,7 +315,7 @@ def number_text(num: Any) -> str:
         val = float(num if isinstance(num, float) else str(num))
         dec = Decimal(repr(val or 0.0).removesuffix(".0"))
     if not isinstance(dec, Decimal) or not dec.is_finite():
-        return str(num)
+        return str(dec)
     return format(dec, "f") if not dec or -7 < dec.adjusted() < 21 else str(dec).lower()
 
 

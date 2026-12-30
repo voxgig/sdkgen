@@ -81,6 +81,13 @@ def _present(ctx: ProjectNameContext, reqselector: Any, selector: Any,
             for kind in ("query", "header", "cookie") for arg in declared_args(point, kind))
 
 
+# Whether the call gives what another point asks for beyond all this one does.
+def _outdone(ctx: ProjectNameContext, reqselector: Any, point: dict[str, Any]) -> bool:
+    unless = vs.getpath(point, "select.unless")
+    return isinstance(unless, list) and any(
+        all(_present(ctx, reqselector, None, point, name) for name in names) for names in unless)
+
+
 # How many of a point's path parameters the call's own argument names, under
 # the parameter's name or the point's alias for it.
 def _named(reqselector: Any, point: dict[str, Any]) -> int:
@@ -181,7 +188,7 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
                 if req_action != select_action:
                     found = False
 
-            if found:
+            if found and not _outdone(ctx, reqselector, cand):
                 score = _named(reqselector, cand)
                 if best < score:
                     point = cand

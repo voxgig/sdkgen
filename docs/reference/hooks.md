@@ -56,8 +56,10 @@ In a target whose calls take values of any type, what a hook sets goes out as
 what a call passes: the record in `ctx.reqdata`, the match in `ctx.reqmatch`, and
 the call's own headers at `PreSpec`, and the query and the path parameters of the
 spec at `PreRequest`. So a date goes out as its ISO 8601 text, and a set as a
-list. A header that a hook writes into the spec's own headers reaches the
-transport as it is, so write its text there.
+list. A header that a hook writes into the spec's own headers can reach the
+transport as it is, so write its text there. What a call passes and what a hook
+sets both fail the call when they have no text, with the code
+`request_param_encode`.
 
 A `PreRequest` hook that writes a header whose value is new for each call adds
 the header's name to the list in `ctx.out.percall`, as `clienttrack` and

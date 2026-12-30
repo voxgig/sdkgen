@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import source_at
 from projectname_sdk.utility.media import RAW_BODY
+from projectname_sdk.utility.plain import iterators, plain
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -26,7 +27,8 @@ def binary_names(point: dict[str, Any] | None) -> list[str]:
 
 
 # Moves the values of binary fields out of the request data, before a hook,
-# a transform, validation or clean reads it. A source anywhere else is refused.
+# a transform, validation or clean reads it. A source anywhere else is refused,
+# and a value in pieces is the list of them.
 def lift_sources(ctx: ProjectNameContext) -> Exception | None:
     if getattr(ctx, "sources", None) is not None:
         return None
@@ -40,6 +42,8 @@ def lift_sources(ctx: ProjectNameContext) -> Exception | None:
         for name in names:
             if name in reqdata:
                 lifted[name] = reqdata.pop(name)
+    if isinstance(reqdata, dict) and iterators(reqdata):
+        reqdata = plain(reqdata)
 
     stray = source_at(reqdata)
     if stray is None:

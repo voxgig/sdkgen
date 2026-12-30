@@ -603,7 +603,8 @@ class ProjectNameBinaryUtility
 
     // Moves the values of binary fields out of the request data, before a
     // hook, a transform, validation or clean reads it. A source anywhere
-    // else is refused. Answers the refusal, or null.
+    // else is refused, and a value in pieces is the list of them. Answers the
+    // refusal, or null.
     /**
      * @param ProjectNameContext $ctx
      * @return ?ProjectNameError
@@ -621,6 +622,9 @@ class ProjectNameBinaryUtility
                 $lifted[$name] = $reqdata[$name];
                 unset($reqdata[$name]);
             }
+        }
+        if ([] !== ProjectNamePlain::inPieces($reqdata)) {
+            $reqdata = ProjectNamePlain::plain($reqdata);
         }
 
         $seen = [];

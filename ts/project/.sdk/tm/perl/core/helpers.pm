@@ -68,20 +68,23 @@ sub given {
   return defined $v && !Voxgig::Struct::is_none($v) && !Voxgig::Struct::is_jnull($v) ? 1 : 0;
 }
 
-# Whether a scalar is a finite fraction, or a whole number too large for an integer.
+# Whether a scalar is a fraction, or a whole number too large for an integer.
 sub _is_double {
   my ($v) = @_;
   my $flags = ref $v ? 0 : B::svref_2object(\$v)->FLAGS;
-  return $flags & B::SVf_NOK() && !($flags & B::SVf_POK()) && 0 == $v * 0 ? 1 : 0;
+  return $flags & B::SVf_NOK() && !($flags & B::SVf_POK()) ? 1 : 0;
 }
 
-# A value as its text in a URL, a header or a form. A JSON library's own boolean reads
-# as 1 or 0, and Perl's text of a fraction has fewer digits than JSON's.
+# A value as its text in a URL, a header or a form, that of a list or a map JSON's. A
+# JSON library's own boolean reads as 1 or 0, and Perl's text of a fraction has fewer
+# digits than JSON's.
 sub wire_text {
   my ($v) = @_;
   return '' unless given($v);
-  return Voxgig::Struct::stringify($v) if _is_double($v)
-    || Voxgig::Struct::is_sentinel($v) || (Voxgig::Struct::isnode($v) && !overload::Method($v, '""'));
+  return $v != $v ? 'NaN' : 0 < $v ? 'Infinity' : '-Infinity' if _is_double($v) && 0 != $v * 0;
+  return Voxgig::Struct::stringify($v) if _is_double($v) || Voxgig::Struct::is_sentinel($v);
+  return (ProjectNameUtilities::json_body($v))[0] // ''
+    if Voxgig::Struct::isnode($v) && !overload::Method($v, '""');
   return '' . $v unless Voxgig::Struct::is_jbool($v)
     || (Scalar::Util::blessed($v) // '') =~ /\A(?:JSON::PP|Types::Serialiser)::Boolean\z/;
   return $v ? 'true' : 'false';

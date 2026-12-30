@@ -700,35 +700,33 @@ let write_cases (s : slot) =
 
 let multipart_cases (s : slot) =
   let label = s.s_entity ^ "." ^ s.s_op ^ (match action s.s_point with "" -> "" | a -> ":" ^ a) in
-  if not (has "fs" || has "stream") then []
-  else begin
-    let fieldname = match getp (getp s.s_point "body") "fields" with
-      | List r -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !r with
-          | Some f -> get_str_d f "name" "" | None -> "")
-      | _ -> "" in
-    let content = "part\000\255" ^ label in
-    [(label ^ ": a multipart body streams its file part", fun () ->
-         let cl = client () in
-         let src =
-           if has "fs" then begin
-             let path = Filename.concat (tmpdir ()) "part.bin" in
-             write_file path content;
-             Sdk_binary.path cl ~type_:"application/octet-stream" path
-           end
-           else
-             let q = ref [content] in
-             Sdk_binary.stream cl ~name:"part.bin" (fun () -> match !q with [] -> None | c :: r -> q := r; Some c) in
-         let ent = match Sdk_client.entity cl s.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
-         let data = jo (params s.s_point @ select s.s_point) in
-         let sources = [(fieldname, src)] in
-         ignore (match s.s_op with
-             | "create" -> ent.e_create ~sources data Noval
-             | "patch" -> ent.e_patch ~sources data Noval
-             | _ -> ent.e_update ~sources data Noval);
-         let body = (first_arrival ()).a_body in
-         check "filename" (contains body "filename=\"part.bin\"");
-         check "content" (contains body content))]
-  end
+  let fieldname = match getp (getp s.s_point "body") "fields" with
+    | List r -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !r with
+        | Some f -> get_str_d f "name" "" | None -> "")
+    | _ -> "" in
+  let content = "part\000\255" ^ label in
+  [(label ^ ": a multipart body carries its file part", fun () ->
+       let cl = client () in
+       let src =
+         if has "fs" then begin
+           let path = Filename.concat (tmpdir ()) "part.bin" in
+           write_file path content;
+           Sdk_binary.path cl ~type_:"application/octet-stream" path
+         end
+         else if has "stream" then
+           let q = ref [content] in
+           Sdk_binary.stream cl ~name:"part.bin" (fun () -> match !q with [] -> None | c :: r -> q := r; Some c)
+         else Sdk_binary.bytes ~name:"part.bin" content in
+       let ent = match Sdk_client.entity cl s.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
+       let data = jo (params s.s_point @ select s.s_point) in
+       let sources = [(fieldname, src)] in
+       ignore (match s.s_op with
+           | "create" -> ent.e_create ~sources data Noval
+           | "patch" -> ent.e_patch ~sources data Noval
+           | _ -> ent.e_update ~sources data Noval);
+       let body = (first_arrival ()).a_body in
+       check "filename" (contains body "filename=\"part.bin\"");
+       check "content" (contains body content))]
 
 (* The digest plugin's hashes against the published FIPS 180 vectors. *)
 let vector_cases () =
@@ -1675,7 +1673,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
 
   (match m with
    | None -> ()
-   | Some m when has "fs" || has "stream" ->
+   | Some m ->
      add "H21: a multipart create answered 302 is refused; a 303 is followed" (fun () ->
          let cl = sclient () in
          let ent = match Sdk_client.entity cl m.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
@@ -1705,8 +1703,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
                      if n = 1 then reply ~status:303 ~headers:[("location", "/moved")] "" [] else record_reply ());
          ignore (send ());
          check "followed" (!calls = 2);
-         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET"))
-   | Some _ -> ());
+         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET")));
   !out
 
 let transport_cases (r : slot option) (w : slot option) (m : slot option) =

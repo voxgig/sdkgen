@@ -33,7 +33,7 @@ module ProjectName
       @_entopts = entopts
       @_data = {}
       @_deleted = false
-      @_match = ProjectNameHelpers.to_map(ProjectNameStruct.clone(match)) || {}
+      @_match = ProjectNameUtilities.match_copy(match)
 
       @_entctx = @_utility.make_context.call({
         "entity" => self,
@@ -108,7 +108,7 @@ module ProjectName
 
     def match_set(args)
       if args
-        @_match = ProjectNameStruct.clone(ProjectNameUtilities.held_map(args) || {})
+        @_match = ProjectNameUtilities.match_copy(args)
         @_utility.feature_hook.call(@_entctx, "SetMatch")
       end
     end

@@ -64,11 +64,19 @@ func encodeBody(ctx *core.Context, kind string, data any) any {
 			"This SDK was generated without a "+kind+" encoder.")
 	}
 
-	sources := ctx.Sources
+	fields, _ := core.BodyForm(data).(map[string]any)
+	sources, _ := core.BodyForm(ctx.Sources).(map[string]any)
 	if nil == sources {
 		sources = map[string]any{}
 	}
-	encoded, err := encode(ctx, data, sources)
+	refused := core.FormRefusal(fields, false)
+	if nil == refused {
+		refused = core.FormRefusal(sources, true)
+	}
+	if nil != refused {
+		return ctx.MakeError("request_body_encode", refused.Error())
+	}
+	encoded, err := encode(ctx, fields, sources)
 	if err != nil {
 		return err
 	}

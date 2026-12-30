@@ -527,8 +527,8 @@
 
 ;; Gives each operation an endpoint of the test's own. Its hooks are the
 ;; test's alone, so no feature of the project takes a part.
-(defn- path-client [& {:keys [clean res hook before record]
-                       :or {clean true res "`body.items`" hook (fn [_]) before (fn [_]) record path-record}}]
+(defn- path-client [& {:keys [clean res hook before record on]
+                       :or {clean true res "`body.items`" hook (fn [_]) before (fn [_]) record path-record on {}}}]
   (let [off #(vs/jm "active" false)
         sent (atom [])
         asked (atom nil)
@@ -538,8 +538,9 @@
                                     (map #(vs/getprop (vs/getprop fetchdef "headers") %) ["v" "w"])))
                 (swap! sent conj (vs/getprop fetchdef "body"))
                 [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm "items" (record)))) nil])
+        features (doto ^java.util.Map (vs/jm "cache" (off) "retry" (off)) (.putAll on))
         sdk (client/make-sdk (t/at-path (vs/jm "base" "http://path.test" "auth" (off) "clean" (vs/jm "active" clean)
-                                               "feature" (vs/jm "cache" (off) "retry" (off))
+                                               "feature" features
                                                "system" (vs/jm "fetch" fetch))))]
     (reset! (:features sdk)
             [(atom {:name "driver" :active true
@@ -553,12 +554,13 @@
                     "PreRequest" (fn [ctx] (hook ctx))})])
     {:sdk sdk :sent sent :asked asked :seen seen}))
 
-;; The operation on the first entity that has it: that entity, or nil.
-(defn- path-run [{:keys [sdk]} opname arg & [ctrl]]
+;; The operation on the first entity that has it: that entity, or nil. match:
+;; what the entity starts with, if anything.
+(defn- path-run [{:keys [sdk match]} opname arg & [ctrl]]
   (let [entities (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "entity")]
     (some (fn [ename]
             (when (vs/getpath entities (str ename ".op." opname))
-              ((requiring-resolve (symbol (str "sdk.entity." ename) opname)) ((t/accessor ename) sdk nil) arg ctrl)))
+              ((requiring-resolve (symbol (str "sdk.entity." ename) opname)) ((t/accessor ename) sdk match) arg ctrl)))
           (vs/keysof entities))))
 
 (defn- path-checks [chk]
@@ -663,6 +665,216 @@
         res (client/direct (apply plain "http://h" "system" (vs/jm "fetch" fetch) options) args)]
     (if-let [err (mget res "err")] (:code err) @sent)))
 
+(deftype Key [text] Object (toString [_] text))
+
+;; The cookie header of a call that gives one cookie argument.
+(defn- cookies [val]
+  (let [ctx (make-ctx (plain "http://h") "load")]
+    (core/oset! ctx :reqmatch (vs/jm "q" (values/plain val)))
+    (core/oset! ctx :point (vs/jm "args" (vs/jm "cookie" (vs/jt (vs/jm "name" "q" "orig" "q" "kind" "cookie")))))
+    (mget ((core/uget ctx :prepare-headers) ctx) "cookie")))
+
+;; What a value goes out as: in the path and a query, a header and a cookie.
+(defn- sent-in [val]
+  (let [[_ url header] (asked {:path "x/{id}" :params {:id val} :query {:q val} :headers {:x-a val}})]
+    [(subs (str url) (+ 2 (.lastIndexOf (str url) "x/"))) header (cookies val)]))
+
+;; An error's code, and its message from the place it names.
+(defn- refusal [err]
+  (let [said (str (:msg err))] (str (:code err) " " (subs said (max 0 (.indexOf said "the value of "))))))
+
+(defn- no-text [at kind]
+  (str "request_param_encode the value of \"" at "\" has no text ("
+       (if (string? kind) kind (.getTypeName (class kind))) ")"))
+
+;; The query of a request whose one argument is declared so, or the refusal.
+(defn- query-of [val style explode]
+  (let [ctx (make-ctx (plain "http://h") "load")]
+    (core/oset! ctx :point (vs/jm "args" (vs/jm "query" (vs/jt (vs/jm "name" "q" "orig" "q" "style" style
+                                                                      "explode" explode)))))
+    (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a" "query" (vs/jm "q" val)))
+    (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+      (if err (refusal err) (second (clojure.string/split (mget fetchdef "url") #"\?" 2))))))
+
+;; What has no text, with where in it that is and what the error calls it.
+(defn- without-text []
+  (let [call (fn [] 1)
+        self (vs/jm "n" 1)
+        ring (vs/jt 1)
+        stream (java.io.ByteArrayInputStream. (byte-array [1]))
+        source (binary/bytes (byte-array [1]))]
+    (.put ^java.util.Map self "self" self)
+    (.add ^java.util.List ring ring)
+    [[call "" call] [(Object.) "" "java.lang.Object"] [(atom 1) "" "clojure.lang.Atom"] [(byte-array [1]) "" "byte[]"]
+     [stream "" stream] [source "" source] [self ".self" "a circular reference"] [ring ".1" "a circular reference"]
+     [[self] ".0.self" "a circular reference"] [[2 call] ".1" call] [#{call} ".0" call]
+     [{:a (Object.)} ".a" "java.lang.Object"] [{"a" [{:b call}]} ".a.0.b" call] [[[(->Key "r")]] ".0.0" (->Key "r")]
+     [[{:k source}] ".0.k" source]]))
+
+;; What a form or a multipart body of one field is sent as, or the error's code
+;; and message. The definition declares the field named file binary.
+(defn- form-of [kind name val]
+  (let [ctx (make-ctx (plain "http://h") "create")]
+    (core/oset! ctx :op (core/make-operation (vs/jm "name" "create" "input" "data")))
+    (core/oset! ctx :point (vs/jm "transform" (vs/jm "req" "`reqdata`")
+                                  "body" (vs/jm "kind" kind "fields" (vs/jt (vs/jm "name" "file" "binary" true)
+                                                                            (vs/jm "name" "v")))))
+    (core/oset! ctx :reqdata (vs/jm name (values/plain val)))
+    (core/oset! ctx :spec (spec-of))
+    (let [body ((core/uget ctx :prepare-body) ctx)]
+      (cond (core/sdk-error? body) (str (:code body) " " (:msg body))
+            (bytes? body) (String. ^bytes body "UTF-8")
+            :else body))))
+
+(defn- has-codec? [kind] (fn? (get (core/uget (make-ctx (plain "http://h") "create") :codec) kind)))
+
+(defn- text-checks [chk]
+  (chk "passed-a-list-or-a-map-inside-another-goes-out-as-its-json-text"
+       (fn []
+         (let [held "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":\"2026-01-02T03:04:05Z\"}"]
+           (doseq [[val items named] [[{:a {:b 1}} ["a" "{\"b\":1}"] [["a" "{\"b\":1}"]]]
+                                      [[{:a 1} 2] ["{\"a\":1}" "2"] [["q" "{\"a\":1}"] ["q" "2"]]]
+                                      [[(int-array [1 2]) #{3}] ["[1,2]" "[3]"] [["q" "[1,2]"] ["q" "[3]"]]]
+                                      [{:a [1 2.5]} ["a" "[1,2.5]"] [["a" "[1,2.5]"]]]
+                                      [[[] {}] ["[]" "{}"] [["q" "[]"] ["q" "{}"]]]
+                                      [[(vs/jm "t" "a\"b, c" "n" nil "d" day)] [held] [["q" held]]]
+                                      [[(->Key "r 2") 2] ["r 2" "2"] [["q" "r 2"] ["q" "2"]]]]
+                   :let [pairs (map (fn [[name text]] (str name "=" (vs/escurl text))) named)
+                         path (clojure.string/join "," (map vs/escurl items))]]
+             (t/is-eq (sent-in val) [(str path "?" (clojure.string/join "&" pairs)) (clojure.string/join "," items)
+                                     (clojure.string/join "; " pairs)]
+                      path)))))
+  (chk "passed-a-list-or-a-map-inside-another-under-each-style-of-a-query"
+       (fn []
+         (let [one (vs/escurl "{\"b\":1}")
+               two (vs/escurl "[1,2]")
+               names {:a {:b 1} :c [1 2]}
+               items [{:b 1} [1 2] 3]]
+           (doseq [[val style explode want]
+                   [[names nil nil (str "a=" one "&c=" two)] [names "form" false (str "q=a," one ",c," two)]
+                    [items "form" false (str "q=" one "," two ",3")]
+                    [items "spaceDelimited" false (str "q=" one "%20" two "%203")]
+                    [items "pipeDelimited" false (str "q=" one "%7C" two "%7C3")]
+                    [items "tabDelimited" false (str "q=" one "%09" two "%093")]]]
+             (t/is-eq (query-of val style explode) want (str style))))))
+  (chk "passed-under-deep-object-a-list-of-plain-values-in-a-map-is-its-items"
+       (fn []
+         (doseq [[val want] [[(int-array [500 1000]) "500,1000"] [["Brand" "a, b"] "Brand,a, b"] [[1 nil true] "1,true"]
+                             [[(->Key "r 2") day] "r 2,2026-01-02T03:04:05Z"] [{:b 1} "{\"b\":1}"]
+                             [[5 {:b 1}] "[5,{\"b\":1}]"] [[[1] 2] "[[1],2]"] [nil ""]]]
+           (t/is-eq (query-of {:a val :z 1} "deepObject" nil) (str "q%5Ba%5D=" (vs/escurl want) "&q%5Bz%5D=1") want))
+         (doseq [none [[] [nil]]]
+           (t/is-eq (query-of {:a none :z 1} "deepObject" nil) "q%5Bz%5D=1" "no item"))
+         (t/is-eq (query-of {:a [1 (Object.)]} "deepObject" nil) (no-text "q.a.1" "java.lang.Object") "no text")))
+  (chk "passed-a-raw-request-refuses-a-value-without-a-text"
+       (fn []
+         (let [sent (atom [])
+               fetch (fn [url _]
+                       (swap! sent conj url)
+                       [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm))) nil])
+               sdk (plain "http://h" "system" (vs/jm "fetch" fetch))]
+           (doseq [[val at kind] (without-text)
+                   :let [want (no-text (str "v" at) kind)]
+                   args [{:path "x/{v}" :params {:v val}} {:path "x" :query {:q 1 :v val}}
+                         {:path "x" :headers {:v val}} {:path "x" :ctrl {:headers {:v val}}}]
+                   :let [res (client/direct sdk args)]]
+             (t/is-eq [(mget res "ok") (refusal (mget res "err"))] [false want] (str (keys args)))
+             (t/is-eq (try (client/prepare sdk args) (catch Exception e (refusal (core/ex->sdk e)))) want
+                      (str "prepare " (keys args))))
+           (t/is-eq @sent [] "nothing was sent"))))
+  (chk "passed-an-operation-refuses-a-value-without-a-text-by-the-name-its-call-gives-it"
+       (fn []
+         (doseq [opname ["load" "create" "update" "patch" "remove"]
+                 :let [part (atom nil)
+                       declared (fn [arg] (vs/jt (vs/jm "name" arg "orig" (str "X-" arg))))
+                       before (fn [ctx]
+                                (doto ^java.util.Map (core/oget ctx :point)
+                                  (.put "parts" (vs/jt "a" "{id}"))
+                                  (.put "args" (vs/jm "params" (vs/jt (vs/jm "name" "id" "orig" "id" "reqd" true))
+                                                      "query" (declared "filter") "header" (declared "trace")
+                                                      "cookie" (declared "sid")))))
+                       hook (fn [ctx]
+                              (when-let [[place val] @part]
+                                (.put ^java.util.Map (core/oget (core/oget ctx :spec) place) "v" val)))
+                       run (path-client :before before :hook hook)
+                       said (fn [run args & [ctrl]]
+                              (try (do (path-run run opname args ctrl) "answered")
+                                   (catch Exception e (refusal (core/ex->sdk e)))))]
+                 :when (some? (path-run run opname (vs/jm "id" "i1")))]
+           (reset! (:sent run) [])
+           (doseq [[val at kind] (without-text)
+                   ;; A source given as an argument is refused earlier, as one in any field that is not binary.
+                   :let [refused? (fn [said name]
+                                    (or (= said (no-text (str name at) kind))
+                                        (clojure.string/starts-with? said "binary_source_refused ")))]]
+             (doseq [name ["id" "filter" "trace" "sid"]
+                     :let [args (doto (vs/jm "id" "i1") (.put name val))
+                           got (said run args)]]
+               (t/is-true (refused? got name) (str opname " " name ": " got)))
+             (t/is-eq (said run (vs/jm "id" "i1") (vs/jm "headers" (vs/jm "x-a" val))) (no-text (str "x-a" at) kind)
+                      opname)
+             (doseq [place [:params :query :headers]]
+               (reset! part [place val])
+               (t/is-eq (said run (vs/jm "id" "i1")) (no-text (str "v" at) kind) (str opname " " place)))
+             (reset! part nil)
+             (let [got (said (assoc run :match {:id val}) (vs/jm))]
+               (t/is-true (refused? got "id") (str opname " its own match: " got))))
+           (t/is-eq @(:sent run) [] (str opname ": nothing was sent")))))
+  (chk "passed-test-mode-refuses-it-too-and-retry-does-not-repeat-it"
+       (fn []
+         (let [waits (atom [])
+               has? #(some? (vs/getpath (config/shared-config) (str "feature." %)))
+               run (path-client :on (vs/jm "test" (vs/jm "active" true) "cache" (vs/jm "active" (has? "cache"))
+                                           "retry" (vs/jm "active" (has? "retry") "sleep" #(swap! waits conj %))))]
+           (doseq [opname ["load" "remove"]
+                   :let [said (try (when (path-run run opname (vs/jm "q" (Object.))) "answered")
+                                   (catch Exception e (refusal (core/ex->sdk e))))]
+                   :when (some? said)]
+             (t/is-eq said (no-text "q" "java.lang.Object") opname))
+           (t/is-eq @waits [] "waits"))))
+  (chk "passed-a-form-field-without-a-json-form-is-refused"
+       (fn []
+         (if-not (has-codec? "form")
+           (do (println "pipeline: the fields of a form skipped, this SDK sends none") :skipped)
+           (let [self (vs/jm "n" 1)
+                 stream (java.io.ByteArrayInputStream. (byte-array [1]))]
+             (.put ^java.util.Map self "self" self)
+             (t/is-eq (form-of "form" "v" [{:a {:b "r"}} ["a" 2] "b" 5])
+                      "v=%7B%22a%22%3A%7B%22b%22%3A%22r%22%7D%7D&v=%5B%22a%22%2C2%5D&v=b&v=5" "its items")
+             (doseq [[val at kind] [[(Object.) "" "java.lang.Object"] [self ".self" "a circular reference"]
+                                    [[1 (atom 2)] ".1" "clojure.lang.Atom"] [{:at [(byte-array [1])]} ".at.0" "byte[]"]
+                                    [stream "" "java.io.ByteArrayInputStream"]]]
+               (t/is-eq (form-of "form" "v" val)
+                        (str "request_body_encode request body: the value of \"v" at "\" has no JSON form (" kind ")")
+                        kind))))))
+  (chk "passed-a-file-of-a-multipart-is-taken-or-refused-as-a-whole-body-is"
+       (fn []
+         (if-not (has-codec? "multipart")
+           (do (println "pipeline: the files of a multipart skipped, this SDK sends none") :skipped)
+           (let [text (.getBytes "hi" "UTF-8")
+                 stream #(java.io.ByteArrayInputStream. text)
+                 file (java.io.File. "a.txt")
+                 path (.toPath file)]
+             (doseq [[val want] [["hi" ["hi"]] [(StringBuilder. "hi") ["hi"]] [text ["hi"]] [(binary/bytes text) ["hi"]]
+                                 [7 ["7"]] [2.5 ["2.5"]] [true ["true"]] [{:a [1]} ["{\"a\":[1]}"]] [:open ["open"]]
+                                 [day ["2026-01-02T03:04:05Z"]] [["a" nil 2] ["a" "2"]]]
+                     :let [body (form-of "multipart" "file" val)
+                           parts (keep #(second (clojure.string/split % #"\r\n\r\n" 2))
+                                       (clojure.string/split body #"\r\n--"))]]
+               (t/is-eq (vec parts) want (str want)))
+             (doseq [val [(stream) ["a" (stream)]]]
+               (t/is-eq (form-of "multipart" "file" val)
+                        (str "binary_feature_inactive The multipart field \"file\" holds a stream, which needs the "
+                             "binary feature: pass bytes or a source.")
+                        "a stream"))
+             (doseq [[val at kind] [[file "" "java.io.File"] [path "" (.getTypeName (class path))]
+                                    [(java.nio.ByteBuffer/wrap text) "" "java.nio.HeapByteBuffer"]
+                                    [["a" (Object.)] ".1" "java.lang.Object"]
+                                    [{:of (stream)} ".of" "java.io.ByteArrayInputStream"]]]
+               (t/is-eq (form-of "multipart" "file" val)
+                        (str "request_body_encode request body: the value of \"file" at "\" has no JSON form (" kind ")")
+                        kind)))))))
+
 (defn- passed-checks [chk]
   (chk "passed-a-value-is-read-as-the-one-json-has-for-it"
        (fn []
@@ -759,7 +971,9 @@
                           (catch Exception e (str (:msg (core/ex->sdk e))))))]
            (doseq [one all] (.put ^java.util.Map one "near" (java.util.ArrayList. ^java.util.Collection all)))
            (doseq [[place want] {:reqdata (str "{\"v\":\"" at "\",\"w\":[1,2]}") :reqmatch query :query query
-                                 :params (str "/" text "/1,2") :headers (str " " at " 1,2")}
+                                 :params (str "/" text "/1,2") :headers (str " " at " 1,2")
+                                 ;; The SDK's own transport writes the text of these.
+                                 :spec-headers ""}
                    :let [held (atom {:v (java.time.Instant/parse at) :w [1 2]})
                          opname (if (= :reqdata place) "create" "load")
                          before (fn [ctx]
@@ -770,6 +984,7 @@
                          hook (fn [ctx]
                                 (let [spec (core/oget ctx :spec)]
                                   (when (#{:query :params} place) (core/oset! spec place @held))
+                                  (when (= :spec-headers place) (core/oset! spec :headers (values/named @held)))
                                   (when (= :params place)
                                     (core/oset! spec :path (str (core/oget spec :path) "/{v}/{w}")))))
                          run (path-client :before before :hook hook)
@@ -780,8 +995,8 @@
                          start (System/nanoTime)
                          said (ran run opname (vs/jm "explain" (vs/jm "on" true)))]]
              (t/is-true (clojure.string/includes? sent want) (str place ": " sent))
-             (t/is-true (if (= "load" opname) (= "sent" said)
-                            (clojure.string/includes? said "\"v.near.0\" has no JSON form (a circular reference)"))
+             (t/is-true (clojure.string/includes? said (str "\"v.near.0\" has no " (if (= :reqdata place) "JSON form" "text")
+                                                            " (a circular reference)"))
                         (str place ": " said))
              (t/is-true (< (- (System/nanoTime) start) 5000000000) (str place " in time"))))))
   (chk "passed-a-whole-body-json-has-no-form-for-is-the-transports-to-send"
@@ -1564,4 +1779,5 @@
       (text-checks chk)
       (path-checks chk)
       (passed-checks chk)
+      (text-checks chk)
       nil)))

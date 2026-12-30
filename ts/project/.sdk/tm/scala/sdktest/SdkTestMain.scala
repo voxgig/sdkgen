@@ -2768,14 +2768,16 @@ object SdkTestMain {
 
   // A client whose every operation takes the test's transform and answer. Its
   // hooks are the test's alone, so that no feature of the project takes a part.
-  private final class PathClient(res: Object, clean: Boolean = true) {
+  private final class PathClient(res: Object, clean: Boolean = true, on: JMap[String, Object] = om()) {
     val sent = new ArrayList[Object]()
     var asked: JMap[String, Object] = om()
     var ctx: Context = null
     var hook: HookFn = (_, _) => ()
 
-    private val client: ProjectNameSDK = {
+    val client: ProjectNameSDK = {
       def off: JMap[String, Object] = om("active" -> B(false))
+      val feature = om("retry" -> off, "cache" -> off)
+      feature.putAll(on)
       val json: Supplier[Object] = () => om("items" -> pathRecord())
       val fetch: BiFunction[String, JMap[String, Object], Object] = (_, fetchdef) => {
         asked = fetchdef
@@ -2783,8 +2785,7 @@ object SdkTestMain {
         om("status" -> I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
       }
       new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://h", "auth" -> off,
-        "clean" -> om("active" -> B(clean)), "feature" -> om("retry" -> off, "cache" -> off),
-        "system" -> om("fetch" -> fetch))))
+        "clean" -> om("active" -> B(clean)), "feature" -> feature, "system" -> om("fetch" -> fetch))))
     }
 
     client.getRootCtx().utility.featureHook = (hooked: Context, name: String) => {
@@ -3272,9 +3273,11 @@ object SdkTestMain {
     for ((place, wanted) <- Seq("reqdata" -> ("{\"v\":\"" + at + "\",\"w\":[1,2]}"),
       "reqmatch" -> ("?v=" + text + "&w=1&w=2"), "query" -> ("?v=" + text + "&w=1&w=2"),
       "params" -> ("/" + text + "/1,2"), "headers" -> (" " + at + " 1,2"),
-      "args" -> (" " + at + " null w=1; w=2"))) {
+      "args" -> (" " + at + " null w=1; w=2"),
+      // The SDK's own transport writes the text of these.
+      "spec headers" -> "")) {
       val op = if ("reqdata" == place) "create" else "load"
-      val stage = if (Seq("query", "params").contains(place)) "PreRequest" else "PreSpec"
+      val stage = if (Seq("query", "params", "spec headers").contains(place)) "PreRequest" else "PreSpec"
       val held = om("v" -> java.time.Instant.parse(at), "w" -> Array(1, 2))
       val driven = new PathClient("`body.items`")
       driven.hook = (hooked, name) => if (stage == name) {
@@ -3287,6 +3290,7 @@ object SdkTestMain {
             hooked.point.put("args", om("header" -> jl(om("name" -> "v")), "cookie" -> jl(om("name" -> "w"))))
             hooked.reqmatch = set
           case "query" => hooked.spec.query = set
+          case "spec headers" => hooked.spec.headers = set
           case _ =>
             hooked.spec.params = set
             hooked.spec.path = hooked.spec.path + "/{v}/{w}"
@@ -3300,13 +3304,9 @@ object SdkTestMain {
 
         held.put("v", linked())
         val start = System.nanoTime()
-        try {
-          driven.run(op, om(), om("explain" -> om("on" -> B(true))))
-          check("passed.hooked.linked." + place, "load" == op, "it was sent")
-        } catch {
-          case err: RuntimeException => check("passed.hooked.linked." + place,
-            err.getMessage.contains("\"v.near.0\" has no JSON form (a circular reference)"), err.getMessage)
-        }
+        val said = refusal(driven.run(op, om(), om("explain" -> om("on" -> B(true)))))
+        val lacks = if ("reqdata" == place) "JSON form" else "text"
+        check("passed.hooked.linked." + place, said.contains("\"v.near.0\" has no " + lacks + " (a circular reference)"), said)
         check("passed.hooked.once." + place, System.nanoTime() - start < 5000000000L, "each map is read once")
       }
     }
@@ -3398,6 +3398,11 @@ object SdkTestMain {
     eq("passed.own.body", "{\"v\":{\"value\":\"a 1\"}}", passedBody(om("v" -> Id("a 1"))))
     val refused = String.valueOf(passedBody(om("v" -> new Key("a 1"))))
     check("passed.own.refused", refused.contains("the value of \"v\" has no JSON form"), refused)
+    eq("passed.own.cookie", "q=a%201", sentCookie(Id("a 1")))
+    for (id <- Seq[Object](Id("r2"), new Key("r2"))) {
+      eq("passed.own.list", jl("r2,2?q=r2&q=2", "r2,2", "q=r2; q=2"), sentIn(List(id, 2)))
+      eq("passed.own.map", jl("a,r2?a=r2", "a,r2", "a=r2"), sentIn(Map("a" -> id)))
+    }
 
     for ((op, _) <- PathMethods) {
       val driven = new PathClient("`body.items`")
@@ -3418,6 +3423,264 @@ object SdkTestMain {
           eq("passed.own.held." + op, "http://h/a/" + id, driven.asked.get("url"))
         }
       }
+    }
+  }
+
+  // The cookie header of a call that gives one cookie argument.
+  private def sentCookie(value: Any): Object = {
+    val client = ProjectNameSDK.testSDK()
+    val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
+    ctx.reqmatch = om("q" -> value.asInstanceOf[Object])
+    ctx.point = om("args" -> om("cookie" -> jl(om("name" -> "q", "orig" -> "q", "kind" -> "cookie"))))
+    client.getUtility().prepareHeaders(ctx).get("cookie")
+  }
+
+  // What a value goes out as: in the path and a query, a header and a cookie.
+  private def sentIn(value: Any): JList[Object] = {
+    val held = value.asInstanceOf[Object]
+    val res = asked(om("path" -> "x/{id}", "params" -> om("id" -> held), "query" -> om("q" -> held),
+      "headers" -> om("x-a" -> held)))
+    val url = sent(res, 1)
+    jl(url.substring(url.lastIndexOf("x/") + 2), sent(res, 2), sentCookie(value))
+  }
+
+  private def testPassedNested(): Unit = {
+    val held = "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":\"2026-01-02T03:04:05Z\"}"
+    val mixed = "[[1,2],{\"value\":\"r\"}]"
+    for ((value, items, named) <- Seq[(Any, Seq[String], Seq[(String, String)])](
+        (Map("a" -> Map("b" -> 1)), Seq("a", "{\"b\":1}"), Seq("a" -> "{\"b\":1}")),
+        (List(Map("a" -> 1), 2), Seq("{\"a\":1}", "2"), Seq("q" -> "{\"a\":1}", "q" -> "2")),
+        (Array(Array(1, 2), Array(3)), Seq("[1,2]", "[3]"), Seq("q" -> "[1,2]", "q" -> "[3]")),
+        (Map("a" -> List(1, 2.5)), Seq("a", "[1,2.5]"), Seq("a" -> "[1,2.5]")),
+        (List(Nil, om()), Seq("[]", "{}"), Seq("q" -> "[]", "q" -> "{}")),
+        (List(om("t" -> "a\"b, c", "n" -> null, "d" -> DAY)), Seq(held), Seq("q" -> held)),
+        (Map("a" -> List((1, 2), Id("r"))), Seq("a", mixed), Seq("a" -> mixed)))) {
+      val path = items.map(text => Struct.escurl(text)).mkString(",")
+      val pairs = named.map { case (name, text) => name + "=" + Struct.escurl(text) }
+      eq("passed.nested." + path, jl(path + "?" + pairs.mkString("&"), items.mkString(","), pairs.mkString("; ")), sentIn(value))
+    }
+  }
+
+  // The query of a request whose one argument is declared so, or the refusal.
+  private def queryOf(value: Object, style: String, explode: java.lang.Boolean): String = {
+    val client = ProjectNameSDK.testSDK()
+    val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
+    ctx.point = om("args" -> om("query" -> jl(om("name" -> "q", "orig" -> "q", "style" -> style, "explode" -> explode))))
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "query" -> om("q" -> value)))
+    try String.valueOf(client.getUtility().makeFetchDef(ctx).get("url")).replaceFirst("[^?]*[?]", "")
+    catch { case err: SdkError => saidOf(err) }
+  }
+
+  private def testPassedNestedStyles(): Unit = {
+    val one = Struct.escurl("{\"b\":1}")
+    val two = Struct.escurl("[1,2]")
+    val names = om("a" -> om("b" -> I(1)), "c" -> jl(I(1), I(2)))
+    val list = jl(om("b" -> I(1)), jl(I(1), I(2)), I(3))
+    for ((value, style, explode, text) <- Seq[(Object, String, java.lang.Boolean, String)](
+        (names, null, null, "a=" + one + "&c=" + two),
+        (names, "form", B(false), "q=a," + one + ",c," + two),
+        (list, "form", B(false), "q=" + one + "," + two + ",3"),
+        (list, "spaceDelimited", B(false), "q=" + one + "%20" + two + "%203"),
+        (list, "pipeDelimited", B(false), "q=" + one + "%7C" + two + "%7C3"),
+        (list, "tabDelimited", B(false), "q=" + one + "%09" + two + "%093"))) {
+      eq("passed.nested.style", text, queryOf(value, style, explode))
+    }
+  }
+
+  private def testPassedDeepObject(): Unit = {
+    for ((value, text) <- Seq[(Any, String)]((Array(500, 1000), "500,1000"), (Set("Brand", "a, b"), "Brand,a, b"),
+        (List(1, null, true), "1,true"), (List(Id("r 2"), DAY), "r 2,2026-01-02T03:04:05Z"),
+        (Map("b" -> 1), "{\"b\":1}"), (List(Id("r"), Map("b" -> 2)), "[{\"value\":\"r\"},{\"b\":2}]"),
+        (List(List(1), 2), "[[1],2]"), (null, ""))) {
+      eq("passed.deepObject", "q%5Ba%5D=" + Struct.escurl(text) + "&q%5Bz%5D=1",
+        queryOf(om("a" -> value.asInstanceOf[Object], "z" -> I(1)), "deepObject", null))
+    }
+    for (none <- Seq(jl(), jl(null: Object))) {
+      eq("passed.deepObject.none", "q%5Bz%5D=1", queryOf(om("a" -> none, "z" -> I(1)), "deepObject", null))
+    }
+    eq("passed.deepObject.refused", noText("q.a.1", "java.lang.Object"),
+      queryOf(om("a" -> jl(I(1), new Object())), "deepObject", null))
+  }
+
+  // What has no text, with where in it that is and what the error calls it.
+  private def withoutText(client: ProjectNameSDK): Seq[(Object, String, String)] = {
+    val loop = om("n" -> I(1))
+    loop.put("self", loop)
+    val ring = jl(I(1))
+    ring.add(ring)
+    val call: () => Int = () => 1
+    val named = new Function1[Int, Int] { def apply(n: Int): Int = n }
+    val stream = new java.io.ByteArrayInputStream(Array[Byte](1))
+    val source = client.binary.bytes(Array[Byte](1))
+    val cycle = "a circular reference"
+    Seq[(Any, String, Any)]((call, "", call), (named, "", named), (new Object(), "", new Object()),
+      (Array[Byte](1), "", Array[Byte]()), (stream, "", stream), (source, "", source), (loop, ".self", cycle),
+      (ring, ".1", cycle), (List(loop), ".0.self", cycle), (List(1, call), ".1", call), (Set(call), ".0", call),
+      (Some(call), "", call), (Map("a" -> new Object()), ".a", new Object()),
+      (Map("a" -> List(Map("b" -> call))), ".a.0.b", call), (List(List(new Key("a"))), ".0.0", new Key("a")),
+      (List(Map("k" -> source)), ".0.k", source)).map { case (value, at, kind) =>
+        (value.asInstanceOf[Object], at, kind match {
+          case text: String => text
+          case held => held.asInstanceOf[Object].getClass.getTypeName
+        })
+      }
+  }
+
+  private def noText(at: String, kind: String): String =
+    "request_param_encode the value of \"" + at + "\" has no text (" + kind + ")"
+
+  // The code of an error, and its message from the value it names on.
+  private def saidOf(err: Object): String = err match {
+    case err: SdkError => err.code + " " + err.getMessage.replaceFirst("^.*?(?=the value of )", "")
+    case other => String.valueOf(other)
+  }
+
+  private def refusal(call: => Any): String =
+    try { call; "it was sent" }
+    catch { case err: RuntimeException => saidOf(err) }
+
+  private def testPassedRawRefused(): Unit = {
+    val driven = new PathClient("`body.items`")
+    for ((value, at, kind) <- withoutText(driven.client); args <- Seq(om("path" -> "x/{v}", "params" -> om("v" -> value)),
+        om("path" -> "x", "query" -> om("q" -> I(1), "v" -> value)), om("path" -> "x", "headers" -> om("v" -> value)),
+        om("path" -> "x", "ctrl" -> om("headers" -> om("v" -> value))))) {
+      val res = driven.client.direct(args)
+      eq("passed.raw.ok", B(false), res.get("ok"))
+      eq("passed.raw.direct", noText("v" + at, kind), saidOf(res.get("err")))
+      eq("passed.raw.prepare", noText("v" + at, kind), refusal(driven.client.prepare(args)))
+    }
+    eq("passed.raw.sent", jl(), driven.sent)
+  }
+
+  // An operation names the argument as its call does, and sends nothing.
+  private def testPassedRefused(): Unit =
+    for ((op, _) <- PathMethods) {
+      val driven = new PathClient("`body.items`")
+      val byId: HookFn = (hooked, name) => if ("PrePoint" == name) {
+        def declared(arg: String): JList[Object] = jl(om("name" -> arg, "orig" -> ("X-" + arg)))
+        val point = hooked.out.get("point").asInstanceOf[JMap[String, Object]]
+        point.put("parts", jl("a", "{id}"))
+        point.put("args", om("params" -> jl(om("name" -> "id", "orig" -> "id", "reqd" -> B(true))),
+          "query" -> declared("filter"), "header" -> declared("trace"), "cookie" -> declared("sid")))
+      }
+      driven.hook = byId
+      val ent = driven.run(op, om("id" -> "i1"))
+      if (ent != null) {
+        driven.sent.clear()
+        def raised(args: JMap[String, Object], headers: Object, held: Entity): String =
+          refusal(driven.call(held.asInstanceOf[SdkEntity], op, args, om("headers" -> headers)))
+        // A source given as an argument is refused earlier, as one in any field that is not binary.
+        def named(label: String, wanted: String, said: String): Unit =
+          check(label + "." + op, wanted == said || said.startsWith("binary_source_refused "), said)
+        for ((value, at, kind) <- withoutText(driven.client)) {
+          for (name <- Seq("id", "filter", "trace", "sid")) {
+            val args = om("id" -> "i1")
+            args.put(name, value)
+            named("passed.refused." + name, noText(name + at, kind), raised(args, null, ent.make()))
+          }
+          eq("passed.refused.control." + op, noText("x-a" + at, kind),
+            raised(om("id" -> "i1"), om("x-a" -> value), ent.make()))
+          for (place <- Seq("params", "query", "headers")) {
+            driven.hook = (hooked, name) => {
+              byId(hooked, name)
+              if ("PreRequest" == name) {
+                val spec = hooked.spec
+                val held = if ("params" == place) spec.params else if ("query" == place) spec.query else spec.headers
+                held.put("v", value)
+              }
+            }
+            eq("passed.refused." + place + "." + op, noText("v" + at, kind), raised(om("id" -> "i1"), null, ent.make()))
+            driven.hook = byId
+          }
+          val held = ent.make()
+          held.matchArgs(om("id" -> value))
+          check("passed.refused.readsBack." + op, held.matchArgs().isInstanceOf[JMap[_, _]], "the match does not read back")
+          named("passed.refused.match", noText("id" + at, kind), raised(om(), null, held))
+        }
+        eq("passed.refused.sent." + op, jl(), driven.sent)
+      }
+    }
+
+  private def testPassedRefusedInTestMode(): Unit = {
+    val waits = new ArrayList[Object]()
+    val sleep: IntConsumer = (ms: Int) => waits.add(I(ms))
+    val carried = Helpers.toMapAny(Config.sharedConfig().get("feature"))
+    def has(name: String): java.lang.Boolean = B(carried.containsKey(name))
+    val driven = new PathClient("`body.items`", on = om("test" -> om("active" -> B(true)),
+      "cache" -> om("active" -> has("cache")), "retry" -> om("active" -> has("retry"), "sleep" -> sleep)))
+    for (op <- Seq("load", "remove")) {
+      val said = refusal(driven.run(op, om("q" -> new Object())))
+      if (driven.ctx != null) eq("passed.refused.testMode." + op, noText("q", "java.lang.Object"), said)
+    }
+    eq("passed.refused.retry", jl(), waits)
+  }
+
+  // The record of a form or a multipart body that holds one field, or the
+  // error's code and message. The definition declares the field named file binary.
+  private def passedRecord(kind: String, name: String, value: Any): String = {
+    val client = ProjectNameSDK.testSDK()
+    val ctx = client.getUtility().makeContext(om("opname" -> "create"), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> "create", "input" -> "data"))
+    ctx.point = om("transform" -> om("req" -> "`reqdata`"), "body" -> om("kind" -> kind,
+      "fields" -> jl(om("name" -> "file", "binary" -> B(true)), om("name" -> "v"))))
+    ctx.reqdata = om(name -> value.asInstanceOf[Object])
+    ctx.spec = new Spec(om("headers" -> om()))
+    try {
+      client.getUtility().prepareBody(ctx) match {
+        case bytes: Array[Byte] => new String(bytes, java.nio.charset.StandardCharsets.UTF_8)
+        case other => String.valueOf(other)
+      }
+    }
+    catch { case err: SdkError => err.code + " " + err.getMessage }
+  }
+
+  private def lacksCodec(test: String, kind: String): Boolean = {
+    val lacks = !ProjectNameSDK.testSDK().getUtility().codec.containsKey(kind)
+    if (lacks) println(test + ": skipped, this SDK sends no " + kind)
+    lacks
+  }
+
+  private def refusedField(label: String, said: String, at: String, kind: String): Unit =
+    check(label, said.startsWith("request_body_encode ") &&
+      said.endsWith("request body: the value of \"" + at + "\" has no JSON form (" + kind + ")"), said)
+
+  private def testPassedFormField(): Unit = if (!lacksCodec("passedFormField", "form")) {
+    eq("passed.form", "v=%7B%22a%22%3A%7B%22value%22%3A%22r%22%7D%7D&v=%5B%22a%22%2C2%5D&v=b&v=5",
+      passedRecord("form", "v", List(Map("a" -> Id("r")), List("a", 2), "b", 5)))
+    val loop = om("n" -> I(1))
+    loop.put("self", loop)
+    val call: () => Int = () => 1
+    for ((value, at, kind) <- Seq[(Any, String, String)]((new Object(), "", "java.lang.Object"),
+        (call, "", call.getClass.getTypeName), (loop, ".self", "a circular reference"),
+        (List(1, new Key("a")), ".1", new Key("a").getClass.getTypeName), (Map("at" -> List(Array[Byte](1))), ".at.0", "byte[]"),
+        (new java.io.ByteArrayInputStream(Array[Byte](1)), "", "java.io.ByteArrayInputStream"))) {
+      refusedField("passed.form.refused", passedRecord("form", "v", value), "v" + at, kind)
+    }
+  }
+
+  // A file of a multipart is taken or refused as a whole body is.
+  private def testPassedFile(): Unit = if (!lacksCodec("passedFile", "multipart")) {
+    val text = "hi".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    for ((value, parts) <- Seq[(Any, Seq[String])]("hi" -> Seq("hi"), new java.lang.StringBuilder("hi") -> Seq("hi"),
+        text -> Seq("hi"), java.nio.ByteBuffer.wrap(text) -> Seq("hi"),
+        ProjectNameSDK.testSDK().binary.bytes(text) -> Seq("hi"), 7 -> Seq("7"), 2.5 -> Seq("2.5"), true -> Seq("true"),
+        Map("a" -> List(1)) -> Seq("{\"a\":[1]}"), Id("r") -> Seq("{\"value\":\"r\"}"), DAY -> Seq(ISO),
+        List("a", null, 2) -> Seq("a", "2"))) {
+      val got = passedRecord("multipart", "file", value).split("\r\n--").toSeq
+        .map(part => part.split("\r\n\r\n", 2)).filter(part => 2 == part.length).map(part => part(1))
+      eq("passed.file." + parts.mkString(","), jl(parts*), jl(got*))
+    }
+    for (value <- Seq[Any](new java.io.ByteArrayInputStream(text), List("a", new java.io.ByteArrayInputStream(text)))) {
+      val said = passedRecord("multipart", "file", value)
+      check("passed.file.stream", said.startsWith("binary_feature_inactive ") && said.endsWith("The multipart field " +
+        "\"file\" holds a stream, which needs the binary feature: pass bytes or a source."), said)
+    }
+    val path = java.nio.file.Path.of("a.txt")
+    val reader = new java.io.StringReader("x")
+    for ((value, at, held) <- Seq[(Any, String, Object)]((path.toFile, "", path.toFile), (path, "", path),
+        (reader, "", reader), (new Key("a"), "", new Key("a")), (List("a", new Object()), ".1", new Object()),
+        (Map("of" -> reader), ".of", reader))) {
+      refusedField("passed.file.refused", passedRecord("multipart", "file", value), "file" + at, held.getClass.getTypeName)
     }
   }
 
@@ -3479,7 +3742,8 @@ object SdkTestMain {
         9007199254740993L -> "9007199254740993", BigInt("18446744073709551615") -> "18446744073709551615",
         BigDecimal("0.00005") -> "0.00005", BigDecimal("5E-7") -> "5e-7", BigDecimal("1E+3") -> "1000",
         BigDecimal("2.50") -> "2.50", BigDecimal("1E+30") -> "1e+30",
-        BigDecimal("12345678901234567890.5") -> "12345678901234567890.5")) {
+        BigDecimal("12345678901234567890.5") -> "12345678901234567890.5", Double.NaN -> "NaN",
+        Double.PositiveInfinity -> "Infinity", Float.NegativeInfinity -> "-Infinity")) {
       val wire = Struct.escurl(text)
       val res = asked(om("path" -> "x/{id}", "params" -> om("id" -> value.asInstanceOf[Object]),
         "query" -> om("q" -> List(value, 1)), "headers" -> om("x-a" -> value.asInstanceOf[Object])))
@@ -3861,6 +4125,11 @@ object SdkTestMain {
       "passedGraphqlArgument" -> testPassedGraphqlArgument,
       "passedGraphqlVariable" -> testPassedGraphqlVariable,
       "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
+      "passedNested" -> testPassedNested, "passedNestedStyles" -> testPassedNestedStyles,
+      "passedDeepObject" -> testPassedDeepObject,
+      "passedRawRefused" -> testPassedRawRefused, "passedRefused" -> testPassedRefused,
+      "passedRefusedInTestMode" -> testPassedRefusedInTestMode, "passedFormField" -> testPassedFormField,
+      "passedFile" -> testPassedFile,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
       "failedGraphqlRequest" -> testFailedGraphqlRequest,

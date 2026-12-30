@@ -76,6 +76,13 @@ defmodule ProjectName.MakePoint do
     end
   end
 
+  # Whether the call gives what another point asks for beyond all this one does.
+  defp outdone?(ctx, reqselector, point) do
+    Enum.any?(H.elements(S.getpath(point, "select.unless")), fn names ->
+      Enum.all?(H.elements(names), &present?(ctx, reqselector, nil, point, &1))
+    end)
+  end
+
   # How many of a point's path parameters the call's own argument names, under
   # the parameter's name or the point's alias for it.
   defp named(reqselector, point) do
@@ -181,7 +188,8 @@ defmodule ProjectName.MakePoint do
 
               found =
                 found1 and
-                  S.getprop(reqselector, "$action") == S.getprop(select_def, "$action")
+                  S.getprop(reqselector, "$action") == S.getprop(select_def, "$action") and
+                  not outdone?(ctx, reqselector, cand)
 
               candscore = if found, do: named(reqselector, cand), else: -1
               if score < candscore, do: {cand, candscore}, else: {best, score}

@@ -304,8 +304,11 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       return repeats(ctx, value)
     }
     val sent = asked(ctx, part)
-    return sent != null && value != null && wireText(sent) == wireText(value)
+    return sent != null && value != null && text(sent) == text(value)
   }
+
+  // A cursor's text, whatever the order of the names in one that is a map.
+  private fun text(value: Any?): String = if (Struct.isnode(value)) Struct.stringify(value) else wireText(value)
 
   private fun asked(ctx: Context, part: String): Any? {
     val spec = ctx.spec ?: return null

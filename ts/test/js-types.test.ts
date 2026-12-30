@@ -16,6 +16,9 @@ const ROUTE = 'o: "/blob", s: [{ lit: "blob" }], g: {}'
 const BY_ID = `g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ] }
     o: "/blob/{id}", s: [{ lit: "blob" }, { var: "id" }]`
 
+const PREVIEW = `g: { query: [ { k: "query", n: "scale", or: "scale", r: true, t: "\`$INTEGER\`" } ] }
+    o: "/blob/preview", s: [{ lit: "blob" }, { lit: "preview" }]`
+
 // An entity with a global's name, a list field, and a patch and an update of different members.
 const BLOB = entityOnly(`
 main: kit: entity: blob: {
@@ -28,7 +31,8 @@ main: kit: entity: blob: {
     "tags": { h: 'Tags', n: "tags", r: false, t: "\`$ARRAY\`" }
   }
   op: {
-    load: { name: "load", points: [ { m: "GET", ${BY_ID}, ${TRANSFORM} } ] }
+    load: { name: "load", points: [ { m: "GET", ${BY_ID}, ${TRANSFORM} }
+      { m: "GET", ${PREVIEW}, ${TRANSFORM}, q: { "$action": "preview", exist: ["scale"] } } ] }
     list: { name: "list", points: [ { m: "GET", ${ROUTE}, ${TRANSFORM} } ] }
     create: { name: "create", points: [ { m: "POST", ${ROUTE}, ${TRANSFORM}, bf: ["tags"] } ] }
     update: { name: "update", points: [ { m: "PUT", ${BY_ID}, ${TRANSFORM}, bf: ["size"] } ] }
@@ -58,6 +62,9 @@ exports.own = new Blob(['a'])
 /** @param {InstanceType<typeof BlobEntity>} blob */
 exports.calls = async (blob) => {
   await blob.load({ id: 'b1' })
+  await blob.load({ scale: 2, $action: 'preview' })
+  await blob.load({ scale: 2, $action: 'preview', page: 1 })
+  await blob.load({ id: 'b1', $action: 'other' })
   await blob.list({ size: 1 })
   await blob.create({ tags: ['a'] })
   await blob.update({ id: 'b1', size: 1 })
@@ -65,6 +72,12 @@ exports.calls = async (blob) => {
   await blob.remove({ id: 'b1' })
   // @ts-expect-error a load takes the id
   await blob.load({ size: 1 })
+  // @ts-expect-error the action takes the scale
+  await blob.load({ $action: 'preview' })
+  // @ts-expect-error a scale is a number
+  await blob.load({ scale: 'a', $action: 'preview' })
+  // @ts-expect-error a list has no action
+  await blob.list({ $action: 'preview' })
   // @ts-expect-error a size is a number
   await blob.list({ size: 'a' })
   // @ts-expect-error a create takes the tags alone

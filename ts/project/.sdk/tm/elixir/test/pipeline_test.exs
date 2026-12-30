@@ -1440,9 +1440,9 @@ defmodule ProjectName.PipelineTest do
 
       S.setprop(S.getprop(ctx, "out"), "point", S.jm([
         "method", if(load, do: "GET", else: "POST"),
-        "parts", S.jt(["a"]),
+        "parts", S.jt(Keyword.get(given, :parts, ["a"])),
         "params", S.jt([]),
-        "args", S.jm([]),
+        "args", H.deep(Keyword.get(given, :args, %{})),
         "transform", S.jm(["req", "`reqdata`", "res", Keyword.get(given, :res, "`body.items`")])
       ]))
     end
@@ -1452,7 +1452,7 @@ defmodule ProjectName.PipelineTest do
         "base", "http://path.test",
         "auth", Omni.auth_off(),
         "clean", S.jm(["active", Keyword.get(given, :clean, true)]),
-        "feature", S.jm(["cache", off.(), "retry", off.()]),
+        "feature", Keyword.get(given, :on, S.jm(["cache", off.(), "retry", off.()])),
         "system", S.jm(["fetch", fetch])
       ])))
 
@@ -1464,13 +1464,15 @@ defmodule ProjectName.PipelineTest do
     sdk
   end
 
-  # The operation on the first entity that has it: that entity, or nil.
-  defp path_run(sdk, opname, arg, ctrl \\ nil) do
+  # The operation on the first entity that has it, whose match may be given:
+  # that entity, or nil.
+  defp path_run(sdk, opname, arg, ctrl \\ nil, match \\ nil) do
     entities = S.getprop(ProjectName.Config.shared_config(), "entity")
 
     Enum.find_value(S.keysof(entities), fn ename ->
       if S.getpath(entities, ename <> ".op." <> opname) != nil do
         ent = Omni.entity(sdk, ename)
+        S.getprop(ent, "_module").match_set(ent, match)
         apply(S.getprop(ent, "_module"), String.to_atom(opname), [ent, arg, ctrl])
       end
     end)
@@ -2273,13 +2275,15 @@ defmodule ProjectName.PipelineTest do
     request = fn ctx ->
       spec = S.getprop(ctx, "spec")
       if place in ["query", "params"], do: S.setprop(spec, place, val)
+      if place == "spec headers", do: S.setprop(spec, "headers", H.deep(val))
       if place == "params", do: S.setprop(spec, "path", S.getprop(spec, "path") <> "/{v}/{w}")
     end
 
+    # Each header as the SDK's own transport writes it.
     asked = fn url, fetchdef ->
-      headers = S.getprop(fetchdef, "headers")
-      seen = [url, S.getprop(fetchdef, "body"), S.getprop(headers, "v"), S.getprop(headers, "w")]
-      send(parent, {:asked, Enum.join(seen, " ")})
+      held = for name <- ["v", "w"], do: S.getprop(S.getprop(fetchdef, "headers"), name)
+      texts = for val <- held, val != nil, do: Plain.header_text("v", val)
+      send(parent, {:asked, Enum.join([url, S.getprop(fetchdef, "body")] ++ texts, " ")})
     end
 
     path_client(spec: spec, request: request, asked: asked)
@@ -2295,7 +2299,8 @@ defmodule ProjectName.PipelineTest do
           {"reqmatch", "?v=#{text}&w=1&w=2"},
           {"query", "?v=#{text}&w=1&w=2"},
           {"params", "/#{text}/1,2"},
-          {"headers", " #{at} 1,2"}
+          {"headers", " #{at} 1,2"},
+          {"spec headers", " #{at} 1,2"}
         ] do
       opname = if place == "reqdata", do: "create", else: "load"
 
@@ -2313,10 +2318,10 @@ defmodule ProjectName.PipelineTest do
             err in ProjectName.Error -> err.msg
           end
 
-        wanted = if opname == "load", do: "sent", else: ~s|"v.near.0" has no JSON form (a circular reference)|
-        assert String.contains?(said, wanted), place <> ": " <> said
+        kind = if opname == "load", do: "text", else: "JSON form"
+        assert String.contains?(said, ~s|"v.near.0" has no #{kind} (a circular reference)|), place <> ": " <> said
         assert System.monotonic_time(:millisecond) - start < 5000, place
-        if opname == "load", do: assert_received({:asked, _})
+        refute_received {:asked, _}
       end
     end
   end
@@ -2329,7 +2334,7 @@ defmodule ProjectName.PipelineTest do
       {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> S.jm([]) end]), nil}
     end
 
-    for body <- [make_ref(), {:form, [a: 1]}] do
+    for body <- [make_ref(), {:form, [a: 1]}, fn -> 1 end] do
       assert sent_body(body) == body
       assert "request_body_encode " <> _ = sent_body(self(), %{"body" => %{"kind" => "json"}})
 
@@ -2478,6 +2483,319 @@ defmodule ProjectName.PipelineTest do
       end
     else
       IO.puts("SKIP the forms of an option: this SDK settles one of the two")
+    end
+  end
+
+  # === a value that has no text, and a list or a map inside another ===
+
+  # An error's code, and its message from the place it names.
+  defp refusal(err), do: err.code <> " " <> Regex.replace(~r/\A.*?(?=the value of )/s, err.msg, "")
+
+  defp no_text(at, kind), do: ~s|request_param_encode the value of "#{at}" has no text (#{kind})|
+
+  # What has no text, with where in it that is and what the error calls it.
+  defp without_text do
+    call = fn -> 1 end
+    stream = Stream.map([1], & &1)
+    source = ProjectName.Binary.bytes("hi")
+    again = S.jm(["n", 1])
+    S.setprop(again, "self", again)
+    ring = S.jt([1])
+    S.setprop(ring, 1, ring)
+
+    [
+      {call, "", "function"},
+      {self(), "", "pid"},
+      {make_ref(), "", "term"},
+      {%{a: %{b: <<255>>}}, ".a.b", "a binary that is not UTF-8 text"},
+      {stream, "", "Stream"},
+      {source, "", "ProjectName.BinarySource"},
+      {again, ".self", "a circular reference"},
+      {ring, ".1", "a circular reference"},
+      {[again], ".0.self", "a circular reference"},
+      {[2, call], ".1", "function"},
+      {MapSet.new([call]), ".0", "function"},
+      {%{a: self()}, ".a", "pid"},
+      {%{"a" => [%{b: call}]}, ".a.0.b", "function"},
+      {[%{k: source}], ".0.k", "ProjectName.BinarySource"}
+    ]
+  end
+
+  # The query of a request whose one argument is declared so, or the refusal.
+  defp query_of(val, style, explode \\ nil) do
+    ctx = make_ctx(plain("http://h"))
+    arg = %{"name" => "q", "orig" => "q", "style" => style, "explode" => explode}
+    S.setprop(ctx, "point", H.deep(%{"args" => %{"query" => [arg]}}))
+    S.setprop(ctx, "spec", spec_of(%{"base" => "http://h", "path" => "a", "query" => %{"q" => val}}))
+
+    case Utility.make_fetch_def(ctx) do
+      {nil, err} -> refusal(err)
+      {fetchdef, nil} -> S.getprop(fetchdef, "url") |> String.split("?", parts: 2) |> List.last()
+    end
+  end
+
+  # The cookie header of a call whose one argument is a cookie.
+  defp cookies(val) do
+    ctx = make_ctx(plain("http://h"))
+    S.setprop(ctx, "reqmatch", S.jm(["q", Plain.plain(val)]))
+    arg = %{"name" => "q", "orig" => "q", "kind" => "cookie"}
+    S.setprop(ctx, "point", H.deep(%{"args" => %{"cookie" => [arg]}}))
+    S.getprop(Utility.prepare_headers(ctx), "cookie")
+  end
+
+  test "values: a list or a map inside another goes out as its JSON text" do
+    held = ~s({"d":"2026-01-02T03:04:05Z","n":null,"t":"a\\"b, c"})
+
+    for {val, items, named} <- [
+          {%{a: %{b: 1}}, ["a", ~s({"b":1})], [{"a", ~s({"b":1})}]},
+          {[%{a: 1}, 2], [~s({"a":1}), "2"], [{"q", ~s({"a":1})}, {"q", "2"}]},
+          {[[1, 2], MapSet.new([3])], ["[1,2]", "[3]"], [{"q", "[1,2]"}, {"q", "[3]"}]},
+          {%{a: {1, 2.5}}, ["a", "[1,2.5]"], [{"a", "[1,2.5]"}]},
+          {[[], %{}], ["[]", "{}"], [{"q", "[]"}, {"q", "{}"}]},
+          {[%{t: "a\"b, c", n: nil, d: @day}], [held], [{"q", held}]}
+        ] do
+      {_method, url, header} = asked(path: "x/{v}", params: %{v: val}, query: %{q: val}, headers: %{"x-a" => val})
+      pairs = for {name, text} <- named, do: name <> "=" <> S.escurl(text)
+      sent = "x/" <> Enum.map_join(items, ",", &S.escurl/1) <> "?" <> Enum.join(pairs, "&")
+      assert {String.ends_with?(url, sent), header} == {true, Enum.join(items, ",")}, url
+      assert cookies(val) == Enum.join(pairs, "; ")
+    end
+  end
+
+  test "values: a list or a map inside another goes out so under each style of a query" do
+    one = S.escurl(~s({"b":1}))
+    two = S.escurl("[1,2]")
+    names = %{a: %{b: 1}, c: [1, 2]}
+    items = [%{b: 1}, [1, 2], 3]
+
+    for {val, style, explode, want} <- [
+          {names, nil, nil, "a=#{one}&c=#{two}"},
+          {names, "form", false, "q=a,#{one},c,#{two}"},
+          {items, "form", false, "q=#{one},#{two},3"},
+          {items, "spaceDelimited", false, "q=#{one}%20#{two}%203"},
+          {items, "pipeDelimited", false, "q=#{one}%7C#{two}%7C3"},
+          {items, "tabDelimited", false, "q=#{one}%09#{two}%093"}
+        ] do
+      assert {style, query_of(val, style, explode)} == {style, want}
+    end
+  end
+
+  test "values: under deepObject a list of plain values in a map is its items" do
+    for {val, want} <- [
+          {[500, 1000], "500,1000"},
+          {["Brand", "a, b"], "Brand,a, b"},
+          {[1, nil, true], "1,true"},
+          {[URI.parse("http://a/b"), @day], "http://a/b,2026-01-02T03:04:05Z"},
+          {%{b: 1}, ~s({"b":1})},
+          {[5, %{b: 1}], ~s([5,{"b":1}])},
+          {[[1], 2], "[[1],2]"},
+          {nil, ""}
+        ] do
+      assert query_of(%{a: val, z: 1}, "deepObject") == "q%5Ba%5D=" <> S.escurl(want) <> "&q%5Bz%5D=1"
+    end
+
+    for none <- [[], [nil]], do: assert(query_of(%{a: none, z: 1}, "deepObject") == "q%5Bz%5D=1")
+    assert query_of(%{a: [1, self()]}, "deepObject") == no_text("q.a.1", "pid")
+  end
+
+  test "values: a binary that is not UTF-8 goes out as its bytes" do
+    given = [path: "x/{v}", params: %{v: <<255>>}, query: %{q: [<<254>>, 1]}, headers: %{"x-a" => [<<255>>, 1]}]
+    {_method, url, header} = asked(given)
+    assert {String.ends_with?(url, "x/%FF?q=%FE&q=1"), header} == {true, <<255, ",1">>}, url
+  end
+
+  test "values: a raw request refuses one without a text" do
+    parent = self()
+
+    fetch = fn url, _fetchdef ->
+      send(parent, {:asked, url})
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> S.jm([]) end]), nil}
+    end
+
+    sdk = plain("http://h", ["system", S.jm(["fetch", fetch])])
+
+    for {val, at, kind} <- without_text(),
+        args <- [
+          %{path: "x/{v}", params: %{v: val}},
+          %{path: "x", query: %{q: 1, v: val}},
+          %{path: "x", headers: %{v: val}},
+          %{path: "x", ctrl: %{headers: %{v: val}}}
+        ] do
+      want = no_text("v" <> at, kind)
+      res = ProjectName.direct(sdk, args)
+      assert {S.getprop(res, "ok"), refusal(S.getprop(res, "err"))} == {false, want}
+      assert refusal(assert_raise(ProjectName.Error, fn -> ProjectName.prepare(sdk, args) end)) == want
+    end
+
+    refute_received {:asked, _}
+  end
+
+  test "values: an operation refuses one without a text, by the name its call gives it" do
+    parent = self()
+    declared = fn name -> [%{"name" => name, "orig" => "X-" <> name}] end
+
+    args = %{
+      "params" => [%{"name" => "id", "orig" => "id", "reqd" => true}],
+      "query" => declared.("filter"),
+      "header" => declared.("trace"),
+      "cookie" => declared.("sid")
+    }
+
+    # Runs in the process of the call, which is this one.
+    hook = fn ctx ->
+      with {place, val} <- Process.get(:placed), do: S.setprop(S.getpath(ctx, "spec." <> place), "v", val)
+    end
+
+    asked = fn url, _fetchdef -> send(parent, {:asked, url}) end
+    sdk = path_client(parts: ["a", "{id}"], args: args, request: hook, asked: asked)
+
+    for opname <- ["load", "create", "update", "patch", "remove"],
+        path_run(sdk, opname, %{"id" => "i1"}) != nil do
+      assert_received {:asked, _}
+
+      said = fn arg, ctrl, match ->
+        try do
+          path_run(sdk, opname, arg, ctrl, match)
+          "answered"
+        rescue
+          err in ProjectName.Error -> refusal(err)
+        end
+      end
+
+      for {val, at, kind} <- without_text() do
+        # A source given as an argument is refused earlier, as one in any field that is not binary.
+        for name <- ["id", "filter", "trace", "sid"] do
+          got = said.(Map.put(%{"id" => "i1"}, name, val), nil, nil)
+          early = kind == "ProjectName.BinarySource" and String.starts_with?(got, "binary_source_refused ")
+          assert early or got == no_text(name <> at, kind), opname <> ": " <> got
+        end
+
+        assert said.(%{"id" => "i1"}, %{headers: %{"x-a" => val}}, nil) == no_text("x-a" <> at, kind)
+        assert said.(%{}, nil, %{"id" => val}) == no_text("id" <> at, kind)
+
+        for place <- ["params", "query", "headers"] do
+          Process.put(:placed, {place, val})
+          assert {place, said.(%{"id" => "i1"}, nil, nil)} == {place, no_text("v" <> at, kind)}
+        end
+
+        Process.delete(:placed)
+      end
+
+      refute_received {:asked, _}
+    end
+  end
+
+  test "values: test mode refuses one without a text too, and retry does not repeat it" do
+    parent = self()
+    has? = fn name -> S.getpath(ProjectName.Config.shared_config(), "feature." <> name) != nil end
+
+    on =
+      S.jm([
+        "test", S.jm(["active", true]),
+        "cache", S.jm(["active", has?.("cache")]),
+        "retry", S.jm(["active", has?.("retry"), "sleep", fn ms -> send(parent, {:slept, ms}) end])
+      ])
+
+    sdk = path_client(on: on)
+
+    for opname <- ["load", "remove"] do
+      said =
+        try do
+          if path_run(sdk, opname, %{"q" => self()}) != nil, do: "answered"
+        rescue
+          err in ProjectName.Error -> refusal(err)
+        end
+
+      assert said in [nil, no_text("q", "pid")], opname
+    end
+
+    refute_received {:slept, _}
+  end
+
+  defp codec?(kind) do
+    codec = S.getprop(ProjectName.get_utility(plain("http://h")), "codec")
+    is_function(S.getprop(codec, kind), 3)
+  end
+
+  # What a form or a multipart body of one field is sent as, or the error's code
+  # and message. The definition declares the field named file binary.
+  defp form_of(kind, name, val) do
+    ctx = make_ctx(plain("http://h"), "create")
+    fields = [%{"name" => "file", "binary" => true}, %{"name" => "v"}]
+    S.setprop(ctx, "op", ProjectName.Operation.new(S.jm(["name", "create", "input", "data"])))
+    S.setprop(ctx, "point", H.deep(%{"transform" => %{"req" => "`reqdata`"}, "body" => %{"kind" => kind, "fields" => fields}}))
+    S.setprop(ctx, "reqdata", Plain.name_map(%{name => val}))
+    S.setprop(ctx, "spec", spec_of())
+    body = Utility.prepare_body(ctx)
+    if is_exception(body), do: body.code <> " " <> body.msg, else: body
+  end
+
+  defp no_form(at, kind), do: ~s|request_body_encode request body: the value of "#{at}" has no JSON form (#{kind})|
+
+  test "values: a field of a form is refused where JSON has no form for it" do
+    if codec?("form") do
+      again = S.jm(["n", 1])
+      S.setprop(again, "self", again)
+
+      assert form_of("form", "v", [%{a: %{b: "r"}}, ["a", 2], "b", 5, <<255>>]) ==
+               "v=%7B%22a%22%3A%7B%22b%22%3A%22r%22%7D%7D&v=%5B%22a%22%2C2%5D&v=b&v=5&v=%FF"
+
+      for {val, at, kind} <- [
+            {self(), "", "pid"},
+            {again, ".self", "a circular reference"},
+            {[1, make_ref()], ".1", "term"},
+            {%{at: [<<255>>]}, ".at.0", "a binary that is not UTF-8 text"},
+            {Stream.map([1], & &1), "", "Stream"},
+            {fn _, _ -> 1 end, "", "function"}
+          ] do
+        assert form_of("form", "v", val) == no_form("v" <> at, kind)
+      end
+    else
+      IO.puts("SKIP the fields of a form: this SDK sends none")
+    end
+  end
+
+  test "values: a file of a multipart is taken or refused as a whole body is" do
+    if codec?("multipart") do
+      stream = Stream.map(["hi"], & &1)
+
+      for {val, want} <- [
+            {"hi", ["hi"]},
+            {<<255, 1>>, [<<255, 1>>]},
+            {ProjectName.Binary.bytes("hi"), ["hi"]},
+            {7, ["7"]},
+            {2.5, ["2.5"]},
+            {true, ["true"]},
+            {:open, ["open"]},
+            {@day, ["2026-01-02T03:04:05Z"]},
+            {%{a: [1]}, [~s({"a":[1]})]},
+            {["a", nil, 2], ["a", "2"]}
+          ] do
+        parts =
+          for part <- String.split(form_of("multipart", "file", val), "\r\n--"),
+              [_head, held] <- [String.split(part, "\r\n\r\n", parts: 2)],
+              do: held
+
+        assert parts == want
+      end
+
+      for val <- [stream, ["a", stream], File.stream!("a.txt"), fn _, _ -> 1 end] do
+        assert form_of("multipart", "file", val) ==
+                 ~s|binary_feature_inactive The multipart field "file" holds a stream, | <>
+                   "which needs the binary feature: pass bytes or a source."
+      end
+
+      for {val, at, kind} <- [
+            {self(), "", "pid"},
+            {fn -> 1 end, "", "function"},
+            {%File.Stat{}, "", "File.Stat"},
+            {["a", make_ref()], ".1", "term"},
+            {%{of: stream}, ".of", "Stream"}
+          ] do
+        assert form_of("multipart", "file", val) == no_form("file" <> at, kind)
+      end
+    else
+      IO.puts("SKIP the files of a multipart: this SDK sends none")
     end
   end
 end

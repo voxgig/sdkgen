@@ -4,6 +4,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Result
 import KOTLINPACKAGE.core.Spec
+import KOTLINPACKAGE.utility.struct.Struct
 
 fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   val spec = ctx.spec
@@ -18,6 +19,7 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   // A hook may have set these.
   spec.params = Helpers.toMapAny(plain(spec.params)) ?: linkedMapOf()
   spec.query = Helpers.toMapAny(plain(spec.query)) ?: linkedMapOf()
+  refuseTextless(ctx, spec)
 
   val url = ctx.utility!!.makeUrl(ctx)
 
@@ -63,6 +65,28 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   }
 
   return fetchdef
+}
+
+// A value that the URL or a header has no text for is refused by the name its
+// call gives it. A GraphQL operation's parameters travel in its body.
+private fun refuseTextless(ctx: Context, spec: Spec) {
+  fun refuse(name: String, value: Any?, deep: Boolean = false) {
+    val refusal = textless(value, name, deep) ?: return
+    // The error holds a copy of the headers, which one that holds itself would never end.
+    spec.headers = Helpers.toMapAny(plain(spec.headers)) ?: linkedMapOf()
+    throw ctx.makeError("request_param_encode", refusal)
+  }
+  if ("graphql" != Struct.getprop(ctx.point, "kind")) {
+    for ((name, value) in spec.params) refuse(givenName(ctx, name, paramAlias(ctx.point, name)), value)
+  }
+  for ((wire, value) in spec.query) {
+    val arg = queryArg(ctx.point, wire)
+    val name = Struct.getprop(arg, "name") as? String ?: wire
+    refuse(givenName(ctx, name, wire), value, "deepObject" == Struct.getprop(arg, "style"))
+  }
+  for (arg in carriedArgs(ctx, "header") + carriedArgs(ctx, "cookie")) refuse(arg.name, arg.v)
+  for ((name, value) in headerMap(ctx.ctrl.headers).orEmpty()) refuse(name, value)
+  for ((name, value) in spec.headers) refuse(name, value)
 }
 
 // A server may refuse a content type without a body. None does for a GET or a

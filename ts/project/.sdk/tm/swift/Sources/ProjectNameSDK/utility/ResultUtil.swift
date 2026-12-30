@@ -1021,6 +1021,10 @@ private func cleanNative(
   if let d = any as? Double {
     return cleanSnapshot(cfg, bin, .double(d), key, depth, &seen)
   }
+  let number = knownNumber(.nat(any))
+  if number.isNumber {
+    return cleanSnapshot(cfg, bin, number, key, depth, &seen)
+  }
   if let err = any as? Error {
     return cleanErrorRecord(cfg, bin, err, depth, &seen)
   }

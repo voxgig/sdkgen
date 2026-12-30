@@ -66,6 +66,18 @@ module ProjectNameUtilities
     plain(val)
   end
 
+  # The name a call gives an argument: the model's, unless only the other is given.
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @param other [String]
+  # @return [String]
+  def self.given_name(ctx, name, other)
+    gives = lambda do |key|
+      [ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data].any? { |bag| !ProjectNameStruct.getprop(bag, key).nil? }
+    end
+    other.empty? || gives.call(name) || !gives.call(other) ? name : other
+  end
+
   # The client's params option for a parameter, under the model's name for it,
   # else the API's.
   # @param ctx [ProjectNameContext]
@@ -174,6 +186,19 @@ module ProjectNameUtilities
   def self.declared_args(point, kind)
     defs = point ? ProjectNameStruct.getpath(point, "args.#{kind}") : nil
     defs.is_a?(Array) ? defs : []
+  end
+
+  # The query parameter of a name: the one sent under it, else the one the model calls so.
+  # @param point [Hash, nil]
+  # @param name [String]
+  # @return [Hash, nil]
+  def self.query_arg(point, name)
+    args = declared_args(point, "query")
+    %w[orig name].each do |field|
+      arg = args.find { |one| name == ProjectNameStruct.getprop(one, field) }
+      return arg unless arg.nil?
+    end
+    nil
   end
 
   # Whether a binary handle, or an upload session, makes the call.

@@ -92,6 +92,8 @@ public static partial class SdkUtility
         var varlist = StructUtils.GetProp(gql, "vars") as List<object?>;
         if (null != varlist)
         {
+            var args = DeclaredArgs(ctx.Point, "params")
+                .Select(arg => StructUtils.GetProp(arg, "name") as string).ToHashSet();
             var taken = new HashSet<string> { "$action" };
             foreach (var entry in varlist)
             {
@@ -136,7 +138,9 @@ public static partial class SdkUtility
                     ?? StructUtils.GetProp(datasrc, from);
                 if (null != val)
                 {
-                    variables[name] = val;
+                    // An argument is its text, as in a URL; an input object keeps its JSON form.
+                    var text = args.Contains(from) && StructUtils.GetProp(spec, "json") is not true;
+                    variables[name] = text ? SentForm(val) : val;
                 }
             }
         }
