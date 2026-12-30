@@ -383,6 +383,13 @@ defmodule ProjectName.HmacTest do
         assert S.getprop(direct(sdk, "POST", @posted_body), "ok") == true
         assert hd(sent.()).body == @posted_body
         assert hd(sent.()).headers["authorization"] == @posted_header
+
+        for body <- [42, 2.5, true, false] do
+          {sdk, sent} = client()
+          assert S.getprop(direct(sdk, "POST", body), "ok") == true
+          assert hd(sent.()).body == to_string(body)
+          verify(hd(sent.()))
+        end
       else
         IO.puts("SKIP hmac: this SDK's hmac scheme does not sign as the vendor example does")
       end

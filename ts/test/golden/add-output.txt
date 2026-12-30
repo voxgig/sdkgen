@@ -65,7 +65,7 @@ tm/c/core/resume_token.c b32150e5c78d
 tm/c/core/scope.c da8b59146c87
 tm/c/core/scope.h 5b3e14fc4673
 tm/c/core/scope_names.h 839560427fb0
-tm/c/core/sdk.h 8f9a187577dc
+tm/c/core/sdk.h faa30a5d5495
 tm/c/core/spec.c 1bef3a99f323
 tm/c/core/utility.c 4905bcbd596e
 tm/c/feature/base.c beece50c8593
@@ -107,11 +107,11 @@ tm/c/utility/feature_hook.c cfcb3dae375e
 tm/c/utility/feature_init.c a09beb54a91a
 tm/c/utility/fetcher.c d356a0fe38a5
 tm/c/utility/graphql.c cd3aec010c7a
-tm/c/utility/http.c ecb9a3e65201
+tm/c/utility/http.c 7e813c7e83ff
 tm/c/utility/jsonparse.c b5c6184ff6be
 tm/c/utility/make_context.c 1ab52f590bf9
 tm/c/utility/make_error.c 22aa6a631b8e
-tm/c/utility/make_fetch_def.c 813a6b1c3583
+tm/c/utility/make_fetch_def.c eddf236ac902
 tm/c/utility/make_options.c 360b46a07288
 tm/c/utility/make_point.c c1f11585ea39
 tm/c/utility/make_request.c 2b26bf30f13e
@@ -119,7 +119,7 @@ tm/c/utility/make_response.c b95f23c92469
 tm/c/utility/make_result.c 0e06f45aa576
 tm/c/utility/make_spec.c 446fe1ab2852
 tm/c/utility/make_url.c 278f3d4220de
-tm/c/utility/media.c 633f7ee2eb7a
+tm/c/utility/media.c 50bf6b506fcd
 tm/c/utility/op_key.c 1489183e7f20
 tm/c/utility/option.c d300730e2b1f
 tm/c/utility/param.c e9e73e945d96
@@ -285,7 +285,7 @@ tm/clojure/test/sdk/test/concurrency.clj b171dfd7a505
 tm/clojure/test/sdk/test/construction.clj d776262b1819
 tm/clojure/test/sdk/test/feature.clj 132899d2218c
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 23ffe66466cd
-tm/clojure/test/sdk/test/feature/hmac.clj 8f1e53d1092a
+tm/clojure/test/sdk/test/feature/hmac.clj cc35377eca05
 tm/clojure/test/sdk/test/feature/secrets.clj f6f93e654d1c
 tm/clojure/test/sdk/test/netsim.clj 656d38e281f6
 tm/clojure/test/sdk/test/omni.clj 8a1062dba551
@@ -404,7 +404,7 @@ tm/cpp/utility/make_context.cpp cdc6f1bbddc7
 tm/cpp/utility/make_context.hpp bfaaa370b591
 tm/cpp/utility/make_error.cpp 4a8b5780ecb5
 tm/cpp/utility/make_error.hpp 8c70a7b0b3c6
-tm/cpp/utility/make_fetch_def.cpp c38a52f08461
+tm/cpp/utility/make_fetch_def.cpp d9928e9e9393
 tm/cpp/utility/make_fetch_def.hpp a5773ef0a879
 tm/cpp/utility/make_options.cpp 7699e5623432
 tm/cpp/utility/make_options.hpp 3ed89c1cf1c6
@@ -1101,7 +1101,7 @@ tm/js/src/utility/FetcherUtility.js 013d1b43f615
 tm/js/src/utility/GraphqlUtility.js b97159749f10
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
-tm/js/src/utility/MakeFetchDefUtility.js 05f8639e88e9
+tm/js/src/utility/MakeFetchDefUtility.js aea8865a3d9a
 tm/js/src/utility/MakeOptionsUtility.js e1c40dc4b447
 tm/js/src/utility/MakePointUtility.js 2dda829e244e
 tm/js/src/utility/MakeRequestUtility.js 2d307907a1ff
@@ -1492,7 +1492,7 @@ tm/ocaml/sdk_helpers.ml c7cbc4cacc02
 tm/ocaml/sdk_json.ml 80177e21e341
 tm/ocaml/sdk_make_context.ml 14db3c7479fe
 tm/ocaml/sdk_make_error.ml 2eaecbad25ca
-tm/ocaml/sdk_make_fetch_def.ml 97ad8d18f3fe
+tm/ocaml/sdk_make_fetch_def.ml 2960698543f1
 tm/ocaml/sdk_make_options.ml 4addec67a2ee
 tm/ocaml/sdk_make_point.ml e68d5c796f9c
 tm/ocaml/sdk_make_request.ml 665ca9bad410
@@ -2171,12 +2171,12 @@ tm/rust/utility/done.rs 2a3698db9d3f
 tm/rust/utility/feature_add.rs 8c1b1a9d77c7
 tm/rust/utility/feature_hook.rs 12f5054a0db2
 tm/rust/utility/feature_init.rs 7f5228c2e6ef
-tm/rust/utility/fetcher.rs f51edc31a7de
+tm/rust/utility/fetcher.rs 63b7b90f4012
 tm/rust/utility/graphql.rs 75d24d1d8b1e
 tm/rust/utility/jsonparse.rs 17f7ee7b908a
 tm/rust/utility/make_context.rs 04f34b592c9c
 tm/rust/utility/make_error.rs ed9f553cc69c
-tm/rust/utility/make_fetch_def.rs eb6a6f330284
+tm/rust/utility/make_fetch_def.rs 71f88d6afee6
 tm/rust/utility/make_options.rs 97e2285be889
 tm/rust/utility/make_point.rs 29befeff46a2
 tm/rust/utility/make_request.rs baf36ea28f5f
@@ -2184,7 +2184,7 @@ tm/rust/utility/make_response.rs 87ae886eda3b
 tm/rust/utility/make_result.rs 46b897f1d682
 tm/rust/utility/make_spec.rs 265f63c1cb2d
 tm/rust/utility/make_url.rs 7e5109b36e82
-tm/rust/utility/media.rs 2624ea15072c
+tm/rust/utility/media.rs f00d3487fd84
 tm/rust/utility/mod.rs 6b5eeb53c54e
 tm/rust/utility/op_key.rs 044aed1a7805
 tm/rust/utility/option.rs 5786a9819a12
@@ -2350,7 +2350,7 @@ tm/scala/sdktest/SdkTestSupport.scala 36e06f084866
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
 tm/scala/sdktest/feature/binary/BinaryTest.scala 6dc2b42b60d5
-tm/scala/sdktest/feature/hmac/HmacTestMain.scala 7fafd433a65f
+tm/scala/sdktest/feature/hmac/HmacTestMain.scala b67297cc4592
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala c62ae75aa585
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 7ee999f86550
@@ -2487,13 +2487,13 @@ tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift 8b6e2f6d3b62
 tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift c3ef8c9af402
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift 10f8962eb19a
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
-tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift b290c82208fb
+tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 116b428a2f55
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 6f458f6f318a
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
 tm/swift/Sources/ProjectNameSDK/utility/Make.swift bea94e417d36
 tm/swift/Sources/ProjectNameSDK/utility/MakeError.swift f89a13ab705a
 tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 7be8e085033f
-tm/swift/Sources/ProjectNameSDK/utility/Media.swift b196f8ab542c
+tm/swift/Sources/ProjectNameSDK/utility/Media.swift a7bf093e83e9
 tm/swift/Sources/ProjectNameSDK/utility/OpKey.swift 2ee72744a436
 tm/swift/Sources/ProjectNameSDK/utility/Option.swift 1d03dff2334f
 tm/swift/Sources/ProjectNameSDK/utility/Prepare.swift eba5fe96ef2d
@@ -2609,7 +2609,7 @@ tm/ts/src/utility/FetcherUtility.ts 4f1ef25a96ac
 tm/ts/src/utility/GraphqlUtility.ts 221d5bbf3384
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
-tm/ts/src/utility/MakeFetchDefUtility.ts a46aae6ee4a4
+tm/ts/src/utility/MakeFetchDefUtility.ts 9a4ffa3e94b5
 tm/ts/src/utility/MakeOptionsUtility.ts 5ad6461b9167
 tm/ts/src/utility/MakePointUtility.ts 59312718945c
 tm/ts/src/utility/MakeRequestUtility.ts 04b5e7e4bd1d
@@ -2737,7 +2737,7 @@ tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 361b857bf854
 tm/zig/core/transfer.zig 491b5d807ad6
 tm/zig/core/types.zig 1fcfc70b4645
-tm/zig/core/utility.zig c1b12e5a2a23
+tm/zig/core/utility.zig 898e410149df
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/binary.zig 1a13f4df4357
@@ -2752,7 +2752,7 @@ tm/zig/feature/cache.zig 6624d93d59f0
 tm/zig/feature/clienttrack.zig 2143e6f7807a
 tm/zig/feature/cost.zig aa8e82edd307
 tm/zig/feature/debug.zig a2393b464907
-tm/zig/feature/hmac.zig 72584b6fb853
+tm/zig/feature/hmac.zig 657c5c41f6e7
 tm/zig/feature/idempotency.zig 73f7630ca257
 tm/zig/feature/log.zig 1e2d393af738
 tm/zig/feature/metrics.zig be55d5c30f48
@@ -2829,7 +2829,7 @@ tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 492e5e48c87c
 tm/zig/test/feature/binary/test_binary.zig f511445fbe84
-tm/zig/test/feature/hmac/hmac_test.zig bab7d47b6226
+tm/zig/test/feature/hmac/hmac_test.zig 914725c1fe7a
 tm/zig/test/feature/secrets/secrets_test.zig d4f0fbe74af0
 tm/zig/test/feature_test.zig cf852225fee5
 tm/zig/test/fh.zig 8265bb077426

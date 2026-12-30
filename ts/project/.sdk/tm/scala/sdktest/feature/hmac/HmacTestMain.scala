@@ -371,6 +371,13 @@ object HmacTestMain {
     okOf(direct(sdk, "POST", POSTED_BODY))
     same(POSTED_BODY, sent.get(0).body)
     same(POSTED_HEADER, sent.get(0).headers.get("authorization"))
+
+    for (body <- List[Object](Int.box(42), Double.box(2.5), Boolean.box(true), Boolean.box(false))) {
+      val (sdk, sent) = client()
+      okOf(direct(sdk, "POST", body))
+      same(body.toString, sent.get(0).body)
+      verify(sent.get(0))
+    }
   }
 
   def theSigningPrimitiveMeetsRfc4231TestCase2(): Unit =
