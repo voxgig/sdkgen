@@ -348,6 +348,7 @@ public class CacheFeature : BaseFeature
             Status = FresStatus(res).status,
             StatusText = res.GetValueOrDefault("statusText") as string ?? "",
             Text = res.GetValueOrDefault("body") as string,
+            Url = res.GetValueOrDefault("url") as string,
             Empty = !Response.HasBody(res),
         };
         if (snap.Text == null && (snap.Empty || res.GetValueOrDefault("json") is not Func<object?>))
@@ -359,10 +360,6 @@ public class CacheFeature : BaseFeature
             foreach (var kv in headers)
             {
                 snap.Headers[kv.Key.ToLowerInvariant()] = kv.Value;
-            }
-            if (rm.TryGetValue("url", out var landed) && landed is string url)
-            {
-                snap.Url = url;
             }
         }
         return snap;

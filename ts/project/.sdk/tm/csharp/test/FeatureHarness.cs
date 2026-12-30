@@ -107,7 +107,6 @@ internal class FhOpSpec
     public Dictionary<string, object?>? Ctrl;
     public Dictionary<string, object?>? Reqmatch;
     public Dictionary<string, object?>? Reqdata;
-    public Dictionary<string, object?>? Point;
 }
 
 internal class FhOpResult
@@ -183,7 +182,6 @@ internal class FhHarness
         ctx.Point = o.Point;
         ctx.Reqmatch = o.Reqmatch ?? new Dictionary<string, object?>();
         ctx.Reqdata = o.Reqdata ?? new Dictionary<string, object?>();
-        ctx.Point = o.Point;
 
         Utility.FeatureHook(ctx, "PostConstructEntity");
 
