@@ -10,6 +10,7 @@ package KOTLINPACKAGE.sdktest
 // TestEntity/TestDirect call sites (RunnerSupport.skipReason,
 // RunnerSupport.envOverride, ...) need no churn.
 
+import java.lang.reflect.Method
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.TreeMap
@@ -24,6 +25,7 @@ import KOTLINPACKAGE.core.OptionEntry
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Result
+import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
@@ -550,6 +552,74 @@ object RunnerSupport {
     feature["hmac"] = hmac
     given["feature"] = feature
     return given
+  }
+
+  private class Endpoint(val entity: String, val op: String, val point: Map<*, *>)
+
+  private fun maps(list: Any?): List<Map<*, *>> =
+    (list as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
+
+  // Every endpoint of these operations, entity by entity.
+  private fun endpoints(vararg opnames: String): List<Endpoint> =
+    (Config.sharedConfig()["entity"] as? Map<String, Any?> ?: mapOf()).toSortedMap().flatMap { (entity, def) ->
+      opnames.flatMap { op -> maps(Option.walk(def, "op.$op.points")).map { Endpoint(entity, op, it) } }
+    }
+
+  // What this SDK can be asked: its lists and loads, or its writes where it
+  // declares neither.
+  private fun askable(): List<Endpoint> =
+    endpoints("list", "load").ifEmpty { endpoints("remove", "update", "patch", "create") }
+
+  // Why a test that calls an operation skips.
+  const val UNCALLED = "this SDK declares no operation to call"
+
+  // What a call has to give an endpoint: each argument it requires, by its
+  // type, any other name that chooses the endpoint but one the client sends,
+  // and its action.
+  fun neededArgs(point: Map<*, *>): MutableMap<String, Any?> {
+    val routed = listOf("query", "header", "cookie").flatMap { maps(Option.walk(point, "args.$it")) }
+    val out = linkedMapOf<String, Any?>()
+    for (name in Option.walk(point, "select.exist") as? List<*> ?: listOf<Any?>()) {
+      if (routed.none { name == it["name"] }) out[name as String] = "x01"
+    }
+    for (arg in maps(Option.walk(point, "args.params")) + routed) {
+      if (true != arg["reqd"]) continue
+      out[arg["name"] as String] = when (arg["type"].toString().filter { it in 'A'..'Z' }) {
+        "INTEGER", "NUMBER" -> 1
+        "BOOLEAN" -> true
+        else -> "x01"
+      }
+    }
+    Option.walk(point, "select.\$action")?.let { out["\$action"] = it }
+    return out
+  }
+
+  // The calls of a client that can reach the API, each to be run with what its
+  // endpoint needs. An operation the config declares and no accessor answers
+  // is an error.
+  fun calls(client: ProjectNameSDK): List<() -> Any?> {
+    val found = client.javaClass.methods.filter {
+      1 == it.parameterCount && java.util.Map::class.java.isAssignableFrom(it.parameterTypes[0]) &&
+        SdkEntity::class.java.isAssignableFrom(it.returnType)
+    }.associateBy { open(client, it).name }
+    return askable().map { one ->
+      val accessor = checkNotNull(found[one.entity]) {
+        "no accessor of this client answers ${one.entity}.${one.op}"
+      };
+      { run(open(client, accessor), one.op, neededArgs(one.point)) }
+    }
+  }
+
+  private fun open(client: ProjectNameSDK, accessor: Method): SdkEntity =
+    accessor.invoke(client, null) as SdkEntity
+
+  private fun run(ent: SdkEntity, op: String, args: MutableMap<String, Any?>): Any? = when (op) {
+    "list" -> ent.list(args, null)
+    "load" -> ent.load(args, null)
+    "remove" -> ent.remove(args, null)
+    "update" -> ent.update(args, null)
+    "patch" -> ent.patch(args, null)
+    else -> ent.create(args, null)
   }
 
   // Each option the model sets elsewhere than the generator: from where, to where.
