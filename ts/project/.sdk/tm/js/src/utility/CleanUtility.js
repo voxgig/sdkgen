@@ -5,8 +5,12 @@ const { RAW_BODY, headerValue, isBinaryResponse, isStream } = require('./MediaUt
 const { getpath } = require('./StructUtility')
 
 /** @typedef {{ live: any[], type?: string, sized: boolean }} BinaryBody */
-/** @typedef {{ held: Set<string>, spans: number[] }} Links */
+// The links that a call holds, in every form each travels in: the URLs sorted,
+// each with the place of the longest other that it begins with, and the ones
+// that name no host, which are told by standing alone.
+/** @typedef {{ urls: string[], inner: number[], alone: Set<string> }} Links */
 /** @typedef {{ active: boolean, keys: string[], values: string[], mask: string, hint: number, min: number, links?: Links }} CleanConfig */
+/** @typedef {{ from: number, to: number, clear: string }} Span */
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
 
@@ -24,14 +28,13 @@ const CIRCULAR = '[circular]'
 const BINARY = 'binary$'
 
 // An escape that can hide what a JSON string says from a search of the text.
-const ESCAPED = /\\["/u]/
+const ESCAPED = /\\["/u\\]/
 
 // An escape that the end of a text cuts short.
 const CUT = /\\(u[0-9a-f]{0,3})?$/i
 
-// Where a URL begins in a text, as it stands or encoded, and what none holds.
+// Where a URL begins in a text, as it stands, percent-encoded or in base64.
 const URL_START = /https?(?::\/\/|%3A%2F%2F)|aHR0c(?:HM6Ly|DovL)/gi
-const URL_END = /[\s"<>\\]|$/
 
 
 /**
@@ -129,9 +132,11 @@ function callLinks(ctx, min) {
 
   /** @type {Set<string>} */
   const held = new Set()
+  /** @type {Set<string>} */
+  const alone = new Set()
   const add = (/** @type {any} */ link) => {
     if ('string' === typeof link && min <= link.length && /[/?]/.test(link)) {
-      forms(link).forEach((form) => held.add(form))
+      forms(link).forEach((form) => (0 === form.search(URL_START) ? held : alone).add(form))
     }
   }
 
@@ -155,12 +160,49 @@ function callLinks(ctx, min) {
   }
 
   // An event stream, or an answer that did not parse, has its fields there alone.
-  if ('string' === typeof text) {
+  if ('string' === typeof text && (null == body || null != body[RAW_BODY])) {
     fields.forEach((path) => fieldTexts(text, path[path.length - 1]).forEach(add))
   }
 
-  return 0 === held.size ? undefined :
-    { held, spans: [...new Set([...held].map((form) => form.length))].sort((a, b) => b - a) }
+  return 0 === held.size + alone.size ? undefined : { ...sortLinks([...held]), alone }
+}
+
+
+/**
+ * @param {string[]} urls
+ * @returns {{ urls: string[], inner: number[] }}
+ */
+function sortLinks(urls) {
+  /** @type {number[]} */
+  const inner = []
+  for (const [i, url] of urls.sort().entries()) {
+    let at = i - 1
+    while (-1 < at && !url.startsWith(urls[at])) at = inner[at]
+    inner.push(at)
+  }
+  return { urls, inner }
+}
+
+
+// The longest URL held that a text begins with. Each one that it does begins
+// the last of them sorted before the text as well.
+/**
+ * @param {Links} links
+ * @param {string} text
+ * @returns {string | undefined}
+ */
+function linkAt({ urls, inner }, text) {
+  let at = -1
+  for (let end = urls.length; at + 1 < end;) {
+    const mid = (at + 1 + end) >> 1
+    if (urls[mid] <= text) at = mid
+    else end = mid
+  }
+  const last = urls[at] ?? ''
+  let same = 0
+  while (same < last.length && last[same] === text[same]) same++
+  while (-1 < at && same < urls[at].length) at = inner[at]
+  return urls[at]
 }
 
 
@@ -284,105 +326,123 @@ function maskValue(cfg, value) {
  * @returns {string}
  */
 function cleanString(cfg, text) {
-  // The links first: a value masked inside one would hide it from its search.
-  let out = cleanLinks(cfg, text)
+  if (true === cfg.links?.alone.has(text)) {
+    return maskValue(cfg, text)
+  }
+  const fields = fieldSpans(cfg, text)
+  let out = maskSpans(cfg, text, null == cfg.links ? fields : fields.concat(linkSpans(cfg, cfg.links, text)))
   for (const value of cfg.values) {
     if (out.includes(value)) {
       out = out.split(value).join(maskValue(cfg, value))
     }
   }
-  return cleanFields(cfg, out)
+  return out
 }
 
 
-// Each URL of a text is looked up, not each of many links searched for: whole,
-// then by every length a link has, as what follows one may be a URL's too.
+// The secrets of a text are masked at once: a mask could hide a name or a link
+// from the next search. A registered value that holds a field, as a key file
+// does, is masked whole.
 /**
  * @param {CleanConfig} cfg
  * @param {string} text
+ * @param {Span[]} spans
  * @returns {string}
  */
-function cleanLinks(cfg, text) {
-  if (null == cfg.links) {
+function maskSpans(cfg, text, spans) {
+  if (0 === spans.length) {
     return text
   }
-  const { held, spans } = cfg.links
-  if (held.has(text)) {
-    return maskValue(cfg, text)
-  }
-  let out = ''
-  let kept = 0
-  for (const { index } of text.matchAll(URL_START)) {
-    if (index < kept) continue
-    const rest = text.slice(index)
-    const url = rest.slice(0, rest.search(URL_END))
-    const span = held.has(url) ? url.length :
-      spans.find((n) => n < url.length && held.has(url.slice(0, n)))
-    if (undefined !== span) {
-      out += text.slice(kept, index) + maskValue(cfg, url.slice(0, span))
-      kept = index + span
+
+  for (const value of cfg.values) {
+    for (let from = text.indexOf(value); -1 < from; from = text.indexOf(value, from + value.length)) {
+      spans.push({ from, to: from + value.length, clear: maskValue(cfg, value) })
     }
   }
-  return 0 === kept ? text : out + text.slice(kept)
+
+  let out = ''
+  /** @type {Span} */
+  let last = { from: 0, to: 0, clear: '' }
+  for (const span of spans.sort((a, b) => a.from - b.from || b.to - a.to)) {
+    if (last.to <= span.from) {
+      out += last.clear + text.slice(last.to, span.from)
+      last = span
+    }
+    else if (last.to < span.to) {
+      last = { from: last.from, to: span.to, clear: cfg.mask }
+    }
+  }
+  return out + last.clear + text.slice(last.to)
 }
 
 
-// JSON inside a text: a value under a sensitive name is masked where it
-// stands, as the same field of a structure is, and the rest of the text stays
-// as it was written. A text that is cut short is read to where it ends.
+/**
+ * @param {CleanConfig} cfg
+ * @param {Links} links
+ * @param {string} text
+ * @returns {Span[]}
+ */
+function linkSpans(cfg, links, text) {
+  /** @type {Span[]} */
+  const spans = []
+  for (let found; null != (found = URL_START.exec(text));) {
+    const link = linkAt(links, text.slice(found.index))
+    if (undefined !== link) {
+      spans.push({ from: found.index, to: found.index + link.length, clear: maskValue(cfg, link) })
+    }
+  }
+  return spans
+}
+
+
+// JSON inside a text: what stands under a sensitive name, and each string that
+// holds JSON or a link in turn. A text need not begin where a string does, so
+// each quote may open one: every second quote belongs to the same reading,
+// which masks a value within another once.
 /**
  * @param {CleanConfig} cfg
  * @param {string} text
- * @returns {string}
+ * @returns {Span[]}
  */
-function cleanFields(cfg, text) {
+function fieldSpans(cfg, text) {
+  /** @type {Span[]} */
+  const spans = []
   /** @type {Map<string, boolean>} */
   const named = new Map()
-  let out = ''
-  let kept = 0
-  let next = 0
-  for (let at; -1 < (at = text.indexOf('"', next));) {
+  const alone = cfg.links?.alone
+  const masked = [0, 0]
+  let reading = 0
+  for (let at = text.indexOf('"'), next; -1 < at; at = text.indexOf('"', Math.max(at + 1, next - 1))) {
     next = stringEnd(text, at)
     const token = text.slice(at, next)
     const from = fieldValue(text, next)
-    let secret = -1 === from ? false : named.get(token)
-    if (undefined === secret) {
-      secret = sensitiveKey(cfg, unquote(token))
-      named.set(token, secret)
-    }
-    /** @type {string | undefined} */
-    let clear
-    if (secret) {
-      at = from
-      next = valueEnd(text, from)
-      const value = text.slice(from, next)
-      if ('' !== value && 'null' !== value) {
-        const held = unquote(value)
-        clear = undefined === held ? cfg.mask : maskValue(cfg, held)
+    if (masked[reading] <= from) {
+      let secret = named.get(token)
+      if (undefined === secret) {
+        secret = sensitiveKey(cfg, unquote(token))
+        named.set(token, secret)
+      }
+      if (secret) {
+        const to = masked[reading] = valueEnd(text, from)
+        const value = text.slice(from, to)
+        if ('' !== value && 'null' !== value) {
+          const held = unquote(value)
+          spans.push({ from, to, clear: JSON.stringify(undefined === held ? cfg.mask : maskValue(cfg, held)) })
+        }
       }
     }
-    else if (true === cfg.links?.held.has(between(token))) {
-      // A link without a host is told by standing alone.
-      clear = maskValue(cfg, between(token))
+    const held = ESCAPED.test(token) ? unquoteCut(token) : undefined
+    const clear = undefined === held ? held : cleanString(cfg, held)
+    if (held !== clear) {
+      spans.push({ from: at, to: next, clear: JSON.stringify(clear) })
     }
-    else if (-1 === from) {
-      const held = ESCAPED.test(token) ? unquoteCut(token) : undefined
-      if (undefined === held) {
-        // Its last quote may be the first of the next string: a text need not
-        // begin where a string does.
-        next = Math.max(at + 1, next - 1)
-      }
-      else {
-        clear = cleanString(cfg, held)
-        if (held === clear) clear = undefined
-      }
+    const link = null == alone ? '' : between(token)
+    if (true === alone?.has(link)) {
+      spans.push({ from: at + 1, to: at + 1 + link.length, clear: maskValue(cfg, link) })
     }
-    if (undefined !== clear) {
-      out += text.slice(kept, at) + JSON.stringify(clear)
-      kept = next
-    }
+    reading = 1 - reading
   }
-  return 0 === kept ? text : out + text.slice(kept)
+  return spans
 }
 
 
@@ -476,10 +536,13 @@ function valueEnd(text, at) {
  * @returns {string | undefined}
  */
 function unquote(token) {
-  if (token.includes('\\')) {
-    try { return JSON.parse(token) } catch (_e) { return undefined }
+  if (token.length < 2 || !token.startsWith('"') || !token.endsWith('"')) {
+    return undefined
   }
-  return 1 < token.length && token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : undefined
+  if (!token.includes('\\')) {
+    return token.slice(1, -1)
+  }
+  try { return JSON.parse(token) } catch (_e) { return undefined }
 }
 
 

@@ -298,8 +298,7 @@ function pointLinks(pt) {
         .filter((link) => 'string' === typeof link?.url && '' !== link.url);
     return 0 === links.length ? undefined : links;
 }
-// Where any answer of an entity may hold a link, for what masks one: the record
-// that one operation hands out, another lists, stores or sends back.
+// Where a record of an entity may hold a link, whichever operation answers with it.
 function linkPaths(ops) {
     const paths = Object.values(ops ?? {}).flatMap((op) => op?.points ?? [])
         .flatMap((point) => point?.links ?? []).map((link) => link.url);
