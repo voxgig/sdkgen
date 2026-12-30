@@ -843,6 +843,7 @@ object SdkOriginTestMain {
     var passed = 0
     var skipped = 0
     val failures = new ArrayList[String]()
+    val config = Struct.jsonify(Config.sharedConfig())
     try {
       for ((name, body) <- cases) {
         try {
@@ -863,7 +864,7 @@ object SdkOriginTestMain {
     }
     // Every client reads one config, so a case that wrote into it changed
     // what each client after it read.
-    if (!Config.sharedConfig().equals(Config.makeConfig())) {
+    if (config != Struct.jsonify(Config.sharedConfig())) {
       failures.add("sharedConfig: a case changed the config every client shares")
     }
     println("origin: passed " + passed + " of " + cases.size + ", skipped " + skipped + ", failed " + failures.size())
