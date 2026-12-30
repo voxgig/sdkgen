@@ -194,21 +194,28 @@ function transferMoved(ctx: any):
 }
 
 
+// What a capability URL holds that is a secret: the whole of it, its query, and
+// each value there that may be one.
+function capabilityForms(ctx: any, url: URL): string[] {
+  const forms = [url.href, url.host + url.pathname + url.search]
+  if ('' !== url.search) {
+    forms.push(url.search.slice(1))
+    url.searchParams.forEach((value: string, name: string) => {
+      if (secretValue(ctx, name, value)) forms.push(value)
+    })
+  }
+  return forms
+}
+
+
 // A capability URL on another origin is a secret of this call from the moment
-// it is seen: the whole of it, its query, and each value there that may be one.
+// it is seen.
 function registerCapability(ctx: any, url: URL): void {
   const add = ctx?.utility?.cleanAddCall
   if ('function' !== typeof add) {
     return
   }
-  add(ctx, url.href)
-  add(ctx, url.host + url.pathname + url.search)
-  if ('' !== url.search) {
-    add(ctx, url.search.slice(1))
-    url.searchParams.forEach((value: string, name: string) => {
-      if (secretValue(ctx, name, value)) add(ctx, value)
-    })
-  }
+  for (const form of capabilityForms(ctx, url)) add(ctx, form)
 }
 
 
@@ -677,6 +684,7 @@ export {
   idempotent,
   isUpload,
   redirectRefused,
+  capabilityForms,
   registerCapability,
   registerLocation,
   replayed,

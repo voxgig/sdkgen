@@ -31,18 +31,18 @@ it is replaced by the mask. The SDK never has to guess what a secret looks
 like, because it is the code that received it.
 
 A signed storage link that a redirect names is a secret too, since whoever
-holds it can fetch the file. In `ts` and `js` the call that met it registers
-it for itself: the whole URL, the URL without its scheme, and its query. The
+holds it can fetch the file. In `ts` and `js` the call that met it registers it
+for itself: the whole URL, the URL without its scheme, and its query. The
 registration ends with the call, so a client that moves many files does not
 collect their links. The URL of an upload session on another origin is the
-exception: the SDK keeps it for the session, so the client keeps it masked. A
-query value is masked on its own where `clean.keys` covers its name, or where
-it is 16 characters or longer, holds no white space, and is not a media type.
-A shorter one, such as the `host` and `3600` that a link states beside its
-signature, is masked only inside the URL, since a mask for it alone would hide
-that word everywhere else in the call's record. In the other targets the
-client registers the URL and every query value, and keeps them for as long as
-it lives.
+exception: the SDK keeps it for the session, so the client keeps each of these
+masked for as long as it lives. A query value is masked on its own where
+`clean.keys` covers its name, or where it is 16 characters or longer, holds no
+white space, and is not a media type. A shorter one, such as the `host` and
+`3600` that a link states beside its signature, is masked only inside the URL,
+since a mask for it alone would hide that word everywhere else in the call's
+record. In the other targets the client registers the URL and every query
+value, and keeps them for as long as it lives.
 
 **The key-name layer.** `clean.keys` names fields whose values are masked
 wherever they occur in a structure, whether or not the value is registered.
