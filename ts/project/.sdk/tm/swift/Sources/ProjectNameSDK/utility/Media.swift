@@ -108,9 +108,9 @@ func isJsonRequest(_ point: VMap?) -> Bool {
 // Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
 // on a point that declares a JSON body.
 func requestBody(_ point: VMap?, _ body: Value) -> Value {
-  if case .native = body { return body }
+  if case .native = body, nil == numberText(body) { return body }
   if body.isNode || isJsonRequest(point) {
-    return .string(jsonify(body, indent: 0))
+    return .string(jsonText(body))
   }
   return body
 }
@@ -154,6 +154,12 @@ func maxBuffer(_ ctx: Context) -> Int64 {
   return rawMaxBuffer
 }
 
+// Whether a value can be read once, as a stream a caller holds.
+func isStream(_ value: Value) -> Bool {
+  guard let held = value.asNative else { return false }
+  return held is InputStream || held is (() throws -> Data?)
+}
+
 // A String, or Data or [UInt8] as a native value, sent as it is; a source as
 // its bytes. A caller's bare stream (a () throws -> Data? or an InputStream)
 // can be read once, so it is read here, within maxBuffer, before the first attempt, and a
@@ -179,7 +185,8 @@ func rawBodyOf(_ ctx: Context, _ sources: VMap) throws -> Value {
     }
   }
   guard let reader = next else {
-    return body
+    try refuseFormless(ctx, body)
+    return numberText(body).map { Value.string($0) } ?? body
   }
   let max = maxBuffer(ctx)
   var all = Data()

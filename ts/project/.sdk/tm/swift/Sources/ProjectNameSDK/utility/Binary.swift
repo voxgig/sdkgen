@@ -29,9 +29,78 @@ func itemText(_ value: Value) -> String {
   case .double(let d): return JSON.formatDouble(d)
   case .native(let ref):
     if let source = ref.value as? BinarySourceBase { return source.description }
-    return JSON.stringify(value, indent: 0)
-  default: return JSON.stringify(value, indent: 0)
+    return jsonText(value)
+  default: return jsonText(value)
   }
+}
+
+// The text a value goes out as in a URL, a header or a cookie: its own, or the
+// JSON text of a list or a map.
+func wireText(_ value: Value) -> String {
+  return value.isNode ? jsonText(value) : numberText(value) ?? stringify(value)
+}
+
+// JSON's text of a value, where a native number is its digits.
+func jsonText(_ value: Value) -> String {
+  var out = ""
+  putJson(value, &out)
+  return out
+}
+
+private func putJson(_ value: Value, _ out: inout String) {
+  switch value {
+  case .list(let list):
+    out += "["
+    for (i, item) in list.items.enumerated() {
+      if 0 < i { out += "," }
+      putJson(item, &out)
+    }
+    out += "]"
+  case .map(let map):
+    out += "{"
+    for (i, entry) in map.entries.enumerated() {
+      if 0 < i { out += "," }
+      out += JSON.quoted(entry.key) + ":"
+      putJson(entry.value, &out)
+    }
+    out += "}"
+  default:
+    out += numberText(value) ?? JSON.stringify(value, indent: 0)
+  }
+}
+
+// The digits of a native number, or nil for any other value. On Apple's
+// systems a Bool casts to an NSNumber.
+func numberText(_ value: Value) -> String? {
+  guard let held = value.asNative else { return nil }
+  if let whole = held as? any BinaryInteger { return whole.description }
+  if held is any BinaryFloatingPoint { return JSON.formatDouble(Double("\(held)") ?? .nan) }
+  if let decimal = held as? Decimal ?? (held as? NSDecimalNumber)?.decimalValue {
+    return decimal.isNaN ? "null" : decimal.description
+  }
+  guard type(of: held) != Bool.self, let number = held as? NSNumber else { return nil }
+  return Int64(exactly: number)?.description ?? UInt64(exactly: number)?.description
+    ?? JSON.formatDouble(number.doubleValue)
+}
+
+// A native number as one a Value has a case for, which may round it.
+func knownNumber(_ value: Value) -> Value {
+  guard let text = numberText(value) else { return value }
+  return Int64(text).map { Value.int($0) } ?? Value.double(Double(text) ?? .nan)
+}
+
+// Refuses what neither a file nor a whole body can hold, by the name of its type.
+func refuseFormless(_ ctx: Context, _ value: Value, _ name: String? = nil) throws {
+  var kind = "function"
+  if let held = value.asNative {
+    if held is BinarySourceBase || isStream(value) || nil != bytesOf(value) || nil != numberText(value) { return }
+    kind = String(describing: type(of: held))
+  } else if nil == value.asFunction {
+    return
+  }
+  let place = name.map { " of \"" + $0 + "\"" } ?? ""
+  throw ctx.makeError("request_body_encode",
+    "request body: the value" + place + " has no JSON form (" + kind + ")")
 }
 
 // The path of the first source anywhere in a value, or nil.
