@@ -313,7 +313,10 @@ class ProjectNameSDK
         out["text"] = text
         out["data"] = ProjectNameUtilities.body_text(text) if events && json_data.nil?
       end
-      out["err"] = utility.clean.call(ctx, body_err) unless body_err.nil?
+      unless body_err.nil?
+        body_err.status = status
+        out["err"] = utility.clean.call(ctx, body_err)
+      end
       return out
     end
 
@@ -352,12 +355,13 @@ class ProjectNameSDK
     errors = ProjectNameStruct.getpath(res, "data.errors")
 
     if errors.is_a?(Array) && !errors.empty?
-      first = errors[0].is_a?(Hash) ? errors[0] : {}
-      msg = first["message"]
+      msg = ProjectNameStruct.getprop(errors[0], "message")
       msg = "graphql error" if msg.nil? || msg.to_s.empty?
+      err = @_rootctx.make_error(ProjectNameUtilities::GraphqlErrorCode.call(errors[0]),
+        "ProjectNameSDK: graphql: #{msg}")
+      err.status = res["status"]
       res["ok"] = false
-      res["err"] = ProjectNameError.new(
-        "ProjectNameSDK: graphql: #{msg}", code: "graphql_error")
+      res["err"] = @_utility.clean.call(@_rootctx, err)
       res["graphql"] = errors
     end
 

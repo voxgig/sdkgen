@@ -2247,7 +2247,25 @@ public class PipelineTest {
         {401, EVENTS, "request_status"}}) {
       Map<String, Object> res = direct.apply(reply((int) c[0], (String) c[1], STREAM));
       assertEquals(false, res.get("ok"));
-      assertEquals(c[2], fhErrCode((RuntimeException) res.get("err")));
+      SdkError err = (SdkError) res.get("err");
+      assertEquals(List.of(c[2], c[0]), List.of(err.code, err.status));
+    }
+  }
+
+  @Test
+  public void graphql_aFailedRequestGivesTheCodeOfTheKindItsServerNames() {
+    Object[][] kinds = {
+        {fhMap("type", "NOT_FOUND", "message", "No such thing"), "request_notfound", true},
+        {fhMap("extensions", fhMap("code", "THROTTLED"), "message", "Too fast"), "request_ratelimit", false},
+        {fhMap("message", "No kind"), "request_graphql", false}};
+    for (Object[] c : kinds) {
+      Map<String, Object> first = (Map<String, Object>) c[0];
+      String answer = Struct.jsonify(fhMap("data", null, "errors", List.of(first)));
+      Map<String, Object> res = served(reply(200, "application/json", answer),
+          (base) -> live(fhMap("base", base)).graphql("query { a }", null, null));
+      SdkError err = (SdkError) res.get("err");
+      assertEquals(List.of(false, c[1], 200, c[2], "ProjectNameSDK: graphql: " + first.get("message")),
+          List.of(res.get("ok"), err.code, err.status, err.notFound(), err.getMessage()));
     }
   }
 

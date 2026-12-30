@@ -2597,43 +2597,34 @@ pub fn prepare_query_util(ctx: *Context) Value {
 // Content type every GraphQL-over-HTTP request uses.
 pub const GRAPHQL_CONTENT_TYPE = "application/json";
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// What a server calls an error's kind, less its separators, by the SDK's code.
+const GRAPHQL_KINDS = [_]struct { code: []const u8, words: []const []const u8 }{
+    .{ .code = "request_notfound", .words = &.{"NOTFOUND"} },
+    .{ .code = "request_auth", .words = &.{ "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES" } },
+    .{ .code = "request_ratelimit", .words = &.{ "RATELIMIT", "TOOMANY", "THROTTLED" } },
+    .{ .code = "request_invalid", .words = &.{ "BADUSERINPUT", "VALIDATION", "INVALID" } },
+};
+
+// The SDK's code for a GraphQL error. A server names its kind in
+// `extensions.code`, in `extensions.type` or beside the message in `type`;
+// the first of them that says one listed above decides.
 pub fn graphql_error_code(gqlerr: Value) []const u8 {
     const ext = h.getp(gqlerr, "extensions");
-
-    var code: []const u8 = switch (h.getp(ext, "code")) {
-        .string => |s| s,
-        else => "",
-    };
-    if (code.len == 0) {
-        code = switch (h.getp(ext, "type")) {
-            .string => |s| s,
-            else => "",
-        };
-    }
-
-    const raw: []const u8 = std.ascii.allocUpperString(h.A(), code) catch "";
-
-    if (std.mem.indexOf(u8, raw, "AUTH") != null or
-        std.mem.indexOf(u8, raw, "FORBIDDEN") != null or
-        std.mem.indexOf(u8, raw, "UNAUTHENTICATED") != null)
-    {
-        return "request_auth";
-    }
-    if (std.mem.indexOf(u8, raw, "RATELIMIT") != null or
-        std.mem.indexOf(u8, raw, "RATE_LIMIT") != null or
-        std.mem.indexOf(u8, raw, "TOO_MANY") != null)
-    {
-        return "request_ratelimit";
-    }
-    if (std.mem.indexOf(u8, raw, "BAD_USER_INPUT") != null or
-        std.mem.indexOf(u8, raw, "VALIDATION") != null or
-        std.mem.indexOf(u8, raw, "INVALID") != null)
-    {
-        return "request_invalid";
+    const kinds = [_]Value{ h.getp(ext, "code"), h.getp(ext, "type"), h.getp(gqlerr, "type") };
+    for (kinds) |kind| {
+        if (kind != .string) continue;
+        const said = h.A().alloc(u8, kind.string.len) catch continue;
+        var held: usize = 0;
+        for (kind.string) |ch| {
+            if (!std.ascii.isAlphanumeric(ch)) continue;
+            said[held] = std.ascii.toUpper(ch);
+            held += 1;
+        }
+        for (GRAPHQL_KINDS) |known| {
+            for (known.words) |word| {
+                if (null != std.mem.indexOf(u8, said[0..held], word)) return known.code;
+            }
+        }
     }
 
     return "request_graphql";

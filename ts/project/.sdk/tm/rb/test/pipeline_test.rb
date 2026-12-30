@@ -2175,7 +2175,21 @@ class ProjectNameEventStreamTest < Minitest::Test
     assert_equal({ "id" => "e1" }, direct.call(200, EVENTS, '{"id": "e1"}')["data"])
     [[200, "text/html", "response_content_type"], [401, EVENTS, "request_status"]].each do |status, ctype, code|
       res = direct.call(status, ctype, TEXT)
-      assert_equal [false, code], [res["ok"], res["err"].code]
+      assert_equal [false, code, status], [res["ok"], res["err"].code, res["err"].status]
+    end
+  end
+
+  def test_a_failed_graphql_request_gives_the_code_of_the_kind_its_server_names
+    [[{ "type" => "NOT_FOUND", "message" => "No such thing" }, "request_notfound", true],
+     [{ "extensions" => { "code" => "THROTTLED" }, "message" => "Too fast" }, "request_ratelimit", false],
+     [{ "message" => "No kind" }, "request_graphql", false]].each do |first, code, missing|
+      answer = JSON.generate({ "data" => nil, "errors" => [first] })
+      res = self.class.serving(200, "application/json", answer) do |base|
+        client({ "base" => base }).graphql("query { a }")
+      end
+      err = res["err"]
+      assert_equal [false, code, 200, missing, "ProjectNameSDK: graphql: #{first['message']}"],
+        [res["ok"], err.code, err.status, err.not_found?, err.message]
     end
   end
 end

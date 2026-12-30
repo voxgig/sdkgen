@@ -36,8 +36,9 @@ public class SdkError extends RuntimeException {
   // A failed download's resume token, where its partial file was kept.
   public Object resume;
 
+  // A GraphQL server says so in its errors, under any status.
   public boolean notFound() {
-    return 404 == this.status;
+    return 404 == this.status || "request_notfound".equals(this.code);
   }
 
   public SdkError(String code, String msg, Context ctx) {

@@ -3,7 +3,7 @@ package SCALAPACKAGE.core
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import scala.util.control.NonFatal
-import SCALAPACKAGE.utility.{Media, OptionUtility, Plain, PrepareHeaders}
+import SCALAPACKAGE.utility.{Graphql, Media, OptionUtility, Plain, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, featureOption, option}
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -269,9 +269,11 @@ abstract class SdkClient(options0: JMap[String, Object]) {
             case m: String if m.nonEmpty => m
             case _ => "graphql error"
           }
+          val failed = new SdkError(Graphql.errorCode(errors.get(0).asInstanceOf[Object]),
+            "ProjectNameSDK: graphql: " + msg, this.rootctx)
+          failed.status = res.get("status").asInstanceOf[java.lang.Integer]
           res.put("ok", java.lang.Boolean.FALSE)
-          res.put("err", new SdkError("graphql_error",
-            "ProjectNameSDK: graphql: " + msg, null))
+          res.put("err", cleanErr(this.rootctx, failed))
           res.put("graphql", errors.asInstanceOf[Object])
         case _ =>
       }
@@ -372,6 +374,10 @@ abstract class SdkClient(options0: JMap[String, Object]) {
         if (text.isInstanceOf[String] && !bytes) {
           out.put("text", text)
           if (events && jsonData == null) out.put("data", text)
+        }
+        bodyErr match {
+          case coded: SdkError => coded.status = status
+          case _ =>
         }
         if (bodyErr != null) out.put("err", cleanErr(ctx, bodyErr))
         // No reader is handed on: a body direct() did not read is let go.

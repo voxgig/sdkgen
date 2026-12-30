@@ -503,7 +503,19 @@
                   (let [res (direct (event-answer event-text :status status :media media))
                         msg (str (:msg (mget res "err")))]
                     (t/is-eq (mget res "ok") false media)
-                    (t/is-true (clojure.string/includes? msg said) msg)))))))
+                    (t/is-eq (core/err-status (mget res "err")) status media)
+                    (t/is-true (clojure.string/includes? msg said) msg))))))
+  (chk "a-failed-graphql-request-gives-the-code-of-the-kind-its-server-names"
+       (fn [] (doseq [[error code missing] [[(vs/jm "type" "NOT_FOUND" "message" "No such thing") "request_notfound" true]
+                                            [(vs/jm "extensions" (vs/jm "code" "THROTTLED") "message" "Too fast")
+                                             "request_ratelimit" false]
+                                            [(vs/jm "message" "No kind") "request_graphql" false]]]
+                (let [answer (event-answer "{}" :media "application/json" :json (vs/jm "errors" (vs/jt error)))
+                      res (client/graphql (event-client answer nil) "query { a }")
+                      err (mget res "err")]
+                  (t/is-eq (mget res "ok") false "ok")
+                  (t/is-eq [(core/err-code err) (core/err-status err) (core/not-found? err)] [code 200 missing] code)
+                  (t/is-eq (core/err-msg err) (str "ProjectNameSDK: graphql: " (mget error "message")) "message"))))))
 
 ;; ---- a transform that is one path ----
 

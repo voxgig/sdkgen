@@ -20,34 +20,26 @@ defmodule ProjectName.Graphql do
   #                    HTTP 200, so the status-driven path in result_basic
   #                    never sees them.
 
-  # Map a GraphQL error to the same error codes the HTTP path produces, so a
-  # caller handles auth or rate limiting identically on both transports.
-  # Servers put the machine-readable code in `extensions.code`; Linear-style
-  # APIs use `extensions.type`.
+  # What a server calls an error's kind, less its separators, by the SDK's code.
+  @graphql_kinds [
+    {"request_notfound", ["NOTFOUND"]},
+    {"request_auth", ["AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"]},
+    {"request_ratelimit", ["RATELIMIT", "TOOMANY", "THROTTLED"]},
+    {"request_invalid", ["BADUSERINPUT", "VALIDATION", "INVALID"]}
+  ]
+
+  # The SDK's code for a GraphQL error. A server names its kind in
+  # `extensions.code`, in `extensions.type` or beside the message in `type`;
+  # the first of them that says one listed above decides.
   @spec graphql_error_code(term()) :: binary()
   def graphql_error_code(gqlerr) do
     ext = S.getprop(gqlerr, "extensions")
+    kinds = [S.getprop(ext, "code"), S.getprop(ext, "type"), S.getprop(gqlerr, "type")]
 
-    code = H.strv(S.getprop(ext, "code"))
-    code = if code == "", do: H.strv(S.getprop(ext, "type")), else: code
-    raw = String.upcase(code)
-
-    cond do
-      String.contains?(raw, "AUTH") or String.contains?(raw, "FORBIDDEN") or
-          String.contains?(raw, "UNAUTHENTICATED") ->
-        "request_auth"
-
-      String.contains?(raw, "RATELIMIT") or String.contains?(raw, "RATE_LIMIT") or
-          String.contains?(raw, "TOO_MANY") ->
-        "request_ratelimit"
-
-      String.contains?(raw, "BAD_USER_INPUT") or String.contains?(raw, "VALIDATION") or
-          String.contains?(raw, "INVALID") ->
-        "request_invalid"
-
-      true ->
-        "request_graphql"
-    end
+    Enum.find_value(kinds, "request_graphql", fn kind ->
+      said = kind |> H.strv() |> String.upcase() |> String.replace(~r/[^A-Z0-9]/, "")
+      Enum.find_value(@graphql_kinds, fn {code, words} -> if String.contains?(said, words), do: code end)
+    end)
   end
 
   # Build the request body for a GraphQL point.

@@ -387,6 +387,10 @@ public class ProjectNameSDK
                     direct["data"] ??= text;
                 }
             }
+            if (bodyErr is ProjectNameError coded)
+            {
+                coded.Status = status;
+            }
             if (bodyErr != null)
             {
                 direct["err"] = CleanErr(ctx, bodyErr);
@@ -461,8 +465,11 @@ public class ProjectNameSDK
             {
                 msg = "graphql error";
             }
+            var failed = _rootctx.MakeError(global::ProjectNameSdk.Util.SdkUtility.GraphqlErrorCode(errors[0]),
+                "ProjectNameSDK: graphql: " + msg);
+            failed.Status = res["status"] is int status ? status : -1;
             res["ok"] = false;
-            res["err"] = new Exception("ProjectNameSDK: graphql: " + msg);
+            res["err"] = CleanErr(_rootctx, failed);
             res["graphql"] = errors;
         }
 

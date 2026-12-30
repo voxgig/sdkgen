@@ -7,6 +7,7 @@ import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.directArgs
 import KOTLINPACKAGE.utility.directCtrl
 import KOTLINPACKAGE.utility.directParams
+import KOTLINPACKAGE.utility.graphqlErrorCode
 import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -266,9 +267,10 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     if (null != errors && errors.isNotEmpty()) {
       val m = Struct.getprop(errors[0], "message") as? String
       val msg = if (m.isNullOrEmpty()) "graphql error" else m
+      val failed = SdkError(graphqlErrorCode(errors[0]), "ProjectNameSDK: graphql: " + msg, this.rootctx)
+      failed.status = res["status"] as Int
       res["ok"] = false
-      res["err"] = SdkError("graphql_error",
-        "ProjectNameSDK: graphql: " + msg, null)
+      res["err"] = this.util.clean(this.rootctx, failed)
       res["graphql"] = errors
     }
 
@@ -382,6 +384,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
         }
       }
       if (bodyErr != null) {
+        (bodyErr as? SdkError)?.status = status
         out["err"] = utility.clean(ctx, bodyErr)
       }
       // No reader is handed on: a body direct() did not read is let go.

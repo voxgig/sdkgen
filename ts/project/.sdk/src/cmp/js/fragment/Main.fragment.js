@@ -4,6 +4,7 @@ const { inspect } = require('node:util')
 const { config } = require('./Config')
 const { Utility } = require('./utility/Utility')
 const { bodyError, hasBody, noBody } = require('./utility/ResultBodyUtility')
+const { graphqlErrorCode } = require('./utility/GraphqlUtility')
 const { headerValue, isBinaryResponse, isEventStream, parseText } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { cancelBody } = require('./utility/TransferUtility')
@@ -297,6 +298,10 @@ class ProjectNameSDK {
       const verbatim = 'string' === typeof text &&
         !isBinaryResponse(undefined, headerValue(headers, 'content-type'))
 
+      if (null != err) {
+        err.status = status
+      }
+
       return {
         ok: null == err && status >= 200 && status < 300,
         status,
@@ -350,9 +355,10 @@ class ProjectNameSDK {
     const errors = null == res.data ? undefined : res.data.errors
 
     if (null != errors && Array.isArray(errors) && 0 < errors.length) {
-      const first = errors[0] || {}
-      const err = new Error('ProjectNameSDK: graphql: ' +
-        (first.message || 'graphql error'))
+      const err = this._rootctx.error(graphqlErrorCode(errors[0]),
+        'ProjectNameSDK: graphql: ' + (errors[0]?.message || 'graphql error'))
+      err.status = res.status
+      this._utility.clean(this._rootctx, err)
       err.graphql = errors
       return {
         ok: false, status: res.status, headers: res.headers, err, data: res.data,

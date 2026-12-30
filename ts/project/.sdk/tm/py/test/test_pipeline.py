@@ -2078,7 +2078,19 @@ class TestEventStream:
         for status, ctype, code in ((200, "text/html", "response_content_type"),
                                     (401, _EVENTS, "request_status")):
             res = direct(status, ctype, _TEXT)
-            assert (res["ok"], res["err"].code) == (False, code)
+            assert (res["ok"], res["err"].code, res["err"].status) == (False, code, status)
+
+    def test_a_failed_graphql_request_gives_the_code_of_the_kind_its_server_names(self, transport):
+        for first, code, missing in (
+                ({"type": "NOT_FOUND", "message": "No such thing"}, "request_notfound", True),
+                ({"extensions": {"code": "THROTTLED"}, "message": "Too fast"}, "request_ratelimit", False),
+                ({"message": "No kind"}, "request_graphql", False)):
+            answer = json.dumps({"data": None, "errors": [first]})
+            with self._Server(200, "application/json", answer) as server:
+                res = ProjectNameSDK(at_path({**transport, "base": server.base})).graphql("query { a }")
+            err = res["err"]
+            assert (res["ok"], err.code, err.status, err.not_found, str(err)) == \
+                (False, code, 200, missing, "ProjectNameSDK: graphql: " + str(first["message"]))
 
 
 # Spaced, so that no copy of the body is this text again.

@@ -288,6 +288,7 @@ public final class ProjectNameSDK {
         }
       }
       if let bodyErr = bodyErr {
+        (bodyErr as? ProjectNameError)?.status = status
         r.entries["err"] = utility.clean(ctx, .nat(bodyErr))
       }
       // No reader is handed on: a body direct() did not read is let go.
@@ -347,9 +348,10 @@ public final class ProjectNameSDK {
     var msg = gp(errors.items[0], "message").asString ?? ""
     if msg.isEmpty { msg = "graphql error" }
 
+    let failed = rootctx.makeError(graphqlErrorCode(errors.items[0]), "ProjectNameSDK: graphql: " + msg)
+    failed.status = toInt(gp(.map(res), "status"))
     res.entries["ok"] = .bool(false)
-    res.entries["err"] = .nat(ProjectNameError(
-      "graphql_error", "ProjectNameSDK: graphql: " + msg, nil))
+    res.entries["err"] = utility.clean(rootctx, .nat(failed))
     res.entries["graphql"] = .list(errors)
 
     return res

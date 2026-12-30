@@ -35,8 +35,9 @@ func NewProjectNameError(code string, msg string, ctx *Context) *ProjectNameErro
 	}
 }
 
+// A GraphQL server says so in its errors, under any status.
 func (e *ProjectNameError) NotFound() bool {
-	return 404 == e.Status
+	return 404 == e.Status || "request_notfound" == e.Code
 }
 
 func (e *ProjectNameError) Error() string {
@@ -47,8 +48,7 @@ func (e *ProjectNameError) Unwrap() error {
 	return e.Cause
 }
 
-// What makeError attached is already cleaned; the context is not part of
-// the record.
+// What makeError attached is cleaned; the context is not part of the record.
 func (e *ProjectNameError) Record() map[string]any {
 	return map[string]any{
 		"sdk":     e.Sdk,

@@ -1664,8 +1664,27 @@ describe('pipeline:event stream', () => {
       deepStrictEqual([failed, fine, data, whole], [undefined, true, text, text])
     }
     deepStrictEqual((await direct(reply('{"id": "e1"}'))).data, { id: 'e1' })
-    strictEqual((await direct(reply(TEXT, 'text/html'))).err.code, 'response_content_type')
+    const page = await direct(reply(TEXT, 'text/html'))
+    deepStrictEqual([page.err.code, page.err.status], ['response_content_type', 200])
     const refused = await direct(reply(TEXT, TYPE, 401))
-    deepStrictEqual([refused.ok, refused.err.code], [false, 'request_status'])
+    deepStrictEqual([refused.ok, refused.err.code, refused.err.status], [false, 'request_status', 401])
+  })
+
+  test('a raw GraphQL request that fails gives the code, by the kind its server names, and the status', async () => {
+    const kinds = [
+      [{ type: 'NOT_FOUND', message: 'No such thing' }, 'request_notfound', true],
+      [{ extensions: { code: 'THROTTLED' }, message: 'Too fast' }, 'request_ratelimit', false],
+      [{ message: 'No kind' }, 'request_graphql', false],
+    ]
+    for (const [first, code, missing] of kinds) {
+      const answer = JSON.stringify({ data: null, errors: [first] })
+      const client = new ProjectNameSDK(atPath({
+        base: 'http://h', auth: { active: false },
+        system: { fetch: async () => reply(answer, 'application/json') },
+      }))
+      const { ok: fine, err: failed } = await client.graphql('query { a }')
+      deepStrictEqual([fine, failed.code, failed.status, failed.notFound, failed.message],
+        [false, code, 200, missing, 'ProjectNameSDK: graphql: ' + first.message])
+    }
   })
 })

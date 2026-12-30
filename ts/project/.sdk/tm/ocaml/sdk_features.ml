@@ -3162,6 +3162,12 @@ let op_denied (client : sdk_client) (op : string) : value =
       ("err", Str ("ProjectNameSDK: " ^ op ^ ": operation not allowed by" ^
                    " SDK option " ^ Sdk_option.path "allow.op" ^ " value: \"" ^ allow ^ "\""))]
 
+(* A raw request's error as a value, with the answer's status. *)
+let raw_error (ctx : ctx) (e : sdk_error) (status : value) : value =
+  let err = err_to_value e in
+  setp err "status" status;
+  (cu ctx).u_clean ctx err
+
 (* Ungated request path shared by direct and graphql, each of which checks its
  * own allow.op token first. Separate, rather than a flag on fetchargs: a
  * caller-supplied marker would let anyone opt straight back out of the gate
@@ -3221,7 +3227,7 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            (match body_err with
             | Some e ->
               jo ([("ok", Bool false); ("status", vint_of status); ("headers", headers);
-                   ("data", json_data)] @ text @ [("err", u.u_clean ctx (err_to_value e))])
+                   ("data", json_data)] @ text @ [("err", raw_error ctx e (vint_of status))])
             | None ->
               jo ([("ok", Bool (status >= 200 && status < 300)); ("status", vint_of status);
                    ("headers", headers); ("data", data)] @ text))
@@ -3265,14 +3271,16 @@ let graphql (client : sdk_client) (query : string) (variables : value)
     let errors = match getpath_s res "data.errors" with
       | List r -> !r | _ -> [] in
 
-    (match errors with
-     | [] -> ()
-     | first :: _ ->
+    (match errors, client.cl_rootctx with
+     | first :: _, Some root ->
        let msg = get_str_d first "message" "" in
        let msg = if msg = "" then "graphql error" else msg in
+       let failed = ctx_make_error root (Sdk_graphql.graphql_error_code first)
+           ("ProjectNameSDK: graphql: " ^ msg) in
        setp res "ok" (Bool false);
-       setp res "err" (Str ("ProjectNameSDK: graphql: " ^ msg));
-       setp res "graphql" (lst errors));
+       setp res "err" (raw_error root failed (getp res "status"));
+       setp res "graphql" (lst errors)
+     | _ -> ());
 
     res
   end

@@ -24,35 +24,35 @@ local M = {}
 -- Content type every GraphQL-over-HTTP request uses.
 M.CONTENT_TYPE = "application/json"
 
--- Map a GraphQL error to the same error codes the HTTP path produces, so a
--- caller handles auth or rate limiting identically on both transports.
--- Servers put the machine-readable code in `extensions.code`; Linear-style
--- APIs use `extensions.type`.
+-- What a server calls an error's kind, less its separators, by the SDK's code.
+local KINDS = {
+  { "request_notfound", { "NOTFOUND" } },
+  { "request_auth", { "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES" } },
+  { "request_ratelimit", { "RATELIMIT", "TOOMANY", "THROTTLED" } },
+  { "request_invalid", { "BADUSERINPUT", "VALIDATION", "INVALID" } },
+}
+
+local function known_kind(kind)
+  local said = type(kind) == "string" and ascii.upper(kind):gsub("[^A-Z0-9]", "") or ""
+  for _, known in ipairs(KINDS) do
+    for _, word in ipairs(known[2]) do
+      if said:find(word, 1, true) then
+        return known[1]
+      end
+    end
+  end
+  return nil
+end
+
+-- The SDK's code for a GraphQL error. A server names its kind in
+-- `extensions.code`, in `extensions.type` or beside the message in `type`; the
+-- first of them that says one listed above decides.
 ---@param gqlerr any
 ---@return string
 function M.error_code(gqlerr)
   local ext = vs.getprop(gqlerr, "extensions")
-
-  local raw = vs.getprop(ext, "code")
-  if raw == nil or raw == "" then
-    raw = vs.getprop(ext, "type")
-  end
-  raw = type(raw) == "string" and ascii.upper(raw) or ""
-
-  if raw:find("AUTH", 1, true) or raw:find("FORBIDDEN", 1, true)
-    or raw:find("UNAUTHENTICATED", 1, true) then
-    return "request_auth"
-  end
-  if raw:find("RATELIMIT", 1, true) or raw:find("RATE_LIMIT", 1, true)
-    or raw:find("TOO_MANY", 1, true) then
-    return "request_ratelimit"
-  end
-  if raw:find("BAD_USER_INPUT", 1, true) or raw:find("VALIDATION", 1, true)
-    or raw:find("INVALID", 1, true) then
-    return "request_invalid"
-  end
-
-  return "request_graphql"
+  return known_kind(vs.getprop(ext, "code")) or known_kind(vs.getprop(ext, "type"))
+    or known_kind(vs.getprop(gqlerr, "type")) or "request_graphql"
 end
 
 -- Build the request body for a GraphQL point.

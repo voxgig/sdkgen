@@ -24,36 +24,33 @@ public static partial class SdkUtility
     // Content type every GraphQL-over-HTTP request uses.
     internal const string GraphqlContentType = "application/json";
 
-    // Map a GraphQL error to the same error codes the HTTP path produces,
-    // so a caller handles auth or rate limiting identically on both
-    // transports. Servers put the machine-readable code in
-    // `extensions.code`; Linear-style APIs use `extensions.type`.
+    // What a server calls an error's kind, less its separators, by the SDK's code.
+    private static readonly (string Code, string[] Words)[] GraphqlKinds =
+    {
+        ("request_notfound", new[] { "NOTFOUND" }),
+        ("request_auth", new[] { "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES" }),
+        ("request_ratelimit", new[] { "RATELIMIT", "TOOMANY", "THROTTLED" }),
+        ("request_invalid", new[] { "BADUSERINPUT", "VALIDATION", "INVALID" }),
+    };
+
+    // The SDK's code for a GraphQL error. A server names its kind in
+    // `extensions.code`, in `extensions.type` or beside the message in `type`;
+    // the first of them that says one listed above decides.
     internal static string GraphqlErrorCode(object? gqlerr)
     {
         var ext = StructUtils.GetProp(gqlerr, "extensions");
-
-        var code = StructUtils.GetProp(ext, "code") as string;
-        if (string.IsNullOrEmpty(code))
+        foreach (var kind in new[] { StructUtils.GetProp(ext, "code"), StructUtils.GetProp(ext, "type"),
+            StructUtils.GetProp(gqlerr, "type") })
         {
-            code = StructUtils.GetProp(ext, "type") as string;
-        }
-
-        var raw = (code ?? "").ToUpperInvariant();
-
-        if (raw.Contains("AUTH") || raw.Contains("FORBIDDEN")
-            || raw.Contains("UNAUTHENTICATED"))
-        {
-            return "request_auth";
-        }
-        if (raw.Contains("RATELIMIT") || raw.Contains("RATE_LIMIT")
-            || raw.Contains("TOO_MANY"))
-        {
-            return "request_ratelimit";
-        }
-        if (raw.Contains("BAD_USER_INPUT") || raw.Contains("VALIDATION")
-            || raw.Contains("INVALID"))
-        {
-            return "request_invalid";
+            var said = string.Concat((kind as string ?? "").ToUpperInvariant()
+                .Where(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9'));
+            foreach (var (code, words) in GraphqlKinds)
+            {
+                if (words.Any(word => said.Contains(word, StringComparison.Ordinal)))
+                {
+                    return code;
+                }
+            }
         }
 
         return "request_graphql";

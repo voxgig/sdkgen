@@ -1538,8 +1538,24 @@ class PipelineTest {
     for ((status, type, code) in listOf(Triple(200, "text/html", "response_content_type"),
       Triple(401, events, "request_status"))) {
       val res = direct(reply(status, type, stream))
-      assertEquals(false, res["ok"])
-      assertEquals(code, fhErrCode(res["err"] as RuntimeException))
+      val err = res["err"] as SdkError
+      assertEquals(listOf(false, code, status), listOf(res["ok"], err.code, err.status))
+    }
+  }
+
+  @Test
+  fun graphql_aFailedRequestGivesTheCodeOfTheKindItsServerNames() {
+    for ((first, code, missing) in listOf(
+      Triple(fhMap("type", "NOT_FOUND", "message", "No such thing"), "request_notfound", true),
+      Triple(fhMap("extensions", fhMap("code", "THROTTLED"), "message", "Too fast"), "request_ratelimit", false),
+      Triple(fhMap("message", "No kind"), "request_graphql", false))) {
+      val answer = Struct.jsonify(fhMap("data", null, "errors", listOf(first)))
+      val res = served(reply(200, "application/json", answer)) { base ->
+        live(fhMap("base", base)).graphql("query { a }", null, null)
+      }
+      val err = res["err"] as SdkError
+      assertEquals(listOf(false, code, 200, missing, "ProjectNameSDK: graphql: " + first["message"]),
+        listOf(res["ok"], err.code, err.status, err.notFound, err.message))
     }
   }
 

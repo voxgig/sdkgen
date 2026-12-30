@@ -7,6 +7,7 @@ import { config } from './Config'
 import { ProjectNameEntityBase } from './ProjectNameEntityBase'
 import { Utility } from './utility/Utility'
 import { bodyError, hasBody, noBody } from './utility/ResultBodyUtility'
+import { graphqlErrorCode } from './utility/GraphqlUtility'
 import { headerValue, isBinaryResponse, isEventStream, parseText } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { cancelBody } from './utility/TransferUtility'
@@ -302,6 +303,10 @@ class ProjectNameSDK {
       const verbatim = 'string' === typeof text &&
         !isBinaryResponse(undefined, headerValue(headers, 'content-type'))
 
+      if (null != err) {
+        err.status = status
+      }
+
       return {
         ok: null == err && status >= 200 && status < 300,
         status,
@@ -343,9 +348,10 @@ class ProjectNameSDK {
     const errors = null == res.data ? undefined : res.data.errors
 
     if (null != errors && Array.isArray(errors) && 0 < errors.length) {
-      const first = errors[0] || {}
-      const err: any = new Error('ProjectNameSDK: graphql: ' +
-        (first.message || 'graphql error'))
+      const err: any = this._rootctx.error(graphqlErrorCode(errors[0]),
+        'ProjectNameSDK: graphql: ' + (errors[0]?.message || 'graphql error'))
+      err.status = res.status
+      this._utility.clean(this._rootctx, err)
       err.graphql = errors
       return {
         ok: false, status: res.status, headers: res.headers, err, data: res.data,

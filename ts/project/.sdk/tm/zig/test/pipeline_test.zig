@@ -3294,6 +3294,25 @@ test "pipeline raw request: takes a query as text, and refuses an argument witho
     try testing.expect(null != std.mem.indexOf(u8, told, "takes names with their values, got string"));
 }
 
+test "pipeline: a failed GraphQL request gives the code of the kind its server names" {
+    const cases = [_]struct { first: Value, code: []const u8, missing: bool }{
+        .{ .first = h.jo(&.{.{ "type", h.vstr("NOT_FOUND") }}), .code = "request_notfound", .missing = true },
+        .{ .first = h.jo(&.{.{ "extensions", h.jo(&.{.{ "code", h.vstr("THROTTLED") }}) }}), .code = "request_ratelimit", .missing = false },
+        .{ .first = h.jo(&.{.{ "message", h.vstr("No kind") }}), .code = "request_graphql", .missing = false },
+    };
+    for (cases) |case| {
+        const code = sdk.utilmod.graphql_error_code(case.first);
+        try testing.expectEqualStrings(case.code, code);
+        try testing.expectEqual(case.missing, sdk.ProjectNameError.make(code, "x").not_found());
+    }
+
+    const answer = h.jo(&.{.{ "errors", h.ja(&.{h.jo(&.{.{ "message", h.vstr("No such thing") }})}) }});
+    const client = try eventClient(eventAnswer(200, "application/json", "{}", answer), vnull());
+    const res = client.graphql("query { a }", vnull(), vnull());
+    try expectValue(h.vbool(false), h.getp(res, "ok"));
+    try expectValue(h.vstr("ProjectNameSDK: graphql: No such thing"), h.getp(res, "err"));
+}
+
 test "pipeline event stream: direct answers its text as the data" {
     const args = h.jo(&.{
         .{ "method", h.vstr("POST") },

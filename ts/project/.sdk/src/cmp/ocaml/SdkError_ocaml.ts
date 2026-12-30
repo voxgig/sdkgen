@@ -35,7 +35,8 @@ let status (e : t) : int =
   | Voxgig_struct.Num n -> int_of_float n
   | _ -> -1
 
-let not_found (e : t) : bool = 404 = status e
+(* A GraphQL server says so in its errors, under any status. *)
+let not_found (e : t) : bool = 404 = status e || "request_notfound" = e.err_code
 `)
   })
 })

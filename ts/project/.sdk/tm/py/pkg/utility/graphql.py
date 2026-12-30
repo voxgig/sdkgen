@@ -16,6 +16,7 @@
 #                    never sees them.
 
 from __future__ import annotations
+import re
 from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.param import declared_args
@@ -29,23 +30,25 @@ if TYPE_CHECKING:
 GRAPHQL_CONTENT_TYPE = "application/json"
 
 
+# What a server calls an error's kind, less its separators, by the SDK's code.
+GRAPHQL_KINDS = (
+    ("request_notfound", ("NOTFOUND",)),
+    ("request_auth", ("AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES")),
+    ("request_ratelimit", ("RATELIMIT", "TOOMANY", "THROTTLED")),
+    ("request_invalid", ("BADUSERINPUT", "VALIDATION", "INVALID")),
+)
+
+
 def graphql_error_code(gqlerr: Any) -> str:
-    """Map a GraphQL error to the same error codes the HTTP path produces,
-    so a caller handles auth or rate limiting identically on both
-    transports. Servers put the machine-readable code in
-    `extensions.code`; Linear-style APIs use `extensions.type`."""
-    ext = vs.getprop(gqlerr, "extensions") or {}
-
-    raw = vs.getprop(ext, "code") or vs.getprop(ext, "type") or ""
-    raw = str(raw).upper()
-
-    if "AUTH" in raw or "FORBIDDEN" in raw or "UNAUTHENTICATED" in raw:
-        return "request_auth"
-    if "RATELIMIT" in raw or "RATE_LIMIT" in raw or "TOO_MANY" in raw:
-        return "request_ratelimit"
-    if "BAD_USER_INPUT" in raw or "VALIDATION" in raw or "INVALID" in raw:
-        return "request_invalid"
-
+    """The SDK's code for a GraphQL error. A server names its kind in
+    `extensions.code`, in `extensions.type` or beside the message in `type`;
+    the first of them that says one listed above decides."""
+    ext = vs.getprop(gqlerr, "extensions")
+    for kind in (vs.getprop(ext, "code"), vs.getprop(ext, "type"), vs.getprop(gqlerr, "type")):
+        said = re.sub("[^A-Z0-9]", "", kind.upper()) if isinstance(kind, str) else ""
+        for code, words in GRAPHQL_KINDS:
+            if any(word in said for word in words):
+                return code
     return "request_graphql"
 
 

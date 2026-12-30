@@ -58,8 +58,9 @@ PNError* unsupported_op(const char* opname, const char* entityname) {
   return pn_error_new("unsupported_op", buf);
 }
 
+// A GraphQL server says so in its errors, under any status.
 bool pn_error_not_found(const PNError* e) {
-  return e && 404 == e->status;
+  return e && (404 == e->status || (e->code && 0 == strcmp("request_notfound", e->code)));
 }
 
 // What make_error attached is already cleaned; the error carries no

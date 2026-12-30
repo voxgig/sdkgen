@@ -38,7 +38,8 @@ public final class ProjectNameError: Error {
     self.ctx = ctx
   }
 
-  public var notFound: Bool { 404 == status }
+  // A GraphQL server says so in its errors, under any status.
+  public var notFound: Bool { 404 == status || "request_notfound" == code }
 
   // What makeError attached is already cleaned; the context is not part of
   // the record.

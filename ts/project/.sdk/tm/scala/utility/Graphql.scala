@@ -23,33 +23,24 @@ object Graphql {
   // Content type every GraphQL-over-HTTP request uses.
   val ContentType: String = "application/json"
 
-  // Map a GraphQL error to the same error codes the HTTP path produces, so
-  // a caller handles auth or rate limiting identically on both transports.
-  // Servers put the machine-readable code in `extensions.code`;
-  // Linear-style APIs use `extensions.type`.
+  // What a server calls an error's kind, less its separators, by the SDK's code.
+  private val Kinds = Seq(
+    "request_notfound" -> Seq("NOTFOUND"),
+    "request_auth" -> Seq("AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"),
+    "request_ratelimit" -> Seq("RATELIMIT", "TOOMANY", "THROTTLED"),
+    "request_invalid" -> Seq("BADUSERINPUT", "VALIDATION", "INVALID"))
+
+  // The SDK's code for a GraphQL error. A server names its kind in
+  // `extensions.code`, in `extensions.type` or beside the message in `type`;
+  // the first of them that says one listed above decides.
   def errorCode(gqlerr: Object): String = {
-    val ext = Struct.getprop(gqlerr, "extensions")
-
-    var code = Struct.getprop(ext, "code") match {
-      case s: String => s
-      case _ => ""
+    val ext = Struct.getprop(gqlerr, "extensions", null)
+    val said = Seq(Struct.getprop(ext, "code", null), Struct.getprop(ext, "type", null),
+      Struct.getprop(gqlerr, "type", null)).collect {
+      case kind: String => kind.toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9]", "")
     }
-    if (code == null || code.isEmpty) {
-      code = Struct.getprop(ext, "type") match {
-        case s: String => s
-        case _ => ""
-      }
-    }
-    val raw = code.toUpperCase(java.util.Locale.ROOT)
-
-    if (raw.contains("AUTH") || raw.contains("FORBIDDEN") ||
-        raw.contains("UNAUTHENTICATED")) return "request_auth"
-    if (raw.contains("RATELIMIT") || raw.contains("RATE_LIMIT") ||
-        raw.contains("TOO_MANY")) return "request_ratelimit"
-    if (raw.contains("BAD_USER_INPUT") || raw.contains("VALIDATION") ||
-        raw.contains("INVALID")) return "request_invalid"
-
-    "request_graphql"
+    said.flatMap(kind => Kinds.collectFirst { case (code, words) if words.exists(word => kind.contains(word)) => code })
+      .headOption.getOrElse("request_graphql")
   }
 
   // Build the request body for a GraphQL point.

@@ -25,22 +25,27 @@ open Sdk_helpers
 (* Content type every GraphQL-over-HTTP request uses. *)
 let graphql_content_type = "application/json"
 
-(* Map a GraphQL error to the same error codes the HTTP path produces, so a
- * caller handles auth or rate limiting identically on both transports.
- * Servers put the machine-readable code in `extensions.code`; Linear-style
- * APIs use `extensions.type`. *)
+(* What a server calls an error's kind, less its separators, by the SDK's code. *)
+let graphql_kinds = [
+  ("request_notfound", ["NOTFOUND"]);
+  ("request_auth", ["AUTH"; "FORBIDDEN"; "ACCESSDENIED"; "INSUFFICIENTSCOPES"]);
+  ("request_ratelimit", ["RATELIMIT"; "TOOMANY"; "THROTTLED"]);
+  ("request_invalid", ["BADUSERINPUT"; "VALIDATION"; "INVALID"]);
+]
+
+(* The SDK's code for a GraphQL error. A server names its kind in
+ * `extensions.code`, in `extensions.type` or beside the message in `type`;
+ * the first of them that says one listed above decides. *)
 let graphql_error_code (gqlerr : value) : string =
   let ext = getp gqlerr "extensions" in
-  let code = get_str_d ext "code" "" in
-  let code = if code = "" then get_str_d ext "type" "" else code in
-  let raw = String.uppercase_ascii code in
-  if substr_contains raw "AUTH" || substr_contains raw "FORBIDDEN"
-     || substr_contains raw "UNAUTHENTICATED" then "request_auth"
-  else if substr_contains raw "RATELIMIT" || substr_contains raw "RATE_LIMIT"
-          || substr_contains raw "TOO_MANY" then "request_ratelimit"
-  else if substr_contains raw "BAD_USER_INPUT" || substr_contains raw "VALIDATION"
-          || substr_contains raw "INVALID" then "request_invalid"
-  else "request_graphql"
+  let known kind =
+    let said = String.uppercase_ascii kind |> String.to_seq
+      |> Seq.filter (function 'A' .. 'Z' | '0' .. '9' -> true | _ -> false) |> String.of_seq in
+    List.find_opt (fun (_, words) -> List.exists (substr_contains said) words) graphql_kinds in
+  match List.find_map known
+          [get_str_d ext "code" ""; get_str_d ext "type" ""; get_str_d gqlerr "type" ""] with
+  | Some (code, _) -> code
+  | None -> "request_graphql"
 
 (* Build the request body for a GraphQL point.
  *

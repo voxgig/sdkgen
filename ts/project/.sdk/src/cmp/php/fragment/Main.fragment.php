@@ -384,6 +384,7 @@ class ProjectNameSDK implements \JsonSerializable
                 }
             }
             if (null !== $body_err) {
+                $body_err->status = $status;
                 $out["err"] = ($utility->clean)($ctx, $body_err);
             }
             return $out;
@@ -433,14 +434,16 @@ class ProjectNameSDK implements \JsonSerializable
         $errors = Struct::getpath($res, "data.errors");
 
         if (is_array($errors) && 0 < count($errors)) {
-            $first = is_array($errors[0]) ? $errors[0] : [];
-            $msg = $first["message"] ?? "";
+            $first = Struct::getprop($errors, 0);
+            $msg = Struct::getprop($first, "message");
             if (!is_string($msg) || "" === $msg) {
                 $msg = "graphql error";
             }
-            $res["ok"] = false;
-            $res["err"] = new ProjectNameError("graphql_error",
+            $err = $this->_rootctx->make_error(ProjectNameGraphql::errorCode($first),
                 "ProjectNameSDK: graphql: " . $msg);
+            $err->status = $res["status"];
+            $res["ok"] = false;
+            $res["err"] = ($this->_utility->clean)($this->_rootctx, $err);
             $res["graphql"] = $errors;
         }
 

@@ -6,6 +6,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
 from projectname_sdk.utility.option import (
     DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
+from projectname_sdk.utility.graphql import graphql_error_code
 from projectname_sdk.utility.make_options import named_options
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.plain import direct_args, json_number, plain
@@ -320,6 +321,7 @@ class ProjectNameSDK:
                 if events and json_data is None:
                     out["data"] = text
             if body_err is not None:
+                body_err.status = status
                 out["err"] = utility.clean(ctx, body_err)
             return out
 
@@ -360,10 +362,12 @@ class ProjectNameSDK:
         errors = vs.getpath(res, "data.errors")
 
         if isinstance(errors, list) and 0 < len(errors):
-            first = errors[0] if isinstance(errors[0], dict) else {}
-            msg = first.get("message") or "graphql error"
+            msg = vs.getprop(errors[0], "message") or "graphql error"
+            err = self._rootctx.make_error(graphql_error_code(errors[0]),
+                                           "ProjectNameSDK: graphql: " + str(msg))
+            err.status = res["status"]
             res["ok"] = False
-            res["err"] = Exception("ProjectNameSDK: graphql: " + str(msg))
+            res["err"] = self._utility.clean(self._rootctx, err)
             res["graphql"] = errors
 
         return res

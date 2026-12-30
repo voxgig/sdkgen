@@ -242,7 +242,7 @@
                            "status" status "headers" headers
                            "data" (if (and events (nil? json-data)) text json-data))]
             (when text (vs/setprop out "text" text))
-            (when body-err (vs/setprop out "err" (core/ucall ctx :clean body-err)))
+            (when body-err (vs/setprop out "err" (core/ucall ctx :clean (assoc body-err :status status))))
             ;; No reader is handed on: a body direct did not read is let go.
             (core/cancel-body fetched)
             out)
@@ -289,10 +289,14 @@
            n (if (vs/islist errors) (vs/size errors) 0)]
        (if (zero? n)
          res
-         (let [m (vs/getprop (vs/getprop errors 0) "message")
-               m (if (and (string? m) (seq m)) m "graphql error")]
+         (let [error (vs/getprop errors 0)
+               m (vs/getprop error "message")
+               m (if (and (string? m) (seq m)) m "graphql error")
+               root (core/client-root-ctx client)
+               failed (assoc (core/ctx-error root (core/graphql-error-code error) (str "ProjectNameSDK: graphql: " m))
+                             :status (vs/getprop res "status"))]
            (.put ^java.util.Map res "ok" false)
-           (.put ^java.util.Map res "err" (str "ProjectNameSDK: graphql: " m))
+           (.put ^java.util.Map res "err" (core/ucall root :clean failed))
            (.put ^java.util.Map res "graphql" errors)
            res))))))
 

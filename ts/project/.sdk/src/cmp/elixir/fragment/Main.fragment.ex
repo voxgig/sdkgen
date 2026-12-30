@@ -336,7 +336,7 @@ defmodule ProjectName do
 
             if text != nil, do: S.setprop(out, "text", text)
 
-            if body_err != nil, do: S.setprop(out, "err", Utility.clean(ctx, body_err))
+            if body_err != nil, do: S.setprop(out, "err", raw_error(ctx, body_err, status))
             out
 
           true ->
@@ -387,8 +387,10 @@ defmodule ProjectName do
         msg = strp(S.getprop(first, "message"))
         msg = if msg == "", do: "graphql error", else: msg
 
+        root = S.getprop(client, "_rootctx")
+        failed = Context.make_error(root, Utility.graphql_error_code(first), "ProjectNameSDK: graphql: " <> msg)
         S.setprop(res, "ok", false)
-        S.setprop(res, "err", "ProjectNameSDK: graphql: " <> msg)
+        S.setprop(res, "err", raw_error(root, failed, S.getprop(res, "status")))
         S.setprop(res, "graphql", errors)
         res
       end
@@ -396,6 +398,10 @@ defmodule ProjectName do
   end
 
   defp strp(v), do: if(is_binary(v), do: v, else: "")
+
+  # A raw request's error, whose status is the answer's.
+  defp raw_error(ctx, err, status),
+    do: ProjectName.Pipeline.scoped(fn -> Utility.clean(ctx, %{err | result: S.jm(["status", status])}) end)
 
   # <[SLOT]>
 end

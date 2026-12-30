@@ -1288,5 +1288,19 @@ let () =
       List.iter (fun (status, media, said) ->
           let res = answered (event_answer ~status ~media event_text) in
           check_event media (getp res "ok") (Bool false);
+          check_event media (getp (getp res "err") "status") (vint_of status);
           check said (substr_contains (stringify (getp res "err")) said))
-        [(200, "text/html", "expected JSON, got text/html"); (401, event_type, "request: 401: ERR")])
+        [(200, "text/html", "expected JSON, got text/html"); (401, event_type, "request: 401: ERR")]);
+
+  test "graphql.a_failed_request_gives_the_code_of_the_kind_its_server_names" (fun () ->
+      List.iter (fun (first, code, said) ->
+          let json = jo [("errors", lst [first])] in
+          let client = event_client Noval (event_answer ~media:"application/json" ~json "{}") in
+          let res = Sdk_client.graphql client "query { a }" Noval Noval in
+          check_event code (getp res "ok") (Bool false);
+          check_event code (getp res "err")
+            (jo [("code", Str code); ("message", Str ("ProjectNameSDK: graphql: " ^ said)); ("status", vint_of 200)]))
+        [(jo [("type", Str "NOT_FOUND"); ("message", Str "No such thing")], "request_notfound", "No such thing");
+         (jo [("extensions", jo [("code", Str "THROTTLED")]); ("message", Str "Too fast")],
+          "request_ratelimit", "Too fast");
+         (jo [("message", Str "No kind")], "request_graphql", "No kind")])

@@ -14,12 +14,13 @@ use common::*;
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp, vfn};
 use RUSTCRATE::utility::binary::{item_text, BodyPlan, PlanPart};
 use RUSTCRATE::utility::clean::{clean_add_sensitive, clean_util};
+use RUSTCRATE::utility::graphql::graphql_error_code;
 use RUSTCRATE::utility::media::is_unread_text;
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
     test_sdk, BaseFeature, Context, CtxSpec, Entity, FeatureRef, FetcherFn, Operation,
-    ProjectNameSDK, Response, SdkResult, Spec, Utility, Value,
+    ProjectNameError, ProjectNameSDK, Response, SdkResult, Spec, Utility, Value,
 };
 
 // plClient builds a client + isolated utility for pipeline utility tests.
@@ -1762,6 +1763,23 @@ fn pipeline_event_stream_direct_answers_its_text_as_the_data() {
         assert_eq!(getp(&res, "ok"), Value::Bool(false));
         assert!(vs::stringify(&getp(&res, "err"), None, false).contains(said), "{:?}", getp(&res, "err"));
     }
+}
+
+#[test]
+fn pipeline_a_failed_graphql_request_gives_the_code_of_the_kind_its_server_names() {
+    for (first, code, missing) in [
+        (jo(vec![("type", Value::str("NOT_FOUND"))]), "request_notfound", true),
+        (jo(vec![("extensions", jo(vec![("code", Value::str("THROTTLED"))]))]), "request_ratelimit", false),
+        (jo(vec![("message", Value::str("No kind"))]), "request_graphql", false),
+    ] {
+        assert_eq!(graphql_error_code(&first), code);
+        assert_eq!(ProjectNameError::new(code, "x").not_found(), missing, "{}", code);
+    }
+    let base = reply(200, "application/json", "{\"errors\": [{\"message\": \"No such thing\"}]}");
+    let res = live(vec![("base", Value::str(base))]).graphql("query { a }", Value::Noval, Value::Noval)
+        .expect("an envelope");
+    assert_eq!((getp(&res, "ok"), getp(&res, "err")),
+        (Value::Bool(false), Value::str("ProjectNameSDK: graphql: No such thing")));
 }
 
 // --- an answer that breaks off ---
