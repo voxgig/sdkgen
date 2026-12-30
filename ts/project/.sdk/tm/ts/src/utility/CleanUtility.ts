@@ -78,6 +78,14 @@ function cleanConfig(ctx?: Partial<Context>): CleanConfig {
 }
 
 
+// The client's registry, and what this call alone masks beside it.
+function callConfig(ctx?: Partial<Context>): CleanConfig {
+  const cfg = cleanConfig(ctx)
+  const own = ctx?.out?.clean
+  return null == own ? cfg : { ...cfg, values: longestFirst([...cfg.values, ...own]) }
+}
+
+
 function makeCleanConfig(cleanopts: any): CleanConfig {
   const opts = cleanopts || {}
   return {
@@ -102,21 +110,39 @@ function forms(value: string): string[] {
 }
 
 
-function cleanAdd(ctx: Partial<Context>, value: any): void {
-  const cfg = cleanConfig(ctx)
-  if ('string' !== typeof value || value.length < cfg.min) {
+// Longest first, so a prefix of one value cannot break another.
+function longestFirst(values: string[]): string[] {
+  return values.sort((a, b) => b.length - a.length)
+}
+
+
+function register(values: string[], min: number, value: any): void {
+  if ('string' !== typeof value || value.length < min) {
     return
   }
-  let changed = false
+  const held = values.length
   for (const form of forms(value)) {
-    if (form.length >= cfg.min && !cfg.values.includes(form)) {
-      cfg.values.push(form)
-      changed = true
+    if (form.length >= min && !values.includes(form)) {
+      values.push(form)
     }
   }
-  if (changed) {
-    cfg.values.sort((a, b) => b.length - a.length)
+  if (held < values.length) {
+    longestFirst(values)
   }
+}
+
+
+function cleanAdd(ctx: Partial<Context>, value: any): void {
+  const cfg = cleanConfig(ctx)
+  register(cfg.values, cfg.min, value)
+}
+
+
+// For a value that is a secret of this call alone, which ends with it: a
+// client that kept each would hold and search more with every download.
+function cleanAddCall(ctx: Partial<Context>, value: any): void {
+  const cfg = cleanConfig(ctx)
+  register(null == ctx.out ? cfg.values : ctx.out.clean ??= [], cfg.min, value)
 }
 
 
@@ -332,7 +358,7 @@ function cleanName(cfg: CleanConfig, out: any, key: string): string {
 
 // An Error is cleaned in place, since it is about to be thrown.
 function clean(ctx: Partial<Context>, val: any): any {
-  const cfg = cleanConfig(ctx)
+  const cfg = callConfig(ctx)
 
   if (false === cfg.active) {
     return val
@@ -401,7 +427,7 @@ function cleanKey(ctx: Partial<Context>, key: any): boolean {
 // Whether a named value is a secret: by its name, or by a registered value
 // it holds. Answered with clean off too: a redirect asks, not a diagnostic.
 function cleanSecret(ctx: Partial<Context>, key: any, value: any): boolean {
-  const cfg = cleanConfig(ctx)
+  const cfg = callConfig(ctx)
   return sensitiveKey(cfg, key) ||
     ('string' === typeof value && cfg.values.some((v: string) => value.includes(v)))
 }
@@ -436,6 +462,7 @@ function cleanAddSensitive(
 export {
   clean,
   cleanAdd,
+  cleanAddCall,
   cleanAddSensitive,
   cleanDefaults,
   cleanKey,

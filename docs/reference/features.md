@@ -426,10 +426,11 @@ only on those hosts, and an upload may follow one to them. A host is matched
 by its name, or by its name and port.
 
 A `Location` on another origin, such as a signed storage link, is a secret
-from the moment the SDK reads it: the whole URL and each value its query
-carries are masked in every error, explain record and log, as any
-credential is. A request that is not a file transfer keeps the earlier
-rule unchanged.
+from the moment the SDK reads it: the URL, its query, and each secret value
+in that query are masked in every error, explain record, and log of the call.
+[Secret redaction](../explanation/secret-redaction.md) says which values
+those are, and how long a client keeps them. A request that is not a file
+transfer keeps the earlier rule unchanged.
 
 The rule holds whatever fetch sends the transfer. With a supplied
 `system.fetch` the SDK asks it not to follow redirects, `redirect:

@@ -287,6 +287,7 @@ function makeClient(spec: {
     fetcher: server,
     clean: cleanmod.clean,
     cleanAdd: cleanmod.cleanAdd,
+    cleanAddCall: cleanmod.cleanAddCall,
     cleanSecret: cleanmod.cleanSecret,
   }
 

@@ -342,6 +342,49 @@ describe('clean: the shipped ts utility', () => {
 })
 
 
+// What an answer names for one call, such as a signed URL, ends with it: the
+// client's registry is searched by every later call.
+describe('clean: what one call masks beside the client', () => {
+
+  for (const [lang, load] of Object.entries({ ts: loadClean, js: loadCleanJs })) {
+    test(lang + ': a value of a call is masked for it alone, and the client keeps none', () => {
+      const mod = load()
+      const client = ctxWith(mod, {}, ['CLIENT-abc123'])
+      const kept = [...client.cleancfg.values]
+      const call = { ...client, out: {} as any }
+      const other = { ...client, out: {} as any }
+      mod.cleanAddCall(call, 'CALL-s3cr/t+xyz')
+
+      const text = 'raw CALL-s3cr/t+xyz, encoded ' + encodeURIComponent('CALL-s3cr/t+xyz') + ', CLIENT-abc123'
+      strictEqual(mod.clean(call, text), 'raw ' + MASK + ', encoded ' + MASK + ', ' + MASK)
+      strictEqual(mod.clean(other, text), text.replace('CLIENT-abc123', MASK))
+      strictEqual(mod.cleanSecret(call, 'x-note', 'v1 CALL-s3cr/t+xyz'), true)
+      strictEqual(mod.cleanSecret(other, 'x-note', 'v1 CALL-s3cr/t+xyz'), false)
+      deepStrictEqual(client.cleancfg.values, kept)
+    })
+
+    test(lang + ': the longest value wins, whichever of the two holds it', () => {
+      const mod = load()
+      for (const [client, call] of [['SECRET-abc', 'SECRET-abc123'], ['SECRET-abc123', 'SECRET-abc']]) {
+        const ctx = { ...ctxWith(mod, {}, [client]), out: {} }
+        mod.cleanAddCall(ctx, call)
+        strictEqual(mod.clean(ctx, 'x SECRET-abc123 y'), 'x ' + MASK + ' y')
+      }
+    })
+
+    test(lang + ': a value shorter than min is not registered; with no call to hold it, the client does', () => {
+      const mod = load()
+      const ctx = { ...ctxWith(mod, { min: 6 }), out: {} }
+      mod.cleanAddCall(ctx, 'short')
+      strictEqual(mod.clean(ctx, 'a short word'), 'a short word')
+      const none = ctxWith(mod)
+      mod.cleanAddCall(none, 'SECRET-abc123')
+      strictEqual(mod.clean(none, 'x SECRET-abc123'), 'x ' + MASK)
+    })
+  }
+})
+
+
 describe('clean: the error makeError throws', () => {
 
   for (const lang of ['ts', 'js']) {
