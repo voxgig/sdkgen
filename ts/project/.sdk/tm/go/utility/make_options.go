@@ -78,7 +78,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	opts := vs.Clone(options).(map[string]any)
 	for _, id := range namedOptions {
 		if names := core.NameMap(readOption(opts, id)); nil != names {
-			placeOption(opts, core.OptionPath(id), names)
+			placeOption(opts, core.OptionPath(id), core.SentForm(names))
 		}
 	}
 
@@ -300,7 +300,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 		variables = own
 		if gvars, set := core.OptionLookup(given, core.OptionPath("server.variable")); set {
-			variables = overlay(own, vs.Clone(core.NameMap(gvars)))
+			variables = overlay(own, vs.Clone(core.SentForm(core.NameMap(gvars))))
 		}
 		placeOption(opts, core.OptionPath("server.variable"), variables)
 	}

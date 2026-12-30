@@ -72,7 +72,7 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 			}
 			url = strings.ReplaceAll(url, "{"+key+"}", text)
 			tail = strings.ReplaceAll(tail, "{"+key+"}", text)
-			resmatch[key] = val
+			resmatch[key] = core.SentForm(val)
 		}
 	}
 

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	vs "github.com/voxgig/struct"
+
 	"GOMODULE/core"
 )
 
@@ -23,7 +25,11 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 	spec.Step = "prepare"
 
 	// A hook may have set these.
-	spec.Params, spec.Query = core.NameMap(spec.Params), core.NameMap(spec.Query)
+	spec.Params, spec.Query = core.NameMap(spec.Params), core.QueryForm(spec.Query)
+
+	if err := refusedText(ctx, spec); err != nil {
+		return nil, err
+	}
 
 	url, err := ctx.Utility.MakeUrl(ctx)
 	if err != nil {
@@ -70,13 +76,64 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 		body, err := requestBody(ctx.Point, spec.Body)
 		if err != nil {
 			// The error holds a copy of the body, which one that holds itself would never end.
-			spec.Body = core.Plain(spec.Body)
+			spec.Body = core.BodyForm(spec.Body)
 			return nil, ctx.MakeError("request_body_encode", err.Error())
 		}
 		fetchdef["body"] = body
 	}
 
 	return fetchdef, nil
+}
+
+// The refusal of a value that the URL or a header has no text for, by the name
+// its call gives it. A GraphQL operation's parameters travel in its body.
+func refusedText(ctx *core.Context, spec *core.Spec) error {
+	check := func(name string, val any) error {
+		kind, at := core.Textless(val)
+		if "" == kind {
+			return nil
+		}
+		return ctx.MakeError("request_param_encode", "the value of \""+
+			strings.Join(append([]string{name}, at...), ".")+"\" has no text ("+kind+")")
+	}
+	params, headers := spec.Params, map[string]any{}
+	if "graphql" == vs.GetProp(ctx.Point, "kind") {
+		params = nil
+	}
+	if nil != ctx.Ctrl {
+		headers = core.HeaderMap(ctx.Ctrl.Headers)
+	}
+	for _, name := range vs.KeysOf(params) {
+		if err := check(givenName(ctx, name, paramAlias(ctx.Point, name)), params[name]); nil != err {
+			return err
+		}
+	}
+	for _, wire := range vs.KeysOf(spec.Query) {
+		name := wire
+		for _, arg := range DeclaredArgs(ctx.Point, "query") {
+			if orig, _ := vs.GetProp(arg, "orig").(string); wire == orig {
+				name, _ = vs.GetProp(arg, "name").(string)
+			}
+		}
+		if err := check(givenName(ctx, name, wire), spec.Query[wire]); nil != err {
+			return err
+		}
+	}
+	for _, kind := range []string{"header", "cookie"} {
+		for _, arg := range carriedArgs(ctx, kind) {
+			if err := check(arg.name, arg.val); nil != err {
+				return err
+			}
+		}
+	}
+	for _, held := range []map[string]any{headers, spec.Headers} {
+		for _, name := range vs.KeysOf(held) {
+			if err := check(name, held[name]); nil != err {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // A server may refuse a content type without a body. None does for a GET or a

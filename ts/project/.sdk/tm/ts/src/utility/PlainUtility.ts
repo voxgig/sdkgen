@@ -38,10 +38,30 @@ function plainRecord(val: any): any {
 
 // A whole query, where such an object is the names or the items it holds, else its text.
 function queryForm(val: any): any {
-  return plainIn(val, newWalk((own) => {
-    const form = bodyForm(own)
-    return isnode(form) ? form : String(own)
-  }, val))
+  const query = plainRecord(val)
+  const out: Record<string, any> = {}
+  for (const name of isnode(query) ? Object.keys(query) : []) {
+    put(out, name, queryValue(query[name]))
+  }
+  return isnode(query) ? out : query
+}
+
+
+// An item goes out by its own text. The method that gives one is no item.
+function queryValue(val: any): any {
+  const own = hasText(val)
+  const held = own ? plainRecord(val) : val
+  if (!isnode(held) || LOOP === held || isSource(held)) {
+    return own ? String(val) : held
+  }
+  const out: any = islist(held) ? [] : {}
+  for (const key of Object.keys(held)) {
+    const item = held[key]
+    if (!own || val.toString !== item) {
+      put(out, key, hasText(item) ? String(item) : bodyForm(item))
+    }
+  }
+  return out
 }
 
 

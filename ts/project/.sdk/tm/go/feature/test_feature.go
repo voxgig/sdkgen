@@ -252,14 +252,14 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			out := vs.Clone(found)
 			return respond(200, out, nil), nil
 		} else if op.Name == "update" || op.Name == "patch" {
-			found := self.matching(ctx, op, entmap, testRecord(ctx.Reqdata))
+			found := self.matching(ctx, op, entmap, testRecord(ctx))
 			ent := vs.GetElem(found, 0)
 			if ent == nil {
 				// update miss: 404, never another record
 				return respond(404, nil, map[string]any{"statusText": "Not found"}), nil
 			}
 			if _, ok := ent.(map[string]any); ok && ctx.Reqdata != nil {
-				vs.Merge([]any{ent, testRecord(ctx.Reqdata)})
+				vs.Merge([]any{ent, testRecord(ctx)})
 			}
 			vs.DelProp(ent, "$KEY")
 			out := vs.Clone(ent)
@@ -281,14 +281,14 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			return respond(200, nil, nil), nil
 		} else if op.Name == "create" {
 			_ = self.buildArgs(ctx, op, ctx.Reqdata)
-			id := utility.ParamValue(ctx, ctx.Point, "id")
+			id := core.SentForm(utility.ParamValue(ctx, ctx.Point, "id"))
 			if id == nil {
 				id = fmt.Sprintf("%04x%04x%04x%04x",
 					rand.Intn(0x10000), rand.Intn(0x10000),
 					rand.Intn(0x10000), rand.Intn(0x10000))
 			}
 
-			ent := vs.Clone(testRecord(ctx.Reqdata))
+			ent := vs.Clone(testRecord(ctx))
 			if held, ok := vs.GetProp(entmap, id).(map[string]any); ok && nil != actionOf(ctx.Point) {
 				ent = vs.Merge([]any{held, ent})
 			}
@@ -414,7 +414,7 @@ func idForms(val any) []any {
 	if 0 != vs.T_number&vs.Typify(val) {
 		return []any{val, text}
 	}
-	return []any{val}
+	return []any{core.SentForm(val)}
 }
 
 func actionOf(point any) any {
@@ -437,15 +437,20 @@ func ownPoints(points any) []any {
 }
 
 // The record the mock keeps: the request data without `$body`, which only the
-// wire carries, and `$action`.
-func testRecord(reqdata map[string]any) map[string]any {
-	if reqdata == nil {
+// wire carries, and `$action`. What the path names is the text it has there.
+func testRecord(ctx *core.Context) map[string]any {
+	if ctx.Reqdata == nil {
 		return nil
 	}
-	out := make(map[string]any, len(reqdata))
-	for k, v := range reqdata {
+	out := make(map[string]any, len(ctx.Reqdata))
+	for k, v := range ctx.Reqdata {
 		if "$body" != k && "$action" != k {
-			out[k] = v
+			out[k] = core.BodyForm(v)
+		}
+	}
+	for _, arg := range utility.DeclaredArgs(ctx.Point, "params") {
+		if name, _ := vs.GetProp(arg, "name").(string); nil != out[name] {
+			out[name] = core.SentForm(ctx.Reqdata[name])
 		}
 	}
 	return out

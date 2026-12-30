@@ -1328,9 +1328,10 @@ class TestWhatACallPasses:
 
     @pytest.mark.parametrize("op", ["load", "list", "remove"])
     def test_test_mode_refuses_it_too_and_retry_does_not_repeat_it(self, op):
-        waits = []
+        waits, known = [], shared_config()["feature"]
         client = ProjectNameSDK(at_path({"base": "http://h", "auth": {"active": False}, "feature": {
-            "test": {"active": True}, "retry": {"active": True, "sleep": waits.append}, "cache": {"active": True}}}))
+            "test": {"active": True}, "cache": {"active": "cache" in known},
+            "retry": {"active": "retry" in known, "sleep": waits.append}}}))
         ent = TestListedRecords._entity(client, op)
         with pytest.raises(ProjectNameError) as raised:
             getattr(ent, op)({"id": "i1", "q": print})
@@ -1349,6 +1350,8 @@ class TestWhatACallPasses:
             ([{"t": 'a"b, c', "n": None, "d": DAY}], ['{"t":"a\\"b, c","n":null,"d":"' + DAY_TEXT + '"}'],
              [("q", '{"t":"a\\"b, c","n":null,"d":"' + DAY_TEXT + '"}')]),
             (MappingProxyType({"a": ({"n": Decimal("2.50")},)}), ["a", '[{"n":2.5}]'], [("a", '[{"n":2.5}]')]),
+            ([_Own(), 2], ["own", "2"], [("q", "own"), ("q", "2")]),
+            ({"a": _Own()}, ["a", "own"], [("a", "own")]),
         ):
             pairs = ["=".join(quote(part, safe="") for part in pair) for pair in query]
             _, url, header = self._asked({"path": "x/{id}", "params": {"id": given}, "query": {"q": given},

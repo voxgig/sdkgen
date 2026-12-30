@@ -79,11 +79,26 @@ class ProjectNamePlain
      */
     public static function queryForm(mixed $val): mixed
     {
-        return self::plainIn($val, 0, new ProjectNameWalk(root: $val, text: static function (object $own): mixed {
-            $form = self::bodyForm($own);
-            $form = $form === $own ? (object)get_object_vars($own) : $form;
-            return \Voxgig\Struct\Struct::isnode($form) ? $form : (string)$own;
-        }));
+        $query = self::plain($val, $val);
+        if (!\Voxgig\Struct\Struct::isnode($query)) {
+            return $query;
+        }
+        return array_map([self::class, 'queryValue'], is_array($query) ? $query : get_object_vars($query));
+    }
+
+    // An item goes out by its own text.
+    private static function queryValue(mixed $val): mixed
+    {
+        $own = self::hasText($val);
+        $held = $own ? self::plain($val, $val) : $val;
+        if (is_object($held) && !self::hollow($held)) {
+            $held = get_object_vars($held);
+        }
+        if (!is_array($held)) {
+            return $own ? (string)$val : $held;
+        }
+        return array_map(static fn (mixed $item): mixed =>
+            self::hasText($item) ? (string)$item : self::bodyForm($item), $held);
     }
 
     /**

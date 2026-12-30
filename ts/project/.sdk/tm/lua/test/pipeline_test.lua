@@ -1566,8 +1566,8 @@ describe("pipeline", function()
       for _, op in ipairs({ "load", "list", "remove" }) do
         local waits = {}
         local client = sdk.new(runner.at_path({ base = "http://h", auth = { active = false }, feature = {
-          test = { active = true }, cache = { active = true },
-          retry = { active = true, sleep = function(ms) waits[#waits + 1] = ms end },
+          test = { active = true }, cache = { active = CONFIG.feature.cache ~= nil },
+          retry = { active = CONFIG.feature.retry ~= nil, sleep = function(ms) waits[#waits + 1] = ms end },
         } }))
         local ent = an_entity(client, op)
         if ent ~= nil then
@@ -2190,6 +2190,8 @@ describe("pipeline", function()
         { { { t = 'a"b, c', n = json.null, d = day() } }, { held }, { { "q", held } } },
         { home({ a = { { n = labelled("5 EUR", { of = 5 }) } } }), { "a", '[{"n":{"of":5}}]' }, { { "a", '[{"n":{"of":5}}]' } } },
         { { { a = print, b = 0 / 0 } }, { '{"b":null}' }, { { "q", '{"b":null}' } } },
+        { { labelled("5 EUR", { of = 5 }), 2 }, { "5 EUR", "2" }, { { "q", "5 EUR" }, { "q", "2" } } },
+        { { a = labelled("5 EUR", { of = 5 }) }, { "a", "5 EUR" }, { { "a", "5 EUR" } } },
       }) do
         local given, items, query = table.unpack(case)
         local path, pairs_ = {}, {}

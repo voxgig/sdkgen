@@ -1494,6 +1494,9 @@ describe('pipeline:what a call passes', () => {
       deepStrictEqual([url.slice(url.indexOf('x/')), header, cookies(given), sent({ v: given }).body],
         [`x/${encodeURIComponent(text)}?${query}`, text + ',1', 'q=' + encodeURIComponent(text), `{"v":${body}}`])
     }
+    const query = async (val) => [await asked({ path: 'x', query: { q: val } })].flat()[0]
+    strictEqual(await query({ low: 5, toString() { return 'five' } }), 'http://direct.test/x?low=5')
+    strictEqual(await query(Object.assign(new Own(5), { call: () => 1 })), 'request_param_encode')
   })
 
   test('an operation puts that text in its path, and what such an object holds in its body', async (t) => {
@@ -1634,7 +1637,8 @@ describe('pipeline:what a call passes', () => {
   test('test mode refuses it too, and retry does not repeat it', async () => {
     const waits = []
     const feature = {
-      test: { active: true }, retry: { active: true, sleep: (ms) => { waits.push(ms) } }, cache: { active: true },
+      test: { active: true }, cache: { active: hasFeature('cache') },
+      retry: { active: hasFeature('retry'), sleep: (ms) => { waits.push(ms) } },
     }
     for (const op of ['load', 'list', 'remove']) {
       const client = new ProjectNameSDK(atPath({ base: 'http://h', auth: { active: false }, feature }))
@@ -1658,6 +1662,7 @@ describe('pipeline:what a call passes', () => {
       [[{ t: 'a"b, c', n: null, d: new Date(DAY) }], [`{"t":"a\\"b, c","n":null,"d":"${DAY}"}`],
         `q={"t":"a\\"b, c","n":null,"d":"${DAY}"}`],
       [new Map([['a', new Set([own])]]), ['a', '[{"low":5}]'], 'a=[{"low":5}]'],
+      [[own, 2], ['5', '2'], 'q=5&q=2'], [{ a: new Typed(5) }, ['a', '5'], 'a=5'],
     ]
     for (const [given, items, query] of texts) {
       const [url, header] = await asked({ path: 'x/{id}', params: { id: given }, query: { q: given }, headers: { 'x-a': given } })

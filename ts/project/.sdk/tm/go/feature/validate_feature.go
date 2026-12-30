@@ -174,9 +174,20 @@ func (f *ValidateFeature) payload(ctx *core.Context, opname string, opspec any) 
 	delete(out, "$body")
 
 	if body {
-		return utility.CanonicalRequest(ctx.Point, out)
+		held, _ := core.BodyForm(out).(map[string]any)
+		return utility.CanonicalRequest(ctx.Point, held)
 	}
-	return out
+
+	// A value with a text of its own is that text, but in a query what it holds.
+	sent := core.QueryForm(out)
+	for _, kind := range []string{"params", "header", "cookie"} {
+		for _, arg := range utility.DeclaredArgs(ctx.Point, kind) {
+			if name, _ := vs.GetProp(arg, "name").(string); nil != out[name] {
+				sent[name] = core.SentForm(out[name])
+			}
+		}
+	}
+	return sent
 }
 
 // A call through a handle takes its arguments from the entity's match, which

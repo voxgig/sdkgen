@@ -1293,9 +1293,10 @@ class PipelineTest < Minitest::Test
   %w[load list remove].each do |op|
     define_method("test_passed_test_mode_refuses_it_too_and_retry_does_not_repeat_a_#{op}") do
       waits = []
+      known = ProjectNameConfig.shared_config["feature"]
       client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://h", "auth" => { "active" => false },
-        "feature" => { "test" => { "active" => true }, "cache" => { "active" => true },
-                       "retry" => { "active" => true, "sleep" => ->(ms) { waits << ms } } } }))
+        "feature" => { "test" => { "active" => true }, "cache" => { "active" => known.key?("cache") },
+                       "retry" => { "active" => known.key?("retry"), "sleep" => ->(ms) { waits << ms } } } }))
       ent = an_entity(client, op)
       err = assert_raises(ProjectNameError) { ent.public_send(op, { "id" => "i1", "q" => -> {} }) }
       assert_equal no_text("q", "Proc"), refusal(err)
@@ -1313,6 +1314,8 @@ class PipelineTest < Minitest::Test
       [[[], {}], ["[]", "{}"], [["q", "[]"], ["q", "{}"]]],
       [[{ t: 'a"b, c', n: nil, d: DAY }], [held], [["q", held]]],
       [Names.new({ a: [{ n: Money.new }] }), ["a", '[{"n":{"amount":5}}]'], [["a", '[{"n":{"amount":5}}]']]],
+      [[Money.new, 2], ["5 EUR", "2"], [["q", "5 EUR"], ["q", "2"]]],
+      [{ a: Money.new }, ["a", "5 EUR"], [["a", "5 EUR"]]],
     ].each do |given, items, query|
       esc = ->(text) { ProjectNameStruct.escurl(text) }
       pairs = query.map { |name, text| "#{name}=#{esc.(text)}" }

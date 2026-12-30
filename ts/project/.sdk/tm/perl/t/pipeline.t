@@ -775,6 +775,8 @@ for my $case (without_text()) {
     [[[], {}], ['[]', '{}'], [['q', '[]'], ['q', '{}']]],
     [[{ 't' => 'a"b, c', 'n' => undef, 'd' => day() }], [$held], [['q', $held]]],
     [PipelineHome->new('a' => [{ 'n' => label('5 EUR') }]), ['a', '[{"n":"5 EUR"}]'], [['a', '[{"n":"5 EUR"}]']]],
+    [[label('5 EUR'), 2], ['5 EUR', '2'], [['q', '5 EUR'], ['q', '2']]],
+    [{ 'a' => label('5 EUR') }, ['a', '5 EUR'], [['a', '5 EUR']]],
   ) {
     my ($given, $items, $query) = @$case;
     my $pairs = join '&', map { "$_->[0]=" . ProjectNameHelpers::escurl($_->[1]) } @$query;
@@ -2064,9 +2066,10 @@ for my $op (sort keys %SINGLE) {
 for my $op (qw(load list remove)) {
   subtest "a call passes: test mode refuses it too, and retry does not repeat a $op" => sub {
     my @waits;
+    my $has = ProjectNameConfig::shared_config()->{feature};
     my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://h', 'auth' => { 'active' => 0 },
-      'feature' => { 'test' => { 'active' => 1 }, 'cache' => { 'active' => 1 },
-        'retry' => { 'active' => 1, 'sleep' => sub { push @waits, $_[0] } } } }));
+      'feature' => { 'test' => { 'active' => 1 }, 'cache' => { 'active' => defined $has->{cache} ? 1 : 0 },
+        'retry' => { 'active' => defined $has->{retry} ? 1 : 0, 'sleep' => sub { push @waits, $_[0] } } } }));
     my $ent = an_entity($sdk, $op);
     plan skip_all => "this SDK has no entity with a $op" unless defined $ent;
     my $said = eval { $ent->$op({ 'id' => 'i1', 'q' => sub { 1 } }); 1 } ? 'answered' : refusal($@);

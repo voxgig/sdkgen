@@ -1891,9 +1891,10 @@ class PipelineTest extends TestCase
     public function test_passed_test_mode_refuses_it_too_and_retry_does_not_repeat_it(): void
     {
         $waits = [];
+        $known = ProjectNameConfig::shared_config()['feature'];
         $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://h', 'auth' => ['active' => false], 'feature' => [
-            'test' => ['active' => true], 'cache' => ['active' => true],
-            'retry' => ['active' => true, 'sleep' => function (mixed $ms) use (&$waits): void {
+            'test' => ['active' => true], 'cache' => ['active' => isset($known['cache'])],
+            'retry' => ['active' => isset($known['retry']), 'sleep' => function (mixed $ms) use (&$waits): void {
                 $waits[] = $ms;
             }]]]));
         $ran = 0;
@@ -1927,6 +1928,8 @@ class PipelineTest extends TestCase
             [[[], new \stdClass()], ['[]', '{}'], [['q', '[]'], ['q', '{}']]],
             [[['t' => 'a"b, c', 'n' => null, 'd' => self::day()]], [$held], [['q', $held]]],
             [new \ArrayObject(['a' => [['n' => self::id(5)]]]), ['a', '[{"n":{"low":5}}]'], [['a', '[{"n":{"low":5}}]']]],
+            [[self::id(5), 2], ['5', '2'], [['q', '5'], ['q', '2']]],
+            [['a' => self::jsonId(5, ['b' => 1])], ['a', '5'], [['a', '5']]],
         ] as $at => [$given, $items, $query]) {
             $given = ProjectNamePlain::plain($given);
             $pairs = array_map(static fn (array $pair): string => "{$pair[0]}=" . $esc($pair[1]), $query);

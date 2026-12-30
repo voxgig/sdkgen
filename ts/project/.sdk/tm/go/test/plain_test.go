@@ -9,11 +9,14 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	vs "github.com/voxgig/struct"
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
@@ -35,6 +38,66 @@ type pnLoop struct {
 	Next *pnLoop
 }
 
+// Types with a text of their own: a value's, a pointer's, an array's, that of an
+// embedded value, and one of a value that holds nothing JSON writes.
+type pnOwn struct {
+	Low int `json:"low"`
+}
+
+func (o pnOwn) String() string { return fmt.Sprintf("own %d", o.Low) }
+
+type pnKey struct{ Low int }
+
+func (k *pnKey) String() string { return fmt.Sprintf("key %d", k.Low) }
+
+type pnPair [2]int
+
+func (p pnPair) String() string { return fmt.Sprintf("%d.%d", p[0], p[1]) }
+
+type pnSub struct {
+	pnOwn
+	N int `json:"n"`
+}
+
+type pnShut struct{ low int }
+
+func (s pnShut) String() string { return fmt.Sprintf("shut %d", s.low) }
+
+// Types with a String method whose text is not what goes out.
+type pnTags []string
+
+func (t pnTags) String() string { return "tags" }
+
+type pnNames map[string]int
+
+func (n pnNames) String() string { return "names" }
+
+type pnCount int
+
+func (c pnCount) String() string { return "count" }
+
+type pnHexed struct{ Low int }
+
+func (h pnHexed) String() string               { return "hexed" }
+func (h pnHexed) MarshalJSON() ([]byte, error) { return fmt.Appendf(nil, `"%x"`, h.Low), nil }
+
+type pnFault struct{ Low int }
+
+func (f pnFault) String() string { return "fault" }
+func (f pnFault) Error() string  { return "fault" }
+
+type pnHurt struct{}
+
+func (h pnHurt) String() string { panic("no text") }
+
+// It has none, but holds a value that has.
+type pnHeld struct {
+	Id  pnOwn    `json:"id"`
+	N   int      `json:"n"`
+	All []*pnKey `json:"all,omitempty"`
+	Of  any      `json:"of,omitempty"`
+}
+
 var pnDay = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 // The digits a float64 changes.
@@ -46,6 +109,7 @@ func TestPlainValues(t *testing.T) {
 	for _, c := range [][2]any{
 		{pnDay, day}, {&pnDay, day}, {pnDay.In(time.FixedZone("", 9*3600)), "2026-01-02T12:04:05+09:00"},
 		{pnLevel(1), "high"}, {name, "n"}, {&name, "n"}, {time.Duration(5), int64(5)}, {(*pnName)(nil), nil},
+		{(*pnOwn)(nil), nil}, {(*pnKey)(nil), nil},
 		{map[string]string(nil), nil}, {&link, "https://h/a"}, {link, "https://h/a"},
 		{[]time.Time{pnDay}, []any{day}}, {[2]int{1, 2}, []any{1, 2}}, {[]pnName{"a"}, []any{"a"}},
 		{map[string]string{"a": "b"}, map[string]any{"a": "b"}},
@@ -246,8 +310,11 @@ func TestPlainReadsWhatAHookSetsAsWhatACallPasses(t *testing.T) {
 				d.ctx = nil
 				run := map[string]func(map[string]any, map[string]any) (any, error){"load": base.Load, "create": base.Create}
 				_, err := run[op](map[string]any{}, map[string]any{"explain": map[string]any{"on": true}})
-				refused := strings.Contains(fmt.Sprint(err), `"v.near.0" has no JSON form (a circular reference)`)
-				if nil != d.ctx && ("create" == op) != refused {
+				want := `"v.near.0" has no text (a circular reference)`
+				if "create" == op {
+					want = `"v.near.0" has no JSON form (a circular reference)`
+				}
+				if nil != d.ctx && !strings.Contains(fmt.Sprint(err), want) {
 					t.Errorf("%s gave %v", op, err)
 				}
 			}
@@ -444,6 +511,511 @@ func TestPlainNumberGoesOutAsJavaScriptWritesIt(t *testing.T) {
 		}
 		if text := core.ItemText(c.val); c.text != text {
 			t.Errorf("a form: got %s, want %s", text, c.text)
+		}
+	}
+}
+
+// The cookie header of a call that gives one cookie argument.
+func pnCookie(t *testing.T, val any) any {
+	t.Helper()
+	client, utility := plClient(t, nil)
+	ctx := plCtx(client, utility, nil)
+	ctx.Reqmatch = map[string]any{"q": val}
+	ctx.Point = map[string]any{"args": map[string]any{
+		"cookie": []any{map[string]any{"name": "q", "orig": "q", "kind": "cookie"}}}}
+	return utility.PrepareHeaders(ctx)["cookie"]
+}
+
+// What one value goes out as in a path, a query, a header, a cookie and a body.
+func pnSent(t *testing.T, val any) []any {
+	t.Helper()
+	asked, ok := pnAsked(t, map[string]any{"path": "x/{id}", "params": map[string]any{"id": val},
+		"query": map[string]any{"q": val}, "headers": map[string]any{"x-a": val}}, nil).([]any)
+	if !ok {
+		t.Fatalf("%T: refused", val)
+	}
+	path, query, _ := strings.Cut(asked[1].(string), "?")
+	return []any{path[strings.LastIndex(path, "x/")+2:], query, asked[2], pnCookie(t, val), pnBody(t, map[string]any{"v": val}, nil)}
+}
+
+func TestPlainOwnText(t *testing.T) {
+	for _, c := range []struct {
+		val               any
+		text, query, body string
+	}{
+		{pnOwn{7}, "own 7", "low=7", `{"low":7}`}, {&pnOwn{7}, "own 7", "low=7", `{"low":7}`},
+		{&pnKey{7}, "key 7", "Low=7", `{"Low":7}`}, {pnSub{pnOwn{7}, 2}, "own 7", "low=7&n=2", `{"low":7,"n":2}`},
+		{pnPair{1, 2}, "1.2", "q=1&q=2", "[1,2]"}, {&pnPair{1, 2}, "1.2", "q=1&q=2", "[1,2]"},
+		{pnShut{7}, "shut 7", "q=shut%207", "{}"},
+	} {
+		sent := strings.ReplaceAll(c.text, " ", "%20")
+		want := []any{sent, c.query, c.text, "q=" + sent, `{"v":` + c.body + "}"}
+		if got := pnSent(t, c.val); !reflect.DeepEqual(want, got) {
+			t.Errorf("%#v: got %v, want %v", c.val, got, want)
+		}
+		want = []any{sent + ",2", "q=" + sent + "&q=2", c.text + ",2", "q=" + sent + "; q=2", `{"v":[` + c.body + ",2]}"}
+		if got := pnSent(t, []any{c.val, 2}); !reflect.DeepEqual(want, got) {
+			t.Errorf("%#v in a list: got %v, want %v", c.val, got, want)
+		}
+		want = []any{"a," + sent, "a=" + sent, "a," + c.text, "a=" + sent, `{"v":{"a":` + c.body + "}}"}
+		if got := pnSent(t, map[string]any{"a": c.val}); !reflect.DeepEqual(want, got) {
+			t.Errorf("%#v in a map: got %v, want %v", c.val, got, want)
+		}
+	}
+	want := []any{"all,%5B%7B%22Low%22%3A1%7D%5D,id,own%207,n,2,of,1.2", "all=%5B%7B%22Low%22%3A1%7D%5D&id=own%207&n=2&of=1.2",
+		`all,[{"Low":1}],id,own 7,n,2,of,1.2`, "all=%5B%7B%22Low%22%3A1%7D%5D; id=own%207; n=2; of=1.2",
+		`{"v":{"all":[{"Low":1}],"id":{"low":7},"n":2,"of":[1,2]}}`}
+	if got := pnSent(t, pnHeld{pnOwn{7}, 2, []*pnKey{{1}}, pnPair{1, 2}}); !reflect.DeepEqual(want, got) {
+		t.Errorf("in a struct: got %v, want %v", got, want)
+	}
+	if got := core.Plain(map[pnOwn]int{{7}: 1}); !reflect.DeepEqual(any(map[string]any{"own 7": 1}), got) {
+		t.Errorf("as a name: got %v", got)
+	}
+}
+
+func TestPlainTextThatIsNotAValuesOwn(t *testing.T) {
+	for _, c := range []struct {
+		val                       any
+		path, query, header, body string
+	}{
+		{pnKey{7}, "Low,7", "Low=7", "Low,7", `{"Low":7}`}, {pnFault{7}, "Low,7", "Low=7", "Low,7", `{"Low":7}`},
+		{pnTags{"a", "b"}, "a,b", "q=a&q=b", "a,b", `["a","b"]`}, {pnNames{"a": 1}, "a,1", "a=1", "a,1", `{"a":1}`},
+		{pnCount(7), "7", "q=7", "7", "7"}, {pnHexed{10}, "a", "q=a", "a", `"a"`},
+		{pnDay, "2026-01-02T03%3A04%3A05Z", "q=2026-01-02T03%3A04%3A05Z", "2026-01-02T03:04:05Z", `"2026-01-02T03:04:05Z"`},
+	} {
+		got := pnSent(t, c.val)
+		if want := []any{c.path, c.query, c.header, `{"v":` + c.body + "}"}; !reflect.DeepEqual(want, slices.Delete(got, 3, 4)) {
+			t.Errorf("%#v: got %v, want %v", c.val, got, want)
+		}
+	}
+}
+
+// A point with the id in its path, under which each operation asks.
+func pnByID(d *plDriven, more map[string]any) {
+	d.hook = func(ctx *sdk.Context, name string) {
+		if "PrePoint" == name {
+			point := ctx.Out["point"].(map[string]any)
+			maps.Copy(point, map[string]any{"parts": []any{"a", "{id}"}, "args": map[string]any{
+				"params": []any{map[string]any{"name": "id", "orig": "id", "reqd": true}}}})
+			maps.Copy(point, more)
+		}
+	}
+}
+
+func TestPlainOwnTextInAnOperation(t *testing.T) {
+	for op := range plSingle {
+		t.Run(op, func(t *testing.T) {
+			d, writes := plDrive("`body.items`", true), "create" == op || "update" == op || "patch" == op
+			pnByID(d, nil)
+			ent := d.run(t, op, map[string]any{"id": &pnKey{1}, "n": pnOwn{2}}, nil)
+			want := []any{"http://h/a/key%201?low=2", nil}
+			if writes {
+				want = []any{"http://h/a/key%201", `{"id":{"Low":1},"n":{"low":2}}`}
+			}
+			if got := []any{d.asked["url"], d.asked["body"]}; !reflect.DeepEqual(want, got) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+
+			ent.Match(map[string]any{"id": pnPair{1, 2}})
+			base := ent.(sdk.ProjectNameEntityBase)
+			run := map[string]func(map[string]any, map[string]any) (any, error){"load": base.Load,
+				"create": base.Create, "update": base.Update, "patch": base.Patch, "remove": base.Remove}
+			if _, err := run[op](map[string]any{}, nil); err != nil || "http://h/a/1.2" != d.asked["url"] {
+				t.Errorf("with the entity's own match: got %v %v", d.asked["url"], err)
+			}
+		})
+	}
+}
+
+func TestPlainOwnTextInTheOptions(t *testing.T) {
+	if !core.OPTION["params"].Active || !core.OPTION["headers"].Active || !core.OPTION["server.variable"].Active {
+		t.Skip("this SDK settles one of the options itself")
+	}
+	got := fmt.Sprint(pnAsked(t, map[string]any{"path": "x/{id}"}, map[string]any{
+		"params": map[string]any{"id": pnOwn{7}}, "headers": map[string]any{"x-a": &pnKey{7}}}))
+	if !strings.HasSuffix(got, "x/own%207 key 7]") {
+		t.Errorf("got %s", got)
+	}
+	got = fmt.Sprint(pnAsked(t, map[string]any{"path": "x"}, map[string]any{
+		"base": "http://{zone}.h", "server": map[string]any{"variable": map[string]any{"zone": pnPair{1, 2}}}}))
+	if !strings.Contains(got, "http://1.2.h") {
+		t.Errorf("a server variable: got %s", got)
+	}
+}
+
+// pnLoaded gives an entity that is loaded by its id alone.
+func pnLoaded(t *testing.T) string {
+	t.Helper()
+	client, _ := plClient(t, nil)
+	for _, ent := range plEntities(client) {
+		points, _ := vs.GetPath(client.GetRootCtx().Config, []any{"entity", ent.GetName(), "op", "load", "points"}).([]any)
+		if 1 != len(points) || nil != vs.GetPath(points[0], "args.query") || true == vs.GetPath(points[0], "response.binary") {
+			continue
+		}
+		if params, _ := vs.GetPath(points[0], "args.params").([]any); 1 == len(params) && "id" == vs.GetPath(params[0], "name") {
+			return ent.GetName()
+		}
+	}
+	t.Skip("this SDK has no record loaded by its id alone")
+	return ""
+}
+
+func TestPlainOwnTextInTestMode(t *testing.T) {
+	name := pnLoaded(t)
+	saved := core.ENTITYSPEC
+	defer func() { core.ENTITYSPEC = saved }()
+	core.ENTITYSPEC = map[string]any{name: map[string]any{"op": map[string]any{"load": map[string]any{"id": "`$STRING`"}}}}
+	client := sdk.TestSDK(map[string]any{"entity": map[string]any{name: map[string]any{
+		"own 1": map[string]any{"id": "own 1"}, "key 2": map[string]any{"id": "key 2"}, "1.2": map[string]any{"id": "1.2"}}}},
+		atPath(map[string]any{"feature": map[string]any{"validate": map[string]any{"active": fhHasFeature("validate")}}}))
+	for _, ent := range plEntities(client) {
+		if name != ent.GetName() {
+			continue
+		}
+		for text, id := range map[string]any{"own 1": pnOwn{1}, "key 2": &pnKey{2}, "1.2": pnPair{1, 2}} {
+			found, err := ent.Make().(sdk.ProjectNameEntityBase).Load(map[string]any{"id": id}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held := core.ToMapAny(found.(sdk.Entity).Data()); text != held["id"] {
+				t.Errorf("%#v: got %v", id, held)
+			}
+		}
+	}
+}
+
+func TestPlainOwnTextOfARecordTestModeKeeps(t *testing.T) {
+	client, utility := plClient(t, nil)
+	ent := plAnEntity(t, client)
+	ran := func(op string, data map[string]any) (any, any) {
+		ctx := utility.MakeContext(map[string]any{"opname": op, "entity": ent}, client.GetRootCtx())
+		ctx.Op = sdk.NewOperation(map[string]any{"name": op, "entity": ent.GetName(), "input": "data"})
+		ctx.Point = map[string]any{"parts": []any{"{id}"}, "args": map[string]any{
+			"params": []any{map[string]any{"name": "id", "orig": "id", "reqd": true}}}}
+		if ctx.Reqdata = data; "load" == op || "remove" == op {
+			ctx.Reqdata, ctx.Reqmatch = nil, data
+		}
+		answer, err := client.GetRootCtx().Utility.Fetcher(ctx, "", map[string]any{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := core.ToMapAny(answer)
+		return res["status"], res["json"].(func() any)()
+	}
+	first := map[string]any{"id": "own 9", "of": map[string]any{"low": 1.0}}
+	if status, got := ran("create", map[string]any{"id": pnOwn{9}, "of": pnOwn{1}}); 200 != status || !reflect.DeepEqual(any(first), got) {
+		t.Errorf("create: got %v %v", status, got)
+	}
+	first["n"] = 1
+	if status, got := ran("update", map[string]any{"id": pnOwn{9}, "n": 1}); 200 != status || !reflect.DeepEqual(any(first), got) {
+		t.Errorf("update: got %v %v", status, got)
+	}
+	if status, _ := ran("remove", map[string]any{"id": pnOwn{9}}); 200 != status {
+		t.Errorf("remove: got %v", status)
+	}
+	if status, _ := ran("load", map[string]any{"id": "own 9"}); 404 != status {
+		t.Errorf("load: got %v", status)
+	}
+}
+
+func TestPlainOwnTextInAGraphqlVariable(t *testing.T) {
+	client, utility := plClient(t, nil)
+	ctx := plCtx(client, utility, nil)
+	ctx.Op = sdk.NewOperation(map[string]any{"name": "update", "input": "data"})
+	ctx.Point = map[string]any{"kind": "graphql",
+		"args": map[string]any{"params": []any{map[string]any{"name": "id"}, map[string]any{"name": "line"}}},
+		"graphql": map[string]any{"doc": "doc", "vars": []any{map[string]any{"name": "noteId", "from": "id"},
+			map[string]any{"name": "line", "from": "line", "json": true}, map[string]any{"name": "input", "from": ""}}}}
+	ctx.Reqdata = map[string]any{"id": pnOwn{2}, "line": pnOwn{1}, "n": &pnKey{3}}
+	got := pnBody(t, utility.GraphqlBody(ctx), map[string]any{"body": map[string]any{"kind": "json"}})
+	if want := `{"query":"doc","variables":{"input":{"n":{"Low":3}},"line":{"low":1},"noteId":"own 2"}}`; want != got {
+		t.Errorf("got %v, want %s", got, want)
+	}
+}
+
+// What has no text, with where in it that is and what the error calls it.
+type pnTextless struct {
+	val      any
+	at, kind string
+}
+
+func pnWithoutText(client *sdk.ProjectNameSDK) []pnTextless {
+	call, loop, list, ring := func() {}, map[string]any{"n": 1}, []any{1, nil}, &pnLoop{}
+	loop["self"], list[1], ring.Next = loop, list, ring
+	source := client.Binary.Bytes([]byte("hi"), nil)
+	return []pnTextless{
+		{call, "", "func()"}, {make(chan int), "", "chan int"}, {1i, "", "complex128"}, {math.NaN(), "", "NaN"},
+		{math.Inf(-1), "", "-Inf"}, {json.Number("x"), "", "json.Number"}, {pnHurt{}, "", "sdktest.pnHurt"},
+		{ring, "", "*sdktest.pnLoop"}, {strings.NewReader("x"), "", "*strings.Reader"},
+		{loop, ".self", "a circular reference"}, {list, ".1", "a circular reference"},
+		{[]any{loop}, ".0.self", "a circular reference"}, {[]any{1, call}, ".1", "func()"},
+		{[]float64{1, math.NaN()}, ".1", "NaN"}, {map[string]any{"a": &pnHurt{}}, ".a", "*sdktest.pnHurt"},
+		{map[string]any{"a": []any{map[string]any{"b": call}}}, ".a.0.b", "func()"},
+		{source, "", "*core.BinarySource"}, {[]any{map[string]any{"k": source}}, ".0.k", "*core.BinarySource"},
+	}
+}
+
+func pnNoText(at string, kind string) string {
+	return "request_param_encode \"" + at + "\" has no text (" + kind + ")"
+}
+
+func pnRefusal(failed any) string {
+	err, _ := failed.(error)
+	_, said, _ := strings.Cut(fmt.Sprint(err), "the value of ")
+	return fhErrCode(err) + " " + said
+}
+
+func TestPlainARawRequestRefusesAValueWithoutAText(t *testing.T) {
+	d := plDrive("`body.items`", true)
+	for _, c := range pnWithoutText(d.client) {
+		for place, args := range map[string]map[string]any{
+			"params": {"path": "x/{v}", "params": map[string]any{"v": c.val}},
+			"query":  {"path": "x", "query": map[string]any{"q": 1, "v": c.val}},
+			"header": {"path": "x", "headers": map[string]any{"v": c.val}},
+			"ctrl":   {"path": "x", "ctrl": map[string]any{"headers": map[string]any{"v": c.val}}},
+		} {
+			res, err := d.client.Direct(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := pnNoText("v"+c.at, c.kind); false != res["ok"] || want != pnRefusal(res["err"]) {
+				t.Errorf("%s: got %v, want %s", place, res["err"], want)
+			}
+			if _, err := d.client.Prepare(args); pnNoText("v"+c.at, c.kind) != pnRefusal(err) {
+				t.Errorf("%s: prepare gave %v", place, err)
+			}
+		}
+	}
+	if 0 != len(d.sent) {
+		t.Errorf("%d request(s) went out", len(d.sent))
+	}
+}
+
+func TestPlainAnOperationRefusesAValueWithoutAText(t *testing.T) {
+	for op := range plSingle {
+		t.Run(op, func(t *testing.T) {
+			d := plDrive("`body.items`", true)
+			declared := func(name string) []any { return []any{map[string]any{"name": name, "orig": "X-" + name}} }
+			set := func(*sdk.Spec) {}
+			pnByID(d, nil)
+			byID := d.hook
+			d.hook = func(ctx *sdk.Context, name string) {
+				byID(ctx, name)
+				if "PrePoint" == name {
+					args := ctx.Out["point"].(map[string]any)["args"].(map[string]any)
+					args["query"], args["header"], args["cookie"] = declared("filter"), declared("trace"), declared("sid")
+				}
+				if "PreRequest" == name {
+					set(ctx.Spec)
+				}
+			}
+			ent := d.run(t, op, map[string]any{"id": "i1"}, nil)
+			d.sent = nil
+			raised := func(ent sdk.Entity, args map[string]any, headers map[string]any) string {
+				base := ent.(sdk.ProjectNameEntityBase)
+				run := map[string]func(map[string]any, map[string]any) (any, error){"load": base.Load,
+					"create": base.Create, "update": base.Update, "patch": base.Patch, "remove": base.Remove}
+				_, err := run[op](args, map[string]any{"headers": headers})
+				return pnRefusal(err)
+			}
+			for _, c := range pnWithoutText(d.client) {
+				for _, name := range []string{"id", "filter", "trace", "sid"} {
+					args := map[string]any{"id": "i1"}
+					args[name] = c.val
+					// A source given as an argument is refused earlier, as one in any field that is not binary.
+					if got := raised(ent.Make(), args, nil); pnNoText(name+c.at, c.kind) != got && "binary_source_refused " != got {
+						t.Errorf("%s: got %s, want %s", name, got, pnNoText(name+c.at, c.kind))
+					}
+				}
+				if got := raised(ent.Make(), map[string]any{"id": "i1"}, map[string]any{"x-a": c.val}); pnNoText("x-a"+c.at, c.kind) != got {
+					t.Errorf("a header of the call: got %s", got)
+				}
+				for place, put := range map[string]func(spec *sdk.Spec){
+					"params":  func(spec *sdk.Spec) { spec.Params["v"] = c.val },
+					"query":   func(spec *sdk.Spec) { spec.Query["v"] = c.val },
+					"headers": func(spec *sdk.Spec) { spec.Headers["v"] = c.val },
+				} {
+					set = put
+					if got := raised(ent.Make(), map[string]any{"id": "i1"}, nil); pnNoText("v"+c.at, c.kind) != got {
+						t.Errorf("a hook's %s: got %s", place, got)
+					}
+				}
+				set = func(*sdk.Spec) {}
+				held := ent.Make()
+				held.Match(map[string]any{"id": c.val})
+				if _, reads := held.Match().(map[string]any); !reads {
+					t.Error("the match does not read back")
+				}
+				if got := raised(held, map[string]any{}, nil); pnNoText("id"+c.at, c.kind) != got && "binary_source_refused " != got {
+					t.Errorf("the entity's own match: got %s, want %s", got, pnNoText("id"+c.at, c.kind))
+				}
+			}
+			if 0 != len(d.sent) {
+				t.Errorf("%d request(s) went out", len(d.sent))
+			}
+		})
+	}
+}
+
+func TestPlainTestModeRefusesItTooAndRetryDoesNotRepeatIt(t *testing.T) {
+	waits := []int{}
+	client := newClient(atPath(map[string]any{"base": "http://h", "auth": map[string]any{"active": false},
+		"feature": map[string]any{"test": map[string]any{"active": true}, "cache": map[string]any{"active": fhHasFeature("cache")},
+			"retry": map[string]any{"active": fhHasFeature("retry"), "sleep": func(ms int) { waits = append(waits, ms) }}}}))
+	ran := 0
+	for _, ent := range plEntities(client) {
+		base, is := ent.(sdk.ProjectNameEntityBase)
+		if !is {
+			continue
+		}
+		for _, run := range []func(map[string]any, map[string]any) (any, error){base.Load, base.Remove} {
+			if _, err := run(map[string]any{"id": "i1", "q": func() {}}, nil); "request_param_encode" == fhErrCode(err) {
+				ran++
+			}
+		}
+	}
+	if 0 == ran || 0 != len(waits) {
+		t.Errorf("refused %d time(s), waited %v", ran, waits)
+	}
+}
+
+func TestPlainAListOrAMapInsideAnotherIsItsJSONText(t *testing.T) {
+	held := `{"d":"2026-01-02T03:04:05Z","n":null,"t":"a\"b, c"}`
+	for _, c := range []struct {
+		val   any
+		items []string
+		query [][2]string
+	}{
+		{map[string]any{"a": map[string]any{"b": 1}}, []string{"a", `{"b":1}`}, [][2]string{{"a", `{"b":1}`}}},
+		{[]any{map[string]int{"a": 1}, 2}, []string{`{"a":1}`, "2"}, [][2]string{{"q", `{"a":1}`}, {"q", "2"}}},
+		{[][]int{{1, 2}, {3}}, []string{"[1,2]", "[3]"}, [][2]string{{"q", "[1,2]"}, {"q", "[3]"}}},
+		{map[string]any{"a": []any{1, 2.5}}, []string{"a", "[1,2.5]"}, [][2]string{{"a", "[1,2.5]"}}},
+		{[]any{[]any{}, map[string]any{}}, []string{"[]", "{}"}, [][2]string{{"q", "[]"}, {"q", "{}"}}},
+		{[]any{map[string]any{"t": `a"b, c`, "n": nil, "d": pnDay}}, []string{held}, [][2]string{{"q", held}}},
+		{map[string]any{"a": []any{pnHeld{Id: pnOwn{5}}}}, []string{"a", `[{"id":{"low":5},"n":0}]`},
+			[][2]string{{"a", `[{"id":{"low":5},"n":0}]`}}},
+	} {
+		path, pairs := []string{}, []string{}
+		for _, item := range c.items {
+			path = append(path, vs.EscUrl(item))
+		}
+		for _, pair := range c.query {
+			pairs = append(pairs, pair[0]+"="+vs.EscUrl(pair[1]))
+		}
+		want := []any{strings.Join(path, ","), strings.Join(pairs, "&"), strings.Join(c.items, ","), strings.Join(pairs, "; ")}
+		if got := pnSent(t, c.val)[:4]; !reflect.DeepEqual(want, got) {
+			t.Errorf("%v: got %v, want %v", c.val, got, want)
+		}
+	}
+}
+
+func TestPlainAListOrAMapInsideAnotherUnderEachStyleOfAQuery(t *testing.T) {
+	client, utility := plClient(t, nil)
+	one, two := vs.EscUrl(`{"b":1}`), vs.EscUrl("[1,2]")
+	names := map[string]any{"a": map[string]any{"b": 1}, "c": []any{1, 2}}
+	list := []any{map[string]any{"b": 1}, []any{1, 2}, 3}
+	for _, c := range []struct {
+		val, style, explode any
+		want                string
+	}{
+		{names, nil, nil, "a=" + one + "&c=" + two}, {names, "deepObject", nil, "q%5Ba%5D=" + one + "&q%5Bc%5D=" + two},
+		{names, "form", false, "q=a," + one + ",c," + two}, {list, "form", false, "q=" + one + "," + two + ",3"},
+		{list, "spaceDelimited", false, "q=" + one + "%20" + two + "%203"},
+		{list, "pipeDelimited", false, "q=" + one + "%7C" + two + "%7C3"},
+		{list, "tabDelimited", false, "q=" + one + "%09" + two + "%093"},
+	} {
+		ctx := plCtx(client, utility, nil)
+		arg := map[string]any{"name": "q", "orig": "q", "style": c.style, "explode": c.explode}
+		ctx.Point = map[string]any{"args": map[string]any{"query": []any{arg}}}
+		ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "query": map[string]any{"q": c.val}})
+		ctx.Result = sdk.NewResult(map[string]any{})
+		if url, err := utility.MakeUrl(ctx); err != nil || "http://h/a?"+c.want != url {
+			t.Errorf("%v: got %s (%v), want %s", c.style, url, err, c.want)
+		}
+	}
+}
+
+// The record of a form or a multipart body that holds one field, or the error's
+// code and message. The field named file is one the definition declares binary.
+func pnRecord(t *testing.T, kind string, name string, val any) string {
+	t.Helper()
+	client, utility := plClient(t, nil)
+	ctx := plCtx(client, utility, nil)
+	ctx.Op = sdk.NewOperation(map[string]any{"name": "create", "input": "data"})
+	ctx.Point = map[string]any{"transform": map[string]any{"req": "`reqdata`"}, "body": map[string]any{"kind": kind,
+		"fields": []any{map[string]any{"name": "file", "binary": true}, map[string]any{"name": "v"}}}}
+	ctx.Reqdata = map[string]any{name: val}
+	ctx.Spec = sdk.NewSpec(map[string]any{"headers": map[string]any{}})
+	body := utility.PrepareBody(ctx)
+	if err, failed := body.(error); failed {
+		return fhErrCode(err) + " " + err.Error()
+	}
+	return fmt.Sprintf("%s", body)
+}
+
+func TestPlainAFormFieldWithoutAJSONFormIsRefused(t *testing.T) {
+	_, utility := plClient(t, nil)
+	if nil == utility.Codec.Form {
+		t.Skip("this SDK sends no form")
+	}
+	want := url.Values{"v": {`{"a":{"low":2}}`, `["a",2]`, "b", "5"}}.Encode()
+	given := []any{map[string]any{"a": pnOwn{2}}, []any{"a", 2}, "b", 5}
+	if got := pnRecord(t, "form", "v", given); want != got {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	loop := map[string]any{"n": 1}
+	loop["self"] = loop
+	for _, c := range []pnTextless{{func() {}, "", "func()"}, {loop, ".self", "a circular reference"},
+		{[]any{1, make(chan int)}, ".1", "chan int"}, {map[string]any{"at": []any{math.NaN()}}, ".at.0", "NaN"},
+		{strings.NewReader("x"), "", "*strings.Reader"}} {
+		wanted := `request body: the value of "v` + c.at + `" has no JSON form (` + c.kind + ")"
+		if got := pnRecord(t, "form", "v", c.val); !strings.HasPrefix(got, "request_body_encode ") || !strings.HasSuffix(got, wanted) {
+			t.Errorf("got %s, want %s", got, wanted)
+		}
+	}
+}
+
+func TestPlainAFileOfAMultipartIsTakenOrRefusedAsAWholeBodyIs(t *testing.T) {
+	client, utility := plClient(t, nil)
+	if nil == utility.Codec.Multipart {
+		t.Skip("this SDK sends no multipart")
+	}
+	text := []byte("hi")
+	stat, err := os.Stat("plain_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		val   any
+		parts []string
+	}{
+		{"hi", []string{"hi"}}, {text, []string{"hi"}}, {&text, []string{"hi"}}, {json.RawMessage(`{"a":1}`), []string{`{"a":1}`}},
+		{client.Binary.Bytes(text, nil), []string{"hi"}}, {7, []string{"7"}}, {2.5, []string{"2.5"}}, {true, []string{"true"}},
+		{map[string]any{"a": []any{1}}, []string{`{"a":[1]}`}}, {pnOwn{5}, []string{`{"low":5}`}}, {pnDay, []string{"2026-01-02T03:04:05Z"}},
+		{[]any{"a", nil, 2}, []string{"a", "2"}}, {stat, []string{"{}"}},
+	} {
+		got := pnRecord(t, "multipart", "file", c.val)
+		parts := []string{}
+		for _, part := range strings.Split(got, "\r\n--") {
+			if _, content, holds := strings.Cut(part, "\r\n\r\n"); holds {
+				parts = append(parts, content)
+			}
+		}
+		if !reflect.DeepEqual(c.parts, parts) {
+			t.Errorf("%T: got %s, want %v", c.val, got, c.parts)
+		}
+	}
+	for _, val := range []any{strings.NewReader("x"), []any{"a", strings.NewReader("x")}} {
+		wanted := `The multipart field "file" holds a stream, which needs the binary feature: pass bytes or a source.`
+		if got := pnRecord(t, "multipart", "file", val); !strings.HasPrefix(got, "binary_feature_inactive ") || !strings.HasSuffix(got, wanted) {
+			t.Errorf("got %s", got)
+		}
+	}
+	for _, c := range []pnTextless{{func() {}, "", "func()"}, {[]any{"a", make(chan int)}, ".1", "chan int"},
+		{math.NaN(), "", "NaN"}, {map[string]any{"of": strings.NewReader("x")}, ".of", "*strings.Reader"}} {
+		wanted := `request body: the value of "file` + c.at + `" has no JSON form (` + c.kind + ")"
+		if got := pnRecord(t, "multipart", "file", c.val); !strings.HasPrefix(got, "request_body_encode ") || !strings.HasSuffix(got, wanted) {
+			t.Errorf("got %s, want %s", got, wanted)
 		}
 	}
 }

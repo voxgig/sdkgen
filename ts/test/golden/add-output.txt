@@ -750,7 +750,7 @@ src/cmp/go/Test_go.ts 745e1253ed70
 src/cmp/go/Wording_go.ts f3d7933c2206
 src/cmp/go/fileexample_go.ts dbc77af0df7d
 src/cmp/go/fragment/Entity.fragment.go a5ca3b856d19
-src/cmp/go/fragment/EntityBase.fragment.go 2e28441b6831
+src/cmp/go/fragment/EntityBase.fragment.go 14c69e62ddeb
 src/cmp/go/fragment/EntityCreateOp.fragment.go 30878bf6ebba
 src/cmp/go/fragment/EntityListOp.fragment.go e66c3e15dcff
 src/cmp/go/fragment/EntityLoadOp.fragment.go 0bd5fe64e29e
@@ -770,7 +770,7 @@ tm/go/core/graphql.go 433f13ca91d1
 tm/go/core/helpers.go aedd702982d6
 tm/go/core/operation.go 4a062081b076
 tm/go/core/option.go b3a9300f232e
-tm/go/core/plain.go 892233525f9e
+tm/go/core/plain.go a5617c2eb394
 tm/go/core/response.go d0cb6d7df524
 tm/go/core/result.go bbeda5eb3517
 tm/go/core/spec.go f2aa9d4df0dc
@@ -780,7 +780,7 @@ tm/go/core/types.go a26e93241f14
 tm/go/core/utility_type.go 09786abcdd3a
 tm/go/feature/base_feature.go 4aac8ef70859
 tm/go/feature/feature_options.go 16688761993b
-tm/go/feature/test_feature.go 465a2036a6fb
+tm/go/feature/test_feature.go b711ee443eec
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
@@ -797,7 +797,7 @@ tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
 tm/go/test/pipeline_test.go d15f906926fc
-tm/go/test/plain_test.go bf60fa44bb68
+tm/go/test/plain_test.go bbc6faab49a1
 tm/go/test/primary_utility_test.go b0fd7521f168
 tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
@@ -816,22 +816,22 @@ tm/go/utility/feature_add.go 0b62e5d1c8db
 tm/go/utility/feature_hook.go 7efab96be0c6
 tm/go/utility/feature_init.go 0d383f1d688b
 tm/go/utility/fetcher.go d5c7f6b51f56
-tm/go/utility/graphql.go 45e2608bce94
+tm/go/utility/graphql.go f8de9588c0f1
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 783b316515f4
-tm/go/utility/make_fetch_def.go c7c5351ccb15
-tm/go/utility/make_options.go d42d05a87a85
+tm/go/utility/make_fetch_def.go d9e7a8fac29a
+tm/go/utility/make_options.go 91df15040349
 tm/go/utility/make_point.go 88d8a53e22ec
 tm/go/utility/make_request.go 947548c634f6
 tm/go/utility/make_response.go 57ad84a7b3be
 tm/go/utility/make_result.go 14a9ef2f5b73
 tm/go/utility/make_spec.go f60d149d4b95
-tm/go/utility/make_url.go 79180b797808
+tm/go/utility/make_url.go a9fea91857e4
 tm/go/utility/media.go cfbb54c60019
 tm/go/utility/op_key.go 71546d09b817
-tm/go/utility/param.go 283ed021de3a
-tm/go/utility/prepare_body.go b310b94c7045
-tm/go/utility/prepare_headers.go 422b4f19b910
+tm/go/utility/param.go 59bf0c8e31e0
+tm/go/utility/prepare_body.go 5a46bc541e0f
+tm/go/utility/prepare_headers.go f946f219fbdc
 tm/go/utility/prepare_method.go 1f56fb598c7f
 tm/go/utility/prepare_params.go 00c9edf2fe51
 tm/go/utility/prepare_path.go 9abb91c60ce8
@@ -1112,7 +1112,7 @@ tm/js/src/utility/OpKeyUtility.js 675160be785a
 tm/js/src/utility/OptionUtility.js 1a806df03363
 tm/js/src/utility/OriginUtility.js 690a7861a679
 tm/js/src/utility/ParamUtility.js f9b35ddc2be2
-tm/js/src/utility/PlainUtility.js 4dd42973ddbc
+tm/js/src/utility/PlainUtility.js c1fb5c08469c
 tm/js/src/utility/PrepareBodyUtility.js 3472aac72264
 tm/js/src/utility/PrepareHeadersUtility.js 53129fb1e6c7
 tm/js/src/utility/PrepareMethodUtility.js 1c6db4111016
@@ -1149,7 +1149,7 @@ tm/js/test/live-scenarios.js 9a1909229845
 tm/js/test/netsim.test.js cbf1a50c2b59
 tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
-tm/js/test/pipeline.test.js be9436f46ebb
+tm/js/test/pipeline.test.js 1662f591b32f
 tm/js/test/sdk-test-control.json 91aad509f363
 tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b5c8d83ad502
@@ -1370,7 +1370,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/pipeline_test.lua 54273f9d7927
+tm/lua/test/pipeline_test.lua 8ad2f341984e
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 2c163a396df6
 tm/lua/test/sdk-test-control.json da0a617f04f6
@@ -1608,7 +1608,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/pipeline.t 3ec52b568901
+tm/perl/t/pipeline.t 4f1df91295d2
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm 0c697244c381
 tm/perl/t/sdk-test-control.json b75ea700c514
@@ -1730,7 +1730,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/PipelineTest.php f0ecc0c3ab5d
+tm/php/test/PipelineTest.php 38d6f246f12e
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php ab02723110bb
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1760,7 +1760,7 @@ tm/php/utility/Media.php 0e63fa4566ac
 tm/php/utility/OpKey.php d635980d9ee9
 tm/php/utility/Option.php deb28989a429
 tm/php/utility/Param.php 8ede8a18d860
-tm/php/utility/Plain.php e9e545663afb
+tm/php/utility/Plain.php 4103031ab1a1
 tm/php/utility/PrepareBody.php 984d2ac71d19
 tm/php/utility/PrepareHeaders.php 0b3ac6d43a69
 tm/php/utility/PrepareMethod.php f3720caeaa32
@@ -1905,7 +1905,7 @@ tm/py/test/test_feature_corpus.py 3db42522bb6d
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_pipeline.py 034e38ec3ff8
+tm/py/test/test_pipeline.py ff90b3967a0c
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620
 tm/py/test/test_struct_utility.py d4f26a920054
@@ -2009,7 +2009,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/pipeline_test.rb 41fc23f76bae
+tm/rb/test/pipeline_test.rb 357587062765
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb 656c1d5f0604
 tm/rb/test/sdk-test-control.json 9b96054952f6
@@ -2610,7 +2610,7 @@ tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
 tm/ts/src/utility/OptionUtility.ts 31a99a66c5ed
 tm/ts/src/utility/OriginUtility.ts 8ba6d7ff4916
 tm/ts/src/utility/ParamUtility.ts 3c0e13b15715
-tm/ts/src/utility/PlainUtility.ts ac0c4141cfcb
+tm/ts/src/utility/PlainUtility.ts c1eb48b313f6
 tm/ts/src/utility/PrepareBodyUtility.ts 1ee67a6789b2
 tm/ts/src/utility/PrepareHeadersUtility.ts e6a86d956cdf
 tm/ts/src/utility/PrepareMethodUtility.ts 2dc20fd6df62
@@ -2647,7 +2647,7 @@ tm/ts/test/live-scenarios.ts 2e59ade69a4b
 tm/ts/test/netsim.test.ts baf69fae0d23
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b
-tm/ts/test/pipeline.test.ts f2f2c0e0980e
+tm/ts/test/pipeline.test.ts 8248321c09cb
 tm/ts/test/sdk-test-control.json fc9f12dbb98c
 tm/ts/test/sharedconfig.test.ts 73420f720137
 tm/ts/test/tsconfig.json 919b2e464c0b

@@ -49,10 +49,36 @@ function plainRecord(val) {
  * @returns {any}
  */
 function queryForm(val) {
-  return plainIn(val, newWalk((own) => {
-    const form = bodyForm(own)
-    return isnode(form) ? form : String(own)
-  }, val))
+  const query = plainRecord(val)
+  /** @type {Record<string, any>} */
+  const out = {}
+  for (const name of isnode(query) ? Object.keys(query) : []) {
+    put(out, name, queryValue(query[name]))
+  }
+  return isnode(query) ? out : query
+}
+
+
+// An item goes out by its own text. The method that gives one is no item.
+/**
+ * @param {any} val
+ * @returns {any}
+ */
+function queryValue(val) {
+  const own = hasText(val)
+  const held = own ? plainRecord(val) : val
+  if (!isnode(held) || LOOP === held || isSource(held)) {
+    return own ? String(val) : held
+  }
+  /** @type {any} */
+  const out = islist(held) ? [] : {}
+  for (const key of Object.keys(held)) {
+    const item = held[key]
+    if (!own || val.toString !== item) {
+      put(out, key, hasText(item) ? String(item) : bodyForm(item))
+    }
+  }
+  return out
 }
 
 
