@@ -13936,7 +13936,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptLeavesItsCallAlone\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
-      /^\s*Total tests: 8\b/m,
+      /^\s*Total tests: 12\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
       ...REFRESH_LINES,
       ABANDONED_WRITES,
