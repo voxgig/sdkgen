@@ -2031,6 +2031,19 @@ sent, so the API is not asked to refuse one first. A response in
 token in place for the API to judge. Without `expires_in` a token is
 replaced only on a refusal. Both grants renew this way.
 
+An endpoint can answer a refresh with a new refresh token, and refuse the old
+one from then on. The feature sends the new one at its next refresh. It reads
+the field of the answer that `exchange.request` names, else `refresh_token`,
+and only where the name in `exchange.request` holds `refresh`: an exchange
+that sends an API key or a password under a name of its own sends the same
+value each time. The feature holds the new refresh token in memory alone,
+masked like every other secret, and writes it to no store. So a client that is
+made later starts from the token its chain resolves, and an application that
+has to keep the new one across a restart reads it from the endpoint's answer in
+a `system.fetch` of its own. A store whose value changes wins: with `cache` off
+the chain is asked on every call, and a token other than the one it gave last
+takes the place of the one held.
+
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:
 307 from <url>`, and nothing is sent to its `Location`, whichever origin
@@ -2062,7 +2075,8 @@ supply carries the refresh unguarded, as it carries every other request. `cpp`,
 `zig` and `ocaml` are the deliberate exception: their core ships no HTTP
 client, so the refresh goes out through the vendored sekreto client, which only
 the GET-only guard is applied before. The refresh has its own 30-second limit;
-the timeout feature's wrappers do not see it. In `cpp`, `zig` and `ocaml` the
+the timeout feature's wrappers do not see it. A `system.fetch` you supply finds
+that limit in the fetch definition. In `cpp`, `zig` and `ocaml` the
 vendored client's own 10-second limit applies instead. A vault provider's own
 requests meet the same guard: the feature hands it to sekreto, which asks it
 before each request a provider sends, so a GET-only run refuses a provider's
@@ -2264,7 +2278,7 @@ rather than hidden.
 | `exchange.path` | `'auth/token'` | Token endpoint, RELATIVE to `base`. Not read when `exchange.url` is set. |
 | `exchange.url` | `''` | Token endpoint on another host, an absolute `http` or `https` URL, used in place of `exchange.path`. Construction refuses any other value. |
 | `exchange.method` | `'POST'` | |
-| `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. |
+| `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. Where its name holds `refresh`, a new refresh token is read from the same field of the answer, else from `refresh_token`. |
 | `exchange.response` | `'access_token'` | JSON field the access token comes back in. |
 | `exchange.statuses` | `[401]` | Statuses meaning "your access token is spent". |
 | `exchange.retries` | `1` | Refreshes and retries per request. One: a second refusal on a token refreshed moments ago is a real failure. |
@@ -2275,7 +2289,7 @@ of the options, beside the credential, and not under `feature.secrets`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `refresh` | `''` | An explicit refresh token, given in code. First in the chain, so it wins. The credential option cannot serve here: with an exchange configured it means "an access token already held". |
+| `refresh` | `''` | An explicit refresh token, given in code. First in the chain, so it wins, until the endpoint answers with a new one. The credential option cannot serve here: with an exchange configured it means "an access token already held". |
 | `client.id` | `''` | The client id of the client-credentials grant, given in code. First in the chain, so it wins over a `client.id` a provider holds. |
 | `client.secret` | `''` | The client secret of the client-credentials grant, given in code. First in the chain, so it wins over a `client.secret` a provider holds. |
 | `client.scope` | `''` | The `scope` the client-credentials grant asks for, sent only when set. |
@@ -2309,13 +2323,17 @@ const client = new MyapiSDK({
 
 **Notes.** A provider ERROR (an unreachable vault, bad credentials) fails the
 operation rather than falling through to an unauthenticated request —
-sekreto's miss-vs-error rule. Concurrent operations share the single
-in-flight lookup and the single in-flight token refresh, so four calls at
-once do not open four token requests. In TEST MODE nothing is refreshed: the
-credential becomes the deterministic `test-<response-field>`, the same answer
-`makeOptions` gives a required server variable, so offline suites need no
-token endpoint. `sdk.secrets()` returns the live `Sekreto` for arbitrary
-lookups and redaction.
+sekreto's miss-vs-error rule. Calls at once share one lookup and one token
+refresh, with its token or its error, so four of them do not open four token
+requests. A call that the API refuses for its token takes the one that another
+call's refresh has brought since, and refreshes only where there is none. A
+call that needs no refresh is not held up while one runs. Neither a provider
+nor a `system.fetch` that carries the refresh can make a request on the same
+client: that request would wait for the refresh, and the refresh for it. In
+TEST MODE nothing is refreshed: the credential becomes the deterministic
+`test-<response-field>`, the same answer `makeOptions` gives a required server
+variable, so offline suites need no token endpoint. `sdk.secrets()` returns the
+live `Sekreto` for arbitrary lookups and redaction.
 
 In `c`, sekreto frees what it looked up with the client, not with the call. With
 `cache` off, each call adds about 60 bytes to what the client holds. A client
