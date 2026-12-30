@@ -14036,9 +14036,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     // The concurrency checks, and the shared config check that ends every
     // report.
     ran: [
-      /CONCURRENCY PASS 10 {2}FAIL 0/,
+      /CONCURRENCY PASS 15 {2}FAIL 0/,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
+      /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
