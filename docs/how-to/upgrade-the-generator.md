@@ -8252,6 +8252,11 @@ the pipeline, and what `direct()` returns are not masked. If a program of yours
 reads such a field out of `err.result.text` or `explain.result.text`, read it
 from one of those instead.
 
+## Upgrade to 5.13.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
 ### Expect a `ts` or `js` client to mask the links to a file that an answer hands out
 
 An API can answer with a signed link: the URL to send a file to, or to read one
