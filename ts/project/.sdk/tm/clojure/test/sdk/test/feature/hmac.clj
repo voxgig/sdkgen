@@ -251,7 +251,12 @@
       (let [[sdk sent] (make-client)]
         (ok! (direct sdk "POST" POSTED-BODY))
         (t/is-eq (:body (first @sent)) POSTED-BODY "the body as sent")
-        (t/is-eq (get (:headers (first @sent)) "authorization") POSTED-HEADER "the vendor's header")))]
+        (t/is-eq (get (:headers (first @sent)) "authorization") POSTED-HEADER "the vendor's header"))
+      (doseq [body [42 2.5 true false]
+              :let [[sdk sent] (make-client)]]
+        (ok! (direct sdk "POST" body))
+        (t/is-eq (:body (first @sent)) (str body) "the body's text as sent")
+        (verify (first @sent))))]
 
    ["the signing primitive meets RFC 4231 test case 2"
     (fn []

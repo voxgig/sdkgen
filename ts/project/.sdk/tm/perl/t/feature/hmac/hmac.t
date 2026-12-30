@@ -281,6 +281,16 @@ subtest 'a POST hashes its body exactly as sent' => sub {
   ok($res->{ok}, 'answered') or diag($res->{err});
   is($sent->[0]{body}, $POSTED{body});
   is($sent->[0]{headers}{authorization}, $POSTED{header});
+
+  for ([42, '42'], [2.5, '2.5'], [JSON::PP::true, 'true'], [JSON::PP::false, 'false']) {
+    my ($body, $text) = @$_;
+    my ($sdk, $sent) = client();
+    my $res = $sdk->direct({ method => 'POST', path => $VENDOR{path}, body => $body });
+    ok($res->{ok}, "$text answered") or diag($res->{err});
+    is($sent->[0]{body}, $text);
+    is(ref \$sent->[0]{body}, 'SCALAR', "$text is sent as text");
+    verify($sent->[0]);
+  }
 };
 
 subtest 'an untyped body is signed with the type it is sent with' => sub {

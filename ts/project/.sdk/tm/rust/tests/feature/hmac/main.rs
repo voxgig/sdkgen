@@ -333,8 +333,19 @@ fn a_post_hashes_its_body_exactly_as_sent() {
     assert_eq!(sent.borrow()[0].body.as_deref(), Some(POSTED_BODY));
     assert_eq!(sent.borrow()[0].header("authorization").as_deref(), Some(POSTED_HEADER));
 
-    // A list in the definition is hashed as the transport reads it: byte values
-    // as those bytes, and any other list as the nothing it sends.
+    for (body, text) in [(Value::Num(42.0), "42"), (Value::Num(2.5), "2.5"), (Value::Bool(true), "true"),
+        (Value::Bool(false), "false")] {
+        let (sdk, sent) = client(Over::default());
+        let args = jo(vec![("method", Value::str("POST")), ("path", Value::str(PATH)), ("body", body)]);
+        let res = sdk.unwrap().direct(args).expect("direct");
+        assert!(ok(&res), "{}", jsonify(&res, None));
+        assert_eq!(sent.borrow()[0].body.as_deref(), Some(text));
+        let authorization = sent.borrow()[0].header("authorization").unwrap_or_default();
+        verify("POST", PATH, &authorization, text, SECRET);
+    }
+
+    // A body that is no text in the definition is hashed as it is sent: byte
+    // values as those bytes, and any other value as its JSON.
     let (base, seen) = listen();
     let opts = signer(false, APIKEY, SECRET, &base);
     place(&opts, "feature", jo(vec![("hmac", active())]), false);
@@ -343,7 +354,9 @@ fn a_post_hashes_its_body_exactly_as_sent() {
     let bytes = vec![0u8, 0xFF, b'\r', b'\n'];
     for (body, arrives) in [
         (bytes_value(&bytes), bytes.clone()),
-        (Value::list(vec![Value::Num(1.0), Value::Num(256.0)]), Vec::new()),
+        (Value::list(vec![Value::Num(1.0), Value::Num(256.0)]), b"[1,256]".to_vec()),
+        (Value::Num(42.0), b"42".to_vec()),
+        (jo(vec![("a", Value::Bool(true))]), b"{\"a\":true}".to_vec()),
     ] {
         let ctx = sdk.get_utility().make_context(
             CtxSpec { point: Some(Value::empty_map()), ..Default::default() },
@@ -355,7 +368,7 @@ fn a_post_hashes_its_body_exactly_as_sent() {
         assert_eq!(got, arrives);
         verify(&method, &path, &authorization, &got, SECRET);
     }
-    assert_eq!(record(&sdk), (2, 0));
+    assert_eq!(record(&sdk), (4, 0));
 }
 
 // SHA-512 is not carried: the client refuses a scheme that needs it instead.
