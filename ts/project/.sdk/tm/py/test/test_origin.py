@@ -943,16 +943,19 @@ def test_redirect_cost_cached(world, transport):
 # --- what a generated client sends to another origin ----------------------------
 
 # The first entity, by name, whose load the config declares at one point with
-# no path parameter, and that point; None where none.
+# no path parameter, and that point; None where none. A plain load takes no
+# action and gives no bytes.
 def load_point(client):
     entities = client.get_root_ctx().config.get("entity") or {}
     for name in sorted(entities):
         points = vs.getpath(entities, [name, "op", "load", "points"])
         if not isinstance(points, list) or 1 != len(points):
             continue
-        parts = points[0].get("parts") or []
-        if not any(str(part).startswith("{") for part in parts):
-            return name, points[0]
+        point = points[0]
+        if (point.get("select") or {}).get("$action") or (point.get("response") or {}).get("binary"):
+            continue
+        if not any(str(part).startswith("{") for part in point.get("parts") or []):
+            return name, point
     return None, None
 
 

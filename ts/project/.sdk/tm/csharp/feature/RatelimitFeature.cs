@@ -5,6 +5,8 @@
 // than discovering it via 429s. The clock (`now`) and the wait (`sleep`)
 // are injectable so the accounting can be tested deterministically.
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -46,9 +48,10 @@ public class RatelimitFeature : BaseFeature
 
         var inner = ctx.Utility!.Fetcher;
 
+        // A request to another origin is not the API's to pace.
         ctx.Utility.Fetcher = (ctx2, url, fetchdef) =>
         {
-            if (FWait(_options, fetchdef, Reserve()))
+            if (null == SdkUtility.BareOf(ctx2, url, fetchdef) && FWait(_options, fetchdef, Reserve()))
             {
                 throw ctx2.MakeError("request_aborted", "request aborted");
             }

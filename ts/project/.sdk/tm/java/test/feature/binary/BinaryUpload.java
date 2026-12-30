@@ -820,6 +820,44 @@ final class BinaryUpload {
       }
     }));
 
+    cases.add(new RefCase("a token on the server its operations declare resumes there", (ref) -> {
+      List<Map<String, Object>> points = new ArrayList<>();
+      Map<String, Object> entities = (Map<String, Object>) BinaryTest.config().get("entity");
+      for (Object op : BinaryTest.mapOf(entities.get(ref.entity()), "op").values()) {
+        points.addAll((List<Map<String, Object>>) ((Map<String, Object>) op).get("points"));
+      }
+      List<Object> held = new ArrayList<>();
+      for (Map<String, Object> point : points) {
+        held.add(point.put("servers", List.of(Map.of("url", base))));
+      }
+      try {
+        SdkEntity ent = opened(client("", session("chunk", 2000, "attempts", 1), Map.of()), ref, SIZE);
+        plan("drop");
+        assertNotNull(BinaryTest.refused(() -> send(ent, content(10), null, null)));
+        Map<String, Object> token = (Map<String, Object>) Json.parse(Struct.jsonify(token(ent)));
+        assertTrue(String.valueOf(token.get("url")).startsWith(base), String.valueOf(token));
+        SdkEntity own = entity(client("", session("chunk", 2000, "attempts", 1), Map.of()), ref);
+        send(resume(own, token), content(10), null, null);
+        synchronized (KEPT) {
+          assertArrayEquals(content(10),
+              KEPT.get(String.valueOf(((Map<String, Object>) token.get("match")).get("id"))).bytes);
+        }
+        Map<String, Object> away = new LinkedHashMap<>(token);
+        away.put("url", other + "/x");
+        assertEquals("binary_resume_invalid", BinaryTest.refused(() -> resume(own, away)).code);
+      }
+      finally {
+        for (int i = 0; i < points.size(); i++) {
+          if (held.get(i) == null) {
+            points.get(i).remove("servers");
+          }
+          else {
+            points.get(i).put("servers", held.get(i));
+          }
+        }
+      }
+    }));
+
     cases.add(new RefCase("a token for another entity, or none, is refused", (ref) -> {
       SdkEntity ent = entity(client(Map.of()), ref);
       List<Object> tokens = new ArrayList<>();

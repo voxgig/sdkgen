@@ -24,8 +24,9 @@ import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Binary;
-import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Transfer;
+import JAVAPACKAGE.utility.struct.Struct;
 
 /**
  * An upload session's driver: send() is a loop over the entity's own
@@ -182,20 +183,29 @@ public final class BinarySession {
     return !signals || !Boolean.FALSE.equals(confirms);
   }
 
-  private static String apiOrigin(Context ctx) {
-    Object base = Option.option(ctx, Option.OPTION.get("base"));
-    try {
-      URI uri = new URI(String.valueOf(base));
-      return uri.getHost() == null ? null : Transfer.origin(uri);
+  // The URL is on an origin the entity's operations go to: the client's base,
+  // or a server that one of them declares.
+  private static boolean ownOrigin(Context ctx, String entity, String url) {
+    List<Object> origins = new ArrayList<>();
+    for (Object op : asMap(Struct.getpath(ctx.config, List.of("entity", entity, "op"))).values()) {
+      for (Object point : asList(Struct.getprop(op, "points"))) {
+        for (Object server : asList(Struct.getprop(point, "servers"))) {
+          origins.add(Origin.serverUrl(ctx, server).url());
+        }
+      }
     }
-    catch (Exception err) {
-      return null;
-    }
+    Map<String, Object> link = new LinkedHashMap<>();
+    link.put("origins", origins);
+    return Origin.apiOrigin(ctx, url, link);
+  }
+
+  private static List<Object> asList(Object value) {
+    return value instanceof List ? (List<Object>) value : List.of();
   }
 
   // The API's own origin, or a host the hosts option names.
-  private static boolean reachable(Context ctx, String origin, URI url) {
-    if (origin != null && origin.equals(Transfer.origin(url))) {
+  private static boolean reachable(Context ctx, boolean own, URI url) {
+    if (own) {
       return true;
     }
     List<String> hosts = Transfer.hosts(ctx);
@@ -296,7 +306,7 @@ public final class BinarySession {
       if (url.getRawUserInfo() != null) {
         throw invalid(ctx, "holds a session URL with credentials in it");
       }
-      if (!reachable(ctx, apiOrigin(ctx), url)) {
+      if (!reachable(ctx, ownOrigin(ctx, entity.getName(), url.toString()), url)) {
         throw invalid(ctx, "holds a session URL on an origin this client does not reach");
       }
     }
@@ -310,7 +320,7 @@ public final class BinarySession {
     state.size = size == null ? null : ((Number) size).longValue();
     state.sha256 = (String) sha;
     state.location = url == null ? null : url.toString();
-    state.origin = apiOrigin(ctx);
+    state.origin = url == null ? null : Transfer.origin(url);
     state.resumed = true;
     return next;
   }
@@ -623,7 +633,8 @@ public final class BinarySession {
     }
     boolean ok;
     try {
-      ok = reachable(ctx, state.origin, new URI(state.location));
+      URI url = new URI(state.location);
+      ok = reachable(ctx, Transfer.origin(url).equals(state.origin), url);
     }
     catch (Exception err) {
       ok = false;

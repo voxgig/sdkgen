@@ -54,6 +54,7 @@ import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.HmacFeature;
 import JAVAPACKAGE.sdktest.RunnerSupport;
+import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Option;
 
 @SuppressWarnings({"unchecked"})
@@ -588,6 +589,105 @@ public class HmacFeatureTest {
             req.get("url") + " carries a signature");
       }
       assertEquals(counts(1, 0), signedBy(sdk));
+    }
+  }
+
+  // A request to another origin goes bare: neither it nor a hop of it is
+  // signed, and the credential it states goes as stated.
+  @Test
+  void aBareRequestIsNeverSignedNorIsAHopOfIt() throws Exception {
+    skipUnless(NO_SCHEME);
+    try (Server away = new Server(ex -> {
+          if ("/hop".equals(ex.getRequestURI().getPath())) {
+            ex.getResponseHeaders().set("location", "/landed");
+            ex.sendResponseHeaders(302, -1);
+          }
+          else {
+            Server.ok(ex);
+          }
+        });
+        Server home = new Server(Server::ok)) {
+      ProjectNameSDK sdk = home.client();
+      Context ctx = sdk.getUtility().makeContext.apply(map("opname", "load"), sdk.getRootCtx());
+      Object res = Fetcher.bareRequest(ctx, away.base() + "/hop",
+          map("headers", map("Authorization", "Token STATED")));
+      assertEquals(200, ((Map<String, Object>) res).get("status"));
+      assertEquals(2, away.seen.size());
+      for (Map<String, Object> req : away.seen) {
+        assertEquals("Token STATED", ((Map<String, Object>) req.get("headers")).get("authorization"),
+            req.get("url") + " was signed");
+      }
+      assertEquals(counts(0, 0), signedBy(sdk));
+
+      Map<String, Object> own = sdk.direct(map("method", "GET", "path", "/own"));
+      assertEquals(true, own.get("ok"), String.valueOf(own.get("err")));
+      verify(home.seen.get(0));
+      assertEquals(counts(1, 0), signedBy(sdk));
+    }
+  }
+
+  // A hop to a server the request's point declares stays on the API's
+  // origins, so it is signed again.
+  @Test
+  void aHopToAServerThePointDeclaresIsSignedAgain() throws Exception {
+    skipUnless(NO_SCHEME);
+    try (Server away = new Server(Server::ok);
+        Server home = new Server(ex -> {
+          ex.getResponseHeaders().set("location", away.base() + "/landed");
+          ex.sendResponseHeaders(307, -1);
+        })) {
+      ProjectNameSDK sdk = home.client();
+      Context ctx = sdk.getUtility().makeContext.apply(map("opname", "load",
+          "point", map("servers", List.of(map("url", away.base() + "/api/2.0")))),
+          sdk.getRootCtx());
+      Object res = ctx.utility.fetcher.fetch(ctx, home.base() + "/up",
+          map("method", "GET", "headers", new LinkedHashMap<String, Object>()));
+      assertEquals(200, ((Map<String, Object>) res).get("status"));
+      assertEquals(1, away.seen.size());
+      String first = verify(home.seen.get(0));
+      String again = verify(away.seen.get(0));
+      assertNotEquals(first, again, "the hop to a declared server kept the first signature");
+      assertEquals(counts(2, 0), signedBy(sdk));
+    }
+  }
+
+  // Once a chain leaves the API's origins no later hop is signed, one back on
+  // the API included.
+  @Test
+  void aHopAfterTheChainLeftTheApiIsNeverSigned() throws Exception {
+    skipUnless(NO_SCHEME);
+    String[] homebase = new String[1];
+    try (Server away = new Server(ex -> {
+          ex.getResponseHeaders().set("location", homebase[0] + "/home");
+          ex.sendResponseHeaders(307, -1);
+        });
+        Server home = new Server(ex -> {
+          if ("/away-back".equals(ex.getRequestURI().getPath())) {
+            ex.getResponseHeaders().set("location",
+                away.base().replace("127.0.0.1", "localhost") + "/back");
+            ex.sendResponseHeaders(307, -1);
+          }
+          else {
+            Server.ok(ex);
+          }
+        })) {
+      homebase[0] = home.base();
+      ProjectNameSDK sdk = home.client();
+      Context ctx = sdk.getUtility().makeContext.apply(map("opname", "load",
+          "point", map("servers", List.of(map("url", away.base() + "/api/2.0")))),
+          sdk.getRootCtx());
+      Object res = ctx.utility.fetcher.fetch(ctx, home.base() + "/away-back",
+          map("method", "GET", "headers", new LinkedHashMap<String, Object>()));
+      assertEquals(200, ((Map<String, Object>) res).get("status"));
+      assertEquals(counts(1, 0), signedBy(sdk));
+      List<String> seen = new ArrayList<>();
+      for (Server server : List.of(home, away)) {
+        for (Map<String, Object> req : server.seen) {
+          seen.add((server == home ? "home " : "away ") + URI.create((String) req.get("url")).getPath()
+              + (null == ((Map<String, Object>) req.get("headers")).get("authorization") ? " -" : " signed"));
+        }
+      }
+      assertEquals(List.of("home /away-back signed", "home /home -", "away /back -"), seen);
     }
   }
 
