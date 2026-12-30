@@ -764,6 +764,19 @@ func fcSinks(node any, sunk *fcSunk) any {
 	return node
 }
 
+// fcFromPageOne starts the cases of `paging` at page 1, whose number the
+// feature sends to an endpoint that declares none only where an option sets it.
+func fcFromPageOne(features any) any {
+	list, _ := features.([]any)
+	for _, item := range list {
+		entry, _ := item.(map[string]any)
+		if _, set := entry["start"]; !set && fcAt(entry, "name") == "paging" {
+			entry["start"] = 1
+		}
+	}
+	return features
+}
+
 // fcRefusal checks a `refused` case: construction fails, naming the text.
 func fcRefusal(t *testing.T, kase map[string]any, label string) {
 	t.Helper()
@@ -1925,7 +1938,7 @@ func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, fea
 	sent := &fcSent{}
 	sunk := &fcSunk{}
 	xsent := &fcSent{}
-	resolved["feature"] = fcSinks(resolved["feature"], sunk)
+	resolved["feature"] = fcFromPageOne(fcSinks(resolved["feature"], sunk))
 	exchange, _ := resolved["exchange"].(map[string]any)
 	if nil != exchange {
 		options := map[string]any{}

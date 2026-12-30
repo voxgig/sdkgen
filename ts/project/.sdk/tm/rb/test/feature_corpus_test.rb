@@ -343,6 +343,13 @@ class FeatureCorpusTest < Minitest::Test
     end
   end
 
+  # The cases of `paging` start at page 1, whose number the feature sends to an
+  # endpoint that declares none only where an option sets it.
+  def from_page_one(features)
+    return features unless features.is_a?(Array)
+    features.map { |item| item.is_a?(Hash) && item["name"] == "paging" ? { "start" => 1 }.merge(item) : item }
+  end
+
   # A `refused` case builds no client: construction fails, naming the text.
   def refusal(kase, label)
     begin
@@ -997,8 +1004,8 @@ class FeatureCorpusTest < Minitest::Test
     unless kase["exchange"].nil?
       place(options, path_of("system.fetch"), exchange_fetch(kase["exchange"]["res"], xsent, xgot))
     end
-    client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk), "options" => options),
-                          sent, times, got)
+    client = build_client(kase.merge("feature" => from_page_one(sinks(kase["feature"], sunk)),
+                                     "options" => options), sent, times, got)
     schemes = declared_schemes(client)
 
     # A case-level ctrl is one control object every step shares.

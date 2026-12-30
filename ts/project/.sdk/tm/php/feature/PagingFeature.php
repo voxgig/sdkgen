@@ -14,7 +14,7 @@ require_once __DIR__ . '/../utility/Plain.php';
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case
 // forms too) — and records them on `$ctx->result->paging` and `ctrl->paging`. A per-call `ctrl->paging` (page or
 // cursor) takes priority over the stamped defaults; parameter names and
-// page size are configurable; `startPage` defaults to 1. Mirrors
+// `startPage` are the model's where no option sets them. Mirrors
 // ts/src/feature/paging/PagingFeature.ts.
 class ProjectNamePagingFeature extends ProjectNameBaseFeature
 {
@@ -62,10 +62,6 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             return;
         }
 
-        $page_param = $this->options['pageParam'] ?? 'page';
-        $limit_param = $this->options['limitParam'] ?? 'limit';
-        $cursor_param = $this->options['cursorParam'] ?? 'cursor';
-
         // A per-call cursor/page from ctrl takes priority (used by
         // auto-iteration). ctrl->paging is an optional extension property.
         $paging = $ctx->ctrl->paging ?? null;
@@ -88,18 +84,19 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         $part = [...$held][0] ?? null;
 
         if ('cursor' === $part) {
-            self::_put($ctx, $cursor_param, $paging['cursor']);
+            self::_put($ctx, $this->_name($ctx->point, $part), $paging['cursor']);
         } elseif ('next' === $part) {
             $ctx->out['paging'] = ['origin' => ProjectNameOrigin::originOf($spec->base)];
             self::_follow($spec, $paging['next']);
         } else {
             // A record written back by PreResult holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
-            self::_fill($ctx, $page_param, $paging['nextPage'] ?? $paging['page'] ??
-                (self::_by_cursor($ctx->point, $cursor_param, $page_param) ? null : $this->_start_page()));
+            $page_param = $this->_name($ctx->point, 'nextPage');
+            self::_fill($ctx, $page_param,
+                $paging['nextPage'] ?? $paging['page'] ?? $this->_first($ctx->point));
         }
 
-        self::_fill($ctx, $limit_param, $this->options['limit'] ?? null);
+        self::_fill($ctx, $this->_name($ctx->point, 'limit'), $this->options['limit'] ?? null);
     }
 
     // Relay pagination: the cursor is the `after` variable (or whatever the
@@ -317,13 +314,20 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return is_array($form) ? $form : [];
     }
 
-    // What the answer holds at a path the model writes between backticks.
+    // What the answer holds at a path the model writes between backticks. The
+    // last name can hold dots, as `@odata.nextLink` does.
     private static function _at(ProjectNameResult $result, mixed $path): mixed
     {
-        return !is_string($path) ? null : \Voxgig\Struct\Struct::getpath(
-            ['headers' => $result->headers, 'body' => $result->body],
-            str_replace('`', '', $path)
-        );
+        if (!is_string($path)) {
+            return null;
+        }
+        $held = ['headers' => $result->headers, 'body' => $result->body];
+        $rest = str_replace('`', '', $path);
+        while (\Voxgig\Struct\Struct::getprop($held, $rest) === null && str_contains($rest, '.')) {
+            [$name, $rest] = explode('.', $rest, 2);
+            $held = \Voxgig\Struct\Struct::getprop($held, $name);
+        }
+        return \Voxgig\Struct\Struct::getprop($held, $rest);
     }
 
     // A last page often holds blank text where the others hold a cursor.
@@ -380,12 +384,6 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return $held ? $val : self::_next($val);
     }
 
-    private function _start_page(): mixed
-    {
-        $start = $this->options['startPage'] ?? null;
-        return is_numeric($start) ? $start : 1;
-    }
-
     // The walk goes on with the first part that asks for something new, else
     // with the cursor of a scroll. A part that comes before it leaves the
     // record.
@@ -424,14 +422,31 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return 'graphql' === \Voxgig\Struct\Struct::getprop($point, 'kind');
     }
 
-    // The name a cursor or a page number travels under.
+    // What a route calls a part: an option's name for it, else the model's.
     private function _name(mixed $point, string $part): string
     {
-        if ('nextPage' === $part) {
-            return $this->options['pageParam'] ?? 'page';
+        if ('cursor' === $part && self::_graphql($point)) {
+            return $this->options['afterVar'] ?? 'after';
         }
-        return self::_graphql($point)
-            ? ($this->options['afterVar'] ?? 'after') : ($this->options['cursorParam'] ?? 'cursor');
+        $kind = 'nextPage' === $part ? 'page' : $part;
+        return $this->options[$kind . 'Param'] ?? self::_form($point)['param'][$kind] ?? $kind;
+    }
+
+    private function _start(mixed $point): mixed
+    {
+        $start = $this->options['startPage'] ?? self::_form($point)['start'] ?? null;
+        return is_numeric($start) ? $start : 1;
+    }
+
+    // The number that asks for the first page, where the route declares one or
+    // an option does. Else none, as a server may refuse what it does not
+    // declare.
+    private function _first(mixed $point): mixed
+    {
+        $declares = fn($part) => self::_declares($point, $this->_name($point, $part));
+        $cursor = isset(self::_form($point)['cursor']) || $declares('cursor');
+        $set = isset($this->options['pageParam']) || isset($this->options['startPage']);
+        return $declares('nextPage') || ($set && !$cursor) ? $this->_start($point) : null;
     }
 
     // Whether a part holds what the request just answered was asked for with.
@@ -496,7 +511,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             $vals = array_filter(array_map(fn($val) => self::_whole($val), $vals), fn($val) => $val !== null);
             return [...$vals][0] ?? null;
         };
-        $asked = $after - $this->_start_page();
+        $asked = $after - $this->_start($ctx->point);
         $pages = $count('pages', self::PAGES);
         $size = $count('size', self::SIZES) ?? 0;
         return $pages === null ? 0 < $size && $asked * $size < ($paging['totalCount'] ?? 0) : $asked < $pages;
@@ -510,7 +525,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         if ($url === '') {
             return false;
         }
-        $limit_param = $this->options['limitParam'] ?? 'limit';
+        $limit_param = $this->_name($ctx->point, 'limit');
         $limit = $this->options['limit'] ?? null;
         $home = $ctx->out['paging']['origin'] ?? '';
         $home = '' !== $home ? $home : ProjectNameOrigin::originOf($url);
@@ -571,15 +586,6 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             }
         }
         return self::_in_body($point, $name);
-    }
-
-    // A route that takes or answers a cursor and declares no page number
-    // starts without one, since its server may refuse a parameter it does not
-    // declare.
-    private static function _by_cursor(mixed $point, string $cursor_param, string $page_param): bool
-    {
-        return !self::_declares($point, $page_param)
-            && (isset(self::_form($point)['cursor']) || self::_declares($point, $cursor_param));
     }
 
     private const ORIGIN = '~^[a-z][a-z0-9+.-]*://[^/?#]*~i';

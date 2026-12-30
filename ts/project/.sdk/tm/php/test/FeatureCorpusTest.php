@@ -511,6 +511,16 @@ class FeatureCorpusTest extends TestCase
         return $node;
     }
 
+    /**
+     * The cases of `paging` start at page 1, whose number the feature sends to
+     * an endpoint that declares none only where an option sets it.
+     */
+    private static function fromPageOne($features)
+    {
+        return !is_array($features) ? $features : array_map(
+            fn($item) => 'paging' === ($item['name'] ?? null) ? $item + ['start' => 1] : $item, $features);
+    }
+
     /** A `refused` case builds no client: construction fails, naming the text. */
     private function refusal(array $kase, string $label): void
     {
@@ -1422,7 +1432,7 @@ class FeatureCorpusTest extends TestCase
         $sunk = [];
         $xsent = [];
         $xgot = [];
-        $kase['feature'] = self::sinks($kase['feature'] ?? null, $sunk);
+        $kase['feature'] = self::fromPageOne(self::sinks($kase['feature'] ?? null, $sunk));
         if (isset($kase['exchange'])) {
             $kase['options'] = is_array($kase['options'] ?? null) ? $kase['options'] : [];
             self::place($kase['options'], self::pathOf('system.fetch'),

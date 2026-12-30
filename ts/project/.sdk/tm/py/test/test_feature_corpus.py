@@ -391,6 +391,15 @@ def _sinks(node, sunk):
     return node
 
 
+def _from_page_one(features):
+    """The cases of `paging` start at page 1, whose number the feature sends to
+    an endpoint that declares none only where an option sets it."""
+    if not isinstance(features, list):
+        return features
+    return [{"start": 1, **item} if isinstance(item, dict) and "paging" == item.get("name") else item
+            for item in features]
+
+
 def _refusal(kase, label):
     """A `refused` case builds no client: construction fails, naming the text."""
     try:
@@ -1080,7 +1089,8 @@ def _run_case(kase, by_key, feature=None):
     options = dict(kase.get("options") or {})
     if kase.get("exchange") is not None:
         place(options, path_of("system.fetch"), _exchange_fetch(kase["exchange"].get("res"), xsent, xgot))
-    client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk), options=options), sent, at, got)
+    features = _from_page_one(_sinks(kase.get("feature"), sunk))
+    client = _client(dict(kase, feature=features, options=options), sent, at, got)
     schemes = _declared_schemes(client)
 
     # A case-level ctrl is one control object every step shares.
