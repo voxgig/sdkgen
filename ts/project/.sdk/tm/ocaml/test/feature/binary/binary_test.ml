@@ -1673,7 +1673,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
 
   (match m with
    | None -> ()
-   | Some m when has "fs" || has "stream" ->
+   | Some m ->
      add "H21: a multipart create answered 302 is refused; a 303 is followed" (fun () ->
          let cl = sclient () in
          let ent = match Sdk_client.entity cl m.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
@@ -1703,8 +1703,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
                      if n = 1 then reply ~status:303 ~headers:[("location", "/moved")] "" [] else record_reply ());
          ignore (send ());
          check "followed" (!calls = 2);
-         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET"))
-   | Some _ -> ());
+         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET")));
   !out
 
 let transport_cases (r : slot option) (w : slot option) (m : slot option) =
