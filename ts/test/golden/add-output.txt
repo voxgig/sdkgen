@@ -277,7 +277,7 @@ tm/clojure/src/sdk/core.clj 3d49a0f3fede
 tm/clojure/src/sdk/features.clj c36928dc3800
 tm/clojure/src/sdk/make_options.clj a039d4c68d1d
 tm/clojure/src/sdk/option.clj e60610624518
-tm/clojure/src/sdk/origin.clj e5d3520b3bff
+tm/clojure/src/sdk/origin.clj a167ca01dc45
 tm/clojure/src/sdk/plain.clj d4211d4bc0cb
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
@@ -291,7 +291,7 @@ tm/clojure/test/sdk/test/feature/secrets.clj 4aa9ba68c15e
 tm/clojure/test/sdk/test/netsim.clj 656d38e281f6
 tm/clojure/test/sdk/test/omni.clj 8a1062dba551
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
-tm/clojure/test/sdk/test/origin.clj 3c679def222a
+tm/clojure/test/sdk/test/origin.clj a0d765f042d9
 tm/clojure/test/sdk/test/pipeline.clj eca8b83e62ff
 tm/clojure/test/sdk/test/primary.clj 2061418e93f3
 tm/clojure/test/sdk/test/struct_corpus.clj 5ab1267b1745
@@ -541,7 +541,7 @@ tm/csharp/test/FileContentTest.cs 42ac51579409
 tm/csharp/test/NetsimTest.cs 78caad9dd1e5
 tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
-tm/csharp/test/OriginTest.cs 2b34d276b146
+tm/csharp/test/OriginTest.cs 349cc1374dfb
 tm/csharp/test/PipelineTest.cs 10bc1d409cb7
 tm/csharp/test/PrimaryUtilityTest.cs 4adf7793d17c
 tm/csharp/test/Runner.cs 95d6abe17c2b
@@ -571,7 +571,7 @@ tm/csharp/utility/MakeUrl.cs 12833d656401
 tm/csharp/utility/Media.cs 324fe13cdc37
 tm/csharp/utility/OpKey.cs aa72b764ae2f
 tm/csharp/utility/Option.cs a99f90451033
-tm/csharp/utility/Origin.cs 5570dd9f4955
+tm/csharp/utility/Origin.cs 135852946875
 tm/csharp/utility/Param.cs 9e2abb6ca92f
 tm/csharp/utility/Plain.cs 37fe4634bec9
 tm/csharp/utility/PrepareBody.cs 2523dc986ead
@@ -968,7 +968,7 @@ tm/java/test/FileContentTest.java 8b170dea9b17
 tm/java/test/NetsimTest.java a3a252748bc6
 tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
-tm/java/test/OriginTest.java d6e5b07be6ea
+tm/java/test/OriginTest.java a715a5e6ab4c
 tm/java/test/PipelineTest.java 80bf1f8457f8
 tm/java/test/PrimaryUtilityTest.java ec1db1325d0d
 tm/java/test/RunnerSupport.java 0d17fb7161c6
@@ -1003,7 +1003,7 @@ tm/java/utility/MakeUrl.java f124f2f8f329
 tm/java/utility/Media.java 18814bd96de9
 tm/java/utility/OpKey.java cd57df2c68eb
 tm/java/utility/Option.java 03f6c7190412
-tm/java/utility/Origin.java 3cd61213bf6a
+tm/java/utility/Origin.java d52fe602c15c
 tm/java/utility/Param.java 30058af1cf1f
 tm/java/utility/Plain.java 60d29c5b2296
 tm/java/utility/PrepareBody.java 6e12651420ce
@@ -1252,7 +1252,7 @@ tm/kotlin/test/FileContentTest.kt d57473d7c237
 tm/kotlin/test/NetsimTest.kt 0dc5244d5ea4
 tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
-tm/kotlin/test/OriginTest.kt 24780b7be64b
+tm/kotlin/test/OriginTest.kt 990c48d2c188
 tm/kotlin/test/PipelineTest.kt 6fe8347fedb1
 tm/kotlin/test/PrimaryUtilityTest.kt a745f17660c4
 tm/kotlin/test/RunnerSupport.kt ca2fe87450be
@@ -1287,7 +1287,7 @@ tm/kotlin/utility/MakeUrl.kt 996608482291
 tm/kotlin/utility/Media.kt d1e0afff3414
 tm/kotlin/utility/OpKey.kt c0f8da588e2b
 tm/kotlin/utility/Option.kt 4a4e669926b3
-tm/kotlin/utility/Origin.kt f26eeb76879a
+tm/kotlin/utility/Origin.kt 593901059108
 tm/kotlin/utility/Param.kt 714d2fefe18a
 tm/kotlin/utility/Plain.kt d42715d9a2f8
 tm/kotlin/utility/PrepareBody.kt c30d8b2ac36b
@@ -2340,7 +2340,7 @@ tm/scala/sdktest/ConstructionTest.scala c2d3b7539a62
 tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
-tm/scala/sdktest/OriginTest.scala 36062a426b63
+tm/scala/sdktest/OriginTest.scala 2fcb24944483
 tm/scala/sdktest/PrimaryCorpus.scala ab4f052a9b60
 tm/scala/sdktest/SdkTestMain.scala 8c73e91fa964
 tm/scala/sdktest/SdkTestSupport.scala 36e06f084866
@@ -2388,7 +2388,7 @@ tm/scala/utility/MakeSpec.scala bdf2a432ad2d
 tm/scala/utility/Media.scala f6752f4334cf
 tm/scala/utility/Misc.scala 728e1a1c0e51
 tm/scala/utility/Option.scala 2dc4cf0cebcf
-tm/scala/utility/Origin.scala 03bad26b3500
+tm/scala/utility/Origin.scala 0bac4c37256f
 tm/scala/utility/Plain.scala d129dc86d296
 tm/scala/utility/Prepare.scala ab6ceb1124ff
 tm/scala/utility/Register.scala cffd56fe8bb2
@@ -2485,7 +2485,7 @@ tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift 8b6e2f6d3b62
 tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift c3ef8c9af402
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift 10f8962eb19a
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
-tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 3f1cf5496f23
+tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 8b6e2800a2eb
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 6f458f6f318a
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
 tm/swift/Sources/ProjectNameSDK/utility/Make.swift 63e58ed012a1
@@ -2494,7 +2494,7 @@ tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 84b2f091564b
 tm/swift/Sources/ProjectNameSDK/utility/Media.swift b196f8ab542c
 tm/swift/Sources/ProjectNameSDK/utility/OpKey.swift 2ee72744a436
 tm/swift/Sources/ProjectNameSDK/utility/Option.swift 7a2649f9b55d
-tm/swift/Sources/ProjectNameSDK/utility/Origin.swift 26dcbeb4d344
+tm/swift/Sources/ProjectNameSDK/utility/Origin.swift 36f3dcabd26d
 tm/swift/Sources/ProjectNameSDK/utility/Prepare.swift eba5fe96ef2d
 tm/swift/Sources/ProjectNameSDK/utility/Register.swift 759b5cf9141a
 tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift 3546fa50b673
@@ -2512,7 +2512,7 @@ tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift 1358a4214686
 tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift 7444e05fecf2
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 2f94c20b966e
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 17f74831eca6
-tm/swift/Tests/ProjectNameSDKTests/OriginTest.swift 2845969467ba
+tm/swift/Tests/ProjectNameSDKTests/OriginTest.swift 1ccaeacdafc4
 tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift bcebb0fb7213
 tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift 69d73269f254
 tm/swift/Tests/ProjectNameSDKTests/Runner.swift b9fc68fa36b2
