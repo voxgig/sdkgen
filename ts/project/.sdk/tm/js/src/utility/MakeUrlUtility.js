@@ -1,4 +1,4 @@
-const { islist, ismap, items: itemsOf } = require('./StructUtility')
+const { partUrl, simpleItems, wireText } = require('./PlainUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
@@ -55,7 +55,7 @@ function makeUrl(ctx) {
     const sent = simpleItems(val)
     if (0 < sent.length) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      const text = sent.map((item) => escurl(item)).join(',')
+      const text = sent.map((item) => escurl(wireText(item))).join(',')
       if ('.' === text || '..' === text) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
@@ -94,54 +94,9 @@ function makeUrl(ctx) {
 }
 
 
-// A URL's or a path's route, its query with the ?, and its fragment with the #.
-/**
- * @param {string} url
- * @returns {string[]}
- */
-function partUrl(url) {
-  return /** @type {string[]} */ (/^([^?#]*)(\??[^#]*)(.*)$/s.exec(url)).slice(1)
-}
-
-
 /** @type {Record<string, string>} */
 const QUERY_DELIMITER = {
   spaceDelimited: '%20', pipeDelimited: '%7C', tabDelimited: '%09',
-}
-
-
-// Whether a path and a header take an object's own text: not a date's, nor a collection's.
-/**
- * @param {any} val
- * @returns {boolean}
- */
-function hasText(val) {
-  if (null == val || 'object' !== typeof val || 'function' !== typeof val.toString ||
-    'function' === typeof val.toISOString) {
-    return false
-  }
-  let owner = val
-  while (null != owner && !Object.prototype.hasOwnProperty.call(owner, 'toString')) {
-    owner = Object.getPrototypeOf(owner)
-  }
-  // Object's own ends the chain in any realm, and Array's is itself an array.
-  return null != owner && null != Object.getPrototypeOf(owner) && !Array.isArray(owner) &&
-    (ArrayBuffer.isView(val) || 'function' !== typeof val[Symbol.iterator] || 'function' !== typeof val.toJSON)
-}
-
-
-// The simple style of a path or a header: a list's items, or a map's names and values in turn.
-/**
- * @param {any} val
- * @returns {any[]}
- */
-function simpleItems(val) {
-  const given = (/** @type {any} */ item) => null != item
-  if (hasText(val)) {
-    return [val]
-  }
-  return ismap(val) ? itemsOf(val).filter((/** @type {any[]} */ [, item]) => given(item)).flat() :
-    (islist(val) ? val : [val]).filter(given)
 }
 
 
@@ -156,8 +111,9 @@ function simpleItems(val) {
 function queryPairs(ctx, key, val) {
   const struct = ctx.utility.struct
   const { escurl, items, islist, ismap } = struct
+  const esc = (/** @type {any} */ v) => escurl(null == v ? '' : wireText(v))
   if (!islist(val) && !ismap(val)) {
-    return [escurl(key) + '=' + escurl(val)]
+    return [escurl(key) + '=' + esc(val)]
   }
   /** @type {any[]} */
   const args = struct.getpath(ctx.point, 'args.query') || []
@@ -167,18 +123,15 @@ function queryPairs(ctx, key, val) {
   /** @type {[string, any][]} */
   const entries = items(val)
   if (ismap(val) && 'deepObject' === style) {
-    return entries.map(([k, v]) => escurl(key + '[' + k + ']') + '=' + escurl(v))
+    return entries.map(([k, v]) => escurl(key + '[' + k + ']') + '=' + esc(v))
   }
   if (explode) {
-    return entries.map(([k, v]) => escurl(islist(val) ? key : k) + '=' + escurl(v))
+    return entries.map(([k, v]) => escurl(islist(val) ? key : k) + '=' + esc(v))
   }
-  const parts = entries.flatMap(([k, v]) => islist(val) ? [escurl(v)] : [escurl(k), escurl(v)])
+  const parts = entries.flatMap(([k, v]) => islist(val) ? [esc(v)] : [escurl(k), esc(v)])
   return 0 === parts.length ? [] : [escurl(key) + '=' + parts.join(QUERY_DELIMITER[style] ?? ',')]
 }
 
 module.exports = {
-  hasText,
   makeUrl,
-  partUrl,
-  simpleItems,
 }

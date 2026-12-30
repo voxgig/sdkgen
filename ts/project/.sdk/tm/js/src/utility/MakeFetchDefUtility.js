@@ -4,8 +4,11 @@ const { BodyPlan } = require('./BinaryUtility')
 const {
   isForm, isJsonRequest, isRawValue, isStream, defineHeader,
 } = require('./MediaUtility')
-const { bodyForm, jsonBody, plainRecord, queryForm } = require('./PlainUtility')
-const { dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
+const { givenName } = require('./ParamUtility')
+const {
+  bodyForm, headerText, jsonBody, nameMap, plainRecord, queryForm, textless,
+} = require('./PlainUtility')
+const { carriedArgs, dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
@@ -33,6 +36,18 @@ function makeFetchDef(ctx) {
   // A hook may have set these.
   spec.params = plainRecord(spec.params)
   spec.query = queryForm(spec.query)
+  const headers = Object.entries(plainRecord(spec.headers) ?? {})
+
+  const refused = refusedText(ctx, spec, headers)
+  if (null != refused) {
+    return refused
+  }
+
+  for (const [name, val] of headers) {
+    if (null != val && 'object' === typeof val) {
+      spec.headers[name] = headerText(name, val)
+    }
+  }
 
   const url = makeUrl(ctx)
   if (url instanceof Error) {
@@ -96,6 +111,40 @@ function makeFetchDef(ctx) {
   }
 
   return fetchdef
+}
+
+
+// The refusal of a value that the URL or a header has no text for, by the name
+// its call gives it. A GraphQL operation's parameters travel in its body.
+/**
+ * @param {Context} ctx
+ * @param {Spec} spec
+ * @param {[string, any][]} headers
+ * @returns {Error | undefined}
+ */
+function refusedText(ctx, spec, headers) {
+  const point = ctx.point
+  /** @type {any[]} */
+  const declared = point?.args?.query || []
+  const queried = (/** @type {string} */ wire) => declared.find((arg) => wire === arg?.orig)
+  const carried = (/** @type {string} */ kind) => carriedArgs(ctx, kind).map((arg) => [arg.name, arg.val])
+  const given = /** @type {[string, any][]} */ ([
+    ...Object.entries('graphql' === point?.kind ? {} : spec.params ?? {})
+      .map(([name, val]) => [givenName(ctx, name, point?.alias?.[name]), val]),
+    ...Object.entries(spec.query ?? {})
+      .map(([wire, val]) => [givenName(ctx, queried(wire)?.name ?? wire, wire), val]),
+    ...carried('header'), ...carried('cookie'),
+    ...Object.entries(nameMap(ctx.ctrl?.headers) ?? {}), ...headers,
+  ])
+
+  for (const [name, val] of given) {
+    const found = textless(val, [name])
+    if (null != found) {
+      return ctx.error('request_param_encode', 'the value of "' + found.path.join('.') +
+        '" has no text (' + found.kind + ')')
+    }
+  }
+  return undefined
 }
 
 

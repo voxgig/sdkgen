@@ -1378,8 +1378,9 @@ describe('pipeline:what a call passes', () => {
 
       val = { v: linked(), w: 1 }
       const start = Date.now()
-      const made = sdk.run(op, {}, { explain: { on: true } })
-      await ('create' === op ? rejects(made, /"v\.near\.0" has no JSON form \(a circular reference\)/) : made)
+      await rejects(sdk.run(op, {}, { explain: { on: true } }), 'create' === op ?
+        /"v\.near\.0" has no JSON form \(a circular reference\)/ :
+        /the value of "v\.near\.0" has no text \(a circular reference\)/)
       ok(Date.now() - start < 5000, `${op} ${set}`)
     }
   })
@@ -1449,6 +1450,10 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
+  const cookies = (val: any) => (stdutil as any).prepareHeaders(base({
+    reqmatch: { q: val }, point: { args: { cookie: [{ name: 'q', orig: 'q', kind: 'cookie' }] } },
+  })).cookie
+
   // Such are the numbers of other libraries, whose JSON may be hex or a map.
   class Own { constructor(readonly low: number | bigint) { } toString() { return String(this.low) } }
   class Hexed extends Own { toJSON() { return this.low.toString(16) } }
@@ -1456,7 +1461,7 @@ describe('pipeline:what a call passes', () => {
   class Digits extends Array { toString() { return [...this].join('') } }
   class Day { toISOString() { return DAY } toJSON() { return DAY } toString() { return 'the day' } }
 
-  test('an object with a text of its own is that text in a path and a header, not in a body', async () => {
+  test('an object with a text of its own is that text in a path, a header and a cookie, not in a body', async () => {
     const forms: [any, string, string, string][] = [
       [new Own(123), '123', 'low=123', '{"low":123}'], [new Hexed(123), '123', 'q=123', '"7b"'],
       [new Typed(123), '123', 'hex=7b', '{"hex":"7b"}'], [Digits.from([1, 2, 3]), '123', 'q=1&q=2&q=3', '[1,2,3]'],
@@ -1469,8 +1474,8 @@ describe('pipeline:what a call passes', () => {
       const [url, header] = await asked({
         path: 'x/{id}', params: { id: given }, query: { q: given }, headers: { 'x-a': [given, 1] },
       })
-      deepStrictEqual([url.slice(url.indexOf('x/')), header, sent({ v: given }).body],
-        [`x/${encodeURIComponent(text)}?${query}`, text + ',1', `{"v":${body}}`])
+      deepStrictEqual([url.slice(url.indexOf('x/')), header, cookies(given), sent({ v: given }).body],
+        [`x/${encodeURIComponent(text)}?${query}`, text + ',1', 'q=' + encodeURIComponent(text), `{"v":${body}}`])
     }
   })
 
@@ -1533,6 +1538,156 @@ describe('pipeline:what a call passes', () => {
       point: { args: { header: [{ name: 'tags', orig: 'X-Tags', kind: 'header' }] } },
     }))
     deepStrictEqual([headers.Cookie, headers['x-tags']], ['a=1; b=2', 'a,b'])
+  })
+
+  // What has no text, with where in it that is and what the error calls it.
+  const textless = (): [any, string, string][] => {
+    const ring: any = { n: 1 }
+    ring.self = ring
+    const list: any[] = []
+    list.push(list)
+    return [
+      [() => 1, '', 'Function'], [async () => 1, '', 'AsyncFunction'], [Symbol('s'), '', 'Symbol'],
+      [binary.bytes('hi'), '', 'BinarySource'], [new Blob(['hi']), '', 'Blob'],
+      [ring, '.self', 'a circular reference'], [list, '.0', 'a circular reference'],
+      [[1, () => 1], '.1', 'Function'], [{ a: Symbol('s') }, '.a', 'Symbol'], [[ring], '.0.self', 'a circular reference'],
+      [{ a: [{ b: () => 1 }] }, '.a.0.b', 'Function'], [new Set([new Map([['k', binary.bytes('hi')]])]), '.0.k', 'BinarySource'],
+    ]
+  }
+
+  const refusal = (err: any): [any, string] =>
+    [err?.code, String(err?.message).replace(/^.*(?=the value of )/s, '')]
+
+  test('a raw request refuses a value that has no text, and names its place', async () => {
+    let calls = 0
+    const client: any = new ProjectNameSDK(atPath({
+      base: 'http://direct.test', auth: { active: false },
+      system: { fetch: async () => { calls++; return resp(200, {}) } }, feature: { cache: { active: false } },
+    }))
+    for (const [val, at, kind] of textless()) {
+      for (const args of [{ path: 'x/{v}', params: { v: val } }, { query: { q: 1, v: val } },
+        { headers: { v: val } }, { ctrl: { headers: { v: val } } }]) {
+        const want = ['request_param_encode', `the value of "v${at}" has no text (${kind})`]
+        const res = await client.direct({ path: 'x', ...args })
+        deepStrictEqual([res.ok, ...refusal(res.err)], [false, ...want])
+        deepStrictEqual(refusal(await client.prepare({ path: 'x', ...args })), want)
+      }
+    }
+    strictEqual(calls, 0)
+  })
+
+  test('so does an operation, under the name the call gives the argument', async (t) => {
+    const arg = (name: string) => [{ name, orig: 'X-' + name, reqd: false }]
+    const point = {
+      parts: ['a', '{id}'], transform: { req: '`reqdata`' }, args: {
+        params: [{ name: 'id', orig: 'id' }], query: arg('filter'), header: arg('trace'), cookie: arg('sid'),
+      },
+    }
+    const sdk = driven('{}', point)
+    if (0 === sdk.ops.length) { return t.skip('this SDK has no such operation') }
+    for (const op of sdk.ops) {
+      for (const [val, at, kind] of textless()) {
+        const refused = (name: string) => (err: any) => {
+          deepStrictEqual(refusal(err), ['request_param_encode', `the value of "${name}${at}" has no text (${kind})`], op)
+          return true
+        }
+        for (const name of ['id', 'filter', 'trace', 'sid']) {
+          // A file source given as an argument is refused earlier, as one in any field that is not binary.
+          await rejects(sdk.run(op, { id: 'i1', [name]: val }),
+            ['BinarySource', 'Blob'].includes(kind) ? { code: 'binary_source_refused' } : refused(name))
+        }
+        await rejects(sdk.run(op, { id: 'i1' }, { headers: { 'x-a': val } }), refused('x-a'))
+        // An entity keeps a copy of its match, which holds no symbol.
+        if ('Symbol' !== kind) {
+          const ent = anEntity(sdk.client, op)
+          ent.match({ id: val })
+          await rejects(ent[op]({}), refused('id'))
+        }
+        for (const kind of ['params', 'query', 'headers']) {
+          sdk.hooks = { PreRequest: (ctx: any) => { ctx.spec[kind] = { ...ctx.spec[kind], v: val } } }
+          await rejects(sdk.run(op, { id: 'i1' }), refused('v'))
+        }
+        sdk.hooks = {}
+      }
+    }
+    deepStrictEqual(sdk.sent, [])
+  })
+
+  test('test mode refuses it too, and retry does not repeat it', async () => {
+    const waits: number[] = []
+    const feature = {
+      test: { active: true }, retry: { active: true, sleep: (ms: number) => { waits.push(ms) } }, cache: { active: true },
+    }
+    for (const op of ['load', 'list', 'remove']) {
+      const client: any = new ProjectNameSDK(atPath({ base: 'http://h', auth: { active: false }, feature }))
+      const ent = anEntity(client, op)
+      if (null != ent) {
+        await rejects(ent[op]({ id: 'i1', q: () => 1 }), (err: any) =>
+          'request_param_encode' === err.code && /the value of "q" has no text \(Function\)/.test(err.message))
+        deepStrictEqual([waits, client._retry, client._cache], [[], undefined, undefined])
+      }
+    }
+  })
+
+  test('a list or a map inside another goes out as its JSON text', async () => {
+    const own = new Own(5)
+    const texts: [any, string[], string][] = [
+      [{ a: { b: 1 } }, ['a', '{"b":1}'], 'a={"b":1}'],
+      [[{ a: 1 }, 2], ['{"a":1}', '2'], 'q={"a":1}&q=2'],
+      [[[1, 2], [3]], ['[1,2]', '[3]'], 'q=[1,2]&q=[3]'],
+      [{ a: [1, 2] }, ['a', '[1,2]'], 'a=[1,2]'],
+      [[[], {}], ['[]', '{}'], 'q=[]&q={}'],
+      [[{ t: 'a"b, c', n: null, d: new Date(DAY) }], [`{"t":"a\\"b, c","n":null,"d":"${DAY}"}`],
+        `q={"t":"a\\"b, c","n":null,"d":"${DAY}"}`],
+      [new Map([['a', new Set([own])]]), ['a', '[{"low":5}]'], 'a=[{"low":5}]'],
+    ]
+    for (const [given, items, query] of texts) {
+      const [url, header] = await asked({ path: 'x/{id}', params: { id: given }, query: { q: given }, headers: { 'x-a': given } })
+      const pairs = query.split('&').map((pair) => pair.split('=').map(encodeURIComponent).join('='))
+      deepStrictEqual([url.slice(url.indexOf('x/')), header, cookies(given)],
+        [`x/${items.map(encodeURIComponent).join(',')}?${pairs.join('&')}`, items.join(','), pairs.join('; ')])
+    }
+  })
+
+  test('it does so under every style of a query', () => {
+    const point = { args: { query: [] as any[] } }
+    const url = (arg: any, val: any) => {
+      point.args.query = [{ name: 'q', orig: 'q', ...arg }]
+      const made = (stdutil as any).makeUrl(base({
+        point, result: {}, spec: { base: 'http://h', path: 'a', params: {}, query: { q: val } },
+      }))
+      return made.slice(made.indexOf('?') + 1)
+    }
+    const [map, list] = ['{"b":1}', '[1,2]'].map(encodeURIComponent)
+    const given = { a: { b: 1 }, c: [1, 2] }
+    strictEqual(url({ style: 'deepObject' }, given), `q%5Ba%5D=${map}&q%5Bc%5D=${list}`)
+    strictEqual(url({ style: 'form', explode: false }, given), `q=a,${map},c,${list}`)
+    strictEqual(url({}, given), `a=${map}&c=${list}`)
+    for (const [style, sep] of [['form', ','], ['spaceDelimited', '%20'], ['pipeDelimited', '%7C'], ['tabDelimited', '%09']]) {
+      strictEqual(url({ style, explode: false }, [{ b: 1 }, [1, 2], 3]), `q=${[map, list, 3].join(sep)}`)
+    }
+  })
+
+  test('a field of a form takes a list or a map as JSON text, and refuses one JSON has no form for', async (t) => {
+    const sdk = driven('{}', { body: { kind: 'form', fields: [] }, transform: { req: '`reqdata`' } })
+    const ops = sdk.ops.filter((name: string) => ['create', 'update', 'patch'].includes(name))
+    if (0 === ops.length) { return t.skip('this SDK has no such operation') }
+    let fields: any
+    sdk.client._rootctx.utility.codec = { form: (_ctx: any, data: any) => (fields = data, { type: 'a/form', body: '' }) }
+    const loop: any = { n: 1 }
+    loop.self = loop
+    for (const op of ops) {
+      await sdk.run(op, { m: { a: [new Own(7n)] }, l: [{ b: new Date(DAY) }, [3], 'c', null, 4], f: () => 1, g: [() => 1] })
+      strictEqual(JSON.stringify(fields), JSON.stringify(
+        { m: '{"a":[{"low":7}]}', l: [`{"b":"${DAY}"}`, '[3]', 'c', null, 4], g: [null] }), op)
+      for (const [name, val, at] of [['m', loop, '.self'], ['l', [1, loop], '.1.self'], ['l', [[loop]], '.0.0.self']]) {
+        await rejects(sdk.run(op, { [name as string]: val }), (err: any) => {
+          deepStrictEqual([err.code, err.message.replace(/^.*(?=the value)/s, '')],
+            ['request_body_encode', `the value of "${name}${at}" has no JSON form (a circular reference)`], op)
+          return true
+        })
+      }
+    }
   })
 
   test('a query given as text follows the one in the path', async () => {

@@ -2,7 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { apiOrigin, originOf } = require('../../utility/OriginUtility')
-const { wireText } = require('../../utility/PlainUtility')
+const { sentForm } = require('../../utility/PlainUtility')
 
 
 // What the next page can be asked for with, best first.
@@ -315,7 +315,8 @@ class PagingFeature extends BaseFeature {
   _same(ctx, part, val) {
     if ('next' === part && null != val) { return this._repeats(ctx, val) }
     const asked = this._asked(ctx, part)
-    return null != asked && null != val && wireText(asked) === wireText(val)
+    const text = (/** @type {any} */ one) => ctx.utility.struct.stringify(sentForm(one))
+    return null != asked && null != val && text(asked) === text(val)
   }
 
 

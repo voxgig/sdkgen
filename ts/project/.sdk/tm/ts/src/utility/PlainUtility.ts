@@ -1,8 +1,7 @@
 
 import { isSource } from './BinaryUtility'
-import { hasText, partUrl, simpleItems } from './MakeUrlUtility'
 import { isForm, isRawValue } from './MediaUtility'
-import { isnode, stringify } from './StructUtility'
+import { islist, ismap, isnode, items as itemsOf } from './StructUtility'
 
 
 const BOXED = ['String', 'Number', 'Boolean', 'BigInt']
@@ -18,6 +17,7 @@ class Named extends Map<string, any> { }
 
 type OwnText = (val: any) => any
 type Walk = { forms: Map<any, any>, loops: number, own: boolean, text?: OwnText, root?: any }
+type Formless = { path: string[], kind: string }
 
 
 // What a program passes, as the values JSON has: a Map as a map, a Set or
@@ -239,8 +239,58 @@ function headerMap(val: any): Record<string, any> | undefined {
 }
 
 
+// Whether a path and a header take an object's own text: not a date's, nor a collection's.
+function hasText(val: any): boolean {
+  if (null == val || 'object' !== typeof val || 'function' !== typeof val.toString ||
+    'function' === typeof val.toISOString) {
+    return false
+  }
+  let owner = val
+  while (null != owner && !Object.prototype.hasOwnProperty.call(owner, 'toString')) {
+    owner = Object.getPrototypeOf(owner)
+  }
+  // Object's own ends the chain in any realm, and Array's is itself an array.
+  return null != owner && null != Object.getPrototypeOf(owner) && !Array.isArray(owner) &&
+    (ArrayBuffer.isView(val) || 'function' !== typeof val[Symbol.iterator] || 'function' !== typeof val.toJSON)
+}
+
+
+// A value's own text, or the JSON text of a list or a map.
 function wireText(val: any): string {
-  return 'object' !== typeof val || hasText(val) ? String(val) : stringify(val)
+  if ('object' !== typeof val || hasText(val)) {
+    return String(val)
+  }
+  const json = jsonBody(val)
+  return 'string' === typeof json ? json : ''
+}
+
+
+// The first value in an argument with no text: an item goes out by its own, what is deeper as JSON.
+function textless(val: any, path: string[], whole = true): Formless | undefined {
+  if ('bigint' === typeof val || hasText(val)) {
+    return undefined
+  }
+  if (!whole || !isnode(val) || LOOP === val || isSource(val)) {
+    return formless(bodyForm(val), path, true)
+  }
+  for (const key of Object.keys(val)) {
+    const found = textless(val[key], path.concat([key]), false)
+    if (null != found) {
+      return found
+    }
+  }
+  return undefined
+}
+
+
+// The simple style of a path or a header: a list's items, or a map's names and values in turn.
+function simpleItems(val: any): any[] {
+  const given = (item: any) => null != item
+  if (hasText(val)) {
+    return [val]
+  }
+  return ismap(val) ? itemsOf(val).filter(([, item]: [string, any]) => given(item)).flat() :
+    (islist(val) ? val : [val]).filter(given)
 }
 
 
@@ -275,6 +325,12 @@ function directArgs(given: any): any {
 }
 
 
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+function partUrl(url: string): string[] {
+  return (/^([^?#]*)(\??[^#]*)(.*)$/s.exec(url) as string[]).slice(1)
+}
+
+
 function withQuery(path: string, text: string): string {
   if ('' === text) {
     return path
@@ -285,15 +341,15 @@ function withQuery(path: string, text: string): string {
 
 
 // A body's JSON text, with every digit of a bigint. An Error names the first
-// value JSON has no form for.
-function jsonBody(body: any): string | Error {
+// value JSON has no form for, below the path.
+function jsonBody(body: any, path: string[] = []): string | Error {
   const walk = newWalk()
   const val = plainIn(body, walk)
   try {
     return (walk.own ? JSON.stringify(val) : JSON.stringify(val, jsonForm)) ?? 'null'
   }
   catch (err: any) {
-    const at = formless(val, [])
+    const at = formless(val, path)
     if (null == at) {
       return err
     }
@@ -321,15 +377,40 @@ function writesDigits(): boolean {
 }
 
 
-function formless(val: any, path: string[]): { path: string[], kind: string } | undefined {
+// A form's fields, with a list's items by their own text and any other list or
+// map as JSON. An Error names the first value JSON has no form for.
+function formData(data: any): any {
+  const out: Record<string, any> = {}
+  for (const name of ismap(data) ? Object.keys(data) : []) {
+    const listed = islist(data[name])
+    const items = (listed ? data[name] : [data[name]]).map((item: any, at: number) =>
+      unwritten(item) ? undefined : !isnode(item) || isRawValue(item) || isSource(item) ? item :
+        jsonBody(item, listed ? [name, String(at)] : [name]))
+    const refused = items.find((item: any) => item instanceof Error)
+    if (null != refused) {
+      return refused
+    }
+    put(out, name, listed ? items : items[0])
+  }
+  return out
+}
+
+
+function unwritten(val: any): boolean {
+  return 'function' === typeof val || 'symbol' === typeof val
+}
+
+
+function formless(val: any, path: string[], strict = false): Formless | undefined {
   const kind = LOOP === val ? 'a circular reference' :
     isSource(val) ? kindOf(val).replace('Object', 'BinarySource') :
-      'bigint' === typeof val && !writesDigits() ? 'BigInt' : undefined
+      'bigint' === typeof val && !writesDigits() ? 'BigInt' :
+        strict && unwritten(val) ? kindOf(val) : undefined
   if (null != kind) {
     return { path, kind }
   }
   for (const key of null != val && 'object' === typeof val ? Object.keys(val) : []) {
-    const found = formless(val[key], path.concat([key]))
+    const found = formless(val[key], path.concat([key]), strict)
     if (null != found) {
       return found
     }
@@ -341,13 +422,18 @@ function formless(val: any, path: string[]): { path: string[], kind: string } | 
 export {
   bodyForm,
   directArgs,
+  formData,
+  hasText,
   headerMap,
   headerText,
   jsonBody,
   nameMap,
+  partUrl,
   plain,
   plainRecord,
   queryForm,
   sentForm,
+  simpleItems,
+  textless,
   wireText,
 }

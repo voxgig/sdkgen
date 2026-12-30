@@ -3,8 +3,11 @@ import { Context, Result, Spec } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
 import { isForm, isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
-import { bodyForm, jsonBody, plainRecord, queryForm } from './PlainUtility'
-import { dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
+import { givenName } from './ParamUtility'
+import {
+  bodyForm, headerText, jsonBody, nameMap, plainRecord, queryForm, textless,
+} from './PlainUtility'
+import { carriedArgs, dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
 
 
 function makeFetchDef(ctx: Context): Record<string, any> | Error {
@@ -25,6 +28,18 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   // A hook may have set these.
   spec.params = plainRecord(spec.params)
   spec.query = queryForm(spec.query)
+  const headers = Object.entries(plainRecord(spec.headers) ?? {})
+
+  const refused = refusedText(ctx, spec, headers)
+  if (null != refused) {
+    return refused
+  }
+
+  for (const [name, val] of headers) {
+    if (null != val && 'object' === typeof val) {
+      spec.headers[name] = headerText(name, val)
+    }
+  }
 
   const url = makeUrl(ctx)
   if (url instanceof Error) {
@@ -87,6 +102,32 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   }
 
   return fetchdef
+}
+
+
+// The refusal of a value that the URL or a header has no text for, by the name
+// its call gives it. A GraphQL operation's parameters travel in its body.
+function refusedText(ctx: Context, spec: Spec, headers: [string, any][]): Error | undefined {
+  const point: any = ctx.point
+  const queried = (wire: string) => (point?.args?.query || []).find((arg: any) => wire === arg?.orig)
+  const carried = (kind: string) => carriedArgs(ctx, kind).map((arg) => [arg.name, arg.val])
+  const given = [
+    ...Object.entries('graphql' === point?.kind ? {} : spec.params ?? {})
+      .map(([name, val]) => [givenName(ctx, name, point?.alias?.[name]), val]),
+    ...Object.entries(spec.query ?? {})
+      .map(([wire, val]) => [givenName(ctx, queried(wire)?.name ?? wire, wire), val]),
+    ...carried('header'), ...carried('cookie'),
+    ...Object.entries(nameMap(ctx.ctrl?.headers) ?? {}), ...headers,
+  ] as [string, any][]
+
+  for (const [name, val] of given) {
+    const found = textless(val, [name])
+    if (null != found) {
+      return ctx.error('request_param_encode', 'the value of "' + found.path.join('.') +
+        '" has no text (' + found.kind + ')')
+    }
+  }
+  return undefined
 }
 
 

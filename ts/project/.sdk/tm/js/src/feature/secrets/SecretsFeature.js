@@ -1,7 +1,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
-const { partUrl } = require('../../utility/MakeUrlUtility')
+const { partUrl } = require('../../utility/PlainUtility')
 const { cancelBody } = require('../../utility/TransferUtility')
 const {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,

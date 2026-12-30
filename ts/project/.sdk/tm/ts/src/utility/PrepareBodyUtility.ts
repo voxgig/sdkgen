@@ -2,7 +2,7 @@ import { Context } from '../types'
 
 import { BinarySource, BinarySourceBase, BodyPlan, liftSources } from './BinaryUtility'
 import { RAW_BODY, isRawRequest, isRawValue } from './MediaUtility'
-import { bodyForm } from './PlainUtility'
+import { bodyForm, formData } from './PlainUtility'
 
 function prepareBody(ctx: Context) {
   const op = ctx.op
@@ -62,7 +62,12 @@ function encodeBody(ctx: Context, kind: string, data: any): any {
       'This SDK was generated without a ' + kind + ' encoder.'))
   }
 
-  const encoded = encode(ctx, data, ctx.sources || {})
+  const fields = formData(data)
+  if (fields instanceof Error) {
+    return ctx.utility.makeError(ctx, ctx.error('request_body_encode', fields.message))
+  }
+
+  const encoded = encode(ctx, fields, ctx.sources || {})
   if (encoded instanceof Error) {
     return ctx.utility.makeError(ctx, encoded)
   }

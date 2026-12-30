@@ -1,8 +1,7 @@
 
 const { isSource } = require('./BinaryUtility')
-const { hasText, partUrl, simpleItems } = require('./MakeUrlUtility')
 const { isForm, isRawValue } = require('./MediaUtility')
-const { isnode, stringify } = require('./StructUtility')
+const { islist, ismap, isnode, items: itemsOf } = require('./StructUtility')
 
 
 const BOXED = ['String', 'Number', 'Boolean', 'BigInt']
@@ -17,6 +16,7 @@ class Named extends Map { }
 
 
 /** @typedef {{ forms: Map<any, any>, loops: number, own: boolean, text: ((val: any) => any) | undefined, root: any }} Walk */
+/** @typedef {{ path: string[], kind: string }} Formless */
 
 
 // What a program passes, as the values JSON has: a Map as a map, a Set or
@@ -328,13 +328,75 @@ function headerMap(val) {
 }
 
 
+// Whether a path and a header take an object's own text: not a date's, nor a collection's.
 /**
- * The text a value goes out as.
+ * @param {any} val
+ * @returns {boolean}
+ */
+function hasText(val) {
+  if (null == val || 'object' !== typeof val || 'function' !== typeof val.toString ||
+    'function' === typeof val.toISOString) {
+    return false
+  }
+  let owner = val
+  while (null != owner && !Object.prototype.hasOwnProperty.call(owner, 'toString')) {
+    owner = Object.getPrototypeOf(owner)
+  }
+  // Object's own ends the chain in any realm, and Array's is itself an array.
+  return null != owner && null != Object.getPrototypeOf(owner) && !Array.isArray(owner) &&
+    (ArrayBuffer.isView(val) || 'function' !== typeof val[Symbol.iterator] || 'function' !== typeof val.toJSON)
+}
+
+
+// A value's own text, or the JSON text of a list or a map.
+/**
  * @param {any} val
  * @returns {string}
  */
 function wireText(val) {
-  return 'object' !== typeof val || hasText(val) ? String(val) : stringify(val)
+  if ('object' !== typeof val || hasText(val)) {
+    return String(val)
+  }
+  const json = jsonBody(val)
+  return 'string' === typeof json ? json : ''
+}
+
+
+// The first value in an argument with no text: an item goes out by its own, what is deeper as JSON.
+/**
+ * @param {any} val
+ * @param {string[]} path
+ * @returns {Formless | undefined}
+ */
+function textless(val, path, whole = true) {
+  if ('bigint' === typeof val || hasText(val)) {
+    return undefined
+  }
+  if (!whole || !isnode(val) || LOOP === val || isSource(val)) {
+    return formless(bodyForm(val), path, true)
+  }
+  for (const key of Object.keys(val)) {
+    const found = textless(val[key], path.concat([key]), false)
+    if (null != found) {
+      return found
+    }
+  }
+  return undefined
+}
+
+
+// The simple style of a path or a header: a list's items, or a map's names and values in turn.
+/**
+ * @param {any} val
+ * @returns {any[]}
+ */
+function simpleItems(val) {
+  const given = (/** @type {any} */ item) => null != item
+  if (hasText(val)) {
+    return [val]
+  }
+  return ismap(val) ? itemsOf(val).filter((/** @type {any[]} */ [, item]) => given(item)).flat() :
+    (islist(val) ? val : [val]).filter(given)
 }
 
 
@@ -379,6 +441,16 @@ function directArgs(given) {
 }
 
 
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+/**
+ * @param {string} url
+ * @returns {string[]}
+ */
+function partUrl(url) {
+  return /** @type {string[]} */ (/^([^?#]*)(\??[^#]*)(.*)$/s.exec(url)).slice(1)
+}
+
+
 /**
  * @param {string} path
  * @param {string} text
@@ -394,19 +466,20 @@ function withQuery(path, text) {
 
 
 // A body's JSON text, with every digit of a bigint. An Error names the first
-// value JSON has no form for.
+// value JSON has no form for, below the path.
 /**
  * @param {any} body
+ * @param {string[]} path
  * @returns {string | Error}
  */
-function jsonBody(body) {
+function jsonBody(body, path = []) {
   const walk = newWalk()
   const val = plainIn(body, walk)
   try {
     return (walk.own ? JSON.stringify(val) : JSON.stringify(val, jsonForm)) ?? 'null'
   }
   catch (err) {
-    const at = formless(val, [])
+    const at = formless(val, path)
     if (null == at) {
       return /** @type {Error} */ (err)
     }
@@ -444,20 +517,54 @@ function writesDigits() {
 }
 
 
+// A form's fields, with a list's items by their own text and any other list or
+// map as JSON. An Error names the first value JSON has no form for.
+/**
+ * @param {any} data
+ * @returns {any}
+ */
+function formData(data) {
+  const out = {}
+  for (const name of ismap(data) ? Object.keys(data) : []) {
+    const listed = islist(data[name])
+    /** @type {any[]} */
+    const items = (listed ? data[name] : [data[name]]).map((/** @type {any} */ item, /** @type {number} */ at) =>
+      unwritten(item) ? undefined : !isnode(item) || isRawValue(item) || isSource(item) ? item :
+        jsonBody(item, listed ? [name, String(at)] : [name]))
+    const refused = items.find((item) => item instanceof Error)
+    if (null != refused) {
+      return refused
+    }
+    put(out, name, listed ? items : items[0])
+  }
+  return out
+}
+
+
+/**
+ * @param {any} val
+ * @returns {boolean}
+ */
+function unwritten(val) {
+  return 'function' === typeof val || 'symbol' === typeof val
+}
+
+
 /**
  * @param {any} val
  * @param {string[]} path
- * @returns {{ path: string[], kind: string } | undefined}
+ * @returns {Formless | undefined}
  */
-function formless(val, path) {
+function formless(val, path, strict = false) {
   const kind = LOOP === val ? 'a circular reference' :
     isSource(val) ? kindOf(val).replace('Object', 'BinarySource') :
-      'bigint' === typeof val && !writesDigits() ? 'BigInt' : undefined
+      'bigint' === typeof val && !writesDigits() ? 'BigInt' :
+        strict && unwritten(val) ? kindOf(val) : undefined
   if (null != kind) {
     return { path, kind }
   }
   for (const key of null != val && 'object' === typeof val ? Object.keys(val) : []) {
-    const found = formless(val[key], path.concat([key]))
+    const found = formless(val[key], path.concat([key]), strict)
     if (null != found) {
       return found
     }
@@ -469,13 +576,18 @@ function formless(val, path) {
 module.exports = {
   bodyForm,
   directArgs,
+  formData,
+  hasText,
   headerMap,
   headerText,
   jsonBody,
   nameMap,
+  partUrl,
   plain,
   plainRecord,
   queryForm,
   sentForm,
+  simpleItems,
+  textless,
   wireText,
 }
