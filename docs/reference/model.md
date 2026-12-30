@@ -110,10 +110,8 @@ An argument that is a list or a map goes out as its parameter declares. A query
 argument follows the `style` and `explode` that `configDefinition` takes from it.
 One in a path or a header is in OpenAPI's `simple` form: the items, or each name and
 its value, with commas between them. A list or a map inside another goes out as its
-JSON text, such as `{"a":1}`, under every style. The one exception is a list of plain
-values under a name of a `deepObject`, which goes out as its items with commas between
-them: `{ hp: [500, 1000] }` for the argument `range` sends `range[hp]=500,1000`. The
-media probe pins both.
+JSON text, such as `{"a":1}`, under every style but `deepObject`, which sends it
+[in brackets](#values-in-brackets). The media probe pins both.
 
 **An argument that the client sends by itself does not choose the route.** One
 kind carries the client's own credential, by any scheme the model declares, and
@@ -167,9 +165,9 @@ before the request is built.
 A point's `rb` is its request body and `rs` its success response, when either
 is not JSON alone. Each has a `kind` of `json`, `raw`, `multipart` or `form`,
 the `media` type, `binary` for a raw body of bytes, and for a multipart or
-form body the `fields`, each with `name`, `binary`, `list`, `join` and
-`media`. `configDefinition` passes them to the runtime as the point's `body`
-and `response`.
+form body the `fields`, each with `name`, `binary`, `list`, `join`, `media`
+and `style`. `configDefinition` passes them to the runtime as the point's
+`body` and `response`.
 
 A target at the `encoded` codec tier (`codec.tier`, below) sends each kind
 as declared:
@@ -184,7 +182,11 @@ as declared:
 A form or multipart body carries the fields the point declares, in the
 declared order, then any other key of the data in code point order. A `list`
 field repeats once per item, a field with `join` sends its items joined by
-that delimiter, and an absent field sends nothing. A field marked `binary`
+that delimiter, and an absent field sends nothing. A map, or a list inside a
+list, goes out as its JSON text, such as `{"a":1}`. A field whose `style` is
+`deepObject` sends every list and map [in brackets](#values-in-brackets)
+instead. apidef writes that style from 11.8.0, where the definition's
+`encoding` declares it for the field. A field marked `binary`
 carries a file. Its value is a source built by `client.binary.bytes(data,
 { name, type })`, a platform `Blob` or `File`, bytes, or a string. A string is
 sent as its content and never read as a path. Another value goes out as its JSON
@@ -241,6 +243,40 @@ reaches the tier when it carries both.
 | `binary_feature_inactive` | A binary handle method, or a stream in place of a file, that needs the binary feature. |
 | `request_body_encode` | A value that JSON has no form for, in a body or in place of a file. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
+
+### Values in brackets
+
+A query argument, or a field of a form or a multipart body, whose `style` is
+`deepObject` sends a list or a map as pairs. Each pair has the place of its value
+in brackets behind the name. For a value of `q`:
+
+| Value | Pairs |
+| --- | --- |
+| `{ a: 1, b: { c: 2 } }` | `q[a]=1`, `q[b][c]=2` |
+| `['x', 'y']` | `q[]=x`, `q[]=y` |
+| `[{ a: 1 }, { a: 2 }]` | `q[0][a]=1`, `q[1][a]=2` |
+| `['x', { a: 1 }]` | `q[0]=x`, `q[1][a]=1` |
+| `{ a: ['x', 'y'] }`, in a body | `q[a][]=x`, `q[a][]=y` |
+| `{ a: ['x', 'y'] }`, in a query | `q[a]=x,y` |
+| `{ a: [{ b: ['x'] }] }` | `q[a][0][b][]=x` |
+
+A list takes positions where one of its items is a list or a map. Only a list of
+plain values directly under a name of a query argument's map goes out with commas. An
+empty list or map sends nothing. Nor does a null, except directly under a name of a
+query argument's map, where it goes out as an empty text does: `q[a]=`. A plain value
+goes out without brackets, as `q=x`. The `explode` of the argument changes none of
+this.
+
+In a query and a form the brackets are percent-encoded, as names and values are:
+`q%5B%5D=x`. In a multipart body each pair is a part of its own, with the brackets in
+its name as they are. The names of a map go out in the order that the target gives them
+in a JSON body, and those of a query argument's own map sorted.
+
+OpenAPI defines `deepObject` for a map of plain values alone. The rest is the form that
+Stripe documents for [lists](https://docs.stripe.com/api/expanding_objects) and for
+[lists of maps](https://docs.stripe.com/api/subscriptions/create). The media probe in
+`ts/test/generatedcompile.test.ts` pins it in every target, and the pipeline suite of
+each generated SDK pins the table.
 
 ### Event streams
 
