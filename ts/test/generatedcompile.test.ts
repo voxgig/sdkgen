@@ -82,7 +82,9 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
+import {
+  APP_SESSION_MODEL, CODEC_MODEL, DEEP_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL,
+} from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -21412,7 +21414,7 @@ describe('the body codecs run from a generated SDK', () => {
       const sdkroot = Path.join(tmp, lane.target)
       // A session entity's raw append is not a slot: the suite must pass beside one.
       const sessions = SESSION_TARGETS.includes(lane.target)
-      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL +
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL + '\n' + DEEP_MODEL +
         (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target) + '\n' + SHAPE_BADGE)
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +

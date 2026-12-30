@@ -123,6 +123,11 @@ function plan(client, body) {
       expect.push('form' === body.kind ? { name, value: content(name).toString('latin1') } :
         { name, file: content(name), filename: name + '.bin', type })
     }
+    else if ('deepObject' === field.style) {
+      data[name] = true === field.list ? ['a', 'b c'] : { a: 'b c', d: [{ e: ['f'] }] }
+      expect.push(...(true === field.list ? [{ name: name + '[]', value: 'a' }, { name: name + '[]', value: 'b c' }] :
+        [{ name: name + '[a]', value: 'b c' }, { name: name + '[d][0][e][]', value: 'f' }]))
+    }
     else if (true === field.list) {
       data[name] = ['a', 'b c']
       expect.push({ name, value: 'a' }, { name, value: 'b c' })
