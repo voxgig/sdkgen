@@ -905,6 +905,8 @@ class TestWhatACallPasses:
             ({"list": [file]}, 'the value of "list.0" has no JSON form (BinarySource)'),
             ({"file": io.BytesIO(b"hi")}, 'the value of "file" has no JSON form (BytesIO)'),
             (file, "the value has no JSON form (BinarySource)"),
+            ({"v": json}, 'the value of "v" has no JSON form (module)'),
+            ({"v": ProjectNameError}, 'the value of "v" has no JSON form (type)'),
         ):
             code, text = self._body(body)
             assert "request_body_encode" == code and "request body: " + said in text, text
@@ -1261,6 +1263,7 @@ class TestWhatACallPasses:
         return [
             (lambda: 1, "", "function"), (print, "", "builtin_function_or_method"), (object(), "", "object"),
             (object, "", "type"), (io.BytesIO(b"hi"), "", "BytesIO"), (1 + 2j, "", "complex"),
+            (json, "", "module"), (ProjectNameError, "", "type"),
             (ring, ".self", "a circular reference"), (listed, ".0", "a circular reference"),
             ([1, print], ".1", "builtin_function_or_method"), ({"a": object()}, ".a", "object"),
             ([ring], ".0.self", "a circular reference"), ({"a": [{"b": object()}]}, ".a.0.b", "object"),

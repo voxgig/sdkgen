@@ -2507,7 +2507,7 @@ defmodule ProjectName.PipelineTest do
       {call, "", "function"},
       {self(), "", "pid"},
       {make_ref(), "", "term"},
-      {<<255>>, "", "a binary that is not UTF-8 text"},
+      {%{a: %{b: <<255>>}}, ".a.b", "a binary that is not UTF-8 text"},
       {stream, "", "Stream"},
       {source, "", "ProjectName.BinarySource"},
       {again, ".self", "a circular reference"},
@@ -2596,6 +2596,12 @@ defmodule ProjectName.PipelineTest do
 
     for none <- [[], [nil]], do: assert(query_of(%{a: none, z: 1}, "deepObject") == "q%5Bz%5D=1")
     assert query_of(%{a: [1, self()]}, "deepObject") == no_text("q.a.1", "pid")
+  end
+
+  test "values: a binary that is not UTF-8 goes out as its bytes" do
+    given = [path: "x/{v}", params: %{v: <<255>>}, query: %{q: [<<254>>, 1]}, headers: %{"x-a" => [<<255>>, 1]}]
+    {_method, url, header} = asked(given)
+    assert {String.ends_with?(url, "x/%FF?q=%FE&q=1"), header} == {true, <<255, ",1">>}, url
   end
 
   test "values: a raw request refuses one without a text" do
