@@ -1513,7 +1513,10 @@ class PipelineTest extends TestCase
             $ctx->point = ['parts' => ['{id}'], 'args' => ['params' => [['name' => 'id', 'reqd' => true]]]];
             [$res, $err] = ($ctx->utility->fetcher)($ctx, '', []);
             $this->assertNull($err);
-            return ($res['json'])();
+            $record = ($res['json'])();
+            // The mock answers the key under the API's own name for it as well.
+            return null === $record ? null : array_filter((array)$record,
+                fn ($val, $field) => 'id' === $field || $val !== ((array)$record)['id'], ARRAY_FILTER_USE_BOTH);
         };
         $name = $this->an_entity(ProjectNameSDK::test())->get_name();
         $seed = ['e1' => ['at' => self::day(), 'home' => self::home(PlWord::Open), 'tags' => self::given([1])]];

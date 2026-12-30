@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -25365,6 +25365,26 @@ describe('each generated SDK\'s whole suite passes for a GraphQL API', () => {
   for (const lane of WHOLE_SUITE_LANES) {
     test(lane.target + ': make test passes for a GraphQL API', async (t) => {
       await wholeSuite(t, { ...lane, twice: false }, tmp, '', graphqlOnly() + GRAPHQL_RECORD)
+    })
+  }
+})
+
+
+describe('each generated SDK\'s whole suite passes where records are keyed by another name than id', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholekeyed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes for records keyed by another name than id', async (t) => {
+      await wholeSuite(t, { ...lane, twice: false }, tmp, '', entityOnly(KEYED_RECORD))
     })
   }
 })

@@ -2305,6 +2305,49 @@ main: kit: flow: BasicTierFlow: {
 })()
 
 
+// A record that keeps its key under `_id`, where the paths have another name for it.
+const KEYED_RECORD = (() => {
+  const op = (name: string, m: string, item: boolean, body: boolean) => `
+    ${name}: { name: "${name}", points: [ {
+      cr: "unspecified"${body ? ', bf: ["_id", "label", "size"], br: ["label"]' : ''}
+      g: { params: [${item ? '{ k: "param", n: "id", or: "boxId", r: true, t: "\`$STRING\`" }' : ''}] }
+      m: "${m}", o: "/box${item ? '/{boxId}", q: { exist: ["id"] }, r: { param: { boxId: "id" } }' : '"'}
+      s: [ { lit: "box" }${item ? ', { var: "id" }' : ''} ]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }`
+  const ref = 'ref: "box_ref01"'
+  const held = ref + ', srcdatavar: "box_ref01_data"'
+  const mark = '[ { apply: "TextFieldMark", def: { mark: "Mark01-box_ref01" } } ]'
+  return `
+main: kit: entity: box: {
+  alias: field: {}
+  name: "box"
+  id: { field: "_id", name: "id" }
+  fields: {
+    "_id": { h: "Id", n: "_id", r: false, t: "\`$STRING\`" }
+    "label": { h: "Label", n: "label", r: true, t: "\`$STRING\`" }
+    "size": { h: "Size", n: "size", r: false, t: "\`$INTEGER\`" }
+  }
+  op: {${op('create', 'POST', false, true)}${op('list', 'GET', false, false)}${op('load', 'GET', true, false)}${
+    op('remove', 'DELETE', true, false)}${op('update', 'PUT', true, true)}
+  }
+}
+
+main: kit: flow: BasicBoxFlow: {
+  entity: "box", kind: "basic", name: "BasicBoxFlow"
+  step: [
+    { o: "create", i: { ${ref} } }
+    { o: "list", v: [ { apply: "ItemExists", def: { ${ref} } } ] }
+    { o: "update", i: { ${held}, suffix: "_up0", textfield: "label" }, s: ${mark} }
+    { o: "load", i: { ${held}, suffix: "_dt0" }, m: { id: "box01" }, v: ${mark} }
+    { o: "remove", i: { ${ref}, suffix: "_rm0" }, m: { id: "box01" } }
+    { o: "list", i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ${ref} } } ] }
+  ]
+}
+`
+})()
+
+
 // The fixture's own entities made inactive, but those kept, beside the given source.
 function entityOnly(source: string, ...kept: string[]): string {
   return source + [...API_MODEL.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1])
@@ -3682,6 +3725,7 @@ export {
   graphqlOnly,
   GRAPHQL_ENTITY,
   GRAPHQL_RECORD,
+  KEYED_RECORD,
   entityOnly,
   entityTestData,
   FOLD_ENTITY,

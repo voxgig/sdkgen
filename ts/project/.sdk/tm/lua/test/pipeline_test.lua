@@ -1836,7 +1836,13 @@ describe("pipeline", function()
       ctx.op = Operation.new({ name = op, entity = ent:get_name(), input = "data" })
       ctx.point = { args = { params = { { name = "id", reqd = true } } } }
       local res, err = root.utility.fetcher(ctx, "", {})
-      return err ~= nil and coded(err) or res.json()
+      if err ~= nil then return coded(err) end
+      local record = res.json()
+      -- The mock answers the key under the API's own name for it as well.
+      for field, val in pairs(record or {}) do
+        if field ~= "id" and val == record.id then record[field] = nil end
+      end
+      return record
     end
 
     it("test mode seeds and keeps its records so", function()
