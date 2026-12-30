@@ -2471,4 +2471,18 @@ describe('the type of a GraphQL call', () => {
     }
     deepStrictEqual(names('update', gql([]), gql([input], { bf: ['title'] })), ['title'])
   })
+
+  test('is closed where the operation takes no argument', () => {
+    const closed = (opname: string, ...points: any[]) => opTypeShape(
+      { name: 'book', fields: {}, op: { [opname]: { name: opname, points } } }, opname).closed
+    const http = { k: 'http', m: 'GET', o: '/book', g: {} }
+    const mine = { q: { $action: 'mine' } }
+    for (const op of every) {
+      deepStrictEqual([
+        [gql([])], [gql([]), gql([])], [gql([], mine)], [gql([]), gql([], mine)],
+        [gql([input], { bf: ['title'] })], [gql([]), http], [http], [],
+      ].map((points) => closed(op, ...points)), [true, true, false, false, false, false, false, false], op)
+    }
+    strictEqual(opTypeShape({ name: 'book' }, 'load').closed, false)
+  })
 })

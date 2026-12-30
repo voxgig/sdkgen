@@ -145,7 +145,7 @@ const shelved = (method: string, path: string) =>
   point(method, path, `q: { exist: ["shelf_id"] } ${JSON_RS}`)
 
 const byAction = (action: string, needs: string[], pt: string) =>
-  pt.replace('{', () => `{ q: { "$action": "${action}", exist: ${JSON.stringify(needs)} }`)
+  `{ q: { "$action": "${action}", exist: ${JSON.stringify(needs)} }` + pt.slice(1 + pt.indexOf('{'))
 
 // cataas: JPEG, PNG, HTML and JSON, which the server picks between by Accept.
 const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: [

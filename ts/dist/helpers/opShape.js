@@ -757,18 +757,21 @@ function opTypeShape(ent, opname) {
     const param = Object.create(null);
     typed.items.forEach((it) => { param[it.name] = it; });
     const body = matchBodyItems(ent, opname);
-    const items = shape.items.map((it) => param[it.name] ?? it);
+    const own = shape.items.map((it) => param[it.name] ?? it);
+    const points = selectablePoints(ent?.op?.[opname]);
+    const items = [
+        typed.items,
+        body,
+        carriedItems(points),
+        rawItems(ent, opname),
+    ].reduce(withMore, shape.fromParams ? own : own.map((it) => eitherType(it, body)));
     return {
-        items: [
-            typed.items,
-            body,
-            carriedItems(selectablePoints(ent?.op?.[opname])),
-            rawItems(ent, opname),
-        ].reduce(withMore, shape.fromParams ? items : items.map((it) => eitherType(it, body))),
+        items,
         fromParams: shape.fromParams,
         actions: actionShapes(ent, opname),
-        open: ['create', 'update', 'patch'].includes(opname) &&
-            selectablePoints(ent?.op?.[opname]).some(media_1.openBody),
+        open: ['create', 'update', 'patch'].includes(opname) && points.some(media_1.openBody),
+        closed: 0 === items.length && 0 < points.length && points.every(graphqlPoint_1.pointIsGraphql) &&
+            0 === opActions(ent.op[opname]).length,
     };
 }
 // Where every route requires the client's own credential in the query, the type keeps

@@ -354,7 +354,7 @@ class ProjectNameSDK {
       this._utility.clean(this._rootctx, err)
       err.graphql = errors
       return {
-        ok: false, status: res.status, headers: res.headers, err, data: res.data,
+        ok: false, status: res.status, headers: res.headers, err, data: res.data, graphql: errors,
         ...(null == res.text ? {} : { text: res.text }),
       }
     }
