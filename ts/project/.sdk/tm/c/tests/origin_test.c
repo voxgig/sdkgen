@@ -711,22 +711,26 @@ static void every_answer_names_the_url_that_gave_it(void) {
 
 // --- what a generated client sends to another origin ---------------------------
 
-static bool parameterised(voxgig_value* point) {
+// Whether a load at the point takes no path parameter and no action, and gives no bytes.
+static bool plain(voxgig_value* point) {
+  bool binary = false;
+  if (get_bool(getp(point, "response"), "binary", &binary) && binary) return false;
+  if (!v_is_noval(getp(getp(point, "select"), "$action"))) return false;
   voxgig_value* parts = getp(point, "parts");
   for (int i = 0; v_is_list(parts) && i < sized(parts); i++) {
-    if (voxgig_is_string(item(parts, i)) && '{' == voxgig_as_string(item(parts, i))[0]) return true;
+    if (voxgig_is_string(item(parts, i)) && '{' == voxgig_as_string(item(parts, i))[0]) return false;
   }
-  return false;
+  return true;
 }
 
-// The first entity, by name, whose load the config declares at one point with
-// no path parameter; NULL, saying why, where there is none.
+// The first entity, by name, whose load the config declares at one point, a
+// plain one; NULL, saying why, where there is none.
 static const char* loadable(void) {
   const char* found = NULL;
   voxgig_map* entities = voxgig_as_map(getp(shared_config(), "entity"));
   for (size_t i = 0; i < entities->len; i++) {
     voxgig_value* points = getp(getp(getp(entities->entries[i].value, "op"), "load"), "points");
-    if (!v_is_list(points) || 1 != sized(points) || parameterised(item(points, 0))) continue;
+    if (!v_is_list(points) || 1 != sized(points) || !plain(item(points, 0))) continue;
     const char* name = entities->entries[i].key;
     if (NULL == found || strcmp(name, found) < 0) found = name;
   }

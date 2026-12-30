@@ -665,14 +665,18 @@ static void an_answer_after_a_hop_names_the_url_that_gave_it() {
 // --- what a generated client sends to another origin ---------------------------
 
 // The first entity, by name, whose load the config declares at one point with
-// no path parameter; an empty name, and why, where there is none.
+// no path parameter; an empty name, and why, where there is none. A plain load
+// takes no action and gives no bytes.
 static std::string loadable() {
   std::string found;
   const Value entities = getp(sharedConfig(), "entity");
   for (const auto& entity : *entities.as_map()) {
     const Value points = Struct::getpath(entity.second, {"op", "load", "points"});
     if (!points.is_list() || 1 != points.as_list()->size()) continue;
-    const Value parts = getp((*points.as_list())[0], "parts");
+    const Value point = (*points.as_list())[0];
+    if (!is_nullish(getp(getp(point, "select"), "$action")) ||
+        is_true(getp(getp(point, "response"), "binary"))) continue;
+    const Value parts = getp(point, "parts");
     const bool given = parts.is_list() &&
       std::any_of(parts.as_list()->begin(), parts.as_list()->end(),
                   [](const Value& part) { return 0 == as_str(part).compare(0, 1, "{"); });

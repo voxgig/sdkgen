@@ -871,7 +871,7 @@ impl Entity for Named {
 }
 
 // The first entity, by name, whose load the config declares at one point with
-// no path parameter.
+// no path parameter. A plain load takes no action and gives no bytes.
 fn loadable() -> Option<String> {
     let entities = match getp(&RUSTCRATE::make_config(), "entity") {
         Value::Map(entities) => entities,
@@ -885,12 +885,16 @@ fn loadable() -> Option<String> {
             return false;
         };
         let points = points.borrow();
-        let parts = points.first().map_or(Value::Noval, |point| getp(point, "parts"));
-        let params = match parts {
-            Value::List(parts) => parts.borrow().iter().any(|part| part.as_str().is_some_and(|part| part.starts_with('{'))),
-            _ => false,
-        };
-        1 == points.len() && !params
+        if 1 != points.len()
+            || !getp(&getp(&points[0], "select"), "$action").is_nullish()
+            || Value::Bool(true) == getp(&getp(&points[0], "response"), "binary")
+        {
+            return false;
+        }
+        match getp(&points[0], "parts") {
+            Value::List(parts) => !parts.borrow().iter().any(|part| part.as_str().is_some_and(|part| part.starts_with('{'))),
+            _ => true,
+        }
     });
     found.cloned()
 }

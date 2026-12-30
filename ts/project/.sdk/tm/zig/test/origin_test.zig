@@ -701,13 +701,17 @@ fn shared_config() Value {
 }
 
 // The first entity, by name, whose load the config declares at one point with
-// no path parameter.
+// no path parameter. A plain load takes no action and gives no bytes.
 fn loadable() error{SkipZigTest}![]const u8 {
     var found: ?[]const u8 = null;
     for (h.items_vec(h.getp(shared_config(), "entity"))) |entity| {
         const points = h.getpath(&.{ "op", "load", "points" }, entity.v);
         if (points != .array or 1 != points.array.data.items.len) continue;
-        const parts = h.getp(points.array.data.items[0], "parts");
+        const point = points.array.data.items[0];
+        if (null != h.get_str(h.getp(point, "select"), "$action")) continue;
+        const binary = h.getp(h.getp(point, "response"), "binary");
+        if (binary == .bool and binary.bool) continue;
+        const parts = h.getp(point, "parts");
         const given = if (parts == .array) for (parts.array.data.items) |part| {
             if (part == .string and std.mem.startsWith(u8, part.string, "{")) break true;
         } else false else false;
