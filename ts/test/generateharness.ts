@@ -3078,7 +3078,8 @@ function kitSource(slug: string, kit: any): string {
 }
 
 
-async function apiSource(dir: string, shape: { file: string, slug: string }): Promise<string> {
+async function apiSource(
+  dir: string, shape: { file: string, slug: string, dir?: string }): Promise<string> {
   return kitSource(shape.slug, await apiKit(dir, shape))
 }
 

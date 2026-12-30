@@ -1573,7 +1573,7 @@ src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
 src/cmp/perl/TestClean_perl.ts 1fc8abea02b0
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
-src/cmp/perl/TestEntity_perl.ts 0299c1721337
+src/cmp/perl/TestEntity_perl.ts 168d9dce636e
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts c4b47feda0be
 src/cmp/perl/fileexample_perl.ts 29c034f74efa
@@ -1604,7 +1604,7 @@ tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
-tm/perl/t/codec_test.t 37cc8514c64c
+tm/perl/t/codec_test.t 3b501fb24e54
 tm/perl/t/construction.t 82b9ca4acc26
 tm/perl/t/feature.t 6e2cb8b73caa
 tm/perl/t/feature_corpus.t b0341e851f2f
