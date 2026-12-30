@@ -17,7 +17,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode"
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
@@ -411,53 +410,24 @@ func secretsFeatureOf(client *sdk.ProjectNameSDK) *feat.SecretsFeature {
 	return nil
 }
 
+// driveEntityOpUntil performs entity operations until `stop` reports the state
+// a test is waiting for. An operation's own outcome is not the assertion.
 func driveEntityOpUntil(t *testing.T, client *sdk.ProjectNameSDK, what string, stop func() bool) {
 	t.Helper()
 
-	entities, _ := client.GetRootCtx().Config["entity"].(map[string]any)
-	clientval := reflect.ValueOf(client)
-
-	for name := range entities {
-		accessor := clientval.MethodByName(exported(name))
-		if !accessor.IsValid() || 1 != accessor.Type().NumIn() {
-			continue
-		}
-
-		ent := accessor.Call([]reflect.Value{
-			reflect.Zero(accessor.Type().In(0)),
-		})[0]
-
-		for _, opname := range []string{"List", "Load"} {
-			op := ent.MethodByName(opname)
-			if !op.IsValid() {
-				continue
-			}
-			in := make([]reflect.Value, op.Type().NumIn())
-			for i := range in {
-				in[i] = reflect.Zero(op.Type().In(i))
-			}
-			op.Call(in)
-
-			if stop() {
-				return
-			}
+	for _, call := range testsupport.Calls(t, client) {
+		call.Run(client)
+		if stop() {
+			return
 		}
 	}
 
 	t.Fatalf("no entity operation %s - nothing to assert on", what)
 }
 
-// exported is the accessor name for an entity: the model spells entities in
-// lower case, the generated client exports them capitalised.
-func exported(name string) string {
-	runes := []rune(name)
-	if 0 < len(runes) {
-		runes[0] = unicode.ToUpper(runes[0])
-	}
-	return string(runes)
-}
-
-func routableOp(t *testing.T) (string, string) {
+// routableCall is the first call that reaches the transport, for a test that
+// makes one call itself, on clients of its own.
+func routableCall(t *testing.T) testsupport.Call {
 	t.Helper()
 
 	w := makewire()
@@ -472,58 +442,16 @@ func routableOp(t *testing.T) (string, string) {
 		}},
 	})
 
-	entities, _ := client.GetRootCtx().Config["entity"].(map[string]any)
-	clientval := reflect.ValueOf(client)
-
-	for name := range entities {
-		accessor := clientval.MethodByName(exported(name))
-		if !accessor.IsValid() || 1 != accessor.Type().NumIn() {
-			continue
-		}
-		ent := accessor.Call([]reflect.Value{reflect.Zero(accessor.Type().In(0))})[0]
-
-		for _, opname := range []string{"List", "Load"} {
-			op := ent.MethodByName(opname)
-			if !op.IsValid() {
-				continue
-			}
-			before := len(w.api())
-			in := make([]reflect.Value, op.Type().NumIn())
-			for i := range in {
-				in[i] = reflect.Zero(op.Type().In(i))
-			}
-			op.Call(in)
-			if before < len(w.api()) {
-				return name, opname
-			}
+	for _, call := range testsupport.Calls(t, client) {
+		before := len(w.api())
+		call.Run(client)
+		if before < len(w.api()) {
+			return call
 		}
 	}
 
 	t.Fatal("no entity operation reaches the transport - nothing to assert on")
-	return "", ""
-}
-
-// driveNamedOp drives ONE operation already known to be routable.
-//
-// Safe to call from a spawned goroutine, unlike driveEntityOpUntil: it never
-// calls t.Fatal, which Go permits only from the test goroutine.
-func driveNamedOp(t *testing.T, client *sdk.ProjectNameSDK, entity string, opname string) {
-	t.Helper()
-
-	accessor := reflect.ValueOf(client).MethodByName(exported(entity))
-	if !accessor.IsValid() || 1 != accessor.Type().NumIn() {
-		return
-	}
-	ent := accessor.Call([]reflect.Value{reflect.Zero(accessor.Type().In(0))})[0]
-	op := ent.MethodByName(opname)
-	if !op.IsValid() {
-		return
-	}
-	in := make([]reflect.Value, op.Type().NumIn())
-	for i := range in {
-		in[i] = reflect.Zero(op.Type().In(i))
-	}
-	op.Call(in)
+	return testsupport.Call{}
 }
 
 // driveEntityOp drives ops until one request reached the recorder.
@@ -1304,7 +1232,7 @@ func TestSecretsExchangeRedirectRefused(t *testing.T) {
 	skipWithoutAuth(t)
 
 	t.Run("a redirect answering the exchange is a failure, and nothing follows it", func(t *testing.T) {
-		entity, opname := routableOp(t)
+		op := routableCall(t)
 
 		withOrigins(func(o *redirectOrigins) {
 			answers := []struct {
@@ -1318,7 +1246,7 @@ func TestSecretsExchangeRedirectRefused(t *testing.T) {
 			for _, a := range answers {
 				o.answer(a.status, a.location)
 
-				message := fmt.Sprint(callNamedOp(redirectClient(o, nil), entity, opname))
+				message := fmt.Sprint(op.Run(redirectClient(o, nil)))
 				if strings.Contains(message, "token exchange failed: "+
 					strconv.Itoa(a.status)+" from "+o.base+"/auth/token") {
 					refused++
@@ -1348,7 +1276,7 @@ func TestSecretsExchangeRedirectRefused(t *testing.T) {
 	})
 
 	t.Run("with the option, a redirect on the exchange's own origin is followed, and no other", func(t *testing.T) {
-		entity, opname := routableOp(t)
+		op := routableCall(t)
 
 		withOrigins(func(o *redirectOrigins) {
 			sent := ` {"refresh_token":"REFRESH01"}`
@@ -1374,8 +1302,7 @@ func TestSecretsExchangeRedirectRefused(t *testing.T) {
 			for _, c := range cases {
 				o.answer(c.status, c.location)
 
-				result := callNamedOp(redirectClient(o, map[string]any{"redirect": "same-origin"}),
-					entity, opname)
+				result := op.Run(redirectClient(o, map[string]any{"redirect": "same-origin"}))
 				message := fmt.Sprint(result)
 
 				o.mu.Lock()
@@ -1420,19 +1347,6 @@ func TestSecretsExchangeRedirectRefused(t *testing.T) {
 			}
 		})
 	})
-}
-
-// callNamedOp drives one operation and returns its error result.
-func callNamedOp(client *sdk.ProjectNameSDK, entity string, opname string) any {
-	accessor := reflect.ValueOf(client).MethodByName(exported(entity))
-	ent := accessor.Call([]reflect.Value{reflect.Zero(accessor.Type().In(0))})[0]
-	op := ent.MethodByName(opname)
-	in := make([]reflect.Value, op.Type().NumIn())
-	for i := range in {
-		in[i] = reflect.Zero(op.Type().In(i))
-	}
-	out := op.Call(in)
-	return out[len(out)-1].Interface()
 }
 
 // With `cache: false`, a provider that answered once and then reports a
@@ -1731,7 +1645,9 @@ func TestSecretsMalformedProviderEntry(t *testing.T) {
 
 		// Every op the control leg could have taken: the gate sits at the
 		// transport, so an op that never reached it proves nothing either way.
-		driveEntityOpUntil(t, client, "was driven", func() bool { return true })
+		for _, call := range testsupport.Calls(t, client) {
+			call.Run(client)
+		}
 
 		if 0 != len(w.api()) {
 			t.Fatalf("a malformed providers entry was DROPPED and the shortened chain"+
@@ -1792,7 +1708,7 @@ func TestSecretsMalformedProviderEntry(t *testing.T) {
 // credential - never the stale pre-failure header, and never nothing.
 func TestSecretsGateRecovery(t *testing.T) {
 	skipWithoutAuth(t)
-	entity, opname := routableOp(t)
+	op := routableCall(t)
 
 	var mu sync.Mutex
 	mode := "fail"
@@ -1826,7 +1742,7 @@ func TestSecretsGateRecovery(t *testing.T) {
 		}},
 	})
 
-	driveNamedOp(t, client, entity, opname)
+	op.Run(client)
 	if 0 != len(w.api()) {
 		t.Fatalf("a failed resolution must keep the wire silent, saw %d calls", len(w.api()))
 	}
@@ -1840,7 +1756,7 @@ func TestSecretsGateRecovery(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			driveNamedOp(t, client, entity, opname)
+			op.Run(client)
 		}()
 	}
 	go func() {
@@ -2254,11 +2170,10 @@ func TestAuthOff(t *testing.T) {
 func TestSecretsRefusalReadsBare(t *testing.T) {
 	skipWithoutAuth(t)
 	bare := "request: 401: X"
-	entity, opname := routableOp(t)
+	op := routableCall(t)
 	refused := func(t *testing.T, w *wire, extra map[string]any) string {
 		t.Helper()
-		err, _ := callNamedOp(secretsClient(w, map[string]any{"feature": secretsOpts(extra)}),
-			entity, opname).(error)
+		err := op.Run(secretsClient(w, map[string]any{"feature": secretsOpts(extra)}))
 		if nil == err {
 			t.Fatal("a 401 did not fail the operation")
 		}

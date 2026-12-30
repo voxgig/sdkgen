@@ -1211,9 +1211,6 @@ func writeCases(s slot) []kase {
 }
 
 func multipartCases(s slot) []kase {
-	if !has["fs"] && !has["stream"] {
-		return nil
-	}
 	rb, _ := s.point["body"].(map[string]any)
 	fields, _ := rb["fields"].([]any)
 	field := ""
@@ -1224,16 +1221,19 @@ func multipartCases(s slot) []kase {
 		}
 	}
 	content := []byte("part\x00\xff" + label(s))
-	return []kase{{label(s) + ": a multipart body streams its file part", func(t *testing.T, net *listener) {
+	return []kase{{label(s) + ": a multipart body carries its file part", func(t *testing.T, net *listener) {
 		client := newClient(t, net.base, nil, nil)
 		var src core.BinarySourceBase
 		var err error
-		if has["fs"] {
+		switch {
+		case has["fs"]:
 			file := filepath.Join(tmpdir(t), "part.bin")
 			os.WriteFile(file, content, 0o600)
 			src, err = client.Binary.Path(file, map[string]any{"type": "application/octet-stream"})
-		} else {
+		case has["stream"]:
 			src, err = client.Binary.Stream(bytes.NewReader(content), map[string]any{"name": "part.bin"})
+		default:
+			src = client.Binary.Bytes(content, map[string]any{"name": "part.bin"})
 		}
 		if nil != err {
 			t.Fatal(err)
