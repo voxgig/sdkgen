@@ -745,7 +745,9 @@ the refresh goes on: its endpoint may have taken the refresh token already, and
 gives the next one only in its answer. The calls after it use what the refresh
 brings. In `c`, `lua`, `ocaml`, `perl`, `php`, `py`, `rust` and `zig`, where the
 refresh runs on the thread of the call, the call fails once the refresh has
-ended, and in the other targets at the deadline.
+ended, and in the other targets at the deadline. In `ts`, `js` and `py`, the
+deadline starts once the feature has its token, so it covers the refresh that
+follows a refusal, and not the first one or a renewal: the call waits for those.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -781,6 +783,11 @@ In `perl` an alarm ends the request. Windows has none, so there the fetch
 definition carries `timeout`, the milliseconds the whole request has, and
 `deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
 own transport holds every wait to it but the lookup of the host name.
+
+A Perl process has one alarm, and the feature leaves an application its own. An
+alarm that the application has set rings at its time, during a call or after it,
+and what its handler throws ends the request as it would without the feature. A
+file transfer, which has the limits below, leaves it alone in the same way.
 
 **A file transfer has no deadline.** In `ts` and `js` a request that moves
 a binary slot's bytes is bounded instead by two limits, whether `timeout`
@@ -2097,9 +2104,10 @@ the GET-only guard is applied before. The refresh has its own 30-second limit;
 the timeout feature's wrappers do not see it. A `system.fetch` you supply finds
 that limit in the fetch definition. With `timeout` active, `clojure`, `elixir`,
 `perl` and `rb` hold a `system.fetch` that does not read it to the same 30
-seconds. Elsewhere a refresh lasts as long as the `system.fetch` that carries it,
-and the calls that need its token wait for it. In `cpp`, `zig` and `ocaml` the
-vendored client's own 10-second limit applies instead. A vault provider's own
+seconds, or to the `ms` of `timeout` where that is longer. Elsewhere a refresh
+lasts as long as the `system.fetch` that carries it, and the calls that need its
+token wait for it. In `cpp`, `zig` and `ocaml` the vendored client's own
+10-second limit applies instead. A vault provider's own
 requests meet the same guard: the feature hands it to sekreto, which asks it
 before each request a provider sends, so a GET-only run refuses a provider's
 login or other POST with `fetch_getonly_block` before anything is sent, and

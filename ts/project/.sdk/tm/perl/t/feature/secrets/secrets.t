@@ -1066,7 +1066,7 @@ sub exchange_sdk {
 # An endpoint that takes each refresh token once, and answers with the next.
 sub rotating {
   my $stub = counting_fetch('apistatus' => [401, 200, 401, 200, 401, 200]);
-  my $out = { 'sent' => [], 'takes' => 'REFRESH01' };
+  my $out = { %$stub, 'sent' => [], 'takes' => 'REFRESH01' };
   $out->{fetch} = sub {
     my ($url, $fetchdef) = @_;
     my ($res, $err) = $stub->{fetch}->($url, $fetchdef);
@@ -1146,23 +1146,23 @@ sub rotating {
 # A call's time limit and a refresh. The endpoint takes each refresh token
 # once, and answers its first request after `slow` seconds.
 SKIP: {
-  skip('this SDK lacks the timeout feature', 6)
+  skip('this SDK lacks the timeout feature', 12)
     unless ProjectNameConfig::make_config()->{feature}{timeout};
 
   my $limited = sub {
-    my ($ms, $slow) = @_;
+    my ($ms, $slow, $stub, $exchange) = @_;
     clear_env();
     $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
-    my $stub = rotating();
+    $stub ||= rotating();
     my $fetch = $stub->{fetch};
     $stub->{fetch} = sub {
       my @answer = $fetch->(@_);
-      Time::HiRes::sleep($slow) if 1 == @{ $stub->{sent} } && $_[0] =~ m{/auth/token\z};
+      Time::HiRes::sleep($slow) if 1 == @{ token_calls($stub) } && $_[0] =~ m{/auth/token\z};
       return @answer;
     };
     my $sdk = live_sdk($stub, { 'base' => $XBASE, 'feature' => {
       'secrets' => { 'active' => 1, %{ envchain('name' => 'refresh_token',
-        'exchange' => { 'active' => 1 }) } },
+        'exchange' => { 'active' => 1, %{ $exchange || {} } }) } },
       'timeout' => { 'active' => 1, 'ms' => $ms },
     } });
     return ($stub, sub { $sdk->direct({ 'path' => '/thing' }) });
@@ -1182,14 +1182,34 @@ SKIP: {
     . 'limit stopped it refreshing, ' . @{ $stub->{sent} } . " refresh token(s) sent once each\n";
 
   # A refresh its endpoint never answers ends at a limit of its own.
-  ($stub, $call) = $limited->(5000, 60);
   local $ProjectNameSecretsFeature::REFRESH_LIMIT = 0.2;
+  ($stub, $call) = $limited->(50, 60);
+  my $began = Time::HiRes::time();
   my $unanswered = $call->();
-  my $ended = like("$unanswered->{err}", qr/token exchange failed: no answer in 0\.2 seconds/,
-    'exchange: a refresh without an answer ends');
-  print STDERR 'secrets: unanswered: ' . ($ended ? 1 : 0)
+  my $took = Time::HiRes::time() - $began;
+  my $ended = ok(!$unanswered->{ok} && 0.2 <= $took && $took < 5,
+    "exchange: a refresh without an answer ends: $took seconds for 0.2") || 0;
+  print STDERR 'secrets: unanswered: ' . $ended
     . " of 1 requests ended with a refresh that got no answer\n";
   is(scalar @{ api_calls($stub) }, 0, 'exchange: and the call sends no request without a token');
+
+  # A call that has longer gives its refresh as long.
+  ($stub, $call) = $limited->(5000, 0.5);
+  $after = $call->();
+  ok($after->{ok}, 'exchange: a refresh has the time of its call') or diag("$after->{err}");
+  is_deeply($stub->{sent}, ['REFRESH01', 'ROTATED01'], 'exchange: whose answer is not lost');
+
+  # The limit waits for a token of the client's own too, and then holds.
+  $ProjectNameSecretsFeature::REFRESH_LIMIT = 5;
+  ($stub, $call) = $limited->(200, 0.4, counting_fetch(), { 'grant' => 'client_credentials' });
+  local $ENV{$ENVPREFIX . 'CLIENT_ID'} = 'CLIENT01';
+  local $ENV{$ENVPREFIX . 'CLIENT_SECRET'} = 'SECRET01';
+  $stopped = $call->();
+  like("$stopped->{err}", qr/timeout of 200ms/, 'exchange: a client grant past the limit ends its call');
+  is(scalar @{ api_calls($stub) }, 0, 'exchange: which sends no request');
+  $after = $call->();
+  ok($after->{ok}, 'exchange: the call after it is answered') or diag("$after->{err}");
+  is(scalar @{ token_calls($stub) }, 1, 'exchange: with the token that was refreshed');
   clear_env();
 }
 

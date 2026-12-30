@@ -14141,7 +14141,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       ...REFRESH_LINES,
       /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
       ...STOPPED_LINES,
-      /^13 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      /^15 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {
@@ -14156,7 +14156,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 14 check\(s\), 0 failed$/m,
+      /^concurrency: 16 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
@@ -14201,7 +14201,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\block: the server outlived its starter's application$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      exunitPassed('14'),
+      exunitPassed('15'),
     ],
   },
   {
