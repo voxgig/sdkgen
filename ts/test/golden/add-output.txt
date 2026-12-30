@@ -1730,7 +1730,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/PipelineTest.php 9dc32a84b8d3
+tm/php/test/PipelineTest.php a849bbafd185
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php ab02723110bb
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1744,7 +1744,7 @@ tm/php/utility/Done.php e255bb022cd0
 tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
 tm/php/utility/FeatureInit.php c656d852ef4c
-tm/php/utility/Fetcher.php 9617ecd6d921
+tm/php/utility/Fetcher.php 9fa66fb6d7ca
 tm/php/utility/Graphql.php 2509e74f0c1d
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff

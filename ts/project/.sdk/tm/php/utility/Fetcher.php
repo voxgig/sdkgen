@@ -621,12 +621,15 @@ class ProjectNameFetcher
 
         $header_lines = [];
         $has_ua = false;
+        // cURL sends a header without a value only where its line ends in ";".
+        $bare = function_exists('curl_init') ? ';' : ':';
         foreach ($headers as $k => $v) {
             if (null !== $v) {
                 if (strcasecmp((string)$k, 'user-agent') === 0) {
                     $has_ua = true;
                 }
-                $header_lines[] = $k . ': ' . ProjectNamePlain::headerText($k, $v);
+                $text = ProjectNamePlain::headerText($k, $v);
+                $header_lines[] = '' === trim($text) ? $k . $bare : $k . ': ' . $text;
             }
         }
         if (!$has_ua) {
