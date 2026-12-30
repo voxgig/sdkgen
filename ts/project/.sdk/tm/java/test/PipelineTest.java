@@ -33,6 +33,7 @@ import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -91,6 +92,7 @@ import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BaseFeature;
+import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
@@ -1674,22 +1676,47 @@ public class PipelineTest {
     Assumptions.abort("this SDK has no record loaded by its id alone");
   }
 
+  @Test
+  public void passed_aGraphqlArgumentIsThatTextAndAnInputObjectHoldsTheRecordsParts() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("args", fhMap("params", List.of(fhMap("name", "id"))), "graphql", fhMap("doc", "doc",
+        "vars", List.of(fhMap("name", "noteId", "from", "id"), fhMap("name", "line", "from", "line"),
+            fhMap("name", "input", "from", ""))));
+    Id line = new Id("n1");
+    for (Object id : List.of(new Id("r2"), new Key())) {
+      ctx.reqdata = fhMap("id", id, "line", line, "n", line);
+      assertEquals(fhMap("query", "doc", "variables", fhMap("noteId", "r2", "line", line, "input", fhMap("n", line))),
+          client.getUtility().graphqlBody.apply(ctx));
+    }
+  }
+
   // A double holds 2^53 and the number after it as one.
   @Test
-  public void passed_aLargeWholeNumberGoesOutAsItself() {
-    Object[][] cases = {{9007199254740993L, "9007199254740993"}, {-9007199254740993L, "-9007199254740993"},
-        {new BigInteger("18446744073709551615"), "18446744073709551615"}, {1e19, "10000000000000000000"}};
+  public void passed_aNumberGoesOutAsJavaScriptWritesIt() {
+    Object[][] cases = {{12345678.9, "12345678.9"}, {0.0005, "0.0005"}, {0.00005, "0.00005"},
+        {0.000001, "0.000001"}, {0.0000005, "5e-7"}, {-0.0000000015, "-1.5e-9"},
+        {1767225600.123456, "1767225600.123456"}, {0.1 + 0.2, "0.30000000000000004"}, {2.0, "2"}, {-0.0, "0"},
+        {1e20, "100000000000000000000"}, {123456789012345683968.0, "123456789012345680000"}, {1e21, "1e+21"},
+        {1.5e300, "1.5e+300"}, {0.1f, "0.1"}, {9007199254740993L, "9007199254740993"},
+        {-9007199254740993L, "-9007199254740993"}, {new BigInteger("18446744073709551615"), "18446744073709551615"},
+        {new BigDecimal("0.00005"), "0.00005"}, {new BigDecimal("5E-7"), "5e-7"}, {new BigDecimal("1E+3"), "1000"},
+        {new BigDecimal("2.50"), "2.50"}, {new BigDecimal("1E+30"), "1e+30"},
+        {new BigDecimal("12345678901234567890.5"), "12345678901234567890.5"}};
     for (Object[] each : cases) {
+      String text = Struct.escurl(each[1].toString());
       List<?> sent = (List<?>) asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0]),
           "query", fhMap("q", List.of(each[0], 1)), "headers", fhMap("x-a", each[0])), fhMap());
-      assertTrue(sent.get(1).toString().endsWith("x/" + each[1] + "?q=" + each[1] + "&q=1"), sent.toString());
+      assertTrue(sent.get(1).toString().endsWith("x/" + text + "?q=" + text + "&q=1"), sent + " for " + each[1]);
       assertEquals(each[1], sent.get(2));
       ProjectNameSDK client = plClient(null);
       Context ctx = plCtx(client, client.getUtility(), null);
       ctx.reqmatch = fhMap("sid", each[0]);
       ctx.point = fhMap("args", fhMap("cookie", List.of(fhMap("name", "sid", "orig", "sid", "kind", "cookie"))));
       Map<String, Object> headers = client.getUtility().prepareHeaders.apply(ctx);
-      assertTrue(headers.containsValue("sid=" + each[1]), headers.toString());
+      assertTrue(headers.containsValue("sid=" + text), headers.toString());
+      assertEquals(each[1], Binary.itemText(each[0]), "a form");
     }
   }
 

@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -251,6 +251,31 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a byte array, a `String` or an `InputStream`',
+        source: 'a source made by `(api/binary-bytes data {:name name :type type})`',
+        once: 'an `InputStream`',
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const list = 'list' === op
+          return `(def ${list ? 'results' : 'result'}
+  (e-${eLow}/${op} (api/${clojureAccessor(eLow)} client nil)
+    (vs/jm
+${args.map((it) => `      ${cljString(it.name)} ${cljLit(it.type, it.text)}`).join('\n')})
+    nil))${list ? `
+(doseq [${eLow} results]
+  (println ((:data-get ${eLow}))))` : ''}`
+        },
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -334,13 +359,7 @@ ${updateLines}      )
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a byte array, a `String` or an `InputStream`',
-              source: 'a source made by `(api/binary-bytes data {:name name :type type})`',
-              once: 'an `InputStream`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

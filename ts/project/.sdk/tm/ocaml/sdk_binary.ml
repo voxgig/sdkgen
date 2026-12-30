@@ -364,8 +364,7 @@ type body_item = {
 let item_text (v : value) : string =
   match v with
   | Str s -> s
-  | Num n when is_integer_f n -> Printf.sprintf "%.0f" n
-  | Num n -> num_to_string n
+  | Num n -> number_text n
   | Bool b -> if b then "true" else "false"
   | _ -> json_encode v
 

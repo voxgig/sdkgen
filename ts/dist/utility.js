@@ -331,7 +331,8 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                     segments: pt.s, parts: (0, pointPath_1.pointParts)(pt), rename: pt.r,
                     transform: pt.t, args, select: (0, sentArg_1.pointSelect)(pt), live: pt.li, credential: (0, quickstart_1.pointCredential)(pt),
                     graphql: (0, graphqlPoint_1.pointGraphql)(pt),
-                    body: (0, media_1.declaresNoBody)(pt) ? { kind: 'none' } : pt.rb, response: pt.rs, alias,
+                    body: (0, media_1.declaresNoBody)(pt) || (0, opShape_1.bodyIfGiven)(opname, pt) ? { kind: 'none' } : (0, media_1.configBody)(pt.rb),
+                    response: (0, media_1.configBody)(pt.rs), alias,
                     fields: (0, opShape_1.matchBodyFields)(opname, pt),
                     servers: pointServers(pt),
                 };

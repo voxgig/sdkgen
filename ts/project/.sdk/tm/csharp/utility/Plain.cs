@@ -326,7 +326,40 @@ public static partial class SdkUtility
 
     internal static string HeaderText(string name, object? value) =>
         string.Join("cookie".Equals(name, StringComparison.OrdinalIgnoreCase) ? "; " : ",",
-            SimpleItems(value).Select(item => StructUtils.Stringify(item)));
+            SimpleItems(value).Select(WireText));
+
+    // The text that goes out.
+    internal static string WireText(object? value) => FractionText(value) ?? StructUtils.Stringify(value);
+
+    // A finite double or float as JavaScript writes it: an exponent only below
+    // 0.000001 and from 1e21 on. Null for any other value.
+    internal static string? FractionText(object? value)
+    {
+        // A float within an object is JSON's number by now, which may hold an exponent.
+        if (value is JsonElement { ValueKind: JsonValueKind.Number } el &&
+            el.GetRawText().Contains('e', StringComparison.OrdinalIgnoreCase))
+        {
+            value = el.GetDouble();
+        }
+        var text = value switch
+        {
+            double d when double.IsFinite(d) => d.ToString("R", CultureInfo.InvariantCulture),
+            float f when float.IsFinite(f) => f.ToString("R", CultureInfo.InvariantCulture),
+            _ => null,
+        };
+        if (text == null)
+        {
+            return null;
+        }
+        var size = Math.Abs(double.Parse(text, CultureInfo.InvariantCulture));
+        if (0 == size)
+        {
+            return "0";
+        }
+        return size is >= 1e-6 and < 1e21
+            ? decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+            : text.Replace("E-0", "e-").Replace('E', 'e');
+    }
 
     // A raw request's arguments as the pipeline reads them: its headers, query
     // and params as maps, and its path and method as text. The path takes a query

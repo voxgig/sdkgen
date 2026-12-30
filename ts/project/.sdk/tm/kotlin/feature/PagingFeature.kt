@@ -460,13 +460,13 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       if (!none(value) && (value is Number || value is String)) value else null
 
     // What stands for a next page. A scan that is over holds 0 there.
-    fun next(value: Any?): Any? = mark(value)?.takeIf { "0" != Struct.stringify(it) }
+    fun next(value: Any?): Any? = mark(value)?.takeIf { "0" != wireText(it) }
 
     private val DIGITS_RE = Regex("[0-9]{1,18}")
 
     // A whole number, or text of digits alone.
     fun whole(value: Any?): Number? {
-      val text = mark(value)?.let { Struct.stringify(it) } ?: return null
+      val text = mark(value)?.let { wireText(it) } ?: return null
       if (!DIGITS_RE.matches(text)) return null
       val num = text.toLong()
       return if (num > Int.MAX_VALUE) num else num.toInt()

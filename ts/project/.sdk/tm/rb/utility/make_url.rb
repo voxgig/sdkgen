@@ -44,7 +44,7 @@ module ProjectNameUtilities
       param_items.each do |item|
         key = item[0]
         val = item[1]
-        sent = ProjectNameUtilities.simple_items(val).map(&:to_s)
+        sent = ProjectNameUtilities.simple_items(val).map { |part| ProjectNameUtilities.utf8(ProjectNameUtilities.scalar_text(part)) }
         if !sent.empty? && key.is_a?(String)
           placeholder = "{#{key}}"
           val_str = sent.join(",")
@@ -91,6 +91,18 @@ module ProjectNameUtilities
     return url + fragment, nil
   }
 
+  # A text in the encoding a URL holds it in, whatever its own. Bytes that are no
+  # UTF-8 stay as they are.
+  # @param text [String]
+  # @return [String]
+  def self.utf8(text)
+    return text.encode(Encoding::UTF_8) unless Encoding::BINARY == text.encoding
+    read = text.dup.force_encoding(Encoding::UTF_8)
+    read.valid_encoding? ? read : text
+  rescue EncodingError
+    text
+  end
+
   # A URL's or a path's route, its query with the ?, and its fragment with the #.
   PartUrl = ->(url) { url.match(/\A([^?#]*)(\??[^#]*)(.*)\z/m).captures }
 
@@ -101,7 +113,7 @@ module ProjectNameUtilities
   # A query value as its parameter's style and explode send it, where OpenAPI's
   # default is form and exploded. An empty list or map sends nothing.
   MakeUrlQueryPairs = ->(ctx, key, val) {
-    esc = ->(v) { ProjectNameStruct.escurl(v.is_a?(String) ? v : v.to_s) }
+    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameUtilities.utf8(ProjectNameUtilities.scalar_text(v))) }
     islist = ProjectNameStruct.islist(val)
     ismap = ProjectNameStruct.ismap(val)
     return [esc.(key) + "=" + esc.(val)] unless islist || ismap

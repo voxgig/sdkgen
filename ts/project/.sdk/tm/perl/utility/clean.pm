@@ -102,15 +102,6 @@ sub make_config {
   };
 }
 
-# encodeURIComponent, byte for byte: the form a query credential travels in.
-sub pct {
-  my ($value) = @_;
-  my $b = "$value";
-  utf8::encode($b) if utf8::is_utf8($b);
-  $b =~ s/([^A-Za-z0-9\-_.!~*'()])/sprintf('%%%02X', ord($1))/ge;
-  return $b;
-}
-
 # The JSON string escape, as a JSON dump would write the value.
 sub jsonesc {
   my ($value) = @_;
@@ -136,7 +127,7 @@ sub forms {
   my $b = "$value";
   utf8::encode($b) if utf8::is_utf8($b);
   $add->(MIME::Base64::encode_base64($b, ''));
-  $add->(pct($value));
+  $add->(ProjectNameHelpers::escurl($value));
   $add->(jsonesc($value));
   return @out;
 }
@@ -419,7 +410,7 @@ sub add_sensitive {
   $seen //= {};
   return if !defined $val || $depth >= $MAXDEPTH;
   if (!ref $val) {
-    add($ctx, "$val") if $under;
+    $under and add($ctx, $_) for "$val", ProjectNameHelpers::wire_text($val);
     return;
   }
   my $type = Scalar::Util::reftype($val) // '';

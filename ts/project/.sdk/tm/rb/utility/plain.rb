@@ -286,7 +286,8 @@ module ProjectNameUtilities
     case val
     when Hash then val.transform_values { |item| sent_form(item) }
     when Array then val.map { |item| sent_form(item) }
-    when nil, true, false, String, Numeric then val
+    when String then utf8(val)
+    when nil, true, false, Numeric then val
     else kept?(val) ? val : val.to_s
     end
   end
@@ -365,12 +366,19 @@ module ProjectNameUtilities
     name_map(val)&.to_h { |name, item| [name, item.nil? ? nil : header_text(name, item)] }
   end
 
+  # One item's text in a header or a cookie.
+  # @param val [Object]
+  # @return [String]
+  def self.wire_text(val)
+    val.is_a?(Numeric) ? scalar_text(val) : ProjectNameStruct.stringify(val)
+  end
+
   # @param name [Object]
   # @param val [Object]
   # @return [String]
   def self.header_text(name, val)
     return val if val.is_a?(String)
-    simple_items(val).map { |item| ProjectNameStruct.stringify(sent_form(item)) }
+    simple_items(val).map { |item| wire_text(sent_form(item)) }
       .join("cookie" == name.to_s.downcase ? "; " : ",")
   end
 

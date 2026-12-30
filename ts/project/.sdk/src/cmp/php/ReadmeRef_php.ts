@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -253,6 +253,24 @@ $${ent.name} = $client->${phpEntityAccessor(ent.Name)}();
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a string or a stream resource',
+        once: 'a stream resource',
+        source: "a source made by `$client->binary()->bytes($data, ['name' => $name, 'type' => $type])`",
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `$${'list' === op ? 'results' : 'result'} = $client->${phpEntityAccessor(ent.Name)}()->${op}([
+${args.map((it) => `  ${litString(LANG, it.name)} => ${phpLit(it.type, it.text)},\n`).join('')}]);`,
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -337,13 +355,7 @@ ${updateLines}]);
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a string or a stream resource',
-              once: 'a stream resource',
-              source: "a source made by `$client->binary()->bytes($data, ['name' => $name, 'type' => $type])`",
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

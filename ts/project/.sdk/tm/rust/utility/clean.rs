@@ -6,7 +6,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, jo, setp};
 use crate::core::response::{header_value, is_binary_response, Response};
 use crate::core::spec::Spec;
-use crate::utility::binary::Lifted;
+use crate::utility::binary::{wire_text, Lifted};
 use crate::utility::media::{is_raw_request, RAW_BODY};
 use crate::utility::option::{entry, path, walk};
 use crate::utility::voxgigstruct as vs;
@@ -569,7 +569,10 @@ fn add_sensitive(
     }
     match val {
         Value::Str(s) if under => clean_add_cfg(block, s),
-        Value::Num(n) if under => clean_add_cfg(block, &vs::value::num_to_string(*n)),
+        Value::Num(n) if under => {
+            clean_add_cfg(block, &vs::value::num_to_string(*n));
+            clean_add_cfg(block, &wire_text(val));
+        }
         Value::List(_) | Value::Map(_) => {
             let ptr = node_ptr(val).unwrap_or(0);
             if seen.contains(&ptr) {

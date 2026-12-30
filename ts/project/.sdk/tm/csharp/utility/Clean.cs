@@ -551,7 +551,12 @@ public static partial class SdkUtility
         }
         if (CleanIsNumber(val))
         {
-            if (under) CleanRegister(cfg, Convert.ToString(val, CultureInfo.InvariantCulture));
+            if (under)
+            {
+                CleanRegister(cfg, Convert.ToString(val, CultureInfo.InvariantCulture));
+                CleanRegister(cfg, StructUtils.Stringify(val));
+                CleanRegister(cfg, WireText(val));
+            }
             return;
         }
         if (seen.Any(o => ReferenceEquals(o, val)))

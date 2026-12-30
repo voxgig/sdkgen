@@ -1507,6 +1507,43 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual("request_args_invalid", SdkRunner.errCode(res.entries["err"]?.asNative as? Error))
   }
 
+  // A double holds 2**53 and the number after it as one.
+  func testANumberGoesOutAsJavaScriptWritesIt() throws {
+    let client = try plain("http://h")
+    let rows: [(Value, String)] = [
+      (.double(12345678.9), "12345678.9"), (.double(0.0005), "0.0005"), (.double(0.00005), "0.00005"),
+      (.double(0.000001), "0.000001"), (.double(0.0000005), "5e-7"), (.double(-0.0000000015), "-1.5e-9"),
+      (.double(1767225600.123456), "1767225600.123456"), (.double(0.1 + 0.2), "0.30000000000000004"),
+      (.double(2.0), "2"), (.double(-0.0), "0"), (.double(1e20), "100000000000000000000"),
+      (.double(123456789012345683968.0), "123456789012345680000"), (.double(1e21), "1e+21"),
+      (.double(1.5e300), "1.5e+300"), (.double(2.98023223876953125e-8), "2.9802322387695312e-8"),
+      (.int(9007199254740993), "9007199254740993"),
+    ]
+    for (given, text) in rows {
+      let sent = escurl(.string(text))
+      let fetchdef = try client.prepare(vm(
+        ("path", .string("x/{id}")), ("params", .map(vm(("id", given)))),
+        ("query", .map(vm(("q", .list([given, .int(1)]))))), ("headers", .map(vm(("X-A", given))))))
+      let url = gp(fetchdef, "url").asString ?? ""
+      XCTAssertTrue(url.hasSuffix("/x/\(sent)?q=\(sent)&q=1"), url)
+      XCTAssertEqual(text, gp(gp(fetchdef, "headers"), "X-A").asString)
+      let ctx = plCtx(client, client.getUtility(), nil)
+      let sid = vm(("name", .string("sid")), ("orig", .string("sid")), ("kind", .string("cookie")))
+      ctx.point = vm(("args", .map(vm(("cookie", .list([.map(sid)]))))))
+      ctx.reqmatch = vm(("sid", given))
+      XCTAssertEqual("sid=" + sent, client.getUtility().prepareHeaders(ctx).entries["cookie"]?.asString)
+      XCTAssertEqual(text, itemText(given))
+    }
+  }
+
+  func testANumberThatIsACredentialIsASecretInEachOfItsTexts() {
+    let ctx = Context(["cleancfg": makeCleanConfig(.map(vm(("keys", .list([.string("apikey")])))))], nil)
+    cleanAddSensitiveUtil(ctx, .map(vm(("apikey", .double(0.00005)))))
+    for text in ["\(0.00005)", "0.00005"] {
+      XCTAssertEqual(Value.string("q=[redacted]"), cleanUtil(ctx, .string("q=" + text)), text)
+    }
+  }
+
   // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
   func testADirectRequestGoesOutUnderItsOwnMethod() throws {
     let methods = ["HEAD", "OPTIONS", "PURGE"]

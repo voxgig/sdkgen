@@ -102,10 +102,22 @@ pub fn scalar_str(v: Value) []const u8 {
     return switch (v) {
         .string => |s| s,
         .integer => |i| std.fmt.allocPrint(A(), "{d}", .{i}) catch "",
-        .float => |f| std.fmt.allocPrint(A(), "{d}", .{f}) catch "",
+        .float => |f| float_str(f),
         .bool => |b| if (b) "true" else "false",
         else => vs.stringify(A(), v, null) catch "",
     };
+}
+
+// A double as JavaScript writes it: an exponent only below 0.000001 and from
+// 1e21 on.
+pub fn float_str(f: f64) []const u8 {
+    const size = @abs(f);
+    if (0 == size) return "0";
+    if (!std.math.isFinite(f) or (1e-6 <= size and size < 1e21)) {
+        return std.fmt.allocPrint(A(), "{d}", .{f}) catch "";
+    }
+    const text = std.fmt.allocPrint(A(), "{e}", .{f}) catch "";
+    return if (size < 1) text else std.mem.replaceOwned(u8, A(), text, "e", "e+") catch text;
 }
 
 pub fn stringify(v: Value) []const u8 {

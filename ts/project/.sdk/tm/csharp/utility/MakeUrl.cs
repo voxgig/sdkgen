@@ -140,7 +140,7 @@ public static partial class SdkUtility
     }
 
     private static string EscText(object? val) =>
-        val == null ? "" : StructUtils.EscUrl(StructUtils.Stringify(val));
+        val == null ? "" : StructUtils.EscUrl(WireText(val));
 
     // A query value as its parameter's style and explode send it, where
     // OpenAPI's default is form and exploded. An empty list or map sends nothing.

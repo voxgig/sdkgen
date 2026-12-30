@@ -151,6 +151,22 @@ const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: 
           { kind: "raw", media: "text/html" }
         ] }`
 
+// A GraphQL mutation that takes each of `args` as a variable of its own, beside its input object.
+const mutation = (field: string, ...args: string[]) => {
+  const vars = [...args.map((name) => [name, name, 'String!']), ['input', '', 'TicketInput!']]
+  const doc = `mutation ${field}(${vars.map(([name, , type]) => `$${name}: ${type}`).join(', ')}) ` +
+    `{ ${field}(${vars.map(([name]) => `${name}: $${name}`).join(', ')}) { id title } }`
+  return `{
+        g: { params: [${args.map((name) =>
+    `{ k: "param", n: "${name}", or: "${name}", r: true, t: "\`$STRING\`" }`).join(' ')}] }
+        k: "graphql", m: "POST", o: "${field}"
+        gq: { optype: "mutation", field: "${field}", doc: "${doc}"
+          vars: [${vars.map(([name, from, type]) =>
+    `{ name: "${name}", from: "${from}", gqltype: "${type}" }`).join(' ')}] }
+        t: { req: "\`reqdata\`", res: "\`body.data.${field}\`" }
+      }`
+}
+
 const MEDIA_MODEL =
   entity('cat', {
     load: point('GET', '/cat/{id}', CATAAS_RS),
@@ -187,7 +203,8 @@ const MEDIA_MODEL =
     list: point('POST', '/finding/search', `bf: ["range", "limit"]
         ${JSON_RS}`, '`reqdata`', `query: [${arg('query', 'page', 'page')}]`),
     load: point('POST', '/finding/{id}/read', 'bf: ["id", "detail"]'),
-    remove: point('POST', '/finding/delete', 'bf: ["id"]'),
+    remove: point('POST', '/finding/delete', 'bf: ["id"]') + ' ' + point('DELETE', '/finding/{id}/share',
+      'bf: ["secret", "reason"], br: ["secret"], q: { "$action": "unshare", exist: ["id"] }'),
     create: point('POST', '/finding', 'nb: true'),
     update: point('PUT', '/finding/{id}/seen', 'nb: true', undefined, `
         header: [${arg('header', 'trace', 'X-Trace')}]
@@ -205,6 +222,8 @@ const MEDIA_MODEL =
     update: cardPoint('PUT', '/card/{resourceId}',
       '{ k: "param", n: "id", or: "resourceId", r: true, t: "`$STRING`", ex: "k01" }',
       '[{ lit: "card" }, { var: "id" }]', `header: [${arg('header', 'trace', 'X-Trace')}]`),
+    patch: point('PATCH', '/card/{id}', `rb: { kind: "form", media: "application/x-www-form-urlencoded",
+          fields: [{ name: "label" }] } ${JSON_RS}`),
   }, ['label', 'card_setting', 'allowed_payment_method']) +
   // A list whose route requires a path and a query parameter, which the test mock matches.
   entity('search', {
@@ -227,6 +246,10 @@ const MEDIA_MODEL =
       point('GET', '/sky/chart/nova/{nova_id}', JSON_RS),
     create: point('POST', '/nova', JSON_RS),
     update: point('PUT', '/sky/chart/nova/{nova_id}', JSON_RS),
+  }) +
+  entity('ticket', {
+    create: mutation('ticketCreate'),
+    update: mutation('ticketUpdate', 'id', 'label_id'),
   })
 
 
@@ -338,6 +361,14 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
+    name: 'a form leaves out a path parameter that it does not declare',
+    entity: 'card', op: 'patch', input: { id: 'k01', label: 'New one' },
+    expect: {
+      method: 'PATCH', path: '/card/k01', accept: 'application/json',
+      contentType: 'application/x-www-form-urlencoded', bodyHex: Buffer.from('label=New+one', 'utf8').toString('hex'),
+    },
+  },
+  {
     name: 'a patch goes out as a PATCH, with only the fields given',
     entity: 'picture', op: 'patch', input: { id: 'p01', title: 'Phobos' },
     expect: {
@@ -425,6 +456,20 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
+    name: 'a DELETE sends the fields its body declares as JSON, and none in the query',
+    entity: 'finding', op: 'remove', input: { id: 'f01', secret: 's1', reason: 'done', $action: 'unshare' },
+    expect: {
+      method: 'DELETE', path: '/finding/f01/share', accept: null,
+      contentType: 'application/json', json: { secret: 's1', reason: 'done' }, absent: ['id', '$action'],
+      queryAbsent: ['id', 'secret', 'reason', '$action'],
+    },
+  },
+  {
+    name: 'a DELETE given no field of its body sends none',
+    entity: 'finding', op: 'remove', input: { id: 'f01', $action: 'unshare' },
+    expect: { method: 'DELETE', path: '/finding/f01/share', accept: null, noBody: true, queryAbsent: ['$action'] },
+  },
+  {
     name: 'a body field given under its original name is sent under it',
     entity: 'card', op: 'create',
     input: { account_id: 'a01', label: 'L', cardSettings: { theme: 'dark' }, allowedPaymentMethods: ['visa', 'amex'] },
@@ -482,6 +527,15 @@ const MEDIA_CASES: MediaCase[] = [
     expect: {
       method: 'PUT', path: '/finding/f01/seen', accept: null, noBody: true,
       headers: { 'x-trace': 't1' }, cookies: ['SESSIONID=s1'], query: { verbose: 'yes' },
+    },
+  },
+  {
+    name: 'a text outside ASCII goes out in a URL and in a cookie as its UTF-8 bytes',
+    entity: 'finding', op: 'update',
+    input: { id: 'é€😀', session_id: 'ü', verbose: '日本' },
+    expect: {
+      method: 'PUT', path: '/finding/%C3%A9%E2%82%AC%F0%9F%98%80/seen', accept: null, noBody: true,
+      cookies: ['SESSIONID=%C3%BC'], query: { verbose: '日本' },
     },
   },
   {
@@ -545,6 +599,22 @@ const MEDIA_CASES: MediaCase[] = [
     expect: {
       fails: ['expected JSON, got Text/Event-Stream'],
       method: 'GET', path: '/cat', accept: 'application/json', query: { class: 'stream' },
+    },
+  },
+  {
+    name: 'a GraphQL input object holds what a call passes',
+    entity: 'ticket', op: 'create', input: { id: 't01', title: 'Mars' },
+    expect: {
+      method: 'POST', path: '', accept: null, contentType: 'application/json',
+      json: { variables: { input: { id: 't01', title: 'Mars' } } },
+    },
+  },
+  {
+    name: 'a GraphQL input object leaves out what another variable takes',
+    entity: 'ticket', op: 'update', input: { id: 't01', label_id: 'l01', title: 'Mars' },
+    expect: {
+      method: 'POST', path: '', accept: null, contentType: 'application/json',
+      json: { variables: { id: 't01', label_id: 'l01', input: { title: 'Mars' } } },
     },
   },
   {
@@ -710,7 +780,7 @@ function mediaRecord(method: string, url: string, headers: Record<string, any>,
   bodyHex: string): MediaRecord {
   const parsed = new URL(url, 'http://media.test')
   const path = parsed.pathname
-  const m = /^\/c(\d+)(\/.*)$/.exec(path)
+  const m = /^\/c(\d+)(\/.*)?$/.exec(path)
   const lower: Record<string, string> = {}
   for (const [k, v] of Object.entries(headers || {})) {
     lower[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v)
@@ -718,7 +788,7 @@ function mediaRecord(method: string, url: string, headers: Record<string, any>,
   return {
     case: null == m ? -1 : Number(m[1]),
     method: String(method || 'GET'),
-    path: null == m ? path : m[2],
+    path: null == m ? path : m[2] ?? '',
     query: Object.fromEntries(parsed.searchParams),
     headers: lower,
     bodyHex: String(bodyHex || '').toLowerCase(),
@@ -860,6 +930,8 @@ func TestMediaProbe(t *testing.T) {
 			ent = client.Finding(nil)
 		case "card":
 			ent = client.Card(nil)
+		case "ticket":
+			ent = client.Ticket(nil)
 		}
 		ctrl, _ := c["ctrl"].(map[string]any)
 		var cerr error
@@ -1154,6 +1226,7 @@ public class MediaProbe {
           case "picture" -> client.picture(null);
           case "finding" -> client.finding(null);
           case "card" -> client.card(null);
+          case "ticket" -> client.ticket(null);
           default -> client.planet(null);
         };
         var ctrl = (Map<String, Object>) c.get("ctrl");
@@ -1217,6 +1290,7 @@ class MediaProbe {
           "picture" -> client.picture(null)
           "finding" -> client.finding(null)
           "card" -> client.card(null)
+          "ticket" -> client.ticket(null)
           else -> client.planet(null)
         }
         val ctrl = c["ctrl"] as MutableMap<String, Any?>?
@@ -1277,6 +1351,7 @@ object MediaProbeMain {
           case "picture" => client.picture(null)
           case "finding" => client.finding(null)
           case "card" => client.card(null)
+          case "ticket" => client.ticket(null)
           case _ => client.planet(null)
         }
         val ctrl = c.get("ctrl").asInstanceOf[JMap[String, Object]]
@@ -1345,6 +1420,7 @@ public static class MediaProbe
                     "picture" => client.Picture(),
                     "finding" => client.Finding(),
                     "card" => client.Card(),
+                    "ticket" => client.Ticket(),
                     _ => client.Planet(),
                 };
                 var ctrl = c.TryGetValue("ctrl", out var cv) ? cv as Dictionary<string, object?> : null;
@@ -1414,6 +1490,7 @@ final class MediaProbeTest: XCTestCase {
         case "picture": ent = client.Picture(nil)
         case "finding": ent = client.Finding(nil)
         case "card": ent = client.Card(nil)
+        case "ticket": ent = client.Ticket(nil)
         default: ent = client.Planet(nil)
         }
         let ctrl = gp(c, "ctrl").asMap
@@ -1474,6 +1551,7 @@ defmodule Demo.MediaProbeTest do
             "picture" -> {Demo.picture(client), Demo.Entity.Picture}
             "finding" -> {Demo.finding(client), Demo.Entity.Finding}
             "card" -> {Demo.card(client), Demo.Entity.Card}
+            "ticket" -> {Demo.ticket(client), Demo.Entity.Ticket}
             _ -> {Demo.planet(client), Demo.Entity.Planet}
           end
 
@@ -1510,7 +1588,8 @@ const CLOJURE_PROBE = String.raw`
          '[sdk.entity.picture :as e-picture]
          '[sdk.entity.planet :as e-planet]
          '[sdk.entity.finding :as e-finding]
-         '[sdk.entity.card :as e-card])
+         '[sdk.entity.card :as e-card]
+         '[sdk.entity.ticket :as e-ticket])
 
 (def cases (core/json-parse (slurp "media-cases.json")))
 (def base (System/getenv "MEDIA_BASE"))
@@ -1535,6 +1614,7 @@ const CLOJURE_PROBE = String.raw`
                   "picture" (api/picture client nil)
                   "finding" (api/finding client nil)
                   "card" (api/card client nil)
+                  "ticket" (api/ticket client nil)
                   (api/planet client nil))
             f (case [entity op]
                 ["cat" "load"] e-cat/load
@@ -1559,6 +1639,9 @@ const CLOJURE_PROBE = String.raw`
                 ["finding" "patch"] e-finding/patch
                 ["card" "create"] e-card/create
                 ["card" "update"] e-card/update
+                ["card" "patch"] e-card/patch
+                ["ticket" "create"] e-ticket/create
+                ["ticket" "update"] e-ticket/update
                 e-planet/create)
             out (f ent data (or (vs/getprop c "ctrl") (vs/jm)))
             want (vs/getprop c "answer")
@@ -1642,6 +1725,9 @@ fn media_probe() {
             ("finding", "patch") => call!(client.finding(Value::Noval), patch, data, getp(&c, "ctrl")),
             ("card", "create") => call!(client.card(Value::Noval), create, data, getp(&c, "ctrl")),
             ("card", "update") => call!(client.card(Value::Noval), update, data, getp(&c, "ctrl")),
+            ("card", "patch") => call!(client.card(Value::Noval), patch, data, getp(&c, "ctrl")),
+            ("ticket", "create") => call!(client.ticket(Value::Noval), create, data, getp(&c, "ctrl")),
+            ("ticket", "update") => call!(client.ticket(Value::Noval), update, data, getp(&c, "ctrl")),
             _ => call!(client.planet(Value::Noval), create, data, getp(&c, "ctrl")),
         };
         let res = match getp(&c, "answer") {
@@ -1726,7 +1812,8 @@ int main(void) {
     Entity* e = 0 == strcmp(entity, "cat") ? demo_cat(sdk, NULL) :
       0 == strcmp(entity, "picture") ? demo_picture(sdk, NULL) :
       0 == strcmp(entity, "finding") ? demo_finding(sdk, NULL) :
-      0 == strcmp(entity, "card") ? demo_card(sdk, NULL) : demo_planet(sdk, NULL);
+      0 == strcmp(entity, "card") ? demo_card(sdk, NULL) :
+      0 == strcmp(entity, "ticket") ? demo_ticket(sdk, NULL) : demo_planet(sdk, NULL);
     PNError* err = NULL;
     voxgig_value* got = v_undef();
     voxgig_value* ctrl = voxgig_is_map(getp(c, "ctrl")) ? getp(c, "ctrl") : v_map();
@@ -1834,7 +1921,8 @@ int main() {
       SdkEntityPtr ent = "cat" == entity ? SdkEntityPtr(client->cat()) :
         "picture" == entity ? SdkEntityPtr(client->picture()) :
         "finding" == entity ? SdkEntityPtr(client->finding()) :
-        "card" == entity ? SdkEntityPtr(client->card()) : SdkEntityPtr(client->planet());
+        "card" == entity ? SdkEntityPtr(client->card()) :
+        "ticket" == entity ? SdkEntityPtr(client->ticket()) : SdkEntityPtr(client->planet());
       Value ctrl = getp(c, "ctrl").is_map() ? getp(c, "ctrl") : vmap();
       Value got = Value::undef();
       if ("direct" == op) {
@@ -1985,6 +2073,9 @@ test "media probe" {
         if (is(u8, entity, "finding") and is(u8, op, "patch")) report(i, client.finding(vnull()).patch(data, ctrl));
         if (is(u8, entity, "card") and is(u8, op, "create")) report(i, client.card(vnull()).create(data, ctrl));
         if (is(u8, entity, "card") and is(u8, op, "update")) report(i, client.card(vnull()).update(data, ctrl));
+        if (is(u8, entity, "card") and is(u8, op, "patch")) report(i, client.card(vnull()).patch(data, ctrl));
+        if (is(u8, entity, "ticket") and is(u8, op, "create")) report(i, client.ticket(vnull()).create(data, ctrl));
+        if (is(u8, entity, "ticket") and is(u8, op, "update")) report(i, client.ticket(vnull()).update(data, ctrl));
         if (is(u8, entity, "planet")) report(i, client.planet(vnull()).create(data, ctrl));
     }
     std.debug.print("media-probe: ran {d} cases\n", .{cases.array.data.items.len});
@@ -2055,6 +2146,7 @@ let () =
         | Str "picture" -> Sdk_client.picture client Noval
         | Str "finding" -> Sdk_client.finding client Noval
         | Str "card" -> Sdk_client.card client Noval
+        | Str "ticket" -> Sdk_client.ticket client Noval
         | _ -> Sdk_client.planet client Noval in
       let ctrl = match getp c "ctrl" with Map _ as m -> m | _ -> empty_map () in
       try match getp c "op" with

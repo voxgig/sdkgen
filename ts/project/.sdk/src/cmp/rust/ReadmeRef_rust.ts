@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -234,6 +235,30 @@ let ${eVar} = client.${method}(Value::Noval);
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a string, or bytes as `bytes_value(&[u8])`',
+        source: 'a source made by `client.binary().bytes(data, name, type)`, beside the ' +
+          'data in `OpWith::sources` to the operation\'s `_with` form',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `jo(vec![
+${args.map((it) => `    (${JSON.stringify(it.name)}, ${rustLit(it.type, it.text)}),\n`).join('')}])`
+          return 'list' === op ? `let results = client.${method}(Value::Noval).list(${arg}, Value::Noval).unwrap();
+for ${eVar} in &results {
+    println!("{:?}", ${eVar}.data(None));
+}` : `let result = client.${method}(Value::Noval).${op}(${arg}, Value::Noval).unwrap();
+println!("{:?}", result.data(None));`
+        },
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -314,13 +339,7 @@ ${updateLines}]), Value::Noval).unwrap();
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a string, or bytes as `bytes_value(&[u8])`',
-              source: 'a source made by `client.binary().bytes(data, name, type)`, beside the ' +
-                'data in `OpWith::sources` to the operation\'s `_with` form',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

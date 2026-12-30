@@ -1,5 +1,6 @@
 #include "graphql.hpp"
 
+#include <set>
 
 #include "../core/sdk.hpp"
 
@@ -40,7 +41,7 @@ std::string graphqlErrorCode(const Value& gqlerr) {
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty
-// `from`) takes the request data as a whole — which is what makes a
+// `from`) takes the rest of the request data — which is what makes a
 // generated create/update call look exactly like its REST equivalent.
 Value graphqlBody(CtxPtr ctx) {
   Value gql = getp(ctx->point, "graphql");
@@ -61,6 +62,9 @@ Value graphqlBody(CtxPtr ctx) {
 
   Value varlist = getp(gql, "vars");
   if (varlist.is_list()) {
+    std::set<std::string> taken = {"$action"};
+    for (const auto& spec : *varlist.as_list()) taken.insert(as_str(getp(spec, "from")));
+
     for (const auto& spec : *varlist.as_list()) {
       if (!spec.is_map()) continue;
 
@@ -68,12 +72,12 @@ Value graphqlBody(CtxPtr ctx) {
       std::string from = as_str(getp(spec, "from"));
 
       if (from.empty()) {
-        // The input object IS the request body. Strip the action selector,
-        // which is an SDK-side point discriminator, not an API field.
+        // The input object IS the request body, less the action selector, an
+        // SDK-side point discriminator, and each name another variable takes.
         Value body = vmap();
         for (const auto& item : Struct::items(reqsrc)) {
           std::string key = as_str(pair_key(item));
-          if ("$action" != key) map_put(body, key, pair_val(item));
+          if (!taken.count(key)) map_put(body, key, pair_val(item));
         }
         map_put(variables, name, body);
         continue;

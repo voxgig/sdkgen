@@ -29,7 +29,8 @@ local Response = require("core.response")
 local Operation = require("core.operation")
 local BaseFeature = require("feature.base_feature")
 local ProjectNameError = require("core.error")
-local base64 = require("utility.clean").base64
+local cleanmod = require("utility.clean")
+local base64 = cleanmod.base64
 
 local CONFIG = require("config_shared")()
 local ascii = require("utility.ascii")
@@ -1673,6 +1674,17 @@ describe("pipeline", function()
       return err ~= nil and coded(err) or body_of(ctx)
     end
 
+    it("a GraphQL argument is its text, and an input object is not", function()
+      local ctx = base_ctx({ op = Operation.new({ name = "update", entity = "x", input = "data" }) })
+      ctx.point = { args = { params = { { name = "id" } } }, graphql = { doc = "doc", vars = {
+        { name = "noteId", from = "id" }, { name = "line", from = "line" }, { name = "input", from = "" } } } }
+      local own = labelled("a 1", { low = 1 })
+      ctx.reqdata = { id = own, line = own, n = own }
+      local variables = ctx.utility.graphql_body(ctx).variables
+      assert.are.equal("a 1", variables.noteId)
+      assert.is_true(rawequal(own, variables.line) and rawequal(own, variables.input.n))
+    end)
+
     it("a body is written as JSON, and a text goes out as it is", function()
       for _, case in ipairs({
         { { at = day(), none = json.null, on = { true, 2.5 } }, '{"at":"' .. DAY .. '","none":null,"on":[true,2.5]}' },
@@ -1927,12 +1939,41 @@ describe("pipeline", function()
       assert.are.equal("x?a=1&b=&q=a&q=&q=b", string.match(asked({ path = "x", query = query })[2], "[^/]*$"))
     end)
 
-    it("a fraction keeps its digits in the URL, a header and a form", function()
-      local when = 1767225600.123456
-      local sent = asked({ path = "x/{id}", params = { id = 0.1 + 0.2 }, query = { q = when }, headers = { ["x-a"] = when } })
-      assert.are.equal("0.30000000000000004?q=1767225600.123456", string.match(sent[2], "[^/]*$"))
-      assert.are.equal("1767225600.123456", sent[3])
-      assert.are.equal("1767225600.123456", require("utility.binary").item_text(when))
+    -- A double holds 2^53 and the number after it as one.
+    it("a number goes out as JavaScript writes it", function()
+      for _, case in ipairs({
+        { 12345678.9, "12345678.9" }, { 0.0005, "0.0005" }, { 0.00005, "0.00005" }, { 0.000001, "0.000001" },
+        { 0.0000005, "5e-7" }, { -0.0000000015, "-1.5e-9" }, { 1767225600.123456, "1767225600.123456" },
+        { 0.1 + 0.2, "0.30000000000000004" }, { 2.0, "2" }, { -0.0, "0" }, { 1e20, "100000000000000000000" },
+        { 123456789012345683968.0, "123456789012345680000" }, { 1e21, "1e+21" }, { 1.5e300, "1.5e+300" },
+        { 9007199254740993, "9007199254740993" },
+      }) do
+        local given, text = case[1], case[2]
+        local sent = string.gsub(text, "+", "%%2B")
+        local out = asked({ path = "x/{id}", params = { id = given }, query = { q = { given, 1 } }, headers = { ["x-a"] = given } })
+        assert.are.same({ sent .. "?q=" .. sent .. "&q=1", text }, { string.match(out[2], "[^/]*$"), out[3] })
+        local ctx = Context.new({ opname = "load", reqmatch = { sid = given } }, base_ctx({}))
+        ctx.point = { args = { cookie = { { name = "sid", orig = "sid", kind = "cookie" } } } }
+        assert.are.equal("sid=" .. sent, ctx.utility.prepare_headers(ctx)["cookie"])
+        assert.are.equal(text, require("utility.binary").item_text(given))
+      end
+    end)
+
+    it("a number under a credential's name is a secret in the text it goes out in", function()
+      local ctx, held = base_ctx({}), {}
+      ctx.config = { sets = { { scheme = { { kind = "apikey", auth = { ["in"] = "query", name = "key" } } } } } }
+      ctx.spec = { query = { key = 0.00005 } }
+      ctx.utility.clean_add = function(_, text) held[#held + 1] = text end
+      helpers.register_caller(ctx, {})
+      assert.are.same({ "0.00005" }, held)
+    end)
+
+    it("a number that is a credential is a secret in each of its texts", function()
+      local ctx = { cleancfg = cleanmod.make_clean_config({ keys = { "apikey" } }) }
+      cleanmod.clean_add_sensitive(ctx, { apikey = 0.00005 })
+      for _, text in ipairs({ vs.stringify(0.00005), "0.00005" }) do
+        assert.are.equal("q=[redacted]", cleanmod.clean(ctx, "q=" .. text))
+      end
     end)
 
     it("a list or a map in a path goes out in the simple style, and an empty one fills nothing", function()

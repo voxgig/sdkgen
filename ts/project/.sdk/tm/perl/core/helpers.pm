@@ -87,6 +87,21 @@ sub wire_text {
   return $v ? 'true' : 'false';
 }
 
+# A text whose bytes are no UTF-8 holds one character in each, and is marked so:
+# what reads it then writes its UTF-8, as it does of any text in characters.
+sub as_text {
+  my ($text) = @_;
+  utf8::upgrade($text) unless utf8::decode(my $bytes = $text);
+  return $text;
+}
+
+# A text as a URL holds it, by the bytes of its UTF-8.
+sub escurl {
+  my $text = as_text("$_[0]");
+  utf8::encode($text) if utf8::is_utf8($text);
+  return Voxgig::Struct::escurl($text);
+}
+
 # `== true`: a JSON true, or a plain truthy Perl scalar (1, "x", ...).
 sub is_true {
   my ($v) = @_;

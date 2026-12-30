@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -213,6 +213,23 @@ ${eVar} = ${Name}.${eCall}(sdk)
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a binary',
+        source: 'a source made by `' + Name + '.Binary.bytes(data, name: name, type: type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `${'list' === op ? entityListVar(eVar, LANG) : eVar} = ${Name}.Entity.${EName}.${op}(${eVar}, ${Name}.Helpers.deep(%{
+${args.map((it) => `  ${elixirString(it.name)} => ${elixirLit(it.type, it.text)},\n`).join('')}}))`,
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -289,12 +306,7 @@ ${updateLines}}))
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a binary',
-              source: 'a source made by `' + Name + '.Binary.bytes(data, name: name, type: type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

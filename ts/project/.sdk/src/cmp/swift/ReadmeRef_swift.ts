@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -235,6 +236,31 @@ let ${eVar} = client.${accessor}()
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `String`, or `Data` or `[UInt8]` as a `.nat` value',
+        source: 'a source made by `BinarySource.bytes(data, name: name, type: type)`, as a `.nat` value',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `VMap([
+${args.map((it) => `    (${swiftString(it.name)}, ${swiftLit(it.type, it.text)})`).join(',\n')}
+])`
+          return 'list' === op ? `let results = try client.${accessor}().list(${arg}, nil)
+for item in results.asList?.items ?? [] {
+    if let entity = item.asNative as? Entity {
+        print(entity.data())
+    }
+}` : `let result = try client.${accessor}().${op}(${arg}, nil)`
+        },
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -318,12 +344,7 @@ ${updateLines}]), nil)
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `String`, or `Data` or `[UInt8]` as a `.nat` value',
-              source: 'a source made by `BinarySource.bytes(data, name: name, type: type)`, as a `.nat` value',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

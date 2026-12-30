@@ -300,6 +300,19 @@ describe('actionstrip: the config names the path parameters a body leaves out', 
   })
 
 
+  test('a parameter that a form does not declare is left out, and one that it does is kept', () => {
+    const form = (kind: string, ...names: string[]) =>
+      ({ rb: { kind, media: 'x/y', fields: names.map((name) => ({ name })) } })
+    for (const kind of ['form', 'multipart']) {
+      deepStrictEqual(left(undefined, form(kind, 'title')), ['id'], kind)
+      deepStrictEqual(left(undefined, form(kind, 'id', 'title')), [], kind)
+      deepStrictEqual(left(undefined, { ...form(kind, 'lo[cale]'), ...params('id', 'locale') }), ['id'], kind)
+      deepStrictEqual(left(undefined, form(kind)), [], kind + ' that names no field')
+    }
+    deepStrictEqual(marked(updatePoint(undefined, form('form', 'lang', 'title'))), ['lang'])
+  })
+
+
   test('the record field an entity keeps its identity in is left out beside the parameter', () => {
     deepStrictEqual(left(['title'], {}, 'update', 'thing_id'), ['id', 'thing_id'])
     deepStrictEqual(left(['thing_id', 'title'], {}, 'update', 'thing_id'), ['id'])

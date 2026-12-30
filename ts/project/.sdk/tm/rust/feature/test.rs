@@ -7,6 +7,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, getpath, ja, jo, json_thunk, rand_int, setp, to_map};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::binary::wire_text;
 use crate::utility::media::bytes_value;
 use crate::utility::param::param_value;
 use crate::utility::voxgigstruct as vs;
@@ -218,7 +219,7 @@ fn matching(ctx: &Rc<Context>, entmap: &Value, args: &Value) -> Value {
             };
             let val = if "query" == kind { getp(args, &name) } else { param_value(ctx, &point, &name) };
             if Some(true) == getp(&arg, "reqd").as_bool() && !val.is_nullish() {
-                needs.push((name, vs::stringify(&val, None, false)));
+                needs.push((name, wire_text(&val)));
             }
         }
     }
@@ -232,7 +233,7 @@ fn matching(ctx: &Rc<Context>, entmap: &Value, args: &Value) -> Value {
                 texts.push(vs::get_path(ent, &Value::Str(path), None));
             }
             texts.retain(|one| !one.is_nullish() && !vs::is_node(one));
-            texts.is_empty() || texts.iter().any(|one| *val == vs::stringify(one, None, false))
+            texts.is_empty() || texts.iter().any(|one| *val == wire_text(one))
         })
     };
     match &found {
@@ -245,7 +246,7 @@ fn matching(ctx: &Rc<Context>, entmap: &Value, args: &Value) -> Value {
 
 // An id is compared as text: the call or the record may hold it as a number.
 fn id_forms(val: &Value) -> Vec<Value> {
-    let text = vs::stringify(val, None, false);
+    let text = wire_text(val);
     if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
         return vec![jo(vec![("`$LIKE`", Value::str(format!("^{}$", text)))])];
     }

@@ -668,9 +668,6 @@ class ProjectNameBinaryUtility
         if (is_bool($value)) {
             return $value ? 'true' : 'false';
         }
-        if (is_float($value) && is_finite($value) && floor($value) === $value && abs($value) < 1e15) {
-            return (string)(int)$value;
-        }
         if (is_int($value) || is_float($value)) {
             return ProjectNamePlain::wireText($value);
         }

@@ -38,12 +38,7 @@ object Binary {
     case null => "null"
     case s: String => s
     case b: java.lang.Boolean => if (b.booleanValue) "true" else "false"
-    case n @ (_: java.lang.Integer | _: java.lang.Long | _: java.lang.Short | _: java.lang.Byte |
-        _: java.math.BigInteger) => n.toString
-    case n: java.lang.Number =>
-      val d = n.doubleValue
-      if (java.lang.Double.isFinite(d) && Math.floor(d) == d && Math.abs(d) < 1e21) d.toLong.toString
-      else n.toString.toLowerCase(java.util.Locale.ROOT)
+    case n: java.lang.Number => Plain.numberText(n)
     case other => Struct.jsonify(other, java.util.Map.of("indent", 0))
   }
 

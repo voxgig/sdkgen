@@ -957,7 +957,7 @@ public class TestFeature : BaseFeature
                     ? StructUtils.GetProp(args, name) : SdkUtility.ParamValue(ctx, ctx.Point, name);
                 if (val != null)
                 {
-                    needs.Add((name, StructUtils.Stringify(val)));
+                    needs.Add((name, SdkUtility.WireText(val)));
                 }
             }
         }
@@ -969,7 +969,7 @@ public class TestFeature : BaseFeature
                 ? StructUtils.GetPath(ent, path) : null;
             var texts = new[] { StructUtils.GetProp(ent, need.Name), nested }
                 .Where(one => one != null && !StructUtils.IsNode(one))
-                .Select(one => StructUtils.Stringify(one)).ToList();
+                .Select(SdkUtility.WireText).ToList();
             return texts.Count == 0 || texts.Contains(need.Val);
         }));
     }
@@ -977,7 +977,7 @@ public class TestFeature : BaseFeature
     // An id is compared as text: the call or the record may hold it as a number.
     private static List<object?> IdForms(object? val)
     {
-        var text = StructUtils.Stringify(val);
+        var text = SdkUtility.WireText(val);
         if (text.Length != 0 && text.All(char.IsAsciiDigit))
         {
             return new List<object?> { new Dictionary<string, object?> { ["`$LIKE`"] = "^" + text + "$" } };

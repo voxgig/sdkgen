@@ -1,16 +1,17 @@
 
 import { Context, Point } from '../types'
 
+import { sentForm } from './PlainUtility'
+
 
 
 
 const GRAPHQL_CONTENT_TYPE = 'application/json'
 
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// Map a GraphQL error to the codes the HTTP path produces, so a caller handles
+// auth or rate limiting alike on both transports. Servers put the code in
+// `extensions.code`; Linear-style APIs use `extensions.type`.
 function graphqlErrorCode(gqlerr: any): string {
   const ext = (null == gqlerr ? undefined : gqlerr.extensions) || {}
   const raw = String(ext.code || ext.type || '').toUpperCase()
@@ -53,13 +54,17 @@ function graphqlBody(ctx: Context): any {
 
   const variables: Record<string, any> = {}
 
-  for (const spec of (gql.vars || [])) {
+  const vars: any[] = gql.vars || []
+  const taken = ['$action', ...vars.map((spec) => spec.from)]
+  const args = (getprop(getprop(point, 'args'), 'params') || []).map((arg: any) => arg.name)
+
+  for (const spec of vars) {
     if ('' === spec.from || null == spec.from) {
-      // The input object IS the request body. Strip the action selector,
-      // which is an SDK-side point discriminator, not an API field.
+      // The input object IS the request body, less the action selector, an
+      // SDK-side point discriminator, and each name another variable takes.
       const body: Record<string, any> = {}
       for (const key of Object.keys(reqsrc)) {
-        if ('$action' !== key) {
+        if (!taken.includes(key)) {
           body[key] = reqsrc[key]
         }
       }
@@ -72,7 +77,8 @@ function graphqlBody(ctx: Context): any {
       // Only send variables the caller actually supplied: sending an
       // explicit null would clear a field on many APIs.
       if (undefined !== val && null !== val) {
-        variables[spec.name] = val
+        // An argument is its text, as in a URL; an input object keeps its JSON form.
+        variables[spec.name] = args.includes(spec.from) ? sentForm(val) : val
       }
     }
   }

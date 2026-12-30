@@ -81,7 +81,7 @@ class ProjectNamePrepareHeaders
     // sends its own keys, and every value is percent-encoded.
     private static function cookiePair(string $wire, mixed $val): string
     {
-        $esc = fn($v) => \Voxgig\Struct\Struct::escurl(\Voxgig\Struct\Struct::stringify($v));
+        $esc = fn($v) => \Voxgig\Struct\Struct::escurl(null === $v ? 'null' : ProjectNamePlain::wireText($v));
         if (\Voxgig\Struct\Struct::islist($val)) {
             $pairs = array_map(fn($item) => $wire . '=' . $esc($item), $val);
         } elseif (\Voxgig\Struct\Struct::ismap($val)) {
@@ -337,7 +337,7 @@ class ProjectNamePrepareHeaders
     {
         foreach (in_array(self::placed($where, $name), $names, true) ? $values : [] as $val) {
             if (null !== $val) {
-                ($ctx->utility->clean_add)($ctx, \Voxgig\Struct\Struct::stringify($val));
+                ($ctx->utility->clean_add)($ctx, ProjectNamePlain::wireText($val));
             }
         }
     }

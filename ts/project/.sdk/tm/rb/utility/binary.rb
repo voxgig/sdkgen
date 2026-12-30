@@ -408,7 +408,7 @@ module ProjectNameUtilities
   def self.to_bytes(value)
     return value.b if value.is_a?(String) && value.encoding == Encoding::BINARY
     return value.encode(Encoding::UTF_8).b if value.is_a?(String)
-    value.to_s.encode(Encoding::UTF_8).b
+    scalar_text(value).encode(Encoding::UTF_8).b
   end
 
   # @param value [Object]
@@ -512,15 +512,34 @@ module ProjectNameUtilities
       "enter the entity's data: read them with entity.#{call}.bytes.")
   end
 
+  # A value's text, a number as JavaScript writes it: an exponent only below
+  # 0.000001 and from 1e21 on.
+  # @param value [Object]
+  # @return [String]
+  def self.scalar_text(value)
+    text = value.to_s
+    found = value.is_a?(Numeric) ? /\A(-?)(\d+)\.(\d+)(?:e([-+]?\d+))?\z/.match(text) : nil
+    return text if found.nil?
+    digits = (found[2] + found[3]).sub(/\A0+/, "")
+    point = digits.length - found[3].length + found[4].to_i
+    digits = digits.sub(/0+\z/, "")
+    return "0" if digits.empty?
+    found[1] +
+      if point < -5 || point > 21
+        digits.sub(/\A.(?=.)/, '\0.') + format("e%+d", point - 1)
+      elsif point <= 0
+        "0." + "0" * -point + digits
+      else
+        digits.ljust(point, "0").insert(point, ".").delete_suffix(".")
+      end
+  end
+
   # A plain value as the text of a form pair or a multipart part.
   # @param value [Object]
   # @return [String]
   def self.item_text(value)
     return value if value.is_a?(String)
-    if value.is_a?(Float) && value.finite? && value == value.floor && value.abs < 1e21
-      return value.to_i.to_s
-    end
-    return value.to_s if value.is_a?(Numeric) || value == true || value == false
+    return scalar_text(value) if value.is_a?(Numeric) || value == true || value == false
     JSON.generate(value)
   end
 

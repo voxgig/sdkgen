@@ -174,10 +174,46 @@ let part_url (url : string) : string * string * string =
   let mark = match String.index_opt url '?' with Some at when at < hash -> at | _ -> hash in
   (String.sub url 0 mark, String.sub url mark (hash - mark), String.sub url hash (ulen - hash))
 
+(* The shortest decimal that reads back as a positive double: its digits as a
+ * whole number, and the power of ten that scales them. Where the nearest of p
+ * digits misses a power of two, the decimal above it can still read back. *)
+let shortest (n : float) : int * int =
+  let reads digits scale = n = float_of_string (Printf.sprintf "%de%d" digits scale) in
+  let rec trimmed digits scale = if digits mod 10 = 0 then trimmed (digits / 10) (scale + 1) else (digits, scale) in
+  let rec find p =
+    let text = Printf.sprintf "%.*e" (p - 1) n in
+    let at = String.index text 'e' in
+    let digits = int_of_string (String.concat "" (String.split_on_char '.' (String.sub text 0 at))) in
+    let scale = int_of_string (String.sub text (at + 1) (String.length text - at - 1)) - p + 1 in
+    if p = 17 || reads digits scale then trimmed digits scale
+    else if reads (digits + 1) scale then trimmed (digits + 1) scale
+    else find (p + 1) in
+  find 1
+
+(* A number as JavaScript writes it: an exponent only below 0.000001 and from
+ * 1e21 on. *)
+let number_text (n : float) : string =
+  if n = 0. || not (Float.is_finite n) then num_to_string n
+  else begin
+    let (digits, scale) = shortest (Float.abs n) in
+    let text = string_of_int digits in
+    let size = String.length text in
+    let point = size + scale in
+    let split at = if at = size then text else String.sub text 0 at ^ "." ^ String.sub text at (size - at) in
+    (if n < 0. then "-" else "") ^
+    (if point <= -6 || 21 < point then Printf.sprintf "%se%+d" (split 1) (point - 1)
+     else if point <= 0 then "0." ^ String.make (- point) '0' ^ text
+     else if size <= point then text ^ String.make scale '0'
+     else split point)
+  end
+
+(* The text that goes out. *)
+let wire_text (v : value) : string = match v with Num n -> number_text n | _ -> stringify v
+
 (* What the simple style of a path or a header sends: a list's items, or a map's
  * names and values in turn, without a null one. *)
 let simple_items (v : value) : string list =
-  let sent name item = if given item then name @ [stringify item] else [] in
+  let sent name item = if given item then name @ [wire_text item] else [] in
   match v with
   | List items -> List.concat_map (sent []) !items
   | Map _ -> List.concat_map (fun (name, item) -> sent [name] item) (items_pairs v)
@@ -256,7 +292,7 @@ let random_hex (bytes : int) : string =
 
 (* val-as-string coercion (JS String(v)) *)
 let vstring (v : value) : string =
-  match v with Str s -> s | Noval | Null -> "" | _ -> js_string v
+  match v with Str s -> s | Noval | Null -> "" | Num n -> number_text n | _ -> js_string v
 
 (* ----- pipeline objects ----- *)
 

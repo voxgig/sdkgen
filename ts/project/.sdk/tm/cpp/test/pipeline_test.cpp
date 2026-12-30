@@ -472,6 +472,37 @@ static void prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives() {
   ASSERT_EQ_VAL(getp(out, "x-tags"), Value("a,1"), "a declared header's list");
 }
 
+static void aNumberGoesOutAsJavaScriptWritesIt() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  const std::vector<std::pair<Value, std::string>> texts = {
+    {Value(12345678.9), "12345678.9"}, {Value(0.0005), "0.0005"}, {Value(0.00005), "0.00005"},
+    {Value(0.000001), "0.000001"}, {Value(0.0000005), "5e-7"}, {Value(-0.0000000015), "-1.5e-9"},
+    {Value(1767225600.123456), "1767225600.123456"}, {Value(0.1 + 0.2), "0.30000000000000004"},
+    {Value(2.0), "2"}, {Value(-0.0), "0"}, {Value(1e20), "100000000000000000000"},
+    {Value(123456789012345683968.0), "123456789012345680000"}, {Value(1e21), "1e+21"},
+    {Value(1.5e300), "1.5e+300"}, {Value(int64_t{9007199254740993}), "9007199254740993"},
+  };
+  for (const auto& [given, text] : texts) {
+    const std::string sent = Struct::escurl(Value(text));
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value("/x/{id}")},
+      {"params", fhMap({{"id", given}})}, {"query", fhMap({{"q", vlist({given, Value(1)})}})}}));
+    ctx->result = std::make_shared<Result>(vmap());
+    ASSERT_EQ(utility->makeUrl(ctx), "http://h/x/" + sent + "?q=" + sent + "&q=1", "a number in the URL");
+
+    ctx = plCtx(client, utility, Value::undef());
+    Value sid = vmap({{"name", Value("sid")}, {"orig", Value("sid")}, {"kind", Value("cookie")}});
+    ctx->point = vmap({{"args", vmap({{"cookie", vlist({sid})}})}});
+    ctx->reqmatch = vmap({{"sid", given}});
+    ctx->ctrl->headers = vmap({{"x-a", given}});
+    Value headers = utility->prepareHeaders(ctx);
+    ASSERT_EQ_VAL(getp(headers, "x-a"), Value(text), "a number in a header");
+    ASSERT_EQ_VAL(getp(headers, "cookie"), Value("sid=" + sent), "a number in a cookie");
+    ASSERT_EQ(util::itemText(given), text, "a number in a form");
+  }
+}
+
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
   const std::string field = "CANARY-PW-j4k8m2n6p0";
   auto client = plClient(Value::undef());
@@ -1370,6 +1401,7 @@ int main() {
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing);
   T_RUN(prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives);
+  T_RUN(aNumberGoesOutAsJavaScriptWritesIt);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);

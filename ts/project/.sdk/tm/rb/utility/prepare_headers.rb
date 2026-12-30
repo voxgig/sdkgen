@@ -14,11 +14,11 @@ module ProjectNameUtilities
   # @param val [Object]
   # @return [String]
   def self.cookie_pair(wire, val)
-    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameStruct.stringify(v)) }
+    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameUtilities.utf8(ProjectNameUtilities.wire_text(v))) }
     pairs = if ProjectNameStruct.islist(val)
       val.map { |item| "#{wire}=#{esc.call(item)}" }
     elsif ProjectNameStruct.ismap(val)
-      ProjectNameStruct.keysof(val).map { |key| "#{ProjectNameStruct.escurl(key)}=#{esc.call(val[key])}" }
+      ProjectNameStruct.keysof(val).map { |key| "#{esc.call(key)}=#{esc.call(val[key])}" }
     else
       ["#{wire}=#{esc.call(val)}"]
     end
@@ -49,7 +49,7 @@ module ProjectNameUtilities
     sent = ProjectNameUtilities.carried_args(ctx, "cookie")
     unless sent.empty?
       names = sent.flat_map do |orig, val|
-        ProjectNameStruct.ismap(val) ? ProjectNameStruct.keysof(val).map { |k| ProjectNameStruct.escurl(k) } : [orig]
+        ProjectNameStruct.ismap(val) ? ProjectNameStruct.keysof(val).map { |k| ProjectNameStruct.escurl(ProjectNameUtilities.utf8(k)) } : [orig]
       end
       pairs = sent.map { |orig, val| ProjectNameUtilities.cookie_pair(orig, val) }.reject(&:empty?)
       ProjectNameUtilities.set_cookies(out, ProjectNameUtilities.sent_cookies(out, names) + pairs)
@@ -275,7 +275,7 @@ module ProjectNameUtilities
   # @param values [Array<Object>]
   def self.register_named(ctx, names, where, name, *values)
     return unless names.include?(placed(where, name))
-    values.compact.each { |val| ctx.utility.clean_add.call(ctx, ProjectNameStruct.stringify(val)) }
+    values.compact.each { |val| ctx.utility.clean_add.call(ctx, ProjectNameUtilities.wire_text(val)) }
   end
 
   # A value the caller sends under a scheme's name is a credential: a redirect

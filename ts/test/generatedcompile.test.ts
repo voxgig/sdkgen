@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -1946,6 +1946,8 @@ pub fn main() void {
     ['load examples whose route parameters optional query parameters shadow', 'ts-readme-shadowed',
       shadowedLoad()],
     ['a quick start whose entity lists only through actions', 'ts-readme-action-list', actionList()],
+    ['a call of an action of each operation, with a value of each type', 'ts-readme-actions',
+      entityOnly(actionEntities())],
     ['a quick start where no entity reads', 'ts-readme-create-only', entityOnly(CREATE_FIRST)],
     ['create examples whose routes each need a parent of their own', 'ts-readme-parented-create',
       parentedCreate()],
@@ -4529,7 +4531,8 @@ echo get_class($client->ContactsField(null)), ' ',
   test('elixir: built-in type names and a case-colliding pair compile', async (t) => {
     const sdkroot = Path.join(tmp, 'elixir-names')
     await generateTo('elixir', sdkroot,
-      BUILTIN_TYPE_ENTITY + SAFE_TYPE_ENTITY + FOLD_ENTITY + KEYWORD_ACCESSOR_ENTITY + CLIENT_NAME_ENTITY)
+      BUILTIN_TYPE_ENTITY + SAFE_TYPE_ENTITY + FOLD_ENTITY + KEYWORD_ACCESSOR_ENTITY + CLIENT_NAME_ENTITY +
+      actionEntities())
 
     const mix = toolchain('mix')
     const elixir = toolchain('elixir')
@@ -17555,6 +17558,8 @@ const README_LANES: {
   // The module every example loads, and what the suite reports when it does not parse.
   entry: RegExp,
   unloaded: RegExp,
+  // A block made to fail with its call, where the suite only builds it or passes over the error.
+  judged?: (code: string) => string,
   // A runnable block whose load the runtime refuses, left uncaught; go's
   // program imports the module its README does.
   refused: (readme: string) => string,
@@ -17585,6 +17590,7 @@ const README_LANES: {
     },
     entry: /^[^/]+(?<!_test)\.go$/,
     unloaded: /syntax error/,
+    judged: (code) => 'client := sdk.TestSDK(nil, nil)\n' + code,
     refused: (readme) => '```go\npackage main\n\nimport (\n\t' + /^\s*(sdk "[^"]+")$/m.exec(readme)![1] +
       '\n)\n\nfunc main() {\n\tclient := sdk.TestSDK(nil, nil)\n' +
       '\tif _, err := client.Planet(nil).Load(map[string]any{}, nil); err != nil {\n\t\tpanic(err)\n\t}\n}\n```',
@@ -17601,6 +17607,7 @@ const README_LANES: {
     },
     entry: /^[^/]+_sdk\.lua$/,
     unloaded: /error loading module/,
+    judged: (code) => code + 'if err then error(err) end\n',
     refused: () => '```lua\nlocal client = sdk.test()\nlocal _, err = client:Planet():load({})\n' +
       'if err then error(err) end\n```',
   },
@@ -17666,6 +17673,15 @@ function unseededMock(readme: string): string {
   const copy = example.replace('test01', 'test_none')
   ok(1 < example.split('test01').length - 1, 'the README has no test-mode example that seeds and loads a record:\n' + example)
   return '\n' + copy + '\n'
+}
+
+
+// The REFERENCE's call of an action, for one that the entity lacks.
+function unknownAction(reference: string, judged = (code: string) => code): string {
+  const [, fence, code] = [...reference.matchAll(/(```[a-z]+\n)([\s\S]*?)```/g)]
+    .find(([block]) => block.includes('inventory')) ?? []
+  ok(null != code, 'the REFERENCE calls no action inventory')
+  return '\n' + fence + judged(code.replace('inventory', 'inventory_none')) + '```\n'
 }
 
 
@@ -17769,6 +17785,11 @@ describe('the README examples run for a slug carrying the word client', () => {
           'quick start on the action-only entity')
       })
 
+    test(lane.target + ': the README examples run where each operation has actions', async (t) => {
+      await readmeLane(t, lane, lane.target + '-actions', entityOnly(actionEntities()), /has actions/,
+        'word on the actions of an entity')
+    })
+
     test(lane.target + ': the README examples run where no entity reads', async (t) => {
       await readmeLane(t, lane, lane.target + '-create-only', entityOnly(CREATE_FIRST), /acid/i,
         'create example of the one entity', /\bcreate\(/i)
@@ -17829,15 +17850,20 @@ describe('the README examples run for a slug carrying the word client', () => {
       })
 
     // The seed is the suite's own for a file example, and the block's for a mock client it makes.
-    for (const [what, dir, extra, unseeded] of [
-      ['a file example whose record is not seeded', '-unseeded-file', matchSlotModel(), unseededFile],
-      ['a mock client that does not seed the record it loads', '-unseeded-mock', soleOp('load', 'STRING'), unseededMock],
-    ] as const) {
+    const unseeded = /^(?=[\s\S]*\b404\b)(?=[\s\S]*_none\b)/
+    for (const [what, dir, extra, broken, said] of [
+      ['a file example whose record is not seeded', '-unseeded-file', matchSlotModel(),
+        (files) => unseededFile(String(files['README.md'])), unseeded],
+      ['a mock client that does not seed the record it loads', '-unseeded-mock', soleOp('load', 'STRING'),
+        (files) => unseededMock(String(files['README.md'])), unseeded],
+      ['a call of an action that the entity lacks', '-unknown-action', entityOnly(actionEntities()),
+        (files) => unknownAction(String(files['REFERENCE.md']), lane.judged), /action "inventory_none" is not valid/],
+    ] as [string, string, string, (files: Record<string, any>) => string, RegExp][]) {
       test(lane.target + ': the README examples fail for ' + what, async (t) => {
         const sdkroot = Path.join(tmp, lane.target + dir, lane.target)
         const files = await generateTo(lane.target, sdkroot, extra, undefined,
           { name: README_SLUG, top: true })
-        Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseeded(String(files['README.md'])))
+        Fs.appendFileSync(Path.join(sdkroot, 'README.md'), broken(files))
 
         const cmd = lane.command()
         if (null == cmd) {
@@ -17847,7 +17873,7 @@ describe('the README examples run for a slug carrying the word client', () => {
         if (ran.unlaunchable) {
           return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
         }
-        ok(!ran.ok && /\b404\b/.test(ran.out) && /_none\b/.test(ran.out),
+        ok(!ran.ok && said.test(ran.out),
           lane.target + ': the README examples passed ' + what +
           ':\n' + tail(ran.out, 60))
       })
@@ -19324,6 +19350,15 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
         ok(['project_id', 'Idempotency-Key', 'page[size]'].every((name) => blocks.some((b) => b.code.includes(name))),
           lane.target + ': no compiled block lists with a body, creates with a header or passes page[size]'),
       await requestSource())
+    })
+  }
+
+  for (const lane of DOC_LANES) {
+    test(lane.target + ': every documented example compiles, where each operation has actions', async (t) => {
+      await docLane(t, lane, 'actions', actionEntities(), undefined, (blocks) =>
+        ok(['rename', 'create_with_list', 'inventory', 'release', 'append', 'track', 'clone', 'upload']
+          .every((name) => blocks.some((b) => b.code.includes(name) && b.code.includes('$action'))),
+        lane.target + ': the compiled blocks do not call an action of each entity'))
     })
   }
 

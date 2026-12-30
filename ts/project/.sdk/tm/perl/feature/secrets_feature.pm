@@ -770,7 +770,7 @@ sub _reauth {
 # pair is taken out.
 sub _requery {
   my ($url, $name, $token) = @_;
-  my $key = Voxgig::Struct::escurl("$name");
+  my $key = ProjectNameHelpers::escurl("$name");
   my ($base, $query, $fragment) = ProjectNameUtilities::part_url("$url");
   my ($first, @kept);
   for my $pair (split /&/, substr($query, '' eq $query ? 0 : 1)) {
@@ -782,7 +782,7 @@ sub _requery {
       push @kept, $pair;
     }
   }
-  splice @kept, $first // scalar(@kept), 0, "$key=" . Voxgig::Struct::escurl("$token")
+  splice @kept, $first // scalar(@kept), 0, "$key=" . ProjectNameHelpers::escurl("$token")
     if defined $token;
   return $base . (@kept ? '?' . join('&', @kept) : '') . $fragment;
 }

@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -242,6 +243,33 @@ const ${eVar} = client.${method}(h.vnull());
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a string value holding the bytes',
+        source: 'a source made by `sdk.BinarySource.bytes(data, name, type)`, beside the ' +
+          'data in `OpWith.sources` to the operation\'s `_with` form',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const print = 'std.debug.print("{s}\\n", .{h.stringify(result.asEntity().data(null))})'
+          return `switch (client.${method}(h.vnull()).${op}(h.jo(&.{
+${args.map((it) => `    .{ ${JSON.stringify(it.name)}, ${zigLit(it.type, it.text)} },\n`).join('')}}), h.vnull())) {
+${'list' === op ? `    .ok => |results| {
+        for (results) |result| {
+            ${print};
+        }
+    },` : `    .ok => |result| ${print},`}
+    .err => |e| std.debug.print("${op} failed: {s}\\n", .{e.msg}),
+}`
+        },
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -334,13 +362,7 @@ ${updateLines}}), h.vnull())) {
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a string value holding the bytes',
-              source: 'a source made by `sdk.BinarySource.bytes(data, name, type)`, beside the ' +
-                'data in `OpWith.sources` to the operation\'s `_with` form',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

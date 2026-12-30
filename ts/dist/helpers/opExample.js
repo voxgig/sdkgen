@@ -72,7 +72,7 @@ function requestExampleItems(ent, op) {
     const required = new Set(needed.map((it) => it.name));
     const items = (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
         .filter((it) => !it.assumed && !it.credential)
-        .map((it) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried));
+        .map((it) => ({ ...it, optional: !required.has(it.name) })), needed.filter(outside));
     const points = (0, opShape_1.selectablePoints)(ent?.op?.[op]);
     const asked = new Set(points.flatMap((pt) => (0, opShape_1.activeArgs)(pt?.g).query || []).map((q) => q.n));
     const fields = ent?.fields ? (0, jostraca_1.each)(ent.fields) : [];
@@ -80,9 +80,9 @@ function requestExampleItems(ent, op) {
     const last = (it) => it.optional && asked.has(it.name) && !sent.has(it.name);
     return [...items.filter((it) => !last(it)), ...items.filter(last)];
 }
-// Sent as a header or a cookie, so no part of a record.
-function carried(it) {
-    return null != it.wire;
+// Sent as a header, a cookie or a match's body, so no part of a record.
+function outside(it) {
+    return null != it.in;
 }
 function sendsId(ent, op, idF) {
     return null != idF && (0, opShape_1.opRequestShape)(ent, op).items.some((it) => it.name === idF);
@@ -94,7 +94,7 @@ function matchExampleItems(ent, op, idF) {
     needed.forEach((it) => { required[it.name] = it; });
     return (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
         .filter((it) => null != required[it.name] || it.name === idF)
-        .map((it) => required[it.name] || it), needed.filter(carried));
+        .map((it) => required[it.name] || it), needed.filter(outside));
 }
 // What a file example passes to an operation: the id first, then what else the call requires.
 function fileCallItems(ent, op, idF = (0, opShape_1.entityIdField)(ent)) {
@@ -159,7 +159,7 @@ function seededList(language, ent, idF, key) {
         .sort((a, b) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1));
     const lit = (it) => litFor(language, it.type, it.name === idF || 'id' === it.name ? key : 'example');
     const record = new Map(null == idF ? [] : [[idF, `"${key}"`]]);
-    items.filter((it) => !carried(it))
+    items.filter((it) => !outside(it))
         .forEach((it) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)));
     return {
         call: items.map((it) => litPair(language, it.name, lit(it))),
@@ -172,12 +172,12 @@ function dataItems(ent, op, idF) {
     const addresses = (it) => it.name === idF || it.name === 'id' || routed.has(it.name);
     const all = requestExampleItems(ent, op);
     const items = all
-        .filter((it) => !carried(it) &&
+        .filter((it) => !outside(it) &&
         ((it.name !== idF && it.name !== 'id') || !it.optional));
     const required = items.filter((it) => !it.optional);
     const changed = ('update' === op || 'patch' === op) && required.every(addresses) ?
         items.filter((it) => it.optional && !addresses(it)).slice(0, 1) : [];
-    return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(carried)];
+    return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(outside)];
 }
 function dataArg(language, ent, op, idF) {
     const chosen = dataItems(ent, op, idF);
@@ -245,15 +245,15 @@ function mockExample(ent, op, lit, more = 0) {
     }
     const idF = (0, opShape_1.entityIdField)(ent);
     const own = new Set([idF, 'id', ent?.id?.field, ownRouteParam(ent)]);
-    const isKey = (it) => own.has(it.name) && !carried(it);
+    const isKey = (it) => own.has(it.name) && !outside(it);
     const isMatch = 'list' === op || 'load' === op || 'remove' === op;
     const sent = [...('list' === op ? requiredItems(ent, op) :
             isMatch ? matchExampleItems(ent, op, idF) : dataItems(ent, op, idF))]
         .sort((a, b) => Number(isKey(b)) - Number(isKey(a)));
     const routed = new Set((0, opShape_1.selectablePoints)(ent?.op?.[op]).map((pt) => (0, opShape_1.activeArgs)(pt?.g))
         .flatMap((g) => [...(g.params || []), ...(g.query || [])]).map((p) => p.n));
-    const record = 'create' === op ? [] : (0, opShape_1.withMore)(recordItems(ent, sent.filter((it) => !carried(it) &&
-        (isMatch || isKey(it) || routed.has(it.name)))), requestExampleItems(ent, 'create').filter((it) => !it.optional && !carried(it)).slice(0, more));
+    const record = 'create' === op ? [] : (0, opShape_1.withMore)(recordItems(ent, sent.filter((it) => !outside(it) &&
+        (isMatch || isKey(it) || routed.has(it.name)))), requestExampleItems(ent, 'create').filter((it) => !it.optional && !outside(it)).slice(0, more));
     const numeric = [...record, ...sent].some((it) => isKey(it) && isNumeric(it.type));
     const key = numeric ? '1' : 'test01';
     const pairs = (items) => items.flatMap((it) => {

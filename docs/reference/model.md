@@ -25,7 +25,12 @@ path), `s` (segments), `r` (renames), `t` (transforms), `g` (arguments), and
 `q` (selectors). Optional `co` identifies the source operation, `li` supplies
 live-test hints, and `gq` describes GraphQL. Optional `bf` lists the
 properties the point's JSON request body declares, or is `false` for a JSON
-body that declares none. Optional `nb` is `true` where the operation declares
+body that declares none. Optional `br` lists those of them that this body
+requires, or is `false` where it requires none, and a field of a form's `rb`
+that the form requires has `required: true`. apidef records both from 11.4.0.
+The [types and the examples](typed-models.md#the-pipeline) read them,
+and the generated config leaves the `required` of a form's field out. Optional
+`nb` is `true` where the operation declares
 [no request body](#an-operation-that-declares-no-body) and its method may
 carry one. Optional `cr` records what apidef reads of the point's credential:
 `required`, `optional`, `none` or `unspecified`, from the operation's
@@ -92,8 +97,9 @@ A header, cookie or query argument goes out where its kind puts it, and a
 create, update or patch leaves its name out of the body, unless the body
 keeps that name too. `configDefinition` marks such an argument
 `field: true`, and the SDK then sends the call's one value in both places.
-The body keeps a name that `bf` lists, every active field's name on a point
-with no `bf`, and none on a point that has `nb` or whose `bf` is `false`. It
+The body keeps a name that `bf` lists, or that the `fields` of a form or
+multipart body declare. On a point with neither it keeps every active field's
+name, and it keeps none on a point that has `nb` or whose `bf` is `false`. It
 never keeps the name of a field marked `ro`. A path parameter is left out by
 the same rule, under its own name and under the entity's id alias.
 `configDefinition` lists the names to leave out as the point's `args.path`,

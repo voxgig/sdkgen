@@ -1509,6 +1509,21 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
+  test('a GraphQL argument is that text, and an input object holds what such an object does', async (t) => {
+    const point = {
+      kind: 'graphql', method: 'POST', parts: [], args: { params: [{ name: 'id', orig: 'id', reqd: true }] },
+      transform: { req: '`reqdata`' },
+      graphql: { doc: 'doc', vars: [{ name: 'noteId', from: 'id' }, { name: 'line', from: 'line' }, { name: 'input', from: '' }] },
+    }
+    const sdk = driven('{"data":{}}', point)
+    if (0 === sdk.ops.length) { return t.skip('this SDK has no such operation') }
+    for (const op of sdk.ops) {
+      await sdk.run(op, { id: new Typed(9), line: new Own(1), n: new Hexed(10) })
+      deepStrictEqual(JSON.parse(sdk.asked[1].body),
+        { query: 'doc', variables: { noteId: '9', line: { low: 1 }, input: { n: 'a' } } }, op)
+    }
+  })
+
   test('a header goes out as text, whatever the call gives', async () => {
     /** @type {[any, string][]} */
     const texts = [[5, '5'], [2.5, '2.5'], [false, 'false'], [['a', 1], 'a,1'],

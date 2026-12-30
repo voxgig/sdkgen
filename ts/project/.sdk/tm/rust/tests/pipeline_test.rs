@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use common::*;
 
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp, vfn};
-use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
+use RUSTCRATE::utility::binary::{item_text, BodyPlan, PlanPart};
+use RUSTCRATE::utility::clean::{clean_add_sensitive, clean_util};
 use RUSTCRATE::utility::media::is_unread_text;
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
@@ -612,6 +613,65 @@ fn pipeline_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives() 
     let out = sent(jo(vec![("Cookie", ja(vec![Value::str("a=1"), Value::str("b=2")]))]));
     assert_eq!(getp(&out, "Cookie").as_str(), Some("a=1; b=2"));
     assert_eq!(getp(&out, "x-tags").as_str(), Some("a,1"));
+}
+
+#[test]
+fn pipeline_a_number_goes_out_as_javascript_writes_it() {
+    let (client, utility) = pl_client(Value::Noval);
+    for (given, text) in [
+        (12345678.9, "12345678.9"),
+        (0.0005, "0.0005"),
+        (0.00005, "0.00005"),
+        (0.000001, "0.000001"),
+        (0.0000005, "5e-7"),
+        (-0.0000000015, "-1.5e-9"),
+        (2.98023223876953125e-8, "2.9802322387695312e-8"),
+        (1260624424579808.25, "1260624424579808.2"),
+        (1767225600.123456, "1767225600.123456"),
+        (0.1 + 0.2, "0.30000000000000004"),
+        (2.0, "2"),
+        (-0.0, "0"),
+        (1e20, "100000000000000000000"),
+        (123456789012345683968.0, "123456789012345680000"),
+        (1e21, "1e+21"),
+        (1.5e300, "1.5e+300"),
+    ] {
+        let num = || Value::Num(given);
+        let sent = text.replace('+', "%2B");
+        let ctx = pl_ctx(&client, &utility, None);
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+            ("base", Value::str("http://h")),
+            ("path", Value::str("/x/{id}")),
+            ("params", jo(vec![("id", num())])),
+            ("query", jo(vec![("q", ja(vec![num(), Value::Num(1.0)]))])),
+        ])))));
+        *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
+        let url = utility.make_url(&ctx).unwrap_or_else(|e| e.code);
+        assert_eq!(url, format!("http://h/x/{sent}?q={sent}&q=1"));
+
+        let ctx = pl_ctx(&client, &utility, None);
+        let sid = jo(vec![
+            ("name", Value::str("sid")),
+            ("orig", Value::str("sid")),
+            ("kind", Value::str("cookie")),
+        ]);
+        *ctx.point.borrow_mut() = jo(vec![("args", jo(vec![("cookie", ja(vec![sid]))]))]);
+        *ctx.reqmatch.borrow_mut() = jo(vec![("sid", num())]);
+        let control = ctx.ctrl.borrow().clone();
+        control.borrow_mut().headers = jo(vec![("x-a", num())]);
+        let headers = utility.prepare_headers(&ctx);
+        assert_eq!(getp(&headers, "x-a").as_str(), Some(text));
+        assert_eq!(getp(&headers, "cookie").as_str(), Some(format!("sid={sent}").as_str()));
+        assert_eq!(item_text(&num()), text);
+    }
+}
+
+#[test]
+fn pipeline_a_number_that_is_a_credential_is_a_secret_in_the_text_it_goes_out_in() {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    clean_add_sensitive(&ctx, &jo(vec![("apikey", Value::Num(0.0000005))]));
+    assert_eq!(clean_util(&ctx, &Value::str("q=5e-7")).as_str(), Some("q=[redacted]"));
 }
 
 #[test]

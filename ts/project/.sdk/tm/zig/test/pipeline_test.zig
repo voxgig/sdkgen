@@ -730,6 +730,59 @@ test "pipeline prepare_headers: a header goes out as text, whatever the call giv
     }
 }
 
+// A double holds 2**53 and the number after it as one.
+test "pipeline passed: a number goes out as JavaScript writes it" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { val: Value, want: []const u8 }{
+        .{ .val = h.vfloat(12345678.9), .want = "12345678.9" },
+        .{ .val = h.vfloat(0.0005), .want = "0.0005" },
+        .{ .val = h.vfloat(0.00005), .want = "0.00005" },
+        .{ .val = h.vfloat(0.000001), .want = "0.000001" },
+        .{ .val = h.vfloat(0.0000005), .want = "5e-7" },
+        .{ .val = h.vfloat(-0.0000000015), .want = "-1.5e-9" },
+        .{ .val = h.vfloat(1767225600.123456), .want = "1767225600.123456" },
+        .{ .val = h.vfloat(0.30000000000000004), .want = "0.30000000000000004" },
+        .{ .val = h.vfloat(2.0), .want = "2" },
+        .{ .val = h.vfloat(-0.0), .want = "0" },
+        .{ .val = h.vfloat(1e20), .want = "100000000000000000000" },
+        .{ .val = h.vfloat(123456789012345683968.0), .want = "123456789012345680000" },
+        .{ .val = h.vfloat(1e21), .want = "1e+21" },
+        .{ .val = h.vfloat(1.5e300), .want = "1.5e+300" },
+        .{ .val = h.vnum(9007199254740993), .want = "9007199254740993" },
+        .{ .val = Value{ .number_string = "118446744073709551615" }, .want = "118446744073709551615" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        ctx.point = h.jo(&.{.{ "args", h.jo(&.{.{ "cookie", oneArg("cookie", "sid", "sid") }}) }});
+        ctx.reqmatch = h.jo(&.{.{ "sid", case.val }});
+        ctx.ctrl.headers = h.jo(&.{.{ "X-A", case.val }});
+        ctx.spec = sdk.Spec.make(h.jo(&.{
+            .{ "base", h.vstr("http://h") },
+            .{ "path", h.vstr("/x/{id}") },
+            .{ "params", h.jo(&.{.{ "id", case.val }}) },
+            .{ "query", h.jo(&.{.{ "q", h.ja(&.{ case.val, h.vnum(1) }) }}) },
+        }));
+        ctx.result = sdk.SdkResult.make(h.omap());
+        const sent = h.esc_url(case.want);
+        const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
+        try testing.expectEqualStrings(try std.mem.concat(h.A(), u8, &.{ "http://h/x/", sent, "?q=", sent, "&q=1" }), url);
+        const headers = utility.prepare_headers(ctx);
+        try testing.expectEqualStrings(case.want, h.get_str(headers, "X-A") orelse "none");
+        try testing.expectEqualStrings(try std.mem.concat(h.A(), u8, &.{ "sid=", sent }), h.get_str(headers, "cookie") orelse "none");
+        try testing.expectEqualStrings(case.want, sdk.binary.item_text(case.val));
+    }
+}
+
+test "pipeline passed: a number that is a credential is a secret in each of its texts" {
+    const cfg = sdk.utilmod.make_clean_config(h.jo(&.{.{ "keys", h.ja(&.{h.vstr("apikey")}) }}));
+    const given = h.vfloat(0.0000005);
+    sdk.utilmod.clean_add_sensitive_cfg(cfg, h.jo(&.{.{ "apikey", given }}));
+    for ([_][]const u8{ "0.0000005", h.stringify(given), "5e-7" }) |text| {
+        try testing.expectEqualStrings("[redacted]", sdk.utilmod.clean_cfg_string(cfg, text));
+    }
+}
+
 test "pipeline done: the cleaned explain record keeps the body size, never a sensitive field" {
     const field = "CANARY-PW-j4k8m2n6p0";
     const client = sdk.test_sdk(vnull(), vnull());

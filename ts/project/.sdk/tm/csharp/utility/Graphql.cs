@@ -63,7 +63,7 @@ public static partial class SdkUtility
     //
     // Variables come from the op's own arguments: a named variable binds to
     // the like-named argument (`from`), and the input-object variable
-    // (empty `from`) takes the request data as a whole — which is what
+    // (empty `from`) takes the rest of the request data — which is what
     // makes a generated create/update call look exactly like its REST
     // equivalent.
     internal static object? GraphqlBodyUtil(Context ctx)
@@ -95,6 +95,12 @@ public static partial class SdkUtility
         var varlist = StructUtils.GetProp(gql, "vars") as List<object?>;
         if (null != varlist)
         {
+            var taken = new HashSet<string> { "$action" };
+            foreach (var entry in varlist)
+            {
+                taken.Add(StructUtils.GetProp(entry, "from") as string ?? "");
+            }
+
             foreach (var entry in varlist)
             {
                 if (entry is not Dictionary<string, object?> spec)
@@ -112,13 +118,13 @@ public static partial class SdkUtility
 
                 if (string.IsNullOrEmpty(from))
                 {
-                    // The input object IS the request body. Strip the
-                    // action selector, which is an SDK-side point
-                    // discriminator, not an API field.
+                    // The input object IS the request body, less the action
+                    // selector, an SDK-side point discriminator, and each
+                    // name another variable takes.
                     var body = new Dictionary<string, object?>();
                     foreach (var kv in reqsrc)
                     {
-                        if ("$action" != kv.Key)
+                        if (!taken.Contains(kv.Key))
                         {
                             body[kv.Key] = kv.Value;
                         }

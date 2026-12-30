@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"reflect"
 	"sort"
 	"strconv"
@@ -571,10 +570,8 @@ func ItemText(value any) string {
 		return strconv.FormatBool(v)
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		return fmt.Sprint(v)
-	case float32:
-		return numberText(float64(v))
-	case float64:
-		return numberText(v)
+	case float32, float64:
+		return numberText(reflect.ValueOf(v))
 	case json.Number:
 		return v.String()
 	}
@@ -587,18 +584,14 @@ func ItemText(value any) string {
 	return strings.TrimSuffix(out.String(), "\n")
 }
 
-// The shortest text that reads back as the number, with an exponent only
-// where JavaScript would write one.
-func numberText(f float64) string {
-	abs := math.Abs(f)
-	if 0 == f || (1e-7 <= abs && abs < 1e21) {
-		return strconv.FormatFloat(f, 'f', -1, 64)
+// A float as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on.
+func numberText(num reflect.Value) string {
+	bits := num.Type().Bits()
+	mant, exp, _ := strings.Cut(strconv.FormatFloat(num.Float(), 'e', -1, bits), "e")
+	if at, _ := strconv.Atoi(exp); at < -6 || 20 < at {
+		return fmt.Sprintf("%se%+d", mant, at)
 	}
-	text := strconv.FormatFloat(f, 'e', -1, 64)
-	mant, exp, _ := strings.Cut(text, "e")
-	sign := exp[:1]
-	digits := strings.TrimLeft(exp[1:], "0")
-	return mant + "e" + sign + digits
+	return strconv.FormatFloat(num.Float()+0, 'f', -1, bits)
 }
 
 // One value a form or multipart body carries, under its name.

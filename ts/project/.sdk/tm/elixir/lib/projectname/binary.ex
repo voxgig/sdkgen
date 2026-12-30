@@ -167,7 +167,7 @@ end
 defmodule ProjectName.Binary do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{BinarySource, Context}
+  alias ProjectName.{BinarySource, Context, Plain}
 
   @maxdepth 32
 
@@ -352,12 +352,7 @@ defmodule ProjectName.Binary do
   def item_text(v) when is_boolean(v), do: to_string(v)
   def item_text(v) when is_integer(v), do: Integer.to_string(v)
 
-  def item_text(v) when is_float(v) do
-    if v == trunc(v) and abs(v) < 1.0e21,
-      do: Integer.to_string(trunc(v)),
-      else: :erlang.float_to_binary(v, [:short])
-  end
-
+  def item_text(v) when is_float(v), do: Plain.float_text(v)
   def item_text(v) when is_atom(v), do: Atom.to_string(v)
 
   def item_text(v) do

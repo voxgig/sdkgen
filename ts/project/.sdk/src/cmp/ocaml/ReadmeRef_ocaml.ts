@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -237,6 +238,28 @@ let ${fn} = Sdk_client.${fn} client Noval
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `Str` holding the bytes',
+        source: 'a source made by `Sdk_binary.bytes ?name ?type_ data`, beside the data in `~sources`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const call = `(Sdk_client.${fn} client Noval).e_${op} (jo [
+${args.map((it) => `    ("${ocamlString(it.name)}", ${ocamlLit(it.type, it.text)});\n`).join('')}]) Noval`
+          return 'list' === op ? `let results = ${call} in
+List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) results` :
+            `let result = ${call}
+let result_data = result.e_data_get ()`
+        },
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -318,12 +341,7 @@ let result_data = result.e_data_get ()
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `Str` holding the bytes',
-              source: 'a source made by `Sdk_binary.bytes ?name ?type_ data`, beside the data in `~sources`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

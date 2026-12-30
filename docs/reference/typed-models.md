@@ -74,18 +74,17 @@ the result.
      example shape's, in its order, then the parameters only other routes
      declare, so a member keeps its position when a route adds one. Where
      the example passes the entity's fields, the type keeps them.
-   - **A body op takes its request, not the record** — create, update and
-     patch take their route and query params plus the names the point's
-     request body declares: `bf` for a JSON body, and the names of
-     `rb.fields` for a form or a multipart one, as they are on the wire. A
-     name has the type of the entity field it stands for, and never stands
-     for a read-only (`ro`) one. A name that no entity field carries is an
-     optional member of any type. Create takes a field's own requirement
-     for create (`op.create.req`) over its record-wide `r`, and the body of
-     an action requires nothing, since the model does not say what it
-     requires. Where a definition names no member of the body, as for raw
-     bytes or a GraphQL input, the type takes every active field, each
-     optional, and no example passes one. An operation that declares no
+   - **A body op takes its request, not the record** — create, update and patch
+     take their route and query params plus the names the point's request
+     body declares: `bf` for a JSON body, and the names of `rb.fields` for a
+     form or a multipart one, as they are on the wire. A name has the type
+     of the entity field it stands for, and never stands for a read-only
+     (`ro`) one. A name that no entity field carries is an optional member
+     of any type. Create takes a field's own requirement for create
+     (`op.create.req`) over its record-wide `r`, and the type of an action's
+     body requires nothing. Where a definition names no member of the body,
+     as for raw bytes or a GraphQL input, the type takes every active field,
+     each optional, and no example passes one. An operation that declares no
      body (`nb`) adds no member, so its type holds its params alone, or
      nothing where it has none. apidef records `nb` from 11.0.0, and an
      earlier model takes every active field there too. A point that no
@@ -93,17 +92,24 @@ the result.
      Where the op has several endpoints, a member is required only where
      every endpoint sends the field and the field requires it. A field that
      only some of them send is optional, and its member records the
-     endpoints that send and require it (`requiredBy`), which the `c`,
-     `cpp` and `elixir` type comments name.
-   - **A match op takes the body it sends** — a list, load or remove whose
-     point has a method that takes a body (POST, PUT or PATCH) and records
-     `bf` takes those names after its route and query params, each optional,
-     since the model does not say what such a body requires. In a load or a
-     remove a name has the type of the entity field it stands for. In a list
-     it is of any type unless the field records one for the list
-     (`op.list.type`), because a list's record is typed by its answer.
-     Where the type holds the record's fields, a name that is one of them
-     takes either type.
+     endpoints that send and require it (`requiredBy`), which the `c`, `cpp`
+     and `elixir` type comments name. Which of them require it is what each
+     endpoint's own body says (`br`, or the `required` of a form's field),
+     and where the model does not record that, what the field says. An
+     example passes what the endpoint it reaches requires. The type goes by
+     the field alone, so a call that compiled with an earlier model still
+     does.
+   - **A match op takes the body it sends** — a list, load or remove whose point
+     has a method that takes a body (POST, PUT, PATCH or DELETE) and records
+     `bf` takes those names after its route and query params, each optional.
+     `requiredBy` names the endpoints whose body requires one, where the
+     model says so, and an example passes what its own endpoint requires. A
+     DELETE sends a body only where the call gives a name of it. In a load
+     or a remove a name has the type of the entity field it stands for. In a
+     list it is of any type unless the field records one for the list
+     (`op.list.type`), because a list's record is typed by its answer. Where
+     the type holds the record's fields, a name that is one of them takes
+     either type.
    - **A file is typed by its content** — a part that the definition marks
      binary, in a multipart body, is a `` `$STRING` `` field of the record,
      since the JSON of an answer holds a text there. `opTypeShape` gives the
@@ -133,7 +139,8 @@ the result.
    - **An action beside a plain route takes its own** — `opTypeShape` also
      returns `actions`, the shape of each action of such an op: the params,
      headers and cookies of that action's points as they require them, and the
-     names of their body, each optional and of any type. ts writes them as a
+     names of their body, each optional and of any type, with `requiredBy` for
+     one that an endpoint's body requires. ts writes them as a
      union on `$action`, `<Name><Op>Action`, which the op's argument takes in
      place of the plain type. The plain type keeps its index signature and an
      optional `$action` of any string, so a call that types its action as a

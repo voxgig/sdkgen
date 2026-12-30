@@ -117,7 +117,7 @@ let url_host (url : string) : string =
     let e = endp start in String.sub url start (e - start)
   | None -> url
 
-let vstr_of (v : value) : string = match v with Str s -> s | Noval | Null -> "" | _ -> js_string v
+let vstr_of : value -> string = vstring
 
 let rec take_n n l =
   if n <= 0 then ([], l)
@@ -455,8 +455,8 @@ let cache_secret () : string =
     let st = Random.State.make_self_init () in
     String.init 32 (fun _ -> Char.chr (Random.State.int st 256))
 
-let cache_header_text (v : value) : string option =
-  match v with Noval | Null -> None | Str s -> Some s | _ -> Some (vstr_of v)
+let cache_header_text (name : string) (v : value) : string option =
+  if given v then Some (Sdk_prepare_headers.header_text name v) else None
 
 (* A header that a feature writes anew for each call is no part of the request. *)
 let cache_digest (secret : string) (ctx : ctx) (headers : value) : string =
@@ -465,7 +465,7 @@ let cache_digest (secret : string) (ctx : ctx) (headers : value) : string =
     | Map _ ->
       List.filter_map (fun k ->
           if List.mem k anew then None
-          else Option.map (fun t -> (string_lower k, t)) (cache_header_text (getp headers k))) (keysof headers)
+          else Option.map (fun t -> (string_lower k, t)) (cache_header_text k (getp headers k))) (keysof headers)
     | _ -> [] in
   let text = String.concat "" (List.map (fun (k, v) -> k ^ ":" ^ v ^ "\n") (List.sort compare pairs)) in
   cache_hmac secret text
@@ -477,7 +477,7 @@ let cache_lifetime (headers : value) (ttl : float) : float =
     | Map _ ->
       List.fold_left (fun acc k ->
           if string_lower k = "cache-control" then
-            (match cache_header_text (getp headers k) with Some t -> string_lower t | None -> acc)
+            (match cache_header_text k (getp headers k) with Some t -> string_lower t | None -> acc)
           else acc) "" (keysof headers)
     | _ -> "" in
   let directives = List.map String.trim (String.split_on_char ',' control) in
@@ -1938,7 +1938,7 @@ let paging_same (options : value) (ctx : ctx) (part : string) (v : value) : bool
   | "next", Str link -> paging_repeats options ctx link
   | _ ->
     let was = paging_asked options ctx part in
-    given was && given v && stringify was = stringify v
+    given was && given v && wire_text was = wire_text v
 
 (* The walk goes on with the first part that asks for something new, else with
  * the cursor of a scroll. A part that comes before it leaves the record. *)

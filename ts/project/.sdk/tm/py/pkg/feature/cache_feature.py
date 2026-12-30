@@ -13,6 +13,7 @@ import time
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.core.helpers import copy_value
 from projectname_sdk.utility.media import TextJson, has_body, header_value, is_json_media, json_text
+from projectname_sdk.utility.plain import header_text
 from projectname_sdk.utility.transfer import cancel_body
 
 
@@ -131,7 +132,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if isinstance(headers, dict):
             for name, val in headers.items():
                 if val is not None and name not in percall:
-                    pairs.append((str(name).lower(), val if isinstance(val, str) else str(val)))
+                    pairs.append((str(name).lower(), header_text(name, val)))
         text = "".join(name + ":" + val + "\n" for name, val in sorted(pairs))
         return hmac.new(self.secret, text.encode("utf-8"), hashlib.sha256).hexdigest()
 

@@ -3,6 +3,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, setp};
+use crate::utility::binary::wire_text;
 use crate::utility::prepare_headers::copied;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -175,18 +176,17 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
 // names and values in turn, without a null one.
 pub(crate) fn simple_items(val: &Value) -> Vec<String> {
     let given = |item: &Value| !item.is_noval() && !item.is_null();
-    let text = |item: &Value| vs::stringify(item, None, false);
     match val {
-        Value::List(list) => list.borrow().iter().filter(|item| given(item)).map(text).collect(),
+        Value::List(list) => list.borrow().iter().filter(|item| given(item)).map(wire_text).collect(),
         Value::Map(map) => vs::keysof_vec(val)
             .into_iter()
             .filter_map(|name| {
-                let item = map.borrow().get(&name).filter(|item| given(item)).map(text)?;
+                let item = map.borrow().get(&name).filter(|item| given(item)).map(wire_text)?;
                 Some([name, item])
             })
             .flatten()
             .collect(),
-        _ => Some(val).filter(|item| given(item)).map(text).into_iter().collect(),
+        _ => Some(val).filter(|item| given(item)).map(wire_text).into_iter().collect(),
     }
 }
 
@@ -207,7 +207,7 @@ fn esc_val(val: &Value) -> String {
     if matches!(val, Value::Null) {
         return String::new();
     }
-    vs::esc_url(&Value::str(vs::stringify(val, None, false)))
+    vs::esc_url(&Value::Str(wire_text(val)))
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's

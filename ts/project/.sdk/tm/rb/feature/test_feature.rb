@@ -578,7 +578,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
                 ProjectNameUtilities.param_value(ctx, point, name)
               end
         next if true != ProjectNameStruct.getprop(arg, "reqd") || "id" == name || val.nil?
-        needs[name] = ProjectNameStruct.stringify(val)
+        needs[name] = ProjectNameUtilities.wire_text(val)
       end
     end
 
@@ -589,7 +589,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         held = [ProjectNameStruct.getprop(ent, name)]
         held << ProjectNameStruct.getpath(ent, from) if from.is_a?(String)
         held = held.reject { |one| one.nil? || ProjectNameStruct.isnode(one) }
-        held.empty? || held.any? { |one| val == ProjectNameStruct.stringify(one) }
+        held.empty? || held.any? { |one| val == ProjectNameUtilities.wire_text(one) }
       end
     end
   end
@@ -597,7 +597,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # An id is compared as text: the call or the record may hold it as a number.
   def self.id_forms(val)
     val = ProjectNameUtilities.sent_form(val)
-    text = ProjectNameStruct.stringify(val)
+    text = ProjectNameUtilities.wire_text(val)
     return [{ "`$LIKE`" => "^#{text}$" }] if /\A[0-9]+\z/.match?(text)
     val.is_a?(Numeric) ? [val, text] : [val]
   end

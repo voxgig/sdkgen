@@ -65,6 +65,11 @@ func graphqlBodyUtil(ctx *core.Context) any {
 	variables := map[string]any{}
 
 	varlist, _ := vs.GetProp(gql, "vars").([]any)
+	taken := map[string]bool{"$action": true}
+	for _, v := range varlist {
+		from, _ := vs.GetProp(v, "from").(string)
+		taken[from] = true
+	}
 	for _, v := range varlist {
 		spec, _ := v.(map[string]any)
 		if spec == nil {
@@ -75,12 +80,12 @@ func graphqlBodyUtil(ctx *core.Context) any {
 		from, _ := vs.GetProp(spec, "from").(string)
 
 		if from == "" {
-			// The input object IS the request body. Strip the action
-			// selector, which is an SDK-side point discriminator, not an
-			// API field.
+			// The input object IS the request body, less the action
+			// selector, an SDK-side point discriminator, and each name
+			// another variable takes.
 			body := map[string]any{}
 			for k, val := range reqsrc {
-				if k != "$action" {
+				if !taken[k] {
 					body[k] = val
 				}
 			}
