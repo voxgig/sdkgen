@@ -88,16 +88,21 @@ let def_of (ent : entity_obj) : session_def =
   | Some d -> d
   | None -> raise (error "binary_feature_inactive" ("Entity \"" ^ ent.e_name ^ "\" is not an upload session."))
 
-let api_origin (ent : entity_obj) : string option =
-  match Sdk_option.option ent.e_entctx (Sdk_option.entry "base") with
-  | Str b -> Option.map Sdk_runtime.origin_of (Sdk_runtime.parse_url b)
-  | _ -> None
+(* The URL is on an origin the entity's operations go to: the client's base, or
+ * a server that one of them declares. *)
+let own_origin (ent : entity_obj) (url : string) : bool =
+  let ctx = ent.e_entctx in
+  let each key held = match getp held key with List r -> !r | _ -> [] in
+  let ops = List.map snd (items_pairs (getp (getp (getp ctx.c_config "entity") ent.e_name) "op")) in
+  let servers = List.concat_map (each "servers") (List.concat_map (each "points") ops) in
+  let origins = List.map (fun server -> Str (fst (Sdk_origin.server_url ctx server))) servers in
+  Sdk_origin.api_origin ~link:(jo [("origins", lst origins)]) ctx url
 
 (* The API's own origin, or a host the hosts option names. *)
-let reachable (ent : entity_obj) (origin : string option) (url : Sdk_runtime.url_parts) : bool =
-  Some (Sdk_runtime.origin_of url) = origin
+let reachable (ent : entity_obj) (own : bool) (url : url_parts) : bool =
+  own
   || (let hosts = Sdk_runtime.transfer_hosts ent.e_entctx in
-      List.mem url.Sdk_runtime.u_hostname hosts || List.mem url.Sdk_runtime.u_host hosts)
+      List.mem url.u_hostname hosts || List.mem url.u_host hosts)
 
 (* ---- the source, read from an offset ---- *)
 
@@ -474,8 +479,9 @@ let send (env : env) (ent : entity_obj) (src : binary_source) (opts : value) (ct
       (match st.ss_location with
        | None -> ()
        | Some l ->
-         (match Sdk_runtime.parse_url l with
-          | Some u when reachable ent st.ss_origin u -> ()
+         let at = Sdk_origin.origin_of l in
+         (match parse_url l with
+          | Some u when reachable ent (at <> "" && st.ss_origin = Some at) u -> ()
           | _ ->
             raise (error "binary_redirect_refused"
                      ("The upload session is on another origin, which no append reaches unless the " ^
@@ -489,7 +495,7 @@ let capability (ent : entity_obj) (url : string option) (mtch : value) : unit =
   (match url with
    | Some u ->
      add u;
-     (match Sdk_runtime.parse_url u with Some p -> Sdk_runtime.register_capability ctx u p | None -> ())
+     (match parse_url u with Some p -> Sdk_runtime.register_capability ctx u p | None -> ())
    | None -> ());
   List.iter (fun k -> match getp mtch k with Str s -> add s | _ -> ()) (keysof mtch)
 
@@ -527,15 +533,14 @@ let resume (ent : entity_obj) (t : session_token) : entity_obj =
   (match t.sk_sha256 with
    | Some d when not (sha256_form d) -> raise (invalid "holds a digest that is not a SHA-256 value")
    | _ -> ());
-  let origin = api_origin ent in
   (match t.sk_url with
    | None -> ()
    | Some u ->
-     match Sdk_runtime.parse_url u with
-     | Some p when p.Sdk_runtime.u_scheme = "http" || p.Sdk_runtime.u_scheme = "https" ->
-       if String.contains p.Sdk_runtime.u_host '@' then
+     match parse_url u with
+     | Some p when p.u_scheme = "http" || p.u_scheme = "https" ->
+       if String.contains p.u_host '@' then
          raise (invalid "holds a session URL with credentials in it");
-       if not (reachable ent origin p) then
+       if not (reachable ent (own_origin ent u) p) then
          raise (invalid "holds a session URL on an origin this client does not reach")
      | _ -> raise (invalid "holds a session URL that is not http or https"));
   let mtch = jo (List.map (fun (k, v) -> (k, Str v)) t.sk_match) in
@@ -548,7 +553,7 @@ let resume (ent : entity_obj) (t : session_token) : entity_obj =
   st.ss_size <- t.sk_size;
   st.ss_sha256 <- t.sk_sha256;
   st.ss_location <- t.sk_url;
-  st.ss_origin <- origin;
+  st.ss_origin <- Option.map Sdk_origin.origin_of t.sk_url;
   st.ss_resumed <- true;
   next
 
@@ -557,14 +562,14 @@ let created (ctx : ctx) : unit =
   match ctx.c_entity, ctx.c_result, ctx.c_spec with
   | Some ent, Some result, Some spec
     when ctx.c_op.op_name = "create" && ent.e_session <> None && result.rt_ok ->
-    (match Sdk_runtime.parse_url spec.sp_url with
+    (match parse_url spec.sp_url with
      | Some from ->
        let st = state ent in
-       st.ss_origin <- Some (Sdk_runtime.origin_of from);
+       st.ss_origin <- Some (Sdk_origin.origin_of spec.sp_url);
        (match Sdk_binary.header_value result.rt_headers "location" with
         | "" -> ()
         | loc ->
-          let url = Sdk_runtime.resolve_url from loc in
-          if Sdk_runtime.parse_url url <> None then st.ss_location <- Some url)
+          let url = resolve_url from loc in
+          if parse_url url <> None then st.ss_location <- Some url)
      | None -> ())
   | _ -> ()

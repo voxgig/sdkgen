@@ -86,8 +86,7 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     'rb'].map((target) =>
     [target, { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM }])),
   elixir: { missing: ['Random'], reason: RANDOM },
-  ocaml: { missing: ['Origin', 'Plain', 'Random'], reason: ORIGIN + '; ' + PLAIN + '; and ' + RANDOM },
-  ...Object.fromEntries(['c', 'cpp', 'rust'].map((target) =>
+  ...Object.fromEntries(['c', 'cpp', 'ocaml', 'rust'].map((target) =>
     [target, { missing: ['Plain', 'Random'], reason: PLAIN + '; and ' + RANDOM }])),
 }
 
