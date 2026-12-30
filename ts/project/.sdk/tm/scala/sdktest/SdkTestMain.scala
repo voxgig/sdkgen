@@ -3553,7 +3553,7 @@ object SdkTestMain {
       val args = Struct.getprop(point, "args", null)
       1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
         "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null) &&
-        java.lang.Boolean.TRUE != Struct.getpath(point, "response.binary")
+        "raw" != Struct.getpath(point, "response.kind")
     }
     if (named.isEmpty) println("passedOwnTextInTestMode: skipped, this SDK has no record loaded by its id alone")
     for (name <- named; id <- Seq[Object](Id("r2"), new Key("r2"))) {
