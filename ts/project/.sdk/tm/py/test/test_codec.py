@@ -140,6 +140,12 @@ def _is_slot(table, point):
     return found is not None and (found[1] if isinstance(found, tuple) else found) is point
 
 
+# Whether the entity has the point's slot: one by its action, or its own file's by a plain load.
+def _has_slot(ops, point):
+    return _action(point) is not None or any(
+        _action(load) is None and _raw_binary(load.get("response")) for load in _points(ops, "load"))
+
+
 def _action(point):
     return (point.get("select") or {}).get("$action")
 
@@ -430,7 +436,7 @@ def _store_cases(acc, entities):
         # mode the operation answers its record, and no bytes are kept.
         for opname in ("create", "update", "patch"):
             for point in _points(ops, opname):
-                if not _raw_binary(point.get("body")) or _is_slot(writes, point) or \
+                if not _raw_binary(point.get("body")) or _has_slot(ops, point) or \
                         _session(accessor) or _left_out(ops, opname, point):
                     continue
 

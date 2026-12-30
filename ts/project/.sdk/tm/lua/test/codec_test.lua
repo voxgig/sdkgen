@@ -206,6 +206,16 @@ local function reachable(ename, opname)
 end
 
 
+-- Whether the entity has the point's slot: one by its action, or its own file's by a plain load.
+local function has_slot(ops, point)
+  local held = action_of(point) ~= nil
+  for _, load in ipairs((ops.load or {}).points or {}) do
+    held = held or (action_of(load) == nil and raw_binary(load.response))
+  end
+  return held
+end
+
+
 -- Whether a point moves a slot's bytes, as the generator defines a slot: a
 -- raw binary load is a read; a raw binary update, patch or create a write, an
 -- unnamed one only beside an unnamed read, and by the first of those
@@ -214,19 +224,10 @@ local function is_slot(ops, opname, point)
   if opname == "load" then
     return raw_binary(point.response)
   end
-  if not raw_binary(point.body) then
+  if not (raw_binary(point.body) and has_slot(ops, point)) then
     return false
   end
   local name = action_of(point) or ""
-  if name == "" then
-    local read = false
-    for _, p in ipairs((ops.load or {}).points or {}) do
-      read = read or (raw_binary(p.response) and action_of(p) == nil)
-    end
-    if not read then
-      return false
-    end
-  end
   for _, writer in ipairs({ "update", "patch", "create" }) do
     for _, p in ipairs((ops[writer] or {}).points or {}) do
       if raw_binary(p.body) and (action_of(p) or "") == name then
@@ -635,7 +636,7 @@ local function store_cases(acc)
       for _, point in ipairs(accessor ~= nil and reachable(ename, opname) or {}) do
         local rb = point.body
         if type(rb) == "table" and rb.kind == "raw" and rb.binary == true
-          and not is_slot(ops, opname, point) and not session(accessor) then
+          and not has_slot(ops, point) and not session(accessor) then
           out[#out + 1] = { name = ename .. "." .. opname .. ": a plain raw binary body answers a record offline",
             run = function()
             local client = sdk.test({ entity = { [ename] = { p1 = params(point) } } })

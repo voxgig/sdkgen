@@ -470,8 +470,9 @@ function pointMatch(point) {
 
 // Every transfer this SDK can make, by its slots as the generator makes them:
 // a raw binary load is a read slot, by its action or ''; a raw binary write
-// is one by its action, and an unnamed one only beside an unnamed read. Any
-// other raw binary write is an operation's own body, or an upload session's append.
+// is one by its action, and an unnamed one only beside an unnamed read, and the
+// handle sends by the first. Any other raw binary write is an operation's own
+// body, or an upload session's append.
 function binarySlots() {
   const plain = construct(credential(CANARY.credential))
   const entities = plain._rootctx.config.entity || {}
@@ -489,7 +490,8 @@ function binarySlots() {
         const name = point?.select?.$action ?? ''
         const read = 'load' === op && 'raw' === point?.response?.kind && true === point.response.binary
         const write = 'load' !== op && 'raw' === point?.body?.kind && true === point.body.binary &&
-          ('' !== name || unnamedRead)
+          ('' !== name || unnamedRead) &&
+          !out.some((slot) => m === slot.accessor && name === slot.slot && 'write' === slot.way)
         if (!read && !write) { continue }
         out.push({ accessor: m, slot: name, way: read ? 'read' : 'write',
           match: pointMatch(point), media: read ? point.response.media : point.body.media })
