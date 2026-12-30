@@ -72,7 +72,7 @@ pub const ProjectNameSDK = struct {
     // DELIBERATE DIVERGENCE: an extension whose NAME the config already
     // installed is skipped. go adds it regardless and the kotlin/java suites
     // work around the resulting double install (two transport wraps, two
-    // purchases) by probing the config first; here the seam itself keeps the
+    // refreshes) by probing the config first; here the seam itself keeps the
     // set to one feature per name, so a suite can always hand in the feature
     // it needs and hold in any generated tree.
     pub fn new_with(options_in: Value, extend: []const Feature) NewResult {

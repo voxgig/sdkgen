@@ -824,7 +824,7 @@ describe('the token exchange follows no redirect', () => {
 })
 
 
-// The client-credentials grant is a purchase the same exchange makes, so it
+// The client-credentials grant is a refresh the same exchange makes, so it
 // leaves by the same request, under the same redirect rule. Each target's
 // feature reads the grant, sends the client's credentials as Basic and the
 // grant form-encoded, renews a token once its stated life is spent, and its
@@ -841,7 +841,7 @@ describe('the token exchange makes a client-credentials grant', () => {
       for (const mark of GRANT_MARKS) {
         assert.ok(src.includes(mark), target + ': ' + spec.feature + ' lacks ' + mark)
       }
-      assert.ok(read(spec.test).includes('client credentials grant bought '),
+      assert.ok(read(spec.test).includes('client credentials grant refreshed '),
         target + ': ' + spec.test + ' never makes the grant')
     })
   }

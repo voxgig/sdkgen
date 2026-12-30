@@ -39,7 +39,7 @@ file's `url_private` gets nothing."
 > field the model maps to a header name, and registered with `clean`.
 
 Its test: the second origin records every request, with canaries for an API
-key, a bearer, a token `secrets` bought, an `hmac` signature, a `headers`
+key, a bearer, a token `secrets` refreshed, an `hmac` signature, a `headers`
 option value and a cookie. With `secrets` exchanging on 403, a 403 from the
 second origin causes no exchange. A test-only wrapper that adds a header to
 every request makes every bare leg fail. A link field whose URL is at an
@@ -97,7 +97,7 @@ How the earlier rules read with it:
   still apply. Nothing in the SDK calls it yet: the first link that does
   cannot leak.
 - **`hmac`** returns a bare definition unsigned; **`secrets`** passes one
-  through, so a 401 or 403 to it buys nothing.
+  through, so a 401 or 403 to it refreshes nothing.
 - **The redirect loop**: `leaves = cross && !(apiOrigin(ctx, url) &&
   apiOrigin(ctx, next))`. A hop between two of the API's origins keeps the
   credential; any other cross-origin hop drops it as before; a header once

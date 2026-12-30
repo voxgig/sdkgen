@@ -1651,7 +1651,7 @@ differently from apidef 8:
   them by name, and the set stays among the alternatives;
 - where apidef 8 named a primary scheme that no operation accepts, apidef 9
   leaves that scheme out, so the derived scheme is the first set's;
-- where a guide scheme marked `primary` displaces a scheme that buys its
+- where a guide scheme marked `primary` displaces a scheme that refreshes its
   token, the exchange stays with that scheme, among the alternatives, so
   the derived `info.security` carries none.
 
@@ -1679,14 +1679,14 @@ lists every scheme that some set names, and the generated config carries
 
 A scheme's kind is the shape of what it sends: `apikey`, `bearer`, `basic`
 and `hmac`, as before, `client` for an `oauth2` scheme whose token the
-client buys with its own id and secret, and `refresh` for one whose token
-it buys with a refresh token. A mutual TLS scheme keeps the kind and the
+client refreshes with its own id and secret, and `refresh` for one whose token
+it refreshes with a refresh token. A mutual TLS scheme keeps the kind and the
 options that earlier releases gave it, and so does an HTTP scheme other
 than Basic and Bearer, such as Digest, although a client certificate or a
 challenge is not something the SDK sends. The fact pass drops a set it cannot send, and a
 generation warning names the set and the reason:
 
-- a set holding two schemes that each buy a token;
+- a set holding two schemes that each refresh a token;
 - a set holding two schemes that each sign a request, since the `hmac`
   feature signs with one;
 - a set holding a scheme whose own name holds `+`, which joins the names of
@@ -1719,12 +1719,12 @@ takes its place where the client holds one. A request has one `cookie` header,
 which holds the caller's cookies and the SDK's together.
 
 Generation warns where the API's first set needs a feature the model leaves
-off: `hmac` for a scheme that signs, and `secrets` for one that buys its
+off: `hmac` for a scheme that signs, and `secrets` for one that refreshes its
 token. A client of that set is built, and a `401` or `403` to a request it
 sends without the credential ends by naming the feature, unless the client's
 `secrets` or `station` feature is active. Where the project requires its
 credential, construction refuses instead: a client of a signing set without
-the `hmac` feature, and one of a set that buys its token with neither the
+the `hmac` feature, and one of a set that refreshes its token with neither the
 token nor an active `secrets` or `station` feature, outside test mode.
 
 ## `main.kit.config` (from apidef)

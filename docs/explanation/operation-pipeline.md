@@ -185,7 +185,7 @@ ending: the `hmac` feature writes the signature on each attempt, after the
 auth step, so that step places nothing and decides nothing. Where the scheme
 signs and the feature is off, the request goes unsigned and the message ends
 `the hmac feature is not active`, and a scheme whose token the `secrets`
-feature buys, with the feature off and no token set, names that feature in
+feature refreshes, with the feature off and no token set, names that feature in
 the same way. The auth step leaves no mark for a client whose `secrets` or
 `station` feature is active either: each places the credential after the
 auth step, `secrets` at the transport in most targets and `station` in its

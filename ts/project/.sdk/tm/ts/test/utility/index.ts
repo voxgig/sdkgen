@@ -380,7 +380,7 @@ function slotIds(scheme: any): string[] {
     .sort((a, b) => SLOTS.indexOf(a[0]) - SLOTS.indexOf(b[0])).map(([, id]) => id as string)
 }
 
-// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+// A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
 function setIds(set: any): string[] {
   const ids: string[] = []
   for (const scheme of set?.scheme || []) {

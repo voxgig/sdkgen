@@ -138,7 +138,7 @@ None was answered when this was written.
    the family's branch. For the native branch, resolve each `secrets`
    conflict as the jvm branch did in `7247930ea`: keep both sides, so the
    answer is let go and the retry then goes to the URL main rebuilds with
-   the bought token. Regenerate the golden in a commit of its own, build,
+   the refreshed token. Regenerate the golden in a commit of its own, build,
    pass `characterize` 2 of 2 and the gates, then run every lane of the
    family on that head and open one pull request per family. None needs an
    upgrade-guide section: nothing a caller does changes.

@@ -937,7 +937,7 @@ class ProjectNameTestRunner
         return false;
     }
 
-    /** A set's options, scheme by scheme; of a scheme that buys its token, the token. */
+    /** A set's options, scheme by scheme; of a scheme that refreshes its token, the token. */
     public static function setIds(?array $set): array
     {
         $ids = [];

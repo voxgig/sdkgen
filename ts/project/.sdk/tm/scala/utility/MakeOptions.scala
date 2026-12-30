@@ -519,7 +519,7 @@ object MakeOptions {
   }
 
   // A scheme has what it sends with: every slot's credential, or for a kind
-  // that buys its token, the token or what buys one.
+  // that refreshes its token, the token or what refreshes it.
   private def schemeMet(scheme: JMap[String, Object], value: Object => Boolean): Boolean = {
     val slot = Helpers.toMapAny(scheme.get("slot")) match {
       case null => new LinkedHashMap[String, Object]()

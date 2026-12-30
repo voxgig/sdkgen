@@ -159,7 +159,7 @@ let valued (opts : value) (cfgopts : value) (id : string option) : bool =
     (match v with Str s -> s <> "" | _ -> false)
 
 (* A scheme has what it sends with: every slot's credential, or for a kind
-   that buys its token, the token or what buys one. *)
+   that refreshes its token, the token or what refreshes it. *)
 let scheme_met (scheme : value) (value : string option -> bool) : bool =
   let slot = getp scheme "slot" in
   let id key = match getp slot key with Str s -> Some s | _ -> None in

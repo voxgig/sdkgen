@@ -4,7 +4,7 @@ import type { OptionRecord } from './option'
 
 // Each kind's slots, and the record a slot reads where the API declares one
 // scheme of the kind. An exchange kind keeps the bearer token it read before it
-// had a kind of its own, and spends it before it buys one.
+// had a kind of its own, and uses it before it refreshes one.
 const KIND_SLOTS: Record<string, [string, string][]> = {
   apikey: [['key', 'apikey']],
   bearer: [['token', 'token']],
@@ -158,7 +158,7 @@ function joinedKey(names: string[]): string {
 }
 
 
-// The feature a scheme needs: hmac signs, and secrets buys an exchange kind's token.
+// The feature a scheme needs: hmac signs, and secrets refreshes an exchange kind's token.
 function kindFeature(kind: string): string {
   return 'hmac' === kind ? SIGN_FEATURE : EXCHANGE_KINDS.includes(kind) ? EXCHANGE_FEATURE : ''
 }

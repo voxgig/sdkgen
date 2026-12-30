@@ -47,7 +47,7 @@ object SecretsTestMain {
   private var npass = 0
   private val failures = new ArrayList[String]()
 
-  // An SDK generated without the feature has no option for what a purchase spends.
+  // An SDK generated without the feature has no option for what a refresh spends.
   private def spends(id: String): Boolean = {
     val taken = SdkTestSupport.takesOption(id)
     if (!taken) println("SKIP secrets: this SDK has no option " + id)
@@ -330,7 +330,7 @@ object SecretsTestMain {
   // generated config does not carry it - when this SDK was generated with
   // `secrets` model-active the ordinary factory path builds the instance,
   // and adding a second via extend would DOUBLE the feature: two transport
-  // wraps, two resolutions, and a token purchase the assertions could not
+  // wraps, two resolutions, and a token refresh the assertions could not
   // account for. The config decides, not a trial client: one switching on a
   // feature its config lacks is refused. (go's withSecrets and py's
   // _has_feature guard the same way.)
@@ -1004,7 +1004,7 @@ object SecretsTestMain {
       "exchange" -> x)
   }
 
-  private def testExchangeBuysAndRetries(): Unit = {
+  private def testExchangeRefreshesAndRetries(): Unit = {
     val w = new Wire()
     // First API call is refused, the retry succeeds.
     w.apistatus = List(401, 200)
@@ -1012,7 +1012,7 @@ object SecretsTestMain {
     val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts())
     val res = client.direct(jmap("path" -> "/thing"))
 
-    eqi("exchange.purchases", 2, w.token().length)
+    eqi("exchange.refreshes", 2, w.token().length)
     if (w.token().nonEmpty) {
       eqs("exchange.redirect", "manual", String.valueOf(w.token().head.get("redirect")),
         "the exchange must ask its transport to follow no redirect")
@@ -1080,7 +1080,7 @@ object SecretsTestMain {
           "auth " + auth + ": the re-placed token differs from prepareAuth's")
       }
     }
-    println("secrets: re-placed " + auths.length + " bought token(s) in the " + CREDIN +
+    println("secrets: re-placed " + auths.length + " refreshed token(s) in the " + CREDIN +
       " as prepareAuth places one")
   }
 
@@ -1124,7 +1124,7 @@ object SecretsTestMain {
       "feature" -> exchangeOpts("url" -> url, "path" -> "not/here"))
     client.direct(jmap("path" -> "/thing"))
 
-    eqi("exchange.url.bought", 1, w.token().length)
+    eqi("exchange.url.refreshed", 1, w.token().length)
     if (1 == w.token().length) {
       eqs("exchange.url.endpoint", url, String.valueOf(w.token()(0).get("url")))
     }
@@ -1160,11 +1160,11 @@ object SecretsTestMain {
         "exchange.url " + bad + " was not refused at construction: " + message)
       refused += 1
     }
-    println("secrets: exchange.url bought " + w.token().length +
+    println("secrets: exchange.url refreshed " + w.token().length +
       " token(s) at its endpoint, and construction refused " + refused + " url(s)")
   }
 
-  private def testExchangeOnePurchaseManyRequests(): Unit = {
+  private def testExchangeOneRefreshManyRequests(): Unit = {
     val w = new Wire()
     val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts())
 
@@ -1172,7 +1172,7 @@ object SecretsTestMain {
     client.direct(jmap("path" -> "/two"))
     client.direct(jmap("path" -> "/three"))
 
-    eqi("exchange.onepurchase", 1, w.token().length)
+    eqi("exchange.onerefresh", 1, w.token().length)
     eqi("exchange.threecalls", 3, w.api().length)
   }
 
@@ -1181,7 +1181,7 @@ object SecretsTestMain {
   private def testExchangeBodyIsJson(): Unit = if (spends("refresh")) {
     val tricky = "re\"fresh\\to\nken"
     val w = new Wire()
-    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
     val client = secretsClient(w,
       "refresh" -> tricky,
       "allow" -> jmap("op" -> jlist("direct")),
@@ -1189,7 +1189,7 @@ object SecretsTestMain {
 
     client.direct(jmap("path" -> "/thing"))
 
-    check("exchange.body.purchased", 1 <= w.token().length, "no token purchase was made")
+    check("exchange.body.refreshed", 1 <= w.token().length, "no token refresh was made")
     if (w.token().nonEmpty) {
       val body = w.token().head.get("body") match { case s: String => s; case _ => "" }
       val parsed = Json.parse(body) match {
@@ -1209,7 +1209,7 @@ object SecretsTestMain {
   // by sekreto's own first-hit rule.
   private def testExchangeExplicitRefreshWins(): Unit = if (spends("refresh")) {
     val w = new Wire()
-    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
     val client = secretsClient(w,
       "refresh" -> "EXPLICIT01",
       "allow" -> jmap("op" -> jlist("direct")),
@@ -1222,12 +1222,12 @@ object SecretsTestMain {
       check("exchange.explicitrefresh", body.contains("EXPLICIT01"),
         "an explicit refresh option must win over the chain, body was: " + body)
     } else {
-      fail("exchange.explicitrefresh", "no token purchase was made")
+      fail("exchange.explicitrefresh", "no token refresh was made")
     }
   }
 
   // A refusal of a deliberately unauthenticated request is not an expired
-  // token: buying one and retrying would transmit exactly the credential the
+  // token: refreshing it and retrying would transmit exactly the credential the
   // caller suppressed.
   private def testExchangeAuthOffNotRetried(): Unit = {
     val w = new Wire()
@@ -1247,11 +1247,11 @@ object SecretsTestMain {
           w.authof(w.api().head) + "\"")
     }
 
-    // AND NO PURCHASE. resolve() runs before withrefresh's suppression
+    // AND NO REFRESH. resolve() runs before withrefresh's suppression
     // check, so the refresh token used to go to the token endpoint in a
     // request body even here. Stopping the retry does not unsend it, and
     // only the token endpoint can see this.
-    eqi("exchange.authoff.nobuy", 0, w.token().length)
+    eqi("exchange.authoff.norefresh", 0, w.token().length)
   }
 
   // No refresh token anywhere is an ERROR, not an unauthenticated call.
@@ -1335,7 +1335,7 @@ object SecretsTestMain {
 
   private def redirectClient(o: Origins, exchange: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>
-      // Pinned, since a scheme holding `refresh` buys where its definition says.
+      // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
       val x = jmap("active" -> java.lang.Boolean.TRUE, "url" -> (o.base + "/auth/token"))
       for ((k, v) <- exchange) x.put(k, v)
       val opts = jmap(
@@ -1444,7 +1444,7 @@ object SecretsTestMain {
   }
 
   // An answer the exchange or its retry does not hand on is let go once: a
-  // refusal retried, a purchase refused, a hop followed. One read for its
+  // refusal retried, a refresh refused, a hop followed. One read for its
   // token is not. direct() hands on no reader, so it lets go of the answer
   // the call ends with.
   private def testExchangeLetsGo(): Unit = {
@@ -1488,7 +1488,7 @@ object SecretsTestMain {
     held.map { case (name, body) => name + ": " + body.count }.mkString(", ")
   }
 
-  // A client that buys its token with a refresh token, through `fetch`.
+  // A client that refreshes its token with a refresh token, through `fetch`.
   private def exchangeClient(fetch: BiFunction[String, JMap[String, Object], Object],
       exchange: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>
@@ -1530,7 +1530,7 @@ object SecretsTestMain {
     eqs("exchange.letGo.unread", "a reader: 1, data: 1, read by its json: 0", got.mkString(", "))
   }
 
-  // TEST MODE BUYS NOTHING and needs no token endpoint.
+  // TEST MODE REFRESHES NOTHING and needs no token endpoint.
   private def testExchangeTestMode(): Unit = {
     val w = new Wire()
     val client = testModeClient(w, "feature" -> exchangeOpts())
@@ -1542,7 +1542,7 @@ object SecretsTestMain {
   }
 
   // Off by the config where it declares no auth, else by `auth.active: false`:
-  // either way the feature places no credential, buys no token and retries
+  // either way the feature places no credential, refreshes no token and retries
   // nothing.
   private def testAuthOff(declared: Boolean): Unit = {
     val secrets = List("OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01")
@@ -1552,7 +1552,7 @@ object SecretsTestMain {
       java.lang.Boolean.TRUE == call.get("has") || secrets.exists(s => values.contains(s) || url.contains(s))
     }
     val sent = ListBuffer.empty[JMap[String, Object]]
-    var bought = 0
+    var refreshed = 0
     var unnamed = 0
 
     // An unnamed exchange names its secret as with auth on, by the scheme's
@@ -1584,19 +1584,19 @@ object SecretsTestMain {
       client.direct(jmap("path" -> "/thing"))
 
       eqi("authoff.noretry: " + what, 1, w.api().length)
-      eqi("authoff.nobuy: " + what, 0, w.token().length)
+      eqi("authoff.norefresh: " + what, 0, w.token().length)
       check("authoff.nocred: " + what, w.api().nonEmpty && !carries(w.api().head),
         "a credential was sent with auth off: " + w.report())
       eqs("authoff.unresolved: " + what, "", secretsFeatureOf(client).credential())
 
       sent ++= w.api()
-      bought += w.token().length
+      refreshed += w.token().length
       if (what.startsWith("an unnamed")) unnamed += 1
     }
 
     println("secrets: auth off by " + (if (declared) "option" else "config") + ": " +
       sent.length + " request(s), " + sent.count(carries) + " credential(s), " +
-      bought + " token(s)")
+      refreshed + " token(s)")
     println("secrets: auth off with an unnamed exchange: " + unnamed + " client(s) built")
   }
 
@@ -1639,7 +1639,7 @@ object SecretsTestMain {
 
   private def testClientCredentialsGrant(): Unit = if (spends("client.id")) {
     val probe = jmap("path" -> "/thing")
-    var bought = 0
+    var refreshed = 0
 
     def grant(w: Wire, store: Object, client: (String, Object)*): ProjectNameSDK =
       secretsClient(w, (List("allow" -> jmap("op" -> jlist("direct")), "feature" -> grantOpts(store)) ++
@@ -1650,7 +1650,7 @@ object SecretsTestMain {
       case _ => ""
     }
 
-    // Every purchase was the grant: this form body, and the client's own
+    // Every refresh was the grant: this form body, and the client's own
     // Basic credentials.
     def granted(w: Wire, body: String, pair: String, what: String): Unit = {
       for (t <- w.token()) {
@@ -1661,7 +1661,7 @@ object SecretsTestMain {
         eqs("grant.body: " + what, body, String.valueOf(t.get("body")))
         eqs("grant.redirect: " + what, "manual", String.valueOf(t.get("redirect")))
       }
-      bought += w.token().length
+      refreshed += w.token().length
     }
 
     var w = new Wire()
@@ -1681,7 +1681,7 @@ object SecretsTestMain {
     if (2 <= w.api().length) credentialIs("grant.next", w.authof(w.api()(1)), "ACCESS01")
 
     val explicit = Seq[(String, Object)]("id" -> "EXPLICITID01", "secret" -> "EXPLICITSECRET01")
-    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    // The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
     val exchanging = OptionUtility.setSchemes(SdkTestSupport.setOf(SdkTestSupport.atPath(jmap("client" -> jmap(explicit*), "base" -> BASE))))
       .find(s => null != exchangeOf(s))
     val exchange = exchanging.map(exchangeOf).orNull
@@ -1706,7 +1706,7 @@ object SecretsTestMain {
     w.apistatus = List(401, 200)
     res = grant(w, clientStore()).direct(probe)
     check("grant.refusal.ok", java.lang.Boolean.TRUE == res.get("ok"), errof(res))
-    eqi("grant.refusal.bought", 2, w.token().length)
+    eqi("grant.refusal.refreshed", 2, w.token().length)
     eqi("grant.refusal.retried", 2, w.api().length)
     if (2 <= w.api().length) credentialIs("grant.refusal.retry", w.authof(w.api()(1)), "ACCESS02")
     granted(w, GRANTFORM, CLIENTPAIR, "on a refusal")
@@ -1718,7 +1718,7 @@ object SecretsTestMain {
     client.direct(probe)
     Thread.sleep(1100)
     client.direct(probe)
-    eqi("grant.expiry.bought", 2, w.token().length)
+    eqi("grant.expiry.refreshed", 2, w.token().length)
     eqi("grant.expiry.sent", 2, w.api().length)
     if (2 <= w.api().length) credentialIs("grant.expiry.renewed", w.authof(w.api()(1)), "ACCESS02")
     granted(w, GRANTFORM, CLIENTPAIR, "on expiry")
@@ -1732,7 +1732,7 @@ object SecretsTestMain {
     eqi("grant.none.silent", 0, w.calls.size())
 
     // No system.fetch: a supplied one is the caller's, and is not guarded.
-    // Nothing listens on port 9, so a purchase the guard let through fails
+    // Nothing listens on port 9, so a refresh the guard let through fails
     // there. A JVM cannot set its own environment, so the probe runs in a
     // child JVM.
     // It gets this JVM's heap ceiling, which a larger test heap raises.
@@ -1753,14 +1753,14 @@ object SecretsTestMain {
     val getonly = if (out.contains("[GET-ONLY GUARD] blocked POST /api/auth/token")) 1 else 0
     eqi("grant.getonly", 1, getonly)
 
-    // Bought, refused, and the second purchase fails: the refusal is the
-    // answer. Then the first purchase fails.
+    // Refreshed, refused, and the second refresh fails: the refusal is the
+    // answer. Then the first refresh fails.
     w = new Wire()
     w.apistatus = List(401)
     w.tokenstatus = List(200, 500)
     client = grant(w, clientStore())
     val failed = client.direct(probe)
-    eqi("grant.failed.bought", 2, w.token().length)
+    eqi("grant.failed.refreshed", 2, w.token().length)
     check("grant.failed.answer", java.lang.Boolean.FALSE == failed.get("ok"), errof(failed))
     val wb = new Wire()
     wb.tokenstatus = List(500)
@@ -1774,7 +1774,7 @@ object SecretsTestMain {
     val leaks = surfaces.count(text => List(CLIENTID, CLIENTSECRET, basic).exists(text.contains))
     eqi("grant.leaks", 0, leaks)
 
-    println("secrets: client credentials grant bought " + bought + " token(s), renewed " + refusal +
+    println("secrets: client credentials grant refreshed " + refreshed + " token(s), renewed " + refusal +
       " on a refusal and " + expiry + " on expiry, refused " + getonly + " under GET-only, " +
       leaks + " leak(s)")
   }
@@ -1809,11 +1809,11 @@ object SecretsTestMain {
 
     w = new Wire()
     w.apistatus = List(401, 401)
-    refused("bare.purchased", w, secretsOpts(memchain("REFRESH_TOKEN" -> "BAREREFRESH01"),
+    refused("bare.refreshed", w, secretsOpts(memchain("REFRESH_TOKEN" -> "BAREREFRESH01"),
       "name" -> "refresh_token", "exchange" -> jmap("active" -> java.lang.Boolean.TRUE)))
-    eqi("bare.purchased.tokens", 2, w.token().length)
-    eqi("bare.purchased.retried", 2, w.api().length)
-    if (2 <= w.api().length) credentialIs("bare.purchased.retry", w.authof(w.api()(1)), "ACCESS02")
+    eqi("bare.refreshed.tokens", 2, w.token().length)
+    eqi("bare.refreshed.retried", 2, w.api().length)
+    if (2 <= w.api().length) credentialIs("bare.refreshed.retry", w.authof(w.api()(1)), "ACCESS02")
     count(1)
 
     w = new Wire()
@@ -1824,7 +1824,7 @@ object SecretsTestMain {
     count(2)
 
     println("secrets: 401 bare with a resolved credential: " + seen(0) +
-      ", after a purchase: " + seen(1) + ", with none: " + seen(2))
+      ", after a refresh: " + seen(1) + ", with none: " + seen(2))
   }
 
   // =========================================================================
@@ -1880,7 +1880,7 @@ object SecretsTestMain {
 
   // The options of a client: the key as its option with the feature off, or the
   // feature on with a chain that resolves nothing, the key, or a refresh token
-  // that buys one.
+  // that gets one.
   private def chained(state: String): List[(String, Object)] = {
     val feature: JMap[String, Object] = state match {
       case "option" => jmap("secrets" -> jmap("active" -> java.lang.Boolean.FALSE))
@@ -1892,7 +1892,7 @@ object SecretsTestMain {
     held ++ List("allow" -> jmap("op" -> jlist("direct")), "feature" -> feature)
   }
 
-  // What a call passes itself goes out as passed, and its refusal buys nothing.
+  // What a call passes itself goes out as passed, and its refusal refreshes nothing.
   private def testCallPasses(): Unit = {
     var own = 0
     var kept = 0
@@ -1909,7 +1909,7 @@ object SecretsTestMain {
       val argued = "query" != CREDIN
       if (argued) operate(client, OWNED, CREDNAME -> "OWN01")
 
-      eqi(label + ".bought", 0, w.token().length)
+      eqi(label + ".refreshed", 0, w.token().length)
       eqi(label + ".requests", if (argued) 3 else 2, w.api().length)
       own += w.api().length
       for (call <- w.api()) {
@@ -1937,15 +1937,15 @@ object SecretsTestMain {
       val client = secretsClient(w, (chained(state) ++ auth ++ way)*)
       operate(client, OWNED, reqmatch*)
 
-      val bought = on && "token" == state
+      val refreshed = on && "token" == state
       val held = on && "empty" != state
-      eqi(label + ".bought", if (bought) 2 else 0, w.token().length)
-      eqi(label + ".requests", if (bought) 2 else 1, w.api().length)
+      eqi(label + ".refreshed", if (refreshed) 2 else 0, w.token().length)
+      eqi(label + ".requests", if (refreshed) 2 else 1, w.api().length)
       for ((call, i) <- w.api().zipWithIndex) {
         val value = carried(call, OWNED)
         if (held) {
           credentialIs(label + ".replaced", value,
-            if (bought) "ACCESS0" + (1 + i) else "HELDKEY01", if ("option" == state) "PASS01" else "")
+            if (refreshed) "ACCESS0" + (1 + i) else "HELDKEY01", if ("option" == state) "PASS01" else "")
           replaced += 1
         }
         else {
@@ -2049,7 +2049,7 @@ object SecretsTestMain {
   private def exchangeOf(scheme: JMap[String, Object]): JMap[String, Object] =
     Helpers.toMapAny(scheme.get("exchange"))
 
-  // The path of the endpoint a scheme's declared exchange buys at.
+  // The path of the endpoint a scheme's declared exchange refreshes at.
   private def tokenPath(scheme: JMap[String, Object]): String =
     Option(exchangeOf(scheme)).flatMap(x => Option(text(x.get("url"))))
       .map(url => new java.net.URI(url).getPath.replaceAll("^/+", "")).getOrElse("auth/token")
@@ -2069,9 +2069,9 @@ object SecretsTestMain {
       case _ => false
     }).orNull
 
-  // The kinds of scheme that send a key as given, and those that buy a token.
+  // The kinds of scheme that send a key as given, and those that refresh a token.
   private val RAWKINDS = Set("apikey", "bearer")
-  private val BUYING = Set("client", "refresh")
+  private val REFRESHING = Set("client", "refresh")
 
   // A set of several schemes that each send a key as given.
   private def keys(set: JMap[String, Object]): Boolean = {
@@ -2209,8 +2209,8 @@ object SecretsTestMain {
     check("sets.signer.given", signed != null && "" != signed, "the signer signed nothing with its key given")
     eqs("sets.signer.chained", signed, chained)
     if (failed == failures.size()) {
-      // With the exchange on, the set has no scheme to place a bought token:
-      // it buys none, and its request goes out signed as before.
+      // With the exchange on, the set has no scheme to place a refreshed token:
+      // it refreshes none, and its request goes out signed as before.
       val exchanging = holding(id -> "SIGNID01", secret -> "SIGNSECRET01")
       exchanging.put("refresh", "REFRESH01")
       exchanging.put("feature", jmap("secrets" -> jmap("active" -> java.lang.Boolean.TRUE,
@@ -2312,14 +2312,14 @@ object SecretsTestMain {
       eqs("sets.client.first", formed(scheme, "CALLER01"), carried(api.head, scheme))
       eqs("sets.client.retry", formed(scheme, "ACCESS01"), carried(api(1), scheme))
     }
-    val bought = w.token()
-    eqi("sets.client.bought", 1, bought.length)
-    if (bought.nonEmpty) {
-      if (url != null) eqs("sets.client.url", url, text(bought.head.get("url")))
-      val body = Option(text(bought.head.get("body"))).getOrElse("")
+    val refreshed = w.token()
+    eqi("sets.client.refreshed", 1, refreshed.length)
+    if (refreshed.nonEmpty) {
+      if (url != null) eqs("sets.client.url", url, text(refreshed.head.get("url")))
+      val body = Option(text(refreshed.head.get("body"))).getOrElse("")
       check("sets.client.grant", body.startsWith("grant_type=client_credentials"), body)
       eqs("sets.client.authz", "Basic " + Base64.getEncoder.encodeToString(
-        "CLIENT01:SECRET01".getBytes(StandardCharsets.UTF_8)), text(bought.head.get("authz")))
+        "CLIENT01:SECRET01".getBytes(StandardCharsets.UTF_8)), text(refreshed.head.get("authz")))
     }
     if (failed == failures.size()) setsSeen(4) += 1
   }
@@ -2333,7 +2333,7 @@ object SecretsTestMain {
     val field = Option(text(exchangeOf(scheme).get("request"))).getOrElse("refresh_token")
     val token = slotOf(scheme, "token")
     val renew = slotOf(scheme, "refresh")
-    def bought(label: String, chain: (String, String)*): String = {
+    def refreshed(label: String, chain: (String, String)*): String = {
       val w = new Wire()
       w.apistatus = List(401, 200)
       w.tokenpath = tokenPath(scheme)
@@ -2348,19 +2348,19 @@ object SecretsTestMain {
         eqs(label + ".first", formed(scheme, "CALLER01"), carried(api.head, scheme))
         eqs(label + ".retry", formed(scheme, "ACCESS01"), carried(api(1), scheme))
       }
-      eqi(label + ".bought", 1, w.token().length)
+      eqi(label + ".refreshed", 1, w.token().length)
       if (w.token().isEmpty) null else bodyField(w.token().head.get("body"), field)
     }
 
     var failed = failures.size()
-    eqs("sets.refresh.own", "CHAINREFRESH01", bought("sets.refresh.own", renew -> "CHAINREFRESH01",
+    eqs("sets.refresh.own", "CHAINREFRESH01", refreshed("sets.refresh.own", renew -> "CHAINREFRESH01",
       token -> "WRONGREFRESH01"))
     if (failed == failures.size()) setsSeen(5) += 1
 
     // Where the chain holds it under the credential's name alone, as 5.1.0
     // asked for it, the exchange still finds it.
     failed = failures.size()
-    eqs("sets.refresh.credname", "OLDREFRESH01", bought("sets.refresh.credname", token -> "OLDREFRESH01"))
+    eqs("sets.refresh.credname", "OLDREFRESH01", refreshed("sets.refresh.credname", token -> "OLDREFRESH01"))
     if (failed == failures.size()) setsSeen(6) += 1
   }
 
@@ -2411,10 +2411,10 @@ object SecretsTestMain {
       val res = setClient(w, opts).direct(jmap("path" -> "/thing"))
 
       okOf(label, res)
-      val bought = w.token()
-      eqi(label + ".bought", 1, bought.length)
-      if (bought.nonEmpty) eqs(label, text(exchangeOf(scheme).get("scope")),
-        formField(Option(text(bought.head.get("body"))).getOrElse(""), "scope"))
+      val refreshed = w.token()
+      eqi(label + ".refreshed", 1, refreshed.length)
+      if (refreshed.nonEmpty) eqs(label, text(exchangeOf(scheme).get("scope")),
+        formField(Option(text(refreshed.head.get("body"))).getOrElse(""), "scope"))
       if (failed == failures.size()) setsSeen(8) += 1
     }
   }
@@ -2422,15 +2422,15 @@ object SecretsTestMain {
   private def testSetPartAskedAgain(): Unit = {
     val sets = SdkTestSupport.sets().filter { set =>
       val schemes = OptionUtility.setSchemes(set)
-      2 == schemes.length && schemes.exists(x => BUYING.contains(text(x.get("kind"))) && exchangeOf(x) != null) &&
+      2 == schemes.length && schemes.exists(x => REFRESHING.contains(text(x.get("kind"))) && exchangeOf(x) != null) &&
         schemes.exists(x => RAWKINDS.contains(text(x.get("kind"))))
     }
     if (sets.isEmpty) {
-      return println("SKIP secrets: no set of this SDK sends a key beside a scheme that buys its token")
+      return println("SKIP secrets: no set of this SDK sends a key beside a scheme that refreshes its token")
     }
     for (set <- sets) {
       val schemes = OptionUtility.setSchemes(set)
-      val buyer = schemes.find(x => BUYING.contains(text(x.get("kind")))).get
+      val refresher = schemes.find(x => REFRESHING.contains(text(x.get("kind")))).get
       val key = schemes.find(x => RAWKINDS.contains(text(x.get("kind")))).get
       val keyid = SdkTestSupport.slotIds(key).head
       val label = "sets.again." + set.get("name")
@@ -2439,11 +2439,11 @@ object SecretsTestMain {
       var late: Option[String] = None
       val failed = failures.size()
       val w = new Wire()
-      w.tokenpath = tokenPath(buyer)
+      w.tokenpath = tokenPath(refresher)
       val opts =
-        if ("client" == buyer.get("kind"))
-          holding(slotOf(buyer, "id") -> "CLIENT01", slotOf(buyer, "secret") -> "SECRET01")
-        else holding(slotOf(buyer, "refresh") -> "REFRESH01")
+        if ("client" == refresher.get("kind"))
+          holding(slotOf(refresher, "id") -> "CLIENT01", slotOf(refresher, "secret") -> "SECRET01")
+        else holding(slotOf(refresher, "refresh") -> "REFRESH01")
       opts.putAll(jmap("base" -> "http://grant.test/api", "auth" -> jmap("scheme" -> set.get("name")),
         "allow" -> allow(), "feature" -> secretsOpts(jlist(new CodeProvider(name => if (keyid == name) late else None)),
           "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))))
@@ -2460,7 +2460,7 @@ object SecretsTestMain {
       if (2 <= api.length) {
         eqs(label + ".before", null, carried(api.head, key))
         eqs(label + ".key", formed(key, "LATEKEY01"), carried(api(1), key))
-        eqs(label + ".buyer", formed(buyer, "ACCESS01"), carried(api(1), buyer))
+        eqs(label + ".refresher", formed(refresher, "ACCESS01"), carried(api(1), refresher))
       }
       if (failed == failures.size()) setsSeen(9) += 1
     }
@@ -2494,8 +2494,8 @@ object SecretsTestMain {
       "sekretoIsLive" -> testSekretoIsLive,
       "pluginVocabulary" -> testPluginVocabulary,
       "envBuiltin" -> testEnvBuiltin,
-      "exchangeBuysAndRetries" -> testExchangeBuysAndRetries,
-      "exchangeOnePurchaseManyRequests" -> testExchangeOnePurchaseManyRequests,
+      "exchangeRefreshesAndRetries" -> testExchangeRefreshesAndRetries,
+      "exchangeOneRefreshManyRequests" -> testExchangeOneRefreshManyRequests,
       "exchangeRenewsOnExpiry" -> testExchangeRenewsOnExpiry,
       "exchangeUrl" -> testExchangeUrl,
       "exchangeBodyIsJson" -> testExchangeBodyIsJson,

@@ -14,7 +14,7 @@ defmodule ProjectName.ConcurrencyTest do
   @feature_rounds 20
   @abandoned_rounds 10
   @signing_rounds 20
-  @purchase_ms 300
+  @refresh_ms 300
   @width 8
   @added 16
   @masked "a [redacted] b [redacted] c"
@@ -522,7 +522,7 @@ defmodule ProjectName.ConcurrencyTest do
   # Answers a token request with a new access token and an API request with a
   # list of one record, counting each. While failing is set, a token request
   # takes the moment a token endpoint takes and is answered 503.
-  defp signing_fetch(bought, sent, failing \\ nil) do
+  defp signing_fetch(refreshed, sent, failing \\ nil) do
     fn url, _fetchdef ->
       {status, body} =
         cond do
@@ -531,12 +531,12 @@ defmodule ProjectName.ConcurrencyTest do
             {200, S.jt([S.jm(["id", "c1"])])}
 
           nil != failing and 1 == :atomics.get(failing, 1) ->
-            :atomics.add(bought, 1, 1)
-            Process.sleep(@purchase_ms)
+            :atomics.add(refreshed, 1, 1)
+            Process.sleep(@refresh_ms)
             {503, nil}
 
           true ->
-            {200, S.jm(["access_token", "ACCESS#{:atomics.add_get(bought, 1, 1)}"])}
+            {200, S.jm(["access_token", "ACCESS#{:atomics.add_get(refreshed, 1, 1)}"])}
         end
 
       {S.jm([
@@ -549,8 +549,8 @@ defmodule ProjectName.ConcurrencyTest do
   end
 
   # The name of the first set without a signing scheme, which the secrets
-  # feature can buy a token for, or nil.
-  defp buying_set do
+  # feature can refresh a token for, or nil.
+  defp refreshing_set do
     sets = S.getprop(ProjectName.Config.shared_config(), "sets")
     n = if S.islist(sets), do: S.size(sets), else: 0
 
@@ -565,7 +565,7 @@ defmodule ProjectName.ConcurrencyTest do
 
   # A live client that signs each request with the key and the secret its
   # secrets feature resolves from its options. Its exchange is on, and its
-  # set has no scheme to place a bought token, so it buys none.
+  # set has no scheme to place a refreshed token, so it refreshes none.
   defp signing_client(scheme, fetch) do
     exchange = S.jm(["active", true])
 
@@ -590,10 +590,10 @@ defmodule ProjectName.ConcurrencyTest do
     )
   end
 
-  # A live client whose secrets feature buys the credential its set sends,
+  # A live client whose secrets feature refreshes the credential its set sends,
   # with the refresh token it is given. The set of a lone scheme can have no
   # name.
-  defp buying_client(set, fetch) do
+  defp refreshing_client(set, fetch) do
     named = if "" == set, do: [], else: ["auth", S.jm(["scheme", set])]
 
     ProjectName.new(
@@ -617,16 +617,16 @@ defmodule ProjectName.ConcurrencyTest do
   end
 
   # Rounds of first requests at once, each round on two new clients: the
-  # requests of one are each signed once and buy nothing, and those of the
-  # other buy one token between them. A bought token goes to a scheme that
+  # requests of one are each signed once and refresh nothing, and those of the
+  # other refresh one token between them. A refreshed token goes to a scheme that
   # sends a credential and never to one that signs, so no one client does
   # both.
   @tag timeout: 600_000
-  test "concurrent first requests buy one token and are each signed once" do
+  test "concurrent first requests refresh one token and are each signed once" do
     features = S.getprop(ProjectName.Config.shared_config(), "feature")
     entname = first_lister()
     scheme = hmac_scheme()
-    set = buying_set()
+    set = refreshing_set()
 
     cond do
       nil == S.getprop(features, "hmac") or nil == S.getprop(features, "secrets") ->
@@ -636,22 +636,22 @@ defmodule ProjectName.ConcurrencyTest do
         IO.puts("signing: skipped, this SDK declares no hmac scheme")
 
       nil == set ->
-        IO.puts("signing: skipped, this SDK declares no set a bought token goes to")
+        IO.puts("signing: skipped, this SDK declares no set a refreshed token goes to")
 
       nil == entname ->
         IO.puts("signing: skipped, no entity of this SDK lists")
 
       true ->
-        bought = :atomics.new(1, [])
-        unbought = :atomics.new(1, [])
+        refreshed = :atomics.new(1, [])
+        unrefreshed = :atomics.new(1, [])
         sent = :atomics.new(1, [])
 
         rounds =
           for _ <- 1..@signing_rounds do
-            signer = signing_client(scheme, signing_fetch(unbought, sent))
-            buyer = buying_client(set, signing_fetch(bought, sent))
+            signer = signing_client(scheme, signing_fetch(unrefreshed, sent))
+            refresher = refreshing_client(set, signing_fetch(refreshed, sent))
             raised = at_once(fn _n -> listed(signer, entname) end)
-            raised = raised ++ at_once(fn _n -> listed(buyer, entname) end)
+            raised = raised ++ at_once(fn _n -> listed(refresher, entname) end)
             hmac = Enum.find(S.getprop(signer, "features"), &("hmac" == S.getprop(&1, "name")))
             {length(raised), S.getprop(hmac, "signed")}
           end
@@ -659,45 +659,45 @@ defmodule ProjectName.ConcurrencyTest do
         total = @signing_rounds * @width
         failed = rounds |> Enum.map(&elem(&1, 0)) |> Enum.sum()
         signed = rounds |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-        tokens = :atomics.get(bought, 1)
+        tokens = :atomics.get(refreshed, 1)
 
         IO.puts("signing: #{@signing_rounds} signing clients signed #{signed} of #{total} requests " <>
-                  "and bought #{:atomics.get(unbought, 1)} token(s); " <>
-                  "#{@signing_rounds} buying clients bought #{tokens} token(s)")
+                  "and refreshed #{:atomics.get(unrefreshed, 1)} token(s); " <>
+                  "#{@signing_rounds} refreshing clients refreshed #{tokens} token(s)")
 
         assert 0 == failed, "#{failed} of #{2 * total} requests failed"
         assert 2 * total == :atomics.get(sent, 1)
         assert total == signed, "hmac.signed is #{signed} after #{total} requests"
-        assert 0 == :atomics.get(unbought, 1), "the signing clients bought #{:atomics.get(unbought, 1)} tokens"
-        assert @signing_rounds == tokens, "#{@signing_rounds} clients bought #{tokens} tokens"
+        assert 0 == :atomics.get(unrefreshed, 1), "the signing clients refreshed #{:atomics.get(unrefreshed, 1)} tokens"
+        assert @signing_rounds == tokens, "#{@signing_rounds} clients refreshed #{tokens} tokens"
     end
   end
 
   # First requests at once on one client while its token endpoint fails: they
-  # make one purchase between them and each fails with its error, and the
-  # first request after it buys again.
+  # make one refresh between them and each fails with its error, and the
+  # first request after it refreshes again.
   @tag timeout: 120_000
-  test "concurrent first requests share one failed purchase" do
+  test "concurrent first requests share one failed refresh" do
     features = S.getprop(ProjectName.Config.shared_config(), "feature")
     entname = first_lister()
-    set = buying_set()
+    set = refreshing_set()
 
     cond do
       nil == S.getprop(features, "secrets") ->
-        IO.puts("purchase: skipped, this SDK lacks the secrets feature")
+        IO.puts("refresh: skipped, this SDK lacks the secrets feature")
 
       nil == set ->
-        IO.puts("purchase: skipped, this SDK declares no set a bought token goes to")
+        IO.puts("refresh: skipped, this SDK declares no set a refreshed token goes to")
 
       nil == entname ->
-        IO.puts("purchase: skipped, no entity of this SDK lists")
+        IO.puts("refresh: skipped, no entity of this SDK lists")
 
       true ->
         made = :atomics.new(1, [])
         sent = :atomics.new(1, [])
         failing = :atomics.new(1, [])
         :atomics.put(failing, 1, 1)
-        client = buying_client(set, signing_fetch(made, sent, failing))
+        client = refreshing_client(set, signing_fetch(made, sent, failing))
         raised = at_once(fn _n -> listed(client, entname) end)
 
         shared =
@@ -707,10 +707,10 @@ defmodule ProjectName.ConcurrencyTest do
         :atomics.put(failing, 1, 0)
         after_failure = list_on(client, entname)
 
-        IO.puts("purchase: #{shared} of #{@width} first requests shared #{first} failed purchase(s)")
+        IO.puts("refresh: #{shared} of #{@width} first requests shared #{first} failed refresh(s)")
 
-        assert 1 == first, "#{@width} first requests made #{first} purchases"
-        assert @width == shared, "#{shared} of #{@width} first requests failed with the purchase's error"
+        assert 1 == first, "#{@width} first requests made #{first} refreshes"
+        assert @width == shared, "#{shared} of #{@width} first requests failed with the refresh's error"
         assert nil == after_failure, "the request after the failure failed: " <> inspect(after_failure)
         assert 2 == :atomics.get(made, 1)
     end

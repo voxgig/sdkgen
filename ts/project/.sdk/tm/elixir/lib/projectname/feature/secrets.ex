@@ -44,18 +44,18 @@
 # rather than a crash.
 #
 # EXCHANGE: some APIs will not take a long-lived credential at all. What
-# the chain resolves is then a REFRESH token, which buys a short-lived
+# the chain resolves is then a REFRESH token, which refreshes a short-lived
 # ACCESS token from a token endpoint (`exchange.path`, relative to
 # options.base); the access token is what every request carries, and when a
 # response status in `exchange.statuses` (401) says it is spent the wrapper
-# buys another and retries the same request once. Test mode buys nothing
+# refreshes it and retries the same request once. Test mode refreshes nothing
 # and answers with a deterministic fake token.
 #
 # CONCURRENCY. A struct write rewrites the whole node, so each write of this
-# feature's state takes the feature's lock, for that write alone. A purchase
+# feature's state takes the feature's lock, for that write alone. A refresh
 # is a flight, as go's is: a request that needs a token while one is being
-# bought, or that found it needed one before a purchase ended, takes that
-# purchase's token or its error, and a request after it buys again. The chain
+# refreshed, or that found it needed one before a refresh ended, takes that
+# refresh's token or its error, and a request after it refreshes again. The chain
 # is asked outside every lock, so two concurrent FIRST resolutions may each
 # ask it; sekreto's own read cache absorbs that from the second hit onwards.
 #
@@ -114,8 +114,8 @@ defmodule ProjectName.Feature.Secrets do
 
       # What prepare_auth places: the config declares auth only where it
       # places a credential, and the client's set gives each scheme's kind and
-      # placement, with auth on or off. A bought token goes to the scheme that
-      # buys one, else to the set's first that sends a credential.
+      # placement, with auth on or off. A refreshed token goes to the scheme that
+      # refreshes its token, else to the set's first that sends a credential.
       declared = O.config_option(ctx, O.entry("auth"))
       S.setprop(f, "_declared", S.ismap(declared))
       set = O.declared_set(ctx)
@@ -160,11 +160,11 @@ defmodule ProjectName.Feature.Secrets do
       S.setprop(f, "_clientid", "")
       S.setprop(f, "_clientsecret", "")
       S.setprop(f, "_resolved", false)
-      S.setprop(f, "_bought", 0)
+      S.setprop(f, "_refreshed", 0)
 
       # Exchange config, normalised once. nil when off, so every later
       # decision is a nil check rather than a repeated active test. A set
-      # with no scheme to place a bought token buys none.
+      # with no scheme to place a refreshed token refreshes none.
       xopts = H.to_map(S.getprop(options, "exchange"))
 
       exchange =
@@ -185,8 +185,8 @@ defmodule ProjectName.Feature.Secrets do
           }
         end
 
-      # The client grant reads the scope of the scheme it buys for, where it has one.
-      scope = O.walk(buyer_slot(f), "scope")
+      # The client grant reads the scope of the scheme it refreshes for, where it has one.
+      scope = O.walk(refresher_slot(f), "scope")
 
       exchange =
         if exchange != nil and exchange.grant == @grant_client and is_binary(scope),
@@ -298,8 +298,8 @@ defmodule ProjectName.Feature.Secrets do
     if lone and named != "" and id == O.slot_id(scheme), do: named, else: id
   end
 
-  # The slots of the scheme the exchange buys for, where the set has one.
-  defp buyer_slot(f) do
+  # The slots of the scheme the exchange refreshes for, where the set has one.
+  defp refresher_slot(f) do
     target = S.getprop(f, "_target")
     if S.getprop(target, "feature") == "secrets", do: S.getprop(target, "slot")
   end
@@ -308,8 +308,8 @@ defmodule ProjectName.Feature.Secrets do
 
   defp chain(f, options, xopts, exchange, named) do
     # What the caller set, when set, is the first store in the chain. A
-    # scheme that buys its token is asked for that token alone, and with the
-    # exchange on, the chain holds what buys it instead: the client's own id
+    # scheme that refreshes its token is asked for that token alone, and with the
+    # exchange on, the chain holds what refreshes it instead: the client's own id
     # and secret, or a refresh token. The token option then means an access
     # token the caller already holds, spent first (see hold/2).
     rootctx = S.getprop(f, "_rootctx")
@@ -338,13 +338,13 @@ defmodule ProjectName.Feature.Secrets do
 
     S.setprop(f, "_records", records)
 
-    # The exchange reads the records of the scheme it buys for, where the set
+    # The exchange reads the records of the scheme it refreshes for, where the set
     # has one, else the feature's own options.
-    slot = buyer_slot(f)
+    slot = refresher_slot(f)
     clientnames = {H.str_or(O.walk(slot, "id"), @client_id), H.str_or(O.walk(slot, "secret"), @client_secret)}
     S.setprop(f, "_clientnames", clientnames)
 
-    bought =
+    refreshed =
       cond do
         exchange == nil ->
           []
@@ -358,7 +358,7 @@ defmodule ProjectName.Feature.Secrets do
             if(is_binary(O.walk(slot, "refresh")), do: value.(O.walk(slot, "refresh")), else: S.getprop(xopts, "refresh"))}]
       end
 
-    given = Enum.map(records, &{&1.name, value.(&1.id)}) ++ bought
+    given = Enum.map(records, &{&1.name, value.(&1.id)}) ++ refreshed
 
     # A value is a secret the SDK handles whatever its name, and an empty name seats nothing.
     filled = for {key, value} <- given, is_binary(value) and value != "", do: {key, value}
@@ -637,7 +637,7 @@ defmodule ProjectName.Feature.Secrets do
     end
   end
 
-  # Every value the chain resolves and every token bought can leave through
+  # Every value the chain resolves and every token refreshed can leave through
   # the SDK's diagnostics, so each is registered with the clean utility the
   # moment this feature sees it.
   defp register(f, v) do
@@ -663,7 +663,7 @@ defmodule ProjectName.Feature.Secrets do
       :ok
     else
       # Exchanging: what the chain resolved is the REFRESH token, kept for
-      # every later purchase. A miss is not fatal here - the credential the
+      # every later refresh. A miss is not fatal here - the credential the
       # caller set may already be a usable access token, and the API is what
       # gets to say whether it does.
       F.locked(f, fn -> S.setprop(f, "_refresh", tostr(found)) end)
@@ -677,15 +677,15 @@ defmodule ProjectName.Feature.Secrets do
 
     if cred != "" do
       # A starting access token was supplied. Spend it: if it is stale the
-      # API answers with an expiry status and the wrapper buys another,
+      # API answers with an expiry status and the wrapper refreshes it,
       # which is the same path expiry takes anyway.
       if hit, do: keep(f)
       :ok
     else
       # No suppression check here: transport/5 returns before resolve/1
       # when auth is off, so a suppressed request never reaches this
-      # purchase at all.
-      case buy(f, x, seen) do
+      # refresh at all.
+      case refresh_now(f, x, seen) do
         {:ok, _token} ->
           if hit, do: keep(f)
           :ok
@@ -697,18 +697,18 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # The access token this client already holds: the resolved one, else the
-  # credential option the scheme binds; and the purchases ended when it looked.
+  # credential option the scheme binds; and the refreshes ended when it looked.
   defp held(f) do
     F.locked(f, fn ->
       cred = getcred(f)
 
       if cred != "" do
-        {cred, S.getprop(f, "_bought")}
+        {cred, S.getprop(f, "_refreshed")}
       else
         tokenid = S.getprop(f, "_tokenid")
         k = if tokenid == nil, do: "", else: tostr(opt(f, tokenid))
         S.setprop(f, "_cred", k)
-        {k, S.getprop(f, "_bought")}
+        {k, S.getprop(f, "_refreshed")}
       end
     end)
   end
@@ -726,10 +726,10 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # A failed renewal leaves the token held for the API to judge, as a failed
-  # purchase on a refusal does.
+  # refresh on a refusal does.
   defp renew(f, x) do
-    seen = S.getprop(f, "_bought")
-    if x != nil and expired?(f), do: buy(f, x, seen)
+    seen = S.getprop(f, "_refreshed")
+    if x != nil and expired?(f), do: refresh_now(f, x, seen)
     nil
   end
 
@@ -748,14 +748,14 @@ defmodule ProjectName.Feature.Secrets do
 
     cond do
       # Auth off places NO credential, as prepare_auth places none. There is
-      # then nothing to resolve and nothing to buy: asking the chain could
+      # then nothing to resolve and nothing to refresh: asking the chain could
       # only fail a request that needs nothing from it.
       suppressed?(f) ->
         P.register_query(S.getprop(f, "_rootctx"), url)
         inner.(ctx, url, fetchdef)
 
       # A call that passes the client's one credential itself needs nothing
-      # resolved or bought for it.
+      # resolved or refreshed for it.
       S.getprop(f, "_initerr") == nil and S.getprop(f, "_lone") == true and owned ->
         P.register_query(S.getprop(f, "_rootctx"), url)
         inner.(ctx, url, fetchdef)
@@ -820,7 +820,7 @@ defmodule ProjectName.Feature.Secrets do
   defp suppressed?(f),
     do: S.getprop(f, "_declared") != true or opt(f, "auth.active") == false
 
-  # Buy a token and try the request again when the API says the current one
+  # Refresh the token and try the request again when the API says the current one
   # is spent.
   #
   # The retry places the credential again, because the synchronous
@@ -837,23 +837,23 @@ defmodule ProjectName.Feature.Secrets do
     if err != nil or attempt >= x.retries or not spent?(x, res) do
       {res, err}
     else
-      # Another request may have bought a token while this one was in
-      # flight. Spend what is current before buying: a second exchange for a
+      # Another request may have refreshed a token while this one was in
+      # flight. Use what is current before refreshing: a second exchange for a
       # token that is already fresh is wasted, and on a provider that
       # invalidates the previous credential on issuance it breaks the first
       # request's own retry.
-      seen = S.getprop(f, "_bought")
+      seen = S.getprop(f, "_refreshed")
       current = getcred(f)
-      bought = if current != "" and current != used, do: {:ok, current}, else: buy(f, x, seen)
+      refreshed = if current != "" and current != used, do: {:ok, current}, else: refresh_now(f, x, seen)
 
-      case bought do
+      case refreshed do
         {:ok, token} ->
           ProjectName.Transfer.cancel_body(res)
           url = reauth(f, S.getprop(f, "_target"), url, fetchdef, token)
           exchange_loop(f, ctx, url, fetchdef, inner, x, attempt + 1)
 
         {:error, _err} ->
-          # The purchase failed: answer with the API's own refusal rather
+          # The refresh failed: answer with the API's own refusal rather
           # than this one. The caller asked for data, and the refusal is the
           # more useful of the two - the exchange error is a symptom.
           {res, err}
@@ -935,13 +935,13 @@ defmodule ProjectName.Feature.Secrets do
 
   # ---- the exchange --------------------------------------------------------
 
-  # Buy an access token with the refresh token, one purchase at a time. `seen`
-  # counts the purchases that had ended when the request found it needed one:
+  # Refresh an access token with the refresh token, one refresh at a time. `seen`
+  # counts the refreshes that had ended when the request found it needed one:
   # the result of any that ended since is its result too.
-  defp buy(f, x, seen) do
+  defp refresh_now(f, x, seen) do
     client = S.getprop(f, "client")
 
-    # TEST MODE BUYS NOTHING. The test feature replaces the transport so no
+    # TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
     # request leaves the process; an exchange here would be the one HTTP
     # call it could not stop, and it would need a live token endpoint for a
     # suite whose whole point is not needing one. A deterministic,
@@ -955,30 +955,30 @@ defmodule ProjectName.Feature.Secrets do
     else
       {ended, result} =
         F.flight(f, fn ->
-          ended = S.getprop(f, "_bought")
+          ended = S.getprop(f, "_refreshed")
 
           if ended != seen do
             {ended, S.getprop(f, "_last")}
           else
-            result = buy_once(f, x)
+            result = refresh_once(f, x)
 
             with {:ok, token} <- result, do: register(f, token)
 
             F.locked(f, fn ->
               with {:ok, token} <- result, do: S.setprop(f, "_cred", token)
               S.setprop(f, "_last", result)
-              S.setprop(f, "_bought", ended + 1)
+              S.setprop(f, "_refreshed", ended + 1)
             end)
 
             {ended + 1, result}
           end
         end)
 
-      if ended > seen, do: result, else: buy(f, x, seen)
+      if ended > seen, do: result, else: refresh_now(f, x, seen)
     end
   end
 
-  defp buy_once(f, x) do
+  defp refresh_once(f, x) do
     refresh = tostr(S.getprop(f, "_refresh"))
     clientgrant = x.grant == @grant_client
     lacking = lacking(f, clientgrant, refresh)
@@ -1070,10 +1070,10 @@ defmodule ProjectName.Feature.Secrets do
     end
   end
 
-  # The error naming what a purchase lacks, or nil. Each is named by the
+  # The error naming what a refresh lacks, or nil. Each is named by the
   # option the caller sets it with.
   defp lacking(f, true, _refresh) do
-    slot = buyer_slot(f)
+    slot = refresher_slot(f)
     {idname, secretname} = S.getprop(f, "_clientnames")
 
     Enum.find_value(
@@ -1095,7 +1095,7 @@ defmodule ProjectName.Feature.Secrets do
 
     err("secrets_no_refresh",
       "secrets: no refresh token: the provider chain has no '" <> refreshname <> also <>
-        "', and " <> record_path(O.walk(buyer_slot(f), "refresh"), "exchange.refresh") <> " is unset")
+        "', and " <> record_path(O.walk(refresher_slot(f), "refresh"), "exchange.refresh") <> " is unset")
   end
 
   defp lacking(_f, false, _refresh), do: nil
@@ -1124,7 +1124,7 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # Renewed a minute early, as sekreto renews its own tokens, and never within
-  # a second of the purchase. A response without expires_in sets no expiry.
+  # a second of the refresh. A response without expires_in sets no expiry.
   defp expiry(expires) do
     seconds =
       cond do

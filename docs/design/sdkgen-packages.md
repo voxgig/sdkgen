@@ -675,7 +675,7 @@ turns every consumer's CI red at once.
 | Provenance alternative | Verdict |
 | --- | --- |
 | **Model-only (`base` / `origname` / `package`)** | **Chosen.** One record, no new file format, no skew possible; extends the shipped `base` channel that `feature_add` and `doctor` already read. Version tracking is traded for content comparison, which doctor already performs. |
-| Lockfile (`.sdk/sdkgen-lock.json`) + `base` | Rejected: a second source of truth that can disagree with the model (hand-edit, merge conflict, partial add), needing its own mismatch detection, dry-run suppression, memfs-aware writer and byte-stability tests — to buy version reporting that content comparison already covers. |
+| Lockfile (`.sdk/sdkgen-lock.json`) + `base` | Rejected: a second source of truth that can disagree with the model (hand-edit, merge conflict, partial add), needing its own mismatch detection, dry-run suppression, memfs-aware writer and byte-stability tests — to refresh version reporting that content comparison already covers. |
 | Lockfile only, drop `base` | Rejected: breaks the shipped `t.base` consumers (`feature_add`, `doctor`) for no gain, and leaves pre-migration projects with nothing. |
 
 ---

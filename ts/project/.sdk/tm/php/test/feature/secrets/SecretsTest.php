@@ -114,7 +114,7 @@ class ProjectNameSecretsWire
     public array $tokens = ['ACCESS01', 'ACCESS02', 'ACCESS03'];
     public string $tokenpath = 'auth/token';
     public string $respfield = 'access_token';
-    // expires_in on each token, when set; past `tokenok` purchases the token
+    // expires_in on each token, when set; past `tokenok` refreshes the token
     // endpoint answers 500.
     public ?int $expires = null;
     public ?int $tokenok = null;
@@ -213,7 +213,7 @@ class ProjectNameSecretsTest extends TestCase
     protected function setUp(): void
     {
         $test = method_exists($this, 'name') ? $this->name() : $this->getName();
-        if ('testAuthOffPlacesNoCredentialAndBuysNoToken' === $test) {
+        if ('testAuthOffPlacesNoCredentialAndRefreshesNoToken' === $test) {
             return;
         }
         if (!array_key_exists('auth',
@@ -329,7 +329,7 @@ class ProjectNameSecretsTest extends TestCase
     // generated config did not already install it - when this SDK was
     // generated with `secrets` model-active, the ordinary factory path
     // builds the instance, and adding a second via extend would DOUBLE the
-    // feature: two transport wraps, two resolutions, and a token purchase
+    // feature: two transport wraps, two resolutions, and a token refresh
     // the assertions cannot account for. (go's withSecrets, py's
     // _has_feature and rb's with_secrets guard the same way.)
     private function withSecrets(callable $build)
@@ -955,7 +955,7 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCredential($wire->api()[0]['auth'], 'ACCESS01');
     }
 
-    public function testTheRefreshTokenBuysAnAccessTokenAndASpentOneIsReboughtOnce(): void
+    public function testTheRefreshTokenRefreshesAnAccessTokenAndASpentOneIsRefreshedOnce(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
         $wire = new ProjectNameSecretsWire();
@@ -972,7 +972,7 @@ class ProjectNameSecretsTest extends TestCase
         $this->driveOp($client, $wire);
 
         $this->assertCount(2, $wire->token(),
-            'expected the initial purchase plus one rebuy');
+            'expected the first refresh plus one more');
         $this->assertStringContainsString('REFRESH01', (string)$wire->token()[0]['body']);
         $this->assertSame('manual', $wire->token()[0]['redirect'],
             'the exchange must ask system.fetch to follow no redirect');
@@ -984,7 +984,7 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCredential($api[1]['auth'], 'ACCESS02');
     }
 
-    public function testATokenBoughtOnARefusalIsPlacedAsPrepareAuthPlacesIt(): void
+    public function testATokenRefreshedOnARefusalIsPlacedAsPrepareAuthPlacesIt(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
         $wire = new ProjectNameSecretsWire();
@@ -1007,7 +1007,7 @@ class ProjectNameSecretsTest extends TestCase
 
     // Whichever scheme the client chose, and whatever it says of Basic, the
     // re-placed token is what prepare_auth places with it as the credential.
-    public function testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions(): void
+    public function testATokenRefreshedOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
         $where = fn ($s): string => (is_array($s) && is_array($s['auth'] ?? null)
@@ -1049,7 +1049,7 @@ class ProjectNameSecretsTest extends TestCase
                 $api[1]['auth'], 'auth ' . json_encode($auth) . ': the re-placed token differs from prepare_auth\'s');
         }
 
-        print("\nsecrets: re-placed " . count($auths) . ' bought token(s) in the ' .
+        print("\nsecrets: re-placed " . count($auths) . ' refreshed token(s) in the ' .
             ProjectNameSecretsWire::credin() . " as prepareAuth places one\n");
     }
 
@@ -1070,7 +1070,7 @@ class ProjectNameSecretsTest extends TestCase
         $client = $exchange($wire);
         $client->direct(['path' => '/one']);
         $client->direct(['path' => '/two']);
-        $this->assertCount(1, $wire->token(), 'a token still in its life was rebought');
+        $this->assertCount(1, $wire->token(), 'a token still in its life was refreshed');
 
         $wire = new ProjectNameSecretsWire();
         $wire->expires = 1;
@@ -1133,18 +1133,18 @@ class ProjectNameSecretsTest extends TestCase
             $refused++;
         }
 
-        print("\nsecrets: exchange.url bought " . count($wire->token()) .
+        print("\nsecrets: exchange.url refreshed " . count($wire->token()) .
             " token(s) at its endpoint, and construction refused " . $refused . " url(s)\n");
     }
 
-    // `auth: null` SUPPRESSES THE PURCHASE, not just the retry.
+    // `auth: null` SUPPRESSES THE REFRESH, not just the retry.
     //
     // resolve() runs before with_refresh's suppression check, so the
     // refresh token used to go to the token endpoint in a request body even
     // here. Stopping the retry does not unsend it - this asserts on the
     // token endpoint, which is the half the API-header assertions cannot
     // see.
-    public function testAuthSwitchedOffBuysNoTokenAtAll(): void
+    public function testAuthSwitchedOffRefreshesNoTokenAtAll(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
         $wire = new ProjectNameSecretsWire();
@@ -1167,8 +1167,8 @@ class ProjectNameSecretsTest extends TestCase
             'no credential may be sent when auth is suppressed');
     }
 
-    // A second refusal on a token bought moments ago is a real failure, not
-    // a spin: exactly one rebuy, and the refusal is returned as it stands.
+    // A second refusal on a token refreshed moments ago is a real failure, not
+    // a spin: exactly one refresh, and the refusal is returned as it stands.
     public function testASecondRefusalIsReturnedAsIs(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
@@ -1188,9 +1188,9 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCount(2, $wire->token());
     }
 
-    // Test mode buys nothing and needs no token endpoint, so an offline
+    // Test mode refreshes nothing and needs no token endpoint, so an offline
     // suite never makes the one HTTP call the test mock cannot stop.
-    public function testTestModeBuysNothingAndNeedsNoTokenEndpoint(): void
+    public function testTestModeRefreshesNothingAndNeedsNoTokenEndpoint(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
         $wire = new ProjectNameSecretsWire();
@@ -1219,10 +1219,10 @@ class ProjectNameSecretsTest extends TestCase
             $this->secretsFeatureOf($client)->credential());
     }
 
-    // A failed PURCHASE answers with the API's own refusal, not the
+    // A failed REFRESH answers with the API's own refusal, not the
     // exchange error: the caller asked for data, and the 401 is the more
     // useful of the two.
-    public function testAFailedPurchaseAnswersWithTheApisOwnRefusal(): void
+    public function testAFailedRefreshAnswersWithTheApisOwnRefusal(): void
     {
         $this->clearenv('REFRESH_TOKEN');
         $wire = new ProjectNameSecretsWire();
@@ -1245,7 +1245,7 @@ class ProjectNameSecretsTest extends TestCase
     }
 
     // An answer the exchange or its retry does not hand on is let go once: a
-    // refusal retried, a purchase refused, a hop followed, an answer beside an
+    // refusal retried, a refresh refused, a hop followed, an answer beside an
     // error. One handed on, or read for its token, is not.
     public function testAnAnswerTheExchangeOrItsRetryDoesNotHandOnIsLetGoOnce(): void
     {
@@ -1390,7 +1390,7 @@ class ProjectNameSecretsTest extends TestCase
         $grant = 'grant_type=client_credentials';
         $this->setenv('CLIENT_ID', $clientid);
         $this->setenv('CLIENT_SECRET', $clientsecret);
-        $seen = ['bought' => 0, 'refusal' => 0, 'expiry' => 0, 'getonly' => 0, 'leaks' => 0];
+        $seen = ['refreshed' => 0, 'refusal' => 0, 'expiry' => 0, 'getonly' => 0, 'leaks' => 0];
 
         $grantClient = function (?ProjectNameSecretsWire $wire, array $exchange = [],
             string $base = 'http://grant.test/api', array $sdkopts = []) {
@@ -1412,7 +1412,7 @@ class ProjectNameSecretsTest extends TestCase
             });
         };
 
-        // Every purchase was the grant: this form body, and the client's own
+        // Every refresh was the grant: this form body, and the client's own
         // Basic credentials.
         $granted = function (ProjectNameSecretsWire $wire, string $body, ?string $basic = null)
             use ($pair, &$seen) {
@@ -1422,7 +1422,7 @@ class ProjectNameSecretsTest extends TestCase
                 $this->assertSame($body, $call['body']);
                 $this->assertSame('manual', $call['redirect']);
             }
-            $seen['bought'] += count($wire->token());
+            $seen['refreshed'] += count($wire->token());
         };
 
         // The grant posts a form body with Basic client authentication, and
@@ -1442,12 +1442,12 @@ class ProjectNameSecretsTest extends TestCase
         $client = $grantClient($wire);
         $client->direct(['path' => '/one']);
         $client->direct(['path' => '/two']);
-        $this->assertCount(1, $wire->token(), 'a token still in its life was rebought');
+        $this->assertCount(1, $wire->token(), 'a token still in its life was refreshed');
         $granted($wire, $grant);
         $this->assertCredential($wire->api()[1]['auth'], 'ACCESS01');
 
         // An explicit client.id and client.secret win over the chain. The pair
-        // can meet a set whose scheme declares its own exchange: the purchase
+        // can meet a set whose scheme declares its own exchange: the refresh
         // goes there.
         $explicit = ['client' => ['id' => 'EXPLICITID01', 'secret' => 'EXPLICITSECRET01']];
         $base = 'http://grant.test/api';
@@ -1464,7 +1464,7 @@ class ProjectNameSecretsTest extends TestCase
         $client = $grantClient($wire, [], $base, $explicit);
         $res = $client->direct(['path' => '/thing']);
         $this->assertTrue($res['ok'] ?? false, (string)json_encode($res));
-        $this->assertCount(1, $wire->token(), 'expected one purchase');
+        $this->assertCount(1, $wire->token(), 'expected one refresh');
         if (isset($exchange['url'])) {
             $this->assertSame($exchange['url'], $wire->token()[0]['url']);
         }
@@ -1473,11 +1473,11 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertSame('EXPLICITID01',
             $this->secretsFeatureOf($client)->sekreto()->getfrom('options', 'client.id'));
 
-        // A 401 buys another token with the grant and retries the request.
+        // A 401 refreshes the token with the grant and retries the request.
         $wire = new ProjectNameSecretsWire();
         $wire->apistatus = [401, 200];
         $res = $grantClient($wire)->direct(['path' => '/thing']);
-        $this->assertCount(2, $wire->token(), 'expected a second purchase');
+        $this->assertCount(2, $wire->token(), 'expected a second refresh');
         $granted($wire, $grant);
         $this->assertCount(2, $wire->api(), 'expected the request to be retried');
         $this->assertCredential($wire->api()[1]['auth'], 'ACCESS02');
@@ -1510,9 +1510,9 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCount(0, $wire->calls, 'a request went out without the client credentials');
         $this->setenv('CLIENT_SECRET', $clientsecret);
 
-        // A GET-only run refuses the purchase before anything is sent. No
+        // A GET-only run refuses the refresh before anything is sent. No
         // system.fetch: a supplied one is the caller's, and is not guarded.
-        // Nothing listens on port 9, so a purchase the guard let through
+        // Nothing listens on port 9, so a refresh the guard let through
         // fails there. The guard writes to STDERR, so it runs in a child.
         if (function_exists('proc_open')) {
             $childopts = self::keyed(['base' => 'http://127.0.0.1:9/api', 'feature' => ['secrets' => [
@@ -1546,8 +1546,8 @@ class ProjectNameSecretsTest extends TestCase
         }
 
         // The client credentials stay in the feature: the options and an
-        // error hold none of them. Bought, refused, and the second purchase
-        // fails: the refusal is the answer. Then the first purchase fails.
+        // error hold none of them. Refreshed, refused, and the second refresh
+        // fails: the refusal is the answer. Then the first refresh fails.
         $wire = new ProjectNameSecretsWire();
         $wire->apistatus = [401];
         $wire->tokenok = 1;
@@ -1585,13 +1585,13 @@ class ProjectNameSecretsTest extends TestCase
         $seen['leaks'] += count($leaked);
         $this->assertSame([], $leaked, 'a client credential was carried out');
 
-        print("\nsecrets: client credentials grant bought " . $seen['bought'] . ' token(s), renewed ' .
+        print("\nsecrets: client credentials grant refreshed " . $seen['refreshed'] . ' token(s), renewed ' .
             $seen['refusal'] . ' on a refusal and ' . $seen['expiry'] . ' on expiry, refused ' .
             $seen['getonly'] . ' under GET-only, ' . $seen['leaks'] . " leak(s)\n");
     }
 
     // The exchange with NO system.fetch: the raw fallback transport carries
-    // the purchase end to end over REAL HTTP, and the body is ENCODED - a
+    // the refresh end to end over REAL HTTP, and the body is ENCODED - a
     // refresh token full of JSON-hostile characters must arrive as that
     // literal value.
     // IN ITS OWN PROCESS, and this is the one lane that needs it. It is the
@@ -1626,7 +1626,7 @@ class ProjectNameSecretsTest extends TestCase
                     'feature' => ['secrets' => [
                         'active' => true,
                         'name' => 'refresh_token',
-                        // Pinned, since a scheme holding `refresh` buys where its definition says.
+                        // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
                         'exchange' => ['active' => true, 'url' => $base . '/auth/token'],
                     ],
                     // PHPUnit fails a test in a process of its own for a line on STDERR.
@@ -1645,7 +1645,7 @@ class ProjectNameSecretsTest extends TestCase
             });
 
             // No system.fetch anywhere: the API call takes the SDK's default
-            // transport and the token purchase takes the feature's raw
+            // transport and the token refresh takes the feature's raw
             // fallback.
             $res = $client->direct(['path' => '/probe']);
             $this->assertTrue($res['ok'], 'the raw fallback exchange failed');
@@ -1723,7 +1723,7 @@ ROUTER;
                 'feature' => ['secrets' => [
                     'active' => true,
                     'name' => 'refresh_token',
-                    // Pinned, since a scheme holding `refresh` buys where its definition says.
+                    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
                     'exchange' => array_merge(['active' => true, 'url' => $base . '/auth/token'], $exchange),
                 ],
                 // PHPUnit fails a test in a process of its own for a line on STDERR.
@@ -1890,10 +1890,10 @@ ROUTER;
 
     // -----------------------------------------------------------------
     // Off by the config where it declares no auth, else by auth.active:
-    // either way the feature places no credential, buys no token and
+    // either way the feature places no credential, refreshes no token and
     // retries nothing.
 
-    public function testAuthOffPlacesNoCredentialAndBuysNoToken(): void
+    public function testAuthOffPlacesNoCredentialAndRefreshesNoToken(): void
     {
         $declared = array_key_exists('auth',
             ProjectNameTestRunner::atHome(ProjectNameConfig::shared_config()['options'] ?? []));
@@ -1912,7 +1912,7 @@ ROUTER;
             return false;
         };
         $sent = [];
-        $bought = 0;
+        $refreshed = 0;
         $unnamed = 0;
 
         // An unnamed exchange names its secret as with auth on, by the scheme's
@@ -1941,13 +1941,13 @@ ROUTER;
             $this->driveOp($client, $wire);
 
             $this->assertCount(1, $wire->api(), $what . ': a request was retried with auth off');
-            $this->assertCount(0, $wire->token(), $what . ': a token was bought with auth off');
+            $this->assertCount(0, $wire->token(), $what . ': a token was refreshed with auth off');
             $this->assertFalse($carries($wire->api()[0]), $what . ': a credential was sent with auth off');
             $this->assertSame('', $this->secretsFeatureOf($client)->credential(),
                 $what . ': the feature resolved a credential with auth off');
 
             $sent = array_merge($sent, $wire->api());
-            $bought += count($wire->token());
+            $refreshed += count($wire->token());
             $unnamed += str_starts_with($what, 'an unnamed') ? 1 : 0;
             foreach ($env as $name => $value) {
                 $this->clearenv($name);
@@ -1955,7 +1955,7 @@ ROUTER;
         }
 
         print("\nsecrets: auth off by " . $by . ': ' . count($sent) . ' request(s), ' .
-            count(array_filter($sent, $carries)) . ' credential(s), ' . $bought . " token(s)\n");
+            count(array_filter($sent, $carries)) . ' credential(s), ' . $refreshed . " token(s)\n");
         print('secrets: auth off with an unnamed exchange: ' . $unnamed . " client(s) built\n");
     }
 
@@ -1975,7 +1975,7 @@ ROUTER;
             $this->assertSame(1, preg_match('/request: 401: [^:]*$/', $caught->getMessage()),
                 $caught->getMessage());
         };
-        $seen = ['resolved' => 0, 'purchased' => 0, 'none' => 0];
+        $seen = ['resolved' => 0, 'refreshed' => 0, 'none' => 0];
 
         $this->setenv(self::credkey(), 'BAREKEY01');
         $wire = new ProjectNameSecretsWire();
@@ -1989,9 +1989,9 @@ ROUTER;
         $wire = new ProjectNameSecretsWire();
         $wire->apistatus = [401, 401];
         $refused($wire, ['name' => 'refresh_token', 'exchange' => ['active' => true]]);
-        $this->assertCount(2, $wire->api(), 'the refusal was not retried with a bought token');
+        $this->assertCount(2, $wire->api(), 'the refusal was not retried with a refreshed token');
         $this->assertCredential($wire->api()[1]['auth'], 'ACCESS02');
-        $seen['purchased']++;
+        $seen['refreshed']++;
         $this->clearenv('REFRESH_TOKEN');
 
         $wire = new ProjectNameSecretsWire();
@@ -2001,7 +2001,7 @@ ROUTER;
         $seen['none']++;
 
         print("\nsecrets: 401 bare with a resolved credential: " . $seen['resolved'] .
-            ', after a purchase: ' . $seen['purchased'] . ', with none: ' . $seen['none'] . "\n");
+            ', after a refresh: ' . $seen['refreshed'] . ', with none: ' . $seen['none'] . "\n");
     }
 
     // -----------------------------------------------------------------
@@ -2051,7 +2051,7 @@ ROUTER;
     }
 
     // A refused client: the key as its option with the feature off, or the feature
-    // on with a chain that resolves nothing, the key, or a refresh token that buys
+    // on with a chain that resolves nothing, the key, or a refresh token that gets
     // one.
     private function chained(string $state, array $sdkopts = []): array
     {
@@ -2096,7 +2096,7 @@ ROUTER;
         }
     }
 
-    public function testWhatACallPassesItselfGoesOutAsPassedAndItsRefusalBuysNothing(): void
+    public function testWhatACallPassesItselfGoesOutAsPassedAndItsRefusalRefreshesNothing(): void
     {
         $own = $kept = 0;
         [$where, $name] = [self::whereOf(self::owned()), self::nameOf(self::owned())];
@@ -2113,7 +2113,7 @@ ROUTER;
                     $this->operate($client, self::owned(), [$name => 'OWN01']);
                 }
 
-                $this->assertSame([], $wire->token(), $state . ': a token was bought');
+                $this->assertSame([], $wire->token(), $state . ': a token was refreshed');
                 $this->assertCount('query' === $where ? 2 : 3, $wire->api(), $state . ': a refusal was retried');
                 $own += count($wire->api());
                 foreach ($wire->api() as $call) {
@@ -2198,9 +2198,9 @@ ROUTER;
         'first' => 0, 'refresh' => 0, 'credname' => 0, 'given' => 0, 'scope' => 0, 'again' => 0,
         'beside' => 0, 'gave' => 0, 'alone' => 0];
 
-    // The kinds of scheme that send a key as given, and those that buy a token.
+    // The kinds of scheme that send a key as given, and those that refresh a token.
     private const RAWKINDS = ['apikey', 'bearer'];
-    private const BUYING = ['client', 'refresh'];
+    private const REFRESHING = ['client', 'refresh'];
 
     // Printed only where a set test ran: a test run in a process of its own
     // tears its class down there too.
@@ -2438,8 +2438,8 @@ ROUTER;
         $this->setenv(self::envOf($id), 'SIGNID01');
         $this->setenv(self::envOf($secret), 'SIGNSECRET01');
         $chained = $signedBy(['feature' => $this->secretsOpts()]);
-        // With the exchange on, the set has no scheme to place a bought token:
-        // it buys none, and its request goes out signed as before.
+        // With the exchange on, the set has no scheme to place a refreshed token:
+        // it refreshes none, and its request goes out signed as before.
         $exchanged = $signedBy(array_merge(self::holding([[$id, 'SIGNID01'], [$secret, 'SIGNSECRET01']]), [
             'refresh' => 'REFRESH01',
             'feature' => ['secrets' => ['active' => true, 'exchange' => ['active' => true]]],
@@ -2522,7 +2522,7 @@ ROUTER;
         }
     }
 
-    public function testAClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(): void
+    public function testAClientSchemeSpendsTheCallersTokenFirstThenRefreshesWithItsDeclaredExchange(): void
     {
         $set = self::alone('client');
         if (null === $set || !isset($set['scheme'][0]['exchange'])) {
@@ -2546,13 +2546,13 @@ ROUTER;
         $this->assertCount(2, $api, 'expected the refused request and its retry');
         $this->assertSame(self::formed($scheme, 'CALLER01'), self::carried($api[0], $scheme));
         $this->assertSame(self::formed($scheme, 'ACCESS01'), self::carried($api[1], $scheme));
-        $bought = $wire->token();
-        $this->assertCount(1, $bought, 'expected one purchase, on the refusal');
+        $refreshed = $wire->token();
+        $this->assertCount(1, $refreshed, 'expected one refresh, on the refusal');
         if (isset($exchange['url'])) {
-            $this->assertSame($exchange['url'], $bought[0]['url']);
+            $this->assertSame($exchange['url'], $refreshed[0]['url']);
         }
-        $this->assertStringStartsWith('grant_type=client_credentials', (string)$bought[0]['body']);
-        $this->assertSame('Basic ' . base64_encode('CLIENT01:SECRET01'), $bought[0]['authz']);
+        $this->assertStringStartsWith('grant_type=client_credentials', (string)$refreshed[0]['body']);
+        $this->assertSame('Basic ' . base64_encode('CLIENT01:SECRET01'), $refreshed[0]['authz']);
         self::$seen['first']++;
     }
 
@@ -2566,7 +2566,7 @@ ROUTER;
         $scheme = $set['scheme'][0];
         $exchange = $scheme['exchange'];
         $field = is_string($exchange['request'] ?? null) ? $exchange['request'] : 'refresh_token';
-        $bought = function (string $refresh) use ($set, $scheme, $exchange, $field): void {
+        $refreshed = function (string $refresh) use ($set, $scheme, $exchange, $field): void {
             $wire = new ProjectNameSecretsWire();
             $wire->apistatus = [401, 200];
             $wire->tokenpath = self::exchangePath($exchange);
@@ -2583,21 +2583,21 @@ ROUTER;
             $this->assertSame(self::formed($scheme, 'CALLER01'), self::carried($api[0], $scheme));
             $this->assertSame(self::formed($scheme, 'ACCESS01'), self::carried($api[1], $scheme));
             $token = $wire->token();
-            $this->assertCount(1, $token, 'expected one purchase, on the refusal');
+            $this->assertCount(1, $token, 'expected one refresh, on the refusal');
             $this->assertSame($refresh, json_decode((string)$token[0]['body'], true)[$field] ?? null,
                 (string)$token[0]['body']);
         };
 
         $this->setenv(self::envOf($scheme['slot']['refresh']), 'CHAINREFRESH01');
         $this->setenv(self::envOf($scheme['slot']['token']), 'WRONGREFRESH01');
-        $bought('CHAINREFRESH01');
+        $refreshed('CHAINREFRESH01');
         self::$seen['refresh']++;
 
         // Where the chain holds it under the credential's name alone, as 5.1.0
         // asked for it, the exchange still finds it.
         $this->clearenv(self::envOf($scheme['slot']['refresh']));
         $this->setenv(self::envOf($scheme['slot']['token']), 'OLDREFRESH01');
-        $bought('OLDREFRESH01');
+        $refreshed('OLDREFRESH01');
         self::$seen['credname']++;
     }
 
@@ -2648,11 +2648,11 @@ ROUTER;
 
             $this->assertTrue(true === ($res['ok'] ?? null),
                 $set['name'] . ': direct refused: ' . (string)($res['err'] ?? ''));
-            $bought = $wire->token();
-            $this->assertCount(1, $bought, $set['name'] . ': expected one purchase');
-            parse_str((string)$bought[0]['body'], $form);
+            $refreshed = $wire->token();
+            $this->assertCount(1, $refreshed, $set['name'] . ': expected one refresh');
+            parse_str((string)$refreshed[0]['body'], $form);
             $this->assertSame($scheme['exchange']['scope'], $form['scope'] ?? null,
-                $set['name'] . ': ' . (string)$bought[0]['body']);
+                $set['name'] . ': ' . (string)$refreshed[0]['body']);
             self::$seen['scope']++;
         }
     }
@@ -2660,23 +2660,23 @@ ROUTER;
     public function testASetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(): void
     {
         $sets = array_values(array_filter(self::sets(), fn ($s) => 2 === count($s['scheme'] ?? [])
-            && [] !== array_filter($s['scheme'], fn ($x) => in_array($x['kind'] ?? null, self::BUYING, true)
+            && [] !== array_filter($s['scheme'], fn ($x) => in_array($x['kind'] ?? null, self::REFRESHING, true)
                 && isset($x['exchange']))
             && [] !== array_filter($s['scheme'], fn ($x) => in_array($x['kind'] ?? null, self::RAWKINDS, true))));
         if ([] === $sets) {
-            $this->markTestSkipped('no set of this SDK sends a key beside a scheme that buys its token');
+            $this->markTestSkipped('no set of this SDK sends a key beside a scheme that refreshes its token');
         }
         foreach ($sets as $set) {
-            $buyer = array_values(array_filter($set['scheme'],
-                fn ($x) => in_array($x['kind'] ?? null, self::BUYING, true)))[0];
+            $refresher = array_values(array_filter($set['scheme'],
+                fn ($x) => in_array($x['kind'] ?? null, self::REFRESHING, true)))[0];
             $key = array_values(array_filter($set['scheme'],
                 fn ($x) => in_array($x['kind'] ?? null, self::RAWKINDS, true)))[0];
             $keyenv = self::envOf(ProjectNameTestRunner::slotIds($key)[0]);
-            $given = 'client' === $buyer['kind']
-                ? [[$buyer['slot']['id'], 'CLIENT01'], [$buyer['slot']['secret'], 'SECRET01']]
-                : [[$buyer['slot']['refresh'], 'REFRESH01']];
+            $given = 'client' === $refresher['kind']
+                ? [[$refresher['slot']['id'], 'CLIENT01'], [$refresher['slot']['secret'], 'SECRET01']]
+                : [[$refresher['slot']['refresh'], 'REFRESH01']];
             $wire = new ProjectNameSecretsWire();
-            $wire->tokenpath = self::exchangePath($buyer['exchange']);
+            $wire->tokenpath = self::exchangePath($refresher['exchange']);
             $this->clearenv($keyenv);
             $client = $this->setClient($wire, $set, array_merge(
                 ['base' => 'http://grant.test/api'],
@@ -2696,7 +2696,7 @@ ROUTER;
             $this->assertNull(self::carried($api[0], $key), (string)$set['name']);
             $this->assertSame(self::formed($key, 'LATEKEY01'), self::carried($api[1], $key),
                 $set['name'] . ': the second request');
-            $this->assertSame(self::formed($buyer, 'ACCESS01'), self::carried($api[1], $buyer),
+            $this->assertSame(self::formed($refresher, 'ACCESS01'), self::carried($api[1], $refresher),
                 (string)$set['name']);
             self::$seen['again']++;
         }

@@ -850,7 +850,7 @@ step put none on the request. These keep the message they had:
 - a request that goes out with a header the caller set in the client's
   `headers` option under the scheme's own header name;
 - every request of a client whose `secrets` feature is active, whatever
-  its provider chain resolves and whether or not it buys a token;
+  its provider chain resolves and whether or not it refreshes a token;
 - any other status;
 - a scheme that signs with the `hmac` feature, a cookie the API sets, an
   `oauth2` scheme, and an API that declares no scheme;
@@ -974,8 +974,8 @@ words, with its timing margins. No SDK source changes with them.
 4.65.0 changes one request the `secrets` feature sends. Where a client
 chose an HTTP Basic scheme that the API declares beside a primary scheme
 that is not Basic, and set `auth.basic`, the request the feature sends
-again after a `401`, with the token it bought, now carries the Basic pair,
-as the client's first request did. Earlier releases sent the bought token
+again after a `401`, with the token it refreshed, now carries the Basic pair,
+as the client's first request did. Earlier releases sent the refreshed token
 bare on that request. A client of any other scheme sends what it sent
 before.
 
@@ -1021,7 +1021,7 @@ change these files, and no other:
 | Each SDK target | its result step | A `401` or `403` whose mark says nothing was sent adds the ending that [Read the message of a 401 or 403 sent without a credential](#read-the-message-of-a-401-or-403-sent-without-a-credential) describes to the `request_status` message. |
 | Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says: with every option the scheme takes unset, and where it takes two, with all but the first set. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
 | Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
-| Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it bought on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
+| Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it refreshed on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
 | Each SDK target | `README.md` | Where the scheme takes the credential from the client's options and does not sign, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. Where the project requires its credential, the paragraph promises only the ending for auth switched off, since a client with an option unset is refused. |
 | `go-cli` | `main.go`, `words.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the CLI prints a line naming each credential variable that is unset. For an API whose scheme takes no option, `main.go` lists no variable. Where the project requires its credential, the line follows the client's refusal instead. |
 | `go-cli` | `README.md` | Under "Environment variables", a paragraph on that line. |
@@ -1487,7 +1487,7 @@ each in full:
   the default is the first scheme an operation does accept.
 - A guide scheme marked `primary` that displaces a scheme with a token
   exchange. The exchange stays with its own scheme, and the client no
-  longer buys a token for the guide's primary.
+  longer refreshes a token for the guide's primary.
 
 A model without one of these shapes generates the same SDK under either
 apidef. Regenerate and read the diff to tell.
@@ -3765,17 +3765,17 @@ credential where it reads one: read
 
 ### Expect the `secrets` feature to send its credential where the scheme carries it
 
-An API's scheme carries the credential in a header, in a parameter of the
-query or in a cookie, and `prepareAuth` places the client's own credential
-there. The `secrets` feature wrote its credential to a header whatever the
-scheme said. It did so with the token it buys after a refusal, when it sends
-the request again. In every target but `ts`, `js` and `py`, it also did so
-with the credential its provider chain resolves, which it writes onto each
-request. Under a scheme that carries the credential in the query or in a
-cookie, the API received the refused token again where it reads one, or no
-credential at all, beside a header named after the parameter that it does
-not read. Each attempt was refused, and the call ended with the API's
-refusal although the feature held a good token.
+An API's scheme carries the credential in a header, in a parameter of the query
+or in a cookie, and `prepareAuth` places the client's own credential there. The
+`secrets` feature wrote its credential to a header whatever the scheme said. It
+did so with the token it refreshes after a refusal, when it sends the request
+again. In every target but `ts`, `js` and `py`, it also did so with the
+credential its provider chain resolves, which it writes onto each request.
+Under a scheme that carries the credential in the query or in a cookie, the API
+received the refused token again where it reads one, or no credential at all,
+beside a header named after the parameter that it does not read. Each attempt
+was refused, and the call ended with the API's refusal although the feature
+held a good token.
 
 The feature now places its credential as `prepareAuth` places the client's:
 in the header the scheme names, with the scheme's prefix or as the HTTP
@@ -3786,13 +3786,12 @@ parameter or cookie away, as it already took the header away. Under a
 scheme that carries the credential in a header, every target sends what it
 sent before.
 
-The generated secrets suite of each target now reads the credential where
-the scheme places it, and prints
-`secrets: re-placed N bought token(s) in the <place> as prepareAuth places one`
-once its check of a bought token passes. A project that keeps an edited
-copy of a secrets feature file in its `.sdk/tm/` takes this release's
-change to it, or its feature keeps writing a header under a query or cookie
-scheme.
+The generated secrets suite of each target now reads the credential where the
+scheme places it, and prints
+`secrets: re-placed N refreshed token(s) in the <place> as prepareAuth places one`
+once its check of a refreshed token passes. A project that keeps an edited copy
+of a secrets feature file in its `.sdk/tm/` takes this release's change to it,
+or its feature keeps writing a header under a query or cookie scheme.
 
 ### Catch a refused option by its new code in the remaining targets
 
@@ -4020,26 +4019,26 @@ The `secrets` feature changes these files in each target.
 
 | Target | File | What changes |
 | --- | --- | --- |
-| `ts` | `src/feature/secrets/SecretsFeature.ts`, `test/feature/secrets/Secrets.test.ts` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
-| `js` | `src/feature/secrets/SecretsFeature.js`, `test/feature/secrets/Secrets.test.js` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
-| `go` | `feature/secrets_feature.go`, `test/feature/secrets/secrets_feature_test.go` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `py` | `<name>_sdk/feature/secrets_feature.py`, `test/feature/secrets/test_secrets.py` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
-| `rb` | `feature/secrets_feature.rb`, `test/feature/secrets/secrets_feature_test.rb` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `php` | `feature/SecretsFeature.php`, `test/feature/secrets/SecretsTest.php` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `java` | `feature/SecretsFeature.java`, `test/feature/secrets/SecretsFeatureTest.java` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `kotlin` | `feature/SecretsFeature.kt`, `test/feature/secrets/SecretsTest.kt` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `csharp` | `feature/SecretsFeature.cs`, `test/feature/secrets/SecretsFeatureTest.cs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `scala` | `feature/SecretsFeature.scala`, `sdktest/feature/secrets/SecretsTestMain.scala` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `c` | `feature/secrets.c`, `tests/feature/secrets/secrets_test.c` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `cpp` | `feature/secrets.hpp`, `test/feature/secrets/secrets_test.cpp` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `rust` | `feature/secrets.rs`, `tests/feature/secrets/main.rs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `zig` | `feature/secrets.zig`, `test/feature/secrets/secrets_test.zig` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `lua` | `feature/secrets_feature.lua`, `test/feature/secrets/secrets_feature_test.lua` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `elixir` | `lib/<name>/feature/secrets.ex`, `test/feature/secrets/secrets_test.exs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `ts` | `src/feature/secrets/SecretsFeature.ts`, `test/feature/secrets/Secrets.test.ts` | The `secrets` feature places a token it refreshes where the scheme carries the credential, and the suite reads the credential there. |
+| `js` | `src/feature/secrets/SecretsFeature.js`, `test/feature/secrets/Secrets.test.js` | The `secrets` feature places a token it refreshes where the scheme carries the credential, and the suite reads the credential there. |
+| `go` | `feature/secrets_feature.go`, `test/feature/secrets/secrets_feature_test.go` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `py` | `<name>_sdk/feature/secrets_feature.py`, `test/feature/secrets/test_secrets.py` | The `secrets` feature places a token it refreshes where the scheme carries the credential, and the suite reads the credential there. |
+| `rb` | `feature/secrets_feature.rb`, `test/feature/secrets/secrets_feature_test.rb` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `php` | `feature/SecretsFeature.php`, `test/feature/secrets/SecretsTest.php` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `java` | `feature/SecretsFeature.java`, `test/feature/secrets/SecretsFeatureTest.java` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `kotlin` | `feature/SecretsFeature.kt`, `test/feature/secrets/SecretsTest.kt` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `csharp` | `feature/SecretsFeature.cs`, `test/feature/secrets/SecretsFeatureTest.cs` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `scala` | `feature/SecretsFeature.scala`, `sdktest/feature/secrets/SecretsTestMain.scala` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `c` | `feature/secrets.c`, `tests/feature/secrets/secrets_test.c` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `cpp` | `feature/secrets.hpp`, `test/feature/secrets/secrets_test.cpp` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `rust` | `feature/secrets.rs`, `tests/feature/secrets/main.rs` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `zig` | `feature/secrets.zig`, `test/feature/secrets/secrets_test.zig` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `lua` | `feature/secrets_feature.lua`, `test/feature/secrets/secrets_feature_test.lua` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `elixir` | `lib/<name>/feature/secrets.ex`, `test/feature/secrets/secrets_test.exs` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
+| `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it refreshes, where the scheme carries the credential, and the suite reads the credential there. |
 
 ## Upgrade to 4.80.0
 
@@ -4155,17 +4154,17 @@ the request that updated the record most recently, which need not be the
 request that started last, and a program reads a record once the requests it
 describes have returned.
 
-In `elixir` and `ocaml` the `secrets` feature now buys one token at a time, as
-in `go`: requests at once that find no token, or find it expired or spent,
-wait for one purchase and send the token it bought, where each of them bought
-a token of its own before. When that purchase fails, each of them fails with
-its error, and no lock is held while the token is bought. An `elixir` SDK
-grants each feature's lock to one process at a time, in the order the
-processes asked, through a process of its own, `<Name>.Feature.Lock`, which it
-starts when a feature first takes a lock. A process that dies holding a lock,
-as the `timeout` feature's worker can, passes it on, and the lock process
-takes `init` as its group leader, so an application that stops does not stop
-it too.
+In `elixir` and `ocaml` the `secrets` feature now refreshes one token at a
+time, as in `go`: requests at once that find no token, or find it expired or
+spent, wait for one refresh and send the token it refreshed, where each of them
+refreshed a token of its own before. When that refresh fails, each of them
+fails with its error, and no lock is held while the token is refreshed. An
+`elixir` SDK grants each feature's lock to one process at a time, in the order
+the processes asked, through a process of its own, `<Name>.Feature.Lock`, which
+it starts when a feature first takes a lock. A process that dies holding a
+lock, as the `timeout` feature's worker can, passes it on, and the lock process
+takes `init` as its group leader, so an application that stops does not stop it
+too.
 
 The `test` feature's mock kept the records of a test-mode client where each
 request of the client read and wrote them, so requests made at once on one
@@ -4273,15 +4272,15 @@ The files of each target change as follows.
 | `clojure` | `test/sdk/test/concurrency_testmode.clj` | New, where an entity's load takes a path parameter: a check loads it from one test-mode client on eight threads at once. |
 | `clojure` | `test/sdk/test/feature.clj` | A check that twenty calls, half of them failing, leave the `audit` feature holding none of them. |
 | `elixir` | `lib/<name>/feature.ex` | `locked/2` takes a feature's lock from `<Name>.Feature.Lock`, which grants it to one process at a time in the order they asked, and `flight/2` runs a function once for every process that asks while it runs. |
-| `elixir` | `lib/<name>/feature/<feature>.ex` for each feature named there, and `hmac.ex`, `ratelimit.ex` and `secrets.ex` | As in `java`. The `secrets` feature shares one purchase of a token, and its error. |
+| `elixir` | `lib/<name>/feature/<feature>.ex` for each feature named there, and `hmac.ex`, `ratelimit.ex` and `secrets.ex` | As in `java`. The `secrets` feature shares one refresh of a token, and its error. |
 | `elixir` | `lib/<name>/feature/test.ex` | As in `java`. |
-| `elixir` | `test/concurrency_test.exs` | Four new tests: "concurrent requests count once in each feature's record" makes requests at once with each feature active, "concurrent first requests buy one token and are each signed once" makes first requests at once on new clients with `hmac` and `secrets` active, "concurrent first requests share one failed purchase" makes them on one client while the token endpoint fails, and "the lock server outlives the application of the process that started it" stops every process of a stand-in group leader. |
+| `elixir` | `test/concurrency_test.exs` | Four new tests: "concurrent requests count once in each feature's record" makes requests at once with each feature active, "concurrent first requests refresh one token and are each signed once" makes first requests at once on new clients with `hmac` and `secrets` active, "concurrent first requests share one failed refresh" makes them on one client while the token endpoint fails, and "the lock server outlives the application of the process that started it" stops every process of a stand-in group leader. |
 | `elixir` | `test/concurrency_testmode_test.exs` | New, where an entity's load takes a path parameter: "concurrent requests on one test-mode client keep every record" loads it from one test-mode client at once. |
 | `ocaml` | `sdk_helpers.ml` | Gains `locked`, which runs a section holding a lock; a thread that waits for the lock sleeps between tries, so the holder can run. |
 | `ocaml` | `sdk_features.ml` | Each feature named there, and `ratelimit`, updates its record under a lock of its own, and the mock answers as in `java`, reading the body of a write only once it has found the record, outside its lock. A `cache` whose `max` is 0 or less no longer stops the first request it stores; it keeps the latest entry, as in `go`. |
-| `ocaml` | `feature/hmac_feature.ml` and `feature/secrets_feature.ml` | As in `java`. The `secrets` feature shares one purchase of a token, and its error. |
+| `ocaml` | `feature/hmac_feature.ml` and `feature/secrets_feature.ml` | As in `java`. The `secrets` feature shares one refresh of a token, and its error. |
 | `ocaml` | `sdk_clean.ml` | The registry takes its lock through `locked`. |
-| `ocaml` | `test/concurrency_test.ml` | Five new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing", "concurrent first requests buy one token and are each signed once" and "concurrent first requests share one failed purchase". |
+| `ocaml` | `test/concurrency_test.ml` | Five new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing", "concurrent first requests refresh one token and are each signed once" and "concurrent first requests share one failed refresh". |
 | `ocaml` | `test/t_transfer.ml` | "store.missing" also checks that a write to a missing record answers `404` without reading its body. |
 
 ## Upgrade to 4.80.1
@@ -5621,13 +5620,13 @@ by target: the constructor threw, as the `ts` one did with
 `sekreto: invalid name:`, the client refused every request, or the token was
 left out of the chain.
 
-The secret now has the same name with auth on or off. Auth off still means
-what it did: the feature asks the chain for nothing, buys no access token and
+The secret now has the same name with auth on or off. Auth off still means what
+it did: the feature asks the chain for nothing, refreshes no access token and
 retries no refusal. An SDK whose config declares no auth, as for an API whose
 spec declares none, has no scheme to name the secret by. There an empty `name`
 names no secret, construction goes ahead, and a `refresh` given in code stays
-out of the chain unless `name` is set, as
-[the `secrets` reference](../reference/features.md#secrets) describes.
+out of the chain unless `name` is set, as [the `secrets`
+reference](../reference/features.md#secrets) describes.
 
 ## Upgrade to 5.4.0
 
@@ -5638,7 +5637,7 @@ none. The generator now needs apidef 9 or 10, as
 describes. Then take [the safe path](#the-safe-path).
 
 A client of an API that declares one scheme sends what it sent before,
-unless that scheme signs, buys its token, or is one the generator cannot
+unless that scheme signs, refreshes its token, or is one the generator cannot
 send. Where an API declares more than one way to authenticate, four things
 can change what a test of a client expects: the set a client sends where
 it names none, the end of `scheme_placement`, `hmac_inactive` only where
@@ -5680,10 +5679,10 @@ in any order; or a kind that only one scheme has. A name is matched before
 a kind. A server's `scheme` in the guide may name a set in the same way.
 
 Two kinds are new: `client`, for an `oauth2` scheme whose token the client
-buys with its own id and secret, and `refresh`, for one that buys it with a
-refresh token. 5.3.0 gave such a scheme the kind `bearer`, so a client that
-names it `bearer` is refused with `scheme_unknown`, or sends another bearer
-scheme where the API declares one. Name it by its declared name, or by
+refreshes with its own id and secret, and `refresh`, for one that refreshes it
+with a refresh token. 5.3.0 gave such a scheme the kind `bearer`, so a client
+that names it `bearer` is refused with `scheme_unknown`, or sends another
+bearer scheme where the API declares one. Name it by its declared name, or by
 `client`.
 
 `scheme_unknown` and `scheme_ambiguous` list the sets by name. A scheme that
@@ -5726,9 +5725,9 @@ request: 401: Unauthorized: the hmac feature is not active
 
 A test that expects the refusal from a project that does not require its
 credential expects a client instead. A set whose token the `secrets`
-feature buys gets the same kind of ending where the client holds no token
+feature refreshes gets the same kind of ending where the client holds no token
 and the feature is off, after the options that are not set. The README of
-an SDK says so where one of its sets signs or buys its token.
+an SDK says so where one of its sets signs or refreshes its token.
 Three or more options, which only a set of several schemes takes, read as a
 list:
 
@@ -5768,29 +5767,29 @@ user name of HTTP Basic or the key id of a signature.
 the password of HTTP Basic or the key of a signature, the client now sends
 what the chain holds, and the `hmac` feature signs with it.
 
-A scheme that buys its token reads its own `client.id`, `client.secret`
-and `client.scope` options, spends a `token` given in code before it buys
+A scheme that refreshes its token reads its own `client.id`, `client.secret`
+and `client.scope` options, spends a `token` given in code before it refreshes
 one, and takes the exchange that the definition declares for it beneath the
 `exchange` options that the caller sets. Where an API declares one such
 scheme, those are the options 5.3.0 read. 5.3.0 took a declared exchange
-only from the API's primary scheme, though, and placed a bought token as
+only from the API's primary scheme, though, and placed a refreshed token as
 that scheme places its credential. So where such a scheme is not the
 primary, a client that sets its `refresh` option, or its `client.id` and
-`client.secret`, now buys from the exchange the definition declares for it
-and sends the token as it declares, where 5.3.0 bought with the feature's
+`client.secret`, now refreshes from the exchange the definition declares for it
+and sends the token as it declares, where 5.3.0 refreshed with the feature's
 own `exchange` options and sent the token as the primary scheme's
-credential. A scheme that buys its
+credential. A scheme that refreshes its
 token with a refresh token asks the chain for it by the id of its own
 `refresh` option, then, where the chain holds nothing under that id, by the
 name 5.3.0 asked: the name of the credential.
 
-A set whose schemes all sign has no scheme to send a bought token, so with
-the exchange on, its client buys none, where 5.3.0 bought one, and each
+A set whose schemes all sign has no scheme to send a refreshed token, so with
+the exchange on, its client refreshes none, where 5.3.0 refreshed one, and each
 request goes out as the `hmac` feature signs it.
 
 ### Expect no credential from a set the generator cannot send
 
-The fact pass drops a set that holds two schemes which each buy a token,
+The fact pass drops a set that holds two schemes which each refresh a token,
 and a set that holds a scheme whose name holds `+` where another set has
 the same name once each name is split at `+`, since a client could not tell
 the two apart. Generation warns of each as `security-set-dropped`, in every
@@ -5806,7 +5805,7 @@ generation warns of it as `server-scheme-unchosen` rather than failing.
 
 Generation also warns, as `security-set-feature`, where the API's first set
 needs a feature that the project's model leaves off: `hmac` for a set that
-signs, and `secrets` for one that buys its token. Neither warning stops
+signs, and `secrets` for one that refreshes its token. Neither warning stops
 generation.
 
 ### Read the sets from the model
@@ -5862,7 +5861,7 @@ to build such a client.
 
 ### Expect the declared scope in the chosen scheme's token request
 
-Where the client's set buys its token with a client credentials scheme
+Where the client's set refreshes its token with a client credentials scheme
 whose scope has an option of its own, as a second such scheme's does, 5.4.0
 put the scope that the API declares at the `secrets` feature's
 `exchange.scope`, which that scheme does not read, and its token request
@@ -5871,10 +5870,10 @@ scope option, unless the caller set that option.
 
 ### Expect a partial resolution to be asked again
 
-Where the client's set buys its token beside a credential that the
+Where the client's set refreshes its token beside a credential that the
 providers supply, and the providers did not supply it, 5.4.0 kept the
 resolution while the feature's `cache` option was on, so the providers were
-not asked again. Zig kept such a resolution for a set that buys no token
+not asked again. Zig kept such a resolution for a set that refreshes no token
 as well. 5.4.1 keeps only a resolution that supplied every credential of
 the set. OCaml keeps no resolution and asks its providers on every
 request, so nothing changes there.
@@ -6129,10 +6128,10 @@ the default was the one sent, and in `go` one of the two, by chance.
 A call can pass the credential header itself: as a header argument that its
 operation declares, in the `headers` of its control argument, or in the
 `headers` of `direct()`. With the `secrets` feature active, that header now
-goes out as the call passed it, and the client buys no token when the API
+goes out as the call passed it, and the client refreshes no token when the API
 refuses it. Earlier releases replaced it with a credential of the client's:
 in most targets on every request, and in `ts`, `js`, `py`, `rb` and `php` on
-the request sent again with a token bought after the refusal.
+the request sent again with a token refreshed after the refusal.
 
 The feature also leaves a header of the `headers` option alone while its
 chain resolves nothing, and with auth off, as a client without the feature
@@ -6502,7 +6501,7 @@ the parameter out of the call.
 
 These follow from the rule, or go with it:
 
-- With the `secrets` feature active, the client buys no token when the API
+- With the `secrets` feature active, the client refreshes no token when the API
   refuses a credential that the call passed.
 - The names of cookies and of parameters have a case, so a `SID` cookie is not
   the credential of a scheme that names `sid`.
@@ -7761,15 +7760,15 @@ and regenerate.
 
 ## The secrets feature follows the same rule
 
-From 4.49.0, the secrets feature places a credential only where the rest of
-the SDK does. Over an API whose spec declares no authentication it resolves
-no key, buys no access token, and retries no refusal, where 4.48.0 and 4.48.1
-still sent the key it resolved, and bought a token when an exchange was
+From 4.49.0, the secrets feature places a credential only where the rest of the
+SDK does. Over an API whose spec declares no authentication it resolves no key,
+refreshes no access token, and retries no refusal, where 4.48.0 and 4.48.1
+still sent the key it resolved, and refreshed a token when an exchange was
 configured. A project that relies on that key reaching such an API switches
 auth on, as the preceding section describes, and regenerates.
 
 Under HTTP Basic, the feature now writes the header `prepareAuth` writes:
-`Basic` and the base64 of the resolved key or bought token joined to the
+`Basic` and the base64 of the resolved key or refreshed token joined to the
 `secret` option. Earlier releases wrote `Basic` and the bare value, which
 dropped the secret.
 
@@ -8069,6 +8068,34 @@ own. They now show `graphql()` in the `README.md`, with its arguments in the
 A target of your own, or one from a package, writes these parts where its
 wording module holds them: `errors.error` and `graphql`. See
 [the wording module](../reference/project-layout.md#the-wording-module).
+
+## Upgrade to 5.12.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect the word "refresh" in the `secrets` feature
+
+With `exchange.active`, the `secrets` feature sends a long-lived credential to a
+token endpoint and gets a short-lived access token. The feature's code, its
+documents, and its tests now have one word for that request, a refresh. What the
+feature does is as it was.
+
+If a script of yours reads one of these lines from a test run, look for its new
+text:
+
+| The line begins with | It now holds |
+| --- | --- |
+| `secrets: 401 bare with a resolved credential: N,` | `after a refresh: N` |
+| `secrets: client credentials grant` | `refreshed N token(s)` |
+| `secrets: exchange.url` | `refreshed N token(s)` |
+| `secrets: re-placed N` | `refreshed token(s)` |
+| `signing:`, in Elixir and OCaml | `refreshed 0 token(s)` and `refreshing clients refreshed N token(s)` |
+| `refresh:`, in Elixir and OCaml | `first requests shared 1 failed refresh(s)` |
+
+The private names in the code changed with it, such as `_refreshnow` in
+TypeScript. An SDK that keeps an edited copy of the feature takes them in the
+merge that `package update` makes.
 
 ## The Python SDK sends with the standard library
 
