@@ -175,7 +175,7 @@ src/cmp/clojure/ReadmeInstall_clojure.ts da6a5d9e6b11
 src/cmp/clojure/ReadmeIntro_clojure.ts 8923f6e92914
 src/cmp/clojure/ReadmeModel_clojure.ts 15f458dc661a
 src/cmp/clojure/ReadmeQuick_clojure.ts 566892ed09bd
-src/cmp/clojure/ReadmeRef_clojure.ts 50c87bbdc2b3
+src/cmp/clojure/ReadmeRef_clojure.ts 4928fafc84ff
 src/cmp/clojure/ReadmeTopHowto_clojure.ts ea5788a0847e
 src/cmp/clojure/ReadmeTopQuick_clojure.ts 73350c6e0dd8
 src/cmp/clojure/ReadmeTopTest_clojure.ts d89c5dc12893
@@ -485,7 +485,7 @@ src/cmp/csharp/ReadmeInstall_csharp.ts a1a5bb46916b
 src/cmp/csharp/ReadmeIntro_csharp.ts 4478ce8a0176
 src/cmp/csharp/ReadmeModel_csharp.ts ef94f1d46e69
 src/cmp/csharp/ReadmeQuick_csharp.ts cbe9e14f38bd
-src/cmp/csharp/ReadmeRef_csharp.ts 3263f1d76bb6
+src/cmp/csharp/ReadmeRef_csharp.ts 8be9a9e3d206
 src/cmp/csharp/ReadmeTopHowto_csharp.ts cbadb79492a4
 src/cmp/csharp/ReadmeTopQuick_csharp.ts ca0e538b4a5f
 src/cmp/csharp/ReadmeTopTest_csharp.ts 1f8e5aab1bdb
@@ -737,7 +737,7 @@ src/cmp/go/ReadmeInstall_go.ts eebf5bfe33ae
 src/cmp/go/ReadmeIntro_go.ts cb533f0fd02b
 src/cmp/go/ReadmeModel_go.ts bd010f5bd9d6
 src/cmp/go/ReadmeQuick_go.ts bce68f8bb3dd
-src/cmp/go/ReadmeRef_go.ts 81f70cd2f75f
+src/cmp/go/ReadmeRef_go.ts 3fe67a802be7
 src/cmp/go/ReadmeTopHowto_go.ts 8f7abd744473
 src/cmp/go/ReadmeTopQuick_go.ts ae7db16b8377
 src/cmp/go/ReadmeTopTest_go.ts 01ecbcf23092
@@ -902,7 +902,7 @@ src/cmp/java/ReadmeInstall_java.ts 32d67da3dcad
 src/cmp/java/ReadmeIntro_java.ts 713dd7f99679
 src/cmp/java/ReadmeModel_java.ts 6cb410927ceb
 src/cmp/java/ReadmeQuick_java.ts c00f53c5cfe6
-src/cmp/java/ReadmeRef_java.ts e86a9104be0c
+src/cmp/java/ReadmeRef_java.ts dc05fa3d5d11
 src/cmp/java/ReadmeTopHowto_java.ts ce806084c8cc
 src/cmp/java/ReadmeTopQuick_java.ts 0b2064b5f4d1
 src/cmp/java/ReadmeTopTest_java.ts 6197ae905000
@@ -1044,7 +1044,7 @@ src/cmp/js/ReadmeInstall_js.ts 9518bc782f84
 src/cmp/js/ReadmeIntro_js.ts ccdd0aa4c33c
 src/cmp/js/ReadmeModel_js.ts 3183395efffd
 src/cmp/js/ReadmeQuick_js.ts 86d4d4f36cd4
-src/cmp/js/ReadmeRef_js.ts 3471fdc4c085
+src/cmp/js/ReadmeRef_js.ts c9497518d8cd
 src/cmp/js/ReadmeTopHowto_js.ts 800abe409875
 src/cmp/js/ReadmeTopQuick_js.ts 174630ffde15
 src/cmp/js/ReadmeTopTest_js.ts 139a9060e17e
@@ -1187,7 +1187,7 @@ src/cmp/kotlin/ReadmeInstall_kotlin.ts 31dbcf1c575f
 src/cmp/kotlin/ReadmeIntro_kotlin.ts b9ae5563d2f7
 src/cmp/kotlin/ReadmeModel_kotlin.ts ec859857d263
 src/cmp/kotlin/ReadmeQuick_kotlin.ts da9518c427ba
-src/cmp/kotlin/ReadmeRef_kotlin.ts 8e6f56ef6c50
+src/cmp/kotlin/ReadmeRef_kotlin.ts a72506c827a2
 src/cmp/kotlin/ReadmeTopHowto_kotlin.ts 46b47967af6c
 src/cmp/kotlin/ReadmeTopQuick_kotlin.ts bbaa032d1543
 src/cmp/kotlin/ReadmeTopTest_kotlin.ts 8ec77129509d
@@ -1326,7 +1326,7 @@ src/cmp/lua/ReadmeInstall_lua.ts 7e864b45464a
 src/cmp/lua/ReadmeIntro_lua.ts 6250ea8bb229
 src/cmp/lua/ReadmeModel_lua.ts 403be0da6994
 src/cmp/lua/ReadmeQuick_lua.ts 955b8eda2e2d
-src/cmp/lua/ReadmeRef_lua.ts b1dc146a53a6
+src/cmp/lua/ReadmeRef_lua.ts cb41189e0b9c
 src/cmp/lua/ReadmeTopHowto_lua.ts 29ebb061b646
 src/cmp/lua/ReadmeTopQuick_lua.ts ea22e690b612
 src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
@@ -1685,7 +1685,7 @@ src/cmp/php/ReadmeInstall_php.ts 3d4e0d182519
 src/cmp/php/ReadmeIntro_php.ts 4cd5ed8ba72c
 src/cmp/php/ReadmeModel_php.ts 58e88e9f6261
 src/cmp/php/ReadmeQuick_php.ts 328dc18575f6
-src/cmp/php/ReadmeRef_php.ts 4e4f2f73e09f
+src/cmp/php/ReadmeRef_php.ts 25c064b88d2b
 src/cmp/php/ReadmeTopHowto_php.ts b17c19be0fd3
 src/cmp/php/ReadmeTopQuick_php.ts b720d7ad383f
 src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
@@ -1805,7 +1805,7 @@ src/cmp/py/ReadmeInstall_py.ts b627488fce3b
 src/cmp/py/ReadmeIntro_py.ts 791d67855969
 src/cmp/py/ReadmeModel_py.ts 390b2212e7d6
 src/cmp/py/ReadmeQuick_py.ts 5cb0d5b2d167
-src/cmp/py/ReadmeRef_py.ts 7246e2b088f0
+src/cmp/py/ReadmeRef_py.ts 6a4944e1aede
 src/cmp/py/ReadmeTopHowto_py.ts c2abfcdd8a97
 src/cmp/py/ReadmeTopQuick_py.ts c39756024f68
 src/cmp/py/ReadmeTopTest_py.ts 2a9a1dfdf195
@@ -1962,7 +1962,7 @@ src/cmp/rb/ReadmeInstall_rb.ts 9b902d4a86c9
 src/cmp/rb/ReadmeIntro_rb.ts 59680795d9a7
 src/cmp/rb/ReadmeModel_rb.ts a1f70349b5dd
 src/cmp/rb/ReadmeQuick_rb.ts 4d3a7357e4f7
-src/cmp/rb/ReadmeRef_rb.ts f693b275f0d3
+src/cmp/rb/ReadmeRef_rb.ts bc1ba8b3edc3
 src/cmp/rb/ReadmeTopHowto_rb.ts 950f3f66a875
 src/cmp/rb/ReadmeTopQuick_rb.ts 513a1b307800
 src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
@@ -2223,7 +2223,7 @@ src/cmp/scala/ReadmeInstall_scala.ts 38f2b5e44f44
 src/cmp/scala/ReadmeIntro_scala.ts f889a05a5300
 src/cmp/scala/ReadmeModel_scala.ts cc39b4a0520d
 src/cmp/scala/ReadmeQuick_scala.ts af4029f79ea7
-src/cmp/scala/ReadmeRef_scala.ts e8dbfd84b146
+src/cmp/scala/ReadmeRef_scala.ts 913752c75bd8
 src/cmp/scala/ReadmeTopHowto_scala.ts 8b1654aa31bf
 src/cmp/scala/ReadmeTopQuick_scala.ts 9cfa49378061
 src/cmp/scala/ReadmeTopTest_scala.ts 861bc1cd2126
@@ -2541,7 +2541,7 @@ src/cmp/ts/ReadmeInstall_ts.ts 45f7a559d8d1
 src/cmp/ts/ReadmeIntro_ts.ts 9082218f835e
 src/cmp/ts/ReadmeModel_ts.ts a71e5c131f90
 src/cmp/ts/ReadmeQuick_ts.ts c36ca8ef86d5
-src/cmp/ts/ReadmeRef_ts.ts 67ee56371088
+src/cmp/ts/ReadmeRef_ts.ts 28685c71ddcf
 src/cmp/ts/ReadmeTopHowto_ts.ts 504fcf3e6c38
 src/cmp/ts/ReadmeTopQuick_ts.ts 47b1f0963e47
 src/cmp/ts/ReadmeTopTest_ts.ts d840695f4646

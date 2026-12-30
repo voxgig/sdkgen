@@ -8063,6 +8063,127 @@ A target of your own, or one from a package, writes these parts where its
 wording module holds them: `errors.error` and `graphql`. See
 [the wording module](../reference/project-layout.md#the-wording-module).
 
+## Upgrade to 5.12.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect a list or a map inside another as its JSON text
+
+An argument can be a list or a map that holds another one, such as
+`{ a: { b: 1 } }` or `[['x', 'y']]`. The inner one went out as the text that the
+language or the SDK prints for it, which no server can read back. In every target
+it now goes out as its JSON text, in a path, a query, a header, and a cookie:
+
+| Target | The inner map before | The inner list before |
+| --- | --- | --- |
+| `js`, `ts` | `[object Object]` | `x,y` |
+| `py` | `{'b': 1}` | `['x', 'y']` |
+| `rb` | `{"b"=>1}` | `["x", "y"]` |
+| `ocaml`, in a query | `[object Object]` | `x,y` |
+| Every other target | `{b:1}` | `[x,y]` |
+| Every target now | `{"b":1}` | `["x","y"]` |
+
+A list or a map of plain values goes out as before. If a server of yours takes such
+a printed text apart, let it read JSON instead.
+
+One list differs. Where the API declares a query parameter as a `deepObject`, a list
+of plain values under one of its names goes out as its items, with commas between
+them: `{ hp: [500, 1000] }` for the argument `range` sends `range[hp]=500,1000`. In
+`js`, `ts`, and `ocaml` it did so before. Every other target sent the text of the
+list, such as `[500,1000]`, so a program that passes such a list sends another text
+now. In every target, a null item is left out, and an empty list sends nothing for
+its name.
+
+### Expect a call to fail for a value that has no text
+
+This part is for the targets whose calls take values of any type: `ts`, `js`,
+`py`, `rb`, `php`, `perl`, `lua`, `go`, `java`, `kotlin`, `scala`, `csharp`,
+`clojure`, and `elixir`.
+
+A function, an open file, or an object without a text of its own went out in a path,
+a query, a header, or a cookie as whatever the language prints for it. So
+`client.Pet().load({ id: () => 1 })` asked for `/pet/()%20%3D%3E%201` in JavaScript,
+and for a text such as `/pet/%3Cfunction%3E` in several other targets. The call now
+fails before it sends anything, with the code `request_param_encode`. The error names
+the place of the value and its type:
+
+```text
+the value of "id" has no text (Function)
+```
+
+Deeper in an argument, the place reads `filter.a.0`. A map that holds itself has no
+text either. A raw request refuses such a value as well, and so does a call that
+takes it from the entity's match, from the headers of its control, or from a hook. The
+`retry` feature doesn't repeat the call.
+
+Look for these in your program:
+
+- A method given without its call, such as `pet.id` for `pet.id()`.
+- An argument that the API ignores, such as a callback among the filters of a
+  `list`. Leave it out.
+- An object of a class of your own that has no text, as an id or in a header. Pass
+  its text, or give the class one, such as a `toString` in Java or a `__str__` in
+  Python.
+- Bytes in `java`, `kotlin`, `scala`, and `clojure`, which went out as a text such as
+  `[B@707f7052`. Pass the text that they hold.
+- A number that is not finite. In `go`, `php`, and `csharp` it fails the call, as it
+  does in a body. In the other targets it goes out as JavaScript writes it, such as
+  `NaN` and `Infinity`, where `py` sent `nan` and `inf`, `perl` sent `Inf`, and `lua`
+  sent `null`.
+
+### Expect the text of a type of your own in Go and C#
+
+In a path, a header, and a cookie, these two targets sent the fields of an object
+that has a text of its own. An id that is an object with the field `Value` asked for
+`/pet/Value,r1`. The object now goes out as its text, as in the other targets, so the
+call asks for `/pet/r1`. A body still holds its fields, and a query parameter sends
+them too where the object is its whole value. Test mode finds the record that such an
+id names, and the `validate` feature and the client's `params` option take it.
+
+- In `go`, this is a struct or an array whose type has a `String() string` method,
+  and neither `MarshalJSON` nor `MarshalText`.
+- In `csharp`, it is an object whose type, or one it derives from, declares a
+  `ToString()`. The one that the compiler writes for a record doesn't count.
+
+If a hook or a feature of your own reads such an argument, it now finds the object
+itself, where it found a map of the fields. A program that passes `id.String()` or
+`id.ToString()` works as before.
+
+### Expect numbers and addresses of .NET as their text in C#
+
+A `BigInteger` inside an object of a class of your own went out as its properties,
+such as `IsEven` and `Sign`. It now goes out as its digits. An `IPAddress`, an
+`IPNetwork`, and an `IPEndPoint` go out as their text, and a `TimeZoneInfo` as its
+id, in a body as well. As an id, an `IPAddress` asked for
+`/pet/__STRINGIFY_FAILED__`.
+
+### Give a file of a multipart body as text, bytes, or a source
+
+In place of a file, most targets took a value that holds none of its content, and no
+error said so. A Java `File` or `Path` uploaded the text `null`, a PHP `SplFileInfo`
+uploaded `{}`, and a Python `Path` uploaded its own name in quotes. In `js` and `ts`,
+a function uploaded its source, also where it was the whole body of the request.
+
+Such a call now fails with the code `request_body_encode`, and the error names the
+field and the type of the value, such as `the value of "file" has no JSON form
+(java.io.File)`. Pass the content instead: see [Send a record with its
+file](./move-files.md#send-a-record-with-its-file). Look at the files that your
+program uploaded before, too.
+
+A stream in place of a file needs the `binary` feature, as before. In a field that
+takes no file, a stream failed with the code `binary_source_refused`. In every target
+of the part on [a value that has no text](#expect-a-call-to-fail-for-a-value-that-has-no-text)
+but `js` and `ts`, it now fails with `request_body_encode`.
+
+### Expect a native number as its digits in Swift
+
+A `Value` can carry a native value of Swift, as `Value.nat(price)` does. A number of a
+type that the SDK didn't know, such as a `Decimal`, a `Float`, or a `UInt64`, went out
+as the text `<function>`. It now goes out as its digits. Another native value given as
+a whole raw body, such as a `URL`, sent a request without a body. The call now fails
+with the code `request_body_encode`.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

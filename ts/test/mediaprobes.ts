@@ -116,12 +116,14 @@ const ROUTED_ARGS = `
 const ROUTED_BODY = 'bf: ["lang", "locale", "theme", "title", "version"]'
 
 // Arguments whose declared names are no identifiers, a keyword, or one word
-// spelled in several ways, or open as the runtime's own keys do.
+// spelled in several ways, or open as the runtime's own keys do, and one whose
+// map goes out as a name in brackets for each of its names.
 const NAMED_ARGS = `
         header: [${arg('header', 'X-Request-Id', 'X-Request-Id')}]
         cookie: [${arg('cookie', 'session-id', 'session-id')}]
         query: [${['$top', 'class', 'filter.name', 'pageSize', 'page[size]', 'page_size']
-    .map((name) => arg('query', name, name)).join(' ')}]`
+    .map((name) => arg('query', name, name)).join(' ')}
+          { k: "query", n: "range", or: "range", r: false, t: "\`$OBJECT\`", style: "deepObject", explode: true }]`
 
 
 function cardPoint(method: string, path: string, param: string, segs: string, args: string) {
@@ -299,6 +301,18 @@ const MEDIA_CASES: MediaCase[] = [
       cookies: ['session-id=s1'],
       query: { $top: '5', class: 'c', 'filter.name': 'n', pageSize: '4', 'page[size]': '2', page_size: '3' },
       queryAbsent: ['X-Request-Id', 'session-id'],
+    },
+  },
+  {
+    name: 'a list in the map of a deepObject parameter goes out as its items, unless one is a list or a map',
+    entity: 'cat', op: 'list',
+    input: { range: { hp: [500, 1000], name: ['Brand', 'a, b'], at: { b: 1 }, on: [[1], 2] } },
+    expect: {
+      method: 'GET', path: '/cat', accept: 'application/json',
+      query: {
+        'range[hp]': '500,1000', 'range[name]': 'Brand,a, b', 'range[at]': '{"b":1}', 'range[on]': '[[1],2]',
+      },
+      queryAbsent: ['range', 'hp'],
     },
   },
   {
@@ -550,6 +564,26 @@ const MEDIA_CASES: MediaCase[] = [
     expect: {
       method: 'PUT', path: '/finding/%C3%A9%E2%82%AC%F0%9F%98%80/seen', accept: null, noBody: true,
       cookies: ['SESSIONID=%C3%BC'], query: { verbose: '日本' },
+    },
+  },
+  {
+    name: 'a list or a map inside another goes out as its JSON text',
+    entity: 'finding', op: 'update',
+    input: { id: { a: { b: 1 } }, trace: [{ b: 1 }, 2], session_id: [[1, 2]], verbose: { c: [1, 'x'] } },
+    expect: {
+      method: 'PUT', path: '/finding/a,%7B%22b%22%3A1%7D/seen', accept: null, noBody: true,
+      headers: { 'x-trace': '{"b":1},2' }, cookies: ['SESSIONID=%5B1%2C2%5D'], query: { c: '[1,"x"]' },
+    },
+  },
+  {
+    name: 'a list or a map inside another goes out as its JSON text in a raw request too',
+    entity: 'cat', op: 'direct',
+    input: {
+      path: '/cat/{id}', params: { id: [[1, 2]] }, query: { c: [{ b: 1 }] }, headers: { 'X-Trace': { a: [1, 2] } },
+    },
+    expect: {
+      method: 'GET', path: '/cat/%5B1%2C2%5D', accept: 'application/json',
+      headers: { 'x-trace': 'a,[1,2]' }, query: { c: '{"b":1}' },
     },
   },
   {

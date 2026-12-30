@@ -649,6 +649,11 @@ An error with any other code, or with none, is retried. So is one that a
 transport or a feature of your own raises, unless it carries a code of this
 table.
 
+The SDK refuses some calls before it asks the transport for anything, so `retry` has
+nothing to repeat there. A call fails this way with the code `request_param_encode`
+when a path, a query, a header, or a cookie would hold a value that has no text, such
+as a function.
+
 Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
 `delay.min`, capped at `delay.max`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `delay.max`), so a server that

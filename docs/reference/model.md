@@ -107,6 +107,15 @@ less any that the point's request transform reads. Pinned by
 `ts/test/actionstrip.test.ts`, and through every target's own SDK by the media
 probe in `ts/test/generatedcompile.test.ts`.
 
+An argument that is a list or a map goes out as its parameter declares. A query
+argument follows the `style` and `explode` that `configDefinition` takes from it.
+One in a path or a header is in OpenAPI's `simple` form: the items, or each name and
+its value, with commas between them. A list or a map inside another goes out as its
+JSON text, such as `{"a":1}`, under every style. The one exception is a list of plain
+values under a name of a `deepObject`, which goes out as its items with commas between
+them: `{ hp: [500, 1000] }` for the argument `range` sends `range[hp]=500,1000`. The
+media probe pins both.
+
 **An argument that the client sends by itself does not choose the route.** One
 kind carries the client's own credential, by any scheme the model declares, and
 the other has the name of a header in `main.kit.config.headers`. The definition
@@ -166,7 +175,9 @@ field repeats once per item, a field with `join` sends its items joined by
 that delimiter, and an absent field sends nothing. A field marked `binary`
 carries a file. Its value is a source built by `client.binary.bytes(data,
 { name, type })`, a platform `Blob` or `File`, bytes, or a string. A string is
-sent as its content and never read as a path. A file part names the base name
+sent as its content and never read as a path. Another value goes out as its JSON
+text, and one that JSON has no form for, such as a path object or a function,
+fails the call with `request_body_encode`. A file part names the base name
 of the source's name, or no filename when the source has none, and a media
 type holding a line break is refused. The SDK takes the values of binary
 fields out of the request data before a hook, a transform, or validation
@@ -215,7 +226,8 @@ reaches the tier when it carries both.
 | `binary_sink_required` | A plain operation on a route that answers bytes. |
 | `binary_too_large` | A binary handle read past `limit.buffer`. |
 | `response_too_large` | A raw text body or an event stream past `limit.buffer`. |
-| `binary_feature_inactive` | A binary handle method that needs the binary feature. |
+| `binary_feature_inactive` | A binary handle method, or a stream in place of a file, that needs the binary feature. |
+| `request_body_encode` | A value that JSON has no form for, in a body or in place of a file. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
 
 ### Event streams

@@ -29,11 +29,17 @@ argument, as a field or inside one, and sends each in its JSON form:
 ${forms.map(([type, form]) => `| ${type} | ${form} |`).join('\n')}
 
 In a path or a header, a list goes out as its items with commas between them,
-and ${map} as its names and values in turn.
+and ${map} as its names and values in turn. A list or ${map} inside another
+goes out as its JSON text, such as \`{"a":1}\`, in a query and a cookie too.
+Where the API declares a query parameter as a \`deepObject\`, a list of plain
+values under one of its names goes out as its items.
 
 A body that holds a value without a JSON form is not sent, for example
 ${formless}. The call fails with the code
-\`request_body_encode\`, and the error names the place of the value.
+\`request_body_encode\`, and the error names the place of the value. A value
+without a text, such as a function, fails a call with the code
+\`request_param_encode\` where a path, a query, a header or a cookie would
+hold it.
 ${raw ? `
 ${direct} takes its headers, its query and its path parameters from
 ${names}.
