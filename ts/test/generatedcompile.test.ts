@@ -14184,7 +14184,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      /Executed 7 tests, with 0 failures/,
+      /Executed 11 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,
