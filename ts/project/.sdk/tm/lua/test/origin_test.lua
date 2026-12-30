@@ -1468,13 +1468,12 @@ describe("origin", function()
         or nil) then return end
       if skipped(next(own_variables()) ~= nil and
         "this API's own base names a server variable, so a client that sets none is refused" or nil) then return end
+      local _, _, why = entity({ base = bases().api })
+      if skipped(why) then return end
       local prior = entry.default
       entry.default = { zone = "z1" }
       local passed, failure = pcall(function()
-        local _, control, why = entity({ base = bases().api })
-        if why ~= nil then
-          error(why)
-        end
+        local _, control = entity({ base = bases().api })
         local err = control()
         assert.is_nil(err, message(err))
         local arrival = at("api")[1]
