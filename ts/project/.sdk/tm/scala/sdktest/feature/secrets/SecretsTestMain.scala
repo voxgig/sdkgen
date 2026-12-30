@@ -2521,7 +2521,7 @@ object SecretsTestMain {
     for ((name, body) <- cases if !keyless || "authOff" == name) {
       try body()
       catch {
-        case skip: Skipped => println("SKIP secrets " + name + ": " + skip.getMessage)
+        case skip: Skipped => println("SKIP secrets." + name + ": " + skip.getMessage)
         case err: Throwable => fail(name, "threw " + errtext(err))
       }
     }
