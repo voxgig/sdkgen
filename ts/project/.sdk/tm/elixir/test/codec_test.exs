@@ -60,17 +60,35 @@ defmodule ProjectName.CodecSlots do
         do: point
   end
 
-  # A line for each endpoint left out.
+  def label_of(ename, opname, point) do
+    action = S.getprop(S.getprop(point, "select"), "$action")
+    ename <> "." <> opname <> if(action == nil, do: "", else: ":" <> action)
+  end
+
+  def coded?(side), do: S.getprop(side, "kind") in ["form", "multipart", "raw"]
+
+  # Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+  # sends the body of a write and reads the answer of a load.
+  def coded do
+    for {ename, ent} <- Enum.sort_by(entries(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)),
+        {opname, op} <- Enum.sort_by(entries(S.getprop(ent, "op")), &elem(&1, 0)),
+        {_, point} <- entries(S.getprop(op, "points")),
+        {sends, answers} <- [{coded?(S.getprop(point, "body")), coded?(S.getprop(point, "response"))}],
+        sends or answers do
+      {label_of(ename, opname, point),
+       (sends and opname in ["create", "update", "patch"]) or (answers and opname == "load")}
+    end
+  end
+
+  # The label of each endpoint left out with a line that names it.
   def left_out do
     for {ename, ent} <- Enum.sort_by(entries(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)),
         {opname, op} <- Enum.sort_by(entries(S.getprop(ent, "op")), &elem(&1, 0)),
         {_, point} <- entries(S.getprop(op, "points")),
         wire = transfer_header(ent, opname, point),
-        S.getprop(S.getprop(point, "body"), "kind") in ["form", "multipart", "raw"] or
-          S.getprop(S.getprop(point, "response"), "kind") == "raw" do
-      action = S.getprop(S.getprop(point, "select"), "$action")
-      label = ename <> "." <> opname <> if(action == nil, do: "", else: ":" <> action)
-      "codec: " <> label <> " left out, its endpoint requires " <> wire
+        coded?(S.getprop(point, "body")) or coded?(S.getprop(point, "response")) do
+      label = label_of(ename, opname, point)
+      {label, "codec: " <> label <> " left out, its endpoint requires " <> wire}
     end
   end
 
@@ -117,7 +135,7 @@ defmodule ProjectName.CodecTest do
                   (kind == :bare and code == "raw" and opname in writes) or
                   (kind == :rawread and code == "raw" and opname == "load") do
               action = S.getprop(S.getprop(point, "select"), "$action")
-              label = ename <> "." <> opname <> if(action == nil, do: "", else: ":" <> action)
+              label = ProjectName.CodecSlots.label_of(ename, opname, point)
 
               # A raw body of bytes that is no slot's write is the operation's own.
               kind =
@@ -169,7 +187,7 @@ defmodule ProjectName.CodecTest do
                  # the entity's plain load, where it has one.
                  plain_load? =
                    Enum.any?(points.(ent, "load"), &(slot.(&1) == nil and S.getprop(&1, "active") != false and
-                     not bin?.(S.getprop(&1, "response"), "raw")))
+                     S.getprop(S.getprop(&1, "response"), "kind") != "raw"))
 
                  kept =
                    for p <- points.(ent, "create"), plain_load?,
@@ -185,8 +203,13 @@ defmodule ProjectName.CodecTest do
              end).()
 
   @left ProjectName.CodecSlots.left_out()
+  @coded ProjectName.CodecSlots.coded()
+  @missed (for {label, true} <- @coded,
+               not Enum.any?(@cases, &(elem(&1, 0) == label)),
+               not Enum.any?(@left, &(elem(&1, 0) == label)),
+               do: label)
 
-  Enum.each(@left, &IO.puts/1)
+  Enum.each(@left, &IO.puts(elem(&1, 1)))
 
   setup_all do
     {:ok, net} = Agent.start(fn -> %{answer: %{}, arrivals: [], ran: 0, passed: 0} end)
@@ -204,8 +227,15 @@ defmodule ProjectName.CodecTest do
     %{net: net, base: "http://127.0.0.1:#{port}"}
   end
 
+  if Enum.any?(@coded) and not Enum.any?(@coded, &elem(&1, 1)) do
+    @tag skip:
+           "the suite sends what a write sends and reads what a load reads, so it drives none of " <>
+             Enum.map_join(@coded, ", ", &elem(&1, 0))
+  end
+
   test "this SDK has a point to drive" do
-    assert @cases ++ @left != [], "no form, multipart or raw point was found"
+    refute Enum.empty?(@coded), "no form, multipart or raw point was found"
+    assert Enum.empty?(@missed), "no case drives " <> Enum.join(@missed, ", ")
   end
 
   for {label, kind, ename, opname, action} <- @cases do
@@ -262,7 +292,8 @@ defmodule ProjectName.CodecTest do
 
           {data ++ [{name, src}],
            expect ++
-             [if(form, do: {name, content(name)}, else: {name, content(name), name <> ".bin", type})]}
+             [if(form, do: {name, content(name)},
+                else: {name, content(name), List.last(String.split(name, ["/", "\\"])) <> ".bin", type})]}
 
         S.getprop(field, "list") == true ->
           {data ++ [{name, S.jt(["a", "b c"])}], expect ++ [{name, "a"}, {name, "b c"}]}
@@ -458,7 +489,6 @@ defmodule ProjectName.CodecTest do
 
   defp run(:store_kept, ename, _opname, action, _label, _net, _base) do
     points = &ProjectName.CodecSlots.reachable(S.getpath(ProjectName.Config.shared_config(), "entity." <> ename), &1)
-    raw_binary? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
 
     create =
       Enum.find(points.("create"), &(S.getprop(S.getprop(&1, "select"), "$action") == action and
@@ -466,7 +496,7 @@ defmodule ProjectName.CodecTest do
 
     load =
       Enum.find(points.("load"), &(S.getprop(S.getprop(&1, "select"), "$action") == nil and
-        S.getprop(&1, "active") != false and not raw_binary?.(S.getprop(&1, "response"))))
+        S.getprop(&1, "active") != false and S.getprop(S.getprop(&1, "response"), "kind") != "raw"))
 
     client = ProjectName.test(ProjectName.Helpers.deep(%{"entity" => %{ename => %{}}}))
     {ent, mod} = entity_of(client, ename)

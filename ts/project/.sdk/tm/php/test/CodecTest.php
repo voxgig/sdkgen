@@ -39,7 +39,7 @@ class CodecTest extends TestCase
     private const ORIGIN_SECRET = 'ORIGIN-SECRET-w2e3r4t5';
     private const CAPABILITY = 'CAPSIG-q1w2e3r4t5';
     private const NOSLOT = 'this SDK declares no binary slot';
-    private const ALL_LEFT = 'this SDK has no endpoint the suite can reach';
+    private const NONE = 'this SDK has no endpoint the suite can drive';
 
     // The API redirects every request to the other origin, which records what
     // reaches it and answers 200; each prints what it received.
@@ -217,8 +217,36 @@ class CodecTest extends TestCase
     private const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
         'if-range', 'range'];
 
-    // The endpoints left out, each named by one line.
+    // The endpoints left out, by the line that names each.
     private static array $left = [];
+
+    private const WRITES = ['create', 'update', 'patch'];
+
+    private static function label(string $ename, string $opname, array $point): string
+    {
+        $action = $point['select']['$action'] ?? null;
+        return "{$ename}.{$opname}" . (null === $action ? '' : ":{$action}");
+    }
+
+    // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+    // sends the body of a write and reads the answer of a load.
+    private static function coded(): array
+    {
+        $out = [];
+        foreach (ProjectNameConfig::shared_config()['entity'] ?? [] as $ename => $entcfg) {
+            foreach ($entcfg['op'] ?? [] as $opname => $op) {
+                foreach ($op['points'] ?? [] as $point) {
+                    $sends = in_array($point['body']['kind'] ?? null, ['form', 'multipart', 'raw'], true);
+                    $answers = 'raw' === ($point['response']['kind'] ?? null);
+                    if ($sends || $answers) {
+                        $out[] = [self::label($ename, $opname, $point),
+                            ($sends && in_array($opname, self::WRITES, true)) || ($answers && 'load' === $opname)];
+                    }
+                }
+            }
+        }
+        return $out;
+    }
 
     // The transfer header a call must give to reach an endpoint. The suite has no value
     // for one, so it leaves the endpoint out and says so. A call reaches its operation's
@@ -322,7 +350,8 @@ class CodecTest extends TestCase
                 $data[$name] = $client->binary()->bytes(self::content($name),
                     ['name' => "/local/dir/{$name}.bin", 'type' => $type]);
                 $expect[] = 'form' === $body['kind'] ? ['name' => $name, 'value' => self::content($name)] :
-                    ['name' => $name, 'file' => self::content($name), 'filename' => "{$name}.bin", 'type' => $type];
+                    ['name' => $name, 'file' => self::content($name),
+                        'filename' => preg_replace('~^.*[\\\\/]~s', '', $name) . '.bin', 'type' => $type];
             } elseif (true === ($field['list'] ?? null)) {
                 $data[$name] = ['a', 'b c'];
                 $expect[] = ['name' => $name, 'value' => 'a'];
@@ -379,16 +408,15 @@ class CodecTest extends TestCase
             sort($opnames);
             foreach ($opnames as $opname) {
                 foreach ($ops[$opname]['points'] ?? [] as $point) {
-                    $action = $point['select']['$action'] ?? null;
-                    $label = "{$ename}.{$opname}" . (null === $action ? '' : ":{$action}");
+                    $label = self::label($ename, $opname, $point);
                     $rb = $point['body'] ?? [];
                     $rs = $point['response'] ?? [];
-                    $writes = in_array($opname, ['create', 'update', 'patch'], true);
+                    $writes = in_array($opname, self::WRITES, true);
                     $header = self::transferHeader($ops[$opname]['points'], $point);
                     if (null !== $header) {
                         if (in_array($rb['kind'] ?? null, ['form', 'multipart', 'raw'], true) ||
                             'raw' === ($rs['kind'] ?? null)) {
-                            self::$left["codec: {$label} left out, its endpoint requires {$header}"] = true;
+                            self::$left["codec: {$label} left out, its endpoint requires {$header}"] = $label;
                         }
                         continue;
                     }
@@ -415,7 +443,7 @@ class CodecTest extends TestCase
             $out += self::storeCases($probe, $ename, $accessor, $ops);
         }
         // A provider gives one row to skip, as an empty one is an error.
-        return [] === $out && [] !== self::$left ? [self::ALL_LEFT => ['none', '', '', []]] : $out;
+        return [] === $out ? [self::NONE => ['none', '', '', []]] : $out;
     }
 
     // The slots of an entity that answer bytes, by name, and the write points
@@ -708,7 +736,16 @@ class CodecTest extends TestCase
 
     public function test_this_sdk_has_a_point_to_drive(): void
     {
-        $this->assertNotEmpty(self::cases(), 'no form, multipart or raw point was found');
+        $coded = self::coded();
+        $this->assertNotEmpty($coded, 'no form, multipart or raw point was found');
+        $names = array_keys(self::cases());
+        $missed = array_filter($coded, fn ($it) => $it[1] && !in_array($it[0], self::$left, true) &&
+            [] === array_filter($names, fn ($name) => str_starts_with($name, $it[0] . ' ')));
+        $this->assertSame([], array_column($missed, 0), 'no case drives these');
+        if (!in_array(true, array_column($coded, 1), true)) {
+            $this->markTestSkipped('the suite sends what a write sends and reads what a load reads, so it drives ' .
+                'none of ' . implode(', ', array_column($coded, 0)));
+        }
     }
 
     // Both spellings: PHPUnit 8 and 9 read the annotation, later ones the
@@ -718,7 +755,7 @@ class CodecTest extends TestCase
     public function test_codec(string $kind, string $accessor, string $opname, array $point): void
     {
         if ('none' === $kind) {
-            $this->markTestSkipped(self::ALL_LEFT);
+            $this->markTestSkipped(self::NONE);
         }
         self::$ran++;
         self::$seq++;

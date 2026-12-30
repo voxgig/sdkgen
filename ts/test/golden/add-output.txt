@@ -74,7 +74,7 @@ tm/c/feature/test.c 2bd164565476
 tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
-tm/c/tests/codec_test.c 9f8f5f5fcd2a
+tm/c/tests/codec_test.c f90d80a8d001
 tm/c/tests/construction_test.c 32bad2db7719
 tm/c/tests/ctest.h 018ed0de0cb9
 tm/c/tests/feature_harness.h 0f61eb1f5965
@@ -280,7 +280,7 @@ tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
 tm/clojure/src/sdk/plain.clj ea9f0c775b01
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
-tm/clojure/test/sdk/test/codec_test.clj a00727942c7b
+tm/clojure/test/sdk/test/codec_test.clj be5b4d710b6f
 tm/clojure/test/sdk/test/concurrency.clj b171dfd7a505
 tm/clojure/test/sdk/test/construction.clj d776262b1819
 tm/clojure/test/sdk/test/feature.clj 132899d2218c
@@ -358,7 +358,7 @@ tm/cpp/src/feature/README.md 3f39917d4bcf
 tm/cpp/src/feature/base/.gitkeep e3b0c44298fc
 tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
 tm/cpp/test/auth_credential.hpp 1e29073dc792
-tm/cpp/test/codec_test.cpp 91fea4d05b4f
+tm/cpp/test/codec_test.cpp b8e0c6a76fcb
 tm/cpp/test/concurrency_test.cpp 6cd4abca2d9c
 tm/cpp/test/construction_test.cpp cf67507c73ef
 tm/cpp/test/custom_utility_test.cpp de15d95f471c
@@ -529,7 +529,7 @@ tm/csharp/src/feature/README.md ddb1daf8f8fe
 tm/csharp/src/feature/base/.gitkeep e3b0c44298fc
 tm/csharp/src/feature/test/.gitkeep e3b0c44298fc
 tm/csharp/test/AuthCredential.cs 0ea3bb7625d4
-tm/csharp/test/CodecTest.cs 7d4f8cb10490
+tm/csharp/test/CodecTest.cs 879134252acb
 tm/csharp/test/ConcurrencyTest.cs f8240018d88b
 tm/csharp/test/ConstructionTest.cs 308315e0390b
 tm/csharp/test/CustomUtilityTest.cs 6c17382ca3f3
@@ -691,7 +691,7 @@ tm/elixir/lib/utility/struct/voxgig_struct.ex 47ac9ffd6939
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
-tm/elixir/test/codec_test.exs 13ed00292c52
+tm/elixir/test/codec_test.exs a1f97644d1f4
 tm/elixir/test/concurrency_test.exs c0862b0ae5fb
 tm/elixir/test/construction_test.exs a390f8c2693f
 tm/elixir/test/feature_test.exs de1a5864dca0
@@ -784,7 +784,7 @@ tm/go/feature/test_feature.go b711ee443eec
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
-tm/go/test/codec_test.go 0451bd487387
+tm/go/test/codec_test.go c590f2a01c73
 tm/go/test/concurrency_test.go 518fe3e93824
 tm/go/test/construction_test.go df300f7ed236
 tm/go/test/custom_utility_test.go 58966b0255bc
@@ -955,7 +955,7 @@ tm/java/feature/TestFeature.java 2a02af33af38
 tm/java/src/feature/README.md fe95b0698ffe
 tm/java/src/feature/base/.gitkeep e3b0c44298fc
 tm/java/src/feature/test/.gitkeep e3b0c44298fc
-tm/java/test/CodecTest.java 2986c92ad44e
+tm/java/test/CodecTest.java ffed085b1d44
 tm/java/test/ConcurrencyTest.java 898d3874db61
 tm/java/test/ConstructionTest.java c4eff08a406a
 tm/java/test/CustomUtilityTest.java 2f5dd4ca2cf7
@@ -1238,7 +1238,7 @@ tm/kotlin/src/feature/README.md 9f8bde3f12e0
 tm/kotlin/src/feature/base/.gitkeep e3b0c44298fc
 tm/kotlin/src/feature/test/.gitkeep e3b0c44298fc
 tm/kotlin/test/AuthCredential.kt 4422dc1268fe
-tm/kotlin/test/CodecTest.kt a5ae852c17e3
+tm/kotlin/test/CodecTest.kt 0a602e5f0f4a
 tm/kotlin/test/ConcurrencyTest.kt 274f0becd9c2
 tm/kotlin/test/ConstructionTest.kt a13ab64838df
 tm/kotlin/test/CustomUtilityTest.kt 97c2dadc1165
@@ -1365,7 +1365,7 @@ tm/lua/feature/test_feature.lua 03de05fa8fd9
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
-tm/lua/test/codec_test.lua de427f39fab9
+tm/lua/test/codec_test.lua e5218a02a9ae
 tm/lua/test/construction_test.lua 972edd38ea9a
 tm/lua/test/extend_test.lua ad5be9671326
 tm/lua/test/filecontent_test.lua 83c86f2157d5
@@ -1522,7 +1522,7 @@ tm/ocaml/sdk_types.ml d5db7cf2dd63
 tm/ocaml/src/feature/README.md 40b41cba5c47
 tm/ocaml/src/feature/base/.gitkeep e3b0c44298fc
 tm/ocaml/src/feature/test/.gitkeep e3b0c44298fc
-tm/ocaml/test/codec_test.ml 7ffe6b135997
+tm/ocaml/test/codec_test.ml 060956ed395e
 tm/ocaml/test/concurrency_test.ml 29ff3c39c2bd
 tm/ocaml/test/custom_utility.ml 09ac6cf1a96a
 tm/ocaml/test/file_content.ml 8c2fd9cb7b10
@@ -1604,7 +1604,7 @@ tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
-tm/perl/t/codec_test.t 37cc8514c64c
+tm/perl/t/codec_test.t 91871d957890
 tm/perl/t/construction.t 82b9ca4acc26
 tm/perl/t/feature.t aa360f3a59c8
 tm/perl/t/feature_corpus.t b0341e851f2f
@@ -1728,7 +1728,7 @@ tm/php/feature/TestFeature.php 7362739d5cab
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
-tm/php/test/CodecTest.php d54fd5448cd3
+tm/php/test/CodecTest.php 8561058aac01
 tm/php/test/ConstructionTest.php a6a86458bb47
 tm/php/test/FeatureCorpusTest.php 7ad1fc3bc349
 tm/php/test/FeatureTest.php 2e3bdbf3aaf4
@@ -1906,7 +1906,7 @@ tm/py/test/feature_harness.py 983af696aee7
 tm/py/test/omni.py 0d5abfefe941
 tm/py/test/runner.py 96a34626bd41
 tm/py/test/sdk-test-control.json ea9bf9046c8a
-tm/py/test/test_codec.py 8787e156b569
+tm/py/test/test_codec.py 8d65b04d9e46
 tm/py/test/test_concurrency.py 0472a288d5e2
 tm/py/test/test_construction.py 0230063f941b
 tm/py/test/test_feature.py 7966de809479
@@ -2010,7 +2010,7 @@ tm/rb/feature/test_feature.rb ac000028ab81
 tm/rb/src/feature/README.md 74fc01b8a34f
 tm/rb/src/feature/base/.gitkeep e3b0c44298fc
 tm/rb/src/feature/test/.gitkeep e3b0c44298fc
-tm/rb/test/codec_test.rb 03f2e345384a
+tm/rb/test/codec_test.rb 5dbc68b31dbb
 tm/rb/test/concurrency_test.rb e516a97d3ed0
 tm/rb/test/construction_test.rb c638657ce937
 tm/rb/test/feature_corpus_test.rb 941f5ad2e794
@@ -2143,7 +2143,7 @@ tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
 tm/rust/src/feature/test/.gitkeep e3b0c44298fc
 tm/rust/tests/client_lifetime_test.rs 7da4366a7663
-tm/rust/tests/codec_test.rs 991d398f1a3b
+tm/rust/tests/codec_test.rs 0603f8b832c1
 tm/rust/tests/common/mod.rs 4deecda4e3ce
 tm/rust/tests/construction_test.rs 64d931db7836
 tm/rust/tests/custom_utility_test.rs 4d8b6ad6db25
@@ -2338,7 +2338,7 @@ tm/scala/feature/secrets/sekreto/plugins/Minivault.scala a25ac5dc4710
 tm/scala/feature/secrets/sekreto/plugins/Onepassword.scala f9782b608a38
 tm/scala/feature/secrets/sekreto/plugins/Secretspec.scala cb432ba2dfde
 tm/scala/feature/secrets/sekreto/plugins/Sigv4.scala 8c2ff827f092
-tm/scala/sdktest/CodecTest.scala 6e2d79654d28
+tm/scala/sdktest/CodecTest.scala 27f9b481e225
 tm/scala/sdktest/ConcurrencyTest.scala 910fdc1a391d
 tm/scala/sdktest/ConstructionTest.scala c2d3b7539a62
 tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
@@ -2505,7 +2505,7 @@ tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift f40dadc08401
 tm/swift/Sources/ProjectNameSDK/utility/codec/MultipartCodec.swift 0152ffb4127e
 tm/swift/Sources/ProjectNameSDK/utility/codec/RawCodec.swift bd539cfaa087
 tm/swift/Tests/ProjectNameSDKTests/ClientLifetimeTest.swift f8e0fb369878
-tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift 0f4ac8d5cb5d
+tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift fa31fbe017bc
 tm/swift/Tests/ProjectNameSDKTests/ConcurrencyTest.swift f0fc25095935
 tm/swift/Tests/ProjectNameSDKTests/ConstructionTest.swift 1157607e2a7b
 tm/swift/Tests/ProjectNameSDKTests/CustomUtilityTest.swift 3a3350bd2df0
@@ -2827,7 +2827,7 @@ tm/zig/src/feature/telemetry/.gitkeep e3b0c44298fc
 tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
-tm/zig/test/codec_test.zig 492e5e48c87c
+tm/zig/test/codec_test.zig 427c00f16393
 tm/zig/test/feature/binary/test_binary.zig 9ec1377d283a
 tm/zig/test/feature/hmac/hmac_test.zig 914725c1fe7a
 tm/zig/test/feature/secrets/secrets_test.zig b3e7c1b52a1f

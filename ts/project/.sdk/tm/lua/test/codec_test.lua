@@ -117,19 +117,6 @@ local function serve(answer)
 end
 
 
-local function accessors(client)
-  local out = {}
-  for name in pairs(CONFIG.entity) do
-    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
-    local ok, ent = pcall(function() return client[accessor](client) end)
-    if ok and type(ent) == "table" and ent.get_name ~= nil and ent:get_name() == name then
-      out[name] = accessor
-    end
-  end
-  return out
-end
-
-
 -- An upload session's append is its driver's, not a slot: the generator
 -- marks a session entity with the driver it emits.
 local function session(accessor)
@@ -175,7 +162,22 @@ local function raw_binary(side)
 end
 
 
+-- The label of each endpoint left out, by the line that names it.
 local LEFT = {}
+
+local WRITES = { create = true, update = true, patch = true }
+
+
+local function label_of(ename, opname, point)
+  local action = action_of(point)
+  return ename .. "." .. opname .. (action == nil and "" or ":" .. action)
+end
+
+
+local function is_coded(side)
+  return type(side) == "table" and (side.kind == "form" or side.kind == "multipart" or side.kind == "raw")
+end
+
 
 -- An operation's endpoints that a call reaches without a transfer header, for which the
 -- suite has no value: another one is left out, by name. A call reaches its operation's
@@ -194,12 +196,11 @@ local function reachable(ename, opname)
       local wire = arg.orig or arg.name
       if needed[arg.name] and TRANSFER_HEADERS[ascii.lower(wire)] then header = header or wire end
     end
-    local body, action = (point.body or {}).kind, action_of(point)
+    local label = label_of(ename, opname, point)
     if header == nil then
       out[#out + 1] = point
-    elseif body == "form" or body == "multipart" or body == "raw" or (point.response or {}).kind == "raw" then
-      LEFT["codec: " .. ename .. "." .. opname .. (action == nil and "" or ":" .. action) ..
-        " left out, its endpoint requires " .. header] = true
+    elseif is_coded(point.body) or is_coded(point.response) then
+      LEFT["codec: " .. label .. " left out, its endpoint requires " .. header] = label
     end
   end
   return out
@@ -270,7 +271,7 @@ local function plan(client, body)
       local ftype = (not form) and (field.media or "application/octet-stream") or nil
       data[name] = client.binary.bytes(content(name), { name = "/local/dir/" .. name .. ".bin", type = ftype })
       expect[#expect + 1] = form and { name = name, value = content(name) } or
-        { name = name, file = content(name), filename = name .. ".bin", type = ftype }
+        { name = name, file = content(name), filename = name:match("[^/\\]*$") .. ".bin", type = ftype }
     elseif field.list == true then
       data[name] = { "a", "b c" }
       expect[#expect + 1] = { name = name, value = "a" }
@@ -665,16 +666,16 @@ end
 
 local function cases()
   local out = {}
-  local acc = accessors(PROBE)
+  local acc = runner.accessors(PROBE)
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]
     local ops = accessor ~= nil and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs(sorted(ops)) do
       for _, point in ipairs(reachable(ename, opname)) do
         local action = action_of(point)
-        local label = ename .. "." .. opname .. (action == nil and "" or ":" .. action)
+        local label = label_of(ename, opname, point)
         local rb, rs = point.body, point.response
-        local writes = opname == "create" or opname == "update" or opname == "patch"
+        local writes = WRITES[opname] == true
 
         if type(rb) == "table" and writes and (rb.kind == "form" or rb.kind == "multipart") then
           out[#out + 1] = { name = label .. " sends a " .. rb.kind .. " body", run = function()
@@ -973,6 +974,26 @@ local function multi(mode, other, cap)
 end
 
 
+-- Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+-- sends the body of a write and reads the answer of a load.
+local function coded()
+  local out = {}
+  for _, ename in ipairs(sorted(CONFIG.entity)) do
+    local ops = CONFIG.entity[ename].op or {}
+    for _, opname in ipairs(sorted(ops)) do
+      for _, point in ipairs(ops[opname].points or {}) do
+        local sends, answers = is_coded(point.body), is_coded(point.response)
+        if sends or answers then
+          out[#out + 1] = { label = label_of(ename, opname, point),
+            driven = (sends and WRITES[opname] == true) or (answers and opname == "load") }
+        end
+      end
+    end
+  end
+  return out
+end
+
+
 local function drain(res)
   if type(res.stream) ~= "function" then
     return res.body
@@ -999,7 +1020,22 @@ describe("codec", function()
   end)
 
   it("this SDK has a point to drive", function()
-    assert.is_true(0 < #CASES + #sorted(LEFT), "no form, multipart or raw point was found")
+    local reached, names, missed, driven = {}, {}, {}, false
+    for _, label in pairs(LEFT) do reached[label] = true end
+    for _, point in ipairs(coded()) do
+      names[#names + 1] = point.label
+      driven = driven or point.driven
+      for _, kase in ipairs(CASES) do
+        if kase.name:sub(1, #point.label + 1) == point.label .. " " then reached[point.label] = true end
+      end
+      if point.driven and not reached[point.label] then missed[#missed + 1] = point.label end
+    end
+    assert.is_true(0 < #names, "no form, multipart or raw point was found")
+    assert.are.same({}, missed, "no case drives these")
+    if not driven then
+      pending("the suite sends what a write sends and reads what a load reads, so it drives none of " ..
+        table.concat(names, ", "))
+    end
   end)
 
   for _, kase in ipairs(CASES) do
@@ -1263,7 +1299,7 @@ describe("binary: origins", function()
     tally.refused = tally.refused + 1
   end
 
-  local acc = accessors(PROBE)
+  local acc = runner.accessors(PROBE)
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local ops = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs({ "load", "update", "patch", "create" }) do
@@ -1500,7 +1536,7 @@ end)
 -- coding, its type and its length, by the functions the feature uses.
 describe("codec: core read", function()
   it("H31: the core read refuses a coded answer, another type and a short body", function()
-    local acc = accessors(PROBE)
+    local acc = runner.accessors(PROBE)
     local read
     for _, ename in ipairs(sorted(CONFIG.entity)) do
       for _, point in ipairs(acc[ename] ~= nil and reachable(ename, "load") or {}) do
