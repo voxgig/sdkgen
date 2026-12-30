@@ -138,6 +138,12 @@ sub plan_for {
       push @expect, $form ? { name => $name, value => content($name) }
         : { name => $name, file => content($name), filename => "$name.bin", type => $type };
     }
+    elsif ('deepObject' eq ($field->{style} // '')) {
+      my $listed = truthy($field->{list});
+      $data{$name} = $listed ? ['a', 'b c'] : { a => 'b c', d => [{ e => ['f'] }] };
+      push @expect, map { { name => $name . $_->[0], value => $_->[1] } }
+        $listed ? (['[]', 'a'], ['[]', 'b c']) : (['[a]', 'b c'], ['[d][0][e][]', 'f']);
+    }
     elsif (truthy($field->{list})) {
       $data{$name} = ['a', 'b c'];
       push @expect, { name => $name, value => 'a' }, { name => $name, value => 'b c' };

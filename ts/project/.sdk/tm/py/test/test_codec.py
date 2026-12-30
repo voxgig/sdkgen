@@ -169,6 +169,11 @@ def _plan(client, body):
             expect.append({"name": name, "value": _content(name)} if form else
                           {"name": name, "file": _content(name), "filename": name + ".bin",
                            "type": mtype})
+        elif "deepObject" == field.get("style"):
+            listed = field.get("list") is True
+            data[name] = ["a", "b c"] if listed else {"a": "b c", "d": [{"e": ["f"]}]}
+            expect += [{"name": name + at, "value": value} for at, value in (
+                (("[]", b"a"), ("[]", b"b c")) if listed else (("[a]", b"b c"), ("[d][0][e][]", b"f")))]
         elif field.get("list") is True:
             data[name] = ["a", "b c"]
             expect += [{"name": name, "value": b"a"}, {"name": name, "value": b"b c"}]

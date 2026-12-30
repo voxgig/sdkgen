@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: make_url
 
 local vs = require("utility.struct.struct")
+local binary = require("utility.binary")
 local helpers = require("core.helpers")
 local plainmod = require("utility.plain")
 
@@ -15,9 +16,24 @@ local function esc(val)
 end
 
 
+-- What a name of a deepObject's map holds: a list of plain values is one text, with
+-- commas, and a null no text.
+local function deep_held(val)
+  if not plainmod.given(val) then
+    return ""
+  elseif not plainmod.is_flat(val) then
+    return val
+  end
+  local texts = {}
+  for at, item in ipairs(plainmod.simple_items(val)) do
+    texts[at] = plainmod.wire_text(item)
+  end
+  return 0 < #texts and table.concat(texts, ",") or nil
+end
+
+
 -- A query value as its parameter's style and explode send it, where OpenAPI's
--- default is form and exploded. An empty list or map sends nothing. A list in a
--- deepObject's map goes out as its items, unless one of them is a list or a map.
+-- default is form and exploded. An empty list or map sends nothing.
 local function query_pairs(ctx, key, val)
   if type(val) ~= "table" then
     return { esc(key) .. "=" .. esc(val) }
@@ -34,17 +50,24 @@ local function query_pairs(ctx, key, val)
     explode = "form" == style
   end
   local pairs_, parts = {}, {}
+  if "deepObject" == style then
+    local function whole(item)
+      return not rawequal(item, val) and plainmod.own_text(item) ~= nil
+    end
+    local held = { { key, val } }
+    for at, item in ipairs(islist and {} or entries) do
+      held[at] = { key .. "[" .. item[1] .. "]", deep_held(item[2]) }
+    end
+    for _, item in ipairs(held) do
+      for _, pair in ipairs(binary.deep_pairs(item[1], item[2], whole)) do
+        table.insert(pairs_, esc(pair[1]) .. "=" .. esc(pair[2]))
+      end
+    end
+    return pairs_
+  end
   for _, item in ipairs(entries) do
     local k, v = item[1], item[2]
-    if not islist and "deepObject" == style then
-      local held = {}
-      for at, one in ipairs(plainmod.is_flat(v) and plainmod.simple_items(v) or { v }) do
-        held[at] = esc(one)
-      end
-      if 0 < #held then
-        table.insert(pairs_, esc(key .. "[" .. k .. "]") .. "=" .. table.concat(held, "%2C"))
-      end
-    elseif explode then
+    if explode then
       table.insert(pairs_, esc(islist and key or k) .. "=" .. esc(v))
     elseif islist then
       table.insert(parts, esc(v))

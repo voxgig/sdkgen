@@ -98,6 +98,7 @@ local function own_text(val)
     and not string.find(text, "0000%x%x%x%x%x%x%x%x%x%x%x%x")
   return says and text or nil
 end
+M.own_text = own_text
 
 
 ---@param text any
@@ -742,9 +743,8 @@ end
 
 
 -- Where the first value in an argument that has no text is, and what a refusal
--- calls it: an item goes out by its own, and what is deeper as JSON. A query sends
--- the fields of an object that has a text of its own, and in a deepObject's map
--- an item of a flat list by its own as well.
+-- calls it: an item goes out by its own, what is deeper as JSON, and in brackets by
+-- its own too. A query sends the fields of an object that has a text of its own.
 ---@param val any
 ---@param name string
 ---@param query boolean?
@@ -760,15 +760,16 @@ function M.textless(val, name, query, deep)
   if M.settled(val) or M.is_null(val) or (not query and own_text(val) ~= nil) then
     return nil
   end
-  local entries, listed = M.entries(val)
-  for _, entry in ipairs(entries) do
-    local flat = deep and not listed and M.is_flat(entry[2])
-    for _, held in ipairs(flat and M.entries(entry[2]) or { { nil, entry[2] } }) do
-      if formless(held[2]) ~= nil or own_text(held[2]) == nil then
-        local _, found = written(held[2], { name, entry[1], held[1] })
-        if found ~= nil then
-          return table.concat(found.place, "."), found.kind or type(held[2])
-        end
+  for _, entry in ipairs((M.entries(val))) do
+    if deep then
+      local place, what = M.textless(entry[2], name .. "." .. entry[1], false, true)
+      if place ~= nil then
+        return place, what
+      end
+    elseif formless(entry[2]) ~= nil or own_text(entry[2]) == nil then
+      local _, found = written(entry[2], { name, entry[1] })
+      if found ~= nil then
+        return table.concat(found.place, "."), found.kind or type(entry[2])
       end
     end
   end
