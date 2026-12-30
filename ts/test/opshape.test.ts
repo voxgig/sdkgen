@@ -1495,6 +1495,26 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
     deepStrictEqual(leftWrites(text.flow.FileMoonFlow), [])
   })
 
+  test('a field that a write asks for is in the record the flow made', () => {
+    const op = {
+      create: { points: [whole('/moon', []),
+        { ...whole('/moon/import', ['size', 'title'], query('size'), query('title')),
+          q: { $action: 'import', exist: ['size', 'title'] } }] },
+      update: { points: [whole('/moon', ['kind'], query('kind'))] },
+    }
+    const file = put(1, { via: 'field', action: 'import', field: 'art' })
+    const made = flowOf(op, [{ o: 'create', f: [file] }, { o: 'update', f: [body(2)] }], ['id', 'kind', 'title'])
+    deepStrictEqual((made.flow.FileMoonFlow as any).asked, { title: 'title01', kind: 'kind01' })
+    deepStrictEqual(made.flow.FileMoonFlow.step.map((step) => [step.a, step.m]),
+      [[undefined, { size: 'size01' }], [undefined, undefined]])
+
+    // No step made the record, so it has the fixture's value and not the call's.
+    const found = flowOf(op, [{ o: 'update', f: [body(1)] }, { o: 'load', f: [get(0)] }], ['id', 'kind', 'title'])
+    strictEqual((found.flow.FileMoonFlow as any).asked, undefined)
+    deepStrictEqual(untagged(found, 'unheld'), ['FileMoonFlow#0 (update)'])
+    deepStrictEqual(found.flow.FileMoonFlow.step[0].m, { kind: 'kind01' })
+  })
+
   test('a read whose path names no record compares nothing', () => {
     const read = { via: 'slot', action: 'art', dir: 'get', content: 'bytes', size: 8, seed: 1 }
     const steps = (path: string) => flowOf({

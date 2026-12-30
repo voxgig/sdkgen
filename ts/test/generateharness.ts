@@ -2351,7 +2351,8 @@ main: kit: flow: BasicBoxFlow: {
 // Shapes that real definitions declare, one to an entity: a record that is made and then read
 // as a page, a text body beside a read, creates that the rest of a call chooses between, a file
 // read at a route of no record, a path parameter with the name of a secret, and an upload whose
-// calls each need a header or a query argument and whose second file has a slash in its name.
+// calls each need a header or a query argument, one of them a field of the record, and whose
+// second file has a slash in its name.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2431,12 +2432,12 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
     load: [point('GET /project/{project_key}/flag/{id}')],
   }) + entity('member', { project_id: 'STRING', user_id: 'STRING' }, {
     create: [point('POST /project/{project_id}/member', { asks: ['user_id'] }), point('POST /user/{user_id}/member')],
-  }) + entity('receipt', {}, {
+  }) + entity('receipt', { folder: 'STRING' }, {
     create: [
       point('POST /receipt', {
         ...key, query: 'part', sides: form(scan, '{ name: "Page/Plan file", binary: true }'),
       }),
-      point('POST /receipt/check', { ...key, action: 'check', sides: form(scan) }),
+      point('POST /receipt/check', { ...key, query: 'folder', action: 'check', sides: form(scan) }),
     ],
     load: [
       point('GET /receipt/{id}/scan', { ...key, action: 'scan', sides: bytes('image/png') }),

@@ -320,7 +320,8 @@ flow lane of `ts/test/generatedcompile.test.ts`.
 
 Each step of the flow, the closing `remove` included, gives every argument that
 its endpoint requires, a header or a query parameter as well as a path parameter,
-with the value an earlier step gave it.
+with the value an earlier step gave it. Where an argument of a write is also a
+field of the entity, the record the flow created gives it.
 
 A step gives an endpoint that requires `If-Match` the value `*`, which names
 whatever file is there. Where the flow has stored no file before a write, a

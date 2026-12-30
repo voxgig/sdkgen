@@ -117,9 +117,9 @@ function guardFlowSteps(model, log, dropped) {
 }
 // A file flow's step names its point by action, so it gives all that the point requires,
 // where the definition reader wrote path parameters alone: an argument keeps the value a
-// step before gave it, and a write takes a field from the record it changes. If-Match takes
-// `*`, which refuses the first write of a file: that step is left out, as is a write that
-// names its record by what the record does not hold. A flow that moves nothing is off.
+// step before gave it, and a write takes a field from the record it made (`flow.asked`).
+// If-Match takes `*`, which refuses the first write of a file: that step is left out, as is
+// a write that finds its record by what no step stored. A flow that moves nothing is off.
 function fillFileSteps(kit) {
     for (const flow of Object.values(kit?.flow ?? {}).filter((flow) => 'file' === flow?.kind)) {
         const ent = kit.entity?.[flow.entity];
@@ -128,17 +128,25 @@ function fillFileSteps(kit) {
             .filter((name) => 'id' !== name);
         const held = new Map();
         const values = {};
+        const asked = {};
+        let record = [];
         let made = [];
         for (const step of steps.filter((step) => false !== step.a)) {
             const creates = 'create' === step.o;
             const op = ent?.op?.[step.o];
-            const own = STORES.includes(step.o) && 'load' !== step.o ? fields : [];
+            record = creates ? fields : record;
+            const own = STORES.includes(step.o) && 'load' !== step.o ? record : [];
             const files = Array.isArray(step.f) ? step.f : [];
             const moved = (0 < files.length ? files : [{}]).map((file) => {
                 const slot = String(file.field ?? file.action ?? '');
                 const given = [...Object.keys(step.m ?? {}), ...own];
                 const point = (0, opShape_1.opPointAt)(op, given, String(file.action ?? ''));
-                const lacking = ((0, sentArg_1.pointSelect)(point)?.exist ?? []).filter((name) => !given.includes(name));
+                const asks = (0, sentArg_1.pointSelect)(point)?.exist ?? [];
+                const lacking = asks.filter((name) => !given.includes(name));
+                const value = (name) => values[name] ?? ('id' === name ? flow.entity : name) + '01';
+                for (const name of asks.filter((name) => own.includes(name) && null == step.m?.[name])) {
+                    asked[name] = value(name);
+                }
                 const tag = creates ? undefined :
                     (0, opShape_1.carriedItems)([point]).find((it) => (0, opExample_1.isIfMatch)(it) && lacking.includes(it.name))?.name;
                 if (null != tag && 'put' === file.dir && 'field' !== file.via && !held.has(slot)) {
@@ -146,12 +154,11 @@ function fillFileSteps(kit) {
                     step.untagged = true;
                 }
                 else if (0 < lacking.length) {
-                    step.m = { ...step.m, ...Object.fromEntries(lacking.map((name) => [name,
-                            tag === name ? '*' : values[name] ?? ('id' === name ? flow.entity : name) + '01'])) };
+                    step.m = { ...step.m, ...Object.fromEntries(lacking.map((name) => [name, tag === name ? '*' : value(name)])) };
                 }
                 // A text body runs live only, so the mock looks for no record.
                 const unheld = 'put' !== file.dir || 'slot' === file.via || 'text' === file.content || creates ? [] :
-                    requiredQuery(op).filter((name) => null != step.m?.[name] && ![...fields, ...made].includes(name));
+                    requiredQuery(op).filter((name) => null != step.m?.[name] && ![...record, ...made].includes(name));
                 if (0 < unheld.length) {
                     step.a = false;
                     step.unheld = unheld;
@@ -173,6 +180,9 @@ function fillFileSteps(kit) {
             }
             Object.assign(values, step.m);
             made = creates ? Object.keys(step.m ?? {}) : made;
+        }
+        if (0 < Object.keys(asked).length) {
+            flow.asked = asked;
         }
         if (steps.every((step) => !Array.isArray(step.f) || false === step.a)) {
             flow.active = false;

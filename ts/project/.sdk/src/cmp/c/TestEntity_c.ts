@@ -197,7 +197,9 @@ function fileFlowCase(Name: string, ident: string, evar: string, entity: any, fl
   const created = steps.some((step: any) => 'create' === step.o)
   const idf = entityRecordIdField(entity)
   const q = (v: any) => JSON.stringify(String(v))
-  const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
+  // No fixture fills the record here, so the create gives the fields that its writes require.
+  const binding = (step: any) => Object.entries({ ...('create' === step.o ? flow.asked : {}), ...step.m })
+    .filter(([k]) => !k.endsWith('$'))
 
   // A step that names no id addresses the entity's one record, seeded as `lone`; a read
   // whose path names no record, the first one the mock holds.

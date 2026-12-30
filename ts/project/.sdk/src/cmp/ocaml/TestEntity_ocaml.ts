@@ -236,7 +236,9 @@ function fileFlowTest(entity: any, flow: any): string {
   const created = steps.some((step: any) => 'create' === step.o)
   const str = (v: any) => '"' + ocamlString(String(v)) + '"'
   const content = (file: any) => `File_content.file_content ${str(file.content)} ${Number(file.size)} ${Number(file.seed)}`
-  const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
+  // No fixture fills the record here, so the create gives the fields that its writes require.
+  const binding = (step: any) => Object.entries({ ...('create' === step.o ? flow.asked : {}), ...step.m })
+    .filter(([k]) => !k.endsWith('$'))
   const lines: string[] = []
 
   // A step that names no id addresses the entity's one record, seeded as `lone`; a read
