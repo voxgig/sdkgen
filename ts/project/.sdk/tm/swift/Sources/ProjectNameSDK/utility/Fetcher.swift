@@ -14,11 +14,16 @@ import Security
 // process-wide cookie storage, so one call's Set-Cookie would come back on
 // the next, under a different credential. Pooling is per configuration and
 // is unaffected.
-private func cookielessConfiguration() -> URLSessionConfiguration {
+func cookielessConfiguration(bare: Bool = false) -> URLSessionConfiguration {
   let cfg = URLSessionConfiguration.default
   cfg.httpCookieStorage = nil
   cfg.httpShouldSetCookies = false
   cfg.httpCookieAcceptPolicy = .never
+  // The shared store would answer another origin's challenge with a credential
+  // kept on the machine.
+  if bare {
+    cfg.urlCredentialStorage = nil
+  }
   return cfg
 }
 
@@ -468,10 +473,12 @@ private func sendOnce(
   }
 
   // A file transfer is read under its connect and idle limits, which replace
-  // any deadline on the whole exchange, in a session of its own.
+  // any deadline on the whole exchange, in a session of its own. So is a bare
+  // request, whose session is configured apart.
   let exchange = Response.Exchange(watch, trust)
+  let bare = isBare(fetchdef)
   let http = try exchange.start(req, signal, aborted, streamedBody,
-    shared: !raw && transfer == nil && streamedBody == nil)
+    shared: !bare && !raw && transfer == nil && streamedBody == nil, bare: bare)
   let status = http?.statusCode ?? 0
 
   let resheaders = VMap()
@@ -798,7 +805,7 @@ extension Response {
     // keeps its connections for the next request.
     func start(
       _ req: URLRequest, _ signal: (() -> Bool)?, _ aborted: () -> Error,
-      _ body: (() throws -> Data?)? = nil, shared: Bool = false
+      _ body: (() throws -> Data?)? = nil, shared: Bool = false, bare: Bool = false
     ) throws -> HTTPURLResponse? {
       // Refuses a trust this platform cannot honour before anything is sent.
       let common = try sessionFor(trust)
@@ -820,7 +827,7 @@ extension Response {
         #endif
       }
       let own = shared ? nil : URLSession(
-        configuration: cookielessConfiguration(), delegate: self, delegateQueue: nil)
+        configuration: cookielessConfiguration(bare: bare), delegate: self, delegateQueue: nil)
       let started = own?.dataTask(with: request)
         ?? (common.delegate as! SharedDelegate).begin(common, request, self)
       lock.lock()

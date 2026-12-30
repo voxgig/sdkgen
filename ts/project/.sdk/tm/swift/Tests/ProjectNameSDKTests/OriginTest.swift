@@ -4,6 +4,9 @@
 // this SDK's model.
 
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 
 @testable import ProjectNameSdk
@@ -14,6 +17,8 @@ private let OPT = "OPTION-canary-o5h3j7"
 private let COOKIE = "COOKIE-canary-c2m8l6"
 private let STATED = "STATED-canary-l1k5m3"
 private let SECRET = "SECRET-canary-s9p4v1"
+// Under a name no scheme places its credential in.
+private let CRUMB = "origin-probe=" + COOKIE
 
 struct OriginArrival {
   let host: String
@@ -68,6 +73,7 @@ final class OriginListener {
           let body = location != nil || "HEAD" == arrival.method ? "" : "{}"
           OriginListener.transmit(conn, "HTTP/1.1 \(status) X\r\n"
             + (location.map { "Location: \($0)\r\n" } ?? "")
+            + (401 == status ? "WWW-Authenticate: Basic realm=\"origin\"\r\n" : "")
             + "Content-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n"
             + "Connection: close\r\n\r\n" + body)
         }
@@ -222,6 +228,8 @@ final class OriginTest: XCTestCase {
       switch arrival.path {
       case "/hop": return (302, OriginTest.otherhost + "/landed")
       case "/hop-same": return (302, "/landed")
+      case "/hop-locked": return (302, OriginTest.otherhost + "/locked")
+      case "/locked": return (401, nil)
       case "/denied": return (403, nil)
       default: return (200, nil)
       }
@@ -260,6 +268,15 @@ final class OriginTest: XCTestCase {
     try ProjectNameSDK(SdkRunner.atPath(SdkRunner.keyed(opts) ?? SdkRunner.signed(opts)))
   }
 
+  // Whether this SDK's credential is itself a header named Cookie, which the
+  // API is then sent in place of the options'.
+  private func replaced() -> Bool {
+    let opts = SdkRunner.keyed(SdkRunner.credential(.string(KEY), .string(SECRET)))
+    let auth = gp(opts.flatMap { SdkRunner.schemeOf($0) } ?? .noval, "auth")
+    return !["query", "cookie"].contains(gp(auth, "in").asString ?? "")
+      && "cookie" == gp(auth, "name").asString?.lowercased()
+  }
+
   private func authOff() -> (String, Value) {
     ("auth", .map(vm(("active", .bool(false)))))
   }
@@ -269,7 +286,7 @@ final class OriginTest: XCTestCase {
   private func client(_ extra: [(String, Value)] = []) throws -> ProjectNameSDK {
     let opts = SdkRunner.credential(.string(KEY), .string(SECRET))
     opts.entries["base"] = .string(OriginTest.apibase)
-    opts.entries["headers"] = .map(vm(("x-opt", .string(OPT)), ("cookie", .string("sid=" + COOKIE))))
+    opts.entries["headers"] = .map(vm(("x-opt", .string(OPT)), ("cookie", .string(CRUMB))))
     for (k, v) in extra {
       opts.entries[k] = v
     }
@@ -385,7 +402,7 @@ final class OriginTest: XCTestCase {
       prepared)))
     let control = OriginTest.api.seen.first
     XCTAssertEqual(OPT, control?.headers["x-opt"])
-    XCTAssertTrue((control?.headers["cookie"] ?? "").contains(COOKIE))
+    XCTAssertTrue(replaced() || (control?.headers["cookie"] ?? "").contains(CRUMB))
     for canary in canaries.dropFirst(3) {
       XCTAssertTrue(control?.headers.values.contains(canary) == true, "the API was not sent " + canary)
     }
@@ -447,6 +464,28 @@ final class OriginTest: XCTestCase {
     let two = String(OriginTest.otherhost.dropFirst(7))
     XCTAssertEqual([one + "/hop-same Token " + STATED, one + "/landed Token " + STATED,
                     one + "/hop Token " + STATED, two + "/landed -"], seen)
+  }
+
+  // Apple's URLSession answers a challenge from the shared store. Elsewhere no
+  // stored credential matches one, so the configuration is read as well.
+  func testABareRequestIsSentNoCredentialTheMachineStores() throws {
+    XCTAssertNil(cookielessConfiguration(bare: true).urlCredentialStorage)
+
+    let stored = URLCredential(user: "machine", password: SECRET, persistence: .forSession)
+    let spaces = ["127.0.0.1", "localhost"].map {
+      URLProtectionSpace(host: $0, port: OriginTest.other.port, protocol: "http", realm: "origin",
+        authenticationMethod: NSURLAuthenticationMethodHTTPBasic)
+    }
+    spaces.forEach { URLCredentialStorage.shared.setDefaultCredential(stored, for: $0) }
+    defer { spaces.forEach { URLCredentialStorage.shared.remove(stored, for: $0) } }
+
+    let ctx = contextOf(try client())
+    for path in ["/locked", "/hop-locked"] {
+      XCTAssertEqual(401, status(try bareRequest(ctx, OriginTest.declared + path,
+        vm(("method", .string("GET"))))), path)
+    }
+    XCTAssertEqual(["/locked -", "/hop-locked -", "/locked -"],
+      OriginTest.other.seen.map { $0.path + " " + ($0.headers["authorization"] ?? "-") })
   }
 
   func testAStreamBodyReachesAnotherOriginWithItsBytes() throws {
@@ -579,7 +618,7 @@ final class OriginTest: XCTestCase {
 
   private func apiHeaders() -> VMap {
     vm(("authorization", .string("Bearer " + BEARER)), ("x-api-key", .string(KEY)),
-       ("cookie", .string("sid=" + COOKIE)), ("x-opt", .string(OPT)))
+       ("cookie", .string(CRUMB)), ("x-opt", .string(OPT)))
   }
 
   func testAHopToTheServerThePointDeclaresKeepsTheCredential() throws {
@@ -591,7 +630,7 @@ final class OriginTest: XCTestCase {
     XCTAssertEqual(String(OriginTest.declared.dropFirst(7)), landed.first?.host)
     XCTAssertEqual("Bearer " + BEARER, landed.first?.headers["authorization"])
     XCTAssertEqual(KEY, landed.first?.headers["x-api-key"])
-    XCTAssertEqual("sid=" + COOKIE, landed.first?.headers["cookie"])
+    XCTAssertEqual(CRUMB, landed.first?.headers["cookie"])
     XCTAssertEqual(OPT, landed.first?.headers["x-opt"])
   }
 
@@ -638,12 +677,22 @@ final class OriginTest: XCTestCase {
 
   // --- apiOrigin without a base -------------------------------------------------
 
+  // A live client of no credential, which a project may require, and of a base
+  // where none is given, since the API's own may name a variable.
+  private func open(_ opts: VMap) throws -> ProjectNameSDK {
+    let out = vm(("base", .string(OriginTest.apibase)), authOff())
+    for (k, v) in opts.entries {
+      out.entries[k] = v
+    }
+    return try ProjectNameSDK(SdkRunner.atPath(out))
+  }
+
   private func live(_ opts: VMap?) throws -> Context {
-    contextOf(try ProjectNameSDK(SdkRunner.atPath(opts ?? VMap())))
+    contextOf(try open(opts ?? VMap()))
   }
 
   func testWithoutABaseNeitherTheBaseNorARelativeServerNamesAnOrigin() throws {
-    let client = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("")))))
+    let client = try open(vm(("base", .string(""))))
     XCTAssertFalse(apiOrigin(contextOf(client), OriginTest.apibase + "/x"))
     XCTAssertFalse(apiOrigin(contextOf(client, servers("/relative")), OriginTest.apibase + "/x"))
   }
@@ -739,12 +788,12 @@ final class OriginTest: XCTestCase {
   func testAServerIsAnOriginOfTheApiAsFilledAndNoneWhileAVariableIsMissing() throws {
     let opts = variables([("region", "us")])
     opts.entries["base"] = .string("https://api.example.test")
-    let given = try ProjectNameSDK(SdkRunner.atPath(opts))
+    let given = try open(opts)
     let point = vm(("servers", .list([.map(server())])))
     XCTAssertTrue(apiOrigin(contextOf(given, point), "https://us.files.example.test/f"))
     XCTAssertFalse(apiOrigin(contextOf(given, point), "https://eu.files.example.test/f"))
-    let open = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("https://api.example.test")))))
-    XCTAssertFalse(apiOrigin(contextOf(open, servers("https://{tenant}.example.test")),
+    let unset = try open(vm(("base", .string("https://api.example.test"))))
+    XCTAssertFalse(apiOrigin(contextOf(unset, servers("https://{tenant}.example.test")),
       "https://acme.example.test/f"))
   }
 
@@ -820,6 +869,68 @@ final class OriginTest: XCTestCase {
     XCTAssertEqual(0, OriginTest.other.seen.count, "a refused request was sent")
   }
 
+  // A signer as the hmac feature is one, which not every SDK carries: it
+  // leaves a bare request alone.
+  private func signing(_ inner: @escaping FetcherFunc, _ signed: OriginSent) -> FetcherFunc {
+    return { ctx, url, def in
+      if nil != bareOf(ctx, url, def) {
+        return try inner(ctx, url, def)
+      }
+      signed.add(url)
+      return try inner(ctx, url, self.plus(def, "x-hmac", .string("signed")))
+    }
+  }
+
+  func testAWrapperThatRebuildsABareRequestAndMovesItFailsIt() throws {
+    let moves: [(String, (String) -> String)] = [
+      ("adds a query", { $0 + "?added=1" }),
+      ("another host", { _ in OriginTest.otherhost + "/moved" }),
+    ]
+    let adds: [VMap] = [VMap(), vm(("authorization", .string("Bearer " + BEARER)))]
+    for (label, move) in moves {
+      for added in adds {
+        let signed = OriginSent()
+        let ctx = contextOf(try wrapping { inner in { c, url, def in
+          let headers = VMap(gp(def, "headers").asMap?.entries ?? [:])
+          for (k, v) in added.entries {
+            headers.entries[k] = v
+          }
+          return try self.signing(inner, signed)(c, move(url),
+            vm(("method", gp(def, "method")), ("headers", .map(headers))))
+        } })
+        let err = refused {
+          try bareRequest(ctx, OriginTest.declared + "/landed", vm(("method", .string("GET"))))
+        }
+        XCTAssertEqual("binary_link_refused", err?.code, label)
+        let message = err?.message ?? ""
+        XCTAssertTrue(message.contains("URL") && !message.contains(BEARER), message)
+        XCTAssertEqual([], signed.all, label + ": a request to another origin was signed")
+        XCTAssertEqual(0, sent(), label + ": a refused request was sent")
+      }
+    }
+  }
+
+  func testARequestToTheApiBesideABareOneOfTheSameCallIsTheApis() throws {
+    let signed = OriginSent()
+    let ctx = contextOf(try wrapping { inner in
+      let signer = self.signing(inner, signed)
+      return { c, url, def in
+        let res = try signer(c, OriginTest.apibase + "/ok",
+          vm(("method", .string("GET")), ("headers", .map(VMap()))))
+        XCTAssertEqual(200, self.status(res))
+        XCTAssertEqual(0, OriginTest.other.seen.count, "the bare request was sent first")
+        return try signer(c, url, def)
+      }
+    })
+    XCTAssertEqual(200, status(try bareRequest(ctx, OriginTest.declared + "/landed",
+      vm(("method", .string("GET"))))))
+    let arrived = { (at: OriginListener) in
+      at.seen.map { $0.path + (nil == $0.headers["x-hmac"] ? "" : " signed") }
+    }
+    XCTAssertEqual(["/ok signed"], arrived(OriginTest.api))
+    XCTAssertEqual(["/landed"], arrived(OriginTest.other))
+  }
+
   // --- what a client sends to another origin, through its operations ----------
 
   private typealias Op = (entity: String, name: String)
@@ -849,41 +960,58 @@ final class OriginTest: XCTestCase {
     }
   }
 
-  private static var found: Op?? = nil
+  private static var found: [Bool: Op?] = [:]
 
-  // An operation of this SDK that completes with no arguments, found by
-  // driving each in turn, since no case names an entity.
-  private static func usable() -> Op? {
-    if let found = found {
+  // An operation of this SDK that the API answers with no arguments, or one
+  // that also sends no body, found by driving each in turn, since no case
+  // names an entity.
+  private func usable(_ bodiless: Bool) -> Op? {
+    if let found = OriginTest.found[bodiless] {
       return found
     }
+    defer { OriginTest.api.clear() }
     var usable: Op? = nil
-    search: for name in OPS {
+    search: for name in OriginTest.OPS {
       for entity in CodecEntities.entities.keys.sorted() {
-        let sent = OriginSent()
-        let fetcher: FetcherFunc = { _, url, _ in
-          sent.add(url)
-          return answer()
-        }
-        guard let driven = try? sdk(vm(("base", .string(apibase)),
-          ("utility", .map(vm(("fetcher", .nat(fetcher))))))) else {
+        OriginTest.api.clear()
+        let op: Op = (entity: entity, name: name)
+        guard nil != (try? OriginTest.call(client(), op)) else {
           continue
         }
-        if nil != (try? call(driven, (entity: entity, name: name))) && 1 == sent.all.count {
-          usable = (entity: entity, name: name)
+        let got = OriginTest.api.seen
+        if 1 == got.count && (!bodiless || got[0].body.isEmpty) {
+          usable = op
           break search
         }
       }
     }
-    found = .some(usable)
+    OriginTest.found[bodiless] = .some(usable)
     return usable
   }
 
   private func op() throws -> Op {
-    guard let op = OriginTest.usable() else {
+    guard let op = usable(false) else {
       throw XCTSkip("no operation of this SDK completes with no arguments")
     }
     return op
+  }
+
+  // A redirect to another origin is not followed with a body, which every
+  // operation of a GraphQL API sends.
+  private func hopping() throws -> Op {
+    guard let op = usable(true) else {
+      throw XCTSkip("no operation of this SDK completes with no arguments and sends no body")
+    }
+    return op
+  }
+
+  // The path an operation adds to its server's own: none for a GraphQL one.
+  private func route(_ op: Op) throws -> String {
+    try OriginTest.call(try bearing(OriginTest.apibase + "/control", nil, nil), op)
+    let path = OriginTest.api.seen.first?.path ?? ""
+    XCTAssertTrue(path.hasPrefix("/control"), path)
+    OriginTest.api.clear()
+    return String(path.dropFirst("/control".count))
   }
 
   // The point each call selects, with the server added, as a model that
@@ -900,16 +1028,16 @@ final class OriginTest: XCTestCase {
   }
 
   private static func headers(_ route: String?) -> VMap {
-    let out = vm(("x-opt", .string(OPT)), ("cookie", .string("sid=" + COOKIE)))
+    let out = vm(("x-opt", .string(OPT)), ("cookie", .string(CRUMB)))
     if let route = route {
       out.entries["x-origin-route"] = .string(route)
     }
     return out
   }
 
-  // A live client carrying this SDK's first scheme's credential, where it
-  // declares one, beside a header and a cookie set as options. Without a base
-  // it has none, whatever the model's default.
+  // A live client, its credential placed where this SDK places one, beside a
+  // header and a cookie set as options. Without a base it has none, whatever
+  // the model's default.
   private func bearing(_ base: String?, _ route: String?, _ server: VMap?,
                        _ extra: VMap? = nil) throws -> ProjectNameSDK {
     let opts = SdkRunner.credential(.string(BEARER), .string(SECRET))
@@ -918,25 +1046,27 @@ final class OriginTest: XCTestCase {
     for (k, v) in extra?.entries ?? [:] {
       opts.entries[k] = v
     }
-    let client = try ProjectNameSDK(SdkRunner.atPath(opts))
+    let client = try OriginTest.sdk(opts)
     if let server = server {
       OriginTest.serving(client, server)
     }
     return client
   }
 
-  // The headers this client sends the API that carry a credential.
+  // The headers this client sends the API that carry a credential, and its
+  // cookie, which a scheme may place one beside.
   private func credentials(_ client: ProjectNameSDK) throws -> [String: String] {
     let ctx = contextOf(client)
     var out: [String: String] = [:]
     let prepared = try client.prepare(vm(("path", .string("/ok")), ("method", .string("GET"))))
     for (name, value) in gp(prepared, "headers").asMap?.entries ?? [:] {
-      if let text = value.asString, "cookie" != name.lowercased(),
-        ctx.utility!.cleanSecret(ctx, "x-probe", value)
+      if let text = value.asString,
+        "cookie" == name.lowercased() || ctx.utility!.cleanSecret(ctx, "x-probe", value)
       {
         out[name.lowercased()] = text
       }
     }
+    XCTAssertTrue(replaced() || (out["cookie"] ?? "").contains(CRUMB), out["cookie"] ?? "")
     return out
   }
 
@@ -945,7 +1075,6 @@ final class OriginTest: XCTestCase {
     for (name, value) in credentials {
       XCTAssertEqual(value, got?.headers[name], name, file: file, line: line)
     }
-    XCTAssertEqual("sid=" + COOKIE, got?.headers["cookie"], file: file, line: line)
     XCTAssertEqual(OPT, got?.headers["x-opt"], file: file, line: line)
   }
 
@@ -970,7 +1099,7 @@ final class OriginTest: XCTestCase {
   }
 
   func testAnOperationRedirectedToItsPointsDeclaredServerCarriesTheCredential() throws {
-    let op = try self.op()
+    let op = try hopping()
     let client = try bearing(OriginTest.apibase, "declared", vm(("url", .string(OriginTest.declared))))
     try OriginTest.call(client, op)
     let got = OriginTest.other.seen
@@ -997,11 +1126,12 @@ final class OriginTest: XCTestCase {
 
   func testAServerVariableTakesTheServerOptionAndACallFailsWhereItHasNoValue() throws {
     let op = try self.op()
+    let route = try self.route(op)
     let versioned = vm(("url", .string(OriginTest.declared + "/{ver}")))
     try OriginTest.call(try bearing(nil, nil, versioned, variables([("ver", "v9")])), op)
     let got = OriginTest.other.seen
     XCTAssertEqual(1, got.count)
-    XCTAssertTrue((got.first?.path ?? "").hasPrefix("/v9/"), got.first?.path ?? "")
+    XCTAssertEqual("/v9" + route, got.first?.path)
 
     OriginTest.api.clear()
     OriginTest.other.clear()
@@ -1009,7 +1139,7 @@ final class OriginTest: XCTestCase {
     let err = refused { try OriginTest.call(unset, op) }
     XCTAssertEqual("server_var_required", err?.code)
     let message = err?.message ?? ""
-    XCTAssertTrue(message.contains("'ver'") && message.contains("server.variable"), message)
+    XCTAssertTrue(message.contains("'ver'") && message.contains(optionPath("server.variable")), message)
     XCTAssertEqual(0, sent())
   }
 
@@ -1020,18 +1150,17 @@ final class OriginTest: XCTestCase {
     let first = (key: key, value: dflt.entries[key] ?? .noval)
     let server = vm(("url", .string(OriginTest.declared + "/{" + first.key + "}")))
     let op = try self.op()
+    let route = try self.route(op)
 
     try OriginTest.call(try bearing(nil, nil, server), op)
     XCTAssertEqual(1, OriginTest.other.seen.count)
     let value = first.value.asString ?? stringify(first.value)
-    let path = OriginTest.other.seen.first?.path ?? ""
-    XCTAssertTrue(path.hasPrefix("/" + value + "/"), path)
+    XCTAssertEqual("/" + value + route, OriginTest.other.seen.first?.path)
 
     OriginTest.other.clear()
     try OriginTest.call(try bearing(nil, nil, server, variables([(first.key, "given-value")])), op)
     XCTAssertEqual(1, OriginTest.other.seen.count)
-    let given = OriginTest.other.seen.first?.path ?? ""
-    XCTAssertTrue(given.hasPrefix("/given-value/"), given)
+    XCTAssertEqual("/given-value" + route, OriginTest.other.seen.first?.path)
 
     OriginTest.other.clear()
     let other = try bearing(nil, nil, server, variables([("not-" + first.key, "v9")]))
@@ -1075,7 +1204,7 @@ final class OriginTest: XCTestCase {
   func testRedirectedElsewhereOrFromAPointThatDeclaresNoServerAnOperationCarriesNoneButTheHeadersOption()
     throws
   {
-    let op = try self.op()
+    let op = try hopping()
     let clients = [
       try bearing(OriginTest.apibase, "elsewhere", vm(("url", .string(OriginTest.declared)))),
       try bearing(OriginTest.apibase, "declared", nil),

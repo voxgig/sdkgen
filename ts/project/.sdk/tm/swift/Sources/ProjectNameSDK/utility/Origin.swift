@@ -156,14 +156,16 @@ func isBare(_ fetchdef: VMap?) -> Bool {
 }
 
 // The record of a bare request: its definition's, else its call's for the URL.
+// While a call has one on its way, a request to neither its URL nor one of the
+// API's origins is that request with its URL changed.
 func bareOf(_ ctx: Context?, _ url: String, _ fetchdef: VMap?) -> BareRecord? {
   if let record = gp(fetchdef, "bare").asNative as? BareRecord {
     return record
   }
-  guard let held = ctx?.out["bare"], let calls = held as? [BareRecord] else {
+  guard let held = ctx?.out["bare"], let calls = held as? [BareRecord], !calls.isEmpty else {
     return nil
   }
-  return calls.first { url == $0.url }
+  return calls.first { url == $0.url } ?? (apiOrigin(ctx, url) ? nil : calls.last)
 }
 
 private func methodOf(_ fetchdef: VMap) -> String {
@@ -206,8 +208,8 @@ func bareRefusal(_ ctx: Context, _ url: String, _ fetchdef: VMap,
 }
 
 // A bare request as sent, with its own headers, else refused; any other
-// request as it is. The session keeps no cookie, so there is nothing
-// further to leave out.
+// request as it is. Its session keeps no cookie and reads no stored
+// credential, so there is nothing further to leave out.
 func bareChecked(_ ctx: Context, _ url: String, _ fetchdef: VMap) throws -> VMap {
   guard let bare = bareOf(ctx, url, fetchdef) else {
     return fetchdef
