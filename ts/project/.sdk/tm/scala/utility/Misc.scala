@@ -473,7 +473,8 @@ object Clean {
     if (v == null || MAXDEPTH <= depth) return
     v match {
       case s: String => if (under) registerValue(cfg, s)
-      case n: java.lang.Number => if (under) registerValue(cfg, Plain.wireText(n))
+      case n: java.lang.Number =>
+        if (under) for (text <- Seq(n.toString, Struct.stringify(n), Plain.wireText(n))) registerValue(cfg, text)
       case _ if seen.containsKey(v) =>
       case m: JMap[_, _] =>
         seen.put(v, v)

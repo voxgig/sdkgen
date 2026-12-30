@@ -3,7 +3,7 @@
 defmodule ProjectName.Clean do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Media, ResultBody, Utility}
+  alias ProjectName.{Media, Plain, ResultBody, Utility}
 
   # Everything that leaves the pipeline passes through clean; inside it data
   # stays raw, so a hook can still read the header it must add to. See
@@ -185,7 +185,7 @@ defmodule ProjectName.Clean do
         if under, do: clean_add_impl(ctx, val)
 
       is_number(val) ->
-        if under, do: clean_add_impl(ctx, number_text(val))
+        if under, do: Enum.each([to_string(val), S.stringify(val), Plain.wire_text(val)], &clean_add_impl(ctx, &1))
 
       val in seen ->
         nil
@@ -209,11 +209,6 @@ defmodule ProjectName.Clean do
 
     nil
   end
-
-  defp number_text(n) when is_float(n) and abs(n) < 9.0e15 and n == trunc(n),
-    do: Integer.to_string(trunc(n))
-
-  defp number_text(n), do: to_string(n)
 
   # A registered value used as a property name is masked like any other
   # string; names that mask alike take a counter, so none is lost.

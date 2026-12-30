@@ -6,6 +6,7 @@ from urllib.parse import unquote_plus, urljoin, urlsplit, urlunsplit
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.plain import wire_text
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
@@ -117,7 +118,7 @@ def _next(val):
 
 
 def _whole(val):
-    return re.fullmatch("[0-9]+", _text(_mark(val))) is not None
+    return re.fullmatch("[0-9]+", wire_text(_mark(val))) is not None
 
 
 # The link a value holds. HAL writes one as an object.
@@ -126,10 +127,6 @@ def _link(val, mode):
         return next((text for text in (val.get("href"), val.get("url"), val.get("uri"))
                      if isinstance(text, str) and not _none(text)), None)
     return _next(val) if _is_link(_next(val), mode) else None
-
-
-def _text(val):
-    return str(int(val)) if isinstance(val, float) and val.is_integer() else str(val)
 
 
 # Where a name travels: in the body where the route's body declares it, else
@@ -481,7 +478,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         if "next" == part and val is not None:
             return self._repeats(ctx, val)
         asked = self._asked(ctx, part)
-        return asked is not None and val is not None and _text(asked) == _text(val)
+        return asked is not None and val is not None and wire_text(asked) == wire_text(val)
 
     def _asked(self, ctx, part):
         spec, point = ctx.spec, ctx.point
@@ -518,7 +515,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         def count(part, names):
             place = form.get(part)
             vals = [held.get(name) for name in names] if place is None else [_at(result, place)]
-            return next((int(_text(val)) for val in vals if _whole(val)), None)
+            return next((int(wire_text(val)) for val in vals if _whole(val)), None)
 
         asked = after - self._start_page()
         pages = count("pages", _PAGES)
@@ -538,7 +535,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         def own(text):
             path, query = _split(text)
             if limit is not None and all(key != limit_param for key, _ in query):
-                query.append((limit_param, _text(limit)))
+                query.append((limit_param, wire_text(limit)))
             return path.lstrip("/"), sorted(
                 pair for pair in query if pair[0] not in (spec.authquery or []))
 

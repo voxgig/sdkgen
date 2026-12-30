@@ -258,7 +258,7 @@ sub drop_caller {
 sub register_named {
   my ($ctx, $named, $where, $name, @values) = @_;
   return unless $named->{ placed($where, $name) };
-  $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($_)) for grep { defined } @values;
+  $ctx->{utility}{clean_add}->($ctx, ProjectNameHelpers::wire_text($_)) for grep { defined } @values;
   return;
 }
 

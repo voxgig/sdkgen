@@ -606,10 +606,7 @@ pub fn item_text(value: Value) []const u8 {
         .number_string => |s| s,
         .bool => |b| if (b) "true" else "false",
         .integer => |i| fmt("{d}", .{i}),
-        .float => |f| if (std.math.isFinite(f) and @floor(f) == f and @abs(f) < 1e18)
-            fmt("{d}", .{@as(i64, @intFromFloat(f))})
-        else
-            fmt("{d}", .{f}),
+        .float => |f| h.float_str(f),
         else => h.jsonify_compact(value),
     };
 }

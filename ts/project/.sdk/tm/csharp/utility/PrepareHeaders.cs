@@ -242,7 +242,7 @@ public static partial class SdkUtility
         {
             if (null != value)
             {
-                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(value));
+                ctx.Utility!.CleanAdd(ctx, WireText(value));
             }
         }
     }
@@ -298,7 +298,7 @@ public static partial class SdkUtility
     // sends its own keys, and every value is percent-encoded.
     private static string CookiePair(string wire, object? val)
     {
-        string Esc(object? v) => StructUtils.EscUrl(StructUtils.Stringify(v));
+        string Esc(object? v) => StructUtils.EscUrl(WireText(v));
         var pairs = new List<string>();
         if (val is IList items)
         {

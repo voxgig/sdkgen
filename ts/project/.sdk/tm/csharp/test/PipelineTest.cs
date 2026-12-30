@@ -2483,6 +2483,59 @@ public class PipelineTest
         Assert.Equal("a,b", headers["x-tags"]);
     }
 
+    // A double holds 2^53 and the number after it as one.
+    [Fact]
+    public void PassedANumberGoesOutAsJavaScriptWritesIt()
+    {
+        var (client, utility) = PlClient(null);
+        foreach (var (value, wanted) in new (object Value, string Wanted)[]
+        {
+            (12345678.9, "12345678.9"), (0.0005, "0.0005"), (0.00005, "0.00005"), (0.000001, "0.000001"), (0.0000005, "5e-7"),
+            (-0.0000000015, "-1.5e-9"), (1767225600.123456, "1767225600.123456"), (0.1 + 0.2, "0.30000000000000004"),
+            (2.0, "2"), (-0.0, "0"), (1e20, "100000000000000000000"), (123456789012345683968.0, "123456789012345680000"),
+            (1e21, "1e+21"), (1.5e300, "1.5e+300"), (0.1f, "0.1"), (1e10f, "10000000000"),
+            (9007199254740993, "9007199254740993"), (ulong.MaxValue, "18446744073709551615"),
+            (System.Numerics.BigInteger.Pow(10, 30), "1000000000000000000000000000000"),
+            (0.00005m, "0.00005"), (1e3m, "1000"), (2.50m, "2.50"), (12345678901234567890.5m, "12345678901234567890.5"),
+            (System.Text.Json.JsonDocument.Parse("5e-5").RootElement, "0.00005"),
+        })
+        {
+            var sent = StructUtils.EscUrl(wanted);
+            Assert.Equal("[\"GET\",\"/x/" + sent + "?q=" + sent + "&q=1\",\"" + wanted + "\"]", Asked(new()
+            {
+                ["path"] = "x/{id}", ["params"] = new Dictionary<string, object?> { ["id"] = value },
+                ["query"] = new Dictionary<string, object?> { ["q"] = new[] { value, 1 } },
+                ["headers"] = new Dictionary<string, object?> { ["x-a"] = value },
+            }).Replace("\\u002B", "+"));
+            var ctx = PlCtx(client, utility, null);
+            ctx.Reqmatch = new Dictionary<string, object?> { ["sid"] = SdkUtility.Plain(value) };
+            var sid = new Dictionary<string, object?> { ["name"] = "sid", ["orig"] = "sid", ["kind"] = "cookie" };
+            ctx.Point = new Dictionary<string, object?>
+            {
+                ["args"] = new Dictionary<string, object?> { ["cookie"] = new List<object?> { sid } },
+            };
+            Assert.Equal("sid=" + sent, utility.PrepareHeaders(ctx)["cookie"]);
+            Assert.Equal(wanted, SdkUtility.ItemText(SdkUtility.Plain(value)));
+        }
+        Assert.Equal("[\"GET\",\"/x/0.00005?q=10000000000&q=5e-7\",null]", Asked(new()
+        {
+            ["path"] = "x/{id}", ["params"] = new { id = 0.00005 }, ["query"] = new { q = new[] { 1e10f, 0.0000005f } },
+        }));
+    }
+
+    [Fact]
+    public void PassedANumberThatIsACredentialIsASecretInEachOfItsTexts()
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.CleanCfg = SdkUtility.MakeCleanConfig(new Dictionary<string, object?> { ["keys"] = new List<object?> { "apikey" } });
+        SdkUtility.CleanAddSensitive(ctx, new Dictionary<string, object?> { ["apikey"] = 0.00005 });
+        foreach (var text in new[] { "5E-05", StructUtils.Stringify(0.00005), "0.00005" })
+        {
+            Assert.Equal("q=[redacted]", utility.Clean(ctx, "q=" + text));
+        }
+    }
+
     [Theory]
     [InlineData("headers", "X-A: 1")]
     [InlineData("query", 5)]

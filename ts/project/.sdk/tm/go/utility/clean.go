@@ -245,7 +245,7 @@ func cleanAddUtil(ctx *core.Context, val any) {
 	}
 }
 
-// A number registers as its decimal text, the form a message quotes it in.
+// A number registers as its text on the wire, the form a message quotes it in.
 func cleanScalarText(val any) (string, bool) {
 	switch v := val.(type) {
 	case string:
@@ -262,7 +262,7 @@ func cleanScalarText(val any) (string, bool) {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return strconv.FormatUint(rv.Uint(), 10), true
 	case reflect.Float32, reflect.Float64:
-		return strconv.FormatFloat(rv.Float(), 'f', -1, 64), true
+		return core.WireText(val), true
 	}
 	return "", false
 }

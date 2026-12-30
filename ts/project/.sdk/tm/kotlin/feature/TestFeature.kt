@@ -13,8 +13,8 @@ import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.bodyForm
 import KOTLINPACKAGE.utility.paramValue
 import KOTLINPACKAGE.utility.sentForm
-import KOTLINPACKAGE.utility.wireText
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.utility.wireText
 
 /**
  * In-memory mock transport for offline testing. Serves entity fixtures

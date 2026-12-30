@@ -7,6 +7,7 @@ use crate::core::spec::Spec;
 use crate::core::helpers::{get_i64, getp, getpath, setp};
 use crate::core::types::Feature;
 use crate::feature::support::*;
+use crate::utility::binary::wire_text;
 use crate::utility::option::{entry, option};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::ordered_map::OrderedMap;
@@ -174,7 +175,7 @@ impl PagingFeature {
             return self.repeats(ctx, link);
         }
         let asked = self.asked(ctx, part);
-        !asked.is_nullish() && !val.is_nullish() && text(&asked) == text(val)
+        !asked.is_nullish() && !val.is_nullish() && wire_text(&asked) == wire_text(val)
     }
 
     fn asked(&self, ctx: &Rc<Context>, part: &str) -> Value {
@@ -458,10 +459,6 @@ fn has(val: &Value, name: &str) -> bool {
     matches!(val, Value::Map(m) if m.borrow().contains_key(name))
 }
 
-fn text(val: &Value) -> String {
-    vs::stringify(val, None, false)
-}
-
 // A link, a page number or a count is text or a number. A last page often holds
 // blank text where the others hold a cursor.
 fn mark(val: Value) -> Value {
@@ -474,12 +471,12 @@ fn mark(val: Value) -> Value {
 
 // What stands for a next page. A scan that is over holds 0 there.
 fn next_mark(val: Value) -> Value {
-    if "0" == text(&val) { Value::Noval } else { mark(val) }
+    if "0" == wire_text(&val) { Value::Noval } else { mark(val) }
 }
 
 // A whole number, or text of digits alone.
 fn whole(val: &Value) -> Option<i64> {
-    let digits = text(&mark(val.clone()));
+    let digits = wire_text(&mark(val.clone()));
     if digits.is_empty() || 18 < digits.len() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

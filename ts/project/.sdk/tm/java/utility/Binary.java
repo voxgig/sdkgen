@@ -180,15 +180,8 @@ public final class Binary {
     if (value instanceof Boolean) {
       return value.toString();
     }
-    if (value instanceof Double || value instanceof Float) {
-      double d = ((Number) value).doubleValue();
-      if (Double.isFinite(d) && Math.floor(d) == d && Math.abs(d) < 1e15) {
-        return Long.toString((long) d);
-      }
-      return Double.toString(d).replace("E", "e");
-    }
-    if (value instanceof Number) {
-      return value.toString();
+    if (value instanceof Number num) {
+      return Plain.numberText(num);
     }
     return Struct.jsonify(value, Map.of("indent", 0));
   }

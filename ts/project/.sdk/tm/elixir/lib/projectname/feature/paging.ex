@@ -14,6 +14,7 @@ defmodule ProjectName.Feature.Paging do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
   alias ProjectName.Helpers, as: H
+  alias ProjectName.Plain
 
   @next_re ~r/<([^>]+)>\s*;\s*rel="?next"?/i
 
@@ -321,12 +322,12 @@ defmodule ProjectName.Feature.Paging do
   # What stands for a next page. A scan that is over holds 0 there.
   defp onward(val) do
     one = mark(val)
-    if S.stringify(one) == "0", do: nil, else: one
+    if Plain.wire_text(one) == "0", do: nil, else: one
   end
 
   # A whole number, or text of digits alone, else nil.
   defp whole(val) do
-    text = S.stringify(mark(val))
+    text = Plain.wire_text(mark(val))
     if Regex.match?(~r/\A[0-9]{1,18}\z/, text), do: String.to_integer(text), else: nil
   end
 
@@ -411,7 +412,7 @@ defmodule ProjectName.Feature.Paging do
 
   defp same?(f, ctx, part, val) do
     was = asked(f, ctx, part)
-    was != nil and val != nil and S.stringify(was) == S.stringify(val)
+    was != nil and val != nil and Plain.wire_text(was) == Plain.wire_text(val)
   end
 
   defp asked(f, ctx, part) do
@@ -478,7 +479,7 @@ defmodule ProjectName.Feature.Paging do
     name = por(S.getprop(F.opts(f), "limitParam"), "limit")
     limit = S.getprop(F.opts(f), "limit")
     sized = limit == nil or List.keymember?(query, name, 0)
-    query = if sized, do: query, else: [{name, S.stringify(limit)} | query]
+    query = if sized, do: query, else: [{name, Plain.wire_text(limit)} | query]
     auth = opt_list(S.getprop(spec, "authquery"), [])
     {String.trim_leading(path, "/"), query |> Enum.reject(fn {key, _} -> key in auth end) |> Enum.sort()}
   end

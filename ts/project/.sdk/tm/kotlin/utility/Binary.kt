@@ -126,12 +126,7 @@ object Sources {
   fun itemText(value: Any?): String = when (value) {
     is String -> value
     is Boolean -> value.toString()
-    is Double, is Float -> {
-      val d = (value as Number).toDouble()
-      if (d.isFinite() && Math.floor(d) == d && Math.abs(d) < 1e15) d.toLong().toString()
-      else d.toString().replace("E", "e")
-    }
-    is Number -> value.toString()
+    is Number -> numberText(value)
     else -> Struct.jsonify(value, mapOf("indent" to 0))
   }
 

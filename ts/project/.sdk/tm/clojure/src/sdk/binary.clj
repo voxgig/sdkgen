@@ -151,20 +151,13 @@
              n)
            -1))))))
 
-(defn- num-text [n]
-  (cond
-    (and (or (double? n) (float? n)) (== n (Math/rint (double n))) (< (Math/abs (double n)) 1e21))
-    (str (long n))
-    (or (double? n) (float? n)) (let [s (str n)] (if (str/ends-with? s ".0") (subs s 0 (- (count s) 2)) s))
-    :else (str n)))
-
 ;; A plain value as the text of a form pair or a multipart part.
 (defn item-text [v]
   (cond
     (string? v) v
     (bytes? v) (String. ^bytes v "UTF-8")
     (boolean? v) (str v)
-    (number? v) (num-text v)
+    (number? v) (plain/number-text v)
     (keyword? v) (name v)
     :else (vs/jsonify v (vs/jm "indent" 0))))
 

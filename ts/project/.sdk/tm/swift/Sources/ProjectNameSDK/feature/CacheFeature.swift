@@ -142,8 +142,8 @@ public final class CacheFeature: BaseFeature {
     var pairs: [(String, String)] = []
     if let hm = headers?.asMap {
       for (k, v) in hm.entries {
-        if !percall.contains(k), let text = CacheFeature.headerText(v) {
-          pairs.append((k.lowercased(), text))
+        if !percall.contains(k) && !isNil(v) {
+          pairs.append((k.lowercased(), headerText(k, v)))
         }
       }
     }
@@ -154,16 +154,6 @@ public final class CacheFeature: BaseFeature {
       hasher.combine(k + ":" + v + "\n")
     }
     return String(UInt64(bitPattern: Int64(hasher.finalize())), radix: 16)
-  }
-
-  private static func headerText(_ v: Value) -> String? {
-    switch v {
-    case .noval, .null: return nil
-    case .string(let s): return s
-    case .int(let n): return String(n)
-    case .bool(let b): return String(b)
-    default: return "\(v)"
-    }
   }
 
   private func bypassed() {
@@ -213,7 +203,7 @@ public final class CacheFeature: BaseFeature {
   private static func lifetime(_ headers: VMap, _ ttl: Int64) -> Int64 {
     var control = ""
     for (k, v) in headers.entries where k.lowercased() == "cache-control" {
-      control = (headerText(v) ?? "").lowercased()
+      control = headerText(k, v).lowercased()
     }
     var life = ttl
     for part in control.split(separator: ",", omittingEmptySubsequences: false) {

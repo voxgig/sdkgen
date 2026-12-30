@@ -241,7 +241,7 @@ var pagingWholeRe = regexp.MustCompile(`^[0-9]+$`)
 
 // A whole number, or text of digits alone.
 func pagingWhole(val any) (int, bool) {
-	text := vs.Stringify(val)
+	text := core.WireText(val)
 	n, err := strconv.Atoi(text)
 	return n, err == nil && pagingMark(val) != nil && pagingWholeRe.MatchString(text)
 }
@@ -637,7 +637,7 @@ func (f *PagingFeature) same(ctx *core.Context, part string, val any) bool {
 		return f.repeats(ctx, link)
 	}
 	asked := f.asked(ctx, part)
-	return asked != nil && val != nil && vs.Stringify(asked) == vs.Stringify(val)
+	return asked != nil && val != nil && core.WireText(asked) == core.WireText(val)
 }
 
 func (f *PagingFeature) asked(ctx *core.Context, part string) any {

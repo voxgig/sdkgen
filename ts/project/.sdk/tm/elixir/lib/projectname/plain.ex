@@ -231,7 +231,45 @@ defmodule ProjectName.Plain do
   @spec header_text(binary(), term()) :: binary()
   def header_text(name, value) do
     join = if String.downcase(to_string(name)) == "cookie", do: "; ", else: ","
-    Enum.map_join(simple_items(value), join, &S.stringify/1)
+    Enum.map_join(simple_items(value), join, &wire_text/1)
+  end
+
+  # The text that goes out.
+  @spec wire_text(term()) :: binary()
+  def wire_text(value), do: if(is_float(value), do: float_text(value), else: S.stringify(value))
+
+  # A float as JavaScript writes it: an exponent only below 0.000001 and from
+  # 1.0e21 on.
+  @spec float_text(float()) :: binary()
+  def float_text(value) when value == 0, do: "0"
+  def float_text(value) when value < 0, do: "-" <> float_text(-value)
+
+  def float_text(value) do
+    {held, power} =
+      case String.split(:erlang.float_to_binary(value, [:short]), "e") do
+        [held, power] -> {held, String.to_integer(power)}
+        [held] -> {held, 0}
+      end
+
+    [whole, part] = String.split(held, ".")
+    digits = String.trim_leading(whole <> part, "0")
+    point = byte_size(digits) - byte_size(part) + power
+    digits = String.trim_trailing(digits, "0")
+    size = byte_size(digits)
+
+    cond do
+      size <= point and point <= 21 -> digits <> String.duplicate("0", point - size)
+      0 < point and point <= 21 -> pointed(digits, point)
+      -6 < point and point <= 0 -> "0." <> String.duplicate("0", -point) <> digits
+      true -> pointed(digits, 1) <> if(point < 1, do: "e-", else: "e+") <> Integer.to_string(abs(point - 1))
+    end
+  end
+
+  defp pointed(digits, at) do
+    case String.split_at(digits, at) do
+      {whole, ""} -> whole
+      {whole, part} -> whole <> "." <> part
+    end
   end
 
   # The names and values of a call's own headers, each value as the text that

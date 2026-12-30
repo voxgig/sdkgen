@@ -9,7 +9,7 @@ import java.util.function.{BiFunction, Consumer, Function => JFunction, IntConsu
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.{Json, Media, OptionUtility, Plain}
+import SCALAPACKAGE.utility.{Binary, Json, Media, OptionUtility, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 object SdkTestMain {
@@ -3170,14 +3170,6 @@ object SdkTestMain {
         Map("a" -> 1) -> "a,1", DAY -> ISO)) {
       eq("passed.header." + text, text, sent(asked(om("path" -> "x", "headers" -> om("x-a" -> value.asInstanceOf[Object]))), 2))
     }
-    // A double holds 2^53 and the number after it as one.
-    for ((value, text) <- Seq[(Any, String)](9007199254740993L -> "9007199254740993",
-        BigInt("18446744073709551615") -> "18446744073709551615", 1e19 -> "10000000000000000000")) {
-      val large = asked(om("path" -> "x/{id}", "params" -> om("id" -> value.asInstanceOf[Object]),
-        "query" -> om("q" -> List(value, 1)), "headers" -> om("x-a" -> value.asInstanceOf[Object])))
-      check("passed.large." + text, sent(large, 1).endsWith("x/" + text + "?q=" + text + "&q=1") && text == sent(large, 2),
-        String.valueOf(large))
-    }
     val client = ProjectNameSDK.testSDK()
     val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
     ctx.ctrl.headers = om("Cookie" -> List("a=1", "b=2"))
@@ -3244,6 +3236,29 @@ object SdkTestMain {
       eq("passed.own.found", "r2", Struct.getprop(held.load(om("id" -> id), null).asInstanceOf[Entity].data(), "id"))
     }
   }
+
+  // A double holds 2^53 and the number after it as one.
+  private def testPassedNumbers(): Unit =
+    for ((value, text) <- Seq[(Any, String)](12345678.9 -> "12345678.9", 0.0005 -> "0.0005", 0.00005 -> "0.00005",
+        0.000001 -> "0.000001", 0.0000005 -> "5e-7", -0.0000000015 -> "-1.5e-9", 1767225600.123456 -> "1767225600.123456",
+        (0.1 + 0.2) -> "0.30000000000000004", 2.0 -> "2", -0.0 -> "0", 1e20 -> "100000000000000000000",
+        123456789012345683968.0 -> "123456789012345680000", 1e21 -> "1e+21", 1.5e300 -> "1.5e+300", 0.1f -> "0.1",
+        9007199254740993L -> "9007199254740993", BigInt("18446744073709551615") -> "18446744073709551615",
+        BigDecimal("0.00005") -> "0.00005", BigDecimal("5E-7") -> "5e-7", BigDecimal("1E+3") -> "1000",
+        BigDecimal("2.50") -> "2.50", BigDecimal("1E+30") -> "1e+30",
+        BigDecimal("12345678901234567890.5") -> "12345678901234567890.5")) {
+      val wire = Struct.escurl(text)
+      val res = asked(om("path" -> "x/{id}", "params" -> om("id" -> value.asInstanceOf[Object]),
+        "query" -> om("q" -> List(value, 1)), "headers" -> om("x-a" -> value.asInstanceOf[Object])))
+      check("passed.number.url." + text, sent(res, 1).endsWith("x/" + wire + "?q=" + wire + "&q=1"), String.valueOf(res))
+      eq("passed.number.header", text, sent(res, 2))
+      val client = ProjectNameSDK.testSDK()
+      val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
+      ctx.reqmatch = om("sid" -> Plain.plain(value))
+      ctx.point = om("args" -> om("cookie" -> jl(om("name" -> "sid", "orig" -> "sid", "kind" -> "cookie"))))
+      eq("passed.number.cookie", "sid=" + wire, client.getUtility().prepareHeaders(ctx).get("cookie"))
+      for (held <- Seq(value.asInstanceOf[Object], Plain.plain(value))) eq("passed.number.form", text, Binary.itemText(held))
+    }
 
   private def testPassedAsOptions(): Unit =
     if (Seq("headers", "params").forall(id => OptionUtility.OPTION.get(id).active)) {
@@ -3603,7 +3618,7 @@ object SdkTestMain {
       "passedBody" -> testPassedBody, "passedLinked" -> testPassedLinked, "passedHooked" -> testPassedHooked,
       "passedFormlessBody" -> testPassedFormlessBody,
       "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
-      "passedAsOptions" -> testPassedAsOptions, "passedOwnText" -> testPassedOwnText,
+      "passedNumbers" -> testPassedNumbers, "passedAsOptions" -> testPassedAsOptions, "passedOwnText" -> testPassedOwnText,
       "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,

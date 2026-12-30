@@ -44,7 +44,7 @@ module ProjectNameUtilities
       param_items.each do |item|
         key = item[0]
         val = item[1]
-        sent = ProjectNameUtilities.simple_items(val).map { |part| ProjectNameUtilities.utf8(part.to_s) }
+        sent = ProjectNameUtilities.simple_items(val).map { |part| ProjectNameUtilities.utf8(ProjectNameUtilities.scalar_text(part)) }
         if !sent.empty? && key.is_a?(String)
           placeholder = "{#{key}}"
           val_str = sent.join(",")
@@ -113,7 +113,7 @@ module ProjectNameUtilities
   # A query value as its parameter's style and explode send it, where OpenAPI's
   # default is form and exploded. An empty list or map sends nothing.
   MakeUrlQueryPairs = ->(ctx, key, val) {
-    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameUtilities.utf8(v.to_s)) }
+    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameUtilities.utf8(ProjectNameUtilities.scalar_text(v))) }
     islist = ProjectNameStruct.islist(val)
     ismap = ProjectNameStruct.ismap(val)
     return [esc.(key) + "=" + esc.(val)] unless islist || ismap

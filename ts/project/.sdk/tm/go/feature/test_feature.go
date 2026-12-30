@@ -412,7 +412,7 @@ var idDigits = regexp.MustCompile("^[0-9]+$")
 
 // An id is compared as text: the call or the record may hold it as a number.
 func idForms(val any) []any {
-	text := vs.Stringify(val)
+	text := core.WireText(val)
 	if idDigits.MatchString(text) {
 		return []any{map[string]any{"`$LIKE`": "^" + text + "$"}}
 	}
@@ -457,7 +457,7 @@ func (f *TestFeature) matching(ctx *core.Context, op *core.Operation, entmap map
 				val = utility.ParamValue(ctx, ctx.Point, name)
 			}
 			if true == vs.GetProp(arg, "reqd") && "id" != name && nil != val {
-				needs[name] = vs.Stringify(val)
+				needs[name] = core.WireText(val)
 			}
 		}
 	}
@@ -470,7 +470,7 @@ func (f *TestFeature) matching(ctx *core.Context, op *core.Operation, entmap map
 			held := []string{}
 			for _, one := range []any{vs.GetProp(ent, name), vs.GetPath(ent, vs.GetProp(idfrom, name))} {
 				if nil != one && !vs.IsNode(one) {
-					held = append(held, vs.Stringify(one))
+					held = append(held, core.WireText(one))
 				}
 			}
 			means = means && (0 == len(held) || containsString(held, val))

@@ -9,7 +9,7 @@ open Sdk_param
 (* The form style of a cookie parameter: a list repeats the name, a map sends
  * its own keys, and every value is percent-encoded. *)
 let cookie_pair (wire : string) (v : value) : string =
-  let esc x = escurl_s (stringify x) in
+  let esc x = escurl_s (wire_text x) in
   let pairs = match v with
     | List items -> List.map (fun item -> wire ^ "=" ^ esc item) !items
     | Map _ -> List.map (fun k -> escurl_s k ^ "=" ^ esc (getp v k)) (keysof v)
@@ -168,7 +168,7 @@ let drop_caller (ctx : ctx) (headers : value) (own : string list)
 
 let register_named (ctx : ctx) (names : string list) (where : string) (name : string) (values : value list) : unit =
   if List.mem (placed where name) names then
-    List.iter (fun v -> if given v then (cu ctx).u_clean_add ctx (stringify v)) values
+    List.iter (fun v -> if given v then (cu ctx).u_clean_add ctx (wire_text v)) values
 
 (* Registers what the query of a URL or a path carries under a scheme's name. *)
 let register_query (ctx : ctx) (url : string) (params : value) : unit =

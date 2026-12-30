@@ -23,6 +23,7 @@
   (:require [sdk.core :as core]
             [sdk.binary :as binary]
             [sdk.config :as config]
+            [sdk.plain :as plain]
             [voxgig.struct :as vs]
             [clojure.string :as str]))
 
@@ -621,7 +622,7 @@
   (let [from (mget idfrom name)
         held (->> [(mget ent name) (when (string? from) (vs/getpath ent from))]
                   (remove #(or (nil? %) (vs/isnode %)))
-                  (map vs/stringify))]
+                  (map plain/wire-text))]
     (or (empty? held) (boolean (some #(= text %) held)))))
 
 ;; The stored records a call means. The route it took may ask for more than the
@@ -640,12 +641,12 @@
                         :when (and (= true (mget arg "reqd")) (string? name) (not= "id" name))
                         :let [v (if (= "query" kind) (mget args name) (core/param-value ctx point name))]
                         :when (some? v)]
-                    [name (vs/stringify v)])]
+                    [name (plain/wire-text v)])]
         (apply vs/jt (filter (fn [ent] (every? #(test-agrees? ent idfrom %) wants)) (vec found)))))))
 
 ;; An id is compared as text: the call or the record may hold it as a number.
 (defn- id-forms [v]
-  (let [text (vs/stringify v)]
+  (let [text (plain/wire-text v)]
     (cond
       (re-matches #"[0-9]+" text) [(vs/jm "`$LIKE`" (str "^" text "$"))]
       (number? v) [v text]
@@ -983,19 +984,13 @@
 
 (def ^:private cache-unstored #{"no-store" "private" "no-cache"})
 
-(defn- cache-header-text [v]
-  (cond (nil? v) nil
-        (string? v) v
-        (and (number? v) (== v (Math/floor (double v)))) (str (long v))
-        :else (str v)))
-
 ;; A header that a feature writes anew for each call is no part of the request.
 (defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret ctx headers]
   (let [percall (set (core/out-get ctx "percall"))
         pairs (if (instance? java.util.Map headers)
                 (sort (keep (fn [[k v]]
-                              (when-not (contains? percall k)
-                                (when-let [t (cache-header-text v)] [(core/lower (str k)) t])))
+                              (when-not (or (nil? v) (contains? percall k))
+                                [(core/lower (str k)) (plain/header-text k v)]))
                             (seq ^java.util.Map headers)))
                 [])
         mac (doto (javax.crypto.Mac/getInstance "HmacSHA256") (.init secret))]
@@ -1006,7 +1001,7 @@
 ;; The configured ttl capped by the response's Cache-Control; zero when the
 ;; response may not be stored.
 (defn- cache-lifetime [headers ttl]
-  (let [control (core/lower (or (some (fn [[k v]] (when (= "cache-control" (core/lower (str k))) (cache-header-text v)))
+  (let [control (core/lower (or (some (fn [[k v]] (when (and (some? v) (= "cache-control" (core/lower (str k)))) (plain/header-text k v)))
                                           (when (instance? java.util.Map headers) (seq ^java.util.Map headers)))
                                     ""))
         directives (map str/trim (str/split control #","))]
@@ -1353,11 +1348,11 @@
 ;; What stands for a next page. A scan that is over holds 0 there.
 (defn- paging-next [v]
   (let [mark (paging-mark v)]
-    (when-not (= "0" (vs/stringify mark)) mark)))
+    (when-not (= "0" (plain/wire-text mark)) mark)))
 
 ;; A whole number, or text of digits alone, else nil.
 (defn- paging-whole [v]
-  (let [text (vs/stringify (paging-mark v))]
+  (let [text (plain/wire-text (paging-mark v))]
     (when (re-matches #"[0-9]{1,18}" text) (Long/parseLong text))))
 
 (defn- paging-has? [v name]
@@ -1419,7 +1414,7 @@
         auth (set (core/oget spec :authquery []))]
     [(str/replace (or path "") #"^/+" "")
      (sort (remove #(auth (first %))
-                   (if sized? pairs (conj pairs [limit-param (vs/stringify limit)]))))]))
+                   (if sized? pairs (conj pairs [limit-param (plain/wire-text limit)]))))]))
 
 ;; Whether following a link would send the request just answered once more.
 (defn- paging-repeats? [fa ctx link]
@@ -1442,7 +1437,7 @@
   (if (and (= "next" part) (string? v))
     (paging-repeats? fa ctx v)
     (let [was (paging-asked fa ctx part)]
-      (and (some? was) (some? v) (= (vs/stringify was) (vs/stringify v))))))
+      (and (some? was) (some? v) (= (plain/wire-text was) (plain/wire-text v))))))
 
 ;; The walk goes on with the first part that asks for something new, else with
 ;; the cursor of a scroll. A part that comes before it leaves the record.

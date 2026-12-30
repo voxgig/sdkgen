@@ -7,6 +7,7 @@
             [sdk.client :as client]
             [sdk.features :as features]
             [sdk.config :as config]
+            [sdk.binary :as binary]
             [sdk.plain :as values]
             [sdk.testutil :as t]
             [voxgig.struct :as vs]))
@@ -826,6 +827,34 @@
            (let [headers ((core/uget ctx :prepare-headers) ctx)]
              (t/is-eq (mget headers "Cookie") "a=1; b=2" "cookies")
              (t/is-eq (mget headers "x-tags") "a,b" "an argument")))))
+  ;; A double holds 2**53 and the number after it as one.
+  (chk "passed-a-number-goes-out-as-javascript-writes-it"
+       (fn []
+         (doseq [[value want] [[12345678.9 "12345678.9"] [0.0005 "0.0005"] [0.00005 "0.00005"] [0.000001 "0.000001"]
+                               [0.0000005 "5e-7"] [-0.0000000015 "-1.5e-9"] [1767225600.123456 "1767225600.123456"]
+                               [(+ 0.1 0.2) "0.30000000000000004"] [2.0 "2"] [-0.0 "0"] [1e20 "100000000000000000000"]
+                               [123456789012345683968.0 "123456789012345680000"] [1e21 "1e+21"] [1.5e300 "1.5e+300"]
+                               [(float 0.1) "0.1"] [1/8 "0.125"] [9007199254740993 "9007199254740993"]
+                               [18446744073709551615N "18446744073709551615"] [0.00005M "0.00005"] [5E-7M "5e-7"]
+                               [1E+3M "1000"] [2.50M "2.50"] [1E+30M "1e+30"]
+                               [12345678901234567890.5M "12345678901234567890.5"]]
+                 :let [text (vs/escurl want)
+                       [_ url header] (asked {:path "x/{id}" :params {:id value} :query {:q [value 1]}
+                                              :headers {:x-a value}})
+                       ctx (make-ctx (plain "http://h") "load")]]
+           (core/oset! ctx :reqmatch (vs/jm "sid" value))
+           (core/oset! ctx :point (vs/jm "args" (vs/jm "cookie" (vs/jt (vs/jm "name" "sid" "orig" "sid"
+                                                                              "kind" "cookie")))))
+           (t/is-true (clojure.string/ends-with? (str url) (str "x/" text "?q=" text "&q=1")) (str want " " url))
+           (t/is-eq [header (mget ((core/uget ctx :prepare-headers) ctx) "cookie") (binary/item-text value)]
+                    [want (str "sid=" text) want] "a header, a cookie and a form"))))
+  (chk "passed-a-number-that-is-a-credential-is-a-secret-in-each-of-its-texts"
+       (fn []
+         (let [ctx (make-ctx (plain "http://h") "load")]
+           (core/oset! ctx :cleancfg (core/make-clean-config (vs/jm "keys" (vs/jt "apikey"))))
+           (core/u-clean-add-sensitive ctx (vs/jm "apikey" 0.00005))
+           (doseq [text [(str 0.00005) (vs/stringify 0.00005) "0.00005"]]
+             (t/is-eq ((core/uget ctx :clean) ctx (str "q=" text)) "q=[redacted]" text)))))
   (chk "passed-a-direct-call-refuses-an-argument-that-holds-no-names"
        (fn [] (doseq [[k value] {:headers "X-A: 1" :query 5 :params ["id"]}]
                 (t/is-eq (asked {:path "x" k value}) "request_args_invalid" (str k)))))

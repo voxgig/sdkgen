@@ -1,6 +1,7 @@
 package KOTLINPACKAGE.utility
 
 import java.lang.reflect.Modifier
+import java.math.BigDecimal
 import java.math.BigInteger
 import java.net.URI
 import java.net.URL
@@ -239,10 +240,19 @@ fun headerMap(value: Any?): MutableMap<String, Any?>? =
 fun headerText(name: String, value: Any?): String =
   simpleItems(value).joinToString(if (name.equals("cookie", ignoreCase = true)) "; " else ",") { wireText(it) }
 
-/** The text that goes out. Struct's own takes a number through a double. */
-fun wireText(value: Any?): String {
-  val num = (value as? Number)?.toDouble() ?: 0.0
-  return if (Math.abs(num) in 1e15..Double.MAX_VALUE) Struct.jsonify(value) else Struct.stringify(value)
+/** The text that goes out. */
+fun wireText(value: Any?): String =
+  if (value is Number && value.toDouble().isFinite()) numberText(value) else Struct.stringify(value)
+
+/** A number as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on. */
+internal fun numberText(num: Number): String {
+  val text = num.toString()
+  if (num is BigDecimal) {
+    val point = num.precision() - num.scale()
+    return if (0 == num.signum() || point in -5..21) num.toPlainString() else text.lowercase()
+  }
+  val value = if (num is Float) text.toDouble() else num.toDouble()
+  return if (text.matches(Regex("-?[0-9]+")) || !value.isFinite()) text else Struct.jsonify(value)
 }
 
 /**

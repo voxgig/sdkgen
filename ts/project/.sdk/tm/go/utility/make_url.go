@@ -61,7 +61,7 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 		val := item[1]
 		sent := []string{}
 		for _, part := range core.SimpleItems(val) {
-			sent = append(sent, vs.EscUrl(vs.Stringify(part)))
+			sent = append(sent, vs.EscUrl(core.WireText(part)))
 		}
 		if 0 < len(sent) {
 			// A whole . or .. is a dot segment, which moves the request to another route.
@@ -137,7 +137,7 @@ func escQuery(val any) string {
 	if nil == val {
 		return ""
 	}
-	return vs.EscUrl(vs.Stringify(val))
+	return vs.EscUrl(core.WireText(val))
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's

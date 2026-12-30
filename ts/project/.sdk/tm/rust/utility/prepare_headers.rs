@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::helpers::{get_str, getp, jo, setp};
+use crate::utility::binary::wire_text;
 use crate::utility::clean::{clean_add, clean_add_sensitive};
 use crate::utility::make_url::{part_url, simple_items};
 use crate::utility::media::media_headers;
@@ -268,7 +269,7 @@ pub fn drop_caller(ctx: &Context, headers: &Value, own: &[String], lacking: &[Va
 fn register_named(ctx: &Rc<Context>, names: &[String], name: String, values: &[Value]) {
     if names.contains(&name) {
         for val in values.iter().filter(|val| given(val)) {
-            clean_add(ctx, &vs::stringify(val, None, false));
+            clean_add(ctx, &wire_text(val));
         }
     }
 }
@@ -330,7 +331,7 @@ pub fn config_sets(ctx: &Context) -> Vec<Value> {
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 fn cookie_pair(wire: &str, val: &Value) -> String {
-    let esc = |v: &Value| vs::esc_url(&Value::Str(vs::stringify(v, None, false)));
+    let esc = |v: &Value| vs::esc_url(&Value::Str(wire_text(v)));
     let pairs: Vec<String> = match val {
         Value::List(items) => {
             items.borrow().iter().map(|item| format!("{}={}", wire, esc(item))).collect()

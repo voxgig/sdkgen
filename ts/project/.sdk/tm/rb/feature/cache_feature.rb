@@ -122,7 +122,9 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     percall = ctx.out["percall"] || []
     pairs = []
     if headers.is_a?(Hash)
-      headers.each { |k, v| pairs << [k.to_s.downcase, v.to_s] unless v.nil? || percall.include?(k) }
+      headers.each do |k, v|
+        pairs << [k.to_s.downcase, ProjectNameUtilities.header_text(k, v)] unless v.nil? || percall.include?(k)
+      end
     end
     text = pairs.sort.map { |k, v| "#{k}:#{v}\n" }.join
     OpenSSL::HMAC.hexdigest("SHA256", @secret, text)

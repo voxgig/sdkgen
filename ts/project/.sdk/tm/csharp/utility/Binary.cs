@@ -44,7 +44,7 @@ public static partial class SdkUtility
     // A plain value as the text of a form pair or a multipart part.
     internal static string ItemText(object? value)
     {
-        return value switch
+        return FractionText(value) ?? value switch
         {
             null => "null",
             string text => text,
