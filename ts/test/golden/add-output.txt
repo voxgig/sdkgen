@@ -1052,7 +1052,7 @@ src/cmp/js/ReadmeTopQuick_js.ts 174630ffde15
 src/cmp/js/ReadmeTopTest_js.ts 139a9060e17e
 src/cmp/js/Schema_js.ts 52476e326fbd
 src/cmp/js/SdkError_js.ts c3c526f2b624
-src/cmp/js/TestClean_js.ts 2fc973972f5d
+src/cmp/js/TestClean_js.ts cf380b289310
 src/cmp/js/TestDefinition_js.ts 05356512934d
 src/cmp/js/TestDirect_js.ts 327cba0cde38
 src/cmp/js/TestEntity_js.ts 3649361d0d53
@@ -1082,7 +1082,7 @@ tm/js/jsconfig.json 7b533f0f7129
 tm/js/src/Context.js ef784ad9cdf0
 tm/js/src/Control.js 3f879ee15c25
 tm/js/src/Operation.js 6bfeaa721d05
-tm/js/src/Point.js 35a778f1d7ad
+tm/js/src/Point.js 9612a2cb0d42
 tm/js/src/README.md 595588a11ce3
 tm/js/src/Response.js 931705843061
 tm/js/src/Result.js 0cd509cec67d
@@ -1092,7 +1092,7 @@ tm/js/src/feature/base/BaseFeature.js 264e0b98075b
 tm/js/src/feature/test/TestFeature.js 8ebd4df67cd9
 tm/js/src/types.js f9c28fc58859
 tm/js/src/utility/BinaryUtility.js 6ae471a1d1ba
-tm/js/src/utility/CleanUtility.js fbab68001fc8
+tm/js/src/utility/CleanUtility.js 8baa3a75aebf
 tm/js/src/utility/DoneUtility.js 4119c7a6689e
 tm/js/src/utility/FeatureAddUtility.js b55ddd4b1dbd
 tm/js/src/utility/FeatureHookUtility.js 7244239757cd
@@ -2559,7 +2559,7 @@ src/cmp/ts/ReadmeTopQuick_ts.ts 47b1f0963e47
 src/cmp/ts/ReadmeTopTest_ts.ts d840695f4646
 src/cmp/ts/Schema_ts.ts 4e98a0fe4d69
 src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
-src/cmp/ts/TestClean_ts.ts ef4fe8c239ad
+src/cmp/ts/TestClean_ts.ts 1ca3ce89120a
 src/cmp/ts/TestDefinition_ts.ts f4f9318061ae
 src/cmp/ts/TestDirect_ts.ts 45f2b1e4693d
 src/cmp/ts/TestEntity_ts.ts b751863a5690
@@ -2589,7 +2589,7 @@ tm/ts/Makefile 24256506e3b7
 tm/ts/src/Context.ts 4247105fc150
 tm/ts/src/Control.ts 2109de89d1e9
 tm/ts/src/Operation.ts ca7fe2dc17d6
-tm/ts/src/Point.ts f9142c15fe73
+tm/ts/src/Point.ts a9fe536a76be
 tm/ts/src/README.md 595588a11ce3
 tm/ts/src/Response.ts a55710565041
 tm/ts/src/Result.ts 4f983fb0bf12
@@ -2600,7 +2600,7 @@ tm/ts/src/feature/test/TestFeature.ts e8d2c1dad7ce
 tm/ts/src/tsconfig.json 8276b533f6e4
 tm/ts/src/types.ts 63d745ef2a50
 tm/ts/src/utility/BinaryUtility.ts 6dec9ff3a068
-tm/ts/src/utility/CleanUtility.ts 9cb0a480c62d
+tm/ts/src/utility/CleanUtility.ts 01d17fa5e0fe
 tm/ts/src/utility/DoneUtility.ts a9d70ca914c6
 tm/ts/src/utility/FeatureAddUtility.ts 24de716a8fcf
 tm/ts/src/utility/FeatureHookUtility.ts b344060023d3
