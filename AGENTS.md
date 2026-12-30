@@ -1676,6 +1676,11 @@ tools/dep-gate.cjs     the dependency-source gate (allowlist: tools/dep-gate.jso
 tools/auth-shapes.cjs  the count of what a refusing default would stop, over the
                        public-API corpus (make auth-shapes; its rules are the
                        RULES table; snapshot: tools/auth-shapes.json)
+tools/transfer-shapes.cjs  the count of what apidef can recognise of a file
+                       that moves outside one request: links, upload
+                       sessions, parts (make transfer-shapes; its signals
+                       are the SIGNALS table; snapshot:
+                       tools/transfer-shapes.json)
 .vale.ini .vale/       the Vale half of the gate: rule levels, vocabulary, banned list
 ts/                    the self-contained npm package root (@voxgig/sdkgen)
   package.json         the npm manifest (main: dist/sdkgen.js)
