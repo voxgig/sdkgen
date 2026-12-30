@@ -3,7 +3,7 @@
     "package": 1
   },
   "name": "@voxgig/sdkgen",
-  "version": "5.8.1",
+  "version": "5.9.0",
   "provides": {
     "target": [
       "c",
