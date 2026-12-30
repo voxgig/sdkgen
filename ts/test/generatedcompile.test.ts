@@ -12548,6 +12548,12 @@ const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s
 // The targets that mask it.
 const ANSWER_TARGETS = ['js', 'ts']
 
+// An answer that hands out a signed link to a file.
+const CLEAN_LINK_LINE = /clean: link swept (\d+) surface\(s\), (\d+) leak\(s\)/
+
+// The targets that mask it.
+const LINK_TARGETS = ['js', 'ts']
+
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
 // says so.
@@ -12623,6 +12629,55 @@ main: kit: flow: BasicScanFlow: {
   entity: "scan", kind: "basic", name: "BasicScanFlow"
   step: [
     { o: "load", i: { ref: "scan_ref01", srcdatavar: "scan_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`
+
+// An answer that hands out links to a file, as apidef records them on a point:
+// every SDK is built with them in its config.
+const CLEAN_LINK = `
+main: kit: entity: tape: {
+  alias: field: {}
+  name: "tape"
+  id: { field: "id", name: "id" }
+  field: {
+    id:     { name: "id",     kind: "field", type: "\`$STRING\`", required: true }
+    source: { name: "source", kind: "field", type: "\`$OBJECT\`" }
+  }
+  fields: {
+    "id":     { h: 'Id',     n: "id",     r: true,  t: "\`$STRING\`" }
+    "source": { h: 'Source', n: "source", r: false, t: "\`$OBJECT\`" }
+  }
+  op: load: {
+    name: "load"
+    points: [
+      {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "t01" }
+        ] }
+        m: "GET", o: "/tape/{id}", s: [{ lit: "tape" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+      {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "t01" }
+        ] }
+        m: "GET", o: "/tape/{id}/audio-link", s: [{ lit: "tape" }, { var: "id" }, { lit: "audio-link" }]
+        q: { "$action": "audio_link", exist: ["id"] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+        bn: { link: [
+          { url: "source.href", slot: "audio", dir: "read", expires: "source.until", origins: ["https://files.example.net"] }
+          { url: "header:location", slot: "cover", dir: "read" }
+        ] }
+      }
+    ]
+  }
+}
+
+main: kit: flow: BasicTapeFlow: {
+  entity: "tape", kind: "basic", name: "BasicTapeFlow"
+  step: [
+    { o: "load", i: { ref: "tape_ref01", srcdatavar: "tape_ref01_data", suffix: "_dt0" } }
   ]
 }
 `
@@ -13182,6 +13237,15 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
       'the ' + lane.target + ' sweep found a field of an answer that left the SDK')
   }
 
+  if (LINK_TARGETS.includes(lane.target) && model.includes(CLEAN_LINK)) {
+    const link = ran.out.match(CLEAN_LINK_LINE)
+    ok(null != link, 'the ' + lane.target + ' sweep did not report a search ' +
+      'for a link to a file:\n' + tail(ran.out))
+    ok(0 < Number(link![1]), 'the ' + lane.target + ' sweep was handed no link')
+    strictEqual(Number(link![2]), 0,
+      'the ' + lane.target + ' sweep found a link to a file that left the SDK')
+  }
+
   if (CAPABILITY_TARGETS.includes(lane.target)) {
     const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
     ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
@@ -13234,7 +13298,7 @@ describe('the canary sweep runs from a generated SDK', () => {
             (null == auth.features ? '' : '-bare'))
           const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
           const out = await cleanSweep(t, lane, sdkroot,
-            auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
+            auth.extra + CLEAN_BINARY + CLEAN_LINK + (shaped ? CLEAN_MIXED : ''),
             shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
             auth.name + ' auth')
           if (null != out && null != auth.unkeyed && CLEAN_STREAMED.includes(lane.target)) {

@@ -22,6 +22,10 @@ const ESCAPED = /\\["/u]/
 // An escape that the end of a text cuts short.
 const CUT = /\\(u[0-9a-f]{0,3})?$/i
 
+// Where a URL begins in a text, as it stands or encoded, and what none holds.
+const URL_START = /https?(?::\/\/|%3A%2F%2F)|aHR0c(?:HM6Ly|DovL)/gi
+const URL_END = /[\s"<>\\]|$/
+
 
 type CleanConfig = {
   active: boolean
@@ -30,6 +34,14 @@ type CleanConfig = {
   mask: string
   hint: number
   min: number
+  links?: Links
+}
+
+
+// The links that a call holds, in every form each travels in, and their lengths.
+type Links = {
+  held: Set<string>
+  spans: number[]
 }
 
 
@@ -88,7 +100,58 @@ function cleanConfig(ctx?: Partial<Context>): CleanConfig {
 function callConfig(ctx?: Partial<Context>): CleanConfig {
   const cfg = cleanConfig(ctx)
   const own = ctx?.out?.clean
-  return null == own ? cfg : { ...cfg, values: longestFirst([...cfg.values, ...own]) }
+  const links = callLinks(ctx, cfg.min)
+  return null == own && null == links ? cfg :
+    { ...cfg, values: longestFirst([...cfg.values, ...own || []]), links }
+}
+
+
+// The model says where a link may stand: its name need not tell a capability.
+// None is registered, for a list holds many, and an entity keeps its own.
+function callLinks(ctx: Partial<Context> | undefined, min: number): Links | undefined {
+  const paths: any = ctx?.config?.entity?.[ctx.entity?.name]?.links
+  if (!Array.isArray(paths)) {
+    return undefined
+  }
+
+  const held = new Set<string>()
+  const add = (link: any) => {
+    if ('string' === typeof link && min <= link.length && /[/?]/.test(link)) {
+      forms(link).forEach((form) => held.add(form))
+    }
+  }
+
+  const fields: string[][] = []
+  for (const path of paths) {
+    if (path.startsWith('header:')) add(headerValue(ctx!.response?.headers, path.slice(7).toLowerCase()))
+    else fields.push(path.split('.'))
+  }
+
+  // The set grows as it is walked, and takes each value once.
+  const { body, resdata, text }: any = ctx!.result || {}
+  const nodes = new Set<any>([ctx!.entity._data, ctx!.reqdata, body,
+    ...(Array.isArray(resdata) ? resdata : [resdata]).map((record: any) => record?._data ?? record)])
+  for (const node of nodes) {
+    if (isMap(node)) fields.forEach((path) => add(path.reduce((at: any, name) => at?.[name], node)))
+    else if (!Array.isArray(node)) continue
+    for (const sub of Object.values(node)) {
+      if (null != sub && 'object' === typeof sub) nodes.add(sub)
+    }
+  }
+
+  // An event stream, or an answer that did not parse, has its fields there alone.
+  if ('string' === typeof text) {
+    fields.forEach((path) => fieldTexts(text, path[path.length - 1]).forEach(add))
+  }
+
+  return 0 === held.size ? undefined :
+    { held, spans: [...new Set([...held].map((form) => form.length))].sort((a, b) => b - a) }
+}
+
+
+function isMap(val: any): boolean {
+  const proto = null == val || 'object' !== typeof val ? undefined : Object.getPrototypeOf(val)
+  return null === proto || 'Object' === proto?.constructor?.name
 }
 
 
@@ -161,13 +224,41 @@ function maskValue(cfg: CleanConfig, value: string): string {
 
 
 function cleanString(cfg: CleanConfig, text: string): string {
-  let out = text
+  // The links first: a value masked inside one would hide it from its search.
+  let out = cleanLinks(cfg, text)
   for (const value of cfg.values) {
     if (out.includes(value)) {
       out = out.split(value).join(maskValue(cfg, value))
     }
   }
   return cleanFields(cfg, out)
+}
+
+
+// Each URL of a text is looked up, not each of many links searched for: whole,
+// then by every length a link has, as what follows one may be a URL's too.
+function cleanLinks(cfg: CleanConfig, text: string): string {
+  if (null == cfg.links) {
+    return text
+  }
+  const { held, spans } = cfg.links
+  if (held.has(text)) {
+    return maskValue(cfg, text)
+  }
+  let out = ''
+  let kept = 0
+  for (const { index } of text.matchAll(URL_START)) {
+    if (index < kept) continue
+    const rest = text.slice(index)
+    const url = rest.slice(0, rest.search(URL_END))
+    const span = held.has(url) ? url.length :
+      spans.find((n) => n < url.length && held.has(url.slice(0, n)))
+    if (undefined !== span) {
+      out += text.slice(kept, index) + maskValue(cfg, url.slice(0, span))
+      kept = index + span
+    }
+  }
+  return 0 === kept ? text : out + text.slice(kept)
 }
 
 
@@ -198,6 +289,10 @@ function cleanFields(cfg: CleanConfig, text: string): string {
         clear = undefined === held ? cfg.mask : maskValue(cfg, held)
       }
     }
+    else if (true === cfg.links?.held.has(between(token))) {
+      // A link without a host is told by standing alone.
+      clear = maskValue(cfg, between(token))
+    }
     else if (-1 === from) {
       const held = ESCAPED.test(token) ? unquoteCut(token) : undefined
       if (undefined === held) {
@@ -224,6 +319,20 @@ function cleanFields(cfg: CleanConfig, text: string): string {
 function fieldValue(text: string, end: number): number {
   const colon = pastSpace(text, end)
   return ':' === text[colon] ? pastSpace(text, colon + 1) : -1
+}
+
+
+// What a text states, as JSON does, for each field of a name.
+function fieldTexts(text: string, name: string): (string | undefined)[] {
+  const token = JSON.stringify(name)
+  const out: (string | undefined)[] = []
+  for (let at = -1; -1 < (at = text.indexOf(token, at + 1));) {
+    const from = fieldValue(text, at + token.length)
+    if (-1 < from && '"' === text[from]) {
+      out.push(unquoteCut(text.slice(from, stringEnd(text, from))))
+    }
+  }
+  return out
 }
 
 
@@ -270,6 +379,12 @@ function unquote(token: string): string | undefined {
     try { return JSON.parse(token) } catch (_e) { return undefined }
   }
   return 1 < token.length && token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : undefined
+}
+
+
+// What stands between a string's quotes, the last of which a cut text lacks.
+function between(token: string): string {
+  return token.slice(1, 1 < token.length && token.endsWith('"') ? -1 : undefined)
 }
 
 
@@ -472,11 +587,11 @@ function cleanName(cfg: CleanConfig, out: any, key: string): string {
 
 // An Error is cleaned in place, since it is about to be thrown.
 function clean(ctx: Partial<Context>, val: any): any {
-  const cfg = callConfig(ctx)
-
-  if (false === cfg.active) {
+  if (false === cleanConfig(ctx).active) {
     return val
   }
+
+  const cfg = callConfig(ctx)
 
   if ('string' === typeof val) {
     return cleanString(cfg, val)
@@ -538,12 +653,11 @@ function cleanKey(ctx: Partial<Context>, key: any): boolean {
 }
 
 
-// Whether a named value is a secret: by its name, or by a registered value
-// it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+// Whether a named value is a secret: by its name, or since clean would mask
+// what it holds. Answered with clean off too: a redirect asks, not a diagnostic.
 function cleanSecret(ctx: Partial<Context>, key: any, value: any): boolean {
   const cfg = callConfig(ctx)
-  return sensitiveKey(cfg, key) ||
-    ('string' === typeof value && cfg.values.some((v: string) => value.includes(v)))
+  return sensitiveKey(cfg, key) || ('string' === typeof value && value !== cleanString(cfg, value))
 }
 
 

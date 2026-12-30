@@ -370,6 +370,22 @@ function pointServers(pt: any):
 }
 
 
+// The links to a file that this point's answer hands out (apidef's `bn.link`).
+function pointLinks(pt: any): { url: string, [fact: string]: any }[] | undefined {
+  const links = (Array.isArray(pt.bn?.link) ? pt.bn.link : [])
+    .filter((link: any) => 'string' === typeof link?.url && '' !== link.url)
+  return 0 === links.length ? undefined : links
+}
+
+
+// Where a record of an entity may hold a link, whichever operation answers with it.
+function linkPaths(ops: any): string[] | undefined {
+  const paths = Object.values(ops ?? {}).flatMap((op: any) => op?.points ?? [])
+    .flatMap((point: any) => point?.links ?? []).map((link: any) => link.url)
+  return 0 === paths.length ? undefined : [...new Set<string>(paths)].sort()
+}
+
+
 // A query argument's style and explode, where not OpenAPI's form and exploded.
 function querySerialization(arg: any): { style?: string, explode?: boolean } {
   const style = 'string' === typeof arg.style && '' !== arg.style ? arg.style : 'form'
@@ -419,6 +435,7 @@ function withPointParts(
           response: configBody(pt.rs), alias,
           fields: matchBodyFields(opname, pt),
           servers: pointServers(pt),
+          links: pointLinks(pt),
         }
       }),
     }
@@ -517,6 +534,8 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
   const entityDefs: any = {}
   each(entity, (e: any) => {
     const fields = each(e.fields || {}).filter((f: any) => false !== f.a)
+    const op = withPointParts(e.op, each(e.fields || {}), e.name, null == e.id ? undefined :
+      { name: e.id.name || 'id', field: entityRecordIdField(e) })
     entityDefs[e.name] = clean({
       fields: fields.map((f: any) => ({
         name: f.n, title: f.h, type: f.t, req: f.r, op: f.op,
@@ -524,9 +543,9 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
       })),
       id: e.id,
       name: e.name,
-      op: withPointParts(e.op, each(e.fields || {}), e.name, null == e.id ? undefined :
-        { name: e.id.name || 'id', field: entityRecordIdField(e) }),
+      op,
       relations: e.relations,
+      links: linkPaths(op),
     }, true)
   })
 
