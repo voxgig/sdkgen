@@ -122,11 +122,15 @@
        (instance? java.util.Map (.get ^java.util.Map fetchdef "bare"))))
 
 ;; The record of a bare request: its definition's, else its call's for the URL.
+;; While a call has one on its way, a request to neither its URL nor one of the
+;; API's origins is that request with its URL changed.
 (defn bare-of [ctx url fetchdef]
   (if (bare? fetchdef)
     (.get ^java.util.Map fetchdef "bare")
     (when (and (instance? clojure.lang.IDeref ctx) (oget ctx :out))
-      (first (filter #(= url (get % "url")) (out-get ctx "bare"))))))
+      (when-let [calls (seq (out-get ctx "bare"))]
+        (or (first (filter #(= url (get % "url")) calls))
+            (when-not (api-origin ctx url) (last calls)))))))
 
 (defn bare-refusal [ctx url fetchdef built]
   (let [refuse (fn [why] (ctx-error ctx "binary_link_refused" (str "a request to another origin " why)))

@@ -16,6 +16,8 @@
 (def ^:private COOKIE "COOKIE-canary-c2m8l6")
 (def ^:private STATED "STATED-canary-l1k5m3")
 (def ^:private SECRET "SECRET-canary-s9p4v1")
+;; Under a name no scheme places its credential in.
+(def ^:private CRUMB (str "origin-probe=" COOKIE))
 
 (def ^:private arrivals (atom []))
 
@@ -60,14 +62,24 @@
 
 (defn- at [where] (filterv #(= where (:where %)) @arrivals))
 
+(defn- sdk-of [opts] (client/make-sdk (t/at-path (or (t/keyed opts) (t/signed opts)))))
+
+;; Whether this SDK's credential is itself a header named Cookie, which the API
+;; is then sent in place of the options'.
+(defn- replaced []
+  (let [keyed (t/keyed (t/credential KEY SECRET))
+        auth (when keyed (vs/getprop (t/scheme-of keyed) "auth"))]
+    (and (not (#{"query" "cookie"} (vs/getprop auth "in")))
+         (= "cookie" (core/lower (str (vs/getprop auth "name")))))))
+
 ;; A live client of the API listener, its credential placed where this SDK
 ;; places one, beside a header and a cookie set as options.
 (defn- client-of [& extra]
   (let [opts (doto ^java.util.Map (t/credential KEY SECRET)
                (.put "base" @apibase)
-               (.put "headers" (vs/jm "x-opt" OPT "cookie" (str "sid=" COOKIE))))]
+               (.put "headers" (vs/jm "x-opt" OPT "cookie" CRUMB)))]
     (doseq [[k v] (partition 2 extra)] (.put ^java.util.Map opts k v))
-    (client/make-sdk (t/at-path (or (t/keyed opts) (t/signed opts))))))
+    (sdk-of opts)))
 
 (defn- ctx-of [sdk point]
   (core/make-context (if point (vs/jm "opname" "load" "point" point) (vs/jm "opname" "load"))
@@ -149,7 +161,7 @@
                      (.put name value))))
 
 (defn- api-headers []
-  (vs/jm "authorization" (str "Bearer " BEARER) "x-api-key" KEY "cookie" (str "sid=" COOKIE) "x-opt" OPT))
+  (vs/jm "authorization" (str "Bearer " BEARER) "x-api-key" KEY "cookie" CRUMB "x-opt" OPT))
 
 (defn- bare-checks []
   [["a bare request to another origin is sent nothing of the client's"
@@ -166,7 +178,7 @@
         (t/is-eq (status ((core/uget ctx :fetcher) ctx (vs/getprop prepared "url") prepared)) 200 "the API")
         (let [control (:headers (first (at "api")))]
           (t/is-eq (get control "x-opt") OPT "the API was sent the headers option")
-          (t/is-true (str/includes? (str (get control "cookie")) COOKIE) "the API was sent the cookie")
+          (t/is-true (or (replaced) (str/includes? (str (get control "cookie")) CRUMB)) "the API was sent the cookie")
           (doseq [canary placed]
             (t/is-true (some #(= canary %) (vals control)) (str "the API was not sent " canary))))
 
@@ -313,7 +325,7 @@
           (t/is-eq (:host (first landed)) (subs @declared 7) "the declared server's name")
           (t/is-eq (get h "authorization") (str "Bearer " BEARER) "authorization")
           (t/is-eq (get h "x-api-key") KEY "x-api-key")
-          (t/is-eq (get h "cookie") (str "sid=" COOKIE) "cookie")
+          (t/is-eq (get h "cookie") CRUMB "cookie")
           (t/is-eq (get h "x-opt") OPT "x-opt"))))]
 
    ["the same path at another host, or from a point that declares no server, carries none"
@@ -330,6 +342,14 @@
             (doseq [name ["authorization" "x-api-key" "cookie"]]
               (t/is-nil (get h name) (str path ": " name)))
             (t/is-eq (get h "x-opt") OPT path)))))]])
+
+;; A live client of no credential, which a project may require, and of a base
+;; where none is given, since the API's own may name a variable.
+(defn- open [opts]
+  (client/make-sdk (t/at-path (doto ^java.util.Map (vs/jm "base" @apibase "auth" (vs/jm "active" false))
+                                (.putAll opts)))))
+
+(defn- live [opts] (ctx-of (open (or opts (vs/jm))) nil))
 
 ;; The answer names the URL it came from, and a point its servers.
 (defn- answer-checks []
@@ -351,14 +371,14 @@
 
    ["without a base, neither the base nor a relative server names an origin"
     (fn []
-      (let [sdk (client/make-sdk (t/at-path (vs/jm "base" "")))]
+      (let [sdk (open (vs/jm "base" ""))]
         (t/is-false (core/api-origin (ctx-of sdk nil) (str @apibase "/x")) "no base")
         (t/is-false (core/api-origin (ctx-of sdk (servers "/relative")) (str @apibase "/x")) "a relative server")))]
 
    ["without a base, the URL a direct call was given names one"
     (fn []
       (doseq [[base given? away?] [["" true false] [@apibase false true]]]
-        (let [ctx (ctx-of (client/make-sdk (t/at-path (vs/jm "base" base))) nil)]
+        (let [ctx (live (vs/jm "base" base))]
           (core/out-set! ctx "direct" (vs/jm "path" (str @otherhost "/direct") "query" (vs/jm)))
           (t/is-eq (core/api-origin ctx (str @otherhost "/elsewhere")) given? (str "base " base))
           (t/is-eq (core/api-origin ctx (str @apibase "/elsewhere")) away? (str "base " base)))))]])
@@ -368,8 +388,6 @@
    "variables" {"region" "eu" "version" "v1"}})
 
 (defn- variables [& kvs] (vs/jm "server" (vs/jm "variable" (apply vs/jm kvs))))
-
-(defn- live [opts] (ctx-of (client/make-sdk (t/at-path (or opts (vs/jm)))) nil))
 
 (defn- based [base opts] (doto ^java.util.Map opts (.put "base" base)))
 
@@ -429,7 +447,7 @@
     (fn []
       (let [base "https://api.example.test"
             at (fn [opts server url]
-                 (core/api-origin (ctx-of (client/make-sdk (t/at-path (based base opts))) {"servers" [server]}) url))]
+                 (core/api-origin (ctx-of (open (based base opts)) {"servers" [server]}) url))]
         (t/is-true (at (variables "region" "us") SERVER "https://us.files.example.test/f") "as filled")
         (t/is-false (at (variables "region" "us") SERVER "https://eu.files.example.test/f") "the default")
         (t/is-false (at (vs/jm) {"url" "https://{tenant}.example.test"} "https://acme.example.test/f") "missing")))]])
@@ -442,11 +460,20 @@
                                 (.put "auth" (vs/jm "active" false))
                                 (.put "utility" (vs/jm "fetcher" wrapper))))))
 
-(defn- rebuilt [change]
+(defn- rebuilt [change & [inner]]
   (fn [ctx url fetchdef]
-    (core/u-fetcher ctx url (vs/jm "method" (vs/getprop fetchdef "method")
-                                   "headers" (change (java.util.LinkedHashMap.
-                                                      ^java.util.Map (vs/getprop fetchdef "headers")))))))
+    ((or inner core/u-fetcher) ctx url
+     (vs/jm "method" (vs/getprop fetchdef "method")
+            "headers" (change (java.util.LinkedHashMap. ^java.util.Map (vs/getprop fetchdef "headers")))))))
+
+;; A signer as the hmac feature is one, which not every SDK carries: it leaves
+;; a bare request alone.
+(defn- signing [signed]
+  (fn [ctx url fetchdef]
+    (if (core/bare-of ctx url fetchdef)
+      (core/u-fetcher ctx url fetchdef)
+      (do (swap! signed conj url)
+          (core/u-fetcher ctx url (plus fetchdef "x-hmac" "signed"))))))
 
 (defn- wrapper-checks []
   [["a wrapper that moves a bare request to another URL or method fails it"
@@ -481,7 +508,37 @@
             err (refusal (core/bare-request ctx (str @declared "/landed") (vs/jm "method" "GET")) "added")
             msg (str (core/err-msg err))]
         (t/is-true (and (str/includes? msg "authorization") (not (str/includes? msg BEARER))) msg)
-        (t/is-eq @arrivals [] "a refused request was sent")))]])
+        (t/is-eq @arrivals [] "a refused request was sent")))]
+
+   ["a wrapper that rebuilds a bare request and moves it fails it"
+    (fn []
+      (doseq [[label move] [["adds a query" #(str % "?added=1")] ["another host" (fn [_] (str @otherhost "/moved"))]]
+              added [{} {"authorization" (str "Bearer " BEARER)}]]
+        (reset! arrivals [])
+        (let [signed (atom [])
+              wrapper (fn [ctx url fetchdef]
+                        ((rebuilt #(doto ^java.util.Map % (.putAll added)) (signing signed)) ctx (move url) fetchdef))
+              err (refusal (core/bare-request (ctx-of (wrapping wrapper) nil) (str @declared "/landed")
+                                              (vs/jm "method" "GET"))
+                           label)
+              msg (str (core/err-msg err))]
+          (t/is-true (and (str/includes? msg "URL") (not (str/includes? msg BEARER))) msg)
+          (t/is-eq @signed [] (str label ": a request to another origin was signed"))
+          (t/is-eq @arrivals [] (str label ": a refused request was sent")))))]
+
+   ["a request to the API beside a bare one of the same call is the API's"
+    (fn []
+      (reset! arrivals [])
+      (let [signer (signing (atom []))
+            wrapper (fn [ctx url fetchdef]
+                      (t/is-eq (status (signer ctx (str @apibase "/ok") (vs/jm "method" "GET" "headers" (vs/jm))))
+                               200 "the API's")
+                      (signer ctx url fetchdef))]
+        (t/is-eq (status (core/bare-request (ctx-of (wrapping wrapper) nil) (str @declared "/landed")
+                                            (vs/jm "method" "GET")))
+                 200 "the bare one")
+        (t/is-eq (mapv #(str (:where %) " " (:path %) (when (get (:headers %) "x-hmac") " signed")) @arrivals)
+                 ["api /ok signed" "other /landed"] "what was sent")))]])
 
 (defn- plain-answer []
   [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm "content-type" "application/json") "json" (fn [] (vs/jm)))
@@ -489,24 +546,33 @@
 
 (defn- drive [sdk target] ((:op target) ((:accessor target) sdk) (:match target) (vs/jm)))
 
-;; An operation of this SDK that completes against a plain 200, found by
-;; driving each in turn, since no check names an entity.
+;; An operation of this SDK that the API answers, or one that also sends no
+;; body, found by driving each in turn, since no check names an entity.
 (def ^:private usable
-  (delay
-    (let [sent (atom 0)
-          probe (client/make-sdk (t/at-path (doto ^java.util.Map (t/credential KEY SECRET)
-                                              (.put "base" @apibase)
-                                              (.put "utility" (vs/jm "fetcher" (fn [_ _ _] (swap! sent inc) (plain-answer)))))))]
-      (some (fn [c]
-              (some (fn [match]
-                      (reset! sent 0)
-                      (let [target (assoc c :match match)]
-                        (when (and (try (drive probe target) true (catch Throwable _ false)) (= 1 @sent)) target)))
-                    [{} (into {} (map (fn [p] [p "p1"]) (:params c)))]))
-            clean/CANDIDATES))))
+  (memoize
+   (fn [bodiless]
+     (let [probe (client-of)]
+       (some (fn [c]
+               (some (fn [match]
+                       (reset! arrivals [])
+                       (let [target (assoc c :match match)]
+                         (when (and (try (drive probe target) true (catch Throwable _ false))
+                                    (= 1 (count @arrivals))
+                                    (or (not bodiless) (= "" (:body (first @arrivals)))))
+                           target)))
+                     [{} (into {} (map (fn [p] [p "p1"]) (:params c)))]))
+             clean/CANDIDATES)))))
 
 (defn- driving [check]
-  (fn [] (if-let [target @usable] (check target) (println "origin: skipped, no operation of this SDK completes"))))
+  (fn [] (if-let [target (usable false)] (check target) (println "origin: skipped, no operation of this SDK completes"))))
+
+;; A redirect to another origin is not followed with a body, which every
+;; operation of a GraphQL API sends.
+(defn- hopping [check]
+  (fn []
+    (if-let [target (usable true)]
+      (check target)
+      (println "origin: skipped, no operation of this SDK completes and sends no body"))))
 
 ;; The point each call selects, with the server added, as a model that
 ;; declares it for the operation would give.
@@ -519,31 +585,43 @@
           (core/oset! ctx :point point)
           [point nil])))))
 
-;; A live client carrying this SDK's first scheme's credential, where it
-;; declares one, beside a header and a cookie set as options. Without a base
-;; it has none, whatever the model's default.
+;; A live client, its credential placed where this SDK places one, beside a
+;; header and a cookie set as options. Without a base it has none, whatever
+;; the model's default.
 (defn- bearing [base route url & [extra]]
-  (let [headers (vs/jm "x-opt" OPT "cookie" (str "sid=" COOKIE))
+  (let [headers (vs/jm "x-opt" OPT "cookie" CRUMB)
         opts (doto ^java.util.Map (t/credential BEARER SECRET) (.put "headers" headers) (.put "base" (or base "")))]
     (when route (.put ^java.util.Map headers "x-origin-route" route))
     (when url (.put opts "utility" (vs/jm "makePoint" (serving (vs/jm "url" url)))))
     (when extra (.putAll opts extra))
-    (client/make-sdk (t/at-path opts))))
+    (sdk-of opts)))
 
-;; The headers this client sends the API that carry a credential.
+;; The headers this client sends the API that carry a credential, and its
+;; cookie, which a scheme may place one beside.
 (defn- credentials [sdk]
-  (let [ctx (ctx-of sdk nil)]
-    (into {} (for [[k v] (vs/items (vs/getprop (client/prepare sdk (vs/jm "path" "/ok" "method" "GET")) "headers"))
-                   :when (and (string? v) (not= "cookie" (core/lower k)) (core/ucall ctx :clean-secret "x-probe" v))]
-               [(core/lower k) v]))))
+  (let [ctx (ctx-of sdk nil)
+        prepared (vs/getprop (client/prepare sdk (vs/jm "path" "/ok" "method" "GET")) "headers")
+        held (into {} (for [[k v] (vs/items prepared)
+                            :when (and (string? v)
+                                       (or (= "cookie" (core/lower k)) (core/ucall ctx :clean-secret "x-probe" v)))]
+                        [(core/lower k) v]))]
+    (t/is-true (or (replaced) (str/includes? (str (get held "cookie")) CRUMB)) (str (get held "cookie")))
+    held))
 
 (defn- carries [arrival sdk]
   (let [h (:headers arrival)]
     (doseq [[name value] (credentials sdk)] (t/is-eq (get h name) value name))
-    (t/is-eq (get h "cookie") (str "sid=" COOKIE) "cookie")
     (t/is-eq (get h "x-opt") OPT "x-opt")))
 
 (defn- sent-once [where] (let [got (at where)] (t/is-eq (count got) 1 (str "requests to " where)) (first got)))
+
+;; The path an operation adds to its server's own: none for a GraphQL one.
+(defn- route [target]
+  (reset! arrivals [])
+  (drive (bearing (str @apibase "/control") nil nil) target)
+  (let [path (str (:path (sent-once "api")))]
+    (t/is-true (str/starts-with? path "/control") path)
+    (subs path (count "/control"))))
 
 (defn- variable-refused [target sdk name]
   (reset! arrivals [])
@@ -574,7 +652,7 @@
       (t/is-true (str/ends-with? (:path (sent-once "api")) "/direct") "path"))]
 
    ["an operation redirected to its point's declared server carries the credential"
-    (driving
+    (hopping
      (fn [target]
        (reset! arrivals [])
        (let [sdk (bearing @apibase "declared" @declared)]
@@ -601,20 +679,22 @@
    ["a server variable takes the server option, and a call fails where it has no value"
     (driving
      (fn [target]
-       (reset! arrivals [])
-       (drive (bearing nil nil (str @declared "/{ver}") (variables "ver" "v9")) target)
-       (t/is-true (str/starts-with? (:path (sent-once "other")) "/v9/") "path")
+       (let [added (route target)]
+         (reset! arrivals [])
+         (drive (bearing nil nil (str @declared "/{ver}") (variables "ver" "v9")) target)
+         (t/is-eq (:path (sent-once "other")) (str "/v9" added) "path"))
        (variable-refused target (bearing nil nil (str @declared "/{ver}")) "ver")))]
 
    ["the server.variable option's own default fills a server unless the caller sets the option"
     (driving
      (fn [target]
        (if-let [[name dflt] (first (:default (core/OPTION "server.variable")))]
-         (let [url (str @declared "/{" name "}")]
+         (let [url (str @declared "/{" name "}")
+               added (route target)]
            (doseq [[extra value] [[nil dflt] [(variables name "given-value") "given-value"]]]
              (reset! arrivals [])
              (drive (bearing nil nil url extra) target)
-             (t/is-true (str/starts-with? (:path (sent-once "other")) (str "/" value "/")) value))
+             (t/is-eq (:path (sent-once "other")) (str "/" value added) value))
            (variable-refused target (bearing nil nil url (variables (str "not-" name) "v9")) name))
          (println "origin: skipped, the server.variable option has no default in this SDK's model"))))]
 
@@ -638,7 +718,7 @@
         (t/is-eq @sent [[(str @declared "/file") {"range" "bytes=0-9"}]] "what was sent")))]
 
    ["redirected elsewhere, or from a point that declares no server, it carries none but the headers option"
-    (driving
+    (hopping
      (fn [target]
        (doseq [sdk [(bearing @apibase "elsewhere" @declared) (bearing @apibase "declared" nil)]]
          (reset! arrivals [])
