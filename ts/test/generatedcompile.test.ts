@@ -3373,6 +3373,23 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
   })
 
 
+  // The macro reaches the SDK's sources alone, since macOS's C++ library reads
+  // it too: a file read first holds the system's headers, then the macro.
+  const asOnWindows = (sdkroot: string): string[] => {
+    if ('win32' === process.platform) {
+      return []
+    }
+    const headers = new Set((Fs.readdirSync(sdkroot, { recursive: true }) as string[])
+      .filter((file) => /\.(c|cpp|h|hpp)$/.test(file))
+      .flatMap((file) => Array.from(Fs.readFileSync(Path.join(sdkroot, file), 'utf8')
+        .matchAll(/^\s*#\s*include\s*<([^>]+)>/gm), (m) => m[1])))
+    const first = Path.join(sdkroot, 'as_on_windows.h')
+    Fs.writeFileSync(first, Array.from(headers, (name) =>
+      `#if __has_include(<${name}>)\n#include <${name}>\n#endif\n`).join('') + '#define _WIN32 1\n')
+    return ['-D_GNU_SOURCE', '-include', first]
+  }
+
+
   // The sources a build compiles, read from make's plan as Windows makes it,
   // and the wiring file compiled as it is there.
   for (const [target, wiring, compiler] of [
@@ -3401,7 +3418,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       ok(0 < kinds(compiled('OS=')).length, target + ': no build compiles a provider kind')
 
       const include = ['core', 'utility/struct', 'feature', 'feature/secrets/sekreto', 'feature/secrets/plugin']
-      const built = run(cc, ['c' === target ? '-std=c11' : '-std=c++17', '-D_WIN32',
+      const built = run(cc, ['c' === target ? '-std=c11' : '-std=c++17', ...asOnWindows(sdkroot),
         '-DDEMO_SDK_UNPREFIXED', '-fsyntax-only', ...('c' === target ? include : [])
           .flatMap((dir) => ['-iquote', dir]), Path.join('feature', 'secrets', wiring)], sdkroot)
       ok(built.ok, target + ': ' + wiring + ' does not compile as on Windows:\n' + tail(built.out))
