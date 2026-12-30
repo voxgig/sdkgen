@@ -3936,7 +3936,7 @@ int main(void) {
     const sdkroot = Path.join(tmp, 'perl-secrets')
     await generateTo('perl', sdkroot,
       SECRETS_MODEL,
-      ['test', 'log', 'secrets'])
+      ['test', 'log', 'secrets', 'timeout'])
 
     // The shipped suite must actually be there: `perl <path>` on a missing
     // file IS an error, but a lane whose runner moved would then fail for
@@ -3980,6 +3980,9 @@ int main(void) {
     clientGrant('perl', probe.out)
     refreshExpiry('perl', probe.out)
     refreshRotated('perl', probe.out)
+    for (const line of STOPPED_LINES) {
+      ok(line.test(probe.out), 'perl: the secrets suite did not print ' + line + ':\n' + tail(probe.out))
+    }
     exchangeUrl('perl', probe.out)
     refusalBare('perl', probe.out)
     ownCredential('perl', probe.out)
@@ -13853,6 +13856,13 @@ const REFRESH_LINES = [
   /\brenewal: ([1-9]\d*) of \1 requests past their token's life shared 1 refresh\(s\)\s*$/m,
 ]
 
+// Where a call's time limit interrupts it, the refresh it was making goes on,
+// and one that is never answered ends at a limit of its own.
+const STOPPED_LINES = [
+  /\bstopped: ([1-9]\d*) of \1 requests answered after a call's limit stopped it refreshing, 2 refresh token\(s\) sent once each\s*$/m,
+  /\bunanswered: ([1-9]\d*) of \1 requests ended with a refresh that got no answer\s*$/m,
+]
+
 const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   target: 'cpp',
   runner: 'test/concurrency_test.cpp',
@@ -14100,7 +14110,8 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
-      /^11 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      ...STOPPED_LINES,
+      /^13 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {
@@ -14115,10 +14126,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 12 check\(s\), 0 failed$/m,
+      /^concurrency: 14 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
+      ...STOPPED_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14155,10 +14167,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
       /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
       ...REFRESH_LINES,
+      ...STOPPED_LINES,
       /\block: the server outlived its starter's application$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      exunitPassed('12'),
+      exunitPassed('14'),
     ],
   },
   {

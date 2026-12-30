@@ -738,6 +738,14 @@ each attempt runs on a thread of its own, it works on a copy of the call: what
 it writes there, such as the `netsim` entry of `explain`, reaches the call only
 where its answer arrived in time.
 
+The deadline does not stop a refresh of the [`secrets`](#secrets) feature. A
+call whose deadline passes during one fails with the same `timeout` error, and
+the refresh goes on: its endpoint may have taken the refresh token already, and
+gives the next one only in its answer. The calls after it use what the refresh
+brings. In `c`, `lua`, `ocaml`, `perl`, `php`, `py`, `rust` and `zig`, where the
+refresh runs on the thread of the call, the call fails once the refresh has
+ended, and in the other targets at the deadline.
+
 **Seam:** transport wrapper. No pipeline hooks.
 
 | Option | Default | Meaning |
@@ -2047,6 +2055,13 @@ a `system.fetch` of its own. A store whose value changes wins: with `cache` off
 the chain is asked on every call, and a token other than the one it gave last
 takes the place of the one held.
 
+An application that ends a call itself, for example with `Timeout.timeout` in
+Ruby or with `alarm` in Perl, can end the refresh that the call is making, and
+the new refresh token is then lost. Set the limit with the [`timeout`](#timeout)
+feature instead, which lets a refresh finish. In Ruby, the refresh then runs on a
+thread of its own, so a `system.fetch` that carries it finds none of the calling
+thread's local values.
+
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:
 307 from <url>`, and nothing is sent to its `Location`, whichever origin
@@ -2079,7 +2094,10 @@ supply carries the refresh unguarded, as it carries every other request. `cpp`,
 client, so the refresh goes out through the vendored sekreto client, which only
 the GET-only guard is applied before. The refresh has its own 30-second limit;
 the timeout feature's wrappers do not see it. A `system.fetch` you supply finds
-that limit in the fetch definition. In `cpp`, `zig` and `ocaml` the
+that limit in the fetch definition. With `timeout` active, `clojure`, `elixir`,
+`perl` and `rb` hold a `system.fetch` that does not read it to the same 30
+seconds. Elsewhere a refresh lasts as long as the `system.fetch` that carries it,
+and the calls that need its token wait for it. In `cpp`, `zig` and `ocaml` the
 vendored client's own 10-second limit applies instead. A vault provider's own
 requests meet the same guard: the feature hands it to sekreto, which asks it
 before each request a provider sends, so a GET-only run refuses a provider's
