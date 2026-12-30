@@ -182,7 +182,7 @@ src/cmp/clojure/ReadmeTopTest_clojure.ts d89c5dc12893
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
 src/cmp/clojure/TestClean_clojure.ts 9aba0e7b5005
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
-src/cmp/clojure/TestEntity_clojure.ts 443541b0518d
+src/cmp/clojure/TestEntity_clojure.ts 05660e3e38c8
 src/cmp/clojure/Test_clojure.ts 1c37e88012c9
 src/cmp/clojure/Wording_clojure.ts 8f3a36f00693
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
@@ -493,7 +493,7 @@ src/cmp/csharp/Schema_csharp.ts f39c67ccb310
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
 src/cmp/csharp/TestClean_csharp.ts 9cca0ec045ed
 src/cmp/csharp/TestDirect_csharp.ts adb7d34dd255
-src/cmp/csharp/TestEntity_csharp.ts f43bbd251f8f
+src/cmp/csharp/TestEntity_csharp.ts 164808a2e0d1
 src/cmp/csharp/Test_csharp.ts 22c26390aa7a
 src/cmp/csharp/Wording_csharp.ts eb89ab65b3d7
 src/cmp/csharp/fileexample_csharp.ts 5c1c15fe857b
@@ -621,7 +621,7 @@ src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts 5c017db988a2
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
-src/cmp/elixir/TestEntity_elixir.ts 5925aa7cf3ad
+src/cmp/elixir/TestEntity_elixir.ts 32629a3cf297
 src/cmp/elixir/TestHeap_elixir.ts 4c2d36283fda
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts 32a62710a3de
@@ -1467,7 +1467,7 @@ src/cmp/ocaml/Schema_ocaml.ts 5e0c30e4729c
 src/cmp/ocaml/SdkError_ocaml.ts 677f11abc4e2
 src/cmp/ocaml/TestClean_ocaml.ts 6949c0b67e7a
 src/cmp/ocaml/TestDirect_ocaml.ts d03232835473
-src/cmp/ocaml/TestEntity_ocaml.ts a08a71bf1605
+src/cmp/ocaml/TestEntity_ocaml.ts 2eabb01c0a8c
 src/cmp/ocaml/Test_ocaml.ts 97451223ef72
 src/cmp/ocaml/Wording_ocaml.ts 8e78daa51f38
 src/cmp/ocaml/fileexample_ocaml.ts 0ab86d1d6934
@@ -2242,7 +2242,7 @@ src/cmp/scala/ReadmeTopTest_scala.ts 861bc1cd2126
 src/cmp/scala/Schema_scala.ts a6a2aedbaff3
 src/cmp/scala/TestClean_scala.ts ab284d1b4e7c
 src/cmp/scala/TestDirect_scala.ts 15bd34ffaec3
-src/cmp/scala/TestEntity_scala.ts a44a88286392
+src/cmp/scala/TestEntity_scala.ts 28f2083f84bd
 src/cmp/scala/Test_scala.ts d61c44d8daca
 src/cmp/scala/Wording_scala.ts a4a3f40448a0
 src/cmp/scala/fileexample_scala.ts ff7f630d189c

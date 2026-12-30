@@ -8,6 +8,7 @@ import {
   entityRecordIdField,
   fileContentDigest,
   flowSteps,
+  leftWrites,
   invalidRequest,
   opReachable,
 } from '@voxgig/sdkgen'
@@ -156,7 +157,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 // generated checks: this target's entity tests are checks in one runner
 // against the mock, not a test per flow with a live switch, so the flow runs
 // offline only and each text step, which the mock does not keep, is left to
-// a live run.
+// a live run. A write that is switched off is named.
 function fileFlowCheck(entity: any, flow: any, fixture: string): string {
   const e = 'e-' + entity.name
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
@@ -188,6 +189,7 @@ function fileFlowCheck(entity: any, flow: any, fixture: string): string {
       body.push(`  (let [made ((:data-get (${e}/create (at []) data nil)))]`,
         `    (doseq [k (vs/keysof made)] (.put ^java.util.Map record k (vs/getprop made k))))`,
         `  (t/is-some (vs/getprop record ${idfield}) "the created record's identity")`,
+        '  (swap! own conj (vs/getprop record "id"))',
         `  (swap! moved + ${files.length}))`)
     }
     else if ('remove' === step.o) {
@@ -208,7 +210,7 @@ function fileFlowCheck(entity: any, flow: any, fixture: string): string {
           body.push(`(${e}/${step.o} (at ${m}) (apply vs/jm (concat (mapcat identity ${m}) [${ex(key)} ${source(file)}${select}])) nil)`)
         }
         else if (null == file.size) {
-          body.push(`(seed ${m} ${ex(file.action ?? '')})`,
+          body.push(`(seed ${true === file.first ? '[]' : m} ${ex(file.action ?? '')})`,
             `(t/is-true (pos? (alength ^bytes (handle/bytes ${handle(file, m)}))) "content arrives")`)
         }
         else {
@@ -239,6 +241,7 @@ ${body.map((line) => '               ' + line).join('\n')})`)
                                                                       "validate" (vs/jm "active" false)))))
                  idmap {${idmap.join(' ')}}
                  record (vs/jm)
+                 own (atom [])
                  moved (atom 0)
                  offline (atom 0)
                  ;; Each step addresses its record afresh: a read of text replaces an entity's data.
@@ -253,18 +256,19 @@ ${body.map((line) => '               ' + line).join('\n')})`)
                  sha256 (fn [^bytes data]
                           (apply str (map #(format "%02x" (bit-and % 0xff))
                                           (.digest (java.security.MessageDigest/getInstance "SHA-256") data))))
-                 ;; A read of content the flow did not write reads what the mock is seeded
-                 ;; with, under the record it names, or with no id the first by key.
+                 ;; A read of content the flow did not write reads what the mock is seeded with:
+                 ;; under the record it names, or the first by key, and under each the flow made.
                  seed (fn [pairs slot]
                         (let [f (some #(when (= "test" (core/feature-get-name %)) %) @(core/client-features sdk))
-                              id (or (second (first (filter #(= "id" (first %)) pairs)))
-                                     (first (vs/keysof (vs/getpath fixture ${ex('existing.' + entity.name)})))
-                                     "")]
-                          ((get @f "seed-slots")
-                           (vs/jm ${ex(entity.name)} (vs/jm id
-                                                     (vs/jm (if (= "" slot) "$body" slot) (fc/content "bytes" 64 0)))))))]
+                              named (or (second (first (filter #(= "id" (first %)) pairs)))
+                                        (first (vs/keysof (vs/getpath fixture ${ex('existing.' + entity.name)}))))
+                              held (vs/jm)]
+                          (doseq [id (cons named @own) :when (some? id)]
+                            (.put ^java.util.Map held (str id)
+                                  (vs/jm (if (= "" slot) "$body" slot) (fc/content "bytes" 64 0))))
+                          ((get @f "seed-slots") (vs/jm ${ex(entity.name)} held))))]
 ${lines.join('\n')}
-             (println (str "file: ${flow.name} moved " @moved " transfer(s), " @offline " left to a live run"))))))
+${leftWrites(flow).map((text) => `             (println ${ex('file: ' + flow.name + ' ' + text)})\n`).join('')}             (println (str "file: ${flow.name} moved " @moved " transfer(s), " @offline " left to a live run"))))))
 `
 }
 

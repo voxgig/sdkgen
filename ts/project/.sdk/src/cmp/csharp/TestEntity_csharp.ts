@@ -1,6 +1,6 @@
 import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked, optionPath } from '@voxgig/sdkgen'
-import { fileContentDigest, entitySlots, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import { fileContentDigest, entitySlots, entityClassName, entityCollection, leftWrites } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -497,7 +497,7 @@ ${fixtureIdentity(entity)}
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote. Steps switched off are left
-// out, as in a basic flow.
+// out, as in a basic flow, and a write among them is named.
 function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
   const Name = model.const.Name
   const cls = 'global::' + Name + 'Sdk.Entity.' + entityClassName(entity, entityCollection(model))
@@ -550,6 +550,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       lines.push(`        record = Helpers.ToMapAny(((${Name}EntityBase)client.${csharpAccessor(entity.Name)}().Create(${create}, null)!).Data())
             ?? new Dictionary<string, object?>();
         Assert.NotNull(StructUtils.GetProp(record, ${lit(idfield)}));
+        own.Add(StructUtils.GetProp(record, "id"));
         moved += ${files.length};`)
       continue
     }
@@ -578,7 +579,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
         if (null == file.size) {
           lines.push(`        if (!setup.Live)
         {
-            Seed(${match}, ${lit(file.action ?? '')});
+            Seed(${true === file.first ? 'new Dictionary<string, object?>()' : match}, ${lit(file.action ?? '')});
         }`)
         }
         lines.push(`        var ${got} = At(${match}).${handle(file)}.Bytes();`)
@@ -630,6 +631,7 @@ ${writes ? `        if (setup.Live && Environment.GetEnvironmentVariable(${lit(L
         }
 ` : ''}        var client = setup.Client;
         var record = new Dictionary<string, object?>();
+        var own = new List<object?>();
         var moved = 0;
         var offline = 0;
 
@@ -656,24 +658,32 @@ ${writes ? `        if (setup.Live && Environment.GetEnvironmentVariable(${lit(L
         static string Sha256(byte[] data) =>
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
 
-        // Offline, a read of content the flow did not write reads what the mock is
-        // seeded with, under the record it names, or with no id the first by key.
-        void Seed(Dictionary<string, object?> match, string slot) =>
+        // Offline, a read of content the flow did not write reads what the mock is seeded
+        // with: under the record it names, or the first by key, and under each the flow made.
+        void Seed(Dictionary<string, object?> match, string slot)
+        {
+            object? first = match.GetValueOrDefault("id") ??
+                StructUtils.KeysOf(StructUtils.GetPath(setup.Data, "existing.${entity.name}")).FirstOrDefault();
+            var held = new Dictionary<string, object?>();
+            foreach (var id in own.Append(first))
+            {
+                if (null != id)
+                {
+                    held[Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? ""] =
+                        new Dictionary<string, object?>
+                        {
+                            ["" == slot ? "$body" : slot] = TestRunner.FileContent("bytes", 64, 0),
+                        };
+                }
+            }
             client.Features.OfType<TestFeature>().FirstOrDefault()?.SeedSlots(new Dictionary<string, object?>
             {
-                [${lit(entity.name)}] = new Dictionary<string, object?>
-                {
-                    [match.GetValueOrDefault("id") is { } id ? Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? "" :
-                        StructUtils.KeysOf(StructUtils.GetPath(setup.Data, "existing.${entity.name}"))
-                            .FirstOrDefault() ?? ""] = new Dictionary<string, object?>
-                    {
-                        ["" == slot ? "$body" : slot] = TestRunner.FileContent("bytes", 64, 0),
-                    },
-                },
+                [${lit(entity.name)}] = held,
             });
+        }
 ${lines.join('\n')}
 
-        var fileLine = "file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run";
+${leftWrites(flow).map((text) => `        Console.WriteLine(${lit('file: ' + flow.name + ' ' + text)});\n`).join('')}        var fileLine = "file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run";
         Console.WriteLine(fileLine);
         _out.WriteLine(fileLine);
     }

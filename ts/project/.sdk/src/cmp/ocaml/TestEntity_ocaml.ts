@@ -13,6 +13,7 @@ import {
   fileContentDigest,
   flowSteps,
   invalidRequest,
+  leftWrites,
   opReachable,
 } from '@voxgig/sdkgen'
 
@@ -226,7 +227,8 @@ let () =
 // The file flow apidef writes beside the basic flow, as one named case in
 // this target's shape: its entity tests are a case per concern with no
 // shared fixture setup and no live mode, so every step runs offline against
-// the test feature's byte store and a text body is left to a live run.
+// the test feature's byte store and a text body is left to a live run. A write
+// that is switched off is named.
 function fileFlowTest(entity: any, flow: any): string {
   const fn = ocamlAccessor(entity.name)
   const idField = entity.id?.field || 'id'
@@ -234,16 +236,27 @@ function fileFlowTest(entity: any, flow: any): string {
   const created = steps.some((step: any) => 'create' === step.o)
   const str = (v: any) => '"' + ocamlString(String(v)) + '"'
   const content = (file: any) => `File_content.file_content ${str(file.content)} ${Number(file.size)} ${Number(file.seed)}`
-  const ids = new Set<string>()
+  const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
   const lines: string[] = []
-  // A step bound to nothing addresses the entity's one record, seeded as `lone`.
+
+  // A step that names no id addresses the entity's one record, seeded as `lone`; a read
+  // whose path names no record, the first one the mock holds.
   const lone = entity.name + '01'
+  const seeds: Record<string, Record<string, any>> = {}
+  for (const step of created ? [] : steps) {
+    const m: Record<string, any> = Object.fromEntries(binding(step))
+    const id = String(m.id ?? lone)
+    seeds[id] = { ...(seeds[id] || {}), ...m, id }
+  }
+  const seedid = (step: any, file: any) => {
+    const id = true === file.first ? Object.keys(seeds).sort()[0] : created ? undefined : step.m?.id ?? lone
+    return null != id ? 'Str ' + str(id) :
+      created && true !== file.first && null != step.m?.id ? 'getp record ' + str(idField) : 'Noval'
+  }
 
   for (const step of steps) {
     const files: any[] = step.f || []
-    const pairs = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
-    for (const [k, v] of pairs) if ('id' === k && !created) ids.add(String(v))
-    if (!created && 0 === pairs.length) ids.add(lone)
+    const pairs = binding(step)
     const match = '[' + pairs.map(([k, v]) => '(' + str(k) + ', ' +
       ('id' === k && created ? 'getp record ' + str(idField) : 'Str ' + str(v)) + ')').join('; ') + ']'
     const sel = (file: any) => '' === (file.action ?? '') ? '' : '; ("$action", Str ' + str(file.action) + ')'
@@ -258,6 +271,7 @@ function fileFlowTest(entity: any, flow: any): string {
       lines.push(`      record := (Sdk_client.${fn} client Noval).e_create ~sources:[${sources}]
           (jo (${match} @ [${actions.join('; ')}])) Noval |> (fun e -> e.e_data_get ());
       check "identity" (not (is_nullish (getp !record ${str(idField)})));
+      own := getp !record "id" :: !own;
       moved := !moved + ${files.length};`)
       continue
     }
@@ -281,7 +295,7 @@ function fileFlowTest(entity: any, flow: any): string {
       }
       else if ('slot' === file.via) {
         if (null == file.size) {
-          lines.push(`      seed ${match} ${str(file.action ?? '')};`)
+          lines.push(`      seed (${seedid(step, file)}) ${str(file.action ?? '')};`)
         }
         lines.push(`      let got = ((at ${match}).e_binary (${slot(file)})).bh_bytes () in`)
         lines.push(null == file.size ? '      check "content arrives" (0 < String.length got);' :
@@ -296,7 +310,8 @@ function fileFlowTest(entity: any, flow: any): string {
     }
   }
 
-  const seeded = [...ids].map((id) => '(' + str(id) + ', jo [(' + str(idField) + ', Str ' + str(id) + ')])').join('; ')
+  const seeded = Object.entries(seeds).map(([id, record]) => '(' + str(id) + ', jo [' + Object.entries(record)
+    .map(([k, v]) => '(' + str('id' === k ? idField : k) + ', Str ' + str(v) + ')').join('; ') + '])').join('; ')
   return `
 let () =
   test "${ocamlString(entity.name)}.file" (fun () ->
@@ -305,6 +320,7 @@ let () =
           (at_path (jo [("feature", jo [("rbac", jo [("permissions", ja [Str "*"])]);
                                         ("validate", jo [("active", Bool false)])])])) in
       let record = ref (empty_map ()) in
+      let own = ref [] in
       let moved = ref 0 and offline = ref 0 in
       (* Each step addresses its record afresh: a read of text replaces an entity's data. *)
       let at pairs =
@@ -315,17 +331,16 @@ let () =
         ent.e_match_set (jo pairs);
         ent in
       (* A read of content the flow did not write reads what the mock is seeded
-         with, under the record it names, or with none the entity's one record. *)
-      let seed pairs slot =
-        match (if [] = pairs then Some (Str ${str(lone)}) else List.assoc_opt "id" pairs) with
-        | Some (Str id) ->
-          Sdk_features.test_seed_slots client
-            (jo [(${str(entity.name)}, jo [(id, jo [((if slot = "" then "$body" else slot),
-                                                 Str (File_content.file_content "bytes" 64 0))])])])
-        | _ -> () in
+         with, under the record it names and under each the flow made. *)
+      let seed named slot =
+        let content = jo [((if slot = "" then "$body" else slot),
+                           Str (File_content.file_content "bytes" 64 0))] in
+        let held = List.filter_map (function Str id -> Some (id, content) | _ -> None)
+            (named :: !own) in
+        Sdk_features.test_seed_slots client (jo [(${str(entity.name)}, jo held)]) in
       ignore seed; ignore at;
 ${lines.join('\n').replace(/getp record /g, 'getp !record ')}
-      print_endline ("file: ${ocamlString(flow.name)} moved " ^ string_of_int !moved ^ " transfer(s), " ^
+${leftWrites(flow).map((text) => '      print_endline ' + str('file: ' + flow.name + ' ' + text) + ';\n').join('')}      print_endline ("file: ${ocamlString(flow.name)} moved " ^ string_of_int !moved ^ " transfer(s), " ^
                      string_of_int !offline ^ " left to a live run"))
 `
 }
