@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.codeCell = codeCell;
 exports.docTexts = docTexts;
 exports.renderValue = renderValue;
 exports.sentinelName = sentinelName;
@@ -38,6 +39,13 @@ function renderValue(v) {
         return `'${v}'`;
     }
     return String(v);
+}
+// Text as code in a table's cell, where a pipe needs a backslash before it. A code span
+// cannot show a backslash before a pipe, so such text goes out as character references.
+function codeCell(text) {
+    return text.includes('\\|') ?
+        '<code>' + text.replace(/[^A-Za-z0-9 ]/gu, (c) => `&#${c.codePointAt(0)};`) + '</code>' :
+        '`' + text.split('|').join('\\|') + '`';
 }
 function given(value) {
     return null != value && '' !== value;

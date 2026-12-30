@@ -5,6 +5,7 @@ const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const canonType_1 = require("../helpers/canonType");
 const codec_1 = require("../helpers/codec");
+const doctext_1 = require("../helpers/doctext");
 const media_1 = require("../helpers/media");
 const opShape_1 = require("../helpers/opShape");
 const targetLanguage_1 = require("../helpers/targetLanguage");
@@ -18,7 +19,6 @@ const ReadmeRefActions = (0, component_1.cmp)(function ReadmeRefActions(props) {
     if (0 === uses.length) {
         return;
     }
-    const code = (text) => '`' + text.replace(/\|/g, '\\|') + '`';
     const again = (use, i) => use.op === uses[i - 1]?.op && use.action === uses[i - 1].action;
     const notes = uses.filter((use, i) => !again(use, i))
         .map((use) => (0, media_1.bodyNote)(entity.op[use.op], words(use.op), use.action));
@@ -37,9 +37,9 @@ which ones are required.` : ''}
 | --- | --- | --- | --- |
 `);
     for (const use of uses) {
-        const needs = use.needs.map((it) => code(it.name))
-            .concat(null == use.body ? [] : `what ${'' === use.body ? 'the body' : code(use.body)} requires`);
-        (0, jostraca_1.Content)(`| ${code(use.action)} | ${code(use.op)} | ${code(use.route)} | ${needs.join(', ') || 'none'} |
+        const needs = use.needs.map((it) => (0, doctext_1.codeCell)(it.name))
+            .concat(null == use.body ? [] : `what ${'' === use.body ? 'the body' : (0, doctext_1.codeCell)(use.body)} requires`);
+        (0, jostraca_1.Content)(`| ${(0, doctext_1.codeCell)(use.action)} | ${(0, doctext_1.codeCell)(use.op)} | ${(0, doctext_1.codeCell)(use.route)} | ${needs.join(', ') || 'none'} |
 `);
     }
     // Shown is the action that a call can give the most of: a file counts against it most, then
@@ -50,8 +50,8 @@ which ones are required.` : ''}
     if (null != shown) {
         const args = shown.needs.map((it) => ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }));
         (0, jostraca_1.Content)(`
-Call ${code(shown.action)}${null == shown.body ? '' :
-            `, and add what ${'' === shown.body ? 'its body' : code(shown.body)} requires`}:
+Call \`${shown.action}\`${null == shown.body ? '' :
+            `, and add what ${'' === shown.body ? 'its body' : `\`${shown.body}\``} requires`}:
 
 \`\`\`${(0, targetLanguage_1.targetLanguage)(ctx$, target).fence ?? ''}
 ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ...args])}
@@ -59,7 +59,7 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
 `);
     }
     const slots = (0, codec_1.atTier)(target, 'encoded') ?
-        (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action).map((slot) => code(slot.action)) : [];
+        (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``) : [];
     (0, jostraca_1.Content)(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
 `}

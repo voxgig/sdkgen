@@ -3,6 +3,7 @@ import { cmp } from '../helpers/component'
 
 import { canonScalarKey } from '../helpers/canonType'
 import { atTier } from '../helpers/codec'
+import { codeCell } from '../helpers/doctext'
 import { bodyNote } from '../helpers/media'
 import { actionUses, entitySlots } from '../helpers/opShape'
 import { targetLanguage } from '../helpers/targetLanguage'
@@ -20,7 +21,6 @@ const ReadmeRefActions = cmp(function ReadmeRefActions(props: any) {
     return
   }
 
-  const code = (text: string) => '`' + text.replace(/\|/g, '\\|') + '`'
   const again = (use: (typeof uses)[number], i: number) =>
     use.op === uses[i - 1]?.op && use.action === uses[i - 1].action
   const notes = uses.filter((use, i) => !again(use, i))
@@ -42,9 +42,9 @@ which ones are required.` : ''}
 `)
 
   for (const use of uses) {
-    const needs = use.needs.map((it) => code(it.name))
-      .concat(null == use.body ? [] : `what ${'' === use.body ? 'the body' : code(use.body)} requires`)
-    Content(`| ${code(use.action)} | ${code(use.op)} | ${code(use.route)} | ${needs.join(', ') || 'none'} |
+    const needs = use.needs.map((it) => codeCell(it.name))
+      .concat(null == use.body ? [] : `what ${'' === use.body ? 'the body' : codeCell(use.body)} requires`)
+    Content(`| ${codeCell(use.action)} | ${codeCell(use.op)} | ${codeCell(use.route)} | ${needs.join(', ') || 'none'} |
 `)
   }
 
@@ -57,8 +57,8 @@ which ones are required.` : ''}
     const args = shown.needs.map((it) =>
       ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }))
     Content(`
-Call ${code(shown.action)}${null == shown.body ? '' :
-      `, and add what ${'' === shown.body ? 'its body' : code(shown.body)} requires`}:
+Call \`${shown.action}\`${null == shown.body ? '' :
+      `, and add what ${'' === shown.body ? 'its body' : `\`${shown.body}\``} requires`}:
 
 \`\`\`${targetLanguage(ctx$, target).fence ?? ''}
 ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ...args])}
@@ -67,7 +67,7 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
   }
 
   const slots = atTier(target, 'encoded') ?
-    entitySlots(entity).filter((slot) => '' !== slot.action).map((slot) => code(slot.action)) : []
+    entitySlots(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``) : []
   Content(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
 `}
