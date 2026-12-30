@@ -13869,11 +13869,12 @@ const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   },
   every: true,
   ran: [
-    /concurrency_test: 9 tests, 14 checks, 0 failures/,
+    /concurrency_test: 15 tests, 30 checks, 0 failures/,
     /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
     /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
     /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
     ...REFRESH_LINES,
+    /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
     ABANDONED_WRITES,
     ABANDONED_COST,
   ],
@@ -14054,7 +14055,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     extra: undefined,
     exec: cppConcurrencyPlain,
     ran: [
-      /concurrency_test: 9 tests, 14 checks, 0 failures/,
+      /concurrency_test: 15 tests, 14 checks, 0 failures/,
       /concurrency_test: 0 of [1-9]\d* requests carried the Basic pair/,
       /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
       /concurrency_test: features: ran ([1-9]\d*) of \1$/m,

@@ -42,17 +42,17 @@
 // THREAD SAFETY, stated because the parity table cannot check it. The
 // vendored sekreto port disclaims it (Provider.hpp: the slot table is
 // shared, and "this port ... does not claim to support" two threads building
-// chains at once), and its read cache is a mutated std::vector. So EVERY
-// touch of the chain, the credential and the exchange state happens under
-// ONE mutex (`mu_`): a resolution or a token refresh runs to completion
-// before another thread reads the credential, which is go's "share the one
-// in-flight resolution/refresh" with the mutex doing the sharing - a thread
-// that arrives during a refresh blocks, then finds a fresh token and does
-// not refresh again (the `current != used` check below). The inner transport is
-// ALWAYS called outside the lock, so a slow request never serialises the
-// others. The mutex is recursive because a token refresh may run a
-// caller-supplied options.system.fetch, and a callback that re-enters this
-// client (a nested direct(), say) must not deadlock on its own thread.
+// chains at once), and its read cache is a mutated std::vector. So only the
+// one resolution in flight touches the chain: a request that needs a
+// resolution while one runs waits for it and takes its outcome, and a token
+// refresh is shared the same way, its error included - go's "share the one
+// in-flight resolution/refresh". The mutex (`mu_`) guards only short reads
+// and writes of this state, never the chain, an exchange or the inner
+// transport, so a request that needs neither is not held up by them. A
+// refresh may run a caller-supplied options.system.fetch, and a callback
+// that re-enters this client (a nested direct(), say) cannot wait for what
+// its own thread runs: it takes no part in it, and goes out with the token
+// held.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
 // the chain resolves is then a REFRESH token, which refreshes a short-lived
@@ -102,13 +102,16 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -440,11 +443,13 @@ public:
     sopts.plugins = defs;
     sopts.cache = cache_;
     // A vault provider's own requests meet the GET-only guard too. sekreto
-    // carries the message; the error itself waits for the gate in refused_.
+    // carries the message; the error itself is the resolution's, which the
+    // gate throws.
     sopts.refuse = [this](const std::string& method, const std::string& url) -> std::exception_ptr {
       SdkErrorPtr refused = util::getOnlyRefusal(client->rootctx, url, vmap({{"method", Value(method)}}));
       if (!refused) return nullptr;
-      refused_ = refused;
+      std::lock_guard<std::mutex> lk(mu_);
+      if (resolving_) resolving_->refused = refused;
       return std::make_exception_ptr(sekreto::SekretoError(refused->msg));
     };
 
@@ -468,7 +473,7 @@ public:
   // anything. Not thread-safe to USE concurrently with requests; see the
   // header note.
   std::shared_ptr<sekreto::Sekreto> chain() const {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(mu_);
     return sek_;
   }
 
@@ -476,7 +481,7 @@ public:
   // wrapper injects into each request. Read here rather than from the
   // options map, which this feature never mutates.
   std::string credential() const {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(mu_);
     return cred_;
   }
 
@@ -484,7 +489,7 @@ public:
   // the signer and this feature's seam read it (util::heldOption), so the
   // options keep only what the caller set.
   Value heldCredential(const std::string& id) override {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(mu_);
     if (id.empty() || id == tokenid_) return cred_.empty() ? Value::undef() : Value(cred_);
     auto it = held_.find(id);
     return held_.end() == it ? Value::undef() : Value(it->second);
@@ -495,12 +500,12 @@ public:
   // configuration), or "". While it is set the transport wrapper refuses
   // to send.
   std::string initError() const {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(mu_);
     return initerr_;
   }
 
   Track track() const {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(mu_);
     return track_;
   }
 
@@ -548,22 +553,48 @@ private:
   bool resolved_ = false;
 
   std::shared_ptr<Exchange> exchange_;
+  // The refresh token held, and the one the chain last gave.
   std::string refresh_;
+  std::string stored_;
   std::string clientid_;
   std::string clientsecret_;
   // When a token that stated its life is refreshed again, in steady-clock
   // milliseconds; zero when it stated none.
   long long renewat_ = 0;
-  // The transport's refusal of the last refresh, which the gate throws in
-  // place of a resolution error.
-  SdkErrorPtr refused_;
+
+  // A resolution or a token refresh, which every request needing one while
+  // it runs waits for and takes the outcome of.
+  struct Flight {
+    std::thread::id owner = std::this_thread::get_id();
+    bool done = false;
+    // The token a refresh was given, and when to renew it; the refresh token it
+    // sent, and the one given in its place.
+    std::string token;
+    long long renewat = 0;
+    std::string refresh;
+    std::string next;
+    // Its failure, and the transport's refusal the gate throws in its place.
+    std::string err;
+    SdkErrorPtr refused;
+    std::exception_ptr thrown;
+
+    bool failed() const { return nullptr != thrown || !err.empty(); }
+  };
+
+  // The resolution and the refresh in flight; the refreshes ended, and the
+  // last of them.
+  std::shared_ptr<Flight> resolving_;
+  std::shared_ptr<Flight> refreshing_;
+  long long refreshed_ = 0;
+  std::shared_ptr<Flight> last_;
 
   // The custom-provider slot table: the Injector each `custom` spec's slot
   // ticket names.
   std::vector<Value> customs_;
 
   Track track_;
-  mutable std::recursive_mutex mu_;
+  mutable std::mutex mu_;
+  std::condition_variable ended_;
 
   // The FIRST failure stands: it names the entry the caller has to fix.
   void fail(const std::string& msg) {
@@ -646,13 +677,19 @@ private:
 
   // prepareAuth runs before the chain is asked here, at the transport, so
   // each scheme of the set whose credential the chain resolved, or the
-  // exchange holds, is placed again where prepareAuth places it, over what
-  // the caller set under a scheme's name and beside what the call passes. A
-  // signing scheme is the hmac feature's, which reads the resolved key itself.
+  // exchange holds (`cred`), is placed again where prepareAuth places it, over
+  // what the caller set under a scheme's name and beside what the call passes.
+  // A signing scheme is the hmac feature's, which reads the resolved key itself.
   // Nothing is placed with auth off, as prepareAuth places nothing. Answers
-  // the URL to send. Called under mu_.
-  std::string place(const std::vector<std::string>& own, const std::string& url, const Value& fetchdef) {
+  // the URL to send.
+  std::string place(const std::vector<std::string>& own, const std::string& url, const Value& fetchdef,
+                    const std::string& cred) {
     if (authSuppressed()) return url;
+    std::map<std::string, std::string> held;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      held = held_;
+    }
     bool signing = is_true(util::featureOption(rootctx(), "hmac", "active"));
     std::vector<std::string> tokens(schemes_.size());
     std::vector<Value> lacking;
@@ -663,16 +700,16 @@ private:
       if ((signs && signing) || owns(own, scheme)) continue;
       std::string& token = tokens[i];
       if (exchange_ && static_cast<int>(i) == target_) {
-        token = cred_;
+        token = cred;
       } else if ("basic" == kind) {
         Value slot = getp(scheme, "slot");
         std::string user = as_str(getp(slot, "user"));
-        if (0 < held_.count(user) || 0 < held_.count(as_str(getp(slot, "pass")))) {
+        if (0 < held.count(user) || 0 < held.count(as_str(getp(slot, "pass")))) {
           token = as_str(util::heldOption(rootctx(), user));
         }
       } else if (!signs) {
-        auto it = held_.find(util::slotId(scheme));
-        if (held_.end() != it) token = it->second;
+        auto it = held.find(util::slotId(scheme));
+        if (held.end() != it) token = it->second;
       }
       if (token.empty()) lacking.push_back(scheme);
     }
@@ -691,9 +728,9 @@ private:
 
   // Where prepareAuth placed the credential the API refused, the target
   // scheme's: a header, the query of the URL sent again, or the cookie.
-  std::string reauth(const std::string& url, const Value& fetchdef) {
-    if (0 > target_ || cred_.empty()) return url;
-    return replace(url, fetchdef, schemes_[target_], cred_);
+  std::string reauth(const std::string& url, const Value& fetchdef, const std::string& token) {
+    if (0 > target_ || token.empty()) return url;
+    return replace(url, fetchdef, schemes_[target_], token);
   }
 
   // A scheme's credential where prepareAuth places it: a set of one scheme
@@ -834,17 +871,30 @@ private:
 
   // A token past the life its refresh stated is replaced before it is
   // sent. A failed refresh leaves it held for the API to judge, as a failed
-  // refresh on a refusal does. Called under mu_.
+  // refresh on a refusal does.
   void renew() {
-    if (0 == renewat_ || nowMs() < renewat_) return;
-    if (!refreshnow().empty()) refused_ = nullptr;
+    long long seen = 0;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (0 == renewat_ || nowMs() < renewat_) return;
+      seen = refreshed_;
+    }
+    refreshnow(seen);
   }
 
-  // Refresh an access token by the exchange's grant. Answers sekreto-style: a
-  // message, or "" for success with the token in cred_. Called under mu_.
-  std::string refreshnow() {
+  // Waits for a flight another thread runs, and answers whether it did: a
+  // request made from a callback of the flight's own cannot wait for it.
+  bool await(std::unique_lock<std::mutex>& lk, const std::shared_ptr<Flight>& flight) {
+    if (std::this_thread::get_id() == flight->owner) return false;
+    ended_.wait(lk, [&] { return flight->done; });
+    return true;
+  }
+
+  // Refresh an access token by the exchange's grant, and publish it. A request
+  // that needs one while a refresh runs takes that refresh, and so does one
+  // that found it needed one (`seen` refreshes had ended) before it ended.
+  std::shared_ptr<Flight> refreshnow(long long seen) {
     const Exchange& x = *exchange_;
-    refused_ = nullptr;
 
     // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
     // request leaves the process; an exchange here would be the one HTTP
@@ -853,10 +903,64 @@ private:
     // obviously-fake token instead - the same answer makeOptions gives a
     // required server variable, for the same reason.
     if (nullptr == client || "live" != client->mode) {
-      cred_ = "test-" + x.response;
-      registerSecret(cred_);
+      auto flight = std::make_shared<Flight>();
+      flight->token = "test-" + x.response;
+      flight->done = true;
+      registerSecret(flight->token);
+      std::lock_guard<std::mutex> lk(mu_);
+      cred_ = flight->token;
       track_.refreshes++;
-      return "";
+      return flight;
+    }
+
+    std::shared_ptr<Flight> flight;
+    {
+      std::unique_lock<std::mutex> lk(mu_);
+      if (refreshing_) {
+        flight = refreshing_;
+        if (await(lk, flight)) return flight;
+        auto none = std::make_shared<Flight>();
+        none->err = "secrets: the token refresh in flight runs on this thread";
+        none->done = true;
+        return none;
+      }
+      if (seen < refreshed_) return last_;
+      flight = refreshing_ = std::make_shared<Flight>();
+    }
+
+    try {
+      flight->err = exchange(*flight);
+    } catch (...) {
+      flight->thrown = std::current_exception();
+    }
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (!flight->failed()) {
+        cred_ = flight->token;
+        renewat_ = flight->renewat;
+        if (!flight->next.empty() && flight->refresh == refresh_) refresh_ = flight->next;
+        track_.refreshes++;
+      }
+      refreshing_ = nullptr;
+      last_ = flight;
+      refreshed_++;
+      flight->done = true;
+    }
+    ended_.notify_all();
+    return flight;
+  }
+
+  // One exchange, what it sent and what it was given written to `flight`.
+  // Answers sekreto-style: a message, or "" for success.
+  std::string exchange(Flight& flight) {
+    const Exchange& x = *exchange_;
+    std::string clientid;
+    std::string clientsecret;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      flight.refresh = refresh_;
+      clientid = clientid_;
+      clientsecret = clientsecret_;
     }
 
     // Each named by the option the caller sets it with.
@@ -868,7 +972,7 @@ private:
                                                          : util::featurePath("secrets", key);
     };
     if (x.client) {
-      const std::string* held[2] = {&clientid_, &clientsecret_};
+      const std::string* held[2] = {&clientid, &clientsecret};
       const std::string* names[2] = {&clientnames_.first, &clientnames_.second};
       const char* slotkeys[2] = {"id", "secret"};
       const char* given[2] = {"exchange.clientid", "exchange.clientsecret"};
@@ -878,7 +982,7 @@ private:
                  "', and " + optionAt(slotkeys[i], given[i]) + " is unset";
         }
       }
-    } else if (refresh_.empty()) {
+    } else if (flight.refresh.empty()) {
       return "secrets: no refresh token: the provider chain has no '" + refreshname_ +
              (!secretname_.empty() && secretname_ != refreshname_ ? "' or '" + secretname_ : "") +
              "', and " + optionAt("refresh", "exchange.refresh") + " is unset";
@@ -897,12 +1001,12 @@ private:
     // The body is MARSHALLED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
     // must arrive as that literal value, not as malformed JSON.
-    std::string bodytext = vs::jsonify(vmap({{x.request, Value(refresh_)}}), 0);
+    std::string bodytext = vs::jsonify(vmap({{x.request, Value(flight.refresh)}}), 0);
     std::vector<std::pair<std::string, std::string>> hdrs{{"content-type", "application/json"}};
 
     if (x.client) {
       // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
-      std::string basic = base64(formPart(clientid_) + ":" + formPart(clientsecret_));
+      std::string basic = base64(formPart(clientid) + ":" + formPart(clientsecret));
       registerSecret(basic);
       bodytext = std::string("grant_type=") + GRANT_CLIENT +
                  (x.scope.empty() ? "" : "&scope=" + formPart(x.scope));
@@ -913,12 +1017,14 @@ private:
     Value headers = vmap();
     for (const auto& h : hdrs) map_put(headers, h.first, Value(h.second));
 
-    // Never followed: a redirect would carry the refresh token on.
+    // Never followed: a redirect would carry the refresh token on. The limit is
+    // the exchange's own, in milliseconds: the timeout feature's wrapper is above it.
     Value fetchdef = vmap({
       {"method", Value(x.method)},
       {"headers", headers},
       {"body", Value(bodytext)},
-      {"redirect", Value(std::string("manual"))}});
+      {"redirect", Value(std::string("manual"))},
+      {"timeout", Value(30000)}});
 
     // Deliberately NOT the SDK transport. The transport is what this feature
     // wraps, and sending the token request back through it would recurse on
@@ -943,8 +1049,8 @@ private:
       }
       // Not util::fetcher, as every other target does: the cpp core has no
       // client of its own, so only the guard is applied before sekreto's.
-      refused_ = util::getOnlyRefusal(client->rootctx, at, fetchdef);
-      if (refused_) return refused_->msg;
+      flight.refused = util::getOnlyRefusal(client->rootctx, at, fetchdef);
+      if (flight.refused) return flight.refused->msg;
       SecretsRawResponse raw = secrets_rawfetch(x.method, at, hdrs, bodytext);
       if (!raw.ok) return raw.err;
       // The vendored client reports no headers, so no Location: nothing is followed.
@@ -991,10 +1097,27 @@ private:
       return "secrets: token exchange returned no '" + x.response + "' field from " + url;
     }
 
-    renewat_ = expiry(getp(parsed, "expires_in"));
-    cred_ = token.as_string();
-    registerSecret(cred_);
-    track_.refreshes++;
+    flight.renewat = expiry(getp(parsed, "expires_in"));
+    flight.token = token.as_string();
+    registerSecret(flight.token);
+
+    // The endpoint may refuse the token sent from now on, or revoke both.
+    if (!x.client) flight.next = reissued(x, parsed);
+    if (!flight.next.empty()) registerSecret(flight.next);
+    return "";
+  }
+
+  // The refresh token an answer gives in place of the one sent, by the name that
+  // one had, else `refresh_token`; "" for none. An exchange can also send a key or
+  // a password, which it is asked with again whatever the answer holds.
+  static std::string reissued(const Exchange& x, const Value& body) {
+    std::string asked = x.request;
+    for (auto& c : asked) c = ascii::lower(c);
+    if (std::string::npos == asked.find("refresh")) return "";
+    for (const std::string& name : {x.request, std::string("refresh_token")}) {
+      std::string next = name == x.response ? "" : as_str(getp(body, name));
+      if (!next.empty()) return next;
+    }
     return "";
   }
 
@@ -1069,27 +1192,52 @@ private:
 
   // ---- resolution -------------------------------------------------------------
 
-  // One resolution. A settled SUCCESS is kept only when caching is on
-  // (`cache: false` means every request asks the chain again, and sekreto's
-  // own cache is off with it); a FAILURE is never kept, so a transient
-  // vault outage never poisons the client - the next request asks again.
-  // Answers the provider's own message, or "". Called under mu_.
-  std::string resolve() {
-    if (cache_ && resolved_) return "";
-    if (!sek_ || authSuppressed()) return "";
+  // One resolution, shared by every request that needs one while it runs. A
+  // settled SUCCESS is kept only when caching is on (`cache: false` means
+  // every request asks the chain again, and sekreto's own cache is off with
+  // it); a FAILURE is never kept, so a transient vault outage never poisons
+  // the client - the next request asks again. Answers the resolution taken,
+  // or null where none is needed.
+  std::shared_ptr<Flight> resolve() {
+    std::shared_ptr<Flight> flight;
+    {
+      std::unique_lock<std::mutex> lk(mu_);
+      if (cache_ && resolved_) return nullptr;
+      if (!sek_ || authSuppressed()) return nullptr;
+      if (resolving_) {
+        flight = resolving_;
+        return await(lk, flight) ? flight : nullptr;
+      }
+      flight = resolving_ = std::make_shared<Flight>();
+    }
 
+    try {
+      resolveonce(*flight);
+    } catch (...) {
+      flight->thrown = std::current_exception();
+    }
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      resolving_ = nullptr;
+      flight->done = true;
+    }
+    ended_.notify_all();
+    return flight;
+  }
+
+  // The chain asked once; a failure is the provider's own message.
+  void resolveonce(Flight& flight) {
     // A miss after a hit, with caching off, withdraws the credential. A
     // credential each scheme sends decides the hit.
     bool hit = true;
-    std::string err;
+    std::map<std::string, std::string> held;
     for (const auto& record : names_) {
       std::optional<std::string> found;
-      if (!lookup(record.second, found, err)) return err;
+      if (!lookup(record.second, found, flight)) return;
       if (found.has_value()) {
-        held_[record.first] = found.value();
-      } else {
-        held_.erase(record.first);
-        if (sends_.end() != std::find(sends_.begin(), sends_.end(), record.first)) hit = false;
+        held[record.first] = found.value();
+      } else if (sends_.end() != std::find(sends_.begin(), sends_.end(), record.first)) {
+        hit = false;
       }
     }
 
@@ -1097,13 +1245,18 @@ private:
     if (exchange_ && exchange_->client) {
       std::optional<std::string> id;
       std::optional<std::string> secret;
-      if (!lookup(clientnames_.first, id, err) || !lookup(clientnames_.second, secret, err)) {
-        return err;
+      if (!lookup(clientnames_.first, id, flight) || !lookup(clientnames_.second, secret, flight)) {
+        return;
       }
-      track_.resolves++;
-      clientid_ = id.value_or("");
-      clientsecret_ = secret.value_or("");
-      return hold(hit);
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        track_.resolves++;
+        held_ = held;
+        clientid_ = id.value_or("");
+        clientsecret_ = secret.value_or("");
+      }
+      hold(flight, hit);
+      return;
     }
 
     if (!exchange_) {
@@ -1113,61 +1266,73 @@ private:
       // kept, so the next request asks again. (An explicit credential OPTION
       // is never lost here - it seats FIRST in the chain as the `options`
       // provider, so the chain HITS while one is set.)
+      auto it = tokenid_.empty() ? held.end() : held.find(tokenid_);
+      std::lock_guard<std::mutex> lk(mu_);
       track_.resolves++;
-      auto it = tokenid_.empty() ? held_.end() : held_.find(tokenid_);
-      cred_ = held_.end() == it ? "" : it->second;
+      held_ = held;
+      cred_ = held.end() == it ? "" : it->second;
       resolved_ = hit;
-      return "";
+      return;
     }
 
-    // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later refresh, asked for by its record's id, else by the
-    // credential's name. A miss is not fatal here - the credential the
-    // caller set may already be a usable access token, and the API is what
-    // gets to say whether it does.
+    // Exchanging: what the chain resolved is the REFRESH token, asked for by
+    // its record's id, else by the credential's name. A miss is not fatal
+    // here - the credential the caller set may already be a usable access
+    // token, and the API is what gets to say whether it does. A chain that
+    // answers as before leaves the token an exchange gave in place of it.
     std::optional<std::string> found;
-    if (!lookup(refreshname_, found, err)) return err;
+    if (!lookup(refreshname_, found, flight)) return;
     if (!found.has_value() && !secretname_.empty() && secretname_ != refreshname_) {
-      if (!lookup(secretname_, found, err)) return err;
+      if (!lookup(secretname_, found, flight)) return;
     }
-    track_.resolves++;
-    refresh_ = found.value_or("");
-
-    return hold(hit);
+    std::string stored = found.value_or("");
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      track_.resolves++;
+      held_ = held;
+      if (stored != stored_) stored_ = refresh_ = stored;
+    }
+    hold(flight, hit);
   }
 
   // One lookup, a hit registered as a secret. A provider ERROR answers false
   // with the provider's own message and fails the op (via the transport
   // gate); only a MISS falls through.
-  bool lookup(const std::string& name, std::optional<std::string>& found, std::string& err) {
-    refused_ = nullptr;
+  bool lookup(const std::string& name, std::optional<std::string>& found, Flight& flight) {
+    flight.refused = nullptr;
     try {
       found = sek_->tryget(name);
     } catch (const std::exception& e) {
-      err = e.what();
+      flight.err = e.what();
       return false;
     }
     if (found.has_value()) registerSecret(found.value());
     return true;
   }
 
-  std::string hold(bool hit) {
-    if (cred_.empty() && !tokenid_.empty()) {
-      // A starting access token supplied as the OPTION (no feature ever writes it).
-      Value held = util::option(rootctx(), util::OPTION(tokenid_));
-      if (held.is_string()) cred_ = held.as_string();
-    }
-    if (!cred_.empty()) {
-      // Spend it: if it is stale the API answers with an expiry status and
-      // the wrapper refreshes it, which is the same path expiry takes anyway.
-      resolved_ = hit;
-      return "";
+  void hold(Flight& flight, bool hit) {
+    // A starting access token supplied as the OPTION (no feature ever writes it).
+    Value given = tokenid_.empty() ? Value::undef() : util::option(rootctx(), util::OPTION(tokenid_));
+    long long seen = 0;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (cred_.empty() && given.is_string()) cred_ = given.as_string();
+      if (!cred_.empty()) {
+        // Spend it: if it is stale the API answers with an expiry status and
+        // the wrapper refreshes it, which is the same path expiry takes anyway.
+        resolved_ = hit;
+        return;
+      }
+      seen = refreshed_;
     }
 
-    std::string berr = refreshnow();
-    if (!berr.empty()) return berr;
+    std::shared_ptr<Flight> refresh = refreshnow(seen);
+    flight.err = refresh->err;
+    flight.refused = refresh->refused;
+    flight.thrown = refresh->thrown;
+    if (refresh->failed()) return;
+    std::lock_guard<std::mutex> lk(mu_);
     resolved_ = hit;
-    return "";
   }
 
   // ---- the transport wrapper --------------------------------------------------
@@ -1183,80 +1348,87 @@ private:
       return inner(ctx, url, fetchdef);
     }
 
-    bool suppressed = false;
-    std::string sent = url;
-    {
-      std::lock_guard<std::recursive_mutex> lk(mu_);
-
-      // FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
-      // direct, graphql and the exchange retries all come through here, so
-      // resolving HERE is what gives the raw paths - which run no feature
-      // hooks at all - the same credential the entity pipeline gets. A
-      // construction failure (initerr_) or a provider ERROR refuses the
-      // request with sekreto's own message - never an unauthenticated send.
-      if (!initerr_.empty()) {
-        track_.refused++;
-        throw ctx->makeError("secrets_init", initerr_);
-      }
-      std::string rerr = resolve();
-      if (!rerr.empty()) {
-        track_.refused++;
-        SdkErrorPtr refused = refused_;
-        refused_ = nullptr;
-        if (refused) throw refused;
-        throw ctx->makeError("secrets_resolve", rerr);
-      }
-
-      if (exchange_) renew();
-
-      // Inject the resolved credentials into THIS request (prepareAuth placed
-      // them from the options; the chain-resolved values live in feature state
-      // instead). A credential in the query rides in the URL sent.
-      sent = place(own, url, fetchdef);
-      util::registerQuery(rootctx(), sent);
-      suppressed = authSuppressed();
+    // FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
+    // direct, graphql and the exchange retries all come through here, so
+    // resolving HERE is what gives the raw paths - which run no feature
+    // hooks at all - the same credential the entity pipeline gets. A
+    // construction failure (initerr_) or a provider ERROR refuses the
+    // request with sekreto's own message - never an unauthenticated send.
+    if (!initerr_.empty()) {
+      countRefused();
+      throw ctx->makeError("secrets_init", initerr_);
     }
+    std::shared_ptr<Flight> resolution = resolve();
+    if (resolution && resolution->failed()) {
+      if (resolution->thrown) rethrow(resolution->thrown);
+      countRefused();
+      if (resolution->refused) throw std::make_shared<SdkError>(*resolution->refused);
+      throw ctx->makeError("secrets_resolve", resolution->err);
+    }
+
+    if (exchange_) renew();
+
+    // Inject the resolved credentials into THIS request (prepareAuth placed
+    // them from the options; the chain-resolved values live in feature state
+    // instead). A credential in the query rides in the URL sent. The token
+    // placed is the one a refusal is about.
+    std::string token = credential();
+    std::string sent = place(own, url, fetchdef, token);
+    util::registerQuery(rootctx(), sent);
 
     if (!exchange_) return inner(ctx, sent, fetchdef);
 
     // A refusal of an unauthenticated request, or of the call's own credential,
     // is not an expired token, and retrying would transmit the credential that
     // auth off withholds.
-    if (suppressed || owned) return inner(ctx, sent, fetchdef);
+    if (authSuppressed() || owned) return inner(ctx, sent, fetchdef);
 
     int max = exchange_->retries;
     int attempt = 0;
     for (;;) {
-      // The credential THIS attempt goes out with, captured before it
-      // leaves: it is what tells a stale refusal apart from a fresh one.
-      std::string used = credential();
-
       Value out = inner(ctx, sent, fetchdef);
 
       if (attempt >= max || !spent(out)) return out;
 
+      // Another request may have refreshed a token while this one was in
+      // flight. Use what is current before refreshing: a second exchange for a
+      // token that is already fresh is wasted, and on a provider that
+      // invalidates the previous credential on issuance it breaks this
+      // request's own retry.
+      std::string current;
+      long long seen = 0;
       {
-        std::lock_guard<std::recursive_mutex> lk(mu_);
-        // Another request may have refreshed a token while this one was in
-        // flight (the mutex made it wait for that refresh to finish).
-        // Use what is current before refreshing: a second exchange for a
-        // token that is already fresh is wasted, and on a provider that
-        // invalidates the previous credential on issuance it breaks this
-        // request's own retry.
-        if (cred_.empty() || cred_ == used) {
-          std::string berr = refreshnow();
-          if (!berr.empty()) {
-            // The refresh failed: answer with the API's own refusal rather
-            // than this one. The caller asked for data, and the refusal is
-            // the more useful of the two - the exchange error is a symptom.
-            refused_ = nullptr;
-            return out;
-          }
-        }
-        sent = reauth(sent, fetchdef);
+        std::lock_guard<std::mutex> lk(mu_);
+        current = cred_;
+        seen = refreshed_;
+      }
+      if (current.empty() || current == token) {
+        std::shared_ptr<Flight> refresh = refreshnow(seen);
+        // The refresh failed: answer with the API's own refusal rather
+        // than this one. The caller asked for data, and the refusal is
+        // the more useful of the two - the exchange error is a symptom.
+        if (refresh->failed()) return out;
+        current = refresh->token;
       }
       util::cancelBody(out);
+      token = current;
+      sent = reauth(sent, fetchdef, token);
       attempt++;
+    }
+  }
+
+  void countRefused() {
+    std::lock_guard<std::mutex> lk(mu_);
+    track_.refused++;
+  }
+
+  // A failure several requests took, thrown as this one's own copy: the
+  // pipeline cleans an error in place.
+  [[noreturn]] static void rethrow(const std::exception_ptr& failure) {
+    try {
+      std::rethrow_exception(failure);
+    } catch (const SdkErrorPtr& err) {
+      throw std::make_shared<SdkError>(*err);
     }
   }
 };

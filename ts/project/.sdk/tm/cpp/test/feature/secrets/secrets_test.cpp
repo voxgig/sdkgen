@@ -154,6 +154,10 @@ static Value placed(const std::string& url, const Value& headers) {
   return sdktest::foundAt(url, sdktest::headersOf(headers), {credIn(), credName()});
 }
 
+static bool contains(const std::string& hay, const std::string& needle) {
+  return std::string::npos != hay.find(needle);
+}
+
 // ---- the recording live transport ------------------------------------------
 
 struct Rec {
@@ -168,6 +172,8 @@ struct Rec {
   int expires = 0;            // expires_in on each token; 0 means none
   int tokenfail = 0;          // refreshes from this one (1-based) answer 500; 0 means none
   bool marked = false;        // the endpoint answers by its text alone, after a byte-order mark
+  Value beside = Value::undef(); // fields each token answer holds beside the token
+  std::string takes;          // the one refresh token taken, each answer giving the next; "" takes any
 
   Value fetch(const std::string& url, const Value& fetchdef) {
     // SNAPSHOT the fetchdef: the exchange retry rewrites the credential
@@ -184,6 +190,13 @@ struct Rec {
       if (0 < tokenfail && tokenfail <= n) status = 500;
       Value body = vmap({{tokenfield, Value(tok)}});
       if (0 != expires) map_put(body, "expires_in", Value(int64_t(expires)));
+      if (beside.is_map()) for (const auto& kv : *beside.as_map()) map_put(body, kv.first, kv.second);
+      if (!takes.empty() && takes != sent("refresh_token").back()) {
+        status = 401;
+      } else if (!takes.empty()) {
+        takes = "ROTATED0" + std::to_string(n);
+        map_put(body, "refresh_token", Value(takes));
+      }
       if (marked) {
         return vmap({{"status", Value(status)}, {"body", Value("\xEF\xBB\xBF" + vs::jsonify(body, 0))}});
       }
@@ -213,6 +226,15 @@ struct Rec {
   std::string url(size_t i) const {
     if (i >= calls.size()) return "";
     return as_str(getp(calls[i], "url"));
+  }
+
+  // What each token request held under a name, "" for nothing.
+  std::vector<std::string> sent(const std::string& name) const {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < calls.size(); i++) {
+      if (contains(url(i), tokenpath)) out.push_back(as_str(getp(vs::parse_json(body(i)), name)));
+    }
+    return out;
   }
 };
 
@@ -288,9 +310,6 @@ static Value direct(std::shared_ptr<ProjectNameSDK> client, const std::string& p
 
 static bool okOf(const Value& res) { return is_true(getp(res, "ok")); }
 static std::string errOf(const Value& res) { return as_str(getp(getp(res, "err"), "message")); }
-static bool contains(const std::string& hay, const std::string& needle) {
-  return std::string::npos != hay.find(needle);
-}
 
 // A custom provider Injector over a small script: answers `values[i]` on the
 // i-th ask for the credential ("" -> MISS, "!msg" -> ERROR msg), the last
@@ -713,8 +732,10 @@ static void t_exchange_refreshes_and_carries() {
   ASSERT_TRUE(contains(rec->body(0), "\"refresh_token\":\"REFRESH1\""), "exchange: marshalled body: " + rec->body(0));
   ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "exchange: the ACCESS token is on the wire");
   ASSERT_FALSE(contains(rec->auth(1), "REFRESH1"), "exchange: the refresh token never is");
-  ASSERT_EQ(as_str(getp(getp(rec->calls[0], "fetchdef"), "redirect")), std::string("manual"),
+  Value fetchdef = getp(rec->calls[0], "fetchdef");
+  ASSERT_EQ(as_str(getp(fetchdef, "redirect")), std::string("manual"),
             "exchange: the refresh follows no redirect");
+  ASSERT_EQ_VAL(getp(fetchdef, "timeout"), Value(30000), "exchange: the refresh has a limit, in milliseconds");
 }
 
 static void t_exchange_reads_a_text_past_a_byte_order_mark() {
@@ -773,6 +794,73 @@ static void t_exchange_retry_paired() {
             "paired 401: the first attempt kept the secret");
   ASSERT_EQ(rec->auth(3), expectAuth(client.get(), "ACCESS02", "PASS01"),
             "paired 401: a token refreshed on a refusal is placed as prepareAuth places it");
+}
+
+// A new refresh token an answer gives is the one sent next, until the store
+// changes its own.
+static void t_exchange_sends_the_new_refresh_token() {
+  int held = 0, uncached = 0, changed = 0, kept = 0;
+  auto text = [](const char* value) { return Value(std::string(value)); };
+
+  for (bool cache : {true, false}) {
+    std::string what = std::string("rotated, cache ") + (cache ? "on" : "off");
+    auto rec = std::make_shared<Rec>();
+    rec->script = {401, 200, 401, 200, 401, 200};
+    rec->takes = "REFRESH01";
+    auto store = std::make_shared<Script>();
+    store->values = {"REFRESH01"};
+    auto client = liveClient(rec, secretsOpts(vlist({scripted(store)}),
+                                              vmap({{"cache", Value(cache)}, {"exchange", exchangeOn()}})));
+    Value one = direct(client, "/one");
+    Value two = direct(client, "/two");
+    ASSERT_TRUE(okOf(one) && okOf(two), what + ": a request failed: " + sdktest::vstr(okOf(one) ? two : one));
+
+    std::vector<std::string> sent = rec->sent("refresh_token");
+    ASSERT_EQ(sent.size(), (size_t) 3, what + ": refreshes");
+    sent.resize(3);
+    ASSERT_EQ(sent[0], std::string("REFRESH01"), what + ": the store's is sent first");
+    for (int n : {1, 2}) {
+      ASSERT_EQ(sent[n], "ROTATED0" + std::to_string(n), what + ": sent next");
+      (cache ? held : uncached) += sent[n] == "ROTATED0" + std::to_string(n) ? 1 : 0;
+    }
+
+    std::string said = as_str(util::clean(client->getRootCtx(), text("sent ROTATED01, then ROTATED02")));
+    ASSERT_FALSE(contains(said, "ROTATED0"), what + ": the clean registry lacks a new refresh token: " + said);
+
+    if (!cache) {
+      store->values = {"REFRESH02"};
+      rec->takes = "REFRESH02";
+      Value three = direct(client, "/three");
+      ASSERT_TRUE(okOf(three), "a changed store: the request failed: " + sdktest::vstr(three));
+      ASSERT_EQ(rec->sent("refresh_token").back(), std::string("REFRESH02"), "a changed store: sent next");
+      changed += "REFRESH02" == rec->sent("refresh_token").back() ? 1 : 0;
+    }
+  }
+
+  // What each kind of request sends next, by what the answer holds.
+  struct Kind { std::string request; Value beside; std::string next; };
+  const std::vector<Kind> kinds = {
+    {"refresh", vmap({{"refresh", text("NEXT01")}}), "NEXT01"},
+    {"refreshToken", vmap({{"refreshToken", text("NEXT01")}, {"refresh_token", text("OTHER01")}}), "NEXT01"},
+    {"refreshToken", vmap({{"refresh_token", text("NEXT01")}}), "NEXT01"},
+    {"refresh_token", vmap({{"refresh_token", text("")}}), "REFRESH01"},
+    {"api_key", vmap({{"api_key", text("OTHER01")}, {"refresh_token", text("OTHER01")}}), "REFRESH01"},
+  };
+  for (const Kind& kind : kinds) {
+    auto rec = std::make_shared<Rec>();
+    rec->script = {401, 200};
+    rec->beside = kind.beside;
+    direct(liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH01")}),
+      vmap({{"exchange", exchangeOn(vmap({{"request", Value(kind.request)}}))}}))));
+    std::vector<std::string> sent = rec->sent(kind.request);
+    bool right = sent == std::vector<std::string>{"REFRESH01", kind.next};
+    ASSERT_TRUE(right, "rotated: " + kind.request + " answered " + vs::jsonify(kind.beside, 0) + ", " +
+                std::to_string(sent.size()) + " refresh(es) sent, the last " + (sent.empty() ? "" : sent.back()));
+    kept += right && "REFRESH01" == kind.next ? 1 : 0;
+  }
+
+  std::printf("secrets: rotated refresh tokens: sent next %d of 2, with cache off %d of 2, "
+              "a changed store's %d of 1, another kind's kept %d of 2\n", held, uncached, changed, kept);
 }
 
 // Whichever scheme the client chose, the re-placed token is what prepareAuth
@@ -1387,6 +1475,7 @@ static int granted(const Rec& rec, const std::string& body, const std::string& p
     ASSERT_EQ(as_str(getp(headers, "authorization")), "Basic " + util::cleanBase64(pair), what);
     ASSERT_EQ(rec.body(i), body, what);
     ASSERT_EQ(as_str(getp(fd, "redirect")), std::string("manual"), what);
+    ASSERT_EQ_VAL(getp(fd, "timeout"), Value(30000), what);
     refreshed++;
   }
   return refreshed;
@@ -2508,6 +2597,7 @@ int main() {
     RUN(t_what_the_client_sets_gives_way_to_a_credential_alone);
     RUN(t_exchange_retry_paired);
     RUN(t_exchange_retry_as_prepare_auth);
+    RUN(t_exchange_sends_the_new_refresh_token);
     RUN(t_exchange_renews_on_expiry);
     RUN(t_exchange_url);
     RUN(t_exchange_retry_once_not_loop);
