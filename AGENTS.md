@@ -1102,10 +1102,11 @@ emitted broken source reached the fleet unchallenged.
 - **Does NOT cover:** whether the generated source COMPILES. That still needs
   a real toolchain, i.e. the fleet regeneration lane.
 - Entity NAMES and ordering in the fixture are load-bearing: each
-  `ReadmeQuick_<lang>` renders the first active entity by key, so the
-  singleton is named to sort first. Guards in the suite fail loudly if that
-  stops holding. A `ReadmeTopQuick_<lang>` renders the entity the
-  `quick.top.entity` fact names, the first with a list where one has one.
+  `ReadmeQuick_<lang>` renders the entity the `quick.readme.entity` fact
+  names, the first by key with an operation, so the singleton is named to
+  sort first. Guards in the suite fail loudly if that stops holding. A
+  `ReadmeTopQuick_<lang>` renders the entity the `quick.top.entity` fact
+  names, the first with a list where one has one.
 - Known-benign placeholder mentions are PINNED in `PLACEHOLDER_PINNED`, not
   ignored — a new leak still fails.
 - The CONSUMER targets are out of the two broad loops (standalone they throw,
@@ -1476,8 +1477,8 @@ emitted broken source reached the fleet unchallenged.
   the blocks as well. `generatedcompile.test.ts` compiles
   every block in those languages from the README, REFERENCE and root README
   against a generated SDK, under models that each lead with a different
-  entity, since a tutorial shows the first and the root README's quick start
-  the one the `quick.top.entity` fact names. A section's numbered steps
+  entity, since a tutorial shows the one the `quick.readme.entity` fact names
+  and the root README's quick start that of `quick.top.entity`. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
   pass. The lanes run where the toolchain is: csharp's on the push runners,

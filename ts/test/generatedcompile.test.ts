@@ -26298,7 +26298,8 @@ function heldToEndpoints(target: string, suite: string, out: string, shape: Shap
   const left = new Set(heldLines(target, out).lines.filter((line) =>
     line.startsWith(suite + ': ') && LEFT_OUT_ENDPOINT.test(line)))
   deepStrictEqual([...left].map((line) => line.slice(suite.length + 2)).sort(), shape.left ?? [],
-    'the ' + target + ' ' + suite + ' suite left out other endpoints than those no call reaches')
+    'the ' + target + ' ' + suite + ' suite left out other endpoints than those no call reaches; ' +
+    'its output starts:\n' + JSON.stringify(out.slice(0, 1200)))
 }
 
 const shapePlugins = (names: string[]) =>

@@ -119,6 +119,19 @@ as apidef wrote it. [`pointSelect`](api.md#typing-helpers) reads the two
 together, and `configDefinition` gives the result to the runtime as the point's
 `select`. Pinned by `ts/test/sentarg.test.ts` and `ts/test/routing.test.ts`.
 
+**An endpoint gives way to one that asks for more of what a call gives.** The
+runtime takes the endpoint whose path a call names most closely, and among equals
+the first. For a `load`, a `list`, or a `remove`, that can pass over an endpoint
+that asks for all the chosen one does and for more, where the rest isn't in its
+path. The fact pass writes the names it asks for beyond the other's on the other
+point, as `fact.unless`: a list with one list of names for each such endpoint. A
+call whose own argument gives every name of one of those lists does not take the
+point. The fact leaves out an endpoint whose further names the point itself
+declares, and every write, since a body can hold a field of that name.
+[`pointSelect`](api.md#typing-helpers) gives it as `unless`. Pinned by
+`ts/test/sentarg.test.ts` and `ts/test/makepoint.test.ts`, and through every
+target's own SDK by the media probe.
+
 A point's request transform `t.req` can map each body field to one field of
 the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
 The key is the API's original name and the reference holds the SDK's
@@ -1553,7 +1566,7 @@ key and which sentence follows it, for each of four sets of calls:
 | Scope | The calls | Read by |
 | --- | --- | --- |
 | `top` | The root README's quick starts: the `list`, `load` and primary operation of the entity the fact's `entity` names, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
-| `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
+| `readme` | A target README's tutorial: every operation of the entity the fact's `entity` names, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
 | `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
 | `data` | The `list` of the entity the fact's `entity` names, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
 
@@ -1573,14 +1586,17 @@ speaks of the calls shown.
 | `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
 | `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
 | `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` or `station` feature is on by default. The consumers word their own. |
-| `entity` | string | In `top` and `data` alone: the key, in `main.kit.entity`, of the entity the scope's examples lead with, or `''` where there is none. |
+| `entity` | string | In `top`, `readme` and `data` alone: the key, in `main.kit.entity`, of the entity the scope's examples lead with, or `''` where there is none. |
+| `actions` | boolean | In `top` and `readme` alone: whether every call of the API asks for an action by name, so that the scope has none to show. The README then says so, and links to the calls that REFERENCE.md shows. |
 
 `top.entity` is the first active entity with a `list`. Where none has one, it
 is the first with a `load` that needs no parent's id, and then the first with
 any `load`. Where no entity reads, it is the first with a `create`, and then
 the first with any operation, so a quick start always shows a call where the
-API has one. `ts/test/quickentity.test.ts` pins that order, and that every
-SDK target's quick start makes the call.
+API has one. `readme.entity` is the first active entity with any operation.
+An entity whose endpoints are all actions has none, and comes first only
+where no other does. `ts/test/quickentity.test.ts` pins both orders, and that
+every SDK target's quick start and tutorial make the call.
 
 `data.entity` is the first active entity, in the order of the keys, whose
 `list` needs no argument. Where each `list` needs one, it is the first with a
