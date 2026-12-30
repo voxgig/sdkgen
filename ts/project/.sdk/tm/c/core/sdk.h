@@ -614,6 +614,9 @@ struct Point {
   voxgig_value* relations;
   voxgig_value* alias;
   voxgig_value* transform;
+  // The operation's declared servers, which the request goes to the first of
+  // unless the caller gave a base: origins of the API for this point alone.
+  voxgig_value* servers;
 };
 
 Point* point_new(voxgig_value* altmap);
@@ -783,6 +786,22 @@ PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* 
 // when no system.fetch is supplied: a transport-shaped response map, or
 // NULL with a coded error.
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err);
+
+// The API's origins, and the bare request sent to any other (utility/origin.c).
+char* origin_of(const char* url); // malloc'd, "" for no http or https origin
+voxgig_value* link_origins(voxgig_value* link);
+voxgig_value* server_url(Context* ctx, voxgig_value* server); // { url, missing }
+bool api_origin(Context* ctx, const char* url, voxgig_value* link); // link may be NULL
+// A bare request's record is a function value, which answers a copy of the
+// { url, method, headers } it was built with.
+voxgig_value* mark_bare(const char* url, voxgig_value* fetchdef);
+bool is_bare(voxgig_value* fetchdef);
+voxgig_value* bare_of(Context* ctx, const char* url, voxgig_value* fetchdef); // NULL when none
+PNError* bare_refusal(Context* ctx, const char* url, voxgig_value* fetchdef, voxgig_value* bare);
+voxgig_value* bare_checked(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err);
+Fetcher* bare_guard(Fetcher* inner);
+// What is given holds the method, headers, body, reopen, signal and transfer.
+voxgig_value* bare_request(Context* ctx, const char* url, voxgig_value* given, PNError** err);
 
 // ===========================================================================
 // Utility bundle (mirrors core/utility_type.rs)
@@ -1087,6 +1106,7 @@ typedef struct OptionDerivedEntries {
   const OptionEntry* set;
   const OptionEntry* allowmethod;
   const OptionEntry* allowop;
+  const OptionEntry* server;
 } OptionDerivedEntries;
 
 extern const OptionDerivedEntries DERIVED;
@@ -1097,6 +1117,7 @@ typedef struct OptionDerived {
   voxgig_value* set;
   voxgig_value* allowmethod;
   voxgig_value* allowop;
+  voxgig_value* server;
 } OptionDerived;
 
 // The entry of an option by its id; NULL where the SDK carries none.
