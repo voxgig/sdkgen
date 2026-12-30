@@ -1409,6 +1409,7 @@ public static class MediaProbe
         JsonValueKind.Object => e.EnumerateObject().ToDictionary(p => p.Name, p => Value(p.Value)),
         JsonValueKind.Array => e.EnumerateArray().Select(Value).ToList(),
         JsonValueKind.String => e.GetString(),
+        JsonValueKind.Number => e.TryGetInt64(out var n) ? (object)n : e.GetDouble(),
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         JsonValueKind.Null => null,
