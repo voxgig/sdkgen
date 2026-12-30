@@ -3175,7 +3175,8 @@ public class FeaturePagingTest
         var transform = new Dictionary<string, object?> { ["res"] = "`body.items`" };
         if (c.GetValueOrDefault("page") is Dictionary<string, object?> page)
         {
-            transform["page"] = page.ToDictionary(part => part.Key, part => (object?)$"`{part.Value}`");
+            transform["page"] = page.ToDictionary(part => part.Key,
+                part => part.Value is string path ? $"`{path}`" : part.Value);
         }
         var names = c.GetValueOrDefault("query") as List<object?> ?? new List<object?>();
         var point = new Dictionary<string, object?>
@@ -3198,6 +3199,9 @@ public class FeaturePagingTest
         }
         return point;
     }
+
+    private static Dictionary<string, object?> Numbered() =>
+        PagingPoint(new Dictionary<string, object?> { ["query"] = new List<object?> { "page" } });
 
     [Fact]
     public void FollowsWhatTheConfigSays()
@@ -3275,7 +3279,7 @@ public class FeaturePagingTest
         };
         var f = new PagingFeature();
         var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?> { ["limit"] = 2 }));
-        var res = h.Op(new FhOpSpec { Op = "list", Path = "/w" });
+        var res = h.Op(new FhOpSpec { Op = "list", Path = "/w", Point = Numbered() });
         Assert.Contains("page=1", rec.Url(0));
         Assert.Contains("limit=2", rec.Url(0));
         var paging = res.Result!.Paging!;
@@ -3319,10 +3323,10 @@ public class FeaturePagingTest
         var h = Fh.Make(rec.Fetch, (new PagingFeature(), options));
         paging = new Dictionary<string, object?>();
         var ctrl = new Dictionary<string, object?> { ["paging"] = paging };
-        h.Op(new FhOpSpec { Op = "list", Path = "/w", Ctrl = ctrl });
+        h.Op(new FhOpSpec { Op = "list", Path = "/w", Point = Numbered(), Ctrl = ctrl });
         while (true.Equals(paging["hasMore"]) && rec.Calls.Count < 4)
         {
-            h.Op(new FhOpSpec { Op = "list", Path = "/w", Ctrl = ctrl });
+            h.Op(new FhOpSpec { Op = "list", Path = "/w", Point = Numbered(), Ctrl = ctrl });
         }
         return Enumerable.Range(0, rec.Calls.Count).Select(rec.Url).ToList();
     }
@@ -3447,7 +3451,7 @@ public class FeaturePagingTest
         if (Fh.SkipWithout("paging")) return;
         var rec = new FhRecorder();
         var h = Fh.Make(rec.Fetch, (new PagingFeature(), null));
-        h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
+        h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Point = Numbered() });
         Assert.DoesNotContain("page=", rec.Url(0));
     }
 
@@ -3458,7 +3462,7 @@ public class FeaturePagingTest
         var rec = new FhRecorder();
         var h = Fh.Make(rec.Fetch,
             (new PagingFeature(), new Dictionary<string, object?> { ["active"] = false }));
-        h.Op(new FhOpSpec { Op = "list", Path = "/w" });
+        h.Op(new FhOpSpec { Op = "list", Path = "/w", Point = Numbered() });
         Assert.DoesNotContain("page=", rec.Url(0));
     }
 }

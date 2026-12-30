@@ -1556,7 +1556,10 @@ object SdkTestMain {
     val page = Helpers.toMapAny(c.get("page"))
     if (page != null) {
       val parts = om()
-      page.forEach((part, path) => parts.put(part, "`" + path + "`"))
+      page.forEach((part, held) => parts.put(part, held match {
+        case path: String => "`" + path + "`"
+        case _ => held
+      }))
       transform.put("page", parts)
     }
     val query = jl()
@@ -1572,6 +1575,8 @@ object SdkTestMain {
     }
     point
   }
+
+  private def numbered(): JMap[String, Object] = pagingPoint(om("query" -> jl("page")))
 
   private def testPaging(): Unit = {
     val cases = Json.parse(pagingCases).asInstanceOf[JList[JMap[String, Object]]]
@@ -1611,13 +1616,14 @@ object SdkTestMain {
         om("x-next-page" -> "2", "x-total-count" -> "5", "link" -> "</w?page=2>; rel=\"next\""))
       val f = new PagingFeature()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("limit" -> I(2))))
-      val r = h.op(fhOp("list").withPath("/w"))
+      val r = h.op(fhOp("list").withPath("/w").withPoint(numbered()))
       check("paging.page1", rec.url(0).contains("page=1"), "url=" + rec.url(0))
       check("paging.limit2", rec.url(0).contains("limit=2"), "url=" + rec.url(0))
       eq("paging.nextPage", I(2), r.result.paging.get("nextPage")); eq("paging.total", I(5), r.result.paging.get("totalCount")); eq("paging.next", "/w?page=2", r.result.paging.get("next")) }
     { val rec = new FhRecorder()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), null))
-      h.op(fhOp("load").withPath("/w/1")); check("paging.nonList", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
+      h.op(fhOp("load").withPath("/w/1").withPoint(numbered()))
+      check("paging.nonList", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
     { val rec = new FhRecorder()
       rec.reply = (n, fd) => fhResponse(200, om("nextCursor" -> "abc", "hasMore" -> B(true)), null)
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), null))
@@ -1626,7 +1632,8 @@ object SdkTestMain {
       eq("paging.bodyCursor", "abc", r.result.paging.get("cursor")); eq("paging.hasMore", B(true), r.result.paging.get("hasMore")) }
     { val rec = new FhRecorder()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), om("active" -> B(false))))
-      h.op(fhOp("list").withPath("/w")); check("paging.inactive", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
+      h.op(fhOp("list").withPath("/w").withPoint(numbered()))
+      check("paging.inactive", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
 
     // The documented hasMore loop, one request per page.
     def walk(name: String, reply: Int => JMap[String, Object], want: Seq[String],
@@ -1636,8 +1643,9 @@ object SdkTestMain {
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), options))
       val paging = om()
       val ctrl = om("paging" -> paging)
-      h.op(fhOp("list").withPath("/w").withCtrl(ctrl))
-      while (B(true) == paging.get("hasMore") && rec.calls.size < 4) h.op(fhOp("list").withPath("/w").withCtrl(ctrl))
+      def page() = h.op(fhOp("list").withPath("/w").withPoint(numbered()).withCtrl(ctrl))
+      page()
+      while (B(true) == paging.get("hasMore") && rec.calls.size < 4) page()
       val urls = (0 until rec.calls.size).map(rec.url)
       check(name, urls == want, "urls=" + urls.mkString(" | "))
       eq(name + ".end", B(false), paging.get("hasMore"))

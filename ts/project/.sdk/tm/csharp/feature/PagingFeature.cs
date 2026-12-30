@@ -5,8 +5,8 @@
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case
 // forms too) - and records them on `ctx.Result.Paging` and `Ctrl.Paging`. A per-call cursor/page from ctrl takes
 // priority (used by auto-iteration). Parameter names (`pageParam`,
-// `limitParam`, `cursorParam`), the page size (`limit`) and the start page
-// (`startPage`, default 1) are configurable.
+// `limitParam`, `cursorParam`) and the start page (`startPage`) are the
+// model's where no option sets them.
 
 using System.Text.RegularExpressions;
 
@@ -78,10 +78,6 @@ public class PagingFeature : BaseFeature
         }
         spec.Query ??= new Dictionary<string, object?>();
 
-        var pageParam = FoptStr(_options, "pageParam", "page");
-        var limitParam = FoptStr(_options, "limitParam", "limit");
-        var cursorParam = FoptStr(_options, "cursorParam", "cursor");
-
         // A per-call cursor/page from ctrl takes priority (auto-iteration).
         var paging = ctx.Ctrl?.Paging;
 
@@ -100,7 +96,8 @@ public class PagingFeature : BaseFeature
 
         if ("cursor" == part)
         {
-            Place(ctx, cursorParam)[cursorParam] = Opt(paging, "cursor");
+            var name = ParamOf(ctx.Point, "cursor");
+            Place(ctx, name)[name] = Opt(paging, "cursor");
         }
         else if ("next" == part)
         {
@@ -110,17 +107,14 @@ public class PagingFeature : BaseFeature
         {
             // A record written back by PreResult holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
-            var page = Opt(paging, "nextPage") ?? Opt(paging, "page");
-            if (page == null && !ByCursor(ctx.Point, cursorParam, pageParam))
-            {
-                page = FoptInt(_options, "startPage", 1);
-            }
+            var pageParam = ParamOf(ctx.Point, "nextPage");
+            var page = Opt(paging, "nextPage") ?? Opt(paging, "page") ?? First(ctx.Point);
             Fill(ctx, pageParam, page);
         }
 
         if (Opt(_options, "limit") != null)
         {
-            Fill(ctx, limitParam, FoptInt(_options, "limit", 0));
+            Fill(ctx, ParamOf(ctx.Point, "limit"), FoptInt(_options, "limit", 0));
         }
     }
 
@@ -395,14 +389,27 @@ public class PagingFeature : BaseFeature
             : declared.Concat(Parts.Except(declared)).ToList();
     }
 
-    // The name a cursor or a page number travels under.
+    // What a route calls a part: an option's name for it, else the model's.
     private string ParamOf(object? point, string part)
     {
-        if ("nextPage" == part)
+        if ("cursor" == part && Graphql(point))
         {
-            return FoptStr(_options, "pageParam", "page");
+            return FoptStr(_options, "afterVar", "after");
         }
-        return Graphql(point) ? FoptStr(_options, "afterVar", "after") : FoptStr(_options, "cursorParam", "cursor");
+        var kind = "nextPage" == part ? "page" : part;
+        return FoptStr(_options, kind + "Param", FoptStr(FoptMap(Form(point), "param"), kind, kind));
+    }
+
+    private int Start(object? point) =>
+        FoptInt(_options, "startPage", FoptInt(Form(point), "start", 1));
+
+    // The number that asks for the first page, where the route declares one or an
+    // option does. Else none, as a server may refuse what it does not declare.
+    private int? First(object? point)
+    {
+        var cursor = Opt(Form(point), "cursor") != null || Declares(point, ParamOf(point, "cursor"));
+        var set = Opt(_options, "pageParam") != null || Opt(_options, "startPage") != null;
+        return Declares(point, ParamOf(point, "nextPage")) || (set && !cursor) ? (int?)Start(point) : null;
     }
 
     // Whether a part holds what the request just answered was asked for with.
@@ -456,7 +463,7 @@ public class PagingFeature : BaseFeature
         {
             return false;
         }
-        var asked = (long)after - FoptInt(_options, "startPage", 1);
+        var asked = (long)after - Start(ctx.Point);
         var pages = Count(ctx, "pages", Pages);
         if (pages != null)
         {
@@ -493,17 +500,17 @@ public class PagingFeature : BaseFeature
     // with the credential and the page size a followed link is given.
     private bool Repeats(Context ctx, string link) =>
         ctx.Spec != null && !string.IsNullOrEmpty(ctx.Spec.Url) &&
-        Own(ctx.Spec, link).SequenceEqual(Own(ctx.Spec, ctx.Spec.Url));
+        Own(ctx, link).SequenceEqual(Own(ctx, ctx.Spec.Url));
 
-    private List<string> Own(Spec spec, string text)
+    private List<string> Own(Context ctx, string text)
     {
         var (path, query) = Split(text);
-        var limitParam = FoptStr(_options, "limitParam", "limit");
+        var limitParam = ParamOf(ctx.Point, "limit");
         if (Opt(_options, "limit") != null && query.TrueForAll(pair => limitParam != pair.Key))
         {
             query.Add((limitParam, StructUtils.Stringify(FoptInt(_options, "limit", 0))));
         }
-        var own = query.Where(pair => !spec.AuthQuery.Contains(pair.Key))
+        var own = query.Where(pair => !ctx.Spec!.AuthQuery.Contains(pair.Key))
             .Select(pair => pair.Key + "=" + pair.Val).ToList();
         own.Sort(StringComparer.Ordinal);
         own.Add(path.TrimStart('/'));
@@ -514,13 +521,28 @@ public class PagingFeature : BaseFeature
     internal static Dictionary<string, object?>? Form(object? point) =>
         StructUtils.GetPath(point, StructUtils.Jt("transform", "page")) as Dictionary<string, object?>;
 
-    // What the answer holds at a path the model writes between backticks.
-    internal static object? At(Result result, object? path) =>
-        path is not string text ? null : Held(new Dictionary<string, object?>
+    // What the answer holds at a path the model writes between backticks. The last
+    // name can hold dots, as `@odata.nextLink` does.
+    internal static object? At(Result result, object? path)
+    {
+        if (path is not string text)
+        {
+            return null;
+        }
+        object? held = new Dictionary<string, object?>
         {
             ["headers"] = result.Headers,
             ["body"] = result.Body,
-        }, text.Replace("`", ""));
+        };
+        var rest = text.Replace("`", "");
+        while (StructUtils.GetProp(held, rest) == null && rest.Contains('.'))
+        {
+            var dot = rest.IndexOf('.');
+            held = StructUtils.GetProp(held, rest.Substring(0, dot));
+            rest = rest.Substring(dot + 1);
+        }
+        return StructUtils.GetProp(held, rest);
+    }
 
     // What a value holds at a path.
     private static object? Held(object? val, object? path) =>
@@ -603,12 +625,6 @@ public class PagingFeature : BaseFeature
             StructUtils.GetPath(point, path) is List<object?> args &&
             args.Any(arg => name.Equals(StructUtils.GetProp(arg, "name")) ||
                 name.Equals(StructUtils.GetProp(arg, "orig"))));
-
-    // A route that takes or answers a cursor and declares no page number starts
-    // without one, since its server may refuse a parameter it does not declare.
-    internal static bool ByCursor(object? point, string cursorParam, string pageParam) =>
-        !Declares(point, pageParam) &&
-        (Opt(Form(point), "cursor") != null || Declares(point, cursorParam));
 
     private static readonly Regex Origin =
         new(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
