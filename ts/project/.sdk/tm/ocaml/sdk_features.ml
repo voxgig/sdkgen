@@ -2697,12 +2697,15 @@ let test_feature () : feature =
     | List r -> (match List.rev !r with Str s :: _ -> String.length s > 0 && s.[0] = '{' | _ -> false)
     | _ -> false in
   let point_depth p = match getp p "parts" with List r -> List.length !r | _ -> 0 in
-  (* The entity's own endpoint: a terminal `{param}` marks a record route, and
-     among equals the shallower path wins (the same rule as make_point). *)
+  let action_of point = getp (getp point "select") "$action" in
+  (* The entity's own endpoint: one that no action names, then a terminal
+     `{param}`, which marks a record route, then the shallower path (the same
+     rule as make_point). *)
   let pick_point points =
     match points with
     | List r ->
-      (match !r with
+      let plain = List.filter (fun p -> is_nullish (action_of p)) !r in
+      (match (if plain = [] then !r else plain) with
        | [] -> Noval
        | first :: rest ->
          List.fold_left (fun point cand ->
@@ -2710,10 +2713,20 @@ let test_feature () : feature =
              else if point_depth cand < point_depth point then cand
              else point) first rest)
     | _ -> Noval in
-  (* select marks each child it reads, and the point is the shared config's. *)
   let reqd_names point kind =
-    let reqd_args = select (clone (getpath_s point ("args." ^ kind))) (jo [("reqd", Bool true)]) in
-    transform reqd_args (ja [Str "`$EACH`"; Str ""; Str "`$KEY.name`"]) in
+    match getp (getp point "args") kind with
+    | List r -> List.filter_map (fun arg -> match getp arg "reqd", getp arg "name" with
+        | Bool true, Str name -> Some name
+        | _ -> None) !r
+    | _ -> [] in
+  (* The record the mock keeps: the request data without `$body`, which only
+     the wire carries, and `$action`. *)
+  let kept_record ctx =
+    let out = clone ctx.c_reqdata in
+    (match out with
+     | Map _ -> List.iter (fun name -> ignore (delprop out (Str name))) ["$body"; "$action"]
+     | _ -> ());
+    out in
   (* The entity's declared identity field (`entity.id.field`), where it names
      one other than the `id` every record already carries. *)
   let declared_id_field config entname =
@@ -2728,16 +2741,11 @@ let test_feature () : feature =
     let rec find fallback = function
       | [] -> Option.value fallback ~default:"id"
       | opname :: rest ->
-        let points = match getpath_s config ("entity." ^ entname ^ ".op." ^ opname ^ ".points") with
-          | List r -> !r | _ -> [] in
-        let canonical = List.filter (fun p -> is_nullish (getp (getp p "select") "$action")) points in
-        let best = pick_point (ja (if canonical = [] then points else canonical)) in
+        let best = pick_point (getpath_s config ("entity." ^ entname ^ ".op." ^ opname ^ ".points")) in
         let own = last (path_params best) in
-        let reqd = match getp (getp best "args") "query" with
-          | List r -> List.filter (fun arg -> getp arg "reqd" = Bool true) !r | _ -> [] in
-        (match own, reqd with
+        (match own, reqd_names best "query" with
          | Some name, _ when point_terminal best -> name
-         | _, [arg] -> vstr_of (getp arg "name")
+         | _, [name] -> name
          | _ -> find (if fallback = None then own else fallback) rest) in
     find None ["load"; "remove"; "update"; "patch"] in
   (* The keys besides `id` a record is found by: declared field, then route
@@ -2759,8 +2767,7 @@ let test_feature () : feature =
     let point = pick_point points in
     (* Path AND query: a path-only read misses a query-addressed record
        (e.g. GET /result?trace_id=), which has no path param at all. *)
-    let reqd_params = reqd_names point "params" in
-    let reqd_query = reqd_names point "query" in
+    let compared = "id" :: (reqd_names point "params" @ reqd_names point "query") in
     let qand = ref [] in
     let idfrom = getpath_s ctx.c_config ("entity." ^ entname ^ ".id.from") in
     let held src key = match src with
@@ -2779,10 +2786,7 @@ let test_feature () : feature =
           given parts
       end in
     List.iter (fun key ->
-        let is_id = key = "id" in
-        let is_reqd = not (isempty (select reqd_params (Str key)))
-                      || not (isempty (select reqd_query (Str key))) in
-        if is_id || is_reqd then begin
+        if List.mem key compared then begin
           let v = param_value ctx ctx.c_point key in
           let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
           let kf = match idfrom with Map _ -> getp idfrom key | _ -> Noval in
@@ -2806,7 +2810,7 @@ let test_feature () : feature =
   let matching ctx (op : operation) entmap args =
     let point = ctx.c_point in
     match select entmap (build_args ctx op args) with
-    | List found when given point && is_nullish (getp (getp point "select") "$action") ->
+    | List found when given point && is_nullish (action_of point) ->
       let idfrom = getpath_s ctx.c_config ("entity." ^ op.op_entity ^ ".id.from") in
       let want kind arg = match getp arg "reqd", getp arg "name" with
         | Bool true, Str name when name <> "id" ->
@@ -2872,7 +2876,7 @@ let test_feature () : feature =
     let ent = slot_record fctx op entmap in
     if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
     else begin
-      let slot = match getp (getp fctx.c_point "select") "$action" with Str a -> a | _ -> "" in
+      let slot = match action_of fctx.c_point with Str a -> a | _ -> "" in
       let key = (op.op_entity, vstr_of (getp ent "id"), slot) in
       let headers = getp fetchdef "headers" in
       let stored = Option.map tagged (Hashtbl.find_opt store key) in
@@ -2967,9 +2971,7 @@ let test_feature () : feature =
            respond fctx 200 (clone found) None
          end
        | "update" | "patch" ->
-         (* `$body` travels on the wire alone; the record is the rest. *)
-         let rest = (match fctx.c_reqdata with Map _ -> clone fctx.c_reqdata | _ -> empty_map ()) in
-         ignore (delprop rest (Str "$body"));
+         let rest = (match fctx.c_reqdata with Map _ -> kept_record fctx | _ -> empty_map ()) in
          let ent = getelem (matching fctx op entmap rest) (Num 0.0) in
          (* update miss: 404, never another record *)
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
@@ -2983,16 +2985,21 @@ let test_feature () : feature =
          end
        | "remove" ->
          let ent = getelem (matching fctx op entmap fctx.c_reqmatch) (Num 0.0) in
-         (match ent with Map _ -> ignore (delprop entmap (getp ent "id")) | _ -> ());
+         (* An action has an endpoint of its own, which leaves the record. *)
+         (match ent with
+          | Map _ when is_nullish (action_of fctx.c_point) -> ignore (delprop entmap (getp ent "id"))
+          | _ -> ());
          respond fctx 200 Noval None
        | "create" ->
          ignore (build_args fctx op fctx.c_reqdata);
          if slotkind = Some "parts" then ignore (body_given data);
          let eid = let v = param_value fctx fctx.c_point "id" in if is_nullish v then Str (random_id16 ()) else v in
-         let ent = clone fctx.c_reqdata in
+         let made = kept_record fctx in
+         let ent = match (if is_nullish (action_of fctx.c_point) then Noval else getp entmap (vstr_of eid)) with
+           | Map _ as held -> merge (ja [held; made])
+           | _ -> made in
          (match ent with
           | Map _ ->
-            ignore (delprop ent (Str "$body"));
             setp ent "id" eid;
             List.iter (fun f -> if is_nullish (getp ent f) then setp ent f eid)
               (own_id_fields fctx.c_config op.op_entity);

@@ -191,6 +191,20 @@
 
 (defn- items-of [node] (if (vs/islist node) (vec node) []))
 
+(defn- action-of [point] (mget (mget point "select") "$action"))
+
+(defn- reqd-names [point kind]
+  (for [arg (items-of (mget (mget point "args") kind))
+        :when (true? (mget arg "reqd"))]
+    (mget arg "name")))
+
+;; The record the mock keeps: the request data without `$body`, which only the
+;; wire carries, and `$action`.
+(defn- kept-record [fctx]
+  (let [rec (vs/clone (core/oget fctx :reqdata))]
+    (when (vs/ismap rec) (doseq [k ["$body" "$action"]] (vs/delprop rec k)))
+    rec))
+
 ;; The names of a route's path parameters, in order.
 (defn- path-params [point]
   (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %))) (items-of (vs/getprop point "parts"))))
@@ -199,17 +213,13 @@
 ;; it requires. A route that ends in a literal gives its last parameter, where
 ;; no operation has a better answer.
 (defn- route-id-field [config entname]
-  (let [routes (for [opname ["load" "remove" "update" "patch"]
-                     :let [points (items-of (vs/getpath config (vs/jt "entity" entname "op" opname "points")))
-                           canonical (filter #(nil? (vs/getprop (vs/getprop % "select") "$action")) points)]
-                     :when (seq points)]
-                 (pick-point (apply vs/jt (if (seq canonical) canonical points))))
+  (let [routes (keep #(pick-point (vs/getpath config (vs/jt "entity" entname "op" % "points")))
+                     ["load" "remove" "update" "patch"])
         own (fn [point]
-              (let [reqd (filter #(true? (vs/getprop % "reqd"))
-                                 (items-of (vs/getprop (vs/getprop point "args") "query")))]
+              (let [reqd (reqd-names point "query")]
                 (cond
                   (and (point-terminal? point) (seq (path-params point))) (last (path-params point))
-                  (= 1 (count reqd)) (vs/getprop (first reqd) "name"))))]
+                  (= 1 (count reqd)) (first reqd))))]
     (or (some own routes) (some #(last (path-params %)) routes) "id")))
 
 ;; The keys besides `id` a record is found by: declared field, then route
@@ -231,7 +241,7 @@
   (let [points (when (string? entname) (vs/getpath config (str "entity." entname ".op.load.points")))]
     (boolean (some #(let [rs (vs/getprop % "response")]
                       (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))
-                           (nil? (vs/getprop (vs/getprop % "select") "$action"))))
+                           (nil? (action-of %))))
                    (if (vs/islist points) (vec points) [])))))
 
 ;; What a point moves: bytes out of a slot, bytes into one, or a multipart
@@ -246,7 +256,7 @@
     (cond
       (and (= "load" opname) (= "raw" (vs/getprop res "kind")) (true? (vs/getprop res "binary"))) "read"
       (and writes (= "raw" (vs/getprop body "kind")) (true? (vs/getprop body "binary"))
-           (or (some? (vs/getprop (vs/getprop point "select") "$action")) (unnamed-read? config entname))) "write"
+           (or (some? (action-of point)) (unnamed-read? config entname))) "write"
       (and writes (= "multipart" (vs/getprop body "kind")) (vs/islist fields)
            (some #(true? (vs/getprop % "binary")) (vec fields))) "parts"
       :else nil)))
@@ -408,7 +418,7 @@
   (let [ent (slot-record fctx op entmap)]
     (if (nil? ent)
       (respond 404 nil (vs/jm "statusText" "Not found"))
-      (let [slot (str (or (vs/getprop (vs/getprop (core/oget fctx :point) "select") "$action") ""))
+      (let [slot (str (or (action-of (core/oget fctx :point)) ""))
             key [(str (core/op-entity op)) (str (vs/getprop ent "id")) slot]
             headers (vs/getprop fetchdef "headers")
             stored (some-> (get (:bytes @fa) key) tagged)]
@@ -553,8 +563,7 @@
                                      (respond 200 (vs/clone found) nil))))
                            (or (= opn "update") (= opn "patch"))
                            (let [reqdata (core/oget fctx :reqdata)
-                                 ;; `$body` travels on the wire alone; the record is the rest.
-                                 rec (if (vs/ismap reqdata) (doto (vs/clone reqdata) (vs/delprop "$body")) (vs/jm))
+                                 rec (if (vs/ismap reqdata) (kept-record fctx) (vs/jm))
                                  found (test-matching fctx op entmap rec)
                                  ent (vs/getelem found 0)]
                              ;; update miss: 404, never another record
@@ -566,16 +575,20 @@
                            (= opn "remove")
                            (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))
                                  ent (vs/getelem found 0)]
-                             (when (vs/ismap ent) (vs/delprop entmap (vs/stringify (vs/getprop ent "id"))))
+                             ;; An action has an endpoint of its own, which leaves the record.
+                             (when (and (vs/ismap ent) (nil? (action-of (core/oget fctx :point))))
+                               (vs/delprop entmap (vs/stringify (vs/getprop ent "id"))))
                              (respond 200 nil nil))
                            (= opn "create")
                            (do (test-build-args fctx op (core/oget fctx :reqdata))
                                (let [id (or (core/param-value fctx (core/oget fctx :point) "id")
                                             (format "%04x%04x%04x%04x" (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000)))
-                                     ent (vs/clone (core/oget fctx :reqdata))]
+                                     made (kept-record fctx)
+                                     held (when (action-of (core/oget fctx :point))
+                                            (vs/getprop entmap (vs/stringify id)))
+                                     ent (if (vs/ismap held) (vs/merge (vs/jt held made)) made)]
                                  (if (vs/ismap ent)
-                                   (do (vs/delprop ent "$body")
-                                       (.put ^java.util.Map ent "id" id)
+                                   (do (.put ^java.util.Map ent "id" id)
                                        (doseq [id-field (own-id-fields (core/oget fctx :config) (core/op-entity op))]
                                          (when (nil? (vs/getprop ent id-field))
                                            (.put ^java.util.Map ent id-field id)))
@@ -601,22 +614,19 @@
   (let [parts (vs/getprop p "parts")]
     (if (vs/islist parts) (vs/size parts) 0)))
 
-;; The entity's own endpoint: a terminal `{param}` marks a record route, and
-;; among equals the shallower path wins (the same rule as make-point).
+;; The entity's own endpoint: one that no action names, then a terminal
+;; `{param}`, which marks a record route, then the shallower path (the same
+;; rule as make-point).
 (defn- pick-point [points]
-  (when (and (vs/islist points) (pos? (vs/size points)))
-    (reduce (fn [point cand]
-              (cond
-                (not= (point-terminal? cand) (point-terminal? point)) (if (point-terminal? cand) cand point)
-                (< (point-depth cand) (point-depth point)) cand
-                :else point))
-            (vs/getelem points 0)
-            (map #(vs/getelem points %) (range 1 (vs/size points))))))
-
-(defn- reqd-names [point kind]
-  ;; select marks each child with its key, and the point is the shared config's.
-  (vs/transform (vs/select (vs/clone (vs/getpath point (str "args." kind))) (vs/jm "reqd" true))
-                (vs/jt "`$EACH`" "" "`$KEY.name`")))
+  (let [all (items-of points)
+        plain (remove action-of all)]
+    (when (seq all)
+      (reduce (fn [point cand]
+                (cond
+                  (not= (point-terminal? cand) (point-terminal? point)) (if (point-terminal? cand) cand point)
+                  (< (point-depth cand) (point-depth point)) cand
+                  :else point))
+              (if (seq plain) plain all)))))
 
 (defn- test-agrees? [ent idfrom [name text]]
   (let [from (mget idfrom name)
@@ -631,7 +641,7 @@
 (defn- test-matching [ctx op entmap args]
   (let [found (vs/select entmap (test-build-args ctx op args))
         point (core/oget ctx :point)]
-    (if (or (nil? point) (some? (mget (mget point "select") "$action")))
+    (if (or (nil? point) (some? (action-of point)))
       found
       (let [idfrom (vs/getpath (core/oget ctx :config) (str "entity." (core/op-entity op) ".id.from"))
             wants (for [kind ["params" "query"]
@@ -659,8 +669,7 @@
         point (pick-point points)
         ;; Path AND query: a path-only read misses a query-addressed record
         ;; (e.g. GET /result?trace_id=), which has no path param at all.
-        reqd-params (reqd-names point "params")
-        reqd-query (reqd-names point "query")
+        compared (into #{"id"} (mapcat #(reqd-names point %) ["params" "query"]))
         qand (vs/jt)
         ename (core/entity-get-name (core/oget ctx :entity))
         idfrom (vs/getpath (core/oget ctx :config) (str "entity." ename ".id.from"))
@@ -675,24 +684,20 @@
                                        (or (held (core/oget ctx :match) p) (held (core/oget ctx :data) p)))
                                 (conj acc p) acc))
                             given parts)))]
-    (doseq [key names]
-      (let [is-id (= key "id")
-            is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
-                        (not (vs/isempty (vs/select reqd-query key))))]
-        (when (or is-id is-reqd)
-          (let [v (core/param-value ctx (core/oget ctx :point) key)
-                ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
-                kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
-                qor (vs/jt)]
-            (doseq [form (id-forms v)]
-              (.add ^java.util.List qor (vs/jm key form))
-              (when (string? ka) (.add ^java.util.List qor (vs/jm ka form)))
-              ;; An alternative, never a replacement: a seed keeping the parameter
-              ;; flat is still found.
-              (when (and (string? kf) (not= kf key))
-                (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) form
-                                                  (reverse (clojure.string/split kf #"\."))))))
-            (.add ^java.util.List qand (vs/jm "`$OR`" qor))))))
+    (doseq [key (filter compared names)]
+      (let [v (core/param-value ctx (core/oget ctx :point) key)
+            ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
+            kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
+            qor (vs/jt)]
+        (doseq [form (id-forms v)]
+          (.add ^java.util.List qor (vs/jm key form))
+          (when (string? ka) (.add ^java.util.List qor (vs/jm ka form)))
+          ;; An alternative, never a replacement: a seed keeping the parameter
+          ;; flat is still found.
+          (when (and (string? kf) (not= kf key))
+            (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) form
+                                              (reverse (clojure.string/split kf #"\."))))))
+        (.add ^java.util.List qand (vs/jm "`$OR`" qor))))
     (let [q (vs/jm "`$AND`" qand)]
       (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "test" (vs/jm "query" q)))
       q)))

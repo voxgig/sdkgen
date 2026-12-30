@@ -117,6 +117,11 @@ static bool held(voxgig_value* src, const char* key) {
   return !v_is_noval(v) && !v_is_null(v) && !v_str_eq(v, "__UNDEFINED__");
 }
 
+// The action an endpoint belongs to, NULL where it has none.
+static const char* action_of(voxgig_value* point) {
+  return get_str(getp(point, "select"), "$action");
+}
+
 static bool names_has(voxgig_value* names, const char* key) {
   voxgig_list* l = voxgig_as_list(names);
   for (size_t i = 0; i < l->len; i++) {
@@ -144,8 +149,9 @@ static size_t point_depth(voxgig_value* p) {
   return voxgig_is_list(parts) ? voxgig_as_list(parts)->len : 0;
 }
 
-// The entity's own endpoint: a terminal `{param}` marks a record route, and
-// among equals the shallower path wins (the same rule as make_point).
+// The entity's own endpoint: one that no action names, then a terminal
+// `{param}`, which marks a record route, then the shallower path (the same
+// rule as make_point).
 static voxgig_value* pick_point(voxgig_value* points) {
   if (!voxgig_is_list(points)) return NULL;
   voxgig_list* l = voxgig_as_list(points);
@@ -153,7 +159,9 @@ static voxgig_value* pick_point(voxgig_value* points) {
   voxgig_value* point = l->items[0];
   for (size_t i = 1; i < l->len; i++) {
     voxgig_value* cand = l->items[i];
-    if (point_terminal(cand) != point_terminal(point)) {
+    if ((NULL == action_of(cand)) != (NULL == action_of(point))) {
+      if (NULL == action_of(cand)) point = cand;
+    } else if (point_terminal(cand) != point_terminal(point)) {
       if (point_terminal(cand)) point = cand;
     } else if (point_depth(cand) < point_depth(point)) {
       point = cand;
@@ -162,16 +170,25 @@ static voxgig_value* pick_point(voxgig_value* points) {
   return point;
 }
 
-// select marks each child it reads, and the point is the shared config's, so
-// it reads a copy.
-static voxgig_value* reqd_names(voxgig_value* point, const char* kind) {
-  voxgig_value* args_copy = voxgig_clone(getpath2(point, "args", kind));
-  voxgig_value* reqd_args = voxgig_select(args_copy, cmap(1, "reqd", v_bool(true)));
-  voxgig_value* reqd_spec =
-      clist(3, v_str("`$EACH`"), v_str(""), v_str("`$KEY.name`"));
-  voxgig_value* reqd = voxgig_transform(reqd_args, reqd_spec, NULL);
-  if (!voxgig_is_list(reqd)) reqd = v_list();
-  return reqd;
+static bool requires_arg(voxgig_value* point, const char* kind, const char* name) {
+  voxgig_value* list = getpath2(point, "args", kind);
+  for (size_t i = 0; voxgig_is_list(list) && i < voxgig_as_list(list)->len; i++) {
+    voxgig_value* arg = voxgig_as_list(list)->items[i];
+    bool on = false;
+    if (get_bool(arg, "reqd", &on) && on && v_str_eq(getp(arg, "name"), name)) return true;
+  }
+  return false;
+}
+
+// The record the mock keeps: the request data without `$body`, which only the
+// wire carries, and `$action`.
+static voxgig_value* record(Context* ctx) {
+  voxgig_value* out = voxgig_clone(ctx->reqdata);
+  if (voxgig_is_map(out)) {
+    voxgig_delprop(out, v_str("$body"));
+    voxgig_delprop(out, v_str("$action"));
+  }
+  return out;
 }
 
 // An id is compared as text: the call or the record may hold it as a number.
@@ -197,11 +214,6 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
   const char* ppath[6] = {"entity", entname, "op", opname, "points", NULL};
   voxgig_value* points = getpath_c(ctx->config, ppath);
   voxgig_value* point = pick_point(points);
-
-  // Path AND query: a path-only read misses a query-addressed record
-  // (e.g. GET /result?trace_id=), which has no path param at all.
-  voxgig_value* reqd_params = reqd_names(point, "params");
-  voxgig_value* reqd_query = reqd_names(point, "query");
 
   voxgig_value* qand = v_list();
   voxgig_value* q = cmap(1, "`$AND`", qand);
@@ -238,11 +250,9 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
   voxgig_list* nl = voxgig_as_list(names);
   for (size_t ki = 0; ki < nl->len; ki++) {
     const char* key = voxgig_as_string(nl->items[ki]);
-    bool is_id = strcmp(key, "id") == 0;
-    bool is_reqd = !voxgig_isempty(voxgig_select(reqd_params, v_str(key))) ||
-                   !voxgig_isempty(voxgig_select(reqd_query, v_str(key)));
-
-    if (is_id || is_reqd) {
+    // Path AND query: a path-only read misses a query-addressed record
+    // (e.g. GET /result?trace_id=), which has no path param at all.
+    if (0 == strcmp(key, "id") || requires_arg(point, "params", key) || requires_arg(point, "query", key)) {
       voxgig_value* v = param_value(ctx, ctx->point, key);
       voxgig_value* ka = getp(op->alias, key);
 
@@ -309,8 +319,7 @@ static bool agrees(voxgig_value* ent, const char* name, voxgig_value* from, voxg
 // that rules out only a record that holds another value.
 static voxgig_value* matching(Context* ctx, voxgig_value* entmap, voxgig_value* args) {
   voxgig_value* found = voxgig_select(entmap, build_args(ctx, args));
-  if (!voxgig_is_list(found) || !v_is_map(ctx->point) ||
-      !v_is_noval(getpath2(ctx->point, "select", "$action"))) {
+  if (!voxgig_is_list(found) || !v_is_map(ctx->point) || NULL != action_of(ctx->point)) {
     return found;
   }
 
@@ -378,15 +387,7 @@ static voxgig_value* route_id_field(voxgig_value* config, const char* entname) {
     const char* keys[6] = {"entity", entname, "op", ops[oi], "points", NULL};
     voxgig_value* points = getpath_c(config, keys);
     if (!voxgig_is_list(points)) continue;
-    voxgig_value* canonical = v_list();
-    voxgig_list* pl = voxgig_as_list(points);
-    for (size_t i = 0; i < pl->len; i++) {
-      voxgig_value* action = getp(getp(pl->items[i], "select"), "$action");
-      if (v_is_noval(action) || v_is_null(action)) {
-        voxgig_list_push(voxgig_as_list(canonical), v_share(pl->items[i]));
-      }
-    }
-    voxgig_value* best = pick_point(0 < voxgig_as_list(canonical)->len ? canonical : points);
+    voxgig_value* best = pick_point(points);
     voxgig_value* names = path_params(best);
     size_t count = voxgig_as_list(names)->len;
     voxgig_value* last = 0 < count ? voxgig_as_list(names)->items[count - 1] : NULL;
@@ -586,8 +587,7 @@ static bool unnamed_read(voxgig_value* config, const char* entname) {
   voxgig_value* points = getpath_c(config, lpath);
   voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
   for (size_t i = 0; NULL != pl && i < pl->len; i++) {
-    if (side_binary(getp(pl->items[i], "response"), "raw") &&
-        NULL == get_str(getp(pl->items[i], "select"), "$action")) {
+    if (side_binary(getp(pl->items[i], "response"), "raw") && NULL == action_of(pl->items[i])) {
       return true;
     }
   }
@@ -605,7 +605,7 @@ static SlotKind slot_kind(voxgig_value* config, const char* entname, voxgig_valu
   if (0 == strcmp(opname, "load") && side_binary(getp(point, "response"), "raw")) return SLOT_READ;
   voxgig_value* body = getp(point, "body");
   if (writes && side_binary(body, "raw") &&
-      (NULL != get_str(getp(point, "select"), "$action") || unnamed_read(config, entname))) {
+      (NULL != action_of(point) || unnamed_read(config, entname))) {
     return SLOT_WRITE;
   }
   if (writes && v_str_eq(getp(body, "kind"), "multipart")) {
@@ -872,7 +872,7 @@ static voxgig_value* slot_answer(TestState* ts, Context* ctx, voxgig_value* entm
   if (NULL == ent) return not_found(ctx);
   char idbuf[32];
   const char* id = id_text(getp(ent, "id"), idbuf, sizeof(idbuf));
-  const char* slot = get_str(getp(ctx->point, "select"), "$action");
+  const char* slot = action_of(ctx->point);
   if (NULL == slot) slot = "";
   voxgig_value* headers = getp(fetchdef, "headers");
   StoredSlot* stored = slot_find(ts, ctx->op->entity, id, slot);
@@ -1076,10 +1076,8 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
   }
 
   if (strcmp(opname, "update") == 0 || strcmp(opname, "patch") == 0) {
-    // `$body` travels on the wire alone; the record is the rest.
     voxgig_value* reqdata = ctx->reqdata;
-    voxgig_value* rec = voxgig_is_map(reqdata) ? voxgig_clone(reqdata) : v_map();
-    voxgig_delprop(rec, v_str("$body"));
+    voxgig_value* rec = voxgig_is_map(reqdata) ? record(ctx) : v_map();
     voxgig_value* found = matching(ctx, entmap, rec);
     voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
     if (v_is_noval(ent) || v_is_null(ent)) {
@@ -1099,8 +1097,9 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
   if (strcmp(opname, "remove") == 0) {
     voxgig_value* found = matching(ctx, entmap, ctx->reqmatch);
     voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
-    // Remove only the first matched entity; a miss succeeds as a no-op.
-    if (voxgig_is_map(ent)) {
+    // Remove only the first matched entity; a miss succeeds as a no-op. An
+    // action has an endpoint of its own, which leaves the record.
+    if (voxgig_is_map(ent) && NULL == action_of(ctx->point)) {
       voxgig_value* id = getp(ent, "id");
       voxgig_delprop(entmap, id);
     }
@@ -1121,9 +1120,10 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
       id = v_str(buf);
     }
 
-    voxgig_value* ent = voxgig_clone(ctx->reqdata);
+    voxgig_value* ent = record(ctx);
     if (voxgig_is_map(ent)) {
-      voxgig_delprop(ent, v_str("$body"));
+      voxgig_value* stored = NULL == action_of(ctx->point) ? NULL : voxgig_getprop(entmap, id, NULL);
+      if (voxgig_is_map(stored)) ent = voxgig_merge(clist(2, v_share(stored), ent), VOXGIG_MAXDEPTH);
       setp(ent, "id", id);
       voxgig_list* own = voxgig_as_list(own_id_fields(ctx->config, op->entity));
       for (size_t i = 0; i < own->len; i++) {

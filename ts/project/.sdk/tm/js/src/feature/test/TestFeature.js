@@ -99,7 +99,7 @@ function idForms(val) {
 
 
 // The record the mock keeps: the request data without `$body`, which only the
-// wire carries. What the path names is the text it has there.
+// wire carries, and `$action`. What the path names is the text it has there.
 function recordOf(ctx) {
   const out = { ...bodyForm(ctx.reqdata || {}) }
   for (const { name } of ctx.point?.args?.params || []) {
@@ -108,7 +108,13 @@ function recordOf(ctx) {
     }
   }
   delete out.$body
+  delete out.$action
   return out
+}
+
+
+function actionOf(point) {
+  return point?.select?.$action
 }
 
 
@@ -523,8 +529,9 @@ class TestFeature extends BaseFeature {
         const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         const ent = getelem(found, 0)
         // Remove only the first matched entity. If nothing matches,
-        // succeed as a no-op rather than erroring.
-        if (null != ent) {
+        // succeed as a no-op rather than erroring. An action has an endpoint
+        // of its own, which leaves the record.
+        if (null != ent && null == actionOf(ctx.point)) {
           delprop(entmap, getprop(ent, 'id'))
         }
         return respond(200)
@@ -536,7 +543,8 @@ class TestFeature extends BaseFeature {
           id = mintId()
         }
 
-        const ent = clone(recordOf(ctx))
+        const held = null == actionOf(ctx.point) ? undefined : getprop(entmap, id)
+        const ent = null == held ? clone(recordOf(ctx)) : merge([held, recordOf(ctx)])
         setprop(ent, 'id', id)
         for (const idField of ownIdFields(ctx.config, struct.getpath, getprop(op, 'entity'))) {
           if (null == getprop(ent, idField)) {
@@ -852,12 +860,13 @@ class TestFeature extends BaseFeature {
     const getelem = struct.getelem
     const select = struct.select
     const transform = struct.transform
-    const isempty = struct.isempty
     const clone = struct.clone
 
     const opname = getprop(op, 'name')
-    const points = getpath(ctx.config, [
+    const every = getpath(ctx.config, [
       'entity', getprop(ctx.entity, 'name'), 'op', opname, 'points']) || []
+    const plain = every.filter((pt) => null == actionOf(pt))
+    const points = 0 < plain.length ? plain : every
 
     // Pick the entity's own endpoint, not a cross-reference from another
     // resource that also returns it — the same rule makePoint falls back to,
@@ -925,7 +934,7 @@ class TestFeature extends BaseFeature {
     }
 
     for (let k of names) {
-      if ('id' === k || !isempty(select(reqd, k))) {
+      if ('id' === k || reqd.includes(k)) {
         const v = paramValue(ctx, ctx.point, k)
         const ka = getprop(op.alias, k)
 

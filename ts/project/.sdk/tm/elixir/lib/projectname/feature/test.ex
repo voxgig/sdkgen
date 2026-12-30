@@ -210,9 +210,7 @@ defmodule ProjectName.Feature.Test do
 
       opn when opn in ["update", "patch"] ->
         reqdata = S.getprop(fctx, "reqdata")
-        # `$body` travels on the wire alone; the record is the rest.
-        rec = if S.ismap(reqdata), do: S.clone(reqdata), else: S.jm([])
-        S.delprop(rec, "$body")
+        rec = if S.ismap(reqdata), do: kept_record(fctx), else: S.jm([])
         found = matching(f, fctx, op, entmap, rec)
         ent = S.getelem(found, 0)
 
@@ -232,7 +230,8 @@ defmodule ProjectName.Feature.Test do
         found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
         ent = S.getelem(found, 0)
 
-        if S.ismap(ent) do
+        # An action has an endpoint of its own, which leaves the record.
+        if S.ismap(ent) and action_of(S.getprop(fctx, "point")) == nil do
           S.delprop(entmap, S.stringify(S.getprop(ent, "id")))
         end
 
@@ -242,10 +241,11 @@ defmodule ProjectName.Feature.Test do
         build_args(f, fctx, op, S.getprop(fctx, "reqdata"))
         eid = Utility.param_value(fctx, S.getprop(fctx, "point"), "id")
         eid = if eid == nil, do: gen_id(), else: eid
-        ent = S.clone(S.getprop(fctx, "reqdata"))
+        made = kept_record(fctx)
+        held = if action_of(S.getprop(fctx, "point")) != nil, do: S.getprop(entmap, S.stringify(eid))
+        ent = if S.ismap(held), do: S.merge(S.jt([held, made])), else: made
 
         if S.ismap(ent) do
-          S.delprop(ent, "$body")
           S.setprop(ent, "id", eid)
 
           for id_field <- own_id_fields(S.getprop(fctx, "config"), S.getprop(op, "entity")),
@@ -284,7 +284,7 @@ defmodule ProjectName.Feature.Test do
 
     cond do
       opname == "load" and raw?.(res) -> "read"
-      writes and raw?.(body) and (S.getprop(S.getprop(point, "select"), "$action") != nil or unnamed_read?(config, entname)) -> "write"
+      writes and raw?.(body) and (action_of(point) != nil or unnamed_read?(config, entname)) -> "write"
       writes and S.getprop(body, "kind") == "multipart" and S.islist(fields) and
           Enum.any?(H.entries(fields), fn {_, fd} -> S.getprop(fd, "binary") == true end) -> "parts"
       true -> nil
@@ -298,7 +298,7 @@ defmodule ProjectName.Feature.Test do
       Enum.any?(H.entries(points), fn {_, p} ->
         rs = S.getprop(p, "response")
         S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true and
-          S.getprop(S.getprop(p, "select"), "$action") == nil
+          action_of(p) == nil
       end)
   end
 
@@ -484,7 +484,7 @@ defmodule ProjectName.Feature.Test do
     if ent == nil do
       respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
     else
-      slot = to_string(S.getprop(S.getprop(S.getprop(fctx, "point"), "select"), "$action") || "")
+      slot = to_string(action_of(S.getprop(fctx, "point")) || "")
       key = {to_string(S.getprop(op, "entity")), to_string(S.getprop(ent, "id")), slot}
       headers = S.getprop(fetchdef, "headers")
       stored = Map.get(S.getprop(f, "_bytes"), key)
@@ -597,32 +597,42 @@ defmodule ProjectName.Feature.Test do
     if S.islist(parts), do: S.size(parts), else: 0
   end
 
-  # The entity's own endpoint: a terminal `{param}` marks a record route,
-  # and among equals the shallower path wins (the same rule as make_point).
+  defp action_of(point), do: S.getprop(S.getprop(point, "select"), "$action")
+
+  # The entity's own endpoint: one that no action names, then a terminal
+  # `{param}`, which marks a record route, then the shallower path (the same
+  # rule as make_point).
   defp pick_point(points) do
-    n = if S.islist(points), do: S.size(points), else: 0
+    all = H.elements(points)
+    plain = Enum.filter(all, &(action_of(&1) == nil))
 
-    if n == 0 do
-      nil
-    else
-      rest = if n > 1, do: Enum.to_list(1..(n - 1)), else: []
+    case if(plain == [], do: all, else: plain) do
+      [] ->
+        nil
 
-      Enum.reduce(rest, S.getelem(points, 0), fn i, point ->
-        cand = S.getelem(points, i)
-
-        cond do
-          point_terminal?(cand) != point_terminal?(point) -> if point_terminal?(cand), do: cand, else: point
-          point_depth(cand) < point_depth(point) -> cand
-          true -> point
-        end
-      end)
+      [first | rest] ->
+        Enum.reduce(rest, first, fn cand, point ->
+          cond do
+            point_terminal?(cand) != point_terminal?(point) -> if point_terminal?(cand), do: cand, else: point
+            point_depth(cand) < point_depth(point) -> cand
+            true -> point
+          end
+        end)
     end
   end
 
-  # select marks each child it reads, and the point is the shared config's.
   defp reqd_names(point, kind) do
-    reqd_args = S.select(S.clone(S.getpath(point, "args." <> kind)), S.jm(["reqd", true]))
-    S.transform(reqd_args, S.jt(["`$EACH`", "", "`$KEY.name`"]))
+    for arg <- H.elements(S.getprop(S.getprop(point, "args"), kind)),
+        S.getprop(arg, "reqd") == true,
+        do: S.getprop(arg, "name")
+  end
+
+  # The record the mock keeps: the request data without `$body`, which only the
+  # wire carries, and `$action`.
+  defp kept_record(fctx) do
+    rec = S.clone(S.getprop(fctx, "reqdata"))
+    if S.ismap(rec), do: Enum.each(["$body", "$action"], &S.delprop(rec, &1))
+    rec
   end
 
   # The entity's declared identity field (`entity.id.field`), where it names
@@ -648,18 +658,12 @@ defmodule ProjectName.Feature.Test do
   defp route_id_field(config, entname) when is_binary(entname) do
     routes =
       for opname <- ["load", "remove", "update", "patch"],
-          points = S.getpath(config, S.jt(["entity", entname, "op", opname, "points"])),
-          S.islist(points) and S.size(points) > 0 do
-        canonical = for {_, p} <- H.entries(points), S.getprop(S.getprop(p, "select"), "$action") == nil, do: p
-        pick_point(if canonical == [], do: points, else: S.jt(canonical))
-      end
+          point = pick_point(S.getpath(config, S.jt(["entity", entname, "op", opname, "points"]))),
+          do: point
 
     own =
       Enum.find_value(routes, fn point ->
-        query = S.getprop(S.getprop(point, "args"), "query")
-        reqd = for {_, arg} <- H.entries(query), S.getprop(arg, "reqd") == true, do: S.getprop(arg, "name")
-
-        case {point_terminal?(point) and path_params(point) != [], reqd} do
+        case {point_terminal?(point) and path_params(point) != [], reqd_names(point, "query")} do
           {true, _} -> List.last(path_params(point))
           {_, [name]} -> name
           _ -> nil
@@ -678,7 +682,7 @@ defmodule ProjectName.Feature.Test do
     found = S.select(entmap, build_args(f, ctx, op, args))
     point = S.getprop(ctx, "point")
 
-    if point == nil or S.getprop(S.getprop(point, "select"), "$action") != nil do
+    if point == nil or action_of(point) != nil do
       found
     else
       wants =
@@ -723,8 +727,7 @@ defmodule ProjectName.Feature.Test do
     point = pick_point(points)
     # Path AND query: a path-only read misses a query-addressed record
     # (e.g. GET /result?trace_id=), which has no path param at all.
-    reqd_params = reqd_names(point, "params")
-    reqd_query = reqd_names(point, "query")
+    compared = ["id"] ++ reqd_names(point, "params") ++ reqd_names(point, "query")
 
     qand = S.jt([])
     q = S.jm(["`$AND`", qand])
@@ -754,10 +757,7 @@ defmodule ProjectName.Feature.Test do
       end
 
     Enum.each(names, fn key ->
-      is_id = key == "id"
-      is_reqd = not S.isempty(S.select(reqd_params, key)) or not S.isempty(S.select(reqd_query, key))
-
-      if is_id or is_reqd do
+      if key in compared do
         v = Utility.param_value(ctx, S.getprop(ctx, "point"), key)
         ka = if S.getprop(op, "alias") != nil, do: S.getprop(S.getprop(op, "alias"), key), else: nil
 

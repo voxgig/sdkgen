@@ -84,7 +84,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
   // bare payload means the transform unwraps a property that is not there and
   // the caller gets nothing. Mirrors the go/ts/lua/php mocks.
   // The record the mock keeps: the request data without `$body`, which only the
-  // wire carries. What the path names is the text it has there.
+  // wire carries, and `$action`. What the path names is the text it has there.
   private def record(ctx: Context): JMap[String, Object] = {
     if (ctx.reqdata == null) return null
     val out = new LinkedHashMap[String, Object](Helpers.toMapAny(Plain.bodyForm(ctx.reqdata)))
@@ -92,6 +92,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       out.put(param.name, Plain.sentForm(ctx.reqdata.get(param.name)))
     }
     out.remove("$body")
+    out.remove("$action")
     out
   }
 
@@ -203,8 +204,9 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     } else if ("remove" == op.name) {
       val found = matching(ctx, op, entmap, ctx.reqmatch)
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
+      // An action has an endpoint of its own, which leaves the record.
       ent match {
-        case m: JMap[_, _] =>
+        case m: JMap[_, _] if !TestFeature.named(ctx.point) =>
           val id = Struct.getprop(m, "id", null)
           Struct.delprop(entmap, id)
         case _ =>
@@ -220,7 +222,12 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
           java.lang.Integer.valueOf(r.nextInt(0x10000)), java.lang.Integer.valueOf(r.nextInt(0x10000)))
       }
 
-      val ent = Struct.clone(record(ctx))
+      val stored = if (TestFeature.named(ctx.point)) Struct.getprop(entmap, id, null) else null
+      val made = Struct.clone(record(ctx))
+      val ent = stored match {
+        case held: JMap[_, _] => Struct.merge(Struct.jt(held, made))
+        case _ => made
+      }
       ent match {
         case entm0: JMap[_, _] =>
           val entm = entm0.asInstanceOf[JMap[String, Object]]
@@ -452,10 +459,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
   private def matching(ctx: Context, op: Operation, entmap: JMap[String, Object],
       args: JMap[String, Object]): JList[Object] = {
     val found = Struct.select(entmap, buildArgs(ctx, op, args))
-    if (found == null || ctx.point == null
-        || Struct.getprop(Struct.getprop(ctx.point, "select", null), "$action", null) != null) {
-      return found
-    }
+    if (found == null || ctx.point == null || TestFeature.named(ctx.point)) return found
 
     val needs: List[(String, String)] = List("params", "query").flatMap { kind =>
       Struct.getpath(ctx.point, java.util.List.of("args", kind)) match {
@@ -502,54 +506,12 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
   private def buildArgs(ctx: Context, op: Operation, args: JMap[String, Object]): Object = {
     val opname = op.name
 
-    // Pick the entity's own endpoint from config, not a cross-reference from
-    // another resource that also returns it — the same rule makePoint falls
-    // back to, so the seed-data query is built from the endpoint the request
-    // will actually be sent to: a terminal `{id}` marks a record route, and
-    // failing that the shallower path wins.
-    val points = Struct.getpath(ctx.config,
-      java.util.List.of("entity", if (ctx.entity == null) "" else ctx.entity.getName(), "op", opname, "points"))
-    var point = Struct.getelem(points, java.lang.Integer.valueOf(0))
-    points match {
-      case plist: java.util.List[_] =>
-        def pointPartsLen(p: Object): Int =
-          Struct.getprop(p, "parts") match {
-            case parts: java.util.List[_] => parts.size()
-            case _ => 0
-          }
-        def pointTerminalParam(p: Object): Boolean =
-          Struct.getprop(p, "parts") match {
-            case parts: java.util.List[_] if parts.size() > 0 =>
-              parts.get(parts.size() - 1) match {
-                case s: String => s.startsWith("{")
-                case _ => false
-              }
-            case _ => false
-          }
-        var k = 0
-        while (k < plist.size()) {
-          val cand = plist.get(k).asInstanceOf[Object]
-          val candTerm = pointTerminalParam(cand)
-          val bestTerm = pointTerminalParam(point)
-          if (candTerm != bestTerm) {
-            if (candTerm) point = cand
-          } else if (pointPartsLen(cand) < pointPartsLen(point)) {
-            point = cand
-          }
-          k += 1
-        }
-      case _ =>
-    }
+    val point = TestFeature.ownPoint(Struct.getpath(ctx.config,
+      java.util.List.of("entity", if (ctx.entity == null) "" else ctx.entity.getName(), "op", opname, "points")))
 
     // Path AND query: a path-only read misses a query-addressed record
     // (e.g. GET /result?trace_id=), which has no path param at all.
-    val reqdArgs = Struct.jt()
-    for (kind <- List("params", "query")) {
-      // select marks each child it reads, and the point is the shared config's.
-      val argsPath = Struct.clone(Struct.getpath(point, java.util.List.of("args", kind)))
-      reqdArgs.addAll(Struct.select(argsPath, Struct.jm("reqd", java.lang.Boolean.TRUE)))
-    }
-    val reqd = Struct.transform(reqdArgs, Struct.jt("`$EACH`", "", "`$KEY.name`"))
+    val compared = "id" +: point.toSeq.flatMap(own => Seq("params", "query").flatMap(TestFeature.reqdNames(own, _)))
 
     val qand = Struct.jt()
     val q = Struct.jm("`$AND`", qand)
@@ -576,11 +538,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     val kit = names.iterator()
     while (kit.hasNext) {
       val key = kit.next()
-      val isId = "id" == key
-      val selected = Struct.select(reqd, key)
-      val isReqd = !Struct.isempty(selected)
-
-      if (isId || isReqd) {
+      if (compared.contains(key)) {
         val v = Param.paramValue(ctx, ctx.point, key)
         val ka = Struct.getprop(op.alias, key)
 
@@ -646,7 +604,7 @@ object TestFeature {
   private def rawBinary(part: Object): Boolean =
     "raw" == Struct.getprop(part, "kind") && java.lang.Boolean.TRUE == Struct.getprop(part, "binary")
 
-  private def named(point: Object): Boolean =
+  def named(point: Object): Boolean =
     Struct.getprop(Struct.getprop(point, "select", null), "$action", null) match {
       case null => false
       case v => "__UNDEFINED__" != v
@@ -687,28 +645,39 @@ object TestFeature {
     case _ => Nil
   }
 
+  private def terminal(point: Object): Boolean = items(Struct.getprop(point, "parts")).lastOption match {
+    case Some(s: String) => s.startsWith("{")
+    case _ => false
+  }
+
+  // The entity's own endpoint, not a cross-reference from another resource
+  // that also returns it, by the rule makePoint falls back to: one that no
+  // action names, then a terminal `{id}`, which marks a record route, then the
+  // shallower path.
+  def ownPoint(points: Object): Option[Object] = {
+    val all = items(points)
+    val plain = all.filter(p => !named(p))
+    (if (plain.isEmpty) all else plain)
+      .minByOption(p => (if (terminal(p)) 0 else 1, items(Struct.getprop(p, "parts")).size))
+  }
+
+  def reqdNames(point: Object, kind: String): Seq[String] =
+    items(Struct.getpath(point, java.util.List.of("args", kind)))
+      .filter(arg => java.lang.Boolean.TRUE == Struct.getprop(arg, "reqd"))
+      .map(arg => String.valueOf(Struct.getprop(arg, "name")))
+
   // The parameter the entity's own route ends in, else the one query parameter
   // it requires. A route that ends in a literal gives its last parameter, where
   // no operation has a better answer.
   def routeIdField(config: Object, entityName: String): String = {
-    def parts(point: Object): Seq[Object] = items(Struct.getprop(point, "parts"))
-    def terminal(point: Object): Boolean = parts(point).lastOption match {
-      case Some(s: String) => s.startsWith("{")
-      case _ => false
-    }
-    val routes = Seq("load", "remove", "update", "patch").map { opname =>
-      items(Struct.getpath(config, java.util.List.of("entity",
+    val routes = Seq("load", "remove", "update", "patch").flatMap { opname =>
+      ownPoint(Struct.getpath(config, java.util.List.of("entity",
         if (entityName == null) "" else entityName, "op", opname, "points")))
-    }.filter(_.nonEmpty).map { points =>
-      val canonical = points.filter(p => !named(p))
-      (if (canonical.isEmpty) points else canonical)
-        .minBy(p => (if (terminal(p)) 0 else 1, parts(p).size))
     }
     val own = routes.flatMap { point =>
-      val reqd = items(Struct.getpath(point, java.util.List.of("args", "query")))
-        .filter(arg => java.lang.Boolean.TRUE == Struct.getprop(arg, "reqd"))
+      val reqd = reqdNames(point, "query")
       if (terminal(point) && pathParams(point).nonEmpty) pathParams(point).lastOption
-      else if (1 == reqd.size) Some(String.valueOf(Struct.getprop(reqd.head, "name")))
+      else if (1 == reqd.size) reqd.headOption
       else None
     }
     own.headOption.orElse(routes.flatMap(point => pathParams(point).lastOption).headOption).getOrElse("id")

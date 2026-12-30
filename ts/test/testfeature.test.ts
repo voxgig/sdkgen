@@ -258,6 +258,32 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test what a call is 
   })
 
 
+  // The action stands first, as in a GraphQL API whose fields it is read from.
+  test('a call that names an action acts on the record its id names', async () => {
+    const lend = {
+      parts: ['widget', '{id}', 'lend'], select: { $action: 'lend' },
+      args: { params: [{ name: 'id', reqd: true }, { name: 'reader', reqd: true }], query: [] },
+    }
+    const both = { points: [lend, point()] }
+    const call = makeMock({ widget: { w1: { name: 'one' }, w2: { name: 'two' } } }, undefined,
+      widget({ load: both, list: both, create: both, update: both, patch: both, remove: both }), lang)
+    const sent = { id: 'w1', reader: 'ann', $action: 'lend' }
+
+    strictEqual((await call('load', { reqmatch: sent })).data.name, 'one')
+    deepStrictEqual((await call('list', { reqmatch: sent })).data.map((r: any) => r.id), ['w1'])
+
+    deepStrictEqual((await call('update', { reqdata: sent })).data, { name: 'one', id: 'w1', reader: 'ann' })
+    deepStrictEqual((await call('patch', { reqdata: { ...sent, reader: 'bo' } })).data,
+      { name: 'one', id: 'w1', reader: 'bo' })
+    deepStrictEqual((await call('create', { reqdata: { ...sent, page: 7 } })).data,
+      { name: 'one', id: 'w1', reader: 'ann', page: 7 })
+    strictEqual((await call('update', { reqdata: { ...sent, id: 'w9' } })).status, 404)
+
+    strictEqual((await call('remove', { reqmatch: sent })).status, 200)
+    strictEqual((await call('load', { reqmatch: sent })).data.page, 7)
+  })
+
+
   // A key stands for one parameter. Where the route takes `{id}` and another
   // after it, the seed says what the other holds.
   test('a parameter beside {id} keeps the value its seed gives', async () => {
@@ -400,6 +426,8 @@ describe('feature:test parity', () => {
   const QUERY = /args\.query|["']query["']/
   const DECLARED = /\bid["']?(?:\s*,\s*|\s+|\.)["']?field\b/
   const TEXT = /\bis compared as text\b/
+  const SELECTED = /select\W{1,3}(?:h\.A\(\), )?&?\(?\$?reqd/i
+  const ACTION_MARK = 'An action has an endpoint of its own, which leaves the record'
 
   test('the site table covers every SDK target', () => {
     const NON_SDK = ['go-cli', 'go-mcp', 'py-data']
@@ -439,6 +467,15 @@ describe('feature:test parity', () => {
     test(target + ': a number and its text find the same record', () => {
       ok(TEXT.test(Fs.readFileSync(Path.join(TM, target, rel), 'utf8')),
         target + ': the mock no longer finds a record by a numeric id (' + rel + ')')
+    })
+
+    // The struct library's `select` lets a text with a `$` through, so it finds
+    // `$action` in any list of names.
+    test(target + ': a call that names an action finds its record, and a remove leaves it', () => {
+      const src = Fs.readFileSync(Path.join(TM, target, rel), 'utf8')
+      ok(!SELECTED.test(src), target + ': a name is looked for among the required ones by select (' + rel + ')')
+      ok(src.replace(/\s*\n\s*(?:\/\/|#|--|;;|\*)?\s*/g, ' ').includes(ACTION_MARK),
+        target + ': a remove no longer says that an action leaves the record (' + rel + ')')
     })
   }
 })

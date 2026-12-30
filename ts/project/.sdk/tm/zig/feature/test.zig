@@ -128,27 +128,13 @@ fn ownIdFields(config: Value, entname: []const u8) Value {
 fn routeIdField(config: Value, entname: []const u8) []const u8 {
     var fallback: ?[]const u8 = null;
     for ([_][]const u8{ "load", "remove", "update", "patch" }) |opname| {
-        const points = h.getpath(&.{ "entity", entname, "op", opname, "points" }, config);
-        if (points != .array) continue;
-        const canonical = h.olist();
-        for (points.array.data.items) |pt| {
-            if (h.is_noval(h.getpath(&.{ "select", "$action" }, pt))) canonical.array.append(pt) catch {};
-        }
-        const best = pick_point(if (0 < canonical.array.data.items.len) canonical else points);
+        const best = pick_point(h.getpath(&.{ "entity", entname, "op", opname, "points" }, config));
+        if (best != .object) continue;
         const names = store.pathParams(best);
         if (0 < names.len and point_terminal(best)) return names[names.len - 1];
 
-        const query = h.getpath(&.{ "args", "query" }, best);
-        var asked: Value = h.vnull();
-        var reqd: usize = 0;
-        if (query == .array) {
-            for (query.array.data.items) |arg| {
-                if (!h.veq(h.getp(arg, "reqd"), h.vbool(true))) continue;
-                asked = h.getp(arg, "name");
-                reqd += 1;
-            }
-        }
-        if (1 == reqd and asked == .string) return asked.string;
+        const reqd = reqd_names(best, "query").array.data.items;
+        if (1 == reqd.len) return reqd[0].string;
         if (fallback == null and 0 < names.len) fallback = names[names.len - 1];
     }
     return fallback orelse "id";
@@ -268,15 +254,22 @@ fn point_depth(p: Value) usize {
     return if (parts == .array) parts.array.data.items.len else 0;
 }
 
-// The entity's own endpoint: a terminal `{param}` marks a record route, and
-// among equals the shallower path wins (the same rule as make_point).
+fn action_of(point: Value) ?[]const u8 {
+    return h.get_str(h.getp(point, "select"), "$action");
+}
+
+// The entity's own endpoint: one that no action names, then a terminal
+// `{param}`, which marks a record route, then the shallower path (the same
+// rule as make_point).
 fn pick_point(points: Value) Value {
     if (points != .array) return h.vnull();
     const items = points.array.data.items;
     if (items.len == 0) return h.vnull();
     var point = items[0];
     for (items[1..]) |cand| {
-        if (point_terminal(cand) != point_terminal(point)) {
+        if ((action_of(cand) == null) != (action_of(point) == null)) {
+            if (action_of(cand) == null) point = cand;
+        } else if (point_terminal(cand) != point_terminal(point)) {
             if (point_terminal(cand)) point = cand;
         } else if (point_depth(cand) < point_depth(point)) {
             point = cand;
@@ -285,21 +278,24 @@ fn pick_point(points: Value) Value {
     return point;
 }
 
-// Each name is read from its arg: this struct port's `$EACH` transform answers
-// null for every `$KEY.name`, where the other ports answer the names.
 fn reqd_names(point: Value, kind: []const u8) Value {
-    // select marks each child it reads, and the point is the shared config's.
-    // The copy lives in the SDK's arena, freed with it at exit.
-    const args_path = h.clone(h.getpath(&.{ "args", kind }, point));
-    const reqd_args = vs.select(h.A(), args_path, h.jo(&.{.{ "reqd", h.vbool(true) }})) catch return h.olist();
     const names = h.olist();
-    if (reqd_args == .array) {
-        for (reqd_args.array.data.items) |arg| {
-            const name = h.getp(arg, "name");
-            if (name == .string) names.array.append(name) catch {};
-        }
+    const asked = h.getpath(&.{ "args", kind }, point);
+    if (asked != .array) return names;
+    for (asked.array.data.items) |arg| {
+        const name = h.getp(arg, "name");
+        if (name == .string and (h.get_bool(arg, "reqd") orelse false)) names.array.append(name) catch {};
     }
     return names;
+}
+
+// The record the mock keeps: the request data without `$body`, which only the
+// wire carries, and `$action`.
+fn kept_record(ctx: *Context) Value {
+    const out = if (ctx.reqdata == .object) h.clone(ctx.reqdata) else h.omap();
+    h.del_prop(out, h.vstr("$body"));
+    h.del_prop(out, h.vstr("$action"));
+    return out;
 }
 
 // The stored records a call means. The route it took may ask for more than the
@@ -309,7 +305,7 @@ fn matching(ctx: *Context, entmap: Value, args: Value) Value {
     const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
     const point = ctx.point;
     if (found != .array or point != .object) return found;
-    if (!h.is_noval(h.getpath(&.{ "select", "$action" }, point))) return found;
+    if (action_of(point) != null) return found;
 
     const out = h.olist();
     for (found.array.data.items) |ent| {
@@ -398,11 +394,7 @@ fn build_args(ctx: *Context, args: Value) Value {
 
     for (names.array.data.items) |name| {
         const key = name.string;
-        const is_id = std.mem.eql(u8, key, "id");
-        const is_reqd = !h.is_empty(vs.select(h.A(), reqd_params, h.vstr(key)) catch h.olist()) or
-            !h.is_empty(vs.select(h.A(), reqd_query, h.vstr(key)) catch h.olist());
-
-        if (is_id or is_reqd) {
+        if (std.mem.eql(u8, key, "id") or names_has(reqd_params, key) or names_has(reqd_query, key)) {
             const v = utilmod.param_value(ctx, ctx.point, key);
             const ka = h.getp(op.alias, key);
 
@@ -519,17 +511,14 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         }
         return respond(ctx, 200, h.clone(found), &.{});
     } else if (std.mem.eql(u8, op.name, "update") or std.mem.eql(u8, op.name, "patch")) {
-        const reqdata = ctx.reqdata;
-        // `$body` travels on the wire alone; the record is the rest.
-        const rec = if (reqdata == .object) h.clone(reqdata) else h.omap();
-        h.del_prop(rec, h.vstr("$body"));
+        const rec = kept_record(ctx);
         const found = matching(ctx, entmap, rec);
         var ent = h.get_elem(found, h.vnum(0), h.vnull());
         if (h.is_noval(ent)) {
             // update miss: 404, never another record
             return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
         }
-        if (ent == .object and reqdata == .object) {
+        if (ent == .object and ctx.reqdata == .object) {
             ent = h.merge(h.ja(&.{ ent, rec }));
         }
         h.del_prop(ent, h.vstr("$KEY"));
@@ -537,7 +526,8 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
     } else if (std.mem.eql(u8, op.name, "remove")) {
         const found = matching(ctx, entmap, ctx.reqmatch);
         const ent = h.get_elem(found, h.vnum(0), h.vnull());
-        if (ent == .object) {
+        // An action has an endpoint of its own, which leaves the record.
+        if (ent == .object and action_of(ctx.point) == null) {
             h.del_prop(entmap, h.vstr(h.scalar_str(h.getp(ent, "id"))));
         }
         return respond(ctx, 200, h.vnull(), &.{});
@@ -552,18 +542,17 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
                 @as(u64, @intCast(h.rand_int(0x10000))),
             }) catch "id");
         }
-        const ent = h.clone(ctx.reqdata);
-        if (ent == .object) {
-            h.del_prop(ent, h.vstr("$body"));
-            h.setp(ent, "id", id);
-            for (ownIdFields(ctx.config, op.entity).array.data.items) |field| {
-                if (h.is_noval(h.getp(ent, field.string))) h.setp(ent, field.string, id);
-            }
-            h.setp(entmap, h.scalar_str(id), ent);
-            h.del_prop(ent, h.vstr("$KEY"));
-            return withParts(bs, ctx, kind, id, fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
+        if (ctx.reqdata != .object) return respond(ctx, 200, h.clone(ctx.reqdata), &.{});
+        var ent = kept_record(ctx);
+        const had = if (action_of(ctx.point) == null) h.vnull() else h.getp(entmap, h.scalar_str(id));
+        if (had == .object) ent = h.merge(h.ja(&.{ had, ent }));
+        h.setp(ent, "id", id);
+        for (ownIdFields(ctx.config, op.entity).array.data.items) |field| {
+            if (h.is_noval(h.getp(ent, field.string))) h.setp(ent, field.string, id);
         }
-        return respond(ctx, 200, ent, &.{});
+        h.setp(entmap, h.scalar_str(id), ent);
+        h.del_prop(ent, h.vstr("$KEY"));
+        return withParts(bs, ctx, kind, id, fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
     }
 
     return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Unknown operation") }});

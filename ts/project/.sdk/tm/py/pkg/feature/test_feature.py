@@ -92,8 +92,12 @@ def _id_forms(val):
     return [val, text] if numeric else [val]
 
 
+def _action_of(point):
+    return vs.getpath(point, ["select", "$action"])
+
+
 # The record the mock keeps: the request data without `$body`, which only the
-# wire carries. What the path names is the text it has there.
+# wire carries, and `$action`. What the path names is the text it has there.
 def _record(ctx):
     reqdata = ctx.reqdata
     if not isinstance(reqdata, dict):
@@ -105,7 +109,7 @@ def _record(ctx):
         return sent_form(val) if own is None else plain(own, sent_form, True)
 
     return {k: plain(v, wire_text) if k in named else plain(v, sent, True)
-            for k, v in reqdata.items() if k != "$body"}
+            for k, v in reqdata.items() if k not in ("$body", "$action")}
 
 
 class ProjectNameTestFeature(ProjectNameBaseFeature):
@@ -234,8 +238,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
                 ent = vs.getelem(found, 0)
                 # Remove only the first matched entity. If nothing matches,
-                # succeed as a no-op rather than erroring.
-                if isinstance(ent, dict):
+                # succeed as a no-op rather than erroring. An action has an
+                # endpoint of its own, which leaves the record.
+                if isinstance(ent, dict) and _action_of(fctx.point) is None:
                     eid = vs.getprop(ent, "id")
                     vs.delprop(entmap, eid)
                 return respond(200, None)
@@ -250,6 +255,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
                 ent = vs.clone(_record(fctx))
                 if isinstance(ent, dict):
+                    held = None if _action_of(fctx.point) is None else vs.getprop(entmap, eid)
+                    if isinstance(held, dict):
+                        ent = vs.merge([held, ent])
                     ent["id"] = eid
                     for id_field in _own_id_fields(fctx.config, op.entity):
                         if ent.get(id_field) is None:
@@ -487,6 +495,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
     def pick_point(points):
         if not isinstance(points, list) or len(points) == 0:
             return None
+        points = [p for p in points if _action_of(p) is None] or points
 
         def terminal(p):
             parts = vs.getprop(p, "parts")
@@ -574,11 +583,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     names.append(pname)
 
         for key in names:
-            is_id = (key == "id")
-            selected = vs.select(reqd, key)
-            is_reqd = not vs.isempty(selected)
-
-            if is_id or is_reqd:
+            if key == "id" or key in reqd:
                 v = param_value(ctx, ctx.point, key)
                 ka = None
                 if op.alias is not None:

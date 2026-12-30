@@ -19,15 +19,20 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     private const SLOT_CHUNK = 65536;
     private const OCTET = 'application/octet-stream';
 
+    private static function actionOf(mixed $point): ?string
+    {
+        return is_array($point) ? ($point['select']['$action'] ?? null) : null;
+    }
+
     // The record the mock keeps: the request data without `$body`, which only the
-    // wire carries. What the path names is the text it has there.
+    // wire carries, and `$action`. What the path names is the text it has there.
     private static function record(ProjectNameContext $ctx): array
     {
         if (!is_array($ctx->reqdata)) {
             return [];
         }
         $data = $ctx->reqdata;
-        unset($data['$body']);
+        unset($data['$body'], $data['$action']);
         $out = ProjectNamePlain::bodyForm($data);
         foreach (self::pathParams($ctx->point) as $name) {
             if (isset($out[$name])) {
@@ -277,9 +282,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             } elseif ($op->name === 'remove') {
                 $ent = $this->matching($fctx, $op, $entmap, ProjectNamePlain::sentForm($fctx->reqmatch))[0] ?? null;
                 // Remove only the first matched entity. If nothing matches,
-                // succeed as a no-op rather than erroring.
+                // succeed as a no-op rather than erroring. An action has an
+                // endpoint of its own, which leaves the record.
                 $id = is_array($ent) ? ($ent['id'] ?? null) : null;
-                if ($id !== null) {
+                if ($id !== null && null === self::actionOf($fctx->point)) {
                     unset($entmap[$id]);
                     $entity->data[$entname] = $entmap;
                 }
@@ -294,6 +300,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 }
 
                 $ent = self::record($fctx);
+                $held = null === self::actionOf($fctx->point) ? null : ($entmap[$id] ?? null);
+                if (is_array($held)) {
+                    $ent = \Voxgig\Struct\Struct::merge([$held, $ent]);
+                }
                 $ent['id'] = $id;
                 foreach (self::ownIdFields($fctx->config, $entname) as $idField) {
                     $ent[$idField] ??= $id;
@@ -832,6 +842,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 $ctx->config,
                 ['entity', $entityName, 'op', $opname, 'points']
             );
+            if (is_array($points)) {
+                $plain = array_values(array_filter($points, fn($p) => null === self::actionOf($p)));
+                $points = [] === $plain ? $points : $plain;
+            }
             $point = \Voxgig\Struct\Struct::getelem($points, 0);
             if (is_array($points)) {
                 $point_parts_len = function ($p) {
