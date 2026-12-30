@@ -15,7 +15,7 @@ class ProjectNameOriginTest < Minitest::Test
   KEY = "APIKEY-canary-k4f8w2"
   BEARER = "BEARER-canary-b7d2x5"
   REFRESH = "REFRESH-canary-r3n6y8"
-  BOUGHT = "BOUGHT-canary-t9q1z4"
+  REFRESHED = "REFRESHED-canary-t9q1z4"
   OPT = "OPTION-canary-o5h3j7"
   COOKIE = "COOKIE-canary-c2m8l6"
   HSECRET = "HMAC-secret-s6v4p9"
@@ -40,7 +40,7 @@ class ProjectNameOriginTest < Minitest::Test
     },
   }.freeze
 
-  # The scheme a bought token goes to, beside the one that signs.
+  # The scheme a refreshed token goes to, beside the one that signs.
   BEARER_TOKEN = {
     "name" => "bearer", "kind" => "bearer",
     "slot" => { "token" => "token" },
@@ -157,11 +157,11 @@ class ProjectNameOriginTest < Minitest::Test
     holds = ->(value) { full.include?(value) || headers.values.any? { |v| v.include?(value) } }
     if where == "api"
       case path
-      when "/token" then return [200, json, JSON.generate("access_token" => BOUGHT)]
+      when "/token" then return [200, json, JSON.generate("access_token" => REFRESHED)]
       when "/guarded"
         # The token a client holds before its first call there is spent.
         count = HELD.synchronize { STATE["guarded"] += 1 }
-        return 1 < count && holds.call(BOUGHT) ? [200, json, '{"ok":true}'] : [403, json, "{}"]
+        return 1 < count && holds.call(REFRESHED) ? [200, json, '{"ok":true}'] : [403, json, "{}"]
       when "/up" then return [307, { "location" => "#{bases["declared"]}/landed" }, ""]
       when "/up-other" then return [307, { "location" => "#{bases["otherhost"]}/landed" }, ""]
       when "/away-back" then return [307, { "location" => "#{bases["otherhost"]}/back" }, ""]
@@ -236,7 +236,7 @@ class ProjectNameOriginTest < Minitest::Test
     all.select { |a| a["where"] == where }
   end
 
-  def bought
+  def refreshed
     at("api").count { |a| a["url"].split("?")[0] == "/token" }
   end
 
@@ -248,7 +248,7 @@ class ProjectNameOriginTest < Minitest::Test
   # Every canary a request to another origin must not carry, wherever it hides.
   def leaked(arrival)
     text = ([arrival["url"], arrival["body"]] + arrival["headers"].map { |k, v| "#{k}: #{v}" }).join("\n")
-    canaries = [KEY, BEARER, REFRESH, BOUGHT, OPT, COOKIE, HSECRET] + HELD.synchronize { SIGNATURES.dup }
+    canaries = [KEY, BEARER, REFRESH, REFRESHED, OPT, COOKIE, HSECRET] + HELD.synchronize { SIGNATURES.dup }
     canaries.select { |c| text.include?(c) } + CREDENTIAL_NAMES.select { |n| arrival["headers"].key?(n) }
   end
 
@@ -321,7 +321,7 @@ class ProjectNameOriginTest < Minitest::Test
   def skip_without_auth
     options = ProjectNameTestRunner.at_home(ProjectNameConfig.shared_config["options"] || {})
     return unless (options.is_a?(Hash) ? options["auth"] : nil).nil?
-    skip "this SDK's config declares no auth, so its secrets feature buys no token"
+    skip "this SDK's config declares no auth, so its secrets feature refreshes no token"
   end
 
   def refused(label, err, word, *values)
@@ -473,7 +473,7 @@ class ProjectNameOriginTest < Minitest::Test
     }, set: self.class.set(HMAC_SCHEME, BEARER_TOKEN))
   end
 
-  # The chain buys the scheme's first token as it resolves, at the first call.
+  # The chain refreshes the scheme's first token as it resolves, at the first call.
   def resolved(s)
     res, err = s.utility.fetcher.call(s.ctx, "#{bases["api"]}/ok",
       { "method" => "GET", "headers" => self.class.api_headers })
@@ -487,10 +487,10 @@ class ProjectNameOriginTest < Minitest::Test
     res, err = s.utility.fetcher.call(s.ctx, "#{bases["api"]}/guarded",
       { "method" => "GET", "headers" => self.class.api_headers })
     ok("the API refused its own credential", res, err)
-    assert_equal 1, bought, "tokens bought"
+    assert_equal 1, refreshed, "tokens refreshed"
     guarded = at("api").select { |a| a["url"].split("?")[0] == "/guarded" }
     assert_equal 2, guarded.length
-    assert self.class.holds(guarded[1], BOUGHT), "the bought token was not sent again"
+    assert self.class.holds(guarded[1], REFRESHED), "the refreshed token was not sent again"
     guarded.each do |a|
       refute_empty a["headers"]["x-hmac"].to_s, "the API was not sent a signature"
       assert_equal OPT, a["headers"]["x-opt"]
@@ -502,7 +502,7 @@ class ProjectNameOriginTest < Minitest::Test
     resolved(s)
     s.utility.fetcher.call(s.ctx, "#{bases["api"]}/guarded",
       { "method" => "GET", "headers" => self.class.api_headers })
-    assert_equal 1, bought, "tokens bought"
+    assert_equal 1, refreshed, "tokens refreshed"
     count = s.signed
     reset
 
@@ -513,7 +513,7 @@ class ProjectNameOriginTest < Minitest::Test
       res, err = ProjectNameUtilities.bare_request(s.ctx, "#{bases["declared"]}#{path}", spec)
       ok("#{method} #{path}", res, err, status)
     end
-    assert_equal 0, bought, "a refusal from another origin bought a token"
+    assert_equal 0, refreshed, "a refusal from another origin refreshed a token"
     assert_equal count, s.signed, "a request to another origin was signed"
     assert_equal 0, at("api").length
     assert_equal 4, at("other").length
@@ -633,7 +633,7 @@ class ProjectNameOriginTest < Minitest::Test
       { "method" => "GET", "headers" => { "range" => "bytes=0-9" } })
     ok("rebuilt", res, err, 401)
     assert_equal 0, s.signed, "a request to another origin was signed"
-    assert_equal 0, bought, "a refusal from another origin bought a token"
+    assert_equal 0, refreshed, "a refusal from another origin refreshed a token"
     other = at("other")
     assert_equal 1, other.length
     assert_equal [], leaked(other[0])

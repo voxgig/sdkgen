@@ -81,7 +81,7 @@ class OriginTest extends TestCase
     private const KEY = 'APIKEY-canary-k4f8w2';
     private const BEARER = 'BEARER-canary-b7d2x5';
     private const REFRESH = 'REFRESH-canary-r3n6y8';
-    private const BOUGHT = 'BOUGHT-canary-t9q1z4';
+    private const REFRESHED = 'REFRESHED-canary-t9q1z4';
     private const OPT = 'OPTION-canary-o5h3j7';
     private const COOKIE = 'COOKIE-canary-c2m8l6';
     private const HSECRET = 'HMAC-secret-s6v4p9';
@@ -106,7 +106,7 @@ class OriginTest extends TestCase
         ],
     ];
 
-    // The scheme a bought token goes to, beside the one that signs.
+    // The scheme a refreshed token goes to, beside the one that signs.
     private const BEARER_TOKEN = [
         'name' => 'bearer', 'kind' => 'bearer',
         'slot' => ['token' => 'token'],
@@ -132,7 +132,7 @@ class OriginTest extends TestCase
     // is the one argument; a line on stdin resets the state or sets where the
     // API sends what no route of its own answers, and is acknowledged.
     private const SERVER = <<<'SERVER'
-        $bought = $argv[1];
+        $refreshed = $argv[1];
         $api = stream_socket_server('tcp://127.0.0.1:0');
         $other = stream_socket_server('tcp://127.0.0.1:0');
         $port = fn ($s) => (int)explode(':', stream_socket_get_name($s, false))[1];
@@ -146,7 +146,7 @@ class OriginTest extends TestCase
         $guarded = 0;
         $move = '';
         $acks = 0;
-        $route = function (string $where, string $full, array $headers) use ($bases, $bought, &$guarded, &$move): array {
+        $route = function (string $where, string $full, array $headers) use ($bases, $refreshed, &$guarded, &$move): array {
             $path = explode('?', $full)[0];
             $json = ['content-type' => 'application/json'];
             $holds = fn (string $value) => str_contains($full, $value) ||
@@ -154,11 +154,11 @@ class OriginTest extends TestCase
             if ('api' === $where) {
                 switch ($path) {
                     case '/token':
-                        return [200, $json, json_encode(['access_token' => $bought])];
+                        return [200, $json, json_encode(['access_token' => $refreshed])];
                     case '/guarded':
                         // The token a client holds before its first call there is spent.
                         $guarded++;
-                        return 1 < $guarded && $holds($bought) ? [200, $json, '{"ok":true}'] : [403, $json, '{}'];
+                        return 1 < $guarded && $holds($refreshed) ? [200, $json, '{"ok":true}'] : [403, $json, '{}'];
                     case '/up':
                         return [307, ['location' => $bases['declared'] . '/landed'], ''];
                     case '/up-other':
@@ -282,7 +282,7 @@ class OriginTest extends TestCase
         if (!function_exists('proc_open')) {
             return;
         }
-        self::$proc = proc_open([PHP_BINARY, '-r', self::SERVER, self::BOUGHT],
+        self::$proc = proc_open([PHP_BINARY, '-r', self::SERVER, self::REFRESHED],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], self::$pipes);
         self::$bases = json_decode((string)fgets(self::$pipes[1]), true);
         stream_set_blocking(self::$pipes[1], false);
@@ -372,7 +372,7 @@ class OriginTest extends TestCase
         return array_values(array_filter($this->all(), fn ($a) => $where === $a['where']));
     }
 
-    private function bought(): int
+    private function refreshed(): int
     {
         return count(array_filter($this->at('api'), fn ($a) => '/token' === explode('?', $a['url'])[0]));
     }
@@ -391,7 +391,7 @@ class OriginTest extends TestCase
         foreach ($arrival['headers'] as $name => $value) {
             $text .= "\n" . $name . ': ' . $value;
         }
-        $canaries = array_merge([self::KEY, self::BEARER, self::REFRESH, self::BOUGHT, self::OPT, self::COOKIE,
+        $canaries = array_merge([self::KEY, self::BEARER, self::REFRESH, self::REFRESHED, self::OPT, self::COOKIE,
             self::HSECRET], self::$signatures);
         return array_merge(
             array_values(array_filter($canaries, fn ($c) => str_contains($text, $c))),
@@ -484,7 +484,7 @@ class OriginTest extends TestCase
     {
         $options = ProjectNameTestRunner::atHome(ProjectNameConfig::shared_config()['options'] ?? []);
         if (null === (is_array($options) ? ($options['auth'] ?? null) : null)) {
-            $this->markTestSkipped("this SDK's config declares no auth, so its secrets feature buys no token");
+            $this->markTestSkipped("this SDK's config declares no auth, so its secrets feature refreshes no token");
         }
     }
 
@@ -657,7 +657,7 @@ class OriginTest extends TestCase
         ], set: self::set(self::HMAC_SCHEME, self::BEARER_TOKEN));
     }
 
-    // The chain buys the scheme's first token as it resolves, at the first call.
+    // The chain refreshes the scheme's first token as it resolves, at the first call.
     private function resolved(Stack $s): void
     {
         [$res, $err] = ($s->utility->fetcher)($s->ctx(), self::$bases['api'] . '/ok',
@@ -673,10 +673,10 @@ class OriginTest extends TestCase
         [$res, $err] = ($s->utility->fetcher)($s->ctx(), self::$bases['api'] . '/guarded',
             ['method' => 'GET', 'headers' => self::apiHeaders()]);
         $this->ok('the API refused its own credential', $res, $err);
-        $this->assertSame(1, $this->bought(), 'tokens bought');
+        $this->assertSame(1, $this->refreshed(), 'tokens refreshed');
         $guarded = array_values(array_filter($this->at('api'), fn ($a) => '/guarded' === explode('?', $a['url'])[0]));
         $this->assertCount(2, $guarded);
-        $this->assertTrue(self::holds($guarded[1], self::BOUGHT), 'the bought token was not sent again');
+        $this->assertTrue(self::holds($guarded[1], self::REFRESHED), 'the refreshed token was not sent again');
         foreach ($guarded as $a) {
             $this->assertNotEmpty($a['headers']['x-hmac'] ?? null, 'the API was not sent a signature');
             $this->assertSame(self::OPT, $a['headers']['x-opt'] ?? null);
@@ -689,7 +689,7 @@ class OriginTest extends TestCase
         $this->resolved($s);
         ($s->utility->fetcher)($s->ctx(), self::$bases['api'] . '/guarded',
             ['method' => 'GET', 'headers' => self::apiHeaders()]);
-        $this->assertSame(1, $this->bought(), 'tokens bought');
+        $this->assertSame(1, $this->refreshed(), 'tokens refreshed');
         $count = $s->signed();
         $this->reset();
 
@@ -702,7 +702,7 @@ class OriginTest extends TestCase
             [$res, $err] = ProjectNameFetcher::bareRequest($s->ctx(), self::$bases['declared'] . $path, $spec);
             $this->ok($method . ' ' . $path, $res, $err, $status);
         }
-        $this->assertSame(0, $this->bought(), 'a refusal from another origin bought a token');
+        $this->assertSame(0, $this->refreshed(), 'a refusal from another origin refreshed a token');
         $this->assertSame($count, $s->signed(), 'a request to another origin was signed');
         $this->assertCount(0, $this->at('api'));
         $this->assertCount(4, $this->at('other'));
@@ -833,7 +833,7 @@ class OriginTest extends TestCase
             ['method' => 'GET', 'headers' => ['range' => 'bytes=0-9']]);
         $this->ok('rebuilt', $res, $err, 401);
         $this->assertSame(0, $s->signed(), 'a request to another origin was signed');
-        $this->assertSame(0, $this->bought(), 'a refusal from another origin bought a token');
+        $this->assertSame(0, $this->refreshed(), 'a refusal from another origin refreshed a token');
         $other = $this->at('other');
         $this->assertCount(1, $other);
         $this->assertSame([], $this->leaked($other[0]));

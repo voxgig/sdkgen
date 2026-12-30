@@ -29,7 +29,7 @@ from test.runner import RAW, UNRAW, at_home, at_path, credential, keyed
 KEY = "APIKEY-canary-k4f8w2"
 BEARER = "BEARER-canary-b7d2x5"
 REFRESH = "REFRESH-canary-r3n6y8"
-BOUGHT = "BOUGHT-canary-t9q1z4"
+REFRESHED = "REFRESHED-canary-t9q1z4"
 OPT = "OPTION-canary-o5h3j7"
 COOKIE = "COOKIE-canary-c2m8l6"
 HSECRET = "HMAC-secret-s6v4p9"
@@ -55,7 +55,7 @@ HMAC_SCHEME = {
     },
 }
 
-# The scheme a bought token goes to, beside the one that signs.
+# The scheme a refreshed token goes to, beside the one that signs.
 BEARER_TOKEN = {
     "name": "bearer", "kind": "bearer",
     "slot": {"token": "token"},
@@ -138,11 +138,11 @@ class World:
         if "api" == where:
             if "/token" == url:
                 self.tokens += 1
-                return 200, json_type, '{"access_token":"' + BOUGHT + '"}'
+                return 200, json_type, '{"access_token":"' + REFRESHED + '"}'
             if "/guarded" == url:
                 # The token a client holds before its first call there is spent.
                 self.guarded += 1
-                if 1 < self.guarded and holds(full, headers, BOUGHT):
+                if 1 < self.guarded and holds(full, headers, REFRESHED):
                     return 200, json_type, '{"ok":true}'
                 return 403, json_type, "{}"
             if "/up" == url:
@@ -178,14 +178,14 @@ class World:
     def at(self, where):
         return [a for a in self.all() if where == a["where"]]
 
-    def bought(self):
+    def refreshed(self):
         with self.lock:
             return self.tokens
 
     # Every canary a request to another origin must not carry, wherever it hides.
     def leaked(self, arrival):
         with self.lock:
-            canaries = [KEY, BEARER, REFRESH, BOUGHT, OPT, COOKIE, HSECRET] + self.signatures
+            canaries = [KEY, BEARER, REFRESH, REFRESHED, OPT, COOKIE, HSECRET] + self.signatures
         text = arrival["url"] + " " + repr(arrival["headers"]) + " " + arrival["body"]
         return [c for c in canaries if c in text] + \
             [name for name in CREDENTIAL_NAMES if name in arrival["headers"]]
@@ -310,7 +310,7 @@ def priced():
 
 def skip_without_auth():
     if NOAUTH:
-        pytest.skip("this SDK's config declares no auth, so its secrets feature buys no token")
+        pytest.skip("this SDK's config declares no auth, so its secrets feature refreshes no token")
 
 
 def refused(label, err, name, *values):
@@ -475,9 +475,9 @@ def test_bare_control(world):
     res, err = s.utility.fetcher(s.ctx(), world.api + "/guarded",
                                  {"method": "GET", "headers": api_headers()})
     assert err is None and 200 == status(res), "the API refused its own credential: " + repr((res, err))
-    assert 1 == world.bought()
+    assert 1 == world.refreshed()
     guarded = [a for a in world.at("api") if "/guarded" == a["url"].split("?")[0]]
-    assert 2 == len(guarded) and holds(guarded[1]["url"], guarded[1]["headers"], BOUGHT), guarded
+    assert 2 == len(guarded) and holds(guarded[1]["url"], guarded[1]["headers"], REFRESHED), guarded
     for a in guarded:
         assert a["headers"].get("x-hmac"), "the API was not sent a signature"
         assert OPT == a["headers"].get("x-opt")
@@ -489,7 +489,7 @@ def test_bare_other(world):
     res, err = s.utility.fetcher(s.ctx(), world.api + "/guarded",
                                  {"method": "GET", "headers": api_headers()})
     assert err is None, repr(err)
-    assert 1 == world.bought()
+    assert 1 == world.refreshed()
     count = s.signed()
     world.reset()
 
@@ -500,7 +500,7 @@ def test_bare_other(world):
             spec["body"] = "BYTES"
         res, err = bare_request(s.ctx(), world.declared + path, spec)
         assert err is None and code == status(res), method + " " + path + ": " + repr((res, err))
-    assert 0 == world.bought(), "a refusal from another origin bought a token"
+    assert 0 == world.refreshed(), "a refusal from another origin refreshed a token"
     assert count == s.signed(), "a request to another origin was signed"
     assert 0 == len(world.at("api"))
     assert 4 == len(world.at("other"))
@@ -628,7 +628,7 @@ def test_bare_rebuilt(world):
                             {"method": "GET", "headers": {"range": "bytes=0-9"}})
     assert err is None and 401 == status(res), repr((res, err))
     assert 0 == s.signed(), "a request to another origin was signed"
-    assert 0 == world.bought(), "a refusal from another origin bought a token"
+    assert 0 == world.refreshed(), "a refusal from another origin refreshed a token"
     other = world.at("other")
     assert 1 == len(other) and [] == world.leaked(other[0]), other
     assert "bytes=0-9" == other[0]["headers"].get("range")

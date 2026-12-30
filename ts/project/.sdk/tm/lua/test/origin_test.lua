@@ -15,7 +15,7 @@ local runner = require("test.runner")
 local KEY = "APIKEY-canary-k4f8w2"
 local BEARER = "BEARER-canary-b7d2x5"
 local REFRESH = "REFRESH-canary-r3n6y8"
-local BOUGHT = "BOUGHT-canary-t9q1z4"
+local REFRESHED = "REFRESHED-canary-t9q1z4"
 local OPT = "OPTION-canary-o5h3j7"
 local COOKIE = "COOKIE-canary-c2m8l6"
 local HSECRET = "HMAC-secret-s6v4p9"
@@ -42,7 +42,7 @@ local HMAC_SCHEME = {
   },
 }
 
--- The scheme a bought token goes to, beside the one that signs.
+-- The scheme a refreshed token goes to, beside the one that signs.
 local BEARER_TOKEN = {
   name = "bearer", kind = "bearer",
   slot = { token = "token" },
@@ -104,11 +104,11 @@ local function route(where, full, headers)
   local typed = { ["content-type"] = "application/json" }
   if where == "api" then
     if path == "/token" then
-      return 200, typed, json.encode({ access_token = BOUGHT })
+      return 200, typed, json.encode({ access_token = REFRESHED })
     elseif path == "/guarded" then
       -- The token a client holds before its first call there is spent.
       state.guarded = state.guarded + 1
-      if 1 < state.guarded and holds(full, headers, BOUGHT) then
+      if 1 < state.guarded and holds(full, headers, REFRESHED) then
         return 200, typed, '{"ok":true}'
       end
       return 403, typed, "{}"
@@ -214,8 +214,8 @@ local function listeners()
   local lua = arg ~= nil and first < 0 and arg[first] or "lua"
   local script = os.tmpname()
   local f = assert(io.open(script, "w"))
-  f:write(string.format("package.path = %q\npackage.cpath = %q\nlocal BOUGHT = %q\n",
-    package.path, package.cpath, BOUGHT), SERVER)
+  f:write(string.format("package.path = %q\npackage.cpath = %q\nlocal REFRESHED = %q\n",
+    package.path, package.cpath, REFRESHED), SERVER)
   f:close()
   local child = assert(io.popen(string.format("%q %q", lua, script)))
   local aport, oport = string.match(assert(child:read("*l"), "the listeners did not start"),
@@ -286,7 +286,7 @@ local function path_of(arrival)
   return string.match(arrival.url, "^[^?]*")
 end
 
-local function bought()
+local function refreshed()
   local n = 0
   for _, a in ipairs(at("api")) do
     if path_of(a) == "/token" then
@@ -321,7 +321,7 @@ local function leaked(arrival)
     lines[#lines + 1] = k .. ": " .. v
   end
   local text = table.concat(lines, "\n")
-  local canaries = { KEY, BEARER, REFRESH, BOUGHT, OPT, COOKIE, HSECRET }
+  local canaries = { KEY, BEARER, REFRESH, REFRESHED, OPT, COOKIE, HSECRET }
   for _, s in ipairs(SIGNATURES) do
     canaries[#canaries + 1] = s
   end
@@ -478,7 +478,7 @@ end
 
 local function signed_stack(statuses)
   if runner.at_home(CONFIG.options or {}).auth == nil then
-    return nil, "this SDK's config declares no auth, so its secrets feature buys no token"
+    return nil, "this SDK's config declares no auth, so its secrets feature refreshes no token"
   end
   return stack({
     { "hmac" },
@@ -517,7 +517,7 @@ local function fetch(s, path, point)
     { method = "GET", headers = api_headers() })
 end
 
--- The chain buys the scheme's first token as it resolves, at the first call.
+-- The chain refreshes the scheme's first token as it resolves, at the first call.
 local function resolved(s)
   ok("resolve", fetch(s, "/ok"))
   reset()
@@ -872,12 +872,12 @@ describe("origin", function()
 
   describe("a bare request", function()
 
-    it("is a control: the API is signed and bought for", function()
+    it("is a control: the API is signed and refreshed for", function()
       local s, why = signed_stack()
       if skipped(why) then return end
       resolved(s)
       ok("the API refused its own credential", fetch(s, "/guarded"))
-      assert.are.equal(1, bought(), "tokens bought")
+      assert.are.equal(1, refreshed(), "tokens refreshed")
       local guarded = {}
       for _, a in ipairs(at("api")) do
         if path_of(a) == "/guarded" then
@@ -885,7 +885,7 @@ describe("origin", function()
         end
       end
       assert.are.equal(2, #guarded)
-      assert.is_true(holds(guarded[2], BOUGHT), "the bought token was not sent again")
+      assert.is_true(holds(guarded[2], REFRESHED), "the refreshed token was not sent again")
       for _, a in ipairs(guarded) do
         assert.is_true((a.headers["x-hmac"] or "") ~= "", "the API was not sent a signature")
         assert.are.equal(OPT, a.headers["x-opt"])
@@ -897,7 +897,7 @@ describe("origin", function()
       if skipped(why) then return end
       resolved(s)
       fetch(s, "/guarded")
-      assert.are.equal(1, bought(), "tokens bought")
+      assert.are.equal(1, refreshed(), "tokens refreshed")
       local count = s:signed()
       reset()
 
@@ -910,7 +910,7 @@ describe("origin", function()
         local res, err = bare(s, call[2], spec)
         ok(call[1] .. " " .. call[2], res, err, call[3])
       end
-      assert.are.equal(0, bought(), "a refusal from another origin bought a token")
+      assert.are.equal(0, refreshed(), "a refusal from another origin refreshed a token")
       assert.are.equal(count, s:signed(), "a request to another origin was signed")
       assert.are.equal(0, #at("api"))
       local other = at("other")
@@ -1024,7 +1024,7 @@ describe("origin", function()
         { method = "GET", headers = { range = "bytes=0-9" } })
       ok("rebuilt", res, err, 401)
       assert.are.equal(0, s:signed(), "a request to another origin was signed")
-      assert.are.equal(0, bought(), "a refusal from another origin bought a token")
+      assert.are.equal(0, refreshed(), "a refusal from another origin refreshed a token")
       local other = at("other")
       assert.are.equal(1, #other)
       assert.are.same({}, leaked(other[1]))

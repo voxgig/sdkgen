@@ -25,7 +25,7 @@ require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 my $KEY = 'APIKEY-canary-k4f8w2';
 my $BEARER = 'BEARER-canary-b7d2x5';
 my $REFRESH = 'REFRESH-canary-r3n6y8';
-my $BOUGHT = 'BOUGHT-canary-t9q1z4';
+my $REFRESHED = 'REFRESHED-canary-t9q1z4';
 my $OPT = 'OPTION-canary-o5h3j7';
 my $COOKIE = 'COOKIE-canary-c2m8l6';
 my $HSECRET = 'HMAC-secret-s6v4p9';
@@ -52,7 +52,7 @@ my $HMAC_SCHEME = {
   },
 };
 
-# The scheme a bought token goes to, beside the one that signs.
+# The scheme a refreshed token goes to, beside the one that signs.
 my $BEARER_TOKEN = {
   name => 'bearer', kind => 'bearer',
   slot => { token => 'token' },
@@ -121,11 +121,11 @@ sub route {
   my %json = ('content-type' => 'application/json');
   my $holds = sub { scalar grep { 0 <= index($_, $_[0]) } $full, values %$headers };
   if ('api' eq $where) {
-    return (200, \%json, $JSON->encode({ access_token => $BOUGHT })) if '/token' eq $path;
+    return (200, \%json, $JSON->encode({ access_token => $REFRESHED })) if '/token' eq $path;
     if ('/guarded' eq $path) {
       # The token a client holds before its first call there is spent.
       $STATE{guarded}++;
-      return 1 < $STATE{guarded} && $holds->($BOUGHT) ? (200, \%json, '{"ok":true}') : (403, \%json, '{}');
+      return 1 < $STATE{guarded} && $holds->($REFRESHED) ? (200, \%json, '{"ok":true}') : (403, \%json, '{}');
     }
     return (307, { location => "$BASES{declared}/landed" }, '') if '/up' eq $path;
     return (307, { location => "$BASES{otherhost}/landed" }, '') if '/up-other' eq $path;
@@ -270,7 +270,7 @@ sub path_of {
   return ($arrival->{url} =~ /\A([^?]*)/)[0];
 }
 
-sub bought {
+sub refreshed {
   return scalar grep { '/token' eq path_of($_) } at('api');
 }
 
@@ -285,7 +285,7 @@ sub leaked {
   my ($arrival) = @_;
   my $headers = $arrival->{headers};
   my $text = join "\n", $arrival->{url}, $arrival->{body}, map { "$_: $headers->{$_}" } sort keys %$headers;
-  return ((grep { 0 <= index($text, $_) } $KEY, $BEARER, $REFRESH, $BOUGHT, $OPT, $COOKIE, $HSECRET,
+  return ((grep { 0 <= index($text, $_) } $KEY, $BEARER, $REFRESH, $REFRESHED, $OPT, $COOKIE, $HSECRET,
     @SIGNATURES), (grep { exists $headers->{$_} } @CREDENTIAL_NAMES));
 }
 
@@ -399,7 +399,7 @@ sub answer {
 
 sub skip_without_auth {
   my $options = ProjectNameTestRunner::at_home($CONFIG->{options} || {});
-  plan skip_all => "this SDK's config declares no auth, so its secrets feature buys no token"
+  plan skip_all => "this SDK's config declares no auth, so its secrets feature refreshes no token"
     unless defined((ref $options eq 'HASH' ? $options : {})->{auth});
   return;
 }
@@ -606,7 +606,7 @@ sub signed_stack {
     set => set_of($HMAC_SCHEME, $BEARER_TOKEN));
 }
 
-# The chain buys the scheme's first token as it resolves, at the first call.
+# The chain refreshes the scheme's first token as it resolves, at the first call.
 sub resolved {
   my ($s) = @_;
   answered('resolve', fetched($s, '/ok'));
@@ -614,25 +614,25 @@ sub resolved {
   return;
 }
 
-case('the API itself is sent every credential, and a 403 there buys a token', sub {
+case('the API itself is sent every credential, and a 403 there refreshes a token', sub {
   my $s = signed_stack();
   resolved($s);
   answered('the API refused its own credential', fetched($s, '/guarded'));
-  is(bought(), 1, 'tokens bought');
+  is(refreshed(), 1, 'tokens refreshed');
   my @guarded = grep { '/guarded' eq path_of($_) } at('api');
   is(scalar @guarded, 2);
-  ok(holds($guarded[1], $BOUGHT), 'the bought token was sent again');
+  ok(holds($guarded[1], $REFRESHED), 'the refreshed token was sent again');
   for my $arrival (@guarded) {
     ok('' ne ($arrival->{headers}{'x-hmac'} // ''), 'the API was sent a signature');
     is($arrival->{headers}{'x-opt'}, $OPT);
   }
 });
 
-case('another origin is sent no credential, and its 403 buys nothing', sub {
+case('another origin is sent no credential, and its 403 refreshes nothing', sub {
   my $s = signed_stack();
   resolved($s);
   fetched($s, '/guarded');
-  is(bought(), 1, 'tokens bought');
+  is(refreshed(), 1, 'tokens refreshed');
   my $count = signed_count($s);
   reset_arrivals();
   for my $call (['GET', '/denied', 403], ['PUT', '/denied', 403], ['GET', '/unauthorized', 401],
@@ -642,7 +642,7 @@ case('another origin is sent no credential, and its 403 buys nothing', sub {
     $spec->{body} = 'BYTES' if 'PUT' eq $method;
     answered("$method $path", bare($s, $path, $spec), $status);
   }
-  is(bought(), 0, 'a refusal from another origin bought no token');
+  is(refreshed(), 0, 'a refusal from another origin refreshed no token');
   is(signed_count($s), $count, 'no request to another origin was signed');
   is(scalar(at('api')), 0);
   my @other = at('other');
@@ -762,7 +762,7 @@ case('a wrapper that rebuilds a bare request without its mark leaves it bare', s
   answered('rebuilt', ProjectNameUtilities::bare_request($c, bases()->{declared} . '/unauthorized',
     { method => 'GET', headers => { range => 'bytes=0-9' } }), 401);
   is(signed_count($s), 0, 'no request to another origin was signed');
-  is(bought(), 0, 'a refusal from another origin bought no token');
+  is(refreshed(), 0, 'a refusal from another origin refreshed no token');
   my @other = at('other');
   is(scalar @other, 1);
   is_deeply([leaked($other[0])], []);

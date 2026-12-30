@@ -27,14 +27,14 @@ import (
 // 127.0.0.1 and localhost differ as hosts, so as origins.
 
 const (
-	ooKEY     = "APIKEY-canary-k4f8w2"
-	ooBEARER  = "BEARER-canary-b7d2x5"
-	ooREFRESH = "REFRESH-canary-r3n6y8"
-	ooBOUGHT  = "BOUGHT-canary-t9q1z4"
-	ooOPT     = "OPTION-canary-o5h3j7"
-	ooCOOKIE  = "COOKIE-canary-c2m8l6"
-	ooHSECRET = "HMAC-secret-s6v4p9"
-	ooSTATED  = "STATED-canary-l1k5m3"
+	ooKEY       = "APIKEY-canary-k4f8w2"
+	ooBEARER    = "BEARER-canary-b7d2x5"
+	ooREFRESH   = "REFRESH-canary-r3n6y8"
+	ooREFRESHED = "REFRESHED-canary-t9q1z4"
+	ooOPT       = "OPTION-canary-o5h3j7"
+	ooCOOKIE    = "COOKIE-canary-c2m8l6"
+	ooHSECRET   = "HMAC-secret-s6v4p9"
+	ooSTATED    = "STATED-canary-l1k5m3"
 )
 
 var ooCredentialNames = []string{"authorization", "cookie", "x-api-key", "x-hmac"}
@@ -57,7 +57,7 @@ var ooHmacScheme = map[string]any{
 	},
 }
 
-// The scheme a bought token goes to, beside the one that signs.
+// The scheme a refreshed token goes to, beside the one that signs.
 var ooBearerToken = map[string]any{
 	"name": "bearer", "kind": "bearer",
 	"slot":       map[string]any{"token": "token"},
@@ -138,11 +138,11 @@ func (w *ooWorld) route(where, path, full string, headers map[string]string) (in
 		switch path {
 		case "/token":
 			w.tokens++
-			return 200, json, `{"access_token":"` + ooBOUGHT + `"}`
+			return 200, json, `{"access_token":"` + ooREFRESHED + `"}`
 		case "/guarded":
 			// The token a client holds before its first call there is spent.
 			w.guarded++
-			if 1 < w.guarded && ooHolds(full, headers, ooBOUGHT) {
+			if 1 < w.guarded && ooHolds(full, headers, ooREFRESHED) {
 				return 200, json, `{"ok":true}`
 			}
 			return 403, json, `{}`
@@ -208,7 +208,7 @@ func (w *ooWorld) at(where string) []ooArrival {
 	return out
 }
 
-func (w *ooWorld) bought() int {
+func (w *ooWorld) refreshed() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.tokens
@@ -217,7 +217,7 @@ func (w *ooWorld) bought() int {
 // Every canary a request to another origin must not carry, wherever it hides.
 func (w *ooWorld) leaked(arrival ooArrival) []string {
 	w.mu.Lock()
-	canaries := append([]string{ooKEY, ooBEARER, ooREFRESH, ooBOUGHT, ooOPT, ooCOOKIE, ooHSECRET},
+	canaries := append([]string{ooKEY, ooBEARER, ooREFRESH, ooREFRESHED, ooOPT, ooCOOKIE, ooHSECRET},
 		w.signatures...)
 	w.mu.Unlock()
 	text := arrival.url + " " + fmt.Sprint(arrival.headers) + " " + arrival.body
@@ -388,7 +388,7 @@ func ooEdited(def map[string]any, edit func(headers map[string]any)) map[string]
 func ooSkipWithoutAuth(t *testing.T) {
 	t.Helper()
 	if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == atHome(options)["auth"] {
-		t.Skip("this SDK's config declares no auth, so its secrets feature buys no token")
+		t.Skip("this SDK's config declares no auth, so its secrets feature refreshes no token")
 	}
 }
 
@@ -634,7 +634,7 @@ func ooSigned(t *testing.T, w *ooWorld, statuses ...any) *ooStack {
 	})
 }
 
-// The chain buys the scheme's first token as it resolves, at the first call.
+// The chain refreshes the scheme's first token as it resolves, at the first call.
 func ooResolved(t *testing.T, w *ooWorld, s *ooStack) {
 	t.Helper()
 	if _, err := s.utility.Fetcher(s.ctx(nil), w.api+"/ok",
@@ -653,8 +653,8 @@ func TestOriginBareControl(t *testing.T) {
 	if nil != err || 200 != ooStatus(res) {
 		t.Fatalf("the API refused its own credential: %v %v", res, err)
 	}
-	if 1 != w.bought() {
-		t.Errorf("tokens bought: %d", w.bought())
+	if 1 != w.refreshed() {
+		t.Errorf("tokens refreshed: %d", w.refreshed())
 	}
 	guarded := []ooArrival{}
 	for _, arrival := range w.at("api") {
@@ -662,8 +662,8 @@ func TestOriginBareControl(t *testing.T) {
 			guarded = append(guarded, arrival)
 		}
 	}
-	if 2 != len(guarded) || !ooHolds(guarded[1].url, guarded[1].headers, ooBOUGHT) {
-		t.Fatalf("the bought token was not sent again: %v", guarded)
+	if 2 != len(guarded) || !ooHolds(guarded[1].url, guarded[1].headers, ooREFRESHED) {
+		t.Fatalf("the refreshed token was not sent again: %v", guarded)
 	}
 	for _, arrival := range guarded {
 		if "" == arrival.headers["x-hmac"] || ooOPT != arrival.headers["x-opt"] {
@@ -680,8 +680,8 @@ func TestOriginBareOther(t *testing.T) {
 		map[string]any{"method": "GET", "headers": ooAPIHeaders()}); nil != err {
 		t.Fatal(err)
 	}
-	if 1 != w.bought() {
-		t.Fatalf("tokens bought: %d", w.bought())
+	if 1 != w.refreshed() {
+		t.Fatalf("tokens refreshed: %d", w.refreshed())
 	}
 	count := s.signed()
 	w.reset()
@@ -700,8 +700,8 @@ func TestOriginBareOther(t *testing.T) {
 			t.Errorf("%s %s: %v %v", call.method, call.path, ooStatus(res), err)
 		}
 	}
-	if 0 != w.bought() {
-		t.Error("a refusal from another origin bought a token")
+	if 0 != w.refreshed() {
+		t.Error("a refusal from another origin refreshed a token")
 	}
 	if count != s.signed() {
 		t.Error("a request to another origin was signed")
@@ -895,8 +895,8 @@ func TestOriginBareRebuilt(t *testing.T) {
 	if 0 != s.signed() {
 		t.Error("a request to another origin was signed")
 	}
-	if 0 != w.bought() {
-		t.Error("a refusal from another origin bought a token")
+	if 0 != w.refreshed() {
+		t.Error("a refusal from another origin refreshed a token")
 	}
 	other := w.at("other")
 	if 1 != len(other) || 0 < len(w.leaked(other[0])) || "bytes=0-9" != other[0].headers["range"] {
