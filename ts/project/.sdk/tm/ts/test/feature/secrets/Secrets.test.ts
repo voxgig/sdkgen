@@ -1641,7 +1641,7 @@ describe('secrets with auth off', () => {
 
 // With the feature active the auth step leaves no mark, since the credential
 // is placed later, at the transport: a refusal reads as the server sent it.
-describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS || UNCALLED }, () => {
+describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
 
   const BARE = /request: 401: [^:]*$/
   const seen = { resolved: 0, purchased: 0, none: 0 }
@@ -1682,7 +1682,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS || UNCALLED }, 
   }
 
 
-  test('a credential the chain resolved', async () => {
+  test('a credential the chain resolved', { skip: UNCALLED }, async () => {
     process.env[CREDENV] = 'BAREKEY01'
     const stub = stubfetch({ apiStatus: [401] })
     await refused(stub, {})
@@ -1691,7 +1691,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS || UNCALLED }, 
   })
 
 
-  test('a token the exchange bought', async () => {
+  test('a token the exchange bought', { skip: UNCALLED }, async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'BAREREFRESH01'
     const stub = stubfetch({ apiStatus: [401, 401] })
     await refused(stub, { name: 'refresh_token', exchange: { active: true } })
@@ -1702,7 +1702,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS || UNCALLED }, 
   })
 
 
-  test('a chain that resolves nothing', async () => {
+  test('a chain that resolves nothing', { skip: UNCALLED }, async () => {
     const stub = stubfetch({ apiStatus: [401] })
     await refused(stub, {})
     assert.equal(stub.api()[0].auth, undefined, 'nothing resolved, yet a credential went out')
