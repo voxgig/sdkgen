@@ -60,7 +60,7 @@ extension BinaryFeature {
       return "\(scheme)://\(host.lowercased()):\(parts.port ?? (scheme == "https" ? 443 : 80))"
     }
 
-    static func apiOrigin(_ ctx: Context) -> String? {
+    static func baseOrigin(_ ctx: Context) -> String? {
       return clientOption(ctx, "base").asString.flatMap { origin($0) }
     }
 
@@ -213,7 +213,7 @@ extension BinaryFeature {
         if parts.user != nil || parts.password != nil {
           throw invalid("holds a session URL with credentials in it")
         }
-        if !SessionRun.reachable(ctx, SessionRun.apiOrigin(ctx), text) {
+        if !SessionRun.reachable(ctx, SessionRun.baseOrigin(ctx), text) {
           throw invalid("holds a session URL on an origin this client does not reach")
         }
         url = text
@@ -236,7 +236,7 @@ extension BinaryFeature {
       if let url = url {
         state.entries["location"] = .string(url)
       }
-      if let at = SessionRun.apiOrigin(ctx) {
+      if let at = SessionRun.baseOrigin(ctx) {
         state.entries["origin"] = .string(at)
       }
       state.entries["resumed"] = .bool(true)

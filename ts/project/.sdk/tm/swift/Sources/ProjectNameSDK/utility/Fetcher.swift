@@ -274,8 +274,9 @@ func followRedirects(
       throw refused
     }
     // A signature covers one request, so a hop is signed afresh while the
-    // chain is on its first origin; once it has left, no hop is signed.
-    if resign, let ctx = ctx, let signer = ctx.client?.signer {
+    // chain stays on the API's origins; once it has left them, no hop is
+    // signed, and a bare request never is.
+    if resign, !isBare(def), let ctx = ctx, let signer = ctx.client?.signer {
       def = try signer(ctx, url, def)
     }
     let res = try send(url, def)
@@ -314,7 +315,9 @@ func followRedirects(
       return res
     }
     let cross = redirectOrigin(next) != redirectOrigin(url)
-    left = left || cross
+    // A credential crosses origins only between two of the API's own.
+    let leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next))
+    left = left || leaves
     resign = !left
 
     // As a platform would: a 303, or a 301 or 302 to a POST, becomes a GET
@@ -347,7 +350,7 @@ func followRedirects(
     }
 
     releaseBody(res)
-    let nextdef = cross ? withoutCredentials(ctx, def) : VMap(def.entries)
+    let nextdef = leaves ? withoutCredentials(ctx, def) : VMap(def.entries)
     if toget, let headers = gp(nextdef, "headers").asMap {
       let kept = VMap(headers.entries)
       for key in headers.entries.keys where key.lowercased().hasPrefix("content-") {
@@ -410,8 +413,9 @@ private func sendOnce(
       }
     }
   }
-  // The default User-Agent is recorded with the headers the request sent.
-  if !hasUA {
+  // The default User-Agent is recorded with the headers the request sent; a
+  // bare request is sent none.
+  if !hasUA && !isBare(fetchdef) {
     let agent = "PROJECTUSERAGENT"
     req.setValue(agent, forHTTPHeaderField: "User-Agent")
     if let sent = gp(fetchdef, "headers").asMap {
@@ -498,6 +502,7 @@ private func sendOnce(
       m.entries["headers"] = .map(resheaders)
       m.entries["stream"] = .nat(reader)
       m.entries["cancel"] = .nat(release)
+      m.entries["url"] = .string(fullurl)
       return .map(m)
     }
     var all = Data()
@@ -526,6 +531,8 @@ private func sendOnce(
   m.entries["json"] = .nat({ () -> Value in captured } as NativeCall0)
   m.entries["body"] = .string(bodyText)
   m.entries["unreadable"] = .bool(unreadable)
+  // Where the answer came from, which the cost feature checks before it reads a price.
+  m.entries["url"] = .string(fullurl)
   return .map(m)
 }
 
@@ -538,6 +545,8 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
   }
   // The steps below read the client from the context again.
   defer { withExtendedLifetime(client) {} }
+
+  let fetchdef = try bareChecked(ctx, fullurl, fetchdef)
 
   if client.mode != "live" {
     throw ctx.makeError("fetch_mode_block",
@@ -568,6 +577,55 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
   }
 
   throw ctx.makeError("fetch_invalid", optionPath("system.fetch") + " is not a valid function")
+}
+
+// The one way to send a request to another origin: bare, with the headers
+// given and nothing of the client's. A credential among them is the link's
+// own, sent as stated and masked from then on.
+func bareRequest(_ ctx: Context, _ url: String, _ spec: VMap? = nil) throws -> Value {
+  let headers = VMap()
+  for (name, value) in gp(spec, "headers").asMap?.entries ?? [:] {
+    let text = isNil(value) ? "null" : itemText(value)
+    headers.entries[name.lowercased()] = .string(text)
+    if isCredential(ctx, name, .string(text)) {
+      stated(ctx, text)
+    }
+  }
+  let method = gp(spec, "method").asString ?? ""
+  let fetchdef = vm(("method", .string(method.isEmpty ? "GET" : method.uppercased())),
+    ("headers", .map(headers)))
+  for key in ["body", "signal", "transfer"] where !isNil(gp(spec, key)) {
+    fetchdef.entries[key] = gp(spec, key)
+  }
+  let record = bareOf(nil, url, markBare(url, fetchdef))!
+  ctx.out["bare"] = bareCalls(ctx) + [record]
+  defer {
+    ctx.out["bare"] = bareCalls(ctx).filter { $0 !== record }
+  }
+  return try ctx.utility!.fetcher(ctx, url, fetchdef)
+}
+
+private func bareCalls(_ ctx: Context) -> [BareRecord] {
+  guard let held = ctx.out["bare"], let calls = held as? [BareRecord] else {
+    return []
+  }
+  return calls
+}
+
+private let schemeToken = try! NSRegularExpression(pattern: "^[A-Za-z][A-Za-z0-9_.+-]*\\s+(\\S+)$")
+
+// The whole value, and the token after a scheme word.
+private func stated(_ ctx: Context, _ value: String) {
+  guard let add = ctx.utility?.cleanAdd else {
+    return
+  }
+  add(ctx, .string(value))
+  let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+  if let found = schemeToken.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+    let token = Range(found.range(at: 1), in: trimmed)
+  {
+    add(ctx, .string(String(trimmed[token])))
+  }
 }
 
 

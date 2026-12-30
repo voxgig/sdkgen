@@ -13,7 +13,7 @@ const SWIFT_SDK_TYPES = new Set<string>([
   'OrderedDictionary', 'Sentinel', 'StructError', 'Value', 'VList', 'VMap',
   'WalkApply',
   'FetcherFunc', 'Formatter', 'NativeCall0', 'NativeRef', 'SystemFetch',
-  'ManualRedirectDelegate', 'TlsTrust', 'TrustDelegate',
+  'BareRecord', 'ManualRedirectDelegate', 'TlsTrust', 'TrustDelegate',
   'BinaryCall', 'BinaryHandle', 'BinaryPlugin', 'BinaryReadStream',
   'BinarySource', 'BinarySourceBase', 'BinaryTransfers', 'BodyPlan',
   'FedBody', 'HeaderInteger', 'PulledBody', 'TimedReader', 'TransferWatch',

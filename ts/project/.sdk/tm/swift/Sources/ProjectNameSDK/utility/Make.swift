@@ -253,7 +253,7 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
 
   let utility = ctx.utility!
 
-  let basev = option(ctx, OPTION["base"]).asString ?? ""
+  let basev = try specBase(ctx)
   let prefix = option(ctx, OPTION["path.prefix"]).asString ?? ""
   let suffix = option(ctx, OPTION["path.suffix"]).asString ?? ""
   let parts = gp(ctx.point, "parts").asList
@@ -326,6 +326,26 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
   }
   ctx.spec = spec
   return spec
+}
+
+// An operation goes to the first server its point declares, unless the
+// caller gave a base.
+private func specBase(_ ctx: Context) throws -> String {
+  guard let server = gp(ctx.point, "servers").asList?.items.first,
+    gp(option(ctx, DERIVED.server), "base") == .bool(false)
+  else {
+    return option(ctx, OPTION["base"]).asString ?? ""
+  }
+  let filled = serverUrl(ctx, server)
+  if let name = filled.missing.first {
+    let template = gp(server, "template").asString ?? ""
+    throw ctx.makeError("server_var_required", "The server variable '" + name
+      + "' is required: operation \"" + (ctx.op?.name ?? "_") + "\" is sent to "
+      + (template.isEmpty ? gp(server, "url").asString ?? "" : template)
+      + ", which has no default for it. Pass it in the SDK option "
+      + optionPath("server.variable") + ".")
+  }
+  return filled.url
 }
 
 func makeUrlUtil(_ ctx: Context) throws -> String {

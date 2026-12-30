@@ -79,6 +79,7 @@ struct FhOpSpec {
   var ctrl: VMap?
   var reqmatch: VMap?
   var reqdata: VMap?
+  var point: VMap?
 }
 
 struct FhOpResult {
@@ -132,6 +133,7 @@ final class FhHarness {
     let ctx = utility.makeContext(["opname": opname, "ctrl": ctrl], rootctx)
     ctx.op = Operation(vm(("entity", .string(entity)), ("name", .string(opname)),
       ("input", .string(FhHarness.opInput(opname)))))
+    ctx.point = o.point
     ctx.reqmatch = o.reqmatch ?? VMap()
     ctx.reqdata = o.reqdata ?? VMap()
 
@@ -260,7 +262,10 @@ enum Fh {
   // real clean utility with a registered secret.
   static func makeWith(_ sdkopts: VMap?, _ server: FetcherFunc?,
                        _ features: [(BaseFeature, VMap?)]) -> FhHarness {
-    let client = try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
+    // The client's base is the harness's own, the origin its requests go to.
+    let opts = vm(("base", .string("http://api.test")))
+    for (k, v) in sdkopts?.entries ?? [:] { opts.entries[k] = v }
+    let client = try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(opts))
     client.features = []
 
     let utility = client.getUtility()
@@ -1728,6 +1733,207 @@ final class FeaturePagingTest: XCTestCase {
     let h = Fh.make(rec.fetch, (PagingFeature(), vm(("active", .bool(false)))))
     _ = h.op(FhOpSpec(op: "list", path: "/w"))
     XCTAssertFalse(rec.url(0).contains("page="))
+  }
+
+  func testALinkToAServerTheOperationDeclaresIsFollowedThere() {
+    if Fh.skipWithout("paging") { return }
+    let point = vm(("servers", .list([.map(vm(("url", .string("https://files.api.test/v1"))))])))
+    let link = vm(("link", .string("<https://files.api.test/v1/widget?after=b3>; rel=\"next\"")))
+    let rec = FhRecorder()
+    rec.reply = { n, _ in
+      1 == n ? Fh.response(200, .list([.int(1)]), link) : Fh.response(200, .list([.int(2)]), nil)
+    }
+    let h = Fh.make(rec.fetch, (PagingFeature(), nil))
+    let pg = VMap()
+    let ctrl = vm(("paging", .map(pg)))
+    _ = h.op(FhOpSpec(op: "list", path: "/widget", ctrl: ctrl, point: point))
+    XCTAssertNil(pg.entries["foreign"], "a declared server's link was not followed")
+    XCTAssertEqual(.bool(true), pg.entries["hasMore"])
+    _ = h.op(FhOpSpec(op: "list", path: "/widget", ctrl: ctrl, point: point))
+    XCTAssertEqual(["http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3"],
+      [rec.url(0), rec.url(1)])
+    XCTAssertEqual(.bool(false), pg.entries["hasMore"])
+
+    let other = FhRecorder()
+    other.reply = { _, _ in Fh.response(200, .list([.int(1)]), link) }
+    let without = Fh.make(other.fetch, (PagingFeature(), nil))
+    let alone = VMap()
+    _ = without.op(FhOpSpec(op: "list", path: "/widget", ctrl: vm(("paging", .map(alone)))))
+    XCTAssertEqual(.string("https://files.api.test/v1/widget?after=b3"), alone.entries["foreign"])
+    XCTAssertEqual(.bool(false), alone.entries["hasMore"])
+  }
+
+  func testAPathInALinkFromADeclaredServerItFollowedStaysOnThatServer() {
+    if Fh.skipWithout("paging") { return }
+    let point = vm(("servers", .list([.map(vm(("url", .string("https://files.api.test/v1"))))])))
+    let links = ["<https://files.api.test/v1/widget?after=b3>; rel=\"next\"",
+                 "</v1/widget?after=c4>; rel=\"next\""]
+    let rec = FhRecorder()
+    rec.reply = { n, _ in
+      Fh.response(200, .list([.int(Int64(n))]), n <= links.count ? vm(("link", .string(links[n - 1]))) : nil)
+    }
+    let h = Fh.make(rec.fetch, (PagingFeature(), nil))
+    let pg = VMap()
+    let ctrl = vm(("paging", .map(pg)))
+    _ = h.op(FhOpSpec(op: "list", path: "/widget", ctrl: ctrl, point: point))
+    _ = h.op(FhOpSpec(op: "list", path: "/widget", ctrl: ctrl, point: point))
+    XCTAssertEqual(.string("https://files.api.test/v1/widget?after=c4"), pg.entries["next"])
+    _ = h.op(FhOpSpec(op: "list", path: "/widget", ctrl: ctrl, point: point))
+    XCTAssertEqual(["http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+                    "https://files.api.test/v1/widget?after=c4"], [rec.url(0), rec.url(1), rec.url(2)])
+    XCTAssertEqual(.bool(false), pg.entries["hasMore"])
+  }
+}
+
+// --- requests to other origins -----------------------------------------------
+
+final class FeatureOriginTest: XCTestCase {
+  private func call(_ h: FhHarness, _ point: VMap?) -> Context {
+    let ctx = h.utility.makeContext(["opname": "load"], h.rootctx)
+    ctx.point = point
+    return ctx
+  }
+
+  // As a transport that followed a redirect reports the answer: with the URL
+  // it came from.
+  private func landed(_ url: String?, _ cost: Int) -> Value {
+    let res = Fh.response(200, mapv(("ok", .bool(true))), vm(("x-cost", .string(String(cost)))))
+    if let url = url {
+      res.asMap!.entries["url"] = .string(url)
+    }
+    return res
+  }
+
+  private func get() -> VMap {
+    vm(("method", .string("GET")), ("headers", .map(VMap())))
+  }
+
+  private func sent(_ rec: FhRecorder) -> [String] {
+    rec.calls.indices.map { (isBare(rec.fetchdef($0)) ? "bare " : "api ") + rec.url($0) }
+  }
+
+  func testCostRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount() throws {
+    if Fh.skipWithout("cost", "ratelimit", "cache") { return }
+    let rec = FhRecorder()
+    rec.reply = { _, _ in self.landed(nil, 5) }
+    let clock = FhClock()
+    let cost = CostFeature()
+    let ratelimit = RatelimitFeature()
+    let cache = CacheFeature()
+    let h = Fh.make(rec.fetch,
+      (cost, vm(("header", .string("x-cost")))),
+      (ratelimit, vm(("rate", .int(1)), ("burst", .int(3)),
+        ("now", .nat(clock.now)), ("sleep", .nat(clock.sleep)))),
+      (cache, vm(("ttl", .int(10000)))))
+
+    for _ in 0..<4 {
+      let res = try bareRequest(call(h, nil), "http://files.elsewhere.test/file",
+        vm(("method", .string("GET"))))
+      XCTAssertEqual(200, gp(res, "status").asInt)
+    }
+    XCTAssertEqual(Array(repeating: "bare http://files.elsewhere.test/file", count: 4), sent(rec))
+    XCTAssertEqual(0, cost.total.attempts)
+    XCTAssertNil(cost.last)
+    XCTAssertEqual(0, ratelimit.throttled)
+    XCTAssertEqual(0, cache.hit + cache.miss)
+
+    for _ in 0..<4 {
+      _ = try h.utility.fetcher(call(h, nil), "http://api.test/ok", get())
+    }
+    XCTAssertEqual(["api http://api.test/ok"], Array(sent(rec).dropFirst(4)))
+    XCTAssertEqual(1, cost.total.attempts)
+    XCTAssertEqual("header", cost.last?.source)
+    XCTAssertEqual(3, cache.hit)
+    XCTAssertEqual(1, cache.miss)
+  }
+
+  func testRatelimitPacesTheApisRequestsAlone() throws {
+    if Fh.skipWithout("ratelimit") { return }
+    let clock = FhClock()
+    let ratelimit = RatelimitFeature()
+    let h = Fh.make({ _, _, _ in self.landed(nil, 0) },
+      (ratelimit, vm(("rate", .int(1)), ("burst", .int(3)),
+        ("now", .nat(clock.now)), ("sleep", .nat(clock.sleep)))))
+    for _ in 0..<4 {
+      _ = try bareRequest(call(h, nil), "http://files.elsewhere.test/file", vm(("method", .string("GET"))))
+    }
+    XCTAssertEqual(0, ratelimit.throttled)
+    for _ in 0..<4 {
+      _ = try h.utility.fetcher(call(h, nil), "http://api.test/ok", get())
+    }
+    XCTAssertEqual(1, ratelimit.throttled)
+  }
+
+  func testEveryFeatureThatWrapsTheTransportPassesABareRequestOnUntouched() throws {
+    let features: [(String, () -> (BaseFeature, VMap?))] = [
+      ("cache", { (CacheFeature(), nil) }),
+      ("cost", { (CostFeature(), vm(("header", .string("x-cost")))) }),
+      ("netsim", { (NetsimFeature(), nil) }),
+      ("proxy", { (ProxyFeature(), vm(("url", .string("http://proxy.example.test:3128")))) }),
+      ("ratelimit", { (RatelimitFeature(), vm(("rate", .int(100)))) }),
+      ("retry", { (RetryFeature(), nil) }),
+      ("timeout", { (TimeoutFeature(), vm(("ms", .int(5000)))) }),
+    ]
+    for (name, made) in features {
+      if Fh.skipWithout(name) { return }
+      let rec = FhRecorder()
+      rec.reply = { _, _ in Fh.response(403, mapv(), nil) }
+      let h = Fh.makeWith(nil, rec.fetch, [made()])
+      let stated = vm(("content-type", .string("application/octet-stream")), ("range", .string("bytes=0-9")))
+      let res = try bareRequest(call(h, nil), "http://files.elsewhere.test/denied",
+        vm(("method", .string("GET")), ("headers", .map(VMap(stated.entries)))))
+      XCTAssertEqual(403, gp(res, "status").asInt, name)
+      XCTAssertEqual(1, rec.calls.count, name + ": sent \(rec.calls.count) times")
+      if 1 == rec.calls.count {
+        XCTAssertTrue(SdkRunner.deepEqual(.map(stated), .map(rec.headers(0))), name)
+        XCTAssertTrue(isBare(rec.fetchdef(0)), name)
+      }
+    }
+  }
+
+  func testCostReadsAPriceOnlyFromAnAnswerOnTheApisOrigins() throws {
+    if Fh.skipWithout("cost") { return }
+    let point = vm(("servers", .list([.map(vm(("url", .string("https://files.api.test/v1"))))])))
+    let cases: [(String, VMap, String)] = [
+      ("http://api.test/landed", point, "header"),
+      ("https://files.api.test/landed", point, "header"),
+      ("https://elsewhere.test/landed", point, "unit"),
+      ("https://files.api.test/landed", VMap(), "unit"),
+    ]
+    for (answered, declares, source) in cases {
+      let cost = CostFeature()
+      let h = Fh.make({ _, _, _ in self.landed(answered, 5) },
+        (cost, vm(("header", .string("x-cost")), ("unit", .int(1)))))
+      _ = try h.utility.fetcher(call(h, declares), "http://api.test/up", get())
+      XCTAssertEqual(source, cost.last?.source, answered + " " + stringify(.map(declares)))
+    }
+  }
+
+  func testCostReadsAPriceFromAnAnswerThatNamesNoOrigin() throws {
+    if Fh.skipWithout("cost") { return }
+    for base in ["", "http://api.test"] {
+      let cost = CostFeature()
+      let h = Fh.makeWith(vm(("base", .string(base))), { _, _, _ in self.landed(nil, 5) },
+        [(cost, vm(("header", .string("x-cost")), ("unit", .int(1))))])
+      _ = try h.utility.fetcher(call(h, nil), "/widget/w1", get())
+      XCTAssertEqual("header", cost.last?.source, base)
+    }
+  }
+
+  func testBehindTheCacheCostStillReadsNoPriceFromAnAnswerAnotherOriginGave() throws {
+    if Fh.skipWithout("cost", "cache") { return }
+    let cost = CostFeature()
+    let cache = CacheFeature()
+    let h = Fh.make({ _, _, _ in self.landed("https://elsewhere.test/landed", 5) },
+      (cache, vm(("ttl", .int(10000)))),
+      (cost, vm(("header", .string("x-cost")), ("unit", .int(1)))))
+    for round in ["stored", "replayed"] {
+      let res = try h.utility.fetcher(call(h, nil), "http://api.test/up-other", get())
+      XCTAssertEqual(200, gp(res, "status").asInt, round)
+      XCTAssertEqual("https://elsewhere.test/landed", gp(res, "url").asString, round)
+      XCTAssertEqual("unit", cost.last?.source, round)
+    }
+    XCTAssertEqual(1, cache.hit)
   }
 }
 
