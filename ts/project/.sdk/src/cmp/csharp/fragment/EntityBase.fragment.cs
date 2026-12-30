@@ -55,7 +55,7 @@ public abstract class ProjectNameEntityBase : IEntity
                 start[kv.Key] = kv.Value;
             }
         }
-        match = Helpers.ToMapAny(StructUtils.Clone(start)) ?? start;
+        match = Helpers.ToMapAny(StructUtils.Clone(global::ProjectNameSdk.Util.SdkUtility.MatchForm(start))) ?? start;
         if (!entopts.ContainsKey("active"))
         {
             entopts["active"] = true;
@@ -118,7 +118,7 @@ public abstract class ProjectNameEntityBase : IEntity
     {
         if (newmatch != null)
         {
-            match = Helpers.ToMapAny(StructUtils.Clone(newmatch))
+            match = Helpers.ToMapAny(StructUtils.Clone(global::ProjectNameSdk.Util.SdkUtility.MatchForm(newmatch)))
                 ?? new Dictionary<string, object?>();
             utility.FeatureHook(entctx, "SetMatch");
         }

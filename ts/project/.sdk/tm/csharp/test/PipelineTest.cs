@@ -1423,11 +1423,16 @@ public class PipelineTest
         public Dictionary<string, object?> Asked = new();
         public Context? Ctx;
         public Action<Context, string> Hook = (_, _) => { };
-        private readonly ProjectNameSDK _client;
+        public readonly ProjectNameSDK Client;
 
-        public Driven(object res, bool clean)
+        public Driven(object res, bool clean, Dictionary<string, object?>? on = null)
         {
             static Dictionary<string, object?> Off() => new() { ["active"] = false };
+            var feature = new Dictionary<string, object?> { ["retry"] = Off(), ["cache"] = Off() };
+            foreach (var (name, options) in on ?? new())
+            {
+                feature[name] = options;
+            }
             Func<string, Dictionary<string, object?>, object?> fetch = (_, fetchdef) =>
             {
                 Asked = fetchdef;
@@ -1440,15 +1445,15 @@ public class PipelineTest
                     ["json"] = (Func<object?>)(() => new Dictionary<string, object?> { ["items"] = PlRecord() }),
                 };
             };
-            _client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+            Client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["base"] = "http://h",
                 ["auth"] = Off(),
                 ["clean"] = new Dictionary<string, object?> { ["active"] = clean },
-                ["feature"] = new Dictionary<string, object?> { ["retry"] = Off(), ["cache"] = Off() },
+                ["feature"] = feature,
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
             }));
-            _client.GetRootCtx().Utility!.FeatureHook = (ctx, name) =>
+            Client.GetRootCtx().Utility!.FeatureHook = (ctx, name) =>
             {
                 if ("PrePoint" == name)
                 {
@@ -1466,23 +1471,26 @@ public class PipelineTest
             };
         }
 
+        public static object? Call(ProjectNameEntityBase ent, string op, Dictionary<string, object?>? arg,
+            Dictionary<string, object?>? ctrl = null) => op switch
+        {
+            "load" => ent.Load(arg, ctrl),
+            "create" => ent.Create(arg, ctrl),
+            "update" => ent.Update(arg, ctrl),
+            "patch" => ent.Patch(arg, ctrl),
+            _ => ent.Remove(arg, ctrl),
+        };
+
         // The first entity that has the operation, once it has run it, or null.
         public ProjectNameEntityBase? Run(string op, Dictionary<string, object?>? arg,
             Dictionary<string, object?>? ctrl = null)
         {
-            foreach (var ent in PlEntities(_client).OfType<ProjectNameEntityBase>())
+            foreach (var ent in PlEntities(Client).OfType<ProjectNameEntityBase>())
             {
                 Ctx = null;
                 try
                 {
-                    _ = op switch
-                    {
-                        "load" => ent.Load(arg, ctrl),
-                        "create" => ent.Create(arg, ctrl),
-                        "update" => ent.Update(arg, ctrl),
-                        "patch" => ent.Patch(arg, ctrl),
-                        _ => ent.Remove(arg, ctrl),
-                    };
+                    Call(ent, op, arg, ctrl);
                 }
                 catch (Exception) when (null == Ctx)
                 {
@@ -2121,6 +2129,78 @@ public class PipelineTest
 
     private sealed record Home(string Street, DateOnly Since, (int, string) Pair, byte[] Key);
 
+    // An id of a program's own type.
+    private class OwnKey
+    {
+        public int Low { get; init; }
+
+        public override string ToString() => "own " + Low;
+    }
+
+    private sealed class BelowKey : OwnKey
+    {
+        public int N { get; init; }
+    }
+
+    private readonly struct OwnPair
+    {
+        public OwnPair(int from, int to)
+        {
+            From = from;
+            To = to;
+        }
+
+        public int From { get; }
+
+        public int To { get; }
+
+        public override string ToString() => From + "." + To;
+    }
+
+    private sealed record OwnNote(int Low)
+    {
+        public override string ToString() => "note " + Low;
+    }
+
+    private sealed class OwnShut
+    {
+        private readonly int _low = 7;
+
+        public override string ToString() => "shut " + _low;
+    }
+
+    private sealed class OwnTags : List<string>
+    {
+        public override string ToString() => "tags";
+    }
+
+    [System.Text.Json.Serialization.JsonConverter(typeof(HexForm))]
+    private sealed class OwnHex
+    {
+        public int N { get; init; }
+
+        public override string ToString() => "hex " + N;
+    }
+
+    private sealed class HexForm : System.Text.Json.Serialization.JsonConverter<OwnHex>
+    {
+        public override OwnHex Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert,
+            System.Text.Json.JsonSerializerOptions options) => throw new NotSupportedException();
+
+        public override void Write(System.Text.Json.Utf8JsonWriter writer, OwnHex value,
+            System.Text.Json.JsonSerializerOptions options) => writer.WriteStringValue(value.N.ToString("x"));
+    }
+
+    private sealed record Spread(int From, int To);
+
+    private sealed record Holder(OwnKey Id, int N, List<OwnKey> All, object Of);
+
+    // The text of one that holds itself has no end.
+    private sealed record Ring
+    {
+        public Ring? Next { get; set; }
+    }
+
     private static readonly DateTime Day = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
 
     [Fact]
@@ -2146,6 +2226,12 @@ public class PipelineTest
             (new Home("s", new DateOnly(2026, 1, 2), (1, "a"), new byte[] { 1 }),
                 "{\"Key\":\"AQ==\",\"Pair\":[1,\"a\"],\"Since\":\"2026-01-02\",\"Street\":\"s\"}"),
             (System.Text.Json.Nodes.JsonNode.Parse("{\"n\":[1,2.5]}"), "{\"n\":[1,2.5]}"),
+            (System.Net.IPAddress.Parse("10.0.0.1"), "\"10.0.0.1\""), (TimeZoneInfo.Utc, "\"UTC\""),
+            (new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 80), "\"127.0.0.1:80\""),
+            (System.Net.IPNetwork.Parse("10.0.0.0/8"), "\"10.0.0.0/8\""),
+            (new { n = System.Numerics.BigInteger.Parse("77"), to = System.Net.IPAddress.IPv6Loopback, zone = TimeZoneInfo.Utc },
+                "{\"n\":77,\"to\":\"::1\",\"zone\":\"UTC\"}"),
+            (new { big = System.Numerics.BigInteger.Pow(10, 30) }, "{\"big\":1000000000000000000000000000000}"),
             (new PlEntity("e", new List<object?> { new Dictionary<string, object?> { ["at"] = Day } }),
                 "{\"at\":\"2026-01-02T03:04:05Z\"}"),
         })
@@ -2315,10 +2401,11 @@ public class PipelineTest
         foreach (var (place, wanted) in new[] { ("reqdata", "{\"v\":\"" + at + "\",\"w\":[1,2]}"),
             ("reqmatch", "?v=" + text + "&w=1&w=2"), ("query", "?v=" + text + "&w=1&w=2"),
             ("params", "/" + text + "/1,2"), ("headers", " " + at + " 1,2"),
-            ("args", " " + at + "  w=1; w=2") })
+            // The SDK's own transport writes the text of these.
+            ("spec headers", ""), ("args", " " + at + "  w=1; w=2") })
         {
             var op = "reqdata" == place ? "create" : "load";
-            var stage = place is "query" or "params" ? "PreRequest" : "PreSpec";
+            var stage = place is "query" or "params" or "spec headers" ? "PreRequest" : "PreSpec";
             var held = new Dictionary<string, object?> { ["v"] = Day, ["w"] = new[] { 1, 2 } };
             var driven = new Driven("`body.items`", true);
             driven.Hook = (ctx, name) =>
@@ -2350,6 +2437,9 @@ public class PipelineTest
                     case "query":
                         ctx.Spec!.Query = set;
                         break;
+                    case "spec headers":
+                        ctx.Spec!.Headers = set;
+                        break;
                     default:
                         ctx.Spec!.Params = set;
                         ctx.Spec.Path += "/{v}/{w}";
@@ -2367,16 +2457,13 @@ public class PipelineTest
 
             held["v"] = Linked();
             var start = DateTime.UtcNow;
-            try
+            var err = Assert.ThrowsAny<ProjectNameError>(() =>
             {
                 driven.Run(op, new(), new() { ["explain"] = new Dictionary<string, object?> { ["on"] = true } });
-                Assert.Equal("load", op);
-            }
-            catch (ProjectNameError err)
-            {
-                Assert.True(err.Message.Contains("\"v.near.0\" has no JSON form (a circular reference)"),
-                    place + ": " + err.Message);
-            }
+            });
+            var lacks = "reqdata" == place ? "JSON form" : "text";
+            Assert.True(err.Message.Contains("\"v.near.0\" has no " + lacks + " (a circular reference)"),
+                place + ": " + err.Message);
             Assert.True(DateTime.UtcNow - start < TimeSpan.FromSeconds(5), place);
         }
     }
@@ -2505,6 +2592,599 @@ public class PipelineTest
         var headers = utility.PrepareHeaders(ctx);
         Assert.Equal("a=1; b=2", headers["Cookie"]);
         Assert.Equal("a,b", headers["x-tags"]);
+    }
+
+    // The cookie header of a call that gives one cookie argument.
+    private static string Cookies(object val)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Reqmatch = new Dictionary<string, object?> { ["q"] = SdkUtility.Plain(val) };
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["args"] = new Dictionary<string, object?> { ["cookie"] = new List<object?> { Arg("cookie", "q", "q") } },
+        };
+        return utility.PrepareHeaders(ctx).GetValueOrDefault("cookie") as string ?? "";
+    }
+
+    // What a value goes out as in a path, a query, a header and a cookie.
+    private static string[] SentIn(object val)
+    {
+        static Dictionary<string, object?> One(string name, object held) => new() { [name] = held };
+        var sent = System.Text.Json.JsonSerializer.Deserialize<string[]>(
+            Asked(Args(One("x-a", val), One("q", val), One("id", val))))!;
+        var url = sent[1].Split('?', 2);
+        return new[] { url[0]["/x/".Length..], url.Length < 2 ? "" : url[1], sent[2], Cookies(val) };
+    }
+
+    [Fact]
+    public void PassedAnObjectWithATextOfItsOwnIsThatTextInAUrlAndAHeaderAndItsMembersInABody()
+    {
+        foreach (var (val, text, query, body) in new (object Val, string Text, string Query, string Body)[]
+        {
+            (new OwnKey { Low = 7 }, "own 7", "Low=7", "{\"Low\":7}"),
+            (new BelowKey { Low = 7, N = 2 }, "own 7", "Low=7&N=2", "{\"Low\":7,\"N\":2}"),
+            (new OwnPair(1, 2), "1.2", "From=1&To=2", "{\"From\":1,\"To\":2}"),
+            (new OwnNote(7), "note 7", "Low=7", "{\"Low\":7}"), (new OwnShut(), "shut 7", "q=shut%207", "{}"),
+        })
+        {
+            var sent = StructUtils.EscUrl(text);
+            Assert.Equal(new[] { sent, query, text, "q=" + sent }, SentIn(val));
+            Assert.Equal(new[] { sent + ",2", "q=" + sent + "&q=2", text + ",2", "q=" + sent + "; q=2" },
+                SentIn(new[] { val, 2 }));
+            Assert.Equal(new[] { "a," + sent, "a=" + sent, "a," + text, "a=" + sent }, SentIn(new { a = val }));
+            Assert.Equal("{\"v\":" + body + "}", SentBody(new Dictionary<string, object?> { ["v"] = val }));
+            Assert.Equal("{\"v\":[" + body + "]}", SentBody(new { v = new[] { val } }));
+        }
+        var held = new Holder(new OwnKey { Low = 7 }, 2, new List<OwnKey> { new() { Low = 1 } }, new OwnPair(1, 2));
+        const string all = "%5B%7B%22Low%22%3A1%7D%5D";
+        Assert.Equal(new[]
+        {
+            "All," + all + ",Id,own%207,N,2,Of,1.2", "All=" + all + "&Id=own%207&N=2&Of=1.2",
+            "All,[{\"Low\":1}],Id,own 7,N,2,Of,1.2", "All=" + all + "; Id=own%207; N=2; Of=1.2",
+        }, SentIn(held));
+        Assert.Equal("{\"v\":{\"All\":[{\"Low\":1}],\"Id\":{\"Low\":7},\"N\":2,\"Of\":{\"From\":1,\"To\":2}}}",
+            SentBody(new Dictionary<string, object?> { ["v"] = held }));
+        Assert.Equal("{\"own 7\":1}",
+            Shown(SdkUtility.Plain(new Dictionary<OwnKey, int> { [new OwnKey { Low = 7 }] = 1 })));
+    }
+
+    [Fact]
+    public void PassedATextThatIsNotAnObjectsOwnIsNotWhatAUrlSends()
+    {
+        foreach (var (val, sent, query) in new (object Val, string Sent, string Query)[]
+        {
+            (new Spread(1, 2), "From,1,To,2", "From=1&To=2"), (new { a = 1 }, "a,1", "a=1"),
+            (new OwnTags { "a", "b" }, "a,b", "q=a&q=b"), (new OwnHex { N = 10 }, "a", "q=a"),
+            (Level.High, "1", "q=1"), (System.Numerics.BigInteger.Parse("77"), "77", "q=77"),
+            (System.Net.IPAddress.Loopback, "127.0.0.1", "q=127.0.0.1"), (TimeZoneInfo.Utc, "UTC", "q=UTC"),
+        })
+        {
+            Assert.Equal(new[] { sent, query, sent, query.Replace("&", "; ") }, SentIn(val));
+        }
+    }
+
+    [Fact]
+    public void PassedAListOrAMapInsideAnotherGoesOutAsItsJsonText()
+    {
+        const string held = "{\"d\":\"2026-01-02T03:04:05Z\",\"n\":null,\"t\":\"a\\\"b, c\"}";
+        const string mixed = "[{\"From\":1,\"To\":2},{\"Low\":5}]";
+        foreach (var (val, items, pairs) in new (object Val, string[] Items, string[] Pairs)[]
+        {
+            (new { a = new { b = 1 } }, new[] { "a", "{\"b\":1}" }, new[] { "a", "{\"b\":1}" }),
+            (new object[] { new { a = 1 }, 2 }, new[] { "{\"a\":1}", "2" }, new[] { "q", "{\"a\":1}", "q", "2" }),
+            (new[] { new[] { 1, 2 }, new[] { 3 } }, new[] { "[1,2]", "[3]" }, new[] { "q", "[1,2]", "q", "[3]" }),
+            (new { a = new[] { 1, 2.5 } }, new[] { "a", "[1,2.5]" }, new[] { "a", "[1,2.5]" }),
+            (new object[] { Array.Empty<int>(), new Dictionary<string, object?>() }, new[] { "[]", "{}" },
+                new[] { "q", "[]", "q", "{}" }),
+            (new object[] { new { t = "a\"b, c", n = (object?)null, d = Day } }, new[] { held }, new[] { "q", held }),
+            (new { a = new object[] { new Spread(1, 2), new OwnKey { Low = 5 } } }, new[] { "a", mixed }, new[] { "a", mixed }),
+        })
+        {
+            var named = pairs.Chunk(2).Select(pair => pair[0] + "=" + StructUtils.EscUrl(pair[1])).ToArray();
+            Assert.Equal(new[]
+            {
+                string.Join(",", items.Select(item => StructUtils.EscUrl(item))), string.Join("&", named),
+                string.Join(",", items), string.Join("; ", named),
+            }, SentIn(val));
+        }
+    }
+
+    // The query of a request whose one argument is declared so, or the refusal.
+    private static string QueryOf(object? val, string? style, bool? explode = null)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        var arg = Arg("query", "q", "q");
+        arg["style"] = style;
+        arg["explode"] = explode;
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["args"] = new Dictionary<string, object?> { ["query"] = new List<object?> { arg } },
+        };
+        ctx.Spec = ReqSpec();
+        ctx.Spec.Query = new Dictionary<string, object?> { ["q"] = val };
+        try
+        {
+            return ((string)utility.MakeFetchDef(ctx)["url"]!).Split('?', 2)[1];
+        }
+        catch (ProjectNameError err)
+        {
+            return Refusal(err);
+        }
+    }
+
+    [Fact]
+    public void PassedAListOrAMapInsideAnotherUnderEachStyleOfAQuery()
+    {
+        var one = StructUtils.EscUrl("{\"b\":1}");
+        var two = StructUtils.EscUrl("[1,2]");
+        var names = new { a = new { b = 1 }, c = new[] { 1, 2 } };
+        var list = new object[] { new { b = 1 }, new[] { 1, 2 }, 3 };
+        foreach (var (val, style, explode, wanted) in new (object Val, string? Style, bool? Explode, string Wanted)[]
+        {
+            (names, null, null, "a=" + one + "&c=" + two), (names, "form", false, "q=a," + one + ",c," + two),
+            (list, "form", false, "q=" + one + "," + two + ",3"),
+            (list, "spaceDelimited", false, "q=" + one + "%20" + two + "%203"),
+            (list, "pipeDelimited", false, "q=" + one + "%7C" + two + "%7C3"),
+            (list, "tabDelimited", false, "q=" + one + "%09" + two + "%093"),
+        })
+        {
+            Assert.Equal(wanted, QueryOf(val, style, explode));
+        }
+    }
+
+    [Fact]
+    public void PassedUnderDeepObjectAListOfPlainValuesInAMapIsItsItems()
+    {
+        static Dictionary<string, object?> With(object? held) => new() { ["a"] = held, ["z"] = 1 };
+        foreach (var (val, text) in new (object? Val, string Text)[]
+        {
+            (new[] { 500, 1000 }, "500,1000"), (new[] { "Brand", "a, b" }, "Brand,a, b"),
+            (new object?[] { 1, null, true }, "1,true"), (null, ""), (new { b = 1 }, "{\"b\":1}"),
+            (new object[] { new OwnKey { Low = 2 }, Day }, "own 2,2026-01-02T03:04:05Z"),
+            (new object[] { new OwnKey { Low = 2 }, new { b = 1 } }, "[{\"Low\":2},{\"b\":1}]"),
+            (new object[] { new[] { 1 }, 2 }, "[[1],2]"),
+        })
+        {
+            Assert.Equal("q%5Ba%5D=" + StructUtils.EscUrl(text) + "&q%5Bz%5D=1", QueryOf(With(val), "deepObject"));
+        }
+        foreach (var none in new[] { Array.Empty<object?>(), new object?[] { null } })
+        {
+            Assert.Equal("q%5Bz%5D=1", QueryOf(With(none), "deepObject"));
+        }
+        Assert.Equal(NoText("q.a.1", typeof(int)), QueryOf(With(new object[] { 1, typeof(int) }), "deepObject"));
+    }
+
+    // What has no text, with where in it that is and what the error calls it.
+    private static (object Val, string At, object Kind)[] WithoutText()
+    {
+        const string circle = "a circular reference";
+        Func<int> call = () => 1;
+        var stream = new MemoryStream(new byte[] { 1 });
+        var source = BinarySource.Bytes(new byte[] { 1 });
+        var ring = new Ring();
+        ring.Next = ring;
+        var loop = new Dictionary<string, object?> { ["n"] = 1 };
+        loop["self"] = loop;
+        var list = new List<object?> { 1 };
+        list.Add(list);
+        var within = new { a = call };
+        return new (object Val, string At, object Kind)[]
+        {
+            (call, "", call), (typeof(int), "", typeof(int)), (double.NaN, "", "System.Double"),
+            (float.NegativeInfinity, "", "System.Single"), (stream, "", stream), (source, "", source), (ring, "", ring),
+            (within, "", within), (loop, ".self", circle), (list, ".1", circle), (new object[] { loop }, ".0.self", circle),
+            (new[] { 1, double.NaN }, ".1", "System.Double"),
+            (new Dictionary<string, object?> { ["a"] = new object[] { new Dictionary<string, object?> { ["b"] = call } } },
+                ".a.0.b", call),
+            (new object[] { new Dictionary<string, object?> { ["k"] = source } }, ".0.k", source),
+        };
+    }
+
+    private static string NoText(string at, object kind) => "request_param_encode the value of \"" + at +
+        "\" has no text (" + (kind as string ?? kind.GetType().ToString()) + ")";
+
+    private static string Refusal(object? raised)
+    {
+        var err = Assert.IsAssignableFrom<Exception>(raised);
+        var at = Math.Max(0, err.Message.IndexOf("the value of ", StringComparison.Ordinal));
+        return Fh.ErrCode(err) + " " + err.Message[at..];
+    }
+
+    [Fact]
+    public void PassedARawRequestRefusesAValueWithoutAText()
+    {
+        var driven = new Driven("`body.items`", true);
+        foreach (var (val, at, kind) in WithoutText())
+        {
+            var held = new Dictionary<string, object?> { ["v"] = val };
+            foreach (var args in new Dictionary<string, object?>[]
+            {
+                new() { ["path"] = "x/{v}", ["params"] = held },
+                new() { ["path"] = "x", ["query"] = new Dictionary<string, object?> { ["q"] = 1, ["v"] = val } },
+                new() { ["path"] = "x", ["headers"] = held },
+                new() { ["path"] = "x", ["ctrl"] = new Dictionary<string, object?> { ["headers"] = held } },
+            })
+            {
+                var res = driven.Client.Direct(args);
+                Assert.True(res["ok"] is false, "v" + at);
+                Assert.Equal(NoText("v" + at, kind), Refusal(res["err"]));
+                Assert.Equal(NoText("v" + at, kind),
+                    Refusal(Assert.ThrowsAny<ProjectNameError>(() => { driven.Client.Prepare(args); })));
+            }
+        }
+        Assert.Empty(driven.Sent);
+    }
+
+    // A hook that gives the point an argument of each kind, three of them under another name.
+    private static void ById(Context ctx, string name)
+    {
+        if ("PrePoint" != name)
+        {
+            return;
+        }
+        var id = Arg("param", "id", "id");
+        id["reqd"] = true;
+        var point = (Dictionary<string, object?>)ctx.Out["point"]!;
+        point["parts"] = new List<object?> { "a", "{id}" };
+        point["args"] = new Dictionary<string, object?>
+        {
+            ["params"] = new List<object?> { id }, ["query"] = new List<object?> { Arg("query", "filter", "X-filter") },
+            ["header"] = new List<object?> { Arg("header", "trace", "X-trace") },
+            ["cookie"] = new List<object?> { Arg("cookie", "sid", "X-sid") },
+        };
+    }
+
+    [Fact]
+    public void PassedAnOperationRefusesAValueWithoutATextByTheNameItsCallGivesIt()
+    {
+        foreach (var op in PlMethods.Keys)
+        {
+            var driven = new Driven("`body.items`", true) { Hook = ById };
+            if (driven.Run(op, new() { ["id"] = "i1" }) is not { } ent)
+            {
+                continue;
+            }
+            driven.Sent.Clear();
+            string Raised(ProjectNameEntityBase held, Dictionary<string, object?> arg, Dictionary<string, object?>? headers) =>
+                Refusal(Assert.ThrowsAny<ProjectNameError>(() =>
+                {
+                    Driven.Call(held, op, arg, new() { ["headers"] = headers });
+                }));
+            ProjectNameEntityBase Fresh() => (ProjectNameEntityBase)ent.Make();
+            foreach (var (val, at, kind) in WithoutText())
+            {
+                // A source given as an argument is refused earlier, as one in any field that is not binary.
+                void Refused(string name, string said) => Assert.True(NoText(name + at, kind) == said ||
+                    said.StartsWith("binary_source_refused ", StringComparison.Ordinal), op + " " + said);
+                foreach (var name in new[] { "id", "filter", "trace", "sid" })
+                {
+                    Refused(name, Raised(Fresh(), new() { ["id"] = "i1", [name] = val }, null));
+                }
+                Assert.Equal(NoText("x-a" + at, kind), Raised(Fresh(), new() { ["id"] = "i1" }, new() { ["x-a"] = val }));
+                foreach (var place in new[] { "params", "query", "headers" })
+                {
+                    driven.Hook = (ctx, name) =>
+                    {
+                        ById(ctx, name);
+                        if ("PreRequest" == name)
+                        {
+                            var spec = ctx.Spec!;
+                            ("params" == place ? spec.Params : "query" == place ? spec.Query : spec.Headers)["v"] = val;
+                        }
+                    };
+                    Assert.Equal(NoText("v" + at, kind), Raised(Fresh(), new() { ["id"] = "i1" }, null));
+                }
+                driven.Hook = ById;
+                var held = Fresh();
+                held.Match(new Dictionary<string, object?> { ["id"] = val });
+                Assert.True(held.Match() is Dictionary<string, object?>, "the match reads back");
+                Refused("id", Raised(held, new(), null));
+            }
+            Assert.Empty(driven.Sent);
+        }
+    }
+
+    [Fact]
+    public void PassedTestModeRefusesItTooAndRetryDoesNotRepeatIt()
+    {
+        var waits = new List<int>();
+        var driven = new Driven("`body.items`", true, new()
+        {
+            ["test"] = new Dictionary<string, object?> { ["active"] = true },
+            ["cache"] = new Dictionary<string, object?> { ["active"] = Fh.HasFeature("cache") },
+            ["retry"] = new Dictionary<string, object?>
+            {
+                ["active"] = Fh.HasFeature("retry"), ["sleep"] = (Action<int>)waits.Add,
+            },
+        });
+        foreach (var op in new[] { "load", "remove" })
+        {
+            try
+            {
+                Assert.True(driven.Run(op, new() { ["q"] = typeof(int) }) == null, op + " was answered");
+            }
+            catch (ProjectNameError err)
+            {
+                Assert.Equal(NoText("q", typeof(int)), Refusal(err));
+            }
+        }
+        Assert.Empty(waits);
+    }
+
+    // The form or the multipart body that holds one field, or the error's code
+    // and message. The definition declares the field named file binary.
+    private static string BodyOf(string kind, string name, object val)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Op = new Operation(new() { ["name"] = "create", ["input"] = "data" });
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["transform"] = new Dictionary<string, object?> { ["req"] = "`reqdata`" },
+            ["body"] = new Dictionary<string, object?>
+            {
+                ["kind"] = kind,
+                ["fields"] = new List<object?>
+                {
+                    new Dictionary<string, object?> { ["name"] = "file", ["binary"] = true },
+                    new Dictionary<string, object?> { ["name"] = "v" },
+                },
+            },
+        };
+        ctx.Reqdata = (Dictionary<string, object?>)SdkUtility.PlainRecord(new Dictionary<string, object?> { [name] = val })!;
+        ctx.Spec = ReqSpec();
+        try
+        {
+            var body = utility.PrepareBody(ctx);
+            return body is byte[] bytes ? System.Text.Encoding.UTF8.GetString(bytes) : body + "";
+        }
+        catch (ProjectNameError err)
+        {
+            return err.Code + " " + err.Message;
+        }
+    }
+
+    private static void NoJsonForm(string said, string at, object kind)
+    {
+        Assert.StartsWith("request_body_encode ", said);
+        Assert.EndsWith("request body: the value of \"" + at + "\" has no JSON form (" +
+            (kind as string ?? kind.GetType().ToString()) + ")", said);
+    }
+
+    [Fact]
+    public void PassedAFormFieldWithoutAJsonFormIsRefused()
+    {
+        if (PlClient(null).Item2.Codec.GetValueOrDefault("form") == null)
+        {
+            Console.WriteLine("skip: this SDK sends no form");
+            return;
+        }
+        Assert.Equal("v=%7B%22a%22%3A%7B%22Low%22%3A2%7D%7D&v=%5B%22a%22%2C2%5D&v=b&v=5", BodyOf("form", "v",
+            new object[] { new { a = new OwnKey { Low = 2 } }, new object[] { "a", 2 }, "b", 5 }));
+        Func<int> call = () => 1;
+        var loop = new Dictionary<string, object?> { ["n"] = 1 };
+        loop["self"] = loop;
+        foreach (var (val, at, kind) in new (object Val, string At, object Kind)[]
+        {
+            (call, "", call), (loop, ".self", "a circular reference"), (new[] { 1, double.NaN }, ".1", "System.Double"),
+            (new Dictionary<string, object?> { ["at"] = new object[] { call } }, ".at.0", call),
+            (new MemoryStream(new byte[] { 1 }), "", "System.IO.MemoryStream"),
+        })
+        {
+            NoJsonForm(BodyOf("form", "v", val), "v" + at, kind);
+        }
+    }
+
+    [Fact]
+    public void PassedAFileOfAMultipartIsTakenOrRefusedAsAWholeBodyIs()
+    {
+        if (PlClient(null).Item2.Codec.GetValueOrDefault("multipart") == null)
+        {
+            Console.WriteLine("skip: this SDK sends no multipart");
+            return;
+        }
+        var text = System.Text.Encoding.UTF8.GetBytes("hi");
+        foreach (var (val, wanted) in new (object Val, string[] Wanted)[]
+        {
+            ("hi", new[] { "hi" }), (new System.Text.StringBuilder("hi"), new[] { "hi" }), (text, new[] { "hi" }),
+            (new ReadOnlyMemory<byte>(text), new[] { "hi" }), (BinarySource.Bytes(text), new[] { "hi" }),
+            (new List<byte[]> { text, text }, new[] { "hi", "hi" }), (7, new[] { "7" }), (2.5, new[] { "2.5" }),
+            (true, new[] { "true" }), (new { a = new[] { 1 } }, new[] { "{\"a\":[1]}" }),
+            (new OwnKey { Low = 2 }, new[] { "{\"Low\":2}" }), (Day, new[] { "2026-01-02T03:04:05Z" }),
+            (new Uri("http://h/a"), new[] { "http://h/a" }), (new object?[] { "a", null, 2 }, new[] { "a", "2" }),
+        })
+        {
+            Assert.Equal(wanted, BodyOf("multipart", "file", val).Split("\r\n--")
+                .Select(part => part.Split("\r\n\r\n", 2)).Where(part => 2 == part.Length).Select(part => part[1]).ToArray());
+        }
+        foreach (var val in new object[]
+        {
+            new MemoryStream(text), new[] { text }.Select(chunk => chunk), new object[] { "a", new MemoryStream(text) },
+        })
+        {
+            var said = BodyOf("multipart", "file", val);
+            Assert.StartsWith("binary_feature_inactive ", said);
+            Assert.EndsWith("The multipart field \"file\" holds a stream, which needs the binary feature: " +
+                "pass bytes or a source.", said);
+        }
+        Func<int> call = () => 1;
+        foreach (var (val, at, kind) in new (object Val, string At, object Kind)[]
+        {
+            (new FileInfo("a.txt"), "", "System.IO.FileInfo"), (call, "", call),
+            (new StringContent("x"), "", "System.Net.Http.StringContent"), (new object[] { "a", double.NaN }, ".1", "System.Double"),
+            (new Dictionary<string, object?> { ["of"] = new MemoryStream(text) }, ".of", "System.IO.MemoryStream"),
+        })
+        {
+            NoJsonForm(BodyOf("multipart", "file", val), "file" + at, kind);
+        }
+    }
+
+    [Fact]
+    public void PassedAnOperationPutsThatTextInItsPathAndTheMembersInItsBody()
+    {
+        foreach (var op in PlMethods.Keys)
+        {
+            var driven = new Driven("`body.items`", true) { Hook = ById };
+            var given = new Dictionary<string, object?> { ["id"] = new OwnKey { Low = 2 }, ["n"] = new OwnPair(1, 2) };
+            if (driven.Run(op, given) is not { } ent)
+            {
+                continue;
+            }
+            var writes = op is "create" or "update" or "patch";
+            Assert.Equal("http://h/a/own%202" + (writes ? "" : "?From=1&To=2"), driven.Asked["url"]);
+            Assert.Equal(writes ? "{\"id\":{\"Low\":2},\"n\":{\"From\":1,\"To\":2}}" : null,
+                driven.Asked.GetValueOrDefault("body"));
+            ent.Match(new Dictionary<string, object?> { ["id"] = new OwnNote(2) });
+            Driven.Call(ent, op, new());
+            Assert.Equal("http://h/a/note%202", driven.Asked["url"]);
+        }
+    }
+
+    [Fact]
+    public void PassedTheClientsOptionsTakeSuchAnObject()
+    {
+        if (new[] { "headers", "params", "server.variable" }.Any(id => true != SdkOption.OPTION[id]?.Active))
+        {
+            Console.WriteLine("skip: this SDK settles one of the options itself");
+            return;
+        }
+        Assert.Equal("[\"GET\",\"/x/own%207\",\"1.2\"]", Asked(new Dictionary<string, object?> { ["path"] = "x/{id}" },
+            ("headers", new Dictionary<string, object?> { ["x-a"] = new OwnPair(1, 2) }),
+            ("params", new Dictionary<string, object?> { ["id"] = new OwnKey { Low = 7 } })));
+        var zone = new Dictionary<string, object?> { ["zone"] = new OwnPair(1, 2) };
+        var client = Plain("http://{zone}.h", ("server", new Dictionary<string, object?> { ["variable"] = zone }));
+        Assert.StartsWith("http://1.2.h/", client.Prepare(new() { ["path"] = "x" })["url"] as string);
+    }
+
+    [Fact]
+    public void PassedTestModeFindsTheRecordSuchAnIdNames()
+    {
+        var (plain, _) = PlClient(null);
+        foreach (var name in PlEntities(plain).Select(ent => ent.GetName()).ToList())
+        {
+            var points = StructUtils.GetPath(plain.GetRootCtx().Config,
+                StructUtils.Jt("entity", name, "op", "load", "points")) as List<object?>;
+            if (points is not { Count: 1 } || StructUtils.GetPath(points[0], "args.query") != null
+                || StructUtils.GetPath(points[0], "response.binary") is true
+                || StructUtils.GetPath(points[0], "args.params") is not List<object?> { Count: 1 } ids
+                || !"id".Equals(StructUtils.GetProp(ids[0], "name")))
+            {
+                continue;
+            }
+            var had = SdkSchema.Entityspec.GetValueOrDefault(name);
+            SdkSchema.Entityspec[name] = new Dictionary<string, object?>
+            {
+                ["op"] = new Dictionary<string, object?>
+                {
+                    ["load"] = new Dictionary<string, object?> { ["id"] = "`$STRING`" },
+                },
+            };
+            try
+            {
+                var given = new (string Text, object Id)[]
+                {
+                    ("own 1", new OwnKey { Low = 1 }), ("note 2", new OwnNote(2)), ("1.2", new OwnPair(1, 2)),
+                };
+                var seeds = given.ToDictionary(one => one.Text,
+                    one => (object?)new Dictionary<string, object?> { ["id"] = one.Text });
+                var checking = new Dictionary<string, object?> { ["active"] = Fh.HasFeature("validate") };
+                var client = ProjectNameSDK.TestSDK(new() { ["entity"] = new Dictionary<string, object?> { [name] = seeds } },
+                    TestRunner.AtPath(new Dictionary<string, object?>
+                    {
+                        ["feature"] = new Dictionary<string, object?> { ["validate"] = checking },
+                    }));
+                foreach (var (text, id) in given)
+                {
+                    var ent = (ProjectNameEntityBase)PlEntities(client).First(one => name == one.GetName());
+                    ent.Load(new() { ["id"] = id }, null);
+                    Assert.Equal(text, StructUtils.GetProp(ent.Data(), "id"));
+                }
+            }
+            finally
+            {
+                if (had == null)
+                {
+                    SdkSchema.Entityspec.Remove(name);
+                }
+                else
+                {
+                    SdkSchema.Entityspec[name] = had;
+                }
+            }
+            return;
+        }
+        Console.WriteLine("skip: this SDK has no record loaded by its id alone");
+    }
+
+    [Fact]
+    public void PassedARecordTestModeKeepsHoldsItsIdAsThatTextAndAFieldAsItsMembers()
+    {
+        var (client, utility) = PlClient(null);
+        if (PlAnEntity(client) is not { } ent)
+        {
+            Console.WriteLine("skip: this SDK has no entity");
+            return;
+        }
+        string Ran(string op, Dictionary<string, object?> given)
+        {
+            var matches = op is "load" or "remove";
+            var ctx = utility.MakeContext(new() { ["opname"] = op, ["entity"] = ent }, client.GetRootCtx());
+            ctx.Op = new Operation(new() { ["name"] = op, ["entity"] = ent.GetName(), ["input"] = "data" });
+            ctx.Point = new Dictionary<string, object?>
+            {
+                ["parts"] = new List<object?> { "{id}" },
+                ["args"] = new Dictionary<string, object?> { ["params"] = new List<object?> { Arg("param", "id", "id") } },
+            };
+            ctx.Reqdata = matches ? new() : given;
+            ctx.Reqmatch = matches ? given : new();
+            var res = client.GetRootCtx().Utility!.Fetcher(ctx, "", new());
+            var held = ((Func<object?>)StructUtils.GetProp(res, "json")!)();
+            return StructUtils.GetProp(res, "status") + " " + (held == null ? "" : Shown(
+                new[] { "id", "n", "of" }.Where(name => StructUtils.GetProp(held, name) != null)
+                    .ToDictionary(name => name, name => StructUtils.GetProp(held, name))));
+        }
+        var key = new OwnKey { Low = 9 };
+        Assert.Equal("200 {\"id\":\"own 9\",\"of\":{\"Low\":1}}",
+            Ran("create", new() { ["id"] = key, ["of"] = new OwnKey { Low = 1 } }));
+        Assert.Equal("200 {\"id\":\"own 9\",\"n\":1,\"of\":{\"Low\":1}}", Ran("update", new() { ["id"] = key, ["n"] = 1 }));
+        Assert.Equal("200 ", Ran("remove", new() { ["id"] = key }));
+        Assert.Equal("404 ", Ran("load", new() { ["id"] = "own 9" }));
+    }
+
+    [Fact]
+    public void PassedAGraphqlArgumentIsThatTextAndAnInputObjectHoldsTheMembers()
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Op = new Operation(new() { ["name"] = "update", ["input"] = "data" });
+        ctx.Point = new Dictionary<string, object?>
+        {
+            ["args"] = new Dictionary<string, object?>
+            {
+                ["params"] = new List<object?> { Arg("param", "id", "id"), Arg("param", "line", "line") },
+            },
+            ["graphql"] = new Dictionary<string, object?>
+            {
+                ["doc"] = "doc",
+                ["vars"] = new List<object?>
+                {
+                    new Dictionary<string, object?> { ["name"] = "noteId", ["from"] = "id" },
+                    new Dictionary<string, object?> { ["name"] = "line", ["from"] = "line", ["json"] = true },
+                    new Dictionary<string, object?> { ["name"] = "input", ["from"] = "" },
+                },
+            },
+        };
+        ctx.Reqdata = new Dictionary<string, object?>
+        {
+            ["id"] = new OwnNote(2), ["line"] = new OwnKey { Low = 1 }, ["n"] = new OwnKey { Low = 3 },
+        };
+        Assert.Equal("{\"query\":\"doc\",\"variables\":{\"input\":{\"n\":{\"Low\":3}},\"line\":{\"Low\":1}," +
+            "\"noteId\":\"note 2\"}}", SentBody(utility.GraphqlBody(ctx), new Dictionary<string, object?>
+        {
+            ["body"] = new Dictionary<string, object?> { ["kind"] = "json" },
+        }));
     }
 
     // A double holds 2^53 and the number after it as one.

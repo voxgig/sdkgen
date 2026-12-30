@@ -167,7 +167,7 @@ public static partial class SdkUtility
             ?? new Dictionary<string, object?>();
         foreach (var id in NamedOptions)
         {
-            if (NameMap(OptionRead(opts, id)) is { } held)
+            if (SentForm(NameMap(OptionRead(opts, id))) is { } held)
             {
                 OptionPlace(opts, OptionPath(id), held);
             }
@@ -415,7 +415,7 @@ public static partial class SdkUtility
                 OptionPlace(opts, OptionPath("base"), named.TryGetValue("url", out var url) ? url : null);
             }
             variables = Overlay(StructUtils.Clone(named.GetValueOrDefault("variables") ??
-                new Dictionary<string, object?>()), NameMap(OptionRead(options, "server.variable")));
+                new Dictionary<string, object?>()), SentForm(NameMap(OptionRead(options, "server.variable"))));
             OptionPlace(opts, OptionPath("server.variable"), variables);
         }
 

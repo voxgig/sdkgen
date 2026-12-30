@@ -217,7 +217,21 @@ public class ValidateFeature : BaseFeature
         // Nor is `$body`, the raw request body.
         outmap.Remove("$body");
 
-        return body ? SdkUtility.CanonicalRequest(ctx.Point, outmap) : outmap;
+        if (body)
+        {
+            return SdkUtility.CanonicalRequest(ctx.Point, Helpers.ToMapAny(SdkUtility.BodyForm(outmap)) ?? outmap);
+        }
+
+        // A value with a text of its own is that text, but in a query what it holds.
+        var sent = SdkUtility.QueryForm(outmap, ctx.Point);
+        foreach (var arg in new[] { "params", "header", "cookie" }.SelectMany(kind => SdkUtility.DeclaredArgs(ctx.Point, kind)))
+        {
+            if (StructUtils.GetProp(arg, "name") is string name && outmap.GetValueOrDefault(name) is { } val)
+            {
+                sent[name] = SdkUtility.SentForm(val);
+            }
+        }
+        return sent;
     }
 
     // A call through a handle takes its arguments from the entity's match,
@@ -305,7 +319,7 @@ public class ValidateFeature : BaseFeature
                     ["binary$"] = "bytes",
                     ["size"] = (long)System.Text.Encoding.UTF8.GetByteCount(text),
                 };
-            case Stream:
+            case var _ when SdkUtility.IsRead(value):
                 return new Dictionary<string, object?> { ["binary$"] = "stream" };
             default:
                 return null;

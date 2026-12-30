@@ -36,6 +36,14 @@ public static partial class SdkUtility
         return "";
     }
 
+    // The name a call gives an argument: the model's, unless only the other is given.
+    private static string GivenName(Context ctx, string name, string other)
+    {
+        bool Gives(string key) => new[] { ctx.Reqmatch, ctx.Reqdata, ctx.Match, ctx.Data }
+            .Any(held => StructUtils.GetProp(held, key) != null);
+        return "" != other && !Gives(name) && Gives(other) ? other : name;
+    }
+
     // The value the call or its entity gives a point's parameter, under its
     // name or the point's alias for it, else the client's default for a
     // declared one.
@@ -214,6 +222,13 @@ public static partial class SdkUtility
         point != null && StructUtils.GetPath(point, StructUtils.Jt("args", kind)) is List<object?> defs
             ? defs
             : new List<object?>();
+
+    // The query parameter of a name: the one sent under it, else the one the model calls so.
+    internal static object? QueryArg(Dictionary<string, object?>? point, string name)
+    {
+        var args = DeclaredArgs(point, "query");
+        return args.Find(arg => name == ArgText(arg, "orig")) ?? args.Find(arg => name == ArgText(arg, "name"));
+    }
 
     private static string? ArgText(object? arg, string key) =>
         StructUtils.GetProp(arg, key) is string text && text != "" ? text : null;

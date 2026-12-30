@@ -37,7 +37,7 @@ final class PrepareBody {
       body = ctx.utility.transformRequest.apply(ctx);
 
       if ("form".equals(kind) || "multipart".equals(kind)) {
-        return encodeBody(ctx, (String) kind, Plain.bodyForm(body));
+        return encodeBody(ctx, (String) kind, body);
       }
     }
     else {
@@ -65,8 +65,17 @@ final class PrepareBody {
           "This SDK was generated without a " + kind + " encoder.");
     }
 
-    Map<String, Object> encoded = ((Utility.EncodeFn) encode).encode(ctx, data,
-        ctx.sources == null ? new LinkedHashMap<>() : ctx.sources);
+    Map<String, Object> fields;
+    Map<String, Object> files;
+    try {
+      fields = Plain.formFields(data, false);
+      files = Plain.formFields(ctx.sources, true);
+    }
+    catch (IllegalArgumentException err) {
+      throw ctx.makeError("request_body_encode", err.getMessage());
+    }
+
+    Map<String, Object> encoded = ((Utility.EncodeFn) encode).encode(ctx, fields, files);
 
     if (ctx.spec != null && ctx.spec.headers != null) {
       ctx.spec.headers.keySet().removeIf((key) -> key != null

@@ -169,12 +169,12 @@ object PrepareHeaders {
     out
   }
 
-  private def ownHeaders(ctx: Context): JMap[String, Object] =
+  def ownHeaders(ctx: Context): JMap[String, Object] =
     if (ctx.ctrl == null) null else Plain.headerMap(ctx.ctrl.headers)
 
   // The arguments a call gives in its headers or cookies. One that the
   // entity's match holds gives way to the call's own headers.
-  private def carriedArgs(ctx: Context, kind: String): Seq[(String, String, Object, Boolean)] = {
+  def carriedArgs(ctx: Context, kind: String): Seq[(String, String, Object, Boolean)] = {
     val headers = copied(ownHeaders(ctx))
     val own = headers.keySet().toArray(Array.empty[String]).toSeq.map(name => placed("header", name)) ++
       sentCookies(headers, Nil).map(cookie => placed("cookie", parted(cookie)._1))
@@ -389,7 +389,7 @@ object PrepareBody {
         val data = ctx.utility.transformRequest(ctx)
         kind match {
           case kind: String if "form" == kind || "multipart" == kind =>
-            encodeBody(ctx, kind, Plain.bodyForm(data))
+            encodeBody(ctx, kind, data)
           case _ => data
         }
       }
@@ -411,8 +411,10 @@ object PrepareBody {
     val encode = if (ctx.utility.codec == null) null else ctx.utility.codec.get(kind)
     val encoded = encode match {
       case f: Function3[_, _, _, _] =>
-        f.asInstanceOf[BodyEncoder](ctx, data,
-          if (ctx.sources == null) new LinkedHashMap[String, Object]() else ctx.sources)
+        val (fields, files) =
+          try (Plain.formFields(data, false), Plain.formFields(ctx.sources, true))
+          catch { case err: IllegalArgumentException => throw ctx.makeError("request_body_encode", err.getMessage) }
+        f.asInstanceOf[BodyEncoder](ctx, fields, files)
       case _ =>
         throw ctx.makeError("body_codec_missing", "This SDK was generated without a " + kind + " encoder.")
     }

@@ -6,8 +6,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
@@ -86,6 +88,13 @@ public final class Param {
     }
 
     return val;
+  }
+
+  // The name a call gives an argument: the model's, unless only the other is given.
+  static String givenName(Context ctx, String name, String other) {
+    Predicate<String> gives = (key) -> Stream.of(ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data)
+        .anyMatch((held) -> Struct.getprop(held, key, null) != null);
+    return !other.isEmpty() && !gives.test(name) && gives.test(other) ? other : name;
   }
 
   // The client's params option for a parameter, under the model's name for
@@ -204,6 +213,18 @@ public final class Param {
   public static List<Object> declaredArgs(Map<String, Object> point, String kind) {
     Object declared = point == null ? null : Struct.getpath(point, List.of("args", kind));
     return declared instanceof List ? (List<Object>) declared : List.of();
+  }
+
+  /** The query parameter of a name: the one sent under it, else the one the model calls so. */
+  static Object queryArg(Map<String, Object> point, String name) {
+    for (String field : List.of("orig", "name")) {
+      for (Object arg : declaredArgs(point, "query")) {
+        if (name.equals(argText(arg, field))) {
+          return arg;
+        }
+      }
+    }
+    return null;
   }
 
   private static String argText(Object arg, String key) {

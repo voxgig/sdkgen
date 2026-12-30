@@ -326,6 +326,7 @@ object MakeFetchDef {
     // A hook may have set these.
     spec.params = Helpers.toMapAny(Plain.plain(spec.params))
     spec.query = Helpers.toMapAny(Plain.plain(spec.query))
+    refuseTextless(ctx, spec)
 
     val url = ctx.utility.makeUrl(ctx)
     spec.url = url
@@ -372,6 +373,38 @@ object MakeFetchDef {
     }
 
     fetchdef
+  }
+
+  // A value that the URL or a header has no text for is refused by the name its
+  // call gives it. A GraphQL operation's parameters travel in its body.
+  private def refuseTextless(ctx: Context, spec: Spec): Unit = {
+    def refuse(name: String, value: Object, deep: Boolean): Unit = {
+      val refusal = Plain.textless(value, name, deep)
+      if (refusal != null) {
+        // The error holds a copy of the headers, which one that holds itself would never end.
+        spec.headers = Helpers.toMapAny(Plain.plain(spec.headers))
+        throw ctx.makeError("request_param_encode", refusal)
+      }
+    }
+    def refuseEach(held: JMap[String, Object], callName: String => String): Unit =
+      if (held != null) held.forEach((name, value) => refuse(callName(name), value, false))
+
+    if ("graphql" != Struct.getprop(ctx.point, "kind")) {
+      refuseEach(spec.params, name => Param.givenName(ctx, name, Param.alias(ctx.point, name)))
+    }
+    if (spec.query != null) spec.query.forEach((wire, value) => {
+      val arg = Param.queryArg(ctx.point, wire)
+      val name = Struct.getprop(arg, "name", null) match {
+        case text: String => text
+        case _ => wire
+      }
+      refuse(Param.givenName(ctx, name, wire), value, "deepObject" == Struct.getprop(arg, "style", null))
+    })
+    for (kind <- Seq("header", "cookie"); (name, _, value, _) <- PrepareHeaders.carriedArgs(ctx, kind)) {
+      refuse(name, value, false)
+    }
+    refuseEach(PrepareHeaders.ownHeaders(ctx), name => name)
+    refuseEach(spec.headers, name => name)
   }
 
   // A server may refuse a content type without a body. None does for a GET or a
@@ -674,19 +707,13 @@ object MakeUrl {
   private def escText(v: Object): String = if (v == null) "" else Struct.escurl(Plain.wireText(v))
 
   // A query value as its parameter's style and explode send it, where OpenAPI's
-  // default is form and exploded. An empty list or map sends nothing.
+  // default is form and exploded. An empty list or map sends nothing. A list in a
+  // deepObject's map goes out as its items, unless one of them is a list or a map.
   private def queryPairs(ctx: Context, key: String, v: Object): Seq[String] = {
     val isList = Struct.islist(v)
     val isMap = Struct.ismap(v)
     if (!isList && !isMap) return Seq(escText(key) + "=" + escText(v))
-    val ql: Object =
-      if (ctx.point == null) null else Struct.getpath(ctx.point, java.util.List.of("args", "query"))
-    val args: Seq[Object] = ql match {
-      case l: JList[_] => l.toArray.toSeq
-      case _ => Seq.empty
-    }
-    val arg: Object = args.find(qd => key == Struct.getprop(qd, "orig"))
-      .orElse(args.find(qd => key == Struct.getprop(qd, "name"))).orNull
+    val arg = Param.queryArg(ctx.point, key)
     val style = Struct.getprop(arg, "style") match {
       case s: String => s
       case _ => "form"
@@ -702,7 +729,10 @@ object MakeUrl {
       val item = it.next()
       val k = item.get(0) match { case s: String => s; case _ => "" }
       val iv = item.get(1)
-      if (isMap && "deepObject" == style) pairs += escText(key + "[" + k + "]") + "=" + escText(iv)
+      if (isMap && "deepObject" == style) {
+        val held = if (Plain.isFlat(iv)) simpleItems(iv) else Seq(iv)
+        if (held.nonEmpty) pairs += escText(key + "[" + k + "]") + "=" + held.map(one => escText(one)).mkString("%2C")
+      }
       else if (explode) pairs += escText(if (isList) key else k) + "=" + escText(iv)
       else if (isList) parts += escText(iv)
       else {

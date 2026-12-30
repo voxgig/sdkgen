@@ -3,11 +3,13 @@ package JAVAPACKAGE.utility;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
+import JAVAPACKAGE.utility.struct.Struct;
 
 final class MakeFetchDef {
 
@@ -29,6 +31,7 @@ final class MakeFetchDef {
     // A hook may have set these.
     spec.params = Helpers.toMapAny(Plain.plain(spec.params));
     spec.query = Helpers.toMapAny(Plain.plain(spec.query));
+    refuseTextless(ctx, spec);
 
     String url = ctx.utility.makeUrl.apply(ctx);
 
@@ -82,6 +85,44 @@ final class MakeFetchDef {
     }
 
     return fetchdef;
+  }
+
+  // A value that the URL or a header has no text for is refused by the name its
+  // call gives it. A GraphQL operation's parameters travel in its body.
+  private static void refuseTextless(Context ctx, Spec spec) {
+    if (!"graphql".equals(Struct.getprop(ctx.point, "kind"))) {
+      refuse(ctx, spec.params, (name) -> Param.givenName(ctx, name, Param.alias(ctx.point, name)));
+    }
+    if (spec.query != null) {
+      spec.query.forEach((wire, val) -> {
+        Object arg = Param.queryArg(ctx.point, wire);
+        String name = Struct.getprop(arg, "name") instanceof String text ? text : wire;
+        refuse(ctx, Param.givenName(ctx, name, wire), val, "deepObject".equals(Struct.getprop(arg, "style")));
+      });
+    }
+    for (String kind : List.of("header", "cookie")) {
+      for (Param.CallArg arg : PrepareHeaders.carriedArgs(ctx, kind)) {
+        refuse(ctx, arg.name(), arg.val(), false);
+      }
+    }
+    refuse(ctx, PrepareHeaders.ownHeaders(ctx), UnaryOperator.identity());
+    refuse(ctx, spec.headers, UnaryOperator.identity());
+  }
+
+  private static void refuse(Context ctx, Map<String, Object> held, UnaryOperator<String> given) {
+    if (held != null) {
+      held.forEach((name, val) -> refuse(ctx, given.apply(name), val, false));
+    }
+  }
+
+  private static void refuse(Context ctx, String name, Object val, boolean deep) {
+    String refusal = Plain.textless(val, name, deep);
+    if (refusal != null) {
+      // The error holds a copy of the headers, which one that holds itself would
+      // never end.
+      ctx.spec.headers = Helpers.toMapAny(Plain.plain(ctx.spec.headers));
+      throw ctx.makeError("request_param_encode", refusal);
+    }
   }
 
   // A server may refuse a content type without a body. None does for a GET or a
