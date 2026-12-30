@@ -3719,6 +3719,29 @@ object SdkBinaryTestMain {
       same("stored", sessionContent(6), SKEPT.synchronized(SKEPT.get(id).bytes))
     }
 
+    add("a token on the server its operations declare resumes there") { ref =>
+      val points = new java.util.ArrayList[JMap[String, Object]]()
+      Helpers.toMapAny(prop(prop(Config.sharedConfig().get("entity"), ref.entity), "op")).values()
+        .forEach(op => listOf(prop(op, "points")).foreach(point => points.add(Helpers.toMapAny(point))))
+      val held = points.toArray(new Array[JMap[String, Object]](0)).toList.map(point =>
+        (point, point.put("servers", java.util.List.of(om("url" -> sbase)))))
+      try {
+        def own() = sclientOf("", sessionOpts("chunk" -> I(2000), "attempts" -> I(1)))
+        val ent = opened(own(), ref, SSIZE)
+        plan("drop")
+        refused(send(ent, sessionContent(10)))
+        val token = Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(SCALAPACKAGE.utility.struct.Struct.jsonify(stoken(ent))))
+        check(String.valueOf(token.get("url")).startsWith(sbase), String.valueOf(token))
+        send(sresume(entity(own(), ref.entity), token), sessionContent(10))
+        val id = String.valueOf(Helpers.toMapAny(token.get("match")).get("id"))
+        same("stored", sessionContent(10), SKEPT.synchronized(SKEPT.get(id).bytes))
+        val away = new java.util.LinkedHashMap[String, Object](token)
+        away.put("url", sother + "/x")
+        same("away", "binary_resume_invalid", refused(sresume(entity(own(), ref.entity), away)).code)
+      }
+      finally held.foreach { case (point, was) => if (was == null) point.remove("servers") else point.put("servers", was) }
+    }
+
     add("a token for another entity, or none, is refused") { ref =>
       val ent = entity(sclientOf(sbase), ref.entity)
       val tokens: Seq[Object] = Seq(null,

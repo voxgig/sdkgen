@@ -3,10 +3,11 @@ package SCALAPACKAGE.feature.binary
 import java.io.{IOException, InputStream}
 import java.net.URI
 import java.security.MessageDigest
-import java.util.{Base64, Collections, LinkedHashMap, WeakHashMap, Map => JMap}
+import java.util.{ArrayList, Base64, Collections, LinkedHashMap, WeakHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature.{BinaryFeature, BinarySessionPlugin}
-import SCALAPACKAGE.utility.{Media, OptionUtility, Transfer}
+import SCALAPACKAGE.utility.{Media, Origin, Transfer}
+import SCALAPACKAGE.utility.struct.Struct
 
 // What the SDK knows of one session, kept for as long as its entity instance
 // lives: where the create said it is, and how far it has gone.
@@ -126,7 +127,7 @@ final class BinarySessions(feature: BinaryFeature) {
         throw invalid("holds a session URL that is not http or https")
       }
       if (url.getRawUserInfo != null) throw invalid("holds a session URL with credentials in it")
-      if (!reachable(ctx, baseOrigin(ctx), url)) {
+      if (!reachable(ctx, ownOrigin(ctx, entity.getName(), url), url)) {
         throw invalid("holds a session URL on an origin this client does not reach")
       }
     }
@@ -140,7 +141,7 @@ final class BinarySessions(feature: BinaryFeature) {
     one.size = if (size == null) null else java.lang.Long.valueOf(size.asInstanceOf[Number].longValue)
     one.sha256 = sha.asInstanceOf[String]
     one.location = if (url == null) null else url.toString
-    one.origin = baseOrigin(ctx)
+    one.origin = if (url == null) null else Transfer.origin(url)
     one.resumed = true
     next
   }
@@ -437,18 +438,26 @@ object BinarySessions {
   private def lastAnswerCompletes(signals: Boolean, confirms: java.lang.Boolean): Boolean =
     !signals || java.lang.Boolean.FALSE != confirms
 
-  private def baseOrigin(ctx: Context): String = {
-    val base = OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))
-    try {
-      val uri = new URI(String.valueOf(base))
-      if (uri.getHost == null) null else Transfer.origin(uri)
-    }
-    catch { case _: Exception => null }
+  // The URL is on an origin the entity's operations go to: the client's base,
+  // or a server that one of them declares.
+  private def ownOrigin(ctx: Context, entity: String, url: URI): Boolean = {
+    val origins = new ArrayList[Object]()
+    asMap(Struct.getpath(ctx.config, java.util.List.of("entity", entity, "op"))).values().forEach(op =>
+      asList(Struct.getprop(op, "points")).forEach(point =>
+        asList(Struct.getprop(point, "servers")).forEach(server => origins.add(Origin.serverUrl(ctx, server).url))))
+    val link = new LinkedHashMap[String, Object]()
+    link.put("origins", origins)
+    Origin.apiOrigin(ctx, url.toString, link)
+  }
+
+  private def asList(value: Object): JList[Object] = value match {
+    case l: JList[_] => l.asInstanceOf[JList[Object]]
+    case _ => java.util.List.of()
   }
 
   // The API's own origin, or a host the hosts option names.
-  private def reachable(ctx: Context, origin: String, url: URI): Boolean = {
-    if (origin != null && origin == Transfer.origin(url)) return true
+  private def reachable(ctx: Context, own: Boolean, url: URI): Boolean = {
+    if (own) return true
     val hosts = Transfer.hosts(ctx)
     val host = String.valueOf(url.getHost).toLowerCase(java.util.Locale.ROOT)
     hosts.contains(host) || (0 <= url.getPort && hosts.contains(host + ":" + url.getPort))
@@ -458,7 +467,11 @@ object BinarySessions {
   // origin refuses the session unless the hosts option names its host.
   private def origins(ctx: Context, one: SessionState): Unit = {
     if (one.location == null) return
-    val ok = try reachable(ctx, one.origin, new URI(one.location)) catch { case _: Exception => false }
+    val ok = try {
+      val url = new URI(one.location)
+      reachable(ctx, Transfer.origin(url) == one.origin, url)
+    }
+    catch { case _: Exception => false }
     if (!ok) {
       throw ctx.makeError("binary_redirect_refused", "The upload session is on another origin, which " +
         "no append reaches unless the binary feature's hosts option names it.")

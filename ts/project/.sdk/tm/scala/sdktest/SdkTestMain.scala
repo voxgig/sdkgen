@@ -133,7 +133,6 @@ object SdkTestMain {
     var ctrl: JMap[String, Object] = null
     var reqmatch: JMap[String, Object] = null
     var reqdata: JMap[String, Object] = null
-    var point: JMap[String, Object] = null
     def withOp(o: String): FhOpSpec = { op = o; this }
     def withEntity(e: String): FhOpSpec = { entity = e; this }
     def withReqmatch(m: JMap[String, Object]): FhOpSpec = { reqmatch = m; this }
@@ -145,7 +144,6 @@ object SdkTestMain {
     def withHeaders(h: JMap[String, Object]): FhOpSpec = { headers = h; this }
     def withQuery(q: JMap[String, Object]): FhOpSpec = { query = q; this }
     def withCtrl(c: JMap[String, Object]): FhOpSpec = { ctrl = c; this }
-    def withPoint(p: JMap[String, Object]): FhOpSpec = { point = p; this }
   }
   def fhOp(op: String): FhOpSpec = { val s = new FhOpSpec(); s.op = op; s }
 
