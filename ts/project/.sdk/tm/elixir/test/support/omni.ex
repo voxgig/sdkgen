@@ -200,10 +200,7 @@ defmodule ProjectName.Omni do
     end
   end
 
-  defp schemes do
-    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
-    if S.islist(found), do: elements(found), else: []
-  end
+  defp schemes, do: items(S.getprop(ProjectName.Config.shared_config(), "schemes"))
 
   # --- where a scheme sends its credential ---------------------------------
 
@@ -325,20 +322,85 @@ defmodule ProjectName.Omni do
     end)
   end
 
+  @doc "Why a test that calls an operation skips."
+  def uncalled, do: "this SDK declares no operation to call"
+
+  @doc """
+  What this SDK can be asked, each as {entity, op, point}: its lists and
+  loads, or its writes where it declares neither.
+  """
+  def askable do
+    case endpoints(["list", "load"]) do
+      [] -> endpoints(["remove", "update", "patch", "create"])
+      reads -> reads
+    end
+  end
+
+  # Every endpoint of these operations, entity by entity.
+  defp endpoints(ops) do
+    entities = S.getprop(ProjectName.Config.shared_config(), "entity")
+
+    for name <- S.keysof(entities),
+        op <- ops,
+        point <- items(S.getpath(entities, name <> ".op." <> op <> ".points")) do
+      {name, op, point}
+    end
+  end
+
+  @doc """
+  What a call has to give an endpoint: each argument it requires, by its type,
+  any other name that chooses the endpoint but one the client sends, and its
+  action.
+  """
+  def needed_args(point) do
+    routed = Enum.flat_map(["query", "header", "cookie"], &items(S.getpath(point, "args." <> &1)))
+    named = Enum.map(routed, &S.getprop(&1, "name"))
+    chosen = for name <- items(S.getpath(point, "select.exist")), name not in named, do: [name, "x01"]
+
+    required =
+      for arg <- items(S.getpath(point, "args.params")) ++ routed, S.getprop(arg, "reqd") == true do
+        [S.getprop(arg, "name"), sample(S.getprop(arg, "type"))]
+      end
+
+    action = S.getprop(S.getprop(point, "select"), "$action")
+    S.jm(Enum.concat(chosen ++ required ++ if(action == nil, do: [], else: [["$action", action]])))
+  end
+
+  defp sample(type) do
+    case String.replace(to_string(type), ~r/[^A-Z]/, "") do
+      name when name in ["INTEGER", "NUMBER"] -> 1
+      "BOOLEAN" -> true
+      _ -> "x01"
+    end
+  end
+
+  @doc """
+  The calls of a client that can reach the API, each to be run with what its
+  endpoint needs. An operation the config declares and no accessor answers is
+  an error.
+  """
+  def calls(client) do
+    for {name, opname, point} <- askable() do
+      ent = entity(client, name)
+      mod = S.getprop(ent, "_module")
+      op = String.to_atom(opname)
+
+      unless mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, op, 3) do
+        raise "no accessor of this client answers " <> name <> "." <> opname
+      end
+
+      fn -> apply(mod, op, [ent, needed_args(point), nil]) end
+    end
+  end
+
   @doc "Where a test sets the option of an id: the generator's path for it."
   def id_home(id), do: home_of(ProjectName.Option.path(id))
 
   @doc "The API's sets of schemes, none where it declares no auth."
-  def sets do
-    found = S.getprop(ProjectName.Config.shared_config(), "sets")
-    if S.islist(found), do: elements(found), else: []
-  end
+  def sets, do: items(S.getprop(ProjectName.Config.shared_config(), "sets"))
 
   @doc "The schemes of a set, in order."
-  def schemes_of(set) do
-    found = if S.ismap(set), do: S.getprop(set, "scheme")
-    if S.islist(found), do: elements(found), else: []
-  end
+  def schemes_of(set), do: items(if(S.ismap(set), do: S.getprop(set, "scheme")))
 
   # Each option a slot of a scheme of the API binds, once.
   defp every_slot do
@@ -623,6 +685,7 @@ defmodule ProjectName.Omni do
   end
 
   defp elements(list), do: for(i <- 0..(S.size(list) - 1)//1, do: S.getelem(list, i))
+  defp items(found), do: if(S.islist(found), do: elements(found), else: [])
 
   # Whether the value was there, even as nil, and the value.
   defp take(node, keys) do

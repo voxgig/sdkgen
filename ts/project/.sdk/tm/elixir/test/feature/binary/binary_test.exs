@@ -396,8 +396,7 @@ defmodule ProjectName.BinaryFeatureTest do
 
   @cases (for s <- @found.read, c <- @read_cases, do: {:read, c, s}) ++
            (for s <- @found.write, c <- @write_cases, do: {:write, c, s}) ++
-           (for s <- @found.multipart, "fs" in @plugins or "stream" in @plugins,
-              do: {:multipart, "a multipart body streams its file part", s})
+           (for s <- @found.multipart, do: {:multipart, "a multipart body carries its file part", s})
 
   for line <- ProjectName.BinaryTestSlots.left_out(), do: IO.puts(line)
 
@@ -414,9 +413,6 @@ defmodule ProjectName.BinaryFeatureTest do
     @found.read == [] and @found.write == [] and @found.multipart == [] ->
       @moduletag skip: "this SDK declares no binary slot, only upload sessions"
       ProjectName.BinaryTestSlots.lacking("", "this SDK declares no binary slot, only upload sessions")
-
-    @cases == [] ->
-      @moduletag skip: "this SDK's only file part needs the fs or stream plugin"
 
     true ->
       :ok
@@ -846,12 +842,17 @@ defmodule ProjectName.BinaryFeatureTest do
     sdk = client(base)
 
     src =
-      if has("fs") do
-        path = Path.join(tmpdir(), "part.bin")
-        File.write!(path, content)
-        Binary.path(sdk, path, type: "application/octet-stream")
-      else
-        Binary.stream(sdk, [content], name: "part.bin")
+      cond do
+        has("fs") ->
+          path = Path.join(tmpdir(), "part.bin")
+          File.write!(path, content)
+          Binary.path(sdk, path, type: "application/octet-stream")
+
+        has("stream") ->
+          Binary.stream(sdk, [content], name: "part.bin")
+
+        true ->
+          Binary.bytes(content, name: "part.bin")
       end
 
     ent = ProjectName.Omni.entity(sdk, slot.entity)
