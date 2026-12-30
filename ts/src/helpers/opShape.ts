@@ -322,7 +322,7 @@ function routePoint(op: any): any {
   const pt = selectablePoints(op).find((p: any) => null == p?.q?.['$action'] && !answersBytes(p))
   const params: any[] = pt?.g?.params ? each(pt.g.params) : []
   const query: any[] = pt?.g?.query ? each(pt.g.query) : []
-  return null == pt || query.some((q: any) => mustGive(pt, q)) ||
+  return null == pt || pointIsGraphql(pt) || query.some((q: any) => mustGive(pt, q)) ||
     pointPlaceholders(pt).some((n: string) => !params.some((p: any) => n === p?.n)) ? null : pt
 }
 

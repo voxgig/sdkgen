@@ -13,7 +13,7 @@ import {
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
   entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
-  fileExampleText, entityPath,
+  fileExampleText, entityPath, routeParams,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
 import { actionUses, carriedUses, exampleReach, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
@@ -2007,6 +2007,17 @@ describe('routeDirectPath: a route a direct() call fills from the params option'
     strictEqual(routeDirectPath(model(), op({ o: '/x', s: [{ lit: 'x' }], g: { params: [] } })), '')
     const stray = point('/x/{other}', ['account_id'], [{ n: 'account_id', or: 'accountId' }])
     strictEqual(routeDirectPath(model(stray), op(stray)), '')
+  })
+
+  test('none for a GraphQL field, whose arguments go out in the body', () => {
+    const rest = { ...point('/label', [], [{ n: 'name', or: 'name', r: true, t: '`$STRING`' }]), m: 'POST' }
+    const field = {
+      ...rest, k: 'graphql', o: 'labelCreate',
+      gq: { field: 'labelCreate', optype: 'mutation', vars: [{ name: 'name', from: 'name', gqltype: 'String!' }] },
+    }
+    deepStrictEqual(routeParams(op(rest)).map((p) => [p.name, p.value]), [['name', 'route101']])
+    deepStrictEqual(routeParams(op(field)), [])
+    strictEqual(routeDirectPath(model(field), op(field)), '')
   })
 })
 

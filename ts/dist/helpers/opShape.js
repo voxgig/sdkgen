@@ -290,7 +290,7 @@ function routePoint(op) {
     const pt = selectablePoints(op).find((p) => null == p?.q?.['$action'] && !answersBytes(p));
     const params = pt?.g?.params ? (0, jostraca_1.each)(pt.g.params) : [];
     const query = pt?.g?.query ? (0, jostraca_1.each)(pt.g.query) : [];
-    return null == pt || query.some((q) => mustGive(pt, q)) ||
+    return null == pt || (0, graphqlPoint_1.pointIsGraphql)(pt) || query.some((q) => mustGive(pt, q)) ||
         (0, pointPath_1.pointPlaceholders)(pt).some((n) => !params.some((p) => n === p?.n)) ? null : pt;
 }
 // The path parameters of an operation's first plain route, each with a test
