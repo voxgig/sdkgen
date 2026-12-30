@@ -5276,9 +5276,11 @@ refuses the call of an action that lacks an argument its route requires, and it
 does not look for the header elsewhere.
 
 A file is read and written through a handle, such as
-`entity.binary().bytes()`, and a handle takes none of these arguments. Give
-the header in the control object, which each method of a handle takes as its
-last argument, or in the client's `headers` option, as before.
+`entity.binary().bytes()`, and in this release a handle takes none of these
+arguments. Give the header in the control object, which each method of a
+handle takes as its last argument, or in the client's `headers` option, as
+before. From 5.7.0 [the entity's match gives
+it](#expect-a-file-handle-to-send-what-the-match-holds).
 
 With `strict: true`, the `validate` feature admits these arguments, which it
 refused before.
@@ -6171,8 +6173,8 @@ Then read which `@tabnas/jsonic` the project holds:
 node -p "require('./node_modules/@tabnas/jsonic/package.json').version"
 ```
 
-From 0.7.12, which a project first installed with apidef 10.1.0 holds, an
-ordinary install moves apidef:
+A project first installed since September 28, 2026 holds 0.7.2 or later, and
+there an ordinary install moves apidef:
 
 ```bash
 npm pkg set 'devDependencies.@voxgig/apidef=~11.1.0'
@@ -6181,8 +6183,8 @@ npx voxgig-sdkgen doctor
 npm run generate
 ```
 
-An older version, which a lockfile or a `node_modules` from apidef 10.0.0 or
-before holds, needs a new install. Delete both before `npm install`:
+An older version, which an older lockfile or `node_modules` holds, needs a new
+install. Delete both before `npm install`:
 
 ```bash
 rm -rf node_modules package-lock.json
@@ -6684,17 +6686,34 @@ program in another language, for example with `-Duser.language=en` for
 
 ## Upgrade to 5.7.0
 
-5.7.0 sends a `ts` or `js` operation to the servers its definition declares
-for it, treats those servers as the API's own, and changes one `rust` call.
-Most projects need do nothing beyond [the safe path](#the-safe-path). Read
-the part that names your project:
+5.7.0 walks a paged list to its end in more APIs, bounds what `cache`, `retry`,
+`telemetry` and `netsim` keep in memory, and builds SDKs of APIs whose resources
+are called like a part of the client. Most projects need do nothing beyond
+[the safe path](#the-safe-path). Read the part that names your project:
 
 | Your project | Read |
 | --- | --- |
-| has a `ts` or `js` SDK of an API whose definition declares servers for an operation | [Expect a `ts` or `js` operation to go to the server it declares](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares) |
-| has a `ts` or `js` SDK of an API that redirects between its servers | [Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server) |
+| has the `paging` feature on, or makes tables with `py-data` | [Expect `paging` to follow what the definition says of a list](#expect-paging-to-follow-what-the-definition-says-of-a-list), and the two sections after it |
+| has the `cache` feature on | [Expect the cache to hold at most 32 MiB of text](#expect-the-cache-to-hold-at-most-32-mib-of-text) |
+| has the `cache` feature on beside `clienttrack` or `telemetry` | [Expect the cache to answer beside `clienttrack` and `telemetry`](#expect-the-cache-to-answer-beside-clienttrack-and-telemetry) |
+| has the `timeout` feature on | [Expect `timeout` to cover the body of an answer](#expect-timeout-to-cover-the-body-of-an-answer) |
+| has the `retry` feature on | [Expect `retry` to give up at once on what the SDK refuses](#expect-retry-to-give-up-at-once-on-what-the-sdk-refuses) |
+| reads the records that `retry`, `telemetry` or `netsim` keeps | [Expect a feature to keep its last 1000 records](#expect-a-feature-to-keep-its-last-1000-records) |
+| gives a client a transport of its own as `system.fetch` | [Give a transport's answer a `body` only where it has one](#give-a-transports-answer-a-body-only-where-it-has-one) |
+| tests against the mock of the `test` feature | [Expect test mode to find a record by the name its endpoint uses](#expect-test-mode-to-find-a-record-by-the-name-its-endpoint-uses), and the two sections after it |
+| sends a boolean in a query or a path from a `py`, `rb`, `php` or `perl` SDK | [Expect a boolean in a query or a path to go out as `true` or `false`](#expect-a-boolean-in-a-query-or-a-path-to-go-out-as-true-or-false) |
+| sends a write without a body to a server that asks for a type | [Expect a write without a body to state no `Content-Type`](#expect-a-write-without-a-body-to-state-no-content-type) |
+| reads or writes a file through a handle, such as `episode.binary('audio')` | [Expect a file handle to send what the match holds](#expect-a-file-handle-to-send-what-the-match-holds) |
+| handles the error of a call that an event stream answers | [Expect the text of an event stream where a call failed](#expect-the-text-of-an-event-stream-where-a-call-failed) |
+| calls an API whose JSON starts with a byte-order mark | [Expect JSON after a byte-order mark to be read](#expect-json-after-a-byte-order-mark-to-be-read) |
+| has an entity named like a part of the client, such as `direct` or `string` | [Expect another name for an entity called like a part of the client](#expect-another-name-for-an-entity-called-like-a-part-of-the-client) |
+| has a `ts` or `js` SDK of an API whose definition declares servers for an operation | [Expect a `ts` or `js` operation to go to the server it declares](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares), and the section after it |
 | prices calls by a response header with the `cost` feature of a `ts` or `js` SDK | [Expect `cost` to read a price only from the API's answer](#expect-cost-to-read-a-price-only-from-the-apis-answer) |
+| bundles a `ts` or `js` SDK, or replaces `node:fs` in a test of one | [Expect a TypeScript or JavaScript SDK to load an entity on its first use](#expect-a-typescript-or-javascript-sdk-to-load-an-entity-on-its-first-use) |
 | sends a raw body from a `rust` SDK | [Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused) |
+| compiles a `rust` or `csharp` SDK, or sets `main.kit.config.repr` | [Expect the config of a Rust or C# SDK as JSON text](#expect-the-config-of-a-rust-or-c-sdk-as-json-text) |
+| has a `py-data` package | [Expect `py-data` to pass on what the API requires](#expect-py-data-to-pass-on-what-the-api-requires) |
+| marks an option `required` and has a `go-cli` or `go-mcp` program | [Set what your project requires of a client in `go-cli` and `go-mcp`](#set-what-your-project-requires-of-a-client-in-go-cli-and-go-mcp) |
 
 ### Expect a `ts` or `js` operation to go to the server it declares
 
@@ -6765,6 +6784,948 @@ as nothing, as JSON text. From 5.7.0 it hashes the body the transport sends.
 A string, or bytes made with `bytes_value(&[u8])`, goes as before. So does a
 raw body in every other target, which sends a list as its JSON text.
 
+### Expect the config of a Rust or C# SDK as JSON text
+
+`core/config.rs` and `core/Config.cs` hold the part of the model that a client
+reads when it runs. Up to 256 KB of JSON, both held it as code that builds each
+value, which costs a compiler far more than a string does. `core/config.rs` now
+holds the JSON at every size, and `core/Config.cs` does from 64 KB on. The SDK
+parses the text once, where the first client needs it, and in Rust once in each
+thread.
+
+Compiling the crate of a Rust SDK in release mode took, in processor time and
+in memory at its peak:
+
+| Entities, each with an `id` and ten more fields | As code | As JSON |
+| --- | --- | --- |
+| 2 | 23 s, 448 MB | 23 s, 433 MB |
+| 10 | 42 s, 1.2 GB | 33 s, 461 MB |
+| 21 | 84 s, 2.7 GB | 37 s, 503 MB |
+| 40 | 244 s, 7.9 GB | 57 s, 575 MB |
+
+A C# SDK of 100 such entities took 23 to 24 seconds where it took 31 to 33, and
+its compiler 490 MB where it held 640 to 750 MB.
+
+`make_config`, `shared_config`, `MakeConfig` and `SharedConfig` return the same
+values as before, so no code that calls them changes. A project that sets
+`main.kit.config.repr` to `'literal'` still gets the code in C#, and in Rust now
+gets the JSON.
+
+### Expect a TypeScript or JavaScript SDK to load an entity on its first use
+
+Making a client no longer loads the module of every entity. An accessor such as
+`client.Planet()` loads its entity's module on its first call, so a program
+loads the entities it uses and no others.
+
+For a program that loads the SDK, makes a client and takes one entity, the
+processor time and the heap in use were, in a JavaScript SDK:
+
+| Entities, each with an `id` and ten more fields | All at the start | On first use |
+| --- | --- | --- |
+| 38 | 73 ms, 7.8 MB | 67 ms, 6.4 MB |
+| 276 | 157 ms, 19.9 MB | 76 ms, 9.1 MB |
+
+The accessors, their types and what they return are the same, and `esbuild`,
+`rollup` and `webpack` still put every entity in a bundle. A test that replaces
+`node:fs`, or a process that gives up its access to the SDK's folder, must call
+each accessor it needs once beforehand.
+
+### Expect a write without a body to state no `Content-Type`
+
+A `POST`, `PUT` or `PATCH` that carries no body no longer states the client's
+`Content-Type`, and neither does any other request without one but a `GET` and a
+`HEAD`. Release 5.6.0 did the same for a `DELETE`. Fastify 5 answers `400` to an
+empty body that is declared as JSON. Such a write comes from `direct()` without
+a body, and from a list or a load that the API routes to one of these methods
+when the call passes nothing to put in it.
+
+Where a server wants the type all the same, pass it in the call's own `headers`,
+which still go out, or pass an empty body.
+
+### Expect `py-data` to pass on what the API requires
+
+An accessor of `py-data` that returns one record took the record's id alone, so
+it could not fetch a record that lies beneath another. It now takes the API's
+other arguments as keywords, as an accessor that returns a table does:
+`ad.isotope("c14", element_id="C")`. Both take `params` for an argument whose
+name the accessor keeps for itself, or that no Python keyword can have:
+`params={"limit": 50}` is the API's own `limit`. An API argument that is itself
+named `params` goes in that map too, where a keyword passed it before.
+
+Where the name of an entity ends in `s`, its table and its record had one name
+for their accessors, and Python kept the record's alone. The table's is now
+`all_<name>()`, such as `all_series()`.
+
+The README and the notebook start with an entity whose list needs no argument,
+where there is one, and otherwise show the arguments the API requires.
+
+### Expect test mode to find a record by the name its endpoint uses
+
+An endpoint can name the record's own id otherwise than `id`, as
+`/nova/{nova_id}` does. In test mode, a record that you seed without a
+`nova_id`, or that a call creates without one, now holds its key there in every
+target, as it already did in `ts` and `js`. In the other targets a call such as
+`load({ nova_id: 'n1' })` ended in a `404` before, and the entity's own
+generated test failed.
+
+If a test of yours compares a whole mock record of such an entity, add the name
+to what it expects.
+
+A seed that does say what `nova_id` holds now keeps it in `ts` and `js`, as in
+the other targets. A record seeded as `n1: { nova_id: 'x' }` is found by
+`load({ nova_id: 'x' })`, and a `list` answers `x` there. The two wrote the key,
+`n1`, over it before.
+
+### Expect test mode to find a record created with a number as its id
+
+In test mode, a record that a call creates with a number as its id is now found
+by that number and by its text, and a `remove` with either removes it. Some
+targets found it by the number alone before, and the others by neither. The
+answer still holds the id as the call gave it.
+
+### Expect test mode to compare with the endpoint a call takes
+
+An operation can have several endpoints, such as `GET /books` and
+`GET /authors/{author_id}/books`. In test mode the mock compared each call with
+one of them, whichever the call took. So `Book().list({ author_id: 'a2' })`
+answered the books of every author, and `Book().remove({ author_id: 'a2' })`
+could remove a book of another one.
+
+A record that holds another `author_id` is now left out, and one that holds none
+is found as before. The same goes for a parameter that the entity holds, as
+after `page.match({ author_id: 'a2' })`.
+
+A test of yours that reads a record through a parent other than the one that
+its seed names needs its seed or its expectation corrected.
+
+### Expect `paging` to follow what the definition says of a list
+
+apidef records where the response of a list keeps its cursor, its "more" flag,
+its next link, and its total. The `paging` feature now reads each of them there,
+and only the others under the usual names. In an API that answers with
+`meta.total`, the paging record of a call now holds a `totalCount`.
+
+A cursor, a page size or a page number goes into the request body where the
+list declares a body field of that name. Each went into the query before, where
+such a list does not look for it.
+
+The first call of a list that takes a cursor and declares no page number no
+longer sends `page=1`. A test of yours that expects that parameter there needs
+the expectation removed. Every other list still sends it.
+
+Where a property has another name or another place than those apidef
+recognizes, name it in the project's guide, as
+[the `paging` reference](../reference/features.md#paging) shows.
+
+The paging cases of the shared test corpus now run on a list that is asked for
+by page number. An SDK that has none skips them, and its test output says
+`feature.paging: inert`.
+
+### Expect a page walk to end, and to ask for each page once
+
+A program that passes one control object from call to call, for as long as its
+`paging.hasMore` is true, could ask for one page without end. The `paging`
+feature now asks with something new each time, or ends the walk:
+
+- An empty cursor, next link or next page is none, and so is a next cursor or a
+  next page of `0` or `false`. `ts` and `js` read an empty `X-Next-Page` header,
+  which GitLab sends with its last page, as page 0.
+- `has_more: true` with nothing beside it asks for the page after, where the
+  endpoint declares a page number. It asked for the first page again before.
+- A link, a page number or a cursor that would repeat the request just sent is
+  passed over for another part of the answer. A scroll, which sends one cursor
+  until a page is empty, still works where the endpoint declares the cursor.
+- A page number that the endpoint declares comes before a cursor that it does
+  not declare.
+- Beside `nextCursor` or `next_cursor`, a `cursor` in the body is that of the
+  page at hand, so a last answer with `next_cursor: null` ends the walk.
+- A link in `next_page` is followed. It went out as the page number before.
+- A whole number in `next` is the number of the next page, where the endpoint
+  declares a page number and no cursor. It went out as a cursor before. Set the
+  `next` option to `'cursor'` where your API means a cursor.
+- `next: true` and `next: false` say whether another page follows, and an object
+  in `next` is read for the link in its `href` or `url`. An object or a list is
+  a cursor only for an endpoint whose body declares the cursor.
+
+Where the server says that another page exists and gives nothing new to ask for
+it with, `hasMore` is false and the record holds `unreachable: true`. A link to
+another origin sets it as well. A test of yours that compares the whole record
+of such an answer needs the key added.
+
+With `start: 0`, the first request asks for page 0. `ts`, `js`, `py` and
+`elixir` read the zero as unset before, so a walk or a `py-data` table lacked
+the first page.
+
+`ocaml` now follows the link of a `Link` header that is named `next`. Where the
+header listed a previous page first, it went back to that one before.
+
+`c`, `rust` and `zig` now follow such a link where its URL holds a comma, as in
+`?fields=id,name&page=2`. The walk ended there before.
+
+A table that `py-data` fetches now goes on where a cursor comes back unchanged,
+and past an empty page that brings a new cursor. It stopped at both before. An
+accessor also warns where the server holds more rows than it can ask for.
+
+### Expect a page walk to go on where an answer counts its pages
+
+Some APIs state how many pages or records there are and name no next page, as in
+`meta: { page: 1, totalPages: 3 }`. The `paging` record of such an answer said
+`hasMore: false`, so a program that lists for as long as `hasMore` is true took
+the first page for all of it. Where the endpoint declares a page number, the
+record now names the page after the one asked for, until the count is reached or
+a page holds no records. [The `paging` reference](../reference/features.md#paging)
+lists the names it reads.
+
+Such a program now sends one request for each page and holds every record. A
+table that `py-data` fetches holds every page as well, up to `max_pages`. A
+program that wants the first page alone makes one call.
+
+### Expect a feature to keep its last 1000 records
+
+`retry`, `telemetry` and `netsim` each list what they did on the client, as
+`client._retry.retries`, `client._telemetry.spans` and
+`client._netsim.applied`. Each list grew for as long as the client lived. It now
+keeps the last 1000 records, and the feature's new `max` option sets another
+number, as it does for `audit` and `debug`. The counts beside the lists still
+count every record, and the `exporter` of `telemetry` is still given every span.
+
+A program that reads more than 1000 records from one of these lists sets `max`
+higher, or takes its spans from `exporter`.
+
+A `max` below zero reads as zero, which keeps no record. With `audit` or
+`debug`, a client that had one failed on its first call, or never returned from
+it.
+
+### Expect the cache to hold at most 32 MiB of text
+
+The `cache` feature bounded its store by the number of entries alone, so 256
+large answers could take any amount of memory. A new option, `size.max`, also
+bounds the length of the stored bodies together, at 33554432 unless you set
+it. The oldest entry goes first. A body longer than that by itself is not
+stored, and counts as a `bypass`. A program that caches larger answers sets
+`size.max` higher. With a `max` of zero or below the cache now stores nothing;
+at zero it kept one entry.
+
+An entry now keeps the text of a body and no parsed value beside it, and each
+answer from the cache is parsed from that text. So each call gets a value of its
+own, at the cost of one parse. Until now every answer from one entry was the
+same value, and a program that changed it changed what the next call got.
+TypeScript and JavaScript parsed the text for each call already. Where a
+transport hands over values that its text does not give, as the mock of the
+`test` feature does, the entry keeps a copy of them, as
+[the `cache` reference](../reference/features.md#cache) describes.
+
+A Zig SDK never frees the values of a call, nor does a C SDK from before 5.9.0.
+There, each answer from the cache now adds its parsed body to the memory the
+program holds.
+
+### Give a transport's answer a `body` only where it has one
+
+A function given as `system.fetch` answers `status`, `headers`, `json` and
+`body`. Where it left out `body`, as the example in most generated README files
+does, an operation returned an empty record and no error, while `direct()`
+returned the data. An answer that names no `body` is now read by its `json` in
+both.
+
+A program that passed a `body` of its own making to get its records needs no
+change. One that leaves `body` out to say there is nothing to read, and still
+answers a `json`, passes a null `body` instead. A status of `204` or `304`, or a
+`Content-Length` of `0`, says the same.
+
+An answer whose `body` is null has no content anywhere now: `direct()` and the
+`cache` feature called its `json` before.
+
+Where the `json` of an answer of status `400` or more fails, as it does on the
+HTML page that a proxy sends with a `502`, an operation now ends in that HTTP
+failure, with its status. In some targets, `py`, `rb`, `php`, `perl` and `lua`
+among them, it ended in whatever `json` had raised.
+
+### Expect JSON after a byte-order mark to be read
+
+Some servers begin a JSON body with a byte-order mark. In most targets such a
+body ended the call in a `response_json_invalid` error. Every target now drops
+one mark at the start of a body that it reads as JSON, the body of an error
+included. What an answer gives as text or as bytes stays as it was.
+
+### Expect `retry` to give up at once on what the SDK refuses
+
+`retry` took every error for a passing failure. A write that the GET-only guard
+blocks, an upload that is redirected to another origin, or a request under a
+`tls.fingerprint` that is no fingerprint was refused three times, with two waits
+between and two records in `client._retry`. The first refusal is now final: the
+call fails at once, with the same error, and leaves no record. The
+[`retry` reference](../reference/features.md#retry) lists the codes it goes by.
+A connection that fails, a timeout and a failure that `netsim` simulates are
+retried as before.
+
+A `tls.fingerprint` that is no fingerprint now fails with the code `fetch_tls`
+in every language whose SDK opens its own connections. In C the code was
+`fetch_transport`, and in Go, Python, Ruby, PHP, Perl and Lua the error had none:
+`direct()` gave a plain string for it in the last five. Its text is the same. A
+`tls.ca` that holds no certificate has the code `fetch_tls` in Go, Java, Kotlin
+and Scala too.
+
+### Expect the cache to answer beside `clienttrack` and `telemetry`
+
+Each of these two features writes headers whose values are new for each call,
+and the key of the `cache` feature covered them. So a client with `cache` on
+beside either of them never got an answer from its cache. The key now leaves
+those headers out, and two equal calls send one request, as they do without the
+two features.
+
+An answer from the cache sends no request, so the request id or the trace of
+that call is in no log of the server. A program that needs each call to reach
+the server leaves `cache` off.
+
+A feature of your own that writes such a header adds the header's name to the
+list in `ctx.out.percall`, as
+[the hooks reference](../reference/hooks.md#operation-pipeline-in-order)
+describes.
+
+### Expect the text of an event stream where a call failed
+
+A server can answer with an event stream, a body of the type
+`text/event-stream`, where the API declares JSON. A chat API does so when a
+request sets its `stream` field, for example. Such an answer made every call
+fail with the code `response_content_type`. Where its status is below 400, the
+call now returns, and the entity's data holds the text of the whole stream
+under `$body`:
+
+```ts
+const chat = await client.Chat().create({ model: 'm1', stream: true })
+const text = (chat.data() as any).$body
+```
+
+`direct()` and `graphql()` answer with `ok: true` and the text as their `data`.
+A program that caught the error to handle such an answer must now take the text
+from what the call returns. In `go`, read it from the entity's `Data()`, because
+the struct that a `...Typed` variant returns has no field for it.
+
+A `list` still fails with that code, because a stream is no list of records,
+and so does any call whose answer is of another type that is not JSON, such as
+an HTML page. A body that is one JSON value is still read as JSON, whatever its
+type says.
+
+An operation holds the text in memory, so a stream longer than the
+`limit.buffer` option, which is 16 MiB unless the client sets it, fails it with
+the code `response_too_large`. In `ts`, `js`, `go`, `py`, `java`, `kotlin`,
+`scala`, `rust` and `c`, that bound now holds for JSON sent under this type too.
+
+A call still returns only when the server has ended the stream. What ends a call
+to a server that goes on sending depends on the target, as
+[Event streams](../reference/model.md#event-streams) says. A program that needs
+the events one by one still reads them in a transport of its own, given as
+`system.fetch`.
+
+### Expect a file handle to send what the match holds
+
+A file is read and written through a handle, such as
+`episode.binary('audio')`, whose calls take no record. Where the file's
+endpoint declares an argument in the query, a header or a cookie, a value the
+entity's match held for it was dropped, and a slot that requires one could not
+be reached beside the operation's other endpoints. In every target, a call
+through a handle now sends each argument its endpoint declares from the match:
+
+```ts
+const episode = client.Episode()
+episode.match({ id: 'e01', rendition: 'low', x_region: 'eu' })
+const audio = await episode.binary('audio').bytes()
+```
+
+This holds for each method of a handle, whether it reads or writes, and for each
+request of an upload session's `send()`. [The
+handle](../reference/features.md#the-handle) lists where else a value may come
+from. A plain operation such as `load()` takes its arguments as before. In `ts`,
+`go` and `py`, the type `<Name>Match` has a member for each argument a handle
+takes.
+
+The targets that wrap an SDK do the same. The map of a file word in `go-cli`,
+and the `query` of a file tool in `go-mcp`, send each argument they name. The
+save method of `py-data` takes them as keywords:
+`ad.save_episode_slot("e01", "downloads", rendition="low")`.
+
+Where your code uses a handle, check these:
+
+- **A value that went nowhere now goes out.** That includes a query parameter
+  that an earlier `load` of the same entity left in its match, where the file's
+  endpoint declares it too.
+- **The match comes before the client's options.** A call that took a query
+  argument from the client's `params` option, or a header from its `headers`
+  option, takes the match's value where the match has one. A header or cookie
+  that the match holds under the name of the client's own credential stands in
+  for that credential, as the same argument of a `load` does.
+- **The match stays as it was.** It used to keep only the path parameters after
+  a call. The next call, a plain one included, now finds everything you set.
+- **A resume token names the whole match.** To resume a `save()`, set the match
+  that the first one had, or the token is refused with `binary_resume_invalid`.
+- **An upload session's token leaves out a list or a map** that the match holds,
+  which `resume()` does not accept.
+- **`match_set([])` empties the match in `php`**, as it does in every other
+  target. It used to leave the match as it was.
+
+The generated examples of a write now name the record in the match. They used to
+set the entity's data, which still gives a write its path parameters, and only
+those.
+
+The binary suite of a generated SDK has a block for these arguments, whose last
+line reads `binary: arguments ran N case(s), F failed`. The flow test of an
+entity's files gives each argument the endpoints require. Offline it makes one
+up. In a live run it reads one from `<PROJ>_TEST_<ENTITY>_ENTID`, under the
+argument's name or a key such as `rendition01`.
+
+### Set what your project requires of a client in `go-cli` and `go-mcp`
+
+Neither program had a way to set an option that the project marks
+`required: true`, and each stopped with a line such as `the region option is
+required`. Each such option now has an environment variable, `ACME_REGION` for
+`region` say, which the program's README lists with the credential's. [What an
+example gives a required
+option](../reference/model.md#what-an-example-gives-a-required-option) says how
+the variable is named and what it holds. While one is unset, the program names
+it after the SDK's error, as it does for a credential.
+
+Nothing changes for a project that requires no option of a client.
+
+### Expect `timeout` to cover the body of an answer
+
+The deadline of the `timeout` feature now runs until the body of the answer has
+been read. In some SDKs it ended with the headers, or covered a body only in
+part:
+
+| Target | Before |
+| --- | --- |
+| `ts`, `js` | A body was under no deadline, and while the feature was on, a `signal` did not end its read either. |
+| `go` | A declared text could fail although it arrived in time, and a large one mostly did. |
+| `java`, `kotlin`, `scala`, `csharp`, `swift` | A declared text was under no deadline. |
+| `py` | A body sent slowly was read to its end before the call failed. |
+| `rust` | Any body was read to its end before the call failed. |
+
+A call whose body takes longer than the `ms` of the feature therefore fails with
+the code `timeout` where it returned before. Give `ms` a larger value where an
+API takes that long, as one that answers with an event stream often does. A file
+transfer still has no deadline, but the two limits of its own.
+
+Where `retry` wraps a `timeout`, an attempt whose body is late is sent again. The
+[`timeout` reference](../reference/features.md#timeout) says what each target does.
+
+### Expect a boolean in a query or a path to go out as `true` or `false`
+
+A query argument or a path value of `false` used to be left out of the
+request in `rb`, and in `perl` when it was one of the SDK's own boolean
+values, so a filter such as `archived: false` was not applied, and nothing
+said so. It now goes out as `false`.
+
+A boolean also goes out in JSON's words in the three targets that wrote it in
+another form: `py` sent `True` and `False`, `php` sent `1` and an empty text,
+and `perl` sent `1` and `0` for a boolean of `JSON::PP`. A `perl` caller who
+passes a plain `1` or `0` still sends that number. An API that came to rely
+on one of the old forms takes it as text: pass `'1'` in place of `true`.
+
+### Expect another name for an entity called like a part of the client
+
+Each entity gives the client a method and the SDK a data type. Where the client
+already had a member of that name, or the language a type, most SDKs did not
+build or load: an entity `string` broke the build in Go, Rust and Scala, `error`
+broke it in Swift, and `place` stopped PHP. Such a method now ends in an
+underscore, as in `client.String_()`, or in `_entity` in Elixir, and such a data
+type ends in `Type`.
+
+Some of these SDKs did build, and took a wrong name without a word. A program
+that uses such an entity there needs the new name:
+
+- In `cpp`, `clojure` and `ocaml`, the entity's method stood in the place of the
+  client's own function. For an entity `direct`, `client->direct()` is the
+  client's function again, and `client->direct_()` the entity.
+- In `java`, `kotlin` and `py`, the entity's data type stood in the place of the
+  language's type in the other data types, as `String` did for an entity
+  `string` in Java. It is now `StringType`.
+
+## Upgrade to 5.8.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect `paging` to follow a next page given as an object
+
+Some APIs give the next page as an object, such as a `next_page` that holds an
+`offset`, a `path` and a `uri`. The walk took the first page for all of it
+before. The `href`, `url` or `uri` of the object is now followed as a link, in
+`next`, `nextPage` and `next_page` alike, in every target.
+
+### Expect one error where the `json` of an answer fails
+
+The `json` of an answer that a `system.fetch` gives can fail: the body is not
+JSON, or it stops before its end. An operation then failed with whatever `json`
+had raised. `direct()` raised it too, or answered `ok: true` without any data,
+depending on the language. Both now report the same error, `direct()` as its
+`err`, with `ok: false`, the status and the headers:
+
+| What the answer is | `err.code` |
+| --- | --- |
+| Its status is no success | `request_status`, whatever its `json` does |
+| Its body is not JSON | `response_json_invalid`, or `response_content_type` where the body is labelled as another type |
+| Its body could not be read to its end | `response_body_read` |
+
+A program that catches the failure of its own `json`, a `SyntaxError` for
+example, reads `err.code` instead. The failure itself is the `cause` of a
+`response_body_read` error, except in C++ and OCaml, whose errors hold none of
+that kind. An error of the SDK's own that `json` raises stays as it is. In Go,
+Rust, C, Zig and Swift a `json` gives a value and cannot fail, so nothing
+changes there.
+
+### Expect a text answer to end at `limit.buffer`
+
+An answer that the API declares as text is read into memory up to the client's
+`limit.buffer` option, which is 16 MiB unless the client sets it. So is an event
+stream that answers a call for JSON. A longer one fails with the code
+`response_too_large`. In `rb`, `php`, `perl`, `lua`, `elixir` and `clojure`, the
+SDK read all of the answer before it refused one, so a long answer took its
+whole size in memory, and a stream without an end never failed. In `csharp` and
+`swift` that was so for an event stream. The SDK now stops reading at the bound
+and closes the connection.
+
+Such a call fails in one more case. JSON that a server sends as an event stream,
+under the type `text/event-stream`, was read whole in these languages, and fails
+where it is longer than the bound, as it does in the others since 5.7.0. To read
+a longer one, raise `limit.buffer`:
+
+```rb
+client = AcmeSDK.new({ "limit" => { "buffer" => 64 * 1024 * 1024 } })
+```
+
+### Expect an error where a text breaks off
+
+A connection can drop before the whole answer has come. Where that answer was a
+text, `py` and `rb` gave the part that had come, as if it were all, and so did
+`php` without cURL. A text here is an answer that the API declares as text, or
+an event stream that answers a call for JSON. Such a call now fails there too.
+
+Where the SDK reads a text itself, such as one from a `system.fetch` that gives
+a body to read, the error of a failed read now has the code
+`response_body_read`, with the status and the content type, or `request_aborted`
+where the caller cancelled the call. It was the exception of the HTTP library in
+most targets, had the code `binary_truncated` in `elixir` and `clojure`, and
+`response_body` in `ocaml`. A program that looks for one of those looks for the
+new code instead. Where the transport reads the text first, as it does in `rb`,
+`php`, `perl`, and `lua`, the error stays that of a request that got no answer.
+
+Two kinds of break stay without an error in some targets, because their HTTP
+library does not report it:
+[Answers that break off](../reference/features.md#answers-that-break-off) lists
+them.
+
+### Expect `direct()` to send the method you name
+
+In `rb`, `direct()` sent a method other than `GET`, `POST`, `PUT`, `PATCH`, or
+`DELETE` as a `GET`. That includes `OPTIONS`, which a client may send unless its
+`allow.method` option leaves it out. Each method now goes out under its own
+name.
+
+In `php` with cURL, a `HEAD` waited for a body until the server closed the
+connection or the time ran out. It now ends with the headers.
+
+In `elixir`, a method that `:httpc` does not know, such as `PURGE`, failed with
+the text `:invalid_method` and no code. The error now has the code
+`fetch_invalid` and names the method. A `system.fetch` of your own can send it.
+
+### Expect the `timeout` feature of an Elixir SDK to count in milliseconds
+
+An Elixir SDK with `timeout` on ended each call after a thousandth of its `ms`,
+in every release from 4.61.0 to 5.7.0: with the default of 30 seconds, a call
+had 30 milliseconds. It now has the whole of its `ms`. Where a client sets a
+value a thousand times as long to get past this, set the real one again.
+
+A `system.fetch` of your own finds the deadline in milliseconds under
+`"timeout"` in the fetch definition, where it was in seconds.
+
+### Expect a feature to have your model's settings wherever its switch is
+
+A project can move the switch of a feature, such as `feature.retry.active` to
+`repeat`. A client that set only the moved switch ran the feature with the
+generator's defaults, and left out the settings that your model gives it. Those
+settings now hold, in every target. With `retries: 5` in the model, for example,
+a client made with `{ repeat: true }` sent a failing request 3 times, and now
+sends it 6 times.
+
+The README and the `REFERENCE.md` of such a project name each switch where it is
+set, and its generated tests look for it there. If your project moves no switch,
+nothing changes.
+
+## Upgrade to 5.8.1
+
+Regenerate your SDK, then update the programs that use it, in either of these
+cases. Other projects need do nothing beyond [the safe path](#the-safe-path):
+
+- It uses the `idempotency` feature, in any language but PHP, Elixir, or Swift.
+- It is a C SDK, and a program makes calls with it on more than one thread.
+
+With `idempotency` on, an SDK sends an `Idempotency-Key` with each write. A
+server that knows such keys answers a second write under a known key with the
+first one's answer. Before this release an SDK could send a key twice. A
+`create` then returned an earlier record, or that of another program: nothing
+was created, and no error said so. When that happened depends on the language:
+
+| Language | When a key went out twice |
+| --- | --- |
+| C++, Zig, OCaml | In every run. Each program sent the same keys in the same order, and in C++ each client did. |
+| C, Rust | Where many programs started at nearly the same time. |
+| Perl | In processes forked from one that had made its client, and in a program that seeds `rand`. |
+| Python, Ruby, Go, Lua | In a program that seeds the generator of its language, and in Lua 5.3 in every run. |
+| JavaScript, TypeScript | In a program that replaces `Math.random` with a seeded function. |
+| Java, Kotlin, Scala, Clojure, C# | In processes restored from one snapshot of a running program, as some cloud platforms do to start faster. |
+
+Each key now comes from the system's random source, in the same form as before:
+24 hex digits. So do the ids that `clienttrack` sends. A `keygen` or an `idgen`
+of your own is called as before.
+
+If you ran a C++, Zig, or OCaml program with `idempotency` on, check the records
+it was to create. A server keeps a key for some time, often a day, and the first
+writes of a program that started again within that time may be missing.
+
+In a C program that has a client for each thread, a request could go out with the
+method of another thread's request. A `load` sent as `DELETE` removed the record,
+and a `remove` sent as `GET` removed nothing, though the call succeeded. That
+happened in 20 of 120,000 calls on two threads that did nothing else. Each call
+now sends its own method. Make the clients one after the other, before the
+threads start, since two made at once can still stop the program.
+
+## Upgrade to 5.9.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect a new entity from each call of an accessor in PHP and Lua
+
+An accessor of the client, such as `$client->Planet()`, gave the same entity each
+time. So a program that loaded two records held the second one twice, and a write
+after a `load` could go to the record that was loaded before:
+
+```php
+$client->Planet()->load(['id' => 'b']);
+$client->Planet()->update(['id' => 'c', 'name' => 'm']);
+```
+
+The `update` went to `/planet/b`, with the data of `c`. Each call of an accessor
+now gives an entity of its own, as in every other target, and the `update` goes to
+`/planet/c`.
+
+Look for these in your program:
+
+- Records that it wrote before. One may hold the data that was meant for another.
+- Code that loads a record, or sets the data or the match of an entity, and reads
+  it from a later call of the accessor. Keep the entity in a variable:
+
+```php
+$planet = $client->Planet();
+$planet->load(['id' => 'a']);
+print_r($planet->data_get());
+```
+
+### Expect the entities of a `go`, `c`, `rust` or `zig` SDK to share their code
+
+The file of each entity held its own copy of the code that runs an operation,
+beside the methods that are the same in every entity. The SDK now holds that
+code once, and the file of an entity holds what is its own. Nothing that a
+program calls changes. For 40 entities of ten fields:
+
+| Target | The shared code | `entity/` before | `entity/` now |
+| --- | --- | --- | --- |
+| `go` | `entity/entity_base.go` | 754 KB | 345 KB |
+| `c` | `core/entity_base.h` and `core/entity_base.c` | 779 KB | 323 KB |
+| `rust` | `core/entity_base.rs` | 818 KB | 366 KB |
+| `zig` | `core/entity_base.zig` | 707 KB | 371 KB |
+
+A project that keeps an edited copy of the entity fragment,
+`Entity.fragment.<ext>`, in its `.sdk/src/cmp/<target>/fragment/` moves an edit
+of the shared code to `EntityBase.fragment.<ext>`, beside it. A copy that holds
+the old code still generates and builds, except in C, where
+[a call now frees what it made](#expect-a-call-of-a-c-sdk-to-free-what-it-made).
+
+In Go, a file of your own in the `entity` package makes an entity with its
+constructor, since a struct literal no longer names the shared fields. In C, an
+edited copy of an operation's fragment that calls a shared function by the
+entity's own name, such as `entyvar_data`, calls it by the shared one,
+`entity_data`. One that calls an operation the file defines further down calls it
+through `e->vt`.
+
+### Expect another layout in a Go SDK
+
+Every Go file of a generated SDK is now as `gofmt` writes it. In three real
+projects it would have changed 30% to 56% of them before. So the first
+regeneration changes white space and line breaks in many files, and `git diff -w`
+leaves most of those lines out. A step of your own that runs `gofmt` after a
+generation has nothing left to change.
+
+### Expect an entity to hold its answer's own record
+
+An operation copied the body of its answer two or three times on its way to the
+entity, in every target but TypeScript and JavaScript, so a long answer took
+several times its size in memory. A Zig SDK, which never frees the values of a
+call, kept each of those copies, as a C SDK did before this version. Where the
+model gives a plain path to the record, such as `` `body` `` or
+`` `body.item` ``, a `load`, `create`, `update`, `patch` or `remove` now takes
+the record as it was read, and a `list` copies each record once. In Zig, each of
+them copies its record once. The data of a request is copied once as well, where
+it was copied twice. With the SDK's own transport, the `cache` feature no longer
+parses an answer a second time before it stores it.
+
+What a program gets is the same, and `data()` still gives it a copy. Two kinds
+of code of your own can tell the difference, as they could in TypeScript and
+JavaScript before:
+
+- A hook or a feature that writes into `ctx.result.resdata` writes into the
+  record inside `ctx.result.body` too, since the two are one value. PHP keeps
+  them apart, as its arrays are values.
+- A function given as `system.fetch` whose `json` gives one value to several
+  answers shares it between the entities those answers become. Let it give each
+  answer a value of its own.
+
+In C, C++, Rust, Zig, and OCaml, a `list` made the entity of each record twice,
+and dropped one of the two. It now makes one. A hook of your own at
+`PostConstructEntity`, `SetData`, or `GetData` therefore runs once for each
+record of a `list`, where it ran twice. In C and Rust, a `list` of 100,000
+records takes about half the time.
+
+### Expect the deadline of `timeout` to hold in Lua
+
+In a `lua` SDK the feature counted time in whole seconds, and it looked at the
+clock only once the answer was in. So a call with a limit of 500 ms failed as
+timed out whenever a new second began while it ran, and a call to a server that
+stopped answering waited for the 60 seconds that LuaSocket gives a request by
+itself. The call now fails at its deadline, and only there.
+
+If your program raised `feature.timeout.ms` to keep quick calls from failing,
+set it to the limit you want. A `system.fetch` of your own receives the limit in
+two new keys of its fetch definition, `timeout` and `deadline`: see
+[the features reference](../reference/features.md#timeout).
+
+### Expect durations in milliseconds in Lua
+
+Seven other features of a `lua` SDK read the same clock of whole seconds. So
+`metrics`, `telemetry` and `debug` recorded a call of 100 ms as 0 or as 1000 ms,
+an entry of `cache` lived up to a second longer or shorter than its `ttl`, and
+`ratelimit` held calls back for longer than its `rate` asks. They now count in
+milliseconds, by the clock of LuaSocket. If you collected durations from such an
+SDK, don't compare the old ones with the new.
+
+### Expect the deadline of `timeout` to hold on Windows in Perl
+
+Elsewhere the feature ends a request by an alarm, which Perl has no way to set
+on Windows. A call to a server that stopped answering waited there for the
+60 seconds that `HTTP::Tiny` gives each wait by itself, and a body that came in
+small pieces had no limit at all. The call now fails at its deadline there too.
+A `system.fetch` of your own receives the limit on Windows in two new keys of
+its fetch definition, `timeout` and `deadline`: see
+[the features reference](../reference/features.md#timeout).
+
+### Read the code `timeout` on Windows in Python
+
+On Windows, the clock that a `py` SDK reads moves about 16 ms at once in Python
+3.12 and earlier. A request could end at its deadline before that clock had
+reached it, and the call then failed without the code `timeout`. It now always
+has the code. If your program catches such an error by its message, `timed out`,
+it can look at `err.code` instead.
+
+### Expect a call of a C SDK to free what it made
+
+A function of yours that keeps a value it was given during a call, such as the
+fetch definition of a `system.fetch` or the record of a sink, could read it
+afterwards. It now reads freed memory, unless it takes a reference with
+`voxgig_retain`:
+
+```c
+voxgig_value* definition = voxgig_list_get(voxgig_as_list(args), 1);
+LAST = voxgig_retain(definition); // It was: LAST = definition;
+```
+
+A C SDK never freed the values of a call, and it now frees them when the call
+returns. Nothing reports a function that lacks the line, so look through those
+that your program gives the SDK. A build of both with `-fsanitize=address` stops
+at the first read of freed memory. In such a function:
+
+- The text that `get_str` or `voxgig_as_string` gives lives as long as its
+  value. Copy it to keep it.
+- The value that the function answers with becomes the SDK's. Retain it to keep
+  it too.
+- The `Context` that a feature's hook is given ends with the call, with the
+  spec, the response, and the result it points to. A hook can retain a value
+  they hold, such as `ctx->result->body`, but can't keep the structs.
+- Release only a reference that the function took. Before, one release too many
+  could do no harm.
+
+A program that frees nothing works as it did, and keeps only what it built and
+what it was handed. These functions, new in this version, free the rest:
+
+| What you hold | What frees it |
+| --- | --- |
+| An entity, which its own operations return again | `entity_free`, once |
+| What `list` returned, with its entities | `entity_list_free` |
+| An error | `pn_error_free` |
+| The client, before its entities or after them | `<name>_sdk_free` |
+
+If your program has a function of its own by one of these names, rename it, or
+the program no longer builds. A value that you built, or that `data` or
+`direct()` returned, goes with `voxgig_release`, as before. The README of the
+SDK shows a program that frees everything it holds. After 20,000 loads and
+lists, such a program took 5 MB of memory, where it took 527 MB before, and its
+calls took no longer.
+
+A program can now make its clients on several threads at once, which could stop
+it before. Use each client, its entities, and their values on one thread at a
+time.
+
+If your project keeps an edited copy of a C template or component in its `.sdk`,
+move the edit into the new text, and don't keep the old file whole. A source of
+the SDK now includes `scope.h` in place of `sdk.h`. What it is handed is then
+recorded, and released once, when the call ends:
+
+- `voxgig_release` doesn't compile there, so drop it from your edit.
+- A reference that `voxgig_retain` takes there ends with the call too. To keep a
+  value past it, set the field with `v_hold`, and name the field once with
+  `v_slot` where its struct is made, as the bundled features do.
+- The old copy of an entity's or an operation's fragment stops the build, and
+  so does the old copy of most utilities. The old copy of a bundled feature
+  builds and works, and never frees the values it always kept.
+
+A source or a feature of your own that includes `sdk.h` needs no such edit. It
+frees what it takes, as a program does.
+
+### Expect a call to send every value in its JSON form
+
+This part is for the targets whose calls take values of any type: `ts`, `js`,
+`py`, `rb`, `php`, `perl`, `lua`, `go`, `java`, `kotlin`, `scala`, `csharp`,
+`clojure`, and `elixir`.
+
+If a program passed a date, an enum, a UUID, or a set, most of these targets sent
+`null` in its place, or its printed text, and no error said so. An `update` could
+clear a field on the server that way. Such a value now goes out in its JSON form:
+a date as its ISO 8601 text, a UUID as text, a set or an array as a list, and a
+map of any kind as an object. An entity of the SDK goes out as its data. The
+section "Values a call takes" in the `REFERENCE.md` of each target lists the types
+that it knows. What a hook of your own puts into the record, the match, the query,
+the path parameters, or the headers of a call goes out the same way.
+
+Look for these in your program:
+
+- Records that it wrote before. A field that it passed as such a value may be
+  empty there, or hold a text such as `~D[2026-01-02]`.
+- A hook or a feature of your own that reads `ctx.reqdata` or `ctx.reqmatch`. It
+  finds the JSON form there, so the text of a date and not the date.
+- An id of a type of your own or of another library, such as a record with a
+  `toString` of its own. In `ts`, `js`, `py`, `rb`, `php`, `perl`, `lua`, `java`,
+  `kotlin`, and `scala`, test mode now finds the record that it names, and the
+  `validate` feature and the client's `params` option take it. In a body it goes
+  out as what it holds, where some of them sent `null`. One that has a text and no
+  JSON form fails an `update` or a `create`, so pass its text there.
+- A body with a value that has no JSON form, such as a map that holds itself, or
+  in most targets a function. It is no longer sent: the call fails with the code
+  `request_body_encode`, and the error names the place of the value.
+
+Five targets change in more than this:
+
+- In `py`, a boolean in a header goes out as `true`, where it went out as `True`.
+  A member of an `Enum` goes out as its value in a URL and a header, where a text
+  such as `Status.OPEN` went out. An object given as the whole record, such as one
+  of a `@dataclass`, goes out as its fields, where `{}` went out.
+- In `rb`, `ctx.reqdata` and `ctx.reqmatch` hold their names as text, also where
+  the call gave symbols. A hook that reads `ctx.reqdata[:name]` has to read
+  `ctx.reqdata['name']`. A `Time` in a URL goes out in its ISO form, where a text
+  such as `2026-01-02 03:04:05 UTC` went out. A `Range` goes out as its items in a
+  body, and as its text, such as `1..3`, in a URL and a header. A `Struct` given as
+  the whole record, also one of the types that the SDK defines, goes out as its
+  fields, where `{}` went out.
+- In `php`, an empty object goes out as `{}`, where it went out as `[]`. In a body,
+  a date went out as an object with the names `date`, `timezone_type`, and
+  `timezone`, so look for a server of yours that reads those. An enum with a value,
+  given as `status` in a query, went out as `name=Open&value=open`, and now goes
+  out as `status=open`. An exception, a closure, an `SplFileInfo`, and an object
+  whose properties are all private went out as `{}` in a body, and now fail the
+  call. To send such an object, let its class implement `JsonSerializable`.
+- In `perl`, an object that overloads `""` goes out as that text, and one with a
+  `TO_JSON` method as what the method gives. Both went out as their own fields. To
+  send the fields of the first, pass `{ %$object }`. In a body, `\1`, `\0`,
+  `JSON::PP::true`, and `JSON::PP::false` went out as `null`, and now go out as
+  `true` and `false`. Code in a body went out as the text `<function>`, and a
+  pattern, a file handle, or a reference to a text as `null`. Each of these now
+  fails the call.
+- In `lua`, the null of a JSON library goes out as `null`, where it went out as
+  `{}`. In a body, a table with items and names, such as `{ 'x', a = 1 }`, lost its
+  names, and now fails the call. So does a function in a list, which went out as
+  `null`. One in a field is left out, as before. A table whose number keys don't
+  count up from 1 goes out as an object with those keys, where `{}` went out.
+
+In these five, a `system.fetch` of your own gets each header of a call as text,
+such as `'5'` or `'true'`, where it got the number or the boolean. A header that a
+hook writes into `ctx.spec.headers` still reaches it as the hook wrote it.
+
+A fraction such as `1767225600.123456` keeps all its digits in a URL, a header and
+a form field of a `php` or `perl` SDK, where it had 14 or 15, and in a header of a
+`lua` SDK. In a URL and a header of the first two, and in a header of a `lua` SDK, a
+float such as `1e16` goes out as `10000000000000000`, where `1.0E+16` or `1e+16`
+went out.
+
+### Expect a raw request to read every kind of map
+
+In the same targets, `direct` and `prepare` dropped headers, a query, path
+parameters, or a body that came in another type than the SDK's own, and took a
+method given as an enum or a symbol for `GET`. They now read them all. A query can
+also be a text, such as `a=1&b=2`, and a body that is a number or a boolean goes
+out as its JSON text.
+
+Where the headers, the query, or the path parameters are in a type that the call
+can't read, it fails with the code `request_args_invalid`. So does a call that
+gives a list as its `params`, which filled `{0}` and `{1}` in the path before.
+Pass a map with the names that the path has.
+
+In `php`, a raw request with a long body takes longer to write, since the call
+reads each of its values first. A list of 100,000 records, 10 MB as text, takes
+about 0.15 seconds of processor time, where it took 0.04.
+
+In C, C++, OCaml, Rust, Swift, and Zig, a raw request dropped its headers, query,
+or path parameters where they were no map, without an error. A query given as a
+text now goes out, after the one in the path. Any other value but a map fails with
+the same code.
+
+### Expect a list in a path or a header as its items
+
+In every target, a list in a path or a header goes out in the form that OpenAPI
+calls `simple`: its items with commas between them, such as `a,b`. A map goes out
+as its names and values in turn. Most targets sent the printed text of the list,
+such as `[a,b]`. An empty list fills nothing, so a call that gives one for a path
+parameter fails with the code `url_param_missing`.
+
+A header that a call gives as a number or a boolean now goes out in every target.
+Many of them dropped it.
+
+In a query, a null inside a list or a map now goes out as an empty value in every
+target: the items `a`, null, and `b` under the name `q` go out as `q=a&q=&q=b`.
+Python sent the text `None` in its place, and most other targets sent `null`. To
+send nothing for such an item, leave it out of the list.
+
+### Expect a large id to keep its digits in Java, Kotlin, Scala, and Go
+
+An id larger than 9,007,199,254,740,992 lost its last digits in a path, a query,
+and a header. In Go, only the typed calls such as `LoadTyped` did so, and they
+lost them in a body too. For the id 9007199254740993, the call asked for
+9007199254740992, so a `load`, an `update`, or a `remove` reached another record.
+It now reaches the one that your program names. If your program passes such ids as
+numbers, check the records that it updated or removed.
+
+### Expect the failure of your own transport on an event stream
+
+A `system.fetch` of yours can answer a JSON call with an event stream, and its
+`json` can fail. In `perl`, `lua`, `java`, `kotlin`, `scala`, `csharp`, `clojure`,
+`elixir`, `cpp`, and `ocaml`, the call then returned the text as its record, and
+the failure was lost. The call now fails, as it does where such a function fails
+on a JSON answer. Only a text that is no JSON still becomes the record.
+
+### Read the code `fetch_no_transport` in C
+
+A C SDK has no transport of its own on Windows, nor for `https://` in a build made
+with `TLS=none`. A call without a `system.fetch` failed there with the code
+`fetch_transport`, and `retry` repeated it. The code is now `fetch_no_transport`,
+as in C++, Zig, and OCaml, and `retry` doesn't repeat it.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
@@ -6811,6 +7772,303 @@ Under HTTP Basic, the feature now writes the header `prepareAuth` writes:
 `Basic` and the base64 of the resolved key or bought token joined to the
 `secret` option. Earlier releases wrote `Basic` and the bare value, which
 dropped the secret.
+
+## Upgrade to 5.10.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect a `remove` to send the body its `DELETE` declares
+
+Some definitions declare a JSON body for a `DELETE`. GitHub's
+`DELETE /applications/{client_id}/token` requires the token to delete in it. A
+`remove` sent the fields of such a body in the URL's query string, and no body.
+The endpoint could not be called through its entity where it requires one of
+them, and a secret among them stood in the URL. Every SDK now sends them as
+JSON, as it does for a `remove` that is a `POST`. A call that gives none of the
+fields sends no body, as before, and a `DELETE` whose definition declares no
+body stays as it is.
+
+The type of such a `remove` gains the names of the body, each optional. A Rust
+program that lists every field of the type, and a Go program that sets them by
+position, have more to give.
+
+If your server reads one of these fields from the query although its definition
+declares it in the body, declare it as a query parameter in the definition, or
+send the request with `direct()`.
+
+### Expect a form without its path parameter
+
+A `create`, `update`, or `patch` with a form-encoded or multipart body sent a
+path parameter twice where the record has a field of its name: in the URL, and
+as a field of the form. For an endpoint `POST /pet/{petId}` that takes a form,
+`create({ id: 5, name: 'n' })` sent `name=n&id=5` to `/pet/5`. An API that
+refuses a field it does not declare refused the call. The parameter now goes
+out in the URL alone, as it does for a JSON body, unless the form declares a
+field of its name. The same holds for a header, a cookie, or a query argument
+that shares its name with a field of the record. The generated config decides
+this, so it is the same in every language.
+
+### Expect a number as JavaScript writes it in a URL, a header, and a form
+
+A number that a call passes in a path, a query, a header, a cookie, or a form went
+out in the notation of the SDK's own language. Java sent 12345678.9 as
+`1.23456789e7`, and Python sent 0.00005 as `5e-05`. A server that checks such a
+value against a pattern of digits refuses that text. Every SDK now sends the text
+that `String()` gives the number in JavaScript:
+
+- A number from 0.000001 up to, but not including, 10^21 goes out in digits, such
+  as `12345678.9`, `0.00005`, and `100000000000000000000`.
+- A smaller or a larger number has an exponent, such as `5e-7` and `1e+21`.
+- A whole number has no `.0`, and a negative zero goes out as `0`.
+
+These targets sent another text for some numbers:
+
+| Target | What it sent |
+| --- | --- |
+| `java`, `kotlin`, `scala` | `1.23456789e7` for 12345678.9, `5.0e-4` for 0.0005, and `2` for a `BigDecimal` of 2.00 |
+| `clojure` | `1.23456789E7`, `5.0E-4`, and `1.0E20` for 10^20 |
+| `py` | `5e-05` for 0.00005, `1e+16` for 10^16, and `2.0` for a `float` of 2 |
+| `rb` | `5.0e-05`, `1.0e+16`, `2.0`, and `0.25e1` for a `BigDecimal` of 2.5 |
+| `php` | `5.0e-5`, and `1.0e+18` for 10^18 |
+| `csharp` | `5E-05`, and `1E+18` |
+| `elixir` | `5.0e-5`, and `1.0e16` |
+| `ocaml` | `5e-05`, and `1e+16` |
+| `rust`, `zig` | digits alone, however small or large the number |
+| `go` | digits for 0.0000005 in a form |
+
+In a form, `rust` and `scala` sent 9223372036854775807 in place of a larger number,
+and `clojure` threw an exception for a double of that size. Each now sends the
+number.
+
+An integer goes out as its digits, however large it is, as before. A decimal type,
+such as `BigDecimal`, or `Decimal` in Python, keeps all its digits, and has an
+exponent only where any other number has one. In Elixir, a value of the `decimal`
+package goes out in the text the package gives it, as before. A JSON body is as it
+was, since JSON allows the exponent.
+
+The new text reads back as the same number, so most programs need no change. Look
+for code that compares the text:
+
+- A server, a proxy, or a test of your own that expects a URL, a header, or a form
+  in the old notation, and a recorded request that holds one.
+- A signature or a cache key that your program computes from the number itself.
+  Take the text from the request that goes out, as the `hmac` and the `cache`
+  feature do.
+
+### Expect other examples of a `create`
+
+Where a `create` has both an endpoint of the list and one of a single record,
+the documents showed the one of the record. An example such as
+`client.Pet().create({ id: 1 })` sent `POST /pet/1`, which updates a pet by a
+form, and no example showed how to add one. The example now takes the endpoint
+of the list, `POST /pet`. The note under it that says how the data is encoded
+names its endpoint where the others of the operation send theirs another way.
+
+In a Go SDK, the type of the data of such an operation, such as `PetCreateData`,
+holds the path parameter `Id` after the other fields, where it came first. Code
+that sets the fields by name is unaffected.
+
+### Move to apidef 11.4.0 for examples a server accepts
+
+apidef 11.4.0 records which fields the body of each endpoint requires, where
+earlier versions record it for an operation as a whole. With it, an example
+shows each field its endpoint requires, such as the `name` and `photoUrls` of a
+new pet, and the comments of the `c`, `cpp`, and `elixir` types name the
+endpoints that require a field. The types themselves ask for no more than
+before, so a program still compiles.
+
+A model that an earlier apidef wrote generates as before. Regenerate the project
+after the move, since the model is rewritten then.
+
+### Expect a GraphQL input object without the names that other variables take
+
+A GraphQL mutation often takes the record's id beside the input object that
+holds its fields, as `issueUpdate(id:, input:)` does in the Linear API. A call
+such as `client.Issue().update({ id: 'i1', title: 'New' })` sent the id twice:
+as the variable `id`, and inside `input`. A server refuses an input object with
+a field that its type doesn't declare, so the update failed, except on an entity
+that held its id from an earlier call. Each name that another variable takes now
+goes out as that variable alone.
+
+Some input objects do declare a field of such a name. In the Linear API
+`customerNeedUpdate(id:, input:)` has an `id` in its `input` too. There the `id`
+of a call names the record, and `graphql()` sends a request that sets the field.
+
+An id of a type of your own, such as a class with a `toString()`, now goes out
+as its text there too, as it does in a URL.
+
+A Kotlin or Scala SDK can again leave out an argument that its operation doesn't
+require. 5.9.0 refused such a call with `request_body_encode`, a plain `list()`
+among them, and earlier releases sent a `null` for each. An id that the entity
+holds is now used there too, as in every other language.
+
+If your project reads a GraphQL schema, move to apidef 11.5.0 and regenerate it.
+An apidef before 11.4.1 writes documents that a server refuses where a type has
+no `id`, where a field returns a union, and where a mutation takes a list of
+input objects, such as `cartLinesAdd(lines:)` of the Shopify Storefront API. One
+before 11.5.0 gives two fields of an operation the same call, so that the second
+can't be reached: in the Linear API `client.Issue().list({ query: 'x' })` asked
+for a page of all `issues`, and not for `issueSearch`. The second now has an
+action of its own, here `search`, which the `REFERENCE.md` lists.
+
+### Expect text outside ASCII in a Perl or Ruby URL as UTF-8
+
+A Perl SDK wrote the characters of a text into a URL by their code points, so a
+call for the id `日本` asked for `/planet/%65E5%672C`, which a server reads as
+`eE5g2C`. The path, the query, and a cookie argument now hold the bytes of the
+text's UTF-8, as they do in every other language. It makes no difference
+whether the program holds the text as characters or as those bytes. A string of
+other bytes is read as one character a byte, in a JSON body too. If your program
+encoded its ids by itself to get around this, it may stop.
+
+A Ruby SDK sent a string in another encoding, such as one read from a file in
+ISO-8859-1, as the bytes it holds. Its URLs and cookies now hold the text's
+UTF-8, as its JSON bodies always did, and test mode finds a record by such an id.
+
+### Find the custom actions of an entity in every reference
+
+An endpoint that is no plain operation of its entity, such as
+`GET /pet/findByStatus` for a pet, is a custom action. A call selects it with
+`$action`. Only the `REFERENCE.md` of a TypeScript SDK listed the actions, so
+no document of the other languages named them. Each `REFERENCE.md` now lists
+them under their entity: the operation, the endpoint, and the arguments that
+each action requires, with one example. For an action that sends a form, a file,
+or a raw body, it says how a call passes them. There is nothing to do.
+
+## Upgrade to 5.11.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect other codes for the failures of a GraphQL server
+
+A GraphQL server answers most failures with the status `200`, and names their
+kind in the error. An SDK read that kind from `extensions.code` and
+`extensions.type` alone. GitHub names it in `type`, beside the message, so a
+rate limit and a missing record there had the code `request_graphql`, as any
+other failure had. An SDK now looks in all three places for the words that
+these servers use:
+
+| The server names | `err.code` before | `err.code` now |
+| --- | --- | --- |
+| `NOT_FOUND` | `request_graphql` | `request_notfound` |
+| `FORBIDDEN`, `INSUFFICIENT_SCOPES` in `type` | `request_graphql` | `request_auth` |
+| `ACCESS_DENIED` | `request_graphql` | `request_auth` |
+| `RATE_LIMITED` in `type` | `request_graphql` | `request_ratelimit` |
+| `THROTTLED` | `request_graphql` | `request_ratelimit` |
+
+The SDK's question whether a record is missing, `err.notFound` in JavaScript, is
+now also answered with yes for `request_notfound`. The HTTP status stays on the
+error as the server sent it.
+
+A program that looks for one of these failures under `request_graphql` must look
+for the new code. [Errors a GraphQL server
+reports](./run-a-live-suite.md#errors-a-graphql-server-reports) lists the codes
+and the words.
+
+### Expect the SDK's error from `graphql()`
+
+Where the server reports an error, `graphql()` answers with `ok` set to `false`
+and with an `err`, which differed by language. It is now the SDK's own error, as
+it is after a failed `direct()`: with the code of the failure's kind, the HTTP
+status, and the message as before.
+
+| Target | `err` before | What to change |
+| --- | --- | --- |
+| `js`, `ts`, `py`, `go`, `csharp` | an error without a code | Nothing. |
+| `rb`, `php`, `java`, `kotlin`, `scala`, `swift` | an error with the code `graphql_error` | A test for that code. |
+| `perl` | a text | Nothing where it is printed: the error reads as its message. |
+| `lua` | a text | Write `tostring(err)` to join it to another text. |
+| `elixir` | a text | Read `err.msg`. |
+| `clojure` | a text | Read `(core/err-msg err)`. |
+| `ocaml` | a text | Read `message` from a map of `code`, `message`, and `status`. |
+| `cpp` | a map with `message` | Nothing: the map holds `code` and `status` as well. |
+| `rust`, `c`, `zig` | a text | Nothing: it is still one. |
+
+In `js` and `ts`, the list of the server's errors is now on the result as
+`graphql`, as in every other language. It also stays on `err.graphql`.
+
+### Leave out a name that a GraphQL call never sent
+
+Where a GraphQL operation takes no input object, the type of its request offered
+the fields of the record beside the arguments of the operation. A call sent none
+of them. In an SDK of the GitHub API, `client.License().list({ key: 'mit' })`
+compiled, and returned every license.
+
+The type now holds the arguments alone, so a typed call that gives another name
+no longer compiles. The name had no effect: leave it out. To choose among the
+records, look for an operation that takes the argument, or filter what the call
+returns.
+
+In `js` and `ts`, the type of an operation without any argument, such as that
+one, also refuses a value whose type can hold any name, such as a
+`Record<string, any>`. Leave the value out there too.
+
+### Expect the status on the error of a raw request
+
+The error that `direct()` and `graphql()` give had the status `-1`, although the
+server had answered. It now has the server's, as `status` in the result has. A
+raw request that got no answer still gives `-1`.
+
+### Look at the result of a raw request in Go and Lua
+
+The `README.md` of a Go or a Lua SDK said that `Direct`, or `direct`, reports a
+failure as its second value, and showed this example:
+
+```go
+result, err := client.Direct(args)
+if err != nil {
+    // handle err
+}
+```
+
+That value is always `nil`, also after a `404` and where no server answers, so a
+program written after the example takes each failure for a success. The code of
+the SDK is as before, and its documents now show the result. If your program
+follows the old example, test `ok` in the result:
+
+```go
+result, _ := client.Direct(args)
+if result["ok"] != true {
+    fmt.Println("request failed:", result["status"], result["err"])
+}
+```
+
+### Expect test mode to find the record of a custom action
+
+In test mode, a call that names a custom action with `$action` found no seeded
+record, except in PHP: a `list` gave an empty list, and a `load`, an `update`, or
+a `patch` a `404`. A call now acts on the record that its `id` names, in every
+language:
+
+- A `load` and a `list` answer the record.
+- An `update` and a `patch` write what the call passes into the record.
+- A `create` whose `id` names a stored record does the same. It replaced that
+  record, so the fields that the call left out were gone.
+- A `remove` leaves the record. A PHP SDK removed it.
+
+The record no longer holds the `$action`. Change a test that expects the empty
+list or the `404`. The mock does not run the action, so seed what your test reads
+after it.
+
+In Zig, the mock now also keeps what an `update` or a `patch` writes. A `load`
+after it gave the record as it was before.
+
+### Expect more in the documents of an SDK
+
+Each `README.md` now says what the SDK's error holds: its code, its HTTP status,
+whether the record is missing, and its message. For a GraphQL API it also lists
+the codes that tell a rate limit from a missing record.
+
+The documents of a GraphQL SDK showed raw requests to `/api/resource/{id}`, a
+path that no such API has, and never named the method that sends a query of your
+own. They now show `graphql()` in the `README.md`, with its arguments in the
+`REFERENCE.md`.
+
+A target of your own, or one from a package, writes these parts where its
+wording module holds them: `errors.error` and `graphql`. See
+[the wording module](../reference/project-layout.md#the-wording-module).
 
 ## The Python SDK sends with the standard library
 

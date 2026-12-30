@@ -1,16 +1,25 @@
 # ProjectName SDK JSON parser
 #
-# A tiny dependency-free JSON reader that parses directly into the vendored
-# struct's heap nodes (built with jm/jt), the representation the SDK
-# operates on. Mirrors the parser shipped with the struct test runner.
+# A tiny dependency-free JSON reader: parse/1 gives the vendored struct's heap
+# nodes (built with jm/jt), the representation the SDK operates on. Mirrors
+# the parser shipped with the struct test runner.
 
 defmodule ProjectName.Json do
   alias Voxgig.Struct, as: S
 
-  def parse(str) do
+  def parse(str), do: str |> read() |> build()
+
+  # A text as plain terms, none of which is a row of the struct heap: a map is
+  # its pairs, in order.
+  def read(str) do
     {v, _rest} = parse_value(str)
     v
   end
+
+  # The nodes of what read/1 gives.
+  def build({:map, pairs}), do: S.jm(Enum.flat_map(pairs, fn {k, v} -> [k, build(v)] end))
+  def build({:list, items}), do: S.jt(Enum.map(items, &build/1))
+  def build(v), do: v
 
   defp skip_ws(<<c, rest::binary>>) when c in [?\s, ?\t, ?\n, ?\r], do: skip_ws(rest)
   defp skip_ws(s), do: s
@@ -34,8 +43,7 @@ defmodule ProjectName.Json do
 
     case s do
       "}" <> rest ->
-        pairs = acc |> Enum.reverse() |> Enum.flat_map(fn {k, v} -> [k, v] end)
-        {S.jm(pairs), rest}
+        {{:map, Enum.reverse(acc)}, rest}
 
       _ ->
         "\"" <> s1 = s
@@ -57,7 +65,7 @@ defmodule ProjectName.Json do
 
     case s do
       "]" <> rest ->
-        {S.jt(Enum.reverse(acc)), rest}
+        {{:list, Enum.reverse(acc)}, rest}
 
       _ ->
         {val, s1} = parse_value(s)

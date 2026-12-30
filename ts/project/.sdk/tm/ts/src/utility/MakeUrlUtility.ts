@@ -1,5 +1,6 @@
 
 import { Context } from '../types'
+import { islist, ismap, items as itemsOf } from './StructUtility'
 
 
 function makeUrl(ctx: Context): Error | string {
@@ -9,7 +10,6 @@ function makeUrl(ctx: Context): Error | string {
 
   const struct = utility.struct
   const escurl = struct.escurl
-  const escre = struct.escre
   const join = struct.join
   const items = struct.items
 
@@ -29,7 +29,9 @@ function makeUrl(ctx: Context): Error | string {
   let tail = path.slice(route.length)
   let url = spec.followed ? spec.base + '/' + route.replace(spec.base ? /^\// : /^\/+/, '') :
     join([spec.base, spec.prefix, route, spec.suffix], '/', true)
-  let resmatch: Record<string, any> = {}
+
+  const throughHandle = null != ctx.ctrl?.transfer
+  let resmatch: Record<string, any> = throughHandle ? { ...ctx.match } : {}
 
   // Sent with the request, never recorded as the entity's match.
   const authquery: string[] = spec.authquery || []
@@ -48,14 +50,15 @@ function makeUrl(ctx: Context): Error | string {
   const params = spec.params
 
   for (let [key, val] of items(params)) {
-    if (null != val) {
+    const sent = simpleItems(val)
+    if (0 < sent.length) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      const text = String(val)
+      const text = sent.map((item) => escurl(item)).join(',')
       if ('.' === text || '..' === text) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
-      url = url.replace(RegExp('{' + escre(key) + '}'), escurl(val))
-      tail = tail.replaceAll('{' + key + '}', escurl(val))
+      url = url.replaceAll('{' + key + '}', text)
+      tail = tail.replaceAll('{' + key + '}', text)
       resmatch[key] = val
     }
   }
@@ -80,7 +83,7 @@ function makeUrl(ctx: Context): Error | string {
         url += qsep + pair
         qsep = '&'
       }
-      if (!authquery.includes(key)) {
+      if (!throughHandle && !authquery.includes(key)) {
         resmatch[key] = val
       }
     }
@@ -100,6 +103,33 @@ function partUrl(url: string): string[] {
 
 const QUERY_DELIMITER: Record<string, string> = {
   spaceDelimited: '%20', pipeDelimited: '%7C', tabDelimited: '%09',
+}
+
+
+// Whether a path and a header take an object's own text: not a date's, nor a collection's.
+function hasText(val: any): boolean {
+  if (null == val || 'object' !== typeof val || 'function' !== typeof val.toString ||
+    'function' === typeof val.toISOString) {
+    return false
+  }
+  let owner = val
+  while (null != owner && !Object.prototype.hasOwnProperty.call(owner, 'toString')) {
+    owner = Object.getPrototypeOf(owner)
+  }
+  // Object's own ends the chain in any realm, and Array's is itself an array.
+  return null != owner && null != Object.getPrototypeOf(owner) && !Array.isArray(owner) &&
+    (ArrayBuffer.isView(val) || 'function' !== typeof val[Symbol.iterator] || 'function' !== typeof val.toJSON)
+}
+
+
+// The simple style of a path or a header: a list's items, or a map's names and values in turn.
+function simpleItems(val: any): any[] {
+  const given = (item: any) => null != item
+  if (hasText(val)) {
+    return [val]
+  }
+  return ismap(val) ? itemsOf(val).filter(([, item]: [string, any]) => given(item)).flat() :
+    (islist(val) ? val : [val]).filter(given)
 }
 
 
@@ -128,6 +158,8 @@ function queryPairs(ctx: Context, key: string, val: any): string[] {
 
 
 export {
+  hasText,
   makeUrl,
   partUrl,
+  simpleItems,
 }

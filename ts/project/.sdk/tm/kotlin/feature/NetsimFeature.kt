@@ -148,6 +148,10 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
     val rec = linkedMapOf<String, Any?>()
     synchronized(this.lock) {
       this.applied.add(appliedRec)
+      val max = maxOf(0, FeatureOptions.foptInt(this.options, "max", 1000))
+      while (this.applied.size > max) {
+        this.applied.removeAt(0)
+      }
       if (explain != null) {
         rec["calls"] = this.calls
         rec["applied"] = ArrayList(this.applied)

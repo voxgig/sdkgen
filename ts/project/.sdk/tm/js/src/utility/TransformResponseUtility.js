@@ -1,4 +1,21 @@
+const { eventRecord } = require('./ResultBodyUtility')
+
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
+
+const FORM_PATH = /^`([^`$.]+(?:\.[^`$.]+)*)`$/
+
+
+// The path of a transform that is one plain path: it reads a value and shapes
+// none, so its reader takes the value as it stands.
+/**
+ * @param {any} form
+ * @returns {string | null}
+ */
+function formPath(form) {
+  const ref = 'string' === typeof form ? FORM_PATH.exec(form) : null
+  return null == ref ? null : ref[1]
+}
+
 
 /**
  * @param {Context} ctx
@@ -10,6 +27,7 @@ function transformResponse(ctx) {
   const utility = ctx.utility
   const point = ctx.point
   const isfunc = utility.struct.isfunc
+  const getpath = utility.struct.getpath
   const transform = utility.struct.transform
 
   if (spec) {
@@ -22,7 +40,10 @@ function transformResponse(ctx) {
 
   try {
     const resform = point.transform.res
-    const resdata = isfunc(resform) ? resform(ctx) : transform(ctx.result, resform)
+    const path = formPath(resform)
+    const resdata = eventRecord(ctx) ? result.body :
+      isfunc(resform) ? resform(ctx) :
+        null == path ? transform(ctx.result, resform) : getpath(ctx.result, path)
     result.resdata = resdata
     return resdata
   }
@@ -32,5 +53,6 @@ function transformResponse(ctx) {
 }
 
 module.exports = {
+  formPath,
   transformResponse
 }

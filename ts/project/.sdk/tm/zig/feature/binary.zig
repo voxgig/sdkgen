@@ -15,6 +15,7 @@ const control = @import("../core/control.zig");
 const response_mod = @import("../core/response.zig");
 const sup = @import("support.zig");
 const transfer = @import("../core/transfer.zig");
+const utility = @import("../core/utility.zig");
 const option = @import("../utility/option.zig");
 pub const table = @import("binary/plugins.zig");
 const session = @import("binary/session.zig");
@@ -108,7 +109,7 @@ pub const DigestPlugin = struct {
 
 // The loop that resumes a broken save(), and the check of a caller's token.
 pub const ResumePlugin = struct {
-    check: *const fn (token: *const ResumeToken, call: BinaryCall) Res(*ResumeToken),
+    check: *const fn (token: *const ResumeToken, call: BinaryCall, cleaned: []const control.MatchPair) Res(*ResumeToken),
     receive: *const fn (env: *const ResumeEnv, ctx: *Context, response: *Response, t: *Transfer, expect: Expect, out: ChunkSink) ?*SdkError,
 };
 
@@ -588,6 +589,7 @@ fn letGo(response: *Response) void {
 
 pub const Core = struct {
     options: Value = .{ .null = {} },
+    cleancfg: Value = .{ .null = {} },
     plugins: Plugins = .{},
     ext: binary.BinaryExt = undefined,
 
@@ -597,6 +599,16 @@ pub const Core = struct {
 
     fn identity(self: *Core) bool {
         return sup.fopt_bool(self.options, "identity", true);
+    }
+
+    // The token an error carries is a cleaned copy, its match too.
+    fn cleanedMatch(self: *Core, call: BinaryCall) []const control.MatchPair {
+        const pairs = h.A().alloc(control.MatchPair, call.matched.len) catch unreachable;
+        for (call.matched, pairs) |m, *p| {
+            p.* = .{ .key = utility.clean_cfg_string(self.cleancfg, m.key), .value = utility.clean_cfg_string(self.cleancfg, m.value) };
+        }
+        control.sortPairs(pairs);
+        return pairs;
     }
 
     fn makeTransfer(_: *Core, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) *Transfer {
@@ -1016,7 +1028,7 @@ fn save(core: *Core, call: BinaryCall, path: []const u8, resume_: ?*const Resume
     if (!core.allows(call.direction)) return denied(call.direction);
     const from: ?*ResumeToken = if (resume_) |given| blk: {
         const plugin = core.plugins.@"resume" orelse return binary.plugin_inactive("save() with a resume token", "resume");
-        break :blk switch (plugin.check(given, call)) {
+        break :blk switch (plugin.check(given, call, core.cleanedMatch(call))) {
             .err => |e| return e,
             .ok => |tok| tok,
         };
@@ -1181,6 +1193,7 @@ pub const BinaryFeature = struct {
     fn vinit(p: *anyopaque, ctx: *Context, options: Value) void {
         const self = self_of(p);
         self.core.options = options;
+        self.core.cleancfg = ctx.cleancfg;
         self.active = sup.fopt_bool(options, "active", false);
         if (self.active) {
             if (ctx.client) |client| client.binaryExt = &self.core.ext;

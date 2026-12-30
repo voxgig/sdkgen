@@ -7,9 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { ocamlVarName, ocamlListMatch, ocamlString, quickClient } from './utility_ocaml'
+import { ocamlListMatch, ocamlString, quickClient } from './utility_ocaml'
 
-import { LANG } from './Language_ocaml'
+import { LANG, ocamlAccessor } from './Language_ocaml'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -51,7 +51,7 @@ let client = ${ctor}
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
-    const fn = ocamlVarName(exampleEntity.name)
+    const fn = ocamlAccessor(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: `idF` is the entity's id-like MATCH field, or null.
     // `dataIdF` is the id on the RETURNED record's data type.
@@ -88,7 +88,7 @@ record with \`e_data_get\`.
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
-      const neFn = ocamlVarName(nestedEntity.name)
+      const neFn = ocamlAccessor(nestedEntity.name)
 
       // Model-driven match: every REQUIRED load-match key. Parent keys first,
       // the entity's own id last.

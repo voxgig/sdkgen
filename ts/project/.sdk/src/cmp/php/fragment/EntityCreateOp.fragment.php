@@ -1,4 +1,3 @@
-require_once __DIR__ . '/../utility/struct/Struct.php';
 require_once __DIR__ . '/../core/Helpers.php';
 
 // EJECT-START
@@ -26,7 +25,7 @@ require_once __DIR__ . '/../core/Helpers.php';
         return $this->_run_op($ctx, function () use ($ctx) {
             if ($ctx->result) {
                 if ($ctx->result->resdata) {
-                    $this->_data = ProjectNameHelpers::to_map(Struct::clone($ctx->result->resdata)) ?? [];
+                    $this->_data = ProjectNameHelpers::to_map($ctx->result->resdata) ?? [];
                 }
             }
         });

@@ -2,6 +2,7 @@ import { Content } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
 import { cmp } from '../helpers/component'
+import { codeCell } from '../helpers/doctext'
 import { fact } from '../helpers/facts'
 import { optionPath } from '../helpers/optionkey'
 
@@ -17,8 +18,6 @@ const ReadmeRefServers = cmp(function ReadmeRefServers(props: any) {
     return
   }
 
-  const cell = (text: string) => '`' + String(text).replace(/\|/g, '\\|') + '`'
-
   Content(`
 ### Servers
 
@@ -29,7 +28,7 @@ it, and with neither`} the client uses the first server.
 
 | Name | URL |
 | --- | --- |
-${servers.map((s: any) => '| ' + cell(s.name) + ' | ' + cell(s.url) + ' |').join('\n')}
+${servers.map((s: any) => '| ' + codeCell(String(s.name)) + ' | ' + codeCell(String(s.url)) + ' |').join('\n')}
 
 `)
 })

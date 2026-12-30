@@ -5,11 +5,11 @@ import (
 )
 
 type Operation struct {
-	Entity  string
-	Name    string
-	Input   string
+	Entity string
+	Name   string
+	Input  string
 	Points []map[string]any
-	Alias   map[string]any
+	Alias  map[string]any
 }
 
 func NewOperation(opmap map[string]any) *Operation {
@@ -52,10 +52,10 @@ func NewOperation(opmap map[string]any) *Operation {
 	}
 
 	return &Operation{
-		Entity:  entity,
-		Name:    name,
-		Input:   input,
+		Entity: entity,
+		Name:   name,
+		Input:  input,
 		Points: targets,
-		Alias:   alias,
+		Alias:  alias,
 	}
 }

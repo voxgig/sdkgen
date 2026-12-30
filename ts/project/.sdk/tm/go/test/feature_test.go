@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +23,7 @@ import (
 	sdk "GOMODULE"
 	"GOMODULE/core"
 	feat "GOMODULE/feature"
+	"GOMODULE/utility"
 )
 
 // fhWorkerClock is a clock standing at 0 until the transport has run and at
@@ -155,6 +158,14 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 	})
 }
 
+// What a feature that lists its records on the client keeps of them. The
+// default keeps a thousand.
+var fhMaxCases = []struct {
+	max     any
+	records int
+	kept    int
+}{{2, 3, 2}, {0, 3, 0}, {nil, 1001, 1000}}
+
 // --- netsim -----------------------------------------------------------------
 
 func TestFeatureNetsim(t *testing.T) {
@@ -269,6 +280,23 @@ func TestFeatureNetsim(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps-the-last-max-records", func(t *testing.T) {
+		for _, c := range fhMaxCases {
+			f := feat.NewNetsimFeature()
+			h := fhMake(nil, fhF(f, map[string]any{"errorTimes": 1, "failTimes": 2, "max": c.max}))
+			for i := 0; i < c.records; i++ {
+				h.op(fhOpSpec{op: "load"})
+			}
+			if f.Calls != c.records || len(f.Applied) != c.kept {
+				t.Fatalf("max %v: %d calls counted, %d records kept, want %d and %d",
+					c.max, f.Calls, len(f.Applied), c.records, c.kept)
+			}
+			if c.kept > 0 && f.Applied[0]["failStatus"] != 503 {
+				t.Errorf("max %v: the oldest record kept is %v, want the second call's", c.max, f.Applied[0])
+			}
+		}
+	})
+
 	t.Run("inactive-does-not-wrap", func(t *testing.T) {
 		f := feat.NewNetsimFeature()
 		h := fhMake(nil, fhF(f, map[string]any{"active": false, "offline": true}))
@@ -316,6 +344,31 @@ func TestFeatureRetry(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps-the-last-max-records", func(t *testing.T) {
+		for _, c := range fhMaxCases {
+			clock := &fhClock{}
+			rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+				if n <= c.records {
+					return fhResponse(503, nil, nil), nil
+				}
+				return fhResponse(200, map[string]any{"ok": true}, nil), nil
+			}}
+			f := feat.NewRetryFeature()
+			h := fhMake(rec.fetch, fhF(f, map[string]any{"retries": c.records, "max": c.max,
+				"minDelay": 1, "factor": 1, "jitter": false, "sleep": clock.sleep}))
+			if res := h.op(fhOpSpec{op: "load"}); !res.ok {
+				t.Fatalf("expected success after the retries: %v", res.err)
+			}
+			if f.Attempts != c.records || len(f.Retries) != c.kept {
+				t.Fatalf("max %v: %d attempts counted, %d records kept, want %d and %d",
+					c.max, f.Attempts, len(f.Retries), c.records, c.kept)
+			}
+			if c.kept > 0 && f.Retries[0]["attempt"] != 2 {
+				t.Errorf("max %v: the oldest record kept is %v, want the second retry's", c.max, f.Retries[0])
+			}
+		}
+	})
+
 	t.Run("does-not-retry-non-retryable-status", func(t *testing.T) {
 		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
 			return fhResponse(404, nil, nil), nil
@@ -342,6 +395,52 @@ func TestFeatureRetry(t *testing.T) {
 		}
 		if n != 3 {
 			t.Errorf("expected 3 attempts, got %d", n)
+		}
+	})
+
+	t.Run("a-refusal-of-the-sdks-own-is-not-repeated-a-failure-is", func(t *testing.T) {
+		once, thrice := [3]int64{1, 0, 0}, [3]int64{3, 2, 3}
+		for _, c := range []struct {
+			code string
+			want [3]int64
+		}{
+			{"fetch_getonly_block", once}, {"fetch_tls", once}, {"hmac_secret", once}, {"request_aborted", once},
+			{"timeout", thrice}, {"netsim_conn", thrice}, {"", thrice},
+		} {
+			clock := &fhClock{}
+			calls := int64(0)
+			server := func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+				calls++
+				if "" == c.code {
+					return nil, errors.New("no answer")
+				}
+				return nil, ctx.MakeError(c.code, "no answer")
+			}
+			rf := feat.NewRetryFeature()
+			h := fhMake(server, fhF(rf,
+				map[string]any{"retries": 2, "minDelay": 1, "jitter": false, "sleep": clock.sleep}))
+			if res := h.op(fhOpSpec{op: "load"}); res.ok {
+				t.Errorf("%q: expected failure", c.code)
+			}
+			if got := [3]int64{calls, int64(len(rf.Retries)), clock.t}; c.want != got {
+				t.Errorf("%q: calls, records and ms waited are %v, want %v", c.code, got, c.want)
+			}
+		}
+	})
+
+	t.Run("a-fingerprint-that-is-none-is-refused-once", func(t *testing.T) {
+		clock := &fhClock{}
+		client, err := sdk.NewProjectNameSDK(atPath(map[string]any{
+			"base": "https://127.0.0.1:1", "auth": map[string]any{"active": false},
+			"tls":     map[string]any{"fingerprint": "none"},
+			"feature": map[string]any{"retry": map[string]any{"active": true, "sleep": clock.sleep}}}))
+		if nil != err {
+			t.Fatal(err)
+		}
+		res, err := client.Direct(map[string]any{"path": "/w"})
+		refused, _ := res["err"].(*sdk.ProjectNameError)
+		if nil != err || nil == refused || "fetch_tls" != refused.Code || 0 != clock.t {
+			t.Errorf("err %v, answered %v after %d ms", err, res["err"], clock.t)
 		}
 	})
 
@@ -632,6 +731,263 @@ func TestFeatureTimeout(t *testing.T) {
 	})
 }
 
+// --- timeout: a slow body -------------------------------------------------------
+
+// fhKind is an answer, what its point declares, and the body the pipeline gives.
+type fhKind struct {
+	status      int
+	ctype, text string
+	response    map[string]any
+	body        any
+}
+
+func fhKinds() map[string]fhKind {
+	fill := strings.Repeat("x", 20)
+	return map[string]fhKind{
+		"a JSON body": {200, "application/json", `{"id":"` + fill + `"}`,
+			map[string]any{"kind": "json"}, map[string]any{"id": fill}},
+		"a declared text": {200, "text/csv", fill,
+			map[string]any{"kind": "raw", "media": "text/csv"}, map[string]any{"$body": fill}},
+		"an event stream": {200, "text/event-stream", fill,
+			map[string]any{"kind": "json"}, map[string]any{"$body": fill}},
+		"a file point's error": {500, "application/json", `{"why":"` + fill + `"}`,
+			map[string]any{"kind": "raw", "media": "image/png", "binary": true}, map[string]any{"why": fill}},
+	}
+}
+
+// slow answers with the text in parts, one at once and one every ms, until its
+// request is cancelled.
+func (k fhKind) slow(parts int, ms int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", k.ctype)
+		w.WriteHeader(k.status)
+		size := (len(k.text) + parts - 1) / parts
+		for at := 0; at < len(k.text); at += size {
+			if 0 < at {
+				select {
+				case <-time.After(time.Duration(ms) * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			io.WriteString(w, k.text[at:min(at+size, len(k.text))])
+			w.(http.Flusher).Flush()
+		}
+	}
+}
+
+// read runs one request of the client through the pipeline's own steps, under
+// a deadline of ms, for a server at base or a transport of the caller's.
+func (k fhKind) read(t *testing.T, ms int, base string, fetch any, signal context.Context,
+	more map[string]any) *sdk.Result {
+	t.Helper()
+	opts := map[string]any{"base": base, "feature": map[string]any{
+		"timeout": map[string]any{"active": true, "ms": ms}, "retry": map[string]any{"active": false}}}
+	for name, val := range more {
+		opts[name] = val
+	}
+	if nil != fetch {
+		opts["system"] = map[string]any{"fetch": fetch}
+	}
+	client := newClient(atPath(opts))
+	utility := client.GetUtility()
+	ctx := plCtx(client, utility, nil)
+	ctx.Ctrl.Signal = signal
+	ctx.Op = sdk.NewOperation(map[string]any{"name": "load"})
+	ctx.Point = map[string]any{"response": k.response, "transform": map[string]any{"res": "`body`"}}
+	ctx.Spec = sdk.NewSpec(map[string]any{
+		"base": base, "path": "thing", "method": "GET", "headers": map[string]any{}, "step": "s",
+	})
+	if _, err := utility.MakeRequest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := utility.MakeResponse(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return ctx.Result
+}
+
+// The headers of an answer come at once and its body later: the deadline and
+// the caller's cancel hold until the body has been read.
+func TestFeatureTimeoutBody(t *testing.T) {
+	fhSkipWithout(t, "timeout")
+	_, utility := plClient(t, nil)
+	kinds := fhKinds()
+	text := kinds["a declared text"]
+	// Without an operation that answers a text, the stream is the only one read.
+	if nil == utility.Codec.Raw {
+		delete(kinds, "a declared text")
+		text = kinds["an event stream"]
+	}
+	code := func(result *sdk.Result) string {
+		if nil == result.Err {
+			return ""
+		}
+		return fhErrCode(result.Err)
+	}
+	answered := func(k fhKind, more map[string]any) func(string, map[string]any) (map[string]any, error) {
+		return func(string, map[string]any) (map[string]any, error) {
+			res := map[string]any{"status": k.status, "statusText": "OK",
+				"headers": map[string]any{"content-type": k.ctype}}
+			for name, val := range more {
+				res[name] = val
+			}
+			return res, nil
+		}
+	}
+
+	for name, k := range kinds {
+		t.Run(name+"-that-comes-before-the-deadline-is-read-as-ever", func(t *testing.T) {
+			server := httptest.NewServer(k.slow(5, 5))
+			defer server.Close()
+			result := k.read(t, 20000, server.URL, nil, nil, nil)
+			if (400 <= k.status) != (nil != result.Err) || !reflect.DeepEqual(k.body, result.Body) {
+				t.Errorf("got %#v (%v)", result.Body, result.Err)
+			}
+		})
+
+		t.Run(name+"-that-stalls-or-trickles-fails-at-the-deadline", func(t *testing.T) {
+			for _, at := range [][2]int{{2, 3000}, {20, 20}} {
+				server := httptest.NewServer(k.slow(at[0], at[1]))
+				began := time.Now()
+				result := k.read(t, 100, server.URL, nil, nil, nil)
+				if took := time.Since(began); "timeout" != code(result) || 2*time.Second < took {
+					t.Errorf("a part every %dms: got %v after %v", at[1], result.Err, took)
+				}
+				server.Close()
+			}
+		})
+
+		t.Run(name+"-under-way-ends-at-the-callers-cancel", func(t *testing.T) {
+			server := httptest.NewServer(k.slow(2, 3000))
+			defer server.Close()
+			caller, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			began := time.Now()
+			result := k.read(t, 20000, server.URL, nil, caller, nil)
+			if took := time.Since(began); "request_aborted" != code(result) || 2*time.Second < took {
+				t.Errorf("got %v after %v", result.Err, took)
+			}
+		})
+	}
+
+	// The deadline's context ends when the feature returns, so a body still to
+	// be read then would be cut short.
+	t.Run("a-large-text-is-read-whole", func(t *testing.T) {
+		large := fhKind{200, text.ctype, strings.Repeat("0123456789abcde\n", 1<<16), text.response, nil}
+		server := httptest.NewServer(large.slow(1, 0))
+		defer server.Close()
+		for n := 0; n < 20; n++ {
+			if result := large.read(t, 20000, server.URL, nil, nil, nil); nil != result.Err || large.text != result.Text {
+				t.Fatalf("load %d: read %d byte(s) (%v)", n, len(fmt.Sprint(result.Text)), result.Err)
+			}
+		}
+	})
+
+	t.Run("a-transport-whose-answer-reads-its-body-late-is-held-to-the-deadline", func(t *testing.T) {
+		late := func() any {
+			time.Sleep(time.Second)
+			return nil
+		}
+		k := kinds["a JSON body"]
+		if result := k.read(t, 20, "http://h", answered(k, map[string]any{"json": late, "body": "late"}), nil, nil); "timeout" != code(result) {
+			t.Errorf("got %v", result.Err)
+		}
+	})
+
+	t.Run("a-transport-whose-answer-panics-reaches-the-caller", func(t *testing.T) {
+		k := kinds["a JSON body"]
+		defer func() {
+			if met := recover(); "broken" != met {
+				t.Errorf("met %v", met)
+			}
+		}()
+		k.read(t, 20000, "http://h", answered(k, map[string]any{"body": "x", "json": func() any { panic("broken") }}), nil, nil)
+	})
+
+	t.Run("an-answer-is-let-go-once-whether-the-deadline-gives-it-up-or-it-is-read", func(t *testing.T) {
+		for name, k := range kinds {
+			if "a JSON body" == name {
+				continue
+			}
+			for _, late := range []bool{true, false} {
+				body, ms, want := &fhSource{text: k.text, after: io.EOF}, 20000, ""
+				if late {
+					body, ms, want = &fhSource{text: k.text[:5], shut: make(chan struct{})}, 20, "timeout"
+				} else if 400 <= k.status {
+					want = "request_status"
+				}
+				result := k.read(t, ms, "http://h", answered(k, map[string]any{"body": body, "stream": body}), nil, nil)
+				for i := 0; i < 200 && 0 == body.count(); i++ {
+					time.Sleep(time.Millisecond)
+				}
+				time.Sleep(10 * time.Millisecond)
+				if want != code(result) || 1 != body.count() {
+					t.Errorf("%s, late %v: got %v, let go %d time(s)", name, late, result.Err, body.count())
+				}
+			}
+		}
+	})
+
+	t.Run("a-body-that-breaks-off-keeps-its-error", func(t *testing.T) {
+		cut := errors.New("cut")
+		result := text.read(t, 20000, "http://h", answered(text, map[string]any{"body": &fhSource{text: "x", after: cut}}), nil, nil)
+		if "response_body_read" != code(result) || !errors.Is(result.Err, cut) {
+			t.Errorf("expected the cut, got %v", result.Err)
+		}
+	})
+
+	// A long text stops at the bound, and a file is not the pipeline's to read.
+	t.Run("a-body-is-read-no-further-than-the-pipeline-reads-it", func(t *testing.T) {
+		file := fhKind{200, "image/png", "", kinds["a file point's error"].response, nil}
+		bound := map[string]any{"limit": map[string]any{"buffer": 64}}
+		for name, c := range map[string]struct {
+			k      fhKind
+			length string
+			most   int
+			code   string
+		}{
+			"a long text":         {text, "", 65, "response_too_large"},
+			"a text that says so": {text, "1000", 0, "response_too_large"},
+			"a file":              {file, "", 0, ""},
+		} {
+			if "a file" == name && nil == utility.Codec.Raw {
+				continue
+			}
+			body := &fhSource{text: strings.Repeat("x", 1000), after: io.EOF}
+			headers := map[string]any{"content-type": c.k.ctype}
+			if "" != c.length {
+				headers["content-length"] = c.length
+			}
+			result := c.k.read(t, 20000, "http://h",
+				answered(c.k, map[string]any{"headers": headers, "body": body}), nil, bound)
+			if c.code != code(result) || c.most < body.sent || 1 != body.count() {
+				t.Errorf("%s: got %v, read %d byte(s), let go %d time(s)", name, result.Err, body.sent, body.count())
+			}
+		}
+	})
+
+	t.Run("retry-tries-an-attempt-again-whose-body-stalls", func(t *testing.T) {
+		fhSkipWithout(t, "retry")
+		var sent int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			parts := 1
+			if 1 == atomic.AddInt32(&sent, 1) {
+				parts = 2
+			}
+			text.slow(parts, 3000)(w, r)
+		}))
+		defer server.Close()
+		result := text.read(t, 100, server.URL, nil, nil, map[string]any{"feature": []any{
+			map[string]any{"name": "timeout", "active": true, "ms": 100},
+			map[string]any{"name": "retry", "active": true, "count": 1, "delay": map[string]any{"min": 0}},
+		}})
+		if nil != result.Err || text.text != result.Text || 2 != atomic.LoadInt32(&sent) {
+			t.Errorf("got %#v after %d request(s) (%v)", result.Text, atomic.LoadInt32(&sent), result.Err)
+		}
+	})
+}
+
 // --- ratelimit ----------------------------------------------------------------
 
 func TestFeatureRatelimit(t *testing.T) {
@@ -682,6 +1038,21 @@ func TestFeatureRatelimit(t *testing.T) {
 }
 
 // --- cache --------------------------------------------------------------------
+
+// fhCacheEntries and fhCacheTotal read what a cache holds, which no exported
+// member shows.
+func fhCacheEntries(f *feat.CacheFeature) []reflect.Value {
+	out := []reflect.Value{}
+	entries := reflect.ValueOf(f).Elem().FieldByName("store").MapRange()
+	for entries.Next() {
+		out = append(out, entries.Value().Elem())
+	}
+	return out
+}
+
+func fhCacheTotal(f *feat.CacheFeature) int64 {
+	return reflect.ValueOf(f).Elem().FieldByName("size").Int()
+}
 
 func TestFeatureCache(t *testing.T) {
 	fhSkipWithout(t, "cache")
@@ -779,6 +1150,11 @@ func TestFeatureCache(t *testing.T) {
 				delete(res, "json")
 				return res
 			},
+			"a null body": func(body *fhLetGo) map[string]any {
+				res := fhHeld(200, body)
+				res["stream"], res["body"] = body, nil
+				return res
+			},
 			"read by its json": func(body *fhLetGo) map[string]any { return fhHeld(200, body) },
 			"another type than json": func(body *fhLetGo) map[string]any {
 				res := fhHeld(200, body)
@@ -797,7 +1173,7 @@ func TestFeatureCache(t *testing.T) {
 			h.op(fhOpSpec{op: "load", path: "/w/1"})
 			got[shape] = body.count()
 		}
-		want := map[string]int{"no reader": 1, "read by its json": 0, "another type than json": 0}
+		want := map[string]int{"no reader": 1, "a null body": 1, "read by its json": 0, "another type than json": 0}
 		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("the answers were let go %v time(s), not %v", got, want)
 		}
@@ -828,6 +1204,275 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("each-answer-has-a-body-of-its-own", func(t *testing.T) {
+		text := `{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}`
+		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) { return fhTexted(text), nil }}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{"ttl": 10000}))
+		load := func() (map[string]any, any) {
+			res := h.op(fhOpSpec{op: "load", path: "/w/1"})
+			return res.data.(map[string]any), res.ctx.Response.Body
+		}
+		want := fhTexted(text)["json"].(func() any)()
+		miss, _ := load()
+		hit, body := load()
+		for _, seen := range []map[string]any{miss, hit} {
+			if !reflect.DeepEqual(want, any(seen)) {
+				t.Fatalf("expected %v, got %v", want, seen)
+			}
+			seen["list"].([]any)[1].(map[string]any)["deep"] = "changed"
+			seen["id"] = "changed"
+			if later, _ := load(); !reflect.DeepEqual(want, any(later)) {
+				t.Errorf("a change to one answer reached a later one: %v", later)
+			}
+		}
+		if len(rec.calls) != 1 || body != text {
+			t.Errorf("expected 1 call and the text itself, got %d and %v", len(rec.calls), body)
+		}
+		for _, entry := range fhCacheEntries(f) {
+			if snapshot := entry.FieldByName("snapshot").Elem(); !snapshot.FieldByName("data").IsNil() {
+				t.Error("the entry holds a parsed body beside the text")
+			}
+			if size := entry.FieldByName("size").Int(); size != int64(len(text)) {
+				t.Errorf("the entry counts %d, want the %d bytes of its text", size, len(text))
+			}
+		}
+	})
+
+	t.Run("a-byte-order-mark-stays-in-the-text-alone", func(t *testing.T) {
+		text := "\uFEFF{\"id\":\"w1\"}"
+		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+			res := fhTexted(`{"id":"w1"}`)
+			res["body"] = text
+			return res, nil
+		}}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{"ttl": 10000}))
+		for _, which := range []string{"the miss", "a hit"} {
+			res := h.op(fhOpSpec{op: "load", path: "/w/1"})
+			if !reflect.DeepEqual(any(map[string]any{"id": "w1"}), res.data) || res.ctx.Response.Body != text {
+				t.Errorf("%s: got %v from %q", which, res.data, res.ctx.Response.Body)
+			}
+		}
+		if len(rec.calls) != 1 {
+			t.Errorf("expected 1 call, got %d", len(rec.calls))
+		}
+		for _, entry := range fhCacheEntries(f) {
+			if size := entry.FieldByName("size").Int(); size != int64(len(text)) {
+				t.Errorf("the entry counts %d, want the %d bytes of its text", size, len(text))
+			}
+		}
+	})
+
+	t.Run("values-come-back-as-the-transport-gave-them", func(t *testing.T) {
+		made := func() map[string]any {
+			return map[string]any{"id": "w1", "moons": 3, "list": []any{int64(1), map[string]any{"deep": true}}}
+		}
+		// Read from its text, each number would be a float64.
+		for _, text := range []string{"not-used", `{"id":"w1","moons":3,"list":[1,{"deep":true}]}`} {
+			seed := made()
+			rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+				res := fhResponse(200, seed, nil)
+				res["body"] = text
+				return res, nil
+			}}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}))
+			load := func() map[string]any {
+				return h.op(fhOpSpec{op: "load", path: "/w/1"}).data.(map[string]any)
+			}
+			for i := 0; i < 2; i++ {
+				seen := load()
+				if !reflect.DeepEqual(made(), seen) {
+					t.Fatalf("answer %d: expected %v, got %v", i, made(), seen)
+				}
+				seen["list"].([]any)[1].(map[string]any)["deep"] = "changed"
+				seen["id"] = "changed"
+				if !reflect.DeepEqual(made(), seed) {
+					t.Fatalf("answer %d: a change reached the transport's own value: %v", i, seed)
+				}
+			}
+			seed["id"] = "theirs"
+			if later := load(); !reflect.DeepEqual(made(), later) || len(rec.calls) != 1 {
+				t.Errorf("expected the entry unchanged after 1 call, got %v after %d", later, len(rec.calls))
+			}
+		}
+	})
+
+	t.Run("keeps-what-a-wrapper-beneath-it-changed", func(t *testing.T) {
+		for name, change := range map[string]func(res map[string]any){
+			"in place": func(res map[string]any) {
+				res["json"].(func() any)().(map[string]any)["name"] = "ours"
+			},
+			"its own json": func(res map[string]any) {
+				res["json"] = func() any { return map[string]any{"id": "w1", "name": "ours"} }
+			},
+			"in place, once read": func(res map[string]any) {
+				read := res["json"].(func() any)
+				res["json"] = func() any {
+					data := read()
+					data.(map[string]any)["name"] = "ours"
+					return data
+				}
+			},
+		} {
+			rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+				res := fhTexted(`{"id":"w1","name":"theirs"}`)
+				change(res)
+				return res, nil
+			}}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}))
+			for i := 0; i < 2; i++ {
+				data := h.op(fhOpSpec{op: "load", path: "/w/1"}).data
+				if !reflect.DeepEqual(any(map[string]any{"id": "w1", "name": "ours"}), data) {
+					t.Errorf("%s: answer %d is %v", name, i, data)
+				}
+			}
+			if len(rec.calls) != 1 {
+				t.Errorf("%s: expected 1 call, got %d", name, len(rec.calls))
+			}
+		}
+	})
+
+	t.Run("a-miss-takes-the-value-the-transport-read-and-reads-no-text", func(t *testing.T) {
+		for beneath, features := range map[string][]fhFeature{
+			"nothing": nil, "timeout": {fhF(feat.NewTimeoutFeature(), map[string]any{"ms": 1000})},
+		} {
+			// No JSON, so that a reading of it shows.
+			text, value := "unread", map[string]any{"id": "w1"}
+			f := feat.NewCacheFeature()
+			h := fhMake(func(*sdk.Context, string, map[string]any) (any, error) {
+				res := fhResponse(200, nil, nil)
+				utility.SetText(res, text, value)
+				return res, nil
+			}, append(features, fhF(f, map[string]any{"ttl": 10000}))...)
+			data := h.op(fhOpSpec{op: "load", path: "/w/1"}).data
+			if reflect.ValueOf(data).Pointer() != reflect.ValueOf(value).Pointer() {
+				t.Errorf("over %s: the miss gave a copy, %v", beneath, data)
+			}
+			for _, entry := range fhCacheEntries(f) {
+				if size := entry.FieldByName("size").Int(); size != int64(len(text)) {
+					t.Errorf("over %s: the entry counts %d, want its text's %d", beneath, size, len(text))
+				}
+			}
+		}
+	})
+
+	t.Run("hands-on-unread-what-it-will-not-store", func(t *testing.T) {
+		long, brief := strings.Repeat("x", 99), fhTexted(`"x"`)
+		brief["headers"] = map[string]any{"cache-control": "no-store"}
+		for _, c := range []struct {
+			name  string
+			res   map[string]any
+			reads int
+		}{
+			{"a text over the bound", fhTexted(`"` + long + `"`), 0},
+			{"no lifetime", brief, 0},
+			// How long values are shows only once they are read.
+			{"values over the bound", fhResponse(200, long, nil), 1},
+		} {
+			reads, want := 0, c.res["json"].(func() any)()
+			c.res["json"] = func() any { reads++; return want }
+			f := feat.NewCacheFeature()
+			h := fhMake(func(*sdk.Context, string, map[string]any) (any, error) { return c.res, nil },
+				fhF(f, map[string]any{"ttl": 10000, "size": map[string]any{"max": 100}}))
+			res, _ := h.utility.Fetcher(h.rootctx, "http://api.test/w/1", map[string]any{"method": "GET"})
+			if reads != c.reads {
+				t.Errorf("%s: read %d times, want %d", c.name, reads, c.reads)
+			}
+			if got := res.(map[string]any)["json"].(func() any)(); got != want {
+				t.Errorf("%s: answered %v", c.name, got)
+			}
+			if f.Bypass != 1 || len(fhCacheEntries(f)) != 0 {
+				t.Errorf("%s: %d bypassed and %d stored", c.name, f.Bypass, len(fhCacheEntries(f)))
+			}
+		}
+	})
+
+	t.Run("a-max-of-zero-or-below-stores-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			f := feat.NewCacheFeature()
+			rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+				return fhTexted(fmt.Sprintf("\"%d\"", n)), nil
+			}}
+			h := fhMake(rec.fetch, fhF(f, map[string]any{"max": max}))
+			for _, want := range []string{"1", "2"} {
+				if res := h.op(fhOpSpec{op: "load"}); res.data != want {
+					t.Fatalf("max %d: read %v, want %s", max, res.data, want)
+				}
+			}
+			if f.Hit != 0 || f.Miss != 0 || f.Bypass != 2 || fhCacheTotal(f) != 0 {
+				t.Errorf("max %d: %d hits, %d misses, %d passed by, %d of text", max, f.Hit, f.Miss, f.Bypass, fhCacheTotal(f))
+			}
+		}
+	})
+
+	t.Run("bounds-the-text-of-the-store", func(t *testing.T) {
+		sizes := map[string]int{"/a": 40, "/b": 40, "/c": 40, "/large": 90, "/over": 101}
+		f := feat.NewCacheFeature()
+		calls := 0
+		h := fhMake(func(_ *sdk.Context, url string, _ map[string]any) (any, error) {
+			calls++
+			return fhTexted("\"" + strings.Repeat("x", sizes[strings.TrimPrefix(url, "http://api.test")]-2) + "\""), nil
+		}, fhF(f, map[string]any{"ttl": 10000, "size": map[string]any{"max": 100}}))
+		for i, c := range []struct {
+			path  string
+			calls int
+			total int64
+		}{
+			{"/a", 1, 40}, {"/b", 2, 80},
+			// The oldest goes, and the two newest stay.
+			{"/c", 3, 80}, {"/b", 3, 80}, {"/c", 3, 80},
+			// Longer than the bound by itself: handed on whole, and nothing goes.
+			{"/over", 4, 80}, {"/b", 4, 80},
+			{"/large", 5, 90}, {"/large", 5, 90}, {"/b", 6, 40},
+		} {
+			res := h.op(fhOpSpec{op: "load", path: c.path})
+			if data, _ := res.data.(string); len(data) != sizes[c.path]-2 {
+				t.Fatalf("read %d, %s: %d characters", i, c.path, len(data))
+			}
+			if calls != c.calls || fhCacheTotal(f) != c.total {
+				t.Fatalf("read %d, %s: %d calls and a total of %d, want %d and %d",
+					i, c.path, calls, fhCacheTotal(f), c.calls, c.total)
+			}
+		}
+		if f.Bypass != 1 {
+			t.Errorf("expected 1 bypass, got %d", f.Bypass)
+		}
+	})
+
+	t.Run("an-entry-gives-its-text-back", func(t *testing.T) {
+		clock := &fhClock{}
+		rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+			if n == 9 {
+				return fhResponse(500, nil, nil), nil
+			}
+			return fhTexted("\"" + strconv.Itoa(n) + "\""), nil
+		}}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{"ttl": 10000, "max": 2, "now": clock.now}))
+		for i, c := range []struct {
+			op, path string
+			wait     int
+			total    int64
+		}{
+			{"load", "/a", 0, 3},
+			{"load", "/a", 20000, 3}, // replaces the expired one
+			{"load", "/b", 0, 6},
+			{"load", "/c", 0, 6}, // evicts /a
+			{"update", "/b", 0, 3},
+			{"update", "/c", 0, 0},
+			{"load", "/d", 0, 3},
+			{"load", "/e", 20000, 6},
+			{"load", "/d", 0, 3}, // expired, and the read then failed
+		} {
+			clock.advance(c.wait)
+			h.op(fhOpSpec{op: c.op, path: c.path})
+			if total := fhCacheTotal(f); total != c.total {
+				t.Fatalf("step %d, %s %s: a total of %d, want %d", i, c.op, c.path, total, c.total)
+			}
+		}
+	})
+
 	t.Run("keys-on-request-headers", func(t *testing.T) {
 		rec := &fhRecorder{}
 		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}))
@@ -839,6 +1484,49 @@ func TestFeatureCache(t *testing.T) {
 		h.op(fhOpSpec{op: "load", path: "/w/1", headers: map[string]any{"x-tenant": "tenant-b"}})
 		if len(rec.calls) != 2 {
 			t.Errorf("the same headers did not share an entry: %d calls", len(rec.calls))
+		}
+		for _, list := range [][]any{{"a b"}, {"a", "b"}, {"a", "b"}} {
+			h.op(fhOpSpec{op: "load", path: "/w/1", headers: map[string]any{"x-tenant": list}})
+		}
+		if len(rec.calls) != 4 {
+			t.Errorf("expected an entry for each list, got %d calls", len(rec.calls))
+		}
+	})
+
+	t.Run("a-header-written-anew-for-each-call-stays-out-of-the-key", func(t *testing.T) {
+		// A feature, the names it gives its headers, and a header of the caller's.
+		for _, c := range []struct {
+			f       sdk.Feature
+			headers map[string]any
+			own     string
+		}{
+			{feat.NewClienttrackFeature(), map[string]any{}, "X-Client-Id"},
+			{feat.NewClienttrackFeature(), map[string]any{"request": "X-Call"}, "X-Request-Id"},
+			{feat.NewTelemetryFeature(), map[string]any{}, "X-Mine"},
+			{feat.NewTelemetryFeature(), map[string]any{"trace": "X-A", "span": "X-B", "parent": "X-C"}, "traceparent"},
+		} {
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}),
+				fhF(c.f, map[string]any{"headers": c.headers}))
+			sent := []int{}
+			for _, mine := range []map[string]any{{}, {}, {c.own: "a"}, {c.own: "b"}, {c.own: "b"}} {
+				h.op(fhOpSpec{op: "load", path: "/w/1", headers: mine})
+				sent = append(sent, len(rec.calls))
+			}
+			if want := []int{1, 1, 2, 3, 3}; !reflect.DeepEqual(sent, want) {
+				t.Errorf("%s beside %s: %v requests, want %v", c.f.GetName(), c.own, sent, want)
+			}
+		}
+	})
+
+	t.Run("idempotency-keys-keep-two-equal-writes-apart", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"methods": []any{"GET", "POST"}}),
+			fhF(feat.NewIdempotencyFeature(), nil))
+		h.op(fhOpSpec{op: "create", path: "/w"})
+		h.op(fhOpSpec{op: "create", path: "/w"})
+		if len(rec.calls) != 2 {
+			t.Errorf("the second write was served from the cache: %d calls", len(rec.calls))
 		}
 	})
 
@@ -972,6 +1660,29 @@ func TestFeatureIdempotency(t *testing.T) {
 		}
 		if f.Last != "K1" || f.Issued != 1 {
 			t.Errorf("expected tracking issued=1 last=K1, got %d %q", f.Issued, f.Last)
+		}
+	})
+
+	t.Run("keys-and-client-ids-do-not-follow-a-seed", func(t *testing.T) {
+		fhSkipWithout(t, "clienttrack")
+		seen := map[string]bool{}
+		for i := 0; i < 2; i++ {
+			rand.Seed(42)
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewIdempotencyFeature(), nil),
+				fhF(feat.NewClienttrackFeature(), nil))
+			h.op(fhOpSpec{op: "create", path: "/w"})
+			for name, form := range map[string]string{
+				"Idempotency-Key": "^[0-9a-f]{24}$",
+				"X-Client-Id":     "^s-[0-9a-f]{18}$",
+				"X-Request-Id":    "^r-[0-9a-f]{18}$",
+			} {
+				id, _ := rec.headers(0)[name].(string)
+				if !regexp.MustCompile(form).MatchString(id) || seen[id] {
+					t.Errorf("%s: malformed or sent before: %q", name, id)
+				}
+				seen[id] = true
+			}
 		}
 	})
 
@@ -1241,6 +1952,25 @@ func TestFeatureTelemetry(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps-the-last-max-spans", func(t *testing.T) {
+		for _, c := range fhMaxCases {
+			exported := 0
+			f := feat.NewTelemetryFeature()
+			h := fhMake(nil, fhF(f, map[string]any{"max": c.max,
+				"exporter": (func(map[string]any))(func(map[string]any) { exported++ })}))
+			for i := 1; i <= c.records; i++ {
+				h.op(fhOpSpec{op: "load", entity: "w" + strconv.Itoa(i)})
+			}
+			if exported != c.records || len(f.Spans) != c.kept || f.ActiveSpans != 0 {
+				t.Fatalf("max %v: %d exported, %d spans kept, %d active, want %d, %d and 0",
+					c.max, exported, len(f.Spans), f.ActiveSpans, c.records, c.kept)
+			}
+			if c.kept > 0 && f.Spans[0]["name"] != "w2.load" {
+				t.Errorf("max %v: the oldest span kept is %v, want w2.load", c.max, f.Spans[0]["name"])
+			}
+		}
+	})
+
 	t.Run("inactive-records-nothing", func(t *testing.T) {
 		f := feat.NewTelemetryFeature()
 		h := fhMake(nil, fhF(f, map[string]any{"active": false}))
@@ -1276,6 +2006,22 @@ func TestFeatureDebug(t *testing.T) {
 		headers, _ := seen[0]["headers"].(map[string]any)
 		if headers["authorization"] != "[redacted]" {
 			t.Errorf("expected redacted authorization, got %v", headers["authorization"])
+		}
+	})
+
+	t.Run("a-max-of-zero-or-below-keeps-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			seen := 0
+			f := feat.NewDebugFeature()
+			h := fhMake(nil, fhF(f, map[string]any{
+				"max":     max,
+				"onEntry": (func(map[string]any))(func(map[string]any) { seen++ }),
+			}))
+			h.op(fhOpSpec{op: "load"})
+			h.op(fhOpSpec{op: "list"})
+			if len(f.Entries) != 0 || seen != 2 {
+				t.Errorf("max %d: %d entries kept and %d handed on, want 0 and 2", max, len(f.Entries), seen)
+			}
 		}
 	})
 
@@ -1387,6 +2133,22 @@ func TestFeatureDebug(t *testing.T) {
 
 func TestFeatureAudit(t *testing.T) {
 	fhSkipWithout(t, "audit")
+
+	t.Run("a-max-of-zero-or-below-keeps-nothing", func(t *testing.T) {
+		for _, max := range []int{0, -1} {
+			sunk := 0
+			f := feat.NewAuditFeature()
+			h := fhMake(nil, fhF(f, map[string]any{
+				"max":  max,
+				"sink": (func(map[string]any))(func(map[string]any) { sunk++ }),
+			}))
+			h.op(fhOpSpec{op: "load"})
+			h.op(fhOpSpec{op: "list"})
+			if len(f.Records) != 0 || sunk != 2 {
+				t.Errorf("max %d: %d records kept and %d handed on, want 0 and 2", max, len(f.Records), sunk)
+			}
+		}
+	})
 
 	t.Run("one-record-per-op-sink-actor", func(t *testing.T) {
 		fhSkipWithout(t, "netsim")
@@ -1826,8 +2588,319 @@ func TestFeatureClienttrack(t *testing.T) {
 
 // --- paging ---------------------------------------------------------------------
 
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves. One with "answers" gets them in
+// turn, and its record is that of the last one.
+const fhPagingCases = `[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+  {"name": "a blank cursor",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a blank header",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+  {"name": "a cursor of 0", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+    "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a next page of 0",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "0"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a next page of false",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "more pages by their number", "query": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+      {"res": {"has_more": false}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "more pages by their number in the body", "fields": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "more pages and nothing to ask with",
+    "answers": [{"res": {"has_more": true}}],
+    "urls": ["/w?page=1"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    "answers": [{"res": {"next": "/w?page=1"}}],
+    "urls": ["/w?limit=5&page=1"],
+    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+  {"name": "the page number just asked for",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+  {"name": "a cursor that comes back",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+  {"name": "a scroll until a page is empty", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+      {"res": [2], "headers": {"x-cursor": "s1"}},
+      {"res": [], "headers": {"x-cursor": "s1"}}],
+    "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "an empty page with a new cursor", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": "c2"}},
+      {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+    "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+    "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+    "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+  {"name": "a cursor beside an empty next cursor",
+    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link to another origin",
+    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+    "urls": ["/w?page=1"],
+    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+      "hasMore": false, "unreachable": true}},
+  {"name": "a URL for the next page",
+    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a path for the next page",
+    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number where a next is a link", "options": {"next": "url"},
+    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a next that is a page number", "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link inside a next",
+    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+      {"res": {"next": {"page": 4}}}],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a next that is a flag", "query": ["page"],
+    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+    "answers": [{"res": {"meta": {"after": true}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": {"id": 5}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+    "body": {"about": "x"},
+    "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+      {"res": {"next_cursor": {}}}],
+    "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+    "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+  {"name": "a page count", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+    "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+    "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+      {"res": {"pages": [3], "limit": 2, "total": 4}}],
+    "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+  {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+      {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+    "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size of 0", "query": ["page"],
+    "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next link whose URL holds a comma", "query": ["page"],
+    "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+    "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next page given as an object", "query": ["page"],
+    "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+      {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+    "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a link that is not next", "query": ["page"],
+    "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside an empty header", "query": ["page"],
+    "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a next of null", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3, "next": null}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+    "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count on a route that takes no page",
+    "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+    "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+    "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+  {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+    "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+]`
+
+// fhPagingPoint is a point as the generated config writes it.
+func fhPagingPoint(c map[string]any) map[string]any {
+	if names, ok := c["vars"].([]any); ok {
+		vars := []any{}
+		for _, name := range names {
+			vars = append(vars, map[string]any{"name": name})
+		}
+		return map[string]any{"kind": "graphql", "method": "POST", "graphql": map[string]any{
+			"vars": vars,
+			"page": map[string]any{"connpath": "data.w", "cursor": "pageInfo.endCursor",
+				"more": "pageInfo.hasNextPage"},
+		}}
+	}
+	point := map[string]any{"kind": "http", "method": "GET", "args": map[string]any{}}
+	transform := map[string]any{"res": "`body.items`"}
+	point["transform"] = transform
+	if page, ok := c["page"].(map[string]any); ok {
+		parts := map[string]any{}
+		for part, path := range page {
+			parts[part] = "`" + path.(string) + "`"
+		}
+		transform["page"] = parts
+	}
+	if names, ok := c["query"].([]any); ok {
+		query := []any{}
+		for _, name := range names {
+			query = append(query, map[string]any{"name": name, "orig": name, "kind": "query"})
+		}
+		point["args"] = map[string]any{"query": query}
+	}
+	if fields, ok := c["fields"].([]any); ok {
+		point["method"] = "POST"
+		point["fields"] = fields
+	}
+	return point
+}
+
 func TestFeaturePaging(t *testing.T) {
 	fhSkipWithout(t, "paging")
+
+	var cases []map[string]any
+	if err := json.Unmarshal([]byte(fhPagingCases), &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		t.Run(c["name"].(string), func(t *testing.T) {
+			answers, ok := c["answers"].([]any)
+			if !ok {
+				answers = []any{c}
+			}
+			rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+				answer := answers[min(n, len(answers))-1].(map[string]any)
+				headers, _ := answer["headers"].(map[string]any)
+				return fhResponse(200, answer["res"], headers), nil
+			}}
+			options, _ := c["options"].(map[string]any)
+			h := fhMake(rec.fetch, fhF(feat.NewPagingFeature(), options))
+			pg := map[string]any{}
+			for n, url := range c["urls"].([]any) {
+				point := fhPagingPoint(c)
+				o := fhOpSpec{op: "list", method: point["method"].(string), path: "/w",
+					point: point, ctrl: map[string]any{"paging": pg}}
+				if body, ok := c["body"].(map[string]any); ok {
+					o.body = maps.Clone(body)
+				}
+				h.op(o)
+				if got := strings.TrimPrefix(rec.url(n), "http://api.test"); got != url {
+					t.Errorf("request %d: got %s, want %s", n, got, url)
+				}
+				if bodies, ok := c["bodies"].([]any); ok {
+					var sent any
+					text, _ := rec.fetchdef(n)["body"].(string)
+					if err := json.Unmarshal([]byte(text), &sent); err != nil || !reflect.DeepEqual(sent, bodies[n]) {
+						t.Errorf("request %d: got body %s, want %v", n, text, bodies[n])
+					}
+				}
+				if n < len(answers)-1 && pg["hasMore"] != true {
+					t.Errorf("request %d: the walk ended", n)
+				}
+				if n == len(answers)-1 {
+					for part, want := range c["paging"].(map[string]any) {
+						if fmt.Sprint(pg[part]) != fmt.Sprint(want) {
+							t.Errorf("%s: got %v, want %v", part, pg[part], want)
+						}
+					}
+				}
+			}
+		})
+	}
 
 	t.Run("stamps-page-limit-and-reads-headers", func(t *testing.T) {
 		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {

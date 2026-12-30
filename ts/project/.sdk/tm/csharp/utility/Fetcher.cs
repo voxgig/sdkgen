@@ -31,7 +31,29 @@ public static partial class SdkUtility
                 System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate,
         };
 
-    private static readonly HttpClient DefaultHttpClient = new(CookielessHandler());
+    // HttpClient reads the body of a record request whole before it answers.
+    // Whoever sent the request sees the headers first, and may take the body
+    // from it unread.
+    private sealed class ArrivalHandler : DelegatingHandler
+    {
+        public static readonly HttpRequestOptionsKey<Action<HttpResponseMessage>> Arrived = new("arrived");
+
+        public ArrivalHandler(HttpMessageHandler inner) : base(inner)
+        {
+        }
+
+        protected override HttpResponseMessage Send(HttpRequestMessage req, CancellationToken token)
+        {
+            var resp = base.Send(req, token);
+            if (req.Options.TryGetValue(Arrived, out var arrived))
+            {
+                arrived(resp);
+            }
+            return resp;
+        }
+    }
+
+    private static readonly HttpClient DefaultHttpClient = new(new ArrivalHandler(CookielessHandler()));
 
     // A file transfer is sent and read as the bytes are stored: no decoding,
     // so the binary feature sees an encoded answer and refuses it. Its
@@ -44,7 +66,7 @@ public static partial class SdkUtility
             UseCookies = false,
         };
 
-    private static readonly HttpClient TransferHttpClient = new(TransferHandler())
+    private static readonly HttpClient TransferHttpClient = new(new ArrivalHandler(TransferHandler()))
     {
         Timeout = System.Threading.Timeout.InfiniteTimeSpan,
     };
@@ -77,7 +99,7 @@ public static partial class SdkUtility
                 {
                     handler.ServerCertificateCustomValidationCallback = TrustCheck(pin, ca);
                 }
-                client = new HttpClient(handler);
+                client = new HttpClient(new ArrivalHandler(handler));
                 if (transfer)
                 {
                     client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
@@ -307,16 +329,27 @@ public static partial class SdkUtility
         }
     }
 
-    // A body that is not read is let go, whatever carries it: a reader held
-    // as both its stream and its body is disposed once.
+    // A body that is not read is let go, whatever carries it, from the answer
+    // the transport gave or a Response: a reader held as both its stream and
+    // its body is disposed once.
     internal static void Release(object? answer)
     {
-        if (answer is not Dictionary<string, object?> res)
+        object? stream;
+        object? body;
+        if (answer is Response response)
+        {
+            stream = response.Stream;
+            body = response.Body;
+        }
+        else if (answer is Dictionary<string, object?> res)
+        {
+            stream = res.GetValueOrDefault("stream");
+            body = res.GetValueOrDefault("body");
+        }
+        else
         {
             return;
         }
-        var stream = res.GetValueOrDefault("stream");
-        var body = res.GetValueOrDefault("body");
         LetGo(stream);
         if (!ReferenceEquals(body, stream))
         {
@@ -514,6 +547,10 @@ public static partial class SdkUtility
             {
                 req.Content = new StreamContent(stream);
             }
+            else if (braw is not (null or string))
+            {
+                throw new ProjectNameError("request_body_encode", Formless(braw), null);
+            }
         }
 
         var hasUA = false;
@@ -522,8 +559,9 @@ public static partial class SdkUtility
         {
             foreach (var kv in headers)
             {
-                if (kv.Value is string sv)
+                if (kv.Value != null)
                 {
+                    var sv = HeaderText(kv.Key, kv.Value);
                     if (string.Equals(kv.Key, "user-agent", StringComparison.OrdinalIgnoreCase))
                     {
                         hasUA = true;
@@ -573,6 +611,19 @@ public static partial class SdkUtility
         // A raw response is left unread for the raw codec, which reads it to
         // maxBuffer and disposes it; a failure is read as text, as ever.
         var raw = "raw".Equals(StructUtils.GetProp(StructUtils.GetProp(ctx?.Point, "response"), "kind"));
+        // So is an event stream to a JSON call, by the result step.
+        HttpContent? events = null;
+        if (!raw && ctx != null)
+        {
+            req.Options.Set(ArrivalHandler.Arrived, answer =>
+            {
+                if ("events" == AnswerReader(ctx, (int)answer.StatusCode, HeadersOf(answer, answer.Content)).Reader)
+                {
+                    events = answer.Content;
+                    answer.Content = new ByteArrayContent(Array.Empty<byte>());
+                }
+            });
+        }
         HttpResponseMessage resp;
         try
         {
@@ -584,23 +635,16 @@ public static partial class SdkUtility
             throw AbortError(ctx);
         }
 
-        var resheaders = new Dictionary<string, object?>();
-        foreach (var kv in resp.Headers.Concat(resp.Content.Headers))
-        {
-            var vals = kv.Value.ToList();
-            resheaders[kv.Key.ToLowerInvariant()] =
-                vals.Count == 1 ? vals[0] : string.Join(", ", vals);
-        }
-
+        var resheaders = HeadersOf(resp, events ?? resp.Content);
         var status = (int)resp.StatusCode;
-        if (raw && 200 <= status && status < 300)
+        if (events != null || raw && 200 <= status && status < 300)
         {
             return new Dictionary<string, object?>
             {
                 ["status"] = status,
                 ["statusText"] = resp.ReasonPhrase ?? "",
                 ["headers"] = resheaders,
-                ["body"] = resp.Content.ReadAsStream(),
+                ["body"] = (events ?? resp.Content).ReadAsStream(),
             };
         }
 
@@ -611,17 +655,13 @@ public static partial class SdkUtility
 
         object? jsonBody = null;
         var unreadable = false;
-        if (!string.IsNullOrWhiteSpace(bodyText))
+        try
         {
-            try
-            {
-                var el = JsonSerializer.Deserialize<JsonElement>(bodyText);
-                jsonBody = JsonToNative(el);
-            }
-            catch (JsonException)
-            {
-                unreadable = true;
-            }
+            jsonBody = ReadJson(bodyText);
+        }
+        catch (JsonException)
+        {
+            unreadable = true;
         }
 
         var statusText = resp.ReasonPhrase ?? "";
@@ -631,10 +671,30 @@ public static partial class SdkUtility
             ["status"] = (int)resp.StatusCode,
             ["statusText"] = statusText,
             ["headers"] = resheaders,
-            ["json"] = (Func<object?>)(() => jsonBody),
+            ["json"] = TextJson.Of(bodyText, jsonBody),
             ["body"] = bodyText,
             ["unreadable"] = unreadable,
         };
+    }
+
+    private static Dictionary<string, object?> HeadersOf(HttpResponseMessage resp, HttpContent content)
+    {
+        var headers = new Dictionary<string, object?>();
+        foreach (var kv in resp.Headers.Concat(content.Headers))
+        {
+            var vals = kv.Value.ToList();
+            headers[kv.Key.ToLowerInvariant()] = vals.Count == 1 ? vals[0] : string.Join(", ", vals);
+        }
+        return headers;
+    }
+
+    // ReadJson reads the text of a body, past a byte-order mark at its start: a
+    // blank one gives none.
+    public static object? ReadJson(string text)
+    {
+        var json = text.StartsWith('\uFEFF') ? text[1..] : text;
+        return string.IsNullOrWhiteSpace(json)
+            ? null : JsonToNative(JsonSerializer.Deserialize<JsonElement>(json));
     }
 
     // JsonToNative converts a JsonElement tree into the loose object model

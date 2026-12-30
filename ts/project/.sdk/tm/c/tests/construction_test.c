@@ -592,15 +592,12 @@ static char* sent_with(voxgig_value* options, voxgig_value* call, const char* la
 
 // The message of a request the server refuses as unauthorized, for a client of
 // these options. Its operation declares the scheme's name as an argument, which
-// the match gives or not. Malloc'd; NULL where a step fails.
-static char* answer_401(voxgig_value* options, voxgig_value* scheme, voxgig_value* reqmatch) {
+// the call gives or not. Malloc'd; NULL where a step fails.
+static char* refused_call(voxgig_value* options, voxgig_value* scheme, CtxSpec cs) {
   ProjectNameSDK* client = bound_client(options, vfn(refusing_fetch, NULL), "401");
   if (NULL == client) return NULL;
-  CtxSpec cs;
-  memset(&cs, 0, sizeof(cs));
   cs.opname = "list";
   cs.point = point_with(scheme);
-  cs.reqmatch = reqmatch;
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(client));
   PNError* err = NULL;
   if (NULL == make_spec_util(ctx, &err) || NULL == make_request_util(ctx, &err) ||
@@ -612,6 +609,10 @@ static char* answer_401(voxgig_value* options, voxgig_value* scheme, voxgig_valu
   CHECK(NULL != rerr && 0 == strcmp(rerr->code, "request_status"), "401: the error is request_status");
   CHECK(NULL != ctx->result && 401 == ctx->result->status, "401: the status is 401");
   return NULL == rerr ? NULL : strdup(rerr->msg);
+}
+
+static char* answer_401(voxgig_value* options, voxgig_value* scheme, voxgig_value* reqmatch) {
+  return refused_call(options, scheme, (CtxSpec){ .reqmatch = reqmatch });
 }
 
 // Each scheme a set sends alone, placing a credential, reads it from the
@@ -1366,6 +1367,48 @@ static void a_required_option(void) {
   }
 }
 
+static bool switched(voxgig_value* opts, const char* name) {
+  char id[256];
+  snprintf(id, sizeof(id), "feature.%s.active", name);
+  char* path = path_of(id);
+  voxgig_value* on = NULL;
+  bool out = option_lookup(opts, path, &on) && voxgig_is_bool(on) && voxgig_as_bool(on);
+  free(path);
+  return out;
+}
+
+// A feature that starts has the settings the model gives it, whether its switch
+// alone is given or the model starts it, and wherever this SDK sets the switch.
+static void model_settings(void) {
+  int fails = CT_FAILS, held = 0;
+  voxgig_value* carried = getp(make_config(), "feature");
+  voxgig_map* features = voxgig_is_map(carried) ? voxgig_as_map(carried) : NULL;
+  size_t n = NULL == features ? 0 : features->len;
+  char* block = path_of("feature");
+  for (size_t on = 0; on <= n; on++) {
+    const char* name = on < n ? features->entries[on].key : NULL;
+    voxgig_value* options = filled(turning_on(&name, on < n ? 1 : 0, false), NULL);
+    PNError* err = NULL;
+    voxgig_value* made = construct_raw_in(make_config(), options, &err);
+    CHECK(NULL != made && NULL == err, NULL == err ? "features: a client" : err->msg);
+    for (size_t f = 0; NULL != made && f < n; f++) {
+      voxgig_value* own = getp(features->entries[f].value, "options");
+      if (!voxgig_is_map(own) || !switched(made, features->entries[f].key)) continue;
+      for (size_t i = 0; i < voxgig_as_map(own)->len; i++) {
+        voxgig_map_entry* each = &voxgig_as_map(own)->entries[i];
+        voxgig_value* val = NULL;
+        char path[512];
+        snprintf(path, sizeof(path), "%s.%s.%s", block, features->entries[f].key, each->key);
+        if (0 == strcmp("active", each->key) || option_lookup(options, path, &val)) continue;
+        CHECK(option_lookup(made, path, &val) && voxgig_equals(each->value, val), path);
+        held++;
+      }
+    }
+  }
+  free(block);
+  if (fails == CT_FAILS) printf("features: a client held %d setting(s) of the model\n", held);
+}
+
 // Whether this SDK's table refuses a key as given: set at a former path, in a
 // former form, or retired.
 static bool refuses(const char* at_, voxgig_value* value, const char* code) {
@@ -1530,9 +1573,10 @@ static void written(void) {
   char msg[512];
   for (int c = 0; c < 3; c++) {
     PNError* err = NULL;
-    ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(4,
+    ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(5,
       "auth", cmap(1, "active", v_bool(false)),
       "base", v_str(before),
+      "path", cmap(2, "prefix", v_str(""), "suffix", v_str("")),
       "headers", cmap(1, "x-kept", v_str("kept")),
       "system", cmap(1, "fetch", vfn(written_fetch, NULL)))), &err);
     snprintf(msg, sizeof(msg), "options written: %s, the client is created", labels[c]);
@@ -2151,6 +2195,10 @@ static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case(void
     free(answer_401(opts, scheme, cmap(1, name, v_str("CALL01"))));
     carries(scheme, yields ? "KEYED01" : "CALL01", "an operation's argument");
     CHECK(!yields || !registered("CALL01"), "what gave way was registered");
+    // Through a binary handle, what the entity's match holds is the call's own.
+    free(refused_call(opts, scheme, (CtxSpec){ .mtch = cmap(1, name, v_str("HELD01")),
+      .ctrl = cmap(1, "transfer", cmap(2, "slot", v_str(""), "direction", v_str("write"))) }));
+    carries(scheme, yields ? "KEYED01" : "HELD01", "a handle's argument");
     sent += yields ? 1 : 2;
     free(after);
     free(passed);
@@ -2316,6 +2364,7 @@ int main(void) {
   keyless_401();
   option_refusals();
   a_required_option();
+  model_settings();
   earlier_forms();
   deepest_key();
   written();

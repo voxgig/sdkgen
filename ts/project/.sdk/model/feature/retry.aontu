@@ -18,6 +18,8 @@ main: kit: feature: retry: {
       maxDelay: *2000 | number
       factor: *2 | number
       statuses: *[408, 425, 429, 500, 502, 503, 504] | [&: number]
+      # maximum retained records, not retries
+      max: *1000 | number
     }
   }
 
@@ -36,6 +38,7 @@ main: kit: feature: retry: config: optspec: {
 
 main: kit: feature: retry: option: {
   factor: desc: 'The backoff multiplier.'
+  max: desc: 'The most records of retries the feature keeps. How many retries it makes is `count`.'
   maxDelay: { name: 'delay.max', desc: 'The longest wait, in milliseconds.' }
   minDelay: { name: 'delay.min', desc: 'The first wait, in milliseconds, and the ceiling of the jitter.' }
   retries: { name: 'count', desc: 'Attempts after the first.' }

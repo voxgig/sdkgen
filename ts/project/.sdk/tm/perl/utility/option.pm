@@ -67,6 +67,13 @@ sub option {
 
 # A context built by hand has no table: its options map is read as
 # make_options would read it, else its client's table, else its client's options.
+# A list of names, as a message shows it.
+sub listed {
+  my ($value) = @_;
+  return '' unless Voxgig::Struct::islist($value);
+  return join(',', map { defined $_ && !ref $_ ? $_ : '' } @$value);
+}
+
 sub untabled {
   my ($ctx, $entry) = @_;
   my $client = hashed($ctx) ? $ctx->{client} : undef;

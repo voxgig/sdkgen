@@ -32,6 +32,7 @@ import {
   applyFacts,
 } from '../dist/sdkgen.js'
 import { ancestorLinks } from '../dist/helpers/ancestors'
+import { codeCell } from '../dist/helpers/doctext'
 import { bindBundled, bundledLanguage, bundledModule } from './generateharness'
 
 const { isRbCoreConstant, isRbSdkConstant, rbSafeTypeName } = bundledModule('rb')
@@ -1188,5 +1189,25 @@ describe('pluginExcludes', () => {
       String(/(^|\/)src\/feature\/secrets\/plugin\/aws\//),
       String(/(^|\/)src\/feature\/secrets\/plugin\/dotenv\//),
     ])
+  })
+})
+
+
+describe('code in a cell of a table', () => {
+
+  // The cells of a row, as Markdown splits it: a backslash keeps the mark after it in the cell.
+  const cells = (row: string) => row.match(/(?:\\[^\w\s]|[^|])+/g)!.map((cell) => cell.trim())
+
+  test('keeps the text in one cell, whatever stands before a pipe', () => {
+    for (const [text, cell] of [
+      ['GET /planet/{id}', '`GET /planet/{id}`'],
+      ['string | number', '`string \\| number`'],
+      ['a\\b', '`a\\b`'],
+      ['a\\|b_c', '<code>a&#92;&#124;b&#95;c</code>'],
+    ]) {
+      strictEqual(codeCell(text), cell)
+      deepStrictEqual(cells(`| ${cell} | one |`), [cell, 'one'], text)
+    }
+    strictEqual(cells('| `a\\\\|b` | one |').length, 3)
   })
 })

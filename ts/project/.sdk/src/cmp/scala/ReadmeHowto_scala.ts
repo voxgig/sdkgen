@@ -1,5 +1,8 @@
 
-import { cmp, Content, credentialIds, pickExampleEntity, cdTarget, directRoute, fact, stringLiteral, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, credentialIds, pickExampleEntity, cdTarget, directRoute, fact, stringLiteral,
+  clientPairs, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +11,7 @@ import {
 
 import { scalaVarName, scalaOptionPuts, testExample } from './utility_scala'
 
-import { LANG } from './Language_scala'
+import { LANG, scalaAccessor } from './Language_scala'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -39,7 +42,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eVar = exampleEntity ? scalaVarName(exampleEntity.name) : 'entity'
-  const accessor = exampleEntity ? scalaVarName(exampleEntity.name) : 'entity'
+  const accessor = exampleEntity ? scalaAccessor(exampleEntity.name) : 'entity'
   const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
@@ -58,7 +61,11 @@ println(${eVar}.data())`
     "method", "GET"))
 println(result)`
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -94,7 +101,10 @@ println(fetchdef.get("method"))
 println(fetchdef.get("headers"))
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

@@ -1,15 +1,15 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
+import { ocamlListMatch, ocamlString } from './utility_ocaml'
 import { fileLang } from './fileexample_ocaml'
 
-import { LANG } from './Language_ocaml'
+import { LANG, ocamlAccessor } from './Language_ocaml'
 
 
 // A type-correct OCaml `value` literal for a field's canonical type. Strings
@@ -79,7 +79,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     const fields = Object.values(entity.fields || {})
     // Model-driven id key: null when this entity has no id-like field.
     const idF = entityIdField(entity)
-    const fn = ocamlVarName(entity.name)
+    const fn = ocamlAccessor(entity.name)
 
     Content(`
 ### ${entity.Name}
@@ -113,6 +113,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`
 `)
     }
+
+    ReadmeEntityActions({ entity })
 
     if (fields.length > 0) {
       Content(`#### Fields

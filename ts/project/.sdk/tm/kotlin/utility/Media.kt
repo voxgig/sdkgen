@@ -1,7 +1,9 @@
 package KOTLINPACKAGE.utility
 
 import java.io.InputStream
+import java.util.function.Supplier
 
+import KOTLINPACKAGE.core.BinarySource
 import KOTLINPACKAGE.utility.struct.Struct
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -12,10 +14,39 @@ object Media {
   // a declared argument name.
   const val RAW_BODY = "\$body"
 
+  // A body's text as the JSON parser takes it, without a byte-order mark at
+  // its start.
+  fun jsonText(text: String): String = text.removePrefix("\uFEFF")
+
+  /** The json of an answer whose text its transport has read already. */
+  class TextJson(private val text: String, private val value: Any?) : Supplier<Any?> {
+    @Volatile
+    private var taken = false
+
+    override fun get(): Any? {
+      this.taken = true
+      return this.value
+    }
+
+    companion object {
+      // Whether a reading of the answer's text would give what its json is to
+      // give. One who took that value may have changed it, so not once it is taken.
+      fun unread(answer: Map<*, *>): Boolean {
+        val json = answer["json"] as? TextJson
+        return json != null && !json.taken && json.text == answer["body"]
+      }
+    }
+  }
+
   fun isJsonMedia(media: Any?): Boolean {
     val m = (media as? String ?: "").split(";", limit = 2)[0].trim().lowercase()
     return "application/json" == m || "text/json" == m || m.endsWith("+json")
   }
+
+  // A server's event stream: text, and no record. A 204 or a 304 has no body.
+  fun isEventStream(status: Int, headers: Any?): Boolean =
+    status < 400 && 204 != status && 304 != status && "text/event-stream" ==
+      Transfer.essence(KOTLINPACKAGE.core.Response.headerValue(headers, "content-type"))
 
   // Every response type a point declares, in model order.
   fun declaredMedia(point: Any?): List<String> {
@@ -61,12 +92,15 @@ object Media {
   fun isJsonRequest(point: Any?): Boolean =
     "json" == Struct.getprop(Struct.getprop(point, "body", null), "kind", null)
 
-  // Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
-  // on a point that declares a JSON body.
-  fun requestBody(point: Any?, body: Any): Any = when {
-    body is ByteArray || body is InputStream -> body
-    Struct.isnode(body) || isJsonRequest(point) -> Struct.jsonify(body, mapOf("indent" to 0))
-    else -> body
+  // Bytes, a stream and a text go as given, but a text on a point that declares
+  // a JSON body is JSON, as every other value is. Where it declares none, a body
+  // JSON has no form for is the transport's to send, but not a file source.
+  fun requestBody(point: Any?, body: Any): Any {
+    if (body is ByteArray || body is InputStream) {
+      return body
+    }
+    val json = isJsonRequest(point)
+    return if (body is CharSequence && !json) body.toString() else jsonBody(body, json)
   }
 
   private fun hasHeader(headers: Map<String, Any?>, name: String): Boolean =

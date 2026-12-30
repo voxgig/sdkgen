@@ -2,7 +2,7 @@
 // (the model's `rs`) for the Accept header, and `body` (the model's `rb`)
 // for the request body.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdlib.h>
@@ -85,6 +85,12 @@ const char* media_chosen(voxgig_value* point, const char* accept) {
   return NULL;
 }
 
+bool media_is_event_stream(int64_t status, voxgig_value* headers) {
+  char type[32];
+  transfer_essence(response_header(headers, "content-type"), type, sizeof(type));
+  return status < 400 && 204 != status && 304 != status && 0 == strcmp(type, "text/event-stream");
+}
+
 bool media_is_raw_request(voxgig_value* point) {
   return v_str_eq(getp(getp(point, "body"), "kind"), "raw");
 }
@@ -122,9 +128,7 @@ void media_headers(voxgig_value* point, voxgig_value* headers) {
       voxgig_value* val = hm->entries[j - 1].value;
       if (ieq_n(key, strlen(key), "content-type") && voxgig_is_string(val) &&
           media_is_json(voxgig_as_string(val))) {
-        voxgig_value* dk = voxgig_new_string(key);
-        voxgig_delprop(headers, dk);
-        voxgig_release(dk);
+        voxgig_delprop(headers, voxgig_new_string(key));
       }
     }
     if (!has_header(headers, "content-type")) setp(headers, "content-type", v_str(media));

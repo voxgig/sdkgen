@@ -1,12 +1,12 @@
 
-import { cmp, Content, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import { cmp, Content, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppVarName } from './utility_cpp'
+import { cppAccessor, cppClassName } from './Language_cpp'
 
 
 // Emits the per-entity accessor on the generated client class (injected at
@@ -17,8 +17,8 @@ const MainEntity = cmp(async function MainEntity(props: any) {
   const { model } = props.ctx$
 
   const entityColl = entityCollection(model)
-  const cls = entityClassName(entity, entityColl)
-  const accessor = cppVarName(entity.name)
+  const cls = cppClassName(entity, entityColl)
+  const accessor = cppAccessor(entity.name)
 
   Content(`
   // ${entity.Name} entity bound to this client.

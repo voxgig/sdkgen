@@ -129,6 +129,7 @@ const fetcherUtility: any = sandboxLoad(Path.join(UTILITY_DIR, 'FetcherUtility.t
   { '../types': {}, './MediaUtility': media })
 
 const opkey: any = sandboxLoad(Path.join(UTILITY_DIR, 'OpKeyUtility.ts'), {})
+const random: any = sandboxLoad(Path.join(UTILITY_DIR, 'RandomUtility.ts'), {})
 
 const binary: any = sandboxLoad(Path.join(UTILITY_DIR, 'BinaryUtility.ts'),
   { '../types': {}, './MediaUtility': media })
@@ -165,6 +166,7 @@ function loadFeatureModule(name: string, lang = 'ts'): any {
 
     '../../utility/MediaUtility': media,
     '../../utility/OpKeyUtility': opkey,
+    '../../utility/RandomUtility': random,
     '../../utility/BinaryUtility': binary,
     '../../utility/ParamUtility': paramUtility,
     '../../utility/FetcherUtility': fetcherUtility,

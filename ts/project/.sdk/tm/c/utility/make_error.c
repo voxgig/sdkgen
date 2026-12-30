@@ -2,7 +2,7 @@
 // false) returns resdata and *out = NULL; otherwise *out = the SDK error and
 // returns NULL.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +46,7 @@ voxgig_value* make_error_util(Context* ctx, PNError* err, PNError** out) {
   const char* errmsg = use->msg;
   char msgbuf[1024];
   snprintf(msgbuf, sizeof(msgbuf), "ProjectNameSDK: %s: %s", opname, errmsg);
-  char* msg = clean_str(ctx, msgbuf);
+  char* msg = v_text(clean_str(ctx, msgbuf));
 
   result->err = NULL;
 
@@ -59,15 +59,13 @@ voxgig_value* make_error_util(Context* ctx, PNError* err, PNError** out) {
     setp(c->explain, "err", cmap(1, "message", v_str(msg)));
   }
 
-  PNError* sdk_err = pn_error_new("", msg);
   // A hook's own error supplies the code as well as the message.
-  free(sdk_err->code);
-  sdk_err->code = clean_str(ctx, use->code);
-  sdk_err->result = clean_util(ctx, result_to_value(result));
-  sdk_err->spec = clean_util(ctx, spec_val);
+  PNError* sdk_err = pn_error_new(v_text(clean_str(ctx, use->code)), msg);
+  sdk_err->result = v_keep(clean_util(ctx, result_to_value(result)));
+  sdk_err->spec = v_keep(clean_util(ctx, spec_val));
   sdk_err->status = result->status;
-  sdk_err->cause = use->cause;
-  sdk_err->timeout = use->timeout;
+  sdk_err->cause = pn_error_keep(use->cause);
+  sdk_err->timeout = v_keep(use->timeout);
   sdk_err->resume = cleaned_token(ctx, use->resume);
 
   c->err = sdk_err;

@@ -6,7 +6,6 @@ import java.util.Map;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
-import JAVAPACKAGE.utility.struct.Struct;
 
 // Fragment carrier: only the section between the EJECT markers is spliced
 // into the generated entity class (which extends EntityBase).
@@ -31,7 +30,7 @@ abstract class EntityCreateOpFragment extends EntityBase {
     return runOp(ctx, () -> {
       if (ctx.result != null) {
         if (ctx.result.resdata != null) {
-          Map<String, Object> d = Helpers.toMapAny(Struct.clone(ctx.result.resdata));
+          Map<String, Object> d = Helpers.toMapAny(ctx.result.resdata);
           this.data = d == null ? new LinkedHashMap<>() : d;
         }
       }

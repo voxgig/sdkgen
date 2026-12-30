@@ -1,6 +1,6 @@
 // make_result utility (mirrors utility/make_result.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <string.h>
 
@@ -12,7 +12,6 @@ SdkResult* make_result_util(Context* ctx, PNError** err) {
   }
 
   Operation* op = ctx->op;
-  Entity* entity = ctx->entity;
   Spec* spec = ctx->spec;
   if (!spec) {
     *err = context_make_error(ctx, "result_no_spec", "Expected context spec property to be defined.");
@@ -28,23 +27,10 @@ SdkResult* make_result_util(Context* ctx, PNError** err) {
 
   transform_response_util(ctx);
 
-  if (strcmp(op->name, "list") == 0) {
-    voxgig_value* resdata = result->resdata;
+  // A value has no slot for an entity, so the operation makes one of each
+  // record that a list holds.
+  if (strcmp(op->name, "list") == 0 && !voxgig_is_list(result->resdata)) {
     result->resdata = voxgig_new_list();
-
-    if (voxgig_is_list(resdata) && entity) {
-      voxgig_list* list = voxgig_as_list(resdata);
-      if (list->len > 0) {
-        voxgig_value* entities = voxgig_new_list();
-        for (size_t i = 0; i < list->len; i++) {
-          voxgig_value* entry = list->items[i];
-          Entity* e = entity->vt->make(entity);
-          voxgig_value* out = e->vt->data(e, entry);
-          voxgig_list_push(voxgig_as_list(entities), voxgig_retain(out));
-        }
-        result->resdata = entities;
-      }
-    }
   }
 
   Control* c = ctx->ctrl;

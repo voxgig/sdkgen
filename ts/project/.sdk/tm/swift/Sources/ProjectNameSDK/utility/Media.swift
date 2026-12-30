@@ -14,8 +14,59 @@ func isJsonMedia(_ v: Value) -> Bool {
   return m == "application/json" || m == "text/json" || m.hasSuffix("+json")
 }
 
-// The declared JSON type alone, else every declared type in the model's
-// order; nil when no success response declares a body.
+// The json of an answer whose text its transport has read already.
+extension Response {
+  final class TextJson: @unchecked Sendable {
+    private static let key = "read$"
+    private let text: String
+    private weak var json: NativeRef? = nil
+    private var taken = false
+
+    private init(_ text: String) {
+      self.text = text
+    }
+
+    static func set(_ answer: VMap, _ text: String, _ value: Value) {
+      let read = TextJson(text)
+      let json = NativeRef({ () -> Value in
+        read.taken = true
+        return value
+      } as NativeCall0)
+      read.json = json
+      answer.entries["json"] = .native(json)
+      answer.entries["body"] = .string(text)
+      answer.entries[key] = .nat(read)
+    }
+
+    // Whether a reading of the answer's text would give what its json is to
+    // give. One who took that value may have changed it, so not once it is taken.
+    static func unread(_ answer: VMap) -> Bool {
+      guard let read = answer.entries[key]?.asNative as? TextJson, !read.taken,
+        case .native(let json)? = answer.entries["json"], json === read.json,
+        case .string(let text)? = answer.entries["body"]
+      else { return false }
+      return sameBytes(text, read.text)
+    }
+
+    // A String's `==` takes two spellings of a letter for one.
+    private static func sameBytes(_ a: String, _ b: String) -> Bool {
+      return a.utf8.withContiguousStorageIfAvailable { x in
+        b.utf8.withContiguousStorageIfAvailable { y -> Bool in
+          guard x.count == y.count, let one = x.baseAddress, let other = y.baseAddress
+          else { return x.isEmpty && y.isEmpty }
+          return 0 == memcmp(one, other, x.count)
+        } ?? false
+      } ?? false
+    }
+  }
+}
+
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+func isEventStream(_ status: Int, _ headers: Value) -> Bool {
+  return status < 400 && status != 204 && status != 304
+    && essence(Response.headerValue(headers, "content-type")) == "text/event-stream"
+}
+
 // Every response type a point declares, in model order.
 func declaredMedia(_ point: VMap?) -> [String] {
   let res = gp(point, "response")
@@ -33,6 +84,8 @@ func chosenMedia(_ point: VMap?, _ accept: String) -> String? {
   return declaredMedia(point).first { want == $0.lowercased() }
 }
 
+// The declared JSON type alone, else every declared type in the model's
+// order; nil when no success response declares a body.
 func acceptOf(_ point: VMap?) -> String? {
   let res = gp(point, "response")
   guard let media = gp(res, "media").asString, media != "" else { return nil }

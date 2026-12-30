@@ -1,5 +1,8 @@
 
-import { cmp, each, Content, isAuthActive, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, isAuthActive, entityCollection, fact, optionDocs, entityOps, entityPath,
+  introOps, graphqlRow, pathLabel,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -42,8 +45,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
 sdk = ${Name}.new(options)
 \`\`\`
 
-Creates a new SDK client. \`options\` is a struct value node — build one from a
-native map with \`${Name}.Helpers.deep/1\`.
+Creates a new SDK client. \`options\` is a map, a keyword list or a struct value
+node.
 
 | Option | Type | Description |
 | --- | --- | --- |
@@ -63,7 +66,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 | \`options\` | \`(client) :: map()\` | Deep copy of current SDK options. |
 | \`get_utility\` | \`(client) :: map()\` | The SDK utility node. |
 | \`prepare\` | \`(client, fetchargs) :: map()\` | Build an HTTP request definition without sending. Raises on error. |
-| \`direct\` | \`(client, fetchargs) :: map()\` | Build and send an HTTP request. Returns a result node (branch on \`ok\`). |
+| \`direct\` | \`(client, fetchargs) :: map()\` | Build and send an HTTP request. Returns a result node (branch on \`ok\`). |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
@@ -132,7 +135,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

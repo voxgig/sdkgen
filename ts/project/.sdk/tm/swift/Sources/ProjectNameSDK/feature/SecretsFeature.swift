@@ -931,13 +931,18 @@ public final class SecretsFeature: BaseFeature {
     }
 
     var payload: Value = .noval
-    if let jf = gp(res, "json").asNative as? NativeCall0 {
+    let json = gp(res, "json").asNative as? NativeCall0
+    if let jf = json {
       payload = jf()
     } else {
       payload = gp(res, "body")
     }
 
     let token = gp(payload, x.response).asString ?? ""
+
+    if json == nil {
+      releaseBody(res)
+    }
 
     if "" == token {
       throw SekretoError(

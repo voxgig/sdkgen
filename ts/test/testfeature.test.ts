@@ -57,7 +57,7 @@ function makeMock(entity: any, restf?: any, config: any = CONFIG, lang = 'ts') {
       reqmatch: args.reqmatch || {},
       match: {},
       data: {},
-      point: { transform: null == restf ? {} : { res: restf } },
+      point: { ...config.entity.widget.op[opname]?.points[0], transform: null == restf ? {} : { res: restf } },
     }
     const res = await utility.fetcher(ctx, 'http://api.test/widget', {})
     return { status: res.status, statusText: res.statusText, data: await res.json() }
@@ -221,15 +221,66 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test what a call is 
   })
 
 
-  test('a number finds a record that holds the number, or its text, and text only text', async () => {
+  // Such are the numbers of other libraries, whose JSON may be hex or a map.
+  test('an object finds the record its own text names, and creates one under it', async () => {
+    const config = widget({ ...CONFIG.entity.widget.op, create: route('id') })
+    const own = (id: string, json: any) => ({ toString: () => id, toJSON: () => json })
+    const call = makeMock({ widget: { 77: { name: 'one' }, w77: { name: 'one' } } }, undefined, config, lang)
+
+    for (const [old, made] of [['77', '78'], ['w77', 'w78']]) {
+      for (const json of ['4d', { hex: '4d' }]) {
+        const id = own(old, json)
+        strictEqual((await call('load', { reqmatch: { id } })).data.id, old)
+        strictEqual((await call('update', { reqdata: { id, name: 'uno' } })).data.id, old)
+
+        strictEqual((await call('create', { reqdata: { id: own(made, json), size: own('9', json) } })).data.id, made)
+        deepStrictEqual((await call('load', { reqmatch: { id: made } })).data.size, json)
+
+        strictEqual((await call('remove', { reqmatch: { id: own(made, json) } })).status, 200)
+        strictEqual((await call('load', { reqmatch: { id: made } })).status, 404)
+      }
+    }
+  })
+
+
+  test('a whole number and its text find the same records', async () => {
     const list = { points: [{ parts: ['widget'], args: { params: [], query: [{ name: 'size', reqd: true }] } }] }
-    const call = makeMock({ widget: { a: { size: 2 }, b: { size: '2' }, c: { size: 3 } } }, undefined,
-      widget({ ...CONFIG.entity.widget.op, list }), lang)
+    const call = makeMock({ widget: {
+      a: { size: 2 }, b: { size: '2' }, c: { size: 3 }, d: { size: 2.5 }, e: { size: '2.5' },
+    } }, undefined, widget({ ...CONFIG.entity.widget.op, list }), lang)
 
     const ids = async (size: any) => (await call('list', { reqmatch: { size } })).data.map((r: any) => r.id).sort()
     deepStrictEqual(await ids(2), ['a', 'b'])
-    deepStrictEqual(await ids('2'), ['b'])
+    deepStrictEqual(await ids('2'), ['a', 'b'])
     deepStrictEqual(await ids(4), [])
+    deepStrictEqual(await ids(2.5), ['d', 'e'])
+    deepStrictEqual(await ids('2.5'), ['e'])
+  })
+
+
+  // The action stands first, as in a GraphQL API whose fields it is read from.
+  test('a call that names an action acts on the record its id names', async () => {
+    const lend = {
+      parts: ['widget', '{id}', 'lend'], select: { $action: 'lend' },
+      args: { params: [{ name: 'id', reqd: true }, { name: 'reader', reqd: true }], query: [] },
+    }
+    const both = { points: [lend, point()] }
+    const call = makeMock({ widget: { w1: { name: 'one' }, w2: { name: 'two' } } }, undefined,
+      widget({ load: both, list: both, create: both, update: both, patch: both, remove: both }), lang)
+    const sent = { id: 'w1', reader: 'ann', $action: 'lend' }
+
+    strictEqual((await call('load', { reqmatch: sent })).data.name, 'one')
+    deepStrictEqual((await call('list', { reqmatch: sent })).data.map((r: any) => r.id), ['w1'])
+
+    deepStrictEqual((await call('update', { reqdata: sent })).data, { name: 'one', id: 'w1', reader: 'ann' })
+    deepStrictEqual((await call('patch', { reqdata: { ...sent, reader: 'bo' } })).data,
+      { name: 'one', id: 'w1', reader: 'bo' })
+    deepStrictEqual((await call('create', { reqdata: { ...sent, page: 7 } })).data,
+      { name: 'one', id: 'w1', reader: 'ann', page: 7 })
+    strictEqual((await call('update', { reqdata: { ...sent, id: 'w9' } })).status, 404)
+
+    strictEqual((await call('remove', { reqmatch: sent })).status, 200)
+    strictEqual((await call('load', { reqmatch: sent })).data.page, 7)
   })
 
 
@@ -251,12 +302,14 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test what a call is 
   })
 
 
-  test('without {id} in its route, the last parameter is the record\'s key', async () => {
-    const call = makeMock({ widget: { w1: { box: 'b1', page: 'other', name: 'one' } } }, undefined,
-      widget({ load: route('box', 'page') }), lang)
+  test('without {id} in its route, the last parameter is the record\'s key, or what its seed gives', async () => {
+    const call = makeMock({ widget: {
+      w1: { box: 'b1', name: 'one' }, w2: { box: 'b1', page: 'other', name: 'two' },
+    } }, undefined, widget({ load: route('box', 'page') }), lang)
 
     strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'w1' } })).data.name, 'one')
-    strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'other' } })).status, 404)
+    strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'other' } })).data.name, 'two')
+    strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'w2' } })).status, 404)
   })
 })
 
@@ -372,7 +425,9 @@ describe('feature:test parity', () => {
   const SINGLE_MARK = "names the entity's one record: the first by key"
   const QUERY = /args\.query|["']query["']/
   const DECLARED = /\bid["']?(?:\s*,\s*|\s+|\.)["']?field\b/
-  const TEXT = /so a number is (?:also tried as its|compared as) text/
+  const TEXT = /\bis compared as text\b/
+  const SELECTED = /select\W{1,3}(?:h\.A\(\), )?&?\(?\$?reqd/i
+  const ACTION_MARK = 'An action has an endpoint of its own, which leaves the record'
 
   test('the site table covers every SDK target', () => {
     const NON_SDK = ['go-cli', 'go-mcp', 'py-data']
@@ -402,9 +457,25 @@ describe('feature:test parity', () => {
         target + ': the mock no longer reads entity.id.field (' + rel + ')')
     })
 
-    test(target + ': a number is matched by its text as well', () => {
+    test(target + ': a record carries the parameter its own route names', () => {
+      const src = Fs.readFileSync(Path.join(TM, target, rel), 'utf8')
+      const read = (src.match(/own[-_]?id[-_]?fields/gi) || []).length
+      ok(3 <= read && /route[-_]?id[-_]?field/i.test(src), target + ': a seed and a create no longer ' +
+        'both read the route\'s own parameter (' + rel + ', ' + read + ' mentions)')
+    })
+
+    test(target + ': a number and its text find the same record', () => {
       ok(TEXT.test(Fs.readFileSync(Path.join(TM, target, rel), 'utf8')),
         target + ': the mock no longer finds a record by a numeric id (' + rel + ')')
+    })
+
+    // The struct library's `select` lets a text with a `$` through, so it finds
+    // `$action` in any list of names.
+    test(target + ': a call that names an action finds its record, and a remove leaves it', () => {
+      const src = Fs.readFileSync(Path.join(TM, target, rel), 'utf8')
+      ok(!SELECTED.test(src), target + ': a name is looked for among the required ones by select (' + rel + ')')
+      ok(src.replace(/\s*\n\s*(?:\/\/|#|--|;;|\*)?\s*/g, ' ').includes(ACTION_MARK),
+        target + ': a remove no longer says that an action leaves the record (' + rel + ')')
     })
   }
 })

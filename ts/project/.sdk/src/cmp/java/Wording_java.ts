@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, Wording } from '@voxgig/sdkgen'
 
 import { entityListVar, errorsDirectLead, exampleParts, explainDirect, explainFeatureClass, explainState, stringLiteral } from '@voxgig/sdkgen'
 
@@ -8,6 +8,11 @@ import { LANG } from './Language_java'
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: 'err.code', status: 'err.status',
+    missing: 'err.notFound()', message: 'err.getMessage()',
+    reach: `The error is an \`SdkError\`, so catch that type to read what failed:`,
+  }),
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -46,6 +51,33 @@ if (!Boolean.TRUE.equals(result.get("ok"))) {
 }
 
 
+const graphql: GraphqlWording = {
+  method: 'graphql()',
+  direct: 'direct()',
+  signature: () => 'graphql(query, variables, ctrl) -> Map',
+  types: ['String', 'Map<String, Object>', 'Map<String, Object>'],
+  row: () => ['graphql', '(query, variables, ctrl) -> Map'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${stringLiteral(LANG, name)}, ${stringLiteral(LANG, value)}`)
+    return `\`\`\`java
+Map<String, Object> result = client.graphql(
+    ${stringLiteral(LANG, x.text)},
+    ${0 === vars.length ? 'null' : `Map.of(${vars.join(', ')})`}, null);
+
+if (Boolean.TRUE.equals(result.get("ok"))) {
+    System.out.println(result.get("data"));
+}
+else {
+    System.out.println("request failed: " + result.get("status") + " " + result.get("err"));
+}
+\`\`\`
+
+`
+  },
+}
+
+
 const explanation: ExplanationWording = {
   featureKind: explainFeatureClass('Java', 'prePoint', 'preSpec', ' extending `BaseFeature`'),
   entityState: (x) => {
@@ -62,6 +94,7 @@ ${v}.${x.op}(${arg}, null);
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"reflect"
 	"sort"
 	"strconv"
@@ -571,10 +570,8 @@ func ItemText(value any) string {
 		return strconv.FormatBool(v)
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		return fmt.Sprint(v)
-	case float32:
-		return numberText(float64(v))
-	case float64:
-		return numberText(v)
+	case float32, float64:
+		return numberText(reflect.ValueOf(v))
 	case json.Number:
 		return v.String()
 	}
@@ -587,18 +584,14 @@ func ItemText(value any) string {
 	return strings.TrimSuffix(out.String(), "\n")
 }
 
-// The shortest text that reads back as the number, with an exponent only
-// where JavaScript would write one.
-func numberText(f float64) string {
-	abs := math.Abs(f)
-	if 0 == f || (1e-7 <= abs && abs < 1e21) {
-		return strconv.FormatFloat(f, 'f', -1, 64)
+// A float as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on.
+func numberText(num reflect.Value) string {
+	bits := num.Type().Bits()
+	mant, exp, _ := strings.Cut(strconv.FormatFloat(num.Float(), 'e', -1, bits), "e")
+	if at, _ := strconv.Atoi(exp); at < -6 || 20 < at {
+		return fmt.Sprintf("%se%+d", mant, at)
 	}
-	text := strconv.FormatFloat(f, 'e', -1, 64)
-	mant, exp, _ := strings.Cut(text, "e")
-	sign := exp[:1]
-	digits := strings.TrimLeft(exp[1:], "0")
-	return mant + "e" + sign + digits
+	return strconv.FormatFloat(num.Float()+0, 'f', -1, bits)
 }
 
 // One value a form or multipart body carries, under its name.
@@ -725,75 +718,64 @@ const binaryMaxDepth = 32
 
 // The dotted path of the first source in a value, if one is there.
 func SourceAt(value any) (string, bool) {
-	return sourceAt(value, "", 0, nil)
+	at, found := sourceAt(value, 0, map[nodeKey]bool{})
+	return strings.Join(at, "."), found
 }
 
-func sourceAt(value any, path string, depth int, seen []uintptr) (string, bool) {
-	if nil == value || binaryMaxDepth <= depth {
-		return "", false
+func sourceAt(value any, depth int, seen map[nodeKey]bool) ([]string, bool) {
+	if settled(value) || binaryMaxDepth <= depth {
+		return nil, false
 	}
 	if _, ok := AsAnySource(value); ok {
-		return path, true
+		return nil, true
 	}
-	if IsBytes(value) || IsStream(value) {
-		return "", false
+	if IsStream(value) {
+		return nil, false
 	}
 	rv := reflect.ValueOf(value)
 	for reflect.Ptr == rv.Kind() || reflect.Interface == rv.Kind() {
 		if rv.IsNil() {
-			return "", false
+			return nil, false
 		}
 		rv = rv.Elem()
 	}
-	at := func(key string) string {
-		if "" == path {
-			return key
-		}
-		return path + "." + key
-	}
 	switch rv.Kind() {
 	case reflect.Map:
-		if rv.IsNil() {
-			return "", false
+		if rv.IsNil() || met(seen, rv) {
+			return nil, false
 		}
-		id := rv.Pointer()
-		for _, s := range seen {
-			if s == id {
-				return "", false
+		names := []string{}
+		byname := map[string]any{}
+		for iter := rv.MapRange(); iter.Next(); {
+			if item := iter.Value().Interface(); !settled(item) {
+				name := vs.Stringify(iter.Key().Interface())
+				names = append(names, name)
+				byname[name] = item
 			}
 		}
-		seen = append(seen, id)
-		keys := []string{}
-		byname := map[string]reflect.Value{}
-		for _, key := range rv.MapKeys() {
-			name := vs.Stringify(key.Interface())
-			keys = append(keys, name)
-			byname[name] = rv.MapIndex(key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			if found, ok := sourceAt(byname[key].Interface(), at(key), depth+1, seen); ok {
-				return found, true
+		sort.Strings(names)
+		for _, name := range names {
+			if at, found := sourceAt(byname[name], depth+1, seen); found {
+				return append([]string{name}, at...), true
 			}
 		}
 	case reflect.Slice, reflect.Array:
-		if reflect.Slice == rv.Kind() {
-			if rv.IsNil() {
-				return "", false
-			}
-			id := rv.Pointer()
-			for _, s := range seen {
-				if s == id {
-					return "", false
-				}
-			}
-			seen = append(seen, id)
+		if reflect.Slice == rv.Kind() && (rv.IsNil() || met(seen, rv)) {
+			return nil, false
 		}
 		for i := 0; i < rv.Len(); i++ {
-			if found, ok := sourceAt(rv.Index(i).Interface(), at(strconv.Itoa(i)), depth+1, seen); ok {
-				return found, true
+			if at, found := sourceAt(rv.Index(i).Interface(), depth+1, seen); found {
+				return append([]string{strconv.Itoa(i)}, at...), true
 			}
 		}
 	}
-	return "", false
+	return nil, false
+}
+
+// Whether a walk has read this map or list already. It has from now on.
+func met(seen map[nodeKey]bool, rv reflect.Value) bool {
+	key := nodeKey{rv.Type(), rv.Pointer(), rv.Len()}
+	again := seen[key]
+	seen[key] = true
+	return again
 }

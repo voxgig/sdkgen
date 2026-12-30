@@ -2,6 +2,8 @@ package JAVAPACKAGE.utility;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
@@ -12,6 +14,15 @@ final class TransformResponse {
 
   private TransformResponse() {}
 
+  private static final Pattern FORM_PATH = Pattern.compile("`([^`$.]+(?:\\.[^`$.]+)*)`");
+
+  // The path of a transform that is one plain path, else null: it reads a value
+  // and shapes none, so its reader takes the value as it stands.
+  static String formPath(Object form) {
+    Matcher ref = form instanceof String text ? FORM_PATH.matcher(text) : null;
+    return ref != null && ref.matches() ? ref.group(1) : null;
+  }
+
   static Object transformResponse(Context ctx) {
     Result result = ctx.result;
 
@@ -21,6 +32,11 @@ final class TransformResponse {
 
     if (result == null || !result.ok) {
       return null;
+    }
+
+    if (ResultBody.isEventRecord(ctx)) {
+      result.resdata = result.body;
+      return result.resdata;
     }
 
     Map<String, Object> transform =
@@ -44,7 +60,8 @@ final class TransformResponse {
     data.put("resdata", result.resdata);
     data.put("resmatch", result.resmatch);
 
-    Object resdata = Struct.transform(data, resform);
+    String path = formPath(resform);
+    Object resdata = path == null ? Struct.transform(data, resform) : Struct.getpath(data, path);
     // A reference that resolves to nothing gives struct's UNDEF, which is
     // not null: an update would take it for data.
     if (resdata == Struct.UNDEF) {

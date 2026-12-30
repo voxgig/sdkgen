@@ -1,6 +1,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
@@ -82,9 +83,13 @@ fn with_timeout(
 
     let now = fopt_now(options);
     let start = now();
+    let until = Instant::now() + Duration::from_millis(ms as u64);
+    let outer = ctx.until.replace(Some(until));
     let out = inner(ctx, url, fetchdef);
+    ctx.until.set(outer);
 
-    if now() - start > ms {
+    // The transport gives up at the deadline itself.
+    if now() - start > ms || (out.is_err() && until <= Instant::now()) {
         let mut t = track.borrow_mut();
         t.count += 1;
         t.ms = ms;

@@ -127,23 +127,6 @@ local function now()
 end
 
 
-local function random_bytes(count)
-  local file = io.open("/dev/urandom", "rb")
-  if file ~= nil then
-    local bytes = file:read(count)
-    file:close()
-    if bytes ~= nil and #bytes == count then
-      return bytes
-    end
-  end
-  local out = {}
-  for i = 1, count do
-    out[i] = string.char(math.random(0, 255))
-  end
-  return table.concat(out)
-end
-
-
 -- Without a scheme and host, as in a test, the URL is a path alone.
 local function split_url(url)
   local host, rest = string.match(url, "^%a[%w+.-]*://([^/?#]*)(.*)$")
@@ -305,7 +288,7 @@ function HmacFeature:_sign(ctx, url, fetchdef)
     host = host,
     contenttype = media.header_value(fetchdef.headers, "content-type"),
     nonce = type(seam.nonce) == "string" and seam.nonce or
-      encode(random_bytes(math.floor(tonumber(nonce.bytes) or 16)), nonce.output),
+      encode(helpers.random_bytes(math.floor(tonumber(nonce.bytes) or 16)), nonce.output),
     timestamp = stamp(type(seam.now) == "number" and seam.now or now(), format.time),
     bodyhash = hashed and encode(crypto.sha256(body), vs.getpath(format, "body.output")) or "",
     id = tostring(id),

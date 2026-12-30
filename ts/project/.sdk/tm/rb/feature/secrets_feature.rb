@@ -708,7 +708,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     body = jf.is_a?(Proc) ? jf.call : res["body"]
     if body.is_a?(String)
       begin
-        body = JSON.parse(body)
+        body = JSON.parse(ProjectNameUtilities.json_text(body))
       rescue StandardError
         body = nil
       end

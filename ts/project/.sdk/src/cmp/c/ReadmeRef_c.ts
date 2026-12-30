@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,8 +10,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cListMatch, cString, cLit } from './utility_c'
+import { cIdent, cListMatch, cString, cLit, cOptions, quickOptions } from './utility_c'
 import { fileLang } from './fileexample_c'
+import { cEntityName } from './Language_c'
 
 
 // Canonical type sentinel -> a C type name for the field/param tables.
@@ -136,7 +138,7 @@ ${Name}SDK* client = test_sdk(NULL, NULL);
 
     // Entity accessor functions
     publishedEntities.map((ent: any) => {
-      Content(`#### \`Entity* ${ident}_${cVarName(ent.name)}(${Name}SDK* client, voxgig_value* entopts)\`
+      Content(`#### \`Entity* ${ident}_${cEntityName(ent.name)}(${Name}SDK* client, voxgig_value* entopts)\`
 
 Create a new \`${ent.Name}\` entity instance. Pass \`NULL\` for none.
 Its \`active\` member is an entity option; any other member starts the
@@ -172,12 +174,17 @@ Prepare a fetch definition without sending. Returns the fetchdef and sets
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`vt->data`', direct: '`sdk_direct()`' })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
       const idF = entityIdField(ent)
-      const evar = cVarName(ent.name)
+      const evar = cEntityName(ent.name)
       const acc = `${ident}_${evar}`
 
       Content(`
@@ -219,6 +226,34 @@ Entity* ${evar} = ${acc}(client, NULL);
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = (opname: string) => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a string value holding the bytes, such as `voxgig_new_string_n`',
+        source: 'a `BinaryField` beside the data, through `entity_' + opname +
+          '_with(e, data, sources, n, ctrl, &err)`, its source made by ' +
+          '`binary_bytes(data, len, name, type)`',
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const list = 'list' === op
+          return `Entity* ${evar} = ${acc}(client, NULL);
+${list ? 'Entity** results' : 'Entity* result'} = ${evar}->vt->${op}(${evar}, cmap(${args.length},
+${args.map((it) => `    ${cString(it.name)}, ${cLit(it.type, it.text)}`).join(',\n')}
+), NULL, &err);
+${list ? `for (size_t i = 0; results && results[i]; i++) {
+    printf("%s\\n", voxgig_to_json(results[i]->vt->data(results[i], NULL)));
+}` : `if (result) {
+    printf("%s\\n", voxgig_to_json(result->vt->data(result, NULL)));
+}`}`
+        },
+      })
 
 
       // Operation details
@@ -310,14 +345,7 @@ Entity* result = ${evar}->vt->${opname}(${evar}, ${cmapExpr(updatePairs)}, NULL,
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a string value holding the bytes, such as `voxgig_new_string_n`',
-              source: 'a `BinaryField` beside the data, through `entity_' + opname +
-                '_with(e, data, sources, n, ctrl, &err)`, its source made by ' +
-                '`binary_bytes(data, len, name, type)`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords(opname))
             if ('' !== note) Content(note)
           }
         })
@@ -374,23 +402,19 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        // getenv(), which reads the credential, is in <stdlib.h>.
+        const includes = auth.refuses ? '#include <stdlib.h>\n#include "core/api.h"\n\n' : ''
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'v_bool(true)']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`c
-PNError* err = NULL;
-${Name}SDK* client = ${ident}_sdk_new(cmap(1,
-    "feature", cmap(${off.length},
-`)
-        off.map((f: any, i: number) => {
-          const comma = i < off.length - 1 ? ',' : ')'
-          Content(`        "${f.name}", cmap(1, "active", v_bool(true))${comma}
-`)
-        })
-        Content(`), &err);
+\`\`\`c
+${includes}PNError* err = NULL;
+${Name}SDK* client = ${ident}_sdk_new(${cOptions(options, 2)}, &err);
 \`\`\`
 
 `)

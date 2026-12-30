@@ -4,12 +4,15 @@ from __future__ import annotations
 from typing import Any, Iterable
 import base64
 import json
+from numbers import Number
 import threading
 from urllib.parse import quote
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.schema import OPTION, OPTSPEC
 from projectname_sdk.utility.media import RAW_BODY, header_value, is_binary_response
+from projectname_sdk.utility.plain import wire_text
 
 
 # Everything that leaves the pipeline passes through clean: the error, the
@@ -137,10 +140,10 @@ def clean_add_sensitive(ctx: Any, val: Any, under: bool = False, depth: int = 0,
                         seen: list[int] | None = None) -> None:
     if val is None or _MAXDEPTH <= depth or isinstance(val, bool):
         return
-    if isinstance(val, (str, int, float)):
+    if isinstance(val, (str, Number)):
         if under:
-            text = str(int(val)) if isinstance(val, float) and val.is_integer() else str(val)
-            clean_add_util(ctx, text)
+            clean_add_util(ctx, str(val))
+            clean_add_util(ctx, wire_text(val))
         return
     if not isinstance(val, (dict, list, tuple)):
         return
@@ -183,11 +186,6 @@ def _sensitive_key(cfg: dict[str, Any], key: Any) -> bool:
 
 def _is_function(val: Any) -> bool:
     return callable(val) and not isinstance(val, type)
-
-
-# A file object, as media reads one. It reads once, so it is never read here.
-def _is_stream(val: Any) -> bool:
-    return not isinstance(val, type) and callable(getattr(val, "read", None))
 
 
 # The request body of a point the model marks binary, and a response body
@@ -250,7 +248,8 @@ def _describe_binary(val: Any, bodies: list[dict[str, Any]]) -> dict[str, Any] |
         desc = {_BINARY: "bytes", "size": len(val)}
     elif isinstance(val, memoryview):
         desc = {_BINARY: "bytes", "size": val.nbytes}
-    elif _is_stream(val):
+    elif read_once(val):
+        # Never read here, since the transport has yet to send it.
         desc = {_BINARY: "stream"}
 
     if desc is not None and binary is not None and binary["type"] is not None:

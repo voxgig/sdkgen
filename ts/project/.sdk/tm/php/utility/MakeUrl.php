@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 // ProjectName SDK utility: make_url
 
+require_once __DIR__ . '/Param.php';
+require_once __DIR__ . '/Plain.php';
+
 class ProjectNameMakeUrl
 {
     /**
@@ -21,6 +24,10 @@ class ProjectNameMakeUrl
             return ['', $ctx->make_error('url_no_result', 'Expected context result property to be defined.')];
         }
 
+        // A hook may have set these.
+        $spec->params = ProjectNamePlain::sentForm($spec->params);
+        $spec->query = ProjectNamePlain::queryForm($spec->query ?? []);
+
         // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
         $path = is_string($spec->path) ? $spec->path : '';
         [$route] = self::partUrl($path);
@@ -29,7 +36,8 @@ class ProjectNameMakeUrl
         if ($spec->followed ?? false) {
             $url = $spec->base . '/' . preg_replace('' === $spec->base ? '~^/+~' : '~^/~', '', $route);
         }
-        $resmatch = [];
+        $handled = ProjectNameParam::throughHandle($ctx);
+        $resmatch = $handled ? $ctx->match ?? [] : [];
 
         // Sent with the request, never recorded as the entity's match.
         $authquery = $spec->authquery ?? [];
@@ -48,24 +56,20 @@ class ProjectNameMakeUrl
             $url .= '/';
         }
 
-        $param_items = \Voxgig\Struct\Struct::items($spec->params);
-        if ($param_items) {
-            foreach ($param_items as $item) {
-                $key = $item[0];
-                $val = $item[1];
-                if ($val !== null && is_string($key)) {
-                    $placeholder = '{' . $key . '}';
-                    $val_str = is_string($val) ? $val : (string)$val;
-                    // A whole . or .. is a dot segment, which moves the request to another route.
-                    if ('.' === $val_str || '..' === $val_str) {
-                        return ['', $ctx->make_error('url_param_invalid',
-                            'URL path parameter ' . $key . ' cannot be "' . $val_str . '".')];
-                    }
-                    $encoded = \Voxgig\Struct\Struct::escurl($val_str);
-                    $url = str_replace($placeholder, $encoded, $url);
-                    $tail = str_replace($placeholder, $encoded, $tail);
-                    $resmatch[$key] = $val;
+        foreach (\Voxgig\Struct\Struct::items($spec->params) as [$key, $val]) {
+            $sent = array_map([ProjectNamePlain::class, 'wireText'], ProjectNamePlain::simpleItems($val));
+            if ([] !== $sent) {
+                $placeholder = '{' . $key . '}';
+                $val_str = implode(',', $sent);
+                // A whole . or .. is a dot segment, which moves the request to another route.
+                if ('.' === $val_str || '..' === $val_str) {
+                    return ['', $ctx->make_error('url_param_invalid',
+                        'URL path parameter ' . $key . ' cannot be "' . $val_str . '".')];
                 }
+                $encoded = implode(',', array_map([self::class, 'esc'], $sent));
+                $url = str_replace($placeholder, $encoded, $url);
+                $tail = str_replace($placeholder, $encoded, $tail);
+                $resmatch[$key] = $val;
             }
         }
 
@@ -83,19 +87,14 @@ class ProjectNameMakeUrl
         [, $own, $fragment] = self::partUrl($tail);
         $url .= $own;
         $qsep = '' === $own ? '?' : (in_array($own[-1], ['?', '&'], true) ? '' : '&');
-        $query_items = \Voxgig\Struct\Struct::items($spec->query ?? null);
-        if ($query_items) {
-            foreach ($query_items as $item) {
-                $key = $item[0];
-                $val = $item[1];
-                if ($val !== null && is_string($key)) {
-                    foreach (self::query_pairs($ctx, $key, $val) as $pair) {
-                        $url .= $qsep . $pair;
-                        $qsep = '&';
-                    }
-                    if (!in_array($key, $authquery, true)) {
-                        $resmatch[$key] = $val;
-                    }
+        foreach (\Voxgig\Struct\Struct::items($spec->query) as [$key, $val]) {
+            if (null !== $val) {
+                foreach (self::query_pairs($ctx, (string)$key, $val) as $pair) {
+                    $url .= $qsep . $pair;
+                    $qsep = '&';
+                }
+                if (!$handled && !in_array($key, $authquery, true)) {
+                    $resmatch[$key] = $val;
                 }
             }
         }
@@ -122,8 +121,7 @@ class ProjectNameMakeUrl
 
     private static function esc(mixed $val): string
     {
-        return \Voxgig\Struct\Struct::escurl(is_string($val) ? $val
-            : (is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify($val)));
+        return \Voxgig\Struct\Struct::escurl(ProjectNamePlain::wireText($val));
     }
 
     /**
@@ -135,7 +133,7 @@ class ProjectNameMakeUrl
     private static function query_pairs(ProjectNameContext $ctx, string $key, mixed $val): array
     {
         $islist = \Voxgig\Struct\Struct::islist($val);
-        $ismap = \Voxgig\Struct\Struct::ismap($val);
+        $ismap = \Voxgig\Struct\Struct::ismap($val) && !($val instanceof \SplFileInfo);
         if (!$islist && !$ismap) {
             return [self::esc($key) . '=' . self::esc($val)];
         }

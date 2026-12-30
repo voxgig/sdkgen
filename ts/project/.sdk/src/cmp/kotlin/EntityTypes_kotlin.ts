@@ -5,7 +5,11 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import {
+  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames,
+  omittedMembers,
+} from '@voxgig/sdkgen'
+import type { OmittedMembers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -14,7 +18,7 @@ import {
 
 import { kotlinPackage } from './utility_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinTypeName } from './Language_kotlin'
 
 
 // Kotlin hard keywords, which a property takes backquoted.
@@ -42,21 +46,14 @@ function kotlinProp(name: string): string {
 const DATA_CLASS_MAX_FIELDS = 245
 
 
-function usableItems(typeName: string, items: any[], log?: any): any[] {
+function usableItems(typeName: string, items: any[], omitted?: OmittedMembers): any[] {
   const seen = new Set<string>()
   return items.filter((it: any) => {
     if (!it || null == it.name) {
       return false
     }
     if (!kotlinIdent(it.name)) {
-      if (log && log.warn) {
-        log.warn({
-          point: 'entity-types-skip-field', typeName, field: it.name,
-          note: `kotlin: field "${it.name}" of ${typeName} has no legal ` +
-            `Kotlin identifier form; omitted from the typed model (still ` +
-            `reachable via the runtime map)`,
-        })
-      }
+      omitted?.skip(typeName, it.name)
       return false
     }
     if (seen.has(it.name)) {
@@ -82,8 +79,8 @@ function otherNames(items: any[]): string {
 }
 
 
-function emitRecord(typeName: string, items: any[], log?: any): void {
-  const usable = usableItems(typeName, items, log)
+function emitRecord(typeName: string, items: any[], omitted: OmittedMembers): void {
+  const usable = usableItems(typeName, items, omitted)
   Content(otherNames(items))
 
   if (0 === usable.length) {
@@ -132,7 +129,7 @@ function declaredTypes(model: any): { name: string, items: any[] }[] {
     const fields = (ent.fields ? each(ent.fields) : [])
       .filter((f: any) => f.a !== false)
 
-    types.push({ name: Name, items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
+    types.push({ name: kotlinTypeName(ent, entity), items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
 
     const ops = ent.op || {}
     ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
@@ -166,6 +163,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   const types = declaredTypes(model)
 
   warnEntityTypeCollisions(entity, log, LANG)
+  const omitted = omittedMembers(log, LANG.name, 'their names are no Kotlin identifiers')
 
   File({ name: model.const.Name + 'Types.' + ext }, () => {
 
@@ -189,11 +187,13 @@ object ${model.const.Name}Types {
 
 `)
 
-    types.forEach((type) => emitRecord(type.name, type.items, log))
+    types.forEach((type) => emitRecord(type.name, type.items, omitted))
 
     Content(`}
 `)
   })
+
+  omitted.report()
 })
 
 

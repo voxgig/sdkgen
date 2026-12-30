@@ -1,9 +1,9 @@
 # ProjectName SDK idempotency feature
 
 from __future__ import annotations
-import random
 import threading
 
+from projectname_sdk.core.helpers import random_hex
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
@@ -90,7 +90,4 @@ class ProjectNameIdempotencyFeature(ProjectNameBaseFeature):
         keygen = self.options.get("keygen")
         if callable(keygen):
             return keygen()
-        return "%04x%04x%04x%04x%04x%04x" % (
-            random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
-            random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
-            random.randint(0, 0xFFFF), random.randint(0, 0xFFFF))
+        return random_hex(12)

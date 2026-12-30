@@ -2,7 +2,6 @@ package JAVAPACKAGE.feature;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
 
 import JAVAPACKAGE.core.Context;
@@ -87,7 +86,9 @@ public class ClienttrackFeature extends BaseFeature {
         FeatureOptions.foptStr(h, "agent", "User-Agent"), name());
     FeatureOptions.fheaderSetDefault(spec.headers,
         FeatureOptions.foptStr(h, "client", "X-Client-Id"), session);
-    spec.headers.put(FeatureOptions.foptStr(h, "request", "X-Request-Id"), requestId);
+    String request = FeatureOptions.foptStr(h, "request", "X-Request-Id");
+    spec.headers.put(request, requestId);
+    FeatureOptions.fpercall(ctx, request);
   }
 
   private String name() {
@@ -100,12 +101,6 @@ public class ClienttrackFeature extends BaseFeature {
     if (this.options.get("idgen") instanceof Function) {
       return ((Function<String, String>) this.options.get("idgen")).apply(kind);
     }
-    ThreadLocalRandom r = ThreadLocalRandom.current();
-    String id = String.format("%s-%06x%06x%06x", kind.substring(0, 1),
-        r.nextInt(0x1000000), r.nextInt(0x1000000), r.nextInt(0x1000000));
-    if (id.length() > 20) {
-      id = id.substring(0, 20);
-    }
-    return id;
+    return kind.charAt(0) + "-" + FeatureOptions.frandomHex(9);
   }
 }

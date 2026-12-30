@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeOptions do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Clean, PrepareHeaders, Utility}
+  alias ProjectName.{Clean, Plain, PrepareHeaders, Utility}
   alias ProjectName.Option, as: O
 
   @clean ["active", "keys", "values", "mask", "hint", "min"]
@@ -16,6 +16,9 @@ defmodule ProjectName.MakeOptions do
 
   # The options whose type the spec cannot default: lists and integers.
   @typed Enum.filter(O.entries(), &(&1["active"] == true and Map.has_key?(&1, "default")))
+
+  # The options that hold the caller's own names.
+  @named ["headers", "params", "server.variable"]
 
   # The secrets and station features supply the credential at the transport,
   # after the construction check and the auth step.
@@ -43,6 +46,8 @@ defmodule ProjectName.MakeOptions do
 
     opts = S.clone(options)
     opts = if S.ismap(opts), do: opts, else: S.jm([])
+
+    for id <- @named, names = Plain.name_map(read(opts, id)), do: place(opts, O.path(id), names)
 
     config = H.or_(S.getprop(ctx, "config"), S.jm([]))
     co = S.getprop(config, "options")
@@ -167,7 +172,7 @@ defmodule ProjectName.MakeOptions do
         {config, cfgopts}
       end
 
-    feature_defaults(opts, S.getprop(config, "feature"))
+    feature_defaults(opts, cfgopts, S.getprop(config, "feature"))
 
     map_utility(ctx, read(opts, "utility"))
 
@@ -223,7 +228,7 @@ defmodule ProjectName.MakeOptions do
 
     variables =
       if is_binary(named) do
-        declared = Enum.filter(elems(S.getprop(config, "servers")), &(S.ismap(&1) and is_binary(S.getprop(&1, "name"))))
+        declared = Enum.filter(H.elements(S.getprop(config, "servers")), &(S.ismap(&1) and is_binary(S.getprop(&1, "name"))))
         found = Enum.find(declared, &(S.getprop(&1, "name") == named))
 
         if found == nil do
@@ -241,7 +246,7 @@ defmodule ProjectName.MakeOptions do
         end
 
         own = S.getprop(found, "variables")
-        vars = overlay(S.clone(if(S.ismap(own), do: own, else: S.jm([]))), read(given, "server.variable"))
+        vars = overlay(S.clone(if(S.ismap(own), do: own, else: S.jm([]))), Plain.name_map(read(given, "server.variable")))
         place(opts, O.path("server.variable"), vars)
         vars
       else
@@ -286,7 +291,7 @@ defmodule ProjectName.MakeOptions do
     generated = if S.ismap(cfgf), do: Enum.sort(S.keysof(cfgf)), else: []
 
     extended =
-      elems(read(opts, "extend"))
+      H.elements(read(opts, "extend"))
       |> Enum.filter(&S.ismap/1)
       |> Enum.map(&S.getprop(&1, "name"))
 
@@ -312,12 +317,12 @@ defmodule ProjectName.MakeOptions do
     # secrets or station feature supplies it later. With none chosen, every set
     # is named.
     required =
-      Enum.filter(elems(S.getprop(config, "sets")), &(S.ismap(&1) and ids(&1) != []))
+      Enum.filter(H.elements(S.getprop(config, "sets")), &(S.ismap(&1) and ids(&1) != []))
 
     credential =
       if set != nil,
         do: Enum.map(ids(set), &O.path/1),
-        else: Enum.filter(elems(S.getprop(config, "credential")), &is_binary/1)
+        else: Enum.filter(H.elements(S.getprop(config, "credential")), &is_binary/1)
 
     missing =
       Enum.filter(credential, fn path ->
@@ -525,12 +530,12 @@ defmodule ProjectName.MakeOptions do
   # The set the caller names, else the server in use's, else the first whose
   # every credential has a value, else the first.
   defp auth_set(cleanctx, config, given, opts, cfgopts, sdkname) do
-    sets = Enum.filter(elems(S.getprop(config, "sets")), &S.ismap/1)
+    sets = Enum.filter(H.elements(S.getprop(config, "sets")), &S.ismap/1)
 
     if false == read(given, "auth.active") or sets == [] do
       nil
     else
-      servers = Enum.filter(elems(S.getprop(config, "servers")), &S.ismap/1)
+      servers = Enum.filter(H.elements(S.getprop(config, "servers")), &S.ismap/1)
       gs = read(given, "server.name")
       gb = read(given, "base")
 
@@ -694,13 +699,7 @@ defmodule ProjectName.MakeOptions do
   end
 
   # The ids of the options a set's credential is read from.
-  defp ids(set), do: Enum.filter(elems(S.getprop(set, "credential")), &is_binary/1)
-
-  defp elems(v) do
-    if S.islist(v) and S.size(v) > 0,
-      do: Enum.map(0..(S.size(v) - 1), &S.getelem(v, &1)),
-      else: []
-  end
+  defp ids(set), do: Enum.filter(H.elements(S.getprop(set, "credential")), &is_binary/1)
 
   # The spec less the optional entries the options leave out, one per set:
   # validating their alternatives is the bulk of a client's construction.
@@ -755,8 +754,15 @@ defmodule ProjectName.MakeOptions do
       S.ismap(count) and length(S.keysof(count)) == 1 and S.getprop(count, "min") == 1
   end
 
+  # Whether a feature starts: its switch may sit outside the feature map.
+  defp starts(name, dflt, layers) do
+    path = O.feature_path(name, "active")
+    given = layers |> Enum.map(&O.walk(&1, path)) |> Enum.find(&(&1 != nil))
+    if(given == nil, do: S.getprop(dflt, "active"), else: given) == true
+  end
+
   # The model's options for a feature sit beneath the caller's.
-  defp feature_defaults(opts, cfgfeature) do
+  defp feature_defaults(opts, cfgopts, cfgfeature) do
     given = S.getprop(opts, "feature")
 
     if S.ismap(cfgfeature) and (given == nil or S.ismap(given)) do
@@ -766,7 +772,7 @@ defmodule ProjectName.MakeOptions do
       Enum.each(S.keysof(cfgfeature), fn name ->
         dflt = S.getprop(S.getprop(cfgfeature, name), "options")
         fopts = S.getprop(out, name)
-        wanted = if fopts == nil, do: S.getprop(dflt, "active") == true, else: S.ismap(fopts)
+        wanted = if fopts == nil, do: starts(name, dflt, [opts, cfgopts]), else: S.ismap(fopts)
 
         if S.ismap(dflt) and wanted, do: S.setprop(out, name, overlay(S.clone(dflt), fopts))
       end)

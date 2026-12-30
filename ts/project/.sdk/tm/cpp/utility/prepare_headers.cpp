@@ -118,6 +118,16 @@ std::string headerLower(std::string name) {
   return name;
 }
 
+// A header's value as the text that goes out.
+std::string headerText(const std::string& name, const Value& val) {
+  const std::vector<std::string> items = simpleItems(val);
+  std::string out;
+  for (size_t i = 0; i < items.size(); i++) {
+    out += (0 == i ? "" : "cookie" == headerLower(name) ? "; " : ",") + items[i];
+  }
+  return out;
+}
+
 bool holds(const std::vector<std::string>& names, const std::string& name) {
   return names.end() != std::find(names.begin(), names.end(), name);
 }
@@ -198,6 +208,31 @@ std::vector<std::string> namesIn(const Value& headers, const Value& query, const
   return names;
 }
 
+// A call's own headers, each value as the text that goes out. A null stays,
+// since it drops the client's header of its name.
+Value callHeaders(const CtxPtr& ctx) {
+  Value out = copied(ctx->ctrl ? ctx->ctrl->headers : Value::undef());
+  for (auto& kv : *out.as_map()) {
+    if (!is_nullish(kv.second)) kv.second = Value(headerText(kv.first, kv.second));
+  }
+  return out;
+}
+
+// The arguments given for one location. One that the entity's match holds gives
+// way to the call's own headers.
+std::vector<CallArg> carriedArgs(const CtxPtr& ctx, const std::string& kind) {
+  const Value headers = callHeaders(ctx);
+  std::vector<std::string> own = cookieNames(sentCookies(headers, {}));
+  if (headers.is_map()) {
+    for (const auto& kv : *headers.as_map()) own.push_back(placed("header", kv.first));
+  }
+  std::vector<CallArg> out;
+  for (const auto& arg : callArgs(ctx, kind)) {
+    if (!is_nullish(arg.val) && !(arg.held && holds(own, placed(kind, arg.wire)))) out.push_back(arg);
+  }
+  return out;
+}
+
 }  // namespace
 
 // The names a call passes itself: in its headers, in the header and cookie
@@ -208,11 +243,10 @@ std::vector<std::string> ownNames(const CtxPtr& ctx) {
   auto held = ctx->out.extra.find("direct");
   const Value direct = ctx->out.extra.end() == held ? Value::undef() : held->second;
   const Value path = getp(direct, "path");
-  std::vector<std::string> own = namesIn(ctx->ctrl ? ctx->ctrl->headers : Value::undef(), getp(direct, "query"),
+  std::vector<std::string> own = namesIn(callHeaders(ctx), getp(direct, "query"),
                                          as_str(path.is_string() ? path : getp(ctx->point, "orig")));
   for (const std::string where : {"header", "cookie"}) {
-    for (const auto& arg : callArgs(ctx, where)) {
-      if (is_nullish(arg.val)) continue;
+    for (const auto& arg : carriedArgs(ctx, where)) {
       if ("cookie" == where) append(own, cookieNames(cookieKeep(cookiePair(arg.wire, arg.val), {})));
       else own.push_back(placed(where, arg.wire));
     }
@@ -323,29 +357,25 @@ Value prepareHeaders(CtxPtr ctx) {
   // A call's own headers replace the client's of the same name, whatever its case.
   Value own = Helpers::toMapAny(Struct::clone(option(ctx, OPTION("headers"))));
   if (!own.is_map()) own = vmap();
-  Value call = ctx->ctrl ? ctx->ctrl->headers : Value::undef();
-  if (call.is_map()) {
-    cleanAddSensitive(ctx, vmap({{"headers", call}}));
-    for (const auto& kv : *call.as_map()) {
-      dropHeaders(own, {kv.first});
-      if (!is_nullish(kv.second)) map_put(own, kv.first, kv.second);
-    }
+  Value call = callHeaders(ctx);
+  cleanAddSensitive(ctx, vmap({{"headers", call}}));
+  for (const auto& kv : *call.as_map()) {
+    dropHeaders(own, {kv.first});
+    if (!is_nullish(kv.second)) map_put(own, kv.first, kv.second);
   }
 
   Value out = mediaHeaders(ctx->point, own);
 
   // A header argument replaces a default of the same name, whatever its case.
-  for (const auto& arg : callArgs(ctx, "header")) {
-    if (is_nullish(arg.val)) continue;
+  for (const auto& arg : carriedArgs(ctx, "header")) {
     dropHeaders(out, {arg.wire});
-    map_put(out, headerLower(arg.wire), Value(Struct::stringify(arg.val)));
+    map_put(out, headerLower(arg.wire), Value(headerText(arg.wire, arg.val)));
   }
 
   // A cookie argument travels in the cookie header, form serialized and
   // percent-encoded, replacing a same-named cookie the caller's headers send.
   std::vector<std::string> names, pairs;
-  for (const auto& arg : callArgs(ctx, "cookie")) {
-    if (is_nullish(arg.val)) continue;
+  for (const auto& arg : carriedArgs(ctx, "cookie")) {
     if (!arg.val.is_map()) names.push_back(arg.wire);
     for (const auto& pair : cookieKeep(cookiePair(arg.wire, arg.val), {})) {
       names.push_back(parted(pair).first);

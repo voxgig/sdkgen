@@ -14,7 +14,8 @@ import {
 } from '@voxgig/apidef'
 
 
-import { cppVarName, ownNames } from './utility_cpp'
+import { ownNames } from './utility_cpp'
+import { cppHeaderName } from './Language_cpp'
 
 
 // entity/entities.hpp — the entity umbrella header: includes every generated
@@ -35,7 +36,7 @@ const EntityBase = cmp(async function EntityBase(props: any) {
 
 `)
       each(entity, (ent: any) => {
-        Content(`#include "${cppVarName(ent.name)}.${target.ext}"
+        Content(`#include "${cppHeaderName(ent.name)}.${target.ext}"
 `)
       })
 

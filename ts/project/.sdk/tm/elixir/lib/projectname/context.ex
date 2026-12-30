@@ -8,7 +8,7 @@
 defmodule ProjectName.Context do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Control, Operation, Error}
+  alias ProjectName.{Control, Operation, Error, Plain}
 
   def entity_name(entity) do
     if S.ismap(entity) do
@@ -54,10 +54,10 @@ defmodule ProjectName.Context do
     S.setprop(ctx, "utility", inh.("utility"))
 
     # Ctrl.
-    ctrl_raw = gp.("ctrl")
+    ctrl_raw = Plain.named(gp.("ctrl"))
 
     cond do
-      S.ismap(ctrl_raw) ->
+      ctrl_raw != nil ->
         ctrl = Control.new(nil)
         te = S.getprop(ctrl_raw, "throw_err")
 
@@ -72,8 +72,8 @@ defmodule ProjectName.Context do
         if S.ismap(ex), do: S.setprop(ctrl, "explain", ex)
         ac = S.getprop(ctrl_raw, "actor")
         if ac != nil, do: S.setprop(ctrl, "actor", ac)
-        pg = S.getprop(ctrl_raw, "paging")
-        if S.ismap(pg), do: S.setprop(ctrl, "paging", pg)
+        pg = Plain.name_map(S.getprop(ctrl_raw, "paging"))
+        if pg != nil, do: S.setprop(ctrl, "paging", pg)
         # Set by an entity's binary handle: the slot and the direction its bytes move.
         tr = S.getprop(ctrl_raw, "transfer")
         if S.ismap(tr), do: S.setprop(ctrl, "transfer", tr)
@@ -85,8 +85,8 @@ defmodule ProjectName.Context do
         acc = S.getprop(ctrl_raw, "accept")
         if is_binary(acc), do: S.setprop(ctrl, "accept", acc)
         # This call's own headers, over the client's: a nil removes one.
-        hd = S.getprop(ctrl_raw, "headers")
-        if S.ismap(hd), do: S.setprop(ctrl, "headers", hd)
+        hd = Plain.named(S.getprop(ctrl_raw, "headers"))
+        if hd != nil, do: S.setprop(ctrl, "headers", hd)
         S.setprop(ctx, "ctrl", ctrl)
 
       basectx != nil and bp.("ctrl") != nil and gp.("opname") == nil ->
@@ -118,9 +118,9 @@ defmodule ProjectName.Context do
     S.setprop(ctx, "opmap", if(opmap != nil, do: opmap, else: S.jm([])))
 
     S.setprop(ctx, "data", H.or_(H.to_map(gp.("data")), S.jm([])))
-    S.setprop(ctx, "reqdata", H.or_(H.to_map(gp.("reqdata")), S.jm([])))
+    S.setprop(ctx, "reqdata", Plain.name_map(gp.("reqdata")) || S.jm([]))
     S.setprop(ctx, "match", H.or_(H.to_map(gp.("match")), S.jm([])))
-    S.setprop(ctx, "reqmatch", H.or_(H.to_map(gp.("reqmatch")), S.jm([])))
+    S.setprop(ctx, "reqmatch", Plain.name_map(gp.("reqmatch")) || S.jm([]))
 
     # A binary handle's transfer: the control's own record, counted in place.
     S.setprop(ctx, "transfer", S.getprop(S.getprop(ctx, "ctrl"), "transfer"))

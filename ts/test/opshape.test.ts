@@ -12,9 +12,11 @@ import {
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
-  entityMatchItems, applyFacts, seededList,
+  entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
+  fileExampleText, entityPath, routeParams,
 } from '../dist/sdkgen.js'
-import { carriedUses } from '../dist/helpers/opShape.js'
+import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
+import { actionUses, carriedUses, exampleReach, handlePoints, slotPoints } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -1026,7 +1028,7 @@ describe('a list, load or remove whose point sends a body', () => {
     .map((it: any) => [it.name, (it.optional ? 'optional ' : 'required ') + JSON.stringify(it.type)]))
 
   test('takes the body\'s names beside its parameters, none of them required', () => {
-    for (const m of ['POST', 'put', 'PATCH']) {
+    for (const m of ['POST', 'put', 'PATCH', 'DELETE']) {
       deepStrictEqual(types(trace('list', query(['id', 'cursor', 'limit', 'tags'],
         { m, g: { params: { project_id: param('project_id') } } })), 'list'), {
         project_id: 'required "`$STRING`"', id: 'optional "`$ANY`"', cursor: 'optional "`$ANY`"',
@@ -1053,7 +1055,7 @@ describe('a list, load or remove whose point sends a body', () => {
 
   test('a point that sends no body, or names none, adds no member', () => {
     const g = { params: { trace_id: param('trace_id') } }
-    for (const more of [{ m: 'GET' }, { m: 'DELETE' }, { m: 'QUERY' }, { bf: [] }, { bf: false }, { bf: undefined }]) {
+    for (const more of [{ m: 'GET' }, { m: 'QUERY' }, { bf: [] }, { bf: false }, { bf: undefined }]) {
       deepStrictEqual(Object.keys(types(trace('load', query(['limit'], { g, ...more })), 'load')), ['trace_id'],
         JSON.stringify(more))
     }
@@ -1066,7 +1068,21 @@ describe('a list, load or remove whose point sends a body', () => {
       query(['since'], { g, q: { $action: 'facets' } })), 'list')), ['trace_id', 'cursor', 'until'])
   })
 
-  test('an example passes none of them, and validate leaves each unchecked', () => {
+  test('an example passes those its endpoint requires, and a type names the endpoint', () => {
+    const g = { params: { trace_id: param('trace_id') } }
+    const plain = query(['limit', 'reason'], { m: 'DELETE', o: '/traces/{trace_id}', g, br: ['reason'] })
+    const action = query(['limit', 'until'], { o: '/traces/{trace_id}/prune', g, br: ['until'], q: { $action: 'prune' } })
+    const ent = trace('remove', plain, action)
+    deepStrictEqual(requiredItems(ent, 'remove').map((it: any) => [it.name, it.in]),
+      [['trace_id', undefined], ['reason', 'body']])
+    strictEqual(matchArg(TS, ent, 'remove', 'trace_id', '"t1"'), '{ trace_id: "t1", reason: "example" }')
+    deepStrictEqual(requiredByName(opTypeShape(ent, 'remove').items), { reason: ['DELETE /traces/{trace_id}'] })
+    deepStrictEqual(types(ent, 'remove').reason, 'optional "`$ANY`"')
+    deepStrictEqual(requiredByName(opTypeShape(ent, 'remove').actions[0].items),
+      { until: ['POST /traces/{trace_id}/prune'] })
+  })
+
+  test('an example passes none of them where the model does not say, and validate leaves each unchecked', () => {
     const ent = trace('load', query(['limit'], { g: { params: { trace_id: param('trace_id') } } }))
     deepStrictEqual(opRequestShape(ent, 'load').items.map((it: any) => it.name), ['trace_id'])
     const spec = entityOpSpec(ent, 'load')!
@@ -1168,6 +1184,17 @@ describe('opNeedsAction and entityOps', () => {
     deepStrictEqual(entityOps(ent), ['load'])
     deepStrictEqual(introOps({ main: { kit: { entity: { report: ent } } } }), ['load'])
   })
+})
+
+
+test('entityPath gives an entity\'s own endpoint, and an action\'s only where it has no other', () => {
+  const found = { o: '/pet/findByStatus', q: { $action: 'find_by_status' } }
+  const own = { o: '/pet/{petId}', q: { exist: ['id'] } }
+  const op = (...points: any[]) => ({ points })
+  strictEqual(entityPath({ op: { list: op(found), load: op(own) } }), '/pet/{petId}')
+  strictEqual(entityPath({ op: { list: op(found, { o: '/pet' }), load: op(own) } }), '/pet')
+  strictEqual(entityPath({ op: { list: op({ ...own, a: false }), create: op(found) } }), '/pet/findByStatus')
+  strictEqual(entityPath({}), '')
 })
 
 
@@ -1323,6 +1350,77 @@ describe('guardFlowSteps — a generated flow test makes only calls the runtime 
     deepStrictEqual(guardFlowSteps(m), [{ flow: 'BasicMoonFlow', step: 0, op: 'create' }])
     const step = m.main.kit.flow.BasicMoonFlow.step
     deepStrictEqual(step.map((s: any) => [s.a, s.unreachable]), [[false, true], [undefined, undefined]])
+  })
+})
+
+
+describe('fillFileSteps — a file step gives what its endpoint requires', () => {
+  const header = (n: string, or: string) => ({ k: 'header', n, or, r: true, t: '`$STRING`' })
+  const at = (action?: string, ...args: any[]) => {
+    const point = pt('/moon/{id}' + (null == action ? '' : '/' + action), action)
+    return { ...point, g: { header: args }, q: { ...point.q, exist: ['id', ...args.map((it) => it.n)] } }
+  }
+  const tag = header('if_match', 'If-Match')
+  const put = (seed: number, more: any = {}) =>
+    ({ via: 'slot', action: 'art', dir: 'put', content: 'bytes', size: 8, seed, ...more })
+  const get = (seed: number) => ({ via: 'slot', action: 'art', dir: 'get', content: 'bytes', size: 8, seed })
+  const { size: _size, seed: _seed, ...UNCOMPARED } = get(0)
+
+  const untagged = (kit: any) => {
+    const said: any[] = []
+    const left = warnUntaggedWrites({ main: { kit } }, { warn: (entry: any) => said.push(entry) })
+    deepStrictEqual(said.map((entry) => [entry.point, entry.steps]), 0 < left.length ? [['flow-step-untagged', left]] : [])
+    return left
+  }
+
+  const filled = (update: any, step: any[], active = true, left: string[] = []): any[] => {
+    const basic = { entity: 'moon', kind: 'basic', active: true, step: [{ o: 'create' }] }
+    const kit = {
+      entity: { moon: { name: 'moon', op: { load: { points: [at('art')] }, update: { points: [update] } } } },
+      flow: { BasicMoonFlow: basic, FileMoonFlow: { entity: 'moon', kind: 'file', active: true, step } },
+    }
+    fillFileSteps(kit)
+    const once = JSON.stringify(kit)
+    fillFileSteps(kit)
+    strictEqual(JSON.stringify(kit), once, 'a second pass')
+    deepStrictEqual([kit.flow.BasicMoonFlow.active, kit.flow.FileMoonFlow.active], [true, active])
+    deepStrictEqual(untagged(kit), left)
+    return kit.flow.FileMoonFlow.step
+  }
+  const own = (o: string, ...f: any[]) => ({ o, m: { id: 'moon01' }, f })
+
+  test('If-Match takes `*` where the flow stored the file before, any other argument a name', () => {
+    const steps = filled(at('art', tag, header('trace', 'X-Trace')), [
+      { o: 'create', f: [put(1, { via: 'field', action: '', field: 'art' })] },
+      own('load', get(1)), own('update', put(2)), own('load', get(2)),
+    ])
+    deepStrictEqual(steps.map((step) => step.a), [undefined, undefined, undefined, undefined])
+    deepStrictEqual(steps[2].m, { id: 'moon01', if_match: '*', trace: 'trace01' })
+    deepStrictEqual([steps[1].f, steps[3].f], [[get(1)], [get(2)]])
+  })
+
+  test('the first write of a file is left out, and the read after it compares nothing', () => {
+    const steps = filled(at('art', tag), [{ o: 'create' }, own('update', put(1)), own('load', get(1))], true,
+      ['FileMoonFlow#1 (update)'])
+    deepStrictEqual(steps.map((step) => step.a), [undefined, false, undefined])
+    deepStrictEqual(steps[2].f, [UNCOMPARED])
+
+    const plain = filled(at('art'), [{ o: 'create' }, own('update', put(1)), own('load', get(1))])
+    deepStrictEqual(plain, [{ o: 'create' }, own('update', put(1)), own('load', get(1))])
+  })
+
+  test('a flow left with nothing to move is off', () => {
+    filled(at('art', tag), [{ o: 'create' }, own('update', put(1)), { o: 'remove' }], false,
+      ['FileMoonFlow#1 (update)'])
+    filled(at('art'), [{ ...own('update', put(1)), a: false }], false)
+    filled(at('art'), [{ o: 'create' }, own('update', put(1)), { o: 'remove' }])
+  })
+
+  test('a file sent in a field goes to the record, which is there', () => {
+    const field = put(1, { via: 'field', action: '', field: 'art' })
+    const steps = filled(at(undefined, tag), [{ o: 'create' }, own('update', field), own('load', get(1))])
+    deepStrictEqual(steps[1], { ...own('update', field), m: { id: 'moon01', if_match: '*' } })
+    deepStrictEqual(steps[2].f, [get(1)])
   })
 })
 
@@ -1675,6 +1773,91 @@ describe('entitySlots: the bytes of an entity, by action', () => {
 })
 
 
+describe('the arguments of a call through a binary handle', () => {
+  const BIN = { kind: 'raw', media: 'application/zip', binary: true }
+  const arg = (k: string, n: string, r: boolean, or: string = n) => ({ k, n, or, r, t: '`$STRING`' })
+  const id = arg('param', 'id', true)
+  const exist = (...names: string[]) => ({ $action: 'content', exist: names })
+
+  // A slot whose read and whose write each take arguments in every place,
+  // beside a plain load and a slot of no argument.
+  const ledger = () => ({
+    Name: 'Ledger', name: 'ledger', id: { field: 'id', name: 'id' },
+    fields: { id: { n: 'id', t: '`$STRING`' }, label: { n: 'label', t: '`$STRING`' } },
+    op: {
+      load: { name: 'load', points: [
+        { g: { params: [id], query: [arg('query', 'fields', false)] }, q: { exist: ['id'] } },
+        { g: { params: [id], query: [arg('query', 'page_size', false, 'pageSize'), arg('query', 'path', true)],
+          header: [arg('header', 'x_region', true, 'X-Region')], cookie: [arg('cookie', 'theme', false)] },
+        q: exist('id', 'path', 'x_region'), rs: BIN },
+        { g: { params: [id] }, q: { $action: 'cover', exist: ['id'] }, rs: { ...BIN, media: 'image/png' } },
+        { a: false, g: { query: [arg('query', 'old', true)] }, q: exist('old'), rs: BIN },
+      ] },
+      update: { name: 'update', points: [
+        { g: { params: [id], query: [arg('query', 'summary', false)],
+          header: [arg('header', 'x_trace', true, 'X-Trace')] }, q: exist('id', 'x_trace'), rb: BIN },
+      ] },
+    },
+  })
+  const content = (ent: any) => entitySlots(ent).find((slot: any) => 'content' === slot.name)!
+  const names = (items: any[]) => items.map((it: any) => it.name + (it.optional ? '?' : ''))
+
+  test('a slot\'s endpoints are those of its action that move bytes its way', () => {
+    const ent = ledger()
+    deepStrictEqual(slotPoints(ent, content(ent), 'read'), [ent.op.load.points[1]])
+    deepStrictEqual(slotPoints(ent, content(ent), 'write'), [ent.op.update.points[0]])
+    deepStrictEqual(slotPoints(ent, { name: 'cover', action: 'cover', read: 'load' }, 'write'), [])
+    deepStrictEqual(slotMedia(ent, content(ent)), { read: 'application/zip', write: 'application/zip' })
+    deepStrictEqual(handlePoints(ent),
+      [ent.op.load.points[1], ent.op.update.points[0], ent.op.load.points[2]])
+  })
+
+  test('the match holds each, after the record and the path, by the model\'s name', () => {
+    deepStrictEqual(names(entityMatchItems(ledger())),
+      ['id', 'label', 'page_size', 'path', 'x_region', 'theme', 'summary', 'x_trace'])
+  })
+
+  test('an example gives the match what the slot\'s own endpoint requires', () => {
+    const ent = ledger()
+    deepStrictEqual(names(slotMatchItems(ent, content(ent), 'read')), ['id', 'path', 'x_region'])
+    deepStrictEqual(names(slotMatchItems(ent, content(ent), 'write')), ['id', 'x_trace'])
+    deepStrictEqual(names(slotMatchItems(ent, { name: 'cover', action: 'cover', read: 'load' }, 'read')), ['id'])
+    deepStrictEqual(names(fileCallItems(ent, 'load')), ['id'])
+  })
+
+  test('an example gives If-Match `*`, whatever the model calls it, and any other its own name', () => {
+    const ent = ledger()
+    const args = [arg('header', 'IF-MATCH', true), arg('header', 'if_range', true, 'If-Range'),
+      arg('cookie', 'if_match', true, 'If-Match')]
+    ent.op.update.points[0] = { g: { params: [id], header: args.slice(0, 2), cookie: args.slice(2) },
+      q: exist('id', ...args.map((it) => it.n)), rb: BIN } as any
+    deepStrictEqual(slotMatchItems(ent, content(ent), 'write').map((it: any) => [it.name, fileExampleText(ent, it)]),
+      [['id', 'ledger_id'], ['IF-MATCH', '*'], ['if_range', 'if_range'], ['if_match', 'if_match']])
+  })
+
+  test('an upload session\'s send takes them too, and its example leaves the path to the record', () => {
+    const send = (kind: string, ...args: any[]) =>
+      ({ points: [{ g: { params: [id], [kind]: args }, q: { exist: ['id'] } }] })
+    const upload: any = {
+      Name: 'Upload', name: 'upload', id: { field: 'id', name: 'id' },
+      fields: { id: { n: 'id', t: '`$STRING`' } },
+      session: { active: true, dialect: 'tus', append: 'update', offset: 'load' },
+      op: {
+        create: { name: 'create', points: [{ g: { query: [arg('query', 'folder', true)] }, q: {} }] },
+        load: { name: 'load', ...send('query', arg('query', 'path', true), arg('query', 'trace', false)) },
+        update: { name: 'update', ...send('header', arg('header', 'x_region', true, 'X-Region')) },
+      },
+    }
+    deepStrictEqual(names(entityMatchItems(upload)), ['id', 'path', 'trace', 'x_region'])
+    deepStrictEqual(names(sessionMatchItems(upload)), ['path', 'x_region'])
+    deepStrictEqual(sessionMatchItems(ledger()), [])
+
+    upload.session.active = false
+    deepStrictEqual(names(entityMatchItems(upload)), ['id'])
+  })
+})
+
+
 describe('modelCodecs and codecExcludes: only what the points of a model use ships', () => {
   const model = (points: any[]) => ({
     main: { kit: { entity: { e: { name: 'e', active: true, op: { create: { name: 'create', points } } } } } },
@@ -1825,6 +2008,17 @@ describe('routeDirectPath: a route a direct() call fills from the params option'
     const stray = point('/x/{other}', ['account_id'], [{ n: 'account_id', or: 'accountId' }])
     strictEqual(routeDirectPath(model(stray), op(stray)), '')
   })
+
+  test('none for a GraphQL field, whose arguments go out in the body', () => {
+    const rest = { ...point('/label', [], [{ n: 'name', or: 'name', r: true, t: '`$STRING`' }]), m: 'POST' }
+    const field = {
+      ...rest, k: 'graphql', o: 'labelCreate',
+      gq: { field: 'labelCreate', optype: 'mutation', vars: [{ name: 'name', from: 'name', gqltype: 'String!' }] },
+    }
+    deepStrictEqual(routeParams(op(rest)).map((p) => [p.name, p.value]), [['name', 'route101']])
+    deepStrictEqual(routeParams(op(field)), [])
+    strictEqual(routeDirectPath(model(field), op(field)), '')
+  })
 })
 
 
@@ -1852,9 +2046,10 @@ describe('entityMatchItems: what an entity\'s match holds', () => {
     })
   })
 
-  test('a query parameter is not held: a stored match never reaches the query', () => {
+  test('a query, header or cookie argument of a plain operation is not held', () => {
     const items = entityMatchItems(ent([{ g: { params: [arg('param', 'id', 'STRING')],
-      query: [arg('query', 'ref', 'STRING'), arg('query', 'title', 'INTEGER')] } }]))
+      query: [arg('query', 'ref', 'STRING'), arg('query', 'title', 'INTEGER')],
+      header: [arg('header', 'x_region', 'STRING')], cookie: [arg('cookie', 'theme', 'STRING')] } }]))
     deepStrictEqual(types(items), { id: ['`$INTEGER`', '`$STRING`'], title: ['`$STRING`'] })
   })
 
@@ -1934,6 +2129,59 @@ describe('a header or a cookie argument', () => {
     deepStrictEqual(names(requestExampleItems(order('create', {}, { header: [key] }), 'create')), ['note?'])
   })
 
+  // Petstore's: one endpoint adds a pet, and one changes the pet of an id by a form.
+  test('an example creates by the list, not by the endpoint of one record', () => {
+    const item = { m: 'POST', o: '/pet/{petId}', s: [{ lit: 'pet' }, { var: 'id' }],
+      g: { params: [{ ...id, or: 'petId' }] }, q: { exist: ['id'] } }
+    const list = { m: 'POST', o: '/pet', s: [{ lit: 'pet' }], bf: ['name'] }
+    const pet = (opname: string) => ({
+      name: 'pet',
+      fields: { id: { n: 'id', t: '`$INTEGER`', r: false }, name: { n: 'name', t: '`$STRING`', r: true } },
+      op: { [opname]: { name: opname, points: [item, list] } },
+    })
+    const example = (opname: string) => [exampleReach(pet(opname), opname).pt.o,
+      names(requestExampleItems(pet(opname), opname).filter((it: any) => !it.optional))]
+    deepStrictEqual(example('create'), ['/pet', ['name']])
+    deepStrictEqual(example('update'), ['/pet/{petId}', ['id']])
+  })
+
+  test('an example shows what its endpoint requires, and a type names the endpoint', () => {
+    const TEXT = { t: '`$STRING`', r: false }
+    const item = { m: 'POST', o: '/pet/{petId}', s: [{ lit: 'pet' }, { var: 'id' }],
+      g: { params: [{ ...id, or: 'petId' }] }, q: { exist: ['id'] },
+      rb: { kind: 'form', media: 'application/x-www-form-urlencoded', fields: [
+        { name: 'name' }, { name: 'state', required: true }] } }
+    const list = { m: 'POST', o: '/pet', s: [{ lit: 'pet' }], bf: ['name', 'state', 'tag'], br: ['name', 'tag'] }
+    const pet = (...points: any[]) => ({
+      name: 'pet',
+      fields: { id: { ...id, r: false }, name: { n: 'name', ...TEXT }, state: { n: 'state', ...TEXT },
+        tag: { n: 'tag', ...TEXT } },
+      op: { create: { name: 'create', points } },
+    })
+    const example = (ent: any) => names(requestExampleItems(ent, 'create').filter((it: any) => !it.optional))
+    const typed = (ent: any) => opTypeShape(ent, 'create').items
+      .map((it: any) => [it.name, it.optional, it.requiredBy ?? null])
+
+    deepStrictEqual(example(pet(item, list)), ['name', 'tag'])
+    deepStrictEqual(typed(pet(item, list)), [['name', true, ['POST /pet']], ['state', true, ['POST /pet/{petId}']],
+      ['tag', true, ['POST /pet']], ['id', true, ['POST /pet/{petId}']]])
+    deepStrictEqual(example(pet(item)), ['id', 'state'])
+    deepStrictEqual(example(pet({ ...list, br: false })), [])
+    deepStrictEqual(example(pet({ ...list, br: undefined })), [])
+
+    const act = { ...list, q: { $action: 'wash' } }
+    deepStrictEqual(typed(pet(act)).slice(0, 2), [['name', true, ['POST /pet']], ['state', true, null]])
+    deepStrictEqual(example(pet(act)), ['name', 'tag'])
+  })
+
+  test('an example shows a field ahead of an argument no call need give', () => {
+    const update = (...query: any[]) =>
+      names(requestExampleItems(order('update', { params: [id], query }), 'update'))
+    deepStrictEqual(update(arg('query', 'expand'), arg('query', 'mode', { r: true })),
+      ['id', 'mode', 'note?', 'expand?'])
+    deepStrictEqual(update(arg('query', 'expand'), arg('query', 'note')), ['id', 'note?', 'expand?'])
+  })
+
   test('an example still sends the data it did beside one', () => {
     strictEqual(dataArg(TS, order('create', { header: [key] }), 'create', 'id'),
       '{ note: "example", idempotency_key: "example" }')
@@ -1947,20 +2195,21 @@ describe('a header or a cookie argument', () => {
     })
   })
 
-  test('the reference lists it once for each need, and none that a read of bytes declares', () => {
+  test('the reference lists it once for each need, a read of bytes included', () => {
     const uses = (ent: any) => carriedUses(ent).map((it: any) => [it.name, it.optional, it.uses])
     const ent = order('load', { header: [arg('header', 'Range'), key] })
     ent.op.create = order('create', { header: [key], cookie: [arg('cookie', 'tenant')] }).op.create
     ent.op.create.points.push({ ...ent.op.create.points[0], q: { $action: 'send' }, g: { header: [key] } })
     const write = [{ op: 'create' }, { op: 'create', action: 'send' }]
-    deepStrictEqual(uses(ent), [
+    const listed = [
       ['idempotency_key', false, [{ op: 'load' }, ...write]],
       ['range', true, [{ op: 'load' }]],
       ['tenant', true, [{ op: 'create' }]],
-    ])
+    ]
+    deepStrictEqual(uses(ent), listed)
 
     ent.op.load.points[0].rs = { kind: 'raw', media: 'application/pdf', binary: true }
-    deepStrictEqual(uses(ent), [['idempotency_key', false, write], ['tenant', true, [{ op: 'create' }]]])
+    deepStrictEqual(uses(ent), listed)
   })
 
   test('validate names it, and leaves it unchecked', () => {
@@ -2073,5 +2322,167 @@ describe('an action beside a plain route', () => {
     deepStrictEqual(opTypeShape(job('create', act('launch', { params: [box] })), 'create').actions, [])
     deepStrictEqual(opTypeShape(job('create', plain), 'create').actions, [])
     deepStrictEqual(opTypeShape(job('create'), 'load').actions, [])
+  })
+
+
+  const uses = (ent: any) => actionUses(ent).map((use: any) =>
+    [use.op, use.action, use.route, use.needs.map((it: any) => it.name).join(' ')])
+
+  test('is listed by operation and name, a row for each route, with what the route requires', () => {
+    const ent = job('create', plain, act('launch', { params: [box, param('zone', false)] }),
+      act('attach', { params: [box], header: [{ n: 'reason', or: 'X-Reason', t: '`$STRING`', r: true }] }),
+      act('launch', { params: [box, param('id')] }))
+    ent.op.load = job('load', act('schema', {}, { m: 'GET' })).op.load
+    deepStrictEqual(uses(ent), [
+      ['load', 'schema', 'GET /boxes/{box_id}/jobs/schema', ''],
+      ['create', 'attach', 'POST /boxes/{box_id}/jobs/attach', 'box_id reason'],
+      ['create', 'launch', 'POST /boxes/{box_id}/jobs/launch', 'box_id'],
+      ['create', 'launch', 'POST /boxes/{box_id}/jobs/launch', 'box_id id'],
+    ])
+    deepStrictEqual(uses(job('create', plain)), [])
+    deepStrictEqual(uses({ name: 'job' }), [])
+  })
+
+  test('is not listed where it, or its operation, is switched off', () => {
+    const ent = job('create', plain, act('launch', {}, { a: false }), act('attach'))
+    deepStrictEqual(uses(ent).map((use) => use[1]), ['attach'])
+    ent.op.create.active = false
+    deepStrictEqual(uses(ent), [])
+  })
+
+  test('needs a name that chooses it, typed as an array where that name is the whole body', () => {
+    const needs = (more: any) => actionUses(job('create', act('import', {}, more)))[0].needs
+      .map((it: any) => [it.name, it.type])
+    deepStrictEqual(needs({ q: { $action: 'import', exist: ['jobs'] }, bf: ['jobs'], t: { req: '`reqdata.jobs`' } }),
+      [['jobs', '`$ARRAY`']])
+    deepStrictEqual(needs({ q: { $action: 'import', exist: ['jobs'] }, bf: ['jobs'], t: { req: '`reqdata`' } }),
+      [['jobs', '`$ANY`']])
+    deepStrictEqual(needs({ rb: { kind: 'raw', media: 'text/plain' } }), [['$body', '`$STRING`']])
+  })
+
+  test('says how it moves a file', () => {
+    const image = { kind: 'raw', media: 'image/png', binary: true }
+    const parts = (binary: boolean) => ({ rb: { kind: 'multipart', fields: [{ name: 'note' }, { name: 'file', binary }] } })
+    deepStrictEqual(actionUses(job('create', act('a', {}, { rb: image }), act('b', {}, { rs: image }),
+      act('c', {}, parts(true)), act('d', {}, parts(false)), act('e'))).map((use: any) => use.file),
+    ['whole', 'whole', 'part', undefined, undefined])
+  })
+
+  test('needs what its body requires, where the model says it', () => {
+    const use = (more: any, op = 'create') => {
+      const ent = job(op, act('a', { params: [box] }, more))
+      ent.fields = { size: { n: 'size', t: '`$INTEGER`', r: false } }
+      const { needs, body } = actionUses(ent)[0]
+      return [needs.map((it: any) => it.name + ' ' + it.type).join(', '), body]
+    }
+    const path = 'box_id `$STRING`'
+    for (const op of ['create', 'update', 'remove']) {
+      deepStrictEqual(use({ bf: ['note', 'size'], br: ['note'] }, op), [path + ', note `$ANY`', undefined], op)
+      deepStrictEqual(use({ bf: ['note', 'size'], br: false }, op), [path, undefined], op)
+    }
+    deepStrictEqual(use({ bf: ['note', 'size'], br: ['note', 'size'] }), [path + ', size `$INTEGER`, note `$ANY`', undefined])
+    const parts = (...fields: any[]) => ({ rb: { kind: 'form', fields } })
+    deepStrictEqual(use(parts({ name: 'note', required: true }, { name: 'size' })), [path + ', note `$ANY`', undefined])
+    deepStrictEqual(use(parts({ name: 'note' }, { name: 'size' })), [path, ''])
+  })
+
+  test('names a body with a field that it does not say it needs', () => {
+    const body = (more: any) => actionUses(job('create', act('a', { params: [box] }, more)))[0].body
+    const form = (name: string) => ({ rb: { kind: 'form', fields: [{ name }] } })
+    deepStrictEqual([{ bf: ['note'] }, { bf: ['box_id', 'note'] }, { bf: false }, form('note')].map(body), ['', '', '', ''])
+    deepStrictEqual([{}, { nb: true }, { bf: ['box_id'] }, form('box_id'), { rb: { kind: 'raw', media: 'text/plain' } }].map(body),
+      [undefined, undefined, undefined, undefined, undefined])
+
+    const input = (gqltype: string, from = '') => body({ k: 'graphql', gq: { vars: [{ name: 'input', from, gqltype }] } })
+    deepStrictEqual([input('NoteInput!'), input('[LineInput!]!')], ['NoteInput', 'LineInput'])
+    deepStrictEqual([input('NoteInput'), input('[LineInput!]'), input('ID!', 'id')], [undefined, undefined, undefined])
+  })
+
+  test('needs nothing that the client sends by itself', () => {
+    const ent = job('create', plain, act('launch', { params: [box], header: [
+      { n: 'x_api_key', or: 'X-API-Key', t: '`$STRING`', r: true }, { n: 'x_client', or: 'X-Client', t: '`$STRING`', r: true },
+    ] }, { q: { $action: 'launch', exist: ['box_id', 'x_api_key', 'x_client'] } }))
+    const model = (info: any, headers: any) => applyFacts({
+      name: 'shop', main: { kit: { info, config: { headers }, entity: { job: JSON.parse(JSON.stringify(ent)) } } },
+    }).main.kit.entity.job
+    deepStrictEqual(uses(model({}, {}))[0][3], 'box_id x_api_key x_client')
+    deepStrictEqual(uses(model({
+      auth: true, scheme: { key: { type: 'apiKey', in: 'header', name: 'X-API-Key' } }, requirement: [['key']],
+    }, { 'x-client': 'c1' }))[0][3], 'box_id')
+  })
+
+  test('of a GraphQL operation is named by its field, and needs what fills its variables', () => {
+    const vars = [{ name: 'jobId', from: 'job_id', gqltype: 'ID!' }, { name: 'note', from: 'note', gqltype: 'String' }]
+    const point = {
+      k: 'graphql', m: 'POST', o: 'jobLaunch', gq: { field: 'jobLaunch', vars }, q: { $action: 'launch', exist: ['job_id'] },
+    }
+    deepStrictEqual(uses(job('update', point)), [['update', 'launch', 'jobLaunch', 'job_id']])
+  })
+})
+
+
+describe('a body whose definition names no field', () => {
+  const open = (opname: string, ...points: any[]) => opTypeShape(
+    { name: 'box', fields: {}, op: { [opname]: { name: opname, points } } }, opname).open
+  const body = (bf: any, more: any = {}) => ({ m: 'PUT', o: '/box/{id}', g: {}, bf, ...more })
+
+  test('opens the type of a write', () => {
+    for (const op of ['create', 'update', 'patch']) {
+      deepStrictEqual([body(false), body(['title']), body(undefined), body(undefined, { nb: true })]
+        .map((pt) => open(op, pt)), [true, false, false, false], op)
+      strictEqual(open(op, body(['title']), body(false)), true, op)
+    }
+  })
+
+  test('opens no other type, and none by an action or a GraphQL document', () => {
+    deepStrictEqual(['load', 'list', 'remove'].map((op) => open(op, body(false))), [false, false, false])
+    strictEqual(open('update', body(['title']), body(false, { q: { $action: 'close' } })), false)
+    strictEqual(open('update', body(false, { k: 'graphql', gq: { vars: [] } })), false)
+    strictEqual(opTypeShape({ name: 'box' }, 'update').open, false)
+  })
+})
+
+
+describe('the type of a GraphQL call', () => {
+  const arg = { k: 'param', n: 'book_id', or: 'bookId', r: true, t: '`$STRING`' }
+  const input = { name: 'input', from: '', gqltype: 'BookInput!' }
+  const gql = (vars: any[], more: any = {}) =>
+    ({ k: 'graphql', m: 'POST', o: 'book', gq: { field: 'book', vars }, g: { params: [] }, ...more })
+  const names = (opname: string, ...points: any[]) => opTypeShape({
+    name: 'book', fields: { id: { n: 'id', t: '`$STRING`' }, title: { n: 'title', t: '`$STRING`' } },
+    op: { [opname]: { name: opname, points } },
+  }, opname).items.map((it: any) => it.name)
+
+  const every = ['load', 'list', 'remove', 'create', 'update', 'patch']
+
+  test('names no field of the record where no input object takes one', () => {
+    for (const op of every) {
+      deepStrictEqual(names(op, gql([])), [], op)
+      deepStrictEqual(names(op, gql([{ name: 'bookId', from: 'book_id', gqltype: 'String!' }],
+        { g: { params: [arg] } })), ['book_id'], op)
+      deepStrictEqual(names(op, { k: 'http', m: 'GET', o: '/book', g: {} }), ['id', 'title'], op)
+    }
+  })
+
+  test('names the fields of its input object, or, where the model gives none, those of the record', () => {
+    for (const op of every) {
+      deepStrictEqual(names(op, gql([input], { bf: ['title'] })), ['title'], op)
+      deepStrictEqual(names(op, gql([input])), ['id', 'title'], op)
+    }
+    deepStrictEqual(names('update', gql([]), gql([input], { bf: ['title'] })), ['title'])
+  })
+
+  test('is closed where the operation takes no argument', () => {
+    const closed = (opname: string, ...points: any[]) => opTypeShape(
+      { name: 'book', fields: {}, op: { [opname]: { name: opname, points } } }, opname).closed
+    const http = { k: 'http', m: 'GET', o: '/book', g: {} }
+    const mine = { q: { $action: 'mine' } }
+    for (const op of every) {
+      deepStrictEqual([
+        [gql([])], [gql([]), gql([])], [gql([], mine)], [gql([]), gql([], mine)],
+        [gql([input], { bf: ['title'] })], [gql([]), http], [http], [],
+      ].map((points) => closed(op, ...points)), [true, true, false, false, false, false, false, false], op)
+    }
+    strictEqual(opTypeShape({ name: 'book' }, 'load').closed, false)
   })
 })

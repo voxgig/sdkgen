@@ -24,7 +24,7 @@ accessors); use \`h.to_map\` to safely coerce a value to a map.
 ${target.name}/
 ├── root.zig                     -- Module root (re-exports the public surface)
 ├── build.zig                    -- Build + test wiring
-├── core/                        -- Pipeline types, config, client (sdk.zig)
+├── core/                        -- Pipeline types, config, entity base, client (sdk.zig)
 ├── entity/                      -- Per-entity clients (one file each)
 ├── feature/                     -- Feature implementations
 ├── utility/                     -- Utilities + the vendored voxgig struct port

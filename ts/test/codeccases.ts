@@ -538,6 +538,7 @@ const SESSION_MODEL = sessionEntity('upload', 'tus', 'application/offset+octet-s
 function sessionEntity(name: string, dialect: string, media: string, ...own: [string, string][]):
   string {
   const id = `{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "${name}01" }`
+  const trace = `{ k: "query", n: "trace", or: "trace", r: false, t: "\`$STRING\`" }`
   const headers = own.map(([n, or]) =>
     `{ k: "header", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`", a: false }`).join(' ')
   return `
@@ -562,12 +563,12 @@ main: kit: entity: ${name}: {
       t: { req: "\`reqdata\`", res: "\`body\`" }
     } ] }
     load: { name: "load", points: [ {
-      g: { params: [ ${id} ] }
+      g: { params: [ ${id} ], query: [ ${trace} ] }
       m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
       t: { req: "\`reqdata\`", res: "\`body\`" }
     } ] }
     update: { name: "update", points: [ {
-      g: { params: [ ${id} ], header: [ ${headers} ] }
+      g: { params: [ ${id} ], query: [ ${trace} ], header: [ ${headers} ] }
       m: "PATCH", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
       q: { exist: ["id"] }
       rb: { kind: "raw", media: "${media}", binary: true }
@@ -582,6 +583,96 @@ main: kit: entity: ${name}: {
 }
 
 main: kit: flow: Basic${name[0].toUpperCase() + name.slice(1)}Flow: { entity: "${name}", kind: "basic", name: "Basic${name[0].toUpperCase() + name.slice(1)}Flow", step: [] }
+`
+}
+
+
+// A slot whose endpoints take arguments outside their path: one renamed, one
+// under a name no identifier spells, and some that a call may leave out.
+const LEDGER_MODEL = ledgerEntity()
+
+
+function ledgerEntity(): string {
+  const arg = (kind: string, name: string, wire: string, required: boolean, type = 'STRING') =>
+    `{ k: "${kind}", n: "${name}", or: "${wire}", r: ${required}, t: "\`$${type}\`" }`
+  const id = `{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "l01" }`
+  const path = arg('query', 'path', 'path', true)
+  const region = arg('header', 'x_region', 'X-Region', true)
+  return `
+main: kit: entity: ledger: {
+  alias: field: {}
+  name: "ledger"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    label: { name: "label", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: { name: "load", points: [
+      {
+        g: {
+          params: [ ${id} ]
+          query: [ ${arg('query', 'page_size', 'pageSize', false, 'INTEGER')} ${path} ]
+          header: [ ${region} ]
+          cookie: [ ${arg('cookie', 'viewer_token', 'viewerToken', false)} ]
+        }
+        m: "GET", o: "/ledger/{id}/content", s: [{ lit: "ledger" }, { var: "id" }, { lit: "content" }]
+        q: { "$action": "content", exist: ["id", "path", "x_region"] }
+        rs: { kind: "raw", media: "application/zip", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+      {
+        g: {
+          params: [ ${id} ]
+          query: [ ${arg('query', 'page_size', 'pageSize', false, 'INTEGER')} ]
+          header: [ ${arg('header', 'x_region', 'X-Region', false)} ]
+        }
+        m: "GET", o: "/ledger/{id}", s: [{ lit: "ledger" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+    ] }
+    update: { name: "update", points: [ {
+      g: {
+        params: [ ${id} ]
+        query: [ ${path} ${arg('query', 'summary', 'summary', false)} ]
+        header: [ ${arg('header', 'X-Trace', 'X-Trace', true)} ${region} ]
+      }
+      m: "PUT", o: "/ledger/{id}/content", s: [{ lit: "ledger" }, { var: "id" }, { lit: "content" }]
+      q: { "$action": "content", exist: ["X-Trace", "id", "path", "x_region"] }
+      rb: { kind: "raw", media: "application/zip", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    create: { name: "create", points: [ {
+      m: "POST", o: "/ledger", s: [{ lit: "ledger" }]
+      rs: { kind: "json", media: "application/json" }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    remove: { name: "remove", points: [ {
+      g: { params: [ ${id} ] }
+      m: "DELETE", o: "/ledger/{id}", s: [{ lit: "ledger" }, { var: "id" }]
+      q: { exist: ["id"] }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+
+main: kit: flow: BasicLedgerFlow: { entity: "ledger", kind: "basic", name: "BasicLedgerFlow", step: [] }
+
+main: kit: flow: FileLedgerFlow: {
+  entity: "ledger", kind: "file", name: "FileLedgerFlow"
+  step: [
+    { o: "create", i: { ref: "ledger_ref01" }, m: {}, d: {}, s: [], v: [] }
+    { o: "update", i: { ref: "ledger_ref01", suffix: "_tf0" }, m: { id: "ledger01" }, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "content", dir: "put", content: "bytes", size: 512, seed: 1 } ] }
+    { o: "load", i: { ref: "ledger_ref01", suffix: "_tf1" }, m: { id: "ledger01" }, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "content", dir: "get", content: "bytes", size: 512, seed: 1 } ] }
+    { o: "remove", i: { ref: "ledger_ref01", suffix: "_rm0" }, m: { id: "ledger01" }, d: {}, s: [], v: [] }
+  ]
+}
 `
 }
 
@@ -684,5 +775,6 @@ export {
   CODEC_MODEL,
   FILE_ALONE_MODEL,
   KEPT_MODEL,
+  LEDGER_MODEL,
   SESSION_MODEL,
 }

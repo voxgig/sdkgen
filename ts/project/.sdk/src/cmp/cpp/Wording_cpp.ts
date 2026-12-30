@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { entityListVar, errorsDirectLead, exampleParts, explainDirect, explainState, stringLiteral } from '@voxgig/sdkgen'
 
@@ -8,6 +8,10 @@ import { LANG } from './Language_cpp'
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: 'err->code', status: 'err->status',
+    missing: 'err->notFound()', message: 'err->msg',
+  }),
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -47,6 +51,34 @@ if (!(getp(result, "ok") == Value(true))) {
 }
 
 
+const graphql: GraphqlWording = {
+  method: 'graphql()',
+  direct: 'direct()',
+  signature: () => 'graphql(query, variables, ctrl) -> Value',
+  types: ['std::string', 'Value', 'Value'],
+  row: () => ['graphql', '(query, variables, ctrl) -> Value'],
+  err: `a map of the first one's \`code\` and \`message\`, with the \`status\``,
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `{${stringLiteral(LANG, name)}, Value(${stringLiteral(LANG, value)})}`)
+    return `\`\`\`cpp
+Value result = client->graphql(
+    ${stringLiteral(LANG, x.text)}${0 === vars.length ? '' : `,
+    vmap({${vars.join(', ')}})`});
+
+if (getp(result, "ok") == Value(true)) {
+  std::cout << Struct::jsonify(getp(result, "data")) << std::endl;
+} else {
+  std::cerr << "request failed: " << Helpers::toInt(getp(result, "status")) << " "
+            << Struct::jsonify(getp(result, "err")) << std::endl;
+}
+\`\`\`
+
+`
+  },
+}
+
+
 const explanation: ExplanationWording = {
   featureKind: `Features are the extension mechanism. A feature is a class derived from
 \`Feature\` that overrides a method per pipeline stage (e.g. \`prePoint\`,
@@ -73,6 +105,7 @@ const station: StationWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
 }

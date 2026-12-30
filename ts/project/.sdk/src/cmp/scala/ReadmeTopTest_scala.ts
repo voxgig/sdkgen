@@ -7,6 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { scalaVarName, testExample } from './utility_scala'
+import { scalaAccessor } from './Language_scala'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -25,11 +26,12 @@ ${seeded ? '// Seed fixture data so offline calls resolve without a live server.
 
   if (exampleEntity && primaryOp) {
     const eVar = scalaVarName(exampleEntity.name)
+    const accessor = scalaAccessor(exampleEntity.name)
     Content('list' === primaryOp
-      ? `val ${eVar}List = client.${eVar}(null).list(${arg}, null).asInstanceOf[java.util.List[SdkEntity]]
+      ? `val ${eVar}List = client.${accessor}(null).list(${arg}, null).asInstanceOf[java.util.List[SdkEntity]]
 ${eVar}List.forEach(${eVar}Item => println(${eVar}Item.data()))
 `
-      : `val ${eVar} = client.${eVar}(null).${primaryOp}(${arg}, null).asInstanceOf[SdkEntity]
+      : `val ${eVar} = client.${accessor}(null).${primaryOp}(${arg}, null).asInstanceOf[SdkEntity]
 println(${eVar}.data())
 `)
   }

@@ -8,6 +8,7 @@
 #define _CRT_RAND_S
 #endif
 
+#include "scope.h"
 #include "hmac.h"
 #include "ascii.h"
 
@@ -25,7 +26,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -320,7 +321,6 @@ static const char* body_bytes(Context* ctx, voxgig_value* fetchdef, Bytes* out) 
   } else {
     voxgig_value* flags = cmap(1, "indent", v_int(0));
     char* js = voxgig_jsonify(body, flags);
-    voxgig_release(flags);
     *out = copied(NULL == js ? "" : js, NULL == js ? 0 : strlen(js));
     free(js);
   }
@@ -497,7 +497,7 @@ static voxgig_value* hmac_fetch(Fetcher* self, Context* ctx, const char* url,
   HmacState* st = (HmacState*)self->state;
   voxgig_value* signedef = sign(st, ctx, url, fetchdef, err);
   if (NULL == signedef) return NULL;
-  return st->inner->fn(st->inner, ctx, url, signedef, err);
+  return fetcher_call(st->inner, ctx, url, signedef, err);
 }
 
 static const char* hmac_name(Feature* f) { return ((HmacFeature*)f)->name; }
@@ -530,23 +530,15 @@ static void hmac_init(Feature* f, Context* ctx, voxgig_value* options) {
   }
 
   Utility* util = context_util(ctx);
-  HmacState* st = (HmacState*)calloc(1, sizeof(HmacState));
+  HmacState* st = (HmacState*)v_defer(calloc(1, sizeof(HmacState)), free);
   st->inner = util->fetcher;
   st->format = format;
   st->track = hf->track;
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = hmac_fetch;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(hmac_fetch, st);
 
   // The base transport asks it to sign each redirect hop it follows itself.
-  if (NULL != ctx->client) {
-    Fetcher* signer = (Fetcher*)calloc(1, sizeof(Fetcher));
-    signer->fn = hmac_sign_hop;
-    signer->state = st;
-    ctx->client->signer = signer;
-  }
+  if (NULL != ctx->client) ctx->client->signer = fetcher_new(hmac_sign_hop, st);
 }
 
 static void hmac_hook(Feature* f, const char* name, Context* ctx) {
@@ -555,7 +547,8 @@ static void hmac_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* hmac_track(Feature* f) {
   HmacTrack* t = ((HmacFeature*)f)->track;
-  return cmap(2, "signed", v_num((double)t->signed_), "refused", v_num((double)t->refused));
+  return v_handed(cmap(2, "signed", v_num((double)t->signed_),
+    "refused", v_num((double)t->refused)));
 }
 
 static const FeatureVT HMAC_VT = {
@@ -564,12 +557,12 @@ static const FeatureVT HMAC_VT = {
 };
 
 Feature* feature_hmac_new(void) {
-  HmacFeature* hf = (HmacFeature*)calloc(1, sizeof(HmacFeature));
+  HmacFeature* hf = (HmacFeature*)v_defer(calloc(1, sizeof(HmacFeature)), free);
   hf->base.vt = &HMAC_VT;
-  hf->name = strdup("hmac");
+  hf->name = "hmac";
   hf->active = true;
   hf->add_opts = NULL;
   hf->options = voxgig_new_undef();
-  hf->track = (HmacTrack*)calloc(1, sizeof(HmacTrack));
+  hf->track = (HmacTrack*)v_defer(calloc(1, sizeof(HmacTrack)), free);
   return (Feature*)hf;
 }

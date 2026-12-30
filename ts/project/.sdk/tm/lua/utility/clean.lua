@@ -8,6 +8,7 @@ local json = require("dkjson")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local ascii = require("utility.ascii")
+local vs = require("utility.struct.struct")
 
 local MAXDEPTH = 32
 local CIRCULAR = "[circular]"
@@ -500,6 +501,7 @@ local function clean_add_sensitive_util(ctx, val, under, depth, seen, parent)
   end
   if t == "string" or t == "number" then
     if under then
+      clean_add_util(ctx, vs.stringify(val))
       clean_add_util(ctx, ascii.text(val))
     end
     return

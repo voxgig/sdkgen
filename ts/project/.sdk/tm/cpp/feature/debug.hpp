@@ -219,7 +219,7 @@ private:
     // above never saw.
     entry = ctx->utility->clean(ctx, entry);
 
-    int max = fopt::foptInt(options, "max", 100);
+    int max = std::max(0, fopt::foptInt(options, "max", 100));
     {
       std::lock_guard<std::mutex> hold(lock);
       entries.as_list()->push_back(entry);

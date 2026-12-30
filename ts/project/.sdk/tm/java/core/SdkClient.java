@@ -8,7 +8,10 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.Graphql;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -179,11 +182,16 @@ public abstract class SdkClient {
     return this.rootctx;
   }
 
-  public Map<String, Object> prepare(Map<String, Object> fetchargs) {
+  public Map<String, Object> prepare(Map<String, Object> given) {
     Utility utility = this.utility;
 
-    if (fetchargs == null) {
-      fetchargs = new LinkedHashMap<>();
+    Map<String, Object> fetchargs;
+    try {
+      fetchargs = Plain.directArgs(given);
+    }
+    catch (IllegalArgumentException err) {
+      throw utility.makeContext.apply(new LinkedHashMap<>(Map.of("opname", "prepare")), this.rootctx)
+          .makeError("request_args_invalid", err.getMessage());
     }
 
     Map<String, Object> ctxmap = new LinkedHashMap<>();
@@ -210,8 +218,8 @@ public abstract class SdkClient {
 
     Map<String, Object> params =
         utility.directParams.apply(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")));
-    Map<String, Object> given = Helpers.toMapAny(Struct.getprop(fetchargs, "query"));
-    Map<String, Object> query = given == null ? new LinkedHashMap<>() : new LinkedHashMap<>(given);
+    Map<String, Object> asked = Helpers.toMapAny(fetchargs.get("query"));
+    Map<String, Object> query = asked == null ? new LinkedHashMap<>() : new LinkedHashMap<>(asked);
 
     Map<String, Object> headers = utility.prepareHeaders.apply(ctx);
 
@@ -321,9 +329,11 @@ public abstract class SdkClient {
       Object m = Struct.getprop(first, "message");
       String msg = m instanceof String && !((String) m).isEmpty()
           ? (String) m : "graphql error";
+      SdkError failed = new SdkError(Graphql.graphqlErrorCode(first),
+          "ProjectNameSDK: graphql: " + msg, this.rootctx);
+      failed.status = (Integer) res.get("status");
       res.put("ok", false);
-      res.put("err", new SdkError("graphql_error",
-          "ProjectNameSDK: graphql: " + msg, null));
+      res.put("err", this.utility.clean.apply(this.rootctx, failed));
       res.put("graphql", errors);
     }
 
@@ -336,18 +346,8 @@ public abstract class SdkClient {
    * a caller-supplied marker would let anyone opt straight back out of the
    * gate by passing it.
    */
-  private Map<String, Object> rawRequest(Map<String, Object> fetchargs) {
+  private Map<String, Object> rawRequest(Map<String, Object> given) {
     Utility utility = this.utility;
-
-    if (fetchargs == null) {
-      fetchargs = new LinkedHashMap<>();
-    }
-
-    Map<String, Object> ctxmap = new LinkedHashMap<>();
-    ctxmap.put("opname", "direct");
-    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
-    Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
-    ctx.out.put("direct", fetchargs);
 
     Map<String, Object> out = new LinkedHashMap<>();
 
@@ -355,13 +355,20 @@ public abstract class SdkClient {
     // makeError, so it is cleaned here.
     Map<String, Object> fetchdef;
     try {
-      fetchdef = this.prepare(fetchargs);
+      fetchdef = this.prepare(given);
     }
     catch (RuntimeException err) {
       out.put("ok", false);
-      out.put("err", utility.clean.apply(ctx, err));
+      out.put("err", utility.clean.apply(this.rootctx, err));
       return out;
     }
+
+    Map<String, Object> fetchargs = Plain.directArgs(given);
+    Map<String, Object> ctxmap = new LinkedHashMap<>();
+    ctxmap.put("opname", "direct");
+    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
+    Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
+    ctx.out.put("direct", fetchargs);
 
     Object url = fetchdef.get("url");
     Object fetched;
@@ -384,7 +391,7 @@ public abstract class SdkClient {
     if (fetched instanceof Map) {
       Map<String, Object> fm = (Map<String, Object>) fetched;
       int status = Helpers.toInt(Struct.getprop(fm, "status"));
-      Object headers = Struct.getprop(fm, "headers");
+      Object headers = Struct.getprop(fm, "headers", null);
 
       // No-body responses (204, 304) and explicit zero content-length
       // must skip JSON parsing — parsing an empty body errors.
@@ -396,21 +403,31 @@ public abstract class SdkClient {
         }
       }
       boolean noBody = status == 204 || status == 304 || "0".equals(contentLength);
+      boolean events = Media.isEventStream(status, headers);
 
       Object jsonData = null;
       RuntimeException bodyErr = null;
       if (!noBody) {
         Object jf = Struct.getprop(fm, "json");
-        if (jf instanceof Supplier) {
-          // The supplier returns null on parse error in our fetcher.
-          jsonData = ((Supplier<Object>) jf).get();
+        RuntimeException thrown = null;
+        if (jf instanceof Supplier && Response.hasBody(fm)) {
+          try {
+            jsonData = ((Supplier<Object>) jf).get();
+          }
+          catch (RuntimeException e) {
+            thrown = e;
+          }
         }
-        if (Boolean.TRUE.equals(Struct.getprop(fm, "unreadable"))) {
+        Object body = Struct.getprop(fm, "body");
+        if ((thrown != null || Boolean.TRUE.equals(Struct.getprop(fm, "unreadable")))
+            && !(events && body instanceof String)) {
           RuntimeException failed = status >= 200 && status < 300 ? null
               : ctx.makeError("request_status",
-                  "request: " + status + ": " + Struct.getprop(fm, "statusText"));
-          bodyErr = Response.unreadableBody(ctx, status, headers, Struct.getprop(fm, "body"),
-              fetchdef.get("headers"), failed);
+                  "request: " + status + ": " + Struct.getprop(fm, "statusText", ""));
+          Object sent = fetchdef.get("headers");
+          bodyErr = thrown == null
+              ? Response.unreadableBody(ctx, status, headers, body, sent, failed)
+              : Response.bodyError(ctx, status, headers, sent, failed, thrown);
         }
       }
 
@@ -423,8 +440,14 @@ public abstract class SdkClient {
       if (text instanceof String
           && !Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))) {
         out.put("text", text);
+        if (events && jsonData == null) {
+          out.put("data", text);
+        }
       }
       if (bodyErr != null) {
+        if (bodyErr instanceof SdkError) {
+          ((SdkError) bodyErr).status = status;
+        }
         out.put("err", utility.clean.apply(ctx, bodyErr));
       }
       // No reader is handed on: a body direct() did not read is let go.

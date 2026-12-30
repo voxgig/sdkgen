@@ -106,10 +106,19 @@ fn pick_latency(track: &Rc<RefCell<NetsimTrack>>, options: &Value) -> i64 {
     fopt_int(options, "latency", 0).max(0)
 }
 
-fn track_applied(track: &Rc<RefCell<NetsimTrack>>, ctx: &Rc<Context>, applied: Value) {
+fn track_applied(
+    track: &Rc<RefCell<NetsimTrack>>,
+    opts: &Value,
+    ctx: &Rc<Context>,
+    applied: Value,
+) {
     let (calls, applied_list) = {
         let mut t = track.borrow_mut();
         t.applied.push(applied);
+        let max = fopt_int(opts, "max", 1000).max(0) as usize;
+        while t.applied.len() > max {
+            t.applied.remove(0);
+        }
         (t.calls, Value::list(t.applied.clone()))
     };
     let ctrl = ctx.ctrl.borrow().clone();
@@ -167,7 +176,7 @@ fn simulate(
     // Total outage: every call fails at the transport level.
     if fopt_bool(opts, "offline", false) {
         sleep(pick_latency(track, opts))?;
-        track_applied(track, ctx, jo(vec![("offline", Value::Bool(true))]));
+        track_applied(track, opts, ctx, jo(vec![("offline", Value::Bool(true))]));
         return Err(ctx.make_error(
             "netsim_offline",
             &format!("Simulated network offline (URL was: \"{}\")", url),
@@ -177,7 +186,7 @@ fn simulate(
     // Connection-level errors for the first N calls (e.g. ECONNRESET).
     if call <= fopt_int(opts, "errorTimes", 0) {
         sleep(pick_latency(track, opts))?;
-        track_applied(track, ctx, jo(vec![("error", Value::Bool(true))]));
+        track_applied(track, opts, ctx, jo(vec![("error", Value::Bool(true))]));
         return Err(ctx.make_error(
             "netsim_conn",
             &format!("Simulated connection error (call {})", call),
@@ -187,7 +196,7 @@ fn simulate(
     // Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
     if call <= fopt_int(opts, "rateLimitTimes", 0) {
         sleep(pick_latency(track, opts))?;
-        track_applied(track, ctx, jo(vec![("rateLimited", Value::Bool(true))]));
+        track_applied(track, opts, ctx, jo(vec![("rateLimited", Value::Bool(true))]));
         let headers = jo(vec![(
             "retry-after",
             Value::str(format!("{}", fopt_int(opts, "retryAfter", 0))),
@@ -214,6 +223,7 @@ fn simulate(
         sleep(pick_latency(track, opts))?;
         track_applied(
             track,
+            opts,
             ctx,
             jo(vec![("failStatus", Value::Num(fail_status as f64))]),
         );
@@ -228,6 +238,7 @@ fn simulate(
     let latency = pick_latency(track, opts);
     track_applied(
         track,
+        opts,
         ctx,
         jo(vec![("latency", Value::Num(latency as f64))]),
     );

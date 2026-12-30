@@ -9,6 +9,26 @@
 const RAW_BODY = '$body'
 
 
+// A body's text as the JSON parser takes it, without a byte-order mark at its start.
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function jsonText(text) {
+  return '\uFEFF' === text[0] ? text.slice(1) : text
+}
+
+/**
+ * @param {any} res
+ * @param {string} text
+ * @returns {any}
+ */
+function parseText(res, text) {
+  const already = res.text.parsed?.()
+  return undefined === already ? JSON.parse(jsonText(text)) : already
+}
+
+
 /**
  * @param {unknown} type
  * @returns {boolean}
@@ -40,6 +60,18 @@ function isTextMedia(type) {
  */
 function isBinaryResponse(point, type) {
   return true === point?.response?.binary || !isTextMedia(type)
+}
+
+
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+/**
+ * @param {any} status
+ * @param {any} headers
+ * @returns {boolean}
+ */
+function isEventStream(status, headers) {
+  return status < 400 && 204 !== status && 304 !== status && 'text/event-stream' ===
+    headerValue(headers, 'content-type').split(';')[0].trim().toLowerCase()
 }
 
 
@@ -287,6 +319,17 @@ function isRawValue(value) {
 }
 
 
+// The platform's own forms, whose encoding and content type are fetch's to state.
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
+function isForm(value) {
+  return ('undefined' !== typeof FormData && value instanceof FormData) ||
+    ('undefined' !== typeof URLSearchParams && value instanceof URLSearchParams)
+}
+
+
 module.exports = {
   RAW_BODY,
   acceptOf,
@@ -295,14 +338,18 @@ module.exports = {
   declaredMedia,
   headerValue,
   isBinaryResponse,
+  isEventStream,
+  isForm,
   isJsonMedia,
   isJsonRequest,
   isRawRequest,
   isRawValue,
   isStream,
   isTextMedia,
+  jsonText,
   mediaHeaders,
   defineHeader,
+  parseText,
   rawBody,
   readStream,
   readStreamWithin,

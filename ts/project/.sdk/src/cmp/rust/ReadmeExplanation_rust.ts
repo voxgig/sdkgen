@@ -26,7 +26,7 @@ Build request maps with the \`jo\` / \`ja\` helpers and read fields back with
 \`\`\`
 ${target.name}/
 ├── lib.rs                       -- Crate root (module decls + re-exports)
-├── core/                        -- Pipeline types, config, client (sdk.rs)
+├── core/                        -- Pipeline types, config, entity base, client (sdk.rs)
 ├── entity/                      -- Per-entity clients (one module each)
 ├── feature/                     -- Feature implementations
 └── utility/                     -- Utilities + the vendored voxgig struct port

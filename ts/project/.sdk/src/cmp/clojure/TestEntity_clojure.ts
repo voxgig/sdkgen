@@ -11,6 +11,7 @@ import {
   invalidRequest,
   opReachable,
 } from '@voxgig/sdkgen'
+import { clojureAccessor } from './Language_clojure'
 
 
 // The entity's active file flow, or nil. An upload session has none: its
@@ -33,14 +34,14 @@ const TestEntity = cmp(function TestEntity(props: any) {
   // Accessor existence.
   Content(`  (t/run-check rec "gen-exists-${e.name}"
     (fn [] (let [sdk (api/test-sdk nil nil)]
-             (t/is-true (some? (api/${e.name} sdk nil)) "${e.name} accessor present"))))
+             (t/is-true (some? (api/${clojureAccessor(e.name)} sdk nil)) "${e.name} accessor present"))))
 `)
 
   // create+list smoke run through the mock transport.
   if (hasCreate || hasList) {
     Content(`  (t/run-check rec "gen-smoke-${e.name}"
     (fn [] (let [sdk (api/test-sdk nil nil)
-                 ent (api/${e.name} sdk nil)]
+                 ent (api/${clojureAccessor(e.name)} sdk nil)]
 `)
     if (hasCreate) {
       Content(`             (let [res (e-${e.name}/create ent (vs/jm "name" "smoke") nil)
@@ -64,7 +65,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     Content(`  (t/run-check rec "gen-list-${e.name}"
     (fn [] (let [seed (vs/jm "${e.name}" (vs/jm "L1" (vs/jm "id" "L1" "name" "a")
                                                 "L2" (vs/jm "id" "L2" "name" "b")))
-                 items (e-${e.name}/list (api/${e.name} (api/test-sdk (vs/jm "entity" seed) nil) nil)
+                 items (e-${e.name}/list (api/${clojureAccessor(e.name)} (api/test-sdk (vs/jm "entity" seed) nil) nil)
                                          (vs/jm) nil)]
              ;; list resolves to one entity per record; data-get reads the record.
              (t/is-eq (count items) 2 "list answers each seeded record")
@@ -76,42 +77,42 @@ const TestEntity = cmp(function TestEntity(props: any) {
                                                 "S3" (vs/jm "id" "S3" "name" "c")))]
              ;; Fallback (no streaming feature): materialised items.
              (let [sdk (api/test-sdk (vs/jm "entity" seed) nil)
-                   items (vec (e-${e.name}/stream (api/${e.name} sdk nil) "list" (vs/jm) nil))]
+                   items (vec (e-${e.name}/stream (api/${clojureAccessor(e.name)} sdk nil) "list" (vs/jm) nil))]
                (t/is-eq (count items) 3 "stream fallback yields materialised items")
                (t/is-true (vs/ismap (first items)) "stream yields bare record maps"))
              ;; signal cancels iteration between yields.
              (let [sdk (api/test-sdk (vs/jm "entity" seed) nil)
                    n (atom 0) sig (fn [] (>= (swap! n inc) 2))
-                   items (vec (e-${e.name}/stream (api/${e.name} sdk nil) "list" (vs/jm) (vs/jm "signal" sig)))]
+                   items (vec (e-${e.name}/stream (api/${clojureAccessor(e.name)} sdk nil) "list" (vs/jm) (vs/jm "signal" sig)))]
                (t/is-eq (count items) 1 "stream signal stops after first yield"))
              ;; Streaming feature active: yields from the streaming iterator.
              (when (vs/getpath (config/shared-config) "feature.streaming")
                (let [ssdk (api/test-sdk (vs/jm "entity" seed) (t/at-path (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true)))))]
-                 (t/is-eq (count (vec (e-${e.name}/stream (api/${e.name} ssdk nil) "list" (vs/jm) nil))) 3
+                 (t/is-eq (count (vec (e-${e.name}/stream (api/${clojureAccessor(e.name)} ssdk nil) "list" (vs/jm) nil))) 3
                           "stream (streaming active) yields all items"))
                (let [csdk (api/test-sdk (vs/jm "entity" seed) (t/at-path (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true "chunk" (vs/jm "size" 2))))))
-                     batches (vec (e-${e.name}/stream (api/${e.name} csdk nil) "list" (vs/jm) nil))]
+                     batches (vec (e-${e.name}/stream (api/${clojureAccessor(e.name)} csdk nil) "list" (vs/jm) nil))]
                  (t/is-eq (count batches) 2 "stream chunk.size groups items into 2 batches"))))))
 `)
 
     // Failure paths: the stream, the caller's ctrl, and a throwing hook.
     Content(`  (t/run-check rec "gen-stream-error-${e.name}"
     (fn [] (let [offline (vs/jm "net" (vs/jm "offline" true))
-                 err (try (vec (e-${e.name}/stream (api/${e.name} (api/test-sdk offline nil) nil) "list" (vs/jm) nil)) nil
+                 err (try (vec (e-${e.name}/stream (api/${clojureAccessor(e.name)} (api/test-sdk offline nil) nil) "list" (vs/jm) nil)) nil
                           (catch Throwable e e))]
              (t/is-true (and (some? err) (.contains (str (.getMessage ^Throwable err)) "offline"))
                         "the transport failure raises from the stream")
-             (t/is-eq (count (vec (e-${e.name}/stream (api/${e.name} (api/test-sdk offline nil) nil) "list" (vs/jm)
+             (t/is-eq (count (vec (e-${e.name}/stream (api/${clojureAccessor(e.name)} (api/test-sdk offline nil) nil) "list" (vs/jm)
                                                  (vs/jm "ctrl" (vs/jm "throw" false)))))
                       0 "throw false ends the stream quietly")
              (when (vs/getpath (config/shared-config) "feature.rbac")
-               (let [denied (api/test-sdk nil (t/at-path (vs/jm "feature" (vs/jm "rbac" (vs/jm "active" true "deny" true)))))]
-                 (t/is-throws (fn [] (vec (e-${e.name}/stream (api/${e.name} denied nil) "list" (vs/jm) nil)))
+               (let [denied (api/test-sdk nil (t/at-path (vs/jm "feature" (vs/jm "rbac" (vs/jm "active" true "rules" (vs/jm "${e.name}.list" "nobody"))))))]
+                 (t/is-throws (fn [] (vec (e-${e.name}/stream (api/${clojureAccessor(e.name)} denied nil) "list" (vs/jm) nil)))
                               "rbac_denied" "the rbac denial raises from the stream"))))))
   (t/run-check rec "gen-stream-ctrl-${e.name}"
     (fn [] (let [explain (vs/jm)
                  ctrl (vs/jm "explain" explain)]
-             (vec (e-${e.name}/stream (api/${e.name} (api/test-sdk nil nil) nil) "list" (vs/jm) (vs/jm "ctrl" ctrl)))
+             (vec (e-${e.name}/stream (api/${clojureAccessor(e.name)} (api/test-sdk nil nil) nil) "list" (vs/jm) (vs/jm "ctrl" ctrl)))
              (t/is-eq (vec (vs/keysof ctrl)) ["explain"] "the stream changed the caller's ctrl")
              (t/is-true (identical? explain (vs/getprop ctrl "explain")) "the caller's explain record is not its own")
              (t/is-true (pos? (count (vs/keysof explain))) "the caller's explain record was not filled"))))
@@ -121,7 +122,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
                              "init" (fn [_ctx _opts] nil)
                              "PreSpec" (fn [_ctx] (throw (RuntimeException. "${e.name} hook failed")))
                              "PreUnexpected" (fn [_ctx] (swap! seen inc))})
-                 ent (api/${e.name} (t/extended-client (vs/jm "feature" (vs/jm "test" (vs/jm "active" true)) "extend" [hook])) nil)
+                 ent (api/${clojureAccessor(e.name)} (t/extended-client (vs/jm "feature" (vs/jm "test" (vs/jm "active" true)) "extend" [hook])) nil)
                  err (try (e-${e.name}/list ent (vs/jm) nil) nil (catch Throwable e e))]
              (t/is-true (and (some? err) (.contains (str (.getMessage ^Throwable err)) "hook failed"))
                         "the hook's failure is raised")
@@ -144,7 +145,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     Content(`  (t/run-check rec "gen-validate-${e.name}"
     (fn [] (when (vs/getpath (config/shared-config) "feature.validate")
              (let [client (api/test-sdk nil (t/at-path (vs/jm "feature" (vs/jm "validate" (vs/jm "active" true)))))]
-               (t/is-throws (fn [] (e-${e.name}/${bad.op} (api/${e.name} client nil) (vs/jm ${args}) nil))
+               (t/is-throws (fn [] (e-${e.name}/${bad.op} (api/${clojureAccessor(e.name)} client nil) (vs/jm ${args}) nil))
                             "validate_failed" "validate refuses an invalid request")))))
 `)
   }
@@ -174,7 +175,7 @@ function fileFlowCheck(entity: any, flow: any, fixture: string): string {
     const m = 'm' + index
     const pairs = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => '[' + ex(k) + ' ' + ('id' === k && created ? `(vs/getprop record ${idfield})` :
-        `(or (get idmap ${ex(v)}) (get idmap ${ex(k)}))`) + ']')
+        '*' === v ? ex(v) : `(or (get idmap ${ex(v)}) (get idmap ${ex(k)}))`) + ']')
     const body: string[] = []
 
     if ('create' === step.o) {
@@ -232,14 +233,17 @@ ${body.map((line) => '               ' + line).join('\n')})`)
     (fn [] (if-not (.exists (java.io.File. ${ex(fixture)}))
            (println "skip: no test data for this entity in this project: ${entity.name}")
            (let [fixture (core/json-parse (slurp ${ex(fixture)}))
-                 sdk (api/test-sdk (vs/jm "entity" (or (vs/getprop fixture "existing") (vs/jm))) nil)
+                 ;; Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+                 sdk (api/test-sdk (vs/jm "entity" (or (vs/getprop fixture "existing") (vs/jm)))
+                                   (t/at-path (vs/jm "feature" (vs/jm "rbac" (vs/jm "permissions" (vs/jt "*"))
+                                                                      "validate" (vs/jm "active" false)))))
                  idmap {${idmap.join(' ')}}
                  record (vs/jm)
                  moved (atom 0)
                  offline (atom 0)
                  ;; Each step addresses its record afresh: a read of text replaces an entity's data.
                  at (fn [pairs]
-                      (let [ent (api/${entity.name} sdk nil)
+                      (let [ent (api/${clojureAccessor(entity.name)} sdk nil)
                             data (vs/clone record)]
                         (doseq [[k v] pairs] (.put ^java.util.Map data k v))
                         ((:data-set ent) data)

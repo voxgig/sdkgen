@@ -167,6 +167,7 @@ struct Rec {
   std::string tokenfield = "access_token";
   int expires = 0;            // expires_in on each token; 0 means none
   int tokenfail = 0;          // purchases from this one (1-based) answer 500; 0 means none
+  bool marked = false;        // the endpoint answers by its text alone, after a byte-order mark
 
   Value fetch(const std::string& url, const Value& fetchdef) {
     // SNAPSHOT the fetchdef: the exchange retry rewrites the credential
@@ -183,6 +184,9 @@ struct Rec {
       if (0 < tokenfail && tokenfail <= n) status = 500;
       Value body = vmap({{tokenfield, Value(tok)}});
       if (0 != expires) map_put(body, "expires_in", Value(int64_t(expires)));
+      if (marked) {
+        return vmap({{"status", Value(status)}, {"body", Value("\xEF\xBB\xBF" + vs::jsonify(body, 0))}});
+      }
       return fhResponse(status, body, Value::undef());
     }
 
@@ -277,8 +281,8 @@ static std::string expectAuth(SdkClient* client, const std::string& token,
   return prefix.empty() ? value : prefix + " " + value;
 }
 
-static Value direct(std::shared_ptr<ProjectNameSDK> client) {
-  return client->direct(vmap({{"path", Value(std::string("/thing"))},
+static Value direct(std::shared_ptr<ProjectNameSDK> client, const std::string& path = "/thing") {
+  return client->direct(vmap({{"path", Value(path)},
                               {"method", Value(std::string("GET"))}}));
 }
 
@@ -713,6 +717,16 @@ static void t_exchange_buys_and_carries() {
             "exchange: the purchase follows no redirect");
 }
 
+static void t_exchange_reads_a_text_past_a_byte_order_mark() {
+  auto rec = std::make_shared<Rec>();
+  rec->marked = true;
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})));
+  Value res = direct(client);
+  ASSERT_TRUE(okOf(res), "exchange marked: direct failed: " + errOf(res));
+  ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "exchange marked: the token is on the wire");
+}
+
 static void t_exchange_explicit_refresh_wins() {
   auto rec = std::make_shared<Rec>();
   // Pinned, since a scheme holding `refresh` buys where its definition says.
@@ -813,7 +827,7 @@ static void t_exchange_renews_on_expiry() {
   auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   direct(client);
-  direct(client);
+  direct(client, "/next");
   ASSERT_EQ(rec->token, 1, "expiry: a token still in its life is not rebought");
 
   rec = std::make_shared<Rec>();
@@ -1404,7 +1418,7 @@ static void t_exchange_client_credentials() {
   rec->expires = 3600;
   client = liveClient(rec, grantOpts());
   direct(client);
-  direct(client);
+  direct(client, "/next");
   ASSERT_EQ(rec->token, 1, "grant: a token still in its life is not rebought");
   bought += granted(*rec, GRANT, pair, "grant: without a scope");
   ASSERT_EQ(rec->auth(2), expectAuth(client.get(), "ACCESS01"), "grant: the token serves the next request");
@@ -1722,6 +1736,8 @@ static void letGoDirect(std::shared_ptr<LetGo> g, Value secretsopts, const Value
   map_put(secretsopts, "active", Value(true));
   Value opts = vmap({
     {"base", Value(std::string("http://api.test"))},
+    // The project may give every client a prefix, which the paths below leave out.
+    {"path", vmap({{"prefix", Value(std::string(""))}})},
     {"system", vmap({{"fetch", letGoFetch(g)}})},
     {"feature", vmap({{"secrets", secretsopts}})}});
   withCred(opts, extra);
@@ -1753,6 +1769,49 @@ static void t_exchange_answers_let_go() {
               vmap({{"refresh", Value(std::string("REFRESH01"))}}));
   ASSERT_EQ(letGoLine(*moved), std::string("307 /auth/token: 1, 200 /auth/moved: 0, 200 /thing: 0"),
             "let go: the redirect the exchange follows, once");
+}
+
+// The exchange answers 2xx in one shape: a reader alone, data beside it, or
+// json. The times that answer is let go, and whether the call succeeds.
+static int unreadReleased(const std::string& shape, bool* ok) {
+  auto released = std::make_shared<int>(0);
+  vs::Injector fn = [released, shape](vs::Injection&, const Value& args, const std::string&,
+                                      const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    if (std::string::npos == url.find("/auth/token")) {
+      return fhResponse(200, vmap({{"ok", Value(true)}}), Value::undef());
+    }
+    Value token = vmap({{"access_token", Value(std::string("ACCESS01"))}});
+    Value res = "read by its json" == shape ? fhResponse(200, token, Value::undef())
+      : vmap({{"status", Value(200)}, {"statusText", Value(std::string("OK"))}, {"headers", vmap()}});
+    if ("data" == shape) map_put(res, "body", token);
+    map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  Value secretsopts = secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                  vmap({{"exchange", exchangeOn()}}));
+  map_put(secretsopts, "active", Value(true));
+  Value opts = vmap({
+    {"base", Value(std::string("http://api.test"))},
+    {"system", vmap({{"fetch", Value(fn)}})},
+    {"feature", vmap({{"secrets", secretsopts}})}});
+  withCred(opts, Value::undef());
+  *ok = okOf(direct(std::make_shared<ProjectNameSDK>(keyedOr(sdktest::atPath(opts)))));
+  return *released;
+}
+
+static void t_exchange_unread_answer_let_go() {
+  bool ok[3];
+  std::string got = "a reader " + std::to_string(unreadReleased("a reader", &ok[0])) +
+    ", data " + std::to_string(unreadReleased("data", &ok[1])) +
+    ", read by its json " + std::to_string(unreadReleased("read by its json", &ok[2]));
+  ASSERT_TRUE(!ok[0] && ok[1] && ok[2], "let go: the token is taken from data or json, not a reader");
+  ASSERT_EQ(got, std::string("a reader 1, data 1, read by its json 0"),
+            "let go: an exchange answer json does not read, once");
 }
 
 // ---- beside a credential the caller set -------------------------------------------
@@ -2440,6 +2499,7 @@ int main() {
     RUN(t_raw_paths_get_chain_credential);
     RUN(t_entity_op_gets_chain_credential);
     RUN(t_exchange_buys_and_carries);
+    RUN(t_exchange_reads_a_text_past_a_byte_order_mark);
     RUN(t_exchange_explicit_refresh_wins);
     RUN(t_exchange_one_purchase_many_requests);
     RUN(t_exchange_401_rebuys_and_retries);
@@ -2463,6 +2523,7 @@ int main() {
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_answers_let_go);
+    RUN(t_exchange_unread_answer_let_go);
     RUN(t_exchange_client_credentials);
     RUN(t_sets);
   }

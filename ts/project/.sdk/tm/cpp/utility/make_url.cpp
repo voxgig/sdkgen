@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "param.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -20,7 +21,7 @@ const char* queryDelimiter(const std::string& style) {
 
 std::string escKey(const std::string& key) { return Struct::escurl(Value(key)); }
 
-std::string escVal(const Value& val) { return Struct::escurl(Value(Struct::stringify(val))); }
+std::string escVal(const Value& val) { return val.is_null() ? "" : Struct::escurl(Value(Struct::stringify(val))); }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
@@ -101,18 +102,20 @@ std::string makeUrl(CtxPtr ctx) {
     url += "/";
   }
 
-  Value resmatch = vmap();
+  const bool handled = throughHandle(ctx);
+  Value resmatch = handled ? copied(ctx->match) : vmap();
 
   for (const auto& item : Struct::items(spec->params)) {
     std::string key = as_str(pair_key(item));
     Value val = pair_val(item);
-    if (!is_nullish(val)) {
+    const std::vector<std::string> sent = simpleItems(val);
+    if (!sent.empty()) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      std::string text = Struct::stringify(val);
-      if ("." == text || ".." == text) {
-        throw ctx->makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".");
+      std::string fill;
+      for (size_t i = 0; i < sent.size(); i++) fill += (0 == i ? "" : ",") + escKey(sent[i]);
+      if ("." == fill || ".." == fill) {
+        throw ctx->makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + fill + "\".");
       }
-      const std::string fill = Struct::escurl(Value(text));
       url = replace_all(url, "{" + key + "}", fill);
       tail = replace_all(tail, "{" + key + "}", fill);
       map_put(resmatch, key, val);
@@ -148,7 +151,7 @@ std::string makeUrl(CtxPtr ctx) {
         qsep = "&";
       }
       // Sent with the request, never recorded as the entity's match.
-      if (spec->authquery.end() == std::find(spec->authquery.begin(), spec->authquery.end(), key)) {
+      if (!handled && spec->authquery.end() == std::find(spec->authquery.begin(), spec->authquery.end(), key)) {
         map_put(resmatch, key, val);
       }
     }
@@ -156,6 +159,23 @@ std::string makeUrl(CtxPtr ctx) {
 
   result->resmatch = resmatch;
   return url + fragment;
+}
+
+std::vector<std::string> simpleItems(const Value& val) {
+  std::vector<std::string> out;
+  if (val.is_map()) {
+    for (const Value& item : Struct::items(val)) {
+      if (is_nullish(pair_val(item))) continue;
+      out.push_back(as_str(pair_key(item)));
+      out.push_back(Struct::stringify(pair_val(item)));
+    }
+    return out;
+  }
+  const std::vector<Value> items = val.is_list() ? *val.as_list() : std::vector<Value>{val};
+  for (const Value& item : items) {
+    if (!is_nullish(item)) out.push_back(Struct::stringify(item));
+  }
+  return out;
 }
 
 std::array<std::string, 3> partUrl(const std::string& url) {

@@ -25,6 +25,7 @@ import {
 
 
 import { cppEntityTest, cppVarName } from './utility_cpp'
+import { cppAccessor } from './Language_cpp'
 
 
 type GenCtx = {
@@ -97,7 +98,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const opsList = Array.from(new Set(allSteps.map((s: any) => s.o).filter(Boolean)))
     .map(o => `"${o}"`).join(', ')
 
-  const method = cppVarName(entity.name)
+  const method = cppAccessor(entity.name)
   const evar = cppVarName(entity.name)
 
   const { file, suite } = cppEntityTest(entity, 'entity')
@@ -124,8 +125,12 @@ struct ${entity.Name}Setup {
   long long now = 0;
 };
 
-static ${entity.Name}Setup ${evar}_basic_setup(const Value& extra) {
+static ${entity.Name}Setup ${evar}_basic_setup(const Value& given) {
   load_env_local();
+  // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+  Value extra = given.is_map() ? given
+    : vmap({{"feature", vmap({{"rbac", vmap({{"permissions", vlist({Value("*")})}})},
+        {"validate", vmap({{"active", Value(false)}})}})}});
 
   std::string entity_data_file = "${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${entity.Name}TestData.json";
   Value entity_data = vs::parse_json(read_file(entity_data_file));
@@ -404,7 +409,9 @@ static void ${evar}_entity_file() {
     std::cout << "file: ${flow.name} skipped live: it runs in unit mode only\\n";
     return;
   }
-  auto fsdk = ${ProjectName}SDK::testSDK(${testopts}, Value::undef());
+  // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+  auto fsdk = ${ProjectName}SDK::testSDK(${testopts}, sdktest::atPath(vmap({{"feature",
+    vmap({{"rbac", vmap({{"permissions", vlist({Value("*")})}})}, {"validate", vmap({{"active", Value(false)}})}})}})));
   std::shared_ptr<TestFeature> seeder;
   for (const auto& f : fsdk->features) {
     if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) seeder = t;
@@ -483,7 +490,7 @@ static void ${evar}_entity_stream_error() {
     std::string code;
     try {
       ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"feature", vmap({{"rbac",
-          vmap({{"active", Value(true)}, {"deny", Value(true)}})}})}})))->${method}()
+          vmap({{"active", Value(true)}, {"rules", vmap({{"${entity.name}.list", Value("nobody")}})}})}})}})))->${method}()
           ->stream("list", Value::undef(), Value::undef());
     } catch (const SdkErrorPtr& err) {
       code = err->code;
@@ -635,7 +642,7 @@ const generateCreate: OpGen = (ctx, step: any, index) => {
   const entvar = cppVarName(step.i?.entvar ?? ref + '_ent')
 
   Content(`  // CREATE
-  auto ${entvar} = client->${cppVarName(entity.name)}();
+  auto ${entvar} = client->${cppAccessor(entity.name)}();
   Value ${datavar} = Helpers::toMapAny(getp(Struct::getpath(setup.data, {"new", "${entity.name}"}), "${ref}"));
   if (!${datavar}.is_map()) ${datavar} = vmap();
 `)
@@ -676,7 +683,7 @@ const generateList: OpGen = (ctx, step: any, index) => {
   Content(`  // LIST
 `)
   if (needsEnt) {
-    Content(`  auto ${entvar} = client->${cppVarName(entity.name)}();
+    Content(`  auto ${entvar} = client->${cppAccessor(entity.name)}();
 `)
   }
   Content(`  Value ${matchvar} = vmap();
@@ -735,7 +742,7 @@ const generateUpdate: OpGen = (ctx, step: any, index) => {
   Content(`  // ${step.o.toUpperCase()}
 `)
   if (needsEnt) {
-    Content(`  auto ${entvar} = client->${cppVarName(entity.name)}();
+    Content(`  auto ${entvar} = client->${cppAccessor(entity.name)}();
 `)
   }
   Content(`  Value ${datavar}_up = vmap();
@@ -751,6 +758,7 @@ const generateUpdate: OpGen = (ctx, step: any, index) => {
 `)
     }
   }
+  Content(parentMatch(step, `${datavar}_up`, '  ', entity, hasEntIdU ? srcdatavar : undefined))
   let markname = ''
   let markval = ''
   if (step.s) {
@@ -801,7 +809,7 @@ const generateLoad: OpGen = (ctx, step: any, index) => {
   Content(`  // LOAD
 `)
   if (!hasEntVar) {
-    Content(`  auto ${entvar} = client->${cppVarName(entity.name)}();
+    Content(`  auto ${entvar} = client->${cppAccessor(entity.name)}();
 `)
   }
   if (!hasEntId && !hasSrcData && flowLoadReadsRecord(entity, step)) {
@@ -842,7 +850,7 @@ const generateRemove: OpGen = (ctx, step: any, index) => {
   Content(`  // REMOVE
 `)
   if (needsEnt) {
-    Content(`  auto ${entvar} = client->${cppVarName(entity.name)}();
+    Content(`  auto ${entvar} = client->${cppAccessor(entity.name)}();
 `)
   }
   Content(`  {

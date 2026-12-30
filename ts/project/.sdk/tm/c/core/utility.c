@@ -3,23 +3,51 @@
 // keeps the two members that genuinely vary swappable: the transport
 // (`fetcher`, wrapped by features) and the `custom` map of caller utilities.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
 
+// What a transport of the SDK's own answers belongs to the scope, and this
+// hands its caller, which may be the program's, a reference of its own.
+static voxgig_value* scoped_fetch(Fetcher* self, Context* ctx, const char* url,
+                                  voxgig_value* fetchdef, PNError** err) {
+  Fetcher* own = (Fetcher*)self->state;
+  PNError* failed = NULL;
+  voxgig_value* out = own->fn(own, ctx, url, fetchdef, &failed);
+  if (NULL != err) *err = pn_error_handed(failed);
+  return v_handed(out);
+}
+
+Fetcher* fetcher_new(FetchFn fn, void* state) {
+  Fetcher* f = (Fetcher*)calloc(2, sizeof(Fetcher));
+  f[0] = (Fetcher){scoped_fetch, &f[1]};
+  f[1] = (Fetcher){fn, state};
+  return (Fetcher*)v_defer(f, free);
+}
+
+voxgig_value* fetcher_call(Fetcher* f, Context* ctx, const char* url, voxgig_value* fetchdef,
+                           PNError** err) {
+  PNError* failed = NULL;
+  v_window* w = window_open();
+  voxgig_value* out = window_take(w, f->fn(f, ctx, url, fetchdef, &failed));
+  failed = window_take_error(w, failed);
+  window_close(w);
+  pn_error_own(failed);
+  if (NULL != err) *err = failed;
+  return v_own(out);
+}
+
 Utility* utility_new(void) {
-  Utility* u = (Utility*)calloc(1, sizeof(Utility));
-  u->fetcher = (Fetcher*)calloc(1, sizeof(Fetcher));
-  u->fetcher->fn = fetcher_util;
-  u->fetcher->state = NULL;
+  Utility* u = (Utility*)v_defer(calloc(1, sizeof(Utility)), free);
+  u->fetcher = fetcher_new(fetcher_util, NULL);
   u->custom = voxgig_new_map();
   u->multipart_boundary = codec_table.multipart_boundary;
   return u;
 }
 
 Utility* utility_copy(Utility* src) {
-  Utility* u = (Utility*)calloc(1, sizeof(Utility));
+  Utility* u = (Utility*)v_defer(calloc(1, sizeof(Utility)), free);
   // Share the (possibly feature-wrapped) fetcher.
   u->fetcher = src->fetcher;
   // Shallow copy of the custom map.
@@ -27,7 +55,7 @@ Utility* utility_copy(Utility* src) {
   if (voxgig_is_map(src->custom)) {
     voxgig_map* m = voxgig_as_map(src->custom);
     for (size_t i = 0; i < m->len; i++) {
-      setp(custom, m->entries[i].key, voxgig_retain(m->entries[i].value));
+      setp(custom, m->entries[i].key, m->entries[i].value);
     }
   }
   u->custom = custom;
@@ -37,7 +65,7 @@ Utility* utility_copy(Utility* src) {
 
 voxgig_value* utility_fetch(Utility* u, Context* ctx, const char* url,
                             voxgig_value* fetchdef, PNError** err) {
-  return u->fetcher->fn(u->fetcher, ctx, url, fetchdef, err);
+  return fetcher_call(u->fetcher, ctx, url, fetchdef, err);
 }
 
 // ---- SDK client-base generic helpers (Main.fragment ProjectNameSDK) -------
@@ -71,6 +99,13 @@ void sdk_features_replace(ProjectNameSDK* sdk, size_t i, Feature* f) {
 
 voxgig_value* sdk_options(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_options); }
 
-Utility* sdk_get_utility(ProjectNameSDK* sdk) { return utility_copy(sdk->utility); }
+// One a program asks for is freed with the client.
+Utility* sdk_get_utility(ProjectNameSDK* sdk) {
+  if (NULL == sdk->memory) return utility_copy(sdk->utility);
+  v_scope* scope = scope_open();
+  Utility* u = utility_copy(sdk->utility);
+  scope_join(scope, sdk->memory);
+  return u;
+}
 
 Context* sdk_get_root_ctx(ProjectNameSDK* sdk) { return sdk->rootctx; }

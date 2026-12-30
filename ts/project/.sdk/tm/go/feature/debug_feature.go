@@ -220,7 +220,7 @@ func (f *DebugFeature) finish(ctx *core.Context, ok bool) {
 	f.mu.Lock()
 	f.Entries = append(f.Entries, entry)
 	max := foptInt(f.options, "max", 100)
-	for len(f.Entries) > max {
+	for 0 < len(f.Entries) && max < len(f.Entries) {
 		f.Entries = f.Entries[1:]
 	}
 	f.mu.Unlock()

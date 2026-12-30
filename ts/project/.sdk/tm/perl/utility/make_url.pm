@@ -10,6 +10,8 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/param.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -26,6 +28,9 @@ $REGISTRY{make_url} = sub {
   return ('', $ctx->make_error('url_no_result',
     'Expected context result property to be defined.')) unless $result;
 
+  # A hook may have set these.
+  $spec->{$_} = plain($spec->{$_}) for qw(params query);
+
   # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
   my $path = defined $spec->{path} && !ref $spec->{path} ? $spec->{path} : '';
   my ($route) = part_url($path);
@@ -35,7 +40,8 @@ $REGISTRY{make_url} = sub {
     my $lead = '' eq $spec->{base} ? qr{\A/+} : qr{\A/};
     $url = $spec->{base} . '/' . ($route =~ s{$lead}{}r);
   }
-  my $resmatch = {};
+  my $handled = through_handle($ctx);
+  my $resmatch = $handled ? { %{ $ctx->{match} || {} } } : {};
 
   # Sent with the request, never recorded as the entity's match.
   my %authquery = map { $_ => 1 } @{ $spec->{authquery} || [] };
@@ -54,13 +60,15 @@ $REGISTRY{make_url} = sub {
   if ($param_items) {
     for my $item (@$param_items) {
       my ($key, $val) = @$item;
-      if (ProjectNameHelpers::rb_truthy($val) && defined $key && !ref $key) {
+      my @sent = map { ProjectNameHelpers::wire_text($_) } simple_items($val);
+      if (@sent && defined $key && !ref $key) {
         my $placeholder = '{' . $key . '}';
+        my $text = join(',', @sent);
         # A whole . or .. is a dot segment, which moves the request to another route.
         return ('', $ctx->make_error('url_param_invalid',
-          'URL path parameter ' . $key . ' cannot be "' . $val . '".'))
-          if '.' eq "$val" || '..' eq "$val";
-        my $encoded = Voxgig::Struct::escurl("$val");
+          'URL path parameter ' . $key . ' cannot be "' . $text . '".'))
+          if '.' eq $text || '..' eq $text;
+        my $encoded = join(',', map { ProjectNameHelpers::escurl($_) } @sent);
         s/\Q$placeholder\E/$encoded/g for $url, $tail;
         $resmatch->{$key} = $val;
       }
@@ -83,12 +91,12 @@ $REGISTRY{make_url} = sub {
   if ($query_items) {
     for my $item (@$query_items) {
       my ($key, $val) = @$item;
-      if (ProjectNameHelpers::rb_truthy($val) && defined $key && !ref $key) {
+      if (ProjectNameHelpers::given($val) && defined $key && !ref $key) {
         for my $pair (_make_url_query_pairs($ctx, $key, $val)) {
           $url .= $qsep . $pair;
           $qsep = '&';
         }
-        $resmatch->{$key} = $val unless $authquery{$key};
+        $resmatch->{$key} = $val unless $handled || $authquery{$key};
       }
     }
   }
@@ -104,7 +112,7 @@ my %MAKE_URL_QUERY_DELIMITER = (
   spaceDelimited => '%20', pipeDelimited => '%7C', tabDelimited => '%09',
 );
 
-sub _make_url_esc { return Voxgig::Struct::escurl('' . $_[0]) }
+sub _make_url_esc { return ProjectNameHelpers::escurl(ProjectNameHelpers::wire_text($_[0])) }
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
 # default is form and exploded. An empty list or map sends nothing.
@@ -112,7 +120,7 @@ sub _make_url_query_pairs {
   my ($ctx, $key, $val) = @_;
   my $islist = Voxgig::Struct::islist($val);
   my $ismap = Voxgig::Struct::ismap($val);
-  return (_make_url_esc($key) . '=' . _make_url_esc($val)) unless $islist || $ismap;
+  return (_make_url_esc($key) . '=' . _make_url_esc($val)) unless is_plain_node($val);
   my $ql = $ctx->{point} ? ProjectNameHelpers::gpath($ctx->{point}, 'args.query') : undef;
   my @args = Voxgig::Struct::islist($ql) ? @$ql : ();
   my $arg;

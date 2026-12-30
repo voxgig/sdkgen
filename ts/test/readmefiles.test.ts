@@ -12,7 +12,7 @@ import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
 import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
 
 import { bundledLanguage, makeModel } from './generateharness'
-import { CODEC_MODEL, SESSION_MODEL } from './codeccases'
+import { CODEC_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
 
 
 const PLUGINS = ['digest', 'fs', 'stream']
@@ -20,6 +20,10 @@ const PLUGINS = ['digest', 'fs', 'stream']
 const withPlugins = (plugins: string[], extra = '') =>
   CODEC_MODEL + '\n' + extra + '\n' +
   plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+
+const HELD = 'The entity\'s match gives the endpoint\'s arguments: path parameters, which the record can ' +
+  'give too, and any in the query, a header or a cookie.'
 
 
 // A stand-in for a target's own spelling, so a test can tell which of its
@@ -114,6 +118,18 @@ describe('readme files', () => {
   })
 
 
+  test('bodyNote says where a body names no field', () => {
+    const note = (points: any, action = '') => bodyNote({ points }, { values: 'x' }, action)
+    const any = 'Declares a request body without naming its fields: a call may give any name, and each ' +
+      'that is none of the operation\'s arguments goes out in the body, as JSON.\n\n'
+    deepStrictEqual(note([{ m: 'PUT', bf: false }]), any)
+    deepStrictEqual(note([{ m: 'PUT', bf: false }, { m: 'PUT', bf: ['title'], q: { $action: 'close' } }]), any)
+    deepStrictEqual(note([{ m: 'PUT', bf: false }, { m: 'PUT', bf: ['title'] }]), '')
+    deepStrictEqual(note([{ m: 'PUT', bf: false, q: { $action: 'close' } }], 'close'), '')
+    deepStrictEqual(note([{ m: 'POST', k: 'graphql', bf: false }]), '')
+  })
+
+
   test('fieldsComment ends an update\'s example, but one that declares no body', () => {
     const update = { points: [{ m: 'PUT', bf: ['title'] }, { m: 'PUT', nb: true }] }
     strictEqual(fieldsComment(update, 'update', '  // '), '  // Fields to update\n')
@@ -158,11 +174,34 @@ describe('readme files', () => {
     ok(!out.includes('info-sig') && !out.includes('stream-sig'), out)
     ok(out.includes('```zz\nREAD-EXAMPLE\n```') && out.includes('```zz\nWRITE-EXAMPLE\n```'), out)
     ok(out.includes('CONTROL.'), out)
+    ok(out.replace(/\s+/g, ' ').includes('applies to it. ' + HELD), out)
     ok(!/`binary`|Binary/.test(out), 'the feature is named in an SDK without it:\n' + out)
 
     const none = await render(model, () =>
       ReadmeRefFiles({ target, entity: { name: 'plain', op: {} }, lang: LANG }))
     strictEqual(none, '')
+  })
+
+
+  test('the reference lists a header or a cookie that a slot takes, and says from where', async () => {
+    const taken = 'A slot\'s handle, or an upload session, takes it from the entity\'s match.'
+    const model = makeModel(['ts'], undefined, CODEC_MODEL + '\n' + LEDGER_MODEL, ['test', 'log'])
+    const target = model.main.kit.target.ts
+    const out = await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'ledger'), lang: LANG }))
+    ok(out.startsWith('### Headers and cookies\n'), out)
+    ok(out.replace(/\s+/g, ' ').includes('as the header or cookie named. ' + taken), out)
+    ok(out.includes('| `x_region` | header `X-Region` | `load` (action `content`), `update` (action `content`) | Yes |'),
+      out)
+    ok(out.includes('| `viewer_token` | cookie `viewerToken` | `load` (action `content`) | No |'), out)
+
+    // A plain operation's alone is its caller's to pass.
+    const ledger = entity(model, 'ledger')
+    for (const op of ['load', 'update']) {
+      ledger.op[op].points.forEach((pt: any) => { delete pt.rs; delete pt.rb })
+    }
+    const plain = await render(model, () => ReadmeRefFiles({ target, entity: ledger, lang: LANG }))
+    ok(plain.startsWith('### Headers and cookies\n') && !plain.includes(taken), plain)
   })
 
 
@@ -196,6 +235,28 @@ describe('readme files', () => {
       ReadmeEntityFiles({ target, entity: entity(model, 'artwork'), lang: { ...LANG, read: undefined } }))
     ok(artwork.includes('in its unnamed binary slot.'), artwork)
     ok(artwork.includes('Write the slot:\n\n```zz\nWRITE-EXAMPLE\n```'), artwork)
+  })
+
+
+  test('an example that gives If-Match `*` is followed by what that asks', async () => {
+    const note = 'With `*` for `if_match`, the request succeeds only where a file is there\n' +
+      'already; with that file\'s ETag, only while the file is unchanged.\n\n'
+    const model = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log'])
+    const target = model.main.kit.target.ts
+    const episode = entity(model, 'episode')
+    const point = episode.op.update.points.find((pt: any) => 'audio' === pt.q?.$action)
+    point.g = { ...point.g, header: [{ k: 'header', n: 'if_match', or: 'If-Match', r: true, t: '`$STRING`' }] }
+    point.q = { ...point.q, exist: [...point.q.exist, 'if_match'] }
+
+    const out = await render(model, () => ReadmeRefFiles({ target, entity: episode, lang: LANG }))
+    ok(out.includes('```zz\nWRITE-EXAMPLE\n```\n\n' + note), out)
+    strictEqual(out.split('With `*`').length, 2, out)
+
+    const read = await render(model, () => ReadmeEntityFiles({ target, entity: episode, lang: LANG }))
+    ok(read.includes('READ-EXAMPLE') && !read.includes('With `*`'), read)
+    const written = await render(model, () =>
+      ReadmeEntityFiles({ target, entity: episode, lang: { ...LANG, read: undefined } }))
+    ok(written.includes('```zz\nWRITE-EXAMPLE\n```\n\n' + note + '[REFERENCE.md]'), written)
   })
 
 
@@ -276,6 +337,7 @@ describe('readme files', () => {
     strictEqual(await render(model, () =>
       ReadmeRefFiles({ target, entity: entity(model, 'upload'), lang: RESUMING })), upload)
     ok(upload.replace(/\s+/g, ' ').includes('an upload that survives a broken connection, in `tus` 1.0.0.'), upload)
+    ok(upload.replace(/\s+/g, ' ').includes('applies to each request. ' + HELD), upload)
     for (const m of ['ssend', 'stoken', 'sresume']) {
       ok(upload.includes('| `' + m + '-sig` | `R\\|' + m + '` | ' + m + '-desc |'), m + ':\n' + upload)
     }

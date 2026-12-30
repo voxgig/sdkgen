@@ -1,8 +1,11 @@
 
+import * as Path from 'node:path'
+
 import {
   Content,
   File,
   Folder,
+  Fragment,
   cmp,
   each,
   entityClassName, entityCollection,
@@ -15,19 +18,33 @@ import {
 } from '@voxgig/apidef'
 
 
-import { rustVarName } from './utility_rust'
+import { rustModuleName } from './Language_rust'
 
 
-// entity/mod.rs — the entity module index: declares one module per
-// generated entity and re-exports the entity client types. (The shared
-// entity behaviour itself lives in each generated entity via the Entity
-// fragment, mirroring the go layout.)
+// core/entity_base.rs — what the entities share. entity/mod.rs — the entity
+// module index: declares one module per generated entity and re-exports the
+// entity client types.
 const EntityBase = cmp(async function EntityBase(props: any) {
   const { target } = props
-  const { model } = props.ctx$
+  const { model, stdrep } = props.ctx$
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const entityColl = entityCollection(model)
+
+  Folder({ name: 'core' }, () => {
+    File({ name: 'entity_base.' + target.ext }, () => {
+      Fragment({
+        from: Path.normalize(__dirname + '/../../../src/cmp/rust/fragment/EntityBase.fragment.rs'),
+        replace: {
+          ...stdrep,
+          ProjectName: model.const.Name,
+
+          '#Entity-Hook': ({ name, indent }: any) =>
+            Content({ indent }, `self.utility.feature_hook(ctx, "${name}");`),
+        }
+      })
+    })
+  })
 
   Folder({ name: 'entity' }, () => {
     File({ name: 'mod.' + target.ext }, () => {
@@ -35,7 +52,7 @@ const EntityBase = cmp(async function EntityBase(props: any) {
 
 `)
       each(entity, (ent: any) => {
-        Content(`pub mod ${rustVarName(ent.name)};
+        Content(`pub mod ${rustModuleName(ent.name)};
 `)
       })
 
@@ -50,7 +67,7 @@ const EntityBase = cmp(async function EntityBase(props: any) {
 
       each(entity, (ent: any) => {
         const cls = entityClassName(ent, entityColl)
-        Content(`pub use ${rustVarName(ent.name)}::${cls};
+        Content(`pub use ${rustModuleName(ent.name)}::${cls};
 `)
       })
     })

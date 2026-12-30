@@ -20,11 +20,14 @@ local Utility = require("core.utility_type")
 local Spec = require("core.spec")
 local helpers = require("core.helpers")
 local unreadable_body = require("utility.unreadable_body")
+local response_body = require("utility.response_body")
 local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
 local bare_guard = require("utility.origin").bare_guard
+local graphql = require("utility.graphql")
+local plainmod = require("utility.plain")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -284,33 +287,31 @@ function ProjectNameSDK:get_root_ctx()
 end
 
 
-function ProjectNameSDK:prepare(fetchargs)
+function ProjectNameSDK:prepare(given)
   local utility = self._utility
-
-  fetchargs = fetchargs or {}
+  local fetchargs, refused = plainmod.direct_args(given)
 
   local ctx = utility.make_context({
     opname = "prepare",
     ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
-  ctx.out.direct = { query = vs.getprop(fetchargs, "query"), path = vs.getprop(fetchargs, "path") }
+  if refused ~= nil then
+    return nil, ctx:make_error("request_args_invalid", refused)
+  end
+  local path = fetchargs.path
+  ctx.out.direct = { query = fetchargs.query, path = path }
 
-  local path = vs.getprop(fetchargs, "path") or ""
-  if type(path) ~= "string" then path = "" end
-
-  local method = vs.getprop(fetchargs, "method") or "GET"
-  if type(method) ~= "string" or method == "" then method = "GET" end
-  method = ascii.upper(method)
+  local method = ascii.upper(fetchargs.method)
 
   if not optionmod.allows(option(ctx, DERIVED.allowmethod), method) then
     return nil, ctx:make_error("spec_method_allow",
       'Method "' .. method .. '" not allowed by SDK option ' .. OPTION["allow.method"].path ..
-      ' value: "' .. tostring(option(ctx, OPTION["allow.method"]) or "") .. '"')
+      ' value: "' .. optionmod.listed(option(ctx, OPTION["allow.method"])) .. '"')
   end
 
-  local params = helpers.direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
+  local params = helpers.direct_params(ctx, path, fetchargs.params)
   local query = {}
-  for name, val in pairs(helpers.to_map(vs.getprop(fetchargs, "query")) or {}) do
+  for name, val in pairs(fetchargs.query or {}) do
     query[name] = val
   end
 
@@ -332,7 +333,7 @@ function ProjectNameSDK:prepare(fetchargs)
     params = params,
     query = query,
     headers = headers,
-    body = vs.getprop(fetchargs, "body"),
+    body = fetchargs.body,
     step = "start",
   })
 
@@ -392,10 +393,14 @@ end
 -- own allow.op token first. Private, rather than a flag on fetchargs: a
 -- caller-supplied marker would let anyone opt straight back out of the gate
 -- by passing it.
-function ProjectNameSDK:_raw_request(fetchargs)
+function ProjectNameSDK:_raw_request(given)
   local utility = self._utility
 
-  local fetchdef, err = self:prepare(fetchargs)
+  local fetchargs, refused = plainmod.direct_args(given)
+  if refused == nil then
+    given = fetchargs
+  end
+  local fetchdef, err = self:prepare(given)
   if err ~= nil then
     return { ok = false, err = err }, nil
   end
@@ -404,7 +409,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
     opname = "direct",
     ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
-  ctx.out.direct = { query = vs.getprop(fetchargs, "query"), path = vs.getprop(fetchargs, "path") }
+  ctx.out.direct = { query = fetchargs.query, path = fetchargs.path }
 
   local url = fetchdef["url"] or ""
   local fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
@@ -432,30 +437,38 @@ function ProjectNameSDK:_raw_request(fetchargs)
       content_length = headers["content-length"]
     end
     local no_body = status == 204 or status == 304 or tostring(content_length) == "0"
+    local events = media.is_event_stream(status, headers)
 
     local json_data = nil
     local body_err = nil
     local jf = vs.getprop(fetched, "json")
+    local reads = not no_body and type(jf) == "function" and media.has_body(fetched)
     if not no_body then
-      if type(jf) == "function" then
-        local ok, result = pcall(jf)
-        if ok then
-          json_data = result
+      local read, given = true, nil
+      if reads then
+        read, given = pcall(jf)
+        if read then
+          json_data = given
         end
-        -- Non-JSON body: json_data stays nil, status/headers preserved.
       end
-      if vs.getprop(fetched, "unreadable") == true then
+      local body = vs.getprop(fetched, "body")
+      if (not read or vs.getprop(fetched, "unreadable") == true) and
+          not (events and type(body) == "string") then
         local failed = nil
         if status < 200 or status >= 300 then
           failed = ctx:make_error("request_status",
             "request: " .. tostring(status) .. ": " .. tostring(vs.getprop(fetched, "statusText")))
         end
-        body_err = unreadable_body(ctx, status, headers, vs.getprop(fetched, "body"),
-          fetchdef["headers"], failed)
+        local sent = fetchdef["headers"]
+        if read then
+          body_err = unreadable_body(ctx, status, headers, body, sent, failed)
+        else
+          body_err = response_body.body_error(ctx, status, headers, sent, failed, given)
+        end
       end
     end
     -- An answer whose body direct() does not read is let go.
-    if no_body or type(jf) ~= "function" then
+    if not reads then
       transfer.cancel_body(fetched)
     end
 
@@ -470,8 +483,12 @@ function ProjectNameSDK:_raw_request(fetchargs)
     if type(text) == "string" and
         not media.is_binary_response(nil, media.header_value(headers, "content-type")) then
       out.text = text
+      if events and json_data == nil then
+        out.data = text
+      end
     end
     if body_err ~= nil then
+      body_err.status = status
       out.err = utility.clean(ctx, body_err)
     end
     return out, nil
@@ -505,7 +522,7 @@ function ProjectNameSDK:graphql(query, variables, ctrl)
     headers = { ["content-type"] = "application/json" },
     body = {
       query = query,
-      variables = type(variables) == "table" and variables or {},
+      variables = plainmod.record(variables) or {},
     },
     ctrl = type(ctrl) == "table" and ctrl or {},
   })
@@ -526,8 +543,10 @@ function ProjectNameSDK:graphql(query, variables, ctrl)
     if type(msg) ~= "string" or msg == "" then
       msg = "graphql error"
     end
+    local failed = self._rootctx:make_error(graphql.error_code(errors[1]), "ProjectNameSDK: graphql: " .. msg)
+    failed.status = res.status
     res.ok = false
-    res.err = "ProjectNameSDK: graphql: " .. msg
+    res.err = self._utility.clean(self._rootctx, failed)
     res.graphql = errors
   end
 
@@ -539,14 +558,12 @@ end
 
 
 function ProjectNameSDK.test(testopts, sdkopts)
-  sdkopts = sdkopts or {}
-  sdkopts = vs.clone(sdkopts)
   if type(sdkopts) ~= "table" then
     sdkopts = {}
   end
+  sdkopts = vs.clone(optionmod.named_options(sdkopts))
 
-  testopts = testopts or {}
-  testopts = vs.clone(testopts)
+  testopts = vs.clone(plainmod.plain(testopts))
   if type(testopts) ~= "table" then
     testopts = {}
   end

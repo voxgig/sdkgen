@@ -1174,7 +1174,9 @@ describe("secrets", function()
         end
         local xopts = { active = true, path = "auth/token" }
         for k, v in pairs(exchange or {}) do xopts[k] = v end
-        exchange_client({ fetch = counting }, { exchange = xopts }):direct({ path = "/thing" })
+        -- The project may give every client a prefix, which the paths below leave out.
+        exchange_client({ fetch = counting }, { exchange = xopts }, { path = { prefix = "" } })
+          :direct({ path = "/thing" })
         local out = {}
         for i, entry in ipairs(seen) do out[i] = entry.what .. ": " .. entry.released end
         return out
@@ -1632,7 +1634,7 @@ describe("secrets", function()
       w = make_wire({ expires = 3600 })
       local client = grant_client(w)
       client:direct({ path = "/probe" })
-      client:direct({ path = "/probe" })
+      client:direct({ path = "/next" })
       assert.are.equal(1, #w.token(), "a token still in its life is not rebought")
       granted(w, GRANT, PAIR, "without a scope")
       assert_credential(w.api()[2].auth, "ACCESS01")
@@ -1895,13 +1897,15 @@ describe("secrets", function()
     end)
 
 
+    -- A project may start cache for every client, which would answer the repeat.
     it("what the client sets goes out where an uncached chain stops answering", function()
       for _, way in ipairs(WAYS) do
         local value = "REVOCABLE01"
         local w = make_wire()
         local client = secrets_client(w, spread(way, {
-          feature = chain({ custom_provider(function(id) return id == CREDID and value or nil end, "revocable") },
-            { cache = false }),
+          feature = spread({ cache = { active = false } },
+            chain({ custom_provider(function(id) return id == CREDID and value or nil end, "revocable") },
+              { cache = false })),
         }))
         operate(client, OWNED)
         value = nil

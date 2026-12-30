@@ -1,5 +1,10 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, credentialIds, clientPairs, optionPath, requiredOptions, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
+import {
+  cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity,
+  exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget,
+  fact, directRoute, entityListVar, credentialIds, clientPairs, optionPath, requiredOptions,
+  serverVariableOption, stringLiteral, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -46,12 +51,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
           it.name === idF ? idPlaceholder : 'example_' + it.name)}`)
       return `{ ${pairs.join(', ')} }`
     }
+    const isIdField = (it: any) => it.name === idF || it.name === 'id'
     const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
+      .filter((it: any) => !isIdField(it) || !it.optional)
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
     const pairs = chosen.map((it: any) =>
-      `${jsKey(it.name)}: ${exampleValue(exampleEntity, primaryOpDef, it.name, 'example_' + it.name)}`)
+      `${jsKey(it.name)}: ${exampleValue(exampleEntity, primaryOpDef, it.name,
+        isIdField(it) ? idPlaceholder : 'example_' + it.name)}`)
     return 0 === pairs.length ? '{}' : `{ ${pairs.join(', ')} }`
   }
   const test = testExample(model, exampleEntity, primaryOp)
@@ -131,7 +138,11 @@ object's own \`active\` flag does:`
     'entity\'s name in capitals: a JSON object of the ids of existing records, for\n' +
     'the tests that do not create their own.\n\n'
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -145,6 +156,9 @@ const result = await client.direct({
 if (result.ok) {
   console.log(result.status)  // 200
   console.log(result.data)    // response body
+}
+else {
+  console.error('request failed:', result.status, result.err)
 }
 \`\`\`
 
@@ -163,7 +177,10 @@ console.log(fetchdef.method)
 console.log(fetchdef.headers)
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

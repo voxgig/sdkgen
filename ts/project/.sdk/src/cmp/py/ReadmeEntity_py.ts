@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +8,7 @@ import {
 
 import { fileLang } from './fileexample_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 function pyLit(type: any, placeholder: string = 'example'): string {
@@ -74,7 +74,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 `)
     }
 
-    Content(`Create an instance: \`${eVar} = client.${entity.Name}()\`
+    Content(`Create an instance: \`${eVar} = client.${pyAccessor(entity.Name)}()\`
 
 `)
 
@@ -95,6 +95,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`
 `)
     }
+
+    ReadmeEntityActions({ entity })
 
     if (fields.length > 0) {
       Content(`#### Fields
@@ -128,7 +130,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`#### Example: Load
 
 \`\`\`python
-${eVar} = client.${entity.Name}().load(${loadArg})
+${eVar} = client.${pyAccessor(entity.Name)}().load(${loadArg})
 \`\`\`
 
 `)
@@ -138,7 +140,7 @@ ${eVar} = client.${entity.Name}().load(${loadArg})
       Content(`#### Example: List
 
 \`\`\`python
-${entityListVar(eVar, LANG)} = client.${entity.Name}().list(${listMatchArg(LANG, entity)})
+${entityListVar(eVar, LANG)} = client.${pyAccessor(entity.Name)}().list(${listMatchArg(LANG, entity)})
 \`\`\`
 
 `)
@@ -155,7 +157,7 @@ ${entityListVar(eVar, LANG)} = client.${entity.Name}().list(${listMatchArg(LANG,
       Content(`#### Example: Create
 
 \`\`\`python
-${eVar} = client.${entity.Name}().create({
+${eVar} = client.${pyAccessor(entity.Name)}().create({
 `)
       createItems.map((it: any) => {
         Content(`    ${litString(LANG, it.name)}: ${pyLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, LANG)}

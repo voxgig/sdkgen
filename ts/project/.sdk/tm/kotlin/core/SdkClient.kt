@@ -2,9 +2,12 @@ package KOTLINPACKAGE.core
 
 import java.util.function.Supplier
 
+import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.directArgs
 import KOTLINPACKAGE.utility.directCtrl
 import KOTLINPACKAGE.utility.directParams
+import KOTLINPACKAGE.utility.graphqlErrorCode
 import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -138,7 +141,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   fun prepare(fetchargsIn: MutableMap<String, Any?>?): MutableMap<String, Any?> {
     val utility = this.util
 
-    val fetchargs = fetchargsIn ?: linkedMapOf()
+    val fetchargs = readArgs(fetchargsIn)
 
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "prepare"
@@ -264,13 +267,22 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     if (null != errors && errors.isNotEmpty()) {
       val m = Struct.getprop(errors[0], "message") as? String
       val msg = if (m.isNullOrEmpty()) "graphql error" else m
+      val failed = SdkError(graphqlErrorCode(errors[0]), "ProjectNameSDK: graphql: " + msg, this.rootctx)
+      failed.status = res["status"] as Int
       res["ok"] = false
-      res["err"] = SdkError("graphql_error",
-        "ProjectNameSDK: graphql: " + msg, null)
+      res["err"] = this.util.clean(this.rootctx, failed)
       res["graphql"] = errors
     }
 
     return res
+  }
+
+  // A raw request's arguments, or the error that names one it cannot read.
+  private fun readArgs(given: MutableMap<String, Any?>?): MutableMap<String, Any?> = try {
+    directArgs(given)
+  } catch (err: IllegalArgumentException) {
+    throw this.util.makeContext(linkedMapOf("opname" to "prepare"), this.rootctx)
+      .makeError("request_args_invalid", err.message ?: "")
   }
 
   // Ungated request path shared by direct and graphql, each of which checks
@@ -282,26 +294,26 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   ): MutableMap<String, Any?> {
     val utility = this.util
 
-    val fetchargs = fetchargsIn ?: linkedMapOf()
+    val out = linkedMapOf<String, Any?>()
+
+    // A raw request returns its failure rather than passing it through
+    // makeError, so it is cleaned here.
+    val fetchargs: MutableMap<String, Any?>
+    val fetchdef: MutableMap<String, Any?>
+    try {
+      fetchargs = readArgs(fetchargsIn)
+      fetchdef = this.prepare(fetchargs)
+    } catch (err: RuntimeException) {
+      out["ok"] = false
+      out["err"] = utility.clean(this.rootctx, err)
+      return out
+    }
 
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "direct"
     ctxmap["ctrl"] = directCtrl(fetchargs)
     val ctx = utility.makeContext(ctxmap, this.rootctx)
     ctx.out["direct"] = fetchargs
-
-    val out = linkedMapOf<String, Any?>()
-
-    // A raw request returns its failure rather than passing it through
-    // makeError, so it is cleaned here.
-    val fetchdef: MutableMap<String, Any?>
-    try {
-      fetchdef = this.prepare(fetchargs)
-    } catch (err: RuntimeException) {
-      out["ok"] = false
-      out["err"] = utility.clean(ctx, err)
-      return out
-    }
 
     val url = fetchdef["url"]
     val fetched: Any?
@@ -322,7 +334,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     if (fetched is MutableMap<*, *>) {
       val fm = fetched as MutableMap<String, Any?>
       val status = Helpers.toInt(Struct.getprop(fm, "status"))
-      val headers = Struct.getprop(fm, "headers")
+      val headers = Struct.getprop(fm, "headers", null)
 
       // No-body responses (204, 304) and explicit zero content-length
       // must skip JSON parsing — parsing an empty body errors.
@@ -334,20 +346,27 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
         }
       }
       val noBody = status == 204 || status == 304 || "0" == contentLength
+      val events = Media.isEventStream(status, headers)
 
       var jsonData: Any? = null
       var bodyErr: RuntimeException? = null
       if (!noBody) {
         val jf = Struct.getprop(fm, "json")
-        if (jf is Supplier<*>) {
-          // The supplier returns null on parse error in our fetcher.
-          jsonData = (jf as Supplier<Any?>).get()
+        var thrown: RuntimeException? = null
+        if (jf is Supplier<*> && Response.hasBody(fm)) {
+          try {
+            jsonData = (jf as Supplier<Any?>).get()
+          } catch (e: RuntimeException) {
+            thrown = e
+          }
         }
-        if (true == Struct.getprop(fm, "unreadable")) {
+        val body = Struct.getprop(fm, "body")
+        if ((thrown != null || true == Struct.getprop(fm, "unreadable")) && !(events && body is String)) {
           val failed = if (status in 200..299) null else ctx.makeError(
-            "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText"))
-          bodyErr = Response.unreadableBody(ctx, status, headers, Struct.getprop(fm, "body"),
-            fetchdef["headers"], failed)
+            "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText", ""))
+          val sent = fetchdef["headers"]
+          bodyErr = if (thrown == null) Response.unreadableBody(ctx, status, headers, body, sent, failed)
+            else Response.bodyError(ctx, status, headers, sent, failed, thrown)
         }
       }
 
@@ -360,8 +379,12 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
       if (text is String &&
         !Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))) {
         out["text"] = text
+        if (events && jsonData == null) {
+          out["data"] = text
+        }
       }
       if (bodyErr != null) {
+        (bodyErr as? SdkError)?.status = status
         out["err"] = utility.clean(ctx, bodyErr)
       }
       // No reader is handed on: a body direct() did not read is let go.

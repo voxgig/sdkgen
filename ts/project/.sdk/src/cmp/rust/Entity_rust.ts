@@ -13,7 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_rust'
-import { rustVarName } from './utility_rust'
+import { rustModuleName } from './Language_rust'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -36,7 +36,7 @@ const Entity = cmp(function Entity(props: any) {
 
   Folder({ name: 'entity' }, () => {
 
-    File({ name: rustVarName(entity.name) + '.' + target.ext }, () => {
+    File({ name: rustModuleName(entity.name) + '.' + target.ext }, () => {
 
       const opnames = Object.keys(entity.op || {})
 
@@ -74,8 +74,7 @@ const Entity = cmp(function Entity(props: any) {
 
           EntyClass: cls,
 
-          // Matches every `// #<Stage>-Hook` marker in the fragment (all of
-          // them sit inside run_op, where `ctx` is the operation context).
+          // For a project's own copy of the fragment that still holds the runner.
           '#Entity-Hook': ({ name, indent }: any) =>
             Content({ indent }, `self.utility.feature_hook(ctx, "${name}");`),
 

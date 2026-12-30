@@ -1,5 +1,8 @@
 
-import { cmp, Content, credentialIds, pickExampleEntity, cdTarget, directRoute, fact, stringLiteral, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, credentialIds, pickExampleEntity, cdTarget, directRoute, fact, stringLiteral,
+  clientPairs, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +11,7 @@ import {
 
 import { swiftVarName, swiftOptionsAfterBlocks, testExample } from './utility_swift'
 
-import { LANG } from './Language_swift'
+import { LANG, swiftAccessor } from './Language_swift'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -43,7 +46,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = 'list' === primaryOp
     ? `// list returns a Value list of entities, one per mock record; it throws on error.
-let ${eVar}List = try client.${eName}().list(${test.arg}, nil)
+let ${eVar}List = try client.${swiftAccessor(eName)}().list(${test.arg}, nil)
 for ${eVar}Item in ${eVar}List.asList?.items ?? [] {
     if let ${eVar}Entity = ${eVar}Item.asNative as? Entity {
         print(${eVar}Entity.data())
@@ -51,7 +54,7 @@ for ${eVar}Item in ${eVar}List.asList?.items ?? [] {
 }`
     : primaryOp
     ? `// Entity ops return the entity, wrapped in a Value; they throw on error.
-let ${eVar} = try client.${eName}().${primaryOp}(${test.arg}, nil)
+let ${eVar} = try client.${swiftAccessor(eName)}().${primaryOp}(${test.arg}, nil)
 // data() reads the entity's mock record
 if let ${eVar}Entity = ${eVar}.asNative as? Entity {
     print(${eVar}Entity.data())
@@ -62,7 +65,11 @@ if let ${eVar}Entity = ${eVar}.asNative as? Entity {
 ]))
 print(result)`
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -100,7 +107,10 @@ print(fetchdef.entries["method"] ?? .noval)
 print(fetchdef.entries["headers"] ?? .noval)
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

@@ -17,6 +17,9 @@ import { EntityOperation } from './EntityOperation_go'
 import { goConstructorName, goMatchTypeName, goModule } from './Language_go'
 
 
+const OPS = ['load', 'list', 'create', 'update', 'patch', 'remove']
+
+
 const Entity = cmp(function Entity(props: any) {
   const { model, stdrep } = props.ctx$
   const { target, entity } = props
@@ -37,6 +40,15 @@ const Entity = cmp(function Entity(props: any) {
   names(entrep, entity.Name, 'EntityName')
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/go/fragment/')
+
+  // Go refuses an unused import, so the file has one only where a fragment in
+  // it reads the package: a project's own copy of an operation may.
+  const text = ['Entity', ...Object.keys(entity.op || {}).filter((opname) => OPS.includes(opname))
+    .map((opname) => 'Entity' + camelify(opname) + 'Op')]
+    .map((name) => props.ctx$.fs().readFileSync(ff + name + '.fragment.go', 'utf8')).join('\n')
+    .replace(/^\s*\/\/.*$/gm, '')
+  const reads = (pkg: string) => new RegExp('\\b' + pkg + '\\.[A-Z]').test(text)
+  const stdImports = (reads('json') ? '\t"encoding/json"\n' : '') + (reads('fmt') ? '\t"fmt"\n' : '')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
   const slots = entitySlots(entity)
@@ -72,7 +84,7 @@ const Entity = cmp(function Entity(props: any) {
       // ProjectNameEntityBase interface (so the package compiles) but errors
       // at runtime if the caller invokes an unsupported op.
       const opfrags =
-        (['load', 'list', 'create', 'update', 'patch', 'remove']
+        (OPS
           .reduce((a: any, opname: string) =>
           (a['// #' + camelify(opname) + 'Op'] =
             !opnames.includes(opname) ?
@@ -118,11 +130,18 @@ ${slotConsts}
 func (e *${cls}) Binary(${slotParam}) *codec.BinaryHandle {
 	return codec.NewBinaryHandle(e, e.client, e.entctx, ${slotsVar}, ${slotArg})
 }
+
 `),
 
-          '#SessionImport': ({ indent }: any) => null == session ? undefined :
-            Content({ indent }, `"context"
+          '#StructImport': () => !reads('vs') ? undefined :
+            Content(`
+\tvs "${gomodule}/utility/struct"
 `),
+
+          '#SessionImport': () => null == session ? undefined :
+            Content('\t"context"\n' + ('' === stdImports ? '\n' : '')),
+
+          '#StdImport': () => '' === stdImports ? undefined : Content(stdImports + '\n'),
 
           '#SessionField': ({ indent }: any) => null == session ? undefined :
             Content({ indent }, `// What the binary feature knows of this upload session.
@@ -187,8 +206,10 @@ func (e *${cls}) binarySessions() (core.BinarySessions, error) {
 	return nil, e.entctx.MakeError("binary_feature_inactive", "Entity \\"${entity.name}\\" is an upload "+
 		"session: send(), token() and resume() need the binary feature.")
 }
+
 `),
 
+          // For a project's own copy of the fragment that still holds the runner.
           '#Entity-Hook': ({ name, indent }: any) =>
             Content({ indent }, `utility.FeatureHook(ctx, "${name}")`),
 

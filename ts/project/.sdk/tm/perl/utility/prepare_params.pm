@@ -34,7 +34,7 @@ $REGISTRY{prepare_params} = sub {
     my $name = ProjectNameHelpers::gp($pd, 'name');
     next unless defined $name && !ref $name && '' ne $name;
     my $val = $utility->{param}->($ctx, $pd);
-    $out->{$name} = $val if ProjectNameHelpers::rb_truthy($val);
+    $out->{$name} = $val if ProjectNameHelpers::given($val);
   }
   return $out;
 };

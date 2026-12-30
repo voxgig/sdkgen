@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -10,7 +11,7 @@ import {
 } from '@voxgig/apidef'
 
 // Type names come from the shared canonToType 'elixir' column (single source of truth).
-import { elixirLit, elixirListArgs, elixirString } from './utility_elixir'
+import { elixirLit, elixirListArgs, elixirString, elixirOptions, quickOptions } from './utility_elixir'
 import { fileLang } from './fileexample_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
@@ -74,8 +75,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 sdk = ${Name}.new(options)
 \`\`\`
 
-Create a new SDK client. \`options\` is a struct value node — build one from a
-native map with \`${Name}.Helpers.deep/1\`.
+Create a new SDK client. \`options\` is a map, a keyword list or a struct value
+node.
 
 ${optionKeys}`)
 
@@ -143,6 +144,27 @@ on error.
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data_get/1`', direct: '`direct/2`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['an atom other than `nil`, `true` and `false`', 'its text'],
+        ['a `Date`, a `Time`, a `NaiveDateTime`, a `DateTime` or a `Duration`', 'its ISO 8601 text'],
+        ['another struct with a text form of its own, such as a `URI`', 'its text'],
+        ['a tuple, a `MapSet` or a range', 'a list'],
+        ['a map or a keyword list', 'an object, with each key as text'],
+      ],
+      formless: 'a function or a pid',
+      direct: '`direct/2`',
+      names: 'a map, a keyword list or a list of pairs',
+      body: '`fetchargs` itself can be a keyword list. A list of binaries as its `body` is\n' +
+        'iodata, so the text they form goes out.',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const EName = ent.Name
@@ -191,6 +213,23 @@ ${eVar} = ${Name}.${eCall}(sdk)
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a binary',
+        source: 'a source made by `' + Name + '.Binary.bytes(data, name: name, type: type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `${'list' === op ? entityListVar(eVar, LANG) : eVar} = ${Name}.Entity.${EName}.${op}(${eVar}, ${Name}.Helpers.deep(%{
+${args.map((it) => `  ${elixirString(it.name)} => ${elixirLit(it.type, it.text)},\n`).join('')}}))`,
+      })
 
 
       // Operation details
@@ -269,12 +308,7 @@ ${updateLines}}))
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a binary',
-              source: 'a source made by `' + Name + '.Binary.bytes(data, name: name, type: type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -337,22 +371,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`elixir
-sdk = ${Name}.new(${Name}.Helpers.deep(%{
-  "feature" => %{
-`)
-        off.map((f: any) => {
-          Content(`    "${f.name}" => %{"active" => true},
-`)
-        })
-        Content(`  }
-}))
+\`\`\`elixir
+sdk = ${Name}.new(${Name}.Helpers.deep(${elixirOptions(options, '', 2)}))
 \`\`\`
 
 `)

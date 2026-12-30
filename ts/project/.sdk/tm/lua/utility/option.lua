@@ -3,8 +3,12 @@
 local vs = require("utility.struct.struct")
 local schema = require("schema")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 local OPTION = schema.OPTION
+
+-- The options whose names the caller chooses.
+local NAMED = { "headers", "params", "server.variable" }
 
 -- The struct port's spelling of a JSON null, which a lua table cannot hold as nil.
 local NULLMARK = "__NULL__"
@@ -211,6 +215,47 @@ local function feature_path(name, key)
     return entry.path
   end
   return OPTION.feature.path .. "." .. name .. "." .. key
+end
+
+
+-- A copy of a map with another value at a path it holds one at.
+local function replaced(map, path, val)
+  local key, rest = string.match(path, "^([^.]+)%.?(.*)$")
+  if rest ~= "" then
+    val = replaced(map[key], rest, val)
+  end
+  return plainmod.copied(map, { [key] = val }, false)
+end
+
+
+-- A caller's options, with those names from any form that holds them, and the
+-- records that seed the mock as JSON has them. The caller's own maps stay.
+---@param options table
+---@return table
+local function named_options(options)
+  local out = options
+  for _, id in ipairs(NAMED) do
+    local path = OPTION[id] ~= nil and OPTION[id].path or id
+    local names = plainmod.name_map(walk(out, path))
+    for name, val in pairs(names or {}) do
+      names[name] = plainmod.sent_form(val)
+    end
+    out = names ~= nil and replaced(out, path, names) or out
+  end
+
+  local seeds = feature_path("test", "entity")
+  local held = walk(out, seeds)
+  if type(held) == "table" then
+    out = replaced(out, seeds, plainmod.plain(held))
+  end
+  local list = walk(out, OPTION.feature.path)
+  for i, block in ipairs(vs.islist(list) and list or {}) do
+    if type(block) == "table" and block.name == "test" and type(block.entity) == "table" then
+      list = plainmod.copied(list, { [i] = replaced(block, "entity", plainmod.plain(block.entity)) }, false)
+      out = replaced(out, OPTION.feature.path, list)
+    end
+  end
+  return out
 end
 
 
@@ -537,6 +582,7 @@ return {
   kind_of = kind_of,
   listed = listed,
   make_option_table = make_option_table,
+  named_options = named_options,
   option = option,
   option_at = option_at,
   refused_option = refused_option,

@@ -10,6 +10,7 @@ import {
   OPTION, allowSet, featureOption, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
   secretsActive as secretsPlace,
 } from './OptionUtility'
+import { nameMap, sentForm } from './PlainUtility'
 import { dropHeaders } from './PrepareHeadersUtility'
 
 
@@ -21,6 +22,9 @@ const SECRETS = Object.values(OPTION).filter((entry) => entry.active && entry.se
 
 // The options whose type the spec cannot default: lists and integers.
 const TYPED = Object.values(OPTION).filter((entry) => entry.active && undefined !== entry.default)
+
+// The options that hold the caller's own names.
+const NAMED = ['headers', 'params', 'server.variable']
 
 const CLEAN_DEFAULTS = cleanDefaults()
 
@@ -37,12 +41,18 @@ function makeOptions(ctx: Context): Record<string, any> {
   const setprop = struct.setprop
   const validate = struct.validate
 
-  let opts = struct.clone(options || {})
+  const given = options || {}
+  let opts = struct.clone(given)
+  for (const id of NAMED) {
+    const map = sentForm(nameMap(read(given, id)))
+    if (null != map) {
+      place(opts, OPTION[id]?.path ?? id, map)
+    }
+  }
 
   let config = ctx.config || {}
   let cfgopts = config.options || {}
   const sdkname = config?.main?.name || 'SDK'
-  const given = options || {}
 
   // Registered BEFORE validation, so refusing a mistyped credential is clean too.
   const cleanopts: Record<string, any> = { ...CLEAN_DEFAULTS }
@@ -118,7 +128,7 @@ function makeOptions(ctx: Context): Record<string, any> {
     ;[config, cfgopts] = setExchange(struct, config, cfgopts, set)
   }
 
-  const fdefaults = featureDefaults(struct, config.feature, opts.feature)
+  const fdefaults = featureDefaults(struct, config.feature, opts, cfgopts)
   if (fdefaults !== opts.feature) {
     opts = { ...opts, feature: fdefaults }
   }
@@ -181,7 +191,7 @@ function makeOptions(ctx: Context): Record<string, any> {
     if ('string' !== typeof givenbase || '' === givenbase) {
       place(opts, OPTION.base.path, found.url)
     }
-    variables = overlay(struct.clone(found.variables || {}), read(given, 'server.variable'))
+    variables = overlay(struct.clone(found.variables || {}), sentForm(nameMap(read(given, 'server.variable'))))
     place(opts, OPTION['server.variable'].path, variables)
   }
 
@@ -319,7 +329,8 @@ function schemeAuth(struct: any, cfgopts: any, auth: any): any {
 
 // The caller's own variables, else the option's own default; never the base URL's.
 function ownVariables(given: any): any {
-  const own = read(given, 'server.variable')
+  const raw = read(given, 'server.variable')
+  const own = sentForm(nameMap(raw)) ?? raw
   const entry = OPTION['server.variable']
   return undefined === own && true === entry?.active ? entry.default : own
 }
@@ -499,8 +510,16 @@ function optionPath(id: string): string {
 }
 
 
+// Whether a feature starts: its switch may sit outside the feature map.
+function starts(name: string, dflt: any, layers: any[]): boolean {
+  const path = featurePath(name, 'active')
+  return true === (layers.map((layer) => walk(layer, path)).find((val) => null != val) ?? dflt.active)
+}
+
+
 // The model's options for a feature sit beneath the caller's.
-function featureDefaults(struct: any, cfgfeature: any, feature: any): Record<string, any> {
+function featureDefaults(struct: any, cfgfeature: any, opts: any, cfgopts: any): Record<string, any> {
+  const feature = opts.feature
   if (null != feature && !isMap(feature)) {
     return feature
   }
@@ -508,7 +527,7 @@ function featureDefaults(struct: any, cfgfeature: any, feature: any): Record<str
   for (const name of Object.keys(cfgfeature || {})) {
     const dflt = cfgfeature[name]?.options
     const given = out[name]
-    if (!isMap(dflt) || (null == given && true !== dflt.active) ||
+    if (!isMap(dflt) || (null == given && !starts(name, dflt, [opts, cfgopts])) ||
       (null != given && !isMap(given))) {
       continue
     }

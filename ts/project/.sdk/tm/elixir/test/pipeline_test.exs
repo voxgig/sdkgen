@@ -21,12 +21,16 @@ defmodule ProjectName.PipelineFakeEntity do
   end
 end
 
+defmodule ProjectName.PipelineJSONError do
+  defexception message: "no json"
+end
+
 defmodule ProjectName.PipelineTest do
   use ExUnit.Case
 
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Utility, Context, Spec, Result, Response, Omni}
+  alias ProjectName.{Utility, Context, Plain, Spec, Result, Response, Omni}
   alias ProjectName.Option, as: O
 
   defp client, do: ProjectName.test()
@@ -383,7 +387,9 @@ defmodule ProjectName.PipelineTest do
 
     spawn(fn -> serve.(serve, 4) end)
     base = "http://127.0.0.1:#{port}"
-    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off()]))), "load")
+    # A project may start cache for every client, which would answer the second.
+    uncached = S.jm(["cache", S.jm(["active", false])])
+    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off(), "feature", uncached]))), "load")
     fetchdef = fn extra -> S.jm(["method", "GET", "headers", S.jm([])] ++ extra) end
 
     try do
@@ -633,6 +639,92 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
+  # === an answer and its body ===
+
+  # A transport may answer with its json alone, as the README's does.
+
+  # An answer, what an operation and a raw request make of it, and the calls of
+  # its json in two of each, without the cache and with it.
+  defp answers do
+    read = {true, "mock01", nil}
+    none = {true, nil, nil}
+    parsing = %ProjectName.PipelineJSONError{}
+    cut = %RuntimeError{message: "cut off"}
+    unreadable = {false, nil, "response_json_invalid"}
+    unread = {false, nil, "response_body_read"}
+    refused = {false, nil, "request_status"}
+
+    [
+      {"one that names no body", %{}, nil, read, read, 4, 2},
+      {"a nil body", %{"body" => nil}, nil, none, none, 0, 0},
+      {"a 204", %{"status" => 204}, nil, none, none, 0, 0},
+      {"no length", %{"headers" => %{"Content-Length" => "0"}}, nil, none, none, 0, 0},
+      {"a json that raises", %{}, parsing, unreadable, unreadable, 4, 4},
+      {"a json of Erlang's own", %{}, %ErlangError{original: {:invalid_byte, ?n}}, unreadable, unreadable, 4, 4},
+      {"a body that is cut off", %{}, cut, unread, unread, 4, 4},
+      {"an HTTP failure", %{"status" => 500}, parsing, refused, refused, 4, 4},
+      {"an HTTP failure that is cut off", %{"status" => 500}, cut, refused, refused, 4, 4},
+      {"an HTTP failure that names a body", %{"status" => 500, "body" => "x"}, parsing, refused, refused, 4, 4}
+    ]
+  end
+
+  defp said(%ProjectName.Error{code: code}), do: code
+  defp said(err), do: err
+
+  defp read_answers(through) do
+    # A project may start retry or the cache for every client.
+    feature = %{"retry" => %{"active" => false}, "cache" => %{"active" => through, "ttl" => 10_000}}
+
+    for {name, more, raised, operation, direct, calls, cached} <- answers() do
+      count = :counters.new(1, [])
+
+      json = fn ->
+        :counters.add(count, 1, 1)
+        if raised, do: raise(raised), else: S.jm(["id", "mock01"])
+      end
+
+      fetch = fn _url, _fetchdef ->
+        res = S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", json])
+        Enum.each(more, fn {k, v} -> S.setprop(res, k, H.deep(v)) end)
+        {res, nil}
+      end
+
+      given = S.jm(["base", "http://h", "auth", Omni.auth_off(), "feature", H.deep(feature), "system", S.jm(["fetch", fetch])])
+      live = ProjectName.new(Omni.at_path(given))
+
+      for _ <- 1..2 do
+        ctx = make_ctx(live)
+        S.setprop(ctx, "spec", request_spec())
+        Utility.make_request(ctx)
+        Utility.make_response(ctx)
+        result = S.getprop(ctx, "result")
+        body = S.getprop(result, "body")
+        got = {S.getprop(result, "ok"), S.getprop(body, "id"), said(S.getprop(result, "err"))}
+        assert got == operation, "#{name}: an operation gave #{inspect(got)}"
+
+        res = ProjectName.direct(live, S.jm(["path", "b"]))
+        got = {S.getprop(res, "ok"), S.getprop(S.getprop(res, "data"), "id"), said(S.getprop(res, "err"))}
+        assert got == direct, "#{name}: direct gave #{inspect(got)}"
+        assert S.getprop(res, "status") == Map.get(more, "status", 200), name
+      end
+
+      want = if through, do: cached, else: calls
+      assert :counters.get(count, 1) == want, "#{name}: #{:counters.get(count, 1)} call(s) of json"
+    end
+  end
+
+  test "an answer is read by its json unless it says it has no body" do
+    read_answers(false)
+  end
+
+  test "an answer reads the same through the cache" do
+    if S.getpath(ProjectName.Config.shared_config(), "feature.cache") == nil do
+      IO.puts("skip: feature not present in this SDK: cache")
+    else
+      read_answers(true)
+    end
+  end
+
   test "make_request a transport error tuple lands on the response" do
     boom = ProjectName.Error.new("boom", "boom")
     c = util_override(client(), "fetcher", fn _c, _u, _f -> {nil, boom} end)
@@ -842,8 +934,8 @@ defmodule ProjectName.PipelineTest do
   defp sent_headers(method, body \\ nil, call \\ nil),
     do: fetched_headers(make_ctx(client()), method, H.deep(body), call)
 
-  test "make_fetch_def a DELETE without a body states no content type" do
-    assert sent_headers("DELETE") == %{}
+  test "make_fetch_def a write or a DELETE without a body states no content type" do
+    for method <- ["POST", "PUT", "PATCH", "DELETE"], do: assert(sent_headers(method) == %{}, method)
   end
 
   test "make_fetch_def a DELETE without a body keeps the content type its call passes" do
@@ -851,9 +943,10 @@ defmodule ProjectName.PipelineTest do
     assert sent_headers("DELETE", nil, own) == own
   end
 
-  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET does without one" do
+  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET or a HEAD does without one" do
     assert sent_headers("DELETE", %{"x" => 1}) == %{"content-type" => "application/json"}
     assert sent_headers("GET") == %{"content-type" => "application/json"}
+    assert sent_headers("HEAD") == %{"content-type" => "application/json"}
   end
 
   # === make_url ===
@@ -1288,12 +1381,621 @@ defmodule ProjectName.PipelineTest do
     assert S.size(hdrs) == 0
   end
 
-  test "result_body skips parsing when the body is absent" do
+  test "result_body skips parsing when the body is nil" do
     ctx = make_ctx(client())
     S.setprop(ctx, "response", Response.new(S.jm(["status", 200, "json", fn -> H.deep(%{"a" => 1}) end, "body", nil])))
     S.setprop(ctx, "result", Result.new(nil))
     Utility.result_body(ctx)
     assert S.getprop(S.getprop(ctx, "result"), "body") == nil
+  end
+
+  test "result_body reads Elixir's own maps and lists off an answer's json" do
+    ctx = make_ctx(client())
+    own = %{"id" => "e1", "tags" => [%{"n" => 1}]}
+    S.setprop(ctx, "response", Response.new(S.jm(["status", 200, "json", fn -> own end])))
+    S.setprop(ctx, "result", Result.new(nil))
+    Utility.result_body(ctx)
+    body = S.getprop(S.getprop(ctx, "result"), "body")
+    assert {S.getprop(body, "id"), S.getpath(body, "tags.0.n")} == {"e1", 1}
+  end
+
+  test "result_body reads a file point's JSON error past a byte-order mark" do
+    ctx = make_ctx(client())
+    S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => "raw", "binary" => true}}))
+    S.setprop(ctx, "response", Response.new(S.jm(["status", 422, "stream", ["\uFEFF" <> ~s({"id":"e1"})]])))
+    S.setprop(ctx, "result", Result.new(S.jm(["status", 422])))
+    Utility.result_body(ctx)
+    assert S.getprop(S.getprop(S.getprop(ctx, "result"), "body"), "id") == "e1"
+  end
+
+  # === a transform that is one path ===
+
+  # Its keys in sorted order, which is that of a cleaned copy.
+  defp path_record, do: S.jm(["id", "item0", "many", S.jt([1, S.jm(["deep", 2.5])]), "none", nil])
+
+  defp path_change(record) do
+    S.setprop(S.getelem(S.getprop(record, "many"), 1), "deep", "changed")
+    S.setprop(record, "id", "changed")
+  end
+
+  defp path_shown(data), do: S.jsonify(data, S.jm(["indent", 0]))
+
+  # Gives each operation an endpoint of the test's own. Its hooks are the
+  # test's alone, so no feature of the project takes a part.
+  defp path_client(given) do
+    off = fn -> S.jm(["active", false]) end
+    parent = self()
+    hook = fn name -> Keyword.get(given, name, fn _ctx -> nil end) end
+    asked = Keyword.get(given, :asked, fn _url, _fetchdef -> nil end)
+
+    fetch = fn url, fetchdef ->
+      asked.(url, fetchdef)
+      send(parent, {:sent, S.getprop(fetchdef, "body")})
+      json = fn -> S.jm(["items", path_record()]) end
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", json]), nil}
+    end
+
+    point = fn ctx ->
+      load = S.getprop(S.getprop(ctx, "op"), "name") == "load"
+
+      S.setprop(S.getprop(ctx, "out"), "point", S.jm([
+        "method", if(load, do: "GET", else: "POST"),
+        "parts", S.jt(["a"]),
+        "params", S.jt([]),
+        "args", S.jm([]),
+        "transform", S.jm(["req", "`reqdata`", "res", Keyword.get(given, :res, "`body.items`")])
+      ]))
+    end
+
+    sdk =
+      ProjectName.new(Omni.at_path(S.jm([
+        "base", "http://path.test",
+        "auth", Omni.auth_off(),
+        "clean", S.jm(["active", Keyword.get(given, :clean, true)]),
+        "feature", S.jm(["cache", off.(), "retry", off.()]),
+        "system", S.jm(["fetch", fetch])
+      ])))
+
+    S.setprop(sdk, "features", [
+      S.jm(["name", "driver", "active", true, "PrePoint", point,
+            "PreSpec", hook.(:spec), "PreRequest", hook.(:request), "PreDone", hook.(:done)])
+    ])
+
+    sdk
+  end
+
+  # The operation on the first entity that has it: that entity, or nil.
+  defp path_run(sdk, opname, arg, ctrl \\ nil) do
+    entities = S.getprop(ProjectName.Config.shared_config(), "entity")
+
+    Enum.find_value(S.keysof(entities), fn ename ->
+      if S.getpath(entities, ename <> ".op." <> opname) != nil do
+        ent = Omni.entity(sdk, ename)
+        apply(S.getprop(ent, "_module"), String.to_atom(opname), [ent, arg, ctrl])
+      end
+    end)
+  end
+
+  defp path_data(ent), do: S.getprop(ent, "_module").data_get(ent)
+
+  defp path_each(opnames, check) do
+    if not Enum.any?(Enum.map(opnames, check)),
+      do: IO.puts("SKIP one path: no entity in this SDK has any of #{Enum.join(opnames, ", ")}")
+  end
+
+  # The record outlives the call's scope, and the rest of the answer does not.
+  test "one path: an entity holds the record itself, and hands out copies" do
+    parent = self()
+    held? = fn {:vmap, id} -> :ets.member(:vox_struct_heap, id) end
+
+    path_each(["load", "create", "update", "patch", "remove"], fn opname ->
+      done = fn ctx -> send(parent, {:body, S.getpath(ctx, "result.body"), S.getpath(ctx, "result.body.items")}) end
+      ent = path_run(path_client(done: done), opname, S.jm([]))
+
+      if ent != nil do
+        assert_received {:body, body, record}
+        assert S.getprop(ent, "_data") == record, opname <> ": the record was copied"
+        assert {held?.(record), held?.(body)} == {true, false}, opname
+        path_change(path_data(ent))
+
+        assert path_shown(path_data(ent)) == path_shown(path_record()),
+               opname <> ": a change to what data_get gave reached the entity"
+      end
+    end)
+  end
+
+  # What a path that leads nowhere gives, and a stored null, is what transform
+  # gives.
+  test "one path: one that leads nowhere gives nothing, and a map is shaped" do
+    parent = self()
+
+    path_each(["load"], fn opname ->
+      Enum.all?(
+        [
+          {"`body.nope`", "null"},
+          {"`body.items.none`", "null"},
+          {"`body.items.many.0`", "1"},
+          {"`body.items.id`", ~s("item0")},
+          {S.jm(["name", "`body.items.id`"]), ~s({"name":"item0"})}
+        ],
+        fn {form, want} ->
+          done = fn ctx -> send(parent, {:resdata, path_shown(S.getpath(ctx, "result.resdata"))}) end
+
+          if path_run(path_client(res: form, done: done), opname, nil) != nil do
+            assert_received {:resdata, seen}
+            assert seen == want, path_shown(form)
+          end
+        end
+      )
+    end)
+  end
+
+  test "one path: a body is a copy, which a hook may write into" do
+    path_each(["create", "update", "patch"], fn opname ->
+      writes = :counters.new(1, [])
+      request = fn ctx -> if :counters.get(writes, 1) == 1, do: path_change(S.getpath(ctx, "spec.body")) end
+      sdk = path_client(request: request)
+      data = path_record()
+
+      if path_run(sdk, opname, data) != nil do
+        :counters.add(writes, 1, 1)
+        path_run(sdk, opname, data)
+        assert path_shown(data) == path_shown(path_record()), opname <> ": a hook changed the data of the caller"
+        assert_received {:sent, first}
+        assert_received {:sent, second}
+        assert first == ~s({"id":"item0","many":[1,{"deep":2.5}],"none":null}), opname
+        assert second == ~s({"id":"changed","many":[1,{"deep":"changed"}],"none":null}), opname
+      end
+    end)
+  end
+
+  test "one path: an explain record holds data of its own, with clean off too" do
+    path_each(["load"], fn opname ->
+      Enum.all?([true, false], fn clean ->
+        explain = S.jm([])
+        ent = path_run(path_client(clean: clean), opname, nil, S.jm(["explain", explain]))
+
+        if ent != nil do
+          for path <- ["result.body.items", "result.resdata"] do
+            data = S.getpath(explain, path)
+            assert path_shown(data) == path_shown(path_record()), "clean #{clean}: #{path}"
+            path_change(data)
+          end
+
+          assert path_shown(path_data(ent)) == path_shown(path_record()),
+                 "clean #{clean}: a change to the record reached the entity"
+        end
+      end)
+    end)
+  end
+
+  # The cache then needs no reading of its own for a miss.
+  test "an answer of the SDK's own transport holds what it read of its text" do
+    base = "http://127.0.0.1:#{origin(:read, fn _path -> {200, nil} end)}"
+    off = fn -> S.jm(["active", false]) end
+    given = S.jm(["base", base, "auth", Omni.auth_off(), "feature", S.jm(["cache", off.(), "retry", off.()])])
+    ctx = make_ctx(ProjectName.new(Omni.at_path(given)))
+    {res, nil} = Utility.fetcher(ctx, base <> "/r1", S.jm(["method", "GET", "headers", S.jm([])]))
+    assert ProjectName.Media.unread_text?(res), "the text is to be read again"
+    assert path_shown(S.getprop(res, "json").()) == ~s({"id":"r1"})
+    refute ProjectName.Media.unread_text?(res), "a value that was taken may have changed"
+  end
+
+  # === an event stream where the model gives JSON ===
+
+  @event_type "text/event-stream"
+  @event_text "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+  # What a supplied fetch makes of this answer.
+  defp event_answer(text, given \\ []) do
+    status = Keyword.get(given, :status, 200)
+    json = given[:json]
+
+    S.jm([
+      "status", status,
+      "statusText", if(status < 400, do: "OK", else: "ERR"),
+      "headers", S.jm(["content-type", Keyword.get(given, :type, @event_type)]),
+      "json", fn -> json end,
+      "body", text,
+      "unreadable", json == nil and text != ""
+    ])
+  end
+
+  # The same body as a stream, beside how many chunks were read and how often
+  # it was let go.
+  defp event_chunks(chunks) do
+    seen = :counters.new(2, [])
+
+    body =
+      Stream.resource(
+        fn -> chunks end,
+        fn
+          [] ->
+            {:halt, []}
+
+          [chunk | rest] ->
+            :counters.add(seen, 1, 1)
+            {[chunk], rest}
+        end,
+        fn _ -> :counters.add(seen, 2, 1) end
+      )
+
+    answer = S.jm(["status", 200, "statusText", "OK", "headers", S.jm(["content-type", @event_type]), "stream", body])
+    {answer, fn -> {:counters.get(seen, 1), :counters.get(seen, 2)} end}
+  end
+
+  defp event_client(answer, extra \\ []) do
+    fetch = fn _url, _fetchdef -> {answer, nil} end
+    given = ["base", "http://events.test", "auth", Omni.auth_off(), "system", S.jm(["fetch", fetch])]
+    ProjectName.new(Omni.at_path(S.jm(given ++ extra)))
+  end
+
+  # One operation through the pipeline's own steps, whose request is answered
+  # so.
+  defp event_call(opname, answer, extra \\ []) do
+    ctx = make_ctx(event_client(answer, extra), opname)
+    S.setprop(ctx, "op", ProjectName.Operation.new(S.jm(["name", opname])))
+
+    S.setprop(ctx, "point", H.deep(%{
+      "response" => %{"kind" => "json", "media" => "application/json"},
+      "transform" => %{"res" => "`body.item`"}
+    }))
+
+    S.setprop(ctx, "spec", request_spec())
+    {_response, nil} = Utility.make_request(ctx)
+    {_response, nil} = Utility.make_response(ctx)
+    {result, nil} = Utility.make_result(ctx)
+    {ctx, result}
+  end
+
+  defp event_bound, do: ["limit", S.jm(["buffer", 64])]
+
+  defp record_text(record), do: {S.size(record), S.getprop(record, "$body")}
+
+  test "event stream: its text is the record, which no response transform reads" do
+    for opname <- ["load", "create", "update", "patch", "remove"] do
+      {_ctx, result} = event_call(opname, event_answer(@event_text))
+      assert S.getprop(result, "ok") == true
+      assert S.getprop(result, "text") == @event_text
+      assert record_text(S.getprop(result, "resdata")) == {1, @event_text}
+    end
+  end
+
+  test "event stream: its type counts in any case, and with parameters" do
+    for type <- [@event_type <> "; charset=utf-8", "TEXT/Event-Stream", @event_type <> ";x=y"] do
+      {_ctx, result} = event_call("create", event_answer(@event_text, type: type))
+      assert record_text(S.getprop(result, "resdata")) == {1, @event_text}
+    end
+  end
+
+  test "event stream: an empty one is an empty text, and a 204 has none" do
+    {_ctx, empty} = event_call("load", event_answer(""))
+    assert S.getprop(empty, "ok") == true
+    assert record_text(S.getprop(empty, "resdata")) == {1, ""}
+
+    {_ctx, none} = event_call("load", event_answer("", status: 204))
+    assert S.getprop(none, "ok") == true
+    assert S.getprop(none, "resdata") == nil
+  end
+
+  # A server may send plain JSON under this type, which has always given its
+  # record.
+  test "event stream: a body that is one JSON value is its record, not a text" do
+    json = H.deep(%{"item" => %{"id" => "e1"}})
+    {_ctx, result} = event_call("load", event_answer(~s({"item": {"id": "e1"}}), json: json))
+    record = S.getprop(result, "resdata")
+    assert {S.size(record), S.getprop(record, "id")} == {1, "e1"}
+  end
+
+  test "event stream: a stream a transport hands over is read once, and let go past the bound" do
+    {two, _seen} = event_chunks(["data: one\n\n", "data: two\n\n"])
+    {_ctx, result} = event_call("load", two)
+    assert record_text(S.getprop(result, "resdata")) == {1, "data: one\n\ndata: two\n\n"}
+
+    {one, _seen} = event_chunks([~s({"item": {"id":), ~s( "e1"}})])
+    {_ctx, result} = event_call("load", one)
+    assert S.getprop(S.getprop(result, "resdata"), "id") == "e1"
+
+    {word, _seen} = event_chunks(["true: one\n\n"])
+    {_ctx, result} = event_call("load", word)
+    assert record_text(S.getprop(result, "resdata")) == {1, "true: one\n\n"}
+
+    {long, seen} = event_chunks(List.duplicate(String.duplicate("x", 40), 3))
+    {_ctx, result} = event_call("load", long, event_bound())
+    assert S.getprop(result, "err").code == "response_too_large"
+    assert seen.() == {2, 1}, "a refused stream was read on, or not let go"
+  end
+
+  test "event stream: a list, another type and a failed status keep their errors" do
+    for {opname, status, type, code} <- [
+          {"list", 200, @event_type, "response_content_type"},
+          {"load", 200, "text/html", "response_content_type"},
+          {"load", 200, "text/plain", "response_content_type"},
+          {"load", 401, @event_type, "request_status"}
+        ] do
+      {_ctx, result} = event_call(opname, event_answer(@event_text, status: status, type: type))
+      err = S.getprop(result, "err")
+      assert S.getprop(result, "ok") == false
+      assert err.code == code
+      assert String.contains?(err.msg, "body: event: ping"), err.msg
+    end
+  end
+
+  test "event stream: it is held to limit.buffer" do
+    text = String.duplicate("x", 64)
+    {_ctx, kept} = event_call("load", event_answer(text), event_bound())
+    assert record_text(S.getprop(kept, "resdata")) == {1, text}
+
+    {_ctx, refused} = event_call("load", event_answer(text <> "x"), event_bound())
+    assert S.getprop(refused, "err").code == "response_too_large"
+  end
+
+  # A server that sends one answer and, unless it closes at once, waits for its
+  # client to go: its base URL, and whether the client went. The body follows
+  # its head, since :httpc keeps what comes with a head until more does.
+  defp held_open(head, sent, closes \\ false) do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+    {parent, tag} = {self(), make_ref()}
+
+    spawn(fn ->
+      {:ok, sock} = :gen_tcp.accept(listen)
+      [asked | _] = String.split(origin_read(sock, ""), " ")
+      :gen_tcp.send(sock, "HTTP/1.1 200 X\r\nX-Asked: " <> asked <> "\r\n" <> head <> "\r\n")
+      Process.sleep(50)
+      :gen_tcp.send(sock, sent)
+      send(parent, {tag, :sent})
+      if closes, do: :gen_tcp.close(sock), else: send(parent, {tag, :gen_tcp.recv(sock, 0, 5000)})
+    end)
+
+    left = fn ->
+      receive do
+        {^tag, {_, said}} -> said == :closed
+      after
+        7000 -> false
+      end
+    end
+
+    {"http://127.0.0.1:#{port}", tag, left}
+  end
+
+  # A live client that asks once and keeps no answer.
+  defp plain(base, extra \\ []) do
+    off = S.jm(["cache", S.jm(["active", false]), "retry", S.jm(["active", false])])
+    ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off(), "feature", off] ++ extra)))
+  end
+
+  # One request over the SDK's own transport, whose text is held to 64 bytes.
+  defp text_call(base, kind) do
+    ctx = make_ctx(plain(base, event_bound()))
+    S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => kind}}))
+    {ctx, Utility.fetcher(ctx, base, S.jm(["method", "GET", "headers", S.jm([])]))}
+  end
+
+  # The server sends one byte past the bound, or a longer length alone.
+  test "a text past limit.buffer is let go before its server ends it" do
+    long = String.duplicate("x", 65)
+    packed = :zlib.gzip(long)
+
+    forms = [
+      {"no length", "", long},
+      {"chunks", "Transfer-Encoding: chunked\r\n", "41\r\n" <> long <> "\r\n"},
+      {"a longer length", "Content-Length: 65\r\n", ""},
+      {"gzip", "Content-Encoding: gzip\r\nContent-Length: #{byte_size(packed) + 1}\r\n", packed}
+    ]
+
+    for {type, kind} <- [{@event_type, "json"}, {"text/vtt", "raw"}], {form, head, sent} <- forms do
+      {base, _tag, left} = held_open("Content-Type: " <> type <> "\r\n" <> head, sent)
+      {ctx, {res, nil}} = text_call(base, kind)
+      {:error, err} = ProjectName.ResultBody.read_text(ctx, Response.new(res))
+      assert {kind, form, err.code, left.()} == {kind, form, "response_too_large", true}
+    end
+
+    refute_received {:http, _}
+  end
+
+  test "a text that fits limit.buffer arrives whole, plain or encoded" do
+    fits = String.duplicate("y", 64)
+    z = :zlib.open()
+    :ok = :zlib.deflateInit(z, :default, :deflated, -15, 8, :default)
+    unwrapped = IO.iodata_to_binary(:zlib.deflate(z, fits, :finish))
+    :zlib.close(z)
+
+    for {encoding, sent} <- [
+          {"identity", fits},
+          {"gzip", :zlib.gzip(fits)},
+          {"deflate", :zlib.compress(fits)},
+          {"deflate", unwrapped}
+        ] do
+      head = "Content-Type: text/vtt\r\nContent-Encoding: #{encoding}\r\nContent-Length: #{byte_size(sent)}\r\n"
+      {base, _tag, _left} = held_open(head, sent)
+      {ctx, {res, nil}} = text_call(base, "raw")
+      assert ProjectName.ResultBody.read_text(ctx, Response.new(res)) == {:ok, fits}
+    end
+  end
+
+  # How a connection ends: the header that says where the body ends, what is
+  # sent of it, and whether that is all.
+  defp endings(text) do
+    half = fn all -> binary_part(all, 0, div(byte_size(all), 2)) end
+    {gzip, deflate} = {:zlib.gzip(text), :zlib.compress(text)}
+    chunk = Integer.to_string(byte_size(text), 16) <> "\r\n" <> text <> "\r\n"
+    {length, chunked} = {"Content-Length: #{byte_size(text)}", "Transfer-Encoding: chunked"}
+
+    [
+      {"at its length", length, text, true},
+      {"at its last chunk", chunked, chunk <> "0\r\n\r\n", true},
+      {"with its gzip data", "Content-Encoding: gzip", gzip, true},
+      {"with its deflate data", "Content-Encoding: deflate", deflate, true},
+      {"short of its length", length, half.(text), false},
+      {"between two chunks", chunked, chunk, false},
+      {"inside a chunk", chunked, half.(chunk), false},
+      {"inside its gzip data", "Content-Encoding: gzip", half.(gzip), false},
+      {"inside its deflate data", "Content-Encoding: deflate", half.(deflate), false}
+    ]
+  end
+
+  test "an answer that breaks off is an error" do
+    title = String.duplicate("one ", 100)
+    lines = String.duplicate("data: one\n\n", 40)
+    json = ~s({"id": "mock01", "title": "#{title}"})
+
+    kinds = [
+      {"application/json", "json", json, "title", title},
+      {@event_type, "json", lines, "$body", lines},
+      {"text/csv", "raw", lines, "$body", lines}
+    ]
+
+    codec = S.getprop(ProjectName.get_utility(plain("http://h")), "codec")
+
+    # Only an SDK with an operation that answers a text carries its reader.
+    for {type, kind, text, key, value} <- kinds, kind == "json" or S.getprop(codec, kind) != nil,
+        {form, head, sent, whole} <- endings(text) do
+      serve = fn ->
+        {base, _tag, _left} =
+          held_open("Content-Type: #{type}\r\n#{head}\r\nConnection: close\r\n", sent, true)
+
+        base
+      end
+
+      base = serve.()
+      ctx = make_ctx(plain(base))
+      S.setprop(ctx, "point", H.deep(%{"response" => %{"kind" => kind}}))
+      S.setprop(ctx, "spec", spec_of(%{"base" => base, "path" => "a", "method" => "GET"}))
+      {_response, nil} = Utility.make_request(ctx)
+      raised = elem(Utility.make_response(ctx), 1)
+      result = S.getprop(ctx, "result")
+      err = S.getprop(result, "err") || raised
+      assert {type, form, err == nil} == {type, form, whole}, inspect(err)
+
+      if whole do
+        assert S.getprop(S.getprop(result, "body"), key) == value
+      else
+        res = ProjectName.direct(plain(serve.()), S.jm(["path", "a"]))
+        assert {type, form, S.getprop(res, "ok"), S.getprop(res, "err") == nil} == {type, form, false, false}
+      end
+    end
+  end
+
+  # A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  test "a direct request goes out under its own method" do
+    ask = fn base, method ->
+      allow = S.jm(["method", S.jt(["HEAD", "OPTIONS", "PURGE"])])
+      ProjectName.direct(plain(base, ["allow", allow]), S.jm(["path", "a", "method", method]))
+    end
+
+    head = "Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n"
+
+    for {method, body, id} <- [{"HEAD", "", nil}, {"OPTIONS", ~s({"id":"e1"}), "e1"}] do
+      {base, _tag, _left} = held_open(head, body, true)
+      res = ask.(base, method)
+      assert {method, S.getprop(res, "ok"), S.getprop(res, "err")} == {method, true, nil}
+      assert S.getprop(S.getprop(res, "headers"), "x-asked") == method
+      assert S.getprop(S.getprop(res, "data"), "id") == id
+    end
+
+    # Erlang's client knows no PURGE, and the SDK allows no TRACE here.
+    for {method, code, named} <- [{"PURGE", "fetch_invalid", "PURGE"}, {"TRACE", "spec_method_allow", "HEAD,OPTIONS,PURGE"}] do
+      err = S.getprop(ask.("http://127.0.0.1", method), "err")
+      assert {err.code, String.contains?(err.msg, named)} == {code, true}, inspect(err.msg)
+    end
+  end
+
+  # As a supplied transport's body may.
+  test "a text whose read fails is a failed read, or a cancelled call" do
+    for {code, cancel} <- [{"response_body_read", false}, {"request_aborted", true}] do
+      cancelled = :counters.new(1, [])
+
+      body =
+        Stream.resource(fn -> nil end, fn _ ->
+          if cancel, do: :counters.add(cancelled, 1, 1)
+          raise File.Error, reason: :epipe, action: "read", path: "the connection"
+        end, fn _ -> nil end)
+
+      ctx = make_ctx(plain("http://h"))
+      S.setprop(S.getprop(ctx, "ctrl"), "signal", fn -> :counters.get(cancelled, 1) == 1 end)
+      response = Response.new(S.jm(["status", 200, "headers", S.jm([]), "stream", body]))
+      {:error, err} = ProjectName.ResultBody.read_text(ctx, response)
+      assert {err.code, match?(%File.Error{}, err.cause)} == {code, not cancel}
+    end
+  end
+
+  test "a caller that dies on a call ends its request" do
+    {base, tag, left} = held_open("Content-Type: application/json\r\nContent-Length: 99\r\n", ~s({"id":))
+    caller = spawn(fn -> text_call(base, "json") end)
+    assert_receive {^tag, :sent}, 5000
+    Process.sleep(200)
+    Process.exit(caller, :kill)
+    assert left.()
+  end
+
+  test "event stream: a cleaned copy masks a secret in it, and calls it no file" do
+    secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    clean = S.jm(["values", S.jt([secret]), "mask", "[redacted]"])
+    {ctx, result} = event_call("load", event_answer("data: " <> secret <> "\n\n"), ["clean", clean])
+    assert record_text(Utility.clean(ctx, S.getprop(result, "body"))) == {1, "data: [redacted]\n\n"}
+  end
+
+  test "event stream: only a JSON failure of a transport falls back to its text" do
+    for {failure, want} <- [
+          {%ProjectName.PipelineJSONError{}, ""},
+          {%File.Error{reason: :epipe, action: "read", path: "the connection"}, "response_body_read"},
+          {ProjectName.Error.new("boom", "boom"), "boom"}
+        ] do
+      answer = S.setprop(event_answer(""), "json", fn -> raise failure end)
+      {_ctx, result} = event_call("load", answer)
+      err = S.getprop(result, "err")
+      seen = if err != nil, do: err.code, else: S.getprop(S.getprop(result, "resdata"), "$body")
+      assert {failure.__struct__, seen} == {failure.__struct__, want}
+    end
+  end
+
+  test "event stream: direct answers its text as the data" do
+    answered = fn answer ->
+      ProjectName.direct(
+        event_client(answer),
+        S.jm(["method", "POST", "path", "/thing", "body", S.jm(["stream", true])])
+      )
+    end
+
+    for text <- [@event_text, ""] do
+      res = answered.(event_answer(text, type: @event_type <> "; charset=utf-8"))
+      assert S.getprop(res, "ok") == true
+      assert S.getprop(res, "data") == text
+      assert S.getprop(res, "text") == text
+      assert S.getprop(res, "err") == nil
+    end
+
+    res = answered.(event_answer(~s({"id": "e1"}), json: S.jm(["id", "e1"])))
+    assert S.getprop(S.getprop(res, "data"), "id") == "e1"
+
+    for {status, type, said} <- [
+          {200, "text/html", "expected JSON, got text/html"},
+          {401, @event_type, "request: 401: ERR"}
+        ] do
+      res = answered.(event_answer(@event_text, status: status, type: type))
+      assert S.getprop(res, "ok") == false
+      assert ProjectName.Error.status(S.getprop(res, "err")) == status
+      assert String.contains?(S.getprop(res, "err").msg, said), S.getprop(res, "err").msg
+    end
+  end
+
+  test "a failed GraphQL request gives the code of the kind its server names" do
+    for {first, code, missing} <- [
+          {["type", "NOT_FOUND", "message", "No such thing"], "request_notfound", true},
+          {["extensions", S.jm(["code", "THROTTLED"]), "message", "Too fast"], "request_ratelimit", false},
+          {["message", "No kind"], "request_graphql", false}
+        ] do
+      error = S.jm(first)
+      answer = event_answer("{}", type: "application/json", json: S.jm(["errors", S.jt([error])]))
+      res = ProjectName.graphql(event_client(answer), "query { a }")
+      err = S.getprop(res, "err")
+      assert S.getprop(res, "ok") == false
+      assert {err.code, ProjectName.Error.status(err), ProjectName.Error.not_found?(err)} == {code, 200, missing}
+      assert err.msg == "ProjectNameSDK: graphql: " <> S.getprop(error, "message")
+    end
   end
 
   # === direct ===
@@ -1319,9 +2021,463 @@ defmodule ProjectName.PipelineTest do
     beside = let_go.(fn -> {answer.(500, true), ProjectName.Error.new("boom", "boom")} end)
     no_content = let_go.(fn -> {answer.(204, true), nil} end)
     no_json = let_go.(fn -> {answer.(200, false), nil} end)
+    null_body = let_go.(fn -> {S.setprop(answer.(200, true), "body", nil), nil} end)
     read = let_go.(fn -> {answer.(200, true), nil} end)
 
-    assert "beside an error #{beside}, 204 #{no_content}, no json #{no_json}, read #{read}" ==
-             "beside an error 1, 204 1, no json 1, read 0"
+    assert "beside an error #{beside}, 204 #{no_content}, no json #{no_json}, " <>
+             "a null body #{null_body}, read #{read}" ==
+             "beside an error 1, 204 1, no json 1, a null body 1, read 0"
+  end
+
+  test "make_response lets go of an unread answer to a failed call, once" do
+    released = :counters.new(1, [])
+
+    let_go = fn answer, point ->
+      :counters.put(released, 1, 0)
+      S.setprop(answer, "cancel", fn -> :counters.add(released, 1, 1) end)
+      c = util_override(client(), "fetcher", fn _c, _u, _f -> {answer, nil} end)
+      ctx = make_ctx(c)
+      S.setprop(ctx, "spec", request_spec())
+      Utility.make_request(ctx)
+      if point != nil, do: S.setprop(ctx, "point", point)
+      Utility.make_response(ctx)
+      assert S.getprop(S.getprop(ctx, "result"), "err") != nil
+      :counters.get(released, 1)
+    end
+
+    own =
+      let_go.(S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]),
+                    "err", ProjectName.Error.new("own", "own")]),
+              S.jm(["response", S.jm(["kind", "raw"])]))
+
+    failed = let_go.(S.jm(["status", 503, "statusText", "ERR", "headers", S.jm([])]), nil)
+
+    read =
+      let_go.(S.jm(["status", 503, "statusText", "ERR", "headers", S.jm([]), "body", "not-used",
+                    "json", fn -> S.jm([]) end]), nil)
+
+    assert "its own error #{own}, a failed status #{failed}, read by its json #{read}" ==
+             "its own error 1, a failed status 1, read by its json 0"
+  end
+
+  # === what a call passes ===
+
+  @day ~U[2026-01-02 03:04:05Z]
+
+  defp json_of(value), do: S.jsonify(value, S.jm(["indent", 0]))
+
+  # The body a request goes out with, or its error's code and message.
+  defp sent_body(body, point \\ nil) do
+    ctx = make_ctx(plain("http://h"))
+    if point != nil, do: S.setprop(ctx, "point", H.deep(point))
+    headers = S.jm(["content-type", "application/json"])
+
+    S.setprop(ctx, "spec", Spec.new(S.jm([
+      "base", "http://h", "path", "a", "method", "POST", "headers", headers, "body", body, "step", "s"
+    ])))
+
+    case Utility.make_fetch_def(ctx) do
+      {nil, err} -> err.code <> " " <> err.msg
+      {fetchdef, nil} -> S.getprop(fetchdef, "body")
+    end
+  end
+
+  # What a direct call sends, its method, its URL and one header, or its
+  # error's code.
+  defp asked(args, options \\ []) do
+    parent = self()
+
+    fetch = fn url, fetchdef ->
+      send(parent, {:asked, {S.getprop(fetchdef, "method"), url, S.getprop(S.getprop(fetchdef, "headers"), "x-a")}})
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> S.jm([]) end]), nil}
+    end
+
+    res = ProjectName.direct(plain("http://h", ["system", S.jm(["fetch", fetch])] ++ options), args)
+    err = S.getprop(res, "err")
+
+    if err != nil do
+      err.code
+    else
+      assert_received {:asked, sent}
+      sent
+    end
+  end
+
+  test "values: one is read as the one JSON has for it" do
+    for {value, want} <- [
+          {@day, ~s("2026-01-02T03:04:05Z")},
+          {~D[2026-01-02], ~s("2026-01-02")},
+          {~N[2026-01-02 03:00:00], ~s("2026-01-02T03:00:00")},
+          {~T[03:04:05], ~s("03:04:05")},
+          {:open, ~s("open")},
+          {URI.parse("http://a/b"), ~s("http://a/b")},
+          {Version.parse!("1.2.3"), ~s("1.2.3")},
+          {{1, :a}, ~s([1,"a"])},
+          {MapSet.new([:x]), ~s(["x"])},
+          {1..2, "[1,2]"},
+          {[1, [:a, nil]], ~s([1,["a",null]])},
+          {["a", "b"], ~s(["a","b"])},
+          {[a: 1, b: [c: @day]], ~s({"a":1,"b":{"c":"2026-01-02T03:04:05Z"}})},
+          {[a: 1, b: 2, a: 3], ~s({"a":[1,3],"b":2})},
+          {%{a: %{"b" => true}}, ~s({"a":{"b":true}})},
+          {%{1 => nil}, ~s({"1":null})}
+        ] do
+      assert {value, json_of(Plain.plain(value))} == {value, want}
+      within = Plain.plain(S.jm(["deep", S.jt([value, nil])]))
+      assert {value, json_of(within)} == {value, ~s({"deep":[) <> want <> ",null]}"}
+    end
+  end
+
+  test "values: one that needs no change stays the same node, and bytes and a stream as they are" do
+    bytes = <<255, 1>>
+    stream = Stream.map([1], & &1)
+    given = S.jm(["a", 1, "b", S.jt([S.jm(["c", 2.5])]), "bytes", bytes, "stream", stream, "none", nil])
+    assert Plain.plain(given) == given
+
+    changed = Plain.plain(S.jm(["bytes", bytes, "stream", stream, "at", @day]))
+
+    assert {S.getprop(changed, "bytes"), S.getprop(changed, "stream"), S.getprop(changed, "at")} ==
+             {bytes, stream, "2026-01-02T03:04:05Z"}
+  end
+
+  test "values: an operation reads its match, its data and its control so" do
+    ctx =
+      Context.new(
+        S.jm([
+          "opname", "update",
+          "reqdata", %{due: @day, tags: MapSet.new([:a])},
+          "reqmatch", [id: :e1],
+          "ctrl", [throw: false, headers: %{"x-a": 1}]
+        ]),
+        ProjectName.get_root_ctx(plain("http://h"))
+      )
+
+    ctrl = S.getprop(ctx, "ctrl")
+    assert json_of(S.getprop(ctx, "reqdata")) == ~s({"due":"2026-01-02T03:04:05Z","tags":["a"]})
+    assert json_of(S.getprop(ctx, "reqmatch")) == ~s({"id":"e1"})
+    assert {S.getprop(ctrl, "throw_err"), json_of(S.getprop(ctrl, "headers"))} == {false, ~s({"x-a":1})}
+  end
+
+  test "values: an entity holds what it is given under text names" do
+    ent =
+      Enum.find_value(S.keysof(S.getprop(ProjectName.Config.shared_config(), "entity")), fn ename ->
+        Omni.entity(plain("http://h"), ename)
+      end)
+
+    if ent == nil do
+      IO.puts("SKIP an entity's names: this SDK has no entity")
+    else
+      mod = S.getprop(ent, "_module")
+      own = mod.new(S.getprop(ent, "_client"), parent_id: "p1")
+      assert json_of(mod.match_get(own)) == ~s({"parent_id":"p1"})
+      mod.match_set(own, id: "e1")
+      mod.data_set(own, %{name: "one"})
+      assert {json_of(mod.match_get(own)), json_of(mod.data_get(own))} == {~s({"id":"e1"}), ~s({"name":"one"})}
+      assert json_of(Plain.plain(%{owner: own})) == ~s({"owner":{"name":"one"}})
+    end
+  end
+
+  test "values: a client takes its options as a map or a keyword list" do
+    native = ProjectName.Transfer.plain(Omni.at_path(S.jm(["base", "http://own.test", "auth", Omni.auth_off()])))
+    keyed = Enum.map(native, fn {name, value} -> {String.to_atom(name), value} end)
+
+    for options <- [native, keyed], make <- [&ProjectName.new/1, &ProjectName.test(nil, &1)] do
+      assert O.option(ProjectName.get_root_ctx(make.(options)), O.entry("base")) == "http://own.test"
+    end
+  end
+
+  test "values: a body of them is written as JSON, and a text goes as it is" do
+    for {body, want} <- [
+          {%{at: @day, nums: [1, 0.5]}, ~s({"at":"2026-01-02T03:04:05Z","nums":[1,0.5]})},
+          {MapSet.new([5]), "[5]"},
+          {5, "5"},
+          {false, "false"},
+          {"a=1", "a=1"},
+          {["a", ["=", ?1]], "a=1"},
+          {:a, ~s("a")}
+        ] do
+      assert {body, sent_body(body)} == {body, want}
+    end
+  end
+
+  test "values: a body holding one JSON has no form for is refused, and the error names its place" do
+    again = S.jm(["n", 1])
+    S.setprop(again, "self", again)
+
+    for {body, want} <- [
+          {%{items: [%{v: self()}]}, ~s|the value of "items.0.v" has no JSON form (pid)|},
+          {%{file: <<255>>}, ~s|the value of "file" has no JSON form (a binary that is not UTF-8 text)|},
+          {[f: &is_nil/1], ~s|the value of "f" has no JSON form (function)|},
+          {again, ~s|the value of "self" has no JSON form (a circular reference)|},
+          {ProjectName.Binary.bytes("hi"), ~s|the value has no JSON form (ProjectName.BinarySource)|}
+        ] do
+      assert sent_body(body) == "request_body_encode request body: " <> want
+    end
+  end
+
+  test "values: a long list is read without copying it for each element" do
+    for n <- [0, 1, 32, 33, 256, 257, 3000] do
+      assert H.elements(S.jt(Enum.to_list(1..n//1))) == Enum.to_list(1..n//1)
+    end
+
+    assert H.elements(S.jm(["a", 1])) == [] and H.elements(nil) == []
+    assert H.entries(S.jt(["a", nil])) == [{"0", "a"}, {"1", nil}]
+    assert H.entries(S.jm(["b", nil, "a", 1])) == [{"a", 1}, {"b", nil}]
+
+    records = S.jt(for i <- 1..20_000, do: S.jm(["id", i]))
+    start = System.monotonic_time(:millisecond)
+    assert Plain.plain(records) == records
+    assert System.monotonic_time(:millisecond) - start < 5000
+  end
+
+  # Maps that each hold all of them.
+  defp linked do
+    all = for _ <- 1..40, do: S.jm([])
+    Enum.each(all, &S.setprop(&1, "near", S.jt(all)))
+    hd(all)
+  end
+
+  test "values: each of many maps that hold each other is read once" do
+    want = ~s|request body: the value of "near.0" has no JSON form (a circular reference)|
+    start = System.monotonic_time(:millisecond)
+    assert sent_body(linked()) == "request_body_encode " <> want
+
+    # The second body of each operation is one that a hook sets.
+    set = fn ctx -> S.setprop(S.getprop(ctx, "spec"), "body", linked()) end
+
+    for opname <- ["create", "update", "patch"], hooks <- [[], [request: set]] do
+      said =
+        try do
+          if path_run(path_client(hooks), opname, if(hooks == [], do: linked(), else: S.jm([]))) != nil, do: "sent"
+        rescue
+          err in ProjectName.Error -> err.code <> " " <> err.msg
+        end
+
+      assert said == nil or
+               (String.starts_with?(said, "request_body_encode ") and String.contains?(said, want)),
+             opname <> ": " <> to_string(said)
+    end
+
+    assert System.monotonic_time(:millisecond) - start < 5000
+  end
+
+  # Holds a call's URL, its body and two headers, once a hook has set val at a place.
+  defp hooked(place, val) do
+    parent = self()
+
+    spec = fn ctx ->
+      if place in ["reqdata", "reqmatch"], do: S.setprop(ctx, place, val)
+      if place == "headers", do: S.setprop(S.getprop(ctx, "ctrl"), place, val)
+    end
+
+    request = fn ctx ->
+      spec = S.getprop(ctx, "spec")
+      if place in ["query", "params"], do: S.setprop(spec, place, val)
+      if place == "params", do: S.setprop(spec, "path", S.getprop(spec, "path") <> "/{v}/{w}")
+    end
+
+    asked = fn url, fetchdef ->
+      headers = S.getprop(fetchdef, "headers")
+      seen = [url, S.getprop(fetchdef, "body"), S.getprop(headers, "v"), S.getprop(headers, "w")]
+      send(parent, {:asked, Enum.join(seen, " ")})
+    end
+
+    path_client(spec: spec, request: request, asked: asked)
+  end
+
+  test "values: what a hook sets is read as what a call passes" do
+    at = "2026-01-02T03:04:05Z"
+    text = "2026-01-02T03%3A04%3A05Z"
+    given = %{v: ~U[2026-01-02 03:04:05Z], w: MapSet.new([1, 2])}
+
+    for {place, want} <- [
+          {"reqdata", ~s|{"v":"#{at}","w":[1,2]}|},
+          {"reqmatch", "?v=#{text}&w=1&w=2"},
+          {"query", "?v=#{text}&w=1&w=2"},
+          {"params", "/#{text}/1,2"},
+          {"headers", " #{at} 1,2"}
+        ] do
+      opname = if place == "reqdata", do: "create", else: "load"
+
+      if path_run(hooked(place, given), opname, S.jm([])) != nil do
+        assert_received {:asked, sent}
+        assert String.contains?(sent, want), place <> ": " <> sent
+
+        start = System.monotonic_time(:millisecond)
+        ctrl = S.jm(["explain", S.jm(["on", true])])
+
+        said =
+          try do
+            if path_run(hooked(place, %{v: linked(), w: 1}), opname, S.jm([]), ctrl) != nil, do: "sent"
+          rescue
+            err in ProjectName.Error -> err.msg
+          end
+
+        wanted = if opname == "load", do: "sent", else: ~s|"v.near.0" has no JSON form (a circular reference)|
+        assert String.contains?(said, wanted), place <> ": " <> said
+        assert System.monotonic_time(:millisecond) - start < 5000, place
+        if opname == "load", do: assert_received({:asked, _})
+      end
+    end
+  end
+
+  test "values: a whole body JSON has no form for is the transport's to send" do
+    parent = self()
+
+    fetch = fn _url, fetchdef ->
+      send(parent, {:body, S.getprop(fetchdef, "body")})
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> S.jm([]) end]), nil}
+    end
+
+    for body <- [make_ref(), {:form, [a: 1]}] do
+      assert sent_body(body) == body
+      assert "request_body_encode " <> _ = sent_body(self(), %{"body" => %{"kind" => "json"}})
+
+      args = %{path: "a", method: "POST", body: body}
+      ProjectName.direct(plain("http://h", ["system", S.jm(["fetch", fetch])]), args)
+      assert_received {:body, ^body}
+      assert S.getprop(ProjectName.direct(plain("http://127.0.0.1:1"), args), "err").code == "request_body_encode"
+    end
+  end
+
+  test "values: a direct call takes its arguments in any form that holds names" do
+    want =
+      asked(S.jm([
+        "path", "x/{id}",
+        "method", "POST",
+        "headers", S.jm(["x-a", "one"]),
+        "query", S.jm(["q", S.jt([1, 2])]),
+        "params", S.jm(["id", 7])
+      ]))
+
+    {method, url, header} = want
+    assert {method, header, String.ends_with?(url, "x/7?q=1&q=2")} == {"POST", "one", true}, url
+
+    for {headers, query, params} <- [
+          {[{~c"x-a", ~c"one"}], [q: 1, q: 2], [{:id, 7}]},
+          {%{"x-a": "one"}, "q=1&q=2", %{id: 7}},
+          {[["x-a", :one]], "?q=1&q=2", %{"id" => "7"}}
+        ] do
+      args = %{path: "x/{id}", method: :post, query: query, params: params}
+      assert asked(Map.put(args, :headers, headers)) == want
+      assert asked(Map.to_list(Map.put(args, :ctrl, headers: headers))) == want
+    end
+  end
+
+  test "values: a query given as text follows the one in the path" do
+    {_method, url, _header} = asked(path: "x?z=0#end", query: "q=1")
+    assert String.ends_with?(url, "?z=0&q=1#end"), url
+  end
+
+  test "values: a direct call reads a nil argument as one not given" do
+    assert asked(path: nil, method: nil, headers: nil, query: nil, params: nil, body: nil) == asked(%{})
+  end
+
+  test "values: a null in a list or a map of the query goes out empty, and a null alone is not sent" do
+    {_method, url, _header} = asked(path: "x", query: %{m: %{a: 1, b: nil}, q: ["a", nil, "b"], z: nil})
+    assert String.ends_with?(url, "x?a=1&b=&q=a&q=&q=b"), url
+  end
+
+  test "values: a list or a map in a path goes out in the simple style, and an empty one fills nothing" do
+    for {id, want} <- [
+          {["a", "b c"], "a,b%20c"},
+          {MapSet.new([1, 2]), "1,2"},
+          {[r: 1, g: true, n: nil], "g,true,r,1"},
+          {"a,b", "a%2Cb"}
+        ] do
+      {_method, url, _header} = asked(path: "x/{id}", params: %{id: id})
+      assert String.ends_with?(url, "x/" <> want), url
+    end
+
+    assert asked(path: "x/{id}", params: %{id: []}) == "url_param_missing"
+    assert asked(path: "x/{id}", params: %{id: [".."]}) == "url_param_invalid"
+  end
+
+  test "values: a header goes out as text, whatever the call gives" do
+    for {value, want} <- [
+          {5, "5"},
+          {2.5, "2.5"},
+          {false, "false"},
+          {["a", 1], "a,1"},
+          {[a: 1], "a,1"},
+          {@day, "2026-01-02T03:04:05Z"},
+          {:on, "on"}
+        ] do
+      {_method, _url, header} = asked(path: "x", headers: %{"x-a" => value})
+      assert {value, header} == {value, want}
+    end
+
+    ctx = make_ctx(plain("http://h"))
+    S.setprop(S.getprop(ctx, "ctrl"), "headers", S.jm(["Cookie", S.jt(["a=1", "b=2"])]))
+    S.setprop(ctx, "reqmatch", S.jm(["tags", S.jt(["a", "b"])]))
+    arg = %{"name" => "tags", "orig" => "X-Tags", "kind" => "header"}
+    S.setprop(ctx, "point", H.deep(%{"args" => %{"header" => [arg]}}))
+    headers = Utility.prepare_headers(ctx)
+    assert {S.getprop(headers, "Cookie"), S.getprop(headers, "x-tags")} == {"a=1; b=2", "a,b"}
+  end
+
+  # A double holds 2**53 and the number after it as one.
+  test "values: a number goes out as JavaScript writes it" do
+    for {value, want} <- [
+          {12_345_678.9, "12345678.9"},
+          {0.0005, "0.0005"},
+          {0.00005, "0.00005"},
+          {0.000001, "0.000001"},
+          {0.0000005, "5e-7"},
+          {-0.0000000015, "-1.5e-9"},
+          {1_767_225_600.123456, "1767225600.123456"},
+          {0.1 + 0.2, "0.30000000000000004"},
+          {2.0, "2"},
+          {-0.0, "0"},
+          {1.0e20, "100000000000000000000"},
+          {123_456_789_012_345_683_968.0, "123456789012345680000"},
+          {1.0e21, "1e+21"},
+          {1.5e300, "1.5e+300"},
+          {9_007_199_254_740_993, "9007199254740993"},
+          {1_000_000_000_000_000_000_000_000_000_000, "1000000000000000000000000000000"}
+        ] do
+      sent = S.escurl(want)
+
+      {_method, url, header} =
+        asked(path: "x/{id}", params: %{id: value}, query: %{q: [value, 1]}, headers: %{"x-a" => value})
+
+      assert {want, header, String.ends_with?(url, "x/#{sent}?q=#{sent}&q=1")} == {want, want, true}, url
+
+      ctx = make_ctx(plain("http://h"))
+      S.setprop(ctx, "reqmatch", S.jm(["sid", value]))
+      arg = %{"name" => "sid", "orig" => "sid", "kind" => "cookie"}
+      S.setprop(ctx, "point", H.deep(%{"args" => %{"cookie" => [arg]}}))
+      assert S.getprop(Utility.prepare_headers(ctx), "cookie") == "sid=" <> sent
+      assert ProjectName.Binary.item_text(value) == want
+    end
+  end
+
+  test "values: a number that is a credential is a secret in each of its texts" do
+    ctx = S.jm(["cleancfg", Utility.make_clean_config(S.jm(["keys", S.jt(["apikey"])]))])
+    Utility.clean_add_sensitive(ctx, S.jm(["apikey", 0.00005]))
+
+    for text <- [to_string(0.00005), S.stringify(0.00005), "0.00005"] do
+      assert Utility.clean_impl(ctx, "q=" <> text) == "q=[redacted]"
+    end
+  end
+
+  test "values: a direct call refuses an argument that holds no names" do
+    for given <- [[headers: "X-A: 1"], [query: 5], [params: ["id"]]] do
+      assert {given, asked([path: "x"] ++ given)} == {given, "request_args_invalid"}
+    end
+  end
+
+  test "values: the headers and params options take the same forms" do
+    if Enum.all?(["headers", "params"], &(O.entry(&1)["active"] == true)) do
+      want = asked([path: "x/{id}"], ["headers", S.jm(["x-a", "one"]), "params", S.jm(["id", 7])])
+      {_method, url, header} = want
+      assert {header, String.ends_with?(url, "x/7")} == {"one", true}, url
+
+      for {headers, params} <- [{%{"x-a": "one"}, %{id: 7}}, {[{"x-a", "one"}], [{"id", 7}]}] do
+        assert asked([path: "x/{id}"], ["headers", headers, "params", params]) == want
+      end
+    else
+      IO.puts("SKIP the forms of an option: this SDK settles one of the two")
+    end
   end
 end

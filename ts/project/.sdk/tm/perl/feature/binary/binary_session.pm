@@ -340,6 +340,8 @@ sub token {
   my $state = $self->state($entity);
   my $record = $entity->data_get || {};
   my $match = { (defined $record->{id} ? (id => $record->{id}) : ()), %{ $entity->match_get || {} } };
+  # resume() takes no list and no map in a token's match.
+  delete $match->{$_} for grep { !ProjectNameBinarySession::scalar_value($match->{$_}) } keys %$match;
   my $token = {
     'binary$' => $ProjectNameBinarySession::TOKEN,
     entity => $entity->get_name,

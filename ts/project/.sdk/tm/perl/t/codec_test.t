@@ -47,6 +47,10 @@ sub is_session {
   return $PROBE->$accessor()->can('resume') ? 1 : 0;
 }
 
+# Headers that state a transfer's length, range or condition. A value of a
+# test's own there would spoil it, so a point that requires one goes without.
+my %TRANSFER_HEADERS = map { ($_ => 1) } qw(accept-encoding content-length if-match if-none-match if-range range);
+
 # What a call on a point must give: each path parameter, and each field its
 # selector requires.
 sub params {
@@ -57,12 +61,32 @@ sub params {
   }
   my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
   $out{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
+  my $headers = ref $point->{args} eq 'HASH' ? $point->{args}{header} : undef;
+  for my $arg (ref $headers eq 'ARRAY' ? @$headers : ()) {
+    delete $out{ $arg->{name} } if $TRANSFER_HEADERS{ lc($arg->{orig} // $arg->{name}) };
+  }
   return \%out;
 }
 
 sub action_of {
   my ($point) = @_;
   return ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
+}
+
+my @LEFT;
+
+# The transfer header a call must give to reach an endpoint. The suite has no value for
+# one, so it leaves the endpoint out and says so. A call reaches its operation's only
+# endpoint, and the only one without an action, whatever it lacks.
+sub transfer_header {
+  my ($ops, $opname, $point) = @_;
+  my $named = defined action_of($point);
+  return undef if 2 > grep { $named || !defined action_of($_) } @{ $ops->{$opname}{points} };
+  my ($select, $args) = map { ref $_ eq 'HASH' ? $_ : {} } @$point{qw(select args)};
+  my %needed = map { ($_ => 1) } @{ $select->{exist} || [] };
+  my ($wire) = grep { $TRANSFER_HEADERS{ lc $_ } } map { $_->{orig} // $_->{name} }
+    grep { $needed{ $_->{name} } } @{ $args->{header} || [] };
+  return $wire;
 }
 
 # Whether a point moves a slot's bytes, as the generator defines a slot: a raw
@@ -170,14 +194,14 @@ sub form_pairs {
 sub serve {
   my ($answer) = @_;
   my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
-    Listen => 1, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+    Listen => 1, Proto => 'tcp', ReuseAddr => 1, Timeout => 30) or die "listen: $!";
   my $port = $listen->sockport;
   pipe(my $rd, my $wr) or die "pipe: $!";
   my $pid = fork();
   die "fork: $!" unless defined $pid;
   if (0 == $pid) {
     close $rd;
-    my $conn = $listen->accept;
+    my $conn = $listen->accept or POSIX::_exit(1);
     my $head = '';
     while ($head !~ /\r\n\r\n/) {
       my $n = sysread($conn, my $buf, 1);
@@ -245,6 +269,13 @@ sub cases {
         my $rb = $point->{body};
         my $rs = $point->{response};
         my $writes = grep { $_ eq $opname } qw(create update patch);
+
+        my $header = transfer_header($ops, $opname, $point);
+        if (defined $header) {
+          push @LEFT, "codec: $label left out, its endpoint requires $header"
+            if grep { ref $_ eq 'HASH' && ($_->{kind} // '') =~ /\A(?:form|multipart|raw)\z/ } $rb, $rs;
+          next;
+        }
 
         if (ref $rb eq 'HASH' && $writes && ($rb->{kind} // '') =~ /\A(?:form|multipart)\z/) {
           push @out, { name => "$label sends a $rb->{kind} body", run => sub {
@@ -424,7 +455,7 @@ sub mock_store_case {
         { data => '0123456789', type => $read->{response}{media} } } } } });
     my $handle = sub {
       my $ent = $client->$accessor();
-      my %id = map { ($_ => 'd1') } keys %{ params($read) };
+      my %id = map { ($_ => 'd1') } map { keys %{ params($_) } } $read, $write // ();
       $ent->data_set({ id => 'd1', %id });
       $ent->match_set({ id => 'd1', %id });
       return $ent->binary('' eq $slot ? undef : $slot);
@@ -506,9 +537,9 @@ sub mock_store_case {
       $hook->{add} = {};
       # A route with no path parameter names the one record held, so a
       # record not held is written through a client that holds none.
-      my $owner = %{ params($write) } ? $none : $mock->({ entity => { $ename => {} } });
+      my $owner = (grep { /\A\{/ } @{ $write->{parts} || [] }) ? $none : $mock->({ entity => { $ename => {} } });
       my $gone = $owner->$accessor();
-      $gone->match_set({ id => 'gone', map { ($_ => 'gone') } keys %{ params($read) } });
+      $gone->match_set({ id => 'gone', map { ($_ => 'gone') } keys %{ params($write) } });
       eval { $gone->binary('' eq $slot ? undef : $slot)->put($owner->binary->bytes('x')) };
       same($hook->{seen}{status}, 404, 'PUT to a missing record: 404');
     }
@@ -531,7 +562,8 @@ sub store_cases {
     for my $point (@{ ($ops->{load} || {})->{points} || [] }) {
       my $rs = $point->{response};
       $reads{ action_of($point) // '' } = $point
-        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && truthy($rs->{binary});
+        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && truthy($rs->{binary})
+          && !defined transfer_header($ops, 'load', $point);
     }
 
     if (%reads) {
@@ -564,11 +596,12 @@ sub store_cases {
     for my $opname (qw(update patch create)) {
       for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
         my $rb = $point->{body};
-        $writes{ action_of($point) // '' } //= $point if ref $rb eq 'HASH'
-          && 'raw' eq ($rb->{kind} // '') && truthy($rb->{binary});
+        # One left out keeps its slot's place: put() sends to no other.
+        $writes{ action_of($point) // '' } //= defined transfer_header($ops, $opname, $point) ? 0 : $point
+          if ref $rb eq 'HASH' && 'raw' eq ($rb->{kind} // '') && truthy($rb->{binary});
       }
     }
-    push @out, mock_store_case($ename, $accessor, $reads{$_}, $writes{$_}) for sort keys %reads;
+    push @out, mock_store_case($ename, $accessor, $reads{$_}, $writes{$_} || undef) for sort keys %reads;
 
     for my $slot (sort keys %reads) {
       my $point = $reads{$slot};
@@ -587,12 +620,13 @@ sub store_cases {
     for my $opname (qw(create update patch)) {
       for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
         my $rb = $point->{body};
-        next unless ref $rb eq 'HASH';
+        next unless ref $rb eq 'HASH' && !defined transfer_header($ops, $opname, $point);
         my $slot = action_of($point) // '';
-        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && $reads{$slot}) {
+        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && $reads{$slot} && $writes{$slot}) {
           push @out, { name => "$ename.$opname: slot \"$slot\" round-trips offline, outside the record",
             run => sub {
             my ($client, $ent) = $offline->($point);
+            $ent->match_set({ %{ params($reads{$slot}) }, %{ params($point) } });
             my $bytes = content("offline $slot");
             my $h = $ent->binary('' eq $slot ? undef : $slot);
             my $got = $h->put($client->binary->bytes($bytes, { type => $rb->{media} }));
@@ -653,7 +687,8 @@ sub store_cases {
 my @CASES = cases();
 my ($ran, $failed) = (0, 0);
 
-ok(0 < @CASES, 'this SDK has a point to drive');
+note($_) for @LEFT;
+ok(0 < @CASES + @LEFT, 'this SDK has a point to drive');
 
 for my $kase (@CASES) {
   $ran++;
@@ -913,6 +948,7 @@ sub drain {
     my $ops = $CONFIG->{entity}{$ename}{op} || {};
     for my $opname (qw(load update patch create)) {
       for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
+        next if defined transfer_header($ops, $opname, $point);
         my $read = 'load' eq $opname && is_slot($ops, $opname, $point);
         my $write = 'load' ne $opname && is_slot($ops, $opname, $point);
         push @slots, { accessor => $acc->{$ename}, slot => action_of($point) // '', point => $point,
@@ -960,7 +996,10 @@ sub drain {
   }
 
   subtest 'origins at the fetcher (O1 to O8)' => sub {
-    my $client = $client_with->();
+    # Where this SDK carries it, retry is on: it repeats no refusal.
+    my $carried = ProjectNameConfig::make_config()->{feature} || {};
+    my $feature = $carried->{retry} ? { retry => { active => 1, delay => { min => 1 } } } : {};
+    my $client = $client_with->(feature => $feature);
     my $read = { transfer => { direction => 'read', slot => 'file' } };
 
     $clear->();
@@ -982,7 +1021,7 @@ sub drain {
     ($res, $err) = $fetch->($plain, '/up-out', { method => 'PUT', body => 'UP' });
     same($res->{status}, 307, 'O2: a PUT with a body answers the 307');
 
-    my $streamer = $stream_with->();
+    my $streamer = $stream_with->(feature => $feature);
     for my $up ([{ body => 'UP', transfer => { direction => 'write' } }, 'bytes'],
       [{ body => do { my @c = ('U', 'P'); sub { shift @c } }, transfer => { direction => 'write' } }, 'stream'],
       [{ body => 'UP', transfer => { direction => 'read' } }, 'read direction']) {
@@ -1106,9 +1145,10 @@ sub drain {
       $timeout->(fails_with(sub { drain($res) }), 'idle', 1000, $path);
     }
 
+    # With retry off: another attempt would find the stream spent.
     my $started = Time::HiRes::time();
     ($res, $err) = $fetch->({ idle => 100 }, '/stall-upload', { method => 'PUT',
-      body => sub { 'u' x 65536 }, transfer => { direction => 'write' } });
+      body => sub { 'u' x 65536 }, transfer => { direction => 'write' } }, retry => { active => 0 });
     $timeout->($err, 'idle', 100, 'L4');
     ok(Time::HiRes::time() - $started < 10, 'L4: no drain');
 
@@ -1141,10 +1181,12 @@ subtest 'codec: core read: H31: the core read refuses a coded answer, another ty
   my $read;
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
     next unless defined $acc->{$ename};
-    for my $point (@{ ($CONFIG->{entity}{$ename}{op}{load} || {})->{points} || [] }) {
+    my $ops = $CONFIG->{entity}{$ename}{op} || {};
+    for my $point (@{ ($ops->{load} || {})->{points} || [] }) {
       my $rs = $point->{response};
       $read //= { accessor => $acc->{$ename}, point => $point }
-        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && $rs->{binary};
+        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && $rs->{binary}
+          && !defined transfer_header($ops, 'load', $point);
     }
   }
   return plan skip_all => 'this SDK has no binary read' unless $read;

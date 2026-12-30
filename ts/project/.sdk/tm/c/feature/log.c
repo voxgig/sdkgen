@@ -2,7 +2,7 @@
 // pipeline hook with operation + spec summary when active; `level` filters
 // (trace < debug < info < warn < error < fatal < silent).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +10,7 @@
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -93,9 +93,9 @@ static const FeatureVT LOG_VT = {
 };
 
 Feature* feature_log_new(void) {
-  LogFeature* lf = (LogFeature*)calloc(1, sizeof(LogFeature));
+  LogFeature* lf = (LogFeature*)v_defer(calloc(1, sizeof(LogFeature)), free);
   lf->base.vt = &LOG_VT;
-  lf->name = strdup("log");
+  lf->name = "log";
   lf->active = false;
   lf->add_opts = NULL;
   lf->options = voxgig_new_undef();

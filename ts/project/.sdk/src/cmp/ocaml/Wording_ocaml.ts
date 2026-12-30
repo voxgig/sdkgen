@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { entityListVar, errorsDirectLead, exampleParts, explainDirect, explainState, stringLiteral } from '@voxgig/sdkgen'
 
@@ -8,6 +8,10 @@ import { LANG } from './Language_ocaml'
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: 'Sdk_error.code err', status: 'Sdk_error.status err',
+    missing: 'Sdk_error.not_found err', message: 'Sdk_error.message err',
+  }),
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -43,6 +47,32 @@ let result = Sdk_client.direct client (jo [
 }
 
 
+const graphql: GraphqlWording = {
+  method: 'Sdk_client.graphql',
+  direct: 'Sdk_client.direct',
+  signature: () => 'Sdk_client.graphql client query variables ctrl : value',
+  types: ['string', 'value', 'value'],
+  row: () => ['graphql', 'sdk_client -> string -> value -> value -> value'],
+  err: `a map of the first one's \`code\` and \`message\`, with the \`status\``,
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `(${stringLiteral(LANG, name)}, Str ${stringLiteral(LANG, value)})`)
+    return `\`\`\`ocaml
+let result = Sdk_client.graphql client
+    ${stringLiteral(LANG, x.text)}
+    ${0 === vars.length ? 'Noval' : `(jo [${vars.join('; ')}])`} Noval in
+(match getp result "ok" with
+ | Bool true -> print_endline (stringify (getp result "data"))
+ | _ ->
+   Printf.eprintf "request failed: %s %s\\n"
+     (stringify (getp result "status")) (stringify (getp result "err")))
+\`\`\`
+
+`
+  },
+}
+
+
 const explanation: ExplanationWording = {
   featureKind: `Features are the extension mechanism. A feature is a \`feature\` record
 whose \`f_hook\` function receives each pipeline stage's name and the context.
@@ -66,6 +96,7 @@ const station: StationWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
 }

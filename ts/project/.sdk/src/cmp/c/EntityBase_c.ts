@@ -1,8 +1,11 @@
 
+import * as Path from 'node:path'
+
 import {
   Content,
   File,
   Folder,
+  Fragment,
   cmp,
   each,
   entitySlots,
@@ -16,14 +19,16 @@ import {
 } from '@voxgig/apidef'
 
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
-// core/api.h — the per-API public header: declares each entity's constructor
-// and its SDK accessor (twin of the rust entity/mod.rs index). Every
-// generated .c and every test includes this (it includes sdk.h in turn).
+// core/entity_base.{h,c} — what the entities share, and core/api.h — the per-API
+// public header: declares each entity's constructor and its SDK accessor (twin of
+// the rust entity/mod.rs index). Every generated .c and every test includes the
+// second (it includes sdk.h in turn).
 const EntityBase = cmp(async function EntityBase(props: any) {
-  const { model } = props.ctx$
+  const { model, stdrep } = props.ctx$
 
   const Name = model.const.Name
   const ident = cIdent(model)
@@ -32,6 +37,22 @@ const EntityBase = cmp(async function EntityBase(props: any) {
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
   Folder({ name: 'core' }, () => {
+    for (const [name, fragment] of [['entity_base.h', 'EntityBase.fragment.h'],
+      ['entity_base.c', 'EntityBase.fragment.c']]) {
+      File({ name }, () => {
+        Fragment({
+          from: Path.normalize(__dirname + '/../../../src/cmp/c/fragment/' + fragment),
+          replace: {
+            ...stdrep,
+            ProjectName: Name,
+
+            '#Entity-Hook': ({ name, indent }: any) =>
+              Content({ indent }, `feature_hook_util(ctx, "${name}");`),
+          }
+        })
+      })
+    }
+
     File({ name: 'api.h' }, () => {
       Content(`// ${Name} SDK public API (generated).
 
@@ -42,7 +63,7 @@ const EntityBase = cmp(async function EntityBase(props: any) {
 
 `)
       each(entity, (ent: any) => {
-        const evar = cVarName(ent.name)
+        const evar = cEntityName(ent.name)
         Content(`// ${ent.Name} entity.
 Entity* ${evar}_entity_new(${Name}SDK* client, voxgig_value* entopts);
 Entity* ${ident}_${evar}(${Name}SDK* client, voxgig_value* entopts);

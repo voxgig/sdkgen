@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,10 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue, goOptionRef, goVarName } from './utility_go'
+import { exampleLiteral, exampleValue, goOptionRef, goVarName, goObject, quickOptions } from './utility_go'
 import { fileLang } from './fileexample_go'
 
-import { LANG, goModule } from './Language_go'
+import { LANG, goModule, goAccessor } from './Language_go'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -137,7 +138,7 @@ client := sdk.TestSDK(testopts, sdkopts)
 
 
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${ent.Name}(data map[string]any) ${model.const.Name}EntityBase\`
+      Content(`#### \`${goAccessor(ent.Name)}(data map[string]any) ${model.const.Name}EntityBase\`
 
 Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
 Its \`active\` member is an entity option; any other member starts the
@@ -183,6 +184,34 @@ same parameters as \`Direct()\`.
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({
+      target,
+      data: '`Data()`, since the model\nstruct that a `...Typed` variant returns need not name the key',
+      direct: '`Direct()`',
+    })
+
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `time.Time`', 'its ISO 8601 text'],
+        ['a value of a named type, such as `type Status string`', 'the text, number or boolean it holds'],
+        ['a `url.URL`', 'its text'],
+        ['a slice or an array of any type but bytes', 'a list'],
+        ['a `[]byte` in a record', 'its base64 text'],
+        ['a map of any type', 'an object, with each key as text'],
+        ['a struct', 'an object, as `encoding/json` writes it'],
+        ['a type with a `MarshalJSON` or a `MarshalText` method', 'what the method returns'],
+        ['a pointer', 'the value it points to, or null'],
+      ],
+      formless: 'a function, a channel or an `io.Reader`',
+      direct: '`Direct()`',
+      names: 'a map, a struct, an `http.Header` or a `url.Values`',
+    })
+
+
     publishedEntities.map((ent: any) => {
       // ACTIVE ops only — an inactive op generates no method, so an example
       // calling it would not compile.
@@ -207,7 +236,7 @@ same parameters as \`Direct()\`.
       }
 
       Content(`\`\`\`go
-${eVar} := client.${ent.Name}(nil)
+${eVar} := client.${goAccessor(ent.Name)}(nil)
 fmt.Println(${eVar}.GetName()) // "${ent.name}"
 \`\`\`
 
@@ -232,6 +261,32 @@ fmt.Println(${eVar}.GetName()) // "${ent.name}"
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `[]byte`, a `string` or an `io.Reader`',
+        once: 'an `io.Reader`',
+        source: 'a source made by `client.Binary.Bytes(data, map[string]any{"name": name, "type": mediaType})`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const list = 'list' === op
+          return `${list ? 'results' : 'result'}, err := client.${goAccessor(ent.Name)}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(map[string]any{
+${args.map((it) => `    ${litString(LANG, it.name)}: ${exampleLiteral(it.type, it.text)},\n`).join('')}}, nil)
+if err != nil {
+    panic(err)
+}
+${list ? `for _, item := range results.([]any) {
+    fmt.Println(item.(sdk.Entity).Data())
+}` : 'fmt.Println(result.(sdk.Entity).Data())'}`
+        },
+      })
 
 
       if (opnames.length > 0) {
@@ -269,7 +324,7 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : 'nil'
             Content(`\`\`\`go
-result, err := client.${ent.Name}(nil).${goOpName}(${arg}, nil)
+result, err := client.${goAccessor(ent.Name)}(nil).${goOpName}(${arg}, nil)
 if err != nil {
     panic(err)
 }
@@ -280,7 +335,7 @@ fmt.Println(result.(sdk.Entity).Data())
           }
           else if ('list' === opname) {
             Content(`\`\`\`go
-results, err := client.${ent.Name}(nil).List(${listMatchArg(LANG, ent)}, nil)
+results, err := client.${goAccessor(ent.Name)}(nil).List(${listMatchArg(LANG, ent)}, nil)
 if err != nil {
     panic(err)
 }
@@ -300,7 +355,7 @@ for _, item := range results.([]any) {
             const createItems = requestExampleItems(ent, 'create')
               .filter((it: any) => !it.optional)
             Content(`\`\`\`go
-result, err := client.${ent.Name}(nil).Create(map[string]any{
+result, err := client.${goAccessor(ent.Name)}(nil).Create(map[string]any{
 `)
             createItems.map((it: any) => {
               Content(`    ${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op.create, it.name, 'example_' + it.name)},
@@ -329,7 +384,7 @@ fmt.Println(result.(sdk.Entity).Data())
               fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`go
-result, err := client.${ent.Name}(nil).${'patch' === opname ? 'Patch' : 'Update'}(map[string]any{
+result, err := client.${goAccessor(ent.Name)}(nil).${'patch' === opname ? 'Patch' : 'Update'}(map[string]any{
 ${updateLines}}, nil)
 if err != nil {
     panic(err)
@@ -341,13 +396,7 @@ fmt.Println(result.(sdk.Entity).Data())
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `[]byte`, a `string` or an `io.Reader`',
-              once: 'an `io.Reader`',
-              source: 'a source made by `client.Binary.Bytes(data, map[string]any{"name": name, "type": mediaType})`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -409,22 +458,18 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const imports = auth.refuses ?
+          `import (\n    "os"\n\n    sdk "${goModule(model, target.name)}"\n)\n\n` : ''
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), goObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`go
-client, err := sdk.New${model.const.Name}SDK(map[string]any{
-    "feature": map[string]any{
-`)
-        off.map((f: any) => {
-          Content(`        "${f.name}": map[string]any{"active": true},
-`)
-        })
-        Content(`    },
-})
+\`\`\`go
+${imports}client, err := sdk.New${model.const.Name}SDK(${goObject(options, '')})
 if err != nil {
     panic(err)
 }

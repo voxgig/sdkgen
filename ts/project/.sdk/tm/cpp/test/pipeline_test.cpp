@@ -8,11 +8,13 @@
 
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "harness.hpp"
 #include "auth_credential.hpp"
+#include "operate.hpp"
 
 using namespace sdk;
 using namespace sdk::fh;
@@ -33,7 +35,7 @@ static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, 
   return utility->makeContext(cs, client->getRootCtx());
 }
 
-// PlEntity is a minimal fake entity for the list-wrap test. C++ Value cannot
+// PlEntity is a minimal fake entity for the test of a list. C++ Value cannot
 // hold entity instances, so data() calls are counted via a shared counter.
 struct PlEntity : public Entity {
   std::string nm;
@@ -130,6 +132,25 @@ static void makeResponse_2xxParsesBodyAndMarksOk() {
   ASSERT_EQ_VAL(getp(body, "v"), Value(1), "expected body.v == 1");
 }
 
+static void resultBody_readsAFilePointsJsonErrorPastAByteOrderMark() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto chunks = std::make_shared<std::vector<std::string>>(1, "\xEF\xBB\xBF{\"id\":\"e1\"}");
+  vs::Injector read = [chunks](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    if (chunks->empty()) return Value::undef();
+    Value chunk(chunks->back());
+    chunks->pop_back();
+    return chunk;
+  };
+
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->point = vmap({{"response", vmap({{"kind", Value("raw")}, {"binary", Value(true)}})}});
+  ctx->response = std::make_shared<Response>(vmap({{"status", Value(422)}, {"stream", Value(read)}}));
+  ctx->result = std::make_shared<Result>(vmap({{"status", Value(422)}}));
+  utility->resultBody(ctx);
+  ASSERT_EQ_VAL(getp(ctx->result->body, "id"), Value("e1"), "the record of the error");
+}
+
 static void makeResponse_recordsToCtrlExplain() {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
@@ -161,7 +182,7 @@ static void makeResult_guardsMissingSpecResult() {
             "expected result_no_result");
 }
 
-static void makeResult_listOpWrapsResdataIntoEntities() {
+static void makeResult_leavesTheEntitiesOfAListToTheOperation() {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
 
@@ -176,8 +197,8 @@ static void makeResult_listOpWrapsResdataIntoEntities() {
 
   ResultPtr result = utility->makeResult(ctx);
   ASSERT_TRUE(result->resdata.is_list(), "expected list resdata");
-  ASSERT_EQ((int)result->resdata.as_list()->size(), 2, "expected 2 wrapped entities");
-  ASSERT_EQ(*counter, 2, "expected 2 data() calls");
+  ASSERT_EQ((int)result->resdata.as_list()->size(), 2, "expected the 2 records");
+  ASSERT_EQ(*counter, 0, "expected no data() call");
 }
 
 static void makeResult_emptyListYieldsEmptyResdata() {
@@ -297,6 +318,7 @@ static std::shared_ptr<Spec> undeclaredBodySpec(const Value& data, const Value& 
   ctx->reqdata = data;
   ctx->ctrl->headers = call;
   ctx->spec = reqSpec();
+  ctx->spec->method = "PUT";
   ctx->spec->headers = ownHeaders(call);
   ctx->spec->params = utility->prepareParams(ctx);
   ctx->spec->body = utility->prepareBody(ctx);
@@ -339,8 +361,10 @@ static Value sentHeaders(const std::string& method, const Value& body = Value::u
   return getp(utility->makeFetchDef(ctx), "headers");
 }
 
-static void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
-  ASSERT_EQ_VAL(sentHeaders("DELETE"), vmap(), "a DELETE without a body states no content type");
+static void makeFetchDef_writeOrDeleteWithoutABodyStatesNoContentType() {
+  for (const std::string method : {"POST", "PUT", "PATCH", "DELETE"}) {
+    ASSERT_EQ_VAL(sentHeaders(method), vmap(), "a " + method + " without a body states no content type");
+  }
 }
 
 static void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
@@ -349,13 +373,14 @@ static void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
                 "a DELETE without a body keeps the content type its call passes");
 }
 
-static void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+static void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() {
   auto plan = std::make_shared<BodyPlan>();
   plan->addBytes("x");
   ASSERT_EQ_VAL(sentHeaders("DELETE", vmap({{"x", Value(1)}})), ownHeaders(), "a DELETE with a body keeps it");
   ASSERT_EQ_VAL(getp(sentHeaders("DELETE", Value::undef(), Value::undef(), plan), "content-type"),
                 Value("application/json"), "a DELETE with a streamed body keeps it");
   ASSERT_EQ_VAL(sentHeaders("GET"), ownHeaders(), "a GET without a body keeps it");
+  ASSERT_EQ_VAL(sentHeaders("HEAD"), ownHeaders(), "a HEAD without a body keeps it");
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -400,6 +425,82 @@ static void makeUrl_theParametersFollowTheQueryAPathHolds() {
   ASSERT_EQ(asked("/x/?next=https://a/b", vmap()), "http://h/x/?next=https://a/b", "a URL in the query");
   ASSERT_EQ(asked("/x/{id}?user={id}", vmap()), "http://h/x/u1?user=u1", "a placeholder in the query");
   ASSERT_EQ(asked("/x?user={name}", vmap()), "url_param_missing", "a placeholder left in the query");
+  Value nulls = fhMap({{"m", fhMap({{"a", Value(1)}, {"b", Value(nullptr)}})},
+    {"q", vlist({Value("a"), Value(nullptr), Value("b")})}});
+  ASSERT_EQ(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b", "a null in a map or a list of the query");
+}
+
+static void makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto asked = [&](const Value& id) -> std::string {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value("/x/{id}")},
+      {"params", fhMap({{"id", id}})}}));
+    ctx->result = std::make_shared<Result>(vmap());
+    std::string url;
+    std::string code = errCodeOf([&] { url = utility->makeUrl(ctx); });
+    return code.empty() ? url : code;
+  };
+  Value map = fhMap({{"r", Value(1)}, {"g", Value(true)}, {"n", Value(nullptr)}});
+  ASSERT_EQ(asked(vlist({Value("a"), Value("b c")})), "http://h/x/a,b%20c", "a list's items");
+  ASSERT_EQ(asked(map), "http://h/x/g,true,r,1", "a map's names and values, without a null one");
+  ASSERT_EQ(asked(Value("a,b")), "http://h/x/a%2Cb", "a text's own comma is escaped");
+  ASSERT_EQ(asked(vlist({})), "url_param_missing", "an empty list fills nothing");
+}
+
+static void prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto sent = [&](const Value& call) -> Value {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    Value tags = vmap({{"name", Value("tags")}, {"orig", Value("X-Tags")}, {"kind", Value("header")}});
+    ctx->point = vmap({{"args", vmap({{"header", vlist({tags})}})}});
+    ctx->reqmatch = vmap({{"tags", vlist({Value("a"), Value(1)})}});
+    ctx->ctrl->headers = call;
+    return utility->prepareHeaders(ctx);
+  };
+  const std::vector<std::pair<Value, std::string>> texts = {
+    {Value(5), "5"}, {Value(2.5), "2.5"}, {Value(false), "false"}, {vlist({Value("a"), Value(1)}), "a,1"},
+    {vmap({{"a", Value(1)}}), "a,1"},
+  };
+  for (const auto& [given, text] : texts) {
+    ASSERT_EQ_VAL(getp(sent(vmap({{"X-A", given}})), "X-A"), Value(text), "a header sent as " + text);
+  }
+  Value out = sent(vmap({{"Cookie", vlist({Value("a=1"), Value("b=2")})}}));
+  ASSERT_EQ_VAL(getp(out, "Cookie"), Value("a=1; b=2"), "the cookies of a list");
+  ASSERT_EQ_VAL(getp(out, "x-tags"), Value("a,1"), "a declared header's list");
+}
+
+static void aNumberGoesOutAsJavaScriptWritesIt() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  const std::vector<std::pair<Value, std::string>> texts = {
+    {Value(12345678.9), "12345678.9"}, {Value(0.0005), "0.0005"}, {Value(0.00005), "0.00005"},
+    {Value(0.000001), "0.000001"}, {Value(0.0000005), "5e-7"}, {Value(-0.0000000015), "-1.5e-9"},
+    {Value(1767225600.123456), "1767225600.123456"}, {Value(0.1 + 0.2), "0.30000000000000004"},
+    {Value(2.0), "2"}, {Value(-0.0), "0"}, {Value(1e20), "100000000000000000000"},
+    {Value(123456789012345683968.0), "123456789012345680000"}, {Value(1e21), "1e+21"},
+    {Value(1.5e300), "1.5e+300"}, {Value(int64_t{9007199254740993}), "9007199254740993"},
+  };
+  for (const auto& [given, text] : texts) {
+    const std::string sent = Struct::escurl(Value(text));
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value("/x/{id}")},
+      {"params", fhMap({{"id", given}})}, {"query", fhMap({{"q", vlist({given, Value(1)})}})}}));
+    ctx->result = std::make_shared<Result>(vmap());
+    ASSERT_EQ(utility->makeUrl(ctx), "http://h/x/" + sent + "?q=" + sent + "&q=1", "a number in the URL");
+
+    ctx = plCtx(client, utility, Value::undef());
+    Value sid = vmap({{"name", Value("sid")}, {"orig", Value("sid")}, {"kind", Value("cookie")}});
+    ctx->point = vmap({{"args", vmap({{"cookie", vlist({sid})}})}});
+    ctx->reqmatch = vmap({{"sid", given}});
+    ctx->ctrl->headers = vmap({{"x-a", given}});
+    Value headers = utility->prepareHeaders(ctx);
+    ASSERT_EQ_VAL(getp(headers, "x-a"), Value(text), "a number in a header");
+    ASSERT_EQ_VAL(getp(headers, "cookie"), Value("sid=" + sent), "a number in a cookie");
+    ASSERT_EQ(util::itemText(given), text, "a number in a form");
+  }
 }
 
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
@@ -803,18 +904,442 @@ static void makePoint_allowEntryMayNameAnAction() {
   ASSERT_TRUE(msg.find("Operation \"load:audio\"") != std::string::npos, "allow refusal names load:audio");
 }
 
+// --- an answer and its body --------------------------------------------------
+// A transport may answer with its json alone, as one that parses by itself does.
+
+struct PlAnswer {
+  std::string name;
+  Value more;
+  std::function<Value()> json;
+  // What an operation and a raw request make of it.
+  std::string operation;
+  std::string direct;
+  // The calls of its json in two of each, without the cache and with it.
+  int calls;
+  int cached;
+};
+
+static std::string plOutcome(bool ok, const Value& body, const std::string& error) {
+  return std::string(ok ? "ok " : "failed ") +
+         (is_nullish(body) ? std::string("nothing") : vs::jsonify(body, 0)) + " " + error;
+}
+
+static std::string plOperate(std::shared_ptr<ProjectNameSDK> client) {
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->spec = reqSpec();
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  return plOutcome(ctx->result->ok, ctx->result->body, fhErrCode(ctx->result->err));
+}
+
+// direct() gives a failure's message alone, whose end is the answer's detail.
+static std::string plAsk(std::shared_ptr<ProjectNameSDK> client, const Value& status) {
+  Value res = client->direct(vmap({{"path", Value("b")}}));
+  ASSERT_EQ_VAL(getp(res, "status"), status, "the status of a raw request");
+  std::string message = as_str(getp(getp(res, "err"), "message"));
+  return plOutcome(Value(true) == getp(res, "ok"), getp(res, "data"), message.substr(0, message.find(" (")));
+}
+
+static void readAnswers(bool cached) {
+  Value record = fhMap({{"id", Value("mock01")}});
+  std::function<Value()> item = [record]() { return record; };
+  std::function<Value()> fails = []() -> Value { throw std::runtime_error("[json.exception.parse_error.101]"); };
+  std::function<Value()> cut = []() -> Value { throw std::runtime_error("cut off"); };
+  std::string read = plOutcome(true, record, "");
+  std::string none = plOutcome(true, Value::undef(), "");
+  auto failed = [](const std::string& err) { return plOutcome(false, Value::undef(), err); };
+  std::string refused = failed("request_status");
+  std::vector<PlAnswer> answers = {
+    {"one that names no body", vmap(), item, read, read, 4, 2},
+    {"a null body", vmap({{"body", Value(nullptr)}}), item, none, none, 0, 0},
+    {"a 204", vmap({{"status", Value(204)}}), item, none, none, 0, 0},
+    {"no length", vmap({{"headers", vmap({{"Content-Length", Value("0")}})}}), item, none, none, 0, 0},
+    {"a json that fails", vmap(), fails, failed("response_json_invalid"),
+      failed("response: body is not valid JSON"), 4, 4},
+    {"a body that is cut off", vmap(), cut, failed("response_body_read"),
+      failed("response: body could not be read"), 4, 4},
+    {"an HTTP failure", vmap({{"status", Value(500)}}), fails, refused, failed("request: 500: OK"), 4, 4},
+    {"an HTTP failure that is cut off", vmap({{"status", Value(500)}}), cut, refused,
+      failed("request: 500: OK"), 4, 4},
+    {"an HTTP failure that names a body", vmap({{"status", Value(500)}, {"body", Value("x")}}), fails,
+      refused, failed("request: 500: OK"), 4, 4},
+  };
+  for (const PlAnswer& answer : answers) {
+    auto calls = std::make_shared<int>(0);
+    vs::Injector json = [calls, answer](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      (*calls)++;
+      return answer.json();
+    };
+    vs::Injector fetch = [json, answer](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      Value res = vmap({{"status", Value(200)}, {"statusText", Value("OK")}, {"headers", vmap()}, {"json", Value(json)}});
+      for (const auto& kv : *answer.more.as_map()) map_put(res, kv.first, kv.second);
+      return res;
+    };
+    // A project may start retry or the cache for every client.
+    Value feature = vmap({{"retry", vmap({{"active", Value(false)}})},
+      {"cache", vmap({{"active", Value(cached)}, {"ttl", Value(10000)}})}});
+    auto client = std::make_shared<ProjectNameSDK>(
+      sdktest::atPath(vmap({{"base", Value("http://h")}, {"auth", vmap({{"active", Value(false)}})},
+        {"feature", feature}, {"system", vmap({{"fetch", Value(fetch)}})}})));
+    for (int i = 0; i < 2; i++) {
+      ASSERT_EQ(plOperate(client), answer.operation, answer.name + ", an operation");
+      Value status = getp(answer.more, "status");
+      ASSERT_EQ(plAsk(client, is_nullish(status) ? Value(200) : status), answer.direct, answer.name + ", a raw request");
+    }
+    ASSERT_EQ(*calls, cached ? answer.cached : answer.calls, answer.name + ", the calls of its json");
+  }
+}
+
+static void anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() { readAnswers(false); }
+
+static void anAnswerReadsTheSameThroughTheCache() {
+  if (!fhHasFeature("cache")) {
+    std::cout << "  SKIP [anAnswerReadsTheSameThroughTheCache]: no cache in this SDK\n";
+    return;
+  }
+  readAnswers(true);
+}
+
+// --- a transform that is one path ----------------------------------------------
+
+static Value opRecord() {
+  return vmap({{"id", Value("item0")}, {"list", vlist({Value(1), vmap({{"deep", Value(2.5)}})})},
+    {"none", Value(nullptr)}});
+}
+
+static void opChange(const Value& data) {
+  setp(Struct::getelem(getp(data, "list"), 1), "deep", Value("changed"));
+  setp(data, "id", Value("changed"));
+}
+
+// Gives each operation the test's own endpoint, and keeps its context.
+struct OpDriver : public BaseFeature {
+  CtxPtr ctx;
+  bool write = false;
+  void prePoint(CtxPtr c) override {
+    ctx = c;
+    c->out.has_point = true;
+    c->out.point = vmap({{"method", Value("load" == c->op->name ? "GET" : "POST")},
+      {"parts", vlist({Value("a")})}, {"params", vlist()}, {"args", vmap()},
+      {"transform", vmap({{"req", Value("`reqdata`")}, {"res", Value("`body.items`")}})}});
+  }
+  void preRequest(CtxPtr c) override {
+    if (write) opChange(c->spec->body);
+  }
+};
+
+struct OpDriven {
+  std::shared_ptr<OpDriver> driver = std::make_shared<OpDriver>();
+  std::shared_ptr<std::vector<Value>> sent = std::make_shared<std::vector<Value>>();
+  std::shared_ptr<ProjectNameSDK> client;
+
+  // Its hooks are the test's alone, so that no feature of the project takes a part.
+  explicit OpDriven(bool clean) {
+    auto bodies = sent;
+    vs::Injector fetch = [bodies](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+      bodies->push_back(getp(Struct::getelem(args, 1), "body"));
+      return fhResponse(200, vmap({{"items", opRecord()}}), Value::undef());
+    };
+    auto off = [] { return vmap({{"active", Value(false)}}); };
+    client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({{"base", Value("http://h")}, {"auth", off()},
+      {"clean", vmap({{"active", Value(clean)}})}, {"feature", vmap({{"retry", off()}, {"cache", off()}})},
+      {"system", vmap({{"fetch", Value(fetch)}})}})));
+    client->features = {driver};
+  }
+
+  // Null where no entity has the operation.
+  SdkEntityPtr run(const std::string& op, const Value& arg, const Value& ctrl = Value::undef()) {
+    driver->ctx = nullptr;
+    return sdktest::operate(*client, op, arg, ctrl);
+  }
+};
+
+static void onePath_anEntityHoldsTheRecordItselfAndHandsOutCopies() {
+  for (const std::string op : {"load", "create", "update", "patch"}) {
+    OpDriven sdk(true);
+    SdkEntityPtr ent = sdk.run(op, vmap());
+    if (!ent) continue;
+    opChange(ent->data());
+    ASSERT_EQ_VAL(ent->data(), opRecord(), op + ": a change to what data() gave reached the entity");
+    opChange(getp(sdk.driver->ctx->result->body, "items"));
+    ASSERT_EQ_VAL(getp(ent->data(), "id"), Value("changed"), op + ": the record was copied");
+  }
+}
+
+static void onePath_aBodyIsACopyWhichAHookMayWriteInto() {
+  for (const std::string op : {"create", "update", "patch"}) {
+    OpDriven sdk(true);
+    Value data = opRecord();
+    if (!sdk.run(op, data)) continue;
+    sdk.driver->write = true;
+    sdk.run(op, data);
+    ASSERT_EQ_VAL(data, opRecord(), op + ": a hook changed the data of the caller");
+    ASSERT_EQ_VAL(Value(std::make_shared<List>(*sdk.sent)), vlist({
+      Value("{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}"),
+      Value("{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}")}), op + ": the bodies sent");
+  }
+}
+
+// What a path that leads nowhere gives, and a stored null, is what transform() gives.
+static void onePath_thatLeadsNowhereGivesNothingAndAMapIsShaped() {
+  Value shape = vmap({{"id", Value("`body.items.id`")}, {"none", Value("`body.nope`")}});
+  for (const auto& [form, want] : std::vector<std::pair<Value, Value>>{
+         {Value("`body.items`"), opRecord()}, {Value("`body.items.list.0`"), Value(1)},
+         {Value("`body.nope`"), Value::undef()}, {Value("`body.items.none`"), Value::undef()},
+         {shape, vmap({{"id", Value("item0")}})}}) {
+    auto client = plClient(Value::undef());
+    CtxPtr ctx = plCtx(client, client->getUtility(), Value::undef());
+    ctx->spec = reqSpec();
+    ctx->point = vmap({{"transform", vmap({{"res", form}})}});
+    ctx->result = std::make_shared<Result>(vmap({{"ok", Value(true)}, {"body", vmap({{"items", opRecord()}})}}));
+    Value items = getp(ctx->result->body, "items");
+    client->getUtility()->makeResult(ctx);
+    ASSERT_EQ_VAL(ctx->result->resdata, want, vs::jsonify(form, 0));
+    if (want.is_map() && form.is_string()) {
+      ASSERT_TRUE(items.as_map() == ctx->result->resdata.as_map(), "the record was copied");
+    }
+  }
+}
+
+static void onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo() {
+  for (bool clean : {true, false}) {
+    Value explain = vmap();
+    OpDriven sdk(clean);
+    SdkEntityPtr ent = sdk.run("load", vmap(), vmap({{"explain", explain}}));
+    if (!ent) continue;
+    Value held = getp(explain, "result");
+    for (const Value& data : {getp(getp(held, "body"), "items"), getp(held, "resdata")}) {
+      ASSERT_EQ_VAL(data, opRecord(), "the data of the explain record");
+      opChange(data);
+    }
+    ASSERT_EQ_VAL(ent->data(), opRecord(), "a change to the explain record reached the entity");
+  }
+}
+
+// --- event stream -------------------------------------------------------------
+
+using FetcherFunc = std::function<Value(CtxPtr, const std::string&, const Value&)>;
+
+static const std::string EVENTS = "text/event-stream";
+static const std::string STREAM = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
+
+// Answers as a transport of the caller's does: the JSON value where the text is one.
+static FetcherFunc evAnswers(int status, const std::string& media, const std::string& text) {
+  return [=](CtxPtr, const std::string&, const Value&) -> Value {
+    Value json = vs::parse_json(text);
+    bool one = !is_nullish(json);
+    return vmap({
+      {"status", Value(status)}, {"statusText", Value("Said")},
+      {"headers", vmap({{"content-type", Value(media)}})},
+      {"json", json_thunk(one ? json : Value::undef())}, {"body", Value(text)},
+      {"unreadable", Value(!one && !text.empty())},
+    });
+  };
+}
+
+static CtxPtr evCall(const std::string& opname, const FetcherFunc& fetcher,
+                     const Value& sdkopts = Value::undef()) {
+  auto client = plClient(sdkopts);
+  UtilityPtr utility = client->getUtility();
+  utility->fetcher = fetcher;
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->op = std::make_shared<Operation>(vmap({{"name", Value(opname)}}));
+  ctx->point = vmap({
+    {"response", vmap({{"kind", Value("json")}, {"media", Value("application/json")}})},
+    {"transform", vmap({{"res", Value("`body.item`")}})},
+  });
+  ctx->spec = reqSpec();
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  utility->makeResult(ctx);
+  return ctx;
+}
+
+// An entity may be named utility too, which hides the client's own.
+static Value evDirect(const FetcherFunc& fetcher) {
+  auto client = plClient(Value::undef());
+  SdkClient& base = *client;
+  base.utility->fetcher = fetcher;
+  return client->direct(vmap({{"method", Value("POST")}, {"path", Value("/thing")},
+    {"body", vmap({{"stream", Value(true)}})}}));
+}
+
+// The query of the URL a raw request asks, or the code that refuses it.
+static std::string rawAsked(ProjectNameSDK& client, const Value& args) {
+  try {
+    const std::string url = getp(client.prepare(args), "url").as_string();
+    return url.substr(std::min(url.find('?'), url.size()));
+  } catch (const SdkErrorPtr& err) {
+    return err->code;
+  }
+}
+
+static void rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames() {
+  auto client = plClient(vmap({{"base", Value("http://h")}}));
+  const auto asked = [&](const std::string& name, const Value& val) {
+    return rawAsked(*client, vmap({{"path", Value("x?z=0#end")}, {name, val}}));
+  };
+  ASSERT_EQ(asked("query", Value("q=1")), std::string("?z=0&q=1#end"), "a text");
+  ASSERT_EQ(asked("query", Value("?q=1")), std::string("?z=0&q=1#end"), "a text with its ?");
+  ASSERT_EQ(asked("query", Value("")), std::string("?z=0#end"), "an empty text");
+  for (const std::string name : {"headers", "query", "params"}) {
+    ASSERT_EQ(asked(name, Value(nullptr)), std::string("?z=0#end"), name);
+    ASSERT_EQ(asked(name, vlist({Value("a")})), std::string("request_args_invalid"), name);
+    ASSERT_EQ(asked(name, Value(5)), std::string("request_args_invalid"), name);
+  }
+  ASSERT_EQ(rawAsked(*client, Value("x")), std::string("request_args_invalid"), "a text in place of the arguments");
+  const Value res = client->direct(vmap({{"path", Value("x")}, {"headers", Value("X-A: 1")}}));
+  const std::string told = getp(getp(res, "err"), "message").as_string();
+  ASSERT_TRUE(std::string::npos != told.find("takes names with their values, got string"), told);
+}
+
+static Value textRecord(const std::string& text) { return vmap({{"$body", Value(text)}}); }
+
+static void eventStream_itsTextIsTheRecordWhichNoResponseTransformReads() {
+  for (const char* opname : {"load", "create", "update", "patch", "remove"}) {
+    CtxPtr ctx = evCall(opname, evAnswers(200, EVENTS, STREAM));
+    ASSERT_TRUE(ctx->result->ok, opname);
+    ASSERT_EQ_VAL(ctx->result->text, Value(STREAM), opname);
+    ASSERT_EQ_VAL(ctx->result->resdata, textRecord(STREAM), opname);
+  }
+}
+
+static void eventStream_itsTypeCountsInAnyCaseAndWithParameters() {
+  for (const char* media : {"text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y"}) {
+    ASSERT_EQ_VAL(evCall("create", evAnswers(200, media, STREAM))->result->resdata, textRecord(STREAM), media);
+  }
+}
+
+static void eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone() {
+  CtxPtr ctx = evCall("load", evAnswers(200, EVENTS, ""));
+  ASSERT_TRUE(ctx->result->ok, "an empty stream");
+  ASSERT_EQ_VAL(ctx->result->resdata, textRecord(""), "an empty stream");
+  ctx = evCall("load", evAnswers(204, EVENTS, ""));
+  ASSERT_TRUE(ctx->result->ok, "a 204");
+  ASSERT_TRUE(ctx->result->resdata.is_undef(), "a 204");
+}
+
+// A server may send plain JSON under this type, which has always given its record.
+static void eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText() {
+  CtxPtr ctx = evCall("load", evAnswers(200, EVENTS, "{\"item\": {\"id\": \"e1\"}}"));
+  ASSERT_EQ_VAL(ctx->result->resdata, vmap({{"id", Value("e1")}}), "one JSON value");
+}
+
+static void eventStream_aJsonReaderThatThrowsOnItLeavesTheText() {
+  FetcherFunc answers = evAnswers(200, EVENTS, STREAM);
+  FetcherFunc throwing = [=](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
+    Value res = answers(ctx, url, fetchdef);
+    map_put(res, "json", Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
+      const Value&) -> Value { throw std::runtime_error("no JSON"); })));
+    return res;
+  };
+  ASSERT_EQ_VAL(evCall("load", throwing)->result->resdata, textRecord(STREAM), "the pipeline");
+  ASSERT_EQ_VAL(getp(evDirect(throwing), "data"), Value(STREAM), "direct");
+}
+
+static void eventStream_aJsonReaderCutOffIsTheCallsError() {
+  auto failing = [](std::function<Value()> json) {
+    return errCodeOf([&] {
+      evCall("load", [=](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
+        Value res = evAnswers(200, EVENTS, STREAM)(ctx, url, fetchdef);
+        map_put(res, "json", Value(vs::Injector([json](vs::Injection&, const Value&, const std::string&,
+          const Value&) -> Value { return json(); })));
+        return res;
+      });
+    });
+  };
+  ASSERT_EQ(failing([]() -> Value { throw std::runtime_error("cut off"); }), std::string("response_body_read"),
+            "a failure of the connection");
+  ASSERT_EQ(failing([]() -> Value { throw std::make_shared<SdkError>("boom", "boom", nullptr); }), std::string("boom"),
+            "an error of the SDK's own");
+}
+
+static void eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
+  struct Case { const char* opname; int status; std::string media; std::string code; };
+  for (const Case& c : std::vector<Case>{
+         {"list", 200, EVENTS, "response_content_type"},
+         {"load", 200, "text/html", "response_content_type"},
+         {"load", 200, "text/plain", "response_content_type"},
+         {"load", 401, EVENTS, "request_status"}}) {
+    CtxPtr ctx = evCall(c.opname, evAnswers(c.status, c.media, STREAM));
+    ASSERT_FALSE(ctx->result->ok, c.media);
+    ASSERT_NOTNULL(ctx->result->err, c.media);
+    if (!ctx->result->err) continue;
+    ASSERT_EQ(ctx->result->err->code, c.code, c.media);
+    ASSERT_TRUE(std::string::npos != ctx->result->err->msg.find("body: event: ping"), ctx->result->err->msg);
+  }
+}
+
+static void eventStream_itIsHeldToLimitBuffer() {
+  Value bound = vmap({{"limit", vmap({{"buffer", Value(64)}})}});
+  std::string text(64, 'x');
+  ASSERT_EQ_VAL(evCall("load", evAnswers(200, EVENTS, text), bound)->result->resdata, textRecord(text),
+                "a text as long as the bound");
+  ASSERT_EQ(errCodeOf([&] { evCall("load", evAnswers(200, EVENTS, text + "x"), bound); }),
+            std::string("response_too_large"), "one byte past it");
+}
+
+static void eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile() {
+  Value clean = vmap({{"values", vlist({Value("PIPELINE-STREAM-a1b2c3d4e5f6")})}, {"mask", Value("[redacted]")}});
+  CtxPtr ctx = evCall("load", evAnswers(200, EVENTS, "data: PIPELINE-STREAM-a1b2c3d4e5f6\n\n"),
+    vmap({{"clean", clean}}));
+  ASSERT_EQ_VAL(ctx->utility->clean(ctx, ctx->result->body), textRecord("data: [redacted]\n\n"), "the cleaned copy");
+}
+
+static void eventStream_directAnswersItsTextAsTheData() {
+  for (const std::string& text : {STREAM, std::string()}) {
+    Value res = evDirect(evAnswers(200, "text/event-stream; charset=utf-8", text));
+    ASSERT_EQ_VAL(getp(res, "ok"), Value(true), "the call is a success");
+    ASSERT_TRUE(getp(res, "err").is_undef(), "without an error");
+    ASSERT_EQ_VAL(getp(res, "data"), Value(text), "its data");
+    ASSERT_EQ_VAL(getp(res, "text"), Value(text), "its text");
+  }
+  Value one = evDirect(evAnswers(200, EVENTS, "{\"id\": \"e1\"}"));
+  ASSERT_EQ_VAL(getp(one, "data"), vmap({{"id", Value("e1")}}), "one JSON value");
+  struct Case { int status; std::string media; std::string code; std::string said; };
+  for (const Case& c : std::vector<Case>{
+         {200, "text/html", "response_content_type", "expected JSON, got text/html"},
+         {401, EVENTS, "request_status", "request: 401: Said"}}) {
+    Value res = evDirect(evAnswers(c.status, c.media, STREAM));
+    ASSERT_EQ_VAL(getp(res, "ok"), Value(false), c.said);
+    ASSERT_EQ_VAL(getp(getp(res, "err"), "code"), Value(c.code), c.said);
+    ASSERT_EQ_VAL(getp(getp(res, "err"), "status"), Value(c.status), c.said);
+    std::string said = as_str(getp(getp(res, "err"), "message"));
+    ASSERT_TRUE(std::string::npos != said.find(c.said), said);
+  }
+}
+
+static void graphql_aFailedRequestGivesTheCodeOfTheKindItsServerNames() {
+  struct Case { std::string first; std::string code; std::string said; bool missing; };
+  for (const Case& c : std::vector<Case>{
+         {R"({"type": "NOT_FOUND", "message": "No such thing"})", "request_notfound", "No such thing", true},
+         {R"({"extensions": {"code": "THROTTLED"}, "message": "Too fast"})", "request_ratelimit", "Too fast", false},
+         {R"({"message": "No kind"})", "request_graphql", "No kind", false}}) {
+    auto client = plClient(Value::undef());
+    static_cast<SdkClient&>(*client).utility->fetcher =
+      evAnswers(200, "application/json", "{\"errors\": [" + c.first + "]}");
+    Value res = client->graphql("query { a }", Value::undef(), Value::undef());
+    ASSERT_EQ_VAL(getp(res, "ok"), Value(false), c.code);
+    ASSERT_EQ_VAL(getp(res, "err"), vmap({{"code", Value(c.code)},
+      {"message", Value("ProjectNameSDK: graphql: " + c.said)}, {"status", Value(200)}}), c.code);
+    ASSERT_TRUE(c.missing == SdkError(c.code, "", nullptr).notFound(), c.code);
+  }
+}
+
 // --- direct: a body it does not read is let go --------------------------------
 
 // The times direct() lets go of an answer with an open stream: 1 for one
 // whose body it does not read, 0 for one it reads.
-static int directReleased(int status, bool json) {
+static int directReleased(int status, bool json, bool nullBody = false) {
   auto released = std::make_shared<int>(0);
   auto client = plClient(Value::undef());
   // Through the base: an entity may be named utility.
-  static_cast<SdkClient&>(*client).utility->fetcher = [released, status, json](
+  static_cast<SdkClient&>(*client).utility->fetcher = [released, status, json, nullBody](
       CtxPtr, const std::string&, const Value&) -> Value {
     Value res = vmap({{"status", Value(status)}, {"statusText", Value("OK")},
                       {"headers", vmap()}});
+    if (nullBody) map_put(res, "body", Value(nullptr));
     map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
                                                          const std::string&, const Value&) -> Value {
       if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
@@ -832,8 +1357,43 @@ static int directReleased(int status, bool json) {
 
 static void direct_letsGoOfABodyItDoesNotRead() {
   std::string got = "204 " + std::to_string(directReleased(204, true)) + ", no json " +
-    std::to_string(directReleased(200, false)) + ", read " + std::to_string(directReleased(200, true));
-  ASSERT_EQ(got, std::string("204 1, no json 1, read 0"), "direct: a body it does not read is let go");
+    std::to_string(directReleased(200, false)) + ", a null body " +
+    std::to_string(directReleased(200, true, true)) + ", read " + std::to_string(directReleased(200, true));
+  ASSERT_EQ(got, std::string("204 1, no json 1, a null body 1, read 0"),
+            "direct: a body it does not read is let go");
+}
+
+// --- makeResponse: a failed call's unread answer is let go ---------------------
+
+// The times the pipeline lets go of an answer to a failed call: 1 for one
+// that offers no json, whose body no step reads, 0 for one it reads.
+static int failedReleased(bool json) {
+  auto released = std::make_shared<int>(0);
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  utility->fetcher = [released, json](CtxPtr, const std::string&, const Value&) -> Value {
+    Value res = json ? fhResponse(503, vmap(), vmap())
+                     : vmap({{"status", Value(503)}, {"statusText", Value("ERR")}, {"headers", vmap()}});
+    map_put(res, "stream", Value(vs::Injector([released](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) (*released)++;
+      return Value::undef();
+    })));
+    return res;
+  };
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->spec = reqSpec();
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  ASSERT_NOTNULL(ctx->result->err, "makeResponse: the call failed");
+  return *released;
+}
+
+static void makeResponse_letsGoOfAFailedCallsUnreadAnswer() {
+  std::string got = "a failed status " + std::to_string(failedReleased(false)) +
+    ", read by its json " + std::to_string(failedReleased(true));
+  ASSERT_EQ(got, std::string("a failed status 1, read by its json 0"),
+            "makeResponse: an unread answer to a failed call is let go once");
 }
 
 int main() {
@@ -841,9 +1401,10 @@ int main() {
   T_RUN(makePoint_allowEntryMayNameAnAction);
   T_RUN(makeResponse_4xxSetsResultErrAndCopiesHeaders);
   T_RUN(makeResponse_2xxParsesBodyAndMarksOk);
+  T_RUN(resultBody_readsAFilePointsJsonErrorPastAByteOrderMark);
   T_RUN(makeResponse_recordsToCtrlExplain);
   T_RUN(makeResult_guardsMissingSpecResult);
-  T_RUN(makeResult_listOpWrapsResdataIntoEntities);
+  T_RUN(makeResult_leavesTheEntitiesOfAListToTheOperation);
   T_RUN(makeResult_emptyListYieldsEmptyResdata);
   T_RUN(makeRequest_guardsMissingSpec);
   T_RUN(makeRequest_transportErrorCarriedOnResponse);
@@ -853,11 +1414,14 @@ int main() {
   T_RUN(prepareBody_undeclaredSendsTheArgumentsWithoutOne);
   T_RUN(prepareBody_withoutOneTheContentTypeACallPassesItselfStays);
   T_RUN(prepareBody_undeclaredIsSentForANameBeyondTheArguments);
-  T_RUN(makeFetchDef_deleteWithoutABodyStatesNoContentType);
+  T_RUN(makeFetchDef_writeOrDeleteWithoutABodyStatesNoContentType);
   T_RUN(makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses);
-  T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne);
+  T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
+  T_RUN(makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing);
+  T_RUN(prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives);
+  T_RUN(aNumberGoesOutAsJavaScriptWritesIt);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);
@@ -868,7 +1432,26 @@ int main() {
   T_RUN(featureOrder_mapIsTestFirst);
   T_RUN(featureOrder_arrayIsExplicit);
   T_RUN(featureOrder_mapNoTestSorted);
+  T_RUN(anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody);
+  T_RUN(anAnswerReadsTheSameThroughTheCache);
+  T_RUN(onePath_anEntityHoldsTheRecordItselfAndHandsOutCopies);
+  T_RUN(onePath_aBodyIsACopyWhichAHookMayWriteInto);
+  T_RUN(onePath_thatLeadsNowhereGivesNothingAndAMapIsShaped);
+  T_RUN(onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo);
+  T_RUN(eventStream_itsTextIsTheRecordWhichNoResponseTransformReads);
+  T_RUN(eventStream_itsTypeCountsInAnyCaseAndWithParameters);
+  T_RUN(eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone);
+  T_RUN(eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText);
+  T_RUN(eventStream_aJsonReaderThatThrowsOnItLeavesTheText);
+  T_RUN(eventStream_aJsonReaderCutOffIsTheCallsError);
+  T_RUN(eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors);
+  T_RUN(eventStream_itIsHeldToLimitBuffer);
+  T_RUN(eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile);
+  T_RUN(eventStream_directAnswersItsTextAsTheData);
+  T_RUN(graphql_aFailedRequestGivesTheCodeOfTheKindItsServerNames);
+  T_RUN(rawRequest_takesAQueryAsTextAndRefusesAnArgumentWithoutNames);
   T_RUN(direct_letsGoOfABodyItDoesNotRead);
+  T_RUN(makeResponse_letsGoOfAFailedCallsUnreadAnswer);
   // A first set of several schemes places each where the API declares it, and
   // takes no auth.prefix.
   std::vector<Value> sets = sdktest::sets();

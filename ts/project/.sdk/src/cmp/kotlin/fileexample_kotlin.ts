@@ -1,14 +1,16 @@
 import {
-  canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  canonScalarKey, fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems,
+  sessionMatchItems, entityClassName, entityCollection, fileMethods, entitySession,
+  fileExampleVarName, fact, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { kotlinOptions, kotlinPackage, kotlinString, kotlinVarName } from './utility_kotlin'
+import { KIT } from '@voxgig/apidef'
 
-import { LANG } from './Language_kotlin'
+import { kotlinOptions, kotlinPackage, kotlinString, quickOptions } from './utility_kotlin'
+
+import { LANG, kotlinAccessor } from './Language_kotlin'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -30,20 +32,12 @@ function kotlinLit(type: any, placeholder: string): string {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
-  const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      code: kotlinLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
+  return items.map((it: any) => ({
+    name: it.name,
+    code: kotlinLit(it.type, fileExampleText(ent, it)),
+  }))
 }
 
 
@@ -57,7 +51,7 @@ function mapLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const accessor = kotlinVarName(ent.name)
+  const accessor = kotlinAccessor(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const pkg = kotlinPackage(model)
@@ -70,20 +64,23 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + '\n' +
     (error ? 'import ' + pkg + '.core.SdkError\n' : '') +
     'import ' + pkg + '.entity.' + cls + '\n\n'
-  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
-  const opened = 'val client = ' + SDK + '(' +
-    (0 === switched.length ? 'null' : kotlinOptions(switched, 'mapOf(')) + ')\n'
+  // What the page's first example shows of the credential.
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const own: [string, any][] = feature ? [['feature.binary.active', 'true']] : []
+  const options = quickOptions(model, target, showKey, showSecret, own, feature ? ['binary'] : [])
+  const opened = 'val client = ' + SDK + '(' + (0 === options.length ? 'null' :
+    kotlinOptions(options, 'mapOf(', own.length < options.length)) + ')\n'
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
-  const entity = 'val ' + eVar + ' = client.' + accessor + '(null) as ' + cls + '\n'
+  const matched = (slot: any, way: 'read' | 'write') =>
+    'val ' + eVar + ' = client.' + accessor + '(null) as ' + cls + '\n' +
+    eVar + '.match(' + mapLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const matched = null == reader ? '' :
-    eVar + '.match(' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n'
-
-  const read = null == reader ? undefined : imports(false) + opened + entity + matched +
+  const read = null == reader ? undefined : imports(false) + opened + matched(reader, 'read') +
     (feature ?
       'val handle = ' + handle(reader.name) + '\n' +
       'val head: ByteArray = handle.bytes(mapOf("range" to mapOf("start" to 0, "length" to 4)))\n' +
@@ -91,13 +88,12 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'val content: ByteArray = ' + handle(reader.name) + '.bytes()')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : imports(false) + opened + entity +
-    eVar + '.data(' + mapLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
+  const write = null == writer ? undefined : imports(false) + opened + matched(writer, 'write') +
     handle(writer.name) + '.put(client.binary.bytes(byteArrayOf(1, 2, 3, 4)' +
     (null == writeType ? '' : ', type = ' + kotlinString(writeType)) + ')' +
     (feature && digest ? ', mapOf("digest" to "sha-256")' : '') + ')'
 
-  const resume = null == reader ? undefined : imports(true) + opened + entity + matched +
+  const resume = null == reader ? undefined : imports(true) + opened + matched(reader, 'read') +
     'val handle = ' + handle(reader.name) + '\n' +
     'try {\n' +
     '    handle.save(' + file + ', mapOf("keepPartial" to true))\n' +
@@ -237,12 +233,14 @@ function sessionExample(ent: any, eVar: string, accessor: string, cls: string, i
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call').map((it) => 'size' === it.name ?
+  const items = exampleItems(ent, fileCallItems(ent, 'create')).map((it) => 'size' === it.name ?
     { ...it, code: /L$/.test(it.code) ? '4L' : /\.0$/.test(it.code) ? '4.0' : '4' } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return imports + opened +
     'val content = client.binary.bytes(byteArrayOf(1, 2, 3, 4))\n' +
     'val ' + eVar + ' = client.' + accessor + '(null).create(' + mapLiteral(items) + ', null) as ' +
-    cls + '\n\n' +
+    cls + '\n' +
+    (0 === held.length ? '' : eVar + '.match(' + mapLiteral(held) + ')\n') + '\n' +
     'try {\n' +
     '    ' + eVar + '.send(content)\n' +
     '}\n' +

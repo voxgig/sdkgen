@@ -5,7 +5,7 @@
 // checked around the inner call: when the call took longer than the
 // deadline its result is let go and a `timeout` error is returned instead.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +19,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -42,7 +42,7 @@ static voxgig_value* timeout_fetch(Fetcher* self, Context* ctx, const char* url,
   TransferView view;
   int64_t ms = fopt_int(options, "ms", 30000);
   if (ms <= 0 || transfer_view(ctx, fetchdef, &view)) {
-    return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+    return fetcher_call(st->inner, ctx, url, fetchdef, err);
   }
 
   // The deadline also bounds the default transport's own wait.
@@ -50,14 +50,14 @@ static voxgig_value* timeout_fetch(Fetcher* self, Context* ctx, const char* url,
   if (voxgig_is_map(fetchdef)) {
     voxgig_map* fm = voxgig_as_map(fetchdef);
     for (size_t i = 0; i < fm->len; i++) {
-      setp(def, fm->entries[i].key, voxgig_retain(fm->entries[i].value));
+      setp(def, fm->entries[i].key, fm->entries[i].value);
     }
   }
   setp(def, "timeout", v_num((double)ms));
 
   int64_t start = fopt_now_call(options);
   PNError* e = NULL;
-  voxgig_value* out = st->inner->fn(st->inner, ctx, url, def, &e);
+  voxgig_value* out = fetcher_call(st->inner, ctx, url, def, &e);
 
   // The default transport reports a lapse of this deadline, which the clock
   // here may not show yet, as a timeout carrying no transfer limit.
@@ -85,15 +85,12 @@ static void timeout_init(Feature* f, Context* ctx, voxgig_value* options) {
   if (!tf->active) return;
 
   Utility* util = context_util(ctx);
-  TimeoutState* st = (TimeoutState*)calloc(1, sizeof(TimeoutState));
+  TimeoutState* st = (TimeoutState*)v_defer(calloc(1, sizeof(TimeoutState)), free);
   st->inner = util->fetcher;
   st->options = options;
   st->track = tf->track;
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = timeout_fetch;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(timeout_fetch, st);
 }
 
 static void timeout_hook(Feature* f, const char* name, Context* ctx) {
@@ -102,7 +99,7 @@ static void timeout_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* timeout_track(Feature* f) {
   TimeoutTrack* t = ((TimeoutFeature*)f)->track;
-  return cmap(2, "count", v_num((double)t->count), "ms", v_num((double)t->ms));
+  return v_handed(cmap(2, "count", v_num((double)t->count), "ms", v_num((double)t->ms)));
 }
 
 static const FeatureVT TIMEOUT_VT = {
@@ -111,12 +108,12 @@ static const FeatureVT TIMEOUT_VT = {
 };
 
 Feature* feature_timeout_new(void) {
-  TimeoutFeature* tf = (TimeoutFeature*)calloc(1, sizeof(TimeoutFeature));
+  TimeoutFeature* tf = (TimeoutFeature*)v_defer(calloc(1, sizeof(TimeoutFeature)), free);
   tf->base.vt = &TIMEOUT_VT;
-  tf->name = strdup("timeout");
+  tf->name = "timeout";
   tf->active = true; // matches rust default (overridden by init from options)
   tf->add_opts = NULL;
   tf->options = voxgig_new_undef();
-  tf->track = (TimeoutTrack*)calloc(1, sizeof(TimeoutTrack));
+  tf->track = (TimeoutTrack*)v_defer(calloc(1, sizeof(TimeoutTrack)), free);
   return (Feature*)tf;
 }

@@ -13,6 +13,8 @@ public class Response {
   public String statusText = "";
   public Object headers;
   public Supplier<Object> jsonFunc;
+  // An answer that names no body is read by its json alone.
+  public boolean jsonOnly;
   public Object body;
   public RuntimeException err;
   // A reader of the body, its headers readable before the first byte.
@@ -41,6 +43,10 @@ public class Response {
     }
 
     this.body = Struct.getprop(resmap, "body", null);
+    this.jsonOnly = this.body == null && resmap != null && hasBody(resmap);
+    if (this.jsonFunc != null && 400 <= this.status) {
+      this.jsonFunc = quiet(this.jsonFunc);
+    }
     Object rs = Struct.getprop(resmap, "stream", null);
     this.stream = rs != null ? rs : this.body instanceof java.io.InputStream ? this.body : null;
 
@@ -83,6 +89,70 @@ public class Response {
     }
     return ctx.makeError("response_content_type",
         "response: expected JSON, got " + type + " (" + detail + ")");
+  }
+
+  /** What a transport's json threw, as a call reports it. */
+  public static RuntimeException bodyError(Context ctx, int status, Object headers, Object sent,
+      RuntimeException failed, RuntimeException err) {
+    if (isJsonFailure(err)) {
+      return unreadableBody(ctx, status, headers, null, sent, failed);
+    }
+    return failed != null ? failed : readError(ctx, status, headers, err);
+  }
+
+  // Java has no JSON parser of its own: each library names its failure for
+  // JSON, in the class or, as this SDK's, in the message.
+  public static boolean isJsonFailure(Throwable err) {
+    for (Throwable e = err; e != null && !(e instanceof SdkError); e = e.getCause()) {
+      String name = e.getClass().getName().toLowerCase(Locale.ROOT);
+      if (name.contains("json") || name.contains("jackson")
+          || String.valueOf(e.getMessage()).startsWith("json: ")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A body that stopped before its end, named by the failure's kind alone: its
+   * message can carry a value.
+   */
+  public static SdkError readError(Context ctx, int status, Object headers, RuntimeException err) {
+    if (err instanceof SdkError) {
+      return (SdkError) err;
+    }
+    if (ctx.ctrl != null && ctx.ctrl.cancelled()) {
+      return ctx.makeError("request_aborted", "request aborted");
+    }
+    String type = headerValue(headers, "content-type");
+    SdkError out = ctx.makeError("response_body_read", "response: body could not be read ("
+        + err.getClass().getSimpleName() + ") (HTTP " + status + ", content-type "
+        + (type.isEmpty() ? "none" : type) + ")");
+    out.initCause(err);
+    return out;
+  }
+
+  // Whether an answer has a body to read. A null one is no content; one left
+  // out is read by the answer's json, unless its status or its length says none.
+  public static boolean hasBody(Map<String, Object> res) {
+    if (res.containsKey("body")) {
+      return res.get("body") != null;
+    }
+    int status = Helpers.toInt(res.get("status"));
+    return 204 != status && 304 != status
+        && !"0".equals(headerValue(res.get("headers"), "content-length"));
+  }
+
+  // An HTTP failure stays the error where its json throws.
+  private static Supplier<Object> quiet(Supplier<Object> json) {
+    return () -> {
+      try {
+        return json.get();
+      }
+      catch (RuntimeException e) {
+        return null;
+      }
+    };
   }
 
   public static String headerValue(Object headers, String name) {

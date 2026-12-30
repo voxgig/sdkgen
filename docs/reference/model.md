@@ -25,7 +25,12 @@ path), `s` (segments), `r` (renames), `t` (transforms), `g` (arguments), and
 `q` (selectors). Optional `co` identifies the source operation, `li` supplies
 live-test hints, and `gq` describes GraphQL. Optional `bf` lists the
 properties the point's JSON request body declares, or is `false` for a JSON
-body that declares none. Optional `nb` is `true` where the operation declares
+body that declares none. Optional `br` lists those of them that this body
+requires, or is `false` where it requires none, and a field of a form's `rb`
+that the form requires has `required: true`. apidef records both from 11.4.0.
+The [types and the examples](typed-models.md#the-pipeline) read them,
+and the generated config leaves the `required` of a form's field out. Optional
+`nb` is `true` where the operation declares
 [no request body](#an-operation-that-declares-no-body) and its method may
 carry one. Optional `cr` records what apidef reads of the point's credential:
 `required`, `optional`, `none` or `unspecified`, from the operation's
@@ -92,8 +97,9 @@ A header, cookie or query argument goes out where its kind puts it, and a
 create, update or patch leaves its name out of the body, unless the body
 keeps that name too. `configDefinition` marks such an argument
 `field: true`, and the SDK then sends the call's one value in both places.
-The body keeps a name that `bf` lists, every active field's name on a point
-with no `bf`, and none on a point that has `nb` or whose `bf` is `false`. It
+The body keeps a name that `bf` lists, or that the `fields` of a form or
+multipart body declare. On a point with neither it keeps every active field's
+name, and it keeps none on a point that has `nb` or whose `bf` is `false`. It
 never keeps the name of a field marked `ro`. A path parameter is left out by
 the same rule, under its own name and under the entity's id alias.
 `configDefinition` lists the names to leave out as the point's `args.path`,
@@ -177,7 +183,9 @@ has an unnamed slot as well. A target at the `encoded` tier gives such an
 entity a `binary(slot)` method, whose handle has two calls: `bytes()` runs
 the slot's `load` and resolves to the body, and `put(source)` runs its
 `update`, else its `patch`, else its `create`, and resolves to the
-entity. A slot's other methods fail with `binary_feature_inactive`. A plain
+entity. Neither takes a record: the arguments the point declares, in the
+path, the query, a header or a cookie, come from
+[the entity's match](./features.md#the-handle). A slot's other methods fail with `binary_feature_inactive`. A plain
 operation on a route that answers bytes is refused with
 `binary_sink_required`, whose message names the handle.
 
@@ -206,9 +214,36 @@ reaches the tier when it carries both.
 | `binary_source_refused` | A source outside a binary field, or a part media type with a line break. |
 | `binary_sink_required` | A plain operation on a route that answers bytes. |
 | `binary_too_large` | A binary handle read past `limit.buffer`. |
-| `response_too_large` | A raw text body past `limit.buffer`. |
+| `response_too_large` | A raw text body or an event stream past `limit.buffer`. |
 | `binary_feature_inactive` | A binary handle method that needs the binary feature. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
+
+### Event streams
+
+A `json` success response can arrive as an event stream instead, a body of the
+type `text/event-stream`. The SDK reads it as it reads a text body and applies
+no response transform to it, so the entity's data holds the text under `$body`.
+`direct()` and `graphql()` give the text as their `data`. A `list` fails with
+`response_content_type`, because a stream is no list of records. A body that is
+one JSON value is read as JSON, whatever its type says.
+
+The call returns when the server has ended the stream. What ends a call to a
+server that goes on sending depends on the target:
+
+| Target | What ends the call |
+| --- | --- |
+| `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `csharp`, `swift` | `limit.buffer`, the `timeout` feature, or a `signal`. |
+| `py`, `rb`, `php`, `perl`, `rust`, `c`, `elixir`, `clojure` | `limit.buffer`, or the `timeout` feature. |
+| `lua` | `limit.buffer`. |
+| `cpp`, `zig`, `ocaml` | The function given as `system.fetch`, the only transport of these SDKs. In `cpp`, the `timeout` feature as well. |
+
+`limit.buffer` ends an operation as soon as its text passes the bound. It ends
+no `direct()` and no `graphql()`, which read a body of any length. In `cpp`,
+`zig` and `ocaml`, an operation refuses a text longer than the bound once
+`system.fetch` has returned it.
+
+A program that needs the events one by one reads them in a transport of its
+own, given as `system.fetch`.
 
 ### An operation that declares no body
 
@@ -258,6 +293,13 @@ generator computes from the same rule, and the test prints
 `file: <FlowName> moved <N> transfer(s), <M> left to a live run`; a step
 that moves text runs live only and is counted in `M`. Pinned by the file
 flow lane of `ts/test/generatedcompile.test.ts`.
+
+A step gives an endpoint that requires `If-Match` the value `*`, which names
+whatever file is there. Where the flow has stored no file before a write, a
+server refuses that value, so every target's test leaves the write out, and the
+read after it checks only that content arrives. A flow that is left with nothing
+to move is switched off, and no test is generated for it. Generation warns of
+each write it leaves out, as `flow-step-untagged`.
 
 ## `.aontu` / aontu syntax primer
 
@@ -329,6 +371,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.target.<t>.module.path` / `.package` / `.goversion` | Go-family module identity and the `go` directive. The Go targets' own model files declare these slots. |
 | `main.kit.config.headers` | The headers that every client sends, such as the version of the API it was generated for (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.config.docs_order` | The order the root documents list the languages in, as a list of target names. Unset, each target's own rank decides (see [below](#mainkitconfig-from-apidef)). |
+| `main.kit.config.repr` | Whether an SDK's source holds its config as code in its language or as JSON text (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.target.<t>.output.path` / `.repo` / `.create` | Generate this target into ANOTHER repo and optionally require that repo to exist already (see [below](#generating-outside-the-sdk-repo-output)). |
 | `main.kit.target.<t>.active` | Whether the target is generated. `false` keeps it in the model, where a target wrapping it can still read it. |
 | `main.kit.target.<t>.output.root` / `main.kit.phase` | A repository that is one package rather than an SDK: generate that target at the project root, and none of the SDK repository's own files (see [below](#generating-at-the-project-root-outputroot)). |
@@ -838,7 +881,10 @@ operation off. When no active target is bundled, there is no warning.
 
 An entity name is also an identifier stem: the class name, the SDK method
 that returns it, the generated type names and the per-language module names
-all come from it.
+all come from it. Where one language already uses such a name, the method or
+the type takes a suffix there, as
+[the typed models reference](./typed-models.md#the-pipeline) says.
+
 No target language accepts an identifier that starts with a digit, so a name
 that does is prefixed with an `n` before anything reads it — the entity
 `3ds_session` from `/3ds-sessions` becomes `n3ds_session`, and its class
@@ -1075,7 +1121,9 @@ main: kit: option: {
 ```
 
 A project's move of an option's `path` takes effect in every target, since
-each reads its options through the table, described below.
+each reads its options through the table, described below. A record that holds
+others, such as `auth` or `feature`, moves alone: an option under it keeps its
+own path until its own record moves it.
 `ts/test/option.test.ts` pins an option moved, retired, given a new default,
 and added.
 
@@ -1290,6 +1338,13 @@ tests of its own. The client options table marks each option that a client is
 refused without as required, and a feature's section names what the feature asks
 for.
 
+`go-cli` and `go-mcp` take each option that a client is refused without from an
+environment variable, named after the option's id as the credential's is:
+`ACME_REGION` for `region` and `ACME_LIMIT_BUFFER` for `limit.buffer`. The
+variable's text is the value where the option's type is a string. A value of any
+other type is read as JSON, such as `16777216` or `["eu", "us"]`, and text that
+is not JSON stops the program with a message that names the variable.
+
 ### What the fact pass refuses
 
 Generation stops with an error that starts `sdkgen options:` and names the
@@ -1433,7 +1488,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `clean` | Redaction of everything the SDK emits: `active`, the lists `keys` and `values`, `mask`, and the integers `hint` and `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server.name` | The name of a server the API declares, whose URL becomes the base. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
 | `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In `ts` and `js` it also fills, by name, the variables of the server an operation declares. |
-| `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. |
+| `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, an event stream, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. Some targets check an event stream only once it has ended: see [Event streams](#event-streams). |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
 `feature` holds each active feature's own options, assembled per target
@@ -1501,7 +1556,7 @@ key and which sentence follows it, for each of four sets of calls:
 | `top` | The root README's quick starts: the `list`, `load` and primary operation of the entity the fact's `entity` names, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
 | `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
 | `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
-| `data` | The `list` of the first active entity that has one, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
+| `data` | The `list` of the entity the fact's `entity` names, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
 
 A target demonstrates a subset of its scope's calls, so the key shows where
 any call in the scope needs it. `ts/test/quickstart.test.ts` checks, in
@@ -1519,7 +1574,7 @@ speaks of the calls shown.
 | `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
 | `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
 | `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` or `station` feature is on by default. The consumers word their own. |
-| `entity` | string | In `top` alone: the key, in `main.kit.entity`, of the entity the root README's examples call, or `''` where the model has no active entity. |
+| `entity` | string | In `top` and `data` alone: the key, in `main.kit.entity`, of the entity the scope's examples lead with, or `''` where there is none. |
 
 `top.entity` is the first active entity with a `list`. Where none has one, it
 is the first with a `load` that needs no parent's id, and then the first with
@@ -1527,6 +1582,11 @@ any `load`. Where no entity reads, it is the first with a `create`, and then
 the first with any operation, so a quick start always shows a call where the
 API has one. `ts/test/quickentity.test.ts` pins that order, and that every
 SDK target's quick start makes the call.
+
+`data.entity` is the first active entity, in the order of the keys, whose
+`list` needs no argument. Where each `list` needs one, it is the first with a
+`list`, and the examples show the call with an example value for each argument
+the API requires.
 
 `key` is false where the SDK carries no credential code (`fact.auth.apikey`
 is false). It is true, with no sentence, where the client does not take the
@@ -1697,8 +1757,8 @@ main: kit: config: auth: required: true
 
 `config.headers` is the project's to set too: a map of header names to the
 values that every generated client sends with each request. The scaffold's
-`config.aontu` sets `content-type`, which a `DELETE` without a body leaves out,
-and a project adds its own:
+`config.aontu` sets `content-type`, which a request without a body leaves out,
+unless it is a `GET` or a `HEAD`, and a project adds its own:
 
 ```aontu
 # .sdk/model/project.aontu
@@ -1723,6 +1783,22 @@ the MCP server come last under either rule.
 ```aontu
 # .sdk/model/project.aontu
 main: kit: config: docs_order: ['go', 'ts', 'py']
+```
+
+`config.repr` is the project's to set too: how an SDK's source holds its
+config, the part of the model that a client reads when it runs. `'data'`
+embeds it as JSON text, which the SDK parses when it is first used.
+`'literal'` writes it as code in the SDK's language, which is easier to read
+while you debug and costs the compiler more. Unset, it is `'auto'`: a
+literal up to 256 KB of JSON, or up to 64 KB in `csharp`, and data past that.
+`cpp`, `java`, `kotlin`, `perl`, `rust`, `scala`, and `swift` embed data at
+every size, whatever the key says, and some others do where
+[an option record moves a default](#targets-that-read-options-through-the-table).
+The values are the same either way.
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: repr: 'data'
 ```
 
 ## Index files

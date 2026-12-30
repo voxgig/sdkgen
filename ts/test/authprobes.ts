@@ -441,7 +441,7 @@ for c in cases:
     spec = SimpleNamespace(headers=c['headers'], query=c['query'])
     for s in c['steps']:
         opts = s['options']
-        ctx = SimpleNamespace(spec=spec, point=c.get('point'), reqmatch=s.get('reqmatch'),
+        ctx = SimpleNamespace(op=None, spec=spec, point=c.get('point'), reqmatch=s.get('reqmatch'),
                               reqdata=s.get('reqdata'), cleancfg=make_clean_config({}),
                               config=shared_config(),
                               utility=SimpleNamespace(clean_add=clean_add_util,

@@ -197,6 +197,16 @@ internal static class FeatureOptions
         headers[name] = value;
     }
 
+    // Fpercall names headers a feature wrote anew for this call: the cache
+    // leaves them out of its key.
+    internal static void Fpercall(Context ctx, params string[] names)
+    {
+        var all = ctx.Out.TryGetValue("percall", out var had) && had is List<string> list
+            ? list : new List<string>();
+        all.AddRange(names);
+        ctx.Out["percall"] = all;
+    }
+
     // FresStatus extracts the numeric status from a transport-shaped response
     // (map with a "status" entry). Returns has=false when absent/non-numeric.
     internal static (int status, bool has) FresStatus(object? res)
@@ -243,6 +253,19 @@ internal static class FeatureOptions
     internal static int FparseInt(string s, int def)
     {
         return int.TryParse(s.Trim(), out var n) ? n : def;
+    }
+
+    // The system's random source as lowercase hex digits, never all zeros.
+    // Random.Shared repeats in processes restored from one snapshot.
+    internal static string FrandomHex(int bytes)
+    {
+        var buf = new byte[bytes];
+        do
+        {
+            System.Security.Cryptography.RandomNumberGenerator.Fill(buf);
+        }
+        while (Array.TrueForAll(buf, (b) => b == 0));
+        return Convert.ToHexString(buf).ToLowerInvariant();
     }
 
     // Fclean passes a record a feature is about to emit through the SDK's

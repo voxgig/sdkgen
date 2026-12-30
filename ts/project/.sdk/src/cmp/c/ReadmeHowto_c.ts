@@ -1,14 +1,18 @@
 
-import { cmp, Content, envName, pickExampleEntity, targetFeatures, cdTarget, directRoute, entityListVar, fact, stringLiteral, clientPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
+import {
+  cmp, Content, envName, pickExampleEntity, targetFeatures, cdTarget, directRoute,
+  entityListVar, fact, stringLiteral, clientPairs, optionPath, credentialIds,
+  ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cOptions, testExample } from './utility_c'
+import { cIdent, cOptions, testExample } from './utility_c'
 
-import { LANG } from './Language_c'
+import { LANG, cEntityName } from './Language_c'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -44,14 +48,15 @@ exchange 30 seconds after it starts to connect, refuses a response larger
 than 32 MiB, and follows no redirect. Looking up the host comes before those
 30 seconds, and is bounded by the system resolver alone. A failure to
 connect, send or read is a \`fetch_transport\` error. On Windows there is no
-default transport${null == fetch ? '.' : `: supply \`options.${fetch}\`, described next.`}
+default transport, and a request fails with \`fetch_no_transport\`${null == fetch ? '.' : `:
+supply \`options.${fetch}\`, described next.`}
 
 \`https://\` binds the platform's OpenSSL: \`make\` uses it wherever its headers
 are installed (\`make TLS=openssl\` insists on it), and a program linking
 \`libsdk.a\` links what \`make -s ldlibs\` prints. The server's certificate is
 verified against the system's trust store and its name against the host, and
 nothing turns that off. A build made with \`TLS=none\` links no TLS library and
-refuses every \`https://\` request.${'' === trust ? `
+refuses every \`https://\` request with \`fetch_no_transport\`.${'' === trust ? `
 
 Two environment variables change what is trusted:` : trust}
 \`${env}_CA_BUNDLE\` names a PEM file of roots added to the system's, and
@@ -84,7 +89,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
-  const evar = exampleEntity ? cVarName(exampleEntity.name) : 'entity'
+  const evar = exampleEntity ? cEntityName(exampleEntity.name) : 'entity'
   const acc = `${ident}_${evar}`
   const test = testExample(model, exampleEntity, primaryOp)
 
@@ -104,7 +109,11 @@ Entity* result = ${evar}->vt->${primaryOp}(${evar}, ${test.arg}, NULL, &err);
     "method", v_str("GET")), &err);
 printf("%s\\n", voxgig_to_json(result));`
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity operations:
 
@@ -119,9 +128,10 @@ if (voxgig_as_bool(getp(result, "ok"))) {
     printf("%lld\\n", (long long)to_int(getp(result, "status")));  // 200
     printf("%s\\n", voxgig_to_json(getp(result, "data")));         // response body
 } else {
-    // A non-2xx response carries status + data (the error body); a
-    // transport-level failure carries err instead. Only one is present.
-    printf("%s\\n", voxgig_to_json(getp(result, "err")));
+    // A non-2xx response carries its status and its data, the error body. A
+    // request that got no answer carries err.
+    printf("%lld %s\\n", (long long)to_int(getp(result, "status")),
+        voxgig_to_json(getp(result, "err")));
 }
 \`\`\`
 
@@ -142,7 +152,10 @@ printf("%s\\n", get_str(fetchdef, "method"));
 printf("%s\\n", voxgig_to_json(getp(fetchdef, "headers")));
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:
@@ -161,17 +174,15 @@ ${transportText(model, target)}
 ${null == optionPath(model, 'system.fetch') ? '' : `### Use a custom fetch function
 
 Replace the HTTP transport with your own function (the same shape the test
-transport uses). A response is read through its \`json\` only when it carries
-a \`body\`:
+transport uses):
 
 \`\`\`c
 static voxgig_value* mock_fetch(void* ud, voxgig_value* args) {
     (void)ud; (void)args;
-    return cmap(5,
+    return cmap(4,
         "status", v_num(200),
         "statusText", v_str("OK"),
         "headers", v_map(),
-        "body", v_str("{\\"id\\":\\"mock01\\"}"),
         "json", json_thunk(cmap(1, "id", v_str("mock01"))));
 }
 

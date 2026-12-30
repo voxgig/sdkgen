@@ -10,6 +10,7 @@ require_once __DIR__ . '/Result.php';
 require_once __DIR__ . '/Response.php';
 require_once __DIR__ . '/Error.php';
 require_once __DIR__ . '/Helpers.php';
+require_once __DIR__ . '/../utility/Plain.php';
 
 class ProjectNameContext implements \JsonSerializable
 {
@@ -84,9 +85,7 @@ class ProjectNameContext implements \JsonSerializable
             if (isset($ctrl_raw['signal'])) {
                 $this->ctrl->signal = $ctrl_raw['signal'];
             }
-            if (isset($ctrl_raw['headers']) && is_array($ctrl_raw['headers'])) {
-                $this->ctrl->headers = $ctrl_raw['headers'];
-            }
+            $this->ctrl->headers = ProjectNamePlain::headerMap($ctrl_raw['headers'] ?? null);
         } elseif ($basectx !== null && $basectx->ctrl !== null
             && ProjectNameHelpers::get_ctx_prop($ctxmap, "opname") === null) {
             $this->ctrl = $basectx->ctrl;
@@ -117,10 +116,10 @@ class ProjectNameContext implements \JsonSerializable
         $om = ProjectNameHelpers::get_ctx_prop($ctxmap, 'opmap');
         $this->opmap = is_array($om) ? $om : ($basectx ? $basectx->opmap ?? [] : []);
 
-        $this->data = ProjectNameHelpers::to_map(ProjectNameHelpers::get_ctx_prop($ctxmap, 'data')) ?? [];
-        $this->reqdata = ProjectNameHelpers::to_map(ProjectNameHelpers::get_ctx_prop($ctxmap, 'reqdata')) ?? [];
-        $this->match = ProjectNameHelpers::to_map(ProjectNameHelpers::get_ctx_prop($ctxmap, 'match')) ?? [];
-        $this->reqmatch = ProjectNameHelpers::to_map(ProjectNameHelpers::get_ctx_prop($ctxmap, 'reqmatch')) ?? [];
+        $this->data = ProjectNamePlain::heldMap(ProjectNameHelpers::get_ctx_prop($ctxmap, 'data')) ?? [];
+        $this->reqdata = ProjectNamePlain::record(ProjectNameHelpers::get_ctx_prop($ctxmap, 'reqdata')) ?? [];
+        $this->match = ProjectNamePlain::heldMap(ProjectNameHelpers::get_ctx_prop($ctxmap, 'match')) ?? [];
+        $this->reqmatch = ProjectNamePlain::record(ProjectNameHelpers::get_ctx_prop($ctxmap, 'reqmatch')) ?? [];
 
         $pt = ProjectNameHelpers::get_ctx_prop($ctxmap, 'point');
         $this->point = is_array($pt) ? $pt : ($basectx ? $basectx->point : null);

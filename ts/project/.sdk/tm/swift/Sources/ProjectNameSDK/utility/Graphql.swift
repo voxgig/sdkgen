@@ -18,32 +18,25 @@ import Foundation
 /// Content type every GraphQL-over-HTTP request uses.
 let graphqlContentType = "application/json"
 
-/// Map a GraphQL error to the same error codes the HTTP path produces, so a
-/// caller handles auth or rate limiting identically on both transports.
-/// Servers put the machine-readable code in `extensions.code`; Linear-style
-/// APIs use `extensions.type`.
+/// What a server calls an error's kind, less its separators, by the SDK's code.
+private let graphqlKinds: [(code: String, words: [String])] = [
+  ("request_notfound", ["NOTFOUND"]),
+  ("request_auth", ["AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"]),
+  ("request_ratelimit", ["RATELIMIT", "TOOMANY", "THROTTLED"]),
+  ("request_invalid", ["BADUSERINPUT", "VALIDATION", "INVALID"]),
+]
+
+/// The SDK's code for a GraphQL error. A server names its kind in
+/// `extensions.code`, in `extensions.type` or beside the message in `type`;
+/// the first of them that says one listed above decides.
 func graphqlErrorCode(_ gqlerr: Value) -> String {
   let ext = gp(gqlerr, "extensions")
-
-  var code = gp(ext, "code").asString ?? ""
-  if code.isEmpty {
-    code = gp(ext, "type").asString ?? ""
+  for kind in [gp(ext, "code"), gp(ext, "type"), gp(gqlerr, "type")] {
+    let said = (kind.asString ?? "").uppercased().filter { "A"..."Z" ~= $0 || "0"..."9" ~= $0 }
+    if let known = graphqlKinds.first(where: { $0.words.contains(where: { said.contains($0) }) }) {
+      return known.code
+    }
   }
-  let raw = code.uppercased()
-
-  if raw.contains("AUTH") || raw.contains("FORBIDDEN")
-    || raw.contains("UNAUTHENTICATED") {
-    return "request_auth"
-  }
-  if raw.contains("RATELIMIT") || raw.contains("RATE_LIMIT")
-    || raw.contains("TOO_MANY") {
-    return "request_ratelimit"
-  }
-  if raw.contains("BAD_USER_INPUT") || raw.contains("VALIDATION")
-    || raw.contains("INVALID") {
-    return "request_invalid"
-  }
-
   return "request_graphql"
 }
 
@@ -51,7 +44,7 @@ func graphqlErrorCode(_ gqlerr: Value) -> String {
 ///
 /// Variables come from the op's own arguments: a named variable binds to the
 /// like-named argument (`from`), and the input-object variable (empty
-/// `from`) takes the request data as a whole — which is what makes a
+/// `from`) takes the rest of the request data — which is what makes a
 /// generated create/update call look exactly like its REST equivalent.
 func graphqlBodyUtil(_ ctx: Context) -> Value {
   let gql = gp(ctx.point, "graphql")
@@ -72,6 +65,7 @@ func graphqlBodyUtil(_ ctx: Context) -> Value {
   let variables = VMap()
 
   if let varlist = gp(gql, "vars").asList {
+    let taken = Set(["$action"] + varlist.items.map { gp($0, "from").asString ?? "" })
     for spec in varlist.items {
       guard nil != spec.asMap else { continue }
 
@@ -81,12 +75,12 @@ func graphqlBodyUtil(_ ctx: Context) -> Value {
       let from = gp(spec, "from").asString ?? ""
 
       if from.isEmpty {
-        // The input object IS the request body. Strip the action selector,
-        // which is an SDK-side point discriminator, not an API field.
+        // The input object IS the request body, less the action selector, an
+        // SDK-side point discriminator, and each name another variable takes.
         let body = VMap()
         for item in items(.map(reqsrc)) {
           let key = item[0].asString ?? ""
-          if "$action" != key {
+          if !taken.contains(key) {
             body.entries[key] = item[1]
           }
         }

@@ -114,6 +114,8 @@ internal sealed class BinarySessions
 
     private static long? WholeOf(object? n) => Whole(n, out var v) ? v : null;
 
+    private static bool Scalar(object? val) => val is null or IConvertible;
+
     private static string OriginOf(Uri url) => url.Scheme + "://" + url.Authority;
 
     private static string? ApiOrigin(Context ctx) =>
@@ -169,9 +171,13 @@ internal sealed class BinarySessions
         {
             match["id"] = id;
         }
+        // Resume() takes no list and no map in a token's match.
         foreach (var kv in entity.Match() as Dictionary<string, object?> ?? new Dictionary<string, object?>())
         {
-            match[kv.Key] = kv.Value;
+            if (Scalar(kv.Value))
+            {
+                match[kv.Key] = kv.Value;
+            }
         }
         var token = new Dictionary<string, object?>
         {
@@ -213,7 +219,7 @@ internal sealed class BinarySessions
             throw Invalid("is for another entity or dialect");
         }
         if (token.GetValueOrDefault("match") is not IDictionary<string, object?> match ||
-            match.Values.Any(v => v is not null and not string and not IConvertible))
+            !match.Values.All(Scalar))
         {
             throw Invalid("names no record");
         }

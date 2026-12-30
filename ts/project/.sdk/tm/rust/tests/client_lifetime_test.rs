@@ -63,13 +63,16 @@ fn client_freed_context_sends_nothing() {
         ("auth", jo(vec![("active", Value::Bool(false))])),
         ("system", jo(vec![("fetch", fetch)])),
     ]);
+    // With cache off: it would answer the second request.
+    let feature = jo(vec![("cache", jo(vec![("active", Value::Bool(false))]))]);
     if present("retry") {
-        setp(&opts, "feature", jo(vec![("retry", jo(vec![
+        setp(&feature, "retry", jo(vec![
             ("active", Value::Bool(true)),
             ("count", Value::Num(1.0)),
             ("delay", jo(vec![("min", Value::Num(0.0)), ("max", Value::Num(0.0))])),
-        ]))]));
+        ]));
     }
+    setp(&opts, "feature", feature);
     let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
     let root = client.get_root_ctx();
     let utility = client.get_utility();

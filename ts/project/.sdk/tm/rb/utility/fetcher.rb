@@ -164,38 +164,114 @@ module ProjectNameUtilities
   # body sent as several, and it cannot read a raw deflate stream either.
   # @param body [String, nil]
   # @param encoding [String, nil]
+  # @param whole [Boolean] whether the body is all that was sent
   # @return [String, nil]
-  def self.decode_body(body, encoding)
-    return body if body.nil? || body.empty?
-    case encoding
-    when "gzip", "x-gzip"
-      out = "".b
-      rest = body.b
-      while rest.bytesize > 2 && rest.start_with?("\x1f\x8b".b)
-        inflate = Zlib::Inflate.new(32 + Zlib::MAX_WBITS)
-        begin
-          out << inflate.inflate(rest)
-          used = inflate.total_in
-        ensure
-          inflate.close
-        end
-        break if used <= 0
-        rest = rest.byteslice(used..)
+  def self.decode_body(body, encoding, whole = true)
+    return body if body.nil? || body.empty? || !Decoder::CODINGS.include?(encoding)
+    out = "".b
+    decoder = Decoder.new(encoding)
+    begin
+      decoder.feed(body.b) { |piece| out << piece }
+      raise EOFError, decoder.short if whole && decoder.short
+    ensure
+      decoder.close
+    end
+    out
+  end
+
+  # Decodes a body as it arrives: each member of a gzip one in turn, and a
+  # deflate stream with a zlib header or without.
+  class Decoder
+    CODINGS = %w[gzip x-gzip deflate].freeze
+
+    # @param encoding [String]
+    # @return [void]
+    def initialize(encoding)
+      @encoding = encoding
+      @held = "".b
+      @inflate = nil
+      @begun = false
+      @ended = false
+    end
+
+    # @param chunk [String]
+    # @yieldparam piece [String]
+    # @return [void]
+    def feed(chunk, &take)
+      return if @ended
+      return take.call(chunk) unless CODINGS.include?(@encoding)
+      @held << chunk
+      until @held.empty?
+        @inflate ||= start or return
+        data, @held = @held, "".b
+        before = @inflate.total_in
+        @inflate.inflate(data, &take)
+        return take.call(@inflate.flush_next_out) unless @inflate.finished?
+        @held = data.byteslice((@inflate.total_in - before)..)
+        close
       end
-      out
-    when "deflate"
-      begin
-        Zlib::Inflate.inflate(body)
-      rescue Zlib::DataError
-        inflate = Zlib::Inflate.new(-Zlib::MAX_WBITS)
-        begin
-          inflate.inflate(body)
-        ensure
-          inflate.close
+    end
+
+    # What is wrong with a body that ends here, which zlib does not say.
+    # @return [String, nil]
+    def short
+      "response body ended inside its #{@encoding} data" unless @ended ||
+        @inflate.nil? && (@begun || @held.empty?)
+    end
+
+    # @return [void]
+    def close
+      @inflate&.reset
+      @inflate&.close
+      @inflate = nil
+    end
+
+    private
+
+    # @return [Zlib::Inflate, nil]
+    def start
+      return nil if @held.bytesize < 2
+      gzip = @encoding != "deflate"
+      @ended = @begun && !(gzip && @held.start_with?("\x1f\x8b".b))
+      return nil if @ended
+      @begun = true
+      return Zlib::Inflate.new(32 + Zlib::MAX_WBITS) if gzip
+      # Deflate is zlib-wrapped, or raw as some servers send it.
+      head = (@held.getbyte(0) << 8) | @held.getbyte(1)
+      Zlib::Inflate.new((head & 0x0f00) == 0x0800 && (head % 31).zero? ? Zlib::MAX_WBITS : -Zlib::MAX_WBITS)
+    end
+  end
+
+  # Net::HTTP takes a body that stops before its stated length for whole.
+  # @param resp [Net::HTTPResponse]
+  # @param size [Integer]
+  # @return [String, nil]
+  def self.short_of_length(resp, size)
+    missing = resp.chunked? ? 0 : resp.content_length.to_i - size
+    "response body ended #{missing} bytes before its declared length" if missing > 0
+  end
+
+  # The start of a body, decoded as it arrives, `most` bytes of it at the most,
+  # and what is wrong with its end.
+  # @param resp [Net::HTTPResponse]
+  # @param most [Integer]
+  # @return [Array(String, String), Array(String, nil)]
+  def self.body_start(resp, most)
+    out = "".b
+    return out, nil if most.zero?
+    size = 0
+    decoder = Decoder.new(resp["content-range"].nil? ? resp["content-encoding"].to_s.strip.downcase : "")
+    begin
+      resp.read_body do |chunk|
+        size += chunk.bytesize
+        decoder.feed(chunk) do |piece|
+          out << piece
+          return out.byteslice(0, most), nil if most <= out.bytesize
         end
       end
-    else
-      body
+      return out, short_of_length(resp, size) || decoder.short
+    ensure
+      decoder.close
     end
   end
 
@@ -475,18 +551,22 @@ module ProjectNameUtilities
         body << chunk
         break if !bound.nil? && bound <= body.bytesize
       end
-      unless bound.nil?
+      if bound.nil?
+        short = short_of_length(resp, body.bytesize)
+        raise EOFError, short if short
+      else
         stream.close
         body = body.byteslice(0, bound)
       end
       body = begin
-        decode_body(body.b, headers["content-encoding"].to_s.strip.downcase)
+        decode_body(body.b, headers["content-encoding"].to_s.strip.downcase, bound.nil?)
       rescue Zlib::Error
         body.b
       end
       unreadable = false
       json_body = begin
-        body.strip.empty? ? nil : JSON.parse(body)
+        text = json_text(body)
+        text.strip.empty? ? nil : JSON.parse(text)
       rescue JSON::ParserError
         unreadable = true
         nil
@@ -494,7 +574,7 @@ module ProjectNameUtilities
       headers.delete("content-encoding")
       return {
         "status" => status, "statusText" => resp.message, "headers" => headers,
-        "json" => -> { json_body }, "body" => body, "unreadable" => unreadable,
+        "json" => TextJson.new(body) { json_body }, "body" => body, "unreadable" => unreadable,
       }, nil
     end
 
@@ -545,9 +625,13 @@ module ProjectNameUtilities
     [res.merge("stream" => timed), err]
   end
 
-  DefaultHttpFetch = ->(fullurl, fetchdef, trust = nil, limits = nil) {
-    method_str = fetchdef["method"] || "GET"
-    body_str = fetchdef["body"]
+  # `text_bound` gives the most bytes to read of an answer that is text.
+  DefaultHttpFetch = ->(fullurl, fetchdef, trust = nil, limits = nil, text_bound = nil) {
+    method_str = (fetchdef["method"] || "GET").to_s.upcase
+    body_str = ProjectNameUtilities.sent_body(fetchdef["body"])
+    if body_str.is_a?(ArgumentError)
+      return nil, ProjectNameError.new(body_str.message, code: "request_body_encode")
+    end
     headers = fetchdef["headers"] || {}
 
     begin
@@ -556,25 +640,17 @@ module ProjectNameUtilities
       proxy = nil unless proxy.is_a?(String) && !proxy.empty?
       key = [uri.scheme, uri.host, uri.port, proxy, trust]
 
-      klass = case method_str.upcase
-              when "POST" then Net::HTTP::Post
-              when "PUT" then Net::HTTP::Put
-              when "DELETE" then Net::HTTP::Delete
-              when "PATCH" then Net::HTTP::Patch
-              else Net::HTTP::Get
-              end
-
       # Net::HTTP would declare the empty body of a write without one as a form.
-      bare = klass::REQUEST_HAS_BODY && body_str.nil? &&
-        headers.none? { |k, v| v.is_a?(String) && k.to_s.downcase == "content-type" }
-      request = bare ?
-        Net::HTTPGenericRequest.new(klass::METHOD, false, true, uri, "Content-Length" => "0") :
-        klass.new(uri)
+      writes = %w[POST PUT PATCH].include?(method_str)
+      bare = writes && body_str.nil? &&
+        headers.none? { |k, v| !v.nil? && k.to_s.downcase == "content-type" }
+      request = Net::HTTPGenericRequest.new(method_str, writes && !bare, method_str != "HEAD", uri,
+        bare ? { "Content-Length" => "0" } : nil)
       has_ua = false
       headers.each do |k, v|
-        next unless v.is_a?(String)
+        next if v.nil?
         has_ua = true if k.to_s.downcase == 'user-agent'
-        request[k] = v.to_s
+        request[k] = ProjectNameUtilities.header_text(k, v)
       end
       # Default User-Agent — Net::HTTP sets "Ruby" which some CDNs block.
       # Use the project's agent (main.kit.http.useragent, browser-shaped by
@@ -609,25 +685,46 @@ module ProjectNameUtilities
       bound = bound.is_a?(Numeric) && bound > 0 ? bound / 1000.0 : 60
       http.read_timeout = bound
       http.write_timeout = bound
+      text = short = nil
+      cut = false
       begin
         # Net::HTTP retries idempotent requests; an EOF can follow a committed POST.
-        resp = http.request(request) do |r|
-          r.decode_content = false
-          r.read_body
+        resp = catch(:cut) do
+          http.request(request) do |r|
+            r.decode_content = false
+            if text_bound && r.class.body_permitted?
+              most = text_bound.call(r.code.to_i, ProjectNameUtilities.response_headers(r))
+            end
+            if most.nil?
+              whole = r.read_body
+              short = ProjectNameUtilities.short_of_length(r, whole.bytesize) unless whole.nil?
+              next
+            end
+            text, short = ProjectNameUtilities.body_start(r, most)
+            cut = most <= text.bytesize
+            throw :cut, r if cut
+          end
         end
+        raise EOFError, short if short
       rescue StandardError
         ProjectNameUtilities.http_discard(http)
         raise
       end
-      ProjectNameUtilities.http_checkin(key, http)
+      cut ? ProjectNameUtilities.http_discard(http) : ProjectNameUtilities.http_checkin(key, http)
 
-      resp_headers = {}
-      resp.each_header { |k, v| resp_headers[k.downcase] = v }
+      resp_headers = ProjectNameUtilities.response_headers(resp)
 
-      body = resp.body
+      body = text.nil? ? resp.body : text
       encoding = resp_headers["content-encoding"].to_s.strip.downcase
+      if cut
+        resp_headers.delete("content-encoding")
+        return {
+          "status" => resp.code.to_i, "statusText" => resp.message, "headers" => resp_headers,
+          "json" => -> { nil }, "body" => body, "unreadable" => false,
+        }, nil
+      end
       if resp_headers["content-range"].nil? && %w[gzip x-gzip deflate identity none].include?(encoding)
-        body = ProjectNameUtilities.decode_body(body, encoding)
+        body = ProjectNameUtilities.decode_body(body, encoding) if text.nil?
         resp_headers.delete("content-encoding")
         resp_headers["content-length"] = body.bytesize.to_s if resp_headers.key?("content-length") && body
       end
@@ -635,7 +732,8 @@ module ProjectNameUtilities
       json_body = nil
       unreadable = false
       begin
-        json_body = JSON.parse(body) if body && !body.strip.empty?
+        text = ProjectNameUtilities.json_text(body.to_s)
+        json_body = JSON.parse(text) unless text.strip.empty?
       rescue JSON::ParserError
         unreadable = true
       end
@@ -644,7 +742,7 @@ module ProjectNameUtilities
         "status" => resp.code.to_i,
         "statusText" => resp.message,
         "headers" => resp_headers,
-        "json" => -> { json_body },
+        "json" => ProjectNameUtilities::TextJson.new(body) { json_body },
         "body" => body,
         "unreadable" => unreadable,
       }, nil
@@ -679,13 +777,14 @@ module ProjectNameUtilities
 
     if sys_fetch.nil?
       trust, untrusted = ProjectNameUtilities.tls_trust(ctx)
-      return nil, untrusted if untrusted
+      return nil, ctx.make_error("fetch_tls", untrusted) if untrusted
       refused = ProjectNameUtilities.getonly_refusal(ctx, fullurl, fetchdef["method"])
       return nil, refused if refused
+      text_bound = ->(status, headers) { ProjectNameUtilities.text_bound(ctx, status, headers) }
       # Each answer names the URL that gave it, which the cost feature checks
       # before it reads a price.
       own = lambda do |url, fdef|
-        res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, trust, limits)
+        res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, trust, limits, text_bound)
         res["url"] = url if res.is_a?(Hash)
         [res, err]
       end

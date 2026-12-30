@@ -280,7 +280,8 @@ class ProjectNameBinarySessions
     record = entity.data_get || {}
     match = {}
     match["id"] = record["id"] unless record["id"].nil?
-    match.merge!(entity.match_get || {})
+    # resume() takes no list and no map in a token's match.
+    match.merge!((entity.match_get || {}).select { |_name, val| S.scalar?(val) })
     token = {
       "binary$" => S::TOKEN,
       "entity" => entity.get_name,
@@ -388,9 +389,9 @@ class ProjectNameBinarySessions
     chunk = ProjectNameUtilities.numeric_option(S.opt(opts, "chunk"),
       ProjectNameUtilities.numeric_option(options["chunk"], S::CHUNK, 1), 1)
     signals = dialect.key?("complete_of")
-    signal = ctrl.is_a?(Hash) ? ctrl["signal"] : nil
+    signal = ProjectNameUtilities.binary_opt(ctrl, "signal")
 
-    progress = ctrl.is_a?(Hash) ? ctrl["progress"] : nil
+    progress = ProjectNameUtilities.binary_opt(ctrl, "progress")
     last = nil
     attempt = 1
     # A report to the caller never changes the upload it reports on.

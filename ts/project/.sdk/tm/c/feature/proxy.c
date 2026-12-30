@@ -6,7 +6,7 @@
 // when `fromEnv` is set, the standard HTTPS_PROXY / HTTP_PROXY / NO_PROXY
 // environment variables. Hosts matching `noProxy` bypass the proxy.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdlib.h>
@@ -20,6 +20,18 @@ typedef struct {
   char** no_proxy;
   size_t no_proxy_len;
 } ProxyTrack;
+
+static void track_clear(ProxyTrack* t) {
+  for (size_t i = 0; i < t->no_proxy_len; i++) free(t->no_proxy[i]);
+  free(t->no_proxy);
+  free(t->url);
+  free(t->raw_url);
+}
+
+static void track_free(void* ptr) {
+  track_clear((ProxyTrack*)ptr);
+  free(ptr);
+}
 
 static char* percent_decode(const char* s) {
   size_t n = strlen(s);
@@ -70,7 +82,7 @@ static void register_userinfo(Context* ctx, const char* url) {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -187,7 +199,7 @@ static voxgig_value* proxy_fetch(Fetcher* self, Context* ctx, const char* url,
                                  voxgig_value* fetchdef, PNError** err) {
   ProxyState* st = (ProxyState*)self->state;
   voxgig_value* routed = route(st->track, url, fetchdef);
-  return st->inner->fn(st->inner, ctx, url, routed, err);
+  return fetcher_call(st->inner, ctx, url, routed, err);
 }
 
 static const char* proxy_name(Feature* f) { return ((ProxyFeature*)f)->name; }
@@ -250,20 +262,18 @@ static void proxy_init(Feature* f, Context* ctx, voxgig_value* options) {
 
   register_userinfo(ctx, url);
 
+  track_clear(pf->track);
   pf->track->url = clean_str(ctx, url);
   pf->track->raw_url = url;
   pf->track->no_proxy = final_np;
   pf->track->no_proxy_len = final_len;
 
   Utility* util = context_util(ctx);
-  ProxyState* st = (ProxyState*)calloc(1, sizeof(ProxyState));
+  ProxyState* st = (ProxyState*)v_defer(calloc(1, sizeof(ProxyState)), free);
   st->inner = util->fetcher;
   st->track = pf->track;
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = proxy_fetch;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(proxy_fetch, st);
 }
 
 static void proxy_hook(Feature* f, const char* name, Context* ctx) {
@@ -272,7 +282,7 @@ static void proxy_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* proxy_track(Feature* f) {
   ProxyTrack* t = ((ProxyFeature*)f)->track;
-  return cmap(1, "routed", v_num((double)t->routed));
+  return v_handed(cmap(1, "routed", v_num((double)t->routed)));
 }
 
 static const FeatureVT PROXY_VT = {
@@ -281,13 +291,13 @@ static const FeatureVT PROXY_VT = {
 };
 
 Feature* feature_proxy_new(void) {
-  ProxyFeature* pf = (ProxyFeature*)calloc(1, sizeof(ProxyFeature));
+  ProxyFeature* pf = (ProxyFeature*)v_defer(calloc(1, sizeof(ProxyFeature)), free);
   pf->base.vt = &PROXY_VT;
-  pf->name = strdup("proxy");
+  pf->name = "proxy";
   pf->active = true; // matches rust new() (overridden by init from options)
   pf->add_opts = NULL;
   pf->options = voxgig_new_undef();
-  pf->track = (ProxyTrack*)calloc(1, sizeof(ProxyTrack));
+  pf->track = (ProxyTrack*)v_defer(calloc(1, sizeof(ProxyTrack)), track_free);
   pf->track->routed = 0;
   pf->track->url = strdup("");
   pf->track->raw_url = strdup("");

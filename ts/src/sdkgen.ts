@@ -46,7 +46,9 @@ import { Test } from './cmp/Test'
 import { TestControl, TEST_CONTROL_EXCLUDE } from './cmp/TestControl'
 import { ReadmeInstall } from './cmp/ReadmeInstall'
 import { ReadmeQuick } from './cmp/ReadmeQuick'
-import { ReadmeErrors, errorsDirectLead } from './cmp/ReadmeErrors'
+import {
+  ReadmeErrors, ReadmeErrorsGraphql, ReadmeErrorsValues, errorsDirectLead,
+} from './cmp/ReadmeErrors'
 import { ReadmeIntro } from './cmp/ReadmeIntro'
 import { ReadmeModel } from './cmp/ReadmeModel'
 import { ReadmeOptions } from './cmp/ReadmeOptions'
@@ -54,19 +56,25 @@ import { ReadmeEntity } from './cmp/ReadmeEntity'
 import { ReadmeHowto } from './cmp/ReadmeHowto'
 import { ReadmeExplanation, explainDirect, explainFeatureClass, explainState } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
+import { ReadmeRefActions, ReadmeEntityActions } from './cmp/ReadmeRefActions'
+import { ReadmeRefEvents } from './cmp/ReadmeRefEvents'
+import {
+  ReadmeHowtoGraphql, ReadmeRefGraphql, graphqlApi, graphqlRow, pathLabel,
+} from './cmp/ReadmeGraphql'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefFieldUse } from './cmp/ReadmeRefFieldUse'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
+import { ReadmeRefValues } from './cmp/ReadmeRefValues'
 import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
 import type { OptionDoc } from './cmp/ReadmeRefOptions'
 import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
-import { featureDocs } from './cmp/FeatureDocs'
+import { activationNote, featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
 import { FeatureHook } from './cmp/FeatureHook'
 import { registerComponent } from './cmp/Registered'
 
 import { resolvedFor, liveHint, pointFacts, boundedFacts, hasLiveScenarios } from './helpers/resolved'
-import { definitionPlan } from './helpers/definitionPlan'
+import { definitionPlan, pointCredentials } from './helpers/definitionPlan'
 import { RAW_BODY, bodyNote, fieldsComment, opRawBody, opRequestBody } from './helpers/media'
 import { CODECS, CODEC_DIR, CODEC_TIERS, atTier, codecExcludes, codecSuite, codecTier, codecsUsed } from './helpers/codec'
 import { copiedFiles } from './helpers/copied'
@@ -78,7 +86,7 @@ import { getMatchEntries } from './helpers/getMatchEntries'
 import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
 import { deriveSecurity, infoSecurity } from './helpers/security'
-import { guardFlowSteps } from './helpers/flowGuard'
+import { guardFlowSteps, warnUntaggedWrites } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
@@ -102,8 +110,8 @@ import type {
   LanguageStrings, LanguageTypes, LanguageValues, PackageInput,
 } from './helpers/language'
 import type {
-  EntityExample, ErrorsWording, ExplanationWording, IntroExample, IntroWording, StateExample,
-  StationWording, Wording,
+  EntityExample, ErrorMembers, ErrorsWording, ExplanationWording, GraphqlExample, GraphqlWording,
+  IntroExample, IntroWording, StateExample, StationWording, Wording,
 } from './helpers/wording'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import {
@@ -111,25 +119,28 @@ import {
   warnIdleRequired,
 } from './helpers/optspec'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
+import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, actionUses, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, entityNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
+import { omittedMembers } from './helpers/omitted'
+import type { OmittedMembers } from './helpers/omitted'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import {
-  clientPairs, credentialIds, optionMap, optionPairs, optionPath, serverVariableOption,
+  clientPairs, credentialIds, optionLines, optionMap, optionPairs, optionPath, optionVariables, serverVariableOption,
 } from './helpers/optionkey'
-import type { OptionPairs } from './helpers/optionkey'
+import type { OptionPairs, OptionVariable } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
 import {
-  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems,
+  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems,
+  slotMatchItems, sessionMatchItems, fileExampleText,
 } from './helpers/opExample'
 import type { PrimaryCall, ArgItem, MockExample, MockItem } from './helpers/opExample'
-import type { ExampleInput, ExampleParts, Grammar } from './helpers/exampleCall'
-import { entityName, exampleValue } from './helpers/exampleCall'
+import type { ExampleInput, ExampleParts, Grammar, OwnFetchLoad } from './helpers/exampleCall'
+import { entityName, exampleValue, ownFetchLoad } from './helpers/exampleCall'
 import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
@@ -393,6 +404,7 @@ function SdkGen(opts: SdkGenOptions) {
     warnUnusedCredentials(model, log)
     warnFeatureDefaults(model, log)
     warnIdleRequired(model, log)
+    warnUntaggedWrites(model, log)
 
     const jopts = {
       fs: () => fs,
@@ -1079,6 +1091,7 @@ export type {
   ExampleInput,
   ExampleParts,
   Grammar,
+  OwnFetchLoad,
   MockExample,
   MockItem,
   PrimaryCall,
@@ -1093,8 +1106,11 @@ export type {
   LanguageValues,
   PackageInput,
   EntityExample,
+  ErrorMembers,
   ErrorsWording,
   ExplanationWording,
+  GraphqlExample,
+  GraphqlWording,
   IntroExample,
   IntroWording,
   StateExample,
@@ -1122,7 +1138,9 @@ export type {
   ManifestRead,
   FeatureDoc,
   OptionDoc,
+  OmittedMembers,
   OptionPairs,
+  OptionVariable,
 }
 
 export * from './legacy'
@@ -1202,6 +1220,8 @@ export {
   ReadmeInstall,
   ReadmeQuick,
   ReadmeErrors,
+  ReadmeErrorsGraphql,
+  ReadmeErrorsValues,
   errorsDirectLead,
   ReadmeIntro,
   ReadmeModel,
@@ -1213,9 +1233,18 @@ export {
   explainFeatureClass,
   explainState,
   ReadmeRef,
+  ReadmeRefActions,
+  ReadmeEntityActions,
+  ReadmeHowtoGraphql,
+  ReadmeRefEvents,
   ReadmeRefFeatures,
+  ReadmeRefGraphql,
+  graphqlApi,
+  graphqlRow,
+  pathLabel,
   ReadmeRefFieldUse,
   ReadmeRefServers,
+  ReadmeRefValues,
   ReadmeRefOptions,
   ReadmeRefFiles,
   ReadmeEntityFiles,
@@ -1228,6 +1257,7 @@ export {
   boundedFacts,
   hasLiveScenarios,
   definitionPlan,
+  pointCredentials,
   RAW_BODY,
   bodyNote,
   fieldsComment,
@@ -1322,6 +1352,7 @@ export {
   ownPoint,
   opActions,
   entityActions,
+  actionUses,
   entitySlots,
   slotMedia,
   modelCodecs,
@@ -1362,6 +1393,7 @@ export {
   constructorNames,
   matchTypeNames,
   memberNames,
+  omittedMembers,
   safeNames,
   typeNames,
   entityCacheField,
@@ -1407,10 +1439,15 @@ export {
   mockExample,
   entityName,
   exampleValue,
+  ownFetchLoad,
   requiredItems,
   requestExampleItems,
   sendsId,
   matchExampleItems,
+  fileCallItems,
+  fileExampleText,
+  slotMatchItems,
+  sessionMatchItems,
   featureOf,
   availableFeatures,
   findFeatureSources,
@@ -1425,12 +1462,15 @@ export {
 
   featureApplies,
   targetFeatures,
+  activationNote,
   featureDocs,
   optionDocs,
+  optionLines,
   optionPath,
   optionPairs,
   clientPairs,
   optionMap,
+  optionVariables,
   credentialIds,
   serverVariableOption,
   featureTags,

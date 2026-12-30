@@ -2,44 +2,13 @@ package utility
 
 import (
 	"strconv"
-	"strings"
 
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
 )
 
-
 const GraphqlContentType = "application/json"
-
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
-func graphqlErrorCodeUtil(gqlerr any) string {
-	ext, _ := vs.GetProp(gqlerr, "extensions").(map[string]any)
-
-	raw, _ := vs.GetProp(ext, "code").(string)
-	if raw == "" {
-		raw, _ = vs.GetProp(ext, "type").(string)
-	}
-	raw = strings.ToUpper(raw)
-
-	if strings.Contains(raw, "AUTH") || strings.Contains(raw, "FORBIDDEN") ||
-		strings.Contains(raw, "UNAUTHENTICATED") {
-		return "request_auth"
-	}
-	if strings.Contains(raw, "RATELIMIT") || strings.Contains(raw, "RATE_LIMIT") ||
-		strings.Contains(raw, "TOO_MANY") {
-		return "request_ratelimit"
-	}
-	if strings.Contains(raw, "BAD_USER_INPUT") || strings.Contains(raw, "VALIDATION") ||
-		strings.Contains(raw, "INVALID") {
-		return "request_invalid"
-	}
-
-	return "request_graphql"
-}
 
 func graphqlBodyUtil(ctx *core.Context) any {
 	gql, _ := vs.GetProp(ctx.Point, "graphql").(map[string]any)
@@ -66,6 +35,11 @@ func graphqlBodyUtil(ctx *core.Context) any {
 	variables := map[string]any{}
 
 	varlist, _ := vs.GetProp(gql, "vars").([]any)
+	taken := map[string]bool{"$action": true}
+	for _, v := range varlist {
+		from, _ := vs.GetProp(v, "from").(string)
+		taken[from] = true
+	}
 	for _, v := range varlist {
 		spec, _ := v.(map[string]any)
 		if spec == nil {
@@ -76,12 +50,12 @@ func graphqlBodyUtil(ctx *core.Context) any {
 		from, _ := vs.GetProp(spec, "from").(string)
 
 		if from == "" {
-			// The input object IS the request body. Strip the action
-			// selector, which is an SDK-side point discriminator, not an
-			// API field.
+			// The input object IS the request body, less the action
+			// selector, an SDK-side point discriminator, and each name
+			// another variable takes.
 			body := map[string]any{}
 			for k, val := range reqsrc {
-				if k != "$action" {
+				if !taken[k] {
 					body[k] = val
 				}
 			}
@@ -130,9 +104,8 @@ func graphqlErrorsUtil(ctx *core.Context) bool {
 		msg = msg + " (+" + strconv.Itoa(len(errlist)-1) + " more)"
 	}
 
-	ctx.Result.Err = ctx.MakeError(graphqlErrorCodeUtil(first), "graphql: "+msg)
+	ctx.Result.Err = ctx.MakeError(core.GraphqlErrorCode(first), "graphql: "+msg)
 	ctx.Result.Ok = false
 
 	return true
 }
-

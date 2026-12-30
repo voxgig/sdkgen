@@ -42,45 +42,37 @@ defmodule ProjectName.MakePoint do
   # The path parameters of a point that neither the call nor the entity gives
   # a value for, looked up as param_impl looks them up.
   defp unfilled(ctx, point) do
-    parts = S.getprop(point, "parts")
+    Enum.flat_map(H.elements(S.getprop(point, "parts")), fn part ->
+      case is_binary(part) && Regex.run(~r/\A\{([^{}\/]+)\}\z/, part) do
+        [_, name] ->
+          if Param.param_value(ctx, point, name) != nil, do: [], else: [name]
 
-    if S.islist(parts) and S.size(parts) > 0 do
-      Enum.flat_map(0..(S.size(parts) - 1), fn i ->
-        part = S.getelem(parts, i)
-
-        case is_binary(part) && Regex.run(~r/\A\{([^{}\/]+)\}\z/, part) do
-          [_, name] ->
-            if Param.param_value(ctx, point, name) != nil, do: [], else: [name]
-
-          _ ->
-            []
-        end
-      end)
-    else
-      []
-    end
+        _ ->
+          []
+      end
+    end)
   end
 
   defp path_params(point) do
-    pl = S.getpath(point, "args.params")
-
-    if S.islist(pl) and S.size(pl) > 0 do
-      0..(S.size(pl) - 1)
-      |> Enum.map(&S.getprop(S.getelem(pl, &1), "name"))
-      |> Enum.filter(&is_binary/1)
-    else
-      []
-    end
+    H.elements(S.getpath(point, "args.params"))
+    |> Enum.map(&S.getprop(&1, "name"))
+    |> Enum.filter(&is_binary/1)
   end
 
   # Whether the call or its entity holds a select.exist key of a point: one of
   # the point's path parameters wherever param_impl would find it, any other
-  # key in the call's argument or the entity's selector.
+  # key in the call's argument, the entity's selector or what a handle's call
+  # takes.
   defp present?(ctx, reqselector, selector, point, key) do
     if key in path_params(point) do
       Param.param_value(ctx, point, key) != nil
     else
-      S.getprop(reqselector, key) != nil or S.getprop(selector, key) != nil
+      S.getprop(reqselector, key) != nil or S.getprop(selector, key) != nil or
+        Enum.any?(["query", "header", "cookie"], fn kind ->
+          Enum.any?(Param.declared_args(point, kind), fn arg ->
+            S.getprop(arg, "name") == key and Param.handle_arg(ctx, point, kind, arg) != nil
+          end)
+        end)
     end
   end
 
@@ -179,12 +171,7 @@ defmodule ProjectName.MakePoint do
 
               found1 =
                 if selector != nil and select_def != nil do
-                  exist = S.getprop(select_def, "exist")
-                  keys = if S.islist(exist) and S.size(exist) > 0,
-                    do: Enum.map(0..(S.size(exist) - 1), &S.getelem(exist, &1)),
-                    else: []
-
-                  Enum.all?(keys, fn ek ->
+                  Enum.all?(H.elements(S.getprop(select_def, "exist")), fn ek ->
                     present?(ctx, reqselector, selector, cand,
                       if(is_binary(ek), do: ek, else: S.stringify(ek)))
                   end)

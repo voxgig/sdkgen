@@ -76,6 +76,27 @@ describe('the entity the root README\'s examples call', () => {
 })
 
 
+describe('the entity whose table a data consumer loads first', () => {
+  const chosen = (extra: string): [string, string[]] => {
+    const data = fact(makeModel(['py', 'py-data'], undefined, entityOnly(extra)).main[KIT], 'quick').data
+    return [data.entity, data.calls.map((c: any) => c.entity + '.' + c.op)]
+  }
+
+  const CASES: [string, string, string, string[]][] = [
+    ['the first whose list needs no argument, past one beneath a parent',
+      entity('acid', ['list'], 'cell') + entity('base', ['load']) + entity('cell', ['list']) + entity('dose', ['list']),
+      'cell', ['cell.list']],
+    ['the first with a list, where each needs an argument',
+      entity('acid', ['load']) + entity('base', ['list'], 'cell') + entity('cell', ['list'], 'acid'), 'base', ['base.list']],
+    ['none, where no entity has a list', entity('acid', ['create', 'load']), '', ['acid.load', 'acid.create']],
+  ]
+
+  for (const [name, extra, key, calls] of CASES) {
+    test(name, () => deepStrictEqual(chosen(extra), [key, calls]))
+  }
+})
+
+
 describe('every root README quick start calls an operation', () => {
   const docs = (model: any): Promise<Record<string, string>> => generateFiles(model, docsRoot({ nodes: [] }))
 

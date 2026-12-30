@@ -21,6 +21,9 @@ var serverVarRe = regexp.MustCompile(`\{[A-Za-z0-9_]+\}`)
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
 var schemeAuthKeys = []string{"prefix", "name"}
 
+// The options that hold the caller's own names.
+var namedOptions = []string{"headers", "params", "server.variable"}
+
 // A credential is one by its record, wherever the model moves it.
 var secretOptions = optionsWhere(func(entry *core.OptionEntry) bool {
 	return entry.Active && entry.Secret
@@ -73,6 +76,11 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	}
 
 	opts := vs.Clone(options).(map[string]any)
+	for _, id := range namedOptions {
+		if names := core.NameMap(readOption(opts, id)); nil != names {
+			placeOption(opts, core.OptionPath(id), names)
+		}
+	}
 
 	config := ctx.Config
 	if config == nil {
@@ -192,7 +200,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		config, cfgopts = setExchange(config, cfgopts, set)
 	}
 
-	if fdefaults := featureDefaults(core.ToMapAny(config["feature"]), opts["feature"]); nil != fdefaults {
+	if fdefaults := featureDefaults(core.ToMapAny(config["feature"]), opts, cfgopts); nil != fdefaults {
 		opts["feature"] = fdefaults
 	}
 
@@ -292,7 +300,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 		variables = own
 		if gvars, set := core.OptionLookup(given, core.OptionPath("server.variable")); set {
-			variables = overlay(own, vs.Clone(gvars))
+			variables = overlay(own, vs.Clone(core.NameMap(gvars)))
 		}
 		placeOption(opts, core.OptionPath("server.variable"), variables)
 	}
@@ -924,8 +932,20 @@ func optionalEntry(spec any) bool {
 		"`$NIL`" == vs.GetElem(spec, -1) && 1 == len(count) && (1.0 == least || 1 == least)
 }
 
+// Whether a feature starts: its switch may sit outside the feature map.
+func starts(name string, dflt map[string]any, layers ...map[string]any) bool {
+	path := core.FeaturePath(name, "active")
+	for _, layer := range layers {
+		if given := core.OptionWalk(layer, path); nil != given {
+			return true == given
+		}
+	}
+	return true == dflt["active"]
+}
+
 // The model's options for a feature sit beneath the caller's.
-func featureDefaults(cfgfeature map[string]any, feature any) any {
+func featureDefaults(cfgfeature map[string]any, opts map[string]any, cfgopts map[string]any) any {
+	feature := opts["feature"]
 	given, ok := feature.(map[string]any)
 	if nil != feature && !ok {
 		return feature
@@ -937,7 +957,7 @@ func featureDefaults(cfgfeature map[string]any, feature any) any {
 	for name, fdef := range cfgfeature {
 		dflt, ok := core.ToMapAny(fdef)["options"].(map[string]any)
 		fopts, named := out[name]
-		if !ok || (nil == fopts && true != dflt["active"]) {
+		if !ok || (nil == fopts && !starts(name, dflt, opts, cfgopts)) {
 			continue
 		}
 		if _, ismap := fopts.(map[string]any); nil != fopts && !ismap {

@@ -1,6 +1,15 @@
 
+mod common;
+
+use common::at_path;
 use RUSTCRATE::core::helpers::{getp, jo, now_ms};
 use RUSTCRATE::{test_sdk, Value};
+
+// A project may start retry for every client, whose next attempt would succeed.
+fn once() -> Value {
+    let off = jo(vec![("active", Value::Bool(false))]);
+    at_path(&jo(vec![("feature", jo(vec![("retry", off)]))]))
+}
 
 #[test]
 fn netsim_offline_simulation_fails_request() {
@@ -28,7 +37,7 @@ fn netsim_failstatus_simulation_surfaces_status() {
                 jo(vec![("times", Value::Num(1.0)), ("status", Value::Num(503.0))]),
             )]),
         )]),
-        Value::Noval,
+        once(),
     );
     let res = client
         .direct(jo(vec![("path", Value::str("/ping"))]))
@@ -84,7 +93,7 @@ fn netsim_mock_offers_no_text() {
         )]),
     )]);
     for testopts in [Value::Noval, failing] {
-        let client = test_sdk(testopts, Value::Noval);
+        let client = test_sdk(testopts, once());
         let res = client
             .direct(jo(vec![("path", Value::str("/ping"))]))
             .expect("direct itself should not error");

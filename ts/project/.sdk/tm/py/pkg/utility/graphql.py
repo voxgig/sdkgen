@@ -16,8 +16,11 @@
 #                    never sees them.
 
 from __future__ import annotations
+import re
 from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.utility.param import declared_args
+from projectname_sdk.utility.plain import plain, sent_form
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -27,23 +30,25 @@ if TYPE_CHECKING:
 GRAPHQL_CONTENT_TYPE = "application/json"
 
 
+# What a server calls an error's kind, less its separators, by the SDK's code.
+GRAPHQL_KINDS = (
+    ("request_notfound", ("NOTFOUND",)),
+    ("request_auth", ("AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES")),
+    ("request_ratelimit", ("RATELIMIT", "TOOMANY", "THROTTLED")),
+    ("request_invalid", ("BADUSERINPUT", "VALIDATION", "INVALID")),
+)
+
+
 def graphql_error_code(gqlerr: Any) -> str:
-    """Map a GraphQL error to the same error codes the HTTP path produces,
-    so a caller handles auth or rate limiting identically on both
-    transports. Servers put the machine-readable code in
-    `extensions.code`; Linear-style APIs use `extensions.type`."""
-    ext = vs.getprop(gqlerr, "extensions") or {}
-
-    raw = vs.getprop(ext, "code") or vs.getprop(ext, "type") or ""
-    raw = str(raw).upper()
-
-    if "AUTH" in raw or "FORBIDDEN" in raw or "UNAUTHENTICATED" in raw:
-        return "request_auth"
-    if "RATELIMIT" in raw or "RATE_LIMIT" in raw or "TOO_MANY" in raw:
-        return "request_ratelimit"
-    if "BAD_USER_INPUT" in raw or "VALIDATION" in raw or "INVALID" in raw:
-        return "request_invalid"
-
+    """The SDK's code for a GraphQL error. A server names its kind in
+    `extensions.code`, in `extensions.type` or beside the message in `type`;
+    the first of them that says one listed above decides."""
+    ext = vs.getprop(gqlerr, "extensions")
+    for kind in (vs.getprop(ext, "code"), vs.getprop(ext, "type"), vs.getprop(gqlerr, "type")):
+        said = re.sub("[^A-Z0-9]", "", kind.upper()) if isinstance(kind, str) else ""
+        for code, words in GRAPHQL_KINDS:
+            if any(word in said for word in words):
+                return code
     return "request_graphql"
 
 
@@ -52,7 +57,7 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
 
     Variables come from the op's own arguments: a named variable binds to
     the like-named argument (`from`), and the input-object variable (empty
-    `from`) takes the request data as a whole — which is what makes a
+    `from`) takes the rest of the request data — which is what makes a
     generated create/update call look exactly like its REST equivalent."""
     point = ctx.point
     gql = vs.getprop(point, "graphql")
@@ -78,6 +83,8 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
     varlist = vs.getprop(gql, "vars")
     if not isinstance(varlist, list):
         varlist = []
+    taken = {"$action"} | {vs.getprop(spec, "from") for spec in varlist}
+    args = [vs.getprop(arg, "name") for arg in declared_args(ctx.point, "params")]
 
     for spec in varlist:
         if not isinstance(spec, dict):
@@ -87,11 +94,11 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
         frm = vs.getprop(spec, "from")
 
         if frm is None or frm == "":
-            # The input object IS the request body. Strip the action
-            # selector, which is an SDK-side point discriminator, not an
-            # API field.
+            # The input object IS the request body, less the action
+            # selector, an SDK-side point discriminator, and each name
+            # another variable takes.
             variables[name] = {
-                k: v for k, v in reqsrc.items() if k != "$action"
+                k: v for k, v in reqsrc.items() if k not in taken
             }
             continue
 
@@ -101,7 +108,9 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
         if val is None:
             val = vs.getprop(datasrc, frm)
         if val is not None:
-            variables[name] = val
+            # An argument is its text, as in a URL; an input object keeps its JSON form.
+            text = frm in args and not vs.getprop(spec, "json")
+            variables[name] = plain(val, sent_form) if text else val
 
     return {
         "query": vs.getprop(gql, "doc"),

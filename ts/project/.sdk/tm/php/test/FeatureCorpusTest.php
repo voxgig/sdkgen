@@ -75,24 +75,37 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * A case's features, with the mock transport off where the case names no
-     * test feature itself, so test mode answers from the case's script.
+     * A case's features, and off where the case does not name it: the mock
+     * transport, so test mode answers from the case's script, and each feature
+     * the project starts for every client.
      */
-    private static function scripted(mixed $feature): mixed
+    private static function scripted(array &$opts, mixed $feature): void
     {
-        $carried = ProjectNameConfig::shared_config()['feature'] ?? null;
-        if (!is_array($carried) || !array_key_exists('test', $carried)) {
-            return $feature;
-        }
-        if (null !== $feature && !(is_array($feature) && array_is_list($feature))) {
-            return $feature;
-        }
-        foreach ($feature ?? [] as $item) {
-            if (is_array($item) && 'test' === ($item['name'] ?? null)) {
-                return $feature;
+        $listed = null === $feature || (is_array($feature) && array_is_list($feature));
+        $named = $listed ? array_column($feature ?? [], 'name') : array_keys((array) $feature);
+        $off = [];
+        foreach (array_keys((array) (ProjectNameConfig::shared_config()['feature'] ?? [])) as $name) {
+            $on = 'test' === $name ? $listed : ProjectNameTestRunner::turnedOn([], $name);
+            if (!$on || in_array($name, $named, true)) {
+                continue;
+            }
+            $path = self::pathOf('feature.' . $name . '.active');
+            $own = self::pathOf('feature') . '.' . $name . '.';
+            if (str_starts_with($path, $own)) {
+                self::place($off, $name . '.' . substr($path, strlen($own)), false);
+            } else {
+                self::place($opts, $path, false);
             }
         }
-        return array_merge($feature ?? [], [['name' => 'test', 'active' => false]]);
+        $out = (array) $feature;
+        foreach ($off as $name => $own) {
+            if ($listed) {
+                $out[] = ['name' => $name] + $own;
+            } else {
+                $out[$name] = $own;
+            }
+        }
+        self::place($opts, self::pathOf('feature'), [] === $out ? $feature : $out, true);
     }
 
     private static function corpus(): array
@@ -201,7 +214,7 @@ class FeatureCorpusTest extends TestCase
             $opts[$key] = $val;
         }
         self::serverVariables($opts);
-        self::place($opts, self::pathOf('feature'), self::scripted($kase['feature'] ?? null), true);
+        self::scripted($opts, $kase['feature'] ?? null);
         self::place($opts, self::pathOf('utility'),
             ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent, $at, $got)], true);
         // Outside test mode each required option is set, but the one a refusal names.
@@ -343,8 +356,15 @@ class FeatureCorpusTest extends TestCase
     private static function usableOps(int $want, array $acts): array
     {
         $picked = [];
-        foreach (self::candidates(self::buildClient([])) as $cand) {
+        $probe = self::buildClient([]);
+        foreach (self::candidates($probe) as $cand) {
             if (!self::inEach($cand['op'], $acts['ops'])) {
+                continue;
+            }
+            if ($acts['numbered'] && !self::pagesByNumber($probe, $cand)) {
+                continue;
+            }
+            if ($acts['whole'] && !self::answersWhole($probe, $cand)) {
                 continue;
             }
             $method = self::methodSent($cand);
@@ -630,14 +650,12 @@ class FeatureCorpusTest extends TestCase
         if (!is_bool($kase['required'] ?? null)) {
             return null;
         }
-        $config = $client->get_root_ctx()->config;
         $sets = self::setsOf($client);
         $listed = false;
         foreach ($sets as $set) {
             $listed = $listed || 0 < count($set['credential'] ?? []);
         }
-        $supplied = true === ($config['feature']['secrets']['options']['active'] ?? null)
-            || true === ($config['feature']['station']['options']['active'] ?? null);
+        $supplied = ProjectNameTestRunner::turnedOn([], 'secrets') || ProjectNameTestRunner::turnedOn([], 'station');
         if ($kase['required']) {
             return $listed && !$supplied ? null : 'a credential the project requires';
         }
@@ -1011,6 +1029,8 @@ class FeatureCorpusTest extends TestCase
     /**
      * What some features act on: a list for each `ops` option, which names
      * operations, and for each `methods` option, which names request methods.
+     * The cases of `paging` script a list that is asked for by page number, and
+     * those of `streaming` an answer that is the list alone.
      */
     private static function actsOn(array $features): array
     {
@@ -1024,7 +1044,52 @@ class FeatureCorpusTest extends TestCase
                 }
             }
         }
+        $acts['numbered'] = in_array('paging', $features, true) && self::generated('paging');
+        $acts['whole'] = in_array('streaming', $features, true) && self::generated('streaming');
         return $acts;
+    }
+
+    /**
+     * Whether every endpoint of an operation is asked for by page number and
+     * keeps the parts of a page where the cases of `paging` script them.
+     */
+    private static function pagesByNumber($client, array $op): bool
+    {
+        $param = ProjectNameConfig::shared_config()['feature']['paging']['options']['param'] ?? [];
+        $page = $param['page'] ?? 'page';
+        $cursor = $param['cursor'] ?? 'cursor';
+        foreach (self::pointsOf($client, $op) as $point) {
+            $form = $point['transform']['page'] ?? [];
+            $at = static fn($part) => str_replace('`', '', (string) ($form[$part] ?? ''));
+            $query = [];
+            foreach ($point['args']['query'] ?? [] as $arg) {
+                array_push($query, $arg['name'] ?? null, $arg['orig'] ?? null);
+            }
+            $body = $point['fields'] ?? [];
+            $numbered = 'graphql' !== ($point['kind'] ?? null) && '' === $at('cursor')
+                && in_array($at('next'), ['', 'body.next'], true)
+                && in_array($at('more'), ['', 'body.has_more'], true)
+                && !in_array($page, $body, true) && !in_array($cursor, $body, true)
+                && (in_array($page, $query, true) || !in_array($cursor, $query, true));
+            if (!$numbered) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether every endpoint of an operation answers with its records alone, and
+     * not under a field of the body, as many APIs and all of GraphQL do.
+     */
+    private static function answersWhole($client, array $op): bool
+    {
+        foreach (self::pointsOf($client, $op) as $point) {
+            if (!in_array($point['transform']['res'] ?? '', ['', '`body`'], true)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static array $acting = [];
@@ -1255,7 +1320,7 @@ class FeatureCorpusTest extends TestCase
             self::place($opts, (string) $key, $val);
         }
         self::place($opts, self::pathOf('test.active'), true);
-        self::place($opts, self::pathOf('feature'), self::scripted($kase['feature'] ?? null), true);
+        self::scripted($opts, $kase['feature'] ?? null);
         self::place($opts, self::pathOf('utility'),
             ['fetcher' => self::bytesFetcher($kase['res'] ?? [['status' => 200, 'body' => '']], $sent)], true);
         $client = new ProjectNameSDK($opts);
@@ -1566,8 +1631,9 @@ class FeatureCorpusTest extends TestCase
             $usable = self::actingOps([$name]);
             if ([] === $usable && [] !== $actedOn) {
                 fwrite(STDERR, sprintf(
-                    "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)\n",
-                    $name, implode(', ', $actedOn)));
+                    "feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s%s)\n",
+                    $name, implode(', ', $actedOn), $acts['numbered'] ? ', by page number' : '',
+                    $acts['whole'] ? ', answered with the records alone' : ''));
                 continue;
             }
 

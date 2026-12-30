@@ -10,6 +10,11 @@
 using namespace sdk;
 using namespace sdk::fh;
 
+// A project may start retry for every client, whose next attempt would succeed.
+static Value once() {
+  return sdktest::atPath(fhMap({{"feature", fhMap({{"retry", fhMap({{"active", Value(false)}})}})}}));
+}
+
 static void offline_simulation_fails_request() {
   auto client = ProjectNameSDK::testSDK(fhMap({{"net", fhMap({{"offline", Value(true)}})}}), Value::undef());
   Value res = client->direct(fhMap({{"path", Value("/ping")}}));
@@ -18,7 +23,7 @@ static void offline_simulation_fails_request() {
 
 static void failstatus_simulation_surfaces_status() {
   auto client = ProjectNameSDK::testSDK(
-      fhMap({{"net", fhMap({{"fail", fhMap({{"times", Value(1)}, {"status", Value(503)}})}})}}), Value::undef());
+      fhMap({{"net", fhMap({{"fail", fhMap({{"times", Value(1)}, {"status", Value(503)}})}})}}), once());
   Value res = client->direct(fhMap({{"path", Value("/ping")}}));
   ASSERT_EQ_VAL(getp(res, "ok"), Value(false), "expected failed call");
   ASSERT_EQ(Helpers::toInt(getp(res, "status")), 503, "expected simulated 503");
@@ -43,7 +48,7 @@ static void plain_test_sdk_works_without_net() {
 static void mock_offers_no_text() {
   Value failing = fhMap({{"net", fhMap({{"fail", fhMap({{"times", Value(1)}, {"status", Value(503)}})}})}});
   for (const Value& testopts : {Value::undef(), failing}) {
-    auto client = ProjectNameSDK::testSDK(testopts, Value::undef());
+    auto client = ProjectNameSDK::testSDK(testopts, once());
     Value res = client->direct(fhMap({{"path", Value("/ping")}}));
     ASSERT_TRUE(getp(res, "text").is_undef(), "a test-mode result has no text");
   }

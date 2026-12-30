@@ -20,7 +20,8 @@ class SdkError(code0: String, msg0: String, ctx0: Context) extends RuntimeExcept
   @transient var result: Object = null
   @transient var spec: Object = null
 
-  def notFound: Boolean = 404 == this.status
+  // A GraphQL server says so in its errors, under any status.
+  def notFound: Boolean = 404 == this.status || "request_notfound" == this.code
 
   // A file transfer's limit that expired: `{ kind: connect | idle, ms }`.
   var timeout: JMap[String, Object] = null

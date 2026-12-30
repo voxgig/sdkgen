@@ -13,6 +13,7 @@ require_once __DIR__ . '/utility/Register.php';
 require_once __DIR__ . '/utility/Option.php';
 require_once __DIR__ . '/utility/Binary.php';
 require_once __DIR__ . '/utility/Origin.php';
+require_once __DIR__ . '/utility/Plain.php';
 
 // Load config and features
 require_once __DIR__ . '/config.php';
@@ -179,19 +180,26 @@ class ProjectNameSDK implements \JsonSerializable
 
     public function prepare(array $fetchargs = []): mixed
     {
+        return $this->_prepared(ProjectNamePlain::directArgs($fetchargs));
+    }
+
+    private function _prepared(array|\InvalidArgumentException $fetchargs): mixed
+    {
         $utility = $this->_utility;
-        $fetchargs = $fetchargs ?? [];
+        $refused = is_array($fetchargs) ? null : $fetchargs->getMessage();
+        $fetchargs = is_array($fetchargs) ? $fetchargs : [];
 
         $ctx = ($utility->make_context)([
             "opname" => "prepare",
             "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
         ], $this->_rootctx);
-        $ctx->out["direct"] = ["query" => $fetchargs["query"] ?? null, "path" => $fetchargs["path"] ?? null];
+        if (null !== $refused) {
+            return ($utility->make_error)($ctx, $ctx->make_error("request_args_invalid", $refused));
+        }
+        $path = $fetchargs["path"];
+        $ctx->out["direct"] = ["query" => $fetchargs["query"], "path" => $path];
 
-        $path = Struct::getprop($fetchargs, "path") ?? "";
-        $path = is_string($path) ? $path : "";
-        $method_val = Struct::getprop($fetchargs, "method") ?? "GET";
-        $method_val = strtoupper(is_string($method_val) && '' !== $method_val ? $method_val : "GET");
+        $method_val = strtoupper($fetchargs["method"]);
         if (!ProjectNameOption::allows(
             ProjectNameOption::option($ctx, ProjectNameOption::derived("allowmethod")), $method_val)) {
             $allow_method = ProjectNameOption::option($ctx, ProjectNameOption::entry("allow.method"));
@@ -200,9 +208,8 @@ class ProjectNameSDK implements \JsonSerializable
                 ProjectNameOption::path("allow.method") . " value: \"" .
                 ProjectNameOption::listed($allow_method) . "\""));
         }
-        $params = ProjectNameParam::directParams($ctx, $path,
-            ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "params")));
-        $query = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "query")) ?? [];
+        $params = ProjectNameParam::directParams($ctx, $path, $fetchargs["params"]);
+        $query = $fetchargs["query"] ?? [];
         $headers = ($utility->prepare_headers)($ctx);
 
         $base = ProjectNameOption::option($ctx, ProjectNameOption::entry("base")) ?? "";
@@ -216,7 +223,7 @@ class ProjectNameSDK implements \JsonSerializable
             "base" => $base, "prefix" => $prefix, "suffix" => $suffix,
             "path" => $path, "method" => $method_val,
             "params" => $params, "query" => $query, "headers" => $headers,
-            "body" => Struct::getprop($fetchargs, "body"),
+            "body" => $fetchargs["body"] ?? null,
             "step" => "start",
         ]);
 
@@ -286,19 +293,27 @@ class ProjectNameSDK implements \JsonSerializable
         $utility = $this->_utility;
 
         // direct() is the raw-HTTP escape hatch: it never throws, it returns
-        // an {ok, err, ...} dict. prepare() now raises on error, so catch it
-        // and surface the failure through the dict instead.
+        // an {ok, err, ...} dict. prepare() raises on error, whatever the
+        // control says of throwing, so catch it and surface the failure through
+        // the dict instead. It reads the arguments again, and a generator among
+        // them can be read once.
         try {
-            $fetchdef = $this->prepare($fetchargs);
+            $args = ProjectNamePlain::directArgs($fetchargs);
+            if (is_array($args)) {
+                $ctrl = ProjectNameHelpers::to_map($args["ctrl"] ?? null) ?? [];
+                $fetchdef = $this->prepare(["ctrl" => ["throw" => true] + $ctrl] + $args);
+            } else {
+                $fetchdef = $this->_prepared($args);
+            }
         } catch (\Throwable $err) {
             return ["ok" => false, "err" => $err];
         }
 
         $ctx = ($utility->make_context)([
             "opname" => "direct",
-            "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
+            "ctrl" => ProjectNamePrepareHeaders::directCtrl($args),
         ], $this->_rootctx);
-        $ctx->out["direct"] = ["query" => $fetchargs["query"] ?? null, "path" => $fetchargs["path"] ?? null];
+        $ctx->out["direct"] = ["query" => $args["query"], "path" => $args["path"]];
 
         $url = $fetchdef["url"] ?? "";
         [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);
@@ -323,20 +338,24 @@ class ProjectNameSDK implements \JsonSerializable
             // must skip JSON parsing — calling json() on an empty body errors.
             $content_length = is_array($headers) ? ($headers["content-length"] ?? null) : null;
             $no_body = $status === 204 || $status === 304 || (string)$content_length === "0";
+            $events = ProjectNameMedia::isEventStream($status, $headers);
 
             $json_data = null;
+            $raised = null;
             $body_err = null;
             $jf = Struct::getprop($fetched, "json");
+            $reads = !$no_body && is_callable($jf) && ProjectNameMedia::hasBody($fetched);
             if (!$no_body) {
-                if (is_callable($jf)) {
+                if ($reads) {
                     try {
                         $json_data = $jf();
-                    } catch (\Throwable $e) {
-                        // Non-JSON body — leave data null but keep status/ok.
-                        $json_data = null;
+                    } catch (\Exception $e) {
+                        $raised = $e;
                     }
                 }
-                if (true === Struct::getprop($fetched, "unreadable")) {
+                $body = Struct::getprop($fetched, "body");
+                if ((null !== $raised || true === Struct::getprop($fetched, "unreadable")) &&
+                    !($events && is_string($body))) {
                     $failed = ($status >= 200 && $status < 300) ? null : $ctx->make_error(
                         "request_status",
                         "request: {$status}: " . (string)Struct::getprop($fetched, "statusText"));
@@ -344,12 +363,13 @@ class ProjectNameSDK implements \JsonSerializable
                     if (ProjectNameFetcher::usesDefault($ctx)) {
                         $sent = ProjectNameFetcher::sentHeaders($sent);
                     }
-                    $body_err = ProjectNameResultBody::unreadable($ctx, $status, $headers,
-                        Struct::getprop($fetched, "body"), $sent, $failed);
+                    $body_err = null === $raised
+                        ? ProjectNameResultBody::unreadable($ctx, $status, $headers, $body, $sent, $failed)
+                        : ProjectNameResultBody::bodyError($ctx, $status, $headers, $sent, $failed, $raised);
                 }
             }
             // An answer whose body direct() does not read is let go.
-            if ($no_body || !is_callable($jf)) {
+            if (!$reads) {
                 ProjectNameTransfer::cancelBody($fetched);
             }
 
@@ -364,8 +384,12 @@ class ProjectNameSDK implements \JsonSerializable
             if (is_string($text) && !ProjectNameMedia::isBinaryResponse(null,
                 ProjectNameMedia::headerValue($headers, "content-type"))) {
                 $out["text"] = $text;
+                if ($events && null === $json_data) {
+                    $out["data"] = ProjectNameResultBody::bodyText($text);
+                }
             }
             if (null !== $body_err) {
+                $body_err->status = $status;
                 $out["err"] = ($utility->clean)($ctx, $body_err);
             }
             return $out;
@@ -398,7 +422,7 @@ class ProjectNameSDK implements \JsonSerializable
         $res = $this->raw_request([
             "method" => "POST",
             "headers" => ["content-type" => "application/json"],
-            "body" => ["query" => $query, "variables" => $variables ?? []],
+            "body" => ProjectNameGraphql::objects(null, ["query" => $query, "variables" => $variables ?? []]),
             "ctrl" => $ctrl ?? [],
         ]);
 
@@ -415,14 +439,16 @@ class ProjectNameSDK implements \JsonSerializable
         $errors = Struct::getpath($res, "data.errors");
 
         if (is_array($errors) && 0 < count($errors)) {
-            $first = is_array($errors[0]) ? $errors[0] : [];
-            $msg = $first["message"] ?? "";
+            $first = Struct::getprop($errors, 0);
+            $msg = Struct::getprop($first, "message");
             if (!is_string($msg) || "" === $msg) {
                 $msg = "graphql error";
             }
-            $res["ok"] = false;
-            $res["err"] = new ProjectNameError("graphql_error",
+            $err = $this->_rootctx->make_error(ProjectNameGraphql::errorCode($first),
                 "ProjectNameSDK: graphql: " . $msg);
+            $err->status = $res["status"];
+            $res["ok"] = false;
+            $res["err"] = ($this->_utility->clean)($this->_rootctx, $err);
             $res["graphql"] = $errors;
         }
 
@@ -433,16 +459,16 @@ class ProjectNameSDK implements \JsonSerializable
 
     public static function test(?array $testopts = null, ?array $sdkopts = null): self
     {
-        $sdkopts = self::copy($sdkopts ?? []);
+        $sdkopts = self::_copy($sdkopts ?? []);
         $sdkopts = is_array($sdkopts) ? $sdkopts : [];
 
-        $testopts = self::copy($testopts ?? []);
+        $testopts = self::_copy($testopts ?? []);
         $testopts = is_array($testopts) ? $testopts : [];
         $testopts["active"] = true;
 
-        self::place($sdkopts, ProjectNameOption::path("feature") . ".test", []);
+        self::_place($sdkopts, ProjectNameOption::path("feature") . ".test", []);
         foreach ($testopts as $key => $val) {
-            self::place($sdkopts, ProjectNameOption::featurePath("test", (string)$key), $val);
+            self::_place($sdkopts, ProjectNameOption::featurePath("test", (string)$key), $val);
         }
 
         $sdk = new ProjectNameSDK($sdkopts);
@@ -453,19 +479,19 @@ class ProjectNameSDK implements \JsonSerializable
     // Copies maps and lists and keeps any other object, as ts's struct clone
     // does: php's Struct::clone makes a map of an object, so a feature given
     // in extend would be lost.
-    private static function copy(mixed $val): mixed
+    private static function _copy(mixed $val): mixed
     {
         if (is_array($val)) {
-            return array_map([self::class, 'copy'], $val);
+            return array_map([self::class, '_copy'], $val);
         }
         if ($val instanceof \stdClass) {
-            return (object)array_map([self::class, 'copy'], get_object_vars($val));
+            return (object)array_map([self::class, '_copy'], get_object_vars($val));
         }
         return $val;
     }
 
     // Sets a value at a path, making the maps on the way.
-    private static function place(array &$node, string $path, mixed $value): void
+    private static function _place(array &$node, string $path, mixed $value): void
     {
         $keys = explode(".", $path);
         $last = array_pop($keys);

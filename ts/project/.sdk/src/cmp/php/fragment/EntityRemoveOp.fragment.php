@@ -1,4 +1,3 @@
-require_once __DIR__ . '/../utility/struct/Struct.php';
 require_once __DIR__ . '/../core/Helpers.php';
 
 // EJECT-START
@@ -29,7 +28,7 @@ require_once __DIR__ . '/../core/Helpers.php';
                     $this->_match = $ctx->result->resmatch;
                 }
                 if ($ctx->result->resdata) {
-                    $this->_data = ProjectNameHelpers::to_map(Struct::clone($ctx->result->resdata)) ?? [];
+                    $this->_data = ProjectNameHelpers::to_map($ctx->result->resdata) ?? [];
                 }
             }
         });

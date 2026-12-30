@@ -5,10 +5,34 @@ import type { OptionPairs } from './optionkey';
 type EntityExample = ExampleInput & {
     call: PrimaryCall;
 };
+type ErrorMembers = {
+    code: string;
+    status: string;
+    missing: string;
+    message: string;
+    reach?: string;
+};
 type ErrorsWording = {
     entity?: (x: EntityExample) => string;
-    direct: string | ((route: DirectRoute, model: any) => string);
+    error?: (Name: string) => ErrorMembers;
+    direct?: string | ((route: DirectRoute, model: any) => string);
     feature?: boolean;
+};
+type GraphqlExample = {
+    Name: string;
+    text: string;
+    vars: Record<string, string>;
+    model: any;
+    target: any;
+};
+type GraphqlWording = {
+    method: string;
+    direct: string;
+    signature: (Name: string) => string;
+    types: [string, string, string];
+    row: (Name: string) => [string, string];
+    example: (x: GraphqlExample) => string;
+    err?: string;
 };
 type StateExample = ExampleInput & {
     eName: string;
@@ -53,8 +77,9 @@ type IntroWording = {
 };
 type Wording = {
     errors?: ErrorsWording;
+    graphql?: GraphqlWording;
     explanation?: ExplanationWording;
     station?: StationWording;
     intro?: IntroWording;
 };
-export type { EntityExample, ErrorsWording, StateExample, ExplanationWording, StationWording, IntroExample, IntroWording, Wording, };
+export type { EntityExample, ErrorMembers, ErrorsWording, GraphqlExample, GraphqlWording, StateExample, ExplanationWording, StationWording, IntroExample, IntroWording, Wording, };

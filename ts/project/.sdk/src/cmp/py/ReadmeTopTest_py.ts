@@ -9,7 +9,7 @@ import {
 
 import { testExample } from './utility_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -33,7 +33,7 @@ ${seeded ? '# Seed fixture data so offline calls resolve without a live server.\
     // a different type is a mypy assignment error).
     const one = exampleVarName(eName.toLowerCase(), LANG)
     const eVar = 'list' === primaryOp ? entityListVar(one, LANG) : one
-    Content(`${eVar} = client.${eName}().${primaryOp}(${arg})
+    Content(`${eVar} = client.${pyAccessor(eName)}().${primaryOp}(${arg})
 print(${'list' === primaryOp ? '[item.data_get() for item in ' + eVar + ']' : eVar + '.data_get()'})
 `)
   }

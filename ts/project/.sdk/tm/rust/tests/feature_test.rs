@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use common::*;
 
-use RUSTCRATE::core::helpers::{get_bool, get_str, getp, ja, jo, vfn};
+use RUSTCRATE::core::helpers::{call_json, get_bool, get_str, getp, ja, jo, setp, vfn};
 use RUSTCRATE::feature::audit::AuditFeature;
 use RUSTCRATE::feature::cache::CacheFeature;
 use RUSTCRATE::feature::clienttrack::ClienttrackFeature;
@@ -23,8 +23,9 @@ use RUSTCRATE::feature::retry::RetryFeature;
 use RUSTCRATE::feature::streaming::StreamingFeature;
 use RUSTCRATE::feature::telemetry::TelemetryFeature;
 use RUSTCRATE::feature::timeout::TimeoutFeature;
+use RUSTCRATE::utility::media::set_text;
 use RUSTCRATE::utility::voxgigstruct as vs;
-use RUSTCRATE::{Context, FeatureRef, Value};
+use RUSTCRATE::{json_parse, Context, FeatureRef, Value};
 
 fn fr<T: RUSTCRATE::Feature + 'static>(f: &Rc<RefCell<T>>) -> FeatureRef {
     f.clone() as FeatureRef
@@ -35,6 +36,23 @@ fn opspec(op: &str) -> FhOpSpec {
         op: op.to_string(),
         ..Default::default()
     }
+}
+
+// What a feature that lists its records on the client keeps of them: how many
+// it records, how many stay, and the option. The default keeps a thousand.
+const MAX_CASES: [(i64, usize, Option<f64>); 3] =
+    [(3, 2, Some(2.0)), (3, 0, Some(0.0)), (1001, 1000, None)];
+
+fn with_max(max: Option<f64>, options: Vec<(&str, Value)>) -> Value {
+    let out = jo(options);
+    if let Some(max) = max {
+        setp(&out, "max", Value::Num(max));
+    }
+    out
+}
+
+fn first(records: &[Value], key: &str) -> Value {
+    records.first().map_or(Value::Noval, |record| getp(record, key))
 }
 
 // --- netsim -----------------------------------------------------------------
@@ -330,6 +348,29 @@ fn feature_netsim_body_fault_leaves_a_404_and_an_empty_answer_untouched() {
 }
 
 #[test]
+fn feature_netsim_keeps_the_last_max_records() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let f = Rc::new(RefCell::new(NetsimFeature::new()));
+        let options = with_max(
+            max,
+            vec![("errorTimes", Value::Num(1.0)), ("failTimes", Value::Num(2.0))],
+        );
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        for _ in 0..records {
+            h.op(opspec("load"));
+        }
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((records, kept), (t.calls, t.applied.len()));
+        let oldest = if 0 < kept { Value::Num(503.0) } else { Value::Noval };
+        assert_eq!(oldest, first(&t.applied, "failStatus"), "the oldest record went first");
+    }
+}
+
+#[test]
 fn feature_netsim_inactive_does_not_wrap() {
     if !fh_present(&["netsim"]) {
         return;
@@ -419,6 +460,37 @@ fn feature_retry_gives_up_after_budget() {
 }
 
 #[test]
+fn feature_retry_keeps_the_last_max_records() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let (server, _calls) = fh_recorder(Some(Rc::new(move |n, _fd| {
+            let status = if n <= records { 503 } else { 200 };
+            Ok(fh_response(status, Value::empty_map(), Value::Noval))
+        })));
+        let f = Rc::new(RefCell::new(RetryFeature::new()));
+        let options = with_max(
+            max,
+            vec![
+                ("retries", Value::Num(records as f64)),
+                ("minDelay", Value::Num(1.0)),
+                ("factor", Value::Num(1.0)),
+                ("jitter", Value::Bool(false)),
+                ("sleep", FhClock::new().sleep_fn()),
+            ],
+        );
+        let h = fh_make(Some(server), vec![(fr(&f), options)]);
+        assert!(h.op(opspec("load")).ok, "expected success after {} retries", records);
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((records, kept), (t.attempts, t.retries.len()));
+        let oldest = if 0 < kept { Value::Num(2.0) } else { Value::Noval };
+        assert_eq!(oldest, first(&t.retries, "attempt"), "the oldest record went first");
+    }
+}
+
+#[test]
 fn feature_retry_does_not_retry_non_retryable_status() {
     if !fh_present(&["retry"]) {
         return;
@@ -469,6 +541,70 @@ fn feature_retry_retries_transport_error_then_returns_it() {
     let res = h.op(opspec("load"));
     assert!(!res.ok, "expected failure");
     assert_eq!(*n.borrow(), 3, "expected 3 attempts");
+}
+
+#[test]
+fn feature_retry_a_fingerprint_that_is_none_is_refused_once() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let clock = FhClock::new();
+    let retry = jo(vec![("active", Value::Bool(true)), ("sleep", clock.sleep_fn())]);
+    let client = RUSTCRATE::ProjectNameSDK::new(at_path(&jo(vec![
+        ("base", Value::str("https://127.0.0.1:1")),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("tls", jo(vec![("fingerprint", Value::str("none"))])),
+        ("feature", jo(vec![("retry", retry)])),
+    ])))
+    .expect("the client");
+    let ctx = client.get_root_ctx();
+    let fetchdef = jo(vec![("method", Value::str("GET")), ("headers", Value::empty_map())]);
+    let err = client.get_utility().fetch(&ctx, "https://127.0.0.1:1/w", &fetchdef).err();
+    assert_eq!(err.map(|e| e.code), Some("fetch_tls".to_string()));
+    assert_eq!(clock.t(), 0);
+}
+
+#[test]
+fn feature_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let once = (1, 0, 0);
+    let thrice = (3, 2, 3);
+    for (code, want) in [
+        ("fetch_getonly_block", once),
+        ("fetch_tls", once),
+        ("hmac_secret", once),
+        ("request_aborted", once),
+        ("timeout", thrice),
+        ("netsim_conn", thrice),
+        ("custom", thrice),
+    ] {
+        let clock = FhClock::new();
+        let n = Rc::new(RefCell::new(0));
+        let nc = n.clone();
+        let server: RUSTCRATE::FetcherFn = Rc::new(move |ctx: &Rc<Context>, _u, _f| {
+            *nc.borrow_mut() += 1;
+            Err(ctx.make_error(code, "no answer"))
+        });
+        let rf = Rc::new(RefCell::new(RetryFeature::new()));
+        let h = fh_make(
+            Some(server),
+            vec![(
+                fr(&rf),
+                jo(vec![
+                    ("retries", Value::Num(2.0)),
+                    ("minDelay", Value::Num(1.0)),
+                    ("jitter", Value::Bool(false)),
+                    ("sleep", clock.sleep_fn()),
+                ]),
+            )],
+        );
+        assert!(!h.op(opspec("load")).ok, "{}: expected failure", code);
+        let track = rf.borrow().track.clone();
+        let records = track.borrow().retries.len();
+        assert_eq!(want, (*n.borrow(), records, clock.t()), "{}: sent, records, ms", code);
+    }
 }
 
 #[test]
@@ -859,6 +995,330 @@ fn feature_cache_does_not_cache_non_2xx() {
     assert_eq!(f.borrow().track.borrow().bypass, 2, "expected 2 bypasses");
 }
 
+fn fh_cache_read(h: &FhHarness, path: &str) -> FhOpResult {
+    h.op(FhOpSpec {
+        op: "load".to_string(),
+        path: path.to_string(),
+        ..Default::default()
+    })
+}
+
+fn compact(v: &Value) -> String {
+    vs::jsonify(v, Some(&vs::JsonFlags { indent: 0, offset: 0 }))
+}
+
+// Changes an answer where a later one would show it: at its top and below it.
+fn fh_change(data: &Value) {
+    if let Value::List(list) = getp(data, "list") {
+        setp(&list.borrow()[1], "deep", Value::str("changed"));
+    }
+    setp(data, "id", Value::str("changed"));
+}
+
+#[test]
+fn feature_cache_each_answer_has_a_body_of_its_own() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let text = concat!(
+        r#"{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"#,
+        r#""none":null,"empty":[],"bare":{}}"#
+    );
+    let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| Ok(fh_texted(text, Value::Noval)))));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    let miss = fh_cache_read(&h, "/w/1");
+    let hit = fh_cache_read(&h, "/w/1");
+    for answer in [&miss, &hit] {
+        assert_eq!(text, compact(&answer.data));
+        fh_change(&answer.data);
+        assert_eq!(
+            text,
+            compact(&fh_cache_read(&h, "/w/1").data),
+            "a change to one answer reached a later one"
+        );
+    }
+    assert_eq!(1, calls.borrow().len());
+    let body = hit.ctx.response.borrow().as_ref().map(|res| res.borrow().body.clone());
+    assert_eq!(Some(Value::str(text)), body);
+    // An entry counts the values it holds beside its text.
+    assert_eq!(text.len(), f.borrow().track.borrow().size);
+}
+
+#[test]
+fn feature_cache_a_byte_order_mark_stays_in_the_text_alone() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let text = "\u{FEFF}{\"id\":\"w1\"}";
+    let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+        let res = fh_texted(r#"{"id":"w1"}"#, Value::Noval);
+        setp(&res, "body", Value::str(text));
+        Ok(res)
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    for _ in 0..2 {
+        let answer = fh_cache_read(&h, "/w/1");
+        assert_eq!(r#"{"id":"w1"}"#, compact(&answer.data));
+        let body = answer.ctx.response.borrow().as_ref().map(|res| res.borrow().body.clone());
+        assert_eq!(Some(Value::str(text)), body);
+    }
+    assert_eq!(1, calls.borrow().len());
+    assert_eq!(text.len(), f.borrow().track.borrow().size);
+}
+
+// Text has no infinite number: read from it, this one would be null.
+#[test]
+fn feature_cache_values_come_back_as_the_transport_gave_them() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let made = || {
+        jo(vec![
+            ("id", Value::str("w1")),
+            ("moons", Value::Num(f64::INFINITY)),
+            ("list", ja(vec![Value::Num(1.0), jo(vec![("deep", Value::Bool(true))])])),
+        ])
+    };
+    for text in ["not-used", r#"{"id":"w1","moons":null,"list":[1,{"deep":true}]}"#] {
+        let seed = made();
+        let sent = seed.clone();
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            let res = fh_response(200, sent.clone(), Value::Noval);
+            setp(&res, "body", Value::str(text));
+            Ok(res)
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+        for n in 0..2 {
+            let seen = fh_cache_read(&h, "/w/1").data;
+            assert_eq!(made(), seen, "answer {}", n);
+            fh_change(&seen);
+            assert_eq!(made(), seed, "a change reached the transport's own value");
+        }
+        setp(&seed, "id", Value::str("theirs"));
+        assert_eq!(made(), fh_cache_read(&h, "/w/1").data);
+        assert_eq!(1, calls.borrow().len());
+    }
+}
+
+#[test]
+fn feature_cache_keeps_what_a_wrapper_beneath_it_changed() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let ours = || jo(vec![("id", Value::str("w1")), ("name", Value::str("ours"))]);
+    let changes: [(&str, fn(&Value)); 3] = [
+        ("in place", |res| setp(&call_json(&getp(res, "json")), "name", Value::str("ours"))),
+        ("its own json", |res| {
+            let data = jo(vec![("id", Value::str("w1")), ("name", Value::str("ours"))]);
+            setp(res, "json", vfn(move |_| data.clone()));
+        }),
+        ("in place, once read", |res| {
+            let read = getp(res, "json");
+            setp(res, "json", vfn(move |_| {
+                let data = call_json(&read);
+                setp(&data, "name", Value::str("ours"));
+                data
+            }));
+        }),
+    ];
+    for (how, change) in changes {
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            let res = fh_texted(r#"{"id":"w1","name":"theirs"}"#, Value::Noval);
+            change(&res);
+            Ok(res)
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+        for n in 0..2 {
+            assert_eq!(ours(), fh_cache_read(&h, "/w/1").data, "{}: answer {}", how, n);
+        }
+        assert_eq!(1, calls.borrow().len(), "{}", how);
+    }
+}
+
+// The text is no JSON, so that a reading of it shows.
+#[test]
+fn feature_cache_a_miss_takes_the_value_the_transport_read_and_reads_no_text() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let value = jo(vec![("id", Value::str("w1"))]);
+    let given = value.clone();
+    let (server, _calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+        let res = fh_response(200, Value::Noval, Value::Noval);
+        set_text(&res, "unread".to_string(), given.clone());
+        Ok(res)
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    match (&value, &fh_cache_read(&h, "/w/1").data) {
+        (Value::Map(read), Value::Map(seen)) => assert!(Rc::ptr_eq(read, seen), "the value was copied"),
+        (_, seen) => panic!("no value: {:?}", seen),
+    }
+    assert_eq!("unread".len(), f.borrow().track.borrow().size);
+}
+
+#[test]
+fn feature_cache_hands_on_unread_what_it_will_not_store() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let over = "x".repeat(99);
+    let no_store = jo(vec![("cache-control", Value::str("no-store"))]);
+    let cases = [
+        ("a text over the bound", fh_texted(&format!("\"{}\"", over), Value::Noval), 0),
+        ("no lifetime", fh_texted("\"x\"", no_store), 0),
+        // How long values are shows only once they are read.
+        ("values over the bound", fh_response(200, Value::str(over), Value::Noval), 1),
+    ];
+    for (what, res, reads) in cases {
+        let want = call_json(&getp(&res, "json"));
+        let seen = Rc::new(RefCell::new(0));
+        let (count, data) = (seen.clone(), want.clone());
+        setp(
+            &res,
+            "json",
+            vfn(move |_| {
+                *count.borrow_mut() += 1;
+                data.clone()
+            }),
+        );
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let options = jo(vec![
+            ("ttl", Value::Num(10000.0)),
+            ("size", jo(vec![("max", Value::Num(100.0))])),
+        ]);
+        let h = fh_make(Some(Rc::new(move |_ctx, _url, _fd| Ok(res.clone()))), vec![(fr(&f), options)]);
+        let fetch = h.utility.fetcher.borrow().clone();
+        let get = jo(vec![("method", Value::str("GET"))]);
+        let out = match fetch(&h.rootctx, "http://api.test/w/1", &get) {
+            Ok(out) => out,
+            Err(err) => panic!("{}: {}", what, err.msg),
+        };
+        assert_eq!(reads, *seen.borrow(), "times the json was read: {}", what);
+        assert_eq!(want, call_json(&getp(&out, "json")), "{}", what);
+        let track = f.borrow().track.clone();
+        assert_eq!((1, 0), (track.borrow().bypass, track.borrow().size), "{}", what);
+    }
+}
+
+#[test]
+fn feature_cache_a_max_of_zero_or_below_stores_nothing() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let (server, _calls) = fh_recorder(Some(Rc::new(|n, _fd| {
+            Ok(fh_texted(&format!("\"{}\"", n), Value::Noval))
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let options = jo(vec![("max", Value::Num(max))]);
+        let h = fh_make(Some(server), vec![(fr(&f), options)]);
+        for read in ["1", "2"] {
+            assert_eq!(Value::str(read), h.op(opspec("load")).data, "max {}", max);
+        }
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((0, 0, 2, 0), (t.hit, t.miss, t.bypass, t.size), "max {}", max);
+    }
+}
+
+#[test]
+fn feature_cache_bounds_the_text_of_the_store() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let size_of = |path: &str| match path {
+        "/large" => 90,
+        "/over" => 101,
+        _ => 40,
+    };
+    let calls = Rc::new(RefCell::new(0));
+    let count = calls.clone();
+    let server: RUSTCRATE::FetcherFn = Rc::new(move |_ctx, url, _fd| {
+        *count.borrow_mut() += 1;
+        let size: usize = size_of(url.trim_start_matches("http://api.test"));
+        Ok(fh_texted(&format!("\"{}\"", "x".repeat(size - 2)), Value::Noval))
+    });
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let options = jo(vec![
+        ("ttl", Value::Num(10000.0)),
+        ("size", jo(vec![("max", Value::Num(100.0))])),
+    ]);
+    let h = fh_make(Some(server), vec![(fr(&f), options)]);
+    let steps = [
+        ("/a", 1, 40),
+        ("/b", 2, 80),
+        // The oldest goes, and the two newest stay.
+        ("/c", 3, 80),
+        ("/b", 3, 80),
+        ("/c", 3, 80),
+        // Longer than the bound by itself: handed on whole, and nothing goes.
+        ("/over", 4, 80),
+        ("/b", 4, 80),
+        ("/large", 5, 90),
+        ("/large", 5, 90),
+        ("/b", 6, 40),
+    ];
+    let track = f.borrow().track.clone();
+    for (n, (path, wanted, total)) in steps.into_iter().enumerate() {
+        let data = fh_cache_read(&h, path).data;
+        assert_eq!(size_of(path), compact(&data).len(), "read {}", n);
+        assert_eq!(
+            (wanted, total),
+            (*calls.borrow(), track.borrow().size),
+            "calls and total after read {}, {}",
+            n,
+            path
+        );
+    }
+    assert_eq!(1, track.borrow().bypass);
+}
+
+#[test]
+fn feature_cache_an_entry_gives_its_text_back() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let clock = FhClock::new();
+    let (server, _calls) = fh_recorder(Some(Rc::new(|n, _fd| {
+        Ok(match n {
+            9 => fh_response(500, Value::Noval, Value::Noval),
+            _ => fh_texted(&format!("\"{}\"", n), Value::Noval),
+        })
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let options = jo(vec![
+        ("ttl", Value::Num(10000.0)),
+        ("max", Value::Num(2.0)),
+        ("now", clock.now_fn()),
+    ]);
+    let h = fh_make(Some(server), vec![(fr(&f), options)]);
+    let steps = [
+        ("load", "/a", 0, 3),
+        ("load", "/a", 20000, 3), // replaces the expired one
+        ("load", "/b", 0, 6),
+        ("load", "/c", 0, 6), // evicts /a
+        ("update", "/b", 0, 3),
+        ("update", "/c", 0, 0),
+        ("load", "/d", 0, 3),
+        ("load", "/e", 20000, 6),
+        ("load", "/d", 0, 3), // expired, and the read then failed
+    ];
+    for (op, path, wait, total) in steps {
+        clock.advance(wait);
+        h.op(FhOpSpec {
+            op: op.to_string(),
+            path: path.to_string(),
+            ..Default::default()
+        });
+        assert_eq!(total, f.borrow().track.borrow().size, "{} {}", op, path);
+    }
+}
+
 #[test]
 fn feature_cache_passes_a_body_of_another_type_than_json_by_unread() {
     if !fh_present(&["cache"]) {
@@ -1007,6 +1467,67 @@ fn feature_cache_keys_on_request_headers() {
     assert_eq!(calls.borrow().len(), 2, "a second tenant was served the first tenant's entry");
     fh_cache_load(&h, "/w/1", jo(vec![("x-tenant", Value::str("tenant-b"))]));
     assert_eq!(calls.borrow().len(), 2, "the same headers did not share an entry");
+}
+
+#[test]
+fn feature_cache_keeps_a_header_written_anew_for_each_call_out_of_the_key() {
+    if !fh_present(&["cache", "clienttrack", "telemetry"]) {
+        return;
+    }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    let tracker = || fr(&Rc::new(RefCell::new(ClienttrackFeature::new())));
+    let tracer = || fr(&Rc::new(RefCell::new(TelemetryFeature::new())));
+    let cases = vec![
+        (tracker(), jo(vec![]), "X-Client-Id"),
+        (tracker(), jo(vec![("request", Value::str("X-Call"))]), "X-Request-Id"),
+        (tracer(), jo(vec![]), "X-Mine"),
+        (
+            tracer(),
+            jo(vec![
+                ("trace", Value::str("X-A")),
+                ("span", Value::str("X-B")),
+                ("parent", Value::str("X-C")),
+            ]),
+            "traceparent",
+        ),
+    ];
+    for (writer, names, own) in cases {
+        let (server, calls) = fh_recorder(None);
+        let cache = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(
+            Some(server),
+            vec![
+                (fr(&cache), jo(vec![("ttl", Value::Num(10000.0))])),
+                (writer, jo(vec![("headers", names)])),
+            ],
+        );
+        let mut sent = Vec::new();
+        for mine in [None, None, Some("a"), Some("b"), Some("b")] {
+            let headers = mine.map_or(jo(vec![]), |v| jo(vec![(own, Value::str(v))]));
+            fh_cache_load(&h, "/w/1", headers);
+            sent.push(calls.borrow().len());
+        }
+        assert_eq!(sent, [1, 1, 2, 3, 3], "beside {}", own);
+    }
+}
+
+#[test]
+fn feature_cache_idempotency_keys_keep_two_equal_writes_apart() {
+    if !fh_present(&["cache", "idempotency"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(None);
+    let cache = Rc::new(RefCell::new(CacheFeature::new()));
+    let keys = Rc::new(RefCell::new(IdempotencyFeature::new()));
+    let methods = Value::list(vec![Value::str("GET"), Value::str("POST")]);
+    let h = fh_make(
+        Some(server),
+        vec![(fr(&cache), jo(vec![("methods", methods)])), (fr(&keys), Value::Noval)],
+    );
+    for _ in 0..2 {
+        h.op(FhOpSpec { op: "create".to_string(), path: "/w".to_string(), ..Default::default() });
+    }
+    assert_eq!(calls.borrow().len(), 2, "the second write was served from the cache");
 }
 
 #[test]
@@ -1192,6 +1713,29 @@ fn feature_idempotency_injected_keygen() {
     );
     assert_eq!(f.borrow().last, "K1");
     assert_eq!(f.borrow().issued, 1);
+}
+
+// A generator that carries its state from one draw to the next is given away
+// by the draws of one key.
+#[test]
+fn feature_idempotency_key_draws_do_not_follow_from_each_other() {
+    if !fh_present(&["idempotency"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(None);
+    let f = Rc::new(RefCell::new(IdempotencyFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    h.op(FhOpSpec {
+        op: "create".to_string(),
+        path: "/w".to_string(),
+        ..Default::default()
+    });
+    let key = f.borrow().last.clone();
+    assert_eq!(key.len(), 24, "{}", key);
+    assert_eq!(getp(&rec_headers(&calls, 0), "Idempotency-Key"), Value::str(&key));
+    let part = |i: usize| u32::from_str_radix(&key[i * 6..i * 6 + 6], 16).unwrap();
+    let after = |draw: u32| draw.wrapping_mul(1103515245).wrapping_add(12345) & 0xffffff;
+    assert!((0..3).all(|i| part(i + 1) != after(part(i))), "{}", key);
 }
 
 #[test]
@@ -1561,6 +2105,34 @@ fn feature_telemetry_injected_idgen_and_clock() {
 }
 
 #[test]
+fn feature_telemetry_keeps_the_last_max_spans() {
+    if !fh_present(&["telemetry"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let exported = Rc::new(RefCell::new(0));
+        let ec = exported.clone();
+        let f = Rc::new(RefCell::new(TelemetryFeature::new()));
+        let exporter = vfn(move |_span| {
+            *ec.borrow_mut() += 1;
+            Value::Noval
+        });
+        let h = fh_make(None, vec![(fr(&f), with_max(max, vec![("exporter", exporter)]))]);
+        for n in 1..=records {
+            h.op(FhOpSpec {
+                op: "load".to_string(),
+                entity: format!("w{}", n),
+                ..Default::default()
+            });
+        }
+        let tf = f.borrow();
+        assert_eq!((records, kept, 0), (*exported.borrow(), tf.spans.len(), tf.active_spans));
+        let oldest = if 0 < kept { Value::str("w2.load") } else { Value::Noval };
+        assert_eq!(oldest, first(&tf.spans, "name"), "the oldest span went first");
+    }
+}
+
+#[test]
 fn feature_telemetry_inactive_records_nothing() {
     if !fh_present(&["telemetry"]) {
         return;
@@ -1572,6 +2144,32 @@ fn feature_telemetry_inactive_records_nothing() {
 }
 
 // --- debug ----------------------------------------------------------------------
+
+#[test]
+fn feature_debug_a_max_of_zero_or_below_keeps_nothing() {
+    if !fh_present(&["debug"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let seen = Rc::new(RefCell::new(0));
+        let count = seen.clone();
+        let on_entry = vfn(move |_e| {
+            *count.borrow_mut() += 1;
+            Value::Noval
+        });
+        let f = Rc::new(RefCell::new(DebugFeature::new()));
+        let options = jo(vec![("max", Value::Num(max)), ("onEntry", on_entry)]);
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        h.op(opspec("load"));
+        h.op(opspec("list"));
+        assert_eq!(
+            (0, 2),
+            (f.borrow().entries.len(), *seen.borrow()),
+            "max {}",
+            max
+        );
+    }
+}
 
 #[test]
 fn feature_debug_redacts_and_honours_onentry_max() {
@@ -1767,6 +2365,32 @@ fn feature_debug_trace_keeps_the_body_size_never_a_sensitive_field() {
 }
 
 // --- audit ----------------------------------------------------------------------
+
+#[test]
+fn feature_audit_a_max_of_zero_or_below_keeps_nothing() {
+    if !fh_present(&["audit"]) {
+        return;
+    }
+    for max in [0.0, -1.0] {
+        let sunk = Rc::new(RefCell::new(0));
+        let count = sunk.clone();
+        let sink = vfn(move |_r| {
+            *count.borrow_mut() += 1;
+            Value::Noval
+        });
+        let f = Rc::new(RefCell::new(AuditFeature::new()));
+        let options = jo(vec![("max", Value::Num(max)), ("sink", sink)]);
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        h.op(opspec("load"));
+        h.op(opspec("list"));
+        assert_eq!(
+            (0, 2),
+            (f.borrow().records.len(), *sunk.borrow()),
+            "max {}",
+            max
+        );
+    }
+}
 
 #[test]
 fn feature_audit_one_record_per_op_sink_actor() {
@@ -2339,6 +2963,330 @@ fn feature_clienttrack_inactive_stamps_nothing() {
 }
 
 // --- paging ---------------------------------------------------------------------
+
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves. One with `answers` gets them in
+// turn, and its record is that of the last one.
+const PAGING_CASES: &str = r#"
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+  {"name": "a blank cursor",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a blank header",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+  {"name": "a cursor of 0", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+    "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a next page of 0",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "0"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a next page of false",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "more pages by their number", "query": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+      {"res": {"has_more": false}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "more pages by their number in the body", "fields": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "more pages and nothing to ask with",
+    "answers": [{"res": {"has_more": true}}],
+    "urls": ["/w?page=1"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    "answers": [{"res": {"next": "/w?page=1"}}],
+    "urls": ["/w?limit=5&page=1"],
+    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+  {"name": "the page number just asked for",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+  {"name": "a cursor that comes back",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+  {"name": "a scroll until a page is empty", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+      {"res": [2], "headers": {"x-cursor": "s1"}},
+      {"res": [], "headers": {"x-cursor": "s1"}}],
+    "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "an empty page with a new cursor", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": "c2"}},
+      {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+    "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+    "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+    "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+  {"name": "a cursor beside an empty next cursor",
+    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link to another origin",
+    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+    "urls": ["/w?page=1"],
+    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+      "hasMore": false, "unreachable": true}},
+  {"name": "a URL for the next page",
+    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a path for the next page",
+    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number where a next is a link", "options": {"next": "url"},
+    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a next that is a page number", "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link inside a next",
+    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+      {"res": {"next": {"page": 4}}}],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a next that is a flag", "query": ["page"],
+    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+    "answers": [{"res": {"meta": {"after": true}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": {"id": 5}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+    "body": {"about": "x"},
+    "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+      {"res": {"next_cursor": {}}}],
+    "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+    "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+  {"name": "a page count", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+    "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+    "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+      {"res": {"pages": [3], "limit": 2, "total": 4}}],
+    "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+  {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+      {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+    "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size of 0", "query": ["page"],
+    "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next link whose URL holds a comma", "query": ["page"],
+    "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+    "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next page given as an object", "query": ["page"],
+    "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+      {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+    "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a link that is not next", "query": ["page"],
+    "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside an empty header", "query": ["page"],
+    "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a next of null", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3, "next": null}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+    "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count on a route that takes no page",
+    "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+    "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+    "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+  {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+    "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+]
+"#;
+
+fn paging_items(val: &Value) -> Vec<Value> {
+    val.as_list().map_or(Vec::new(), |l| l.borrow().to_vec())
+}
+
+// A point as the generated config writes it.
+fn paging_point(c: &Value) -> Value {
+    if let Value::List(_) = getp(c, "vars") {
+        let vars = paging_items(&getp(c, "vars"))
+            .into_iter()
+            .map(|name| jo(vec![("name", name)]))
+            .collect();
+        let page = jo(vec![
+            ("connpath", Value::str("data.w")),
+            ("cursor", Value::str("pageInfo.endCursor")),
+            ("more", Value::str("pageInfo.hasNextPage")),
+        ]);
+        return jo(vec![
+            ("kind", Value::str("graphql")),
+            ("method", Value::str("POST")),
+            ("graphql", jo(vec![("vars", ja(vars)), ("page", page)])),
+        ]);
+    }
+    let transform = jo(vec![("res", Value::str("`body.items`"))]);
+    if let Value::Map(page) = getp(c, "page") {
+        let parts = jo(vec![]);
+        for (part, path) in page.borrow().iter() {
+            setp(&parts, part, Value::str(format!("`{}`", path.as_str().unwrap())));
+        }
+        setp(&transform, "page", parts);
+    }
+    let query = paging_items(&getp(c, "query"))
+        .into_iter()
+        .map(|name| jo(vec![("name", name.clone()), ("orig", name), ("kind", Value::str("query"))]))
+        .collect();
+    let point = jo(vec![
+        ("kind", Value::str("http")),
+        ("method", Value::str("GET")),
+        ("args", jo(vec![("query", ja(query))])),
+        ("transform", transform),
+    ]);
+    let fields = getp(c, "fields");
+    if !fields.is_noval() {
+        setp(&point, "method", Value::str("POST"));
+        setp(&point, "fields", fields);
+    }
+    point
+}
+
+#[test]
+fn feature_paging_follows_what_the_config_says() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    for c in paging_items(&json_parse(PAGING_CASES).unwrap()) {
+        let name = get_str(&c, "name").unwrap();
+        let mut answers = paging_items(&getp(&c, "answers"));
+        if answers.is_empty() {
+            answers.push(c.clone());
+        }
+        let pages = answers.len();
+        let (server, calls) = fh_recorder(Some(Rc::new(move |n, _fd| {
+            let answer = &answers[(n as usize).min(pages) - 1];
+            Ok(fh_response(200, getp(answer, "res"), getp(answer, "headers")))
+        })));
+        let f = Rc::new(RefCell::new(PagingFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), getp(&c, "options"))]);
+        let paging = jo(vec![]);
+        for (n, url) in paging_items(&getp(&c, "urls")).iter().enumerate() {
+            let point = paging_point(&c);
+            h.op(FhOpSpec {
+                op: "list".to_string(),
+                method: get_str(&point, "method").unwrap(),
+                path: "/w".to_string(),
+                point,
+                body: vs::clone(&getp(&c, "body")),
+                ctrl: jo(vec![("paging", paging.clone())]),
+                ..Default::default()
+            });
+            assert_eq!(rec_url(&calls, n), format!("http://api.test{}", url.as_str().unwrap()), "{}", name);
+            if let Some(body) = paging_items(&getp(&c, "bodies")).get(n) {
+                let sent = get_str(&rec_fetchdef(&calls, n), "body").unwrap();
+                assert_eq!(json_parse(&sent).unwrap(), *body, "{}", name);
+            }
+            if n + 1 < pages {
+                assert_eq!(getp(&paging, "hasMore"), Value::Bool(true), "{}: page {} is the last", name, n + 1);
+            } else if n + 1 == pages {
+                for (part, want) in getp(&c, "paging").as_map().unwrap().borrow().iter() {
+                    let got = getp(&paging, part);
+                    assert!(
+                        if want.is_null() { got.is_nullish() } else { got == *want },
+                        "{}: {} is {:?}", name, part, got
+                    );
+                }
+            }
+        }
+    }
+}
 
 #[test]
 fn feature_paging_stamps_page_limit_and_reads_headers() {
@@ -2956,8 +3904,6 @@ fn feature_support_smoke() {
 // --- file transfers: the test feature's byte store ----------------------------
 
 use std::io::Read as _;
-
-use RUSTCRATE::core::helpers::setp;
 
 use RUSTCRATE::utility::binary::{BinarySource, BodyPlan, Lifted, PlanPart, SourceContent};
 use RUSTCRATE::{CtxSpec, FetcherFn, Operation, ProjectNameError};

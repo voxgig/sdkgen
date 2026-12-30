@@ -39,7 +39,7 @@ enum SdkRunner {
   // Options a test writes at the generator's paths, at this SDK's model paths,
   // with each one this SDK requires that the test leaves out.
   static func atPath(_ opts: VMap?) -> VMap {
-    filled(asGiven(opts))
+    filled(cleared(asGiven(opts)))
   }
 
   // The same with nothing added: for a test whose subject is an option left out.
@@ -164,6 +164,19 @@ enum SdkRunner {
         if let val = take(out, keys(move.from)) {
           put(out, keys(move.to), val)
         }
+      }
+    }
+  }
+
+  private static let RETIRED = OPTION_ENTRIES.filter { nil != $0.retired }.map { $0.path }
+
+  // Options less each retired one they only clear, which this SDK refuses in any form.
+  private static func cleared(_ opts: VMap) -> VMap {
+    if RETIRED.isEmpty { return opts }
+    return changed(opts) { out in
+      for path in RETIRED {
+        let val = optionWalk(.map(out), path)
+        if Value.bool(false) == val || Value.string("") == val { _ = take(out, keys(path)) }
       }
     }
   }
@@ -604,6 +617,31 @@ enum SdkRunner {
   }
 
   static func deepEqual(_ a: Value, _ b: Value) -> Bool { canon(a) == canon(b) }
+
+  // A listener on a loopback port of its own: its descriptor and its origin.
+  static func listener() -> (Int32, String) {
+    // A peer that closes first fails a write, not the process.
+    _ = signal(SIGPIPE, SIG_IGN)
+    #if os(Linux)
+    let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+    #else
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    #endif
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &addr) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa -> Int32 in
+        return bind(fd, sa, len)
+      }
+    }
+    listen(fd, 8)
+    _ = withUnsafeMutablePointer(to: &addr) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+    }
+    return (fd, "http://127.0.0.1:\(UInt16(bigEndian: addr.sin_port))")
+  }
 
   static func errCode(_ e: Error?) -> String {
     (e as? ProjectNameError)?.code ?? ""

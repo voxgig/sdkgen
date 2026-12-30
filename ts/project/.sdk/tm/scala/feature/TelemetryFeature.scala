@@ -70,10 +70,13 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
     val h = FeatureOptions.foptMap(this.options, "headers")
     val traceId = span.get("traceId") match { case s: String => s; case _ => "" }
     val spanId = span.get("spanId") match { case s: String => s; case _ => "" }
-    spec.headers.put(FeatureOptions.foptStr(h, "trace", "X-Trace-Id"), traceId)
-    spec.headers.put(FeatureOptions.foptStr(h, "span", "X-Span-Id"), spanId)
-    spec.headers.put(FeatureOptions.foptStr(h, "parent", "traceparent"),
-      "00-" + traceId + "-" + spanId + "-01")
+    val trace = FeatureOptions.foptStr(h, "trace", "X-Trace-Id")
+    val own = FeatureOptions.foptStr(h, "span", "X-Span-Id")
+    val parent = FeatureOptions.foptStr(h, "parent", "traceparent")
+    spec.headers.put(trace, traceId)
+    spec.headers.put(own, spanId)
+    spec.headers.put(parent, "00-" + traceId + "-" + spanId + "-01")
+    FeatureOptions.fpercall(ctx, trace, own, parent)
   }
 
   override def preDone(ctx: Context): Unit = {
@@ -113,6 +116,10 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
     lock.synchronized {
       this.activeSpans -= 1
       this.spans.add(out)
+      val max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000))
+      while (this.spans.size() > max) {
+        this.spans.remove(0)
+      }
     }
 
     this.options.get("exporter") match {
@@ -133,17 +140,6 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
         return f.asInstanceOf[java.util.function.Function[String, String]].apply(kind)
       case _ =>
     }
-    TelemetryFeature.randomHex(if ("trace".equals(kind)) 16 else 8)
-  }
-}
-
-object TelemetryFeature {
-  private val RANDOM = new java.security.SecureRandom()
-
-  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  def randomHex(bytes: Int): String = {
-    val buf = new Array[Byte](bytes)
-    while ({ RANDOM.nextBytes(buf); buf.forall(_ == 0) }) ()
-    buf.map(b => "%02x".format(b & 0xff)).mkString
+    FeatureOptions.frandomHex(if ("trace".equals(kind)) 16 else 8)
   }
 }

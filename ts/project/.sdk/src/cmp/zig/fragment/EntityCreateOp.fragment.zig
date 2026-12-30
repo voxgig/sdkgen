@@ -14,16 +14,6 @@
             .sources = opwith.sources,
             .transfer = opwith.transfer,
         }, self.ent_ctx());
-        return self.run_op_ent(ctx, create_post_done);
-    }
-
-    fn create_post_done(self: *EntyClass, ctx: *Context) void {
-        if (ctx.result) |result| {
-            const resdata = result.resdata;
-            if (!h.is_noval(resdata)) {
-                const cm = h.to_map(h.clone(resdata));
-                self.data = if (cm == .object) cm else h.omap();
-            }
-        }
+        return self.run_op_ent(ctx, store_data);
     }
 // EJECT-END

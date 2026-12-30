@@ -8,6 +8,7 @@ import { CANON_OP_ORDER, entityOps } from '../helpers/opShape'
 import { apiName, repoInfo } from '../helpers/packageMeta'
 import { seriesList, wrapText } from '../helpers/text'
 import { hasDirect, hasEntityOp, returnsEntity, setupItems, titles } from './ReadmeAgentSetup'
+import { graphqlApi } from './ReadmeGraphql'
 
 
 // The Agent Skills limits on the frontmatter (agentskills.io/specification).
@@ -45,20 +46,24 @@ function resultRule(model: any, sdks: any[], listed: boolean): string {
 
 
 // How the SDKs the skill covers reach a route no entity operation does.
-function directRule(ops: boolean, sdks: any[], directless: any[]): string {
+function directRule(ops: boolean, sdks: any[], directless: any[], graphql: boolean): string {
   if (0 < sdks.length && directless.length === sdks.length) {
     return ops
       ? 'The client has no direct or prepare method: every call is an entity operation.'
       : 'No entity carries an operation, and the client has no direct method, so this SDK ' +
         'reaches no route.'
   }
-  const rule = ops
+  const rule = graphql
+    ? "The client's graphql method sends a document of your own, for a field or a selection " +
+      'of fields that no entity covers.'
+    : ops
     ? "The client's direct method sends a request to a route no entity covers, and its " +
       'prepare method builds the request without sending it.'
     : "No entity carries an operation: every route is reached through the client's " +
       'direct method, and its prepare method builds the request without sending it.'
   return 0 === directless.length ? rule : rule + ' In ' + titles(directless) +
-    ', the client has neither method' + (ops ? ': every call is an entity operation.' : '.')
+    ', the client has ' + (graphql ? 'no such method' : 'neither method') +
+    (ops ? ': every call is an entity operation.' : '.')
 }
 
 
@@ -125,6 +130,7 @@ ${setupItems(model, sdks, ' at ' + tagsUrl).map((s, i) =>
 `)
     }
 
+    const graphql = graphqlApi(model)
     const ops = hasEntityOp(model)
     const listed = entities.some((e: any) => entityOps(e).includes('list'))
     const directless = sdks.filter((t: any) => !hasDirect(model, t.name))
@@ -132,7 +138,7 @@ ${setupItems(model, sdks, ' at ' + tagsUrl).map((s, i) =>
       ...(ops ? [resultRule(model, sdks, listed)] : []),
       'The test client answers from an in-memory mock, with no network and no credentials, ' +
         'so a first test needs neither.',
-      directRule(ops, sdks, directless),
+      directRule(ops, sdks, directless, graphql),
     ]
     Content(`## Rules
 
@@ -155,6 +161,9 @@ ${'' === desc ? '' : desc + '\n\n'}`)
             ? `No operation, and this SDK has no \`direct()\` to reach its routes.
 
 `
+            : graphql ? `No operation; ask for it with a document of your own.
+
+`
             : `No operation; reach its routes with \`direct()\`${0 < directless.length
               ? ', which ' + titles(directless) + (1 === directless.length ? ' does' : ' do') +
                 ' not have' : ''}.
@@ -162,12 +171,15 @@ ${'' === desc ? '' : desc + '\n\n'}`)
 `)
           continue
         }
-        Content(`| Operation | Method | Route |
+        const rows = CANON_OP_ORDER.filter((o: string) => ops.includes(o))
+          .map((o: string) => ({ op: o, ...opRoute(ent.op[o]) }))
+        Content(graphql ? `| Operation | GraphQL field |
+| --- | --- |
+${rows.map((row) => `| \`${row.op}\` | \`${row.path}\` |`).join('\n')}
+
+` : `| Operation | Method | Route |
 | --- | --- | --- |
-${CANON_OP_ORDER.filter((o: string) => ops.includes(o)).map((o: string) => {
-  const route = opRoute(ent.op[o])
-  return `| \`${o}\` | ${route.method} | \`${route.path}\` |`
-}).join('\n')}
+${rows.map((row) => `| \`${row.op}\` | ${row.method} | \`${row.path}\` |`).join('\n')}
 
 `)
       }

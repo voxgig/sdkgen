@@ -48,6 +48,12 @@ const HELD: Record<string, { source: string, match: Record<string, any> }> = {
 }
 
 
+const clientClass = (root: string): any => {
+  const mod = require(root)
+  return mod[Object.keys(mod).find((key: string) => /SDK$/.test(key) && 'function' === typeof mod[key])!]
+}
+
+
 describe('the match a README says its entity holds', () => {
 
   let tmp = ''
@@ -74,8 +80,7 @@ describe('the match a README says its entity holds', () => {
         const said = /^\/\/ (\w+)\.match\(\) returns (\{.*\})$/m.exec(code)
         ok(null != said, 'the example does not say what match() returns:\n' + code)
 
-        const mod = require(root)
-        const SDK = mod[Object.keys(mod).find((key: string) => /SDK$/.test(key) && 'function' === typeof mod[key])!]
+        const SDK = clientClass(root)
         const fetch = async () => new Response('{"id":"r01"}', { headers: { 'content-type': 'application/json' } })
         const held = await new Function('client',
           `return (async () => {\n${code}\nreturn ${said[1]}.match()\n})()`)(new SDK({ system: { fetch } }))
@@ -84,5 +89,31 @@ describe('the match a README says its entity holds', () => {
         deepStrictEqual(new Function('return (' + said[2] + ')')(), match, code)
       })
     }
+  }
+})
+
+
+describe('the call a README keeps an entity\'s state by', () => {
+  for (const op of ['load', 'update', 'patch', 'remove']) {
+    test('reaches the operation\'s route, where the API has ' + op + ' alone', async () => {
+      const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-entitystate-'))
+      try {
+        const roots = await generateLoadable(makeModel(['ts', 'js'], undefined, soleOp(op)), tmp)
+        for (const target of ['ts', 'js']) {
+          const readme = Fs.readFileSync(Path.join(roots[target], 'README.md'), 'utf8')
+          const code = /```(?:ts|js)\n([^]*?)\n```/.exec(readme.slice(readme.indexOf('### Retain entity state')))![1]
+          const asked: string[] = []
+          const fetch = async (url: string) => {
+            asked.push(url.split('/').slice(-4).join('/'))
+            return new Response('{"id":1}', { headers: { 'content-type': 'application/json' } })
+          }
+          await new Function('client', 'console', `return (async () => {\n${code}\n})()`)(
+            new (clientClass(roots[target]))({ system: { fetch } }), { log: () => null })
+          deepStrictEqual(asked, ['planet/example_planet_id/leaf/1'], target + ':\n' + code)
+        }
+      } finally {
+        Fs.rmSync(tmp, { recursive: true, force: true })
+      }
+    })
   }
 })

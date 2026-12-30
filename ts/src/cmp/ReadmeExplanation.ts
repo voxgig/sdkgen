@@ -17,6 +17,7 @@ import { dataArg, heldMatch, idLiteral, listMatchArg, matchArg } from '../helper
 import { exampleVarName } from '../helpers/naming'
 import { entityName } from '../helpers/exampleCall'
 import { hasDirect } from './ReadmeAgentSetup'
+import { graphqlApi } from './ReadmeGraphql'
 import { targetLanguage, targetWording } from '../helpers/targetLanguage'
 import type { ExplanationWording } from '../helpers/wording'
 
@@ -180,6 +181,20 @@ were added in.
 
 
   const direct = hasDirect(model, target.name)
+  if (direct && graphqlApi(model)) {
+    Content(`### Documents of your own vs entity access
+
+The entity interface writes the document of each operation, sends its
+variables, and reads the records from the answer. Use it for the operations
+each entity declares.
+
+\`${targetWording(ctx$, target).graphql?.method ?? 'graphql'}\` sends any document. Use it for another selection of fields,
+for several fields in one request, or for a field that no entity covers.
+
+`)
+    return
+  }
+
   Content(`### ${direct ? 'Direct vs entity access' : 'Entity access'}
 
 The entity interface handles URL construction, parameter placement,

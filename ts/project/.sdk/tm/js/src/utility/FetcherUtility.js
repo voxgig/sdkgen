@@ -251,11 +251,12 @@ function tlsTrust(fingerprintopt, caopt) {
 // nothing is written before it passes. An http request without `plain`, or
 // one through a proxy dispatcher, goes to the platform's fetch.
 /**
+ * @param {Context} ctx
  * @param {{ pin: string, ca: string } | undefined} trust
  * @param {boolean} [plain]
  * @returns {any}
  */
-function nodeFetch(trust, plain = false) {
+function nodeFetch(ctx, trust, plain = false) {
   const builtin = globalThis.process.getBuiltinModule
   const tls = builtin('node:tls')
   const http = builtin('node:http')
@@ -378,7 +379,7 @@ function nodeFetch(trust, plain = false) {
     const secure = 'https:' === url.protocol
     if (null != def.dispatcher) {
       if (null != trust && secure) {
-        throw new Error('tls cannot be honoured over a proxy dispatcher')
+        throw ctx.error('fetch_tls', 'tls cannot be honoured over a proxy dispatcher')
       }
       return globalThis.fetch(fullurl, def)
     }
@@ -488,7 +489,7 @@ async function fetcher(ctx, fullurl, fetchdef) {
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
-  const fetch = own && node && (null != trust || transfer) ? nodeFetch(trust, transfer) : sysfetch
+  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, trust, transfer) : sysfetch
 
   if (!bare) {
     defaultUserAgent(fetchdef)

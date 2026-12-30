@@ -107,7 +107,7 @@ sub scripted_fetcher {
     my $body = defined $spec->{body} ? $spec->{body} : {};
 
     if ($spec->{cut}) {
-      my $raw = Voxgig::Struct::stringify($body);
+      my $raw = Voxgig::Struct::jsonify($body, { indent => 0 });
       return ({
         'status'     => $status,
         'statusText' => ($status < 400 ? 'OK' : 'ERR'),
@@ -123,7 +123,7 @@ sub scripted_fetcher {
       'statusText' => ($status < 400 ? 'OK' : 'ERR'),
       'headers'    => { %{ $spec->{headers} || {} } },
       'json'       => sub { $body },
-      'body'       => Voxgig::Struct::stringify($body),
+      'body'       => Voxgig::Struct::jsonify($body, { indent => 0 }),
     }, undef);
   };
 }
@@ -154,16 +154,29 @@ sub translated {
 }
 
 
-# A case's features, with the mock transport off where the case names no
-# test feature itself, so test mode answers from the case's script.
+# A case's features, and off where the case does not name it: the mock
+# transport, so test mode answers from the case's script, and each feature the
+# project starts for every client.
 sub scripted {
-  my ($feature) = @_;
-  my $features = ProjectNameConfig::make_config()->{feature};
-  return $feature
-    if !(Voxgig::Struct::ismap($features) && defined $features->{test})
-    || (defined $feature && !Voxgig::Struct::islist($feature))
-    || grep { Voxgig::Struct::ismap($_) && 'test' eq ($_->{name} // '') } @{ $feature || [] };
-  return [ @{ $feature || [] }, { 'name' => 'test', 'active' => Voxgig::Struct::JFALSE() } ];
+  my ($opts, $feature) = @_;
+  my $listed = !defined $feature || Voxgig::Struct::islist($feature);
+  my %named = map { $_ => 1 } $listed
+    ? map { Voxgig::Struct::ismap($_) ? ($_->{name} // '') : () } @{ $feature || [] } : keys %$feature;
+  my $no = Voxgig::Struct::JFALSE();
+  my %off;
+  for my $name (sort keys %{ ProjectNameConfig::make_config()->{feature} || {} }) {
+    next if $named{$name} || !('test' eq $name ? $listed : ProjectNameTestRunner::turned_on({}, $name));
+    my $path = path_of("feature.$name.active");
+    my $own = path_of('feature') . ".$name.";
+    if (0 == index $path, $own) { place(\%off, "$name." . substr($path, length $own), $no) }
+    else { place($opts, $path, $no) }
+  }
+  if (%off) {
+    $feature = $listed ? [ @{ $feature || [] }, map { +{ 'name' => $_, %{ $off{$_} } } } sort keys %off ]
+      : { %$feature, %off };
+  }
+  place($opts, path_of('feature'), $feature, 1) if defined $feature;
+  return;
 }
 
 
@@ -180,8 +193,7 @@ sub build_client {
   extended($given);
   $opts = { %$opts, %$given };
   server_variables($opts);
-  my $features = scripted($kase->{feature});
-  place($opts, path_of('feature'), $features, 1) if defined $features;
+  scripted($opts, $kase->{feature});
   place($opts, path_of('utility'),
     { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) }, 1);
   # Outside test mode each required option is set, but the one a refusal names.
@@ -304,8 +316,11 @@ sub in_each {
 sub usable_ops {
   my ($want, $acts) = @_;
   my @picked;
-  for my $cand (candidates(build_client({}))) {
+  my $probe = build_client({});
+  for my $cand (candidates($probe)) {
     next unless in_each($cand->{op}, $acts->{ops});
+    next if $acts->{numbered} && !pages_by_number($probe, $cand);
+    next if $acts->{whole} && !answers_whole($probe, $cand);
     my $method = method_sent($cand);
     next unless defined $method && in_each($method, $acts->{methods});
     push @picked, $cand;
@@ -540,14 +555,9 @@ sub credential_options {
 sub required_lacking {
   my ($client, $kase) = @_;
   return undef unless Voxgig::Struct::is_jbool($kase->{required});
-  my $features = $client->{_rootctx}{config}{feature};
   my @sets = sets_of($client);
   my $listed = grep { 'ARRAY' eq ref $_->{credential} && @{ $_->{credential} } } @sets;
-  my $supplied = grep {
-    my $f = Voxgig::Struct::ismap($features) ? $features->{$_} : undef;
-    Voxgig::Struct::ismap($f) && Voxgig::Struct::ismap($f->{options})
-      && ProjectNameHelpers::is_true($f->{options}{active})
-  } qw(secrets station);
+  my $supplied = grep { ProjectNameTestRunner::turned_on({}, $_) } qw(secrets station);
   if (${ $kase->{required} }) {
     return $listed && !$supplied ? undef : 'a credential the project requires';
   }
@@ -963,7 +973,9 @@ sub generated {
 }
 
 # What some features act on: a list for each `ops` option, which names
-# operations, and for each `methods` option, which names request methods.
+# operations, and for each `methods` option, which names request methods. The
+# cases of `paging` script a list that is asked for by page number, and those
+# of `streaming` an answer that is the list alone.
 sub acts_on {
   my (@features) = @_;
   my $config = ProjectNameConfig::make_config()->{feature} || {};
@@ -971,7 +983,36 @@ sub acts_on {
   for my $key ('ops', 'methods') {
     $acts{$key} = [ grep { ref $_ eq 'ARRAY' } map { (($config->{$_} || {})->{options} || {})->{$key} } @features ];
   }
+  $acts{numbered} = (grep { 'paging' eq $_ } @features) && generated('paging') ? 1 : 0;
+  $acts{whole} = (grep { 'streaming' eq $_ } @features) && generated('streaming') ? 1 : 0;
   return \%acts;
+}
+
+# Whether every endpoint of an operation is asked for by page number and keeps
+# the parts of a page where the cases of `paging` script them.
+sub pages_by_number {
+  my ($client, $op) = @_;
+  my $options = ProjectNameConfig::make_config()->{feature}{paging}{options} || {};
+  my $param = $options->{param} || {};
+  my $page = $param->{page} || 'page';
+  my $cursor = $param->{cursor} || 'cursor';
+  for my $point (points_of($client, $op)) {
+    my $form = ($point->{transform} || {})->{page} || {};
+    my %at = map { my $at = $form->{$_} // ''; $at =~ s/`//g; ($_ => $at) } qw(cursor next more);
+    my %query = map { ($_->{name} // '' => 1, $_->{orig} // '' => 1) } @{ ($point->{args} || {})->{query} || [] };
+    my %body = map { $_ => 1 } @{ $point->{fields} || [] };
+    return 0 unless 'graphql' ne ($point->{kind} // '') && '' eq $at{cursor}
+      && $at{next} =~ /\A(?:body\.next)?\z/ && $at{more} =~ /\A(?:body\.has_more)?\z/
+      && !$body{$page} && !$body{$cursor} && ($query{$page} || !$query{$cursor});
+  }
+  return 1;
+}
+
+# Whether every endpoint of an operation answers with its records alone, and not
+# under a field of the body, as many APIs and all of GraphQL do.
+sub answers_whole {
+  my ($client, $op) = @_;
+  return !grep { (($_->{transform} || {})->{res} // '') !~ /\A(?:`body`)?\z/ } points_of($client, $op);
 }
 
 my %ACTING;
@@ -1170,8 +1211,7 @@ sub run_binary_case {
   my $opts = {};
   place($opts, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
   place($opts, path_of('test.active'), Voxgig::Struct::JTRUE());
-  my $features = scripted($kase->{feature});
-  place($opts, path_of('feature'), $features, 1) if defined $features;
+  scripted($opts, $kase->{feature});
   place($opts, path_of('utility'), { 'fetcher' => bytes_fetcher($kase->{res}
     || [ { status => 200, body => '' } ], \@sent) }, 1);
   my $client = ProjectNameSDK->new($opts);
@@ -1292,8 +1332,9 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   my @acted_on = map { @$_ } @{ $acts->{ops} }, @{ $acts->{methods} };
   my @usable = acting_ops($name);
   if (@acted_on && !@usable) {
-    diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s)',
-      $name, join(', ', @acted_on)));
+    diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s%s)',
+      $name, join(', ', @acted_on), $acts->{numbered} ? ', by page number' : '',
+      $acts->{whole} ? ', answered with the records alone' : ''));
     next;
   }
 

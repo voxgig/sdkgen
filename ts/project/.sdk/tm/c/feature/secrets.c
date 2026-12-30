@@ -67,11 +67,11 @@
 //     duration of the call). It runs once, in the client constructor,
 //     which is single threaded by core/context.c's own declaration; the
 //     same declaration is what lets this port drop go's mutex / in-flight
-//     promise apparatus. The pool a chain is built from is never freed:
-//     the c SDK is never-free (core/sdk.h "MEMORY MODEL"), and plugin's
-//     C port holds its declarations in a process arena regardless.
+//     promise apparatus. The pool a chain is built from goes with the
+//     client, and a purchase has one of its own that goes with the call;
+//     plugin's C port holds its declarations in a process arena regardless.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include "secrets.h"
@@ -112,7 +112,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -188,20 +188,18 @@ typedef struct {
   sek_pool* pool;
 } CustomData;
 
+// A program reaches it through the live chain too, outside every call.
 static sek_err custom_lookup(sek_provider* self, const char* name, char** out) {
   CustomData* d = (CustomData*)self->data;
+  sek_err failed = NULL;
+  v_scope* step = scope_step();
   voxgig_value* got = call_vfn(d->fn, v_str(name));
-  *out = NULL;
-  if (voxgig_is_string(got)) {
-    *out = sek_strdup(d->pool, voxgig_as_string(got));
-    return NULL;
-  }
-  if (voxgig_is_map(got)) {
-    const char* emsg = get_str(got, "__err__");
-    if (NULL != emsg) return sek_strdup(d->pool, emsg);
-  }
-  // Noval, Null, or anything that is not a value: a MISS.
-  return NULL;
+  const char* emsg = voxgig_is_map(got) ? get_str(got, "__err__") : NULL;
+  if (NULL != emsg) failed = sek_strdup(d->pool, emsg);
+  // Noval, Null, or anything else that is not a string: a MISS.
+  *out = voxgig_is_string(got) ? sek_strdup(d->pool, voxgig_as_string(got)) : NULL;
+  scope_close(step);
+  return failed;
 }
 
 static const char* custom_describe(sek_provider* self) {
@@ -211,7 +209,7 @@ static const char* custom_describe(sek_provider* self) {
 
 static sek_provider* custom_provider(sek_pool* pool, voxgig_value* fn) {
   CustomData* d = (CustomData*)sek_alloc(pool, sizeof(CustomData));
-  d->fn = v_share(fn);
+  d->fn = fn;
   d->pool = pool;
   return sek_provider_new(pool, custom_lookup, custom_describe, d);
 }
@@ -329,7 +327,6 @@ static bool spec_of_map(sek_pool* pool, voxgig_value* m, sek_spec* spec, const c
 static bool secrets_authon(SecretsFeature* f) {
   voxgig_value* active = option_value(f->rootctx, option_entry("auth.active"));
   bool off = voxgig_is_bool(active) && !voxgig_as_bool(active);
-  voxgig_release(active);
   return f->declared && !off;
 }
 
@@ -399,7 +396,6 @@ static char* secrets_pair(SecretsFeature* f, voxgig_value* scheme, const char* t
 static char* secrets_escurl(const char* text) {
   voxgig_value* v = voxgig_new_string(text);
   char* out = voxgig_escurl(v);
-  voxgig_release(v);
   return out;
 }
 
@@ -566,9 +562,18 @@ static void secrets_setcred(SecretsFeature* f, const char* value) {
   secrets_share(f);
 }
 
+// The transport's own refusal, in place of the last; NULL for none.
+static void secrets_refusal(SecretsFeature* f, PNError* e) {
+  PNError* was = f->refused;
+  f->refused = pn_error_keep(e);
+  pn_error_free(was);
+}
+
 // ---- the exchange -----------------------------------------------------------
 
 #define SECRETS_REDIRECT_MAX 5
+
+static void secrets_pool_free(void* pool) { sek_pool_free((sek_pool*)pool); }
 
 // "scheme://host:port" of an absolute http(s) URL, the port defaulted; and,
 // in *rest, where its authority ends. 0 when it is not one.
@@ -640,13 +645,13 @@ static char* secrets_moved(sek_pool* pool, const char* url, const char* at, voxg
 // One request of the exchange, through the SDK's own transport beneath every
 // feature's wrapper: it holds the test feature's block and the GET-only
 // guard, and its refusal is kept for the gate. A pool-owned message on failure.
-static const char* secrets_send(SecretsFeature* f, Context* ctx,
+static const char* secrets_send(SecretsFeature* f, sek_pool* pool, Context* ctx,
                                 const char* url, voxgig_value* fetchdef, voxgig_value** res) {
   PNError* ferr = NULL;
   *res = fetcher_util(NULL, ctx, url, fetchdef, &ferr);
   if (NULL == ferr) return NULL;
-  f->refused = ferr;
-  return sek_strdup(f->pool, ferr->msg ? ferr->msg : "secrets: transport failed");
+  secrets_refusal(f, ferr);
+  return sek_strdup(pool, ferr->msg ? ferr->msg : "secrets: transport failed");
 }
 
 // The form codec's serialisation, repeated: that codec ships only with a
@@ -689,18 +694,18 @@ static int64_t secrets_expiry(voxgig_value* expires) {
 
 // The client grant's request: RFC 6749 section 2.3.1 Basic, each half
 // form-encoded before the pair is joined, and the grant as a form body.
-static voxgig_value* secrets_grantdef(SecretsFeature* f) {
+static voxgig_value* secrets_grantdef(SecretsFeature* f, sek_pool* pool) {
   SecretsExchange* x = f->exchange;
-  char* pair = sek_fmt(f->pool, "%s:%s", secrets_form_part(f->pool, f->clientid),
-                       secrets_form_part(f->pool, f->clientsecret));
+  char* pair = sek_fmt(pool, "%s:%s", secrets_form_part(pool, f->clientid),
+                       secrets_form_part(pool, f->clientsecret));
   char* basic = clean_base64(pair);
   if (NULL != basic) clean_add_cfg(f->cleancfg, basic);
-  char* authz = sek_fmt(f->pool, "Basic %s", NULL == basic ? "" : basic);
+  char* authz = sek_fmt(pool, "Basic %s", NULL == basic ? "" : basic);
   free(basic);
   char* body = '\0' == x->scope[0]
-    ? sek_fmt(f->pool, "grant_type=%s", SECRETS_GRANT_CLIENT)
-    : sek_fmt(f->pool, "grant_type=%s&scope=%s", SECRETS_GRANT_CLIENT,
-              secrets_form_part(f->pool, x->scope));
+    ? sek_fmt(pool, "grant_type=%s", SECRETS_GRANT_CLIENT)
+    : sek_fmt(pool, "grant_type=%s&scope=%s", SECRETS_GRANT_CLIENT,
+              secrets_form_part(pool, x->scope));
   return cmap(4,
     "method", v_str(x->method),
     "headers", cmap(2,
@@ -721,7 +726,7 @@ static char* secrets_at(voxgig_value* slot, const char* key, const char* fkey) {
 // pool-owned message, or NULL for success with the token in f->cred.
 static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   SecretsExchange* x = f->exchange;
-  f->refused = NULL;
+  secrets_refusal(f, NULL);
 
   // TEST MODE BUYS NOTHING. The test feature replaces the transport so no
   // request leaves the process; an exchange here would be the one HTTP
@@ -739,6 +744,8 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     return NULL;
   }
 
+  sek_pool* pool = (sek_pool*)v_defer(sek_pool_new(), secrets_pool_free);
+
   // Each named by the option the caller sets it with.
   voxgig_value* target = secrets_target(f);
   voxgig_value* slot = secrets_buys(f, target) ? getp(target, "slot") : NULL;
@@ -751,7 +758,7 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     for (int i = 0; i < 2 && NULL == missing; i++) {
       if (NULL == held[i][0] || '\0' == held[i][0][0]) {
         char* at = secrets_at(slot, held[i][2], held[i][3]);
-        missing = sek_fmt(f->pool,
+        missing = sek_fmt(pool,
           "secrets: no client credentials: the provider chain has no '%s', and "
           "%s is unset", held[i][1], at);
         free(at);
@@ -760,7 +767,7 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   } else if (NULL == f->refresh || '\0' == f->refresh[0]) {
     char* at = secrets_at(slot, "refresh", "exchange.refresh");
     bool or = '\0' != f->secretname[0] && 0 != strcmp(f->secretname, f->refreshname);
-    missing = sek_fmt(f->pool,
+    missing = sek_fmt(pool,
       "secrets: no refresh token: the provider chain has no '%s%s%s', and "
       "%s is unset", f->refreshname, or ? "' or '" : "", or ? f->secretname : "", at);
     free(at);
@@ -775,8 +782,8 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   while (0 < blen && '/' == base[blen - 1]) blen--;
   const char* path = x->path;
   while ('/' == path[0]) path++;
-  char* url = '\0' != x->url[0] ? sek_fmt(f->pool, "%s", x->url)
-                                 : sek_fmt(f->pool, "%.*s/%s", (int)blen, base, path);
+  char* url = '\0' != x->url[0] ? sek_fmt(pool, "%s", x->url)
+                                 : sek_fmt(pool, "%.*s/%s", (int)blen, base, path);
 
   // The body is MARSHALLED, never concatenated: a refresh token (or a
   // configured request-field name) carrying a quote, backslash or newline
@@ -784,11 +791,11 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   // own JSON writer does it.
   voxgig_value* fetchdef;
   if (x->client) {
-    fetchdef = secrets_grantdef(f);
+    fetchdef = secrets_grantdef(f, pool);
   } else {
-    sek_json* body = sek_json_obj(f->pool);
-    sek_json_set(f->pool, body, x->request, sek_json_str(f->pool, f->refresh));
-    char* bodytext = sek_json_stringify(f->pool, body);
+    sek_json* body = sek_json_obj(pool);
+    sek_json_set(pool, body, x->request, sek_json_str(pool, f->refresh));
+    char* bodytext = sek_json_stringify(pool, body);
 
     // Never followed: a redirect would carry the refresh token on.
     fetchdef = cmap(4,
@@ -799,39 +806,43 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   }
 
   voxgig_value* res = NULL;
-  const char* sent = secrets_send(f, ctx, url, fetchdef, &res);
+  const char* sent = secrets_send(f, pool, ctx, url, fetchdef, &res);
   if (NULL != sent) return sent;
 
   // By option alone, and only while the exchange stays on its own origin.
   const char* at = url;
   for (int hops = 0; x->sameorigin && hops < SECRETS_REDIRECT_MAX; hops++) {
-    char* next = secrets_moved(f->pool, url, at, res);
+    char* next = secrets_moved(pool, url, at, res);
     if (NULL == next) break;
     at = next;
     answer_body_cancel(res);
-    sent = secrets_send(f, ctx, at, fetchdef, &res);
+    sent = secrets_send(f, pool, ctx, at, fetchdef, &res);
     if (NULL != sent) return sent;
   }
 
   int64_t status = to_int(getp(res, "status"));
   if (200 > status || 300 <= status) {
     answer_body_cancel(res);
-    return sek_fmt(f->pool, "secrets: token exchange failed: %lld from %s",
+    return sek_fmt(pool, "secrets: token exchange failed: %lld from %s",
                    (long long)status, url);
   }
 
   voxgig_value* jf = getp(res, "json");
+  bool read = voxgig_is_func(jf);
   voxgig_value* parsed;
-  if (voxgig_is_func(jf)) {
+  if (read) {
     parsed = call_json(jf);
   } else {
     voxgig_value* raw = getp(res, "body");
-    parsed = voxgig_is_string(raw) ? json_parse(voxgig_as_string(raw)) : raw;
+    parsed = voxgig_is_string(raw) ? json_parse(json_text(voxgig_as_string(raw))) : raw;
   }
 
   const char* token = get_str(parsed, x->response);
+
+  if (!read) answer_body_cancel(res);
+
   if (NULL == token || '\0' == token[0]) {
-    return sek_fmt(f->pool, "secrets: token exchange returned no '%s' field from %s",
+    return sek_fmt(pool, "secrets: token exchange returned no '%s' field from %s",
                    x->response, url);
   }
 
@@ -858,7 +869,7 @@ static sek_err secrets_refuse(void* ctx, sek_pool* pool, const char* method, con
   SecretsFeature* f = (SecretsFeature*)ctx;
   PNError* refused = fetcher_getonly_refusal(f->client->rootctx, url, method);
   if (NULL == refused) return NULL;
-  f->refused = refused;
+  secrets_refusal(f, refused);
   return sek_strdup(pool, NULL != refused->msg ? refused->msg : "secrets: refused");
 }
 
@@ -892,7 +903,7 @@ static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   // credential each scheme sends decides the hit. A provider ERROR fails the
   // op (via the transport gate); only a MISS falls through.
   bool hit = true;
-  f->refused = NULL;
+  secrets_refusal(f, NULL);
   for (size_t i = 0; i < f->nnames; i++) {
     char* found = NULL;
     sek_err err = sek_try(f->sek, f->names[i], &found);
@@ -976,7 +987,7 @@ static const char* secrets_hold(SecretsFeature* f, Context* ctx, bool hit) {
 // purchase on a refusal does.
 static void secrets_renew(SecretsFeature* f, Context* ctx) {
   if (0 == f->renewat || now_ms() < f->renewat) return;
-  if (NULL != secrets_buy(f, ctx)) f->refused = NULL;
+  if (NULL != secrets_buy(f, ctx)) secrets_refusal(f, NULL);
 }
 
 // ---- the transport wrapper --------------------------------------------------
@@ -1006,14 +1017,15 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
   if (mine && f->lone) {
     voxgig_strvec_free(&own);
     register_query(f->rootctx, url, NULL);
-    return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+    return fetcher_call(st->inner, ctx, url, fetchdef, err);
   }
   const char* rerr = secrets_resolve(f, ctx);
   if (NULL != rerr) {
     voxgig_strvec_free(&own);
     f->track.refused++;
-    *err = NULL != f->refused ? f->refused : context_make_error(ctx, "secrets_resolve", rerr);
-    f->refused = NULL;
+    *err = NULL != f->refused ? pn_error_own(pn_error_keep(f->refused))
+                              : context_make_error(ctx, "secrets_resolve", rerr);
+    secrets_refusal(f, NULL);
     return NULL;
   }
 
@@ -1031,7 +1043,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
   // is not an expired token, and retrying would transmit the credential that
   // auth off withholds.
   if (NULL == f->exchange || !secrets_authon(f) || mine) {
-    voxgig_value* out = st->inner->fn(st->inner, ctx, sent, fetchdef, err);
+    voxgig_value* out = fetcher_call(st->inner, ctx, sent, fetchdef, err);
     free(owned);
     return out;
   }
@@ -1044,7 +1056,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     char* used = strdup(f->cred);
 
     PNError* e = NULL;
-    voxgig_value* out = st->inner->fn(st->inner, ctx, sent, fetchdef, &e);
+    voxgig_value* out = fetcher_call(st->inner, ctx, sent, fetchdef, &e);
 
     if (NULL != e || attempt >= max || !secrets_spent(f, out)) {
       free(used);
@@ -1064,7 +1076,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
         // The purchase failed: answer with the API's own refusal rather
         // than this one. The caller asked for data, and the refusal is
         // the more useful of the two - the exchange error is a symptom.
-        f->refused = NULL;
+        secrets_refusal(f, NULL);
         free(used);
         free(owned);
         return out;
@@ -1107,6 +1119,25 @@ static void secrets_give(SecretsFeature* f, sek_map** given, const char* name, c
   sek_map_set(*given, name, value);
 }
 
+static void secrets_unchain(SecretsFeature* f) {
+  if (NULL != f->sek) sek_close(f->sek);
+  f->sek = NULL;
+  sek_pool_free(f->pool);
+  f->pool = NULL;
+}
+
+static void secrets_free(void* ptr) {
+  SecretsFeature* f = (SecretsFeature*)ptr;
+  secrets_unchain(f);
+  secrets_refusal(f, NULL);
+  free(f->initerr);
+  free(f->cred);
+  free(f->refresh);
+  free(f->clientid);
+  free(f->clientsecret);
+  free(f);
+}
+
 // Init is sync by feature contract: build the chain, never look anything up
 // here.
 static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
@@ -1145,13 +1176,10 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   // ever discovered from one, and this is the one place a response can be
   // seen and the request tried again.
   Utility* util = context_util(ctx);
-  SecretsState* st = (SecretsState*)calloc(1, sizeof(SecretsState));
+  SecretsState* st = (SecretsState*)v_defer(calloc(1, sizeof(SecretsState)), free);
   st->inner = util->fetcher;
   st->f = f;
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = secrets_fetch;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(secrets_fetch, st);
 
   // The provider chain is asked for each credential by its option's id, or
   // for the one of a set of one scheme by the name the caller gives.
@@ -1161,6 +1189,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   const char* refreshid = secrets_buys(f, tscheme) ? get_str(getp(tscheme, "slot"), "refresh") : NULL;
   f->refreshname = NULL == refreshid ? f->secretname : f->lone && '\0' != named[0] ? named : refreshid;
   f->cache = fopt_bool(options, "cache", true);
+  secrets_unchain(f);
   f->pool = sek_pool_new();
 
   // Exchange config, normalised once. NULL when off, so every later
@@ -1168,7 +1197,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   // buys none.
   voxgig_value* xopts = fopt_map(options, "exchange");
   if (0 <= f->target && fopt_bool(xopts, "active", false)) {
-    SecretsExchange* x = (SecretsExchange*)calloc(1, sizeof(SecretsExchange));
+    SecretsExchange* x = (SecretsExchange*)v_defer(calloc(1, sizeof(SecretsExchange)), free);
     x->client = 0 == strcmp(SECRETS_GRANT_CLIENT, fopt_str(xopts, "grant", "refresh_token"));
     x->scope = fopt_str(xopts, "scope", "");
     x->path = fopt_str(xopts, "path", "auth/token");
@@ -1181,13 +1210,13 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     voxgig_value* sl = fopt_list(xopts, "statuses");
     if (voxgig_is_list(sl) && 0 < voxgig_as_list(sl)->len) {
       voxgig_list* l = voxgig_as_list(sl);
-      x->statuses = (int64_t*)calloc(l->len, sizeof(int64_t));
+      x->statuses = (int64_t*)v_defer(calloc(l->len, sizeof(int64_t)), free);
       for (size_t i = 0; i < l->len; i++) {
         if (voxgig_is_number(l->items[i])) x->statuses[x->nstatuses++] = to_int(l->items[i]);
       }
     }
     if (0 == x->nstatuses) {
-      x->statuses = (int64_t*)calloc(1, sizeof(int64_t));
+      x->statuses = (int64_t*)v_defer(calloc(1, sizeof(int64_t)), free);
       x->statuses[0] = 401;
       x->nstatuses = 1;
     }
@@ -1215,9 +1244,9 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     voxgig_value* slot = getp(secrets_item(f->schemes, i), "slot");
     records += v_is_map(slot) ? voxgig_as_map(slot)->len : 0;
   }
-  f->ids = (const char**)calloc(records + 1, sizeof(char*));
-  f->names = (const char**)calloc(records + 1, sizeof(char*));
-  f->sends = (const char**)calloc(records + 1, sizeof(char*));
+  f->ids = (const char**)v_defer(calloc(records + 1, sizeof(char*)), free);
+  f->names = (const char**)v_defer(calloc(records + 1, sizeof(char*)), free);
+  f->sends = (const char**)v_defer(calloc(records + 1, sizeof(char*)), free);
   for (size_t i = 0; i < nschemes; i++) {
     voxgig_value* scheme = secrets_item(f->schemes, i);
     if (NULL != f->exchange && (long)i == f->target) continue;
@@ -1339,6 +1368,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
       f->sek = sek;
     }
   }
+  free(specs);
 }
 
 static void secrets_hook(Feature* f, const char* name, Context* ctx) {
@@ -1347,10 +1377,10 @@ static void secrets_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* secrets_track(Feature* fb) {
   SecretsFeature* f = (SecretsFeature*)fb;
-  return cmap(3,
+  return v_handed(cmap(3,
     "resolves", v_num((double)f->track.resolves),
     "buys", v_num((double)f->track.buys),
-    "refused", v_num((double)f->track.refused));
+    "refused", v_num((double)f->track.refused)));
 }
 
 static const FeatureVT SECRETS_VT = {
@@ -1359,9 +1389,9 @@ static const FeatureVT SECRETS_VT = {
 };
 
 Feature* feature_secrets_new(void) {
-  SecretsFeature* f = (SecretsFeature*)calloc(1, sizeof(SecretsFeature));
+  SecretsFeature* f = (SecretsFeature*)v_defer(calloc(1, sizeof(SecretsFeature)), secrets_free);
   f->base.vt = &SECRETS_VT;
-  f->name = strdup("secrets");
+  f->name = "secrets";
   f->active = true; // overridden by init from options
   f->add_opts = NULL;
   f->options = voxgig_new_undef();

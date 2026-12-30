@@ -33,7 +33,7 @@ function entityOp(opname: string, present: boolean, entityname: string): string 
   }
   if (writeData) {
     post += `            if not (is_nullish result.rt_resdata) then
-              ent.e_data <- (match to_map (clone result.rt_resdata) with Map _ as m -> m | _ -> empty_map ());\n`
+              ent.e_data <- (match to_map result.rt_resdata with Map _ as m -> m | _ -> empty_map ());\n`
   }
   if ('' === post) {
     post = `            ()\n`

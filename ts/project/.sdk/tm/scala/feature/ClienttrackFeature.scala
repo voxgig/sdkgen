@@ -1,7 +1,6 @@
 package SCALAPACKAGE.feature
 
 import java.util.{LinkedHashMap, Map => JMap}
-import java.util.concurrent.ThreadLocalRandom
 import SCALAPACKAGE.core.{Context, SdkClient}
 
 // Client tracking. Establishes a stable per-client session id at
@@ -71,7 +70,9 @@ class ClienttrackFeature extends BaseFeature("clienttrack", "0.0.1", true) {
       FeatureOptions.foptStr(h, "agent", "User-Agent"), agentName())
     FeatureOptions.fheaderSetDefault(spec.headers,
       FeatureOptions.foptStr(h, "client", "X-Client-Id"), session)
-    spec.headers.put(FeatureOptions.foptStr(h, "request", "X-Request-Id"), requestId)
+    val request = FeatureOptions.foptStr(h, "request", "X-Request-Id")
+    spec.headers.put(request, requestId)
+    FeatureOptions.fpercall(ctx, request)
   }
 
   private def agentName(): String = {
@@ -86,13 +87,6 @@ class ClienttrackFeature extends BaseFeature("clienttrack", "0.0.1", true) {
         return f.asInstanceOf[java.util.function.Function[String, String]].apply(kind)
       case _ =>
     }
-    val r = ThreadLocalRandom.current()
-    var id = String.format("%s-%06x%06x%06x", kind.substring(0, 1),
-      java.lang.Integer.valueOf(r.nextInt(0x1000000)), java.lang.Integer.valueOf(r.nextInt(0x1000000)),
-      java.lang.Integer.valueOf(r.nextInt(0x1000000)))
-    if (id.length() > 20) {
-      id = id.substring(0, 20)
-    }
-    id
+    kind.substring(0, 1) + "-" + FeatureOptions.frandomHex(9)
   }
 }

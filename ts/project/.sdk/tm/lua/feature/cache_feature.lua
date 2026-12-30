@@ -8,9 +8,13 @@
 -- header sets within one store without holding a header value. It is not a
 -- cryptographic commitment.
 
+local json = require("dkjson")
+local vs = require("utility.struct.struct")
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local media = require("utility.media")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 local transfer = require("utility.transfer")
 local bare_of = require("utility.origin").bare_of
 
@@ -77,22 +81,7 @@ local function siphash24(key, data)
 end
 
 
--- The system's random source where it has one; otherwise math.random, which
--- is not a cryptographic generator.
 CacheFeature._siphash24 = siphash24
-
-
-local function cache_secret()
-  local f = io.open("/dev/urandom", "rb")
-  local bytes = f and f:read(16) or ""
-  if f then
-    f:close()
-  end
-  while #bytes < 16 do
-    bytes = bytes .. string.char(math.random(0, 255))
-  end
-  return bytes
-end
 
 
 local function header_text(v)
@@ -107,7 +96,7 @@ end
 -- response may not be stored.
 local function cache_lifetime(headers, ttl)
   local control = ""
-  for k, v in pairs(headers or {}) do
+  for k, v in pairs(type(headers) == "table" and headers or {}) do
     if type(k) == "string" and ascii.lower(k) == "cache-control" then
       control = ascii.lower(header_text(v) or "")
     end
@@ -159,6 +148,55 @@ local function scope_under(scope, prefix)
 end
 
 
+-- Whether two bodies are the same in kind and in value. What the reader never
+-- makes is not the same.
+local function same_value(a, b)
+  if type(a) ~= type(b) or math.type(a) ~= math.type(b) then
+    return false
+  end
+  if type(a) ~= "table" then
+    return a == b
+  end
+  local ma, mb = getmetatable(a), getmetatable(b)
+  if type(ma) ~= "table" or type(mb) ~= "table" or ma.__jsontype == nil or ma.__jsontype ~= mb.__jsontype then
+    return false
+  end
+  for k, v in pairs(a) do
+    if not same_value(v, b[k]) then
+      return false
+    end
+  end
+  for k in pairs(b) do
+    if a[k] == nil then
+      return false
+    end
+  end
+  return true
+end
+
+
+-- A body of one answer's own.
+local function snapshot_body(snapshot)
+  if snapshot.valued then
+    return helpers.copy_value(snapshot.data)
+  end
+  local ok, data = pcall(media.read_json, snapshot.text)
+  if ok then
+    return data
+  end
+  return nil
+end
+
+
+local function snapshot_size(snapshot)
+  local size = #(snapshot.text or "")
+  if snapshot.valued then
+    size = size + #vs.jsonify(snapshot.data, { indent = 0 })
+  end
+  return size
+end
+
+
 function CacheFeature.new()
   local self = setmetatable(BaseFeature.new(), CacheFeature)
   self.version = "0.0.1"
@@ -168,6 +206,7 @@ function CacheFeature.new()
   self.options = nil
   self.store = {}
   self.order = {}
+  self.size = 0
   return self
 end
 
@@ -188,7 +227,8 @@ function CacheFeature:init(ctx, options)
 
   self.store = {}
   self.order = {}
-  self.secret = cache_secret()
+  self.size = 0
+  self.secret = helpers.random_bytes(16)
 
   local cache_self = self
   local utility = ctx.utility
@@ -231,51 +271,69 @@ function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
   end
 
   local headers = fetchdef ~= nil and fetchdef["headers"] or nil
-  local key = method .. " " .. fullurl .. " " .. self:_digest(headers)
+  local key = method .. " " .. fullurl .. " " .. self:_digest(ctx, headers)
   local now = self:_now()
   local hit = self.store[key]
 
   if hit ~= nil and hit.expiry > now then
     self:_track("hit")
-    return self:_replay(hit.snapshot), nil
+    return self:_replay(hit.snapshot, snapshot_body(hit.snapshot)), nil
   end
+  self:_drop(key)
 
   local res, err = inner(ctx, fullurl, fetchdef)
 
-  -- A body that declares another type than JSON passes by, unread.
-  if self:_cacheable(res, err) and not self:_json(res) then
+  local ttl = 0
+  if err == nil and self:_cacheable(res) then
+    ttl = cache_lifetime(res["headers"], self.options["ttl"] == nil and 5000 or self.options["ttl"])
+  end
+  if ttl <= 0 then
     self:_track("bypass")
     return res, err
   end
 
-  if self:_cacheable(res, err) then
-    local snapshot = self:_snapshot(res)
-    local ttl = cache_lifetime(snapshot.headers,
-      self.options["ttl"] == nil and 5000 or self.options["ttl"])
-    if ttl <= 0 then
+  local given = nil
+  local told = media.gives_text(res)
+  if type(res["json"]) == "function" and media.has_body(res) then
+    local ok, value = pcall(res["json"])
+    if not ok then
+      -- Not stored: the operation meets the failure.
       self:_track("bypass")
-      return self:_replay(snapshot), nil
+      local failing = {}
+      for k, v in pairs(res) do
+        failing[k] = v
+      end
+      failing.json = function() error(value, 0) end
+      return failing, nil
     end
-    self:_drop(key)
-    self:_evict()
-    table.insert(self.order, key)
-    self.store[key] = { expiry = now + ttl, scope = url_scope(fullurl), snapshot = snapshot }
-    self:_track("miss")
-    return self:_replay(snapshot), nil
+    given = value
+  else
+    transfer.cancel_body(res)
   end
 
-  self:_track("bypass")
-  return res, err
+  local snapshot, data = self:_snapshot(res, given, told)
+  local size = snapshot_size(snapshot)
+  if size > self:_size_max() then
+    self:_track("bypass")
+  else
+    self:_put(key, { expiry = now + ttl, scope = url_scope(fullurl), size = size, snapshot = snapshot })
+    self:_track("miss")
+  end
+  return self:_replay(snapshot, data), nil
 end
 
 
-function CacheFeature:_digest(headers)
+-- A header that a feature writes anew for each call is no part of the request.
+function CacheFeature:_digest(ctx, headers)
+  local percall = {}
+  for _, name in ipairs(ctx.out["percall"] or {}) do
+    percall[name] = true
+  end
   local pairs_ = {}
   if type(headers) == "table" then
     for k, v in pairs(headers) do
-      local text = type(k) == "string" and header_text(v) or nil
-      if text ~= nil then
-        table.insert(pairs_, { ascii.lower(k), text })
+      if type(k) == "string" and not percall[k] then
+        table.insert(pairs_, { ascii.lower(k), plainmod.header_text(k, v) })
       end
     end
   end
@@ -308,11 +366,26 @@ function CacheFeature:_invalidate(url)
 end
 
 
+-- The oldest entries go first.
+function CacheFeature:_put(key, entry)
+  self:_drop(key)
+  local max = self.options["max"] == nil and 256 or self.options["max"]
+  while #self.order > 0 and (#self.order >= max or self.size + entry.size > self:_size_max()) do
+    self:_drop(self.order[1])
+  end
+  table.insert(self.order, key)
+  self.store[key] = entry
+  self.size = self.size + entry.size
+end
+
+
 function CacheFeature:_drop(key)
-  if self.store[key] == nil then
+  local entry = self.store[key]
+  if entry == nil then
     return
   end
   self.store[key] = nil
+  self.size = self.size - entry.size
   for i = #self.order, 1, -1 do
     if self.order[i] == key then
       table.remove(self.order, i)
@@ -321,16 +394,30 @@ function CacheFeature:_drop(key)
 end
 
 
-function CacheFeature:_cacheable(res, err)
-  -- A body the transport could not read as JSON passes through, for the operation to report.
-  if err ~= nil or res == nil or res["unreadable"] == true then
-    return false
-  end
-  local status = res["status"]
-  return type(status) == "number" and status >= 200 and status < 300
+-- No text where the store may hold no entry.
+function CacheFeature:_size_max()
+  if self.options["max"] ~= nil and self.options["max"] < 1 then return -1 end
+  local size = self.options["size"]
+  local max = type(size) == "table" and size["max"] or nil
+  return max == nil and 33554432 or max
 end
 
 
+-- A body the transport could not read as JSON passes through, for the operation
+-- to report. One longer than the bound passes by, unread.
+function CacheFeature:_cacheable(res)
+  if res == nil or res["unreadable"] == true then
+    return false
+  end
+  local status, text = res["status"], res["body"]
+  if type(text) == "string" and #text > self:_size_max() then
+    return false
+  end
+  return type(status) == "number" and status >= 200 and status < 300 and self:_json(res)
+end
+
+
+-- A body that declares another type than JSON passes by, unread.
 function CacheFeature:_json(res)
   local ctype = ""
   if type(res["headers"]) == "table" then
@@ -344,17 +431,10 @@ function CacheFeature:_json(res)
 end
 
 
-function CacheFeature:_snapshot(res)
-  local data = nil
-  local jf = res["json"]
-  if type(jf) == "function" then
-    local ok, v = pcall(jf)
-    if ok then
-      data = v
-    end
-  else
-    transfer.cancel_body(res)
-  end
+-- What the store keeps of a response, and the body of this answer. It keeps the
+-- text where reading it gives what the answer's json gave, else a copy of those
+-- values.
+function CacheFeature:_snapshot(res, given, told)
   local headers = {}
   if type(res["headers"]) == "table" then
     for k, v in pairs(res["headers"]) do
@@ -363,18 +443,31 @@ function CacheFeature:_snapshot(res)
       end
     end
   end
-  return {
+  local snapshot = {
     status = res["status"],
     statusText = res["statusText"],
-    data = data,
     headers = headers,
     text = type(res["body"]) == "string" and res["body"] or nil,
     url = res["url"],
+    empty = not media.has_body(res),
+    valued = false,
   }
+  if told then
+    return snapshot, given
+  end
+  if snapshot.text ~= nil then
+    local data = snapshot_body(snapshot)
+    if same_value(data, given) then
+      return snapshot, data
+    end
+  end
+  snapshot.valued = true
+  snapshot.data = helpers.copy_value(given)
+  return snapshot, snapshot_body(snapshot)
 end
 
 
-function CacheFeature:_replay(snapshot)
+function CacheFeature:_replay(snapshot, data)
   -- Fresh header copy per replay so pipeline consumers cannot mutate the
   -- cached snapshot.
   local headers = {}
@@ -386,23 +479,10 @@ function CacheFeature:_replay(snapshot)
     statusText = snapshot.statusText,
     -- Where the answer came from, which the cost feature checks before it reads a price.
     url = type(snapshot.url) == "string" and snapshot.url or nil,
-    body = snapshot.text or no_text_body(),
-    json = function() return snapshot.data end,
+    body = snapshot.empty and json.null or snapshot.text or no_text_body(),
+    json = function() return data end,
     headers = headers,
   }
-end
-
-
--- FIFO eviction: drop the oldest stored entries until under `max`.
-function CacheFeature:_evict()
-  local max = self.options["max"] == nil and 256 or self.options["max"]
-  while #self.order >= max do
-    local oldest = table.remove(self.order, 1)
-    if oldest == nil then
-      break
-    end
-    self.store[oldest] = nil
-  end
 end
 
 
@@ -411,7 +491,7 @@ function CacheFeature:_now()
   if type(now) == "function" then
     return now()
   end
-  return os.time() * 1000
+  return helpers.now_ms()
 end
 
 

@@ -68,7 +68,10 @@ sub msg    { $_[0]->{msg} }
 sub error  { $_[0]->{msg} }
 sub status { $_[0]->{status} }
 
-sub not_found { return 404 == ($_[0]->{status} // -1) ? 1 : 0 }
+# A GraphQL server says so in its errors, under any status.
+sub not_found {
+  return 404 == ($_[0]->{status} // -1) || 'request_notfound' eq ($_[0]->{code} // '') ? 1 : 0;
+}
 
 # What make_error attached is already cleaned; the context is not part of
 # the record.

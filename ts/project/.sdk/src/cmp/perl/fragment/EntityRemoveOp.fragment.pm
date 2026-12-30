@@ -21,8 +21,7 @@ sub remove {
     if ($result) {
       $self->{_match} = $result->{resmatch} if $result->{resmatch};
       if ($result->{resdata}) {
-        $self->{_data} = ProjectNameHelpers::to_map(
-          Voxgig::Struct::clone($result->{resdata})) || {};
+        $self->{_data} = ProjectNameHelpers::to_map($result->{resdata}) || {};
       }
     }
     return;

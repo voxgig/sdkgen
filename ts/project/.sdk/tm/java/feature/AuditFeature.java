@@ -127,7 +127,7 @@ public class AuditFeature extends BaseFeature {
         record = cleaned == null ? record : cleaned;
       }
       this.records.add(record);
-      int max = FeatureOptions.foptInt(this.options, "max", 1000);
+      int max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000));
       while (this.records.size() > max) {
         this.records.remove(0);
       }

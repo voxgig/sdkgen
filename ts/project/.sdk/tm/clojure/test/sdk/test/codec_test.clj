@@ -27,14 +27,28 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
-(declare session? slot?)
+(declare session? slot? transfer-header)
+
+(defn- points-of [op] (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) [])))
+
+;; A line for each endpoint left out.
+(defn- left-out []
+  (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
+             [opname op] (entries (vs/getprop ent "op"))
+             point (points-of op)
+             :let [wire (transfer-header op point)
+                   action (vs/getprop (vs/getprop point "select") "$action")]
+             :when (and wire (or (#{"form" "multipart" "raw"} (vs/getprop (vs/getprop point "body") "kind"))
+                                 (= "raw" (vs/getprop (vs/getprop point "response") "kind"))))]
+         (str "codec: " ename "." opname (when action (str ":" action)) " left out, its endpoint requires " wire))))
 
 ;; Each case: {:label :kind :entity :op :point}. A raw body of bytes that is
 ;; no slot's write is the operation's own, :rawbody.
 (defn- cases []
   (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              [opname op] (entries (vs/getprop ent "op"))
-             point (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) []))
+             point (points-of op)
+             :when (nil? (transfer-header op point))
              [kind side] [[:encoded "body"] [:rawsend "body"] [:bare "body"] [:rawread "response"]]
              :let [code (vs/getprop (vs/getprop point side) "kind")
                    action (vs/getprop (vs/getprop point "select") "$action")]
@@ -53,7 +67,8 @@
 ;; The test feature's byte store, offline: each slot that answers bytes, each
 ;; write to such a slot, and each multipart field that fills one.
 (defn- store-cases []
-  (let [pts (fn [ent opname] (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) [])))
+  (let [pts (fn [ent opname] (let [op (vs/getpath ent (str "op." opname))]
+                               (filterv #(nil? (transfer-header op %)) (points-of op))))
         bin? (fn [node] (and (= "raw" (vs/getprop node "kind")) (true? (vs/getprop node "binary"))))
         slot (fn [point] (or (vs/getprop (vs/getprop point "select") "$action") ""))]
     (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
@@ -68,7 +83,8 @@
                         :when (and (bin? (vs/getprop p "body")) (some #{(slot p)} reads)
                                    (slot? ename "write" opname (vs/getprop (vs/getprop p "select") "$action")))]
                     {:label (str ename "." opname ": slot \"" (slot p) "\" round-trips offline") :kind :store-write
-                     :entity ename :op opname :action (vs/getprop (vs/getprop p "select") "$action") :point p})
+                     :entity ename :op opname :action (vs/getprop (vs/getprop p "select") "$action") :point p
+                     :read (some #(when (and (bin? (vs/getprop % "response")) (= (slot p) (slot %))) %) (pts ent "load"))})
                   ;; A raw binary body that is no slot is the operation's own: in
                   ;; test mode the operation answers its record, and no bytes are kept.
                   (for [opname ["create" "update" "patch"] :when (not (session? ename))
@@ -103,12 +119,35 @@
 (defn- named [list]
   (filterv string? (map #(if (string? %) % (vs/getprop % "name")) (if (vs/islist list) (vec list) []))))
 
+;; Headers that state a transfer's length, range or condition. A value of a
+;; test's own there would spoil it, so a point that requires one goes without.
+(def ^:private TRANSFER-HEADERS
+  #{"accept-encoding" "content-length" "if-match" "if-none-match" "if-range" "range"})
+
 ;; A value for each path parameter a point names and each field its selector
 ;; requires; every call on a point is given these.
 (defn- params [point]
-  (mapv (fn [n] [n "p1"])
-        (distinct (concat (named (vs/getprop (vs/getprop point "args") "params"))
-                          (named (vs/getprop (vs/getprop point "select") "exist"))))))
+  (let [gone (set (for [arg (core/declared-args point "header")
+                        :let [nm (vs/getprop arg "name")]
+                        :when (TRANSFER-HEADERS (core/lower (or (vs/getprop arg "orig") nm)))]
+                    nm))]
+    (mapv (fn [n] [n "p1"])
+          (remove gone (distinct (concat (named (vs/getprop (vs/getprop point "args") "params"))
+                                         (named (vs/getprop (vs/getprop point "select") "exist"))))))))
+
+;; The transfer header a call must give to reach an endpoint. The suite has no value for
+;; one, so it leaves the endpoint out and says so. A call reaches its operation's only
+;; endpoint, and the only one without an action, whatever it lacks.
+(defn- transfer-header [op point]
+  (let [action #(vs/getprop (vs/getprop % "select") "$action")
+        rivals (filter #(or (action point) (nil? (action %))) (points-of op))
+        needed (set (named (vs/getprop (vs/getprop point "select") "exist")))]
+    (when (< 1 (count rivals))
+      (first (for [arg (core/declared-args point "header")
+                   :let [nm (vs/getprop arg "name")
+                         wire (or (vs/getprop arg "orig") nm)]
+                   :when (and (needed nm) (TRANSFER-HEADERS (core/lower wire)))]
+               wire)))))
 
 ;; Whether a point of op moves the bytes of slot action, by the table the
 ;; generator writes on the entity's namespace; every block reads slots here.
@@ -271,6 +310,7 @@
             [sdk ent] (offline entity point)
             bytes (content (str "offline " sl))
             h (handle-of entity ent action)]
+        ((:match-set ent) (jmap (concat (params (:read c)) (params point))))
         (t/is-true (identical? ent (handle-put h (binary/bytes bytes {:type (vs/getprop (vs/getprop point "body") "media")})))
                    "put resolves to the entity")
         (t/is-eq (vec (handle-bytes h)) (vec bytes) "read back")
@@ -355,13 +395,14 @@
 
 (defn run [rec]
   (let [all (into (cases) (store-cases))
+        left (left-out)
         net {:answer (atom {}) :arrivals (atom [])}
         server (listen net)
         base (str "http://127.0.0.1:" (.getPort (.getAddress ^HttpServer server)))
         ran (atom 0)
         failed (atom 0)]
     (t/run-check rec "codec: this SDK has a point to drive"
-                 #(t/is-true (seq all) "no form, multipart or raw point was found"))
+                 #(t/is-true (or (seq all) (seq left)) "no form, multipart or raw point was found"))
     (try
       (doseq [c all]
         (reset! (:answer net) {})
@@ -371,6 +412,7 @@
                      (str "codec: " (:label c))
                      #(run-case c net base)))
       (finally (.stop ^HttpServer server 0)))
+    (run! println left)
     (println (str "codec: ran " @ran " case(s), " @failed " failed"))
     (run-origins rec)
     (run-limits rec)
@@ -390,7 +432,9 @@
 (defn- origin-slots []
   (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              opname ["load" "update" "patch" "create"]
-             point (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) []))
+             :let [op (vs/getpath ent (str "op." opname))]
+             point (points-of op)
+             :when (nil? (transfer-header op point))
              :let [rs (vs/getprop point "response") rb (vs/getprop point "body")
                    way (cond
                          (and (= "load" opname) (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))) :read
@@ -431,13 +475,18 @@
     (.start server)
     server))
 
+;; Where this SDK carries it, retry is on: it repeats no refusal.
 (defn- origin-opts [api want hosts]
   (t/signed (doto (t/credential SECRET SECRET)
               (.putAll ^java.util.Map
                        (vs/jm "base" api "clean" (vs/jm "values" (vs/jt SECRET))
                               "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
                                           want (doto (.put "x-want" want)))
-                              "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm)))))))
+                              "feature" (cond-> (vs/jm)
+                                          (vs/getpath (config/shared-config) "feature.retry")
+                                          (doto (.put "retry" (vs/jm "active" true "delay" (vs/jm "min" 1))))
+                                          hosts
+                                          (doto (.put "binary" (vs/jm "hosts" (apply vs/jt hosts))))))))))
 
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))
@@ -663,8 +712,13 @@
     (.start server)
     [server pool]))
 
+;; With retry and cache off: another attempt would find an upload's stream
+;; spent, and a cache reads a body that declares no type.
 (defn- limits-sdk [base limits]
-  (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false) "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits)))))))
+  (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
+                                     "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits))
+                                                      "retry" (vs/jm "active" false)
+                                                      "cache" (vs/jm "active" false))))))
 
 (defn- run-limits [rec]
   (let [[server ^java.util.concurrent.ExecutorService pool] (limits-listener)
@@ -721,7 +775,9 @@
 
 (defn- core-slot []
   (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/shared-config) "entity")))
-               p (let [ps (vs/getpath ent "op.load.points")] (if (vs/islist ps) (vec ps) []))
+               :let [op (vs/getpath ent "op.load")]
+               p (points-of op)
+               :when (nil? (transfer-header op p))
                :let [rs (vs/getprop p "response")]
                :let [action (vs/getprop (vs/getprop p "select") "$action")]
                :when (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary")) (not (session? ename))

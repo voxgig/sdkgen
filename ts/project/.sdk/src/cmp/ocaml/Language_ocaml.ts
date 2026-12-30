@@ -48,7 +48,20 @@ function ocamlVarName(name: string): string {
 const varName: LanguageCall['varName'] = ocamlVarName
 
 
-const factory: LanguageCall['factory'] = (x) => `(Sdk_client.${ocamlVarName(x.ent.name)} client Noval)`
+// The client's own members, which the accessor of an entity must not meet.
+const SDK_MEMBERS = new Set<string>([
+  'direct', 'entity', 'graphql', 'make', 'make0', 'prepare', 'test',
+  'test_with',
+])
+
+
+function ocamlAccessor(name: string): string {
+  const accessor = ocamlVarName(name)
+  return SDK_MEMBERS.has(accessor) ? accessor + '_' : accessor
+}
+
+
+const factory: LanguageCall['factory'] = (x) => `(Sdk_client.${ocamlAccessor(x.ent.name)} client Noval)`
 
 
 const jo = (pairs: [string, string][]): string => 0 === pairs.length ? '(empty_map ())' :
@@ -98,5 +111,6 @@ const LANG: Language = {
 
 
 export {
+  ocamlAccessor,
   LANG,
 }

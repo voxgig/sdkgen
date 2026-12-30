@@ -9,9 +9,11 @@ import random
 import threading
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.binary_source import is_stream, join_pieces, read_once
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.transfer import body_faults
 from projectname_sdk.utility.param import param_value
+from projectname_sdk.utility.plain import attributes, plain, sent_form, wire_text
 
 
 # The `body.<key>` form of an op's response transform: the mock wraps its
@@ -39,21 +41,75 @@ def _declared_id_field(config, entity_name):
     return field if isinstance(field, str) and field not in ("", "id") else None
 
 
+# The keys besides `id` a record is found by: declared field, then route
+# parameter.
+def _own_id_fields(config, entity_name):
+    fields = [_declared_id_field(config, entity_name), _route_id_field(config, entity_name)]
+    return [f for i, f in enumerate(fields) if f not in (None, "id") and i == fields.index(f)]
+
+
+# The parameter the entity's own route ends in, else the one query parameter
+# it requires. A route that ends in a literal gives its last parameter, where
+# no operation has a better answer.
+def _route_id_field(config, entity_name):
+    fallback = None
+    for opname in ("load", "remove", "update", "patch"):
+        points = vs.getpath(config, ["entity", entity_name, "op", opname, "points"]) or []
+        canonical = [p for p in points if vs.getpath(p, ["select", "$action"]) is None] or points
+        routes = [([str(part) for part in p.get("parts") or []], p) for p in canonical]
+        if not routes:
+            continue
+        parts, point = min(routes, key=lambda r: (not (r[0] and r[0][-1].startswith("{")), len(r[0])))
+        names = [m.group(1) for m in map(_PATH_PARAM.match, parts) if m is not None]
+        if names and parts[-1].startswith("{"):
+            return names[-1]
+        reqd = [q for q in vs.getpath(point, ["args", "query"]) or [] if q.get("reqd") is True]
+        if 1 == len(reqd):
+            return reqd[0].get("name")
+        if fallback is None and names:
+            fallback = names[-1]
+    return "id" if fallback is None else fallback
+
+
 def _seed_id(config, key, val, path):
     if len(path) == 2 and isinstance(val, dict) and key is not None:
         val["id"] = key
-        id_field = _declared_id_field(config, path[0])
-        if id_field is not None:
-            val[id_field] = key
+        declared = _declared_id_field(config, path[0])
+        for id_field in _own_id_fields(config, path[0]):
+            # A seed that says what its route's parameter holds keeps it.
+            if id_field == declared or val.get(id_field) is None:
+                val[id_field] = key
     return val
 
 
+# An id is compared as text: the call or the record may hold it as a number.
+def _id_forms(val):
+    val = plain(val, wire_text)
+    text = wire_text(val)
+    if re.fullmatch("[0-9]+", text):
+        return [{"`$LIKE`": "^" + text + "$"}]
+    numeric = isinstance(val, (int, float)) and not isinstance(val, bool)
+    return [val, text] if numeric else [val]
+
+
+def _action_of(point):
+    return vs.getpath(point, ["select", "$action"])
+
+
 # The record the mock keeps: the request data without `$body`, which only the
-# wire carries.
-def _record(reqdata):
+# wire carries, and `$action`. What the path names is the text it has there.
+def _record(ctx):
+    reqdata = ctx.reqdata
     if not isinstance(reqdata, dict):
         return reqdata
-    return {k: v for k, v in reqdata.items() if k != "$body"}
+    named = [param["name"] for param in vs.getpath(ctx.point, ["args", "params"]) or []]
+
+    def sent(val):
+        own = attributes(val)
+        return sent_form(val) if own is None else plain(own, sent_form, True)
+
+    return {k: plain(v, wire_text) if k in named else plain(v, sent, True)
+            for k, v in reqdata.items() if k not in ("$body", "$action")}
 
 
 class ProjectNameTestFeature(ProjectNameBaseFeature):
@@ -145,8 +201,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return test_self._slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
 
             if op.name == "load":
-                args = test_self.build_args(fctx, op, fctx.reqmatch)
-                found = vs.select(entmap, args)
+                found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
                 ent = vs.getelem(found, 0)
                 if ent is None:
                     return respond(404, None, {"statusText": "Not found"})
@@ -155,8 +210,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "list":
-                args = test_self.build_args(fctx, op, fctx.reqmatch)
-                found = vs.select(entmap, args)
+                found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
                 if found is None:
                     return respond(404, None, {"statusText": "Not found"})
                 if isinstance(found, list):
@@ -166,14 +220,13 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "update" or op.name == "patch":
-                args = test_self.build_args(fctx, op, _record(fctx.reqdata))
-                found = vs.select(entmap, args)
+                found = test_self._matching(fctx, op, entmap, _record(fctx))
                 ent = vs.getelem(found, 0)
                 if ent is None:
                     # update miss: 404, never another record
                     return respond(404, None, {"statusText": "Not found"})
                 if isinstance(ent, dict) and isinstance(fctx.reqdata, dict):
-                    vs.merge([ent, _record(fctx.reqdata)])
+                    vs.merge([ent, _record(fctx)])
                 vs.delprop(ent, "$KEY")
                 out = vs.clone(ent)
                 if slotkind == "parts":
@@ -182,32 +235,34 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "remove":
-                args = test_self.build_args(fctx, op, fctx.reqmatch)
-                found = vs.select(entmap, args)
+                found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
                 ent = vs.getelem(found, 0)
                 # Remove only the first matched entity. If nothing matches,
-                # succeed as a no-op rather than erroring.
-                if isinstance(ent, dict):
+                # succeed as a no-op rather than erroring. An action has an
+                # endpoint of its own, which leaves the record.
+                if isinstance(ent, dict) and _action_of(fctx.point) is None:
                     eid = vs.getprop(ent, "id")
                     vs.delprop(entmap, eid)
                 return respond(200, None)
 
             elif op.name == "create":
                 test_self.build_args(fctx, op, fctx.reqdata)
-                eid = param_value(fctx, fctx.point, "id")
+                eid = plain(param_value(fctx, fctx.point, "id"), wire_text)
                 if eid is None:
                     eid = "%04x%04x%04x%04x" % (
                         random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
                         random.randint(0, 0xFFFF), random.randint(0, 0xFFFF))
 
-                ent = vs.clone(_record(fctx.reqdata))
+                ent = vs.clone(_record(fctx))
                 if isinstance(ent, dict):
+                    held = None if _action_of(fctx.point) is None else vs.getprop(entmap, eid)
+                    if isinstance(held, dict):
+                        ent = vs.merge([held, ent])
                     ent["id"] = eid
-                    id_field = _declared_id_field(fctx.config, op.entity)
-                    if id_field is not None and ent.get(id_field) is None:
-                        ent[id_field] = eid
-                    if isinstance(eid, str):
-                        entmap[eid] = ent
+                    for id_field in _own_id_fields(fctx.config, op.entity):
+                        if ent.get(id_field) is None:
+                            ent[id_field] = eid
+                    vs.setprop(entmap, eid, ent)
                     vs.delprop(ent, "$KEY")
                     out = vs.clone(ent)
                     if slotkind == "parts":
@@ -279,7 +334,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             keys = vs.keysof(entmap)
             ent = vs.getprop(entmap, keys[0]) if keys else None
         else:
-            ent = vs.getelem(vs.select(entmap, self.build_args(ctx, op, args)), 0)
+            ent = vs.getelem(self._matching(ctx, op, entmap, args), 0)
         if ent is not None:
             vs.delprop(ent, "$KEY")
         return ent
@@ -440,6 +495,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
     def pick_point(points):
         if not isinstance(points, list) or len(points) == 0:
             return None
+        points = [p for p in points if _action_of(p) is None] or points
 
         def terminal(p):
             parts = vs.getprop(p, "parts")
@@ -458,6 +514,36 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             elif depth(cand) < depth(point):
                 point = cand
         return point
+
+    # The stored records a call means. The route it took may ask for more than
+    # the one build_args reads, or take it from the entity. Most seeds name no
+    # parent, so that rules out only a record that holds another value.
+    def _matching(self, ctx, op, entmap, args):
+        found = vs.select(entmap, self.build_args(ctx, op, args))
+        point = getattr(ctx, "point", None)
+        if point is None or vs.getpath(point, ["select", "$action"]) is not None:
+            return found
+
+        needs = []
+        for kind in ("params", "query"):
+            for arg in vs.getpath(point, ["args", kind]) or []:
+                name = vs.getprop(arg, "name")
+                val = vs.getprop(args, name) if "query" == kind else param_value(ctx, point, name)
+                if vs.getprop(arg, "reqd") is True and "id" != name and val is not None:
+                    needs.append((name, wire_text(val)))
+
+        idfrom = vs.getpath(ctx.config, ["entity", op.entity, "id", "from"])
+
+        def means(ent):
+            for name, val in needs:
+                held = [wire_text(one) for one in (
+                    vs.getprop(ent, name), vs.getpath(ent, vs.getprop(idfrom, name)))
+                    if one is not None and not vs.isnode(one)]
+                if held and val not in held:
+                    return False
+            return True
+
+        return [ent for ent in found if means(ent)]
 
     def build_args(self, ctx, op, args):
         opname = op.name
@@ -497,22 +583,16 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     names.append(pname)
 
         for key in names:
-            is_id = (key == "id")
-            selected = vs.select(reqd, key)
-            is_reqd = not vs.isempty(selected)
-
-            if is_id or is_reqd:
+            if key == "id" or key in reqd:
                 v = param_value(ctx, ctx.point, key)
                 ka = None
                 if op.alias is not None:
                     ka = vs.getprop(op.alias, key)
 
                 kf = idfrom.get(key)
-                numeric = isinstance(v, (int, float)) and not isinstance(v, bool)
 
                 qor = []
-                # A record's id is its map key, so a number is also tried as its text.
-                for form in [v, str(v)] if numeric else [v]:
+                for form in _id_forms(v):
                     qor.append({key: form})
                     if ka is not None and isinstance(ka, str):
                         qor.append({ka: form})
@@ -608,14 +688,14 @@ def _body_bytes(body):
         return body.encode("utf-8")
     if isinstance(body, (bytes, bytearray, memoryview)):
         return bytes(body)
-    if callable(getattr(body, "read", None)):
+    if is_stream(body):
         chunks = []
         while True:
             chunk = body.read(65536)
             if not chunk:
                 return b"".join(chunks)
             chunks.append(chunk if isinstance(chunk, bytes) else bytes(chunk))
-    return str(body).encode("utf-8")
+    return join_pieces(body) if read_once(body) else str(body).encode("utf-8")
 
 
 def _header(headers, name):

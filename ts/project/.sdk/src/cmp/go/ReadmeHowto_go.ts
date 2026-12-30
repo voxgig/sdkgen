@@ -1,5 +1,8 @@
 
-import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute,
+  stringLiteral, credentialIds, clientPairs, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -62,23 +65,27 @@ fmt.Println(result)`
     'entity\'s name in capitals: a JSON object of the ids of existing records, for\n' +
     'the tests that do not create their own.\n\n'
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
 \`\`\`go
-result, err := client.Direct(map[string]any{
+// A failure is in the result: the error Direct returns is always nil.
+result, _ := client.Direct(map[string]any{
     "path":   ${lit(dx.path)},
     "method": "${dx.method}",
     "params": map[string]any{${lit(dx.param)}: "example"},
 })
-if err != nil {
-    panic(err)
-}
 
 if result["ok"] == true {
     fmt.Println(result["status"]) // 200
     fmt.Println(result["data"])   // response body
+} else {
+    fmt.Println("request failed:", result["status"], result["err"])
 }
 \`\`\`
 
@@ -99,7 +106,10 @@ fmt.Println(fetchdef["method"])
 fmt.Println(fetchdef["headers"])
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

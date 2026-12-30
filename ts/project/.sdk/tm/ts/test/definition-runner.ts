@@ -53,7 +53,6 @@ async function runDefinitionPoint(
   const client = new SDK(place({
     ...credential(KEY, SECRET),
     base: BASE,
-    ...(null == point.slot ? {} : { params: slotQuery(point) }),
     feature: { test: { active: false } },
     system: {
       fetch: async (url: any, init: any) => {
@@ -236,33 +235,12 @@ async function runDefinitionPoint(
 
 
 // A point that answers bytes is refused by its operation and moved through
-// the slot's handle, the arguments on the entity.
+// the slot's handle, which takes the arguments from the entity's match.
 async function throughSlot(client: any, entity: any, point: DefinitionPoint, input: any): Promise<any> {
-  const match = Object.fromEntries(Object.entries(input).filter(([key]) => !key.startsWith('$')))
-  entity.data(match)
-  entity.match(match)
+  entity.match(Object.fromEntries(Object.entries(input).filter(([key]) => !key.startsWith('$'))))
   const handle = entity.binary('' === point.slot ? undefined : point.slot)
-  const ctrl = { headers: slotHeaders(point) }
-  return 'load' === point.op ? handle.bytes(undefined, ctrl) :
-    handle.put(client.binary.bytes(input.$body, { type: point.rawBody?.media[0] }), undefined, ctrl)
-}
-
-
-// A slot handle takes no argument, so its query is the client's default.
-function slotQuery(point: DefinitionPoint): Record<string, any> {
-  return Object.fromEntries((point.queryArgs || []).map((q) => [q.name, point.select[q.name]]))
-}
-
-
-// The entity's match selects the point by a header or a cookie, and never sends it.
-function slotHeaders(point: DefinitionPoint): Record<string, string> {
-  const headers: Record<string, string> = Object.fromEntries((point.headers || [])
-    .map((h) => [h.wire.toLowerCase(), String(h.value)]))
-  const cookies = (point.cookies || []).map((c) => c.wire + '=' + encodeURIComponent(String(c.value)))
-  if (0 < cookies.length) {
-    headers.cookie = [headers.cookie, ...cookies].filter((c) => null != c).join('; ')
-  }
-  return headers
+  return 'load' === point.op ? handle.bytes() :
+    handle.put(client.binary.bytes(input.$body, { type: point.rawBody?.media[0] }))
 }
 
 

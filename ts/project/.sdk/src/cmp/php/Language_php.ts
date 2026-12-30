@@ -35,7 +35,7 @@ const PHP_SDK_CLASSES = new Set<string>([
   'omnismoketest', 'pipelinetest', 'primaryutilitytest',
   'readmeexamplestest', 'structutilitytest',
   'ftclient', 'ftclock', 'ftctrl', 'ftentity', 'ftharness', 'ftrecorder',
-  'plclient', 'plentity', 'plentityitem',
+  'plclient', 'plentity', 'plentityitem', 'pllevel', 'plword',
 ])
 
 
@@ -58,7 +58,7 @@ function phpTypeName(ent: any, entityColl: any): string {
 
 const PHP_SDK_METHODS = new Set([
   'binary', 'construct', '__construct', 'direct', 'get_root_ctx',
-  'get_utility', 'graphql', 'op_allowed', 'op_denied',
+  'get_utility', 'graphql', 'jsonserialize', 'op_allowed', 'op_denied',
   'prepare', 'raw_request', 'test',
 ])
 

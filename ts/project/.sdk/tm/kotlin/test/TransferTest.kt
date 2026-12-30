@@ -180,13 +180,12 @@ class TransferTest {
     synchronized(hops) { hops.clear() }
   }
 
-  private fun client(binary: Map<String, Any?>?): ProjectNameSDK {
-    val opts = map("base", apibase, "auth", mapOf("active" to false), "clean", map("values", listOf(secret)))
-    if (binary != null) {
-      opts["feature"] = map("binary", binary)
-    }
-    return ProjectNameSDK(RunnerSupport.atPath(opts))
-  }
+  private fun client(binary: Map<String, Any?>?): ProjectNameSDK =
+    clientWith(if (binary == null) map() else map("binary", binary))
+
+  private fun clientWith(feature: Map<String, Any?>): ProjectNameSDK =
+    ProjectNameSDK(RunnerSupport.atPath(map("base", apibase, "auth", mapOf("active" to false),
+      "clean", map("values", listOf(secret)), "feature", feature)))
 
   // A call context: a raw response read as a stream, the caller's signal.
   private fun ctx(client: ProjectNameSDK, raw: Boolean, signal: Future<*>? = null): Context {
@@ -428,9 +427,12 @@ class TransferTest {
       fetchdef("PUT", "UP".toByteArray(Charsets.UTF_8), null))))
   }
 
+  // With retry on, where this SDK carries it: it repeats no refusal.
   @Test
   fun anUploadNeverFollowsToAnotherOrigin() {
-    val client = client(null)
+    val carried = Config.sharedConfig()["feature"] as? Map<*, *>
+    val client = clientWith(if (null == carried?.get("retry")) map()
+      else map("retry", map("active", true, "delay", map("min", 1))))
     val defs = listOf(
       fetchdef("PUT", "UP".toByteArray(Charsets.UTF_8), "write"),
       fetchdef("PUT", ByteArrayInputStream(byteArrayOf(1, 2)), "write"),
@@ -539,7 +541,7 @@ class TransferTest {
 
   @Test
   fun aDownloadThatNeverStartsFailsItsConnectLimit() {
-    val client = client(map("connect", 60))
+    val client = clientWith(map("binary", map("connect", 60), "retry", map("active", false)))
     timesOut("connect", 60) { fetch(ctx(client, true), "$limitbase/silent", fetchdef("GET", null, "read")) }
   }
 
@@ -572,9 +574,10 @@ class TransferTest {
     })
   }
 
+  // With retry off: another attempt would find the stream spent.
   @Test
   fun anUploadTheServerDoesNotReadFailsItsIdleLimit() {
-    val client = client(map("idle", 100))
+    val client = clientWith(map("binary", map("idle", 100), "retry", map("active", false)))
     val pulled = AtomicInteger()
     timesOut("idle", 100) {
       fetch(ctx(client, false), "$limitbase/stall-upload", fetchdef("PUT", endless(pulled), "write"))

@@ -125,8 +125,14 @@
   (doseq [entry SECRET-OPTIONS]
     (u-clean-add-sensitive cleanctx (walk opts (:path entry)) true)))
 
+;; Whether a feature starts: its switch may sit outside the feature map.
+(defn- starts? [fname dflt layers]
+  (let [path (feature-path fname "active")
+        given (first (filter some? (map #(walk % path) layers)))]
+    (true? (if (nil? given) (vs/getprop dflt "active") given))))
+
 ;; The model's options for a feature sit beneath the caller's.
-(defn- feature-defaults [cfgfeature feature]
+(defn- feature-defaults [cfgfeature feature layers]
   (if (and (some? feature) (not (instance? java.util.Map feature)))
     feature
     (let [out (if (instance? java.util.Map feature) (java.util.LinkedHashMap. ^java.util.Map feature) (vs/jm))]
@@ -134,7 +140,7 @@
         (let [dflt (vs/getprop (vs/getprop cfgfeature fname) "options")
               given (.get ^java.util.Map out fname)]
           (when (and (instance? java.util.Map dflt)
-                     (if (nil? given) (true? (vs/getprop dflt "active")) (instance? java.util.Map given)))
+                     (if (nil? given) (starts? fname dflt layers) (instance? java.util.Map given)))
             (.put ^java.util.Map out fname (overlay (vs/clone dflt) given)))))
       (if (and (nil? feature) (.isEmpty ^java.util.Map out)) feature out))))
 
@@ -329,6 +335,9 @@
                 names)]
     (into (vec explicit) names)))
 
+;; The options that hold the caller's own names.
+(def ^:private NAMED ["headers" "params" "server.variable"])
+
 (defn u-make-options
   "The client options, merged over the config's and validated, then read
   once into the option table the context carries. ctx: the context atom.
@@ -336,6 +345,9 @@
   [ctx]
   (let [options (let [o (oget ctx :options)] (if (vs/ismap o) o (vs/jm)))
         opts (let [c (vs/clone options)] (if (vs/ismap c) c (vs/jm)))
+        _ (doseq [id NAMED]
+            (when-let [names (plain/name-map (opt-read opts id))]
+              (place! opts (:path (OPTION id)) names)))
         config (or (oget ctx :config) (vs/jm))
         cfgopts (let [c (vs/getprop config "options")] (if (vs/ismap c) c (vs/jm)))
         sdkname (let [n (vs/getpath config "main.name")]
@@ -417,7 +429,8 @@
                           (scheme-auth cfgopts (if (vs/ismap auth) auth (vs/jm)))
                           cfgopts)]
             (set-exchange config cfgopts authset)))
-        _ (let [fdefaults (feature-defaults (vs/getprop config "feature") (vs/getprop opts "feature"))]
+        _ (let [fdefaults (feature-defaults (vs/getprop config "feature") (vs/getprop opts "feature")
+                                            [opts cfgopts])]
             (when (some? fdefaults) (.put ^java.util.Map opts "feature" fdefaults)))
         _ (custom-utility! ctx (opt-read opts "utility"))
         ;; Functions are held out of the copy and the validation, and put back.
@@ -471,7 +484,7 @@
                           (let [url (vs/getprop found "url")]
                             (if (nil? url) (drop! opts basepath) (place! opts basepath url)))))
                       (let [v (overlay (vs/clone (or (vs/getprop found "variables") (vs/jm)))
-                                       (vs/clone (opt-read given "server.variable")))]
+                                       (vs/clone (plain/name-map (opt-read given "server.variable"))))]
                         (place! opts (:path (OPTION "server.variable")) v)
                         v))
                     (opt-read opts "server.variable"))

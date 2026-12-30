@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,8 +10,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
+import { ocamlListMatch, ocamlString, ocamlOptions, quickOptions } from './utility_ocaml'
 import { fileLang } from './fileexample_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 // A type-correct OCaml `value` literal. Strings render the quoted placeholder.
@@ -147,10 +149,10 @@ let client = Sdk_client.test ()
 
     // Entity accessor functions
     publishedEntities.map((ent: any) => {
-      const fn = ocamlVarName(ent.name)
+      const fn = ocamlAccessor(ent.name)
       Content(`#### \`Sdk_client.${fn} client entopts : entity_obj\`
 
-Create a \`${ent.Name}\` entity accessor. Pass \`Noval\` for none.
+Create a new \`${ent.Name}\` entity accessor. Pass \`Noval\` for none.
 Its \`active\` member is an entity option; any other member starts the
 entity's match, such as a parent path parameter.
 
@@ -185,12 +187,17 @@ on error.
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`e_data_get`', direct: '`Sdk_client.direct`' })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
       const idF = entityIdField(ent)
-      const fn = ocamlVarName(ent.name)
+      const fn = ocamlAccessor(ent.name)
 
       Content(`
 ---
@@ -231,6 +238,28 @@ let ${fn} = Sdk_client.${fn} client Noval
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `Str` holding the bytes',
+        source: 'a source made by `Sdk_binary.bytes ?name ?type_ data`, beside the data in `~sources`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const call = `(Sdk_client.${fn} client Noval).e_${op} (jo [
+${args.map((it) => `    ("${ocamlString(it.name)}", ${ocamlLit(it.type, it.text)});\n`).join('')}]) Noval`
+          return 'list' === op ? `let results = ${call} in
+List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) results` :
+            `let result = ${call}
+let result_data = result.e_data_get ()`
+        },
+      })
 
 
       // Operation details
@@ -314,12 +343,7 @@ let result_data = result.e_data_get ()
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `Str` holding the bytes',
-              source: 'a source made by `Sdk_binary.bytes ?name ?type_ data`, beside the data in `~sources`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -384,22 +408,16 @@ The entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'Bool true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`ocaml
-let client = Sdk_client.make (jo [
-    ("feature", jo [
-`)
-        off.map((f: any) => {
-          Content(`        ("${f.name}", jo [("active", Bool true)]);
-`)
-        })
-        Content(`    ]);
-])
+\`\`\`ocaml
+let client = Sdk_client.make (${ocamlOptions(options, '', 2)})
 \`\`\`
 
 `)

@@ -11,6 +11,7 @@
 -- so tests stay deterministic.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local op_key = require("utility.op_key")
 
 local AuditFeature = {}
@@ -115,7 +116,7 @@ function AuditFeature:_emit(ctx, outcome)
   local recs = client._audit.records
   table.insert(recs, record)
   local max = self.options["max"] == nil and 1000 or self.options["max"]
-  while #recs > max do
+  while #recs > 0 and #recs > max do
     table.remove(recs, 1)
   end
 
@@ -131,7 +132,7 @@ function AuditFeature:_now()
   if type(now) == "function" then
     return now()
   end
-  return os.time() * 1000
+  return helpers.now_ms()
 end
 
 

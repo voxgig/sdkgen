@@ -142,29 +142,25 @@ class ProjectNameSDK
 
   def prepare(fetchargs = {})
     utility = @_utility
-    fetchargs ||= {}
+    fetchargs = ProjectNameUtilities.direct_args(fetchargs)
 
     ctx = utility.make_context.call({
       "opname" => "prepare",
       "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
-    ctx.out["direct"] = { "query" => ProjectNameStruct.getprop(fetchargs, "query"),
-                          "path" => ProjectNameStruct.getprop(fetchargs, "path") }
+    raise ctx.make_error("request_args_invalid", fetchargs.message) if fetchargs.is_a?(ArgumentError)
+    ctx.out["direct"] = fetchargs.slice("query", "path")
 
-    path = ProjectNameStruct.getprop(fetchargs, "path") || ""
-    path = "" unless path.is_a?(String)
-    method_val = ProjectNameStruct.getprop(fetchargs, "method") || "GET"
-    method_val = "GET" unless method_val.is_a?(String) && "" != method_val
-    method_val = method_val.upcase
+    path = fetchargs["path"]
+    method_val = fetchargs["method"].upcase
     unless ProjectNameUtilities.allows(ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["allowmethod"]), method_val)
       allow_method = ProjectNameUtilities::OPTION["allow.method"]
       raise ctx.make_error("spec_method_allow",
         "Method \"#{method_val}\" not allowed by SDK option #{allow_method["path"]} value: " \
         "\"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, allow_method))}\"")
     end
-    params = ProjectNameUtilities.direct_params(ctx, path,
-      ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")))
-    query = (ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}).dup
+    params = ProjectNameUtilities.direct_params(ctx, path, fetchargs["params"])
+    query = (fetchargs["query"] || {}).dup
     headers = utility.prepare_headers.call(ctx)
 
     base = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"]) || ""
@@ -178,7 +174,7 @@ class ProjectNameSDK
       "base" => base, "prefix" => prefix, "suffix" => suffix,
       "path" => path, "method" => method_val,
       "params" => params, "query" => query, "headers" => headers,
-      "body" => ProjectNameStruct.getprop(fetchargs, "body"),
+      "body" => fetchargs["body"],
       "step" => "start",
     })
 
@@ -234,6 +230,8 @@ class ProjectNameSDK
   # gate by passing it.
   def raw_request(fetchargs = {})
     utility = @_utility
+    # An Enumerator among the arguments can be read once, and prepare reads them again.
+    fetchargs = ProjectNameUtilities.direct_args(fetchargs)
 
     # direct() is the raw-HTTP escape hatch: it always returns a result hash
     # ({ "ok" => ..., ... }) and never raises. prepare() raises on error, so
@@ -248,8 +246,7 @@ class ProjectNameSDK
       "opname" => "direct",
       "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
-    ctx.out["direct"] = { "query" => ProjectNameStruct.getprop(fetchargs, "query"),
-                          "path" => ProjectNameStruct.getprop(fetchargs, "path") }
+    ctx.out["direct"] = fetchargs.slice("query", "path")
 
     url = fetchdef["url"] || ""
     fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
@@ -274,28 +271,36 @@ class ProjectNameSDK
       # skip JSON parsing — calling json() on an empty body errors.
       content_length = headers.is_a?(Hash) ? headers["content-length"] : nil
       no_body = status == 204 || status == 304 || content_length.to_s == "0"
+      events = ProjectNameUtilities.event_stream?(status, headers)
 
       json_data = nil
+      raised = nil
       body_err = nil
       jf = ProjectNameStruct.getprop(fetched, "json")
+      reads = !no_body && jf.is_a?(Proc) && ProjectNameUtilities.body?(fetched)
       unless no_body
-        if jf.is_a?(Proc)
+        if reads
           begin
             json_data = jf.call
-          rescue StandardError
-            # Non-JSON body — leave data nil, keep status/headers.
-            json_data = nil
+          rescue StandardError => e
+            raised = e
           end
         end
-        if true == ProjectNameStruct.getprop(fetched, "unreadable")
+        body = ProjectNameStruct.getprop(fetched, "body")
+        if (raised || true == ProjectNameStruct.getprop(fetched, "unreadable")) &&
+            !(events && body.is_a?(String))
+          sent = fetchdef["headers"]
           failed = status >= 200 && status < 300 ? nil : ctx.make_error("request_status",
             "request: #{status}: #{ProjectNameStruct.getprop(fetched, 'statusText')}")
-          body_err = ProjectNameUtilities::UnreadableBody.call(ctx, status, headers,
-            ProjectNameStruct.getprop(fetched, "body"), fetchdef["headers"], failed)
+          body_err = if raised
+            ProjectNameUtilities::BodyError.call(ctx, status, headers, sent, failed, raised)
+          else
+            ProjectNameUtilities::UnreadableBody.call(ctx, status, headers, body, sent, failed)
+          end
         end
       end
       # An answer whose body direct() does not read is let go.
-      ProjectNameUtilities.cancel_body(fetched) if no_body || !jf.is_a?(Proc)
+      ProjectNameUtilities.cancel_body(fetched) unless reads
 
       out = {
         "ok" => body_err.nil? && status >= 200 && status < 300,
@@ -308,8 +313,12 @@ class ProjectNameSDK
       if text.is_a?(String) &&
           !ProjectNameUtilities.binary_response?(nil, ProjectNameUtilities.header_value(headers, "content-type"))
         out["text"] = text
+        out["data"] = ProjectNameUtilities.body_text(text) if events && json_data.nil?
       end
-      out["err"] = utility.clean.call(ctx, body_err) unless body_err.nil?
+      unless body_err.nil?
+        body_err.status = status
+        out["err"] = utility.clean.call(ctx, body_err)
+      end
       return out
     end
 
@@ -348,12 +357,13 @@ class ProjectNameSDK
     errors = ProjectNameStruct.getpath(res, "data.errors")
 
     if errors.is_a?(Array) && !errors.empty?
-      first = errors[0].is_a?(Hash) ? errors[0] : {}
-      msg = first["message"]
+      msg = ProjectNameStruct.getprop(errors[0], "message")
       msg = "graphql error" if msg.nil? || msg.to_s.empty?
+      err = @_rootctx.make_error(ProjectNameUtilities::GraphqlErrorCode.call(errors[0]),
+        "ProjectNameSDK: graphql: #{msg}")
+      err.status = res["status"]
       res["ok"] = false
-      res["err"] = ProjectNameError.new(
-        "ProjectNameSDK: graphql: #{msg}", code: "graphql_error")
+      res["err"] = @_utility.clean.call(@_rootctx, err)
       res["graphql"] = errors
     end
 
@@ -363,12 +373,10 @@ class ProjectNameSDK
   # <[SLOT]>
 
   def self.test(testopts = nil, sdkopts = nil)
-    sdkopts = sdkopts || {}
-    sdkopts = ProjectNameStruct.clone(sdkopts)
+    sdkopts = ProjectNameStruct.clone(ProjectNameUtilities.named_options(sdkopts || {}))
     sdkopts = {} unless sdkopts.is_a?(Hash)
 
-    testopts = testopts || {}
-    testopts = ProjectNameStruct.clone(testopts)
+    testopts = ProjectNameStruct.clone(ProjectNameUtilities.text_keys(testopts || {}))
     testopts = {} unless testopts.is_a?(Hash)
     testopts["active"] = true
 

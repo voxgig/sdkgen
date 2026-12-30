@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	vs "github.com/voxgig/struct"
-
 	"GOMODULE/core"
 )
 
@@ -23,6 +21,9 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 	}
 
 	spec.Step = "prepare"
+
+	// A hook may have set these.
+	spec.Params, spec.Query = core.NameMap(spec.Params), core.NameMap(spec.Query)
 
 	url, err := ctx.Utility.MakeUrl(ctx)
 	if err != nil {
@@ -66,17 +67,22 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 		}
 		planBody(ctx, plan, fetchdef)
 	} else if spec.Body != nil {
-		fetchdef["body"] = requestBody(ctx.Point, spec.Body)
+		body, err := requestBody(ctx.Point, spec.Body)
+		if err != nil {
+			// The error holds a copy of the body, which one that holds itself would never end.
+			spec.Body = core.Plain(spec.Body)
+			return nil, ctx.MakeError("request_body_encode", err.Error())
+		}
+		fetchdef["body"] = body
 	}
 
 	return fetchdef, nil
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 func dropUnusedType(ctx *core.Context, spec *core.Spec) {
-	kind, _ := vs.GetPath(ctx.Point, []any{"body", "kind"}).(string)
-	bare := nil == spec.Body && ("DELETE" == spec.Method || "none" == kind)
+	bare := nil == spec.Body && !slices.Contains([]string{"GET", "HEAD"}, spec.Method)
 	if bare && !slices.Contains(OwnNames(ctx), placed("header", "content-type")) {
 		core.DropHeaders(spec.Headers, "content-type")
 	}

@@ -5,6 +5,7 @@
 
 #include "media.hpp"
 #include "option.hpp"
+#include "param.hpp"
 #include "../core/schema.hpp"
 #include "../core/sdk.hpp"
 
@@ -74,7 +75,7 @@ void liftSources(CtxPtr ctx) {
 void bytesRefused(CtxPtr ctx) {
   Value response = getp(ctx->point, "response");
   if (!isRawResponse(ctx->point) || !is_true(getp(response, "binary")) ||
-      ctx->transfer || (ctx->ctrl && ctx->ctrl->transfer.is_map())) {
+      throughHandle(ctx)) {
     return;
   }
   Value action = getp(getp(ctx->point, "select"), "$action");

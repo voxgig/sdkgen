@@ -1,5 +1,8 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs,
+  entityOps, entityPath, introOps, graphqlApi, graphqlRow, pathLabel,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -18,6 +21,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   // entity actually exposes (a read-only entity has just list+load) — never
   // document an operation no entity has.
   const opUnion = new Set<string>(introOps(model))
+  const graphql = graphqlApi(model)
   const sameOps = fact(model.main[KIT], 'sharedOps')
   const opRowDefs: Record<string, string> = {
     load: '| `load` | `load(reqmatch?, ctrl?): Promise<Entity>` | Load a single entity by match criteria, and return it. |',
@@ -71,7 +75,7 @@ ${optionRows}
 | \`options()\` | \`object\` | Deep copy of current SDK options. |
 | \`utility()\` | \`Utility\` | Deep copy of the SDK utility object. |
 | \`prepare(fetchargs?)\` | \`Promise<FetchDef>\` | Build an HTTP request definition without sending it. |
-| \`direct(fetchargs?)\` | \`Promise<DirectResult>\` | Build and send an HTTP request. |
+| \`direct(fetchargs?)\` | \`Promise<DirectResult>\` | Build and send an HTTP request. |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
@@ -109,12 +113,12 @@ envelope, and an entity's \`data()\` reads its record${'' === returnBullets ? '.
 ${returnBullets}`}
 
 On a failed request these methods **throw**, so wrap calls in
-\`try\`/\`catch\` to handle errors. Only \`direct()\` returns the result
+\`try\`/\`catch\` to handle errors. Only ${graphql ? '`direct()` and `graphql()` return' : '`direct()` returns'} the result
 envelope described below.
 
 ### DirectResult shape
 
-The \`direct()\` method returns:
+${graphql ? '`direct()` and `graphql()` return' : 'The `direct()` method returns'}:
 
 \`\`\`js
 {
@@ -164,7 +168,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

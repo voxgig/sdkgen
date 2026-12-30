@@ -9,6 +9,7 @@
 -- The wait (`sleep`) is injectable so tests stay deterministic.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local Control = require("core.control")
 local ascii = require("utility.ascii")
 
@@ -18,6 +19,15 @@ setmetatable(RetryFeature, { __index = BaseFeature })
 
 
 local RETRY_STATUSES = { 408, 425, 429, 500, 502, 503, 504 }
+
+
+-- The SDK's own refusals: another attempt would be refused the same way.
+local REFUSED = {
+  binary_redirect_refused = true, binary_source_refused = true, binary_source_spent = true,
+  fetch_getonly_block = true, fetch_invalid = true, fetch_mode_block = true,
+  fetch_test_block = true, fetch_tls = true, hmac_body = true, hmac_credential = true,
+  hmac_digest = true, hmac_secret = true, request_aborted = true, request_body_encode = true,
+}
 
 
 -- Case-insensitive header lookup on a plain header table.
@@ -132,7 +142,7 @@ end
 function RetryFeature:_retryable(res, err)
   -- Transport-level error (the Lua analog of a thrown fetch error).
   if err ~= nil then
-    return true
+    return type(err) ~= "table" or REFUSED[err.code] ~= true
   end
   if res == nil then
     return true
@@ -177,7 +187,7 @@ function RetryFeature:_retry_after(res)
   if v == nil then
     return nil
   end
-  return RetryFeature.retry_after_ms(ascii.text(v), os.time() * 1000)
+  return RetryFeature.retry_after_ms(ascii.text(v), helpers.now_ms())
 end
 
 
@@ -240,12 +250,17 @@ function RetryFeature:_track(ctx, attempt, res, err, wait)
     end
     errmsg = ctx.utility.clean(ctx, errmsg)
   end
-  table.insert(client._retry.retries, {
+  local retries = client._retry.retries
+  table.insert(retries, {
     attempt = attempt,
     status = res ~= nil and res["status"] or nil,
     error = errmsg,
     wait = wait,
   })
+  local max = self.options["max"] == nil and 1000 or self.options["max"]
+  while #retries > 0 and #retries > max do
+    table.remove(retries, 1)
+  end
 end
 
 

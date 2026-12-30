@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,10 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { scalaVarName, scalaPackage, scalaListMatch, scalaLit } from './utility_scala'
+import { scalaVarName, scalaPackage, scalaListMatch, scalaLit, scalaOptionMap, quickClient, quickOptions } from './utility_scala'
 import { fileLang } from './fileexample_scala'
 
-import { LANG, javaMap, javaMapItems, javaMapOf } from './Language_scala'
+import { LANG, javaMap, javaMapItems, javaMapOf, scalaAccessor } from './Language_scala'
 
 
 // Type names come from the shared canonToType 'scala' column (single source of truth).
@@ -123,7 +124,7 @@ val client = ${SDK}.testSDK(null, null)
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${scalaVarName(ent.name)}(entopts)\`
+      Content(`#### \`${scalaAccessor(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
 \`null\` for none. Its \`active\` member is an entity option; any other member starts the
@@ -168,6 +169,27 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a date, a time or a duration of `java.time`, a `Date`, a `Calendar` or a `FiniteDuration`', 'its ISO 8601 text'],
+        ['an enum case or a case object without members, a `UUID`, a `URI`, a `Symbol` or a `Char`', 'its text'],
+        ['a Scala `Seq`, `Set`, `Array`, `Iterator` or tuple, or another collection', 'a list'],
+        ['a Scala `Map`, or a map whose keys are not text', 'an object, with each key as text'],
+        ['a case class', 'an object that holds its members by name'],
+        ['an object with a `toString` method of its own, in a path, a query or a header', 'its text'],
+        ['an `Option` or an `Optional`', 'its value, or null'],
+      ],
+      formless: 'an object of a class that is no case class',
+      direct: '`direct()`',
+      names: 'a map, an `HttpHeaders` or a list of pairs',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -176,7 +198,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — scalaVarName guards Scala keywords.
       const eVar = scalaVarName(ent.name)
-      const accessor = scalaVarName(ent.name)
+      const accessor = scalaAccessor(ent.name)
 
       Content(`
 ---
@@ -217,6 +239,32 @@ val ${eVar} = client.${accessor}(null)
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'an `Array[Byte]`, a `String` or an `InputStream`',
+        once: 'an `InputStream`',
+        source: 'a source made by `BinarySource.bytes(data, name, mediaType)`',
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const items = javaMapItems(args)
+          const map = javaMap(items.length, 'java.util.')
+          const arg = `${map.open}
+${items.map((it: any) => '    ' + map.pair(`${JSON.stringify(it.name)}, ${scalaLit(it.type, it.text)}`)).join(',\n')}
+)`
+          return 'list' === op ?
+            `val results = client.${accessor}(null).list(${arg}, null).asInstanceOf[java.util.List[SdkEntity]]
+results.forEach(item => println(item.data()))` :
+            `val result = client.${accessor}(null).${op}(${arg}, null)`
+        },
+      })
 
 
       // Operation details
@@ -300,13 +348,7 @@ ${updateLines}), null)
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'an `Array[Byte]`, a `String` or an `InputStream`',
-              once: 'an `InputStream`',
-              source: 'a source made by `BinarySource.bytes(data, name, mediaType)`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -360,22 +402,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, LANG.value!.truth!(true)]),
+          off.map((f: any) => f.name)), scalaOptionMap)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`scala
-val feature = new java.util.LinkedHashMap[String, Object]()
-`)
-        off.map((f: any) => {
-          Content(`feature.put("${f.name}", java.util.Map.of("active", true))
-`)
-        })
-        Content(`val options = new java.util.LinkedHashMap[String, Object]()
-options.put("feature", feature)
-val client = new ${SDK}(options)
+\`\`\`scala
+${quickClient(model, options)}
 \`\`\`
 
 `)

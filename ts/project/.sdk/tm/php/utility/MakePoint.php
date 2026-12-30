@@ -42,16 +42,28 @@ class ProjectNameMakePoint
     }
 
     // Whether the call or its entity holds a select.exist key of a point: one
-    // of the point's path parameters wherever param() would find it, any
-    // other key in the call's argument or the entity's selector.
+    // of the point's path parameters wherever param() would find it, any other
+    // key in the call's argument, the entity's selector or what a handle's call
+    // takes.
     private static function present(ProjectNameContext $ctx, mixed $reqselector, mixed $selector,
         mixed $point, string $key): bool
     {
         if (in_array($key, self::pathParams($point), true)) {
             return null !== ProjectNameParam::value($ctx, $point, $key);
         }
-        return null !== \Voxgig\Struct\Struct::getprop($reqselector, $key) ||
-            null !== \Voxgig\Struct\Struct::getprop($selector, $key);
+        if (null !== \Voxgig\Struct\Struct::getprop($reqselector, $key) ||
+            null !== \Voxgig\Struct\Struct::getprop($selector, $key)) {
+            return true;
+        }
+        foreach (['query', 'header', 'cookie'] as $kind) {
+            foreach (ProjectNameParam::declaredArgs($point, $kind) as $arg) {
+                if ($key === \Voxgig\Struct\Struct::getprop($arg, 'name') &&
+                    null !== ProjectNameParam::handleArg($ctx, $point, $kind, $arg)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     // How many of a point's path parameters the call's own argument names,

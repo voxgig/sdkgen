@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,9 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
+import { pyObject, quickOptions } from './utility_py'
 import { fileLang } from './fileexample_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 
 // A type-correct, JSON-serialisable Python literal — never an Ellipsis (`...`),
@@ -172,6 +174,29 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `date`, a `datetime` or a `time`', 'its ISO 8601 text'],
+        ['an `Enum`', 'its value'],
+        ['a `UUID`, an address of `ipaddress` or a URL that `urlsplit` gives', 'its text'],
+        ['a tuple, a `set`, a `range` or another iterable', 'a list'],
+        ['a mapping of another type, or a dict whose keys are not text', 'an object, with each key as text'],
+        ['a dataclass, or a model of `pydantic` or `attrs`', 'an object that holds its fields'],
+        ['an object with a `__str__` method of its own, in a path, a query or a header', 'its text'],
+        ['a `Decimal`, in a body', 'a number, where one holds the same value'],
+      ],
+      map: 'a dict',
+      formless: '`bytes`, a `Path` or a `Decimal` with more digits than a number holds',
+      direct: '`direct()`',
+      names: 'a dict, any other mapping or a list of pairs',
+    })
+
+
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
@@ -196,7 +221,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       }
 
       Content(`\`\`\`python
-${eVar} = client.${ent.Name}()
+${eVar} = client.${pyAccessor(ent.Name)}()
 \`\`\`
 
 `)
@@ -220,6 +245,29 @@ ${eVar} = client.${ent.Name}()
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: '`bytes`, `bytearray`, `memoryview`, a `str` or a file object',
+        once: 'a file object',
+        source: 'a source made by `client.binary.bytes(data, {"name": name, "type": media_type})`',
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `{
+${args.map((it) => `    ${litString(LANG, it.name)}: ${pyLit(it.type, it.text)},\n`).join('')}}`
+          return 'list' === op ? `results = client.${pyAccessor(ent.Name)}().list(${arg})
+for ${eVar} in results:
+    print(${eVar}.data_get())` :
+            `result = client.${pyAccessor(ent.Name)}().${op}(${arg})`
+        },
+      })
 
 
       if (opnames.length > 0) {
@@ -256,14 +304,14 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : ''
             Content(`\`\`\`python
-result = client.${ent.Name}().${opname}(${arg})
+result = client.${pyAccessor(ent.Name)}().${opname}(${arg})
 \`\`\`
 
 `)
           }
           else if ('list' === opname) {
             Content(`\`\`\`python
-results = client.${ent.Name}().list(${listMatchArg(LANG, ent)})
+results = client.${pyAccessor(ent.Name)}().list(${listMatchArg(LANG, ent)})
 for ${eVar} in results:
     print(${eVar}.data_get())
 \`\`\`
@@ -279,7 +327,7 @@ for ${eVar} in results:
             const createItems = requestExampleItems(ent, 'create')
               .filter((it: any) => !it.optional)
             Content(`\`\`\`python
-result = client.${ent.Name}().create({
+result = client.${pyAccessor(ent.Name)}().create({
 `)
             createItems.map((it: any) => {
               Content(`    ${litString(LANG, it.name)}: ${pyLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, LANG)}
@@ -303,7 +351,7 @@ result = client.${ent.Name}().create({
               fieldsComment(ent.op[opname], opname, '    # ')
 
             Content(`\`\`\`python
-result = client.${ent.Name}().${opname}({
+result = client.${pyAccessor(ent.Name)}().${opname}({
 ${updateLines}})
 \`\`\`
 
@@ -311,13 +359,7 @@ ${updateLines}})
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: '`bytes`, `bytearray`, `memoryview`, a `str` or a file object',
-              once: 'a file object',
-              source: 'a source made by `client.binary.bytes(data, {"name": name, "type": media_type})`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -376,22 +418,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'True']),
+          off.map((f: any) => f.name)), pyObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`python
-client = ${model.const.Name}SDK({
-    "feature": {
-`)
-        off.map((f: any) => {
-          Content(`        "${f.name}": {"active": True},
-`)
-        })
-        Content(`    },
-})
+\`\`\`python
+client = ${model.const.Name}SDK(${pyObject(options, '')})
 \`\`\`
 
 `)

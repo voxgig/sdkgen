@@ -10,6 +10,7 @@
 # clobbered.
 
 require_relative 'base_feature'
+require_relative '../core/helpers'
 
 class ProjectNameClienttrackFeature < ProjectNameBaseFeature
   def initialize
@@ -71,7 +72,9 @@ class ProjectNameClienttrackFeature < ProjectNameBaseFeature
     h = @options["headers"] || {}
     _set(spec.headers, h["agent"] || "User-Agent", _client_name)
     _set(spec.headers, h["client"] || "X-Client-Id", session)
-    spec.headers[h["request"] || "X-Request-Id"] = request_id
+    request = h["request"] || "X-Request-Id"
+    spec.headers[request] = request_id
+    (ctx.out["percall"] ||= []) << request
   end
 
   # Do not clobber a caller-provided value (e.g. a custom User-Agent).
@@ -92,7 +95,6 @@ class ProjectNameClienttrackFeature < ProjectNameBaseFeature
   def _genid(kind)
     idgen = @options["idgen"]
     return idgen.call(kind) if idgen.is_a?(Proc)
-    h = -> { rand(0x10000000).to_s(16) }
-    "#{kind[0]}-#{h.call}#{h.call}#{h.call}"[0, 20]
+    "#{kind[0]}-#{ProjectNameHelpers.random_hex(9)}"
   end
 end

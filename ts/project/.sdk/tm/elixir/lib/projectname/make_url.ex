@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeUrl do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Utility}
+  alias ProjectName.{Context, Param, Plain, Utility}
 
   @spec make_url_impl(Utility.vmap()) :: {binary() | nil, Utility.sdk_error() | nil}
   def make_url_impl(ctx) do
@@ -58,33 +58,31 @@ defmodule ProjectName.MakeUrl do
               url0
           end
 
+        handled = Param.through_handle?(ctx)
         resmatch = S.jm([])
+        if handled, do: Enum.each(H.entries(S.getprop(ctx, "match")), fn {key, val} -> S.setprop(resmatch, key, val) end)
 
         # Sent with the request, never recorded as the entity's match.
         authquery = for {_, name} <- H.entries(S.getprop(spec, "authquery")), do: name
 
+        # A list or a map goes out in the simple style, and an empty one fills nothing.
+        given =
+          for {key, val} <- H.entries(S.getprop(spec, "params")), is_binary(key),
+              texts = Enum.map(Plain.simple_items(val), &Plain.wire_text/1), texts != [],
+              do: {key, val, texts}
+
         # A whole . or .. is a dot segment, which moves the request to another route.
         dot =
-          Enum.find_value(H.entries(S.getprop(spec, "params")), fn {key, val} ->
-            vstr = cond do
-              val == nil -> nil
-              is_binary(val) -> val
-              true -> S.stringify(val)
-            end
-
-            if is_binary(key) and vstr in [".", ".."], do: {key, vstr}
+          Enum.find_value(given, fn {key, _val, texts} ->
+            text = Enum.join(texts, ",")
+            if text in [".", ".."], do: {key, text}
           end)
 
         {url1, tail} =
-          Enum.reduce(H.entries(S.getprop(spec, "params")), {url0, tail0}, fn {key, val}, {acc, rest} ->
-            if val != nil and is_binary(key) do
-              vstr = if is_binary(val), do: val, else: S.stringify(val)
-              S.setprop(resmatch, key, val)
-              fill = &String.replace(&1, "{" <> key <> "}", S.escurl(vstr))
-              {fill.(acc), fill.(rest)}
-            else
-              {acc, rest}
-            end
+          Enum.reduce(given, {url0, tail0}, fn {key, val, texts}, {acc, rest} ->
+            S.setprop(resmatch, key, val)
+            fill = &String.replace(&1, "{" <> key <> "}", Enum.map_join(texts, ",", fn text -> S.escurl(text) end))
+            {fill.(acc), fill.(rest)}
           end)
 
         # A placeholder left in the route would send the request to the wrong
@@ -109,7 +107,7 @@ defmodule ProjectName.MakeUrl do
         {url2, _qsep} =
           Enum.reduce(H.entries(S.getprop(spec, "query")), {url1 <> own, first}, fn {key, val}, {acc, qsep} ->
             if val != nil and is_binary(key) do
-              if key not in authquery, do: S.setprop(resmatch, key, val)
+              if not handled and key not in authquery, do: S.setprop(resmatch, key, val)
 
               Enum.reduce(query_pairs(point, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
                 {sofar <> sep <> pair, "&"}
@@ -146,7 +144,8 @@ defmodule ProjectName.MakeUrl do
 
   @query_delimiter %{"spaceDelimited" => "%20", "pipeDelimited" => "%7C", "tabDelimited" => "%09"}
 
-  defp esc(val), do: S.escurl(if is_binary(val), do: val, else: S.stringify(val))
+  defp esc(nil), do: ""
+  defp esc(val), do: S.escurl(if is_binary(val), do: val, else: Plain.wire_text(val))
 
   # A query value as its parameter's style and explode send it, where OpenAPI's
   # default is form and exploded. An empty list or map sends nothing.

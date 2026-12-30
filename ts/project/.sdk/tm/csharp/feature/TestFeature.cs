@@ -9,8 +9,6 @@ using System.Text;
 
 using Voxgig.Struct;
 
-using ProjectNameSdk.Util;
-
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -66,10 +64,14 @@ public class TestFeature : BaseFeature
             if (path.Count == 2 && val is Dictionary<string, object?> m && key != null)
             {
                 m["id"] = StructUtils.StrKey(key);
-                var idField = DeclaredIdField(ctx.Config, StructUtils.StrKey(path[0]));
-                if (idField != null)
+                var declared = DeclaredIdField(ctx.Config, StructUtils.StrKey(path[0]));
+                foreach (var idField in OwnIdFields(ctx.Config, StructUtils.StrKey(path[0])))
                 {
-                    m[idField] = StructUtils.StrKey(key);
+                    // A seed that says what its route's parameter holds keeps it.
+                    if (idField == declared || StructUtils.GetProp(m, idField) == null)
+                    {
+                        m[idField] = StructUtils.StrKey(key);
+                    }
                 }
             }
             return val;
@@ -157,8 +159,7 @@ public class TestFeature : BaseFeature
 
             if (op.Name == "load")
             {
-                var args = BuildArgs(ctx2, op, ctx2.Reqmatch);
-                var found = StructUtils.Select(entmap, args);
+                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
                 var ent = StructUtils.GetElem(found, 0);
                 if (ent == null)
                 {
@@ -173,8 +174,7 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "list")
             {
-                var args = BuildArgs(ctx2, op, ctx2.Reqmatch);
-                var found = StructUtils.Select(entmap, args);
+                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
                 if (found == null)
                 {
                     return Respond(404, null, new Dictionary<string, object?>
@@ -191,8 +191,7 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "update" || op.Name == "patch")
             {
-                var args = BuildArgs(ctx2, op, Record(ctx2.Reqdata));
-                var found = StructUtils.Select(entmap, args);
+                var found = Matching(ctx2, op, entmap, Record(ctx2.Reqdata));
                 var ent = StructUtils.GetElem(found, 0);
                 if (ent == null)
                 {
@@ -215,12 +214,12 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "remove")
             {
-                var args = BuildArgs(ctx2, op, ctx2.Reqmatch);
-                var found = StructUtils.Select(entmap, args);
+                var found = Matching(ctx2, op, entmap, ctx2.Reqmatch);
                 var ent = StructUtils.GetElem(found, 0);
                 // Remove only the first matched entity. If nothing matches,
-                // succeed as a no-op rather than erroring.
-                if (ent is Dictionary<string, object?> entm2)
+                // succeed as a no-op rather than erroring. An action has an
+                // endpoint of its own, which leaves the record.
+                if (ent is Dictionary<string, object?> entm2 && ActionOf(ctx2.Point) == null)
                 {
                     var id = StructUtils.GetProp(entm2, "id");
                     StructUtils.DelProp(entmap, id);
@@ -236,18 +235,22 @@ public class TestFeature : BaseFeature
                     Random.Shared.Next(0x10000), Random.Shared.Next(0x10000));
 
                 var ent = StructUtils.Clone(Record(ctx2.Reqdata));
+                if (ActionOf(ctx2.Point) != null &&
+                    StructUtils.GetProp(entmap, id) is Dictionary<string, object?> stored)
+                {
+                    ent = StructUtils.Merge(new List<object?> { stored, ent });
+                }
                 if (ent is Dictionary<string, object?> entm)
                 {
                     entm["id"] = id;
-                    var idField = DeclaredIdField(ctx2.Config, op.Entity);
-                    if (idField != null && StructUtils.GetProp(entm, idField) == null)
+                    foreach (var idField in OwnIdFields(ctx2.Config, op.Entity))
                     {
-                        entm[idField] = id;
+                        if (StructUtils.GetProp(entm, idField) == null)
+                        {
+                            entm[idField] = id;
+                        }
                     }
-                    if (id is string idStr)
-                    {
-                        entmap![idStr] = entm;
-                    }
+                    StructUtils.SetProp(entmap, id, entm);
                     StructUtils.DelProp(entm, "$KEY");
                     var outval = StructUtils.Clone(entm);
                     return "parts" == slotkind
@@ -372,8 +375,7 @@ public class TestFeature : BaseFeature
         }
         if (writes && "raw".Equals(StructUtils.GetProp(body, "kind")) &&
             true.Equals(StructUtils.GetProp(body, "binary")) &&
-            (StructUtils.GetPath(point, StructUtils.Jt("select", "$action")) is string ||
-                UnnamedRead(config, entityName)))
+            (ActionOf(point) != null || UnnamedRead(config, entityName)))
         {
             return "write";
         }
@@ -390,7 +392,7 @@ public class TestFeature : BaseFeature
     {
         var points = StructUtils.GetPath(config, StructUtils.Jt("entity", entityName ?? "", "op", "load", "points"));
         return points is List<object?> list && list.Any(p =>
-            StructUtils.GetPath(p, StructUtils.Jt("select", "$action")) is not string &&
+            ActionOf(p) == null &&
             "raw".Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "kind"))) &&
             true.Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "binary"))));
     }
@@ -642,7 +644,7 @@ public class TestFeature : BaseFeature
             {
                 args[name] = SdkUtility.ParamValue(ctx, ctx.Point, name);
             }
-            ent = StructUtils.GetElem(StructUtils.Select(entmap, BuildArgs(ctx, op, args)), 0);
+            ent = StructUtils.GetElem(Matching(ctx, op, entmap, args), 0);
         }
         if (ent != null)
         {
@@ -662,7 +664,7 @@ public class TestFeature : BaseFeature
             return respond(404, null, notFound);
         }
 
-        var slot = StructUtils.GetPath(ctx.Point, StructUtils.Jt("select", "$action")) as string ?? "";
+        var slot = ActionOf(ctx.Point) ?? "";
         var key = (op.Entity, Convert.ToString(StructUtils.GetProp(ent, "id"),
             System.Globalization.CultureInfo.InvariantCulture) ?? "", slot);
         var headers = fetchdef.GetValueOrDefault("headers");
@@ -851,8 +853,65 @@ public class TestFeature : BaseFeature
         return field is string f && f != "" && f != "id" ? f : null;
     }
 
+    // The keys besides `id` a record is found by: declared field, then route
+    // parameter.
+    private static List<string> OwnIdFields(Dictionary<string, object?>? config, string? entityName)
+    {
+        return new[] { DeclaredIdField(config, entityName), RouteIdField(config, entityName) }
+            .OfType<string>().Where(field => field != "id").Distinct().ToList();
+    }
+
+    private static List<object?> Items(object? value) => value as List<object?> ?? new List<object?>();
+
+    private static bool Terminal(object? point) =>
+        Items(StructUtils.GetProp(point, "parts")).LastOrDefault() is string last && last.StartsWith('{');
+
+    private static string? ActionOf(object? point) =>
+        StructUtils.GetPath(point, StructUtils.Jt("select", "$action")) as string;
+
+    // The entity's own endpoint, not a cross-reference from another resource
+    // that also returns it, by the rule MakePoint falls back to: one that no
+    // action names, then a terminal `{id}`, which marks a record route, then
+    // the shallower path.
+    private static object? OwnPoint(object? points) =>
+        Items(points)
+            .OrderBy(pt => ActionOf(pt) == null ? 0 : 1)
+            .ThenBy(pt => Terminal(pt) ? 0 : 1)
+            .ThenBy(pt => Items(StructUtils.GetProp(pt, "parts")).Count)
+            .FirstOrDefault();
+
+    private static List<string> ReqdNames(object? point, string kind) =>
+        Items(StructUtils.GetPath(point, StructUtils.Jt("args", kind)))
+            .Where(arg => true.Equals(StructUtils.GetProp(arg, "reqd")))
+            .Select(arg => StructUtils.GetProp(arg, "name")).OfType<string>().ToList();
+
+    // The parameter the entity's own route ends in, else the one query parameter
+    // it requires. A route that ends in a literal gives its last parameter, where
+    // no operation has a better answer.
+    private static string RouteIdField(Dictionary<string, object?>? config, string? entityName)
+    {
+        string? fallback = null;
+        foreach (var opname in new[] { "load", "remove", "update", "patch" })
+        {
+            var best = OwnPoint(StructUtils.GetPath(config,
+                StructUtils.Jt("entity", entityName ?? "", "op", opname, "points")));
+            var names = PathParams(best as Dictionary<string, object?>);
+            if (Terminal(best) && names.Count > 0)
+            {
+                return names[^1];
+            }
+            var reqd = ReqdNames(best, "query");
+            if (reqd.Count == 1)
+            {
+                return reqd[0];
+            }
+            fallback ??= names.LastOrDefault();
+        }
+        return fallback ?? "id";
+    }
+
     // The record the mock keeps: the request data without `$body`, which only the
-    // wire carries.
+    // wire carries, and `$action`.
     private static Dictionary<string, object?>? Record(Dictionary<string, object?>? reqdata)
     {
         if (reqdata == null)
@@ -861,6 +920,7 @@ public class TestFeature : BaseFeature
         }
         var rec = new Dictionary<string, object?>(reqdata);
         rec.Remove("$body");
+        rec.Remove("$action");
         return rec;
     }
 
@@ -885,61 +945,75 @@ public class TestFeature : BaseFeature
         return v != null && !Equals(v, "__UNDEFINED__");
     }
 
+    // The stored records a call means. The route it took may ask for more than
+    // the one BuildArgs reads, or take it from the entity. Most seeds name no
+    // parent, so that rules out only a record that holds another value.
+    private static List<object?> Matching(Context ctx, Operation op, Dictionary<string, object?>? entmap,
+        Dictionary<string, object?>? args)
+    {
+        var found = StructUtils.Select(entmap, BuildArgs(ctx, op, args));
+        if (ctx.Point == null || ActionOf(ctx.Point) != null)
+        {
+            return found;
+        }
+
+        var needs = new List<(string Name, string Val)>();
+        foreach (var kind in new[] { "params", "query" })
+        {
+            if (StructUtils.GetPath(ctx.Point, StructUtils.Jt("args", kind)) is not List<object?> list)
+            {
+                continue;
+            }
+            foreach (var arg in list)
+            {
+                if (StructUtils.GetProp(arg, "name") is not string name || name == "id" ||
+                    !true.Equals(StructUtils.GetProp(arg, "reqd")))
+                {
+                    continue;
+                }
+                var val = kind == "query"
+                    ? StructUtils.GetProp(args, name) : SdkUtility.ParamValue(ctx, ctx.Point, name);
+                if (val != null)
+                {
+                    needs.Add((name, SdkUtility.WireText(val)));
+                }
+            }
+        }
+
+        var idfrom = StructUtils.GetPath(ctx.Config, StructUtils.Jt("entity", op.Entity, "id", "from"));
+        return found.FindAll(ent => needs.TrueForAll(need =>
+        {
+            var nested = StructUtils.GetProp(idfrom, need.Name) is string path
+                ? StructUtils.GetPath(ent, path) : null;
+            var texts = new[] { StructUtils.GetProp(ent, need.Name), nested }
+                .Where(one => one != null && !StructUtils.IsNode(one))
+                .Select(SdkUtility.WireText).ToList();
+            return texts.Count == 0 || texts.Contains(need.Val);
+        }));
+    }
+
+    // An id is compared as text: the call or the record may hold it as a number.
+    private static List<object?> IdForms(object? val)
+    {
+        var text = SdkUtility.WireText(val);
+        if (text.Length != 0 && text.All(char.IsAsciiDigit))
+        {
+            return new List<object?> { new Dictionary<string, object?> { ["`$LIKE`"] = "^" + text + "$" } };
+        }
+        return 0 != (T.Number & StructUtils.Typify(val))
+            ? new List<object?> { val, text } : new List<object?> { val };
+    }
+
     private static object BuildArgs(Context ctx, Operation op, Dictionary<string, object?>? args)
     {
         var opname = op.Name;
 
-        // Pick the entity's own endpoint from config, not a cross-reference
-        // from another resource that also returns it — the same rule
-        // MakePoint falls back to, so the seed-data query is built from the
-        // endpoint the request will actually be sent to: a terminal `{id}`
-        // marks a record route, and failing that the shallower path wins.
-        var points = StructUtils.GetPath(ctx.Config,
-            StructUtils.Jt("entity", ctx.Entity!.GetName(), "op", opname, "points"));
-        var point = StructUtils.GetElem(points, 0);
-        if (points is List<object?> pointList)
-        {
-            static int PointPartsLen(object? p) =>
-                StructUtils.GetProp(p, "parts") is List<object?> parts ? parts.Count : 0;
-            static bool PointTerminalParam(object? p)
-            {
-                if (StructUtils.GetProp(p, "parts") is not List<object?> parts || parts.Count == 0)
-                {
-                    return false;
-                }
-                return parts[parts.Count - 1] is string last && last.StartsWith('{');
-            }
-
-            foreach (var candidate in pointList)
-            {
-                var candTerm = PointTerminalParam(candidate);
-                var bestTerm = PointTerminalParam(point);
-                if (candTerm != bestTerm)
-                {
-                    if (candTerm)
-                    {
-                        point = candidate;
-                    }
-                }
-                else if (PointPartsLen(candidate) < PointPartsLen(point))
-                {
-                    point = candidate;
-                }
-            }
-        }
+        var point = OwnPoint(StructUtils.GetPath(ctx.Config,
+            StructUtils.Jt("entity", ctx.Entity!.GetName(), "op", opname, "points")));
 
         // Path AND query: a path-only read misses a query-addressed record
         // (e.g. GET /result?trace_id=), which has no path param at all.
-        var reqdArgs = new List<object?>();
-        foreach (var kind in new[] { "params", "query" })
-        {
-            // Select marks each child it reads, and the point is the shared config's.
-            var argsPath = StructUtils.Clone(StructUtils.GetPath(point, StructUtils.Jt("args", kind)));
-            reqdArgs.AddRange(StructUtils.Select(argsPath,
-                new Dictionary<string, object?> { ["reqd"] = true }));
-        }
-        var reqd = StructUtils.Transform(reqdArgs,
-            StructUtils.Jt("`$EACH`", "", "`$KEY.name`"));
+        var compared = ReqdNames(point, "params").Concat(ReqdNames(point, "query")).Append("id").ToHashSet();
 
         var qand = new List<object?>();
         var q = new Dictionary<string, object?> { ["`$AND`"] = qand };
@@ -966,24 +1040,13 @@ public class TestFeature : BaseFeature
 
         foreach (var key in names)
         {
-            var isId = key == "id";
-            var selected = StructUtils.Select(reqd, key);
-            var isReqd = !StructUtils.IsEmpty(selected);
-
-            if (isId || isReqd)
+            if (compared.Contains(key))
             {
                 var v = SdkUtility.ParamValue(ctx, ctx.Point, key);
                 var ka = StructUtils.GetProp(op.Alias, key);
 
-                // A record's id is its map key, so a number is also tried as its text.
-                var forms = new List<object?> { v };
-                if (0 != (T.Number & StructUtils.Typify(v)))
-                {
-                    forms.Add(StructUtils.Stringify(v));
-                }
-
                 var qor = new List<object?>();
-                foreach (var form in forms)
+                foreach (var form in IdForms(v))
                 {
                     qor.Add(new Dictionary<string, object?> { [key] = form });
                     if (ka is string kas)

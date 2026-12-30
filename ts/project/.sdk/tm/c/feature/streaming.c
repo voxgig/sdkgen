@@ -5,14 +5,14 @@
 // set; a `chunkDelay` (ms) paces delivery via the injectable `sleep` for
 // offline tests.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -21,10 +21,8 @@ typedef struct {
   int64_t opened;
 } StreamingFeature;
 
-// Heap ud for the stream producer closure: captures the options and the
-// result whose resdata is read lazily on each call. The rust version uses a
-// Weak reference to avoid an Rc cycle; C is never-free, so we hold the
-// SdkResult pointer directly (leaks are acceptable).
+// What the stream producer reads, lazily: the options and the call's result,
+// which it ends with.
 typedef struct {
   voxgig_value* options;
   SdkResult* result;
@@ -66,7 +64,7 @@ static voxgig_value* iterate(voxgig_value* options, voxgig_value* resdata) {
       if (end > nitems) end = nitems;
       voxgig_value* chunk = voxgig_new_list();
       for (size_t j = i; j < end; j++) {
-        voxgig_list_push(voxgig_as_list(chunk), voxgig_retain(items->items[j]));
+        voxgig_list_push(voxgig_as_list(chunk), items->items[j]);
       }
       voxgig_list_push(voxgig_as_list(out), chunk);
       i = end;
@@ -76,7 +74,7 @@ static voxgig_value* iterate(voxgig_value* options, voxgig_value* resdata) {
 
   for (size_t i = 0; i < nitems; i++) {
     if (chunk_delay > 0) fopt_sleep_call(options, chunk_delay);
-    voxgig_list_push(voxgig_as_list(out), voxgig_retain(items->items[i]));
+    voxgig_list_push(voxgig_as_list(out), items->items[i]);
   }
   return out;
 }
@@ -87,7 +85,7 @@ static voxgig_value* iterate(voxgig_value* options, voxgig_value* resdata) {
 static voxgig_value* streaming_stream(void* ud) {
   StreamUd* s = (StreamUd*)ud;
   voxgig_value* resdata = s->result->resdata;
-  return iterate(s->options, resdata);
+  return v_handed(iterate(s->options, resdata));
 }
 
 static const char* streaming_name(Feature* f) { return ((StreamingFeature*)f)->name; }
@@ -108,7 +106,7 @@ static void streaming_pre_result(StreamingFeature* sf, Context* ctx) {
   // A failed result keeps no stream, so the entity's stream raises its error.
   if (!ctx->result || ctx->result->err) return;
 
-  StreamUd* ud = (StreamUd*)calloc(1, sizeof(StreamUd));
+  StreamUd* ud = (StreamUd*)v_defer(calloc(1, sizeof(StreamUd)), free);
   ud->options = sf->options;
   ud->result = ctx->result;
 
@@ -128,7 +126,7 @@ static void streaming_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* streaming_track(Feature* f) {
   StreamingFeature* sf = (StreamingFeature*)f;
-  return cmap(1, "opened", v_num((double)sf->opened));
+  return v_handed(cmap(1, "opened", v_num((double)sf->opened)));
 }
 
 static const FeatureVT STREAMING_VT = {
@@ -137,9 +135,9 @@ static const FeatureVT STREAMING_VT = {
 };
 
 Feature* feature_streaming_new(void) {
-  StreamingFeature* sf = (StreamingFeature*)calloc(1, sizeof(StreamingFeature));
+  StreamingFeature* sf = (StreamingFeature*)v_defer(calloc(1, sizeof(StreamingFeature)), free);
   sf->base.vt = &STREAMING_VT;
-  sf->name = strdup("streaming");
+  sf->name = "streaming";
   sf->active = true; // matches rust new() (overridden by init from options)
   sf->add_opts = NULL;
   sf->options = voxgig_new_undef();

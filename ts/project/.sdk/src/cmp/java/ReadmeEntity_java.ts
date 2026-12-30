@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entitySlots, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +9,7 @@ import {
 import { javaVarName, javaListMatch, javaLit } from './utility_java'
 import { fileLang } from './fileexample_java'
 
-import { LANG, javaMap, javaMapItems, javaMapOf } from './Language_java'
+import { LANG, javaMap, javaMapItems, javaMapOf, javaAccessor } from './Language_java'
 
 
 // Type names come from the shared canonToType 'java' column (single source of truth).
@@ -55,7 +55,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     // Sanitise the local variable name — a camelCased Java keyword gets a
     // trailing underscore (javaVarName) so the snippet compiles.
     const eVar = javaVarName(entity.name)
-    const accessor = javaVarName(entity.name)
+    const accessor = javaAccessor(entity.name)
 
     Content(`
 ### ${entity.Name}
@@ -89,6 +89,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`
 `)
     }
+
+    ReadmeEntityActions({ entity })
 
     if (fields.length > 0) {
       Content(`#### Fields

@@ -9,7 +9,7 @@ import {
 
 import { javaVarName, javaPackage, javaListMatch, javaLit, quickClient, quickOptions } from './utility_java'
 
-import { LANG, javaMapItems, javaMapOf } from './Language_java'
+import { LANG, javaMapItems, javaMapOf, javaAccessor } from './Language_java'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -46,7 +46,7 @@ ${null == primary ? '' : `import ${javaPackage(model)}.core.SdkEntity;\n`}
 
   if (exampleEntity) {
     const eVar = javaVarName(exampleEntity.name)
-    const accessor = javaVarName(exampleEntity.name)
+    const accessor = javaAccessor(exampleEntity.name)
     const eNameLower = nom(exampleEntity, 'Name').toLowerCase()
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)

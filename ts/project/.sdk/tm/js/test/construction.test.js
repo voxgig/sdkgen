@@ -430,8 +430,9 @@ test('construction: a write into the options changes no request', async () => {
     sent.push(new URL(String(url)).host + ' ' + probe.sort().join(','))
     return answered(200)
   }
+  // A project may start cache for every client, which would answer the repeats.
   const client = new ProjectNameSDK(atPath({ base: BASE, auth: OFF,
-    headers: { 'x-probe-a': '1' }, system: { fetch } }))
+    headers: { 'x-probe-a': '1' }, system: { fetch }, feature: { cache: OFF } }))
   const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
 
   const call = async () => {
@@ -710,6 +711,31 @@ test('construction: a list replaces its default whole', () => {
 })
 
 
+// A feature that starts has the settings the model gives it, whether its switch
+// alone is given or the model starts it, and wherever this SDK sets the switch.
+test('construction: a feature that starts has the model\'s settings', () => {
+  const features = config.feature ?? {}
+  const names = Object.keys(features)
+  let held = 0
+  for (const on of [undefined, ...names]) {
+    const given = asGiven({ base: BASE, auth: OFF })
+    if (null != on) { place(given, pathOf('feature.' + on + '.active'), true) }
+    const options = filled(given)
+    const out = made(options, config)
+    for (const name of names.filter((n) => true === walk(out, pathOf('feature.' + n + '.active')))) {
+      for (const [key, value] of Object.entries(features[name].options ?? {})) {
+        const path = pathOf('feature') + '.' + name + '.' + key
+        if ('active' !== key && undefined === walk(options, path)) {
+          deepStrictEqual(walk(out, path), value, path)
+          held++
+        }
+      }
+    }
+  }
+  console.log('features: a client held ' + held + ' setting(s) of the model')
+})
+
+
 // Each map an option with a default sits in: an empty one is filled, and a
 // value of another kind is refused, never replaced by the defaults. So is one
 // in place of the feature map that test mode switches the mock on in.
@@ -845,7 +871,7 @@ function buildable(set) {
 // A request the server refuses as unauthorized, for a client of these options:
 // what it sent, and the message. Its operation declares the scheme's name as an
 // argument, which the match gives or not.
-async function answer401(options, scheme, match = {}) {
+async function answer401(options, scheme, match = {}, held) {
   let wire
   const fetch = async (url, init) => {
     wire = { url: String(url), headers: lowered(init?.headers) }
@@ -858,7 +884,8 @@ async function answer401(options, scheme, match = {}) {
     args[whereOf(scheme)] = [{ name: nameOf(scheme), orig: nameOf(scheme), kind: whereOf(scheme) }]
   }
   const point = { parts: [], args, params: [], alias: {}, transform: {} }
-  const ctx = utility.makeContext({ opname: 'list', point, reqmatch: match }, client._rootctx)
+  const through = null == held ? {} : { match: held, ctrl: { transfer: { slot: '', direction: 'write' } } }
+  const ctx = utility.makeContext({ opname: 'list', point, reqmatch: match, ...through }, client._rootctx)
   for (const step of [utility.makeSpec, utility.makeRequest, utility.makeResponse]) {
     const out = await step(ctx)
     if (out instanceof Error) throw out
@@ -1155,6 +1182,9 @@ test('construction: what a call passes replaces the client\'s, whatever a header
       const yields = 'query' === whereOf(scheme) && keys === options
       strictEqual(carried(argued.wire, scheme), yields ? 'KEYED01' : 'CALL01', JSON.stringify(argued.wire))
       ok(!yields || !registered(argued.client, 'CALL01'), 'what gave way was registered')
+      // Through a binary handle, what the entity's match holds is the call's own.
+      const filed = await answer401(given, scheme, {}, { [name]: 'HELD01' })
+      strictEqual(carried(filed.wire, scheme), yields ? 'KEYED01' : 'HELD01', JSON.stringify(filed.wire))
       sent += yields ? 1 : 2
     }
   }

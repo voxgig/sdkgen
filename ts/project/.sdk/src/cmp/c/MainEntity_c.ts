@@ -1,7 +1,8 @@
 
 import { cmp, Content } from '@voxgig/sdkgen'
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 // Entity accessor free-function on the SDK client, injected at the Main
@@ -14,7 +15,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
 
   const Name = model.const.Name
   const ident = cIdent(model)
-  const evar = cVarName(entity.name)
+  const evar = cEntityName(entity.name)
 
   Content(`
 // ${entity.Name} entity bound to this client.

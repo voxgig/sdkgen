@@ -9,6 +9,7 @@ import {
 import {
   KIT,
 } from '@voxgig/apidef'
+import { clojureAccessor } from './Language_clojure'
 
 
 // The canary sweep, the clojure port of TestClean_ts.ts: see that component.
@@ -59,7 +60,7 @@ function candidates(entity: any[]): string {
       rows.push({
         rank: OP_ORDER[op] ?? 2,
         text: `   {:name "${e.name}.${op}"
-    :accessor (fn [sdk] (api/${e.name} sdk nil))
+    :accessor (fn [sdk] (api/${clojureAccessor(e.name)} sdk nil))
     :params [${pointParams(e.op[op]).map(cljstr).join(' ')}]
     :op (fn [ent match ctrl] (e-${e.name}/${op} ent (args match) ctrl))
     :stream (fn [ent match callopts] (e-${e.name}/stream ent ${cljstr(op)} (vs/jm "reqmatch" (args match)) callopts))}`,
@@ -334,7 +335,8 @@ ${candidates(entity)}
           CANDIDATES)))
 
 ;; The first operation with a point that sends a raw body the model marks
-;; binary, with every path parameter of that point filled in.
+;; binary, with all that a call on that point needs filled in: each path
+;; parameter, and each field its selector requires.
 (defn- binary-op []
   (let [plain (construct (t/credential (:credential CANARY)))
         config (core/oget (core/client-root-ctx plain) :config)]
@@ -347,11 +349,13 @@ ${candidates(entity)}
                         (when (and (vs/ismap body) (= "raw" (vs/getprop body "kind"))
                                    (true? (vs/getprop body "binary")))
                           (let [params (vs/getprop (vs/getprop point "args") "params")
+                                exist (vs/getprop (vs/getprop point "select") "exist")
                                 action (vs/getprop (vs/getprop point "select") "$action")
                                 match (into {} (keep (fn [p]
-                                                       (let [n (vs/getprop p "name")]
+                                                       (let [n (if (string? p) p (vs/getprop p "name"))]
                                                          (when (string? n) [n "p1"])))
-                                                     (when (vs/islist params) (vec params))))]
+                                                     (mapcat (fn [l] (when (vs/islist l) (vec l)))
+                                                             [params exist])))]
                             (assoc c
                                    :match (cond-> match (some? action) (assoc "$action" action))
                                    :media (vs/getprop body "media"))))))
@@ -438,7 +442,7 @@ ${candidates(entity)}
            :let [entns (find-ns (symbol (str "sdk.entity." ename)))
                  binary (some-> entns (ns-resolve 'binary))
                  table (some-> entns (ns-resolve 'BINARY-SLOTS) deref)
-                 accessor (ns-resolve 'sdk.api (symbol ename))]
+                 accessor (t/accessor ename)]
            :when (and binary accessor)
            [slot ops] (sort-by key table)
            [way op side] [["read" (get ops "read") "response"] ["write" (get ops "write") "body"]]

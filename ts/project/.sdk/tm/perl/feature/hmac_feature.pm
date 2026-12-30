@@ -120,7 +120,7 @@ sub sign {
   $host =~ s/^[^@]*@//;
   $query //= '';
   my $nonce = $seam->{nonce};
-  $nonce = encode(random_bytes($fmt->{nonce}{bytes}), $fmt->{nonce}{output})
+  $nonce = encode(ProjectNameHelpers::random_bytes($fmt->{nonce}{bytes}), $fmt->{nonce}{output})
     unless defined $nonce && !ref $nonce;
   my $now = $seam->{now};
   my $ms = defined $now && !ref $now && Scalar::Util::looks_like_number($now)
@@ -208,17 +208,6 @@ sub key_bytes {
     return MIME::Base64::decode_base64($secret);
   }
   return utf8_bytes($secret);
-}
-
-sub random_bytes {
-  my ($n) = @_;
-  my $out = '';
-  if (open(my $fh, '<:raw', '/dev/urandom')) {
-    read($fh, $out, $n);
-    close($fh);
-  }
-  $out .= chr(int(rand(256))) while length($out) < $n;
-  return $out;
 }
 
 sub fill {

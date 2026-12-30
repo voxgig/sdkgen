@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 // ProjectName SDK utility: media
 
+require_once __DIR__ . '/Plain.php';
+
 // The media types a point declares: `response` (the model's `rs`) for the
 // Accept header, and `body` (the model's `rb`) for the request body.
 class ProjectNameMedia
@@ -10,6 +12,45 @@ class ProjectNameMedia
     // The data key holding a raw request body. Like `$action`, it can never
     // be a declared argument name.
     public const RAW_BODY = '$body';
+
+    // A body's text as the JSON parser takes it, without a byte-order mark at
+    // its start.
+    /**
+     * @param string $text
+     * @return string
+     */
+    public static function jsonText(string $text): string
+    {
+        return str_starts_with($text, "\u{FEFF}") ? substr($text, 3) : $text;
+    }
+
+    // The text that each json of the SDK's own transport was read from.
+    private static ?\WeakMap $texts = null;
+
+    // The json of an answer whose text its transport has read already.
+    /**
+     * @param string|null $text null where the value is not what the text gives
+     * @param mixed $value
+     * @return \Closure
+     */
+    public static function textJson(?string $text, mixed $value): \Closure
+    {
+        $json = static fn (): mixed => $value;
+        self::$texts ??= new \WeakMap();
+        self::$texts[$json] = $text;
+        return $json;
+    }
+
+    // Whether to read a text would give what a json gives.
+    /**
+     * @param mixed $json
+     * @param mixed $text
+     * @return bool
+     */
+    public static function givesText(mixed $json, mixed $text): bool
+    {
+        return is_string($text) && $json instanceof \Closure && $text === (self::$texts[$json] ?? null);
+    }
 
     /**
      * @param mixed $media
@@ -45,6 +86,21 @@ class ProjectNameMedia
         return (is_array($res) && true === ($res['binary'] ?? null)) || !self::isTextMedia($type);
     }
 
+    // Whether an answer has a body to read. A null one is no content; one left out
+    // is read by the answer's json, unless its status or its length says none.
+    /**
+     * @param array<string, mixed> $res
+     * @return bool
+     */
+    public static function hasBody(array $res): bool
+    {
+        if (array_key_exists('body', $res)) {
+            return null !== $res['body'];
+        }
+        return !in_array($res['status'] ?? null, [204, 304], true)
+            && '0' !== self::headerValue($res['headers'] ?? null, 'content-length');
+    }
+
     // A header's value, from a map in any spelling.
     /**
      * @param mixed $headers
@@ -58,14 +114,24 @@ class ProjectNameMedia
         }
         foreach ($headers as $key => $val) {
             if (strtolower((string)$key) === $name) {
-                return (string)$val;
+                return is_array($val) ? implode(', ', $val) : (string)$val;
             }
         }
         return '';
     }
 
-    // The declared JSON type alone, else every declared type in the model's
-    // order; null when no success response declares a body.
+    // A server's event stream: text, and no record. A 204 or a 304 has no body.
+    /**
+     * @param int $status
+     * @param mixed $headers
+     * @return bool
+     */
+    public static function isEventStream(int $status, mixed $headers): bool
+    {
+        return $status < 400 && 204 !== $status && 304 !== $status &&
+            'text/event-stream' === strtolower(trim(explode(';', self::headerValue($headers, 'content-type'), 2)[0]));
+    }
+
     // Every response type a point declares, in model order.
     /**
      * @param array<string, mixed>|null $point
@@ -103,6 +169,8 @@ class ProjectNameMedia
         return null;
     }
 
+    // The declared JSON type alone, else every declared type in the model's
+    // order; null when no success response declares a body.
     /**
      * @param array<string, mixed>|null $point
      * @return ?string
@@ -146,8 +214,10 @@ class ProjectNameMedia
         return 'json' === \Voxgig\Struct\Struct::getprop(\Voxgig\Struct\Struct::getprop($point, 'body'), 'kind');
     }
 
-    // A stream goes as given. An array or an object is JSON, and so is a
-    // scalar on a point that declares a JSON body.
+    // A stream or a body in pieces goes as given. On a point that declares no
+    // JSON body so do text, an object that is text and has no JSON of its own among
+    // it, and a body of a type JSON has no form for: the transport decides. Anything
+    // else is JSON; an InvalidArgumentException says what cannot be.
     /**
      * @param array<string, mixed>|null $point
      * @param mixed $body
@@ -155,13 +225,19 @@ class ProjectNameMedia
      */
     public static function requestBody(mixed $point, mixed $body): mixed
     {
-        if (is_resource($body)) {
+        if (is_resource($body) || ProjectNamePlain::pieces($body)) {
             return $body;
         }
-        if (\Voxgig\Struct\Struct::isnode($body) || self::isJsonRequest($point)) {
-            return \Voxgig\Struct\Struct::jsonify($body, ['indent' => 0]);
+        if ('graphql' === \Voxgig\Struct\Struct::getprop($point, 'kind')) {
+            $body = ProjectNameGraphql::objects($point, $body);
         }
-        return $body;
+        $form = is_array($body) ? $body : ProjectNamePlain::bodyForm($body);
+        $text = is_string($form) &&
+            (is_string($body) || ($body instanceof \Stringable && !$body instanceof \JsonSerializable));
+        if (self::isJsonRequest($point) || !($text || ProjectNamePlain::unknownBody($form))) {
+            return ProjectNamePlain::jsonBody($form);
+        }
+        return $text ? $form : $body;
     }
 
     private static function hasHeader(array $headers, string $name): bool

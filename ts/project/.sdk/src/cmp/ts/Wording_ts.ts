@@ -1,7 +1,7 @@
 
-import type { ErrorsWording, ExplanationWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
 
-import { canonScalarKey, exampleVarName, idLiteral, listMatchArg, matchArg, optionMap, optionPath, requestExampleItems, stringLiteral } from '@voxgig/sdkgen'
+import { canonScalarKey, exampleVarName, featureDocs, idLiteral, listMatchArg, matchArg, optionMap, optionPath, requestExampleItems, stringLiteral } from '@voxgig/sdkgen'
 
 import { LANG, jsKey } from './Language_ts'
 
@@ -24,6 +24,10 @@ function tsExampleLiteral(type: any): string {
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: 'err.code', status: 'err.status',
+    missing: 'err.notFound', message: 'err.message',
+  }),
   entity: ({ call, op }) => `Entity operations reject on failure, so wrap them in \`try\` / \`catch\`:
 
 \`\`\`ts
@@ -56,16 +60,47 @@ if (!result.ok) {
 }
 
 
+const graphql: GraphqlWording = {
+  method: 'graphql()',
+  direct: 'direct()',
+  signature: () => 'graphql(query: string, variables?: object, ctrl?: object)',
+  types: ['string', 'object', 'object'],
+  row: () => ['graphql(query, variables?)', 'Promise<DirectResult>'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${jsKey(name)}: ${stringLiteral(LANG, value)}`)
+    return `\`\`\`ts
+const result = await client.graphql(
+  ${stringLiteral(LANG, x.text)},${0 === vars.length ? '' : `
+  { ${vars.join(', ')} },`}
+)
+
+if (result.ok) {
+  console.log(result.data)
+}
+else {
+  console.error('request failed:', result.status, result.err)
+}
+\`\`\`
+
+`
+  },
+}
+
+
 const explanation: ExplanationWording = {
   featureKind: (model: any) => {
     const extend = optionPath(model, 'extend')
     const fmap = optionPath(model, 'feature')
+    // Without `extend` the sentence speaks of the SDK's own features alone.
+    const switches = null != fmap && (null != extend ||
+      featureDocs(model).every((f) => f.at === `${fmap}.${f.name}.active`))
     return `Features are the extension mechanism. A feature is an object with a
 \`name\`, an \`init\` method, and a method named after each pipeline stage
 it hooks; each method receives the context. A feature${null == extend ? '' :
   ` passed in \`${extend}\``}
 is installed, and its hooks fire, only while it is active:
-${null == fmap ? 'its options decide' : `\`${fmap}.<name>.active\` decides`}, and where the options do not set it, the
+${switches ? `\`${fmap}.<name>.active\` decides` : 'its options decide'}, and where the options do not set it, the
 feature's own \`active\` flag does.
 
 `
@@ -127,6 +162,7 @@ const intro: IntroWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
   intro,

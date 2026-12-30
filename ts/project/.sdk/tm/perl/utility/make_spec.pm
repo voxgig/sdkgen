@@ -60,9 +60,8 @@ $REGISTRY{make_spec} = sub {
 
   unless (ProjectNameOption::allows(
     ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowmethod}), $ctx->{spec}{method})) {
-    my $allow_method = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'});
-    $allow_method = Voxgig::Struct::islist($allow_method)
-      ? join(',', map { defined $_ && !ref $_ ? $_ : '' } @$allow_method) : '';
+    my $allow_method = ProjectNameOption::listed(
+      ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'}));
     my $shown = $ctx->{spec}{method} // '';
     return (undef, $ctx->make_error('spec_method_allow', "Method \"$shown\" not allowed by SDK option "
       . $ProjectNameOption::OPTION{'allow.method'}{path} . " value: \"$allow_method\""));

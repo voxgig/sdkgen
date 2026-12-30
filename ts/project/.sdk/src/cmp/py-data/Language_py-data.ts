@@ -26,6 +26,15 @@ function canonToDtype(sentinel: unknown): string {
 }
 
 
+// Python's constants, which no method can be named.
+const PY_CONSTANTS = new Set<string>(['False', 'None', 'True'])
+
+
+function pyAccessor(Name: any): string {
+  return PY_CONSTANTS.has(Name) ? Name + '_' : Name
+}
+
+
 const LANG: Language = {
   name: 'py',
 
@@ -62,6 +71,7 @@ const LANG: Language = {
 
 
 export {
+  pyAccessor,
   LANG,
   canonToDtype,
 }

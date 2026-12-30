@@ -78,7 +78,9 @@ sub PreRequest {
 
   $self->_set($spec->{headers}, $h->{agent} || 'User-Agent', $self->_client_name);
   $self->_set($spec->{headers}, $h->{client} || 'X-Client-Id', $self->{session});
-  $spec->{headers}{ $h->{request} || 'X-Request-Id' } = $request_id;
+  my $request = $h->{request} || 'X-Request-Id';
+  $spec->{headers}{$request} = $request_id;
+  push @{ $ctx->{out}{percall} }, $request;
 
   my $track = $self->{client}{_clienttrack};
   if (!$track) {
@@ -118,9 +120,7 @@ sub _genid {
   my ($self, $kind) = @_;
   my $idgen = $self->{options}{idgen};
   return $idgen->($kind) if ref $idgen eq 'CODE';
-  my $h = sub { sprintf('%x', int(rand(0x10000000))) };
-  my $id = substr($kind, 0, 1) . '-' . $h->() . $h->() . $h->();
-  return substr($id, 0, 20);
+  return substr($kind, 0, 1) . '-' . ProjectNameHelpers::random_hex(9);
 }
 
 1;

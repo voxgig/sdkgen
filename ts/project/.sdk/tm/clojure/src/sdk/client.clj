@@ -137,14 +137,20 @@
 (defn get-utility [client] (core/get-utility client))
 (defn get-root-ctx [client] (core/client-root-ctx client))
 
+;; A raw request's arguments, read once: a one-time sequence can't be read again.
+(defn- read-args [client given]
+  (try (core/direct-args given)
+       (catch IllegalArgumentException err
+         (core/sdk-throw (core/ctx-error (core/make-context (vs/jm "opname" "prepare") (core/client-root-ctx client))
+                                         "request_args_invalid" (.getMessage err))))))
+
 (defn prepare [client fetchargs]
   (let [utility (core/client-utility client)
-        fetchargs (or fetchargs (vs/jm))
+        fetchargs (read-args client fetchargs)
         ctx (core/make-context (vs/jm "opname" "prepare" "ctrl" (core/direct-ctrl fetchargs))
                                (core/client-root-ctx client))
         _ (core/out-set! ctx "direct" fetchargs)
-        path0 (vs/getprop fetchargs "path")
-        path (if (string? path0) path0 "")
+        path (vs/getprop fetchargs "path")
         method0 (vs/getprop fetchargs "method")
         method (.toUpperCase ^String (if (and (string? method0) (not= "" method0)) method0 "GET")
                              java.util.Locale/ROOT)
@@ -191,9 +197,9 @@
 ;; by passing it.
 (defn- raw-request [client fetchargs]
   (let [utility (core/client-utility client)
-        fetchargs (or fetchargs (vs/jm))
-        pr (try {:fd (prepare client fetchargs)}
-                (catch clojure.lang.ExceptionInfo e {:err (core/ex->sdk e)}))]
+        pr (try (let [read (read-args client fetchargs)] {:args read :fd (prepare client read)})
+                (catch clojure.lang.ExceptionInfo e {:err (core/ex->sdk e)}))
+        fetchargs (:args pr)]
     ;; The error is returned rather than passed through make-error, so it is
     ;; cleaned here.
     (if (:err pr)
@@ -214,23 +220,29 @@
                 headers (or (vs/getprop fetched "headers") (vs/jm))
                 content-length (when (vs/ismap headers) (vs/getprop headers "content-length"))
                 no-body (or (= status 204) (= status 304) (= (str content-length) "0"))
-                json-data (when-not no-body
-                            (let [jf (vs/getprop fetched "json")]
-                              (when (fn? jf) (try (jf) (catch Throwable _ nil)))))
-                body-err (when (and (not no-body) (true? (vs/getprop fetched "unreadable")))
-                           (core/unreadable-body
-                             ctx status headers (vs/getprop fetched "body") (vs/getprop fetchdef "headers")
-                             (when-not (and (>= status 200) (< status 300))
-                               (core/ctx-error ctx "request_status"
-                                               (str "request: " status ": " (or (vs/getprop fetched "statusText") ""))))))
-                out (vs/jm "ok" (and (nil? body-err) (>= status 200) (< status 300))
-                           "status" status "headers" headers "data" json-data)
+                events (core/event-stream? status headers)
+                body (if no-body "" (vs/getprop fetched "body"))
+                jf (when (and (not no-body) (core/has-body? fetched)) (vs/getprop fetched "json"))
+                [json-data thrown] (when (fn? jf) (try [(jf) nil] (catch Exception e [nil e])))
+                body-err (when (and (not no-body) (not (and events (string? body)))
+                                    (or thrown (true? (vs/getprop fetched "unreadable"))))
+                           (let [sent (vs/getprop fetchdef "headers")
+                                 failed (when-not (and (>= status 200) (< status 300))
+                                          (core/ctx-error ctx "request_status"
+                                                          (str "request: " status ": "
+                                                               (or (vs/getprop fetched "statusText") ""))))]
+                             (if thrown
+                               (core/body-error ctx status headers sent failed thrown)
+                               (core/unreadable-body ctx status headers body sent failed))))
                 ;; Bytes are not text: decoding them would invent characters.
-                text (if no-body "" (vs/getprop fetched "body"))]
-            (when (and (string? text)
-                       (not (core/binary-response? nil (core/header-value headers "content-type"))))
-              (vs/setprop out "text" text))
-            (when body-err (vs/setprop out "err" (core/ucall ctx :clean body-err)))
+                text (when (and (string? body)
+                                (not (core/binary-response? nil (core/header-value headers "content-type"))))
+                       body)
+                out (vs/jm "ok" (and (nil? body-err) (>= status 200) (< status 300))
+                           "status" status "headers" headers
+                           "data" (if (and events (nil? json-data)) text json-data))]
+            (when text (vs/setprop out "text" text))
+            (when body-err (vs/setprop out "err" (core/ucall ctx :clean (assoc body-err :status status))))
             ;; No reader is handed on: a body direct did not read is let go.
             (core/cancel-body fetched)
             out)
@@ -277,10 +289,14 @@
            n (if (vs/islist errors) (vs/size errors) 0)]
        (if (zero? n)
          res
-         (let [m (vs/getprop (vs/getprop errors 0) "message")
-               m (if (and (string? m) (seq m)) m "graphql error")]
+         (let [error (vs/getprop errors 0)
+               m (vs/getprop error "message")
+               m (if (and (string? m) (seq m)) m "graphql error")
+               root (core/client-root-ctx client)
+               failed (assoc (core/ctx-error root (core/graphql-error-code error) (str "ProjectNameSDK: graphql: " m))
+                             :status (vs/getprop res "status"))]
            (.put ^java.util.Map res "ok" false)
-           (.put ^java.util.Map res "err" (str "ProjectNameSDK: graphql: " m))
+           (.put ^java.util.Map res "err" (core/ucall root :clean failed))
            (.put ^java.util.Map res "graphql" errors)
            res))))))
 

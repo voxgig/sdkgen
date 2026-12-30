@@ -1,9 +1,9 @@
 # ProjectName SDK clienttrack feature
 
 from __future__ import annotations
-import random
 import threading
 
+from projectname_sdk.core.helpers import random_hex
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
@@ -79,7 +79,9 @@ class ProjectNameClienttrackFeature(ProjectNameBaseFeature):
         headers = self.options.get("headers") or {}
         self._set(spec.headers, headers.get("agent") or "User-Agent", self._name())
         self._set(spec.headers, headers.get("client") or "X-Client-Id", session)
-        spec.headers[headers.get("request") or "X-Request-Id"] = request_id
+        request = headers.get("request") or "X-Request-Id"
+        spec.headers[request] = request_id
+        ctx.out.setdefault("percall", []).append(request)
 
     # Do not clobber a caller-provided value (e.g. a custom User-Agent).
     def _set(self, headers, name, value):
@@ -98,6 +100,4 @@ class ProjectNameClienttrackFeature(ProjectNameBaseFeature):
         idgen = self.options.get("idgen")
         if callable(idgen):
             return idgen(kind)
-        return (kind[0] + "-" + "%04x%04x%04x%04x" % (
-            random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
-            random.randint(0, 0xFFFF), random.randint(0, 0xFFFF)))[:20]
+        return kind[0] + "-" + random_hex(9)

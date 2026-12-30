@@ -28,8 +28,10 @@
 local BaseFeature = require("feature.base_feature")
 local schema = require("schema")
 local vs = require("utility.struct.struct")
+local helpers = require("core.helpers")
 local transform_request = require("utility.transform_request")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 -- Built rather than written, so the backticks cannot be lost in an edit.
 local OPEN = string.char(96) .. "$OPEN" .. string.char(96)
@@ -140,7 +142,7 @@ function ValidateFeature:PreSpec(ctx)
     return
   end
 
-  local payload = self:_payload(ctx, opname)
+  local payload = self:_payload(ctx, opname, opspec)
   local checked, contenterrs = ValidateFeature._lifted_content(ctx, opspec, payload)
   local errs = self:_check(ctx, payload, checked, "request", contenterrs)
   if #errs == 0 or self.mode == "report" then
@@ -299,7 +301,7 @@ end
 -- reading `reqdata` for every op would check a `load({id=...})` against the
 -- entity's STALE stored match and reject it for the id the caller had just
 -- supplied.
-function ValidateFeature:_payload(ctx, opname)
+function ValidateFeature:_payload(ctx, opname, opspec)
   local body = opname == "create" or opname == "update" or opname == "patch"
 
   local base = body and ctx.data or ctx.match
@@ -312,6 +314,9 @@ function ValidateFeature:_payload(ctx, opname)
         out[k] = v
       end
     end
+  end
+  if helpers.through_handle(ctx) then
+    ValidateFeature._handle_payload(ctx, opspec, out)
   end
 
   -- `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
@@ -326,7 +331,41 @@ function ValidateFeature:_payload(ctx, opname)
   if body then
     return transform_request.canonical_request(ctx.point, out)
   end
+
+  -- An object with a text of its own is that text, but in a query its fields.
+  for _, kind in ipairs({ "params", "header", "cookie" }) do
+    for _, arg in ipairs(helpers.declared_args(ctx.point, kind)) do
+      out[arg.name] = plainmod.sent_form(out[arg.name])
+    end
+  end
   return out
+end
+
+
+-- A call through a handle takes its arguments from the entity's match, which
+-- may hold one under the name it is sent by. One the spec does not name is the
+-- slot's own: it is left out, for strict to find no unknown key.
+function ValidateFeature._handle_payload(ctx, opspec, out)
+  for _, kind in ipairs({ "query", "header", "cookie" }) do
+    for _, arg in ipairs(helpers.declared_args(ctx.point, kind)) do
+      local val = helpers.handle_arg(ctx, ctx.point, kind, arg)
+      if val ~= nil then
+        if type(arg.orig) == "string" then
+          out[arg.orig] = nil
+        end
+        out[arg.name] = nil
+        if type(opspec) == "table" and opspec[arg.name] ~= nil then
+          out[arg.name] = val
+        end
+      end
+    end
+  end
+  for _, arg in ipairs(helpers.declared_args(ctx.point, "params")) do
+    local val = helpers.param_value(ctx, ctx.point, arg.name)
+    if val ~= nil then
+      out[arg.name] = val
+    end
+  end
 end
 
 

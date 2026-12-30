@@ -1,5 +1,9 @@
 
-import { cmp, each, Content, isAuthActive, entityIdField, listMatchArg, matchExampleItems, litPair, litFor, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, isAuthActive, entityIdField, listMatchArg, matchExampleItems, litPair,
+  litFor, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps,
+  graphqlApi, graphqlRow, pathLabel,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -81,7 +85,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 | \`options\` | \`() -> table\` | Deep copy of current SDK options. |
 | \`get_utility\` | \`() -> Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> table, err\` | Build an HTTP request definition without sending. |
-| \`direct\` | \`(fetchargs) -> table, err\` | Build and send an HTTP request. |
+| \`direct\` | \`(fetchargs) -> table, err\` | Build and send an HTTP request. |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
@@ -119,7 +123,7 @@ ${null == exEnt.name ? '' : `Check \`err\` first (it is non-\`nil\` on failure),
     if err then error(err) end
     -- ${eLower} is ${hasLoad ? 'the loaded entity' : 'an array of entities, one per record'}
 
-`}Only \`direct()\` returns a response envelope — a \`table\` with \`ok\`,
+`}Only ${graphqlApi(model) ? '`direct()` and `graphql()` return' : '`direct()` returns'} a response envelope — a \`table\` with \`ok\`,
 \`status\`, \`headers\`, \`data\`, and \`text\` keys. \`text\` is the response
 body as received, before parsing: empty when the response has no body, and
 absent when the body is bytes rather than text or the client is in test mode.
@@ -149,7 +153,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

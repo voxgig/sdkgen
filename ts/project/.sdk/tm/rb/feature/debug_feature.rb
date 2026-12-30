@@ -164,7 +164,7 @@ class ProjectNameDebugFeature < ProjectNameBaseFeature
       end
       buf = track["entries"]
       buf << entry
-      buf.shift while buf.length > max
+      buf.shift while !buf.empty? && buf.length > max
     end
 
     on_entry = @options["onEntry"]

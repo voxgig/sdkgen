@@ -3,10 +3,13 @@
 use strict;
 use warnings;
 
+use B ();
 use File::Basename ();
 use Cwd ();
+use Digest::SHA ();
 use Scalar::Util ();
 use Time::HiRes ();
+use overload ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -59,6 +62,46 @@ sub rb_truthy {
   return 1;
 }
 
+# Whether a value was given. A false is one, undef and a JSON null are not.
+sub given {
+  my ($v) = @_;
+  return defined $v && !Voxgig::Struct::is_none($v) && !Voxgig::Struct::is_jnull($v) ? 1 : 0;
+}
+
+# Whether a scalar is a finite fraction, or a whole number too large for an integer.
+sub _is_double {
+  my ($v) = @_;
+  my $flags = ref $v ? 0 : B::svref_2object(\$v)->FLAGS;
+  return $flags & B::SVf_NOK() && !($flags & B::SVf_POK()) && 0 == $v * 0 ? 1 : 0;
+}
+
+# A value as its text in a URL, a header or a form. A JSON library's own boolean reads
+# as 1 or 0, and Perl's text of a fraction has fewer digits than JSON's.
+sub wire_text {
+  my ($v) = @_;
+  return '' unless given($v);
+  return Voxgig::Struct::stringify($v) if _is_double($v)
+    || Voxgig::Struct::is_sentinel($v) || (Voxgig::Struct::isnode($v) && !overload::Method($v, '""'));
+  return '' . $v unless Voxgig::Struct::is_jbool($v)
+    || (Scalar::Util::blessed($v) // '') =~ /\A(?:JSON::PP|Types::Serialiser)::Boolean\z/;
+  return $v ? 'true' : 'false';
+}
+
+# A text whose bytes are no UTF-8 holds one character in each, and is marked so:
+# what reads it then writes its UTF-8, as it does of any text in characters.
+sub as_text {
+  my ($text) = @_;
+  utf8::upgrade($text) unless utf8::decode(my $bytes = $text);
+  return $text;
+}
+
+# A text as a URL holds it, by the bytes of its UTF-8.
+sub escurl {
+  my $text = as_text("$_[0]");
+  utf8::encode($text) if utf8::is_utf8($text);
+  return Voxgig::Struct::escurl($text);
+}
+
 # `== true`: a JSON true, or a plain truthy Perl scalar (1, "x", ...).
 sub is_true {
   my ($v) = @_;
@@ -89,6 +132,36 @@ sub eqv {
 
 sub now_ms {
   return int(Time::HiRes::time() * 1000);
+}
+
+my $DRAWS = 0;
+
+# Bytes of the system's random source. Where it has none to read, a digest of
+# what no other process shares: rand repeats after a fork, and in a program
+# that seeds it.
+sub random_bytes {
+  my ($n) = @_;
+  my $out = '';
+  if (open(my $fh, '<:raw', '/dev/urandom')) {
+    read($fh, $out, $n);
+    close $fh;
+  }
+  if ($n != length $out) {
+    local ($@, $SIG{__DIE__});
+    $out = eval { require Crypt::URandom; Crypt::URandom::urandom($n) } // '';
+  }
+  $out .= Digest::SHA::sha256(join ' ', ++$DRAWS, $$, Time::HiRes::time(), times,
+    Scalar::Util::refaddr([]), $ENV{COMPUTERNAME} // '') while length($out) < $n;
+  return substr($out, 0, $n);
+}
+
+# Random bytes as hex digits, never all zeros.
+sub random_hex {
+  my ($n) = @_;
+  while (1) {
+    my $hex = unpack('H*', random_bytes($n));
+    return $hex if $hex =~ /[^0]/;
+  }
 }
 
 sub sleep_ms {

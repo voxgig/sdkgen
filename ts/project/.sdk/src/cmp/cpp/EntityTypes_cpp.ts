@@ -4,9 +4,10 @@
 import {
   cmp, each, names,
   File, Content,
-  canonToType, memberNames, opTypeName, opTypeShape, warnEntityTypeCollisions,
+  canonToType, memberNames, omittedMembers, opTypeName, opTypeShape, warnEntityTypeCollisions,
   deriveEntityNames,
 } from '@voxgig/sdkgen'
+import type { OmittedMembers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -38,20 +39,12 @@ function otherNames(items: any[]): string {
 }
 
 
-function emitStruct(typeName: string, items: any[], log?: any): void {
+function emitStruct(typeName: string, items: any[], omitted: OmittedMembers): void {
   const usable = items.filter((it: any) => null != it?.name && cppIdent(it.name))
   const members = memberNames(usable.map((it: any) => it.name), cppMember)
 
-  items.forEach((it: any) => {
-    if (it && null != it.name && !cppIdent(it.name) && log && log.warn) {
-      log.warn({
-        point: 'entity-types-skip-field', typeName, field: it.name,
-        note: `cpp: field "${it.name}" of ${typeName} has no legal C++ ` +
-          `identifier form; omitted from the typed model (still reachable ` +
-          `via the runtime Value map)`,
-      })
-    }
-  })
+  items.filter((it: any) => null != it?.name && !cppIdent(it.name))
+    .forEach((it: any) => omitted.skip(typeName, it.name))
 
   Content(otherNames(items))
 
@@ -90,6 +83,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   const entityList = deriveEntityNames(entity)
 
   warnEntityTypeCollisions(entity, log, LANG)
+  const omitted = omittedMembers(log, LANG.name, 'their names are no C++ identifiers')
 
   const guard = 'SDK_' + model.const.Name.toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_TYPES_HPP'
   const own = { replace: ownNames(model) }
@@ -130,7 +124,7 @@ namespace types {
 
       emitStruct(Name, fields.map((f: any) => ({
         name: f.n, type: f.t, optional: false === f.r,
-      })), log)
+      })), omitted)
 
       const ops = ent.op || {}
       ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
@@ -139,7 +133,7 @@ namespace types {
         }
         const typeName = opTypeName(Name, opname)
         const { items } = opTypeShape(ent, opname)
-        emitStruct(typeName, items, log)
+        emitStruct(typeName, items, omitted)
       })
     })
 
@@ -151,6 +145,8 @@ namespace types {
 #endif // ${guard}
 `)
   })
+
+  omitted.report()
 })
 
 

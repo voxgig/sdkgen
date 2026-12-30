@@ -1,5 +1,9 @@
 
-import { cmp, Content, isAuthActive, pickExampleEntity, exampleVarName, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, isAuthActive, pickExampleEntity, exampleVarName, envLocalAt, cdTarget, fact,
+  directRoute, stringLiteral, credentialIds, clientPairs, optionPath, ReadmeHowtoGraphql,
+  graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +13,7 @@ import {
 
 import { pyObject, testExample } from './utility_py'
 
-import { LANG } from './Language_py'
+import { LANG, pyAccessor } from './Language_py'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -43,7 +47,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = primaryOp
     ? `# Entity ops return the entity${'list' === primaryOp ? ', and list one per record' : ''}; they raise on error.
-${eVar} = client.${eName}().${primaryOp}(${test.arg})
+${eVar} = client.${pyAccessor(eName)}().${primaryOp}(${test.arg})
 # data_get() on an entity reads its mock response record`
     : `result = client.direct({"path": "/api/resource", "method": "GET"})
 print(result)`
@@ -62,7 +66,11 @@ print(result)`
     'entity\'s name in capitals: a JSON object of the ids of existing records, for\n' +
     'the tests that do not create their own.\n\n'
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -98,7 +106,10 @@ print(fetchdef["method"])
 print(fetchdef["headers"])
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

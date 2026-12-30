@@ -2,11 +2,12 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::helpers::{get_str, getp, jo, setp};
+use crate::utility::binary::wire_text;
 use crate::utility::clean::{clean_add, clean_add_sensitive};
-use crate::utility::make_url::part_url;
+use crate::utility::make_url::{part_url, simple_items};
 use crate::utility::media::media_headers;
 use crate::utility::option::{declared_set, entry, feature_option, option};
-use crate::utility::param::call_args;
+use crate::utility::param::{call_args, CallArg};
 use crate::utility::transfer::percent_decode;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -17,8 +18,7 @@ pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
         Value::Map(m) => Value::Map(m),
         _ => Value::empty_map(),
     };
-    let call = ctx.ctrl.borrow().borrow().headers.clone();
-    if let Value::Map(call) = &call {
+    if let Value::Map(call) = &call_headers(ctx) {
         clean_add_sensitive(ctx, &jo(vec![("headers", Value::Map(call.clone()))]));
         for (name, val) in call.borrow().iter() {
             drop_headers(&own, &[name.clone()]);
@@ -30,30 +30,27 @@ pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
     let out = media_headers(&ctx.point.borrow(), own);
 
     // A header argument replaces a default of the same name, whatever its case.
-    for (_, wire, val) in call_args(ctx, "header") {
-        if given(&val) {
-            drop_headers(&out, &[wire.clone()]);
-            setp(&out, &wire.to_lowercase(), Value::Str(vs::stringify(&val, None, false)));
-        }
+    for arg in carried_args(ctx, "header") {
+        drop_headers(&out, &[arg.wire.clone()]);
+        setp(&out, &arg.wire.to_lowercase(), Value::Str(header_text(&arg.wire, &arg.val)));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
     // percent-encoded, replacing a same-named cookie the caller's headers send.
-    let args: Vec<(String, String, Value)> =
-        call_args(ctx, "cookie").into_iter().filter(|(_, _, val)| given(val)).collect();
+    let args = carried_args(ctx, "cookie");
     if !args.is_empty() {
         let names: Vec<String> = args
             .iter()
-            .flat_map(|(_, wire, val)| match val {
-                Value::Map(_) => vs::keysof_vec(val)
+            .flat_map(|arg| match &arg.val {
+                Value::Map(_) => vs::keysof_vec(&arg.val)
                     .iter()
                     .map(|k| vs::esc_url(&Value::Str(k.clone())))
                     .collect::<Vec<String>>(),
-                _ => vec![wire.clone()],
+                _ => vec![arg.wire.clone()],
             })
             .collect();
         let mut cookies = sent_cookies(&out, &names);
-        cookies.extend(args.iter().map(|(_, wire, val)| cookie_pair(wire, val)).filter(|pair| !pair.is_empty()));
+        cookies.extend(args.iter().map(|arg| cookie_pair(&arg.wire, &arg.val)).filter(|pair| !pair.is_empty()));
         set_cookies(&out, &cookies);
     }
 
@@ -63,6 +60,32 @@ pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
     }
 
     out
+}
+
+/// A header's value as the text that goes out.
+pub fn header_text(name: &str, val: &Value) -> String {
+    simple_items(val).join(if name.eq_ignore_ascii_case("cookie") { "; " } else { "," })
+}
+
+// A call's own headers, each value as the text that goes out. A null stays,
+// since it drops the client's header of its name.
+fn call_headers(ctx: &Context) -> Value {
+    let headers = ctx.ctrl.borrow().borrow().headers.clone();
+    Value::map_of(entries(&headers).into_iter().map(|(name, val)| {
+        let sent = if given(&val) { Value::Str(header_text(&name, &val)) } else { val };
+        (name, sent)
+    }))
+}
+
+// An argument that the entity's match holds gives way to the call's own headers.
+fn carried_args(ctx: &Rc<Context>, kind: &str) -> Vec<CallArg> {
+    let headers = call_headers(ctx);
+    let mut own = cookie_names(&sent_cookies(&headers, &[]));
+    own.extend(entries(&headers).iter().map(|(name, _)| placed("header", name)));
+    call_args(ctx, kind)
+        .into_iter()
+        .filter(|arg| given(&arg.val) && !(arg.held && own.contains(&placed(kind, &arg.wire))))
+        .collect()
 }
 
 fn given(val: &Value) -> bool {
@@ -173,18 +196,17 @@ pub fn own_names(ctx: &Rc<Context>) -> Vec<String> {
     let point = ctx.point.borrow().clone();
     let mut own: Vec<String> = Vec::new();
     for place in ["header", "cookie"] {
-        for (_, wire, val) in call_args(ctx, place).iter().filter(|(_, _, val)| given(val)) {
+        for arg in carried_args(ctx, place) {
             if "cookie" == place {
-                own.extend(cookie_names(&cookie_keep(&cookie_pair(wire, val), &[])));
+                own.extend(cookie_names(&cookie_keep(&cookie_pair(&arg.wire, &arg.val), &[])));
             } else {
-                own.push(placed(place, wire));
+                own.push(placed(place, &arg.wire));
             }
         }
     }
     let direct = ctx.out_val("direct");
     let path = get_str(&direct, "path").or_else(|| get_str(&point, "orig")).unwrap_or_default();
-    let headers = ctx.ctrl.borrow().borrow().headers.clone();
-    own.extend(names_in(&headers, &getp(&direct, "query"), &path));
+    own.extend(names_in(&call_headers(ctx), &getp(&direct, "query"), &path));
     own
 }
 
@@ -247,7 +269,7 @@ pub fn drop_caller(ctx: &Context, headers: &Value, own: &[String], lacking: &[Va
 fn register_named(ctx: &Rc<Context>, names: &[String], name: String, values: &[Value]) {
     if names.contains(&name) {
         for val in values.iter().filter(|val| given(val)) {
-            clean_add(ctx, &vs::stringify(val, None, false));
+            clean_add(ctx, &wire_text(val));
         }
     }
 }
@@ -309,7 +331,7 @@ pub fn config_sets(ctx: &Context) -> Vec<Value> {
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 fn cookie_pair(wire: &str, val: &Value) -> String {
-    let esc = |v: &Value| vs::esc_url(&Value::Str(vs::stringify(v, None, false)));
+    let esc = |v: &Value| vs::esc_url(&Value::Str(wire_text(v)));
     let pairs: Vec<String> = match val {
         Value::List(items) => {
             items.borrow().iter().map(|item| format!("{}={}", wire, esc(item))).collect()

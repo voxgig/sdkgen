@@ -35,8 +35,9 @@ pub const ProjectNameError = struct {
         return e;
     }
 
+    // A GraphQL server says so in its errors, under any status.
     pub fn not_found(self: *const ProjectNameError) bool {
-        return 404 == self.status;
+        return 404 == self.status or std.mem.eql(u8, "request_notfound", self.code);
     }
 
     pub fn to_json(self: *const ProjectNameError) []const u8 {

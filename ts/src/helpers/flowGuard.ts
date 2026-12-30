@@ -3,7 +3,9 @@
 
 import { KIT } from '@voxgig/apidef'
 
-import { opReachable, opReachableAt } from './opShape'
+import { isIfMatch } from './opExample'
+import { carriedItems, opPointAt, opReachable, opReachableAt } from './opShape'
+import { pointSelect } from './sentArg'
 
 
 type Unreachable = { flow: string, step: number, op: string }
@@ -132,10 +134,72 @@ function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachab
 }
 
 
+// A file flow's step names its point by action, so it gives all that the point
+// requires, where the definition reader wrote its path parameters alone. If-Match
+// takes `*`, which refuses the first write of a file: that step is left out, and
+// a read is compared only with what the flow wrote. A flow that moves nothing is off.
+function fillFileSteps(kit: any): void {
+  for (const flow of (Object.values(kit?.flow ?? {}) as any[]).filter((flow) => 'file' === flow?.kind)) {
+    const steps = (Object.values(flow.step ?? {}) as any[]).filter((step) => Array.isArray(step?.f))
+    const held = new Map<string, any>()
+    for (const step of steps) {
+      const op = 'create' === step.o ? undefined : kit.entity?.[flow.entity]?.op?.[step.o]
+      step.f = step.f.map((file: any) => {
+        const slot = String(file?.field ?? file?.action ?? '')
+        const given = step.m ?? {}
+        const point = opPointAt(op, Object.keys(given), String(file?.action ?? ''))
+        const lacking: string[] = (pointSelect(point)?.exist ?? []).filter((name: string) => null == given[name])
+        const tag = carriedItems([point]).find((it) => isIfMatch(it) && lacking.includes(it.name))?.name
+
+        if (null != tag && 'put' === file?.dir && 'field' !== file.via && !held.has(slot)) {
+          step.a = false
+          step.untagged = true
+        }
+        else if (0 < lacking.length) {
+          step.m = { ...given, ...Object.fromEntries(lacking.map((name) => [name, tag === name ? '*' : name + '01'])) }
+        }
+
+        if ('put' === file?.dir && false !== step.a) {
+          held.set(slot, file.seed)
+        }
+        if ('get' !== file?.dir || held.get(slot) === file.seed) {
+          return file
+        }
+        const { size: _size, seed: _seed, ...read } = file
+        return read
+      })
+    }
+    if (steps.every((step) => false === step.a)) {
+      flow.active = false
+    }
+  }
+}
+
+
+// The writes that `fillFileSteps` left out: no generated test makes them.
+function warnUntaggedWrites(model: any, log: any): string[] {
+  const flows = model?.main?.[KIT]?.flow ?? {}
+  const left = Object.keys(flows).sort().flatMap((name) =>
+    (Object.values(flows[name]?.step ?? {}) as any[]).flatMap((step, i) =>
+      true === step?.untagged ? [name + '#' + i + ' (' + step.o + ')'] : []))
+
+  if (0 < left.length) {
+    log?.warn?.({
+      point: 'flow-step-untagged', steps: left,
+      note: 'flow step(s) ' + left.join(', ') + ' switched off: the endpoint requires If-Match, ' +
+        'and no step before stores the file whose entity tag it would give. No generated test writes that file.',
+    })
+  }
+  return left
+}
+
+
 export type {
   Unreachable,
 }
 
 export {
+  fillFileSteps,
   guardFlowSteps,
+  warnUntaggedWrites,
 }

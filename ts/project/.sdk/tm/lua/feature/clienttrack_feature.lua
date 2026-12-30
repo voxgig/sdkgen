@@ -11,6 +11,7 @@
 -- session id and request counter are exposed on `client._clienttrack`.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local ascii = require("utility.ascii")
 
 local ClienttrackFeature = {}
@@ -80,7 +81,10 @@ function ClienttrackFeature:PreRequest(ctx)
 
   self:_set(spec.headers, h["agent"] or "User-Agent", self:_name())
   self:_set(spec.headers, h["client"] or "X-Client-Id", self.session)
-  spec.headers[h["request"] or "X-Request-Id"] = request_id
+  local request = h["request"] or "X-Request-Id"
+  spec.headers[request] = request_id
+  ctx.out["percall"] = ctx.out["percall"] or {}
+  table.insert(ctx.out["percall"], request)
 
   local client = self.client
   if client._clienttrack == nil then
@@ -119,9 +123,7 @@ function ClienttrackFeature:_genid(kind)
   if type(idgen) == "function" then
     return idgen(kind)
   end
-  local id = kind:sub(1, 1) .. "-" .. string.format("%x%x%x",
-    math.random(0, 9999999), math.random(0, 9999999), math.random(0, 9999999))
-  return id:sub(1, 20)
+  return kind:sub(1, 1) .. "-" .. helpers.random_hex(9)
 end
 
 

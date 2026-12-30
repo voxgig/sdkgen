@@ -36,14 +36,13 @@ sub _plan_body {
   return;
 }
 
-# A server may refuse a content type without a body. A GET, where none does,
-# keeps the client's, and a call that passes a type itself keeps its own.
+# A server may refuse a content type without a body. None does for a GET or a
+# HEAD, which keep the client's, and a call that passes a type itself keeps it.
 sub _drop_unused_type {
   my ($ctx, $spec) = @_;
   my $body = $spec->{body};
   return if defined $body && !Voxgig::Struct::is_none($body) && !Voxgig::Struct::is_jnull($body);
-  return unless 'DELETE' eq ($spec->{method} // '')
-    || 'none' eq (ProjectNameHelpers::gpath($ctx->{point}, 'body.kind') // '');
+  return if grep { $_ eq ($spec->{method} // '') } 'GET', 'HEAD';
   drop_headers($spec->{headers}, 'content-type')
     unless grep { placed('header', 'content-type') eq $_ } own_names($ctx);
   return;
@@ -87,8 +86,14 @@ $REGISTRY{make_fetch_def} = sub {
       . 'this one has been: build a new one to send it again.')) if $body->spent;
     _plan_body($ctx, $body, $fetchdef);
   }
-  elsif (defined $body && !Voxgig::Struct::is_none($body) && !Voxgig::Struct::is_jnull($body)) {
-    $fetchdef->{body} = request_body($ctx->{point}, $body);
+  elsif (ProjectNameHelpers::given($body)) {
+    my ($sent, $refused) = request_body($ctx->{point}, $body);
+    if (defined $refused) {
+      # The error holds a copy of the body, which one that holds itself would never end.
+      $spec->{body} = plain($body);
+      return (undef, $ctx->make_error('request_body_encode', $refused));
+    }
+    $fetchdef->{body} = $sent;
   }
 
   return ($fetchdef, undef);

@@ -2,7 +2,6 @@ package utility
 
 import (
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -17,8 +16,7 @@ func prepareHeadersUtil(ctx *core.Context) map[string]any {
 	if nil == out {
 		out = map[string]any{}
 	}
-	if nil != ctx.Ctrl && nil != ctx.Ctrl.Headers {
-		call := ctx.Ctrl.Headers
+	if call := ownHeaders(ctx); nil != call {
 		cleanAddSensitive(ctx, map[string]any{"headers": call})
 		for _, name := range vs.KeysOf(call) {
 			core.DropHeaders(out, strings.ToLower(name))
@@ -30,23 +28,19 @@ func prepareHeadersUtil(ctx *core.Context) map[string]any {
 	out = mediaHeaders(ctx.Point, out)
 
 	// A header argument replaces a default of the same name, whatever its case.
-	for _, arg := range callArgs(ctx, "header") {
-		if arg.val != nil {
-			wire := strings.ToLower(arg.wire)
-			core.DropHeaders(out, wire)
-			out[wire] = vs.Stringify(arg.val)
-		}
+	for _, arg := range carriedArgs(ctx, "header") {
+		wire := strings.ToLower(arg.wire)
+		core.DropHeaders(out, wire)
+		out[wire] = core.HeaderText(wire, arg.val)
 	}
 
 	// A cookie argument travels in the cookie header, form serialized and
 	// percent-encoded, replacing a same-named cookie the caller's headers send.
 	names, pairs := []string{}, []string{}
-	for _, arg := range callArgs(ctx, "cookie") {
-		if arg.val != nil {
-			names = append(names, argCookieNames(arg)...)
-			if pair := cookiePair(arg.wire, arg.val); "" != pair {
-				pairs = append(pairs, pair)
-			}
+	for _, arg := range carriedArgs(ctx, "cookie") {
+		names = append(names, argCookieNames(arg)...)
+		if pair := cookiePair(arg.wire, arg.val); "" != pair {
+			pairs = append(pairs, pair)
 		}
 	}
 	if 0 < len(names) {
@@ -67,12 +61,31 @@ func prepareHeadersUtil(ctx *core.Context) map[string]any {
 	return out
 }
 
+func ownHeaders(ctx *core.Context) map[string]any {
+	if nil == ctx.Ctrl {
+		return nil
+	}
+	return core.HeaderMap(ctx.Ctrl.Headers)
+}
+
+// An argument that the entity's match holds gives way to the call's own headers.
+func carriedArgs(ctx *core.Context, kind string) []callArg {
+	headers := ownHeaders(ctx)
+	own := cookieNames(SentCookies(headers))
+	for name := range headers {
+		own = append(own, placed("header", name))
+	}
+	return slices.DeleteFunc(callArgs(ctx, kind), func(arg callArg) bool {
+		return nil == arg.val || arg.held && slices.Contains(own, placed(kind, arg.wire))
+	})
+}
+
 // The cookie names an argument sends: a map's own keys as the pair sends
 // them, percent-encoded, else its wire name.
 func argCookieNames(arg callArg) []string {
-	if m, ok := cookieMap(arg.val); ok {
+	if vs.IsMap(arg.val) {
 		names := []string{}
-		for _, key := range vs.KeysOf(m) {
+		for _, key := range vs.KeysOf(arg.val) {
 			names = append(names, vs.EscUrl(key))
 		}
 		return names
@@ -80,37 +93,19 @@ func argCookieNames(arg callArg) []string {
 	return []string{arg.wire}
 }
 
-// A map argument as the port reads one, a typed map with string keys included:
-// IsList takes any slice, while IsMap takes map[string]any alone.
-func cookieMap(val any) (map[string]any, bool) {
-	if vs.IsMap(val) {
-		return val.(map[string]any), true
-	}
-	rv := reflect.ValueOf(val)
-	if !rv.IsValid() || rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
-		return nil, false
-	}
-	out := map[string]any{}
-	for _, key := range rv.MapKeys() {
-		out[key.String()] = rv.MapIndex(key).Interface()
-	}
-	return out, true
-}
-
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 func cookiePair(wire string, val any) string {
-	esc := func(v any) string { return vs.EscUrl(vs.Stringify(v)) }
+	esc := func(v any) string { return vs.EscUrl(core.WireText(v)) }
 	pairs := []string{}
-	m, ismap := cookieMap(val)
 	switch {
-	case vs.IsList(val):
+	case vs.IsList(val) && !core.IsBytes(val):
 		for _, item := range vs.Items(val) {
 			pairs = append(pairs, wire+"="+esc(item[1]))
 		}
-	case ismap:
-		for _, key := range vs.KeysOf(m) {
-			pairs = append(pairs, vs.EscUrl(key)+"="+esc(vs.GetProp(m, key)))
+	case vs.IsMap(val):
+		for _, key := range vs.KeysOf(val) {
+			pairs = append(pairs, vs.EscUrl(key)+"="+esc(vs.GetProp(val, key)))
 		}
 	default:
 		pairs = append(pairs, wire+"="+esc(val))
@@ -136,8 +131,8 @@ func cookieKeep(header string, names []string) []string {
 func SentCookies(headers map[string]any, names ...string) []string {
 	cookies := []string{}
 	for _, key := range vs.KeysOf(headers) {
-		if text, ok := headers[key].(string); ok && "cookie" == strings.ToLower(key) {
-			cookies = append(cookies, cookieKeep(text, names)...)
+		if "cookie" == strings.ToLower(key) {
+			cookies = append(cookies, cookieKeep(core.HeaderText(key, headers[key]), names)...)
 		}
 	}
 	return cookies
@@ -217,10 +212,10 @@ func namesIn(headers map[string]any, query map[string]any, path string) []string
 func OwnNames(ctx *core.Context) []string {
 	own := []string{}
 	for _, where := range []string{"header", "cookie"} {
-		for _, arg := range callArgs(ctx, where) {
-			if nil != arg.val && "cookie" == where {
+		for _, arg := range carriedArgs(ctx, where) {
+			if "cookie" == where {
 				own = append(own, cookieNames(cookieKeep(cookiePair(arg.wire, arg.val), nil))...)
-			} else if nil != arg.val {
+			} else {
 				own = append(own, placed(where, arg.wire))
 			}
 		}
@@ -230,11 +225,7 @@ func OwnNames(ctx *core.Context) []string {
 	if !is {
 		path, _ = vs.GetProp(ctx.Point, "orig").(string)
 	}
-	var headers map[string]any
-	if nil != ctx.Ctrl {
-		headers = ctx.Ctrl.Headers
-	}
-	return append(own, namesIn(headers, core.ToMapAny(direct["query"]), path)...)
+	return append(own, namesIn(ownHeaders(ctx), core.ToMapAny(direct["query"]), path)...)
 }
 
 func sentNames(ctx *core.Context) []string {
@@ -310,7 +301,7 @@ func DropCaller(ctx *core.Context, headers map[string]any, own []string,
 func registerNamed(ctx *core.Context, names []string, where string, name string, values ...any) {
 	for _, val := range values {
 		if nil != val && slices.Contains(names, placed(where, name)) {
-			ctx.Utility.CleanAdd(ctx, vs.Stringify(val))
+			ctx.Utility.CleanAdd(ctx, core.WireText(val))
 		}
 	}
 }

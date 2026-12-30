@@ -1,6 +1,8 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
 
+import { entityClassName } from '@voxgig/sdkgen'
+
 
 // Octal for a control character, since a hex escape runs on through every
 // hex digit after it; `?` so no trigraph forms.
@@ -40,7 +42,20 @@ function suffixed(name: string, reserved: Set<string>): string {
 const varName: LanguageCall['varName'] = (name) => suffixed(snake(name), RESERVED)
 
 
-const factory: LanguageCall['factory'] = (x) => `client->${varName(x.ent.name)}()`
+// The client's own members, which the accessor of an entity must not meet.
+const SDK_MEMBERS = new Set<string>([
+  'binary', 'create', 'direct', 'features', 'graphql', 'mode', 'options',
+  'prepare', 'rootctx', 'signer', 'to_string',
+])
+
+
+function cppAccessor(name: string): string {
+  const accessor = varName(name)
+  return SDK_MEMBERS.has(accessor) ? accessor + '_' : accessor
+}
+
+
+const factory: LanguageCall['factory'] = (x) => `client->${cppAccessor(x.ent.name)}()`
 
 
 const vmap = (pairs: [string, string][]): string => 0 === pairs.length ? 'vmap()' :
@@ -52,6 +67,20 @@ const grammar: Grammar = {
   bool: 'Value(true)', nul: 'Value(nullptr)', arr: 'vlist()', obj: 'vmap()',
   map: vmap,
   none: () => 'Value::undef()',
+}
+
+
+// The header of an entity, beside the umbrella entity/entities.hpp.
+function cppHeaderName(name: string): string {
+  const header = varName(name)
+  return 'entities' === header ? header + '_' : header
+}
+
+
+// The class of an entity `sdk` would be the base class of them all.
+function cppClassName(ent: any, entityColl: any): string {
+  const cls = entityClassName(ent, entityColl)
+  return 'SdkEntity' === cls ? cls + 'Client' : cls
 }
 
 
@@ -99,5 +128,8 @@ const LANG: Language = {
 
 
 export {
+  cppHeaderName,
+  cppClassName,
+  cppAccessor,
   LANG,
 }

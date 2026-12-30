@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,10 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
+import { cppListMatch, cppEscape, quickClient, quickOptions } from './utility_cpp'
 import { fileLang } from './fileexample_cpp'
 
-import { LANG } from './Language_cpp'
+import { LANG, cppAccessor, cppClassName } from './Language_cpp'
 
 
 // Type names come from the shared canonToType 'cpp' column (single source of truth).
@@ -135,10 +136,10 @@ auto client = ${model.const.Name}SDK::testSDK();
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      const acc = cppVarName(ent.name)
-      Content(`#### \`${acc}(entopts = Value::undef()) -> std::shared_ptr<${entityClassName(ent, entityCollection(model))}>\`
+      const acc = cppAccessor(ent.name)
+      Content(`#### \`${acc}(entopts = Value::undef()) -> std::shared_ptr<${cppClassName(ent, entityCollection(model))}>\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance bound to this client.
+Create a new \`${cppClassName(ent, entityCollection(model))}\` instance bound to this client.
 Its \`active\` member is an entity option; any other member starts the
 entity's match, such as a parent path parameter.
 
@@ -178,18 +179,23 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and throws 
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
       // Model-driven id key: null when this entity has no id-like field.
       const idF = entityIdField(ent)
-      const acc = cppVarName(ent.name)
+      const acc = cppAccessor(ent.name)
 
       Content(`
 ---
 
-## ${entityClassName(ent, entityCollection(model))}
+## ${cppClassName(ent, entityCollection(model))}
 
 `)
 
@@ -225,6 +231,30 @@ auto ${acc} = client->${acc}();
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = (opname: string) => ({
+        tier: codecTier(target),
+        values: 'a `std::string` holding the bytes',
+        source: 'a source made by `binary::bytes(data, name, type)` beside the data, ' +
+          'through `' + opname + 'With(data, sources, ctrl)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `vmap({
+${args.map((it) => `    {"${cppEscape(it.name)}", ${cppLit(it.type, it.text)}},\n`).join('')}})`
+          return 'list' === op ? `std::vector<SdkEntityPtr> results = client->${acc}()->list(${arg}, Value::undef());
+for (const auto& ${acc} : results) {
+  std::cout << Struct::jsonify(${acc}->data()) << std::endl;
+}` : `SdkEntityPtr result = client->${acc}()->${op}(${arg}, Value::undef());
+std::cout << Struct::jsonify(result->data()) << std::endl;`
+        },
+      })
 
 
       // Operation details
@@ -307,13 +337,7 @@ ${updateLines}}), Value::undef());
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `std::string` holding the bytes',
-              source: 'a source made by `binary::bytes(data, name, type)` beside the data, ' +
-                'through `' + opname + 'With(data, sources, ctrl)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords(opname))
             if ('' !== note) Content(note)
           }
         })
@@ -335,7 +359,7 @@ Get the entity match criteria (no argument) or set it (with a map argument).
 
 #### \`make() -> EntityPtr\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance with the same options.
+Create a new \`${cppClassName(ent, entityCollection(model))}\` instance with the same options.
 
 #### \`getName() -> std::string\`
 
@@ -369,22 +393,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'Value(true)']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`cpp
-auto client = std::make_shared<${model.const.Name}SDK>(vmap({
-    {"feature", vmap({
-`)
-        off.map((f: any) => {
-          Content(`        {"${f.name}", vmap({{"active", Value(true)}})},
-`)
-        })
-        Content(`    })},
-}));
+\`\`\`cpp
+${quickClient(model, options, auth.refuses, auth.refuses && auth.secret, true)}
 \`\`\`
 
 `)

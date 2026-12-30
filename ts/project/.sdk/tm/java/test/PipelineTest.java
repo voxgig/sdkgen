@@ -11,31 +11,71 @@ package JAVAPACKAGE.sdktest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
+import static JAVAPACKAGE.sdktest.FeatureHarness.fhHasFeature;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhHeld;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.Year;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.GZIPOutputStream;
+
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -47,11 +87,16 @@ import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
+import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BaseFeature;
+import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.Json;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -152,9 +197,9 @@ public class PipelineTest {
     assertEquals("metrics,test", featureOrder(o));
     // The list is normalized to a map for merge/init; opts are preserved.
     assertEquals(Boolean.TRUE,
-        Struct.getpath(o.opts(), List.of("feature", "metrics", "active")));
+        Struct.getpath(RunnerSupport.atHome(o.opts()), List.of("feature", "metrics", "active")));
     assertEquals(Boolean.TRUE,
-        Struct.getpath(o.opts(), List.of("feature", "test", "active")));
+        Struct.getpath(RunnerSupport.atHome(o.opts()), List.of("feature", "test", "active")));
   }
 
   @Test
@@ -194,7 +239,7 @@ public class PipelineTest {
       if (args.length > 0 && args[0] != null) {
         made.add(args[0]);
       }
-      return null;
+      return made.isEmpty() ? null : made.get(made.size() - 1);
     }
 
     @Override
@@ -277,6 +322,34 @@ public class PipelineTest {
     Map<String, Object> body = (Map<String, Object>) ctx.result.body;
     assertNotNull(body, "expected parsed body");
     assertEquals(1, body.get("v"));
+  }
+
+  // A failed call's answer that offers no json(): no step reads its body.
+  @Test
+  public void makeResponse_anUnreadAnswerToAFailedCallIsLetGoOnce() {
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("its own error", "a failed status", "read by its json")) {
+      ProjectNameSDK client = plClient(null);
+      Utility utility = client.getUtility();
+      Context ctx = plCtx(client, utility, null);
+      FhLetGo body = new FhLetGo();
+      Map<String, Object> answer = fhHeld("its own error".equals(shape) ? 200 : 503, body);
+      if (!"read by its json".equals(shape)) {
+        answer.remove("json");
+      }
+      if ("its own error".equals(shape)) {
+        answer.put("err", ctx.makeError("own", "own"));
+      }
+      utility.fetcher = (c, url, fetchdef) -> answer;
+      ctx.spec = reqSpec();
+      ctx.point = fhMap("response", fhMap("kind", "its own error".equals(shape) ? "raw" : "json"));
+      utility.makeRequest.apply(ctx);
+      utility.makeResponse.apply(ctx);
+      assertNotNull(ctx.result.err, shape + ": the call did not fail");
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("its own error", 1, "a failed status", 1, "read by its json", 0), shapes,
+        "the answers were let go " + shapes + " time(s)");
   }
 
   @Test
@@ -362,8 +435,14 @@ public class PipelineTest {
 
   // --- listed records -------------------------------------------------------
 
-  // The first entity the client makes, whatever this API names it.
   static Entity plAnEntity(ProjectNameSDK client) {
+    List<Entity> all = plEntities(client);
+    return all.isEmpty() ? null : all.get(0);
+  }
+
+  // The entities the client makes, whatever this API names them.
+  static List<Entity> plEntities(ProjectNameSDK client) {
+    List<Entity> out = new ArrayList<>();
     Method[] accessors = ProjectNameSDK.class.getMethods();
     Arrays.sort(accessors, Comparator.comparing(Method::getName));
     for (Method accessor : accessors) {
@@ -374,14 +453,14 @@ public class PipelineTest {
       }
       try {
         if (accessor.invoke(client, new Object[] { null }) instanceof Entity ent) {
-          return ent;
+          out.add(ent);
         }
       }
       catch (ReflectiveOperationException e) {
         throw new RuntimeException(e);
       }
     }
-    return null;
+    return out;
   }
 
   // A hook that records each name it fires, in front of the utility's own.
@@ -406,13 +485,13 @@ public class PipelineTest {
     return listed instanceof List ? (List<Object>) listed : new ArrayList<>();
   }
 
-  // Whether an entity holds this utility, read off the entity.
-  static boolean plHolds(Object ent, Utility utility) {
+  // What an entity holds in a field of its own.
+  static Object plHeld(Object ent, String name) {
     for (Class<?> c = ent.getClass(); null != c; c = c.getSuperclass()) {
       try {
-        Field held = c.getDeclaredField("utility");
+        Field held = c.getDeclaredField(name);
         held.setAccessible(true);
-        return utility == held.get(ent);
+        return held.get(ent);
       }
       catch (NoSuchFieldException e) {
         // Declared further up.
@@ -421,8 +500,7 @@ public class PipelineTest {
         throw new RuntimeException(e);
       }
     }
-    fail(ent.getClass().getName() + " holds no utility");
-    return false;
+    return fail(ent.getClass().getName() + " holds no " + name);
   }
 
   static List<Object> plItems() {
@@ -445,7 +523,7 @@ public class PipelineTest {
         "PostConstructEntity, SetData and GetData fired " + counts + " times for 3 records");
     assertEquals(3, listed.size());
     for (int i = 0; i < listed.size(); i++) {
-      assertTrue(plHolds(listed.get(i), utility),
+      assertTrue(utility == plHeld(listed.get(i), "utility"),
           "listed record " + i + " holds a utility of its own, not the client's");
       assertEquals(Struct.jsonify(plItems().get(i)), Struct.jsonify(((Entity) listed.get(i)).data()));
     }
@@ -594,15 +672,36 @@ public class PipelineTest {
         }
         return res;
       };
+      // A cache would read the answer itself.
       Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
           "auth", fhMap("active", false), "base", "http://direct.test/api",
-          "allow", fhMap("op", List.of("direct")),
+          "allow", fhMap("op", List.of("direct")), "feature", fhMap("cache", fhMap("active", false)),
           "system", fhMap("fetch", fetch)))).direct(fhMap("path", "/thing"));
       assertEquals(true, res.get("ok"), shape + ": " + res);
       shapes.put(shape, body.count());
     }
     assertEquals(Map.of("no content", 1, "a stream", 1, "held as both", 1), shapes,
         "the answers were let go " + shapes + " time(s)");
+  }
+
+  // A transport of a program's own may state neither headers nor a status text.
+  @Test
+  public void direct_anAnswerWithoutHeadersOrAStatusText() {
+    Supplier<Object> cut = () -> {
+      throw new RuntimeException("cut");
+    };
+    Supplier<Object> whole = () -> fhMap("id", "a");
+    for (int status : List.of(200, 503)) {
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) ->
+          fhMap("status", status, "json", 200 == status ? whole : cut);
+      Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
+          "auth", fhMap("active", false), "base", "http://direct.test/api",
+          "allow", fhMap("op", List.of("direct")), "feature", fhMap("retry", fhMap("active", false)),
+          "system", fhMap("fetch", fetch)))).direct(fhMap("path", "/thing"));
+      assertEquals(200 == status, res.get("ok"), status + ": " + res);
+      assertTrue(res.containsKey("headers") && null == res.get("headers"), status + ": " + res);
+      assertFalse(String.valueOf(res.get("err")).contains("java.lang.Object"), status + ": " + res);
+    }
   }
 
   // The point is what the generated config holds for an update whose definition
@@ -623,7 +722,7 @@ public class PipelineTest {
         "body", fhMap("kind", "none"));
     ctx.reqdata = data;
     ctx.ctrl.headers = call;
-    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)));
+    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "method", "PUT", "headers", ownHeaders(call)));
     ctx.spec.params = utility.prepareParams.apply(ctx);
     ctx.spec.body = utility.prepareBody.apply(ctx);
     utility.makeFetchDef.apply(ctx);
@@ -648,8 +747,10 @@ public class PipelineTest {
   }
 
   @Test
-  public void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
-    assertEquals(fhMap(), sentHeaders("DELETE", null, null));
+  public void makeFetchDef_writeOrDeleteWithoutABodyStatesNoContentType() {
+    for (String method : List.of("POST", "PUT", "PATCH", "DELETE")) {
+      assertEquals(fhMap(), sentHeaders(method, null, null), method);
+    }
   }
 
   @Test
@@ -659,9 +760,10 @@ public class PipelineTest {
   }
 
   @Test
-  public void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+  public void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() {
     assertEquals(ownHeaders(null), sentHeaders("DELETE", fhMap("x", 1), null));
     assertEquals(ownHeaders(null), sentHeaders("GET", null, null));
+    assertEquals(ownHeaders(null), sentHeaders("HEAD", null, null));
   }
 
   @Test
@@ -1226,5 +1328,1123 @@ public class PipelineTest {
     assertTrue(audio == plPoint("load", action, points));
     assertTrue(plain == plPoint("load", record, points));
     assertEquals("point_op_allow", plPoint("list", record, points));
+  }
+
+  // --- what a call passes ---------------------------------------------------
+
+  enum Level {
+    LOW, HIGH {
+      @Override
+      public String toString() {
+        return "high";
+      }
+    }
+  }
+
+  record Home(String street, List<LocalDate> since) {
+  }
+
+  static final Instant DAY = Instant.parse("2026-01-02T03:04:05Z");
+
+  @Test
+  public void passed_aValueIsReadAsTheOneJsonHasForIt() {
+    UUID id = UUID.randomUUID();
+    Object[][] cases = {{DAY, "2026-01-02T03:04:05Z"}, {Date.from(DAY), "2026-01-02T03:04:05Z"},
+        {LocalDate.of(2026, 1, 2), "2026-01-02"}, {LocalDateTime.of(2026, 1, 2, 3, 0), "2026-01-02T03:00:00"},
+        {DAY.atZone(ZoneId.of("Asia/Tokyo")), "2026-01-02T12:04:05+09:00"}, {Year.of(2026), 2026},
+        {id, id.toString()}, {Level.LOW, "LOW"}, {Level.HIGH, "high"}, {'c', "c"},
+        {new StringBuilder("text"), "text"}, {new int[] {1, 2}, List.of(1, 2)},
+        {new String[] {"a"}, List.of("a")}, {Set.of(DAY), List.of("2026-01-02T03:04:05Z")},
+        {Optional.of(Level.HIGH), "high"}, {Optional.empty(), null},
+        {Map.of(Level.HIGH, OptionalInt.of(1)), fhMap("high", 1)},
+        {new PlEntity("e", List.of(fhMap("at", DAY))), fhMap("at", "2026-01-02T03:04:05Z")},
+        {new Home("s", List.of(LocalDate.of(2026, 1, 2))),
+            fhMap("street", "s", "since", List.of("2026-01-02"))}};
+    for (Object[] each : cases) {
+      assertEquals(each[1], Plain.plain(each[0]), String.valueOf(each[0]));
+      assertEquals(fhMap("deep", Arrays.asList(each[1], null)),
+          Plain.plain(fhMap("deep", Arrays.asList(each[0], null))), "within a list in a map");
+    }
+  }
+
+  @Test
+  public void passed_aValueThatNeedsNoChangeBytesAndAStreamStayTheSameObject() {
+    byte[] bytes = {1};
+    InputStream stream = new ByteArrayInputStream(bytes);
+    Map<String, Object> given = fhMap("a", 1, "b", List.of(fhMap("c", 2.5)), "bytes", bytes,
+        "stream", stream, "none", null);
+    assertSame(given, Plain.plain(given));
+    Map<String, Object> changed = (Map<String, Object>) Plain.plain(fhMap("bytes", bytes, "at", DAY));
+    assertSame(bytes, changed.get("bytes"));
+    assertEquals("2026-01-02T03:04:05Z", changed.get("at"));
+  }
+
+  @Test
+  public void passed_anOperationReadsItsMatchAndItsDataSo() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "update",
+        "reqdata", fhMap("due", DAY), "reqmatch", fhMap("id", Level.HIGH)), client.getRootCtx());
+    assertEquals(fhMap("due", "2026-01-02T03:04:05Z"), ctx.reqdata);
+    assertEquals(fhMap("id", "high"), ctx.reqmatch);
+  }
+
+  // The body a request goes out with, or the error's code and message.
+  static Object sentBody(Object body) {
+    return sentBody(body, null);
+  }
+
+  static Object sentBody(Object body, Map<String, Object> point) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.point = point == null ? ctx.point : point;
+    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "method", "POST",
+        "headers", fhMap("content-type", "application/json"), "body", body));
+    try {
+      return utility.makeFetchDef.apply(ctx).get("body");
+    }
+    catch (SdkError err) {
+      return err.code + " " + err.getMessage();
+    }
+  }
+
+  @Test
+  public void passed_aBodyOfThemIsWrittenAsJsonAndATextGoesAsItIs() {
+    Object[][] cases = {{fhMap("at", DAY, "nums", new double[] {1, 0.5}), "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}"},
+        {Set.of(5), "[5]"}, {new Home("s", null), "{\"street\":\"s\",\"since\":null}"},
+        {5, "5"}, {false, "false"}, {"a=1", "a=1"}, {new StringBuilder("a=1"), "a=1"}};
+    for (Object[] each : cases) {
+      assertEquals(each[1], sentBody(each[0]));
+    }
+  }
+
+  @Test
+  public void passed_aBodyWithAValueJsonHasNoFormForIsRefusedAndTheErrorNamesThePlace() {
+    Map<String, Object> loop = fhMap("n", 1);
+    loop.put("self", loop);
+    Object[][] cases = {
+        {fhMap("items", List.of(fhMap("v", new Object()))), "the value of \"items.0.v\" has no JSON form (java.lang.Object)"},
+        {fhMap("file", new byte[] {1}), "the value of \"file\" has no JSON form (byte[])"},
+        {loop, "the value of \"self\" has no JSON form (a circular reference)"}};
+    for (Object[] each : cases) {
+      String said = String.valueOf(sentBody(each[0]));
+      assertTrue(said.startsWith("request_body_encode ") && said.contains("request body: " + each[1]), said);
+    }
+  }
+
+  // Maps that each hold all of them.
+  static Map<String, Object> linked() {
+    List<Map<String, Object>> all = new ArrayList<>();
+    for (int i = 0; i < 40; i++) {
+      all.add(fhMap());
+    }
+    all.forEach((one) -> one.put("near", new ArrayList<>(all)));
+    return all.get(0);
+  }
+
+  @Test
+  public void passed_eachOfManyMapsThatHoldEachOtherIsReadOnce() {
+    String wanted = "the value of \"near.0\" has no JSON form (a circular reference)";
+    long start = System.nanoTime();
+    String said = String.valueOf(sentBody(linked()));
+    assertTrue(said.contains(wanted), said);
+    for (String op : List.of("create", "update", "patch")) {
+      // The second body is one that a hook sets.
+      for (boolean set : new boolean[] {false, true}) {
+        Driven driven = new Driven("`body.items`", true);
+        driven.hook = (hooked, name) -> {
+          if (set && "PreRequest".equals(name)) {
+            hooked.spec.body = linked();
+          }
+        };
+        try {
+          assertSame(null, driven.run(op, set ? fhMap() : linked(), null), op + " sent it");
+        }
+        catch (RuntimeException err) {
+          assertEquals("request_body_encode", fhErrCode(err), op);
+          assertTrue(err.getMessage().contains(wanted), op + ": " + err.getMessage());
+        }
+      }
+    }
+    assertTrue(System.nanoTime() - start < 5_000_000_000L);
+  }
+
+  @Test
+  public void passed_whatAHookSetsIsReadAsWhatACallPasses() {
+    String at = "2026-01-02T03:04:05Z";
+    String text = "2026-01-02T03%3A04%3A05Z";
+    Map<String, String> places = Map.of("reqdata", "{\"v\":\"" + at + "\",\"w\":[1,2]}",
+        "reqmatch", "?v=" + text + "&w=1&w=2", "query", "?v=" + text + "&w=1&w=2",
+        "params", "/" + text + "/1,2", "headers", " " + at + " 1,2", "args", " " + at + " null w=1; w=2");
+    places.forEach((place, wanted) -> {
+      String op = "reqdata".equals(place) ? "create" : "load";
+      String stage = Set.of("query", "params").contains(place) ? "PreRequest" : "PreSpec";
+      Map<String, Object> val = fhMap("v", Instant.parse(at), "w", new int[] {1, 2});
+      Driven driven = new Driven("`body.items`", true);
+      driven.hook = (hooked, name) -> {
+        if (stage.equals(name)) {
+          switch (place) {
+            case "reqdata" -> hooked.reqdata = new LinkedHashMap<>(val);
+            case "reqmatch" -> hooked.reqmatch = new LinkedHashMap<>(val);
+            case "headers" -> hooked.ctrl.headers = new LinkedHashMap<>(val);
+            case "args" -> {
+              hooked.point.put("args", fhMap("header", List.of(fhMap("name", "v")), "cookie", List.of(fhMap("name", "w"))));
+              hooked.reqmatch = new LinkedHashMap<>(val);
+            }
+            case "query" -> hooked.spec.query = new LinkedHashMap<>(val);
+            default -> {
+              hooked.spec.params = new LinkedHashMap<>(val);
+              hooked.spec.path += "/{v}/{w}";
+            }
+          }
+        }
+      };
+      if (null == driven.run(op, fhMap(), null)) {
+        return;
+      }
+      Object headers = driven.asked.get("headers");
+      String sent = driven.asked.get("url") + " " + driven.asked.get("body") + " "
+          + Struct.getprop(headers, "v", null) + " " + Struct.getprop(headers, "w", null) + " "
+          + Struct.getprop(headers, "cookie", null);
+      assertTrue(sent.contains(wanted), place + ": " + sent);
+
+      val.put("v", linked());
+      long start = System.nanoTime();
+      try {
+        driven.run(op, fhMap(), fhMap("explain", fhMap("on", true)));
+        assertEquals("load", op);
+      }
+      catch (RuntimeException err) {
+        assertTrue(err.getMessage().contains("\"v.near.0\" has no JSON form (a circular reference)"),
+            place + ": " + err.getMessage());
+      }
+      assertTrue(System.nanoTime() - start < 5_000_000_000L, place);
+    });
+  }
+
+  @Test
+  public void passed_aWholeBodyJsonHasNoFormForIsTheTransportsToSend() {
+    Object body = HttpRequest.BodyPublishers.ofString("a=1");
+    assertSame(body, sentBody(body));
+    String declared = String.valueOf(sentBody(body, fhMap("body", fhMap("kind", "json"))));
+    assertTrue(declared.startsWith("request_body_encode "), declared);
+    Map<String, Object> res = live(fhMap("base", "http://127.0.0.1:1"))
+        .direct(fhMap("path", "a", "method", "POST", "body", body));
+    assertEquals("request_body_encode", fhErrCode((RuntimeException) res.get("err")));
+  }
+
+  // What a direct call sends, its method, URL and one header, or the error's code.
+  static Object asked(Map<String, Object> args, Map<String, Object> sdkopts) {
+    List<Object> out = new ArrayList<>();
+    BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+      out.addAll(Arrays.asList(fetchdef.get("method"), url,
+          Struct.getprop(fetchdef.get("headers"), "x-a", null)));
+      return fhResponse(200, fhMap(), null);
+    };
+    Map<String, Object> opts = fhMap("system", fhMap("fetch", fetch),
+        "feature", fhMap("cache", fhMap("active", false)));
+    opts.putAll(sdkopts);
+    Map<String, Object> res = live(opts).direct(args);
+    return res.get("err") == null ? out : fhErrCode((RuntimeException) res.get("err"));
+  }
+
+  static final Map<String, Object> ASKED = fhMap("path", "x/{id}", "method", "POST",
+      "headers", fhMap("x-a", "one"), "query", fhMap("q", List.of(1, 2)), "params", fhMap("id", 7));
+
+  @Test
+  public void passed_aDirectCallTakesItsArgumentsInAnyFormThatHoldsNames() {
+    List<Object> wanted = (List<Object>) asked(ASKED, fhMap());
+    assertTrue(wanted.get(1).toString().endsWith("x/7?q=1&q=2") && "one".equals(wanted.get(2)), wanted.toString());
+    Object[][] forms = {
+        {HttpHeaders.of(Map.of("x-a", List.of("one")), (name, value) -> true),
+            List.of(List.of("q", 1), List.of("q", 2)), List.of(Map.entry("id", 7))},
+        {new String[][] {{"x-a", "one"}}, "q=1&q=2", Map.of("id", new BigInteger("7"))},
+        {Map.of("x-a", "one"), "?q=1&q=2", fhMap("id", "7")}};
+    for (Object[] form : forms) {
+      Map<String, Object> args = fhMap("path", "x/{id}", "method", "POST", "query", form[1], "params", form[2]);
+      args.put("headers", form[0]);
+      assertEquals(wanted, asked(args, fhMap()));
+      args.remove("headers");
+      args.put("ctrl", fhMap("headers", form[0]));
+      assertEquals(wanted, asked(args, fhMap()));
+    }
+  }
+
+  @Test
+  public void passed_aQueryGivenAsTextFollowsTheOneInThePath() {
+    String url = ((List<?>) asked(fhMap("path", "x?z=0#end", "query", "q=1"), fhMap())).get(1).toString();
+    assertEquals("?z=0&q=1#end", url.substring(url.indexOf('?')));
+  }
+
+  @Test
+  public void passed_aDirectCallReadsANullArgumentAsOneNotGiven() {
+    Object given = asked(fhMap("path", null, "method", null, "headers", null, "query", null, "params", null, "body", null),
+        fhMap());
+    assertEquals(asked(fhMap(), fhMap()), given);
+  }
+
+  @Test
+  public void passed_aNullInAListOrAMapOfTheQueryGoesOutEmptyAndANullAloneIsNotSent() {
+    Object query = fhMap("m", fhMap("a", 1, "b", null), "q", java.util.Arrays.asList("a", null, "b"), "z", null);
+    String url = ((List<?>) asked(fhMap("path", "x", "query", query), fhMap())).get(1).toString();
+    assertTrue(url.endsWith("x?a=1&b=&q=a&q=&q=b"), url);
+  }
+
+  @Test
+  public void passed_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+    Object[][] cases = {{List.of("a", "b c"), "a,b%20c"}, {new int[] {1, 2}, "1,2"},
+        {fhMap("r", 1, "g", true, "n", null), "g,true,r,1"}, {"a,b", "a%2Cb"}};
+    for (Object[] each : cases) {
+      Object sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0])), fhMap());
+      assertTrue(sent.toString().contains("x/" + each[1]), sent.toString());
+    }
+    assertEquals("url_param_missing",
+        asked(fhMap("path", "x/{id}", "params", fhMap("id", List.of())), fhMap()));
+  }
+
+  @Test
+  public void passed_aHeaderGoesOutAsTextWhateverTheCallGives() {
+    Object[][] cases = {{5, "5"}, {2.5, "2.5"}, {false, "false"}, {List.of("a", 1), "a,1"},
+        {fhMap("a", 1), "a,1"}, {DAY, "2026-01-02T03:04:05Z"}};
+    for (Object[] each : cases) {
+      assertEquals(each[1], ((List<?>) asked(fhMap("path", "x", "headers", fhMap("x-a", each[0])), fhMap())).get(2));
+    }
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    ctx.ctrl.headers = fhMap("Cookie", List.of("a=1", "b=2"));
+    ctx.reqmatch = fhMap("tags", List.of("a", "b"));
+    ctx.point = fhMap("args", fhMap("header", List.of(fhMap("name", "tags", "orig", "X-Tags", "kind", "header"))));
+    Map<String, Object> headers = client.getUtility().prepareHeaders.apply(ctx);
+    assertEquals("a=1; b=2", headers.get("Cookie"));
+    assertEquals("a,b", headers.get("x-tags"));
+  }
+
+  // An id of a program's own type.
+  record Id(String value) {
+    public String toString() {
+      return value;
+    }
+  }
+
+  static final class Key {
+    public String toString() {
+      return "r2";
+    }
+  }
+
+  record Span(int from, int to) {
+  }
+
+  @Test
+  public void passed_aRecordWithATextOfItsOwnIsThatTextInAUrlAndAHeaderAndItsPartsInABody() {
+    Object[][] cases = {{new Id("a 1"), "a%201", "q=a%201", "a 1", "{\"value\":\"a 1\"}"},
+        {new Span(1, 2), "from,1,to,2", "from=1&to=2", "from,1,to,2", "{\"from\":1,\"to\":2}"}};
+    for (Object[] each : cases) {
+      List<?> sent = (List<?>) asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0]),
+          "query", fhMap("q", each[0]), "headers", fhMap("x-a", each[0])), fhMap());
+      assertTrue(sent.get(1).toString().endsWith("x/" + each[1] + "?" + each[2]), sent.toString());
+      assertEquals(each[3], sent.get(2));
+      assertEquals("{\"v\":" + each[4] + "}", sentBody(fhMap("v", each[0])));
+    }
+  }
+
+  @Test
+  public void passed_anOperationPutsThatTextInItsPathAndTheRecordsPartsInItsBody() {
+    for (String op : SINGLE.keySet()) {
+      Driven driven = new Driven("`body.items`", true);
+      driven.hook = (hooked, name) -> {
+        if ("PrePoint".equals(name)) {
+          Map<String, Object> point = (Map<String, Object>) hooked.out.get("point");
+          point.put("parts", List.of("a", "{id}"));
+          point.put("args", fhMap("params", List.of(fhMap("name", "id", "orig", "id", "reqd", true))));
+        }
+      };
+      Entity ent = driven.run(op, fhMap("id", new Id("r1"), "n", new Id("n1")), null);
+      if (null == ent) {
+        continue;
+      }
+      boolean writes = Set.of("create", "update", "patch").contains(op);
+      assertEquals("http://h/a/r1" + (writes ? "" : "?n=n1"), driven.asked.get("url"), op);
+      assertEquals(writes ? "{\"id\":{\"value\":\"r1\"},\"n\":{\"value\":\"n1\"}}" : null, driven.asked.get("body"), op);
+      ent.match(fhMap("id", new Id("r2")));
+      driven.call(ent, op, fhMap(), null);
+      assertEquals("http://h/a/r2", driven.asked.get("url"), op + " with the entity's own match");
+    }
+  }
+
+  @Test
+  public void passed_testModeFindsTheRecordSuchAnIdNames() {
+    ProjectNameSDK plain = ProjectNameSDK.testSDK(null, null);
+    for (Entity ent : plEntities(plain)) {
+      Object points = Struct.getpath(plain.getRootCtx().config,
+          List.of("entity", ent.getName(), "op", "load", "points"));
+      Object point = Struct.getelem(points, 0, null);
+      Object args = Struct.getprop(point, "args", null);
+      if (1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null))
+          && "id".equals(Struct.getpath(args, "params.0.name")) && null == Struct.getprop(args, "query", null)
+          && !Boolean.TRUE.equals(Struct.getpath(point, "response.binary"))) {
+        ProjectNameSDK client = ProjectNameSDK.testSDK(
+            fhMap("entity", fhMap(ent.getName(), fhMap("r1", fhMap("id", "r1"), "r2", fhMap("id", "r2")))), null);
+        Entity held = plEntities(client).stream().filter((one) -> ent.getName().equals(one.getName())).findFirst().get();
+        for (Object id : List.of(new Id("r2"), new Key())) {
+          Entity found = (Entity) ((SdkEntity) held).load(fhMap("id", id), null);
+          assertEquals("r2", ((Map<String, Object>) found.data()).get("id"));
+        }
+        return;
+      }
+    }
+    Assumptions.abort("this SDK has no record loaded by its id alone");
+  }
+
+  @Test
+  public void passed_aGraphqlArgumentIsThatTextAndAnInputObjectHoldsTheRecordsParts() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("args", fhMap("params", List.of(fhMap("name", "id"), fhMap("name", "line"))),
+        "graphql", fhMap("doc", "doc", "vars", List.of(fhMap("name", "noteId", "from", "id"),
+            fhMap("name", "line", "from", "line", "json", true), fhMap("name", "input", "from", ""))));
+    Id line = new Id("n1");
+    for (Object id : List.of(new Id("r2"), new Key())) {
+      ctx.reqdata = fhMap("id", id, "line", line, "n", line);
+      assertEquals(fhMap("query", "doc", "variables", fhMap("noteId", "r2", "line", line, "input", fhMap("n", line))),
+          client.getUtility().graphqlBody.apply(ctx));
+    }
+  }
+
+  @Test
+  public void passed_aGraphqlVariableIsTheCallsElseTheEntitysAndElseLeftOut() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("args", fhMap("params", List.of(fhMap("name", "id"), fhMap("name", "after"))),
+        "graphql", fhMap("doc", "doc", "vars", List.of(fhMap("name", "id", "from", "id"),
+            fhMap("name", "after", "from", "after"), fhMap("name", "input", "from", ""))));
+    ctx.reqdata = fhMap("title", "T");
+    ctx.data = fhMap("id", "i1", "title", "S");
+    assertEquals(fhMap("query", "doc", "variables", fhMap("id", "i1", "input", fhMap("title", "T"))),
+        client.getUtility().graphqlBody.apply(ctx));
+  }
+
+  // A double holds 2^53 and the number after it as one.
+  @Test
+  public void passed_aNumberGoesOutAsJavaScriptWritesIt() {
+    Object[][] cases = {{12345678.9, "12345678.9"}, {0.0005, "0.0005"}, {0.00005, "0.00005"},
+        {0.000001, "0.000001"}, {0.0000005, "5e-7"}, {-0.0000000015, "-1.5e-9"},
+        {1767225600.123456, "1767225600.123456"}, {0.1 + 0.2, "0.30000000000000004"}, {2.0, "2"}, {-0.0, "0"},
+        {1e20, "100000000000000000000"}, {123456789012345683968.0, "123456789012345680000"}, {1e21, "1e+21"},
+        {1.5e300, "1.5e+300"}, {0.1f, "0.1"}, {9007199254740993L, "9007199254740993"},
+        {-9007199254740993L, "-9007199254740993"}, {new BigInteger("18446744073709551615"), "18446744073709551615"},
+        {new BigDecimal("0.00005"), "0.00005"}, {new BigDecimal("5E-7"), "5e-7"}, {new BigDecimal("1E+3"), "1000"},
+        {new BigDecimal("2.50"), "2.50"}, {new BigDecimal("1E+30"), "1e+30"},
+        {new BigDecimal("12345678901234567890.5"), "12345678901234567890.5"}};
+    for (Object[] each : cases) {
+      String text = Struct.escurl(each[1].toString());
+      List<?> sent = (List<?>) asked(fhMap("path", "x/{id}", "params", fhMap("id", each[0]),
+          "query", fhMap("q", List.of(each[0], 1)), "headers", fhMap("x-a", each[0])), fhMap());
+      assertTrue(sent.get(1).toString().endsWith("x/" + text + "?q=" + text + "&q=1"), sent + " for " + each[1]);
+      assertEquals(each[1], sent.get(2));
+      ProjectNameSDK client = plClient(null);
+      Context ctx = plCtx(client, client.getUtility(), null);
+      ctx.reqmatch = fhMap("sid", each[0]);
+      ctx.point = fhMap("args", fhMap("cookie", List.of(fhMap("name", "sid", "orig", "sid", "kind", "cookie"))));
+      Map<String, Object> headers = client.getUtility().prepareHeaders.apply(ctx);
+      assertTrue(headers.containsValue("sid=" + text), headers.toString());
+      assertEquals(each[1], Binary.itemText(each[0]), "a form");
+    }
+  }
+
+  @Test
+  public void passed_aDirectCallRefusesAnArgumentThatHoldsNoNames() {
+    for (Map<String, Object> args : List.of(fhMap("path", "x", "headers", "X-A: 1"),
+        fhMap("path", "x", "query", 5), fhMap("path", "x", "params", List.of("id")))) {
+      assertEquals("request_args_invalid", asked(args, fhMap()));
+    }
+  }
+
+  @Test
+  public void passed_theHeadersAndParamsOptionsTakeTheSameForms() {
+    Assumptions.assumeTrue(Option.OPTION.get("headers").active() && Option.OPTION.get("params").active(),
+        "this SDK settles one of the options itself");
+    Map<String, Object> args = fhMap("path", "x/{id}");
+    List<Object> wanted = (List<Object>) asked(args, fhMap("headers", fhMap("x-a", "one"), "params", fhMap("id", 7)));
+    assertTrue(wanted.get(1).toString().endsWith("x/7") && "one".equals(wanted.get(2)), wanted.toString());
+    assertEquals(wanted, asked(args, fhMap("params", List.of(Map.entry("id", 7)),
+        "headers", HttpHeaders.of(Map.of("x-a", List.of("one")), (name, value) -> true))));
+    assertEquals(wanted, asked(args, fhMap("params", Map.of("id", 7), "headers", new String[][] {{"x-a", "one"}})));
+  }
+
+  @Test
+  public void resultBody_readsAFilePointsJsonErrorPastAByteOrderMark() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    byte[] body = "\uFEFF{\"id\":\"e1\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    ctx.point = fhMap("response", fhMap("kind", "raw", "binary", true));
+    ctx.response = new Response(fhMap("status", 422, "stream", new java.io.ByteArrayInputStream(body)));
+    ctx.result = new Result(fhMap("status", 422));
+    client.getUtility().resultBody.apply(ctx);
+    assertEquals(fhMap("id", "e1"), ctx.result.body);
+  }
+
+  // --- an answer and its body --------------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  // An answer, its json, what an operation and a raw request make of it, and
+  // the calls of json in two of each, without the cache and with it.
+  record Answer(String name, Map<String, Object> more, Supplier<Object> json,
+      List<Object> operation, List<Object> direct, int calls, int cached) {
+  }
+
+  static List<Answer> answers() {
+    Supplier<Object> item = () -> fhMap("id", "mock01");
+    Supplier<Object> noJson = () -> Json.parse("no json");
+    Supplier<Object> cut = () -> {
+      throw new UncheckedIOException(new IOException("cut off"));
+    };
+    List<Object> read = Arrays.asList(true, fhMap("id", "mock01"), null);
+    List<Object> none = Arrays.asList(true, null, null);
+    List<Object> unreadable = Arrays.asList(false, null, "response_json_invalid");
+    List<Object> unread = Arrays.asList(false, null, "response_body_read");
+    List<Object> refused = Arrays.asList(false, null, "request_status");
+    return List.of(
+        new Answer("one that names no body", fhMap(), item, read, read, 4, 2),
+        new Answer("a null body", fhMap("body", null), item, none, none, 0, 0),
+        new Answer("a 204", fhMap("status", 204), item, none, none, 0, 0),
+        new Answer("no length", fhMap("headers", fhMap("Content-Length", "0")), item, none, none, 0, 0),
+        new Answer("a json that fails", fhMap(), noJson, unreadable, unreadable, 4, 4),
+        new Answer("a body that is cut off", fhMap(), cut, unread, unread, 4, 4),
+        new Answer("an HTTP failure", fhMap("status", 500), noJson, refused, refused, 4, 4),
+        new Answer("an HTTP failure that is cut off", fhMap("status", 500), cut, refused, refused, 4, 4),
+        new Answer("an HTTP failure that names a body", fhMap("status", 500, "body", "x"), noJson,
+            refused, refused, 4, 4));
+  }
+
+  static List<Object> readAnswer(Answer answer, Map<String, Object> feature) {
+    int[] calls = {0};
+    BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+      Map<String, Object> res = fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
+          "json", (Supplier<Object>) () -> {
+            calls[0]++;
+            return answer.json().get();
+          });
+      res.putAll(answer.more());
+      return res;
+    };
+    // A project may start retry or the cache for every client.
+    feature.put("retry", fhMap("active", false));
+    feature.putIfAbsent("cache", fhMap("active", false));
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(
+        fhMap("base", "http://h", "auth", fhMap("active", false), "feature", feature, "system", fhMap("fetch", fetch))));
+    List<Object> out = new ArrayList<>();
+    for (int i = 0; i < 2; i++) {
+      out.add(operate(client));
+      out.add(ask(client, answer.more().getOrDefault("status", 200)));
+    }
+    out.add(calls[0]);
+    return out;
+  }
+
+  static List<Object> operate(ProjectNameSDK client) {
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.spec = new Spec(fhMap("base", "http://h", "prefix", "", "suffix", "", "path", "a",
+        "method", "GET", "headers", fhMap(), "step", "s"));
+    utility.makeRequest.apply(ctx);
+    utility.makeResponse.apply(ctx);
+    Result result = ctx.result;
+    return Arrays.asList(result.ok, result.body, result.err == null ? null : fhErrCode(result.err));
+  }
+
+  static List<Object> ask(ProjectNameSDK client, Object status) {
+    Map<String, Object> res = client.direct(fhMap("path", "b"));
+    assertEquals(status, res.get("status"));
+    Object err = res.get("err");
+    return Arrays.asList(res.get("ok"), res.get("data"), err == null ? null : fhErrCode((RuntimeException) err));
+  }
+
+  @Test
+  void anAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() {
+    for (Answer answer : answers()) {
+      assertEquals(Arrays.asList(answer.operation(), answer.direct(), answer.operation(),
+          answer.direct(), answer.calls()), readAnswer(answer, fhMap()), answer.name());
+    }
+  }
+
+  @Test
+  void anAnswerReadsTheSameThroughTheCache() {
+    Assumptions.assumeTrue(fhHasFeature("cache"), "no cache in this SDK");
+    for (Answer answer : answers()) {
+      assertEquals(Arrays.asList(answer.operation(), answer.direct(), answer.operation(),
+          answer.direct(), answer.cached()),
+          readAnswer(answer, fhMap("cache", fhMap("active", true, "ttl", 10000))), answer.name());
+    }
+  }
+
+  // --- a transform that is one path -------------------------------------------
+
+  static Map<String, Object> plRecord() {
+    return fhMap("id", "item0", "b", new ArrayList<>(Arrays.asList(1L, fhMap("x", null))), "a", 2.5);
+  }
+
+  static void plChange(Object record) {
+    Map<String, Object> held = (Map<String, Object>) record;
+    held.put("id", "changed");
+    ((Map<String, Object>) ((List<Object>) held.get("b")).get(1)).put("x", "changed");
+  }
+
+  static final Map<String, String> SINGLE = Map.of("load", "GET", "create", "POST", "update", "PUT",
+      "patch", "PATCH", "remove", "DELETE");
+
+  // A client whose every operation takes the test's transform and answer. Its
+  // hooks are the test's alone, so that no feature of the project takes a part.
+  static final class Driven {
+    final ProjectNameSDK client;
+    final List<Object> sent = new ArrayList<>();
+    Map<String, Object> asked;
+    Context ctx;
+    BiConsumer<Context, String> hook = (hooked, name) -> { };
+
+    Driven(Object res, boolean clean) {
+      Supplier<Map<String, Object>> off = () -> fhMap("active", false);
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        this.asked = fetchdef;
+        this.sent.add(fetchdef.get("body"));
+        return fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
+            "json", (Supplier<Object>) () -> fhMap("items", plRecord()));
+      };
+      this.client = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://h", "auth", off.get(),
+          "clean", fhMap("active", clean), "feature", fhMap("retry", off.get(), "cache", off.get()),
+          "system", fhMap("fetch", fetch))));
+      this.client.getRootCtx().utility.featureHook = (hooked, name) -> {
+        if ("PrePoint".equals(name)) {
+          this.ctx = hooked;
+          hooked.out.put("point", fhMap("method", SINGLE.get(hooked.op.name), "parts", List.of("a"),
+              "params", List.of(), "args", fhMap(), "transform", fhMap("req", "`reqdata`", "res", res)));
+        }
+        this.hook.accept(hooked, name);
+      };
+    }
+
+    // An operation of the first entity that has it, or null.
+    Entity run(String op, Map<String, Object> arg, Map<String, Object> ctrl) {
+      for (Entity ent : plEntities(this.client)) {
+        this.ctx = null;
+        try {
+          this.call(ent, op, arg, ctrl);
+        }
+        catch (RuntimeException e) {
+          if (null != this.ctx) {
+            throw e;
+          }
+        }
+        if (null != this.ctx) {
+          return ent;
+        }
+      }
+      return null;
+    }
+
+    void call(Entity ent, String op, Map<String, Object> arg, Map<String, Object> ctrl) {
+      SdkEntity all = (SdkEntity) ent;
+      switch (op) {
+        case "load" -> all.load(arg, ctrl);
+        case "create" -> all.create(arg, ctrl);
+        case "update" -> all.update(arg, ctrl);
+        case "patch" -> all.patch(arg, ctrl);
+        default -> all.remove(arg, ctrl);
+      }
+    }
+  }
+
+  @Test
+  public void onePath_anEntityHoldsTheValueItselfAndHandsOutCopies() {
+    int ran = 0;
+    for (String op : SINGLE.keySet()) {
+      Driven run = new Driven("`body.items`", true);
+      Entity ent = run.run(op, fhMap(), null);
+      if (null == ent) {
+        continue;
+      }
+      ran++;
+      assertEquals(plRecord(), run.ctx.result.resdata, op);
+      assertSame(((Map<String, Object>) run.ctx.result.body).get("items"), plHeld(ent, "data"),
+          op + ": the record was copied");
+      plChange(ent.data());
+      assertEquals(plRecord(), ent.data(), op + ": a change to what data() gave reached the entity");
+    }
+    Assumptions.assumeTrue(0 < ran, "this SDK has no entity with a single-record operation");
+  }
+
+  @Test
+  public void onePath_oneThatLeadsNowhereGivesNothingAndAMapIsShaped() {
+    for (Object[] c : new Object[][] {{"`body.nope`", null}, {"`body.items.b.1.x`", null},
+        {"`body.items.id`", "item0"},
+        {fhMap("id", "`body.items.id`", "none", "`body.nope`"), fhMap("id", "item0")}}) {
+      Driven run = new Driven(c[0], true);
+      Assumptions.assumeTrue(null != run.run("load", null, null), "this SDK has no entity with a load");
+      assertEquals(c[1], run.ctx.result.resdata, String.valueOf(c[0]));
+    }
+  }
+
+  @Test
+  public void onePath_aBodyIsACopyWhichAHookMayWriteInto() {
+    Supplier<Map<String, Object>> made = () -> fhMap("name", "n",
+        "list", new ArrayList<>(List.of(fhMap("n", 1.5))), "none", null);
+    int ran = 0;
+    for (String op : List.of("create", "update", "patch")) {
+      Driven run = new Driven("`body.items`", true);
+      Map<String, Object> data = made.get();
+      if (null == run.run(op, data, null)) {
+        continue;
+      }
+      ran++;
+      run.hook = (hooked, name) -> {
+        if ("PreRequest".equals(name)) {
+          Map<String, Object> body = (Map<String, Object>) hooked.spec.body;
+          body.put("name", "hook");
+          ((Map<String, Object>) ((List<Object>) body.get("list")).get(0)).put("n", "hook");
+        }
+      };
+      run.run(op, data, null);
+      assertEquals(List.of("{\"name\":\"n\",\"list\":[{\"n\":1.5}],\"none\":null}",
+          "{\"name\":\"hook\",\"list\":[{\"n\":\"hook\"}],\"none\":null}"), run.sent, op);
+      assertEquals(made.get(), data, op + ": a hook changed the data of the caller");
+    }
+    Assumptions.assumeTrue(0 < ran, "this SDK has no entity with a create, an update or a patch");
+  }
+
+  @Test
+  public void onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo() {
+    for (boolean clean : new boolean[] {true, false}) {
+      Map<String, Object> explain = fhMap();
+      Entity ent = new Driven("`body.items`", clean).run("load", null, fhMap("explain", explain));
+      Assumptions.assumeTrue(null != ent, "this SDK has no entity with a load");
+      Object held = explain.get("result");
+      Object body = held instanceof Result live ? live.body : ((Map<String, Object>) held).get("body");
+      Object resdata = held instanceof Result live ? live.resdata : ((Map<String, Object>) held).get("resdata");
+      for (Object record : List.of(((Map<String, Object>) body).get("items"), resdata)) {
+        assertEquals(plRecord(), record, "clean " + clean);
+        plChange(record);
+      }
+      assertEquals(plRecord(), ent.data(), "clean " + clean + ": a change to the record reached the entity");
+    }
+  }
+
+  // The cache then needs no reading of its own for a miss.
+  @Test
+  public void anAnswerOfTheSdksOwnTransportHoldsWhatItReadOfItsText() {
+    for (String text : List.of("{\"id\":\"item0\"}", "")) {
+      Object answer = served(reply(200, "application/json", text), (base) -> {
+        ProjectNameSDK client = live(fhMap("feature", fhMap("cache", fhMap("active", false))));
+        Utility utility = client.getUtility();
+        return utility.fetcher.fetch(plCtx(client, utility, null), base, fhMap("method", "GET"));
+      });
+      Map<String, Object> res = (Map<String, Object>) answer;
+      assertTrue(Media.TextJson.unread(res), "the text is to be read again");
+      assertEquals(text.isEmpty() ? null : fhMap("id", "item0"), ((Supplier<Object>) res.get("json")).get());
+      assertFalse(Media.TextJson.unread(res), "a value that was taken may have changed");
+    }
+  }
+
+  // --- event stream ---------------------------------------------------------
+
+  static final String STREAM = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
+  static final String EVENTS = "text/event-stream";
+
+  static HttpHandler reply(int status, String type, String text) {
+    return (exchange) -> {
+      byte[] body = text.getBytes(StandardCharsets.UTF_8);
+      exchange.getRequestBody().readAllBytes();
+      exchange.getResponseHeaders().set("content-type", type);
+      exchange.sendResponseHeaders(status, 0 == body.length ? -1 : body.length);
+      exchange.getResponseBody().write(body);
+      exchange.close();
+    };
+  }
+
+  // What the call gives, handed the base URL of a server that answers so.
+  static <T> T served(HttpHandler answer, Function<String, T> call) {
+    HttpServer server;
+    try {
+      server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    }
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    ExecutorService handlers = Executors.newCachedThreadPool();
+    server.setExecutor(handlers);
+    server.createContext("/", answer);
+    server.start();
+    try {
+      return call.apply("http://127.0.0.1:" + server.getAddress().getPort());
+    }
+    finally {
+      server.stop(0);
+      handlers.shutdownNow();
+    }
+  }
+
+  static ProjectNameSDK live(Map<String, Object> sdkopts) {
+    Map<String, Object> opts = fhMap("base", "http://h", "auth", fhMap("active", false));
+    opts.putAll(sdkopts);
+    return new ProjectNameSDK(RunnerSupport.atPath(opts));
+  }
+
+  // One operation through the pipeline's own steps and the SDK's own transport.
+  static Context answered(String opname, Map<String, Object> sdkopts, HttpHandler answer) {
+    ProjectNameSDK client = live(sdkopts);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", opname));
+    ctx.point = fhMap("response", fhMap("kind", "json", "media", "application/json"),
+        "transform", fhMap("res", "`body.item`"));
+    served(answer, (base) -> {
+      ctx.spec = new Spec(fhMap("base", base, "path", "thing", "method", "POST",
+          "headers", fhMap(), "step", "s"));
+      utility.makeRequest.apply(ctx);
+      utility.makeResponse.apply(ctx);
+      return utility.makeResult.apply(ctx);
+    });
+    return ctx;
+  }
+
+  @Test
+  public void eventStream_itsTextIsTheRecordWhichNoResponseTransformReads() {
+    for (String opname : List.of("load", "create", "update", "patch", "remove")) {
+      Result result = answered(opname, fhMap(), reply(200, EVENTS, STREAM)).result;
+      assertTrue(result.ok, opname + ": " + result.err);
+      assertEquals(STREAM, result.text, opname);
+      assertEquals(fhMap("$body", STREAM), result.resdata, opname);
+    }
+  }
+
+  @Test
+  public void eventStream_itsTypeCountsInAnyCaseAndWithParameters() {
+    for (String type : List.of(EVENTS + "; charset=utf-8", "TEXT/Event-Stream", EVENTS + ";x=y")) {
+      assertEquals(fhMap("$body", STREAM),
+          answered("create", fhMap(), reply(200, type, STREAM)).result.resdata, type);
+    }
+  }
+
+  @Test
+  public void eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone() {
+    Result result = answered("load", fhMap(), reply(200, EVENTS, "")).result;
+    assertTrue(result.ok);
+    assertEquals(fhMap("$body", ""), result.resdata);
+    result = answered("load", fhMap(), reply(204, EVENTS, "")).result;
+    assertTrue(result.ok);
+    assertEquals(null, result.resdata);
+  }
+
+  // A server may send plain JSON under this type, which has always given its record.
+  @Test
+  public void eventStream_aBodyThatIsOneJsonValueIsItsRecordNotAText() {
+    assertEquals(fhMap("id", "e1"), answered("load", fhMap(),
+        reply(200, EVENTS, "{\"item\": {\"id\": \"e1\"}}")).result.resdata);
+  }
+
+  @Test
+  public void eventStream_aStreamATransportOfTheCallersHandsOverIsReadOnce() {
+    for (Object[] c : new Object[][] {{STREAM, fhMap("$body", STREAM)},
+        {"{\"item\": {\"id\": \"e1\"}}", fhMap("id", "e1")}}) {
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        InputStream body = new ByteArrayInputStream(((String) c[0]).getBytes(StandardCharsets.UTF_8));
+        Supplier<Object> json = () -> {
+          try {
+            return Json.parse(new String(body.readAllBytes(), StandardCharsets.UTF_8));
+          }
+          catch (IOException e) {
+            throw new UncheckedIOException(e);
+          }
+        };
+        return fhMap("status", 200, "headers", fhMap("content-type", EVENTS), "body", body,
+            "json", json);
+      };
+      Result result = answered("load", fhMap("system", fhMap("fetch", fetch)),
+          reply(500, "text/html", "")).result;
+      assertTrue(result.ok, String.valueOf(result.err));
+      assertEquals(c[0], result.text);
+      assertEquals(c[1], result.resdata);
+    }
+  }
+
+  @Test
+  public void eventStream_onlyAJsonFailureOfATransportFallsBackToTheText() {
+    for (Object[] c : new Object[][] {{new IllegalArgumentException("json: unexpected d"), ""},
+        {new UncheckedIOException(new IOException("reset")), "response_body_read"},
+        {new SdkError("caller_refused", "refused", null), "caller_refused"}}) {
+      Supplier<Object> json = () -> {
+        throw (RuntimeException) c[0];
+      };
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> fhMap("status", 200,
+          "headers", fhMap("content-type", EVENTS), "body", STREAM, "json", json);
+      Result result = answered("create", fhMap("system", fhMap("fetch", fetch)),
+          reply(500, "text/html", "")).result;
+      assertEquals(c[1], fhErrCode(result.err));
+      assertEquals("".equals(c[1]) ? fhMap("$body", STREAM) : null, result.resdata);
+    }
+  }
+
+  @Test
+  public void eventStream_aListAnotherTypeAndAFailedStatusKeepTheirErrors() {
+    for (Object[] c : new Object[][] {{"list", 200, EVENTS, "response_content_type"},
+        {"load", 200, "text/html", "response_content_type"},
+        {"load", 200, "text/plain", "response_content_type"},
+        {"load", 401, EVENTS, "request_status"}}) {
+      Result result = answered((String) c[0], fhMap(), reply((int) c[1], (String) c[2], STREAM)).result;
+      assertFalse(result.ok, String.valueOf(c[2]));
+      assertEquals(c[3], fhErrCode(result.err));
+      assertTrue(result.err.getMessage().contains("body: event: ping"), result.err.getMessage());
+    }
+  }
+
+  // The second goes on for seconds, so a client that reads it whole waits for its end.
+  @Test
+  public void eventStream_itIsHeldToLimitBufferAndOnePastItIsLetGo() {
+    Map<String, Object> bound = fhMap("limit", fhMap("buffer", 64));
+    assertEquals(fhMap("$body", "x".repeat(64)),
+        answered("load", bound, reply(200, EVENTS, "x".repeat(64))).result.resdata);
+
+    AtomicBoolean whole = new AtomicBoolean();
+    Result result = answered("load", bound, (exchange) -> {
+      exchange.getResponseHeaders().set("content-type", EVENTS);
+      exchange.sendResponseHeaders(200, 0);
+      for (int i = 0; i < 500; i++) {
+        exchange.getResponseBody().write(STREAM.getBytes(StandardCharsets.UTF_8));
+        exchange.getResponseBody().flush();
+        LockSupport.parkNanos(20_000_000);
+      }
+      whole.set(true);
+      exchange.close();
+    }).result;
+    assertEquals("response_too_large", fhErrCode(result.err));
+    assertFalse(whole.get(), "the stream was read whole");
+  }
+
+  @Test
+  public void eventStream_aCleanedCopyMasksASecretInItAndCallsItNoFile() {
+    String secret = "PIPELINE-STREAM-a1b2c3d4e5f6";
+    Context ctx = answered("load", fhMap("clean", fhMap("values", List.of(secret), "mask", "[redacted]")),
+        reply(200, EVENTS, "data: " + secret + "\n\n"));
+    assertEquals(fhMap("$body", "data: [redacted]\n\n"), ctx.utility.clean.apply(ctx, ctx.result.body));
+  }
+
+  @Test
+  public void eventStream_directAnswersItsTextAsTheData() {
+    Function<HttpHandler, Map<String, Object>> direct = (answer) -> served(answer,
+        (base) -> live(fhMap("base", base)).direct(
+            fhMap("method", "POST", "path", "thing", "body", fhMap("stream", true))));
+    for (String text : List.of(STREAM, "")) {
+      Map<String, Object> res = direct.apply(reply(200, EVENTS + "; charset=utf-8", text));
+      assertEquals(true, res.get("ok"));
+      assertEquals(text, res.get("data"));
+      assertEquals(text, res.get("text"));
+      assertFalse(res.containsKey("err"));
+    }
+    assertEquals(fhMap("id", "e1"),
+        direct.apply(reply(200, EVENTS, "{\"id\": \"e1\"}")).get("data"));
+    for (Object[] c : new Object[][] {{200, "text/html", "response_content_type"},
+        {401, EVENTS, "request_status"}}) {
+      Map<String, Object> res = direct.apply(reply((int) c[0], (String) c[1], STREAM));
+      assertEquals(false, res.get("ok"));
+      SdkError err = (SdkError) res.get("err");
+      assertEquals(List.of(c[2], c[0]), List.of(err.code, err.status));
+    }
+  }
+
+  @Test
+  public void graphql_aFailedRequestGivesTheCodeOfTheKindItsServerNames() {
+    Object[][] kinds = {
+        {fhMap("type", "NOT_FOUND", "message", "No such thing"), "request_notfound", true},
+        {fhMap("extensions", fhMap("code", "THROTTLED"), "message", "Too fast"), "request_ratelimit", false},
+        {fhMap("message", "No kind"), "request_graphql", false}};
+    for (Object[] c : kinds) {
+      Map<String, Object> first = (Map<String, Object>) c[0];
+      String answer = Struct.jsonify(fhMap("data", null, "errors", List.of(first)));
+      Map<String, Object> res = served(reply(200, "application/json", answer),
+          (base) -> live(fhMap("base", base)).graphql("query { a }", null, null));
+      SdkError err = (SdkError) res.get("err");
+      assertEquals(List.of(false, c[1], 200, c[2], "ProjectNameSDK: graphql: " + first.get("message")),
+          List.of(res.get("ok"), err.code, err.status, err.notFound(), err.getMessage()));
+    }
+  }
+
+  // --- an answer that breaks off --------------------------------------------
+
+  // How a connection ends: the headers that say where the body ends, what is
+  // sent of it, and whether that is all.
+  record Ending(String more, byte[] sent, boolean whole) {}
+
+  static byte[] half(byte[] data) {
+    return Arrays.copyOf(data, data.length / 2);
+  }
+
+  static byte[] joined(byte[]... parts) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (byte[] part : parts) {
+      out.writeBytes(part);
+    }
+    return out.toByteArray();
+  }
+
+  static byte[] chunk(byte[] data) {
+    return joined((Integer.toHexString(data.length) + "\r\n").getBytes(StandardCharsets.UTF_8), data,
+        "\r\n".getBytes(StandardCharsets.UTF_8));
+  }
+
+  static byte[] packed(byte[] data, boolean gzip) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try (OutputStream pack = gzip ? new GZIPOutputStream(out) : new DeflaterOutputStream(out)) {
+      pack.write(data);
+    }
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return out.toByteArray();
+  }
+
+  static Map<String, Ending> endings(String text) {
+    byte[] data = text.getBytes(StandardCharsets.UTF_8);
+    String length = "Content-Length: " + data.length;
+    String chunked = "Transfer-Encoding: chunked";
+    String gzip = "Content-Encoding: gzip";
+    String deflate = "Content-Encoding: deflate";
+    Map<String, Ending> out = new LinkedHashMap<>();
+    out.put("at its length", new Ending(length, data, true));
+    out.put("at its last chunk", new Ending(chunked,
+        joined(chunk(data), "0\r\n\r\n".getBytes(StandardCharsets.UTF_8)), true));
+    out.put("with its gzip data", new Ending(gzip, packed(data, true), true));
+    out.put("with its deflate data", new Ending(deflate, packed(data, false), true));
+    out.put("short of its length", new Ending(length, half(data), false));
+    out.put("between two chunks", new Ending(chunked, chunk(data), false));
+    out.put("inside a chunk", new Ending(chunked, half(chunk(data)), false));
+    out.put("inside its gzip data", new Ending(gzip, half(packed(data, true)), false));
+    out.put("inside its deflate data", new Ending(deflate, half(packed(data, false)), false));
+    return out;
+  }
+
+  // What the call gives, handed the base URL of a server that answers so and
+  // closes.
+  static <T> T cutOff(String type, Ending ending, Function<String, T> call) {
+    try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+      Thread answering = new Thread(() -> {
+        while (true) {
+          try (Socket socket = server.accept()) {
+            InputStream in = socket.getInputStream();
+            String head = "";
+            while (!head.endsWith("\r\n\r\n")) {
+              head += (char) in.read();
+            }
+            socket.getOutputStream().write(joined(("HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nX-Asked: "
+                + head.split(" ")[0] + "\r\n"
+                + ending.more() + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8), ending.sent()));
+          }
+          catch (IOException e) {
+            return;
+          }
+        }
+      });
+      answering.setDaemon(true);
+      answering.start();
+      return call.apply("http://127.0.0.1:" + server.getLocalPort());
+    }
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  @Test
+  public void anAnswerThatBreaksOffIsAnError() {
+    String lines = "data: one\n\n".repeat(40);
+    String title = "one ".repeat(100);
+    Object[][] kinds = {
+        {"application/json", "{\"id\": \"mock01\", \"title\": \"" + title + "\"}", fhMap("kind", "json"),
+            fhMap("id", "mock01", "title", title)},
+        {EVENTS, lines, fhMap("kind", "json"), fhMap("$body", lines)},
+        {"text/csv", lines, fhMap("kind", "raw", "media", "text/csv"), fhMap("$body", lines)}};
+    for (Object[] kind : kinds) {
+      String type = (String) kind[0];
+      endings((String) kind[1]).forEach((form, ending) -> {
+        String at = type + " that ends " + form;
+        Function<String, ProjectNameSDK> client = (base) -> live(fhMap("base", base, "feature",
+            fhMap("retry", fhMap("active", false), "cache", fhMap("active", false))));
+        Result result = cutOff(type, ending, (base) -> {
+          ProjectNameSDK sdk = client.apply(base);
+          Utility utility = sdk.getUtility();
+          // Only an SDK with an operation that answers a text carries its reader.
+          if ("text/csv".equals(type) && utility.codec.get("raw") == null) {
+            return null;
+          }
+          Context ctx = plCtx(sdk, utility, null);
+          ctx.point = fhMap("response", kind[2]);
+          ctx.spec = new Spec(fhMap("base", base, "path", "a", "method", "GET", "headers", fhMap(), "step", "s"));
+          utility.makeRequest.apply(ctx);
+          try {
+            utility.makeResponse.apply(ctx);
+          }
+          catch (SdkError e) {
+            ctx.result.err = e;
+          }
+          return ctx.result;
+        });
+        if (result == null) {
+          return;
+        }
+        assertEquals(ending.whole(), result.ok, at + ": " + result.err);
+        assertEquals(ending.whole(), result.err == null, at);
+        if (ending.whole()) {
+          assertEquals(kind[3], result.body, at);
+          return;
+        }
+        Map<String, Object> res = cutOff(type, ending, (base) -> client.apply(base).direct(fhMap("path", "a")));
+        assertEquals(false, res.get("ok"), at);
+        assertNotNull(res.get("err"), at);
+      });
+    }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  @Test
+  public void aDirectRequestGoesOutUnderItsOwnMethod() {
+    List<Object> methods = List.of("HEAD", "OPTIONS", "PURGE");
+    BiFunction<String, Object, Map<String, Object>> ask = (base, method) -> live(fhMap("base", base,
+        "allow", fhMap("method", methods), "feature", fhMap("retry", fhMap("active", false),
+        "cache", fhMap("active", false)))).direct(fhMap("path", "a", "method", method));
+    for (Object method : methods) {
+      String body = "HEAD".equals(method) ? "" : "{\"id\":\"e1\"}";
+      Map<String, Object> res = cutOff("application/json",
+          new Ending("Content-Length: 11", body.getBytes(StandardCharsets.UTF_8), true), (base) -> ask.apply(base, method));
+      assertEquals(Arrays.asList(true, 200, method, body.isEmpty() ? null : fhMap("id", "e1")),
+          Arrays.asList(res.get("ok"), res.get("status"), Struct.getprop(res.get("headers"), "x-asked"), res.get("data")),
+          method + ": " + res.get("err"));
+    }
+    Map<String, Object> res = ask.apply("http://127.0.0.1", "TRACE");
+    SdkError err = (SdkError) res.get("err");
+    assertEquals(Arrays.asList(false, "spec_method_allow"), Arrays.asList(res.get("ok"), err.code));
+    assertTrue(err.getMessage().contains("\"HEAD,OPTIONS,PURGE\""), err.getMessage());
+  }
+
+  // As a supplied transport's body may.
+  @Test
+  public void aTextWhoseReadFailsIsAFailedReadOrACancelledCall() {
+    IOException cut = new IOException("the connection is gone");
+    for (boolean cancel : new boolean[] {false, true}) {
+      ProjectNameSDK client = live(fhMap());
+      CompletableFuture<Object> signal = new CompletableFuture<>();
+      Context ctx = plCtx(client, client.getUtility(), fhMap("signal", signal));
+      InputStream body = new InputStream() {
+        @Override
+        public int read() throws IOException {
+          if (cancel) {
+            signal.cancel(true);
+          }
+          throw cut;
+        }
+      };
+      SdkError err = assertThrows(SdkError.class, () -> JAVAPACKAGE.utility.ResultBody.readText(ctx,
+          new Response(fhMap("status", 200, "headers", fhMap(), "body", body))));
+      assertEquals(cancel ? "request_aborted" : "response_body_read", fhErrCode(err));
+      assertEquals(cancel ? null : cut, err.getCause() == null ? null : err.getCause().getCause());
+    }
   }
 }

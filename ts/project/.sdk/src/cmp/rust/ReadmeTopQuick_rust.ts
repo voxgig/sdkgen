@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts, graphqlApi } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -40,7 +40,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`\`\`\`rust
-use ${rustcrate}::{jo, ${model.const.Name}EntityBase, ${model.const.Name}SDK, Entity, Value};
+use ${rustcrate}::{${graphqlApi(model) ? 'getp, ' : ''}jo, ${model.const.Name}EntityBase, ${model.const.Name}SDK, Entity, Value};
 
 let client = ${ctor};
 

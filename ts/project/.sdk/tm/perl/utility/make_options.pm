@@ -15,12 +15,16 @@ require(Cwd::abs_path("$__dir/../core/error.pm"));
 require(Cwd::abs_path("$__dir/../schema.pm"));
 require(Cwd::abs_path("$__dir/clean.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
 our %REGISTRY;
 
 my $OPTION = \%ProjectNameOption::OPTION;
+
+# The options whose names the caller chooses.
+my @NAMED = qw(headers params server.variable);
 
 # The auth options a scheme sets, by the key after `auth.` in each option's id.
 my @SCHEME_AUTH = qw(prefix name);
@@ -61,6 +65,30 @@ sub option_read {
 sub option_path {
   my ($id) = @_;
   return defined $OPTION->{$id} ? $OPTION->{$id}{path} : $id;
+}
+
+# A caller's options, with the booleans of a JSON module as the struct library's,
+# those names from any form that holds them, and the records that seed the mock
+# as JSON has them. The caller's own maps stay as they are.
+# (HashRef $options) -> HashRef
+sub named_options {
+  my ($options) = @_;
+  my $out = own_bools($options);
+  my $place = sub { $out = ProjectNameOption::within($out, [split /\./, $_[0]], $_[1]) };
+
+  for my $path (map { option_path($_) } @NAMED) {
+    my $names = name_map(ProjectNameOption::walk($out, $path));
+    $place->($path, $names) if defined $names;
+  }
+  my $seeds = ProjectNameOption::feature_path('test', 'entity');
+  $place->($seeds, plain(ProjectNameOption::walk($out, $seeds))) if ProjectNameOption::present($out, $seeds);
+
+  my $list = option_read($out, 'feature');
+  $place->(option_path('feature'), [map {
+    Voxgig::Struct::ismap($_) && 'test' eq ($_->{name} // '') && defined $_->{entity}
+      ? { %$_, entity => plain($_->{entity}) } : $_
+  } @$list]) if Voxgig::Struct::islist($list);
+  return $out;
 }
 
 # Sets a value at a path, making the maps absent on the way. A value on the
@@ -168,9 +196,17 @@ sub scheme_auth {
   return $out;
 }
 
+# Whether a feature starts: its switch may sit outside the feature map.
+sub starts {
+  my ($name, $dflt, @layers) = @_;
+  my $path = ProjectNameOption::feature_path($name, 'active');
+  my ($given) = grep { defined } map { ProjectNameOption::walk($_, $path) } @layers;
+  return ProjectNameHelpers::is_true(defined $given ? $given : $dflt->{active});
+}
+
 # The model's options for a feature sit beneath the caller's.
 sub feature_defaults {
-  my ($cfgfeature, $feature) = @_;
+  my ($cfgfeature, $feature, @layers) = @_;
   return $feature if defined $feature && !ProjectNameOption::is_map($feature);
   my %out = %{ $feature || {} };
   my $cfg = Voxgig::Struct::ismap($cfgfeature) ? $cfgfeature : {};
@@ -178,7 +214,7 @@ sub feature_defaults {
     my $dflt = Voxgig::Struct::ismap($cfg->{$name}) ? $cfg->{$name}{options} : undef;
     my $given = $out{$name};
     next unless ProjectNameOption::is_map($dflt);
-    next if !defined $given && !ProjectNameHelpers::is_true($dflt->{active});
+    next if !defined $given && !starts($name, $dflt, @layers);
     next if defined $given && !ProjectNameOption::is_map($given);
     $out{$name} = overlay(Voxgig::Struct::clone($dflt), $given);
   }
@@ -359,7 +395,7 @@ sub optional_entry {
 # (ProjectNameContext $ctx) -> HashRef
 $REGISTRY{make_options} = sub {
   my ($ctx) = @_;
-  my $options = Voxgig::Struct::ismap($ctx->{options}) ? $ctx->{options} : {};
+  my $options = named_options(Voxgig::Struct::ismap($ctx->{options}) ? $ctx->{options} : {});
   my $given = $options;
 
   my $config = $ctx->{config} || {};
@@ -469,7 +505,8 @@ $REGISTRY{make_options} = sub {
     ($config, $cfgopts) = set_exchange($config, $cfgopts, $set);
   }
 
-  my $fdefaults = feature_defaults($config->{feature}, ProjectNameOption::walk($opts, $fpath));
+  my $fdefaults = feature_defaults($config->{feature}, ProjectNameOption::walk($opts, $fpath),
+    $opts, $cfgopts);
   option_place($opts, $fpath, $fdefaults) if defined $fdefaults;
 
   # A key naming a real utility member REPLACES it; anything else is attached

@@ -1,6 +1,5 @@
 package JAVAPACKAGE.feature;
 
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -90,10 +89,13 @@ public class TelemetryFeature extends BaseFeature {
         ? (String) span.get("traceId") : "";
     String spanId = span.get("spanId") instanceof String
         ? (String) span.get("spanId") : "";
-    spec.headers.put(FeatureOptions.foptStr(h, "trace", "X-Trace-Id"), traceId);
-    spec.headers.put(FeatureOptions.foptStr(h, "span", "X-Span-Id"), spanId);
-    spec.headers.put(FeatureOptions.foptStr(h, "parent", "traceparent"),
-        "00-" + traceId + "-" + spanId + "-01");
+    String trace = FeatureOptions.foptStr(h, "trace", "X-Trace-Id");
+    String own = FeatureOptions.foptStr(h, "span", "X-Span-Id");
+    String parent = FeatureOptions.foptStr(h, "parent", "traceparent");
+    spec.headers.put(trace, traceId);
+    spec.headers.put(own, spanId);
+    spec.headers.put(parent, "00-" + traceId + "-" + spanId + "-01");
+    FeatureOptions.fpercall(ctx, trace, own, parent);
   }
 
   @Override
@@ -134,6 +136,10 @@ public class TelemetryFeature extends BaseFeature {
     synchronized (this.lock) {
       this.activeSpans--;
       this.spans.add(out);
+      int max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000));
+      while (this.spans.size() > max) {
+        this.spans.remove(0);
+      }
     }
 
     if (this.options.get("exporter") instanceof Consumer) {
@@ -149,22 +155,6 @@ public class TelemetryFeature extends BaseFeature {
     if (this.options.get("idgen") instanceof Function) {
       return ((Function<String, String>) this.options.get("idgen")).apply(kind);
     }
-    return randomHex("trace".equals(kind) ? 16 : 8);
-  }
-
-  private static final SecureRandom RANDOM = new SecureRandom();
-
-  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  private static String randomHex(int bytes) {
-    byte[] buf = new byte[bytes];
-    StringBuilder out = new StringBuilder();
-    while (out.length() == 0 || out.chars().allMatch((c) -> c == '0')) {
-      RANDOM.nextBytes(buf);
-      out.setLength(0);
-      for (byte b : buf) {
-        out.append(String.format("%02x", b & 0xff));
-      }
-    }
-    return out.toString();
+    return FeatureOptions.frandomHex("trace".equals(kind) ? 16 : 8);
   }
 }

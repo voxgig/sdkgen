@@ -11,6 +11,7 @@ import { TestEntity } from './TestEntity_csharp'
 import { TestDirect } from './TestDirect_csharp'
 import { TestClean } from './TestClean_csharp'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_csharp'
+import { csharpAccessor } from './Language_csharp'
 
 
 const Test = cmp(function Test(props: any) {
@@ -86,7 +87,7 @@ public class ConcurrencyTestModeTest
                 {
                     try
                     {
-                        client.${found.Name}().Load(${record}, null);
+                        client.${csharpAccessor(found.Name)}().Load(${record}, null);
                     }
                     catch (Exception e)
                     {

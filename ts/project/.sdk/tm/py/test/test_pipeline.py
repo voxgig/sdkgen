@@ -14,22 +14,51 @@
 #   omitted.
 
 import base64
+from collections import UserString, deque
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from email.message import Message
+from enum import Enum
+from fractions import Fraction
+import gzip
+import http.server
+import importlib.util
+import io
+from ipaddress import ip_address
+import json
+from pathlib import PurePosixPath
 import re
+import socket
 import threading
+from time import monotonic
+from types import MappingProxyType, SimpleNamespace
+from urllib.parse import quote, urlsplit
+from uuid import UUID
+import zlib
 
 import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.core.binary_source import item_text, source_at
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.operation import ProjectNameOperation
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.option import DERIVED, feature_option, option
+from projectname_sdk.utility.clean import clean_add_sensitive
+from projectname_sdk.utility.codec import CODEC
+from projectname_sdk.utility.fetcher import _request_data, _request_headers
+from projectname_sdk.utility.media import request_body
+from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, option
+from projectname_sdk.utility.plain import header_text, plain
+from projectname_sdk.utility.result_body import read_text
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
-from test.feature_harness import LetGo, held
+from test.feature_harness import LetGo, held, make_response
 from test.runner import at_home, at_path, credential, path_of, walk
 
 
@@ -388,9 +417,10 @@ class TestListedRecords:
 
     ITEMS = [{"id": "item0"}, {"id": "item1"}, {"id": "item2"}]
 
-    # The first entity the client makes, whatever this API names it.
+    # The first entity the client makes that has an operation, whatever this
+    # API names it.
     @staticmethod
-    def _entity(client):
+    def _entity(client, op="make"):
         for attr in sorted(dir(client)):
             acc = getattr(client, attr, None) if attr[:1].isupper() else None
             if not callable(acc):
@@ -399,9 +429,9 @@ class TestListedRecords:
                 ent = acc()
             except Exception:
                 continue
-            if callable(getattr(ent, "make", None)):
+            if callable(getattr(ent, op, None)):
                 return ent
-        pytest.skip("this SDK has no entity")
+        pytest.skip("this SDK has no entity with a " + op)
 
     # A hook that records each name it fires, in front of the client's own.
     @staticmethod
@@ -633,8 +663,11 @@ class TestDirect:
 
     @staticmethod
     def _direct(fetch):
+        # A cache would read the answer itself, and retry ask for another.
         client = ProjectNameSDK(at_path({"auth": {"active": False},
                                          "base": "http://direct.test/api",
+                                         "feature": {"cache": {"active": False},
+                                                     "retry": {"active": False}},
                                          "system": {"fetch": fetch}}))
         return client.direct({"path": "/thing"})
 
@@ -648,16 +681,547 @@ class TestDirect:
     def test_an_answer_whose_body_direct_does_not_read_is_let_go_once(self):
         shapes = {}
         for shape, status, reads in (("no content", 204, True), ("no reader", 200, False),
-                                     ("read", 200, True)):
+                                     ("a null body", 200, True), ("read", 200, True)):
             body = LetGo()
             answer = held(status, body)
             if not reads:
                 del answer["json"]
+            if "a null body" == shape:
+                answer.update(stream=body, body=None)
             res = self._direct(lambda _u, _fd, answer=answer: (answer, None))
             assert res["ok"] is True, (shape, res)
             shapes[shape] = body.released
-        assert {"no content": 1, "no reader": 1, "read": 0} == shapes, \
+        assert {"no content": 1, "no reader": 1, "a null body": 1, "read": 0} == shapes, \
             "the answers were let go %s time(s)" % shapes
+
+
+DAY = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=9)))
+DAY_TEXT = "2026-01-02T03:04:05+09:00"
+
+
+class _Level(Enum):
+    LOW = "low"
+    TWO = 2
+
+
+@dataclass
+class _Home:
+    street: str
+    since: list
+
+
+class _Own:
+    """An object of the program's own, with a text of its own."""
+
+    def __init__(self):
+        self.at = DAY
+        self.cost = Decimal("1.50")
+
+    def __str__(self):
+        return "own"
+
+
+class _Model:
+    """As a model of pydantic, whose text is for a person to read."""
+
+    def __str__(self):
+        return "at=DAY"
+
+    def model_dump(self, mode):
+        return {"at": DAY, "mode": mode}
+
+
+class _Fields:
+    """As a class of attrs, with a field that holds nothing yet."""
+
+    __attrs_attrs__ = (SimpleNamespace(name="at"), SimpleNamespace(name="unset"))
+
+    def __init__(self):
+        self.at = DAY
+
+
+class _Array:
+    """As an array of numpy, or a boolean of it, which has no dimension."""
+
+    def __init__(self, items, ndim=1, dtype="object"):
+        self.items, self.ndim, self.dtype = items, ndim, dtype
+
+    def __str__(self):
+        return "[ ... ]"
+
+    def __len__(self):
+        return len(self.items)
+
+    def __iter__(self):
+        return iter(self.items)
+
+
+class _Never:
+    """As the date that pandas has for none."""
+
+    def __eq__(self, other):
+        return False
+
+    def isoformat(self):
+        return "NaT"
+
+
+class _Written:
+    def to_json(self):
+        return {"written": DAY}
+
+
+class _Strict:
+    """Raises an error of its own for a name it does not know."""
+
+    def __getattr__(self, name):
+        raise KeyError(name)
+
+    def __str__(self):
+        return "strict"
+
+
+# Whether this SDK's model settles one of the options that hold names.
+_SETTLED = any((OPTION.get(id) or {}).get("active") is not True for id in ("headers", "params"))
+
+
+# The values of a call's own types, and what goes out for them.
+class TestWhatACallPasses:
+
+    def test_a_value_is_read_as_the_one_json_has_for_it(self):
+        for given, want in (
+            (DAY, DAY_TEXT), (datetime(2026, 1, 2), "2026-01-02T00:00:00"),
+            (datetime(2026, 1, 2, 3, 4, 5, 250000), "2026-01-02T03:04:05.250000"),
+            (date(2026, 1, 2), "2026-01-02"), (time(3, 4), "03:04:00"),
+            (UUID(int=1), "00000000-0000-0000-0000-000000000001"), (_Level.LOW, "low"), (_Level.TWO, 2),
+            (ip_address("10.0.0.1"), "10.0.0.1"), (urlsplit("http://h/x?q=1"), "http://h/x?q=1"),
+            (("a", 1), ["a", 1]), ({3, 1, 2}, [1, 2, 3]), (range(2), [0, 1]), (deque([1]), [1]),
+            ({"a": 1}.keys(), ["a"]), ((name for name in "ab"), ["a", "b"]),
+            (MappingProxyType({"a": (DAY,)}), {"a": [DAY_TEXT]}),
+            ({2: "x", None: "y", True: "z", _Level.LOW: 0}, {"2": "x", "null": "y", "true": "z", "low": 0}),
+            (_Home("s", [date(2026, 1, 2)]), {"street": "s", "since": ["2026-01-02"]}),
+        ):
+            assert repr(plain({"deep": [given, None]})) == repr({"deep": [want, None]})
+
+    def test_a_value_of_a_library_is_read_by_the_methods_its_type_has(self):
+        for given, want, text in (
+            (_Model(), {"at": DAY_TEXT, "mode": "json"}, "at," + DAY_TEXT + ",mode,json"),
+            (_Fields(), {"at": DAY_TEXT}, "at," + DAY_TEXT), (_Array([1, DAY]), [1, DAY_TEXT], "1," + DAY_TEXT),
+            (_Array([0], 0, "bool"), True, "true"), (_Never(), None, ""), (UserString("a"), "a", "a"),
+            (_Written(), {"written": DAY_TEXT}, "written," + DAY_TEXT),
+        ):
+            assert json.dumps(plain({"deep": [given]})) == json.dumps({"deep": [want]})
+            assert header_text("x", given) == text
+
+    def test_a_value_that_needs_no_change_bytes_and_a_stream_stay_the_same_object(self):
+        stream, path = io.BytesIO(b"a"), PurePosixPath("/a")
+        given = {"a": 1, "b": [{"c": None}], "bytes": b"ab", "stream": stream, "path": path}
+        assert plain(given) is given
+        changed = plain({"stream": stream, "path": path, "at": DAY})
+        assert changed["stream"] is stream and changed["path"] is path
+        assert changed["at"] == DAY_TEXT
+
+    def test_an_operation_reads_its_match_and_its_data_so(self):
+        client = _client()
+
+        def read(reqdata, reqmatch):
+            ctx = client._utility.make_context({"opname": "update", "reqdata": reqdata, "reqmatch": reqmatch},
+                                               client.get_root_ctx())
+            return ctx.reqdata, ctx.reqmatch
+
+        assert read({"due": DAY}, {"id": (1, 2)}) == ({"due": DAY_TEXT}, {"id": [1, 2]})
+        assert read(_Home("s", []), MappingProxyType({"id": _Level.LOW})) == \
+            ({"street": "s", "since": []}, {"id": "low"})
+        assert list(read({"$body": iter([b"a", b"b"])}, {})[0]["$body"]) == [b"a", b"b"]
+
+    @staticmethod
+    def _body(body):
+        """The body a request goes out with, or the code and the text of its error."""
+        client = _client()
+        ctx = _ctx(client)
+        ctx.spec = _full_spec()
+        ctx.spec.method = "POST"
+        ctx.spec.body = body
+        fetchdef, err = client._utility.make_fetch_def(ctx)
+        return fetchdef.get("body") if err is None else (err.code, str(err))
+
+    def test_a_body_of_them_is_written_as_json_and_a_text_goes_as_it_is(self):
+        for body, want in (
+            ({"at": DAY, "cost": Decimal("1.50"), "many": Decimal("7")},
+             '{"at":"' + DAY_TEXT + '","cost":1.5,"many":7}'),
+            ({"rate": float("nan")}, '{"rate":NaN}'), ((1, 2), "[1,2]"), ({5}, "[5]"),
+            (_Home("s", None), '{"street":"s","since":null}'), (5, "5"), (2.5, "2.5"), (True, "true"),
+            (0, "0"), (False, "false"), ("a=1", "a=1"), (b"ab", b"ab"), (iter([1, 2]), "[1,2]"), (None, None),
+        ):
+            assert self._body(body) == want, repr(body)
+
+    def test_a_body_in_pieces_goes_on_unread_and_the_sdks_own_transport_sends_it_whole(self):
+        read = []
+
+        def pieces(given):
+            for piece in given:
+                read.append(piece)
+                yield piece
+
+        class Chunks:
+            def __iter__(self):
+                return pieces([b"a", b"b"])
+
+        for body, want in ((pieces([b"a", b"b"]), [b"a", b"b"]), (pieces(["a", "b"]), ["a", "b"]),
+                           (Chunks(), [b"a", b"b"]), ((b"a", b"b"), [b"a", b"b"])):
+            read.clear()
+            sent = self._body(body)
+            assert isinstance(sent, Iterator) and read == ([] if isinstance(body, tuple) else want[:1])
+            assert list(sent) == want
+        assert _request_data(self._body(pieces(["a", "b"]))) == b"ab"
+        assert list(self._record({"$body": pieces([b"a", b"b"])}, "raw")) == [b"a", b"b"]
+
+    def test_a_body_with_a_value_json_has_no_form_for_is_refused_and_the_error_names_the_place(self):
+        class Endless:
+            def keys(self):
+                return ["more"]
+
+            def __getitem__(self, name):
+                return Endless()
+
+        loop = {"n": 1}
+        loop["self"] = loop
+        file = _client().binary.bytes(b"hi")
+        for body, said in (
+            ({"items": [{"v": object()}]}, 'the value of "items.0.v" has no JSON form (object)'),
+            ({"file": b"ab"}, 'the value of "file" has no JSON form (bytes)'),
+            ({"cost": Decimal("0.12345678901234567890")}, 'the value of "cost" has no JSON form (Decimal)'),
+            ({"v": {None: 0, DAY: 1, (1, 2): 2}}, 'the value of "v" has no JSON form (a name of type tuple)'),
+            ({"v": _Strict()}, 'the value of "v" has no JSON form (_Strict)'),
+            (loop, 'the value of "self" has no JSON form (a circular reference)'),
+            ({"v": Endless()}, 'the value of "v" has no JSON form (Endless)'),
+            ({"list": [file]}, 'the value of "list.0" has no JSON form (BinarySource)'),
+            ({"file": io.BytesIO(b"hi")}, 'the value of "file" has no JSON form (BytesIO)'),
+            (file, "the value has no JSON form (BinarySource)"),
+        ):
+            code, text = self._body(body)
+            assert "request_body_encode" == code and "request body: " + said in text, text
+
+    # Read once for each way to them, these would take days.
+    @staticmethod
+    def _linked():
+        """The first of forty maps that each hold them all."""
+        maps = [{"id": at} for at in range(40)]
+        for one in maps:
+            one["near"] = list(maps)
+        return maps[0]
+
+    def test_values_that_hold_each_other_are_each_read_once(self):
+        linked, began = self._linked(), monotonic()
+        _, text = self._body(linked)
+        assert 'the value of "near.0" has no JSON form (a circular reference)' in text
+        assert source_at(linked) is None
+        assert monotonic() - began < 5
+        around = [1]
+        around.append(around)
+        assert "1,a circular reference" == header_text("x", around)
+
+    @pytest.mark.parametrize("hooked", [False, True])
+    @pytest.mark.parametrize("op", ["load", "create", "update", "patch", "remove"])
+    def test_an_operation_reads_values_that_hold_each_other_at_once(self, monkeypatch, op, hooked):
+        sdk, began = _Driven(monkeypatch, _PATHS), monotonic()
+        if hooked:
+            sdk.hooks["PreRequest"] = lambda ctx: setattr(ctx.spec, "body", self._linked())
+        sent = not hooked and op in ("load", "remove")
+        if sent:
+            sdk.run(op, self._linked())
+        else:
+            with pytest.raises(ProjectNameError) as raised:
+                sdk.run(op, {} if hooked else self._linked())
+            assert "request_body_encode" == raised.value.code
+            assert 'the value of "near.0" has no JSON form (a circular reference)' in str(raised.value)
+        assert len(sdk.sent) == sent and monotonic() - began < 5
+
+    @pytest.mark.parametrize("op, stage, place, sent", [
+        ("create", "PreSpec", ["reqdata"], '{"v":"2026-01-02T03:04:00+00:00","w":[1,2]}'),
+        ("load", "PreSpec", ["reqmatch"], "?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2"),
+        ("load", "PreRequest", ["spec", "query"], "?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2"),
+        ("load", "PreRequest", ["spec", "params"], "/2026-01-02T03%3A04%3A00%2B00%3A00/1,2"),
+        ("load", "PreSpec", ["ctrl", "headers"], " 2026-01-02T03:04:00+00:00 1,2")])
+    def test_what_a_hook_sets_is_read_as_what_a_call_passes(self, monkeypatch, op, stage, place, sent):
+        sdk, held = _Driven(monkeypatch, _PATHS), []
+
+        def hook(ctx):
+            setattr(getattr(ctx, place[0]) if 1 < len(place) else ctx, place[-1], held[-1])
+            if "params" == place[-1]:
+                ctx.spec.path += "/{v}/{w}"
+        sdk.hooks[stage] = hook
+        held.append({"v": datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc), "w": (1, 2)})
+        sdk.run(op, {})
+        url, fetchdef = sdk.asked
+        assert sent in f"{url} {fetchdef.get('body')} {fetchdef['headers'].get('v')} {fetchdef['headers'].get('w')}"
+
+        held.append({"v": self._linked(), "w": 1})
+        began = monotonic()
+        if "create" == op:
+            with pytest.raises(ProjectNameError, match='"v.near.0" has no JSON form [(]a circular reference[)]'):
+                sdk.run(op, {}, {"explain": {"on": True}})
+        else:
+            sdk.run(op, {}, {"explain": {"on": True}})
+        assert monotonic() - began < 5
+
+    def test_a_whole_body_json_has_no_form_for_goes_on_and_the_sdks_own_transports_refuse_it(self):
+        options = {"base": "http://127.0.0.1:1", "auth": {"active": False}}
+        for body in (object(), print, Fraction(1, 2)):
+            assert self._record({"$body": body}, "raw") is body
+            args = {"path": "x", "method": "PUT", "body": body}
+            given = []
+
+            def fetch(url, fetchdef):
+                given.append(fetchdef["body"])
+                return make_response(200, {}), None
+
+            client = ProjectNameSDK(at_path({**options, "system": {"fetch": fetch}}))
+            assert client.prepare(args)["body"] is body
+            client.direct(args)
+            assert len(given) == 1 and given[0] is body
+            for own in _transports():
+                err = ProjectNameSDK(at_path({**options, **own})).direct(args)["err"]
+                assert "request_body_encode" == err.code
+                assert "the value has no JSON form (" + type(body).__name__ + ")" in str(err)
+        refused = request_body({"body": {"kind": "json"}}, object())
+        assert "request body: the value has no JSON form (object)" == str(refused)
+
+    @staticmethod
+    def _record(data, kind="json"):
+        """What an operation sends for a record: the body, or the error's code and text."""
+        client = _client()
+        utility = client._utility
+        ctx = _ctx(client, opname="create")
+        ctx.op = ProjectNameOperation({"name": "create", "entity": "x", "input": "data"})
+        ctx.point = {"method": "POST", "parts": ["x"], "transform": {"req": "`reqdata`", "res": "`body`"},
+                     "body": {"kind": kind, "field": []}}
+        ctx.reqdata = data
+        ctx.spec = _full_spec()
+        ctx.spec.method = "POST"
+        try:
+            ctx.spec.body = utility.prepare_body(ctx)
+        except ProjectNameError as err:
+            return err.code, str(err)
+        fetchdef, err = utility.make_fetch_def(ctx)
+        return fetchdef["body"] if err is None else (err.code, str(err))
+
+    def test_a_record_sends_an_object_as_its_attributes_and_refuses_what_json_has_no_form_for(self):
+        assert self._record({"own": _Own(), "many": Decimal("7")}) == \
+            '{"own":{"at":"' + DAY_TEXT + '","cost":1.5},"many":7}'
+        code, text = self._record({"items": [{"v": b"ab"}]})
+        assert "request_body_encode" == code and '"items.0.v" has no JSON form (bytes)' in text, text
+
+    @pytest.mark.skipif("form" not in CODEC, reason="this SDK sends no form")
+    def test_a_form_field_keeps_a_numbers_text_and_refuses_what_has_none(self):
+        assert self._record({"cost": Decimal("1.50"), "at": DAY}, "form") == \
+            "at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=1.50"
+        code, text = self._record({"v": [1, object()]}, "form")
+        assert "request_body_encode" == code and '"v.1" has no JSON form (object)' in text, text
+
+    def test_test_mode_keeps_a_record_as_a_server_reads_it(self):
+        client = _client()
+        ctx = _ctx(client, opname="create")
+        ctx.entity = TestListedRecords._entity(client)
+        ctx.op = ProjectNameOperation({"name": "create", "entity": "x", "input": "data"})
+        ctx.reqdata = {"id": "e1", "cost": Decimal("1.50"), "own": _Own(), "tags": [_Level.LOW]}
+        res, err = ctx.utility.fetcher(ctx, "", {})
+        assert err is None
+        assert res["json"]() == {
+            "id": "e1", "cost": 1.5, "own": {"at": DAY_TEXT, "cost": 1.5}, "tags": ["low"]}
+
+    def test_test_mode_knows_a_record_by_the_text_its_id_has(self):
+        name = TestListedRecords._entity(_client()).get_name()
+        client = ProjectNameSDK.test({"entity": {name: {}}}, None)
+
+        def ran(opname, arg):
+            ctx = _ctx(client, opname=opname)
+            ctx.entity = TestListedRecords._entity(client)
+            ctx.op = ProjectNameOperation({"name": opname, "entity": name, "input": "data"})
+            ctx.point = {"args": {"params": [{"name": "id", "reqd": True}]}}
+            ctx.reqdata = ctx.reqmatch = arg
+            res, err = ctx.utility.fetcher(ctx, "", {})
+            assert err is None
+            return res["status"], res["json"]()
+
+        assert (200, {"id": "own"}) == ran("create", {"id": _Own()})
+        assert (200, {"id": "own", "n": 2}) == ran("update", {"id": _Own(), "n": 2})
+        assert (200, {"id": "own", "n": 2}) == ran("load", {"id": "own"})
+        assert 200 == ran("remove", {"id": _Own()})[0]
+        assert 404 == ran("load", {"id": "own"})[0]
+
+    def test_a_graphql_argument_is_its_text_and_an_input_object_is_not(self):
+        ctx = _ctx(_client(), opname="update")
+        ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
+        ctx.point = {"args": {"params": [{"name": "id"}, {"name": "cost"}, {"name": "line"}]}, "graphql": {
+            "doc": "doc", "vars": [
+                {"name": "noteId", "from": "id"}, {"name": "cost", "from": "cost"},
+                {"name": "line", "from": "line", "json": True}, {"name": "input", "from": ""}]}}
+        own = _Own()
+        ctx.reqdata = {"id": own, "cost": Decimal("1.50"), "line": own, "n": own}
+        assert ctx.utility.graphql_body(ctx) == {
+            "query": "doc", "variables": {"noteId": "own", "cost": 1.5, "line": own, "input": {"n": own}}}
+
+    def test_a_graphql_variable_is_the_calls_else_the_entitys_and_else_left_out(self):
+        ctx = _ctx(_client(), opname="update")
+        ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
+        ctx.point = {"args": {"params": [{"name": "id"}, {"name": "after"}]}, "graphql": {"doc": "doc", "vars": [
+            {"name": "id", "from": "id"}, {"name": "after", "from": "after"}, {"name": "input", "from": ""}]}}
+        ctx.reqdata, ctx.data = {"title": "T"}, {"id": "i1", "title": "S"}
+        assert ctx.utility.graphql_body(ctx) == {"query": "doc", "variables": {"id": "i1", "input": {"title": "T"}}}
+
+    def test_an_entity_keeps_its_data_and_its_match_so(self):
+        ent = TestListedRecords._entity(_client())
+        ent.data_set({"at": DAY, "cost": Decimal("1.50")})
+        ent.match_set(MappingProxyType({"at": DAY, "cost": Decimal("1.50")}))
+        assert ent.data_get() == {"at": DAY_TEXT, "cost": 1.5}
+        assert ent.match_get() == {"at": DAY_TEXT, "cost": "1.50"}
+
+    def test_an_entity_in_a_record_goes_out_as_its_data(self):
+        ent = TestListedRecords._entity(_client())
+        ent.data_set({"id": "e1", "at": DAY})
+        assert self._body({"held": ent, "list": [ent]}) == \
+            '{"held":%s,"list":[%s]}' % (('{"id":"e1","at":"' + DAY_TEXT + '"}',) * 2)
+
+    @staticmethod
+    def _asked(args, opts=None):
+        """What a direct call sends: its method, URL and x-a header, or its error's code."""
+        out = []
+
+        def fetch(url, fetchdef):
+            headers = {name.lower(): val for name, val in fetchdef["headers"].items()}
+            out.append((fetchdef["method"], url, headers.get("x-a")))
+            return make_response(200, {}), None
+
+        client = ProjectNameSDK(at_path({"base": "http://direct.test", "auth": {"active": False},
+                                         "feature": {"cache": {"active": False}},
+                                         "system": {"fetch": fetch}, **(opts or {})}))
+        res = client.direct(args)
+        return res["err"].code if res.get("err") is not None else out[0]
+
+    def test_a_direct_call_takes_its_arguments_in_any_form_that_holds_names(self):
+        wanted = self._asked({"path": "x/{id}", "method": "POST", "headers": {"x-a": "one"},
+                              "query": {"q": [1, 2]}, "params": {"id": 7}})
+        assert wanted[0] == "POST" and wanted[1].endswith("x/7?q=1&q=2") and wanted[2] == "one", wanted
+        message = Message()
+        message["X-A"] = "one"
+        for headers, query, params in (
+            (message, [("q", 1), ("q", 2)], MappingProxyType({"id": 7})),
+            (MappingProxyType({"x-a": "one"}), "q=1&q=2", [("id", 7)]),
+            ([("x-a", "one")], "?q=1&q=2", {"id": Decimal("7")}),
+            ({b"x-a": b"one"}, MappingProxyType({"q": (1, 2)}), {"id": "7"}),
+        ):
+            args = {"path": "x/{id}", "method": "post", "query": query, "params": params}
+            assert self._asked({**args, "headers": headers}) == wanted
+            assert self._asked({**args, "ctrl": {"headers": headers}}) == wanted
+            assert self._asked(MappingProxyType({**args, "headers": headers})) == wanted
+
+    def test_a_direct_call_reads_an_iterator_once_and_keeps_what_it_gave(self):
+        seen = []
+
+        def fetcher(ctx, url, fetchdef):
+            seen.append((ctx.ctrl.headers, ctx.out["direct"]["query"], url, fetchdef["headers"].get("x-a")))
+            return make_response(200, {}), None
+
+        client = ProjectNameSDK(at_path({"base": "http://direct.test", "auth": {"active": False},
+                                         "feature": {"cache": {"active": False}}, "utility": {"fetcher": fetcher}}))
+        client.direct({"path": "x/{id}", "headers": iter([("x-a", "one")]), "query": iter([("q", 1)]),
+                       "params": iter([("id", 7)])})
+        client.direct({"path": "x/{id}", "ctrl": {"headers": iter([("x-a", "one")])}, "query": iter([("q", 1)]),
+                       "params": iter([("id", 7)])})
+        assert len(seen) == 2 and seen[0] == seen[1], seen
+        headers, query, url, sent = seen[0]
+        assert (headers, query, sent) == ({"x-a": "one"}, {"q": 1}, "one") and url.endswith("x/7?q=1"), seen
+
+    def test_a_direct_call_reads_a_null_argument_as_one_not_given(self):
+        given = dict.fromkeys(("path", "method", "headers", "query", "params", "body"))
+        assert self._asked(given) == self._asked({}) == self._asked(None)
+
+    def test_a_query_given_as_text_follows_the_one_in_the_path(self):
+        url = self._asked({"path": "x?z=0#end", "query": "q=1"})[1]
+        assert url[url.index("?"):] == "?z=0&q=1#end"
+
+    def test_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty_and_a_null_alone_is_not_sent(self):
+        url = self._asked({"path": "x", "query": {"m": {"a": 1, "b": None}, "q": ["a", None, "b"], "z": None}})[1]
+        assert url.endswith("x?a=1&b=&q=a&q=&q=b"), url
+
+    def test_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(self):
+        for id, route in ((["a", "b c"], "a,b%20c"), ((1, None, 2.5), "1,2.5"),
+                          ({"r": 1, "g": True, "n": None}, "g,true,r,1"), ("a,b", "a%2Cb"), (_Own(), "own"),
+                          (_Strict(), "strict")):
+            url = self._asked({"path": "x/{id}", "params": {"id": id}})[1]
+            assert url.endswith("x/" + route), url
+        for id in ([], [None], None):
+            assert self._asked({"path": "x/{id}", "params": {"id": id}}) == "url_param_missing"
+
+    def test_a_header_goes_out_as_text_whatever_the_call_gives(self):
+        for given, text in ((5, "5"), (2.5, "2.5"), (False, "false"), (["a", 1], "a,1"), ({"a": 1}, "a,1"),
+                            (DAY, DAY_TEXT), (_Level.LOW, "low"), (_Own(), "own"), (_Strict(), "strict")):
+            assert self._asked({"path": "x", "headers": {"x-a": given}})[2] == text
+        client = _client()
+        ctx = _ctx(client, ctrl={"headers": MappingProxyType({"Cookie": ["a=1", "b=2"]})})
+        ctx.reqmatch = {"tags": ["a", "b"]}
+        ctx.point = {"args": {"header": [{"name": "tags", "orig": "X-Tags", "kind": "header"}]}}
+        headers = client._utility.prepare_headers(ctx)
+        assert (headers["Cookie"], headers["x-tags"]) == ("a=1; b=2", "a,b")
+
+    def test_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(self):
+        client = _client()
+        for given, text in (("a b", "sid=a%20b"), (DAY, "sid=2026-01-02T03%3A04%3A05%2B09%3A00"),
+                            ((1, None, _Level.LOW), "sid=1; sid=null; sid=low"),
+                            (MappingProxyType({"b": 2.5, "a": True}), "a=true; b=2.5"), ([], None), (None, None)):
+            ctx = _ctx(client)
+            ctx.reqmatch = {"sid": given}
+            ctx.point = {"args": {"cookie": [{"name": "sid", "orig": "sid", "kind": "cookie"}]}}
+            assert client._utility.prepare_headers(ctx).get("cookie") == text
+
+    # A double holds 2**53 and the number after it as one.
+    def test_a_number_goes_out_as_javascript_writes_it(self):
+        client = _client()
+        for given, text in (
+            (12345678.9, "12345678.9"), (0.0005, "0.0005"), (0.00005, "0.00005"), (0.000001, "0.000001"),
+            (0.0000005, "5e-7"), (-0.0000000015, "-1.5e-9"), (1767225600.123456, "1767225600.123456"),
+            (0.1 + 0.2, "0.30000000000000004"), (2.0, "2"), (-0.0, "0"), (1e20, "100000000000000000000"),
+            (123456789012345683968.0, "123456789012345680000"), (1e21, "1e+21"), (1.5e300, "1.5e+300"),
+            (9007199254740993, "9007199254740993"), (10 ** 30, "1" + "0" * 30),
+            (Decimal("0.00005"), "0.00005"), (Decimal("5E-7"), "5e-7"), (Decimal("1E+3"), "1000"),
+            (Decimal("2.50"), "2.50"), (Decimal("1E+30"), "1e+30"),
+            (Decimal("12345678901234567890.5"), "12345678901234567890.5")):
+            sent = quote(text, safe="")
+            _, url, header = self._asked({"path": "x/{id}", "params": {"id": given}, "query": {"q": [given, 1]},
+                                          "headers": {"x-a": given}})
+            assert url.endswith("x/" + sent + "?q=" + sent + "&q=1") and header == text, (text, url, header)
+            ctx = _ctx(client)
+            ctx.reqmatch = {"sid": given}
+            ctx.point = {"args": {"cookie": [{"name": "sid", "orig": "sid", "kind": "cookie"}]}}
+            assert client._utility.prepare_headers(ctx).get("cookie") == "sid=" + sent
+            assert item_text(given) == text, "a form"
+
+    def test_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts(self):
+        client = _client()
+        ctx = _ctx(client)
+        clean_add_sensitive(ctx, {"apikey": 0.00005})
+        for text in (str(0.00005), vs.stringify(0.00005), "0.00005"):
+            assert client._utility.clean(ctx, "q=" + text) == "q=[redacted]", text
+
+    def test_a_transport_writes_a_header_a_hook_set_as_its_text(self):
+        sent = _request_headers({"headers": {"x-a": ["a", 1], "x-b": True, "x-c": None, "x-d": b"d"}})
+        assert {name: val for name, val in sent.items() if name.startswith("x-")} == \
+            {"x-a": "a,1", "x-b": "true", "x-d": b"d"}
+
+    def test_a_direct_call_refuses_an_argument_that_holds_no_names(self):
+        for args in ("x", [1], {"path": "x", "headers": "X-A: 1"}, {"path": "x", "query": 5},
+                     {"path": "x", "params": ["id"]}):
+            assert self._asked(args) == "request_args_invalid", args
+
+    @pytest.mark.skipif(_SETTLED, reason="this SDK settles one of the options itself")
+    def test_the_headers_and_params_options_take_the_same_forms(self):
+        args = {"path": "x/{id}"}
+        wanted = self._asked(args, {"headers": {"x-a": "one"}, "params": {"id": 7}})
+        assert wanted[1].endswith("x/7") and wanted[2] == "one", wanted
+        for headers, params in ((MappingProxyType({"x-a": "one"}), [("id", 7)]),
+                                ([("x-a", "one")], MappingProxyType({"id": Decimal("7")}))):
+            assert self._asked(args, {"headers": headers, "params": params}) == wanted
 
 
 class TestPrepareBody:
@@ -682,6 +1246,7 @@ class TestPrepareBody:
         ctx.point = self.POINT
         ctx.reqdata = data
         ctx.spec = _full_spec()
+        ctx.spec.method = "PUT"
         ctx.spec.headers = dict(call or {"content-type": "application/json"})
         ctx.spec.params = client._utility.prepare_params(ctx)
         ctx.spec.body = client._utility.prepare_body(ctx)
@@ -742,16 +1307,18 @@ class TestMakeFetchDef:
         assert err is None
         return fetchdef["headers"]
 
-    def test_a_delete_without_a_body_states_no_content_type(self):
-        assert self._sent("DELETE") == {}
+    def test_a_write_or_a_delete_without_a_body_states_no_content_type(self):
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            assert self._sent(method) == {}, method
 
     def test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(self):
         own = {"Content-Type": "text/plain"}
         assert self._sent("DELETE", call=own) == own
 
-    def test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(self):
+    def test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does_without_one(self):
         assert self._sent("DELETE", {"x": 1}) == {"content-type": "application/json"}
         assert self._sent("GET") == {"content-type": "application/json"}
+        assert self._sent("HEAD") == {"content-type": "application/json"}
 
 
 class TestMakeUrl:
@@ -789,6 +1356,22 @@ class TestMakeUrl:
         assert asked("/x/?next=https://a/b") == "http://h/x/?next=https://a/b"
         assert asked("/x/{id}?user={id}") == "http://h/x/u1?user=u1"
         assert asked("/x?user={name}") == "url_param_missing"
+
+    def test_a_boolean_goes_out_as_true_or_false(self):
+        client = _client()
+        for on, word in [(True, "true"), (False, "false")]:
+            ctx = _ctx(client)
+            ctx.point = {
+                "method": "GET", "parts": ["lamp", "{on}"],
+                "args": {"params": [{"name": "on", "orig": "on", "kind": "param"}]},
+            }
+            ctx.reqmatch = {"on": on, "archived": on, "flags": [True, False]}
+            ctx.result = ProjectNameResult({})
+            ctx.spec = ProjectNameSpec({"base": "http://h", "path": "/lamp/{on}"})
+            ctx.spec.params = client._utility.prepare_params(ctx)
+            ctx.spec.query = client._utility.prepare_query(ctx)
+            assert client._utility.make_url(ctx) == (
+                "http://h/lamp/" + word + "?archived=" + word + "&flags=true&flags=false", None)
 
 
 class TestMakeErrorAndDone:
@@ -1120,14 +1703,512 @@ class TestResultHelpers:
         client._utility.result_headers(ctx)
         assert ctx.result.headers == {}
 
-    def test_result_body_skips_parsing_when_the_body_is_absent(self):
+    def test_result_body_skips_parsing_when_the_body_is_none(self):
         client = _client()
         ctx = _ctx(client)
-        ctx.response = ProjectNameResponse({"status": 200,
+        ctx.response = ProjectNameResponse({"status": 200, "body": None,
                                             "json": lambda: {"a": 1}})
         ctx.result = ProjectNameResult({})
         client._utility.result_body(ctx)
         assert ctx.result.body is None
+
+    def test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark(self):
+        client = _client()
+        ctx = _ctx(client)
+        ctx.point = {"response": {"kind": "raw", "binary": True}}
+        ctx.response = ProjectNameResponse({"status": 422, "body": '\ufeff{"id":"e1"}'})
+        ctx.result = ProjectNameResult({"status": 422})
+        client._utility.result_body(ctx)
+        assert ctx.result.body == {"id": "e1"}
+
+
+ITEM = {"id": "mock01"}
+
+
+def _no_json():
+    return json.loads("no json")
+
+
+def _cut():
+    raise ConnectionResetError("cut off")
+
+
+# An answer, its json, what an operation and a raw request make of it, and the
+# calls of json in two of each, without the cache and with it.
+ANSWERS = {
+    "names-no-body": ({}, lambda: ITEM, (True, ITEM, None), (True, ITEM, None), 4, 2),
+    "null-body": ({"body": None}, lambda: ITEM, (True, None, None), (True, None, None), 0, 0),
+    "status-204": ({"status": 204}, lambda: ITEM, (True, None, None), (True, None, None), 0, 0),
+    "no-length": ({"headers": {"Content-Length": "0"}}, lambda: ITEM,
+                  (True, None, None), (True, None, None), 0, 0),
+    "json-fails": ({}, _no_json, (False, None, "response_json_invalid"),
+                   (False, None, "response_json_invalid"), 4, 4),
+    "body-cut-off": ({}, _cut, (False, None, "response_body_read"),
+                     (False, None, "response_body_read"), 4, 4),
+    "http-failure": ({"status": 500}, _no_json, (False, None, "request_status"),
+                     (False, None, "request_status"), 4, 4),
+    "http-failure-cut-off": ({"status": 500}, _cut, (False, None, "request_status"),
+                             (False, None, "request_status"), 4, 4),
+    "http-failure-body": ({"status": 500, "body": "x"}, _no_json, (False, None, "request_status"),
+                          (False, None, "request_status"), 4, 4),
+}
+
+
+# A transport may answer with its json alone, as the README's does.
+class TestAnAnswerAndItsBody:
+
+    def _read(self, more, json_func, feature):
+        calls = []
+
+        def fetch(url, fetchdef):
+            def read():
+                calls.append(url)
+                return json_func()
+            return {"status": 200, "statusText": "OK", "headers": {}, "json": read, **more}, None
+
+        # A project may start retry or the cache for every client.
+        feature = {"retry": {"active": False}, "cache": {"active": False}, **feature}
+        client = ProjectNameSDK(at_path({
+            "base": "http://h", "auth": {"active": False}, "feature": feature, "system": {"fetch": fetch}}))
+        utility = client._utility
+        operated, asked = [], []
+        for _ in range(2):
+            ctx = _ctx(client)
+            ctx.spec = _full_spec()
+            utility.make_request(ctx)
+            utility.make_response(ctx)
+            operated.append((ctx.result.ok, ctx.result.body, getattr(ctx.result.err, "code", None)))
+        for _ in range(2):
+            res = client.direct({"path": "b"})
+            assert res["status"] == more.get("status", 200)
+            asked.append((res["ok"], res["data"], getattr(res.get("err"), "code", None)))
+        return operated, asked, len(calls)
+
+    @pytest.mark.parametrize("name", ANSWERS)
+    def test_is_read_by_its_json_unless_it_says_it_has_none(self, name):
+        more, json_func, operation, direct, calls, _ = ANSWERS[name]
+        assert self._read(more, json_func, {}) == ([operation] * 2, [direct] * 2, calls)
+
+    @pytest.mark.skipif("cache" not in shared_config()["feature"], reason="no cache in this SDK")
+    @pytest.mark.parametrize("name", ANSWERS)
+    def test_reads_the_same_through_the_cache(self, name):
+        more, json_func, operation, direct, _, calls = ANSWERS[name]
+        assert self._read(more, json_func, {"cache": {"active": True, "ttl": 10000}}) == \
+            ([operation] * 2, [direct] * 2, calls)
+
+
+_TEXT = 'event: ping\ndata: {"id": "e1"}\n\ndata: [DONE]\n\n'
+_EVENTS = "text/event-stream"
+
+
+# The client options of each transport: the default, and the opt-in requests
+# transport where requests is installed.
+def _transports():
+    out = [{}]
+    if importlib.util.find_spec("requests") is not None:
+        from projectname_sdk.utility.requests_fetch import requests_fetch
+        out.append({"system": {"fetch": requests_fetch}})
+    return out
+
+
+def _half(data):
+    return data[:len(data) // 2]
+
+
+def _chunk(data):
+    return b"%x\r\n%s\r\n" % (len(data), data)
+
+
+# The headers that say where a body ends, and what is sent of it.
+_ENDS = {
+    "at its end": lambda data: ("Content-Length: %d" % len(data), data),
+    "short of its length": lambda data: ("Content-Length: %d" % len(data), _half(data)),
+    "between two chunks": lambda data: ("Transfer-Encoding: chunked", _chunk(_half(data))),
+    "inside a chunk": lambda data: ("Transfer-Encoding: chunked", _half(_chunk(data))),
+    "at the end of its gzip data": lambda data: ("Content-Encoding: gzip", gzip.compress(data)),
+    "inside its gzip data": lambda data: ("Content-Encoding: gzip", _half(gzip.compress(data))),
+    "inside its deflate data": lambda data: ("Content-Encoding: deflate", _half(zlib.compress(data))),
+}
+
+_RECORD = {"id": "mock01", "title": "x" * 300}
+_LINES = "data: one\n\n" * 40
+
+_KINDS = {
+    "a JSON answer": ("application/json", json.dumps(_RECORD), {"kind": "json"}, _RECORD),
+    "an event stream": (_EVENTS, _LINES, {"kind": "json"}, {"$body": _LINES}),
+    "a declared text": ("text/csv", _LINES, {"kind": "raw", "media": "text/csv"}, {"$body": _LINES}),
+}
+
+
+# A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+@pytest.mark.parametrize("transport", _transports())
+class TestTheMethodOfADirectRequest:
+
+    METHODS = ["HEAD", "OPTIONS", "PURGE"]
+
+    def _asked(self, transport, method):
+        server = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            try:
+                sock = server.accept()[0]
+            except OSError:
+                return
+            heard = sock.recv(65536).split(b" ")[0]
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n"
+                         b"X-Asked: " + heard + b"\r\nConnection: close\r\n\r\n" +
+                         (b"" if b"HEAD" == heard else b'{"id":"e1"}'))
+            sock.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            return ProjectNameSDK(at_path({
+                "base": "http://127.0.0.1:%d" % server.getsockname()[1], "auth": {"active": False},
+                "allow": {"method": self.METHODS}, "feature": {
+                    "retry": {"active": False}, "cache": {"active": False}}, **transport,
+            })).direct({"path": "a", "method": method})
+        finally:
+            server.close()
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_goes_out_as_it_is(self, transport, method):
+        res = self._asked(transport, method)
+        assert (res["ok"], res["status"], res["headers"]["x-asked"], res["data"]) == (
+            True, 200, method, None if "HEAD" == method else {"id": "e1"})
+
+    def test_the_client_does_not_allow_is_refused_by_the_names_it_does(self, transport):
+        res = self._asked(transport, "TRACE")
+        assert (res["ok"], res["err"].code) == (False, "spec_method_allow")
+        assert '"HEAD,OPTIONS,PURGE"' in str(res["err"])
+
+
+# A connection that ends in the middle of an answer.
+@pytest.mark.parametrize("transport", _transports())
+class TestAnAnswerThatBreaksOff:
+
+    @pytest.mark.parametrize("form", _ENDS)
+    @pytest.mark.parametrize("kind", _KINDS)
+    def test_is_an_error(self, transport, kind, form):
+        ctype, text, response, body = _KINDS[kind]
+        end, data = _ENDS[form](text.encode("utf-8"))
+        # requests does not say that a gzip or deflate body stopped early.
+        if transport and form.startswith("inside its"):
+            pytest.skip("requests reads it as if it were whole")
+        server = socket.create_server(("127.0.0.1", 0))
+        base = "http://127.0.0.1:%d" % server.getsockname()[1]
+
+        def serve():
+            try:
+                while True:
+                    sock = server.accept()[0]
+                    sock.recv(65536)
+                    sock.sendall(("HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%s\r\nConnection: close\r\n\r\n" %
+                                  (ctype, end)).encode("ascii") + data)
+                    sock.close()
+            except OSError:
+                pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            client = ProjectNameSDK(at_path({
+                "base": base, "auth": {"active": False}, "feature": {
+                    "retry": {"active": False}, "cache": {"active": False}}, **transport}))
+            utility = client._utility
+            ctx = _ctx(client)
+            # Only an SDK with an operation that answers a text carries its reader.
+            if "raw" == response["kind"] and "raw" not in (getattr(utility, "codec", None) or {}):
+                pytest.skip("no declared text in this SDK")
+            ctx.point = {"response": response}
+            ctx.spec = _full_spec()
+            ctx.spec.base = base
+            fetched, failed = utility.make_request(ctx)
+            if failed is None:
+                _, failed = utility.make_response(ctx)
+            result = ctx.result
+            if form.startswith("at "):
+                assert (failed, result.ok, result.err, result.body) == (None, True, None, body)
+                return
+            assert (failed, result.ok, result.err is None) == (None, False, False)
+            if "raw" == response["kind"]:
+                assert result.err.code == "response_body_read"
+                assert result.err.__cause__ is not None
+            res = client.direct({"path": "a"})
+            assert (res["ok"], res["err"] is None) == (False, False)
+        finally:
+            server.close()
+
+    def test_once_its_call_is_cancelled_is_a_cancelled_call(self, transport):
+        signal = threading.Event()
+
+        class Body:
+            def read(self, _size=-1):
+                signal.set()
+                raise OSError("the connection is gone")
+
+        client = _client()
+        ctx = _ctx(client, ctrl={"signal": signal})
+        response = ProjectNameResponse({"status": 200, "headers": {"content-type": "text/csv"}, "body": Body()})
+        with pytest.raises(ProjectNameError) as refused:
+            read_text(ctx, response)
+        assert refused.value.code == "request_aborted"
+
+
+# A server that answers with an event stream where the model gives JSON: its
+# text is the record.
+@pytest.mark.parametrize("transport", _transports())
+class TestEventStream:
+
+    class _Server:
+        def __init__(self, status, ctype, text, parts=1, length=None):
+            self.sent = 0
+            outer = self
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.do_POST()
+
+                def do_POST(self):
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    self.send_response(status)
+                    self.send_header("Content-Type", ctype)
+                    if length is not None:
+                        self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    try:
+                        for _ in range(parts):
+                            self.wfile.write(text.encode("utf-8"))
+                            outer.sent += 1
+                    except OSError:
+                        pass
+
+                def log_message(self, *_args):
+                    pass
+
+            self._http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            self.base = "http://127.0.0.1:%d" % self._http.server_port
+
+        def __enter__(self):
+            threading.Thread(target=self._http.serve_forever, args=(0.01,), daemon=True).start()
+            return self
+
+        def __exit__(self, *_exc):
+            self._http.shutdown()
+            self._http.server_close()
+
+    def _ran(self, transport, opname, server, options=None):
+        client = ProjectNameSDK(at_path({**transport, "base": server.base, **(options or {})}))
+        utility = client._utility
+        ctx = _ctx(client, opname=opname)
+        ctx.point = {
+            "response": {"kind": "json", "media": "application/json"},
+            "transform": {"res": "`body.item`"},
+        }
+        with server:
+            ctx.spec = ProjectNameSpec({
+                "base": server.base, "path": "thing", "method": "POST", "headers": {}, "step": "s"})
+            for step in (utility.make_request, utility.make_response, utility.make_result):
+                _, err = step(ctx)
+                assert err is None
+        return ctx
+
+    def test_its_text_is_the_record_which_no_response_transform_reads(self, transport):
+        for opname in ("load", "create", "update", "patch", "remove"):
+            result = self._ran(transport, opname, self._Server(200, _EVENTS, _TEXT)).result
+            assert (result.err, result.ok, result.text) == (None, True, _TEXT)
+            assert result.resdata == {"$body": _TEXT}
+
+    def test_its_type_counts_in_any_case_and_with_parameters(self, transport):
+        for ctype in (_EVENTS + "; charset=utf-8", "TEXT/Event-Stream", _EVENTS + ";x=y"):
+            result = self._ran(transport, "create", self._Server(200, ctype, _TEXT)).result
+            assert result.resdata == {"$body": _TEXT}
+
+    def test_an_empty_one_is_an_empty_text_and_a_204_has_none(self, transport):
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, "")).result
+        assert (result.ok, result.resdata) == (True, {"$body": ""})
+        result = self._ran(transport, "load", self._Server(204, _EVENTS, "")).result
+        assert (result.ok, result.resdata) == (True, None)
+
+    # A server may send plain JSON under this type, which has always given its record.
+    def test_a_body_that_is_one_json_value_is_its_record_not_a_text(self, transport):
+        server = self._Server(200, _EVENTS, '{"item": {"id": "e1"}}')
+        assert self._ran(transport, "load", server).result.resdata == {"id": "e1"}
+
+    def test_a_list_another_type_and_a_failed_status_keep_their_errors(self, transport):
+        for opname, status, ctype, code in (
+                ("list", 200, _EVENTS, "response_content_type"),
+                ("load", 200, "text/html", "response_content_type"),
+                ("load", 200, "text/plain", "response_content_type"),
+                ("load", 401, _EVENTS, "request_status")):
+            result = self._ran(transport, opname, self._Server(status, ctype, _TEXT)).result
+            assert result.ok is False
+            assert result.err.code == code
+            assert "body: event: ping" in str(result.err)
+
+    # The long one ends far past what the sockets hold.
+    def test_it_is_held_to_limit_buffer_and_a_long_one_is_let_go(self, transport):
+        options = {"limit": {"buffer": 64}}
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, "x" * 64), options).result
+        assert result.resdata == {"$body": "x" * 64}
+        server = self._Server(200, _EVENTS, _TEXT * 1024, 1024)
+        result = self._ran(transport, "load", server, options).result
+        assert result.err.code == "response_too_large"
+        assert server.sent < 1024
+
+    def test_one_cut_short_is_an_error_not_a_shorter_text(self, transport):
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, _TEXT, length=500)).result
+        assert result.ok is False
+        assert re.search("IncompleteRead|before its declared length", str(result.err))
+
+    def test_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file(self, transport):
+        secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+        ctx = self._ran(transport, "load", self._Server(200, _EVENTS, "data: " + secret + "\n\n"),
+                        {"clean": {"values": [secret], "mask": "[redacted]"}})
+        assert json.dumps(ctx.utility.clean(ctx, ctx.result.body)) == \
+            json.dumps({"$body": "data: [redacted]\n\n"})
+
+    def test_direct_answers_its_text_as_the_data(self, transport):
+        def direct(status, ctype, text):
+            with self._Server(status, ctype, text) as server:
+                client = ProjectNameSDK(at_path({**transport, "base": server.base}))
+                return client.direct({"method": "POST", "path": "thing", "body": {"stream": True}})
+
+        for text in (_TEXT, ""):
+            res = direct(200, _EVENTS + "; charset=utf-8", text)
+            assert (res["ok"], res["data"], res["text"], res.get("err")) == (True, text, text, None)
+        assert direct(200, _EVENTS, '{"id": "e1"}')["data"] == {"id": "e1"}
+        for status, ctype, code in ((200, "text/html", "response_content_type"),
+                                    (401, _EVENTS, "request_status")):
+            res = direct(status, ctype, _TEXT)
+            assert (res["ok"], res["err"].code, res["err"].status) == (False, code, status)
+
+    def test_a_failed_graphql_request_gives_the_code_of_the_kind_its_server_names(self, transport):
+        for first, code, missing in (
+                ({"type": "NOT_FOUND", "message": "No such thing"}, "request_notfound", True),
+                ({"extensions": {"code": "THROTTLED"}, "message": "Too fast"}, "request_ratelimit", False),
+                ({"message": "No kind"}, "request_graphql", False)):
+            answer = json.dumps({"data": None, "errors": [first]})
+            with self._Server(200, "application/json", answer) as server:
+                res = ProjectNameSDK(at_path({**transport, "base": server.base})).graphql("query { a }")
+            err = res["err"]
+            assert (res["ok"], err.code, err.status, err.not_found, str(err)) == \
+                (False, code, 200, missing, "ProjectNameSDK: graphql: " + str(first["message"]))
+
+
+# Spaced, so that no copy of the body is this text again.
+_RECORD_TEXT = '{ "items": { "id": "item0", "b": [1, { "x": null }], "a": 2.5 } }'
+_RECORD = json.loads(_RECORD_TEXT)["items"]
+_PATHS = {"req": "`reqdata`", "res": "`body.items`"}
+_SINGLE = {"load": "GET", "create": "POST", "update": "PUT", "patch": "PATCH", "remove": "DELETE"}
+
+
+# A client whose every operation takes the test's transform and answer. Its
+# hooks are the test's alone, so that no feature of the project takes a part.
+class _Driven:
+    def __init__(self, monkeypatch, transform, options=None):
+        self.sent, self.asked, self.hooks, self.transforms, self.ctx = [], None, {}, 0, None
+        self._transform = transform
+        feature = {"retry": {"active": False}, "cache": {"active": False}}
+        given = {"base": "http://h", "auth": {"active": False}, "system": {"fetch": self._fetch}, **(options or {})}
+        self.client = ProjectNameSDK(at_path({**given, "feature": {**feature, **given.get("feature", {})}}))
+        self.client.get_root_ctx().utility.feature_hook = self._hook
+        shape = vs.transform
+
+        def counted(*args):
+            self.transforms += 1
+            return shape(*args)
+        monkeypatch.setattr(vs, "transform", counted)
+
+    def _fetch(self, url, fetchdef):
+        self.sent.append(fetchdef.get("body"))
+        self.asked = url, fetchdef
+        return {"status": 200, "statusText": "OK", "headers": {}, "body": _RECORD_TEXT,
+                "json": lambda: json.loads(_RECORD_TEXT)}, None
+
+    def _hook(self, ctx, name):
+        if "PrePoint" == name:
+            self.ctx = ctx
+            ctx.out["point"] = {"method": _SINGLE[ctx.op.name], "parts": ["a"], "params": [], "args": {},
+                                "transform": self._transform}
+        if name in self.hooks:
+            self.hooks[name](ctx)
+
+    def run(self, op, *args):
+        ent = TestListedRecords._entity(self.client, op)
+        getattr(ent, op)(*args)
+        return ent
+
+
+class TestTransformThatIsOnePath:
+
+    @pytest.mark.parametrize("op", _SINGLE)
+    def test_an_entity_holds_the_value_itself_and_hands_out_copies(self, monkeypatch, op):
+        sdk = _Driven(monkeypatch, _PATHS)
+        ent = sdk.run(op, {})
+        assert _RECORD == sdk.ctx.result.resdata
+        assert ent._data is sdk.ctx.result.body["items"], "the record was copied"
+        given = ent.data_get()
+        given["id"] = given["b"][1]["x"] = "changed"
+        assert _RECORD == ent.data_get(), "a change to what data_get gave reached the entity"
+        assert 0 == sdk.transforms
+
+    @pytest.mark.parametrize("res, want", [
+        ("`body.nope`", None), ("`body.items.b.1.x`", None), ("`body.items.id`", "item0"),
+        ({"id": "`body.items.id`", "none": "`body.nope`"}, {"id": "item0"})])
+    def test_a_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped(self, monkeypatch, res, want):
+        sdk = _Driven(monkeypatch, {"req": "`reqdata`", "res": res})
+        sdk.run("load")
+        assert want == sdk.ctx.result.resdata
+        assert (0 < sdk.transforms) is isinstance(res, dict)
+
+    @pytest.mark.parametrize("op", ["create", "update", "patch"])
+    def test_a_body_is_a_copy_of_the_callers_data_which_a_hook_may_write_into(self, monkeypatch, op):
+        def make():
+            return {"name": "n", "list": [{"n": 1.5}], "none": None}
+
+        def hook(ctx):
+            ctx.spec.body["name"] = ctx.spec.body["list"][0]["n"] = "hook"
+        sdk, data = _Driven(monkeypatch, _PATHS), make()
+        sdk.run(op, data)
+        sdk.hooks["PreRequest"] = hook
+        sdk.run(op, data)
+        assert ['{"name":"n","list":[{"n":1.5}],"none":null}',
+                '{"name":"hook","list":[{"n":"hook"}],"none":null}'] == sdk.sent
+        assert make() == data, "a hook changed the data of the caller"
+        assert 0 == sdk.transforms
+
+    @pytest.mark.parametrize("active", [True, False])
+    def test_an_explain_record_holds_data_of_its_own_with_clean_off_too(self, monkeypatch, active):
+        ctrl = {"explain": {}}
+        ent = _Driven(monkeypatch, _PATHS, {"clean": {"active": active}}).run("load", None, ctrl)
+        result = ctrl["explain"]["result"]
+        held = result if isinstance(result, dict) else vars(result)
+        for data in (held["resdata"], held["body"]["items"]):
+            assert _RECORD == data
+            data["id"] = data["b"][1]["x"] = "changed"
+        assert _RECORD == ent.data_get(), "a change to the record reached the entity"
+
+    @pytest.mark.parametrize("transport", _transports())
+    @pytest.mark.parametrize("wrapped", ["", "cache", "timeout"])
+    def test_an_answer_is_parsed_once_from_the_server_as_a_miss_and_as_a_hit(
+            self, monkeypatch, transport, wrapped):
+        if wrapped not in ("", *shared_config()["feature"]):
+            pytest.skip("no " + wrapped + " in this SDK")
+        cached = "" != wrapped and "cache" in shared_config()["feature"]
+        texts, loads = [], json.loads
+        monkeypatch.setattr(json, "loads", lambda text, *a, **kw: texts.append(text) or loads(text, *a, **kw))
+        with TestEventStream._Server(200, "application/json", _RECORD_TEXT) as server:
+            sdk = _Driven(monkeypatch, _PATHS, {
+                "base": server.base, "system": {"fetch": None}, **transport,
+                "feature": {"cache": {"active": cached, "ttl": 10000},
+                            "timeout": {"active": "timeout" == wrapped}}})
+            for read in (lambda: sdk.client.direct({"path": "b"})["data"]["items"], lambda: sdk.run("load")._data):
+                for _ in range(3):
+                    del texts[:]
+                    record = read()
+                    assert 1 == texts.count(_RECORD_TEXT)
+                    assert _RECORD == record, "a change made to an answer before it is here"
+                    record["id"] = record["b"][1]["x"] = "changed"
+        assert (2 if cached else 6) == server.sent
 
 
 class TestFeatureOrder:

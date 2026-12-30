@@ -21,8 +21,9 @@ const UTILITIES = [
   'Binary', 'Clean', 'Done', 'FeatureAdd', 'FeatureHook', 'FeatureInit', 'Fetcher',
   'Graphql', 'MakeContext', 'MakeError', 'MakeFetchDef', 'MakeOptions', 'MakePoint',
   'MakeRequest', 'MakeResponse', 'MakeResult', 'MakeSpec', 'MakeUrl', 'Media',
-  'OpKey', 'Option', 'Origin', 'Param', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders', 'PrepareMethod',
-  'PrepareParams', 'PreparePath', 'PrepareQuery', 'ResultBasic', 'ResultBody',
+  'OpKey', 'Option', 'Origin', 'Param', 'Plain', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders',
+  'PrepareMethod',
+  'PrepareParams', 'PreparePath', 'PrepareQuery', 'Random', 'ResultBasic', 'ResultBody',
   'ResultHeaders', 'Transfer', 'TransformRequest', 'TransformResponse',
 ]
 
@@ -59,15 +60,17 @@ const LAYOUT: Record<string, Layout> = {
 const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(name))
 
 const ORIGIN = 'the origin rule, apiOrigin and the bare mark, is in ts and js first'
+const PLAIN = 'its value type is closed, so every value of a call has a JSON form'
+const RANDOM = 'random hex digits come from a function of the helpers or the feature options'
 
 // The targets not yet split, each with exactly the utilities it lacks. An
 // entry that differs from what the target lacks fails, so the list shrinks
 // as each target is split.
 const PENDING: Record<string, { missing: string[], reason: string }> = {
-  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'PrepareAuth'),
+  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'Plain', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeOptions', 'MakeSpec', 'Media',
-    'Option', 'PrepareAuth', 'Transfer'),
+    'Option', 'Plain', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
@@ -75,12 +78,16 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('MakeOptions', 'Option', 'PrepareAuth'),
     reason: 'the pipeline beyond the option utilities is one file, core/utility.zig' },
-  go: { missing: ['Option'],
+  go: { missing: ['Option', 'Plain', 'Random'],
     reason: 'the accessors are in core/option.go, where templates call them; ' +
-      'moving them waits for 5.0.0' },
-  ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'java', 'kotlin', 'ocaml',
-    'rust'].map((target) =>
-    [target, { missing: ['Origin'], reason: ORIGIN }])),
+      'moving them waits for 5.0.0; core/plain.go reads the values of a call, ' +
+      'since the context calls it; and ' + RANDOM },
+  ...Object.fromEntries(['lua', 'perl', 'php', 'py', 'rb'].map((target) =>
+    [target, { missing: ['Random'], reason: RANDOM }])),
+  ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin'].map((target) =>
+    [target, { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM }])),
+  ...Object.fromEntries(['c', 'cpp', 'ocaml', 'rust'].map((target) =>
+    [target, { missing: ['Origin', 'Plain', 'Random'], reason: ORIGIN + '; ' + PLAIN + '; and ' + RANDOM }])),
 }
 
 

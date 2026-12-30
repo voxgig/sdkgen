@@ -47,6 +47,24 @@ steps built and nothing of its own step yet.
 | `PreDone` | Returning to the caller | The result, or the error the call failed with. Runs once on every exit. |
 | `PreUnexpected` | (on a failed operation) | The error, in `ctx.ctrl.err`. Fired once per failed operation: for the SDK's own error, and when an exception or panic escapes the pipeline. |
 
+Where the model gives a plain path to the record, `result.resdata` is the
+record inside `result.body` itself, not a copy of it. A hook that writes into
+one writes into the other, except in PHP, whose arrays are values. What it
+writes reaches the entity.
+
+In a target whose calls take values of any type, what a hook sets goes out as
+what a call passes: the record in `ctx.reqdata`, the match in `ctx.reqmatch`, and
+the call's own headers at `PreSpec`, and the query and the path parameters of the
+spec at `PreRequest`. So a date goes out as its ISO 8601 text, and a set as a
+list. A header that a hook writes into the spec's own headers reaches the
+transport as it is, so write its text there.
+
+A `PreRequest` hook that writes a header whose value is new for each call adds
+the header's name to the list in `ctx.out.percall`, as `clienttrack` and
+`telemetry` do. The `cache` feature then leaves that header out of
+[its key](./features.md#the-store-and-the-key), where it would keep any two
+calls from sharing an answer.
+
 `PreDone` runs on every exit path, as a `finally` does: after a success,
 after an HTTP error, after a hook refuses the call at `PrePoint`, after a
 step fails, and after a hook throws. On a path that reaches it in order,
@@ -81,7 +99,7 @@ An empty row means the feature works at the transport seam instead.
 | `telemetry` | `PrePoint`, `PreRequest`, `PreDone`, `PreUnexpected` |
 | `idempotency` | `PreRequest` |
 | `clienttrack` | `PostConstruct`, `PreRequest` |
-| `paging` | `PreRequest`, `PreResult` |
+| `paging` | `PreRequest`, `PreResult`, `PreDone` |
 | `streaming` | `PreResult` |
 | `debug` | `PrePoint`, `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected` |
 | `audit` | `PreDone`, `PreUnexpected` |

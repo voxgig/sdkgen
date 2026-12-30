@@ -2499,13 +2499,24 @@ public class SecretsFeatureTest
             seen.Add((res["status"] + " " + path, body));
             return res;
         };
-        WithSecrets(extend =>
+        ExchangeClient(counting, feature).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+        return string.Join(", ", seen.Select(held => held.Name + ": " + held.Body.Count));
+    }
+
+    // A client with the secrets feature that `feature` sets, through `fetch`.
+    private static ProjectNameSDK ExchangeClient(
+        Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch,
+        Dictionary<string, object?> feature)
+    {
+        return WithSecrets(extend =>
         {
             var opts = new Dictionary<string, object?>
             {
                 ["base"] = SecretsBase,
                 ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
-                ["system"] = new Dictionary<string, object?> { ["fetch"] = counting },
+                // The project may give every client a prefix, which the paths a test names leave out.
+                ["path"] = new Dictionary<string, object?> { ["prefix"] = "" },
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
                 ["feature"] = feature,
             };
             if (extend)
@@ -2513,8 +2524,76 @@ public class SecretsFeatureTest
                 opts["extend"] = new List<object?> { new SecretsFeature() };
             }
             return TestRunner.ExtendedClient(Keyed(opts));
-        }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
-        return string.Join(", ", seen.Select(held => held.Name + ": " + held.Body.Count));
+        });
+    }
+
+    // A token answer's body that is already data, counting the times it is let go.
+    private sealed class HeldData : Dictionary<string, object?>, IDisposable
+    {
+        public int Released;
+
+        public void Dispose() => Released++;
+    }
+
+    // An exchange answer without json() is let go once its token is taken or
+    // found missing; one read by its json is not.
+    [Fact]
+    public void AnExchangeAnswerItsJsonDoesNotReadIsLetGoOnceItsTokenTakenOrNot()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var got = new Dictionary<string, string>();
+            Wire? data = null;
+            foreach (var shape in new[] { "a reader", "data", "read by its json" })
+            {
+                var wire = new Wire();
+                var bodies = new List<object>();
+                Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (url, fetchdef) =>
+                {
+                    var res = wire.Fetch(url, fetchdef);
+                    if (url.EndsWith("/auth/token", StringComparison.Ordinal))
+                    {
+                        object body = new FhLetGo();
+                        if ("data" == shape)
+                        {
+                            var held = new HeldData();
+                            foreach (var kv in (Dictionary<string, object?>)((Func<object?>)res["json"]!)()!)
+                            {
+                                held[kv.Key] = kv.Value;
+                            }
+                            body = held;
+                        }
+                        if ("read by its json" != shape)
+                        {
+                            res.Remove("json");
+                        }
+                        res["body"] = body;
+                        bodies.Add(body);
+                    }
+                    return res;
+                };
+                ExchangeClient(fetch, ExchangeOpts(null)).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+                got[shape] = string.Join(" ", bodies.Select(b => b is HeldData held ? held.Released : ((FhLetGo)b).Count));
+                if ("data" == shape)
+                {
+                    data = wire;
+                }
+            }
+            CredentialIs(data!.Api()[0].Auth, "ACCESS01");
+            Assert.Equal(new Dictionary<string, string>
+            {
+                ["a reader"] = "1",
+                ["data"] = "1",
+                ["read by its json"] = "0",
+            }, got);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
     }
 
     private static int FreePort()
@@ -2685,7 +2764,7 @@ public class SecretsFeatureTest
         w = new Wire { Expires = 3600 };
         var client = GrantClient(w);
         client.Direct(probe);
-        client.Direct(probe);
+        client.Direct(new Dictionary<string, object?> { ["path"] = "/next" });
         Assert.Single(w.Token());
         bought += Granted(w, GrantForm, ClientPair);
         CredentialIs(w.Api()[1].Auth, "ACCESS01");

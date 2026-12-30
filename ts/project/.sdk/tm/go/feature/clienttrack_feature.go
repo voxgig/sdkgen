@@ -1,8 +1,6 @@
 package feature
 
 import (
-	"fmt"
-	"math/rand"
 	"sync"
 
 	"GOMODULE/core"
@@ -78,7 +76,9 @@ func (f *ClienttrackFeature) PreRequest(ctx *core.Context) {
 	h := foptMap(f.options, "headers")
 	fheaderSetDefault(spec.Headers, foptStr(h, "agent", "User-Agent"), f.name())
 	fheaderSetDefault(spec.Headers, foptStr(h, "client", "X-Client-Id"), session)
-	spec.Headers[foptStr(h, "request", "X-Request-Id")] = requestId
+	request := foptStr(h, "request", "X-Request-Id")
+	spec.Headers[request] = requestId
+	fpercall(ctx, request)
 }
 
 func (f *ClienttrackFeature) name() string {
@@ -91,10 +91,5 @@ func (f *ClienttrackFeature) genid(kind string) string {
 	if idgen, ok := f.options["idgen"].(func(string) string); ok {
 		return idgen(kind)
 	}
-	id := fmt.Sprintf("%s-%06x%06x%06x", kind[:1],
-		rand.Intn(0x1000000), rand.Intn(0x1000000), rand.Intn(0x1000000))
-	if len(id) > 20 {
-		id = id[:20]
-	}
-	return id
+	return kind[:1] + "-" + frandomHex(9)
 }

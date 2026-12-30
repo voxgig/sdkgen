@@ -1,5 +1,7 @@
 // ProjectName SDK utility: media.
 
+using System.Text;
+
 using Voxgig.Struct;
 
 namespace ProjectNameSdk.Util;
@@ -16,6 +18,43 @@ public static partial class SdkUtility
     {
         var m = (media as string ?? "").Split(';', 2)[0].Trim().ToLowerInvariant();
         return m == "application/json" || m == "text/json" || m.EndsWith("+json", StringComparison.Ordinal);
+    }
+
+    // The json of an answer whose text its transport has read already.
+    internal sealed class TextJson
+    {
+        private readonly string _text;
+        private readonly object? _value;
+        private volatile bool _taken;
+
+        private TextJson(string text, object? value)
+        {
+            _text = text;
+            _value = value;
+        }
+
+        private object? Take()
+        {
+            _taken = true;
+            return _value;
+        }
+
+        internal static Func<object?> Of(string text, object? value) => new TextJson(text, value).Take;
+
+        // Whether a reading of the answer's text would give what its json is to
+        // give. One who took that value may have changed it, so not once it is taken.
+        internal static bool Unread(Dictionary<string, object?> answer)
+        {
+            return answer.GetValueOrDefault("json") is Func<object?> { Target: TextJson json } && !json._taken &&
+                json._text == answer.GetValueOrDefault("body") as string;
+        }
+    }
+
+    // A server's event stream: text, and no record. A 204 or a 304 has no body.
+    internal static bool IsEventStream(int status, object? headers)
+    {
+        return status < 400 && 204 != status && 304 != status &&
+            "text/event-stream" == Essence(Response.HeaderValue(headers, "content-type"));
     }
 
     // Every response type a point declares, in model order.
@@ -84,19 +123,22 @@ public static partial class SdkUtility
         return "json".Equals(StructUtils.GetProp(StructUtils.GetProp(point, "body"), "kind"));
     }
 
-    // Bytes or a stream go as given. A map or a list is JSON, and so is a
-    // scalar on a point that declares a JSON body.
+    // Bytes, a stream and a text go as given, but a text on a point that
+    // declares a JSON body is JSON, as every other value is. Where it declares
+    // none, a body JSON has no form for is the transport's to send, but not a
+    // file source.
     internal static object RequestBody(object? point, object body)
     {
-        if (body is byte[] || body is Stream)
+        var json = IsJsonRequest(point);
+        if (body is byte[] or Stream || !json && body is IEnumerable<byte>)
         {
             return body;
         }
-        if (StructUtils.IsNode(body) || IsJsonRequest(point))
+        if (body is string or StringBuilder && !json)
         {
-            return StructUtils.Jsonify(body, 0);
+            return body.ToString()!;
         }
-        return body;
+        return JsonBody(body, json);
     }
 
     private static bool HasHeader(Dictionary<string, object?> headers, string name)

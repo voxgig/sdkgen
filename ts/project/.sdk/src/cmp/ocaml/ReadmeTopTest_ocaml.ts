@@ -6,7 +6,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlOpField, ocamlVarName, testExample } from './utility_ocaml'
+import { ocamlOpField, testExample } from './utility_ocaml'
+import { ocamlAccessor } from './Language_ocaml'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -25,7 +26,7 @@ ${seeded ? '  (* Seed fixture data so offline calls resolve without a live serve
 `)
 
   if (exampleEntity && primaryOp) {
-    const fn = ocamlVarName(exampleEntity.name)
+    const fn = ocamlAccessor(exampleEntity.name)
     const field = ocamlOpField(primaryOp)
     // The op resolves to the ENTITY (list: one per record); the record is
     // reached with e_data_get.

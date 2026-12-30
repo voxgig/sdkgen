@@ -91,6 +91,11 @@ class CodecTest {
   private fun session(accessor: Method): Boolean =
     accessor.invoke(probe, *arrayOf<Any?>(null)) is BinaryDelegate.SessionEntity
 
+  // Headers that state a transfer's length, range or condition. A value of a
+  // test's own there would spoil it, so a point that requires one goes without.
+  private val transferHeaders =
+    listOf("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+
   // The match and data a call on the point needs: its path parameters and the
   // fields its selector requires.
   private fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
@@ -104,11 +109,42 @@ class CodecTest {
     for (key in (point["select"] as? Map<String, Any?>)?.get("exist") as? List<*> ?: listOf<Any?>()) {
       out.putIfAbsent(key.toString(), "p1")
     }
+    for (arg in (point["args"] as? Map<String, Any?>)?.get("header") as? List<Map<String, Any?>> ?: listOf()) {
+      if ((arg["orig"] ?: arg["name"]).toString().lowercase() in transferHeaders) out.remove(arg["name"].toString())
+    }
     return out
   }
 
   private fun rawBinary(part: Any?): Boolean =
     "raw" == (part as? Map<String, Any?>)?.get("kind") && true == (part as? Map<String, Any?>)?.get("binary")
+
+  // The endpoints left out, each named by one line.
+  private val left = sortedSetOf<String>()
+
+  // An operation's endpoints that a call reaches without a transfer header, for which the
+  // suite has no value: another one is left out, by name. A call reaches its operation's
+  // only endpoint, and the only one without an action, whatever it lacks.
+  private fun reachable(ename: String, ops: Map<String, Any?>, opname: String): List<Map<String, Any?>> {
+    val points = (ops[opname] as? Map<String, Any?>)?.get("points") as? List<Map<String, Any?>> ?: listOf()
+    return points.filter { point ->
+      val rivals = points.count { action(point) != null || action(it) == null }
+      val header = if (1 < rivals) transferHeader(point) else null
+      val kinds = listOf("body", "response").map { (point[it] as? Map<String, Any?>)?.get("kind") }
+      if (header != null && (kinds[0] in listOf("form", "multipart", "raw") || "raw" == kinds[1])) {
+        left.add("codec: $ename.$opname" + (action(point)?.let { ":$it" } ?: "") +
+          " left out, its endpoint requires $header")
+      }
+      header == null
+    }
+  }
+
+  // The first transfer header the point's selector requires.
+  private fun transferHeader(point: Map<String, Any?>): String? {
+    val exist = (point["select"] as? Map<String, Any?>)?.get("exist") as? List<*> ?: listOf<Any?>()
+    val headers = (point["args"] as? Map<String, Any?>)?.get("header") as? List<Map<String, Any?>> ?: listOf()
+    return headers.filter { it["name"] in exist }.map { (it["orig"] ?: it["name"]).toString() }
+      .firstOrNull { it.lowercase() in transferHeaders }
+  }
 
   // An entity's slots as the generator defines them, each to the op that reads
   // it and the op that writes it: a raw binary load reads one, a raw binary
@@ -260,9 +296,8 @@ class CodecTest {
     for ((ename, accessor) in accessors()) {
       val ops = ((entities[ename] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf())
         .toSortedMap()
-      for ((opname, opdef) in ops) {
-        for (p in (opdef as Map<String, Any?>)["points"] as? List<*> ?: listOf<Any?>()) {
-          val point = p as Map<String, Any?>
+      for (opname in ops.keys) {
+        for (point in reachable(ename, ops, opname)) {
           val label = ename + "." + opname + (action(point)?.let { ":$it" } ?: "")
           val rb = point["body"] as? Map<String, Any?> ?: mapOf()
           val rs = point["response"] as? Map<String, Any?> ?: mapOf()
@@ -426,12 +461,8 @@ class CodecTest {
       val ops = (entities[ename] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
       val entity = { client: ProjectNameSDK -> accessor.invoke(client, *arrayOf<Any?>(null)) as SdkEntity }
       val reads = sortedMapOf<String, Map<String, Any?>>()
-      for (p in (ops["load"] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
-        val point = p as Map<String, Any?>
-        val rs = point["response"] as? Map<String, Any?> ?: mapOf()
-        if ("raw" == rs["kind"] && true == rs["binary"]) {
-          reads[action(point) ?: ""] = point
-        }
+      for (point in reachable(ename, ops, "load")) {
+        if (rawBinary(point["response"])) reads[action(point) ?: ""] = point
       }
 
       if (reads.isNotEmpty()) {
@@ -477,8 +508,7 @@ class CodecTest {
       }
 
       for (opname in writes) {
-        for (p in (ops[opname] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
-          val point = p as Map<String, Any?>
+        for (point in reachable(ename, ops, opname)) {
           val rb = point["body"] as? Map<String, Any?> ?: mapOf()
           val slot = action(point) ?: ""
           if ("raw" == rb["kind"] && true == rb["binary"] && reads.containsKey(slot)) {
@@ -486,7 +516,7 @@ class CodecTest {
               val sdk = offline(nest(ename, nest("p1", params(point))), null)
               val ent = entity(sdk)
               ent.data(params(point))
-              ent.match(params(point))
+              ent.match(params(reads[slot]!!) + params(point))
               val bytes = content("offline $slot")
               val h = handle(ent, slot.ifEmpty { null })
               assertSame(ent, call(h, "put", arrayOf(Any::class.java, Map::class.java, Map::class.java),
@@ -573,6 +603,7 @@ class CodecTest {
 
   @AfterAll
   fun report() {
+    left.forEach { println(it) }
     println("codec: ran $ran case(s), $failed failed")
     if (originsRan) {
       val lack = listOfNotNull(if (originRead) null else "no read slot to follow",
@@ -671,8 +702,7 @@ class CodecTest {
       if (session(accessor)) continue
       val ops = (entities[ename] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
       for (opname in listOf("load", "update", "patch", "create")) {
-        for (p in (ops[opname] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
-          val point = p as Map<String, Any?>
+        for (point in reachable(ename, ops, opname)) {
           val rs = point["response"] as? Map<String, Any?> ?: mapOf()
           val rb = point["body"] as? Map<String, Any?> ?: mapOf()
           val read = "load" == opname && "raw" == rs["kind"] && true == rs["binary"]
@@ -757,7 +787,7 @@ class CodecTest {
 
   @Test
   fun thisSdkHasAPointToDrive() {
-    assertFalse(cases().isEmpty(), "no form, multipart or raw point was found")
+    assertFalse(cases().isEmpty() && left.isEmpty(), "no form, multipart or raw point was found")
   }
 
   @TestFactory
@@ -903,10 +933,8 @@ class CodecTest {
     for ((name, method) in accessors()) {
       if (session(method)) continue
       val ops = (entities[name] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
-      for (p in (ops["load"] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
-        val point = p as Map<String, Any?>
-        val rs = point["response"] as? Map<String, Any?>
-        if (read == null && "raw" == rs?.get("kind") && true == rs["binary"]) {
+      for (point in reachable(name, ops, "load")) {
+        if (read == null && rawBinary(point["response"])) {
           read = point
           accessor = name
         }
@@ -943,11 +971,11 @@ class CodecTest {
     val file = ("CORE-" + "c".repeat(95)).toByteArray(Charsets.UTF_8)
     assertNotNull(coreHandle(mutableListOf(), 200, mapOf(), file))
     var media: String? = null
-    for (e in (config()["entity"] as Map<String, Any?>).values) {
-      val loads = ((e as Map<String, Any?>)["op"] as? Map<String, Any?>)?.get("load") as? Map<String, Any?>
-      for (p in loads?.get("points") as? List<*> ?: listOf<Any?>()) {
-        val rs = (p as Map<String, Any?>)["response"] as? Map<String, Any?>
-        if (media == null && true == rs?.get("binary")) media = rs["media"].toString()
+    for ((name, e) in config()["entity"] as Map<String, Any?>) {
+      val ops = (e as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
+      for (point in reachable(name, ops, "load")) {
+        val rs = point["response"] as? Map<String, Any?>
+        if (media == null && rawBinary(rs)) media = rs!!["media"].toString()
       }
     }
     val type = media

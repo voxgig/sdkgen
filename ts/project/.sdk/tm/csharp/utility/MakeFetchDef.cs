@@ -1,7 +1,5 @@
 // ProjectName SDK utility: makeFetchDef.
 
-using Voxgig.Struct;
-
 namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
@@ -14,6 +12,10 @@ public static partial class SdkUtility
         ctx.Result ??= new Result(new Dictionary<string, object?>());
 
         spec.Step = "prepare";
+
+        // A hook may have set these.
+        spec.Params = Helpers.ToMapAny(Plain(spec.Params)) ?? new();
+        spec.Query = Helpers.ToMapAny(Plain(spec.Query)) ?? new();
 
         var url = ctx.Utility!.MakeUrl(ctx);
 
@@ -60,18 +62,26 @@ public static partial class SdkUtility
         }
         else if (spec.Body != null)
         {
-            fetchdef["body"] = RequestBody(ctx.Point, spec.Body);
+            try
+            {
+                fetchdef["body"] = RequestBody(ctx.Point, spec.Body);
+            }
+            catch (ArgumentException err)
+            {
+                // The error holds a copy of the body, which one that holds itself would never end.
+                spec.Body = Plain(spec.Body);
+                throw ctx.MakeError("request_body_encode", err.Message);
+            }
         }
 
         return fetchdef;
     }
 
-    // A server may refuse a content type without a body. A GET, where none does,
-    // keeps the client's, and a call that passes a type itself keeps its own.
+    // A server may refuse a content type without a body. None does for a GET or a
+    // HEAD, which keep the client's, and a call that passes a type itself keeps it.
     private static void DropUnusedType(Context ctx, Spec spec)
     {
-        var kind = StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "body"), "kind") as string;
-        var bare = spec.Body == null && ("DELETE" == spec.Method || "none" == kind);
+        var bare = spec.Body == null && spec.Method is not ("GET" or "HEAD");
         if (bare && !OwnNames(ctx).Contains(Placed("header", "content-type")))
         {
             DropHeaders(spec.Headers, new[] { "content-type" });

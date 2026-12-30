@@ -263,7 +263,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
     const match = '{ ' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
       .map(([k, v]) => `${jsKey(k)}: ` + ('id' === k && created ? recid('record') :
-        `setup.idmap[${JSON.stringify(v)}] ?? setup.idmap[${JSON.stringify(k)}]`))
+        '*' === v ? JSON.stringify(v) : `setup.idmap[${JSON.stringify(v)}] ?? setup.idmap[${JSON.stringify(k)}]`))
       .join(', ') + ' }'
 
     lines.push(`
@@ -383,7 +383,8 @@ function basicSetupSource(ctx$: any, model: any, target: any, entity: any, basic
 ${liveStrictNote(liveStrict(model, target.name), '//')}
 const LIVE_STRICT = ${liveStrict(model, target.name)}
 
-function basicSetup(extra?: any) {
+// Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+function basicSetup(extra: any = { feature: { rbac: { permissions: ['*'] }, validate: { active: false } } }) {
   // TODO: fix test def options
   const options: any = {} // ${jsonify(basicflow.test, { offset: indent - 2 })}
 
@@ -609,6 +610,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 `)
     }
   })
+  parentMatch(step, datavar, entity, hasEntIdU ? srcdatavar : undefined)
 
 
   for (let sI = 0; sI < step.s.length; sI++) {
@@ -882,7 +884,9 @@ function failureTests(model: Model, entity: ModelEntity): string {
       .stream('list', undefined, { ctrl: { throw: false } })) { }
 
     if (null != (config as any).feature?.rbac) {
-      const denied = ${SDK}.test(undefined, atPath({ feature: { rbac: { active: true, deny: true } } }))
+      const denied = ${SDK}.test(undefined, atPath({
+        feature: { rbac: { active: true, rules: { '${entity.name}.list': 'nobody' } } },
+      }))
       await assert.rejects(async () => {
         for await (const _item of denied.${Entity}().stream('list')) { }
       }, (err: any) => 'rbac_denied' === err.code)

@@ -53,6 +53,17 @@ sub make_response {
   };
 }
 
+# make_response as the SDK's own transport answers: the text it read, and the
+# values it parsed from it.
+sub make_texted {
+  my ($text, $headers) = @_;
+  my $res = make_response(200, undef, $headers);
+  $res->{body} = $text;
+  $res->{json} = ProjectNameUtilities::text_json($text, Voxgig::Struct::parse_json($text));
+  $res->{unreadable} = 0;
+  return $res;
+}
+
 # A response whose body counts the times it is let go, and that count.
 sub held {
   my ($status) = @_;
@@ -216,8 +227,8 @@ sub recording_server {
       'ctrl' => ($args{ctrl} || {}),
       'reqmatch' => ($args{reqmatch} || {}),
       'reqdata' => ($args{reqdata} || {}),
-      'point' => $args{point},
     }, $self->{rootctx});
+    $ctx->{point} = $args{point} if $args{point};
 
     $self->fire($ctx, 'PostConstructEntity');
 
@@ -357,6 +368,10 @@ sub drain_stream {
 
 ok(has_feature('test'), 'at least the test feature is present');
 
+# What a feature that lists its records on the client keeps of them. The
+# default keeps a thousand.
+my @MAX_CASES = ([3, 2, 'max' => 2], [3, 0, 'max' => 0], [1001, 1000]);
+
 
 # === netsim ===
 
@@ -431,6 +446,18 @@ if (has_feature('netsim')) {
   }
 }
 else { note('feature "netsim" not present in this SDK') }
+
+if (has_feature('netsim')) {
+  for my $case (@MAX_CASES) {
+    my ($records, $kept, @options) = @$case;
+    my $h = harness([fspec('netsim', 'errorTimes' => 1, 'failTimes' => 2, @options)]);
+    $h->op for 1 .. $records;
+    my $track = $h->track('_netsim');
+    is_deeply([$track->{calls}, scalar @{ $track->{applied} }], [$records, $kept],
+      "netsim keeps the last $kept of $records records");
+    is($track->{applied}[0]{failStatus}, $kept ? 503 : undef, 'netsim drops its oldest record first');
+  }
+}
 
 
 # === body faults ===
@@ -584,6 +611,35 @@ if (has_feature('retry')) {
     is(scalar @$calls, 3, 'retry exhausted: 3 calls');
   }
 
+  for (['fetch_getonly_block', 1, 0, 0], ['fetch_tls', 1, 0, 0], ['hmac_secret', 1, 0, 0],
+       ['request_aborted', 1, 0, 0], ['request_body_encode', 1, 0, 0],
+       ['timeout', 3, 2, 3], ['netsim_conn', 3, 2, 3], ['', 3, 2, 3]) {
+    my ($code, @want) = @$_;
+    my $clock = HarnessClock->new;
+    my ($server, $calls) = recording_server(sub {
+      (undef, '' eq $code ? "no answer\n" : ProjectNameError->new($code, 'no answer'));
+    });
+    my $h = harness([fspec('retry',
+      'retries' => 2, 'minDelay' => 1, 'jitter' => 0, 'sleep' => $clock->sleeper)],
+      server => $server);
+    my (undef, $err) = $h->{utility}{fetcher}->($h->{rootctx}, 'http://api.test/w',
+      { 'method' => 'GET', 'headers' => {} });
+    ok(defined $err, "retry: a failure '$code' is the caller's");
+    my $track = $h->track('_retry') || { retries => [] };
+    is_deeply([scalar @$calls, scalar @{$track->{retries}}, $clock->time], \@want,
+      "retry: a failure '$code' is sent $want[0] time(s)");
+  }
+
+  {
+    my $clock = HarnessClock->new;
+    my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+      'base' => 'https://127.0.0.1:1', 'auth' => { 'active' => 0 }, 'tls' => { 'fingerprint' => 'none' },
+      'feature' => { 'retry' => { 'active' => 1, 'sleep' => $clock->sleeper } } }));
+    my $res = $client->direct({ 'path' => '/w' });
+    is_deeply([$res->{err}{code}, $clock->time], ['fetch_tls', 0],
+      'retry: a fingerprint that is none is refused once');
+  }
+
   if (has_feature('netsim')) {
     my $clock = HarnessClock->new;
     my $h = harness([
@@ -593,6 +649,19 @@ if (has_feature('retry')) {
     ]);
     ok($h->op->{ok}, 'retry honours a server retry-after: op ok');
     is($clock->time, 2000, 'retry honours a server retry-after: waited 2000ms');
+  }
+
+  for my $case (@MAX_CASES) {
+    my ($records, $kept, @options) = @$case;
+    my $clock = HarnessClock->new;
+    my ($server) = recording_server(sub { (make_response($_[0] <= $records ? 503 : 200, {}), undef) });
+    my $h = harness([fspec('retry', 'retries' => $records, 'minDelay' => 1, 'factor' => 1,
+      'jitter' => 0, 'sleep' => $clock->sleeper, @options)], server => $server);
+    ok($h->op->{ok}, "retry succeeds after $records retries");
+    my $track = $h->track('_retry');
+    is_deeply([$track->{attempts}, scalar @{ $track->{retries} }], [$records, $kept],
+      "retry keeps the last $kept of $records records");
+    is($track->{retries}[0]{attempt}, $kept ? 2 : undef, 'retry drops its oldest record first');
   }
 
   {
@@ -700,6 +769,73 @@ if (has_feature('timeout')) {
       'timeout: an answer that comes after the deadline is let go once: the late answers were let go '
         . join(', ', map { "$_ $released{$_}" } sort keys %released) . ' time(s)');
   }
+
+  # The server answers /quick. It is never done with the others: /still says
+  # nothing, /half stops inside its body, and /slow drips it.
+  SKIP: {
+    my @late = qw(still half slow);
+    my $count = 2 * (1 + 2 * @late);
+    require IO::Select;
+    require IO::Socket::INET;
+    require POSIX;
+    my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 5, ReuseAddr => 1)
+      or skip("no listener: $!", $count);
+    my $pid = fork();
+    skip('no fork', $count) unless defined $pid;
+    if (0 == $pid) {
+      local $SIG{PIPE} = 'IGNORE';
+      my $head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ";
+      my %says = ('quick' => "${head}2\r\n\r\n{}", 'half' => "${head}400\r\n\r\n{", 'slow' => "${head}400\r\n\r\n");
+      my $open = IO::Select->new($server);
+      my (%slow, $done);
+      my $ends = Time::HiRes::time() + 30;
+      until ($done || $ends < Time::HiRes::time()) {
+        for my $sock ($open->can_read(0.02)) {
+          if ($sock == $server) { $open->add($server->accept); next }
+          my $text = '';
+          sysread($sock, $text, 65536);
+          my ($path) = $text =~ m{\A\S+ /(\w+)};
+          if (!defined $path) { delete $slow{$sock}; $open->remove($sock); close $sock; next }
+          $done = 'stop' eq $path;
+          syswrite($sock, $says{$path}) if $says{$path};
+          $slow{$sock} = $sock if 'slow' eq $path;
+        }
+        syswrite($_, ' ') for values %slow;
+      }
+      # Windows forks a thread, where _exit ends the whole test process.
+      $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
+    }
+    my $port = $server->sockport;
+    close $server;
+
+    my $call = sub {
+      my ($path, $ms) = @_;
+      my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+        'base' => "http://127.0.0.1:$port", 'auth' => { 'active' => 0 },
+        'feature' => { 'timeout' => { 'active' => 1, 'ms' => $ms }, 'retry' => { 'active' => 0 },
+          'cache' => { 'active' => 0 } } }));
+      my $began = Time::HiRes::time();
+      my $res = $client->direct({ 'path' => "/$path", 'method' => 'GET' });
+      return ($res, Time::HiRes::time() - $began);
+    };
+    for my $alarm ("the platform's alarm", 'no alarm') {
+      no warnings qw(once prototype redefine);
+      local *Time::HiRes::ualarm = sub { die "no alarm\n" } if 'no alarm' eq $alarm;
+      my ($quick) = $call->('quick', 5000);
+      ok($quick->{ok}, "timeout, $alarm: an answer in time passes")
+        or diag($quick->{err});
+      for my $path (@late) {
+        my ($res, $took) = $call->($path, 300);
+        is(ref $res->{err} ? $res->{err}{code} : $res->{err}, 'timeout', "timeout, $alarm: /$path ends in the code");
+        ok($took < 5, "timeout, $alarm: /$path ends at its deadline: it took " . sprintf('%.1f', $took) . ' seconds');
+      }
+    }
+
+    my $stop = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $port);
+    print {$stop} "GET /stop HTTP/1.0\r\n\r\n" if $stop;
+    close $stop if $stop;
+    waitpid($pid, 0);
+  }
 }
 else { note('feature "timeout" not present in this SDK') }
 
@@ -770,6 +906,197 @@ if (has_feature('cache')) {
     is($h->track('_cache')->{bypass}, 2, 'cache tracked 2 bypasses');
   }
 
+  my $written = sub { Voxgig::Struct::jsonify($_[0], { 'indent' => 0 }) };
+
+  {
+    my $text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}';
+    my ($server, $calls) = recording_server(sub { (make_texted($text), undef) });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    my $miss = $h->op('path' => '/w/1');
+    my $hit = $h->op('path' => '/w/1');
+    for my $answer ($miss, $hit) {
+      my $seen = $answer->{data};
+      is($written->($seen), $text, 'cache: an answer holds the values of its text');
+      $seen->{list}[1]{deep} = 'changed';
+      $seen->{id} = 'changed';
+      is($written->($h->op('path' => '/w/1')->{data}), $text, 'cache: a change to one answer reaches no later one');
+    }
+    is(scalar @$calls, 1, 'cache: each of those was a hit');
+    is($hit->{ctx}{response}{body}, $text, 'cache: a hit gives the text');
+    for my $entry (values %{ $h->feature('cache')->{store} }) {
+      is($entry->{snapshot}{data}, undef, 'cache: the entry holds no parsed body beside the text');
+      is($entry->{size}, length($text), 'cache: the entry counts its text');
+    }
+  }
+
+  {
+    my $text = "\xEF\xBB\xBF" . '{"id":"w1"}';
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_texted('{"id":"w1"}');
+      $res->{body} = $text;
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    for my $which ('the miss', 'a hit') {
+      my $answer = $h->op('path' => '/w/1');
+      is($written->($answer->{data}), '{"id":"w1"}', "cache: $which is read past a byte-order mark");
+      is($answer->{ctx}{response}{body}, $text, "cache: the text of $which keeps its byte-order mark");
+    }
+    is(scalar @$calls, 1, 'cache: that took one call');
+    is($h->feature('cache')->{size}, length($text), 'cache: the entry is the marked text alone');
+  }
+
+  # Read from its text, the count would be a number.
+  for my $text ('not-used', '{"id":"w1","count":3,"list":[1,{"deep":true}]}') {
+    my $made = sub {
+      Voxgig::Struct::jm('id' => 'w1', 'count' => '3', 'list' => [1, Voxgig::Struct::jm('deep' => Voxgig::Struct::JTRUE())])
+    };
+    my $want = $written->($made->());
+    my $seed = $made->();
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_response(200, $seed);
+      $res->{body} = $text;
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    for my $n (1, 2) {
+      my $seen = $h->op('path' => '/w/1')->{data};
+      is($written->($seen), $want, "cache: answer $n holds the values the transport gave");
+      $seen->{list}[1]{deep} = 'changed';
+      $seen->{id} = 'changed';
+      is($written->($seed), $want, "cache: a change to answer $n does not reach the transport's own value");
+    }
+    $seed->{id} = 'theirs';
+    is($written->($h->op('path' => '/w/1')->{data}), $want, 'cache: the entry holds a copy of its own');
+    is(scalar @$calls, 1, 'cache: values are stored');
+  }
+
+  # A plain hash has no order that the text could lose.
+  for my $case ([{ 'a' => 2, 'b' => 1 }, 0], [{ 'b' => 1 }, 1], [{ 'a' => 2, 'b' => 1, 'c' => 3 }, 1]) {
+    my ($given, $valued) = @$case;
+    my $names = CORE::join(',', sort keys %$given);
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_texted('{"b":1,"a":2}');
+      $res->{json} = sub { $given };
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    is_deeply($h->op('path' => '/w/1')->{data}, $given, "cache gives a plain hash of $names: answer $_") for 1, 2;
+    is(scalar @$calls, 1, "cache gives a plain hash of $names: 1 call");
+    is($_->{snapshot}{valued}, $valued, "cache keeps the values of $names beside the text: $valued")
+      for values %{ $h->feature('cache')->{store} };
+  }
+
+  for my $case (
+    ['in place', sub { $_[0]{json}->()->{name} = 'ours' }],
+    ['its own json', sub { $_[0]{json} = sub { Voxgig::Struct::jm('id' => 'w1', 'name' => 'ours') } }],
+    ['in place, once read', sub {
+      my $read = $_[0]{json};
+      $_[0]{json} = sub { my $data = $read->(); $data->{name} = 'ours'; return $data };
+    }],
+  ) {
+    my ($how, $change) = @$case;
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_texted('{"id":"w1","name":"theirs"}');
+      $change->($res);
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    is($written->($h->op('path' => '/w/1')->{data}), '{"id":"w1","name":"ours"}',
+      "cache keeps what a wrapper beneath it changed, $how: answer $_") for 1, 2;
+    is(scalar @$calls, 1, "cache keeps what a wrapper beneath it changed, $how: 1 call");
+  }
+
+  # No JSON, so that a reading of it shows.
+  {
+    my $value = { 'id' => 'w1' };
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => sub {
+      my $res = make_response(200);
+      $res->{body} = 'unread';
+      $res->{json} = ProjectNameUtilities::text_json('unread', $value);
+      return ($res, undef);
+    });
+    is($h->op('path' => '/w/1')->{data}, $value, 'cache: a miss takes the value the transport read');
+    is_deeply([map { $_->{size} } values %{ $h->feature('cache')->{store} }], [6], 'cache: a miss reads no text');
+  }
+
+  for my $case (
+    ['a text over the bound', make_texted('"' . ('x' x 99) . '"'), 0],
+    ['an answer of no lifetime', make_texted('"x"', { 'cache-control' => 'no-store' }), 0],
+    # How long values are shows only once they are read.
+    ['values over the bound', make_response(200, 'x' x 99), 1],
+  ) {
+    my ($what, $res, $reads) = @$case;
+    my $want = $res->{json}->();
+    my $seen = 0;
+    $res->{json} = sub { $seen++; $want };
+    my $h = harness([fspec('cache', 'ttl' => 10000, 'size' => { 'max' => 100 })], server => sub { ($res, undef) });
+    my ($out, $err) = $h->{utility}{fetcher}->($h->{rootctx}, 'http://api.test/w/1', { 'method' => 'GET' });
+    is($seen, $reads, "cache reads $what $reads time(s)");
+    is($out->{json}->(), $want, "cache hands on $what");
+    is($h->track('_cache')->{bypass}, 1, "cache passes by $what");
+    is(scalar keys %{ $h->feature('cache')->{store} }, 0, "cache does not store $what");
+  }
+
+  for my $max (0, -1) {
+    my ($server) = recording_server(sub { (make_texted('"' . $_[0] . '"'), undef) });
+    my $h = harness([fspec('cache', 'max' => $max)], server => $server);
+    is_deeply([$h->op->{data}, $h->op->{data}], ['1', '2'], "cache with a max of $max reads each time");
+    is_deeply($h->track('_cache'), { 'hit' => 0, 'miss' => 0, 'bypass' => 2 },
+      "cache with a max of $max passes each by");
+    is(scalar keys %{ $h->feature('cache')->{store} }, 0, "cache stores nothing at a max of $max");
+  }
+
+  {
+    my %sizes = ('/a' => 40, '/b' => 40, '/c' => 40, '/large' => 90, '/over' => 101);
+    my $calls = 0;
+    my $h = harness([fspec('cache', 'ttl' => 10000, 'size' => { 'max' => 100 })], server => sub {
+      my ($fctx, $url) = @_;
+      $calls++;
+      (my $path = $url) =~ s{^http://api\.test}{};
+      return (make_texted('"' . ('x' x ($sizes{$path} - 2)) . '"'), undef);
+    });
+    my $n = 0;
+    for my $step (
+      ['/a', 1, 40], ['/b', 2, 80],
+      # The oldest goes, and the two newest stay.
+      ['/c', 3, 80], ['/b', 3, 80], ['/c', 3, 80],
+      # Longer than the bound by itself: handed on whole, and nothing goes.
+      ['/over', 4, 80], ['/b', 4, 80],
+      ['/large', 5, 90], ['/large', 5, 90], ['/b', 6, 40],
+    ) {
+      my ($path, $wanted, $total) = @$step;
+      $n++;
+      my $data = $h->op('path' => $path)->{data};
+      is_deeply([length($data), $calls, $h->feature('cache')->{size}], [$sizes{$path} - 2, $wanted, $total],
+        "cache bounds the text of the store: read $n, $path");
+    }
+    is($h->track('_cache')->{bypass}, 1, 'cache bounds the text of the store: 1 passed by');
+  }
+
+  {
+    my $clock = HarnessClock->new;
+    my ($server) = recording_server(sub {
+      ((9 == $_[0] ? make_response(500) : make_texted(qq("$_[0]"))), undef) });
+    my $h = harness([fspec('cache', 'ttl' => 10000, 'max' => 2, 'now' => $clock->now)], server => $server);
+    for my $step (
+      ['load', '/a', 0, 3],
+      ['load', '/a', 20000, 3], # replaces the expired one
+      ['load', '/b', 0, 6],
+      ['load', '/c', 0, 6], # evicts /a
+      ['update', '/b', 0, 3],
+      ['update', '/c', 0, 0],
+      ['load', '/d', 0, 3],
+      ['load', '/e', 20000, 6],
+      ['load', '/d', 0, 3], # expired, and the read then failed
+    ) {
+      my ($opname, $path, $wait, $total) = @$step;
+      $clock->advance($wait);
+      $h->op('opname' => $opname, 'path' => $path);
+      is($h->feature('cache')->{size}, $total, "cache: an entry gives its text back: $opname $path");
+    }
+  }
+
   {
     my @sent;
     my ($server, $calls) = recording_server(sub {
@@ -796,17 +1123,19 @@ if (has_feature('cache')) {
 
   {
     my %shapes;
-    for my $shape (['no reader', 0, undef], ['read by its json', 1, undef],
+    for my $shape (['no reader', 0, undef], ['a null body', 1, undef], ['read by its json', 1, undef],
       ['another type than json', 0, 'audio/wav']) {
       my ($name, $reads, $mtype) = @$shape;
       my ($res, $let) = held(200);
       delete $res->{json} unless $reads;
+      $res->{body} = undef if 'a null body' eq $name;
       $res->{headers} = { 'content-type' => $mtype } if defined $mtype;
       my ($server) = recording_server(sub { ($res, undef) });
       harness([fspec('cache')], server => $server)->op('path' => '/w/1');
       $shapes{$name} = $let->{released};
     }
-    is_deeply(\%shapes, { 'no reader' => 1, 'read by its json' => 0, 'another type than json' => 0 },
+    is_deeply(\%shapes,
+      { 'no reader' => 1, 'a null body' => 1, 'read by its json' => 0, 'another type than json' => 0 },
       'cache: an answer the replay stands in for, its body unread, is let go once: '
       . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes));
   }
@@ -847,6 +1176,37 @@ if (has_feature('cache')) {
     is(scalar @$calls, 2, 'cache keys on the request headers');
     $h->op('path' => '/w/1', 'headers' => { 'x-tenant' => 'tenant-b' });
     is(scalar @$calls, 2, 'cache shares an entry between the same headers');
+    $h->op('path' => '/w/1', 'headers' => { 'x-tenant' => ['a', $_] }) for qw(b c c);
+    is(scalar @$calls, 4, 'cache tells a list in a header from another');
+  }
+
+  # A feature, the names it gives its headers, and a header of the caller's.
+  for my $case (
+    ['clienttrack', {}, 'X-Client-Id'],
+    ['clienttrack', { 'request' => 'X-Call' }, 'X-Request-Id'],
+    ['telemetry', {}, 'X-Mine'],
+    ['telemetry', { 'trace' => 'X-A', 'span' => 'X-B', 'parent' => 'X-C' }, 'traceparent'],
+  ) {
+    my ($name, $headers, $own) = @$case;
+    next unless has_feature($name);
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('cache', 'ttl' => 10000), fspec($name, 'headers' => $headers)],
+      server => $server);
+    my @sent;
+    for my $mine ({}, {}, { $own => 'a' }, { $own => 'b' }, { $own => 'b' }) {
+      $h->op('path' => '/w/1', 'headers' => $mine);
+      push @sent, scalar @$calls;
+    }
+    is_deeply(\@sent, [1, 1, 2, 3, 3],
+      "cache: a header $name writes anew for each call stays out of the key, $own does not");
+  }
+
+  if (has_feature('idempotency')) {
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('cache', 'methods' => ['GET', 'POST']), fspec('idempotency')],
+      server => $server);
+    $h->op('opname' => 'create', 'path' => '/w') for 1, 2;
+    is(scalar @$calls, 2, 'cache: idempotency keys keep two equal writes apart');
   }
 
   {
@@ -941,6 +1301,24 @@ if (has_feature('idempotency')) {
       { 'method' => 'POST', 'headers' => { 'Idempotency-Key' => 'k1' } }),
       'a transfer reads an empty header option as the default');
   }
+
+  if (has_feature('clienttrack')) {
+    my @seen;
+    for (1 .. 2) {
+      srand(42);
+      my ($server, $calls) = recording_server();
+      my $h = harness([fspec('idempotency'), fspec('clienttrack')], server => $server);
+      $h->op('opname' => 'create', 'path' => '/w');
+      push @seen, @{ $calls->[0]{fetchdef}{headers} }{ 'Idempotency-Key', 'X-Client-Id', 'X-Request-Id' };
+    }
+    srand();
+    my %apart = map { $_ => 1 } @seen;
+    is(scalar(keys %apart), 6, 'idempotency keys and client ids do not follow a seed');
+    like($seen[0], qr/^[0-9a-f]{24}\z/, 'an idempotency key has 24 hex digits');
+    like($seen[1], qr/^s-[0-9a-f]{18}\z/, 'a client id has 18 hex digits');
+    like($seen[2], qr/^r-[0-9a-f]{18}\z/, 'a request id has 18 hex digits');
+  }
+  else { note('feature "clienttrack" not present in this SDK') }
 }
 else { note('feature "idempotency" not present in this SDK') }
 
@@ -1074,6 +1452,17 @@ if (has_feature('telemetry')) {
     is($t->{active}, 0, 'telemetry no active spans left');
   }
 
+  for my $case (@MAX_CASES) {
+    my ($records, $kept, @options) = @$case;
+    my $exported = 0;
+    my $h = harness([fspec('telemetry', 'exporter' => sub { $exported++ }, @options)]);
+    $h->op('entity' => "w$_") for 1 .. $records;
+    my $track = $h->track('_telemetry');
+    is_deeply([$exported, scalar @{ $track->{spans} }, $track->{active}], [$records, $kept, 0],
+      "telemetry keeps the last $kept of $records spans");
+    is($track->{spans}[0]{name}, $kept ? 'w2.load' : undef, 'telemetry drops its oldest span first');
+  }
+
   {
     my $h = harness([fspec('telemetry',
       'idgen' => sub { "$_[0]-X" }, 'now' => sub { 5 })]);
@@ -1100,6 +1489,15 @@ if (has_feature('debug')) {
     # Masked by the SDK's own clean rule (authorization is a clean.keys
     # name), which the feature's redact list now sits on top of.
     is($seen->[0]{headers}{authorization}, '[redacted]', 'debug redacts authorization');
+  }
+
+  for my $max (0, -1) {
+    my $seen = [];
+    my $h = harness([fspec('debug', 'max' => $max, 'onEntry' => sub { push @$seen, $_[0] })]);
+    $h->op;
+    $h->op('opname' => 'list');
+    is_deeply([scalar @{ $h->track('_debug')->{entries} }, scalar @$seen], [0, 2],
+      "debug keeps nothing at a max of $max");
   }
 
   if (has_feature('netsim')) {
@@ -1192,6 +1590,15 @@ if (has_feature('audit')) {
     my $rec = $h->track('_audit')->{records}[0];
     is($rec->{actor}, 'anonymous', 'audit default actor');
     is($rec->{ts}, 42, 'audit injected clock');
+  }
+
+  for my $max (0, -1) {
+    my $sink = [];
+    my $h = harness([fspec('audit', 'max' => $max, 'sink' => sub { push @$sink, $_[0] })]);
+    $h->op;
+    $h->op('opname' => 'list');
+    is_deeply([scalar @{ $h->track('_audit')->{records} }, scalar @$sink], [0, 2],
+      "audit keeps nothing at a max of $max");
   }
 
   {
@@ -1633,7 +2040,278 @@ else { note('feature "clienttrack" not present in this SDK') }
 
 # === paging ===
 
+# What the config says of a list's paging, the answer the list gets, the
+# requests it sends and the record it leaves. One with `answers` gets them in
+# turn, and its record is that of the last one.
+my $PAGING_CASES = <<'JSON';
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+  {"name": "a blank cursor",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a blank header",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+  {"name": "a cursor of 0", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+    "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a next page of 0",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "0"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a next page of false",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "more pages by their number", "query": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+      {"res": {"has_more": false}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "more pages by their number in the body", "fields": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "more pages and nothing to ask with",
+    "answers": [{"res": {"has_more": true}}],
+    "urls": ["/w?page=1"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    "answers": [{"res": {"next": "/w?page=1"}}],
+    "urls": ["/w?limit=5&page=1"],
+    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+  {"name": "the page number just asked for",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+  {"name": "a cursor that comes back",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+  {"name": "a scroll until a page is empty", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+      {"res": [2], "headers": {"x-cursor": "s1"}},
+      {"res": [], "headers": {"x-cursor": "s1"}}],
+    "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "an empty page with a new cursor", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": "c2"}},
+      {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+    "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+    "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+    "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+  {"name": "a cursor beside an empty next cursor",
+    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link to another origin",
+    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+    "urls": ["/w?page=1"],
+    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+      "hasMore": false, "unreachable": true}},
+  {"name": "a URL for the next page",
+    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a path for the next page",
+    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number where a next is a link", "options": {"next": "url"},
+    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a next that is a page number", "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link inside a next",
+    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+      {"res": {"next": {"page": 4}}}],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a next that is a flag", "query": ["page"],
+    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+    "answers": [{"res": {"meta": {"after": true}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": {"id": 5}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+    "body": {"about": "x"},
+    "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+      {"res": {"next_cursor": {}}}],
+    "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+    "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+  {"name": "a page count", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+    "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+    "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+      {"res": {"pages": [3], "limit": 2, "total": 4}}],
+    "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+  {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+      {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+    "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size of 0", "query": ["page"],
+    "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next link whose URL holds a comma", "query": ["page"],
+    "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+    "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next page given as an object", "query": ["page"],
+    "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+      {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+    "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a link that is not next", "query": ["page"],
+    "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside an empty header", "query": ["page"],
+    "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a next of null", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3, "next": null}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+    "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count on a route that takes no page",
+    "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+    "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+    "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+  {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+    "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+]
+JSON
+
+# A point as the generated config writes it.
+sub paging_point {
+  my ($case) = @_;
+  return { 'kind' => 'graphql', 'method' => 'POST', 'graphql' => {
+    'vars' => [ map { +{ 'name' => $_ } } @{ $case->{vars} } ],
+    'page' => { 'connpath' => 'data.w', 'cursor' => 'pageInfo.endCursor', 'more' => 'pageInfo.hasNextPage' },
+  } } if $case->{vars};
+  my $page = $case->{page};
+  my $point = {
+    'kind' => 'http', 'method' => 'GET',
+    'args' => { 'query' => [ map { +{ 'name' => $_, 'orig' => $_, 'kind' => 'query' } } @{ $case->{query} || [] } ] },
+    'transform' => {
+      'res' => '`body.items`',
+      $page ? ('page' => { map { $_ => "`$page->{$_}`" } keys %$page }) : (),
+    },
+  };
+  return $case->{fields} ? { %$point, 'method' => 'POST', 'fields' => $case->{fields} } : $point;
+}
+
 if (has_feature('paging')) {
+  for my $case (@{ Voxgig::Struct::parse_json($PAGING_CASES) }) {
+    my @answers = @{ $case->{answers} || [$case] };
+    my ($server, $calls) = recording_server(sub {
+      my ($n) = @_;
+      my $answer = $answers[$n < @answers ? $n - 1 : -1];
+      (make_response(200, $answer->{res}, $answer->{headers} || {}), undef);
+    });
+    my $h = harness([fspec('paging', %{ $case->{options} || {} })], server => $server);
+    my $pg = {};
+    for my $n (0 .. $#{ $case->{urls} }) {
+      my $point = paging_point($case);
+      $h->op('opname' => 'list', 'method' => $point->{method}, 'path' => '/w', 'point' => $point,
+        'body' => $case->{body} && { %{ $case->{body} } }, 'ctrl' => { 'paging' => $pg });
+      is($calls->[$n]{url}, 'http://api.test' . $case->{urls}[$n], "paging, $case->{name}: request $n");
+      is_deeply(Voxgig::Struct::parse_json($calls->[$n]{fetchdef}{body}), $case->{bodies}[$n],
+        "paging, $case->{name}: body $n") if $case->{bodies};
+      ok($pg->{hasMore}, "paging, $case->{name}: more after request $n") if $n < $#answers;
+      next if $n != $#answers;
+      for my $part (sort keys %{ $case->{paging} }) {
+        my $want = $case->{paging}{$part};
+        $want = Voxgig::Struct::is_jbool($want) ? ProjectNameHelpers::is_true($want) : undef if ref $want;
+        is($pg->{$part}, $want, "paging, $case->{name}: $part");
+      }
+    }
+  }
+
   {
     my ($server, $calls) = recording_server(sub {
       (make_response(200, { 'items' => [1, 2] }, {
@@ -1747,6 +2425,15 @@ if (has_feature('streaming')) {
     my $res = $h->op('opname' => 'list', 'path' => '/w');
     is_deeply(drain_stream($res->{result}{stream}), [[1, 2], [3, 4], [5]],
       'streaming batches with chunkSize');
+  }
+
+  {
+    my ($server, $calls) = recording_server(sub { (make_response(200, [1, 2]), undef) });
+    my $h = harness([fspec('streaming')], server => $server);
+    my $kept = $h->op('opname' => 'list', 'path' => '/w')->{result};
+    ok($kept->{streaming}, 'streaming: a result to let go is streamed');
+    Scalar::Util::weaken($kept);
+    ok(!defined $kept, 'streaming: a result the caller lets go is freed');
   }
 
   {

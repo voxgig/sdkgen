@@ -117,18 +117,17 @@ pub fn prepare_query_util(ctx: &Rc<Context>) -> Value {
 
     // A create or update passes its query arguments in its data, and the
     // client's params option gives one the call does not.
-    for (name, wire, given) in call_args(ctx, "query") {
-        if contains(&name) || in_args(&name) || elsewhere(&name) {
+    for arg in call_args(ctx, "query") {
+        if contains(&arg.name) || in_args(&arg.name) || elsewhere(&arg.name) {
             continue;
         }
-        let have = getp(&out, &wire);
-        let val = if (given.is_noval() || given.is_null()) && (have.is_noval() || have.is_null()) {
-            param_default(ctx, &name, &wire)
+        let val = if arg.val.is_nullish() && getp(&out, &arg.wire).is_nullish() {
+            param_default(ctx, &arg.name, &arg.wire)
         } else {
-            given
+            arg.val
         };
-        if !val.is_noval() && !val.is_null() {
-            setp(&out, &wire, val);
+        if !val.is_nullish() {
+            setp(&out, &arg.wire, val);
         }
     }
 

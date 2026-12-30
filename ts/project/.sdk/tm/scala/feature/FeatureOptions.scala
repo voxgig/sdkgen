@@ -1,7 +1,9 @@
 package SCALAPACKAGE.feature
 
+import java.security.SecureRandom
 import java.util.{ArrayList, List => JList, Map => JMap}
 import java.util.function.{IntConsumer, LongSupplier}
+import SCALAPACKAGE.core.Context
 
 // Shared option readers for the feature implementations.
 object FeatureOptions {
@@ -118,6 +120,15 @@ object FeatureOptions {
     headers.put(name, value)
   }
 
+  // Names headers a feature wrote anew for this call: the cache leaves them
+  // out of its key.
+  def fpercall(ctx: Context, names: String*): Unit = {
+    val all = new ArrayList[Object]()
+    ctx.out.get("percall") match { case had: JList[_] => all.addAll(had.asInstanceOf[JList[Object]]); case _ => }
+    names.foreach(name => all.add(name))
+    ctx.out.put("percall", all)
+  }
+
   def fresStatus(res: Object): Int = res match {
     case m: JMap[_, _] =>
       m.asInstanceOf[JMap[String, Object]].get("status") match { case n: java.lang.Number => n.intValue(); case _ => -1 }
@@ -132,6 +143,16 @@ object FeatureOptions {
         case _ => ""
       }
     case _ => ""
+  }
+
+  private val RANDOM = new SecureRandom()
+
+  // The system's random source as lowercase hex digits, never all zeros. The
+  // ordinary generators repeat in processes restored from one snapshot.
+  def frandomHex(bytes: Int): String = {
+    val buf = new Array[Byte](bytes)
+    while ({ RANDOM.nextBytes(buf); buf.forall(_ == 0) }) ()
+    buf.map(b => "%02x".format(b & 0xff)).mkString
   }
 
   def fparseInt(s: String, dflt: Int): Int = {

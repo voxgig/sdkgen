@@ -256,7 +256,7 @@ module ProjectNameUtilities
           desc = { BINARY => "bytes" }
           desc["size"] = val.bytesize if bin["sized"]
         end
-      elsif val.respond_to?(:read)
+      elsif ProjectNameUtilities.stream?(val) || val.is_a?(Enumerator)
         desc = { BINARY => "stream" }
       end
       desc["type"] = bin["type"] if !desc.nil? && !bin.nil? && !bin["type"].nil?
@@ -456,8 +456,8 @@ module ProjectNameUtilities
     # @return [void]
     def self.add_sensitive(ctx, val, under = false, depth = 0, seen = [])
       return if val.nil? || depth >= MAXDEPTH
-      if val.is_a?(String) || val.is_a?(Integer) || val.is_a?(Float)
-        add(ctx, val.to_s) if under
+      if val.is_a?(String) || val.is_a?(Numeric)
+        [val.to_s, ProjectNameUtilities.scalar_text(val)].each { |text| add(ctx, text) } if under
         return
       end
       return unless val.is_a?(Hash) || val.is_a?(Array)

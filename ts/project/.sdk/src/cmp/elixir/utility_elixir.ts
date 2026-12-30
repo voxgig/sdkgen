@@ -155,27 +155,36 @@ function clean(o: any, dropDefaults?: boolean): any {
 
 
 // Option pairs as an elixir map literal: inline, or with an indent one key
-// per line, a nested map inline.
-function elixirOptions(pairs: OptionPairs, indent?: string): string {
-  const inline = (items: OptionPairs): string => '%{' + items.map(([k, v]) =>
-    elixirString(k) + ' => ' + (Array.isArray(v) ? inline(v) : v)).join(', ') + '}'
-  return null == indent ? inline(pairs) : '%{' + pairs.map(([k, v]) => '\n' + indent + '  ' +
-    elixirString(k) + ' => ' + (Array.isArray(v) ? inline(v) : v)).join(',') + '\n' + indent + '}'
+// per line as deep as `depth` nests, a map below inline.
+function elixirOptions(pairs: OptionPairs, indent?: string, depth: number = 1): string {
+  if (null == indent || depth < 1) {
+    return '%{' + pairs.map(([k, v]) =>
+      elixirString(k) + ' => ' + (Array.isArray(v) ? elixirOptions(v) : v)).join(', ') + '}'
+  }
+  return '%{' + pairs.map(([k, v]) => '\n' + indent + '  ' + elixirString(k) + ' => ' +
+    (Array.isArray(v) ? elixirOptions(v, indent + '  ', depth - 1) : v)).join(',') + '\n' + indent + '}'
 }
 
 
-// The client a quick start creates: its credential read from the environment
-// where the start shows one, each server variable the URL has no default for,
-// and each option the model requires, every option at its path.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, `System.get_env("${envName(model)}_APIKEY")`] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, `System.get_env("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return `${model.const.Name}.new(${0 === pairs.length ? '' : 'H.deep(' + elixirOptions(pairs) + ')'})`
 }
 
@@ -205,5 +214,6 @@ export {
   elixirListArgs,
   projectPath,
   quickClient,
+  quickOptions,
   testExample,
 }

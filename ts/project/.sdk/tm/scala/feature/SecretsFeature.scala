@@ -719,6 +719,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
         "secrets: token exchange failed: " + status + " from " + url)
     }
 
+    val read = res.get("json").isInstanceOf[Supplier[_]]
     val body = res.get("json") match {
       case sup: Supplier[_] => sup.asInstanceOf[Supplier[Object]].get()
       case _ => res.get("body")
@@ -732,6 +733,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
         }
       case _ => ""
     }
+
+    if (!read) Fetcher.closeBody(res)
 
     if ("" == token) {
       throw new SekretoError(

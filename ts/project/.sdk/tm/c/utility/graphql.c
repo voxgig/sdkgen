@@ -16,59 +16,65 @@
 //                         array under HTTP 200, so the status-driven path
 //                         in result_basic never sees them.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
 #include <string.h>
 
-// Uppercase copy, bounded. Used only to normalise an extension code.
-static void upper_copy(const char* src, char* dst, size_t cap) {
-  size_t i = 0;
-  if (src != NULL) {
-    for (; src[i] != '\0' && i + 1 < cap; i++) {
-      dst[i] = (char)ascii_upper((unsigned char)src[i]);
-    }
+// What a server calls an error's kind, less its separators, by the SDK's code.
+static const struct {
+  const char* code;
+  const char* words[5];
+} GRAPHQL_KINDS[] = {
+  { "request_notfound", { "NOTFOUND" } },
+  { "request_auth", { "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES" } },
+  { "request_ratelimit", { "RATELIMIT", "TOOMANY", "THROTTLED" } },
+  { "request_invalid", { "BADUSERINPUT", "VALIDATION", "INVALID" } },
+};
+
+// The letters and digits of a server's word, in capitals, bounded.
+static void kind_copy(voxgig_value* said, char* dst, size_t cap) {
+  size_t len = 0;
+  const char* src = voxgig_is_string(said) ? voxgig_as_string(said) : "";
+  for (; '\0' != *src && len + 1 < cap; src++) {
+    if (ascii_alnum((unsigned char)*src)) dst[len++] = (char)ascii_upper((unsigned char)*src);
   }
-  dst[i] = '\0';
+  dst[len] = '\0';
 }
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// The SDK's code for a GraphQL error. A server names its kind in
+// `extensions.code`, in `extensions.type` or beside the message in `type`;
+// the first of them that says one listed above decides.
 const char* graphql_error_code(voxgig_value* gqlerr) {
   voxgig_value* ext = getp(gqlerr, "extensions");
-
-  voxgig_value* code = getp(ext, "code");
-  if (!voxgig_is_string(code)) {
-    code = getp(ext, "type");
+  voxgig_value* kinds[] = { getp(ext, "code"), getp(ext, "type"), getp(gqlerr, "type") };
+  for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+    char said[128];
+    kind_copy(kinds[k], said, sizeof(said));
+    for (size_t i = 0; i < sizeof(GRAPHQL_KINDS) / sizeof(GRAPHQL_KINDS[0]); i++) {
+      for (const char* const* word = GRAPHQL_KINDS[i].words; NULL != *word; word++) {
+        if (strstr(said, *word)) return GRAPHQL_KINDS[i].code;
+      }
+    }
   }
-
-  char raw[128];
-  upper_copy(voxgig_is_string(code) ? voxgig_as_string(code) : "", raw, sizeof(raw));
-
-  if (strstr(raw, "AUTH") || strstr(raw, "FORBIDDEN") ||
-      strstr(raw, "UNAUTHENTICATED")) {
-    return "request_auth";
-  }
-  if (strstr(raw, "RATELIMIT") || strstr(raw, "RATE_LIMIT") ||
-      strstr(raw, "TOO_MANY")) {
-    return "request_ratelimit";
-  }
-  if (strstr(raw, "BAD_USER_INPUT") || strstr(raw, "VALIDATION") ||
-      strstr(raw, "INVALID")) {
-    return "request_invalid";
-  }
-
   return "request_graphql";
+}
+
+// Whether another variable of the document takes this name of the call.
+static bool taken(voxgig_list* vars, const char* key) {
+  for (size_t i = 0; i < vars->len; i++) {
+    voxgig_value* from = getp(vars->items[i], "from");
+    if (voxgig_is_string(from) && strcmp(voxgig_as_string(from), key) == 0) return true;
+  }
+  return false;
 }
 
 // Build the request body for a GraphQL point.
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty
-// `from`) takes the request data as a whole — which is what makes a
+// `from`) takes the rest of the request data — which is what makes a
 // generated create/update call look exactly like its REST equivalent.
 voxgig_value* graphql_body_util(Context* ctx) {
   voxgig_value* gql = getp(ctx->point, "graphql");
@@ -106,12 +112,12 @@ voxgig_value* graphql_body_util(Context* ctx) {
       const char* from = voxgig_is_string(fromval) ? voxgig_as_string(fromval) : "";
 
       if (from[0] == '\0') {
-        // The input object IS the request body. Strip the action selector,
-        // which is an SDK-side point discriminator, not an API field.
+        // The input object IS the request body, less the action selector, an
+        // SDK-side point discriminator, and each name another variable takes.
         voxgig_value* body = voxgig_new_map();
         voxgig_map* rm = voxgig_as_map(reqsrc);
         for (size_t j = 0; j < rm->len; j++) {
-          if (strcmp(rm->entries[j].key, "$action") != 0) {
+          if (strcmp(rm->entries[j].key, "$action") != 0 && !taken(vl, rm->entries[j].key)) {
             setp(body, rm->entries[j].key, v_share(rm->entries[j].value));
           }
         }

@@ -1,12 +1,15 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, isAuthActive, entityCollection, fact, optionDocs, entityOps, entityPath,
+  introOps, graphqlRow, pathLabel,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppVarName } from './utility_cpp'
+import { cppAccessor, cppClassName } from './Language_cpp'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -68,13 +71,13 @@ also provided.
 | \`options\` | \`() -> Value\` | Deep copy of current SDK options. |
 | \`getUtility\` | \`() -> UtilityPtr\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> Value\` | Build an HTTP request definition without sending. Throws on error. |
-| \`direct\` | \`(fetchargs) -> Value\` | Build and send an HTTP request. Returns a result Value (branch on \`ok\`). |
+| \`direct\` | \`(fetchargs) -> Value\` | Build and send an HTTP request. Returns a result Value (branch on \`ok\`). |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
-    const acc = cppVarName(ent.name)
+    const acc = cppAccessor(ent.name)
     const article = /^[aeiou]/i.test(ent.Name) ? 'an' : 'a'
-    Content(`| \`${acc}\` | \`(entopts) -> std::shared_ptr<${entityClassName(ent, entityCollection(model))}>\` | Create ${article} ${ent.Name} entity instance. |
+    Content(`| \`${acc}\` | \`(entopts) -> std::shared_ptr<${cppClassName(ent, entityCollection(model))}>\` | Create ${article} ${ent.Name} entity instance. |
 `)
   })
 
@@ -136,7 +139,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

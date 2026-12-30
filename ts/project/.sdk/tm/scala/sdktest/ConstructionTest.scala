@@ -39,6 +39,7 @@ object SdkConstructionTestMain {
     earlierForms(rep)
     deepest(rep)
     testSwitch(rep)
+    modelSettings(rep)
     listsReplace(rep)
     containers(rep)
     bound(rep)
@@ -485,6 +486,11 @@ object SdkConstructionTestMain {
           rep.check("call.argued", (if (yields) "KEYED01" else "CALL01") == carried(argued.wire, scheme),
             "an argument with " + set + ": " + argued.wire)
           rep.check("call.yielded", !yields || !registered(argued.client, "CALL01"), "what gave way was registered")
+          // Through a binary handle, what the entity's match holds is the call's own.
+          val filed = refusedCall(rep, set, scheme, "match" -> om(name -> "HELD01"),
+            "ctrl" -> om("transfer" -> om("slot" -> "", "direction" -> "write")))
+          rep.check("call.held", (if (yields) "KEYED01" else "HELD01") == carried(filed.wire, scheme),
+            "a handle with " + set + ": " + filed.wire)
           sent += (if (yields) 1 else 2)
         }
       }
@@ -730,6 +736,35 @@ object SdkConstructionTestMain {
     if (fails == rep.failures.size()) println("construction: the test option switches the test feature on")
   }
 
+  // A feature that starts has the settings the model gives it, whether its
+  // switch alone is given or the model starts it, and wherever this SDK sets
+  // the switch.
+  private def modelSettings(rep: SdkTestReport): Unit = {
+    def held(node: Object, key: String): JMap[String, Object] =
+      Option(map(node)).flatMap(own => Option(map(own.get(key)))).getOrElse(om())
+    def names(node: JMap[String, Object]): List[String] = node.keySet().toArray(new Array[String](0)).toList
+    val features = held(Config.makeConfig(), "feature")
+    val fails = rep.failures.size()
+    var count = 0
+    rep.scope("settings") {
+      for (on <- Nil :: names(features).map(List(_))) {
+        val options = SdkTestSupport.filled(turningOn(on))
+        val made = madeUnder(options, Config.makeConfig())
+        for (name <- names(features) if java.lang.Boolean.TRUE == OptionUtility.walk(made, activePath(name))) {
+          val own = held(features.get(name), "options")
+          for (key <- names(own) if "active" != key) {
+            val path = SdkTestSupport.pathOf("feature") + "." + name + "." + key
+            if (OptionUtility.walk(options, path) == null) {
+              rep.eq("settings." + path, own.get(key), OptionUtility.walk(made, path))
+              count += 1
+            }
+          }
+        }
+      }
+    }
+    if (fails == rep.failures.size()) println("features: a client held " + count + " setting(s) of the model")
+  }
+
   // A list replaces the default whole, where a merge by index would keep the
   // default's tail: the client's own, the project config's and a feature's.
   private def listsReplace(rep: SdkTestReport): Unit = {
@@ -921,8 +956,8 @@ object SdkConstructionTestMain {
       ("a new map assigned", base, after))
     rep.scope("written") {
       for (((label, at, value), i) <- cases.zipWithIndex) {
-        val sdk = client(om("auth" -> authOff(), "base" -> before, "headers" -> om("x-kept" -> "kept"),
-          "utility" -> om("fetcher" -> recording(sent))))
+        val sdk = client(om("auth" -> authOff(), "base" -> before, "path" -> om("prefix" -> "", "suffix" -> ""),
+          "headers" -> om("x-kept" -> "kept"), "utility" -> om("fetcher" -> recording(sent))))
         val root = sdk.getRootCtx()
         if (2 == i) {
           root.options = SdkTestSupport.atPath(om("base" -> after, "headers" -> om("x-written" -> "written")))
@@ -1072,7 +1107,11 @@ object SdkConstructionTestMain {
   // what it sent, and the message. Its operation declares the scheme's name as an
   // argument, which the match gives or not.
   private def answer401(rep: SdkTestReport, options: JMap[String, Object], scheme: JMap[String, Object] = null,
-      reqmatch: JMap[String, Object] = om()): Refused = {
+      reqmatch: JMap[String, Object] = om()): Refused =
+    refusedCall(rep, options, scheme, "reqmatch" -> new LinkedHashMap[String, Object](reqmatch))
+
+  private def refusedCall(rep: SdkTestReport, options: JMap[String, Object], scheme: JMap[String, Object],
+      call: (String, Object)*): Refused = {
     var wire: (String, JMap[String, String]) = ("", new LinkedHashMap[String, String]())
     val fetcher: (Context, String, JMap[String, Object]) => Object = (_, fullurl, fetchdef) => {
       wire = (fullurl, lowered(fetchdef))
@@ -1091,8 +1130,7 @@ object SdkConstructionTestMain {
     }
     val point = om("parts" -> new ArrayList[Object](), "args" -> args, "params" -> new ArrayList[Object](),
       "alias" -> om(), "transform" -> om())
-    val ctx = utility.makeContext(om("opname" -> "list", "point" -> point,
-      "reqmatch" -> new LinkedHashMap[String, Object](reqmatch)), sdk.getRootCtx())
+    val ctx = utility.makeContext(over(om("opname" -> "list", "point" -> point), call*), sdk.getRootCtx())
     utility.makeSpec(ctx)
     utility.makeRequest(ctx)
     utility.makeResponse(ctx)

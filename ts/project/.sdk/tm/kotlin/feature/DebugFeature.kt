@@ -170,7 +170,7 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
 
     synchronized(this.lock) {
       this.entries.add(entry)
-      val max = FeatureOptions.foptInt(this.options, "max", 100)
+      val max = maxOf(0, FeatureOptions.foptInt(this.options, "max", 100))
       while (this.entries.size > max) {
         this.entries.removeAt(0)
       }

@@ -13,6 +13,8 @@ public class Response
     public object? Headers;
     public Func<object?>? JsonFunc;
     public object? Body;
+    // An answer that names no body is read by its json alone.
+    public bool JsonOnly;
     // A reader of the body, its headers readable before the first byte.
     public System.IO.Stream? Stream;
     public Exception? Err;
@@ -45,6 +47,11 @@ public class Response
         }
 
         Body = StructUtils.GetProp(resmap, "body");
+        JsonOnly = Body == null && HasBody(resmap);
+        if (JsonFunc != null && 400 <= Status)
+        {
+            JsonFunc = Quiet(JsonFunc);
+        }
         Stream = StructUtils.GetProp(resmap, "stream") as System.IO.Stream ?? Body as System.IO.Stream;
 
         if (StructUtils.GetProp(resmap, "err") is Exception er)
@@ -53,6 +60,34 @@ public class Response
         }
 
         Unreadable = StructUtils.GetProp(resmap, "unreadable") is true;
+    }
+
+    // Whether an answer has a body to read. A null one is no content; one left
+    // out is read by the answer's json, unless its status or its length says none.
+    internal static bool HasBody(Dictionary<string, object?> res)
+    {
+        if (res.TryGetValue("body", out var body))
+        {
+            return body != null;
+        }
+        return Helpers.ToInt(StructUtils.GetProp(res, "status")) is not (204 or 304) &&
+            HeaderValue(StructUtils.GetProp(res, "headers"), "content-length") != "0";
+    }
+
+    // An HTTP failure stays the error where its json throws.
+    private static Func<object?> Quiet(Func<object?> json)
+    {
+        return () =>
+        {
+            try
+            {
+                return json();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        };
     }
 
     // A body that is not JSON. An HTTP failure keeps its own error, with the
@@ -82,6 +117,46 @@ public class Response
             ? ctx.MakeError("response_json_invalid", "response: body is not valid JSON (" + detail + ")")
             : ctx.MakeError("response_content_type",
                 "response: expected JSON, got " + type + " (" + detail + ")");
+    }
+
+    // What a transport's json threw, as a call reports it.
+    public static Exception BodyError(Context ctx, int status, object? headers, object? sent,
+        Exception? failed, Exception err)
+    {
+        return IsJsonFailure(err) ? UnreadableBody(ctx, status, headers, null, sent, failed)
+            : failed ?? ReadError(ctx, status, headers, err);
+    }
+
+    // Each JSON library's failure is of a type named for JSON.
+    internal static bool IsJsonFailure(Exception err)
+    {
+        for (var e = err; e != null && e is not ProjectNameError; e = e.InnerException)
+        {
+            if ((e.GetType().FullName ?? "").Contains("json", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A body that stopped before its end, named by the failure's kind alone:
+    // its message can carry a value.
+    internal static Exception ReadError(Context ctx, int status, object? headers, Exception err)
+    {
+        if (err is ProjectNameError)
+        {
+            return err;
+        }
+        if (ctx.Ctrl.Cancelled)
+        {
+            return ctx.MakeError("request_aborted", "request aborted");
+        }
+        var type = HeaderValue(headers, "content-type");
+        var failed = ctx.MakeError("response_body_read", "response: body could not be read (" +
+            err.GetType().Name + ") (HTTP " + status + ", content-type " + (type == "" ? "none" : type) + ")");
+        failed.Cause = err;
+        return failed;
     }
 
     internal static string HeaderValue(object? headers, string name)

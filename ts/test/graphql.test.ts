@@ -174,21 +174,32 @@ describe('graphql-transport', () => {
   })
 
 
-  // Extension codes map onto the same errors the HTTP path produces, so a
-  // caller handles auth and rate limiting identically on both transports.
+  // A server names an error's kind in a place and in words of its own.
   test('errors-code-mapping', () => {
     const cases: [any, string][] = [
-      [{ code: 'UNAUTHENTICATED' }, 'request_auth'],
-      [{ type: 'AUTHENTICATION_ERROR' }, 'request_auth'],
-      [{ type: 'RATELIMITED' }, 'request_ratelimit'],
-      [{ code: 'BAD_USER_INPUT' }, 'request_invalid'],
-      [{ code: 'SOMETHING_ELSE' }, 'request_graphql'],
+      [{ extensions: { code: 'UNAUTHENTICATED' } }, 'request_auth'],
+      [{ extensions: { type: 'authentication error' } }, 'request_auth'],
+      [{ extensions: { code: 'ACCESS_DENIED' } }, 'request_auth'],
+      [{ type: 'INSUFFICIENT_SCOPES' }, 'request_auth'],
+      [{ extensions: { type: 'ratelimited' } }, 'request_ratelimit'],
+      [{ extensions: { code: 'THROTTLED' } }, 'request_ratelimit'],
+      [{ type: 'RATE_LIMITED' }, 'request_ratelimit'],
+      [{ extensions: { code: 'TooManyRequests' } }, 'request_ratelimit'],
+      [{ extensions: { code: 'BAD_USER_INPUT' } }, 'request_invalid'],
+      [{ extensions: { code: 'INPUT_ERROR', type: 'invalid input' } }, 'request_invalid'],
+      [{ type: 'NOT_FOUND' }, 'request_notfound'],
+      [{ extensions: { code: 'AUTHOR_NOT_FOUND' } }, 'request_notfound'],
+      [{ extensions: { code: 'SOMETHING_ELSE' } }, 'request_graphql'],
+      [{ extensions: { code: 7 } }, 'request_graphql'],
+      [{ message: 'not found' }, 'request_graphql'],
+      [{}, 'request_graphql'],
       [undefined, 'request_graphql'],
     ]
 
-    for (const [ext, expected] of cases) {
-      assert.equal(gql.graphqlErrorCode({ extensions: ext }), expected,
-        JSON.stringify(ext))
+    for (const [gqlerr, expected] of cases) {
+      assert.equal(gql.graphqlErrorCode(gqlerr), expected, JSON.stringify(gqlerr))
+      assert.equal(loadTemplate(Path.join(TM_JS, 'GraphqlUtility.js')).graphqlErrorCode(gqlerr),
+        expected, 'js: ' + JSON.stringify(gqlerr))
     }
   })
 
@@ -241,11 +252,6 @@ describe('graphql-transport', () => {
     assert.deepStrictEqual(
       jsgql.graphqlBody(mk()), gql.graphqlBody(mk()))
 
-    for (const ext of [{ code: 'UNAUTHENTICATED' }, { type: 'RATELIMITED' }]) {
-      assert.equal(
-        jsgql.graphqlErrorCode({ extensions: ext }),
-        gql.graphqlErrorCode({ extensions: ext }))
-    }
   })
 
 })
@@ -664,6 +670,21 @@ describe('graphql-connpath', () => {
     const flat = { k: 'graphql', gq: { field: 'issues', page: { nodes: 'nodes' } },
       t: { res: '`body.issues`' } }
     assert.equal(pointGraphql(flat), flat.gq)
+  })
+
+
+  test('input-object-argument-marked', () => {
+    const vars = [
+      ['id', 'String!', '`$STRING`'], ['filter', 'BookFilter', '`$OBJECT`'], ['rows', '[RowInput!]!', '`$ARRAY`'],
+      ['tags', '[String!]', '`$ARRAY`'], ['count', 'Int', '`$INTEGER`'], ['', 'BookInput!', ''],
+    ].map(([from, gqltype, t]) => ({ name: from || 'input', from, gqltype, t }))
+    const point = {
+      k: 'graphql', gq: { field: 'book', vars: vars.map(({ t: _t, ...spec }) => spec) },
+      g: { params: vars.filter((v) => '' !== v.from).map((v) => ({ n: v.from, t: v.t })) },
+    }
+    const marked = pointGraphql(point).vars
+    assert.deepStrictEqual(marked.filter((v: any) => v.json).map((v: any) => v.name), ['filter', 'rows'])
+    assert.deepStrictEqual(marked.map(({ json: _json, ...spec }: any) => spec), point.gq.vars)
   })
 
 })

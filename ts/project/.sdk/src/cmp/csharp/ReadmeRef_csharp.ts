@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,10 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { csVarName, csListMatch, csLit, csStringLiteral } from './utility_csharp'
+import { csVarName, csListMatch, csLit, csStringLiteral, csOptionMap, quickClient, quickOptions } from './utility_csharp'
 import { fileLang } from './fileexample_csharp'
 
-import { LANG } from './Language_csharp'
+import { LANG, csharpAccessor } from './Language_csharp'
 
 
 // Type names come from the shared canonToType 'csharp' column (single source of truth).
@@ -168,6 +169,27 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`Data()`', direct: '`Direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `DateTime`, a `DateTimeOffset`, a `DateOnly` or a `TimeOnly`', 'its ISO 8601 text'],
+        ['a `TimeSpan`, a `Guid`, a `Uri` or a `char`', 'its text'],
+        ['an enum', 'its number, or its name where the enum has a `JsonStringEnumConverter`'],
+        ['an array, a `HashSet`, a tuple or another collection', 'a list'],
+        ['a dictionary of any types, or a `NameValueCollection`', 'an object, with each key as text'],
+        ['a record, an anonymous object or an object of another class', 'an object that holds its public properties'],
+      ],
+      map: 'a dictionary',
+      formless: 'a delegate or a stream',
+      direct: '`Direct()`',
+      names: 'a dictionary, an object, an `HttpRequestHeaders` or a list of pairs',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -191,7 +213,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       }
 
       Content(`\`\`\`csharp
-var ${eVar} = client.${ent.Name}();
+var ${eVar} = client.${csharpAccessor(ent.Name)}();
 \`\`\`
 
 `)
@@ -216,6 +238,31 @@ var ${eVar} = client.${ent.Name}();
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `byte[]`, a `string` or a `Stream`',
+        once: 'a `Stream`',
+        source: 'a source made by `BinarySource.Bytes(data, name, type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const call = `client.${csharpAccessor(ent.Name)}().${op.charAt(0).toUpperCase() + op.slice(1)}(new Dictionary<string, object?>
+{
+${args.map((it) => `    [${csStringLiteral(it.name)}] = ${csLit(it.type, it.text)},\n`).join('')}})`
+          return 'list' === op ? `var results = (List<object?>)${call}!;
+foreach (var item in results)
+{
+    Console.WriteLine(StructUtils.Jsonify(((IEntity)item!).Data()));
+}` : `var result = ${call};`
+        },
+      })
 
 
       // Operation details
@@ -248,14 +295,14 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(',')} }`
               : 'null'
             Content(`\`\`\`csharp
-var result = client.${ent.Name}().${opname.charAt(0).toUpperCase() + opname.slice(1)}(${arg});
+var result = client.${csharpAccessor(ent.Name)}().${opname.charAt(0).toUpperCase() + opname.slice(1)}(${arg});
 \`\`\`
 
 `)
           }
           else if ('list' === opname) {
             Content(`\`\`\`csharp
-var results = (List<object?>)client.${ent.Name}().List(${csListMatch(ent)})!;
+var results = (List<object?>)client.${csharpAccessor(ent.Name)}().List(${csListMatch(ent)})!;
 foreach (var item in results)
 {
     Console.WriteLine(StructUtils.Jsonify(((IEntity)item!).Data()));
@@ -268,7 +315,7 @@ foreach (var item in results)
             const createItems = requestExampleItems(ent, 'create')
               .filter((it: any) => !it.optional)
             Content(`\`\`\`csharp
-var result = client.${ent.Name}().Create(new Dictionary<string, object?>
+var result = client.${csharpAccessor(ent.Name)}().Create(new Dictionary<string, object?>
 {
 `)
             createItems.map((it: any) => {
@@ -291,7 +338,7 @@ var result = client.${ent.Name}().Create(new Dictionary<string, object?>
               fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`csharp
-var result = client.${ent.Name}().${'patch' === opname ? 'Patch' : 'Update'}(new Dictionary<string, object?>
+var result = client.${csharpAccessor(ent.Name)}().${'patch' === opname ? 'Patch' : 'Update'}(new Dictionary<string, object?>
 {
 ${updateLines}});
 \`\`\`
@@ -300,13 +347,7 @@ ${updateLines}});
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `byte[]`, a `string` or a `Stream`',
-              once: 'a `Stream`',
-              source: 'a source made by `BinarySource.Bytes(data, name, type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -360,24 +401,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), (own) => csOptionMap(own, 0, () => true))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`csharp
-var client = new ${model.const.Name}SDK(new Dictionary<string, object?>
-{
-    ["feature"] = new Dictionary<string, object?>
-    {
-`)
-        off.map((f: any) => {
-          Content(`        ["${f.name}"] = new Dictionary<string, object?> { ["active"] = true },
-`)
-        })
-        Content(`    },
-});
+\`\`\`csharp
+var client = ${quickClient(model, options)};
 \`\`\`
 
 `)

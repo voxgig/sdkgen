@@ -3,7 +3,7 @@
 defmodule ProjectName.PrepareHeaders do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Clean, MakeUrl, Media, Param, Utility}
+  alias ProjectName.{Clean, MakeUrl, Media, Param, Plain, Utility}
   alias ProjectName.Option, as: O
 
   @spec prepare_headers_impl(Utility.vmap()) :: Utility.vmap()
@@ -12,9 +12,9 @@ defmodule ProjectName.PrepareHeaders do
     out = if S.ismap(out), do: out, else: S.jm([])
 
     # A call's own headers replace the client's of the same name, whatever its case.
-    call = S.getpath(ctx, "ctrl.headers")
+    call = own_headers(ctx)
 
-    if S.ismap(call) do
+    if call != nil do
       Clean.clean_add_sensitive(ctx, call)
 
       Enum.each(H.entries(call), fn {name, val} ->
@@ -26,17 +26,15 @@ defmodule ProjectName.PrepareHeaders do
     out = Media.media_headers(S.getprop(ctx, "point"), out)
 
     # A header argument replaces a default of the same name, whatever its case.
-    Enum.each(Param.call_args(ctx, "header"), fn {_name, wire, val} ->
-      if val != nil do
-        key = String.downcase(wire)
-        drop_headers(out, [key])
-        S.setprop(out, key, S.stringify(val))
-      end
+    Enum.each(carried_args(ctx, "header"), fn {wire, val} ->
+      key = String.downcase(wire)
+      drop_headers(out, [key])
+      S.setprop(out, key, Plain.header_text(key, val))
     end)
 
     # A cookie argument travels in the cookie header, form serialized and
     # percent-encoded, replacing a same-named cookie the caller's headers send.
-    args = for {_name, wire, val} <- Param.call_args(ctx, "cookie"), val != nil, do: {wire, val}
+    args = carried_args(ctx, "cookie")
 
     names =
       Enum.flat_map(args, fn {wire, val} ->
@@ -50,6 +48,19 @@ defmodule ProjectName.PrepareHeaders do
     if args != [] or spelled > 1, do: set_cookies(out, sent_cookies(out, names) ++ pairs)
 
     out
+  end
+
+  # The headers a call passes, each value as the text that goes out.
+  defp own_headers(ctx), do: Plain.header_map(S.getpath(ctx, "ctrl.headers"))
+
+  # An argument that the entity's match holds gives way to the call's own headers.
+  defp carried_args(ctx, kind) do
+    headers = own_headers(ctx)
+    own = Enum.map(S.keysof(headers), &placed("header", &1)) ++ cookie_names(sent_cookies(headers, []))
+
+    for {_name, wire, val, held} <- Param.call_args(ctx, kind),
+        val != nil and not (held and placed(kind, wire) in own),
+        do: {wire, val}
   end
 
   # The cookies these headers send, however the header is spelled, less the named ones.
@@ -78,11 +89,11 @@ defmodule ProjectName.PrepareHeaders do
   # The control of a direct call, with the headers it passes beside it over the control's own.
   @spec direct_ctrl(term()) :: Utility.vmap()
   def direct_ctrl(fetchargs) do
-    ctrl = copied(S.getprop(fetchargs, "ctrl"))
-    own = S.getprop(fetchargs, "headers")
+    ctrl = copied(Plain.named(S.getprop(fetchargs, "ctrl")))
+    own = Plain.header_map(S.getprop(fetchargs, "headers"))
 
-    if S.ismap(own) do
-      headers = copied(S.getprop(ctrl, "headers"))
+    if own != nil do
+      headers = copied(Plain.header_map(S.getprop(ctrl, "headers")))
       drop_headers(headers, Enum.map(S.keysof(own), &String.downcase/1))
       Enum.each(H.entries(own), fn {key, val} -> S.setprop(headers, key, val) end)
       S.setprop(ctrl, "headers", headers)
@@ -145,12 +156,11 @@ defmodule ProjectName.PrepareHeaders do
   def own_names(ctx) do
     point = S.getprop(ctx, "point")
     direct = S.getprop(S.getprop(ctx, "out"), "direct")
-    given = fn kind -> for {_name, wire, val} <- Param.call_args(ctx, kind), val != nil, do: {wire, val} end
-    cookies = Enum.flat_map(given.("cookie"), fn {wire, val} -> cookie_keep(cookie_pair(wire, val), []) end)
+    cookies = Enum.flat_map(carried_args(ctx, "cookie"), fn {wire, val} -> cookie_keep(cookie_pair(wire, val), []) end)
 
-    Enum.map(given.("header"), fn {wire, _val} -> placed("header", wire) end) ++
+    Enum.map(carried_args(ctx, "header"), fn {wire, _val} -> placed("header", wire) end) ++
       cookie_names(cookies) ++
-      names_in(S.getpath(ctx, "ctrl.headers"), S.getprop(direct, "query"),
+      names_in(own_headers(ctx), S.getprop(direct, "query"),
         S.getprop(direct, "path") || S.getprop(point, "orig"))
   end
 
@@ -255,7 +265,7 @@ defmodule ProjectName.PrepareHeaders do
 
   defp register_named(ctx, names, where, name, vals) do
     if placed(where, name) in names do
-      for val <- vals, val != nil, do: Utility.clean_add(ctx, S.stringify(val))
+      for val <- vals, val != nil, do: Utility.clean_add(ctx, Plain.wire_text(val))
     end
   end
 
@@ -271,7 +281,7 @@ defmodule ProjectName.PrepareHeaders do
   # The form style of a cookie parameter: a list repeats the name, a map sends
   # its own keys, and every value is percent-encoded.
   defp cookie_pair(wire, val) do
-    esc = fn v -> S.escurl(S.stringify(v)) end
+    esc = fn v -> S.escurl(Plain.wire_text(v)) end
 
     pairs =
       cond do

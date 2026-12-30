@@ -149,14 +149,60 @@ let named (list : value) : string list =
   | List r -> List.filter_map (function Str n -> Some n | p -> (match getp p "name" with Str n -> Some n | _ -> None)) !r
   | _ -> []
 
+(* Headers that state a transfer's length, range or condition. A value of a
+   test's own there would spoil it, so a point that requires one goes without. *)
+let transfer_headers = ["accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range"]
+
 (* A value for each path parameter a point names and each field its selector
    requires; every call on a point is given these. *)
 let params (point : value) : (string * value) list =
-  List.fold_left (fun acc n -> if List.mem_assoc n acc then acc else acc @ [(n, Str "p1")]) []
+  let headers = match getp (getp point "args") "header" with List r -> !r | _ -> [] in
+  let gone = List.filter_map (fun arg ->
+      let name = get_str_d arg "name" "" in
+      let wire = match getp arg "orig" with Str o when o <> "" -> o | _ -> name in
+      if List.mem (String.lowercase_ascii wire) transfer_headers then Some name else None) headers in
+  List.fold_left (fun acc n -> if List.mem n gone || List.mem_assoc n acc then acc else acc @ [(n, Str "p1")]) []
     (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist"))
 
 let action (point : value) : string option =
   match getp (getp point "select") "$action" with Str a -> Some a | _ -> None
+
+let points_of (ops : value) (op : string) : value list =
+  match getp (getp ops op) "points" with List r -> !r | _ -> []
+
+(* The transfer header a call must give to reach an endpoint. The suite has no value for
+   one, so it leaves the endpoint out and says so. A call reaches its operation's only
+   endpoint, and the only one without an action, whatever it lacks. *)
+let transfer_header (ops : value) (op : string) (point : value) : string option =
+  let rivals = List.filter (fun p -> action point <> None || action p = None) (points_of ops op) in
+  let exist = named (getp (getp point "select") "exist") in
+  if List.length rivals < 2 then None
+  else List.find_map (fun arg ->
+      let name = get_str_d arg "name" "" in
+      let wire = match getp arg "orig" with Str o when o <> "" -> o | _ -> name in
+      if List.mem name exist && List.mem (String.lowercase_ascii wire) transfer_headers then Some wire else None)
+      (match getp (getp point "args") "header" with List r -> !r | _ -> [])
+
+(* An operation's endpoints, less those left out. *)
+let reachable (ops : value) (op : string) : value list =
+  List.filter (fun p -> transfer_header ops op p = None) (points_of ops op)
+
+(* A line for each endpoint left out. *)
+let left_out () : string list =
+  let entities = getp (Sdk_config.make_config ()) "entity" in
+  List.concat_map (fun ename ->
+      let ops = getp (getp entities ename) "op" in
+      List.concat_map (fun op ->
+          List.filter_map (fun point ->
+              let coded = List.mem (get_str_d (getp point "body") "kind" "") ["form"; "multipart"; "raw"]
+                          || get_str_d (getp point "response") "kind" "" = "raw" in
+              match transfer_header ops op point with
+              | Some wire when coded ->
+                Some ("codec: " ^ ename ^ "." ^ op ^ (match action point with Some a -> ":" ^ a | None -> "")
+                      ^ " left out, its endpoint requires " ^ wire)
+              | _ -> None) (points_of ops op))
+        (List.sort compare (keysof ops)))
+    (List.sort compare (keysof entities))
 
 (* Whether a point of op moves the bytes of the slot named by its action, as
    the generator derives slots: a load point answering raw bytes is a read; a
@@ -313,7 +359,6 @@ let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
   List.concat_map (fun ename ->
       let ops = getp (getp entities ename) "op" in
       List.concat_map (fun opname ->
-          let points = match getp (getp ops opname) "points" with List r -> !r | _ -> [] in
           List.concat_map (fun point ->
               let label = ename ^ "." ^ opname ^
                           (match action point with Some a -> ":" ^ a | None -> "") in
@@ -388,7 +433,7 @@ let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
                            ("caf\195\169 " ^ label)
                        end)]
                 else [] in
-              encoded @ raw_sent @ raw_read) points)
+              encoded @ raw_sent @ raw_read) (reachable ops opname))
         (List.sort compare (keysof ops)))
     (List.sort compare (keysof entities))
 
@@ -424,8 +469,7 @@ let refusal (f : unit -> 'a) : sdk_error =
 let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
   let config = Sdk_config.make_config () in
   let entities = getp config "entity" in
-  let points ename op = match getp (getp (getp (getp entities ename) "op") op) "points" with
-    | List r -> !r | _ -> [] in
+  let points ename op = reachable (getp (getp entities ename) "op") op in
   let out = ref [] in
   let add name run = out := !out @ [(name, run)] in
   (* Every raw request body, an upload session's append among them. *)
@@ -506,6 +550,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
                   if action wp = slot && slot_of ename op wp then
                     add (ename ^ "." ^ op ^ ": slot \"" ^ name ^ "\" round-trips offline, outside the record") (fun () ->
                         let (cl, ent) = offline wp [] in
+                        ent.e_match_set (jo (params point @ params wp));
                         let bytes = "offline " ^ name in
                         let got = (handle ent slot).bh_put (Sdk_binary.bytes ?type_:(get_str rb "media") bytes) in
                         check "entity" (got == ent);
@@ -550,9 +595,14 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string 
         jo [("status", vint_of (if meth = "GET" then 302 else 307)); ("statusText", Str "Found");
             ("headers", jo [("location", Str (other ^ "/far?sig=" ^ capability))]);
             ("json", json_thunk Noval)]) in
+  (* Where this SDK carries it, retry is on: it repeats no refusal. *)
+  let retrying = not (is_nullish (getp (getp (Sdk_config.make_config ()) "feature") "retry")) in
+  let feature () =
+    if retrying then jo [("retry", jo [("active", Bool true); ("delay", jo [("min", Num 1.)])])] else empty_map () in
   let client ?(self = false) want =
     make_client (Testutil.signed (Testutil.bound ~key:secret ~pass:secret
-                                    (jo [("base", Str api); ("system", jo [("fetch", fetch ~self)]);
+                                    (jo [("base", Str api); ("feature", feature ());
+                                         ("system", jo [("fetch", fetch ~self)]);
                                          ("clean", jo [("values", lst [Str secret])]);
                                          ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])]))) in
   (* The credential where a listener may see it: where this API's own auth
@@ -574,7 +624,7 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string 
   let out = ref [] and reads = ref false and writes = ref false in
   List.iter (fun ename ->
       List.iter (fun opname ->
-          let pts = match getp (getp (getp (getp entities ename) "op") opname) "points" with List r -> !r | _ -> [] in
+          let pts = reachable (getp (getp entities ename) "op") opname in
           List.iter (fun point ->
               let rs = getp point "response" and rb = getp point "body" in
               let read = opname = "load" && slot_of ename opname point in
@@ -628,7 +678,7 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string 
 let core_cases () : (string * (unit -> unit)) list =
   let entities = getp (Sdk_config.make_config ()) "entity" in
   let found = List.find_map (fun ename ->
-      let pts = match getp (getp (getp (getp entities ename) "op") "load") "points" with List r -> !r | _ -> [] in
+      let pts = reachable (getp (getp entities ename) "op") "load" in
       List.find_map (fun p ->
           let rs = getp p "response" in
           if getp rs "kind" = Str "raw" && getp rs "binary" = Bool true then Some (ename, p) else None) pts)
@@ -710,8 +760,10 @@ let () =
   if origins <> [] && origins_lack <> [] then
     print_endline ("binary: origins has " ^ String.concat " and " origins_lack);
   let all = cases client @ file_cases base port @ core_cases () @ origins in
+  let left = left_out () in
   let ran = ref 0 and failed = ref 0 in
-  if all = [] then print_endline "FAIL this SDK has a point to drive: no form, multipart or raw point was found";
+  let none = all = [] && left = [] in
+  if none then print_endline "FAIL this SDK has a point to drive: no form, multipart or raw point was found";
   List.iter (fun (name, run) ->
       incr ran;
       Mutex.lock lock; arrivals := []; Mutex.unlock lock;
@@ -726,5 +778,6 @@ let () =
     print_endline "binary: origins skipped, this SDK declares no binary slot";
     print_endline "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)"
   end;
+  List.iter print_endline left;
   Printf.printf "codec: ran %d case(s), %d failed\n%!" !ran !failed;
-  exit (if all = [] || !failed > 0 then 1 else 0)
+  exit (if none || !failed > 0 then 1 else 0)

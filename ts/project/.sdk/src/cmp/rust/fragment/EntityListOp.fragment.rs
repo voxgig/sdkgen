@@ -13,14 +13,7 @@ fn list(self: &Rc<Self>, reqmatch: Value, ctrl: Value) -> Result<Vec<Rc<Self>>, 
         Some(&self.ent_ctx()),
     );
 
-    let out = self.run_op(&ctx, &|ctx| {
-        if let Some(result) = ctx.result.borrow().clone() {
-            let resmatch = result.borrow().resmatch.clone();
-            if let Value::Map(_) = resmatch {
-                *self.mtch.borrow_mut() = resmatch;
-            }
-        }
-    })?;
+    let out = self.run_op(&ctx, &|ctx| self.store_match(ctx))?;
 
     // `list` resolves to one ENTITY per record. makeResult cannot build them
     // here — it works in `Value`, which is a closed data union with no slot

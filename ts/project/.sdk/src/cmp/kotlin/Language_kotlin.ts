@@ -1,7 +1,7 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
 
-import { camelify } from '@voxgig/sdkgen'
+import { camelify, typeNames } from '@voxgig/sdkgen'
 
 
 // `$` opens a template in a Kotlin string, which has no `\f` escape.
@@ -38,7 +38,19 @@ function mavenGroup(origin: string): string {
 const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RESERVED)
 
 
-const factory: LanguageCall['factory'] = (x) => `client.${varName(x.ent.name)}(null)`
+// The client's own members, which the accessor of an entity must not meet.
+const SDK_MEMBERS = new Set<string>([
+  'direct', 'prepare',
+])
+
+
+function kotlinAccessor(name: string): string {
+  const accessor = varName(name)
+  return SDK_MEMBERS.has(accessor) ? accessor + '_' : accessor
+}
+
+
+const factory: LanguageCall['factory'] = (x) => `client.${kotlinAccessor(x.ent.name)}(null)`
 
 
 const mutableMap = (pairs: [string, string][]): string => `mutableMapOf<String, Any?>(${pairs.map(([k, v]) =>
@@ -50,6 +62,25 @@ const grammar: Grammar = {
   nul: 'null', arr: 'listOf<Any?>()', obj: 'mapOf<String, Any?>()',
   map: mutableMap,
   none: () => 'null',
+}
+
+
+// What the types file writes a member's type with; an entity's type spelled as
+// one would take its place there.
+const KOTLIN_MEMBER_TYPES = new Set<string>([
+  'Any', 'Boolean', 'ByteArray', 'Double', 'List', 'Long', 'Map', 'String',
+  'Suppress',
+])
+
+
+function isKotlinMemberType(Name: string): boolean {
+  return KOTLIN_MEMBER_TYPES.has(Name)
+}
+
+
+function kotlinTypeName(ent: any, entityColl: any): string {
+  return typeNames(entityColl, 'kotlin', isKotlinMemberType)[ent?.Name] ??
+    (isKotlinMemberType(ent?.Name) ? ent.Name + 'Type' : ent?.Name)
 }
 
 
@@ -126,6 +157,9 @@ function jvmStringChunks(text: string, maxBytes: number = JVM_CHUNK_BYTES): stri
 
 
 export {
+  kotlinTypeName,
+  isKotlinMemberType,
+  kotlinAccessor,
   JVM_CHUNK_BYTES,
   LANG,
   jvmStringChunks,

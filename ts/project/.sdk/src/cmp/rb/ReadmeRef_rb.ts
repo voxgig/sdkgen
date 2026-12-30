@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,7 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { rbListArgs } from './utility_rb'
+import { rbListArgs, rbObject, quickOptions } from './utility_rb'
 import { fileLang } from './fileexample_rb'
 
 import { LANG } from './Language_rb'
@@ -180,6 +181,29 @@ same parameters as \`direct()\`. Raises on error.
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data_get`', direct: '`direct`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `Symbol` or a `URI`', 'its text'],
+        ['a `Date`, a `DateTime` or a `Time`', 'its ISO 8601 text'],
+        ['a `Set`, an `Enumerator` or another `Enumerable`', 'a list'],
+        ['a `Range`, in a body', 'a list'],
+        ['a hash whose keys are not text', 'an object, with each key as text'],
+        ['a `Struct`, a `Data` or another object with a `to_hash` or a `to_h`', 'an object that holds its members'],
+        ['an object with an `as_json` or a `to_json` of its own', 'what that gives'],
+        ['an object with a `to_s` of its own, in a path, a query or a header', 'its text'],
+      ],
+      map: 'a hash',
+      formless: 'a `Pathname`, a `Rational` or a `Proc`',
+      direct: '`direct`',
+      names: 'a hash with text or symbol keys, another map or a list of pairs',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -229,6 +253,28 @@ ${eVar} = client.${ent.Name}
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a `String`, or an IO that responds to `read`',
+        once: 'an IO',
+        source: 'a source made by `client.binary.bytes(data, { "name" => name, "type" => type })`',
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `{
+${args.map((it) => `  ${litString(LANG, it.name)} => ${rbLit(it.type, it.text)},\n`).join('')}}`
+          return 'list' === op ? `results = client.${ent.Name}.list(${arg})
+results.each { |item| puts item.data_get }` :
+            `result = client.${ent.Name}.${op}(${arg})`
+        },
+      })
 
 
       if (opnames.length > 0) {
@@ -317,13 +363,7 @@ ${updateLines}})
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a `String`, or an IO that responds to `read`',
-              once: 'an IO',
-              source: 'a source made by `client.binary.bytes(data, { "name" => name, "type" => type })`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -383,22 +423,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), rbObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`ruby
-client = ${model.const.Name}SDK.new({
-  "feature" => {
-`)
-        off.map((f: any) => {
-          Content(`    "${f.name}" => { "active" => true },
-`)
-        })
-        Content(`  },
-})
+\`\`\`ruby
+client = ${model.const.Name}SDK.new(${rbObject(options, '')})
 \`\`\`
 
 `)

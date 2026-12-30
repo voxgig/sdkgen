@@ -28,10 +28,12 @@ import {
 import { LANG } from './Language_csharp'
 
 
-// Generates core/Config.cs: the static SdkConfig class holding the
-// generated model config (MakeConfig) and the by-name feature factory
-// (MakeFeature). N-feature-safe: both are emitted per feature entry in the
-// model, so any number of features works.
+// Above this the compiler takes less time and memory for the text than for the literal.
+const DATA_THRESHOLD = 64 * 1024
+
+
+// Generates core/Config.cs: the static SdkConfig class holding the generated
+// model config (MakeConfig) and the by-name feature factory (MakeFeature).
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -44,7 +46,7 @@ const Config = cmp(async function Config(props: any) {
   const { def: configDef, json } = configDefinition(model, target.name)
   const configJson = templateSafe(JSON_LANG, json)
 
-  const asData = isConfigData(configJson, configReprSetting(model))
+  const asData = isConfigData(configJson, configReprSetting(model), DATA_THRESHOLD)
 
   const featurePlugins: Record<string, string[]> = {}
 

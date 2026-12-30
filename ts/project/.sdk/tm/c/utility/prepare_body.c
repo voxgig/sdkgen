@@ -1,6 +1,6 @@
 // prepare_body utility (mirrors utility/prepare_body.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -27,8 +27,6 @@ static bool args_contain(voxgig_value* defs, const char* key, bool unless_field)
       voxgig_value* n = getp(dl->items[i], "name");
       voxgig_value* f = getp(dl->items[i], "field");
       found = v_str_eq(n, key) && !(unless_field && voxgig_is_bool(f) && voxgig_as_bool(f));
-      voxgig_release(n);
-      voxgig_release(f);
     }
   }
   return found;
@@ -38,12 +36,9 @@ static bool routed(voxgig_value* point, const char* key) {
   voxgig_value* params = getp(point, "params");
   voxgig_value* aparams = getpath2(point, "args", "params");
   bool found = names_contain(params, key) || args_contain(aparams, key, false);
-  voxgig_release(params);
-  voxgig_release(aparams);
   for (size_t k = 0; k < 3 && !found; k++) {
     voxgig_value* defs = getpath2(point, "args", ROUTED_KINDS[k]);
     found = args_contain(defs, key, true);
-    voxgig_release(defs);
   }
   return found;
 }
@@ -60,7 +55,6 @@ static voxgig_value* match_body(Context* ctx, voxgig_value* fields) {
     if (strcmp(name, "$action") == 0 || routed(ctx->point, name)) continue;
     voxgig_value* val = getp(ctx->reqmatch, name);
     if (!v_is_noval(val) && !v_is_null(val)) setp(body, name, val);
-    voxgig_release(val);
   }
   return body;
 }
@@ -86,9 +80,7 @@ static voxgig_value* encode_body(Context* ctx, const char* kind, voxgig_value* d
     voxgig_map* hm = voxgig_as_map(headers);
     for (size_t j = hm->len; j > 0; j--) {
       if (0 == ascii_casecmp(hm->entries[j - 1].key, "content-type")) {
-        voxgig_value* dk = voxgig_new_string(hm->entries[j - 1].key);
-        voxgig_delprop(headers, dk);
-        voxgig_release(dk);
+        voxgig_delprop(headers, voxgig_new_string(hm->entries[j - 1].key));
       }
     }
     setp(headers, "content-type", v_str(type));
@@ -114,9 +106,7 @@ static voxgig_value* raw_body(Context* ctx) {
 // The definition declares no body, so one goes out only where the call gives
 // more than the operation's arguments.
 static voxgig_value* undeclared_body(voxgig_value* body) {
-  if (!voxgig_isempty(body)) return body;
-  voxgig_release(body);
-  return voxgig_new_undef();
+  return voxgig_isempty(body) ? voxgig_new_undef() : body;
 }
 
 // The kind of body the point declares, a string the point holds.
@@ -124,8 +114,6 @@ static const char* body_kind(voxgig_value* point) {
   voxgig_value* body = getp(point, "body");
   voxgig_value* kind = getp(body, "kind");
   const char* name = voxgig_is_string(kind) ? voxgig_as_string(kind) : NULL;
-  voxgig_release(kind);
-  voxgig_release(body);
   return name;
 }
 
@@ -145,7 +133,6 @@ voxgig_value* prepare_body_util(Context* ctx, PNError** err) {
     voxgig_value* fields = getp(ctx->point, "fields");
     body = voxgig_is_list(fields) && 0 < voxgig_as_list(fields)->len ? match_body(ctx, fields)
                                                                      : voxgig_new_undef();
-    voxgig_release(fields);
   }
   return NULL != kind && 0 == strcmp(kind, "none") ? undeclared_body(body) : body;
 }

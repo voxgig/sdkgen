@@ -404,7 +404,7 @@ def _names():
 def at_path(opts):
     """Options a test writes at the generator's paths, at this SDK's model
     paths, with each one this SDK requires that the test leaves out."""
-    return filled(as_given(opts))
+    return filled(_cleared(as_given(opts)))
 
 
 def as_given(opts):
@@ -451,6 +451,18 @@ def _moved(opts, moves):
 # The options the model requires, each with the value a test that leaves it out gives.
 _ASKED = [dict(entry, id=id) for id, entry in OPTION.items() if entry.get("example") is not None]
 
+_RETIRED = [entry["path"] for entry in OPTION.values() if entry.get("retired") is not None]
+
+
+def _cleared(opts):
+    """Options less each retired one they only clear, which this SDK refuses in
+    any form."""
+    def change(out):
+        for path in _RETIRED:
+            if walk(out, path) in (False, ""):
+                _take(out, path.split("."))
+    return _changed(opts, change) if _RETIRED else opts
+
 
 def filled(opts, *left):
     """Options at their paths, with the example of each required one a live
@@ -463,7 +475,7 @@ def filled(opts, *left):
         for entry in _ASKED:
             feature = entry.get("feature")
             if entry["path"] not in left and _vacant(out, entry["path"]) and \
-                    (feature is None or _turned_on(out, feature)):
+                    (feature is None or turned_on(out, feature)):
                 chosen = set_of(out) if "auth.scheme" == entry["id"] else None
                 example = (chosen or {}).get("name") or entry["example"]
                 _put(out, entry["path"].split("."), _copy(example))
@@ -489,7 +501,7 @@ def _started():
     return ProjectNameSDK.test().options
 
 
-def _turned_on(opts, name):
+def turned_on(opts, name):
     path = path_of("feature." + name + ".active")
     given = walk(opts, path)
     return True is (walk(_started(), path) if given is None else given)

@@ -72,6 +72,15 @@ inline Value fhResponse(int status, const Value& data, const Value& headers) {
   return out;
 }
 
+// fhTexted — fhResponse as a transport that reads text answers: the text, and
+// the values parsed from it.
+inline Value fhTexted(const std::string& text, const Value& headers) {
+  Value out = fhResponse(200, vs::parse_json(text), headers);
+  map_put(out, "body", Value(text));
+  map_put(out, "unreadable", Value(false));
+  return out;
+}
+
 // FhRecorder — a mock transport recording every call.
 struct FhRecorder {
   std::vector<Value> calls;
@@ -116,6 +125,7 @@ struct FhOpSpec {
   std::string op;
   std::string method;
   std::string path;
+  Value point = Value::undef();
   Value query = Value::undef();
   Value headers = Value::undef();
   Value body = Value::undef();
@@ -128,6 +138,7 @@ struct FhOpSpec {
   FhOpSpec& setEntity(const std::string& v) { entity = v; return *this; }
   FhOpSpec& setMethod(const std::string& v) { method = v; return *this; }
   FhOpSpec& setPath(const std::string& v) { path = v; return *this; }
+  FhOpSpec& setPoint(const Value& v) { point = v; return *this; }
   FhOpSpec& setQuery(const Value& v) { query = v; return *this; }
   FhOpSpec& setHeaders(const Value& v) { headers = v; return *this; }
   FhOpSpec& setBody(const Value& v) { body = v; return *this; }
@@ -245,6 +256,7 @@ struct FhHarness {
     map_put(opdef, "name", Value(opname));
     map_put(opdef, "input", Value(fhOpInput(opname)));
     ctx->op = std::make_shared<Operation>(opdef);
+    if (o.point.is_map()) ctx->point = o.point;
 
     utility->featureHook(ctx, "PostConstructEntity");
 

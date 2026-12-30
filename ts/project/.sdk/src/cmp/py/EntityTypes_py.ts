@@ -13,7 +13,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { LANG, pyMatchTypeName } from './Language_py'
+import { LANG, pyMatchTypeName, pyTypeName } from './Language_py'
 
 
 // Python keywords, which cannot be class-syntax TypedDict field names.
@@ -164,7 +164,7 @@ from ${model.const.Name.toLowerCase()}_sdk.core.binary_source import ${SOURCE}
       Content(`
 
 `)
-      emitTypedDict(Name, fields.map((f: any) => ({
+      emitTypedDict(pyTypeName(ent, entityCollection(model)), fields.map((f: any) => ({
         name: f.n, type: f.t, optional: false === f.r,
       })), log)
 
@@ -175,16 +175,22 @@ from ${model.const.Name.toLowerCase()}_sdk.core.binary_source import ${SOURCE}
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opTypeShape(ent, opname)
+        const { items, open } = opTypeShape(ent, opname)
 
         Content(`
 
 `)
+        if (open) {
+          Content(`# The API's definition names no field of the body, so a call may give any.
+${typeName} = dict[str, Any]
+`)
+          return
+        }
         emitTypedDict(typeName, items, log)
       })
 
-      // What match_get returns: a field of the record or a path parameter of a
-      // route, each optional. A name given more than one type is Any.
+      // What match_get returns: a record field, a path parameter or an argument of
+      // a binary handle's route, each optional. A name of differing types is Any.
       Content(`
 
 `)

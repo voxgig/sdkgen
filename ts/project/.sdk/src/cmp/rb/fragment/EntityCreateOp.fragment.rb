@@ -1,4 +1,3 @@
-require_relative '../utility/struct/voxgig_struct'
 require_relative '../core/helpers'
 
 # EJECT-START
@@ -22,7 +21,7 @@ require_relative '../core/helpers'
     _run_op(ctx) do
       if ctx.result
         if ctx.result.resdata
-          @_data = ProjectNameHelpers.to_map(ProjectNameStruct.clone(ctx.result.resdata)) || {}
+          @_data = ProjectNameHelpers.to_map(ctx.result.resdata) || {}
         end
       end
     end

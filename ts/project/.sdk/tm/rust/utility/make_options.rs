@@ -137,7 +137,7 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         None => (config, cfgopts),
     };
 
-    if let Some(fdefaults) = feature_defaults(&getp(&config, "feature"), &walk(&opts, &fpath)) {
+    if let Some(fdefaults) = feature_defaults(&getp(&config, "feature"), &walk(&opts, &fpath), &[&opts, &cfgopts]) {
         place(&opts, &fpath, fdefaults);
     }
 
@@ -778,8 +778,15 @@ fn optional_entry(spec: &Value) -> bool {
         && matches!(getp(&count, "min"), Value::Num(least) if 1.0 == least)
 }
 
+// Whether a feature starts: its switch may sit outside the feature map.
+fn starts(name: &str, dflt: &Value, layers: &[&Value]) -> bool {
+    let at = feature_path(name, "active");
+    let given = layers.iter().map(|layer| walk(layer, &at)).find(|v| !v.is_nullish());
+    matches!(given.unwrap_or_else(|| getp(dflt, "active")), Value::Bool(true))
+}
+
 // The model's options for a feature sit beneath the caller's.
-fn feature_defaults(cfgfeature: &Value, feature: &Value) -> Option<Value> {
+fn feature_defaults(cfgfeature: &Value, feature: &Value, layers: &[&Value]) -> Option<Value> {
     if !feature.is_nullish() && !matches!(feature, Value::Map(_)) {
         return None;
     }
@@ -794,7 +801,7 @@ fn feature_defaults(cfgfeature: &Value, feature: &Value) -> Option<Value> {
             let dflt = getp(fdef, "options");
             let given = getp(&out, name);
             if !matches!(dflt, Value::Map(_))
-                || (given.is_nullish() && !matches!(getp(&dflt, "active"), Value::Bool(true)))
+                || (given.is_nullish() && !starts(name, &dflt, layers))
                 || (!given.is_nullish() && !matches!(given, Value::Map(_)))
             {
                 continue;

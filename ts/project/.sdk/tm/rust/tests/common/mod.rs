@@ -10,6 +10,7 @@ use RUSTCRATE::core::helpers::{
     get_bool, get_str, getp, jo, json_thunk, now_ms, setp, to_int, to_map,
 };
 use RUSTCRATE::core::schema::OPTION;
+use RUSTCRATE::utility::media::set_text;
 use RUSTCRATE::utility::option::{kind_of, lookup, path as option_path, walk, OptionEntry};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -504,12 +505,27 @@ fn moves(to_path: bool) -> Vec<(String, String)> {
 /// Options a test writes at the generator's paths, at this SDK's model paths,
 /// with each option this SDK requires that the test leaves out.
 pub fn at_path(opts: &Value) -> Value {
-    filled(&as_given(opts), &[])
+    filled(&cleared(&as_given(opts)), &[])
 }
 
 /// The same with nothing added: for a test whose subject is an option left out.
 pub fn as_given(opts: &Value) -> Value {
     moved(opts, &moves(true))
+}
+
+// Options less each retired one they only clear, which this SDK refuses in any form.
+fn cleared(opts: &Value) -> Value {
+    let retired: Vec<&str> = OPTION.iter().filter(|entry| entry.retired.is_some()).map(|entry| entry.path).collect();
+    if retired.is_empty() {
+        return opts.clone();
+    }
+    changed(opts, |out| {
+        for path in retired {
+            if [Value::Bool(false), Value::str("")].contains(&walk(out, path)) {
+                take(out, path);
+            }
+        }
+    })
 }
 
 /// Options this SDK hands back, where the generator sets them.
@@ -1275,6 +1291,15 @@ pub fn fh_response(status: i64, data: Value, headers: Value) -> Value {
     ])
 }
 
+/// fh_texted: fh_response as the SDK's own transport answers, with the text
+/// it read and the values it parsed from it.
+pub fn fh_texted(text: &str, headers: Value) -> Value {
+    let out = fh_response(200, Value::Noval, headers);
+    set_text(&out, text.to_string(), json_parse(text).unwrap_or(Value::Noval));
+    setp(&out, "unreadable", Value::Bool(false));
+    out
+}
+
 /// A mock transport recording every call, replying via an optional reply
 /// closure (default: 200 with a call counter). Returns (fetcher, calls).
 pub type FhReply = Rc<dyn Fn(i64, &Value) -> Result<Value, ProjectNameError>>;
@@ -1377,6 +1402,7 @@ pub struct FhOpSpec {
     pub op: String,
     pub method: String,
     pub path: String,
+    pub point: Value,
     pub query: Value,
     pub headers: Value,
     pub body: Value,
@@ -1396,6 +1422,7 @@ impl Default for FhOpSpec {
             op: String::new(),
             method: String::new(),
             path: String::new(),
+            point: Value::Noval,
             query: Value::Noval,
             headers: Value::Noval,
             body: Value::Noval,
@@ -1547,6 +1574,7 @@ impl FhHarness {
             ("name", Value::str(opname.clone())),
             ("input", Value::str(fh_op_input(&opname))),
         ])));
+        *ctx.point.borrow_mut() = o.point;
         *ctx.reqmatch.borrow_mut() = match o.reqmatch {
             Value::Map(m) => Value::Map(m),
             _ => Value::empty_map(),

@@ -1,38 +1,36 @@
 #include "graphql.hpp"
 
+#include <set>
 
 #include "../core/sdk.hpp"
 
 namespace sdk {
 namespace util {
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// What a server calls an error's kind, less its separators, by the SDK's code.
+static const std::vector<std::pair<std::string, std::vector<std::string>>> GRAPHQL_KINDS = {
+  {"request_notfound", {"NOTFOUND"}},
+  {"request_auth", {"AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"}},
+  {"request_ratelimit", {"RATELIMIT", "TOOMANY", "THROTTLED"}},
+  {"request_invalid", {"BADUSERINPUT", "VALIDATION", "INVALID"}},
+};
+
+// The SDK's code for a GraphQL error. A server names its kind in
+// `extensions.code`, in `extensions.type` or beside the message in `type`;
+// the first of them that says one listed above decides.
 std::string graphqlErrorCode(const Value& gqlerr) {
   Value ext = getp(gqlerr, "extensions");
-
-  std::string raw = as_str(getp(ext, "code"));
-  if (raw.empty()) raw = as_str(getp(ext, "type"));
-  for (auto& ch : raw) ch = ascii::upper(ch);
-
-  if (raw.find("AUTH") != std::string::npos ||
-      raw.find("FORBIDDEN") != std::string::npos ||
-      raw.find("UNAUTHENTICATED") != std::string::npos) {
-    return "request_auth";
+  for (const Value& kind : {getp(ext, "code"), getp(ext, "type"), getp(gqlerr, "type")}) {
+    std::string said;
+    for (char ch : as_str(kind)) {
+      if (ascii::alnum(ch)) said += ascii::upper(ch);
+    }
+    for (const auto& known : GRAPHQL_KINDS) {
+      for (const std::string& word : known.second) {
+        if (std::string::npos != said.find(word)) return known.first;
+      }
+    }
   }
-  if (raw.find("RATELIMIT") != std::string::npos ||
-      raw.find("RATE_LIMIT") != std::string::npos ||
-      raw.find("TOO_MANY") != std::string::npos) {
-    return "request_ratelimit";
-  }
-  if (raw.find("BAD_USER_INPUT") != std::string::npos ||
-      raw.find("VALIDATION") != std::string::npos ||
-      raw.find("INVALID") != std::string::npos) {
-    return "request_invalid";
-  }
-
   return "request_graphql";
 }
 
@@ -40,7 +38,7 @@ std::string graphqlErrorCode(const Value& gqlerr) {
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty
-// `from`) takes the request data as a whole — which is what makes a
+// `from`) takes the rest of the request data — which is what makes a
 // generated create/update call look exactly like its REST equivalent.
 Value graphqlBody(CtxPtr ctx) {
   Value gql = getp(ctx->point, "graphql");
@@ -61,6 +59,9 @@ Value graphqlBody(CtxPtr ctx) {
 
   Value varlist = getp(gql, "vars");
   if (varlist.is_list()) {
+    std::set<std::string> taken = {"$action"};
+    for (const auto& spec : *varlist.as_list()) taken.insert(as_str(getp(spec, "from")));
+
     for (const auto& spec : *varlist.as_list()) {
       if (!spec.is_map()) continue;
 
@@ -68,12 +69,12 @@ Value graphqlBody(CtxPtr ctx) {
       std::string from = as_str(getp(spec, "from"));
 
       if (from.empty()) {
-        // The input object IS the request body. Strip the action selector,
-        // which is an SDK-side point discriminator, not an API field.
+        // The input object IS the request body, less the action selector, an
+        // SDK-side point discriminator, and each name another variable takes.
         Value body = vmap();
         for (const auto& item : Struct::items(reqsrc)) {
           std::string key = as_str(pair_key(item));
-          if ("$action" != key) map_put(body, key, pair_val(item));
+          if (!taken.count(key)) map_put(body, key, pair_val(item));
         }
         map_put(variables, name, body);
         continue;

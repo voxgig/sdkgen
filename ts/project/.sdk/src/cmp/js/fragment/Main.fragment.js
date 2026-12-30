@@ -3,12 +3,14 @@ const { inspect } = require('node:util')
 
 const { config } = require('./Config')
 const { Utility } = require('./utility/Utility')
-const { noBody, unreadableBody } = require('./utility/ResultBodyUtility')
-const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
+const { bodyError, hasBody, noBody } = require('./utility/ResultBodyUtility')
+const { graphqlErrorCode } = require('./utility/GraphqlUtility')
+const { headerValue, isBinaryResponse, isEventStream, parseText } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { cancelBody } = require('./utility/TransferUtility')
 const { DERIVED, OPTION, allows, featureOption, featurePath, option } = require('./utility/OptionUtility')
 const { directParams } = require('./utility/ParamUtility')
+const { directArgs } = require('./utility/PlainUtility')
 const { directCtrl } = require('./utility/PrepareHeadersUtility')
 const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
 const { bareGuard } = require('./utility/OriginUtility')
@@ -143,12 +145,15 @@ class ProjectNameSDK {
       prepareAuth,
     } = utility
 
-    fetchargs = fetchargs || {}
+    fetchargs = directArgs(fetchargs)
 
     let ctx = makeContext({
       opname: 'prepare',
       ctrl: directCtrl(fetchargs),
     }, this._rootctx)
+    if (fetchargs instanceof Error) {
+      return ctx.error('request_args_invalid', fetchargs.message)
+    }
     ctx.out.direct = { query: fetchargs.query, path: fetchargs.path }
 
     const method = String(fetchargs.method || 'GET').toUpperCase()
@@ -164,7 +169,7 @@ class ProjectNameSDK {
       base: option(ctx, OPTION.base),
       prefix: option(ctx, OPTION['path.prefix']),
       suffix: option(ctx, OPTION['path.suffix']),
-      path: fetchargs.path || '',
+      path: fetchargs.path,
       method,
       params: directParams(ctx, fetchargs.path, fetchargs.params),
       query: { ...fetchargs.query },
@@ -221,6 +226,7 @@ class ProjectNameSDK {
     const fetcher = utility.fetcher
     const makeContext = utility.makeContext
 
+    fetchargs = directArgs(fetchargs)
     const fetchdef = await this.prepare(fetchargs)
     if (fetchdef instanceof Error) {
       return { ok: false, err: utility.clean(this._rootctx, fetchdef) }
@@ -230,7 +236,7 @@ class ProjectNameSDK {
       opname: 'direct',
       ctrl: directCtrl(fetchargs),
     }, this._rootctx)
-    ctx.out.direct = { query: fetchargs?.query, path: fetchargs?.path }
+    ctx.out.direct = { query: fetchargs.query, path: fetchargs.path }
 
     try {
       if (true === fetchdef.signal?.aborted) {
@@ -253,6 +259,7 @@ class ProjectNameSDK {
       // throw `Unexpected end of JSON input` on an empty body.
       const headers = fetched.headers
       const empty = noBody(status, headers)
+      const events = isEventStream(status, headers)
 
       const raw = fetched
       let json = undefined
@@ -262,26 +269,27 @@ class ProjectNameSDK {
         try {
           if ('function' === typeof raw.text) {
             text = await raw.text()
-            json = '' === text.trim() ? undefined : JSON.parse(text)
+            json = '' === text.trim() ? undefined : parseText(raw, text)
           }
-          else {
+          else if (hasBody(raw)) {
             json = 'function' === typeof fetched.json ? await fetched.json() : fetched.json
           }
         }
         catch (parseErr) {
-          if ('SyntaxError' !== parseErr?.name) {
+          if (true === fetchdef.signal?.aborted && 'SyntaxError' !== parseErr?.name) {
             throw parseErr
           }
-          text = text ?? parseErr.text
-          err = unreadableBody(ctx, {
+          text = text ?? parseErr?.text
+          err = events && null != text ? undefined : bodyError(ctx, {
             status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
-          })
+          }, parseErr)
         }
       }
 
-      const unreadBody = empty || ('function' !== typeof raw.text && 'function' !== typeof raw.json)
+      const unreadBody = empty || ('function' !== typeof raw.text &&
+        ('function' !== typeof raw.json || !hasBody(raw)))
       if (unreadBody) {
         await cancelBody(raw)
       }
@@ -290,11 +298,15 @@ class ProjectNameSDK {
       const verbatim = 'string' === typeof text &&
         !isBinaryResponse(undefined, headerValue(headers, 'content-type'))
 
+      if (null != err) {
+        err.status = status
+      }
+
       return {
         ok: null == err && status >= 200 && status < 300,
         status,
         headers: fetched.headers,
-        data: json,
+        data: events && null == json ? text : json,
         ...(verbatim ? { text } : {}),
         ...(null == err ? {} : { err: utility.clean(ctx, err) }),
       }
@@ -343,12 +355,13 @@ class ProjectNameSDK {
     const errors = null == res.data ? undefined : res.data.errors
 
     if (null != errors && Array.isArray(errors) && 0 < errors.length) {
-      const first = errors[0] || {}
-      const err = new Error('ProjectNameSDK: graphql: ' +
-        (first.message || 'graphql error'))
+      const err = this._rootctx.error(graphqlErrorCode(errors[0]),
+        'ProjectNameSDK: graphql: ' + (errors[0]?.message || 'graphql error'))
+      err.status = res.status
+      this._utility.clean(this._rootctx, err)
       err.graphql = errors
       return {
-        ok: false, status: res.status, headers: res.headers, err, data: res.data,
+        ok: false, status: res.status, headers: res.headers, err, data: res.data, graphql: errors,
         ...(null == res.text ? {} : { text: res.text }),
       }
     }

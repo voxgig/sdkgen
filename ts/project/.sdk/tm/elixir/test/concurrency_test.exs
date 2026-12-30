@@ -63,6 +63,12 @@ defmodule ProjectName.ConcurrencyTest do
     for {_, err} <- outcomes, nil != err, do: err
   end
 
+  # A project may start these for every client: a cache would answer some of
+  # these requests, and a rate limit would hold them.
+  defp bare(more \\ []) do
+    S.jm(["cache", S.jm(["active", false]), "ratelimit", S.jm(["active", false])] ++ more)
+  end
+
   # A live client whose transport answers at once.
   defp live_client do
     fetch = fn _url, _fetchdef ->
@@ -80,6 +86,7 @@ defmodule ProjectName.ConcurrencyTest do
           "auth", ProjectName.Omni.auth_off(),
           "base", "http://concurrency.test/api",
           "allow", S.jm(["op", S.jt(["direct"])]),
+          "feature", bare(),
           "system", S.jm(["fetch", fetch])
         ])
       )
@@ -190,7 +197,7 @@ defmodule ProjectName.ConcurrencyTest do
       "audit" -> %{count: ["_audit", "records"], sink: "sink"}
       "clienttrack" -> %{count: ["_clienttrack", "requests"]}
       "cost" -> %{count: ["_cost", "total", "calls"], sink: "sink"}
-      "idempotency" -> %{options: ["methods", S.jt(["GET"])], count: ["_idempotency", "issued"]}
+      "idempotency" -> %{options: ["methods", S.jt(["GET", "POST"])], count: ["_idempotency", "issued"]}
       "log" -> %{options: ["logger", fn _record -> nil end]}
       "metrics" -> %{count: ["_metrics", "total", "count"]}
       "netsim" -> %{count: ["_netsim", "calls"]}
@@ -228,7 +235,7 @@ defmodule ProjectName.ConcurrencyTest do
           "auth", ProjectName.Omni.auth_off(),
           "base", "http://concurrency.test/api",
           "system", S.jm(["fetch", feature_fetch(answer)]),
-          "feature", if(nil == name, do: S.jm([]), else: S.jm([name, options]))
+          "feature", bare(if(nil == name, do: [], else: [name, options]))
         ])
       )
     )
@@ -236,7 +243,7 @@ defmodule ProjectName.ConcurrencyTest do
 
   # A list of the named entity on a client: nil, or what failed.
   defp list_on(client, entname) do
-    ent = apply(ProjectName, String.to_atom(entname), [client, nil])
+    ent = ProjectName.Omni.entity(client, entname)
     res = S.getprop(ent, "_module").list(ent, nil, nil)
     if S.islist(res), do: nil, else: res
   rescue
@@ -248,12 +255,8 @@ defmodule ProjectName.ConcurrencyTest do
 
   # The first of the SDK's entities whose list succeeds on probe, or nil.
   defp first_lister(probe) do
-    Code.ensure_loaded(ProjectName)
-
     S.keysof(S.getprop(ProjectName.Config.shared_config(), "entity"))
-    |> Enum.find(fn name ->
-      function_exported?(ProjectName, String.to_atom(name), 2) and nil == list_on(probe, name)
-    end)
+    |> Enum.find(&(ProjectName.Omni.entity(probe, &1) != nil and nil == list_on(probe, &1)))
   end
 
   # The figure at path in the client's record of a feature: a count, or the
@@ -400,7 +403,8 @@ defmodule ProjectName.ConcurrencyTest do
 
   # Lists once on a new client whose transport reports each attempt it is sent
   # and, where hold, answers none. Returns the client, the marks its caller
-  # reported, and the attempt's process: nil where none was sent.
+  # reported, and the attempt's process: nil where none was sent. A project may
+  # start retry, which would send another.
   defp held_list(entname, ms, hold, cost) do
     test = self()
 
@@ -412,7 +416,11 @@ defmodule ProjectName.ConcurrencyTest do
 
     features =
       if(cost, do: [S.jm(["name", "cost", "active", true, "unit", 1])], else: []) ++
-        [S.jm(["name", "held", "active", true]), S.jm(["name", "timeout", "active", true, "ms", ms])]
+        [
+          S.jm(["name", "held", "active", true]),
+          S.jm(["name", "timeout", "active", true, "ms", ms]),
+          S.jm(["name", "retry", "active", false])
+        ]
 
     client =
       ProjectName.new(
@@ -427,7 +435,7 @@ defmodule ProjectName.ConcurrencyTest do
         )
       )
 
-    ent = apply(ProjectName, String.to_atom(entname), [client, nil])
+    ent = ProjectName.Omni.entity(client, entname)
     S.getprop(ent, "_module").list(ent, nil, S.jm(["explain", S.jm([]), "throw", false]))
     assert_received {:marks, marks}
 
@@ -570,7 +578,7 @@ defmodule ProjectName.ConcurrencyTest do
             "base", "http://concurrency.test/api",
             "system", S.jm(["fetch", fetch]),
             "feature",
-            S.jm([
+            bare([
               "hmac", S.jm(["active", true]),
               "secrets", S.jm(["active", true, "exchange", exchange])
             ])
@@ -596,7 +604,7 @@ defmodule ProjectName.ConcurrencyTest do
               "refresh", "CONCURRENCY-REFRESH",
               "base", "http://concurrency.test/api",
               "system", S.jm(["fetch", fetch]),
-              "feature", S.jm(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
+              "feature", bare(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
             ]
         )
       )

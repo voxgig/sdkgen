@@ -81,10 +81,11 @@ sub PreRequest {
   return if !$span || !$spec;
   $spec->{headers} = {} unless defined $spec->{headers};
   my $h = $self->{options}{headers} || {};
-  $spec->{headers}{ $h->{trace} || 'X-Trace-Id' } = $span->{traceId};
-  $spec->{headers}{ $h->{span} || 'X-Span-Id' } = $span->{spanId};
-  $spec->{headers}{ $h->{parent} || 'traceparent' } =
-    "00-$span->{traceId}-$span->{spanId}-01";
+  my @names = ($h->{trace} || 'X-Trace-Id', $h->{span} || 'X-Span-Id', $h->{parent} || 'traceparent');
+  $spec->{headers}{ $names[0] } = $span->{traceId};
+  $spec->{headers}{ $names[1] } = $span->{spanId};
+  $spec->{headers}{ $names[2] } = "00-$span->{traceId}-$span->{spanId}-01";
+  push @{ $ctx->{out}{percall} }, @names;
   return;
 }
 
@@ -119,7 +120,10 @@ sub _close {
   my $t = $self->_telemetry;
   if ($t) {
     $t->{active} -= 1;
-    push @{ $t->{spans} }, $out;
+    my $spans = $t->{spans};
+    push @$spans, $out;
+    my $max = defined $self->{options}{max} ? $self->{options}{max} : 1000;
+    shift @$spans while @$spans && @$spans > $max;
   }
 
   my $exporter = $self->{options}{exporter};
@@ -138,23 +142,7 @@ sub _id {
   my ($self, $kind) = @_;
   my $idgen = $self->{options}{idgen};
   return $idgen->($kind) if ref $idgen eq 'CODE';
-  return _random_hex('trace' eq $kind ? 16 : 8);
-}
-
-# W3C trace context: lowercase hex from the platform's random source, never all
-# zeros. Where the system has no /dev/urandom, perl's own rand stands in.
-sub _random_hex {
-  my ($nbytes) = @_;
-  while (1) {
-    my $buf = '';
-    if (open(my $fh, '<:raw', '/dev/urandom')) {
-      read($fh, $buf, $nbytes);
-      close $fh;
-    }
-    $buf = join('', map { chr(int(rand(256))) } 1 .. $nbytes) if $nbytes != length $buf;
-    my $hex = unpack('H*', $buf);
-    return $hex if $hex =~ /[^0]/;
-  }
+  return ProjectNameHelpers::random_hex('trace' eq $kind ? 16 : 8);
 }
 
 sub _now {

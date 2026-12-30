@@ -4,7 +4,7 @@ import Fs from 'node:fs'
 import Os from 'node:os'
 import Path from 'node:path'
 
-import { SCAFFOLD, apiKit, kitSource } from './generateharness'
+import { SCAFFOLD, apiKit, withoutGoColumns, kitSource } from './generateharness'
 
 
 const SHAPE = { dir: 'requestshape', file: 'requests.json', slug: 'requests' }
@@ -118,7 +118,7 @@ const TYPED: Record<string, Typed> = {
   },
   go: {
     file: /^entity\/types\.go$/,
-    read: (text, type) => members(after(text, `type ${type} struct {`, '\n}'), /json:"([^",]+)/,
+    read: (text, type) => members(after(withoutGoColumns(text), `type ${type} struct {`, '\n}'), /json:"([^",]+)/,
       /^\s*\w+ (?:\*|\[\]byte .*,omitempty)/),
   },
   java: {
@@ -287,7 +287,7 @@ TraceListMatch traces() { TraceListMatch m; m.cursor = {}; m.match = {}; m.proje
 ThingCreateData thing() { ThingCreateData d; d.name = "n"; d.tenant = "t1"; return d; }
 `,
     },
-    run: [['g++|c++|clang++', '-std=c++17', '-fsyntax-only', '-I', '.', 'use.cpp']],
+    run: [['g++|c++|clang++', '-std=c++17', '-fsyntax-only', '-iquote', '.', 'use.cpp']],
   }),
 
   csharp: () => ({

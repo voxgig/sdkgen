@@ -9,7 +9,6 @@
 #ifndef SDK_FEATURE_CLIENTTRACK_HPP
 #define SDK_FEATURE_CLIENTTRACK_HPP
 
-#include <cstdio>
 #include <mutex>
 #include <string>
 
@@ -23,7 +22,6 @@ class ClienttrackFeature : public BaseFeature {
 public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
-  long long idseed = 1;
 
   // Activity tracking (mirrors the ts client._clienttrack record), changed
   // under the lock.
@@ -75,7 +73,9 @@ public:
     Value h = fopt::foptMap(options, "headers");
     fopt::fheaderSetDefault(spec->headers, fopt::foptStr(h, "agent", "User-Agent"), name());
     fopt::fheaderSetDefault(spec->headers, fopt::foptStr(h, "client", "X-Client-Id"), current);
-    map_put(spec->headers, fopt::foptStr(h, "request", "X-Request-Id"), Value(requestId));
+    std::string request = fopt::foptStr(h, "request", "X-Request-Id");
+    map_put(spec->headers, request, Value(requestId));
+    fopt::fpercall(ctx, {request});
   }
 
 private:
@@ -87,11 +87,6 @@ private:
     return nm + "/" + version;
   }
 
-  unsigned long long nextRand() {
-    idseed = (idseed * 1103515245LL + 12345LL) & 0x7fffffffLL;
-    return (unsigned long long) idseed;
-  }
-
   // Runs under the lock.
   std::string genid(const std::string& kind) {
     Value idgen = getp(options, "idgen");
@@ -100,15 +95,7 @@ private:
       Value r = idgen.as_injector()(inj, vlist({Value(kind)}), std::string(""), Value::undef());
       return r.is_string() ? r.as_string() : Struct::stringify(r);
     }
-    unsigned a = (unsigned)(nextRand() % 0x1000000);
-    unsigned b = (unsigned)(nextRand() % 0x1000000);
-    unsigned c = (unsigned)(nextRand() % 0x1000000);
-    std::string first = kind.empty() ? std::string("") : kind.substr(0, 1);
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%s-%06x%06x%06x", first.c_str(), a, b, c);
-    std::string id(buf);
-    if (id.size() > 20) id = id.substr(0, 20);
-    return id;
+    return kind.substr(0, 1) + "-" + fopt::frandomHex(9);
   }
 };
 

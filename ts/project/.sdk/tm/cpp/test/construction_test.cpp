@@ -559,10 +559,9 @@ struct Sent {
 };
 
 // A request the server refuses as unauthorized, for a client of these options.
-// Its operation declares the scheme's name as an argument, which the match
+// Its operation declares the scheme's name as an argument, which the call
 // gives or not.
-static Sent answer401(const Value& options, const Value& scheme = Value::undef(),
-                      const Value& reqmatch = Value::undef()) {
+static Sent refusedCall(const Value& options, const Value& scheme, CtxSpec cs) {
   auto wire = std::make_shared<KeylessRequest>();
   vs::Injector fetch = [wire](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
     *wire = requestOf(args);
@@ -586,10 +585,8 @@ static Sent answer401(const Value& options, const Value& scheme = Value::undef()
     return {};
   }
   UtilityPtr utility = client->getUtility();
-  CtxSpec cs;
   cs.setOpname("list");
   cs.point = vmap({{"parts", vlist()}, {"args", args}, {"params", vlist()}, {"alias", vmap()}, {"transform", vmap()}});
-  cs.reqmatch = reqmatch;
   CtxPtr ctx = utility->makeContext(cs, client->getRootCtx());
   utility->makeSpec(ctx);
   utility->makeRequest(ctx);
@@ -600,6 +597,13 @@ static Sent answer401(const Value& options, const Value& scheme = Value::undef()
   ASSERT_EQ(ctx->result->err->code, std::string("request_status"), said);
   ASSERT_EQ(ctx->result->status, 401, said);
   return {client, *wire, said};
+}
+
+static Sent answer401(const Value& options, const Value& scheme = Value::undef(),
+                      const Value& reqmatch = Value::undef()) {
+  CtxSpec call;
+  call.reqmatch = reqmatch;
+  return refusedCall(options, scheme, call);
 }
 
 // What one request carries under a scheme, where that scheme places it, or undef.
@@ -1055,6 +1059,42 @@ static void a_required_option() {
   }
 }
 
+// Whether two values are equal, the members of a map in any order.
+static bool alike(const Value& a, const Value& b) {
+  if (!a.is_map() || !b.is_map()) return a == b;
+  bool same = a.as_map()->size() == b.as_map()->size();
+  for (const auto& kv : *a.as_map()) same = same && alike(kv.second, getp(b, kv.first));
+  return same;
+}
+
+// A feature that starts has the settings the model gives it, whether its switch
+// alone is given or the model starts it, and wherever this SDK sets the switch.
+static void model_settings() {
+  int fails = sdktest::fails(), held = 0;
+  const Value features = getp(makeConfig(), "feature");
+  std::vector<std::vector<std::string>> switches = {{}};
+  if (features.is_map()) {
+    for (const auto& kv : *features.as_map()) switches.push_back({kv.first});
+  }
+  for (const std::vector<std::string>& on : switches) {
+    const Value options = sdktest::filled(turningOn(on));
+    const Value made = constructRawIn(makeConfig(), options);
+    for (size_t i = 1; i < switches.size(); i++) {
+      const std::string& name = switches[i][0];
+      const Value own = getp(getp(features, name), "options");
+      if (!own.is_map() || !is_true(util::optionWalk(made, activePath(name)))) continue;
+      for (const auto& kv : *own.as_map()) {
+        const std::string path = sdktest::pathOf("feature") + "." + name + "." + kv.first;
+        if ("active" == kv.first || !is_nullish(util::optionWalk(options, path))) continue;
+        const Value got = util::optionWalk(made, path);
+        ASSERT_TRUE(alike(got, kv.second), path + " is " + sdktest::vstr(got));
+        held++;
+      }
+    }
+  }
+  if (fails == sdktest::fails()) std::cout << "features: a client held " << held << " setting(s) of the model\n";
+}
+
 // Whether this SDK's table refuses a key as given: set at a former path, in a
 // former form, or retired.
 static bool refuses(const std::string& at, const Value& value, const std::string& code) {
@@ -1191,9 +1231,11 @@ static void a_write_into_the_options_changes_no_request() {
     sent->push_back(line);
     return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
   };
+  // A project may start cache for every client, which would answer the repeats.
   auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
     {"base", Value(KEYLESS_BASE)}, {"auth", off()},
     {"headers", vmap({{"x-probe-a", Value("1")}})},
+    {"feature", vmap({{"cache", off()}})},
     {"system", vmap({{"fetch", Value(fetch)}})}})));
   auto call = [&]() {
     Value res = client->direct(vmap({{"path", Value("/probe")}, {"method", Value("GET")}}));
@@ -1739,6 +1781,13 @@ static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case() {
       ASSERT_EQ(textOf(carried(argued.wire, scheme)), std::string(yields ? "KEYED01" : "CALL01"),
                 "an argument: " + argued.wire.shown());
       ASSERT_TRUE(!yields || !registered(argued, "CALL01"), "what gave way was registered");
+      // Through a binary handle, what the entity's match holds is the call's own.
+      CtxSpec filed;
+      filed.match = vmap({{at.second, Value("HELD01")}});
+      filed.ctrlMap = vmap({{"transfer", vmap({{"slot", Value("")}, {"direction", Value("write")}})}});
+      const KeylessRequest wire = refusedCall(options, scheme, filed).wire;
+      ASSERT_EQ(textOf(carried(wire, scheme)), std::string(yields ? "KEYED01" : "HELD01"),
+                "a handle's argument: " + wire.shown());
       sent += yields ? 1 : 2;
     }
   }
@@ -1887,6 +1936,7 @@ int main() {
   T_RUN(keyless_401);
   T_RUN(option_refusals);
   T_RUN(a_required_option);
+  T_RUN(model_settings);
   T_RUN(earlier_forms);
   T_RUN(deepest_key);
   T_RUN(a_write_into_the_options_changes_no_request);

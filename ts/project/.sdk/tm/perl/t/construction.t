@@ -502,6 +502,34 @@ SKIP: {
     "the project's own list stands where the caller sets none");
 }
 
+# A feature that starts has the settings the model gives it, whether its switch
+# alone is given or the model starts it, and wherever this SDK sets the switch.
+{
+  my $features = Voxgig::Struct::ismap($REAL->{feature}) ? $REAL->{feature} : {};
+  my ($held, %lost) = (0);
+  for my $on (undef, sort keys %$features) {
+    my $given = ProjectNameTestRunner::as_given({ 'base' => $BASE, %$OFF });
+    ProjectNameTestRunner::place($given, ProjectNameTestRunner::path_of("feature.$on.active"),
+      Voxgig::Struct::JTRUE()) if defined $on;
+    my $options = ProjectNameTestRunner::filled($given);
+    my $out = made($options, $REAL);
+    for my $name (sort keys %$features) {
+      next unless ProjectNameHelpers::is_true(
+        ProjectNameTestRunner::walk($out, ProjectNameTestRunner::path_of("feature.$name.active")));
+      my $own = $features->{$name}{options} || {};
+      for my $key (grep { 'active' ne $_ } sort keys %$own) {
+        my $path = ProjectNameTestRunner::path_of('feature') . ".$name.$key";
+        next if defined ProjectNameTestRunner::walk($options, $path);
+        my ($want, $got) = map { Voxgig::Struct::jsonify($_) } $own->{$key}, ProjectNameTestRunner::walk($out, $path);
+        $lost{"$path: $got"} = 1 if $want ne $got;
+        $held++;
+      }
+    }
+  }
+  is(join(', ', sort keys %lost), '', "features: a feature that starts has the model's settings");
+  note("features: a client held $held setting(s) of the model");
+}
+
 # Each map an option with a default sits in: an empty one is filled, and a
 # value of another kind is refused, never replaced by the defaults. So is one
 # in place of the feature map that test mode switches the mock on in.
@@ -651,7 +679,8 @@ SKIP: {
   ) {
     my ($label, $path, $value, $write) = @$case;
     my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ %$OFF, 'base' => $before,
-      'headers' => { 'x-kept' => 'kept' }, 'utility' => { 'fetcher' => $fetcher } }));
+      'path' => { 'prefix' => '', 'suffix' => '' }, 'headers' => { 'x-kept' => 'kept' },
+      'utility' => { 'fetcher' => $fetcher } }));
     my $map = $write->($client);
     is(Voxgig::Struct::getpath($map, $path), $value, "options written: $label, in place");
     @sent = ();
@@ -864,9 +893,10 @@ sub buildable {
 
 # A request the server refuses as unauthorized, for a client of these options:
 # the client, what it sent, and the message. Its operation declares the
-# scheme's name as an argument, which the match gives or not.
+# scheme's name as an argument, which the call's match gives or not, or that of
+# the entity whose binary handle makes the call.
 sub answer_401 {
-  my ($options, $scheme, $match) = @_;
+  my ($options, $scheme, $match, $held) = @_;
   my $wire;
   my $fetcher = sub {
     $wire = lowered($_[1], $_[2]);
@@ -882,7 +912,9 @@ sub answer_401 {
     $args->{$where} = [{ 'name' => $name, 'orig' => $name, 'kind' => $where }];
   }
   my $point = { 'parts' => [], 'args' => $args, 'params' => [], 'alias' => {}, 'transform' => {} };
-  my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point, 'reqmatch' => $match // {} },
+  my %through = defined $held ? ('match' => $held,
+    'ctrl' => { 'transfer' => { 'slot' => '', 'direction' => 'write' } }) : ();
+  my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point, 'reqmatch' => $match // {}, %through },
     $client->get_root_ctx);
   for my $step (qw(make_spec make_request make_response)) {
     my (undef, $err) = $utility->{$step}->($ctx);
@@ -1183,8 +1215,12 @@ SKIP: {
       my ($client, $wire) = directly($given, $call);
       $sent++ if is(carried($wire, $scheme), 'CALL01', "$which goes out")
         && is_deeply($call, $calls[$j], "$which is not changed") && (0 == $i || registered($client, 'CALL01'));
+      # Through a binary handle, what the entity's match holds is the call's own.
+      my $yields = 'query' eq $where && 2 == $i;
+      (undef, $wire) = answer_401($given, $scheme, undef, { $name => 'HELD01' });
+      is(carried($wire, $scheme), $yields ? 'KEYED01' : 'HELD01', "$which: what a handle's entity holds");
       ($client, $wire) = answer_401($given, $scheme, { $name => 'CALL01' });
-      if ('query' eq $where && 2 == $i) {
+      if ($yields) {
         is(carried($wire, $scheme), 'KEYED01', "$which: an argument gives way");
         like(cleaned($client, 'CALL01'), qr/CALL01/, "$which: what gave way is no value to clean");
         next;

@@ -343,7 +343,7 @@ async function usableOp(): Promise<Target | null> {
 
 
 // The first operation with a point that sends a raw body the model marks
-// binary, with every path parameter of that point filled in.
+// binary, with all that a call on that point needs filled in.
 function binaryOp(): (Target & { media: string }) | null {
   const plain = construct(credential(CANARY.credential))
   const entities: Record<string, any> = plain._rootctx.config.entity || {}
@@ -356,10 +356,7 @@ function binaryOp(): (Target & { media: string }) | null {
     for (const op of Object.keys(opdefs).sort()) {
       for (const point of opdefs[op].points || []) {
         if ('raw' !== point?.body?.kind || true !== point.body.binary) { continue }
-        const match: any = {}
-        for (const p of point?.args?.params || []) {
-          if ('string' === typeof p?.name) match[p.name] = 'p1'
-        }
+        const match = pointMatch(point)
         const action = point?.select?.$action
         if (null != action) match.$action = action
         return { accessor: m, op, match, media: point.body.media }

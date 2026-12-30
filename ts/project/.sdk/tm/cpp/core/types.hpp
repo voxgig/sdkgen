@@ -129,11 +129,16 @@ bool allowed(const Value& names, const std::string& item);
 std::string allowText(const Value& list);
 std::string headerValue(const Value& headers, const std::string& name);
 Value copied(const Value& val);
+Value directArgs(const CtxPtr& ctx, const Value& given);
 Value directCtrl(const Value& fetchargs);
 bool isBinaryResponse(const Value& point, const std::string& declared);
+bool isEventStream(int status, const Value& headers);
+std::string graphqlErrorCode(const Value& gqlerr);
 void cancelBody(const Value& answer);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
                            const Value& sent, SdkErrorPtr failed);
+SdkErrorPtr bodyError(CtxPtr ctx, int status, const Value& headers, const Value& sent,
+                      SdkErrorPtr failed, std::exception_ptr raised);
 }  // namespace util
 
 // ---- Helpers ----------------------------------------------------------
@@ -343,7 +348,8 @@ public:
 
   const char* what() const noexcept override { return msg.c_str(); }
   const std::string& getMessage() const { return msg; }
-  bool notFound() const { return 404 == status; }
+  // A GraphQL server says so in its errors, under any status.
+  bool notFound() const { return 404 == status || "request_notfound" == code; }
 
   // What makeError attached is already cleaned; the context is not part of
   // the record.
@@ -752,6 +758,8 @@ public:
   Value headers = Value::undef();
   JsonFunc jsonFunc;
   Value body = Value::undef();
+  // An answer that names no body is read by its json alone.
+  bool jsonOnly = false;
   SdkErrorPtr err;
   // Set by a transport that could not read a non-blank body as JSON.
   bool unreadable = false;
@@ -797,10 +805,31 @@ public:
       };
     }
     body = getp(m, "body");
+    jsonOnly = is_nullish(body) && hasBody(m);
+    if (jsonFunc && 400 <= status) {
+      // An HTTP failure stays the error where its json throws.
+      jsonFunc = [json = jsonFunc]() -> Value {
+        try {
+          return json();
+        } catch (...) {
+          return Value::undef();
+        }
+      };
+    }
     Value ur = getp(m, "unreadable");
     unreadable = ur.is_bool() && ur.as_bool();
     Value reader = mapget(m, "stream");
     if (reader.is_injector()) stream = reader;
+  }
+
+  // Whether an answer has a body to read. A null one is no content; one left
+  // out is read by the answer's json, unless its status or its length says none.
+  static bool hasBody(const Value& res) {
+    Value named = mapget(res, "body");
+    if (!named.is_undef()) return !named.is_null();
+    int code = Helpers::toInt(getp(res, "status"));
+    return 204 != code && 304 != code &&
+           "0" != util::headerValue(getp(res, "headers"), "content-length");
   }
 };
 
@@ -1750,7 +1779,7 @@ inline Value SdkClient::testOptions(const Value& testopts, const Value& sdkopts)
 
 inline Value SdkClient::prepare(const Value& fetchargs_) {
   UtilityPtr u = utility;
-  Value fetchargs = fetchargs_.is_map() ? fetchargs_ : vmap();
+  Value fetchargs = util::directArgs(rootctx, fetchargs_);
 
   CtxSpec cs;
   cs.setOpname("prepare");
@@ -1872,8 +1901,9 @@ inline Value SdkClient::graphql(const std::string& query, const Value& variables
     std::string msg = m.is_string() && !m.as_string().empty()
       ? m.as_string() : "graphql error";
     map_put(res, "ok", Value(false));
-    map_put(res, "err", vmap({{"message",
-      Value("ProjectNameSDK: graphql: " + msg)}}));
+    map_put(res, "err", vmap({{"code", Value(util::graphqlErrorCode(first))},
+      {"message", utility->clean(rootctx, Value("ProjectNameSDK: graphql: " + msg))},
+      {"status", getp(res, "status")}}));
     map_put(res, "graphql", errors);
   }
 
@@ -1891,24 +1921,24 @@ inline std::string lowerOf(std::string s) {
 // by passing it.
 inline Value SdkClient::rawRequest(const Value& fetchargs_) {
   UtilityPtr u = utility;
-  Value fetchargs = fetchargs_.is_map() ? fetchargs_ : vmap();
-
-  CtxSpec cs;
-  cs.setOpname("direct");
-  cs.ctrlMap = util::directCtrl(fetchargs);
-  CtxPtr ctx = u->makeContext(cs, rootctx);
-  ctx->out.extra["direct"] = fetchargs;
-
   Value out = vmap();
 
+  Value fetchargs;
   Value fetchdef;
   try {
+    fetchargs = util::directArgs(rootctx, fetchargs_);
     fetchdef = this->prepare(fetchargs);
   } catch (const SdkErrorPtr& err) {
     map_put(out, "ok", Value(false));
     map_put(out, "err", vmap({{"message", Value(err->msg)}}));
     return out;
   }
+
+  CtxSpec cs;
+  cs.setOpname("direct");
+  cs.ctrlMap = util::directCtrl(fetchargs);
+  CtxPtr ctx = u->makeContext(cs, rootctx);
+  ctx->out.extra["direct"] = fetchargs;
 
   Value url = getp(fetchdef, "url");
   Value fetched;
@@ -1938,26 +1968,35 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
     }
     bool noBody = status == 204 || status == 304 || contentLength == "0";
 
+    bool events = util::isEventStream(status, headers);
+    Value body = getp(fetched, "body");
     Value jsonData = Value::undef();
-    Value jf = noBody ? Value::undef() : mapget(fetched, "json");
+    Value jf = !noBody && Response::hasBody(fetched) ? mapget(fetched, "json") : Value::undef();
+    std::exception_ptr raised;
     if (jf.is_injector()) {
       vs::Injection inj(Value::undef(), Value::undef());
-      jsonData = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+      try {
+        jsonData = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+      } catch (...) {
+        raised = std::current_exception();
+      }
     } else {
       util::cancelBody(fetched);
     }
+    if (events && is_nullish(jsonData) && body.is_string()) jsonData = body;
 
     SdkErrorPtr bodyErr;
     Value ur = getp(fetched, "unreadable");
-    if (!noBody && ur.is_bool() && ur.as_bool()) {
+    if (!noBody && !(events && body.is_string()) && (raised || (ur.is_bool() && ur.as_bool()))) {
       SdkErrorPtr failed;
       if (status < 200 || status >= 300) {
         Value st = getp(fetched, "statusText");
         failed = ctx->makeError("request_status", "request: " + std::to_string(status) + ": " +
           (st.is_string() ? st.as_string() : std::string("")));
       }
-      bodyErr = util::unreadableBody(ctx, status, headers, getp(fetched, "body"),
-        getp(fetchdef, "headers"), failed);
+      Value sent = getp(fetchdef, "headers");
+      bodyErr = raised ? util::bodyError(ctx, status, headers, sent, failed, raised)
+        : util::unreadableBody(ctx, status, headers, body, sent, failed);
     }
 
     map_put(out, "ok", Value(!bodyErr && status >= 200 && status < 300));
@@ -1965,12 +2004,14 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
     map_put(out, "headers", headers);
     map_put(out, "data", jsonData);
     // Bytes are not text: decoding them would invent characters.
-    Value body = getp(fetched, "body");
     if ((noBody || body.is_string()) &&
         !util::isBinaryResponse(Value::undef(), util::headerValue(headers, "content-type"))) {
       map_put(out, "text", noBody ? Value("") : body);
     }
-    if (bodyErr) map_put(out, "err", vmap({{"message", u->clean(ctx, Value(bodyErr->msg))}}));
+    if (bodyErr) {
+      map_put(out, "err", vmap({{"code", Value(bodyErr->code)},
+        {"message", u->clean(ctx, Value(bodyErr->msg))}, {"status", Value(status)}}));
+    }
     return out;
   }
 

@@ -5,9 +5,9 @@ import java.util.List;
 import java.util.Map;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
-import JAVAPACKAGE.utility.struct.Struct;
 
 final class MakeFetchDef {
 
@@ -25,6 +25,10 @@ final class MakeFetchDef {
     }
 
     spec.step = "prepare";
+
+    // A hook may have set these.
+    spec.params = Helpers.toMapAny(Plain.plain(spec.params));
+    spec.query = Helpers.toMapAny(Plain.plain(spec.query));
 
     String url = ctx.utility.makeUrl.apply(ctx);
 
@@ -67,17 +71,23 @@ final class MakeFetchDef {
       planBody(ctx, plan, fetchdef);
     }
     else if (spec.body != null) {
-      fetchdef.put("body", Media.requestBody(ctx.point, spec.body));
+      try {
+        fetchdef.put("body", Media.requestBody(ctx.point, spec.body));
+      }
+      catch (IllegalArgumentException err) {
+        // The error holds a copy of the body, which one that holds itself would never end.
+        spec.body = Plain.bodyForm(spec.body);
+        throw ctx.makeError("request_body_encode", err.getMessage());
+      }
     }
 
     return fetchdef;
   }
 
-  // A server may refuse a content type without a body. A GET, where none does,
-  // keeps the client's, and a call that passes a type itself keeps its own.
+  // A server may refuse a content type without a body. None does for a GET or a
+  // HEAD, which keep the client's, and a call that passes a type itself keeps it.
   private static void dropUnusedType(Context ctx, Spec spec) {
-    boolean bare = spec.body == null && ("DELETE".equals(spec.method)
-        || "none".equals(Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")));
+    boolean bare = spec.body == null && !"GET".equals(spec.method) && !"HEAD".equals(spec.method);
     if (bare && spec.headers != null
         && !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
       PrepareHeaders.dropHeaders(spec.headers, List.of("content-type"));

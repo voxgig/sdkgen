@@ -482,7 +482,7 @@ end
 ---@param body any
 ---@return boolean
 function M.is_stream_body(body)
-  return type(body) == "function"
+  return media.chunk_reader(body) ~= nil
 end
 
 
@@ -534,6 +534,58 @@ function M.carry_limits(from, to)
 end
 
 
+-- A socket that answers as `sock` does, to set methods of its own on.
+---@param sock table
+---@return table
+function M.over(sock)
+  return setmetatable({}, { __index = function(_, k)
+    local v = sock[k]
+    if type(v) == "function" then
+      return function(_, ...) return v(sock, ...) end
+    end
+    return v
+  end })
+end
+
+
+-- A wait lasts this much longer than what is left of a deadline, so that the
+-- clock has passed it by then: luasocket waits whole milliseconds, and the
+-- clock of Windows moves 16 ms at once.
+local STEP = 0.016
+
+
+-- A socket that waits for a deadline, an instant of socket.gettime(), and no
+-- longer. luasocket bounds one call and not a request, so each call is given
+-- what is left; `create` is handed that too, for a wait of its own.
+---@param create fun(left?: fun(): number, string): any, any
+---@param until_at number
+---@return fun(): any, any
+function M.held_create(create, until_at)
+  local gettime = require("socket").gettime
+  local function left()
+    return math.max(until_at - gettime(), 0) + STEP, "t"
+  end
+  return function()
+    local sock, err = create(left)
+    if sock == nil then
+      return nil, err
+    end
+    local held = M.over(sock)
+    held.settimeout = function() return 1 end
+    for _, name in ipairs({ "connect", "send", "receive" }) do
+      held[name] = function(_, ...)
+        if until_at < gettime() then
+          return nil, "timeout"
+        end
+        sock:settimeout(left())
+        return sock[name](sock, ...)
+      end
+    end
+    return held
+  end
+end
+
+
 -- A socket under a transfer's limits: the connect limit until the first byte
 -- moves either way (a request body chunk pulled or a response byte read),
 -- then the idle limit on every read and write. luasocket bounds each socket
@@ -549,13 +601,7 @@ function M.timed_create(create, limits)
     if sock == nil then
       return nil, err
     end
-    local proxy = setmetatable({}, { __index = function(_, k)
-      local v = sock[k]
-      if type(v) == "function" then
-        return function(_, ...) return v(sock, ...) end
-      end
-      return v
-    end })
+    local proxy = M.over(sock)
     limits.moved = function()
       if limits.phase == "connect" then
         limits.phase = "idle"

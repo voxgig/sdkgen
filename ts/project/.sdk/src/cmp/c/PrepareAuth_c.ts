@@ -50,7 +50,7 @@ function render(spec: AuthSpec): string {
 // to place. The function stays in the pipeline because make_spec calls it
 // unconditionally.
 
-#include "sdk.h"
+#include "scope.h"
 
 Spec* prepare_auth_util(Context* ctx, PNError** err) {
   *err = NULL;
@@ -74,7 +74,7 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
 // cookie, and under what name - is a fact about THIS API, and tm/ can only
 // hold one answer. See PrepareAuth_c.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -299,9 +299,7 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
   if (signing || 0 < nsends) {
     voxgig_strvec gone = drop_caller(ctx, spec->headers, &own, lacking, nlacking);
     for (size_t i = 0; i < gone.len; i++) {
-      voxgig_value* key = voxgig_new_string(gone.data[i]);
-      voxgig_delprop(spec->query, key);
-      voxgig_release(key);
+      voxgig_delprop(spec->query, voxgig_new_string(gone.data[i]));
     }
     voxgig_strvec_free(&gone);
   }

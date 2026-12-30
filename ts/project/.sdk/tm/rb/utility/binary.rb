@@ -386,10 +386,21 @@ module ProjectNameUtilities
     value.is_a?(String) && value.encoding == Encoding::BINARY
   end
 
+  # One whose read takes a length, since a record may have a member named read.
   # @param value [Object]
   # @return [Boolean]
   def self.stream?(value)
-    !value.is_a?(String) && value.respond_to?(:read)
+    return false if value.is_a?(String) || !value.respond_to?(:read)
+    0 != Kernel.instance_method(:method).bind_call(value, :read).arity
+  rescue NameError
+    true
+  end
+
+  # A Pathname reads its file from the start at each read, so it is opened once.
+  # @param value [Object]
+  # @return [Boolean]
+  def self.pathname?(value)
+    defined?(::Pathname) ? value.is_a?(::Pathname) : false
   end
 
   # @param value [Object]
@@ -397,7 +408,7 @@ module ProjectNameUtilities
   def self.to_bytes(value)
     return value.b if value.is_a?(String) && value.encoding == Encoding::BINARY
     return value.encode(Encoding::UTF_8).b if value.is_a?(String)
-    value.to_s.encode(Encoding::UTF_8).b
+    scalar_text(value).encode(Encoding::UTF_8).b
   end
 
   # @param value [Object]
@@ -425,20 +436,17 @@ module ProjectNameUtilities
   # @param value [Object]
   # @param path [String]
   # @param depth [Integer]
-  # @param seen [Array]
+  # @param seen [Hash] the hashes and arrays it has been through, by identity
   # @return [String, nil]
-  def self.source_at(value, path, depth, seen)
-    return nil if depth >= BINARY_MAXDEPTH || seen.any? { |s| s.equal?(value) }
+  def self.source_at(value, path = "", depth = 0, seen = {}.compare_by_identity)
+    return nil if settled?(value) || depth >= BINARY_MAXDEPTH || seen.key?(value)
     return path if source?(value)
-    pairs = if value.is_a?(Hash)
-              value.map { |k, v| [k.to_s, v] }
-            elsif value.is_a?(Array)
-              value.each_with_index.map { |v, i| [i.to_s, v] }
-            end
-    return nil if pairs.nil?
-    seen.push(value)
+    return nil unless value.is_a?(Hash) || value.is_a?(Array)
+    seen[value] = true
+    pairs = value.is_a?(Hash) ? value : value.each_with_index.map { |item, at| [at, item] }
     pairs.each do |key, item|
-      found = source_at(item, path.empty? ? key : path + "." + key, depth + 1, seen)
+      next if settled?(item)
+      found = source_at(item, path.empty? ? key.to_s : "#{path}.#{key}", depth + 1, seen)
       return found unless found.nil?
     end
     nil
@@ -478,7 +486,7 @@ module ProjectNameUtilities
       end
     end
 
-    stray = source_at(reqdata, "", 0, []) || source_at(ctx.reqmatch, "", 0, [])
+    stray = source_at(reqdata) || source_at(ctx.reqmatch)
     unless stray.nil?
       return ctx.make_error("binary_source_refused",
         "A binary source was passed in \"#{stray}\", which is not a field the operation declares binary.")
@@ -504,15 +512,34 @@ module ProjectNameUtilities
       "enter the entity's data: read them with entity.#{call}.bytes.")
   end
 
+  # A value's text, a number as JavaScript writes it: an exponent only below
+  # 0.000001 and from 1e21 on.
+  # @param value [Object]
+  # @return [String]
+  def self.scalar_text(value)
+    text = value.to_s
+    found = value.is_a?(Numeric) ? /\A(-?)(\d+)\.(\d+)(?:e([-+]?\d+))?\z/.match(text) : nil
+    return text if found.nil?
+    digits = (found[2] + found[3]).sub(/\A0+/, "")
+    point = digits.length - found[3].length + found[4].to_i
+    digits = digits.sub(/0+\z/, "")
+    return "0" if digits.empty?
+    found[1] +
+      if point < -5 || point > 21
+        digits.sub(/\A.(?=.)/, '\0.') + format("e%+d", point - 1)
+      elsif point <= 0
+        "0." + "0" * -point + digits
+      else
+        digits.ljust(point, "0").insert(point, ".").delete_suffix(".")
+      end
+  end
+
   # A plain value as the text of a form pair or a multipart part.
   # @param value [Object]
   # @return [String]
   def self.item_text(value)
     return value if value.is_a?(String)
-    if value.is_a?(Float) && value.finite? && value == value.floor && value.abs < 1e21
-      return value.to_i.to_s
-    end
-    return value.to_s if value.is_a?(Numeric) || value == true || value == false
+    return scalar_text(value) if value.is_a?(Numeric) || value == true || value == false
     JSON.generate(value)
   end
 

@@ -9,7 +9,7 @@ import JAVAPACKAGE.utility.struct.Struct;
 
 /** The processed outcome of one operation. */
 @SuppressWarnings({"unchecked"})
-public class Result {
+public class Result implements Cloneable {
 
   public boolean ok = false;
   public int status = -1;
@@ -27,6 +27,19 @@ public class Result {
   public Map<String, Object> paging;
   public boolean streaming = false;
   public Supplier<Iterator<Object>> stream;
+
+  /** This result, with data of its own. */
+  public Result detached() {
+    try {
+      Result out = (Result) super.clone();
+      out.body = Struct.clone(this.body);
+      out.resdata = Struct.clone(this.resdata);
+      return out;
+    }
+    catch (CloneNotSupportedException e) {
+      throw new AssertionError(e);
+    }
+  }
 
   public Result(Map<String, Object> resmap) {
     Object o = Struct.getprop(resmap, "ok");

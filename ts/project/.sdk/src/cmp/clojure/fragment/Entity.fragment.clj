@@ -5,6 +5,7 @@
   (:refer-clojure :exclude [load list remove update send])
   (:require [sdk.core :as core]
             [sdk.binary :as binary]
+            [sdk.plain :as plain]
             [voxgig.struct :as vs]))
 
 (declare new-entity)
@@ -17,7 +18,7 @@
   (let [e (vs/jm)
         m (vs/jm)]
     (when (vs/ismap entarg)
-      (doseq [[k v] entarg]
+      (doseq [[k v] (plain/named entarg)]
         (.put ^java.util.Map (if (= "active" k) e m) k v)))
     (when (nil? (vs/getprop e "active")) (.put ^java.util.Map e "active" true))
     [e m]))
@@ -29,7 +30,7 @@
                                          "holds one. Send it with the operation that declares the field, or with "
                                          "(sdk.codec.handle/put (binary entity slot) source)."))))
   (when (some? args)
-    (reset! (:_data ent) (vs/clone args))
+    (reset! (:_data ent) (vs/clone (or (plain/named args) args)))
     (core/feature-hook (:_entctx ent) "SetData")))
 
 (defn- ent-data-get [ent]
@@ -38,7 +39,7 @@
 
 (defn- ent-match-set [ent args]
   (when args
-    (reset! (:_match ent) (let [m (core/to-map (vs/clone args))] (if m m (vs/jm))))
+    (reset! (:_match ent) (or (vs/clone (plain/named args)) (vs/jm)))
     (core/feature-hook (:_entctx ent) "SetMatch")))
 
 (defn- ent-match-get [ent]

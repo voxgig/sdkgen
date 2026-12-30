@@ -4,6 +4,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::helpers::{getp, jo, setp, to_map};
 use crate::utility::param::call_args;
+use crate::utility::transform_response::form_path;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -20,9 +21,9 @@ fn strip_action(reqdata: Value) -> Value {
 fn routed_arg_names(ctx: &Rc<Context>) -> Vec<String> {
     let mut names = Vec::new();
     for kind in ["header", "cookie", "query", "path"] {
-        for (name, _, _) in call_args(ctx, kind) {
-            if !field_arg(ctx, &name) {
-                names.push(name);
+        for arg in call_args(ctx, kind) {
+            if !field_arg(ctx, &arg.name) {
+                names.push(arg.name);
             }
         }
     }
@@ -84,6 +85,12 @@ pub fn transform_request_util(ctx: &Rc<Context>) -> Value {
     let reqform = getp(&transform, "req");
     if reqform.is_noval() || reqform.is_null() {
         return strip_action(reqdata);
+    }
+
+    if let Some(path) = form_path(&reqform) {
+        // A copy, since a step or a hook may write into the body.
+        let store = jo(vec![("reqdata", reqdata)]);
+        return strip_action(vs::clone(&vs::get_path(&store, &Value::str(path), None)));
     }
 
     let fields = body_fields(&reqform);

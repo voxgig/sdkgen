@@ -14,7 +14,7 @@ public override func create(_ reqdata: VMap?, _ ctrl: VMap?) throws -> Value {
   return try runOp(ctx) {
     if let result = ctx.result {
       if !isNil(result.resdata) {
-        self.data = .map(clone(result.resdata).asMap ?? VMap())
+        self.data = .map(result.resdata.asMap ?? VMap())
       }
     }
   }

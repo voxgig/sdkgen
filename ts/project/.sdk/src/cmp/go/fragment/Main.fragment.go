@@ -185,8 +185,9 @@ func (sdk *ProjectNameSDK) GetRootCtx() *Context {
 func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, error) {
 	utility := sdk.utility
 
-	if fetchargs == nil {
-		fetchargs = map[string]any{}
+	fetchargs, err := DirectArgs(fetchargs)
+	if err != nil {
+		return nil, sdk.rootctx.MakeError("request_args_invalid", err.Error())
 	}
 
 	ctx := utility.MakeContext(map[string]any{
@@ -245,8 +246,7 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		ctx.Spec.Headers["accept"] = "application/json"
 	}
 
-	_, err := utility.PrepareAuth(ctx)
-	if err != nil {
+	if _, err := utility.PrepareAuth(ctx); err != nil {
 		return nil, err
 	}
 
@@ -284,6 +284,14 @@ func (sdk *ProjectNameSDK) opDenied(op string) map[string]any {
 // gate by passing it.
 func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any, error) {
 	utility := sdk.utility
+
+	fetchargs, err := DirectArgs(fetchargs)
+	if err != nil {
+		return map[string]any{
+			"ok":  false,
+			"err": sdk.rootctx.MakeError("request_args_invalid", err.Error()),
+		}, nil
+	}
 
 	fetchdef, err := sdk.Prepare(fetchargs)
 	if err != nil {
@@ -327,15 +335,17 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 			}
 		}
 		noBody := status == 204 || status == 304 || contentLength == "0"
+		events := IsEventStream(status, headers)
 
 		var jsonData any
 		var bodyErr error
 		jsonFunc, reads := vs.GetProp(fm, "json").(func() any)
+		reads = reads && !noBody && HasBody(fm)
 		if !noBody {
 			if reads {
 				jsonData = jsonFunc()
 			}
-			if unreadable, _ := vs.GetProp(fm, "unreadable").(bool); unreadable {
+			if unreadable, _ := vs.GetProp(fm, "unreadable").(bool); unreadable && !events {
 				var failed error
 				if status < 200 || status >= 300 {
 					failed = ctx.MakeError("request_status",
@@ -346,7 +356,7 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 			}
 		}
 		// An answer whose body Direct does not read is let go.
-		if noBody || !reads {
+		if !reads {
 			LetGo(fm["stream"], fm["body"])
 		}
 
@@ -364,7 +374,13 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 		if isText && !IsBinaryResponse(nil, HeaderValue(headers, "content-type")) {
 			out["text"] = text
 		}
+		if isText && events && jsonData == nil {
+			out["data"] = text
+		}
 		if bodyErr != nil {
+			if coded, ok := bodyErr.(*ProjectNameError); ok {
+				coded.Status = status
+			}
 			out["err"] = sdk.cleanErr(ctx, bodyErr)
 		}
 		return out, nil
@@ -417,8 +433,10 @@ func (sdk *ProjectNameSDK) Graphql(
 		if msg == "" {
 			msg = "graphql error"
 		}
+		failed := sdk.rootctx.MakeError(GraphqlErrorCode(errors[0]), "ProjectNameSDK: graphql: "+msg)
+		failed.Status, _ = res["status"].(int)
 		res["ok"] = false
-		res["err"] = fmt.Errorf("ProjectNameSDK: graphql: %s", msg)
+		res["err"] = sdk.cleanErr(sdk.rootctx, failed)
 		res["graphql"] = errors
 	}
 
@@ -426,7 +444,6 @@ func (sdk *ProjectNameSDK) Graphql(
 }
 
 // <[SLOT]>
-
 func TestSDK(testopts map[string]any, sdkopts map[string]any) *ProjectNameSDK {
 	if sdkopts == nil {
 		sdkopts = map[string]any{}

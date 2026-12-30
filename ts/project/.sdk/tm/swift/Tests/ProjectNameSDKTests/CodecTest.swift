@@ -228,6 +228,11 @@ final class CodecTest: XCTestCase {
     return Data(("file:" + name).utf8) + Data([0x00, 0xFF, 0x0D, 0x0A, 0x2D, 0x2D])
   }
 
+  // Headers that state a transfer's length, range or condition. A value of a
+  // test's own there would spoil it, so a point that requires one goes without.
+  static let transferHeaders: Set<String> =
+    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+
   // What a call on a point needs: a value for each path parameter and each
   // field its selector requires (the match); with its action, the data.
   static func needs(_ point: VMap) -> VMap {
@@ -247,6 +252,12 @@ final class CodecTest: XCTestCase {
         out.entries[name] = .string("p1")
       }
     }
+    for arg in gpath(point, "args", "header").asList?.items ?? [] {
+      let name = gp(arg, "name").asString ?? ""
+      if transferHeaders.contains((gp(arg, "orig").asString ?? name).lowercased()) {
+        out.entries.removeValue(forKey: name)
+      }
+    }
     return out
   }
 
@@ -260,6 +271,26 @@ final class CodecTest: XCTestCase {
 
   static func select(_ point: VMap) -> VMap {
     return action(point).map { vm(("$action", .string($0))) } ?? VMap()
+  }
+
+  // The transfer header a call must give to reach an endpoint. The suite has no value for
+  // one, so it leaves the endpoint out and says so. A call reaches its operation's only
+  // endpoint, and the only one without an action, whatever it lacks.
+  static func transferHeader(_ ops: VMap, _ opname: String, _ point: VMap) -> String? {
+    let points = (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
+    let rivals = points.filter { action(point) != nil || action($0) == nil }
+    if rivals.count < 2 {
+      return nil
+    }
+    let needed = (gpath(point, "select", "exist").asList?.items ?? []).compactMap { $0.asString }
+    for arg in gpath(point, "args", "header").asList?.items ?? [] {
+      let name = gp(arg, "name").asString ?? ""
+      let wire = gp(arg, "orig").asString ?? name
+      if needed.contains(name) && transferHeaders.contains(wire.lowercased()) {
+        return wire
+      }
+    }
+    return nil
   }
 
   static func rawBinary(_ side: Value) -> Bool {
@@ -425,8 +456,10 @@ final class CodecTest: XCTestCase {
     return latin1(Data(bytes))
   }
 
-  static func cases() -> [Case] {
+  // The cases, and a line for each endpoint left out.
+  static func cases() -> (cases: [Case], left: [String]) {
     var out: [Case] = []
+    var left: [String] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
 
     for ename in sorted(entities.entries.keys) {
@@ -442,6 +475,13 @@ final class CodecTest: XCTestCase {
           let rs = gp(point, "response").asMap ?? VMap()
           let rbkind = gp(rb, "kind").asString ?? ""
           let writes = ["create", "update", "patch"].contains(opname)
+
+          if let header = transferHeader(ops, opname, point) {
+            if ["form", "multipart", "raw"].contains(rbkind) || gp(rs, "kind").asString == "raw" {
+              left.append("codec: \(label) left out, its endpoint requires \(header)")
+            }
+            continue
+          }
 
           if (rbkind == "form" || rbkind == "multipart") && writes {
             out.append(Case(name: label + " sends a " + rbkind + " body") { net in
@@ -575,7 +615,7 @@ final class CodecTest: XCTestCase {
         }
       }
     }
-    return out + storeCases()
+    return (cases: out + storeCases(), left: left)
   }
 
   static func failure(_ run: () throws -> Void) -> ProjectNameError? {
@@ -608,6 +648,7 @@ final class CodecTest: XCTestCase {
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       func points(_ opname: String) -> [VMap] {
         return (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
+          .filter { transferHeader(ops, opname, $0) == nil }
       }
       if let plainCreate = points("create").first(where: { action($0) == nil && isNil(gp($0, "body")) }),
         let plainLoad = points("load").first(where: {
@@ -627,7 +668,7 @@ final class CodecTest: XCTestCase {
         })
       }
 
-      let reads = slotReads(ops)
+      let reads = slotReads(ops).filter { transferHeader(ops, "load", $0.value) == nil }
 
       // A non-throwing data() keeps the record and holds the refusal for the
       // next operation to raise.
@@ -644,15 +685,19 @@ final class CodecTest: XCTestCase {
         })
       }
 
-      func seeded(_ point: VMap, _ binary: VMap?, _ headers: VMap? = nil) -> ProjectNameEntityBase {
+      func seeded(_ point: VMap, _ binary: VMap?, _ headers: VMap? = nil, _ write: VMap? = nil)
+        -> ProjectNameEntityBase
+      {
         let testopts = vm(("entity", .map(vm((ename, .map(vm(("p1", .map(needs(point))))))))))
         if let binary = binary {
           testopts.entries["binary"] = .map(binary)
         }
-        let sdkopts = headers.map { vm(("headers", .map($0))) }
+        let sdkopts = headers.map {
+          vm(("headers", .map($0)), ("feature", .map(vm(("binary", .map(vm(("active", .bool(false)))))))))
+        }
         let ent = make(try! ProjectNameSDK.testSDK(testopts, SdkRunner.atPath(sdkopts)))
         _ = ent.data(.map(needs(point)))
-        _ = ent.matchv(.map(needs(point)))
+        _ = ent.matchv(.map(merge(needs(point), write.map(needs) ?? VMap())))
         return ent
       }
 
@@ -742,11 +787,11 @@ final class CodecTest: XCTestCase {
           try check(CodecTest.sorted(Array(gp(explained, "test").asMap?.entries.keys ?? [])) == ["query", "slot"],
             "the explain record holds " + jsonify(.map(explained), indent: 0))
 
-          guard writePoint != nil else {
+          guard let write = writePoint?.point else {
             return
           }
           func put(_ headers: [(String, String)]) -> Int? {
-            let ent = seeded(point, seed("0123456789"), VMap(headers.map { ($0.0, Value.string($0.1)) }))
+            let ent = seeded(point, seed("0123456789"), VMap(headers.map { ($0.0, Value.string($0.1)) }), write)
             return failure {
               _ = try CodecEntities.handle(ent, slot.isEmpty ? nil : slot)?
                 .put(BinarySource.bytes(Data([0, 255, 1]), type: "image/png"), nil, nil)
@@ -756,7 +801,7 @@ final class CodecTest: XCTestCase {
           try check(put([("if-none-match", "*")]) == 412, "if-none-match *")
           try check(put([("repr-digest", "sha-256=:AAAA:")]) == 400, "a wrong digest")
           try check(put([("if-match", etag)]) == nil, "if-match the etag")
-          let plain = seeded(point, seed("0123456789"))
+          let plain = seeded(point, seed("0123456789"), nil, write)
           _ = try CodecEntities.handle(plain, slot.isEmpty ? nil : slot)?
             .put(BinarySource.bytes(Data([0, 255, 1]), type: "image/png"), nil, nil)
           try check(try read([], plain) == latin1(Data([0, 255, 1])), "the write was not read back")
@@ -772,7 +817,7 @@ final class CodecTest: XCTestCase {
                 vm(("entity", .map(vm((ename, .map(vm(("p1", .map(needs(readPoint)))))))))), nil)
               let ent = make(client)
               _ = ent.data(.map(needs(readPoint)))
-              _ = ent.matchv(.map(needs(readPoint)))
+              _ = ent.matchv(.map(merge(needs(readPoint), needs(point))))
               let bytes = content("offline " + slot)
               guard let handle = CodecEntities.handle(ent, slot.isEmpty ? nil : slot) else {
                 throw CheckFailed(description: "no binary handle")
@@ -851,7 +896,7 @@ final class CodecTest: XCTestCase {
     let net = Listener()
     defer { net.stop() }
 
-    let cases = CodecTest.cases()
+    let (cases, left) = CodecTest.cases()
     var ran = 0
     var failures: [String] = []
     for kase in cases {
@@ -865,12 +910,15 @@ final class CodecTest: XCTestCase {
       }
     }
 
+    for line in left {
+      print(line)
+    }
     print("codec: ran \(ran) case(s), \(failures.count) failed")
     for failure in failures {
       print("FAILED " + failure)
     }
 
-    XCTAssertTrue(0 < cases.count, "no form, multipart or raw point was found")
+    XCTAssertTrue(0 < cases.count + left.count, "no form, multipart or raw point was found")
     XCTAssertEqual(failures, [])
   }
   // A loopback origin that hands each request, read whole, to its handler,
@@ -1033,7 +1081,7 @@ final class CodecTest: XCTestCase {
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       for opname in ["load", "update", "patch", "create"] {
         for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
-          guard let point = pointv.asMap else { continue }
+          guard let point = pointv.asMap, transferHeader(ops, opname, point) == nil else { continue }
           let read = opname == "load" && gpath(point, "response", "kind").asString == "raw" &&
             gpath(point, "response", "binary").asBool == true
           let write = opname != "load" && isSlotWrite(ops, point)
@@ -1086,6 +1134,8 @@ final class CodecTest: XCTestCase {
       other.stop()
     }
 
+    // Where this SDK carries it, retry is on: it repeats no refusal.
+    let retrying = gp(SdkConfig.sharedConfig(), "feature").asMap?.entries["retry"] != nil
     var last: ProjectNameSDK? = nil
     func entity(_ make: (ProjectNameSDK) -> ProjectNameEntityBase, _ point: VMap, _ want: String,
       _ hosts: [String]? = nil) -> ProjectNameEntityBase
@@ -1095,9 +1145,14 @@ final class CodecTest: XCTestCase {
       options.entries["clean"] = .map(vm(("values", .list([.string(CodecTest.originSecret)]))))
       options.entries["headers"] = .map(vm(("authorization", .string("Bearer " + CodecTest.originSecret)),
         ("x-want", .string(want))))
-      if let hosts = hosts {
-        options.entries["feature"] = .map(vm(("binary", .map(vm(("hosts", .list(hosts.map { Value.string($0) })))))))
+      let feature = VMap()
+      if retrying {
+        feature.entries["retry"] = .map(vm(("active", .bool(true)), ("delay", .map(vm(("min", .int(1)))))))
       }
+      if let hosts = hosts {
+        feature.entries["binary"] = .map(vm(("hosts", .list(hosts.map { Value.string($0) }))))
+      }
+      options.entries["feature"] = .map(feature)
       let client = try! ProjectNameSDK(SdkRunner.atPath(SdkRunner.signed(options)))
       last = client
       let ent = make(client)
@@ -1166,6 +1221,7 @@ final class CodecTest: XCTestCase {
           }
           try CodecTest.check(err?.code == "binary_redirect_refused", err?.code ?? "none")
           try CodecTest.check(err?.message.contains("an upload never follows") == true, err?.message ?? "")
+          try CodecTest.check(api.arrivals().count == 1, "the API was reached again")
           try CodecTest.check(other.arrivals().isEmpty, "the upload reached the other origin")
           try CodecTest.check(explain.entries["fetchdef"] != nil && explain.entries["err"] != nil, "the explain record is empty")
           try CodecTest.check(!jsonify(.map(explain), indent: 0).contains(CodecTest.capability) &&

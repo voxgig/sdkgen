@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/Plain.php';
 
 class ProjectNamePrepareBody
 {
@@ -28,7 +29,8 @@ class ProjectNamePrepareBody
             }
             $body = ($ctx->utility->transform_request)($ctx);
             if ('form' === $kind || 'multipart' === $kind) {
-                return self::encode($ctx, $kind, \Voxgig\Struct\Struct::undef() === $body ? null : $body);
+                return self::encode($ctx, $kind,
+                    \Voxgig\Struct\Struct::undef() === $body ? null : ProjectNamePlain::bodyForm($body));
             }
             // A reference that resolves to nothing transforms to struct's
             // no-value sentinel, and an empty array is no body either: php
@@ -117,6 +119,11 @@ class ProjectNamePrepareBody
         $encode = $codec[$kind] ?? null;
         if (!is_callable($encode)) {
             return $ctx->make_error('body_codec_missing', "This SDK was generated without a {$kind} encoder.");
+        }
+
+        $refused = ProjectNamePlain::formRefusal($data);
+        if (null !== $refused) {
+            return $ctx->make_error('request_body_encode', $refused->getMessage());
         }
 
         $encoded = $encode($ctx, $data, $ctx->sources ?? []);

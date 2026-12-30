@@ -29,6 +29,14 @@ let make_response ?(headers = []) (status : int) (data : value) : value =
       ("statusText", Str (if status < 400 then "OK" else "ERR"));
       ("body", Str "not-used"); ("json", json_thunk data); ("headers", lower)]
 
+(* make_response as a transport that reads text answers: the text, and the
+   values parsed from it. *)
+let make_texted ?headers (text : string) : value =
+  let res = make_response ?headers 200 (Sdk_json.json_read text) in
+  setp res "body" (Str text);
+  setp res "unreadable" (Bool false);
+  res
+
 type server = ctx -> string -> value -> (value * sdk_error option)
 
 let default_server () : server =
@@ -124,6 +132,15 @@ let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.
   feature_hook_util rootctx "PostConstruct";
   { h_base = base; h_headers = hheaders; h_client = client; h_utility = utility; h_rootctx = rootctx }
 
+(* A client with a cache, and the store that holds its entries. *)
+let cached (server : server) (options : (string * value) list) =
+  let store = { Sdk_features.ca_entries = []; ca_size = 0 } in
+  let h = make_client ~server [] in
+  let f = Sdk_features.cache_feature ~store () in
+  f.f_init h.h_rootctx (jo (("active", Bool true) :: options));
+  h.h_client.cl_features <- h.h_client.cl_features @ [f];
+  (h, store)
+
 let feature (h : harness) (name : string) : feature option =
   List.find_opt (fun f -> f.f_name = name) h.h_client.cl_features
 
@@ -161,7 +178,8 @@ let populate_result (ctx : ctx) (response : value) (fetch_err : sdk_error option
        | _ -> result.rt_err <- Some (ctx_make_error ctx "op_failed" "invalid response"))
 
 let op (h : harness) ?(op = "load") ?(entity = "widget") ?(method_ : string option)
-    ?(path : string option) ?(query : value option) ?(headers : (string * value) list option)
+    ?(path : string option) ?(point = Noval) ?(query : value option)
+    ?(headers : (string * value) list option)
     ?(body = Noval) ?(ctrl = Noval) ?(reqmatch = Noval) ?(reqdata = Noval) () : op_result =
   let opname = op in
   let meth = match method_ with Some m -> m | None -> default_method opname in
@@ -171,6 +189,7 @@ let op (h : harness) ?(op = "load") ?(entity = "widget") ?(method_ : string opti
       (Some h.h_rootctx) in
   ctx.c_op <- new_operation (jo [("name", Str opname); ("entity", Str entity);
                                  ("input", Str (op_input opname))]);
+  (match point with Map _ -> ctx.c_point <- point | _ -> ());
   (match reqmatch with Map _ -> ctx.c_reqmatch <- reqmatch | _ -> ());
   (match reqdata with Map _ -> ctx.c_reqdata <- reqdata | _ -> ());
   feature_hook_util ctx "PostConstructEntity";

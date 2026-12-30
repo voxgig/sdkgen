@@ -99,7 +99,7 @@ class ProjectNameAuditFeature(ProjectNameBaseFeature):
             record = ctx.utility.clean(ctx, entry)
             records = self.client._audit["records"]
             records.append(record)
-            while len(records) > mx:
+            while records and mx < len(records):
                 records.pop(0)
 
         sink = self.options.get("sink")

@@ -237,6 +237,8 @@ public class SecretsFeatureTest {
     // endpoint answers 500.
     Integer expires = null;
     Integer tokenok = null;
+    // The token endpoint answers by its text alone, after a byte-order mark.
+    boolean marked = false;
 
     @Override
     public synchronized Object apply(String url, Map<String, Object> fetchdef) {
@@ -270,6 +272,9 @@ public class SecretsFeatureTest {
         payload.put(respfield, token);
         if (expires != null) {
           payload.put("expires_in", expires);
+        }
+        if (marked) {
+          return map("status", 200, "body", "\uFEFF{\"" + respfield + "\":\"" + token + "\"}");
         }
         return response(200, payload);
       }
@@ -1150,6 +1155,16 @@ public class SecretsFeatureTest {
   }
 
   @Test
+  public void exchange_anAnswerOfItsTextAloneIsReadPastAByteOrderMark() {
+    Wire wire = new Wire();
+    wire.marked = true;
+    liveClient(wire, exchangeOpts()).direct(map("path", "/thing"));
+
+    assertEquals(1, wire.api().size());
+    credentialIs(wire.api().get(0).auth, "ACCESS01");
+  }
+
+  @Test
   public void exchange_refreshBuysAnAccessTokenAndASpentOneIsReboughtOnce() {
     Wire wire = new Wire();
     // First API call is refused, the retry succeeds.
@@ -1614,6 +1629,60 @@ public class SecretsFeatureTest {
         got, "the answers were let go " + got + " time(s)");
   }
 
+  // A token answer's body that is already data, counting the times it is let go.
+  static final class HeldData extends LinkedHashMap<String, Object> implements java.io.Closeable {
+    int released;
+
+    @Override
+    public void close() {
+      released++;
+    }
+  }
+
+  // An exchange answer without json() is let go once its token is taken or
+  // found missing; one read by its json is not.
+  @Test
+  public void exchange_anAnswerItsJsonDoesNotReadIsLetGoOnceItsTokenTakenOrNot() {
+    Map<String, Object> got = new LinkedHashMap<>();
+    Wire data = null;
+    for (String shape : List.of("a reader", "data", "read by its json")) {
+      Wire wire = new Wire();
+      List<Object> bodies = new ArrayList<>();
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        Map<String, Object> res = (Map<String, Object>) wire.apply(url, fetchdef);
+        if (url.endsWith("/auth/token")) {
+          Object body = new FhLetGo();
+          if ("data".equals(shape)) {
+            HeldData held = new HeldData();
+            held.putAll((Map<String, Object>) ((Supplier<Object>) res.get("json")).get());
+            body = held;
+          }
+          if (!"read by its json".equals(shape)) {
+            res.remove("json");
+          }
+          res.put("body", body);
+          bodies.add(body);
+        }
+        return res;
+      };
+      withSecrets(with(map("base", BASE, "allow", map("op", List.of("direct")),
+          "system", map("fetch", fetch)), exchangeOpts()), ProjectNameSDK::new)
+          .direct(map("path", "/thing"));
+      List<Integer> released = new ArrayList<>();
+      for (Object body : bodies) {
+        released.add(body instanceof HeldData ? ((HeldData) body).released
+            : ((FhLetGo) body).count());
+      }
+      got.put(shape, released);
+      if ("data".equals(shape)) {
+        data = wire;
+      }
+    }
+    credentialIs(data.api().get(0).auth, "ACCESS01");
+    assertEquals(map("a reader", List.of(1), "data", List.of(1), "read by its json", List.of(0)),
+        got, "the exchange answers were let go " + got + " time(s)");
+  }
+
   // Each answer a direct call came by, with the times it was let go. It is
   // named by its path alone, since a query may carry the credential.
   static List<String> heldBy(BiFunction<String, Map<String, Object>, Object> fetch,
@@ -1632,7 +1701,8 @@ public class SecretsFeatureTest {
       return res;
     };
     Map<String, Object> opts = map("base", BASE, "allow", map("op", List.of("direct")),
-        "system", map("fetch", counting));
+        // The project may give every client a prefix, which the paths below leave out.
+        "path", map("prefix", ""), "system", map("fetch", counting));
     opts.putAll(secrets);
     withSecrets(opts, ProjectNameSDK::new).direct(map("path", "/thing"));
     List<String> out = new ArrayList<>();
