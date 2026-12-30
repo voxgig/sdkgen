@@ -486,6 +486,22 @@ function M.simple_items(val)
 end
 
 
+-- Whether a list holds no list or map, but for objects with a text of their own.
+---@param val any
+---@return boolean
+function M.is_flat(val)
+  if type(val) ~= "table" or own_text(val) ~= nil or shape_of(val) ~= "list" then
+    return false
+  end
+  for _, item in ipairs(val) do
+    if type(item) == "table" and not M.is_null(item) and own_text(item) == nil then
+      return false
+    end
+  end
+  return true
+end
+
+
 -- A value's text in a URL, a header or a cookie: that of a list or a map is JSON.
 ---@param val any
 ---@return string
@@ -709,13 +725,15 @@ end
 
 -- Where the first value in an argument that has no text is, and what a refusal
 -- calls it: an item goes out by its own, and what is deeper as JSON. A query sends
--- the fields of an object that has a text of its own.
+-- the fields of an object that has a text of its own, and in a deepObject's map
+-- an item of a flat list by its own as well.
 ---@param val any
 ---@param name string
 ---@param query boolean?
+---@param deep boolean?
 ---@return string?
 ---@return string?
-function M.textless(val, name, query)
+function M.textless(val, name, query, deep)
   val = M.plain(val)
   local kind = formless(val)
   if kind ~= nil then
@@ -724,11 +742,15 @@ function M.textless(val, name, query)
   if M.settled(val) or M.is_null(val) or (not query and own_text(val) ~= nil) then
     return nil
   end
-  for _, entry in ipairs(M.entries(val)) do
-    if formless(entry[2]) ~= nil or own_text(entry[2]) == nil then
-      local _, found = written(entry[2], { name, entry[1] })
-      if found ~= nil then
-        return table.concat(found.place, "."), found.kind or type(entry[2])
+  local entries, listed = M.entries(val)
+  for _, entry in ipairs(entries) do
+    local flat = deep and not listed and M.is_flat(entry[2])
+    for _, held in ipairs(flat and M.entries(entry[2]) or { { nil, entry[2] } }) do
+      if formless(held[2]) ~= nil or own_text(held[2]) == nil then
+        local _, found = written(held[2], { name, entry[1], held[1] })
+        if found ~= nil then
+          return table.concat(found.place, "."), found.kind or type(held[2])
+        end
       end
     end
   end

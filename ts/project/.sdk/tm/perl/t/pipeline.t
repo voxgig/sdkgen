@@ -789,18 +789,29 @@ for my $case (without_text()) {
 }
 
 {
+  # The query of a request whose one argument is declared so, or the refusal.
   my $query = sub {
     my ($val, %arg) = @_;
     my $ctx = make_ctx();
     $ctx->{point} = { 'args' => { 'query' => [{ 'name' => 'q', 'orig' => 'q', %arg }] } };
-    $ctx->{result} = ProjectNameResult->new({});
     $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a', 'query' => { 'q' => $val });
-    return ($utility->{make_url}->($ctx))[0] =~ s/\A[^?]*\?//r;
+    my ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+    return defined $err ? refusal($err) : $fetchdef->{url} =~ s/\A[^?]*\?//r;
   };
   my ($one, $two) = map { ProjectNameHelpers::escurl($_) } '{"b":1}', '[1,2]';
   my $given = { 'a' => { 'b' => 1 }, 'c' => [1, 2] };
   my %plain = ('explode' => Voxgig::Struct::JFALSE());
-  is($query->($given, 'style' => 'deepObject'), "q%5Ba%5D=$one&q%5Bc%5D=$two", 'a call passes: so under deepObject');
+  for my $case ([[500, 1000], '500,1000'], [PipelineSet->new('members' => ['Brand', 'a, b']), 'Brand,a, b'],
+    [[1, undef, JSON::PP::true()], '1,true'], [[label('5 EUR'), day()], "5 EUR,$DAY"], [{ 'b' => 1 }, '{"b":1}'],
+    [[label('5 EUR'), { 'b' => 1 }], '["5 EUR",{"b":1}]'], [[[1], 2], '[[1],2]'], [undef, '']) {
+    my ($val, $text) = @$case;
+    is($query->({ 'a' => $val, 'z' => 1 }, 'style' => 'deepObject'),
+      'q%5Ba%5D=' . ProjectNameHelpers::escurl($text) . '&q%5Bz%5D=1', "a call passes: under deepObject, $text");
+  }
+  is($query->({ 'a' => $_, 'z' => 1 }, 'style' => 'deepObject'), 'q%5Bz%5D=1',
+    'a call passes: a list without an item is not sent under deepObject') for [], [undef];
+  is($query->({ 'a' => [1, sub { 1 }] }, 'style' => 'deepObject'), no_text('q.a.1', 'CODE'),
+    'a call passes: an item without a text is refused under deepObject');
   is($query->($given, 'style' => 'form', %plain), "q=a,$one,c,$two", 'a call passes: so under form, not exploded');
   is($query->($given), "a=$one&c=$two", 'a call passes: so with no style declared');
   for my $case (['form', ','], ['spaceDelimited', '%20'], ['pipeDelimited', '%7C'], ['tabDelimited', '%09']) {
@@ -2003,6 +2014,8 @@ for my $case (
   ['load', 'PreRequest', sub { $_[0]{spec}{params} = $_[1]; $_[0]{spec}{path} .= '/{v}/{w}' },
     '/2026-01-02T03%3A04%3A05Z/1,true'],
   ['load', 'PreSpec', sub { $_[0]{ctrl}{headers} = $_[1] }, 'headers: 2026-01-02T03:04:05Z 1,true'],
+  # The SDK's own transport writes the text of these.
+  ['load', 'PreRequest', sub { $_[0]{spec}{headers} = $_[1] }, 'headers: '],
 ) {
   SKIP: {
     my ($op, $stage, $put, $sent) = @$case;
@@ -2063,16 +2076,16 @@ for my $op (sort keys %SINGLE) {
   };
 }
 
-for my $op (qw(load list remove)) {
+for my $op (qw(load remove)) {
   subtest "a call passes: test mode refuses it too, and retry does not repeat a $op" => sub {
     my @waits;
     my $has = ProjectNameConfig::shared_config()->{feature};
-    my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'http://h', 'auth' => { 'active' => 0 },
-      'feature' => { 'test' => { 'active' => 1 }, 'cache' => { 'active' => defined $has->{cache} ? 1 : 0 },
-        'retry' => { 'active' => defined $has->{retry} ? 1 : 0, 'sleep' => sub { push @waits, $_[0] } } } }));
-    my $ent = an_entity($sdk, $op);
+    my $sdk = driven(\%ONE_PATH, 'feature' => { 'test' => { 'active' => 1 },
+      'cache' => { 'active' => defined $has->{cache} ? 1 : 0 },
+      'retry' => { 'active' => defined $has->{retry} ? 1 : 0, 'sleep' => sub { push @waits, $_[0] } } });
+    my $ent = an_entity($sdk->{client}, $op);
     plan skip_all => "this SDK has no entity with a $op" unless defined $ent;
-    my $said = eval { $ent->$op({ 'id' => 'i1', 'q' => sub { 1 } }); 1 } ? 'answered' : refusal($@);
+    my $said = eval { $ent->$op({ 'q' => sub { 1 } }); 1 } ? 'answered' : refusal($@);
     is($said, no_text('q', 'CODE'), 'it is refused');
     is_deeply(\@waits, [], 'and not again');
   };

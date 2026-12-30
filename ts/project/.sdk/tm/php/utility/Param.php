@@ -262,6 +262,19 @@ class ProjectNameParam
         return is_array($defs) ? $defs : [];
     }
 
+    // The query parameter of a name: the one sent under it, else the one the model calls so.
+    public static function queryArg(mixed $point, string $name): mixed
+    {
+        foreach (['orig', 'name'] as $field) {
+            foreach (self::declaredArgs($point, 'query') as $arg) {
+                if ($name === \Voxgig\Struct\Struct::getprop($arg, $field)) {
+                    return $arg;
+                }
+            }
+        }
+        return null;
+    }
+
     // Whether a binary handle, or an upload session, makes the call.
     public static function throughHandle(ProjectNameContext $ctx): bool
     {

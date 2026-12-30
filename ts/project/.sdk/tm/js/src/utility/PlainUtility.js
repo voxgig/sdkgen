@@ -46,14 +46,15 @@ function plainRecord(val) {
 // A whole query, where such an object is the names or the items it holds, else its text.
 /**
  * @param {any} val
+ * @param {any} point
  * @returns {any}
  */
-function queryForm(val) {
+function queryForm(val, point) {
   const query = plainRecord(val)
   /** @type {Record<string, any>} */
   const out = {}
   for (const name of isnode(query) ? Object.keys(query) : []) {
-    put(out, name, queryValue(query[name]))
+    put(out, name, queryValue(query[name], 'deepObject' === queryArg(point, name)?.style))
   }
   return isnode(query) ? out : query
 }
@@ -62,9 +63,10 @@ function queryForm(val) {
 // An item goes out by its own text. The method that gives one is no item.
 /**
  * @param {any} val
+ * @param {boolean} deep whether its parameter's style is deepObject
  * @returns {any}
  */
-function queryValue(val) {
+function queryValue(val, deep) {
   const own = hasText(val)
   const held = own ? plainRecord(val) : val
   if (!isnode(held) || LOOP === held || isSource(held)) {
@@ -72,13 +74,37 @@ function queryValue(val) {
   }
   /** @type {any} */
   const out = islist(held) ? [] : {}
+  const text = (/** @type {any} */ item) => hasText(item) ? String(item) : bodyForm(item)
   for (const key of Object.keys(held)) {
     const item = held[key]
     if (!own || val.toString !== item) {
-      put(out, key, hasText(item) ? String(item) : bodyForm(item))
+      put(out, key, deep && ismap(held) && isFlat(item) ? item.map(text) : text(item))
     }
   }
   return out
+}
+
+
+// The query parameter of a name: the one sent under it, else the one the model calls so.
+/**
+ * @param {any} point
+ * @param {string} name
+ * @returns {any}
+ */
+function queryArg(point, name) {
+  /** @type {any[]} */
+  const args = point?.args?.query ?? []
+  return args.find((arg) => name === arg?.orig) ?? args.find((arg) => name === arg?.name)
+}
+
+
+// Whether a list holds no list or map, but for objects with a text of their own.
+/**
+ * @param {any} val
+ * @returns {boolean}
+ */
+function isFlat(val) {
+  return islist(val) && val.every((/** @type {any} */ item) => !isnode(item) || hasText(item))
 }
 
 
@@ -612,11 +638,13 @@ module.exports = {
   hasText,
   headerMap,
   headerText,
+  isFlat,
   jsonBody,
   nameMap,
   partUrl,
   plain,
   plainRecord,
+  queryArg,
   queryForm,
   sentForm,
   simpleItems,

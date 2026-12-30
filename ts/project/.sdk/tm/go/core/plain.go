@@ -89,19 +89,42 @@ func SentForm(val any) any {
 
 // QueryForm is a whole query, where such a value is the names or the items it
 // holds, else its text. An item goes out by its own.
-func QueryForm(query map[string]any) map[string]any {
+func QueryForm(query map[string]any, point map[string]any) map[string]any {
 	names := NameMap(query)
 	if nil == names {
 		return nil
 	}
 	out := make(map[string]any, len(names))
 	for name, val := range names {
-		out[name] = queryValue(val)
+		out[name] = queryValue(val, "deepObject" == vs.GetProp(QueryArg(point, name), "style"))
 	}
 	return out
 }
 
-func queryValue(val any) any {
+// QueryArg is the query parameter of a name: the one sent under it, else the one
+// the model calls so.
+func QueryArg(point map[string]any, name string) any {
+	args, _ := vs.GetPath(point, []any{"args", "query"}).([]any)
+	for _, field := range []string{"orig", "name"} {
+		for _, arg := range args {
+			if name == vs.GetProp(arg, field) {
+				return arg
+			}
+		}
+	}
+	return nil
+}
+
+// IsFlat is whether a list holds no list or map, but for values with a text of
+// their own.
+func IsFlat(val any) bool {
+	return vs.IsList(val) && !IsBytes(val) && !HasText(val) &&
+		!slices.ContainsFunc(vs.Items(val), func(item [2]any) bool {
+			return vs.IsNode(item[1]) && !IsBytes(item[1]) && !HasText(item[1])
+		})
+}
+
+func queryValue(val any, deep bool) any {
 	if HasText(val) {
 		held := newWalk(keptForm).held(val).val
 		if vs.IsEmpty(held) || HasText(held) {
@@ -119,7 +142,11 @@ func queryValue(val any) any {
 	case map[string]any:
 		out := make(map[string]any, len(items))
 		for name, val := range items {
-			out[name] = item(val)
+			if deep && IsFlat(val) {
+				out[name] = queryValue(val, false)
+			} else {
+				out[name] = item(val)
+			}
 		}
 		return out
 	case []any:
@@ -580,7 +607,7 @@ func HeaderMap(val any) map[string]any {
 	out := make(map[string]any, len(names))
 	for name, item := range names {
 		out[name] = item
-		if kind, _ := Textless(item); nil != item && "" == kind {
+		if kind, _ := Textless(item, false); nil != item && "" == kind {
 			out[name] = HeaderText(name, item)
 		}
 	}
@@ -745,12 +772,18 @@ func FormRefusal(fields map[string]any, files bool) error {
 
 // Textless is the first value in an argument that has no text, its kind and
 // its place; "" where each has one. An item goes out by its own text, what is
-// deeper as JSON.
-func Textless(val any) (string, []string) {
+// deeper as JSON. In a deepObject's map, so does an item of a flat list.
+func Textless(val any, deep bool) (string, []string) {
 	switch v := Plain(val).(type) {
 	case map[string]any:
 		for _, name := range vs.KeysOf(v) {
-			if kind, at := textlessItem(v[name]); "" != kind {
+			kind, at := "", []string(nil)
+			if deep && IsFlat(v[name]) {
+				kind, at = Textless(v[name], false)
+			} else {
+				kind, at = textlessItem(v[name])
+			}
+			if "" != kind {
 				return kind, append([]string{name}, at...)
 			}
 		}

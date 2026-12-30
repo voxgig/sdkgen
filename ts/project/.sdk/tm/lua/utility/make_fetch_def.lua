@@ -37,12 +37,14 @@ end
 ---@return ProjectNameError?
 local function refused_text(ctx, spec)
   local point, refused = ctx.point, nil
-  local function check(name, val, query)
+  local function check(name, val, query, deep)
     local place, kind = nil, nil
     if refused == nil then
-      place, kind = plainmod.textless(val, name, query)
+      place, kind = plainmod.textless(val, name, query, deep)
     end
     if place ~= nil then
+      -- The error holds a copy of the headers, which one that holds itself would never end.
+      spec.headers = plainmod.plain(spec.headers)
       refused = ctx:make_error("request_param_encode",
         'the value of "' .. place .. '" has no text (' .. kind .. ")")
     end
@@ -51,12 +53,10 @@ local function refused_text(ctx, spec)
   for _, item in ipairs(vs.getprop(point, "kind") ~= "graphql" and vs.items(spec.params) or {}) do
     check(helpers.given_name(ctx, item[1], helpers.param_alias(point, item[1])), item[2])
   end
-  local named = {}
-  for _, arg in ipairs(helpers.declared_args(point, "query")) do
-    named[vs.getprop(arg, "orig") or ""] = vs.getprop(arg, "name")
-  end
   for _, item in ipairs(vs.items(spec.query)) do
-    check(helpers.given_name(ctx, named[item[1]] or item[1], item[1]), item[2], true)
+    local wire, arg = item[1], helpers.query_arg(point, item[1])
+    check(helpers.given_name(ctx, vs.getprop(arg, "name") or wire, wire), item[2], true,
+      vs.getprop(arg, "style") == "deepObject")
   end
   for _, kind in ipairs({ "header", "cookie" }) do
     for _, arg in ipairs(helpers.carried_args(ctx, kind)) do

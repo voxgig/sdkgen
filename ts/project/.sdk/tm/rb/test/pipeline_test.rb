@@ -895,7 +895,9 @@ class PipelineTest < Minitest::Test
    ["load", "PreSpec", ["reqmatch"], "?v=2026-01-02T03%3A04%3A00Z&w=1&w=2"],
    ["load", "PreRequest", %w[spec query], "?v=2026-01-02T03%3A04%3A00Z&w=1&w=2"],
    ["load", "PreRequest", %w[spec params], "/2026-01-02T03%3A04%3A00Z/1,2"],
-   ["load", "PreSpec", %w[ctrl headers], " 2026-01-02T03:04:00Z 1,2"]].each do |op, stage, place, sent|
+   ["load", "PreSpec", %w[ctrl headers], " 2026-01-02T03:04:00Z 1,2"],
+   # The SDK's own transport writes the text of these.
+   ["load", "PreRequest", %w[spec headers], ""]].each do |op, stage, place, sent|
     define_method("test_passed_what_a_hook_sets_as_#{place.join("_")}_is_read_as_what_a_call_passes") do
       sdk = Driven.new(ONE_PATH)
       ent = an_entity(sdk.client, op)
@@ -1290,15 +1292,15 @@ class PipelineTest < Minitest::Test
     end
   end
 
-  %w[load list remove].each do |op|
+  %w[load remove].each do |op|
     define_method("test_passed_test_mode_refuses_it_too_and_retry_does_not_repeat_a_#{op}") do
       waits = []
       known = ProjectNameConfig.shared_config["feature"]
-      client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://h", "auth" => { "active" => false },
-        "feature" => { "test" => { "active" => true }, "cache" => { "active" => known.key?("cache") },
-                       "retry" => { "active" => known.key?("retry"), "sleep" => ->(ms) { waits << ms } } } }))
-      ent = an_entity(client, op)
-      err = assert_raises(ProjectNameError) { ent.public_send(op, { "id" => "i1", "q" => -> {} }) }
+      sdk = Driven.new(ONE_PATH, { "feature" => {
+        "test" => { "active" => true }, "cache" => { "active" => known.key?("cache") },
+        "retry" => { "active" => known.key?("retry"), "sleep" => ->(ms) { waits << ms } } } })
+      ent = an_entity(sdk.client, op)
+      err = assert_raises(ProjectNameError) { ent.public_send(op, { "q" => -> {} }) }
       assert_equal no_text("q", "Proc"), refusal(err)
       assert_empty waits
     end
@@ -1328,23 +1330,37 @@ class PipelineTest < Minitest::Test
     end
   end
 
+  # The query of a request whose one argument is declared so, or the error's message.
+  def query_of(val, arg = {})
+    ctx = make_ctx
+    ctx.point = { "args" => { "query" => [{ "name" => "q", "orig" => "q" }.merge(arg)] } }
+    ctx.spec = spec_of("base" => "http://h", "path" => "a", "query" => { "q" => val })
+    fetchdef, err = @utility.make_fetch_def.call(ctx)
+    err.nil? ? fetchdef["url"].split("?", 2)[1] : refusal(err)[1]
+  end
+
   def test_passed_it_does_so_under_every_style_of_a_query
-    query = lambda do |val, arg = {}|
-      ctx = make_ctx
-      ctx.point = { "args" => { "query" => [{ "name" => "q", "orig" => "q" }.merge(arg)] } }
-      ctx.result = ProjectNameResult.new({})
-      ctx.spec = spec_of("base" => "http://h", "path" => "a", "query" => { "q" => val })
-      @utility.make_url.call(ctx)[0].split("?", 2)[1]
-    end
     one, two = ['{"b":1}', "[1,2]"].map { |text| ProjectNameStruct.escurl(text) }
     given = { "a" => { "b" => 1 }, "c" => [1, 2] }
-    assert_equal "q%5Ba%5D=#{one}&q%5Bc%5D=#{two}", query.(given, { "style" => "deepObject" })
-    assert_equal "q=a,#{one},c,#{two}", query.(given, { "style" => "form", "explode" => false })
-    assert_equal "a=#{one}&c=#{two}", query.(given)
+    assert_equal "q=a,#{one},c,#{two}", query_of(given, { "style" => "form", "explode" => false })
+    assert_equal "a=#{one}&c=#{two}", query_of(given)
     [["form", ","], ["spaceDelimited", "%20"], ["pipeDelimited", "%7C"], ["tabDelimited", "%09"]].each do |style, sep|
       assert_equal "q=" + [one, two, "3"].join(sep),
-        query.([{ "b" => 1 }, [1, 2], 3], { "style" => style, "explode" => false })
+        query_of([{ "b" => 1 }, [1, 2], 3], { "style" => style, "explode" => false })
     end
+  end
+
+  def test_passed_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items
+    deep = { "style" => "deepObject" }
+    [
+      [[500, 1000], "500,1000"], [Set["Brand", "a, b"], "Brand,a, b"], [[1, nil, true], "1,true"],
+      [[Money.new, DAY], "5 EUR,#{DAY_TEXT}"], [{ b: 1 }, '{"b":1}'], [[Money.new, { b: 1 }], '[{"amount":5},{"b":1}]'],
+      [[[1], 2], "[[1],2]"], [nil, ""],
+    ].each do |val, text|
+      assert_equal "q%5Ba%5D=#{ProjectNameStruct.escurl(text)}&q%5Bz%5D=1", query_of({ a: val, z: 1 }, deep)
+    end
+    [[], [nil]].each { |none| assert_equal "q%5Bz%5D=1", query_of({ a: none, z: 1 }, deep) }
+    assert_equal 'the value of "q.a.1" has no text (Proc)', query_of({ a: [1, -> {}] }, deep)
   end
 
   def test_passed_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts

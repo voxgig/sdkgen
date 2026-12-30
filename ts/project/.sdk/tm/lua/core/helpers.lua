@@ -320,6 +320,22 @@ function helpers.declared_args(point, kind)
 end
 
 
+-- The query parameter of a name: the one sent under it, else the one the model calls so.
+---@param point table?
+---@param name string
+---@return table?
+function helpers.query_arg(point, name)
+  for _, field in ipairs({ "orig", "name" }) do
+    for _, arg in ipairs(helpers.declared_args(point, "query")) do
+      if name == vs.getprop(arg, field) then
+        return arg
+      end
+    end
+  end
+  return nil
+end
+
+
 -- Whether a binary handle, or an upload session, makes the call.
 ---@param ctx ProjectNameContext
 ---@return boolean

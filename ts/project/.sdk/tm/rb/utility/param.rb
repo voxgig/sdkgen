@@ -188,6 +188,19 @@ module ProjectNameUtilities
     defs.is_a?(Array) ? defs : []
   end
 
+  # The query parameter of a name: the one sent under it, else the one the model calls so.
+  # @param point [Hash, nil]
+  # @param name [String]
+  # @return [Hash, nil]
+  def self.query_arg(point, name)
+    args = declared_args(point, "query")
+    %w[orig name].each do |field|
+      arg = args.find { |one| name == ProjectNameStruct.getprop(one, field) }
+      return arg unless arg.nil?
+    end
+    nil
+  end
+
   # Whether a binary handle, or an upload session, makes the call.
   # @param ctx [ProjectNameContext]
   # @return [Boolean]

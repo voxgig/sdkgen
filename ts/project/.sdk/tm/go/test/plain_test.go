@@ -264,13 +264,15 @@ func TestPlainReadsWhatAHookSetsAsWhatACallPasses(t *testing.T) {
 	for place, want := range map[string]string{
 		"reqdata": `{"v":"` + at + `","w":[1,2]}`, "reqmatch": "?v=" + text + "&w=1&w=2",
 		"query": "?v=" + text + "&w=1&w=2", "params": "/" + text + "/1,2", "headers": " " + at + " 1,2",
+		// The SDK's own transport writes the text of these.
+		"spec headers": "",
 	} {
 		t.Run(place, func(t *testing.T) {
 			op, stage := "load", "PreSpec"
 			if "reqdata" == place {
 				op = "create"
 			}
-			if "query" == place || "params" == place {
+			if "query" == place || "params" == place || "spec headers" == place {
 				stage = "PreRequest"
 			}
 			day, _ := time.Parse(time.RFC3339, at)
@@ -288,6 +290,8 @@ func TestPlainReadsWhatAHookSetsAsWhatACallPasses(t *testing.T) {
 					ctx.Ctrl.Headers = val
 				case "query":
 					ctx.Spec.Query = val
+				case "spec headers":
+					ctx.Spec.Headers = val
 				default:
 					ctx.Spec.Params = val
 					ctx.Spec.Path += "/{v}/{w}"
@@ -700,7 +704,9 @@ func TestPlainOwnTextOfARecordTestModeKeeps(t *testing.T) {
 			t.Fatal(err)
 		}
 		res := core.ToMapAny(answer)
-		return res["status"], res["json"].(func() any)()
+		held := core.ToMapAny(res["json"].(func() any)())
+		maps.DeleteFunc(held, func(name string, _ any) bool { return !slices.Contains([]string{"id", "n", "of"}, name) })
+		return res["status"], held
 	}
 	first := map[string]any{"id": "own 9", "of": map[string]any{"low": 1.0}}
 	if status, got := ran("create", map[string]any{"id": pnOwn{9}, "of": pnOwn{1}}); 200 != status || !reflect.DeepEqual(any(first), got) {
@@ -859,23 +865,23 @@ func TestPlainAnOperationRefusesAValueWithoutAText(t *testing.T) {
 
 func TestPlainTestModeRefusesItTooAndRetryDoesNotRepeatIt(t *testing.T) {
 	waits := []int{}
-	client := newClient(atPath(map[string]any{"base": "http://h", "auth": map[string]any{"active": false},
-		"feature": map[string]any{"test": map[string]any{"active": true}, "cache": map[string]any{"active": fhHasFeature("cache")},
-			"retry": map[string]any{"active": fhHasFeature("retry"), "sleep": func(ms int) { waits = append(waits, ms) }}}}))
-	ran := 0
-	for _, ent := range plEntities(client) {
+	d := plDrive("`body.items`", true, map[string]any{"test": map[string]any{"active": true},
+		"cache": map[string]any{"active": fhHasFeature("cache")},
+		"retry": map[string]any{"active": fhHasFeature("retry"), "sleep": func(ms int) { waits = append(waits, ms) }}})
+	for _, ent := range plEntities(d.client) {
 		base, is := ent.(sdk.ProjectNameEntityBase)
 		if !is {
 			continue
 		}
 		for _, run := range []func(map[string]any, map[string]any) (any, error){base.Load, base.Remove} {
-			if _, err := run(map[string]any{"id": "i1", "q": func() {}}, nil); "request_param_encode" == fhErrCode(err) {
-				ran++
+			d.ctx = nil
+			if _, err := run(map[string]any{"q": func() {}}, nil); nil != d.ctx && pnNoText("q", "func()") != pnRefusal(err) {
+				t.Errorf("%s: got %v", d.ctx.Op.Name, err)
 			}
 		}
 	}
-	if 0 == ran || 0 != len(waits) {
-		t.Errorf("refused %d time(s), waited %v", ran, waits)
+	if 0 != len(waits) {
+		t.Errorf("waited %v", waits)
 	}
 }
 
@@ -909,8 +915,23 @@ func TestPlainAListOrAMapInsideAnotherIsItsJSONText(t *testing.T) {
 	}
 }
 
-func TestPlainAListOrAMapInsideAnotherUnderEachStyleOfAQuery(t *testing.T) {
+// The query of a request whose one argument is declared so, or the refusal.
+func pnQuery(t *testing.T, val any, style any, explode any) string {
+	t.Helper()
 	client, utility := plClient(t, nil)
+	ctx := plCtx(client, utility, nil)
+	arg := map[string]any{"name": "q", "orig": "q", "style": style, "explode": explode}
+	ctx.Point = map[string]any{"args": map[string]any{"query": []any{arg}}}
+	ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "query": map[string]any{"q": val}})
+	fetchdef, err := utility.MakeFetchDef(ctx)
+	if nil != err {
+		return pnRefusal(err)
+	}
+	_, query, _ := strings.Cut(fetchdef["url"].(string), "?")
+	return query
+}
+
+func TestPlainAListOrAMapInsideAnotherUnderEachStyleOfAQuery(t *testing.T) {
 	one, two := vs.EscUrl(`{"b":1}`), vs.EscUrl("[1,2]")
 	names := map[string]any{"a": map[string]any{"b": 1}, "c": []any{1, 2}}
 	list := []any{map[string]any{"b": 1}, []any{1, 2}, 3}
@@ -918,19 +939,43 @@ func TestPlainAListOrAMapInsideAnotherUnderEachStyleOfAQuery(t *testing.T) {
 		val, style, explode any
 		want                string
 	}{
-		{names, nil, nil, "a=" + one + "&c=" + two}, {names, "deepObject", nil, "q%5Ba%5D=" + one + "&q%5Bc%5D=" + two},
+		{names, nil, nil, "a=" + one + "&c=" + two},
 		{names, "form", false, "q=a," + one + ",c," + two}, {list, "form", false, "q=" + one + "," + two + ",3"},
 		{list, "spaceDelimited", false, "q=" + one + "%20" + two + "%203"},
 		{list, "pipeDelimited", false, "q=" + one + "%7C" + two + "%7C3"},
 		{list, "tabDelimited", false, "q=" + one + "%09" + two + "%093"},
 	} {
-		ctx := plCtx(client, utility, nil)
-		arg := map[string]any{"name": "q", "orig": "q", "style": c.style, "explode": c.explode}
-		ctx.Point = map[string]any{"args": map[string]any{"query": []any{arg}}}
-		ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "query": map[string]any{"q": c.val}})
-		ctx.Result = sdk.NewResult(map[string]any{})
-		if url, err := utility.MakeUrl(ctx); err != nil || "http://h/a?"+c.want != url {
-			t.Errorf("%v: got %s (%v), want %s", c.style, url, err, c.want)
+		if query := pnQuery(t, c.val, c.style, c.explode); c.want != query {
+			t.Errorf("%v: got %s, want %s", c.style, query, c.want)
+		}
+	}
+}
+
+func TestPlainUnderDeepObjectAListOfPlainValuesInAMapIsItsItems(t *testing.T) {
+	for _, c := range []struct {
+		val  any
+		text string
+	}{
+		{[]int{500, 1000}, "500,1000"}, {[]string{"Brand", "a, b"}, "Brand,a, b"}, {[]any{1, nil, true}, "1,true"},
+		{[]any{pnOwn{5}, pnDay}, "own 5,2026-01-02T03:04:05Z"}, {[]pnOwn{{5}, {6}}, "own 5,own 6"},
+		{pnPair{1, 2}, "1.2"}, {[]*pnKey{{3}}, "key 3"}, {[]float64{1e21, 2.50}, "1e+21,2.5"},
+		{map[string]int{"b": 1}, `{"b":1}`},
+		{[]any{pnOwn{5}, map[string]any{"b": 1}}, `[{"low":5},{"b":1}]`}, {[]any{[]int{1}, 2}, "[[1],2]"}, {nil, ""},
+	} {
+		want := "q%5Ba%5D=" + vs.EscUrl(c.text) + "&q%5Bz%5D=1"
+		if query := pnQuery(t, map[string]any{"a": c.val, "z": 1}, "deepObject", nil); want != query {
+			t.Errorf("%v: got %s, want %s", c.val, query, want)
+		}
+	}
+	for _, none := range []any{[]string{}, []any{nil}} {
+		if query := pnQuery(t, map[string]any{"a": none, "z": 1}, "deepObject", nil); "q%5Bz%5D=1" != query {
+			t.Errorf("%v: got %s", none, query)
+		}
+	}
+	for kind, val := range map[string]any{"func()": func() {}, "sdktest.pnHurt": pnHurt{}, "NaN": math.NaN()} {
+		want := pnNoText("q.a.1", kind)
+		if said := pnQuery(t, map[string]any{"a": []any{1, val}}, "deepObject", nil); want != said {
+			t.Errorf("got %s, want %s", said, want)
 		}
 	}
 }

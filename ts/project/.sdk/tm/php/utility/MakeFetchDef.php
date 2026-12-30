@@ -30,7 +30,7 @@ class ProjectNameMakeFetchDef
 
         // A hook may have set these.
         $spec->params = ProjectNamePlain::plain($spec->params);
-        $spec->query = ProjectNamePlain::queryForm($spec->query ?? []);
+        $spec->query = ProjectNamePlain::queryForm($spec->query ?? [], $ctx->point);
 
         $refused = self::refusedText($ctx, $spec);
         if (null !== $refused) {
@@ -97,9 +97,10 @@ class ProjectNameMakeFetchDef
             $name = (string)$name;
             $given[] = [ProjectNameParam::givenName($ctx, $name, ProjectNameParam::alias($ctx->point, $name)), $val];
         }
-        $named = array_column(ProjectNameParam::declaredArgs($ctx->point, 'query'), 'name', 'orig');
         foreach ($spec->query as $wire => $val) {
-            $given[] = [ProjectNameParam::givenName($ctx, (string)($named[$wire] ?? $wire), (string)$wire), $val];
+            $wire = (string)$wire;
+            $name = \Voxgig\Struct\Struct::getprop(ProjectNameParam::queryArg($ctx->point, $wire), 'name') ?? $wire;
+            $given[] = [ProjectNameParam::givenName($ctx, $name, $wire), $val];
         }
         foreach (['header', 'cookie'] as $kind) {
             foreach (ProjectNamePrepareHeaders::carriedArgs($ctx, $kind) as [$name, , $val]) {
@@ -115,6 +116,8 @@ class ProjectNameMakeFetchDef
         foreach ($given as [$name, $val]) {
             $found = ProjectNamePlain::textless($val, [$name]);
             if (null !== $found) {
+                // The error holds a copy of the headers, which one that holds itself would never end.
+                $spec->headers = ProjectNamePlain::plain($spec->headers);
                 return $ctx->make_error('request_param_encode', 'the value of "' .
                     ProjectNamePlain::placeText($found[0]) . "\" has no text ({$found[1]})");
             }

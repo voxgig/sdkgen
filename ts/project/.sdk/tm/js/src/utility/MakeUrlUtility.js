@@ -1,4 +1,4 @@
-const { partUrl, simpleItems, wireText } = require('./PlainUtility')
+const { isFlat, partUrl, queryArg, simpleItems, wireText } = require('./PlainUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
@@ -101,7 +101,8 @@ const QUERY_DELIMITER = {
 
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 /**
  * @param {Context} ctx
  * @param {string} key
@@ -115,15 +116,14 @@ function queryPairs(ctx, key, val) {
   if (!islist(val) && !ismap(val)) {
     return [escurl(key) + '=' + esc(val)]
   }
-  /** @type {any[]} */
-  const args = struct.getpath(ctx.point, 'args.query') || []
-  const arg = args.find((a) => key === a?.orig) ?? args.find((a) => key === a?.name)
+  const arg = queryArg(ctx.point, key)
   const style = 'string' === typeof arg?.style ? arg.style : 'form'
   const explode = 'boolean' === typeof arg?.explode ? arg.explode : 'form' === style
   /** @type {[string, any][]} */
   const entries = items(val)
   if (ismap(val) && 'deepObject' === style) {
-    return entries.map(([k, v]) => escurl(key + '[' + k + ']') + '=' + esc(v))
+    return entries.map(([k, v]) => ({ name: escurl(key + '[' + k + ']'), held: isFlat(v) ? simpleItems(v) : [v] }))
+      .filter(({ held }) => 0 < held.length).map(({ name, held }) => name + '=' + held.map(esc).join('%2C'))
   }
   if (explode) {
     return entries.map(([k, v]) => escurl(islist(val) ? key : k) + '=' + esc(v))

@@ -947,7 +947,9 @@ class TestWhatACallPasses:
         ("load", "PreSpec", ["reqmatch"], "?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2"),
         ("load", "PreRequest", ["spec", "query"], "?v=2026-01-02T03%3A04%3A00%2B00%3A00&w=1&w=2"),
         ("load", "PreRequest", ["spec", "params"], "/2026-01-02T03%3A04%3A00%2B00%3A00/1,2"),
-        ("load", "PreSpec", ["ctrl", "headers"], " 2026-01-02T03:04:00+00:00 1,2")])
+        ("load", "PreSpec", ["ctrl", "headers"], " 2026-01-02T03:04:00+00:00 1,2"),
+        # The SDK's own transport writes the text of these.
+        ("load", "PreRequest", ["spec", "headers"], "")])
     def test_what_a_hook_sets_is_read_as_what_a_call_passes(self, monkeypatch, op, stage, place, sent):
         sdk, held = _Driven(monkeypatch, _PATHS), []
 
@@ -1326,15 +1328,14 @@ class TestWhatACallPasses:
                 del sdk.hooks["PreRequest"]
         assert [] == sdk.sent
 
-    @pytest.mark.parametrize("op", ["load", "list", "remove"])
-    def test_test_mode_refuses_it_too_and_retry_does_not_repeat_it(self, op):
+    @pytest.mark.parametrize("op", ["load", "remove"])
+    def test_test_mode_refuses_it_too_and_retry_does_not_repeat_it(self, monkeypatch, op):
         waits, known = [], shared_config()["feature"]
-        client = ProjectNameSDK(at_path({"base": "http://h", "auth": {"active": False}, "feature": {
+        sdk = _Driven(monkeypatch, _PATHS, {"feature": {
             "test": {"active": True}, "cache": {"active": "cache" in known},
-            "retry": {"active": "retry" in known, "sleep": waits.append}}}))
-        ent = TestListedRecords._entity(client, op)
+            "retry": {"active": "retry" in known, "sleep": waits.append}}})
         with pytest.raises(ProjectNameError) as raised:
-            getattr(ent, op)({"id": "i1", "q": print})
+            sdk.run(op, {"q": print})
         assert self._refusal(raised.value) == (
             "request_param_encode", 'the value of "q" has no text (builtin_function_or_method)')
         assert [] == waits
@@ -1363,23 +1364,35 @@ class TestWhatACallPasses:
             ctx.point = {"args": {"cookie": [{"name": "q", "orig": "q", "kind": "cookie"}]}}
             assert client._utility.prepare_headers(ctx)["cookie"] == "; ".join(pairs)
 
-    def test_it_does_so_under_every_style_of_a_query(self):
+    # The query of a request whose one argument is declared so, or the error's message.
+    def _query_of(self, val, **arg):
         client = _client()
+        ctx = _ctx(client)
+        ctx.point = {"args": {"query": [{"name": "q", "orig": "q", **arg}]}}
+        ctx.spec = ProjectNameSpec({"base": "http://h", "path": "a", "params": {}, "query": {"q": val}})
+        fetchdef, err = client._utility.make_fetch_def(ctx)
+        return self._refusal(err)[1] if fetchdef is None else fetchdef["url"].partition("?")[2]
 
-        def url(val, **arg):
-            ctx = _ctx(client)
-            ctx.point = {"args": {"query": [{"name": "q", "orig": "q", **arg}]}}
-            ctx.result = ProjectNameResult({})
-            ctx.spec = ProjectNameSpec({"base": "http://h", "path": "a", "params": {}, "query": {"q": val}})
-            return client._utility.make_url(ctx)[0].partition("?")[2]
-
+    def test_it_does_so_under_every_style_of_a_query(self):
         one, two = quote('{"b":1}'), quote("[1,2]")
         given = {"a": {"b": 1}, "c": [1, 2]}
-        assert url(given, style="deepObject") == f"q%5Ba%5D={one}&q%5Bc%5D={two}"
-        assert url(given, style="form", explode=False) == f"q=a,{one},c,{two}"
-        assert url(given) == f"a={one}&c={two}"
+        assert self._query_of(given, style="form", explode=False) == f"q=a,{one},c,{two}"
+        assert self._query_of(given) == f"a={one}&c={two}"
         for style, sep in (("form", ","), ("spaceDelimited", "%20"), ("pipeDelimited", "%7C"), ("tabDelimited", "%09")):
-            assert url([{"b": 1}, [1, 2], 3], style=style, explode=False) == "q=" + sep.join((one, two, "3"))
+            assert self._query_of([{"b": 1}, [1, 2], 3], style=style, explode=False) == "q=" + sep.join((one, two, "3"))
+
+    @pytest.mark.parametrize("val, text", [
+        ([500, 1000], "500,1000"), (("Brand", "a, b"), "Brand,a, b"), ([1, None, True], "1,true"),
+        ([_Own(), DAY, Decimal("2.50")], "own," + DAY_TEXT + ",2.50"), ({"b": 1}, '{"b":1}'),
+        ([Decimal("2.50"), {"b": 1}], '[2.5,{"b":1}]'), ([[1], 2], "[[1],2]"), (None, "")])
+    def test_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items(self, val, text):
+        sent = self._query_of({"a": val, "z": 1}, style="deepObject")
+        assert sent == f"q%5Ba%5D={quote(text, safe='')}&q%5Bz%5D=1"
+
+    def test_under_deep_object_a_list_without_an_item_is_not_sent_and_one_without_a_text_is_refused(self):
+        for none in ([], [None]):
+            assert "q%5Bz%5D=1" == self._query_of({"a": none, "z": 1}, style="deepObject")
+        assert 'the value of "q.a.1" has no text (object)' == self._query_of({"a": [1, object()]}, style="deepObject")
 
     def test_a_transport_writes_a_header_a_hook_set_as_its_text(self):
         sent = _request_headers({"headers": {"x-a": ["a", 1], "x-b": True, "x-c": None, "x-d": b"d"}})

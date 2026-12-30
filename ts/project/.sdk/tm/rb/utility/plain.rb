@@ -401,13 +401,22 @@ module ProjectNameUtilities
     text.is_a?(String) ? text : ""
   end
 
+  # Whether a value is a list that holds no list or map.
+  # @param val [Object]
+  # @return [Boolean]
+  def self.flat?(val)
+    val.is_a?(Array) && val.none? { |item| item.is_a?(Hash) || item.is_a?(Array) }
+  end
+
   # Where the first value in an argument that has no text is, and what it is: an
-  # item goes out by its own, what is deeper as JSON.
+  # item goes out by its own, what is deeper as JSON. In a deepObject's map, so
+  # does an item of a flat list.
   # @param val [Object]
   # @param path [Array<String>]
   # @param whole [Boolean]
+  # @param deep [Boolean]
   # @return [Array(Array<String>, String), nil]
-  def self.textless(val, path, whole = true)
+  def self.textless(val, path, whole = true, deep = false)
     val = plain(val) if whole
     unless val.is_a?(Hash) || val.is_a?(Array)
       return text?(val) ? nil : [path, kind_name(val)]
@@ -417,7 +426,7 @@ module ProjectNameUtilities
       return kind.nil? ? nil : [path + place, kind]
     end
     pairs_of(val).each do |name, item|
-      found = textless(item, path + [name.to_s], false)
+      found = textless(item, path + [name.to_s], deep && val.is_a?(Hash) && flat?(item))
       return found unless found.nil?
     end
     nil

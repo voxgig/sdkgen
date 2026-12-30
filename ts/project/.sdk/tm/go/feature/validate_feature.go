@@ -179,7 +179,7 @@ func (f *ValidateFeature) payload(ctx *core.Context, opname string, opspec any) 
 	}
 
 	// A value with a text of its own is that text, but in a query what it holds.
-	sent := core.QueryForm(out)
+	sent := core.QueryForm(out, ctx.Point)
 	for _, kind := range []string{"params", "header", "cookie"} {
 		for _, arg := range utility.DeclaredArgs(ctx.Point, kind) {
 			if name, _ := vs.GetProp(arg, "name").(string); nil != out[name] {

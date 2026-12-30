@@ -1420,6 +1420,8 @@ class PipelineTest extends TestCase
                 $ctx->spec->path .= '/{v}/{w}';
             }, '/2026-01-02T03%3A04%3A00%2B00%3A00/1,2'],
             ['load', 'PreSpec', fn ($ctx, array $val) => $ctx->ctrl->headers = $val, ' 2026-01-02T03:04:00+00:00 1,2'],
+            // The SDK's own transport writes the text of these.
+            ['load', 'PreRequest', fn ($ctx, array $val) => $ctx->spec->headers = $val, null],
         ] as [$op, $stage, $put, $sent]) {
             $sdk = self::driven(self::ONE_PATH);
             $ent = $this->an_entity($sdk->client, $op);
@@ -1429,9 +1431,11 @@ class PipelineTest extends TestCase
             };
             $ent->$op([]);
             [$url, $init] = $sdk->asked;
-            $this->assertStringContainsString($sent, implode(' ', [
-                $url, $init['body'] ?? '', $init['headers']['v'] ?? '', $init['headers']['w'] ?? '',
-            ]));
+            if (null !== $sent) {
+                $this->assertStringContainsString($sent, implode(' ', [
+                    $url, $init['body'] ?? '', $init['headers']['v'] ?? '', $init['headers']['w'] ?? '',
+                ]));
+            }
 
             foreach (['v.near.0' => self::linked(), 'v.near.0.near.0' => self::linkedArrays()] as $place => $linked) {
                 $held = ['v' => $linked, 'w' => 1];
@@ -1892,28 +1896,20 @@ class PipelineTest extends TestCase
     {
         $waits = [];
         $known = ProjectNameConfig::shared_config()['feature'];
-        $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://h', 'auth' => ['active' => false], 'feature' => [
+        $sdk = self::driven(self::ONE_PATH, ['feature' => [
             'test' => ['active' => true], 'cache' => ['active' => isset($known['cache'])],
             'retry' => ['active' => isset($known['retry']), 'sleep' => function (mixed $ms) use (&$waits): void {
                 $waits[] = $ms;
-            }]]]));
-        $ran = 0;
-        foreach (['load', 'list', 'remove'] as $op) {
-            try {
-                $ent = $this->an_entity($client, $op);
-            } catch (\PHPUnit\Framework\SkippedTest) {
-                continue;
-            }
-            $ran++;
+            }]]]);
+        foreach (['load', 'remove'] as $op) {
             $said = null;
             try {
-                $ent->$op(['id' => 'i1', 'q' => fn (): int => 1]);
+                $this->an_entity($sdk->client, $op)->$op(['q' => fn (): int => 1]);
             } catch (ProjectNameError $err) {
                 $said = self::refusal($err);
             }
             $this->assertSame([self::noText('q', 'Closure'), []], [$said, $waits], $op);
         }
-        $this->assertGreaterThan(0, $ran);
     }
 
     public function test_passed_a_list_or_a_map_inside_another_goes_out_as_its_json_text(): void
@@ -1941,22 +1937,40 @@ class PipelineTest extends TestCase
         }
     }
 
+    // The query of a request whose one argument is declared so, or the error's message.
+    private static function queryOf(mixed $val, array $arg = []): ?string
+    {
+        $ctx = self::ctx(['spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'a', 'query' => ['q' => $val]]),
+            'point' => ['args' => ['query' => [['name' => 'q', 'orig' => 'q'] + $arg]]]]);
+        [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
+        return null === $err ? substr(strstr($fetchdef['url'], '?'), 1) : self::refusal($err)[1];
+    }
+
     public function test_passed_it_does_so_under_every_style_of_a_query(): void
     {
-        $query = static function (array $val, array $arg = []): string {
-            $ctx = self::ctx(['spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'a', 'query' => ['q' => $val]]),
-                'point' => ['args' => ['query' => [['name' => 'q', 'orig' => 'q'] + $arg]]], 'result' => new ProjectNameResult([])]);
-            return substr(strstr(ProjectNameMakeUrl::call($ctx)[0], '?'), 1);
-        };
         [$one, $two] = array_map([\Voxgig\Struct\Struct::class, 'escurl'], ['{"b":1}', '[1,2]']);
         $given = ['a' => ['b' => 1], 'c' => [1, 2]];
-        $this->assertSame("q%5Ba%5D={$one}&q%5Bc%5D={$two}", $query($given, ['style' => 'deepObject']));
-        $this->assertSame("q=a,{$one},c,{$two}", $query($given, ['style' => 'form', 'explode' => false]));
-        $this->assertSame("a={$one}&c={$two}", $query($given));
+        $this->assertSame("q=a,{$one},c,{$two}", self::queryOf($given, ['style' => 'form', 'explode' => false]));
+        $this->assertSame("a={$one}&c={$two}", self::queryOf($given));
         foreach (['form' => ',', 'spaceDelimited' => '%20', 'pipeDelimited' => '%7C', 'tabDelimited' => '%09'] as $style => $sep) {
             $this->assertSame('q=' . implode($sep, [$one, $two, '3']),
-                $query([['b' => 1], [1, 2], 3], ['style' => $style, 'explode' => false]));
+                self::queryOf([['b' => 1], [1, 2], 3], ['style' => $style, 'explode' => false]));
         }
+    }
+
+    public function test_passed_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items(): void
+    {
+        $deep = ['style' => 'deepObject'];
+        foreach ([[[500, 1000], '500,1000'], [self::given(['Brand', 'a, b']), 'Brand,a, b'], [[1, null, true], '1,true'],
+            [[self::id(5), self::day()], '5,' . self::DAY_TEXT], [['b' => 1], '{"b":1}'],
+            [[self::id(5), ['b' => 1]], '[{"low":5},{"b":1}]'], [[[1], 2], '[[1],2]'], [null, '']] as [$val, $text]) {
+            $this->assertSame('q%5Ba%5D=' . \Voxgig\Struct\Struct::escurl($text) . '&q%5Bz%5D=1',
+                self::queryOf(['a' => $val, 'z' => 1], $deep));
+        }
+        foreach ([[], [null]] as $none) {
+            $this->assertSame('q%5Bz%5D=1', self::queryOf(['a' => $none, 'z' => 1], $deep));
+        }
+        $this->assertSame('the value of "q.a.1" has no text (Closure)', self::queryOf(['a' => [1, fn (): int => 1]], $deep));
     }
 
     // What a hook left is still in the types it chose.

@@ -174,6 +174,12 @@ def declared_args(point: dict[str, Any] | None, kind: str) -> list[Any]:
     return defs if isinstance(defs, list) else []
 
 
+# The query parameter of a name: the one sent under it, else the one the model calls so.
+def query_arg(point: dict[str, Any] | None, name: str) -> dict[str, Any]:
+    args = [arg for arg in declared_args(point, "query") if isinstance(arg, dict)]
+    return next((arg for field in ("orig", "name") for arg in args if name == arg.get(field)), {})
+
+
 # Whether a binary handle, or an upload session, makes the call.
 def through_handle(ctx: ProjectNameContext) -> bool:
     return getattr(getattr(ctx, "ctrl", None), "transfer", None) is not None

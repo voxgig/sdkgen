@@ -6,7 +6,7 @@ const {
 } = require('./MediaUtility')
 const { givenName } = require('./ParamUtility')
 const {
-  bodyForm, headerText, jsonBody, nameMap, plainRecord, queryForm, textless,
+  bodyForm, headerText, jsonBody, nameMap, plainRecord, queryArg, queryForm, textless,
 } = require('./PlainUtility')
 const { carriedArgs, dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
 
@@ -35,7 +35,7 @@ function makeFetchDef(ctx) {
 
   // A hook may have set these.
   spec.params = plainRecord(spec.params)
-  spec.query = queryForm(spec.query)
+  spec.query = queryForm(spec.query, ctx.point)
   const headers = Object.entries(plainRecord(spec.headers) ?? {})
 
   const refused = refusedText(ctx, spec, headers)
@@ -44,7 +44,7 @@ function makeFetchDef(ctx) {
   }
 
   for (const [name, val] of headers) {
-    if (null != val && 'object' === typeof val) {
+    if (null != val && 'object' === typeof spec.headers[name]) {
       spec.headers[name] = headerText(name, val)
     }
   }
@@ -124,15 +124,12 @@ function makeFetchDef(ctx) {
  */
 function refusedText(ctx, spec, headers) {
   const point = ctx.point
-  /** @type {any[]} */
-  const declared = point?.args?.query || []
-  const queried = (/** @type {string} */ wire) => declared.find((arg) => wire === arg?.orig)
   const carried = (/** @type {string} */ kind) => carriedArgs(ctx, kind).map((arg) => [arg.name, arg.val])
   const given = /** @type {[string, any][]} */ ([
     ...Object.entries('graphql' === point?.kind ? {} : spec.params ?? {})
       .map(([name, val]) => [givenName(ctx, name, point?.alias?.[name]), val]),
     ...Object.entries(spec.query ?? {})
-      .map(([wire, val]) => [givenName(ctx, queried(wire)?.name ?? wire, wire), val]),
+      .map(([wire, val]) => [givenName(ctx, queryArg(point, wire)?.name ?? wire, wire), val]),
     ...carried('header'), ...carried('cookie'),
     ...Object.entries(nameMap(ctx.ctrl?.headers) ?? {}), ...headers,
   ])
@@ -140,6 +137,8 @@ function refusedText(ctx, spec, headers) {
   for (const [name, val] of given) {
     const found = textless(val, [name])
     if (null != found) {
+      // The error holds a copy of the headers, which one that holds itself would never end.
+      spec.headers = Object.fromEntries(headers)
       return ctx.error('request_param_encode', 'the value of "' + found.path.join('.') +
         '" has no text (' + found.kind + ')')
     }

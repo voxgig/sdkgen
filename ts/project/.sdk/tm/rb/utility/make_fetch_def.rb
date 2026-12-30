@@ -69,15 +69,19 @@ module ProjectNameUtilities
   def self.refused_text(ctx, spec)
     point = ctx.point
     params = "graphql" == ProjectNameStruct.getprop(point, "kind") ? {} : spec.params || {}
-    named = declared_args(point, "query").to_h { |arg| arg.values_at("orig", "name") }
     given = params.map { |name, val| [given_name(ctx, name, param_alias(point, name)), val] }
-    given += (spec.query || {}).map { |wire, val| [given_name(ctx, named[wire] || wire, wire), val] }
+    given += (spec.query || {}).map do |wire, val|
+      name, style = (query_arg(point, wire) || {}).values_at("name", "style")
+      [given_name(ctx, name || wire, wire), val, "deepObject" == style]
+    end
     given += %w[header cookie].flat_map { |kind| carried_args(ctx, kind).map { |name, _wire, val| [name, val] } }
     given += [ctx.ctrl&.headers, spec.headers].flat_map { |headers| name_map(headers).to_a }
 
-    given.each do |name, val|
-      place, kind = textless(val, [name.to_s])
+    given.each do |name, val, deep|
+      place, kind = textless(val, [name.to_s], true, deep)
       next if kind.nil?
+      # The error holds a copy of the headers, which one that holds itself would never end.
+      spec.headers = plain(spec.headers)
       return ctx.make_error("request_param_encode", "the value of \"#{place_text(place)}\" has no text (#{kind})")
     end
     nil

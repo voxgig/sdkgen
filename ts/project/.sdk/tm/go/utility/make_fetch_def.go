@@ -25,7 +25,7 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 	spec.Step = "prepare"
 
 	// A hook may have set these.
-	spec.Params, spec.Query = core.NameMap(spec.Params), core.QueryForm(spec.Query)
+	spec.Params, spec.Query = core.NameMap(spec.Params), core.QueryForm(spec.Query, ctx.Point)
 
 	if err := refusedText(ctx, spec); err != nil {
 		return nil, err
@@ -88,11 +88,13 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 // The refusal of a value that the URL or a header has no text for, by the name
 // its call gives it. A GraphQL operation's parameters travel in its body.
 func refusedText(ctx *core.Context, spec *core.Spec) error {
-	check := func(name string, val any) error {
-		kind, at := core.Textless(val)
+	check := func(name string, val any, deep bool) error {
+		kind, at := core.Textless(val, deep)
 		if "" == kind {
 			return nil
 		}
+		// The error holds a copy of the headers, which one that holds itself would never end.
+		spec.Headers = core.NameMap(spec.Headers)
 		return ctx.MakeError("request_param_encode", "the value of \""+
 			strings.Join(append([]string{name}, at...), ".")+"\" has no text ("+kind+")")
 	}
@@ -104,31 +106,31 @@ func refusedText(ctx *core.Context, spec *core.Spec) error {
 		headers = core.HeaderMap(ctx.Ctrl.Headers)
 	}
 	for _, name := range vs.KeysOf(params) {
-		if err := check(givenName(ctx, name, paramAlias(ctx.Point, name)), params[name]); nil != err {
+		if err := check(givenName(ctx, name, paramAlias(ctx.Point, name)), params[name], false); nil != err {
 			return err
 		}
 	}
 	for _, wire := range vs.KeysOf(spec.Query) {
-		name := wire
-		for _, arg := range DeclaredArgs(ctx.Point, "query") {
-			if orig, _ := vs.GetProp(arg, "orig").(string); wire == orig {
-				name, _ = vs.GetProp(arg, "name").(string)
-			}
+		arg := core.QueryArg(ctx.Point, wire)
+		name, named := vs.GetProp(arg, "name").(string)
+		if !named {
+			name = wire
 		}
-		if err := check(givenName(ctx, name, wire), spec.Query[wire]); nil != err {
+		deep := "deepObject" == vs.GetProp(arg, "style")
+		if err := check(givenName(ctx, name, wire), spec.Query[wire], deep); nil != err {
 			return err
 		}
 	}
 	for _, kind := range []string{"header", "cookie"} {
 		for _, arg := range carriedArgs(ctx, kind) {
-			if err := check(arg.name, arg.val); nil != err {
+			if err := check(arg.name, arg.val, false); nil != err {
 				return err
 			}
 		}
 	}
 	for _, held := range []map[string]any{headers, spec.Headers} {
 		for _, name := range vs.KeysOf(held) {
-			if err := check(name, held[name]); nil != err {
+			if err := check(name, held[name], false); nil != err {
 				return err
 			}
 		}

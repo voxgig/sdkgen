@@ -16,21 +16,14 @@ end
 
 
 -- A query value as its parameter's style and explode send it, where OpenAPI's
--- default is form and exploded. An empty list or map sends nothing.
+-- default is form and exploded. An empty list or map sends nothing. A list in a
+-- deepObject's map goes out as its items, unless one of them is a list or a map.
 local function query_pairs(ctx, key, val)
   if type(val) ~= "table" then
     return { esc(key) .. "=" .. esc(val) }
   end
   local entries, islist = plainmod.entries(val)
-  local ql = ctx.point ~= nil and vs.getpath(ctx.point, "args.query") or nil
-  local arg = nil
-  for _, field in ipairs({ "orig", "name" }) do
-    for _, qd in ipairs(type(ql) == "table" and ql or {}) do
-      if arg == nil and key == vs.getprop(qd, field) then
-        arg = qd
-      end
-    end
-  end
+  local arg = helpers.query_arg(ctx.point, key)
   local style = arg ~= nil and vs.getprop(arg, "style") or nil
   style = type(style) == "string" and style or "form"
   local explode = nil
@@ -44,7 +37,13 @@ local function query_pairs(ctx, key, val)
   for _, item in ipairs(entries) do
     local k, v = item[1], item[2]
     if not islist and "deepObject" == style then
-      table.insert(pairs_, esc(key .. "[" .. k .. "]") .. "=" .. esc(v))
+      local held = {}
+      for at, one in ipairs(plainmod.is_flat(v) and plainmod.simple_items(v) or { v }) do
+        held[at] = esc(one)
+      end
+      if 0 < #held then
+        table.insert(pairs_, esc(key .. "[" .. k .. "]") .. "=" .. table.concat(held, "%2C"))
+      end
     elseif explode then
       table.insert(pairs_, esc(islist and key or k) .. "=" .. esc(v))
     elseif islist then

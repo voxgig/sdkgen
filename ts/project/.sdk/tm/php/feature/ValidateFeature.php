@@ -231,7 +231,7 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
         }
 
         // An object with a text of its own is that text, but in a query what it holds.
-        $sent = ProjectNamePlain::queryForm($out);
+        $sent = ProjectNamePlain::queryForm($out, $ctx->point ?? null);
         foreach (['params', 'header', 'cookie'] as $kind) {
             foreach ($ctx->point['args'][$kind] ?? [] as ['name' => $name]) {
                 if (isset($out[$name])) {

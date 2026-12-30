@@ -112,21 +112,14 @@ my %MAKE_URL_QUERY_DELIMITER = (
 sub _make_url_esc { return ProjectNameHelpers::escurl(ProjectNameHelpers::wire_text($_[0])) }
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
-# default is form and exploded. An empty list or map sends nothing.
+# default is form and exploded. An empty list or map sends nothing. A list in a
+# deepObject's map goes out as its items, unless one of them is a list or a map.
 sub _make_url_query_pairs {
   my ($ctx, $key, $val) = @_;
   my $islist = Voxgig::Struct::islist($val);
   my $ismap = Voxgig::Struct::ismap($val);
   return (_make_url_esc($key) . '=' . _make_url_esc($val)) unless is_plain_node($val);
-  my $ql = $ctx->{point} ? ProjectNameHelpers::gpath($ctx->{point}, 'args.query') : undef;
-  my @args = Voxgig::Struct::islist($ql) ? @$ql : ();
-  my $arg;
-  for my $field ('orig', 'name') {
-    for my $qd (@args) {
-      my $wire = ProjectNameHelpers::gp($qd, $field);
-      $arg = $qd if !defined $arg && defined $wire && !ref $wire && $wire eq $key;
-    }
-  }
+  my $arg = query_arg($ctx->{point}, $key);
   my $style = defined $arg ? ProjectNameHelpers::gp($arg, 'style') : undef;
   $style = 'form' unless defined $style && !ref $style;
   my $explode = defined $arg ? ProjectNameHelpers::gp($arg, 'explode') : undef;
@@ -136,7 +129,8 @@ sub _make_url_query_pairs {
   for my $item (@{ Voxgig::Struct::items($val) }) {
     my ($k, $v) = @$item;
     if ($ismap && 'deepObject' eq $style) {
-      push @pairs, _make_url_esc($key . '[' . $k . ']') . '=' . _make_url_esc($v);
+      my @held = map { _make_url_esc($_) } is_flat($v) ? simple_items($v) : $v;
+      push @pairs, _make_url_esc($key . '[' . $k . ']') . '=' . join('%2C', @held) if @held;
     } elsif ($explode) {
       push @pairs, _make_url_esc($islist ? $key : $k) . '=' . _make_url_esc($v);
     } elsif ($islist) {

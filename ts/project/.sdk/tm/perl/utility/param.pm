@@ -194,6 +194,18 @@ sub declared_args {
   return Voxgig::Struct::islist($defs) ? @$defs : ();
 }
 
+# The query parameter of a name: the one sent under it, else the one the model calls so.
+# (HashRef|undef $point, Str $name) -> HashRef|undef
+sub query_arg {
+  my ($point, $name) = @_;
+  my @args = declared_args($point, 'query');
+  for my $field ('orig', 'name') {
+    my ($arg) = grep { $name eq (ProjectNameHelpers::gp($_, $field) // '') } @args;
+    return $arg if defined $arg;
+  }
+  return undef;
+}
+
 # Whether a binary handle, or an upload session, makes the call.
 # (ProjectNameContext $ctx) -> Bool
 sub through_handle {

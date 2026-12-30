@@ -256,20 +256,29 @@ sub simple_items {
     @{ Voxgig::Struct::keysof($val) };
 }
 
+# Whether a value is a list that holds no list or map.
+# (Any $val) -> Bool
+sub is_flat {
+  my ($val) = @_;
+  return is_plain_node($val) && Voxgig::Struct::islist($val) && !grep { is_plain_node($_) } @$val;
+}
+
 # Where the first value in an argument that has no text is, and what it is: an item
-# goes out by its own, what is deeper as JSON. A number object may have a text and
-# no JSON form.
-# (Any $val, ArrayRef[Str] $path, Bool $item) -> (ArrayRef[Str] $place, Str $kind)|()
+# goes out by its own, what is deeper as JSON. In a deepObject's map, so does an
+# item of a flat list. A number object may have a text and no JSON form.
+# (Any $val, ArrayRef[Str] $path, Bool $item, Bool $deep) -> (ArrayRef[Str] $place, Str $kind)|()
 sub textless {
-  my ($val, $path, $item) = @_;
+  my ($val, $path, $item, $deep) = @_;
   $val = plain($val) unless $item;
   return if _is_number($val) && "$val" !~ /\A[-+]?(?:nan|inf)/i;
   if ($item || is_source($val) || !is_plain_node($val)) {
     my (undef, $found) = _written($val, @$path);
     return $found ? @$found : ();
   }
-  for my $name (Voxgig::Struct::islist($val) ? 0 .. $#$val : @{ Voxgig::Struct::keysof($val) }) {
-    my @found = textless(Voxgig::Struct::islist($val) ? $val->[$name] : $val->{$name}, [@$path, $name], 1);
+  my $islist = Voxgig::Struct::islist($val);
+  for my $name ($islist ? 0 .. $#$val : @{ Voxgig::Struct::keysof($val) }) {
+    my $held = $islist ? $val->[$name] : $val->{$name};
+    my @found = textless($held, [@$path, $name], !($deep && !$islist && is_flat($held)));
     return @found if @found;
   }
   return;

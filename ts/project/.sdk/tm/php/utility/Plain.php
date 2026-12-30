@@ -75,19 +75,25 @@ class ProjectNamePlain
     // A whole query, where such an object is the names or the items it holds, else its text.
     /**
      * @param mixed $val
+     * @param mixed $point
      * @return mixed
      */
-    public static function queryForm(mixed $val): mixed
+    public static function queryForm(mixed $val, mixed $point): mixed
     {
         $query = self::plain($val, $val);
         if (!\Voxgig\Struct\Struct::isnode($query)) {
             return $query;
         }
-        return array_map([self::class, 'queryValue'], is_array($query) ? $query : get_object_vars($query));
+        $out = is_array($query) ? $query : get_object_vars($query);
+        foreach ($out as $name => $item) {
+            $arg = ProjectNameParam::queryArg($point, (string)$name);
+            $out[$name] = self::queryValue($item, 'deepObject' === \Voxgig\Struct\Struct::getprop($arg, 'style'));
+        }
+        return $out;
     }
 
     // An item goes out by its own text.
-    private static function queryValue(mixed $val): mixed
+    private static function queryValue(mixed $val, bool $deep): mixed
     {
         $own = self::hasText($val);
         $held = $own ? self::plain($val, $val) : $val;
@@ -97,8 +103,17 @@ class ProjectNamePlain
         if (!is_array($held)) {
             return $own ? (string)$val : $held;
         }
+        $text = static fn (mixed $item): mixed =>
+            is_object($item) && self::goesAsText($item) ? (string)$item : self::bodyForm($item);
+        $deep = $deep && !array_is_list($held);
         return array_map(static fn (mixed $item): mixed =>
-            self::hasText($item) ? (string)$item : self::bodyForm($item), $held);
+            $deep && self::isFlat($item) ? array_map($text, $item) : $text($item), $held);
+    }
+
+    // Whether a list holds no list or map, but for objects with a text of their own.
+    public static function isFlat(mixed $val): bool
+    {
+        return is_array($val) && array_is_list($val) && [] === array_filter($val, [self::class, 'isNode']);
     }
 
     /**

@@ -123,6 +123,8 @@ class ProjectNameMakeUrl
     /**
      * A query value as its parameter's style and explode send it, where
      * OpenAPI's default is form and exploded. An empty list or map sends nothing.
+     * A list in a deepObject's map goes out as its items, unless one of them is
+     * a list or a map.
      *
      * @return list<string>
      */
@@ -132,15 +134,7 @@ class ProjectNameMakeUrl
             return [self::esc($key) . '=' . self::esc($val)];
         }
         $islist = \Voxgig\Struct\Struct::islist($val);
-        $arg = null;
-        $ql = $ctx->point ? \Voxgig\Struct\Struct::getpath($ctx->point, 'args.query') : null;
-        foreach (['orig', 'name'] as $field) {
-            foreach (is_array($ql) ? $ql : [] as $qd) {
-                if (null === $arg && $key === \Voxgig\Struct\Struct::getprop($qd, $field)) {
-                    $arg = $qd;
-                }
-            }
-        }
+        $arg = ProjectNameParam::queryArg($ctx->point, $key);
         $style = \Voxgig\Struct\Struct::getprop($arg, 'style');
         $style = is_string($style) ? $style : 'form';
         $explode = \Voxgig\Struct\Struct::getprop($arg, 'explode');
@@ -149,7 +143,10 @@ class ProjectNameMakeUrl
         $parts = [];
         foreach (\Voxgig\Struct\Struct::items($val) as [$k, $v]) {
             if (!$islist && 'deepObject' === $style) {
-                $pairs[] = self::esc($key . '[' . $k . ']') . '=' . self::esc($v);
+                $held = array_map([self::class, 'esc'], ProjectNamePlain::isFlat($v) ? ProjectNamePlain::simpleItems($v) : [$v]);
+                if ([] !== $held) {
+                    $pairs[] = self::esc($key . '[' . $k . ']') . '=' . implode('%2C', $held);
+                }
             } elseif ($explode) {
                 $pairs[] = self::esc($islist ? $key : $k) . '=' . self::esc($v);
             } elseif ($islist) {

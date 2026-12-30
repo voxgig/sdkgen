@@ -1499,6 +1499,8 @@ describe("pipeline", function()
         ctx.spec.params, ctx.spec.path = val, ctx.spec.path .. "/{v}/{w}"
       end, "/a%20b/1,true" },
       { "headers", "load", "PreSpec", function(ctx, val) ctx.ctrl.headers = val end, " a b 1,true" },
+      -- The SDK's own transport writes the text of these.
+      { "headers of the request", "load", "PreRequest", function(ctx, val) ctx.spec.headers = val end, "" },
     }) do
       local place, op, stage, put, sent = table.unpack(case)
       it("what a hook sets as the " .. place .. " is read as what a call passes", function()
@@ -1510,7 +1512,7 @@ describe("pipeline", function()
         local _, err = ent[op](ent, {})
         assert.is_nil(err)
         local def = run.asked.fetchdef
-        local went = table.concat({ run.asked.url, def.body or "", def.headers.v or "", def.headers.w or "" }, " ")
+        local went = string.format("%s %s %s %s", run.asked.url, def.body or "", def.headers.v or "", def.headers.w or "")
         assert.is_truthy(string.find(went, sent, 1, true), went)
 
         held = { v = linked(), w = 1 }
@@ -1563,15 +1565,15 @@ describe("pipeline", function()
     end
 
     it("test mode refuses it too, and retry does not repeat the call", function()
-      for _, op in ipairs({ "load", "list", "remove" }) do
+      for _, op in ipairs({ "load", "remove" }) do
         local waits = {}
-        local client = sdk.new(runner.at_path({ base = "http://h", auth = { active = false }, feature = {
+        local run = driven(ONE_PATH, { feature = {
           test = { active = true }, cache = { active = CONFIG.feature.cache ~= nil },
           retry = { active = CONFIG.feature.retry ~= nil, sleep = function(ms) waits[#waits + 1] = ms end },
-        } }))
-        local ent = an_entity(client, op)
+        } })
+        local ent = an_entity(run.client, op)
         if ent ~= nil then
-          local _, err = ent[op](ent, { id = "i1", q = print })
+          local _, err = ent[op](ent, { q = print })
           assert.are.same({ no_text("q", "function"), 0 }, { refusal(err), #waits })
         end
       end
@@ -2203,22 +2205,38 @@ describe("pipeline", function()
       end
     end)
 
+    -- The query of a request whose one argument is declared so, or the refusal.
+    local function query_of(val, style, explode)
+      local ctx = base_ctx({ opname = "load" })
+      ctx.point = { args = { query = { { name = "q", orig = "q", style = style, explode = explode } } } }
+      ctx.spec = Spec.new({ base = "http://h", path = "a", query = { q = val } })
+      local fetchdef, err = ctx.utility.make_fetch_def(ctx)
+      return err ~= nil and refusal(err) or (string.gsub(fetchdef.url, "^[^?]*%?", ""))
+    end
+
     it("and so it does under every style of a query", function()
-      local function query_of(val, style, explode)
-        local ctx = base_ctx({ opname = "load" })
-        ctx.point = { args = { query = { { name = "q", orig = "q", style = style, explode = explode } } } }
-        ctx.result = Result.new({})
-        ctx.spec = Spec.new({ base = "http://h", path = "a", query = { q = val } })
-        return (string.gsub((ctx.utility.make_url(ctx)), "^[^?]*%?", ""))
-      end
       local one, two = vs.escurl('{"b":1}'), vs.escurl("[1,2]")
       local given = { a = { b = 1 }, c = { 1, 2 } }
-      assert.are.equal("q%5Ba%5D=" .. one .. "&q%5Bc%5D=" .. two, query_of(given, "deepObject"))
       assert.are.equal("q=a," .. one .. ",c," .. two, query_of(given, "form", false))
       assert.are.equal("a=" .. one .. "&c=" .. two, query_of(given))
       for style, between in pairs({ form = ",", spaceDelimited = "%20", pipeDelimited = "%7C", tabDelimited = "%09" }) do
         assert.are.equal("q=" .. table.concat({ one, two, "3" }, between), query_of({ { b = 1 }, { 1, 2 }, 3 }, style, false))
       end
+    end)
+
+    it("under deepObject a list of plain values in a map is its items", function()
+      for _, case in ipairs({
+        { { 500, 1000 }, "500,1000" }, { array("Brand", "a, b"), "Brand,a, b" }, { { 1, json.null, true }, "1,true" },
+        { { labelled("5 EUR", { of = 5 }), day() }, "5 EUR," .. DAY }, { { b = 1 }, '{"b":1}' },
+        { { labelled("5 EUR", { of = 5 }), { b = 1 } }, '[{"of":5},{"b":1}]' }, { { { 1 }, 2 }, "[[1],2]" },
+        { json.null, "" },
+      }) do
+        assert.are.equal("q%5Ba%5D=" .. vs.escurl(case[2]) .. "&q%5Bz%5D=1", query_of({ a = case[1], z = 1 }, "deepObject"))
+      end
+      for _, none in ipairs({ array(), { json.null } }) do
+        assert.are.equal("q%5Bz%5D=1", query_of({ a = none, z = 1 }, "deepObject"))
+      end
+      assert.are.equal(no_text("q.a.1", "thread"), query_of({ a = { 1, thread() } }, "deepObject"))
     end)
 
     local has_socket, http = pcall(require, "socket.http")

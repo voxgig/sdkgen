@@ -141,24 +141,14 @@ func escQuery(val any) string {
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 func queryPairs(ctx *core.Context, key string, val any) []string {
 	isList, isMap := vs.IsList(val) && !core.IsBytes(val), vs.IsMap(val)
 	if !isList && !isMap {
 		return []string{escQuery(key) + "=" + escQuery(val)}
 	}
-	var arg any
-	if ctx.Point != nil {
-		if ql, ok := vs.GetPath(ctx.Point, []any{"args", "query"}).([]any); ok {
-			for _, field := range []string{"orig", "name"} {
-				for _, qd := range ql {
-					if name, _ := vs.GetProp(qd, field).(string); arg == nil && key == name {
-						arg = qd
-					}
-				}
-			}
-		}
-	}
+	arg := core.QueryArg(ctx.Point, key)
 	style, ok := vs.GetProp(arg, "style").(string)
 	if !ok {
 		style = "form"
@@ -174,7 +164,17 @@ func queryPairs(ctx *core.Context, key string, val any) []string {
 		v := item[1]
 		switch {
 		case isMap && "deepObject" == style:
-			pairs = append(pairs, escQuery(key+"["+k+"]")+"="+escQuery(v))
+			held := []any{v}
+			if core.IsFlat(v) {
+				held = core.SimpleItems(v)
+			}
+			texts := []string{}
+			for _, one := range held {
+				texts = append(texts, escQuery(one))
+			}
+			if 0 < len(texts) {
+				pairs = append(pairs, escQuery(key+"["+k+"]")+"="+strings.Join(texts, "%2C"))
+			}
 		case explode && isList:
 			pairs = append(pairs, escQuery(key)+"="+escQuery(v))
 		case explode:

@@ -1376,6 +1376,7 @@ describe('pipeline:what a call passes', () => {
       ['load', 'PreRequest', (ctx, val) => { ctx.spec.query = val }, `?v=${text}&w=1&w=2`],
       ['load', 'PreRequest', (ctx, val) => { ctx.spec.params = val; ctx.spec.path += '/{v}/{w}' }, `/${text}/1,2`],
       ['load', 'PreSpec', (ctx, val) => { ctx.ctrl.headers = val }, ` ${DAY} 1,2`],
+      ['load', 'PreRequest', (ctx, val) => { ctx.spec.headers = val }, ` ${DAY} 1,2`],
       ['load', 'PreSpec', (ctx, val) => {
         ctx.point.args = { header: [{ name: 'v' }], cookie: [{ name: 'w' }] }
         ctx.reqmatch = val
@@ -1634,20 +1635,21 @@ describe('pipeline:what a call passes', () => {
     deepStrictEqual(sdk.sent, [])
   })
 
-  test('test mode refuses it too, and retry does not repeat it', async () => {
+  test('test mode refuses it too, and retry does not repeat it', async (t) => {
     const waits = []
     const feature = {
       test: { active: true }, cache: { active: hasFeature('cache') },
       retry: { active: hasFeature('retry'), sleep: (ms) => { waits.push(ms) } },
     }
-    for (const op of ['load', 'list', 'remove']) {
-      const client = new ProjectNameSDK(atPath({ base: 'http://h', auth: { active: false }, feature }))
-      const ent = anEntity(client, op)
-      if (null != ent) {
-        await rejects(ent[op]({ id: 'i1', q: () => 1 }), (err) =>
-          'request_param_encode' === err.code && /the value of "q" has no text \(Function\)/.test(err.message))
-        deepStrictEqual([waits, client._retry, client._cache], [[], undefined, undefined])
-      }
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } }, { feature })
+    const ops = sdk.ops.filter((op) => ['load', 'remove'].includes(op))
+    if (0 === ops.length) { return t.skip('this SDK has no such operation') }
+    for (const op of ops) {
+      await rejects(sdk.run(op, { q: () => 1 }), (err) => {
+        deepStrictEqual(refusal(err), ['request_param_encode', 'the value of "q" has no text (Function)'], op)
+        return true
+      })
+      deepStrictEqual([waits, sdk.client._retry, sdk.client._cache], [[], undefined, undefined])
     }
   })
 
@@ -1672,23 +1674,36 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
+  // The query of a request whose one argument is declared so, or the error's message.
+  const queryOf = (arg, val) => {
+    const point = { args: { query: [{ name: 'q', orig: 'q', ...arg }] } }
+    const made = stdutil.makeFetchDef(base({
+      point, spec: { base: 'http://h', path: 'a', params: {}, headers: {}, query: { q: val } },
+    }))
+    return made.message ?? made.url.replace(/^[^?]*./, '')
+  }
+
   test('it does so under every style of a query', () => {
-    const point = { args: { query: [] } }
-    const url = (arg, val) => {
-      point.args.query = [{ name: 'q', orig: 'q', ...arg }]
-      const made = stdutil.makeUrl(base({
-        point, result: {}, spec: { base: 'http://h', path: 'a', params: {}, query: { q: val } },
-      }))
-      return made.slice(made.indexOf('?') + 1)
-    }
     const [map, list] = ['{"b":1}', '[1,2]'].map(encodeURIComponent)
     const given = { a: { b: 1 }, c: [1, 2] }
-    strictEqual(url({ style: 'deepObject' }, given), `q%5Ba%5D=${map}&q%5Bc%5D=${list}`)
-    strictEqual(url({ style: 'form', explode: false }, given), `q=a,${map},c,${list}`)
-    strictEqual(url({}, given), `a=${map}&c=${list}`)
+    strictEqual(queryOf({ style: 'form', explode: false }, given), `q=a,${map},c,${list}`)
+    strictEqual(queryOf({}, given), `a=${map}&c=${list}`)
     for (const [style, sep] of [['form', ','], ['spaceDelimited', '%20'], ['pipeDelimited', '%7C'], ['tabDelimited', '%09']]) {
-      strictEqual(url({ style, explode: false }, [{ b: 1 }, [1, 2], 3]), `q=${[map, list, 3].join(sep)}`)
+      strictEqual(queryOf({ style, explode: false }, [{ b: 1 }, [1, 2], 3]), `q=${[map, list, 3].join(sep)}`)
     }
+  })
+
+  test('under deepObject a list of plain values in a map is its items, with commas between them', () => {
+    const texts = [[[500, 1000], '500,1000'], [['Brand', 'a, b'], 'Brand,a, b'], [[1, null, true], '1,true'],
+      [[new Own(5), new Day()], '5,' + DAY], [{ b: 1 }, '{"b":1}'], [[new Own(5), { b: 1 }], '[{"low":5},{"b":1}]'],
+      [[[1], 2], '[[1],2]'], [null, '']]
+    for (const [val, text] of texts) {
+      strictEqual(queryOf({ style: 'deepObject' }, { a: val, z: 1 }), `q%5Ba%5D=${encodeURIComponent(text)}&q%5Bz%5D=1`)
+    }
+    for (const none of [[], [null]]) {
+      strictEqual(queryOf({ style: 'deepObject' }, { a: none, z: 1 }), 'q%5Bz%5D=1')
+    }
+    strictEqual(queryOf({ style: 'deepObject' }, { a: [1, () => 1] }), 'the value of "q.a.1" has no text (Function)')
   })
 
   test('a field of a form takes a list or a map as JSON text, and refuses one JSON has no form for', async (t) => {

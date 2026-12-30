@@ -47,16 +47,21 @@ sub _refused_text {
   my $held = sub { return @{ Voxgig::Struct::items($_[0]) || [] } };
   my @given = map { [given_name($ctx, $_->[0], _param_alias($point, $_->[0])), $_->[1]] }
     'graphql' eq (ProjectNameHelpers::gp($point, 'kind') // '') ? () : $held->($spec->{params});
-  my %named = map { (ProjectNameHelpers::gp($_, 'orig') // '') => ProjectNameHelpers::gp($_, 'name') }
-    declared_args($point, 'query');
-  push @given, map { [given_name($ctx, $named{ $_->[0] } // $_->[0], $_->[0]), $_->[1]] } $held->($spec->{query});
+  for my $pair ($held->($spec->{query})) {
+    my ($wire, $val) = @$pair;
+    my ($name, $style) = map { ProjectNameHelpers::gp(query_arg($point, $wire), $_) } qw(name style);
+    push @given, [given_name($ctx, $name // $wire, $wire), $val, 'deepObject' eq ($style // '')];
+  }
   push @given, map { [@$_[0, 2]] } map { carried_args($ctx, $_) } qw(header cookie);
   push @given, map { $held->(name_map($_)) } ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef, $spec->{headers};
 
   for my $arg (@given) {
-    my ($place, $kind) = textless($arg->[1], [$arg->[0]]);
+    my ($place, $kind) = textless($arg->[1], [$arg->[0]], 0, $arg->[2]);
+    next unless defined $kind;
+    # The error holds a copy of the headers, which one that holds itself would never end.
+    $spec->{headers} = plain($spec->{headers});
     return $ctx->make_error('request_param_encode',
-      'the value of "' . join('.', @$place) . "\" has no text ($kind)") if defined $kind;
+      'the value of "' . join('.', @$place) . "\" has no text ($kind)");
   }
   return undef;
 }

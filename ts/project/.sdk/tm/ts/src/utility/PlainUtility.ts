@@ -37,31 +37,45 @@ function plainRecord(val: any): any {
 
 
 // A whole query, where such an object is the names or the items it holds, else its text.
-function queryForm(val: any): any {
+function queryForm(val: any, point: any): any {
   const query = plainRecord(val)
   const out: Record<string, any> = {}
   for (const name of isnode(query) ? Object.keys(query) : []) {
-    put(out, name, queryValue(query[name]))
+    put(out, name, queryValue(query[name], 'deepObject' === queryArg(point, name)?.style))
   }
   return isnode(query) ? out : query
 }
 
 
 // An item goes out by its own text. The method that gives one is no item.
-function queryValue(val: any): any {
+function queryValue(val: any, deep: boolean): any {
   const own = hasText(val)
   const held = own ? plainRecord(val) : val
   if (!isnode(held) || LOOP === held || isSource(held)) {
     return own ? String(val) : held
   }
   const out: any = islist(held) ? [] : {}
+  const text = (item: any) => hasText(item) ? String(item) : bodyForm(item)
   for (const key of Object.keys(held)) {
     const item = held[key]
     if (!own || val.toString !== item) {
-      put(out, key, hasText(item) ? String(item) : bodyForm(item))
+      put(out, key, deep && ismap(held) && isFlat(item) ? item.map(text) : text(item))
     }
   }
   return out
+}
+
+
+// The query parameter of a name: the one sent under it, else the one the model calls so.
+function queryArg(point: any, name: string): any {
+  const args: any[] = point?.args?.query ?? []
+  return args.find((arg) => name === arg?.orig) ?? args.find((arg) => name === arg?.name)
+}
+
+
+// Whether a list holds no list or map, but for objects with a text of their own.
+function isFlat(val: any): boolean {
+  return islist(val) && val.every((item: any) => !isnode(item) || hasText(item))
 }
 
 
@@ -451,11 +465,13 @@ export {
   hasText,
   headerMap,
   headerText,
+  isFlat,
   jsonBody,
   nameMap,
   partUrl,
   plain,
   plainRecord,
+  queryArg,
   queryForm,
   sentForm,
   simpleItems,

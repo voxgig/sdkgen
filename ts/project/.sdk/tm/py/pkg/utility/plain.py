@@ -362,9 +362,16 @@ def wire_text(val: Any) -> str:
     return text if isinstance(text, str) else ""
 
 
+# Whether a list holds no list or map, but for objects with a text of their own.
+def is_flat(val: Any) -> bool:
+    return isinstance(val, list) and not own_text(val) and \
+        all(own_text(item) or not isinstance(item, (dict, list)) for item in val)
+
+
 # Where the first value in an argument that has no text is, and what it is: an
-# item goes out by its own, what is deeper as JSON.
-def textless(val: Any, path: list[str], whole: bool = True) -> tuple[list[str], str] | None:
+# item goes out by its own, what is deeper as JSON. In a deepObject's map, so
+# does an item of a flat list.
+def textless(val: Any, path: list[str], whole: bool = True, deep: bool = False) -> tuple[list[str], str] | None:
     val = plain(val) if whole and not own_text(val) else val
     try:
         if not isinstance(val, (dict, list)) or own_text(val):
@@ -372,7 +379,8 @@ def textless(val: Any, path: list[str], whole: bool = True) -> tuple[list[str], 
         if not whole:
             return _formless(plain(val, json_number, True), path)
         for key, item in _pairs(val):
-            found = _bad_name(key, path) or textless(item, path + [str(key)], False)
+            found = _bad_name(key, path) or \
+                textless(item, path + [str(key)], deep and isinstance(val, dict) and is_flat(item))
             if found is not None:
                 return found
     except RecursionError:

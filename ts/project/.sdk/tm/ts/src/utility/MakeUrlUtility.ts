@@ -1,6 +1,6 @@
 
 import { Context } from '../types'
-import { partUrl, simpleItems, wireText } from './PlainUtility'
+import { isFlat, partUrl, queryArg, simpleItems, wireText } from './PlainUtility'
 
 
 function makeUrl(ctx: Context): Error | string {
@@ -101,7 +101,8 @@ const QUERY_DELIMITER: Record<string, string> = {
 
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 function queryPairs(ctx: Context, key: string, val: any): string[] {
   const struct = ctx.utility.struct
   const { escurl, items, islist, ismap } = struct
@@ -109,13 +110,14 @@ function queryPairs(ctx: Context, key: string, val: any): string[] {
   if (!islist(val) && !ismap(val)) {
     return [escurl(key) + '=' + esc(val)]
   }
-  const args: any[] = struct.getpath(ctx.point, 'args.query') || []
-  const arg = args.find((a: any) => key === a?.orig) ?? args.find((a: any) => key === a?.name)
+  const arg = queryArg(ctx.point, key)
   const style = 'string' === typeof arg?.style ? arg.style : 'form'
   const explode = 'boolean' === typeof arg?.explode ? arg.explode : 'form' === style
   const entries = items(val)
   if (ismap(val) && 'deepObject' === style) {
-    return entries.map(([k, v]: [string, any]) => escurl(key + '[' + k + ']') + '=' + esc(v))
+    return entries.map(([k, v]: [string, any]) => (
+      { name: escurl(key + '[' + k + ']'), held: isFlat(v) ? simpleItems(v) : [v] }))
+      .filter(({ held }: any) => 0 < held.length).map(({ name, held }: any) => name + '=' + held.map(esc).join('%2C'))
   }
   if (explode) {
     return entries.map(([k, v]: [string, any]) => escurl(islist(val) ? key : k) + '=' + esc(v))

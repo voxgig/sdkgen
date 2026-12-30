@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from projectname_sdk.core.binary_source import BodyPlan
 from projectname_sdk.utility.media import request_body
-from projectname_sdk.utility.param import declared_args, given_name
+from projectname_sdk.utility.param import given_name, query_arg
 from projectname_sdk.utility.plain import name_map, plain, textless
 from projectname_sdk.utility.prepare_headers import carried_args, drop_headers, own_names, placed
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
@@ -84,18 +84,21 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
 def _refused_text(ctx: ProjectNameContext, spec: ProjectNameSpec) -> Exception | None:
     point = ctx.point
     alias = vs.getprop(point, "alias") or {}
-    names = {vs.getprop(arg, "orig"): vs.getprop(arg, "name") for arg in declared_args(point, "query")}
     params = {} if "graphql" == vs.getprop(point, "kind") else spec.params or {}
 
-    given = [(given_name(ctx, name, alias.get(name)), val) for name, val in params.items()]
-    given += [(given_name(ctx, names.get(wire) or wire, wire), val) for wire, val in (spec.query or {}).items()]
-    given += [(name, val) for kind in ("header", "cookie") for name, _wire, val in carried_args(ctx, kind)]
+    given = [(given_name(ctx, name, alias.get(name)), val, False) for name, val in params.items()]
+    for wire, val in (spec.query or {}).items():
+        arg = query_arg(point, wire)
+        given.append((given_name(ctx, arg.get("name") or wire, wire), val, "deepObject" == arg.get("style")))
+    given += [(name, val, False) for kind in ("header", "cookie") for name, _wire, val in carried_args(ctx, kind)]
     for headers in (getattr(ctx.ctrl, "headers", None), spec.headers):
-        given += (name_map(headers) or {}).items()
+        given += [(name, val, False) for name, val in (name_map(headers) or {}).items()]
 
-    for name, val in given:
-        found = textless(val, [str(name)])
+    for name, val, deep in given:
+        found = textless(val, [str(name)], deep=deep)
         if found is not None:
+            # The error holds a copy of the headers, which one that holds itself would never end.
+            spec.headers = plain(spec.headers)
             return ctx.make_error("request_param_encode", 'the value of "' + ".".join(found[0]) +
                                   '" has no text (' + found[1] + ")")
     return None
