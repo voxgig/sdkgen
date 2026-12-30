@@ -3774,6 +3774,33 @@ sub session_cases {
     ok((sbytes($token->{match}{id}) // '') eq session_content(6), 'stored equal');
   });
 
+  $add->('a token on the server its operations declare resumes there', sub {
+    my ($ref) = @_;
+    my $accessor = $ref->{accessor};
+    my @points = map { @{ $_->{points} } } values %{ $CONFIG->{entity}{ $ref->{entity} }{op} };
+    my @held = map { $_->{servers} } @points;
+    $_->{servers} = [{ url => $base }] for @points;
+    my $ran = eval {
+      my $own = sub { client('', { session => { chunk => 2000, attempts => 1 } })->$accessor() };
+      my $ent = $own->();
+      $ent->create({ size => $SESSION_SIZE });
+      splan('drop');
+      ok(defined refused(sub { $ent->send(session_content(10)) }), 'the first send fails');
+      my $token = JSON::PP->new->decode(JSON::PP->new->encode($ent->token));
+      ok(0 == index($token->{url}, $base), $token->{url});
+      $own->()->resume($token)->send(session_content(10));
+      ok((sbytes($token->{match}{id}) // '') eq session_content(10), 'stored equal');
+      is(code_of(refused(sub { $own->()->resume({ %$token, url => "$other/x" }) })), 'binary_resume_invalid',
+        'another origin is refused');
+      1;
+    };
+    my $err = $@;
+    for my $i (0 .. $#points) {
+      defined $held[$i] ? ($points[$i]{servers} = $held[$i]) : delete $points[$i]{servers};
+    }
+    die $err unless $ran;
+  });
+
   $add->('a token for another entity, or none, is refused', sub {
     my ($ref) = @_;
     my $accessor = $ref->{accessor};

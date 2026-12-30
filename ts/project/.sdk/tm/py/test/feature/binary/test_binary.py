@@ -3761,6 +3761,30 @@ def _session_cases():
         again.send(_session_content(6))
         assert KEPT[token["match"]["id"]]["bytes"] == _session_content(6)
 
+    @add("a token on the server its operations declare resumes there")
+    def _(ref):
+        points = [point for op in CONFIG["entity"][ref["entity"]]["op"].values() for point in op["points"]]
+        held = [point.get("servers") for point in points]
+        for point in points:
+            point["servers"] = [{"url": SNET.base}]
+        try:
+            def own():
+                return getattr(_client("", {"session": {"chunk": 2000, "attempts": 1}}), ref["accessor"])()
+            ent = own()
+            ent.create({"size": SESSION_SIZE})
+            SNET.set_fault("drop")
+            _refused(lambda: ent.send(_session_content(10)))
+            token = json.loads(json.dumps(ent.token()))
+            assert token["url"].startswith(SNET.base), token["url"]
+            own().resume(token).send(_session_content(10))
+            assert KEPT[token["match"]["id"]]["bytes"] == _session_content(10)
+            _refused(lambda: own().resume(dict(token, url=SNET.other + "/x")), "binary_resume_invalid")
+        finally:
+            for point, servers in zip(points, held):
+                point.pop("servers")
+                if servers is not None:
+                    point["servers"] = servers
+
     @add("a token for another entity, or none, is refused")
     def _(ref):
         ent = getattr(_client(SNET.base), ref["accessor"])()

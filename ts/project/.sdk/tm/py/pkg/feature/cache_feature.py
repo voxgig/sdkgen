@@ -13,6 +13,7 @@ import time
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.core.helpers import copy_value
 from projectname_sdk.utility.media import TextJson, has_body, header_value, is_json_media, json_text
+from projectname_sdk.utility.origin import bare_of
 from projectname_sdk.utility.plain import header_text
 from projectname_sdk.utility.transfer import cancel_body
 
@@ -58,7 +59,10 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         utility = ctx.utility
         inner = utility.fetcher
 
+        # A request to another origin is not the API's to keep.
         def cache_fetcher(fctx, fullurl, fetchdef):
+            if bare_of(fctx, fullurl, fetchdef) is not None:
+                return inner(fctx, fullurl, fetchdef)
             return self._through(fctx, fullurl, fetchdef, inner)
 
         utility.fetcher = cache_fetcher
@@ -176,6 +180,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             "statusText": res.get("statusText"),
             "headers": headers,
             "text": body if isinstance(body, str) else None,
+            "url": res.get("url"),
             "empty": not has_body(res),
             "valued": False,
             "data": None,
@@ -200,13 +205,17 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
     # no text the original did not.
     def _replay(self, snapshot, data):
         text = snapshot["text"]
-        return {
+        replay = {
             "status": snapshot["status"],
             "statusText": snapshot["statusText"],
             "body": None if snapshot["empty"] else b"not-used" if text is None else text,
             "json": lambda: data,
             "headers": dict(snapshot["headers"]),
         }
+        # Where the answer came from, which the cost feature checks before it reads a price.
+        if isinstance(snapshot["url"], str):
+            replay["url"] = snapshot["url"]
+        return replay
 
     # _put and _drop run under the lock.
     def _put(self, key, entry):

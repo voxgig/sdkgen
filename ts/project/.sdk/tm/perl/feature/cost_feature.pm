@@ -38,6 +38,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/op_key.pm"));
+require(Cwd::abs_path("$__dir/../utility/origin.pm"));
 
 package ProjectNameCostFeature;
 
@@ -93,6 +94,8 @@ sub init {
 
   $utility->{fetcher} = sub {
     my ($fctx, $fullurl, $fetchdef) = @_;
+    return $inner->($fctx, $fullurl, $fetchdef)
+      if defined ProjectNameUtilities::bare_of($fctx, $fullurl, $fetchdef);
     return $feature->charge($fctx, $fullurl, $fetchdef, $inner);
   };
   return;
@@ -158,7 +161,7 @@ sub charge {
     }
   }
 
-  my ($amount, $source) = $self->_price($ctx, $res);
+  my ($amount, $source) = $self->_price($ctx, $res, $url);
 
   my $addr = Scalar::Util::refaddr($ctx);
   my $entry = $self->{pending}{$addr};
@@ -311,13 +314,18 @@ sub _commit {
   return;
 }
 
-# Price one attempt: a reported header figure, else the rate table, else the
-# flat unit.
+# Price one attempt: a header figure the API reported, else the rate table,
+# else the flat unit. A redirect can leave the answer with another origin; one
+# with no origin, which a transport given relative URLs reports, is the API's.
 sub _price {
-  my ($self, $ctx, $res) = @_;
+  my ($self, $ctx, $res, $url) = @_;
 
   my $header = $self->{options}{header};
-  if (defined $header && '' ne $header) {
+  my $answered = ref $res eq 'HASH' && defined $res->{url} && !ref $res->{url} && '' ne $res->{url}
+    ? $res->{url} : $url;
+  my $foreign = defined ProjectNameUtilities::url_origin($answered)
+    && !ProjectNameUtilities::api_origin($ctx, $answered);
+  if (defined $header && '' ne $header && !$foreign) {
     my $val = $self->_header($res, $header);
     return ($val * $self->_per_unit, 'header') if defined $val;
   }

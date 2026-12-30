@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 // An upload session's driver: Send is a loop over the entity's own
@@ -182,13 +183,23 @@ func originOf(u *url.URL) string {
 	return scheme + "://" + host
 }
 
-func apiOrigin(ctx *core.Context) string {
-	base, _ := core.Option(ctx, core.OPTION["base"]).(string)
-	u, err := url.Parse(base)
-	if nil != err || "" == u.Host {
-		return ""
+// The URL is on an origin the entity's operations go to: the client's base, or
+// a server one of them declares.
+func ownOrigin(ctx *core.Context, entity string, u *url.URL) bool {
+	entities, _ := ctx.Config["entity"].(map[string]any)
+	ops, _ := core.ToMapAny(entities[entity])["op"].(map[string]any)
+	origins := []any{}
+	for _, op := range ops {
+		points, _ := core.ToMapAny(op)["points"].([]any)
+		for _, point := range points {
+			servers, _ := core.ToMapAny(point)["servers"].([]any)
+			for _, server := range servers {
+				filled, _ := utility.ServerUrl(ctx, server)
+				origins = append(origins, filled)
+			}
+		}
 	}
-	return originOf(u)
+	return utility.ApiOrigin(ctx, u.String(), map[string]any{"origins": origins})
 }
 
 func (f *BinaryFeature) hosts() []string {
@@ -203,8 +214,8 @@ func (f *BinaryFeature) hosts() []string {
 }
 
 // The API's own origin, or a host the hosts option names.
-func (f *BinaryFeature) reachable(origin string, u *url.URL) bool {
-	if "" != origin && originOf(u) == origin {
+func (f *BinaryFeature) reachable(own bool, u *url.URL) bool {
+	if own {
 		return true
 	}
 	for _, h := range f.hosts() {
@@ -496,7 +507,7 @@ func (f *BinaryFeature) SessionSend(gctx context.Context, entity core.ProjectNam
 	state := sessionStateOf(entity)
 	if "" != state.location {
 		u, err := url.Parse(state.location)
-		if nil != err || !f.reachable(state.origin, u) {
+		if nil != err || !f.reachable(originOf(u) == state.origin, u) {
 			return ctx.MakeError("binary_redirect_refused", "The upload session is on another origin, "+
 				"which no append reaches unless the binary feature's hosts option names it.")
 		}
@@ -918,7 +929,7 @@ func (f *BinaryFeature) SessionResume(entity core.ProjectNameEntityBase, ctx *co
 		}
 		digest = text
 	}
-	location := ""
+	location, origin := "", ""
 	if raw, present := token["url"]; present && nil != raw {
 		text, _ := raw.(string)
 		u, err := url.Parse(text)
@@ -929,10 +940,11 @@ func (f *BinaryFeature) SessionResume(entity core.ProjectNameEntityBase, ctx *co
 		if nil != u.User {
 			return nil, invalid("holds a session URL with credentials in it")
 		}
-		if !f.reachable(apiOrigin(ctx), u) {
+		if !f.reachable(ownOrigin(ctx, entity.GetName(), u), u) {
 			return nil, invalid("holds a session URL on an origin this client does not reach")
 		}
 		location = u.String()
+		origin = originOf(u)
 	}
 	sessionCapability(ctx, token)
 
@@ -948,7 +960,7 @@ func (f *BinaryFeature) SessionResume(entity core.ProjectNameEntityBase, ctx *co
 	state.size, state.hasSize = size, sized
 	state.sha256 = digest
 	state.location = location
-	state.origin = apiOrigin(ctx)
+	state.origin = origin
 	state.resumed = true
 	return next, nil
 }

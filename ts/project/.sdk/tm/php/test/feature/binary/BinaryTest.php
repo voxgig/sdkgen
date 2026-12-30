@@ -4044,6 +4044,7 @@ class BinaryTest extends TestCase
         'a 409 moves the append to the offset read after it',
         'an expired session is final, with its status',
         'a token resumes the session in another client',
+        'a token on the server its operations declare resumes there',
         'a token for another entity, or none, is refused',
         'a session on another origin is refused, and its URL is a secret',
         'write: false refuses before any request',
@@ -4227,6 +4228,35 @@ class BinaryTest extends TestCase
                 $again = self::sclient($base, ['session' => ['chunk' => 2000]])->$accessor()->resume($token);
                 $again->send(self::content(6));
                 $this->assertSame(self::content(6), self::held()['kept'][$token['match']['id']]['bytes']);
+                return;
+
+            case 'a token on the server its operations declare resumes there':
+                $shared = new \ReflectionProperty(ProjectNameConfig::class, 'shared_config');
+                $held = ProjectNameConfig::shared_config();
+                $config = $held;
+                foreach ($config['entity'][$ref['entity']]['op'] as &$op) {
+                    foreach ($op['points'] as &$point) {
+                        $point['servers'] = [['url' => $base]];
+                    }
+                    unset($point);
+                }
+                unset($op);
+                $shared->setValue(null, $config);
+                try {
+                    $own = fn () => self::sclient('', ['session' => ['chunk' => 2000, 'attempts' => 1]])->$accessor();
+                    $ent = $own();
+                    $ent->create(['size' => self::SSIZE]);
+                    self::fault('drop');
+                    self::refused(fn () => $ent->send(self::content(10)));
+                    $token = json_decode((string)json_encode($ent->token()), true);
+                    $this->assertStringStartsWith($base, $token['url']);
+                    $own()->resume($token)->send(self::content(10));
+                    $this->assertSame(self::content(10), self::held()['kept'][$token['match']['id']]['bytes']);
+                    $this->assertSame('binary_resume_invalid', self::refused(fn () =>
+                        $own()->resume(array_merge($token, ['url' => self::$sessionOther . '/x'])))->sdk_code);
+                } finally {
+                    $shared->setValue(null, $held);
+                }
                 return;
 
             case 'a token for another entity, or none, is refused':

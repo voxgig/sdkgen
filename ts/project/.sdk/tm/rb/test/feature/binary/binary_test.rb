@@ -3727,6 +3727,27 @@ class ProjectNameBinarySessionTest < Minitest::Test
     t.assert_equal content(6), LOCK.synchronize { KEPT[token["match"]["id"]]["bytes"].dup }
   end
 
+  add("a token on the server its operations declare resumes there") do |t, ref|
+    points = T::CONFIG["entity"][ref["entity"]]["op"].values.flat_map { |op| op["points"] }
+    held = points.map { |point| point["servers"] }
+    points.each { |point| point["servers"] = [{ "url" => BASE }] }
+    begin
+      own = -> { client("", { "session" => { "chunk" => 2000, "attempts" => 1 } }).public_send(ref["accessor"]) }
+      ent = own.call
+      ent.create({ "size" => SIZE })
+      fault("drop")
+      t.refute_nil refused { ent.send(content(10)) }
+      token = JSON.parse(JSON.generate(ent.token))
+      t.assert token["url"].start_with?(BASE), token["url"]
+      own.call.resume(token).send(content(10))
+      t.assert_equal content(10), LOCK.synchronize { KEPT[token["match"]["id"]]["bytes"].dup }
+      t.assert_equal "binary_resume_invalid",
+        refused { own.call.resume(token.merge("url" => "#{OTHER}/x")) }.code
+    ensure
+      points.zip(held) { |point, servers| servers.nil? ? point.delete("servers") : point["servers"] = servers }
+    end
+  end
+
   add("a token for another entity, or none, is refused") do |t, ref|
     ent = client(BASE).public_send(ref["accessor"])
     [nil,

@@ -64,11 +64,12 @@ local helpers = require("core.helpers")
 local BaseFeature = require("feature.base_feature")
 local sekreto = require("feature.secrets.sekreto")
 local base64 = require("utility.clean").base64
-local fetcher_util = require("utility.fetcher")
+local fetcher_util = require("utility.fetcher").fetcher
 local transfer = require("utility.transfer")
 local getonly_refusal = require("utility.getonly")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local bare_of = require("utility.origin").bare_of
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -738,6 +739,10 @@ end
 -- The transport wrapper: whatever transport was current at init, behind
 -- the fail-closed gate.
 function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
+  if bare_of(ctx, fullurl, fetchdef) ~= nil then
+    return inner(ctx, fullurl, fetchdef)
+  end
+
   -- A call that passes the client's one credential itself needs nothing
   -- resolved or refreshed for it.
   local own = helpers.own_names(ctx)

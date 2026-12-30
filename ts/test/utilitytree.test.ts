@@ -78,12 +78,13 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('MakeOptions', 'Option', 'PrepareAuth'),
     reason: 'the pipeline beyond the option utilities is one file, core/utility.zig' },
-  go: { missing: ['Option', 'Origin', 'Plain', 'Random'],
+  go: { missing: ['Option', 'Plain', 'Random'],
     reason: 'the accessors are in core/option.go, where templates call them; ' +
-      'moving them waits for 5.0.0; ' + ORIGIN + '; core/plain.go reads the values of a call, ' +
+      'moving them waits for 5.0.0; core/plain.go reads the values of a call, ' +
       'since the context calls it; and ' + RANDOM },
-  ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin', 'lua', 'perl', 'php', 'py',
-    'rb'].map((target) =>
+  ...Object.fromEntries(['lua', 'perl', 'php', 'py', 'rb'].map((target) =>
+    [target, { missing: ['Random'], reason: RANDOM }])),
+  ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin'].map((target) =>
     [target, { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM }])),
   ...Object.fromEntries(['c', 'cpp', 'ocaml', 'rust'].map((target) =>
     [target, { missing: ['Origin', 'Plain', 'Random'], reason: ORIGIN + '; ' + PLAIN + '; and ' + RANDOM }])),
