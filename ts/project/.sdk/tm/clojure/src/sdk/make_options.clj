@@ -335,6 +335,12 @@
                 names)]
     (into (vec explicit) names)))
 
+;; The caller's own variables, else the option's own default; never the base URL's.
+(defn- own-variables [given]
+  (let [own (opt-read given "server.variable")
+        entry (OPTION "server.variable")]
+    (vs/clone (or (plain/name-map own) own (when (:active entry) (:default entry))))))
+
 ;; The options that hold the caller's own names.
 (def ^:private NAMED ["headers" "params" "server.variable"])
 
@@ -577,5 +583,8 @@
                                     "testmode" testmode
                                     "set" (when (and authset (not authoff)) (vs/clone authset))
                                     "allowmethod" (allow-set (opt-read opts "allow.method"))
-                                    "allowop" (allow-set (opt-read opts "allow.op"))}))
+                                    "allowop" (allow-set (opt-read opts "allow.op"))
+                                    "server" {"base" (let [own (opt-read given "base")]
+                                                       (boolean (and (string? own) (seq own))))
+                                              "variable" (own-variables given)}}))
     opts))

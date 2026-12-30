@@ -67,7 +67,7 @@ const RANDOM = 'random hex digits come from a function of the helpers or the fea
 // entry that differs from what the target lacks fails, so the list shrinks
 // as each target is split.
 const PENDING: Record<string, { missing: string[], reason: string }> = {
-  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'Plain', 'PrepareAuth'),
+  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'Origin', 'Plain', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeOptions', 'MakeSpec', 'Media',
     'Option', 'Origin', 'Plain', 'PrepareAuth', 'Transfer'),
