@@ -582,6 +582,150 @@
   (.encodeToString (java.util.Base64/getEncoder)
                    (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes data "ISO-8859-1"))))
 
+(defn- origin-ctx [h point]
+  (doto (core/make-context (vs/jm "opname" "load") (:rootctx h)) (core/oset! :point point)))
+
+;; As a transport that followed a redirect reports the answer: with the URL it
+;; came from.
+(defn- landed [url cost]
+  (doto (make-response 200 (vs/jm "ok" true) (vs/jm "x-cost" (str cost)))
+    (cond-> url (vs/setprop "url" url))))
+
+(def ^:private FILES {"servers" [{"url" "https://files.api.test/v1"}]})
+
+(defn- origin-checks [check]
+  (check "paging-a-link-to-a-server-the-operation-declares-is-followed-there" "paging"
+         (fn []
+           (let [link "https://files.api.test/v1/widget?after=b3"
+                 linked (fn [n _] [(make-response 200 (vs/jt n) (when (= 1 n) (vs/jm "link" (str "<" link ">; rel=\"next\"")))) nil])
+                 [server calls] (recording-server linked)
+                 h (make-harness [(fspec "paging")] :server server)
+                 paging (vs/jm)
+                 step #(h-op % :opname "list" :path "/widget" :ctrl (vs/jm "paging" %2) :point %3)]
+             (step h paging (node FILES))
+             (t/is-nil (mget paging "foreign") "a declared server's link was not followed")
+             (t/is-eq (mget paging "hasMore") true "more")
+             (step h paging (node FILES))
+             (t/is-eq (mapv #(vs/getprop % "url") @calls) ["http://api.test/widget?page=1" link] "each request")
+             (t/is-eq (mget paging "hasMore") false "the end")
+             (let [[server _] (recording-server linked)
+                   alone (vs/jm)]
+               (step (make-harness [(fspec "paging")] :server server) alone nil)
+               (t/is-eq (mget alone "foreign") link "no server declared")
+               (t/is-eq (mget alone "hasMore") false "no server declared: more")))))
+
+  (check "paging-a-path-in-a-link-from-a-declared-server-it-followed-stays-on-that-server" "paging"
+         (fn []
+           (let [links ["https://files.api.test/v1/widget?after=b3" "/v1/widget?after=c4"]
+                 [server calls] (recording-server
+                                 (fn [n _] [(make-response 200 (vs/jt n) (when-let [l (get links (dec n))]
+                                                                           (vs/jm "link" (str "<" l ">; rel=\"next\"")))) nil]))
+                 h (make-harness [(fspec "paging")] :server server)
+                 paging (vs/jm)
+                 step #(h-op h :opname "list" :path "/widget" :ctrl (vs/jm "paging" paging) :point (node FILES))]
+             (step) (step)
+             (t/is-eq (mget paging "next") "https://files.api.test/v1/widget?after=c4" "the second link")
+             (step)
+             (t/is-eq (mapv #(vs/getprop % "url") @calls)
+                      ["http://api.test/widget?page=1" "https://files.api.test/v1/widget?after=b3"
+                       "https://files.api.test/v1/widget?after=c4"] "each request")
+             (t/is-eq (mget paging "hasMore") false "the end"))))
+
+  (check "origin-cost-ratelimit-and-cache-leave-a-bare-request-out-of-what-they-count" "cost"
+         (fn []
+           (when (and (present? "ratelimit") (present? "cache"))
+             (let [sent (atom [])
+                   c (make-clock)
+                   h (make-harness [(fspec "cost" "header" "x-cost")
+                                    (fspec "ratelimit" "rate" 1 "burst" 3 "now" (clock-now c) "sleep" (clock-sleeper c))
+                                    (fspec "cache" "ttl" 10000)]
+                                   :server (fn [_ url fetchdef]
+                                             (swap! sent conj (str (if (core/bare? fetchdef) "bare " "api ") url))
+                                             [(landed nil 5) nil]))
+                   file "http://files.elsewhere.test/file"
+                   throttled #(or (mget (h-track h "_ratelimit") "throttled") 0)
+                   tally #(or (mget (h-track h "_cache") %) 0)
+                   cost #(h-track h "_cost")]
+               (dotimes [_ 4]
+                 (let [[res err] (core/bare-request (origin-ctx h nil) file (vs/jm "method" "GET"))]
+                   (t/is-nil err "error")
+                   (t/is-eq (vs/getprop res "status") 200 "status")))
+               (t/is-eq @sent (vec (repeat 4 (str "bare " file))) "bare requests")
+               (t/is-eq (mget (mget (cost) "total") "attempts") 0 "attempts")
+               (t/is-nil (mget (cost) "last") "last")
+               (t/is-eq [(throttled) (tally "hit") (tally "miss")] [0 0 0] "throttled, hits and misses")
+               (dotimes [_ 4]
+                 ((core/oget (:utility h) :fetcher) (origin-ctx h nil) "http://api.test/ok" (vs/jm "method" "GET" "headers" (vs/jm))))
+               (t/is-eq (subvec @sent 4) ["api http://api.test/ok"] "the API's requests")
+               (t/is-eq (mget (mget (cost) "total") "attempts") 1 "attempts")
+               (t/is-eq (mget (mget (cost) "last") "source") "header" "source")
+               (t/is-eq [(tally "hit") (tally "miss")] [3 1] "hits and misses")))))
+
+  (check "origin-ratelimit-paces-the-api's-requests-alone" "ratelimit"
+         (fn []
+           (let [c (make-clock)
+                 h (make-harness [(fspec "ratelimit" "rate" 1 "burst" 3 "now" (clock-now c) "sleep" (clock-sleeper c))]
+                                 :server (fn [_ _ _] [(landed nil 0) nil]))
+                 throttled #(or (mget (h-track h "_ratelimit") "throttled") 0)]
+             (dotimes [_ 4]
+               (core/bare-request (origin-ctx h nil) "http://files.elsewhere.test/file" (vs/jm "method" "GET")))
+             (t/is-eq (throttled) 0 "bare requests")
+             (dotimes [_ 4]
+               ((core/oget (:utility h) :fetcher) (origin-ctx h nil) "http://api.test/ok" (vs/jm "method" "GET" "headers" (vs/jm))))
+             (t/is-eq (throttled) 1 "the API's"))))
+
+  (check "origin-every-feature-that-wraps-the-transport-passes-a-bare-request-on-untouched" nil
+         (fn []
+           (doseq [spec [(fspec "cache") (fspec "cost" "header" "x-cost") (fspec "netsim")
+                         (fspec "proxy" "url" "http://proxy.example.test:3128") (fspec "ratelimit" "rate" 100)
+                         (fspec "retry") (fspec "timeout" "ms" 5000)]
+                   :let [name (get spec "name")]
+                   :when (present? name)]
+             (let [sent (atom [])
+                   h (make-harness [spec] :server (fn [_ _ fetchdef] (swap! sent conj fetchdef)
+                                                    [(make-response 403 (vs/jm) nil) nil]))
+                   [res err] (core/bare-request (origin-ctx h nil) "http://files.elsewhere.test/denied"
+                                                (vs/jm "method" "GET" "headers" (vs/jm "content-type" "application/octet-stream"
+                                                                                       "range" "bytes=0-9")))]
+               (t/is-nil err name)
+               (t/is-eq (vs/getprop res "status") 403 name)
+               (t/is-eq (count @sent) 1 (str name ": requests"))
+               (t/is-eq (into {} (vs/getprop (first @sent) "headers"))
+                        {"content-type" "application/octet-stream" "range" "bytes=0-9"} name)
+               (t/is-true (core/bare? (first @sent)) name)))))
+
+  (check "origin-cost-reads-a-price-only-from-an-answer-on-the-api's-origins" "cost"
+         (fn []
+           (doseq [[url point source] [["http://api.test/landed" FILES "header"]
+                                       ["https://files.api.test/landed" FILES "header"]
+                                       ["https://elsewhere.test/landed" FILES "unit"]
+                                       ["https://files.api.test/landed" {} "unit"]]]
+             (let [h (make-harness [(fspec "cost" "header" "x-cost" "unit" 1)] :server (fn [_ _ _] [(landed url 5) nil]))]
+               ((core/oget (:utility h) :fetcher) (origin-ctx h (node point)) "http://api.test/up"
+                (vs/jm "method" "GET" "headers" (vs/jm)))
+               (t/is-eq (mget (mget (h-track h "_cost") "last") "source") source (str url " " point))))))
+
+  (check "origin-cost-reads-a-price-from-an-answer-that-names-no-origin" "cost"
+         (fn []
+           (doseq [base ["" "http://api.test"]]
+             (let [h (make-harness [(fspec "cost" "header" "x-cost" "unit" 1)] :base base
+                                   :server (fn [_ _ _] [(landed nil 5) nil]))]
+               ((core/oget (:utility h) :fetcher) (origin-ctx h nil) "/widget/w1" (vs/jm "method" "GET" "headers" (vs/jm)))
+               (t/is-eq (mget (mget (h-track h "_cost") "last") "source") "header" (str "base " base))))))
+
+  (check "origin-behind-the-cache-cost-still-reads-no-price-from-an-answer-another-origin-gave" "cost"
+         (fn []
+           (when (present? "cache")
+             (let [h (make-harness [(fspec "cache" "ttl" 10000) (fspec "cost" "header" "x-cost" "unit" 1)]
+                                   :server (fn [_ _ _] [(landed "https://elsewhere.test/landed" 5) nil]))]
+               (doseq [round ["stored" "replayed"]]
+                 (let [[res _] ((core/oget (:utility h) :fetcher) (origin-ctx h nil) "http://api.test/up-other"
+                                (vs/jm "method" "GET" "headers" (vs/jm)))]
+                   (t/is-eq (vs/getprop res "status") 200 round)
+                   (t/is-eq (vs/getprop res "url") "https://elsewhere.test/landed" round)
+                   (t/is-eq (mget (mget (h-track h "_cost") "last") "source") "unit" round)))
+               (t/is-eq (mget (h-track h "_cache") "hit") 1 "hits"))))))
+
 (defn- file-transfer-checks [check]
   (check "retry-sends-a-stream-again-only-from-its-reopen" "retry"
          (fn []
@@ -1903,5 +2047,6 @@
                       (t/is-eq (get (h-op h :path "/w") "ok") true "2 (cache hit)")
                       (t/is-eq (mget (h-track h "_netsim") "calls") 1 "1 netsim call")))))
 
+    (origin-checks check)
     (file-transfer-checks check)
     nil))

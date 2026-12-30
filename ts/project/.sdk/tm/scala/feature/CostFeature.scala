@@ -2,6 +2,7 @@ package SCALAPACKAGE.feature
 
 import java.util.{LinkedHashMap, Map => JMap}
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, SdkClient}
+import SCALAPACKAGE.utility.Origin
 import SCALAPACKAGE.utility.struct.Struct
 
 // Public per-key aggregate. Tests read `f.ops.get(key).calls`, `.amount`.
@@ -114,7 +115,8 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     if (!this.active) return
 
     val inner: FetcherFn = ctx.utility.fetcher
-    ctx.utility.fetcher = (ctx2, url, fetchdef) => charge(ctx2, url, fetchdef, inner)
+    ctx.utility.fetcher = (ctx2, url, fetchdef) =>
+      if (Origin.bareOf(ctx2, url, fetchdef) != null) inner(ctx2, url, fetchdef) else charge(ctx2, url, fetchdef, inner)
   }
 
   // Budget gate. Runs before endpoint resolution, so a refused call costs
@@ -173,7 +175,7 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     lock.synchronized {
       if (!pending.closed) {
         pending.open -= 1
-        tally(ctx, pending, res)
+        tally(ctx, pending, res, url)
       }
     }
 
@@ -185,8 +187,8 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
 
   // Adds one attempt, priced by its answer where one was read; runs under the
   // lock.
-  private def tally(ctx: Context, pending: CostPending, res: Object): Unit = {
-    val priced = price(ctx, res)
+  private def tally(ctx: Context, pending: CostPending, res: Object, url: String): Unit = {
+    val priced = price(ctx, res, url)
     val amount = priced._1
     val source = priced._2
 
@@ -240,7 +242,7 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
       val source = pending.source
       while (0 < pending.open) {
         pending.open -= 1
-        tally(ctx, pending, null)
+        tally(ctx, pending, null, null)
       }
       if ("none" != source) pending.source = source
       before
@@ -342,11 +344,21 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     }
   }
 
-  // Price one attempt: a reported header figure, else the rate table, else
-  // the flat unit.
-  private def price(ctx: Context, res: Object): (Double, String) = {
+  // Price one attempt: a header figure the API reported, else the rate table,
+  // else the flat unit. A redirect can leave the answer with another origin;
+  // one with no origin, which a transport given relative URLs reports, is the
+  // API's.
+  private def price(ctx: Context, res: Object, url: String): (Double, String) = {
     val header = FeatureOptions.foptStr(this.options, "header", "")
-    if (!"".equals(header)) {
+    val answered = res match {
+      case m: JMap[_, _] => m.get("url") match {
+        case landed: String if landed.nonEmpty => landed
+        case _ => url
+      }
+      case _ => url
+    }
+    val foreign = answered != null && Origin.originOf(answered).nonEmpty && !Origin.apiOrigin(ctx, answered)
+    if (!"".equals(header) && !foreign) {
       val v = headerNum(res, header)
       if (v != null) return (v.doubleValue() * perUnit(), "header")
     }

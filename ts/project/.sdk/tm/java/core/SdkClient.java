@@ -11,6 +11,7 @@ import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Graphql;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -141,8 +142,8 @@ public abstract class SdkClient {
       }
     }
 
-    // A signer wraps the base transport wherever it sits in the order: it
-    // inits after the last base feature and before every wrapping one.
+    // Base features init first, then the check of a bare request wraps their
+    // transport, then signers, wherever they sit in the order, then the rest.
     List<Feature> rest = new ArrayList<>();
     List<Feature> signers = new ArrayList<>();
     for (Feature f : this.features) {
@@ -154,8 +155,13 @@ public abstract class SdkClient {
         at = i + 1;
       }
     }
-    rest.addAll(at, signers);
-    for (Feature f : rest) {
+    for (Feature f : rest.subList(0, at)) {
+      this.utility.featureInit.apply(this.rootctx, f);
+    }
+    this.utility.fetcher = Origin.bareGuard(this.utility.fetcher);
+    List<Feature> after = new ArrayList<>(signers);
+    after.addAll(rest.subList(at, rest.size()));
+    for (Feature f : after) {
       this.utility.featureInit.apply(this.rootctx, f);
     }
 

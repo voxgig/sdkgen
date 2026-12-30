@@ -22,6 +22,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.checkname
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
+import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.dropCaller
 import KOTLINPACKAGE.utility.dropHeaders
 import KOTLINPACKAGE.utility.fetcher
@@ -619,6 +620,12 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     fetchdef: MutableMap<String, Any?>,
     inner: FetcherFn,
   ): Any? {
+    // A bare request carries nothing of the client's: no credential is
+    // resolved, placed or refreshed for it.
+    if (null != bareOf(ctx, url, fetchdef)) {
+      return inner(ctx, url, fetchdef)
+    }
+
     // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     // direct(), graphql() and the exchange retries all come through this
     // wrapper. resolve() is shared and cached: concurrent callers join the

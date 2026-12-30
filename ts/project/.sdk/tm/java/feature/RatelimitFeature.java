@@ -5,6 +5,7 @@ import java.util.Map;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Origin;
 
 // Client-side rate limiting via a token bucket. Each request consumes a
 // token; when the bucket is empty the request waits until the bucket
@@ -44,8 +45,10 @@ public class RatelimitFeature extends BaseFeature {
 
     final Utility.FetcherFn inner = ctx.utility.fetcher;
 
+    // A request to another origin is not the API's to pace.
     ctx.utility.fetcher = (ctx2, url, fetchdef) -> {
-      if (FeatureOptions.fwait(this.options, fetchdef, reserve())) {
+      if (null == Origin.bareOf(ctx2, url, fetchdef)
+          && FeatureOptions.fwait(this.options, fetchdef, reserve())) {
         throw ctx2.makeError("request_aborted", "request aborted");
       }
       return inner.fetch(ctx2, url, fetchdef);

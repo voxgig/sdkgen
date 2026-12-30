@@ -38,7 +38,7 @@ import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.{Json, OptionUtility}
+import SCALAPACKAGE.utility.{Fetcher, Json, OptionUtility}
 
 object SecretsTestMain {
 
@@ -1025,6 +1025,38 @@ object SecretsTestMain {
     }
     check("exchange.result", java.lang.Boolean.TRUE == res.get("ok"),
       "the caller sees the successful retry, got " + res)
+  }
+
+  // A bare request to another origin carries nothing the feature resolves or
+  // refreshes, and a refusal from there refreshes nothing.
+  private def testExchangeRefusalElsewhere(): Unit = {
+    val w = new Wire()
+    w.apistatus = List(403, 200, 403)
+
+    val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")),
+      "feature" -> exchangeOpts("statuses" -> jlist(Integer.valueOf(401), Integer.valueOf(403))))
+    client.direct(jmap("path" -> "/thing"))
+
+    eqi("exchange.elsewhere.own", 2, w.token().length)
+    if (2 <= w.api().length) credentialIs("exchange.elsewhere.retry", w.authof(w.api()(1)), "ACCESS02")
+
+    val ctx = client.getUtility().makeContext(jmap("opname" -> "load"), client.getRootCtx())
+    val res = Fetcher.bareRequest(ctx, "http://elsewhere.test/denied",
+      jmap("headers" -> jmap("Range" -> "bytes=0-9")))
+    eqs("exchange.elsewhere.status", "403",
+      res match { case m: JMap[_, _] => String.valueOf(m.get("status")); case _ => String.valueOf(res) })
+    eqi("exchange.elsewhere.refreshed", 2, w.token().length)
+    eqi("exchange.elsewhere.sent", 3, w.api().length)
+    if (3 <= w.api().length) {
+      val bare = w.api()(2)
+      check("exchange.elsewhere.bare", !w.hasauth(bare), "a credential went to another origin: " + w.report())
+      eqs("exchange.elsewhere.stated", "bytes=0-9", String.valueOf(bare.get("values")),
+        "another origin was sent more than was stated")
+      for (secret <- List("REFRESH01", "ACCESS01", "ACCESS02")) {
+        check("exchange.elsewhere.url", !String.valueOf(bare.get("url")).contains(secret),
+          secret + " went to another origin")
+      }
+    }
   }
 
   private def testExchangeRetryPaired(): Unit = {
@@ -2609,6 +2641,7 @@ object SecretsTestMain {
       "exchangeTestMode" -> testExchangeTestMode,
       "resolvedKeyPaired" -> testResolvedKeyPaired,
       "exchangeRetryPaired" -> testExchangeRetryPaired,
+      "exchangeRefusalElsewhere" -> testExchangeRefusalElsewhere,
       "exchangeRePlacedAsPrepareAuth" -> testExchangeRePlacedAsPrepareAuth,
       "clientCredentialsGrant" -> testClientCredentialsGrant,
       "refusalReadsBare" -> testRefusalReadsBare,

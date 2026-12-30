@@ -6,11 +6,6 @@
 
 import Foundation
 
-// BinaryFeature's own option(_:) hides the client's accessor inside its types.
-private func clientOption(_ ctx: Context, _ id: String) -> Value {
-  return option(ctx, OPTION[id])
-}
-
 extension BinaryFeature {
   final class SessionRun {
     private static let plugin: [String: String] = ["tus": "session-tus", "ietf": "session-rufh"]
@@ -60,13 +55,19 @@ extension BinaryFeature {
       return "\(scheme)://\(host.lowercased()):\(parts.port ?? (scheme == "https" ? 443 : 80))"
     }
 
-    static func apiOrigin(_ ctx: Context) -> String? {
-      return clientOption(ctx, "base").asString.flatMap { origin($0) }
+    // The URL is on an origin the entity's operations go to: the client's base,
+    // or a server that one of them declares.
+    static func ownOrigin(_ ctx: Context, _ entity: String, _ url: String) -> Bool {
+      let ops = gpath(ctx.config.map { .map($0) } ?? .noval, "entity", entity, "op").asMap?.entries ?? [:]
+      let servers = ops.values.flatMap { gp($0, "points").asList?.items ?? [] }
+        .flatMap { gp($0, "servers").asList?.items ?? [] }
+      let origins = VList(servers.map { .string(serverUrl(ctx, $0).url) })
+      return apiOrigin(ctx, url, .map(vm(("origins", .list(origins)))))
     }
 
     // The API's own origin, or a host the hosts option names.
-    static func reachable(_ ctx: Context, _ from: String?, _ url: String) -> Bool {
-      if let at = origin(url), at == from {
+    static func reachable(_ ctx: Context, _ own: Bool, _ url: String) -> Bool {
+      if own {
         return true
       }
       guard let parts = URLComponents(string: url), let host = parts.host?.lowercased() else {
@@ -214,7 +215,7 @@ extension BinaryFeature {
         if parts.user != nil || parts.password != nil {
           throw invalid("holds a session URL with credentials in it")
         }
-        if !SessionRun.reachable(ctx, SessionRun.apiOrigin(ctx), text) {
+        if !SessionRun.reachable(ctx, SessionRun.ownOrigin(ctx, entity.getName(), text), text) {
           throw invalid("holds a session URL on an origin this client does not reach")
         }
         url = text
@@ -236,9 +237,7 @@ extension BinaryFeature {
       }
       if let url = url {
         state.entries["location"] = .string(url)
-      }
-      if let at = SessionRun.apiOrigin(ctx) {
-        state.entries["origin"] = .string(at)
+        state.entries["origin"] = SessionRun.origin(url).map { .string($0) }
       }
       state.entries["resumed"] = .bool(true)
       return next
@@ -272,7 +271,9 @@ extension BinaryFeature {
       guard let location = state.entries["location"]?.asString else {
         return
       }
-      if !SessionRun.reachable(ctx, state.entries["origin"]?.asString, location) {
+      let at = SessionRun.origin(location)
+      let own = nil != at && at == state.entries["origin"]?.asString
+      if !SessionRun.reachable(ctx, own, location) {
         throw ctx.makeError("binary_redirect_refused", "The upload session is on another origin, " +
           "which no append reaches unless the binary feature's hosts option names it.")
       }

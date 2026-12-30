@@ -2914,6 +2914,28 @@
             (s-send ref again (session-content 6))
             (t/is-true (same? (:bytes (get @(:kept net) (get (get token "match") "id"))) (session-content 6)) "stored"))))]
 
+     ["a token on the server its operations declare resumes there"
+      (fn [ref]
+        (let [points (for [op (vals (vs/getpath (config/shared-config) (vs/jt "entity" (:entity ref) "op")))
+                           point (vs/getprop op "points")]
+                       point)
+              held (mapv #(.put ^java.util.Map % "servers" (vs/jt (vs/jm "url" base))) points)
+              unbased #(sdk "" (session-opts "chunk" 2000 "attempts" 1))]
+          (try
+            (let [ent (opened (unbased) ref)]
+              (reset! (:fault net) "drop")
+              (refused #(s-send ref ent (session-content 10)))
+              (let [token (json-of (s-token ref ent))
+                    own (s-make (unbased) ref)]
+                (t/is-true (str/starts-with? (str (get token "url")) base) (pr-str token))
+                (s-send ref (s-resume ref own token) (session-content 10))
+                (t/is-true (same? (:bytes (get @(:kept net) (get (get token "match") "id"))) (session-content 10)) "stored")
+                (t/is-eq (:code (refused #(s-resume ref own (assoc (into {} token) "url" "http://elsewhere.test/x"))))
+                         "binary_resume_invalid" "another origin")))
+            (finally
+              (doseq [[^java.util.Map point servers] (map vector points held)]
+                (if (nil? servers) (.remove point "servers") (.put point "servers" servers)))))))]
+
      ["a token for another entity, or none, is refused"
       (fn [ref]
         (let [ent (s-make (client) ref)]
