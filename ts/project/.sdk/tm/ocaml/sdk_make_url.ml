@@ -11,10 +11,23 @@ let query_delimiter = function
   | "tabDelimited" -> "%09"
   | _ -> ","
 
+(* What the simple style sends of a value, each item escaped, or None where it
+ * sends none. *)
+let esc_items (delimiter : string) (v : value) : string option =
+  match simple_items v with
+  | [] -> None
+  | items -> Some (String.concat delimiter (List.map escurl_s items))
+
+(* Whether a value is a list that holds no list or map. *)
+let is_flat (v : value) : bool = match v with
+  | List items -> not (List.exists isnode !items)
+  | _ -> false
+
 (* A query value as its parameter's style and explode send it, where OpenAPI's
- * default is form and exploded. An empty list or map sends nothing. *)
+ * default is form and exploded. An empty list or map sends nothing. A list in a
+ * deepObject's map goes out as its items, unless one of them is a list or a map. *)
 let query_pairs (point : value) (key : string) (v : value) : string list =
-  let esc x = escurl_s (vstring x) in
+  let esc x = escurl_s (if isnode x then wire_text x else vstring x) in
   let entries = match v with
     | List r -> Some (List.map (fun item -> (None, item)) !r)
     | Map _ -> Some (List.map (fun k -> (Some k, getp v k)) (keysof v))
@@ -33,7 +46,9 @@ let query_pairs (point : value) (key : string) (v : value) : string list =
     let is_map = match v with Map _ -> true | _ -> false in
     let name k = match k with Some k -> k | None -> key in
     if is_map && style = "deepObject" then
-      List.map (fun (k, x) -> escurl_s (key ^ "[" ^ name k ^ "]") ^ "=" ^ esc x) entries
+      List.filter_map (fun (k, x) ->
+          let sent = if is_flat x then esc_items "%2C" x else Some (esc x) in
+          Option.map (fun text -> escurl_s (key ^ "[" ^ name k ^ "]") ^ "=" ^ text) sent) entries
     else if explode then
       List.map (fun (k, x) -> escurl_s (name k) ^ "=" ^ esc x) entries
     else
@@ -79,9 +94,7 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
     let resmatch = empty_map () in
     if handled then List.iter (fun (key, v) -> setp resmatch key v) (items_pairs ctx.c_match);
     let sent = List.filter_map (fun (key, v) ->
-        match simple_items v with
-        | [] -> None
-        | items -> Some (key, String.concat "," (List.map escurl_s items))) (items_pairs spec.sp_params) in
+        Option.map (fun text -> (key, text)) (esc_items "," v)) (items_pairs spec.sp_params) in
     List.iter (fun (key, text) ->
         url := str_replace_all !url ("{" ^ key ^ "}") text;
         tail := str_replace_all !tail ("{" ^ key ^ "}") text;

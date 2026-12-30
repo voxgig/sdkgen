@@ -92,7 +92,7 @@ void append(std::vector<std::string>& names, const std::vector<std::string>& mor
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 std::string cookiePair(const std::string& wire, const Value& val) {
-  auto esc = [](const Value& v) { return Struct::escurl(Value(Struct::stringify(v))); };
+  auto esc = [](const Value& v) { return Struct::escurl(Value(wireText(v))); };
   std::vector<std::string> pairs;
   if (val.is_list()) {
     for (const auto& item : *val.as_list()) pairs.push_back(wire + "=" + esc(item));
@@ -313,7 +313,7 @@ static void registerNamed(const CtxPtr& ctx, const std::vector<std::string>& nam
                           const std::string& name, const std::vector<Value>& values) {
   if (!holds(names, placed(where, name))) return;
   for (const Value& val : values) {
-    if (!is_nullish(val)) cleanAdd(ctx, Value(Struct::stringify(val)));
+    if (!is_nullish(val)) cleanAdd(ctx, Value(wireText(val)));
   }
 }
 

@@ -659,12 +659,25 @@ fn number_text(n: f64) -> String {
     if plain { text } else { text.replace('e', "e+").replace("+-", "-") }
 }
 
-/// The text a value goes out as in a URL, a header or a cookie.
+/// The text a value goes out as in a URL, a header or a cookie: its own, or the
+/// JSON text of a list or a map.
 pub fn wire_text(value: &Value) -> String {
     match value {
         Value::Num(n) if n.is_finite() => number_text(*n),
+        Value::List(_) | Value::Map(_) if !is_endless(value, 0) => item_text(value),
         other => vs::stringify(other, None, false),
     }
+}
+
+// Whether a value holds itself, which the JSON writer would never end.
+fn is_endless(value: &Value, depth: usize) -> bool {
+    let deeper = |item: &Value| is_endless(item, depth + 1);
+    1000 < depth
+        || match value {
+            Value::List(list) => list.borrow().iter().any(deeper),
+            Value::Map(map) => map.borrow().values().any(deeper),
+            _ => false,
+        }
 }
 
 // A plain value as the text of a form pair or a multipart part.

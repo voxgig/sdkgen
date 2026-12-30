@@ -210,8 +210,14 @@ fn esc_val(val: &Value) -> String {
     vs::esc_url(&Value::Str(wire_text(val)))
 }
 
+// Whether a value is a list that holds no list or map.
+fn is_flat(val: &Value) -> bool {
+    matches!(val, Value::List(list) if !list.borrow().iter().any(vs::is_node))
+}
+
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 fn query_pairs(point: &Value, key: &str, val: &Value) -> Vec<String> {
     let is_list = vs::is_list(val);
     let is_map = vs::is_map(val);
@@ -255,7 +261,13 @@ fn query_pairs(point: &Value, key: &str, val: &Value) -> Vec<String> {
             _ => continue,
         };
         if is_map && "deepObject" == style {
-            pairs.push(format!("{}={}", esc_key(&format!("{}[{}]", key, k)), esc_val(&v)));
+            let texts: Vec<String> = match is_flat(&v) {
+                true => simple_items(&v).iter().map(|text| esc_key(text)).collect(),
+                false => vec![esc_val(&v)],
+            };
+            if !texts.is_empty() {
+                pairs.push(format!("{}={}", esc_key(&format!("{}[{}]", key, k)), texts.join("%2C")));
+            }
         } else if explode {
             pairs.push(format!("{}={}", esc_key(if is_list { key } else { &k }), esc_val(&v)));
         } else if is_list {

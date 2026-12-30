@@ -708,6 +708,120 @@ test "pipeline make_url: a list or a map in a path goes out in the simple style,
     }
 }
 
+fn jsonValue(text: []const u8) !Value {
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, h.A(), text, .{});
+    return sdk.vs.fromStdJson(h.A(), parsed);
+}
+
+// The one argument a point declares, named q.
+fn onePoint(kind: []const u8, style: []const u8, explode: Value) Value {
+    const args = oneArg(kind, "q", "q");
+    h.setp(args.array.data.items[0], "style", h.vstr(style));
+    h.setp(args.array.data.items[0], "explode", explode);
+    return h.jo(&.{.{ "args", h.jo(&.{.{ kind, args }}) }});
+}
+
+// The path and the query of a request that sends a value in both.
+fn askedWith(val: Value, point: Value) []const u8 {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const ctx = plCtx(client, utility, null);
+    ctx.point = point;
+    ctx.spec = sdk.Spec.make(h.jo(&.{
+        .{ "base", h.vstr("http://h") },
+        .{ "path", h.vstr("/x/{id}") },
+        .{ "params", h.jo(&.{.{ "id", val }}) },
+        .{ "query", h.jo(&.{.{ "q", val }}) },
+    }));
+    ctx.result = sdk.SdkResult.make(h.omap());
+    const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
+    const lead = "http://h/x/";
+    return if (std.mem.startsWith(u8, url, lead)) url[lead.len..] else url;
+}
+
+fn askedQuery(val: Value, style: []const u8, explode: Value) []const u8 {
+    const asked = askedWith(val, onePoint("query", style, explode));
+    const at = std.mem.indexOfScalar(u8, asked, '?') orelse return asked;
+    return asked[at + 1 ..];
+}
+
+test "pipeline sent: a list or a map inside another goes out as its JSON text" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const one = "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":[1,2.5]}";
+    const cases = [_]struct { val: []const u8, texts: []const []const u8, keys: []const []const u8 }{
+        .{ .val = "{\"a\":{\"b\":1}}", .texts = &.{ "a", "{\"b\":1}" }, .keys = &.{"a"} },
+        .{ .val = "[{\"a\":1},2]", .texts = &.{ "{\"a\":1}", "2" }, .keys = &.{ "q", "q" } },
+        .{ .val = "[[1,2],[3]]", .texts = &.{ "[1,2]", "[3]" }, .keys = &.{ "q", "q" } },
+        .{ .val = "{\"a\":[1,2]}", .texts = &.{ "a", "[1,2]" }, .keys = &.{"a"} },
+        .{ .val = "[[],{}]", .texts = &.{ "[]", "{}" }, .keys = &.{ "q", "q" } },
+        .{ .val = "[" ++ one ++ "]", .texts = &.{one}, .keys = &.{"q"} },
+    };
+    for (cases) |case| {
+        const val = try jsonValue(case.val);
+        var path: std.ArrayList([]const u8) = .empty;
+        var pairs: std.ArrayList([]const u8) = .empty;
+        for (case.texts) |text| try path.append(h.A(), h.esc_url(text));
+        // The names of a map stand beside its values.
+        for (case.keys, case.texts[case.texts.len - case.keys.len ..]) |key, text| {
+            try pairs.append(h.A(), try std.fmt.allocPrint(h.A(), "{s}={s}", .{ key, h.esc_url(text) }));
+        }
+        const want = try std.fmt.allocPrint(h.A(), "{s}?{s}", .{
+            try std.mem.join(h.A(), ",", path.items),
+            try std.mem.join(h.A(), "&", pairs.items),
+        });
+        try testing.expectEqualStrings(want, askedWith(val, vnull()));
+
+        const ctx = plCtx(client, utility, null);
+        ctx.point = onePoint("cookie", "form", vnull());
+        ctx.reqmatch = h.jo(&.{.{ "q", val }});
+        ctx.ctrl.headers = h.jo(&.{.{ "x-a", val }});
+        const headers = utility.prepare_headers(ctx);
+        const text = try std.mem.join(h.A(), ",", case.texts);
+        try testing.expectEqualStrings(text, h.get_str(headers, "x-a") orelse "none");
+        const cookie = try std.mem.join(h.A(), "; ", pairs.items);
+        try testing.expectEqualStrings(cookie, h.get_str(headers, "cookie") orelse "none");
+    }
+}
+
+test "pipeline sent: a list or a map inside another goes out so under each style of a query" {
+    const one = "%7B%22b%22%3A1%7D";
+    const two = "%5B1%2C2%5D";
+    const map = try jsonValue("{\"a\":{\"b\":1},\"c\":[1,2]}");
+    const list = try jsonValue("[{\"b\":1},[1,2],3]");
+    const cases = [_]struct { val: Value, style: []const u8, explode: Value, want: []const u8 }{
+        .{ .val = map, .style = "form", .explode = vnull(), .want = "a=" ++ one ++ "&c=" ++ two },
+        .{ .val = map, .style = "form", .explode = h.vbool(false), .want = "q=a," ++ one ++ ",c," ++ two },
+        .{ .val = list, .style = "form", .explode = h.vbool(false), .want = "q=" ++ one ++ "," ++ two ++ ",3" },
+        .{ .val = list, .style = "spaceDelimited", .explode = h.vbool(false), .want = "q=" ++ one ++ "%20" ++ two ++ "%203" },
+        .{ .val = list, .style = "pipeDelimited", .explode = h.vbool(false), .want = "q=" ++ one ++ "%7C" ++ two ++ "%7C3" },
+        .{ .val = list, .style = "tabDelimited", .explode = h.vbool(false), .want = "q=" ++ one ++ "%09" ++ two ++ "%093" },
+    };
+    for (cases) |case| {
+        try testing.expectEqualStrings(case.want, askedQuery(case.val, case.style, case.explode));
+    }
+}
+
+test "pipeline sent: under deepObject, a list of plain values in a map is its items" {
+    const cases = [_]struct { val: []const u8, want: []const u8 }{
+        .{ .val = "[500,1000]", .want = "500,1000" },
+        .{ .val = "[\"Brand\",\"a, b\"]", .want = "Brand,a, b" },
+        .{ .val = "[1,null,true]", .want = "1,true" },
+        .{ .val = "{\"b\":1}", .want = "{\"b\":1}" },
+        .{ .val = "[5,{\"b\":1}]", .want = "[5,{\"b\":1}]" },
+        .{ .val = "[[1],2]", .want = "[[1],2]" },
+        .{ .val = "null", .want = "" },
+    };
+    for (cases) |case| {
+        const val = try jsonValue(try std.fmt.allocPrint(h.A(), "{{\"a\":{s},\"z\":1}}", .{case.val}));
+        const want = try std.fmt.allocPrint(h.A(), "q%5Ba%5D={s}&q%5Bz%5D=1", .{h.esc_url(case.want)});
+        try testing.expectEqualStrings(want, askedQuery(val, "deepObject", vnull()));
+    }
+    for ([_][]const u8{ "{\"a\":[],\"z\":1}", "{\"a\":[null],\"z\":1}" }) |text| {
+        try testing.expectEqualStrings("q%5Bz%5D=1", askedQuery(try jsonValue(text), "deepObject", vnull()));
+    }
+}
+
 test "pipeline prepare_headers: a header goes out as text, whatever the call gives" {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
