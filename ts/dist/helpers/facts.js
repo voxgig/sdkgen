@@ -132,6 +132,7 @@ function applyFacts(model) {
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
+    kit.fact.deepObject = deepObjects(kit.entity);
     kit.fact.diagram = (0, diagram_1.entityDiagram)(kit.entity, false !== kit.diagram?.active, (0, packageMeta_1.diagramHref)(model));
     kit.fact.package = (0, targetLanguage_1.legacyProjectPackages)(model);
     kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
@@ -532,6 +533,20 @@ function entityOps(entity) {
 function sharedOps(entity, ops) {
     const active = Object.keys(ops).filter((name) => false !== entity[name].active);
     return 0 < active.length && active.every((name) => ops[name].join() === ops[active[0]].join());
+}
+// Where an active call declares the deepObject style: an argument of its query,
+// or a field of its form or multipart body.
+function deepObjects(entity) {
+    const active = (map) => Object.values(mapOr(map)).filter((one) => isMap(one) && false !== one.active);
+    const points = active(entity).flatMap((ent) => active(ent.op))
+        .flatMap((op) => Object.values(op.points ?? {}))
+        .filter((pt) => isMap(pt) && false !== pt.a && 'graphql' !== pt.k);
+    const deep = (one) => 'deepObject' === one?.style && false !== one.a;
+    return {
+        query: points.some((pt) => Object.values(pt.g?.query ?? {}).some(deep)),
+        field: points.some((pt) => ['form', 'multipart'].includes(pt.rb?.kind) &&
+            Object.values(pt.rb.fields ?? {}).some(deep)),
+    };
 }
 // The tag before a version: `<prefix>/v`, else `v` for the tree's one npm
 // package or its main one, else `<target>/v`, and empty when switched off.

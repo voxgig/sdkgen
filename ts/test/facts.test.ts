@@ -12,6 +12,7 @@ import {
   warnUnsignedDigests,
 } from '../dist/sdkgen.js'
 import { warnServerSets } from '../dist/helpers/facts'
+import { DEEP_MODEL } from './codeccases'
 import { API_MODEL, BASIC_QUERY, BASIC_TEMPLATED, STAGE, makeModel } from './generateharness'
 import { PAYCONEX_FORMAT, PAYCONEX_MODEL, PAYCONEX_MODEL_9, PAYCONEX_SCHEME } from './hmacvectors'
 import { surfaceOf, surfaceName } from '../dist/helpers/surface'
@@ -826,6 +827,21 @@ describe('target, entity and project facts', () => {
     strictEqual(shared(only('history', 'record', 'utility')), true)
     strictEqual(shared(only('history', 'ambient')), false)
     strictEqual(shared(only()), false)
+  })
+
+  test('deepObject: where an active call declares the style', () => {
+    const styled = (extra: string) => fact(makeModel(['ts'], undefined, extra).main[KIT], 'deepObject')
+    deepStrictEqual(styled(''), { query: false, field: false })
+    deepStrictEqual(styled(DEEP_MODEL), { query: false, field: true })
+    const off = (at: string) => '\nmain: kit: entity: parcel: ' + at
+    deepStrictEqual(styled(DEEP_MODEL + off('active: false')), { query: false, field: false })
+    deepStrictEqual(styled(DEEP_MODEL + off('op: create: active: false')), { query: false, field: true })
+    deepStrictEqual(styled(DEEP_MODEL + off('op: create: active: false') + off('op: update: active: false')),
+      { query: false, field: false })
+    const query = 'main: kit: entity: planet: op: list: points: [{ g: query: ' +
+      '[{ k: "query", n: "range", or: "range", r: false, t: "`$MAP`", style: "deepObject" }] }]'
+    deepStrictEqual(styled(query), { query: true, field: false })
+    deepStrictEqual(styled(query.replace('style:', 'a: false, style:')), { query: false, field: false })
   })
 
   test('package: the JVM and Python package names of the project', () => {

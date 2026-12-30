@@ -149,6 +149,7 @@ function applyFacts(model: any): any {
     [name, out.entity[name].fact.entid]))
   kit.fact.ops = entityOps(kit.entity)
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
+  kit.fact.deepObject = deepObjects(kit.entity)
   kit.fact.diagram = entityDiagram(kit.entity, false !== kit.diagram?.active, diagramHref(model))
   kit.fact.package = legacyProjectPackages(model)
   kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]))
@@ -662,6 +663,23 @@ function entityOps(entity: any): Record<string, string[]> {
 function sharedOps(entity: any, ops: Record<string, string[]>): boolean {
   const active = Object.keys(ops).filter((name: string) => false !== entity[name].active)
   return 0 < active.length && active.every((name: string) => ops[name].join() === ops[active[0]].join())
+}
+
+
+// Where an active call declares the deepObject style: an argument of its query,
+// or a field of its form or multipart body.
+function deepObjects(entity: any): { query: boolean, field: boolean } {
+  const active = (map: any): any[] =>
+    Object.values(mapOr(map)).filter((one: any) => isMap(one) && false !== one.active)
+  const points: any[] = active(entity).flatMap((ent: any) => active(ent.op))
+    .flatMap((op: any) => Object.values(op.points ?? {}))
+    .filter((pt: any) => isMap(pt) && false !== pt.a && 'graphql' !== pt.k)
+  const deep = (one: any) => 'deepObject' === one?.style && false !== one.a
+  return {
+    query: points.some((pt: any) => Object.values(pt.g?.query ?? {}).some(deep)),
+    field: points.some((pt: any) => ['form', 'multipart'].includes(pt.rb?.kind) &&
+      Object.values(pt.rb.fields ?? {}).some(deep)),
+  }
 }
 
 
