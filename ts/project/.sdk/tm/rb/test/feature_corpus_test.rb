@@ -245,6 +245,7 @@ class FeatureCorpusTest < Minitest::Test
     candidates(probe).each do |cand|
       next unless acts["ops"].all? { |ops| ops.include?(cand["op"]) }
       next if acts["numbered"] && !pages_by_number?(probe, cand)
+      next if acts["whole"] && !answers_whole?(probe, cand)
 
       method = method_sent(cand)
       next if method.nil? || !acts["methods"].all? { |methods| methods.include?(method) }
@@ -709,13 +710,15 @@ class FeatureCorpusTest < Minitest::Test
 
   # What some features act on: a list for each `ops` option, which names
   # operations, and for each `methods` option, which names request methods. The
-  # cases of `paging` script a list that is asked for by page number.
+  # cases of `paging` script a list that is asked for by page number, and those
+  # of `streaming` an answer that is the list alone.
   def acts_on(features)
     config = ProjectNameConfig.shared_config["feature"] || {}
     acts = %w[ops methods].to_h do |key|
       [key, features.map { |name| config.dig(name, "options", key) }.select { |list| list.is_a?(Array) }]
     end
-    acts.merge("numbered" => features.include?("paging") && generated?("paging"))
+    acts.merge("numbered" => features.include?("paging") && generated?("paging"),
+               "whole" => features.include?("streaming") && generated?("streaming"))
   end
 
   # Whether every endpoint of an operation is asked for by page number and
@@ -734,6 +737,12 @@ class FeatureCorpusTest < Minitest::Test
         !body.include?(page) && !body.include?(cursor) &&
         (query.include?(page) || !query.include?(cursor))
     end
+  end
+
+  # Whether every endpoint of an operation answers with its records alone, and
+  # not under a field of the body, as many APIs and all of GraphQL do.
+  def answers_whole?(client, op)
+    points_of(client, op).all? { |point| [nil, "", "`body`"].include?(point.dig("transform", "res")) }
   end
 
   # What a case may drive as `#OP1` and `#OP2`: each of its features acts on them.
@@ -1087,7 +1096,8 @@ class FeatureCorpusTest < Minitest::Test
       usable = acting_ops(name)
       if usable.empty? && !acted_on.empty?
         puts "feature.#{name}: inert (this SDK has no usable operation " \
-             "the feature acts on: #{acted_on.join(', ')}#{', by page number' if acts['numbered']})"
+             "the feature acts on: #{acted_on.join(', ')}#{', by page number' if acts['numbered']}" \
+             "#{', answered with the records alone' if acts['whole']})"
         next
       end
 

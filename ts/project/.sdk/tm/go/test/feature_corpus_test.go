@@ -497,6 +497,9 @@ func fcUsableOps(want int, acts fcActs) []fcOp {
 		if acts.numbered && !fcPagesByNumber(probe, cand) {
 			continue
 		}
+		if acts.whole && !fcAnswersWhole(probe, cand) {
+			continue
+		}
 		method := fcMethodSent(cand, map[string]any{})
 		if method == "" || !each(acts.methods, method) {
 			continue
@@ -511,10 +514,11 @@ func fcUsableOps(want int, acts fcActs) []fcOp {
 
 // fcActs is what some features act on: a list for each `ops` option, which
 // names operations, and for each `methods` option, which names request methods.
-// The cases of `paging` script a list that is asked for by page number.
+// The cases of `paging` script a list that is asked for by page number, and
+// those of `streaming` an answer that is the list alone.
 type fcActs struct {
-	ops, methods [][]string
-	numbered     bool
+	ops, methods    [][]string
+	numbered, whole bool
 }
 
 func fcActsOn(features []string) fcActs {
@@ -532,7 +536,8 @@ func fcActsOn(features []string) fcActs {
 		return out
 	}
 	return fcActs{ops: named("ops"), methods: named("methods"),
-		numbered: slices.Contains(features, "paging") && fhHasFeature("paging")}
+		numbered: slices.Contains(features, "paging") && fhHasFeature("paging"),
+		whole:    slices.Contains(features, "streaming") && fhHasFeature("streaming")}
 }
 
 func fcAt(node any, path ...string) any {
@@ -577,11 +582,23 @@ func fcPagesByNumber(client *sdk.ProjectNameSDK, op fcOp) bool {
 	return true
 }
 
+// fcAnswersWhole says whether every endpoint of an operation answers with its
+// records alone, and not under a field of the body, as many APIs and all of
+// GraphQL do.
+func fcAnswersWhole(client *sdk.ProjectNameSDK, op fcOp) bool {
+	for _, point := range fcPoints(client, op) {
+		if res, _ := fcAt(point, "transform", "res").(string); res != "" && res != "`body`" {
+			return false
+		}
+	}
+	return true
+}
+
 // fcActingOps finds what a case may drive as `#OP1` and `#OP2`: each of its
 // features acts on them.
 func fcActingOps(found map[string][]fcOp, features ...string) []fcOp {
 	acts := fcActsOn(features)
-	key := fmt.Sprintf("%q %q %t", acts.ops, acts.methods, acts.numbered)
+	key := fmt.Sprintf("%q %q %t %t", acts.ops, acts.methods, acts.numbered, acts.whole)
 	if _, done := found[key]; !done {
 		found[key] = fcUsableOps(2, acts)
 	}
@@ -2082,12 +2099,15 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				actedOn = append(actedOn, list...)
 			}
 			if len(actedOn) > 0 && len(usable) == 0 {
-				paged := ""
+				how := ""
 				if acts.numbered {
-					paged = ", by page number"
+					how = ", by page number"
+				}
+				if acts.whole {
+					how += ", answered with the records alone"
 				}
 				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s)",
-					name, strings.Join(actedOn, ", "), paged)
+					name, strings.Join(actedOn, ", "), how)
 				t.Skipf("this SDK has no usable operation the %s feature acts on", name)
 			}
 

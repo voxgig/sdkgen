@@ -320,6 +320,7 @@ sub usable_ops {
   for my $cand (candidates($probe)) {
     next unless in_each($cand->{op}, $acts->{ops});
     next if $acts->{numbered} && !pages_by_number($probe, $cand);
+    next if $acts->{whole} && !answers_whole($probe, $cand);
     my $method = method_sent($cand);
     next unless defined $method && in_each($method, $acts->{methods});
     push @picked, $cand;
@@ -973,7 +974,8 @@ sub generated {
 
 # What some features act on: a list for each `ops` option, which names
 # operations, and for each `methods` option, which names request methods. The
-# cases of `paging` script a list that is asked for by page number.
+# cases of `paging` script a list that is asked for by page number, and those
+# of `streaming` an answer that is the list alone.
 sub acts_on {
   my (@features) = @_;
   my $config = ProjectNameConfig::make_config()->{feature} || {};
@@ -982,6 +984,7 @@ sub acts_on {
     $acts{$key} = [ grep { ref $_ eq 'ARRAY' } map { (($config->{$_} || {})->{options} || {})->{$key} } @features ];
   }
   $acts{numbered} = (grep { 'paging' eq $_ } @features) && generated('paging') ? 1 : 0;
+  $acts{whole} = (grep { 'streaming' eq $_ } @features) && generated('streaming') ? 1 : 0;
   return \%acts;
 }
 
@@ -1003,6 +1006,13 @@ sub pages_by_number {
       && !$body{$page} && !$body{$cursor} && ($query{$page} || !$query{$cursor});
   }
   return 1;
+}
+
+# Whether every endpoint of an operation answers with its records alone, and not
+# under a field of the body, as many APIs and all of GraphQL do.
+sub answers_whole {
+  my ($client, $op) = @_;
+  return !grep { (($_->{transform} || {})->{res} // '') !~ /\A(?:`body`)?\z/ } points_of($client, $op);
 }
 
 my %ACTING;
@@ -1322,8 +1332,9 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   my @acted_on = map { @$_ } @{ $acts->{ops} }, @{ $acts->{methods} };
   my @usable = acting_ops($name);
   if (@acted_on && !@usable) {
-    diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s)',
-      $name, join(', ', @acted_on), $acts->{numbered} ? ', by page number' : ''));
+    diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s%s)',
+      $name, join(', ', @acted_on), $acts->{numbered} ? ', by page number' : '',
+      $acts->{whole} ? ', answered with the records alone' : ''));
     next;
   }
 

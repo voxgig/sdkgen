@@ -197,7 +197,7 @@ defmodule ProjectName.ConcurrencyTest do
       "audit" -> %{count: ["_audit", "records"], sink: "sink"}
       "clienttrack" -> %{count: ["_clienttrack", "requests"]}
       "cost" -> %{count: ["_cost", "total", "calls"], sink: "sink"}
-      "idempotency" -> %{options: ["methods", S.jt(["GET"])], count: ["_idempotency", "issued"]}
+      "idempotency" -> %{options: ["methods", S.jt(["GET", "POST"])], count: ["_idempotency", "issued"]}
       "log" -> %{options: ["logger", fn _record -> nil end]}
       "metrics" -> %{count: ["_metrics", "total", "count"]}
       "netsim" -> %{count: ["_netsim", "calls"]}

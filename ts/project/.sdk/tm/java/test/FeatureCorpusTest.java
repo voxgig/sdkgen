@@ -471,6 +471,9 @@ public class FeatureCorpusTest {
       if (acts.numbered() && !pagesByNumber(probe, cand)) {
         continue;
       }
+      if (acts.whole() && !answersWhole(probe, cand)) {
+        continue;
+      }
       String method = methodSent(cand, Map.of());
       if (null == method
           || !acts.methods().stream().allMatch((methods) -> methods.contains(method))) {
@@ -487,9 +490,11 @@ public class FeatureCorpusTest {
   /**
    * What some features act on: a list for each `ops` option, which names
    * operations, and for each `methods` option, which names request methods.
-   * The cases of `paging` script a list that is asked for by page number.
+   * The cases of `paging` script a list that is asked for by page number, and
+   * those of `streaming` an answer that is the list alone.
    */
-  private record Acts(List<List<Object>> ops, List<List<Object>> methods, boolean numbered) {}
+  private record Acts(
+      List<List<Object>> ops, List<List<Object>> methods, boolean numbered, boolean whole) {}
 
   private static Acts actsOn(List<String> features) {
     List<List<List<Object>>> acts = new ArrayList<>();
@@ -503,8 +508,9 @@ public class FeatureCorpusTest {
       }
       acts.add(named);
     }
-    return new Acts(acts.get(0), acts.get(1), features.contains("paging")
-        && null != nodeAt(Config.sharedConfig(), "feature", "paging"));
+    java.util.function.Predicate<String> has = (feature) -> features.contains(feature)
+        && null != nodeAt(Config.sharedConfig(), "feature", feature);
+    return new Acts(acts.get(0), acts.get(1), has.test("paging"), has.test("streaming"));
   }
 
   private static Object nodeAt(Object node, String... path) {
@@ -512,6 +518,20 @@ public class FeatureCorpusTest {
       node = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
     }
     return node;
+  }
+
+  /**
+   * Whether every endpoint of an operation answers with its records alone, and
+   * not under a field of the body, as many APIs and all of GraphQL do.
+   */
+  private static boolean answersWhole(ProjectNameSDK client, Op op) {
+    for (Object point : pointsOf(client, op)) {
+      Object res = nodeAt(point, "transform", "res");
+      if (null != res && !"".equals(res) && !"`body`".equals(res)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -1867,8 +1887,9 @@ public class FeatureCorpusTest {
       }
       if (usable.isEmpty() && !actedOn.isEmpty()) {
         System.err.println(String.format(
-            "feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s)",
-            name, String.join(", ", actedOn), acts.numbered() ? ", by page number" : ""));
+            "feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s%s)",
+            name, String.join(", ", actedOn), acts.numbered() ? ", by page number" : "",
+            acts.whole() ? ", answered with the records alone" : ""));
         continue;
       }
 

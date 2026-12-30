@@ -30,7 +30,7 @@ class ConcurrencyTest < Minitest::Test
     "audit" => { "count" => "records", "seq" => "records" },
     "clienttrack" => { "count" => "requests" },
     "cost" => { "count" => "total.calls", "seq" => "last.seq" },
-    "idempotency" => { "options" => { "methods" => ["GET"] }, "count" => "issued" },
+    "idempotency" => { "options" => { "methods" => ["GET", "POST"] }, "count" => "issued" },
     "log" => { "options" => { "logger" => {} } },
     "metrics" => { "count" => "total.count" },
     "netsim" => { "count" => "calls" },

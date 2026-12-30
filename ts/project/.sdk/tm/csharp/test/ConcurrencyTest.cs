@@ -257,7 +257,7 @@ public class ConcurrencyTest
         "audit" => (new(), "", "Records"),
         "clienttrack" => (new(), "", "Requests"),
         "cost" => (new(), "", "Total.Calls"),
-        "idempotency" => (new() { ["methods"] = new List<object?> { "GET" } }, "", "Issued"),
+        "idempotency" => (new() { ["methods"] = new List<object?> { "GET", "POST" } }, "", "Issued"),
         "metrics" => (new(), "", "Total.Count"),
         "netsim" => (new(), "", "Calls"),
         "proxy" => (new() { ["url"] = "http://proxy.concurrency.test:3128" }, "", "Routed"),

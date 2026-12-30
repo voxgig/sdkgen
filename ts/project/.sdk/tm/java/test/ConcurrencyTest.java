@@ -255,7 +255,7 @@ public class ConcurrencyTest {
       Map.entry("audit", new ConcurrentFeature(null, "", "records")),
       Map.entry("clienttrack", new ConcurrentFeature(null, "", "requests")),
       Map.entry("cost", new ConcurrentFeature(null, "", "total.calls")),
-      Map.entry("idempotency", new ConcurrentFeature(map("methods", list("GET")), "", "issued")),
+      Map.entry("idempotency", new ConcurrentFeature(map("methods", list("GET", "POST")), "", "issued")),
       Map.entry("metrics", new ConcurrentFeature(null, "", "total.count")),
       Map.entry("netsim", new ConcurrentFeature(null, "", "calls")),
       Map.entry("proxy", new ConcurrentFeature(

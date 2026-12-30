@@ -288,13 +288,15 @@ def _usable_ops(want, acts):
     a feature defect. So would one driving an op that a feature of the case
     does not act on.
     """
-    ops, methods, numbered = acts
+    ops, methods, numbered, whole = acts
     picked = []
     probe = _client({})
     for cand in _candidates(probe):
         if not all(cand["op"] in named for named in ops):
             continue
         if numbered and not _pages_by_number(probe, cand):
+            continue
+        if whole and not _answers_whole(probe, cand):
             continue
         method = _method_sent(cand)
         if method is None or not all(method in named for named in methods):
@@ -747,12 +749,14 @@ def _generated(name):
 def _acts_on(features):
     """What some features act on: a list for each `ops` option, which names
     operations, and for each `methods` option, which names request methods. The
-    cases of `paging` script a list that is asked for by page number."""
+    cases of `paging` script a list that is asked for by page number, and those
+    of `streaming` an answer that is the list alone."""
     config = shared_config().get("feature") or {}
     options = [(config.get(name) or {}).get("options") or {} for name in features]
     ops, methods = ([opts[key] for opts in options if isinstance(opts.get(key), list)]
                     for key in ("ops", "methods"))
-    return ops, methods, "paging" in features and _generated("paging")
+    return (ops, methods, "paging" in features and _generated("paging"),
+            "streaming" in features and _generated("streaming"))
 
 
 def _pages_by_number(client, op):
@@ -774,6 +778,13 @@ def _pages_by_number(client, op):
                 and (page in query or cursor not in query))
 
     return all(numbered(point) for point in _points(client, op))
+
+
+def _answers_whole(client, op):
+    """Whether every endpoint of an operation answers with its records alone, and
+    not under a field of the body, as many APIs and all of GraphQL do."""
+    return all((point.get("transform") or {}).get("res") in (None, "", "`body`")
+               for point in _points(client, op))
 
 
 _FOUND = {}
@@ -1203,12 +1214,13 @@ class TestFeatureCorpus:
             if found is not None:
                 by_key[found[0]["key"]] = found[0]
 
-        on_ops, on_methods, numbered = _acts_on([name])
+        on_ops, on_methods, numbered, whole = _acts_on([name])
         acted_on = [act for named in on_ops + on_methods for act in named]
         usable = _acting_ops(name)
         if acted_on and not usable:
-            print("feature.{}: inert (this SDK has no usable operation the feature acts on: {}{})".format(
-                name, ", ".join(acted_on), ", by page number" if numbered else ""))
+            print("feature.{}: inert (this SDK has no usable operation the feature acts on: {}{}{})".format(
+                name, ", ".join(acted_on), ", by page number" if numbered else "",
+                ", answered with the records alone" if whole else ""))
             pytest.skip("this SDK has no usable operation the {} feature acts on".format(name))
 
         ran = 0

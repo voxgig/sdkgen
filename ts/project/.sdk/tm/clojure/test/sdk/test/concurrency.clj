@@ -139,7 +139,7 @@
   {"audit" {:count ["_audit" "records"] :sink "sink"}
    "clienttrack" {:count ["_clienttrack" "requests"]}
    "cost" {:count ["_cost" "total" "calls"] :sink "sink"}
-   "idempotency" {:options ["methods" (vs/jt "GET")] :count ["_idempotency" "issued"]}
+   "idempotency" {:options ["methods" (vs/jt "GET" "POST")] :count ["_idempotency" "issued"]}
    "log" {:options ["logger" (fn [_record] nil)]}
    "metrics" {:count ["_metrics" "total" "count"]}
    "netsim" {:count ["_netsim" "calls"]}

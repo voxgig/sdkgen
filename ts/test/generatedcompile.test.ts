@@ -25364,8 +25364,7 @@ describe('each generated SDK\'s whole suite passes for a GraphQL API', () => {
 
   for (const lane of WHOLE_SUITE_LANES) {
     test(lane.target + ': make test passes for a GraphQL API', async (t) => {
-      await wholeSuite(t, { ...lane, twice: false }, tmp, '',
-        graphqlOnly() + GRAPHQL_RECORD + featuresOff(['test', 'log']), ['test', 'log'])
+      await wholeSuite(t, { ...lane, twice: false }, tmp, '', graphqlOnly() + GRAPHQL_RECORD)
     })
   }
 })
