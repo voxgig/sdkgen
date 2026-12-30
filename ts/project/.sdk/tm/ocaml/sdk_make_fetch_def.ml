@@ -67,13 +67,12 @@ let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
        | Some plan when Sdk_binary.plan_spent plan -> (Noval, Some (Sdk_binary.spent_error ()))
        | Some plan -> plan_body ctx plan fetchdef; (fetchdef, None)
        | None ->
-         (* A map or a list is JSON, and so is a scalar on a point that declares
-            a JSON body. Anything else goes as given. *)
+         (* A text goes as given unless the point declares a JSON body, and a
+            stream always does. Any other value is JSON, a number's own text. *)
          let json b = Str (jsonify ~flags:(jo [("indent", Num 0.)]) b) in
          (match spec.sp_body with
           | Noval -> ()
-          | (Map _ | List _) as b -> setp fetchdef "body" (json b)
-          | (Str _ | Num _ | Bool _) as b when is_json_request ctx.c_point ->
-            setp fetchdef "body" (json b)
+          | (Map _ | List _ | Num _ | Bool _) as b -> setp fetchdef "body" (json b)
+          | Str _ as b when is_json_request ctx.c_point -> setp fetchdef "body" (json b)
           | b -> setp fetchdef "body" b);
          (fetchdef, None))

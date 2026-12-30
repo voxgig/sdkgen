@@ -345,6 +345,14 @@ class HmacTest {
     assertEquals(true, res["ok"], res["err"].toString())
     assertEquals(POSTED_BODY, sent[0].body)
     assertEquals(POSTED_HEADER, sent[0].headers["authorization"])
+
+    for (body in listOf<Any>(42, 2.5, true, false)) {
+      val (each, seen) = client()
+      val answer = direct(each, "POST", body)
+      assertEquals(true, answer["ok"], answer["err"].toString())
+      assertEquals(body.toString(), seen[0].body)
+      verify(seen[0])
+    }
   }
 
   @Test

@@ -420,6 +420,15 @@ public class HmacFeatureTest
         Assert.True(true.Equals(res.GetValueOrDefault("ok")), res.GetValueOrDefault("err")?.ToString());
         Assert.Equal(PostedBody, sent[0].Body);
         Assert.Equal(PostedHeader, sent[0].Headers["authorization"]);
+
+        foreach (var (body, text) in new (object, string)[] { (42, "42"), (2.5, "2.5"), (true, "true"), (false, "false") })
+        {
+            (sdk, sent) = Client();
+            res = Direct(sdk, "POST", body);
+            Assert.True(true.Equals(res.GetValueOrDefault("ok")), res.GetValueOrDefault("err")?.ToString());
+            Assert.Equal(text, sent[0].Body);
+            Verify(sent[0]);
+        }
     }
 
     [Fact]

@@ -8101,6 +8101,22 @@ The private names in the code changed with it, such as `_refreshnow` in
 TypeScript. An SDK that keeps an edited copy of the feature takes them in the
 merge that `package update` makes.
 
+### Expect a number or a boolean to go out as its text
+
+A body can be a number or a boolean where its endpoint declares a type other than
+JSON, and in a call of `direct()`. Every SDK now sends its text, such as `42` or
+`true`. What happened before depended on the language:
+
+| Target | Before |
+| --- | --- |
+| `rust` | The request went out without a body. |
+| `swift` | The request went out without a body, and the `hmac` feature signed the text. |
+| `c`, `cpp`, `js`, `ocaml`, `ts`, `zig` | A `system.fetch` of yours, or a hook, found the value itself in the fetch definition's `body`. It now finds the text. |
+
+If an API of yours refused such a call for want of a body, the call now arrives
+whole. In `rust` and `swift`, a map or a list that a hook leaves in the fetch
+definition was dropped too, and now goes out as JSON.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

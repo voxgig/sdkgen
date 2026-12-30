@@ -288,8 +288,7 @@ fn body_bytes(ctx: &Rc<Context>, fetchdef: &Value) -> Result<Vec<u8>, &'static s
     {
         return Err("multipart");
     }
-    // A body the transport cannot read as bytes it sends as nothing.
-    Ok(crate::utility::media::body_bytes(&body).unwrap_or_default())
+    Ok(crate::utility::media::sent_bytes(&body))
 }
 
 fn key_bytes(secret: &Value, decode: &str) -> Option<Vec<u8>> {
