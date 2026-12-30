@@ -3,7 +3,7 @@ package SCALAPACKAGE.feature
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.regex.{Matcher, Pattern}
 import SCALAPACKAGE.core.{Context, Result, SdkClient, Spec}
-import SCALAPACKAGE.utility.{OptionUtility, Plain}
+import SCALAPACKAGE.utility.{Origin, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -64,7 +64,7 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     }
 
     val linked: String = paging.get("next") match {
-      case link: String if !PagingFeature.foreign(link, spec.base) => link
+      case link: String if !PagingFeature.foreign(ctx, link) => link
       case _ => null
     }
     val part = order(ctx.point).find(one => (if (one == "next") linked else paging.get(one)) != null).orNull
@@ -72,6 +72,9 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     if (part == "cursor") {
       PagingFeature.place(ctx, cursorParam).put(cursorParam, paging.get("cursor"))
     } else if (part == "next") {
+      val followed = new LinkedHashMap[String, Object]()
+      followed.put("origin", Origin.originOf(if (spec.base == null) "" else spec.base))
+      ctx.out.put("paging", followed)
       PagingFeature.follow(spec, linked)
     } else {
       // A record written back by preResult holds the page just fetched as
@@ -254,19 +257,15 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       explicitMore = PagingFeature.flag(bm.get("hasMore"), PagingFeature.flag(bm.get("has_more"), explicitMore))
     }
 
-    // A link to another origin is recorded, never followed, and ends the walk.
-    val base: String =
-      (if (ctx.spec != null) ctx.spec.base
-      else OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))) match {
-        case s: String => s
-        case _ => ""
-      }
+    // A link to an origin that is not the API's is recorded, never followed,
+    // and ends the walk.
     paging.get("next") match {
-      case link: String if ctx.spec != null => paging.put("next", PagingFeature.resolve(link, ctx.spec.url))
+      case link: String if ctx.spec != null =>
+        paging.put("next", PagingFeature.resolve(link, ctx.spec.url, home(ctx)))
       case _ =>
     }
     paging.get("next") match {
-      case link: String if PagingFeature.foreign(link, base) =>
+      case link: String if PagingFeature.foreign(ctx, link) =>
         paging.put("foreign", link)
         paging.remove("next")
       case _ =>
@@ -425,20 +424,33 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       PagingFeature.declares(point, paramOf(point, "nextPage")) &&
       !PagingFeature.declares(point, paramOf(point, "cursor"))
 
-  // Whether following a link would send the request just answered once more,
-  // with the credential and the page size a followed link is given.
-  private def repeats(ctx: Context, link: String): Boolean =
-    ctx.spec != null && ctx.spec.url != null && ctx.spec.url.nonEmpty &&
-      own(ctx.spec, link) == own(ctx.spec, ctx.spec.url)
+  // The operation's own origin, on a request that followed a link.
+  private def home(ctx: Context): String = ctx.out.get("paging") match {
+    case followed: JMap[_, _] => followed.get("origin") match {
+      case origin: String => origin
+      case _ => ""
+    }
+    case _ => ""
+  }
 
-  private def own(spec: Spec, text: String): Seq[String] = {
+  // Whether following a link would send the request just answered once more,
+  // with the credential and the page size a followed link is given. One that
+  // names no origin is on the base's own.
+  private def repeats(ctx: Context, link: String): Boolean =
+    ctx.spec != null && ctx.spec.url != null && ctx.spec.url.nonEmpty && {
+      val origin = if (home(ctx).isEmpty) Origin.originOf(ctx.spec.url) else home(ctx)
+      own(ctx.spec, link, origin) == own(ctx.spec, ctx.spec.url, origin)
+    }
+
+  private def own(spec: Spec, text: String, home: String): Seq[String] = {
+    val origin = Origin.originOf(text)
     val (path, pairs) = PagingFeature.split(text)
     val limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit")
     val sized = this.options.get("limit") != null && !pairs.exists(pair => pair._1 == limitParam)
     val limit = Seq((limitParam, "" + FeatureOptions.foptInt(this.options, "limit", 0)))
     (if (sized) pairs ++ limit else pairs)
       .filterNot(pair => spec.authquery != null && spec.authquery.contains(pair._1))
-      .map(pair => pair._1 + "=" + pair._2).sorted :+ path.dropWhile(c => c == '/')
+      .map(pair => pair._1 + "=" + pair._2).sorted :+ path.dropWhile(c => c == '/') :+ (if (origin.isEmpty) home else origin)
   }
 
   private def isList(ctx: Context): Boolean = {
@@ -602,10 +614,10 @@ object PagingFeature {
     !declares(point, pageParam) &&
       (form(point).get("cursor") != null || declares(point, cursorParam))
 
-  private val Origin = Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
+  private val OriginPrefix = Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
 
   private def originOf(text: String): String = {
-    val m = Origin.matcher(text)
+    val m = OriginPrefix.matcher(text)
     if (m.find()) m.group() else ""
   }
 
@@ -616,18 +628,17 @@ object PagingFeature {
     case _ => false
   }
 
-  def foreign(link: String, base: String): Boolean = {
-    val origin = originOf(link).toLowerCase(java.util.Locale.ROOT)
-    origin.nonEmpty && origin != originOf(if (base == null) "" else base).toLowerCase(java.util.Locale.ROOT)
-  }
+  def foreign(ctx: Context, link: String): Boolean =
+    originOf(link).nonEmpty && !Origin.apiOrigin(ctx, link)
 
   private val Scheme = Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE)
 
   // RFC 3986 reference resolution against the URL of the request that
   // returned the link, by hand: java.net.URI resolves a query-only reference
-  // by RFC 2396 and drops the last path segment. A link on that URL's origin
-  // comes back as its path and query; an absolute link is left as it is.
-  def resolve(link0: String, url: String): String = {
+  // by RFC 2396 and drops the last path segment. A link on the operation's
+  // own origin, which a followed request passes as own, comes back as its
+  // path and query, any other whole; an absolute link is left as it is.
+  def resolve(link0: String, url: String, own: String): String = {
     if (url == null || url.isEmpty || Scheme.matcher(link0).find()) return link0
     val link = link0.split("#", 2)(0)
     val origin = originOf(url)
@@ -643,7 +654,8 @@ object PagingFeature {
       else (removeDots(if (rpath.startsWith("/")) rpath else bpath.substring(0, bpath.lastIndexOf('/') + 1) + rpath),
         after(link))
     val rooted = if (path.startsWith("/")) path else "/" + path
-    query.fold(rooted)(q => rooted + "?" + q)
+    val out = query.fold(rooted)(q => rooted + "?" + q)
+    if (origin.isEmpty || own.isEmpty || own == Origin.originOf(url)) out else origin + out
   }
 
   // RFC 3986 section 5.2.4.
@@ -676,7 +688,8 @@ object PagingFeature {
     (if (mark < 0) link else link.substring(0, mark), pairs)
   }
 
-  // The request goes to the link's path and query, on the SDK's own origin.
+  // The request goes to the link's path and query, on its base's origin
+  // unless the link names another of the API's.
   def follow(spec: Spec, next: String): Unit = {
     val (path, pairs) = split(next)
 
@@ -686,7 +699,9 @@ object PagingFeature {
       spec.authquery.forEach(key => query.put(key, spec.query.get(key)))
     }
 
-    spec.base = originOf(if (spec.base == null) "" else spec.base)
+    val base = if (spec.base == null) "" else spec.base
+    val other = Origin.originOf(next)
+    spec.base = if (other.nonEmpty && other != Origin.originOf(base)) other else originOf(base)
     spec.prefix = ""
     spec.path = path
     spec.suffix = ""

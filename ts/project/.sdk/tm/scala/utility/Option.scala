@@ -24,6 +24,13 @@ object OptionUtility {
     val set: Slot = Slot(SIZE + 2, null)
     val allowmethod: Slot = Slot(SIZE + 3, options => allowSet(givenOption(options, OPTION.get("allow.method"))))
     val allowop: Slot = Slot(SIZE + 4, options => allowSet(givenOption(options, OPTION.get("allow.op"))))
+    // A base the caller gave wins over a point's servers; its variables fill theirs.
+    val server: Slot = Slot(SIZE + 5, options => {
+      val derived = new LinkedHashMap[String, Object]()
+      derived.put("base", java.lang.Boolean.TRUE)
+      derived.put("variable", givenOption(options, OPTION.get("server.variable")))
+      derived
+    })
   }
 
   // The slot of a scheme's kind that carries its credential. Basic's password
@@ -179,8 +186,8 @@ object OptionUtility {
   // Each option read once at its path, or its default where it is off, then the derived values.
   private[utility] def makeOptionTable(opts: JMap[String, Object], featureorder: JList[String],
       testmode: Boolean, set: JMap[String, Object], allowmethod: JSet[String],
-      allowop: JSet[String]): Array[Object] = {
-    val table = new Array[Object](SIZE + 5)
+      allowop: JSet[String], server: JMap[String, Object]): Array[Object] = {
+    val table = new Array[Object](SIZE + 6)
     for (entry <- ENTRIES) {
       table(entry.slot) = if (entry.active) walk(opts, entry.path) else Struct.clone(entry.default)
     }
@@ -189,6 +196,7 @@ object OptionUtility {
     table(DERIVED.set.slot) = set
     table(DERIVED.allowmethod.slot) = allowmethod
     table(DERIVED.allowop.slot) = allowop
+    table(DERIVED.server.slot) = server
     table
   }
 

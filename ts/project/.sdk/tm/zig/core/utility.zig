@@ -1414,13 +1414,13 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
         return fetchdef;
     }
 
-    // A map or a list is JSON, and so is a scalar on a point that declares a
-    // JSON body. Anything else goes as given.
+    // A text goes as given unless the point declares a JSON body, and a stream
+    // always does. Any other value is JSON, a number's own text.
     const body = spec.body;
     if (!h.is_noval(body)) {
         const encode = switch (body) {
-            .object, .array => true,
-            .string, .integer, .float, .number_string, .bool => is_json_request(ctx.point),
+            .object, .array, .integer, .float, .number_string, .bool => true,
+            .string => is_json_request(ctx.point),
             else => false,
         };
         if (encode) {

@@ -482,6 +482,17 @@ func TestHmacPostHashesBodyAsSent(t *testing.T) {
 	if got := w.sent[0].headers["authorization"]; got != posted.header {
 		t.Errorf("header %v, want %v", got, posted.header)
 	}
+
+	for _, body := range []any{42, 2.5, true, false} {
+		client, w := must(t, over{})
+		if res := direct(t, client, "POST", body); true != res["ok"] {
+			t.Fatalf("%v not ok: %v", body, res["err"])
+		}
+		if want := fmt.Sprint(body); w.sent[0].body != want {
+			t.Errorf("body %#v, want the text %s", w.sent[0].body, want)
+		}
+		verify(t, w.sent[0], vendor.secret)
+	}
 }
 
 func TestHmacPrimitiveRFC4231Case2(t *testing.T) {

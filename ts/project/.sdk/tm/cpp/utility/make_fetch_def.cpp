@@ -102,12 +102,12 @@ Value makeFetchDef(CtxPtr ctx) {
     return fetchdef;
   }
 
-  // A map or a list is JSON, and so is a scalar on a point that declares a
-  // JSON body. Anything else goes as given.
+  // A text goes as given unless the point declares a JSON body, and a stream
+  // always does. Any other value is JSON, a number's own text.
   if (!is_nullish(spec->body)) {
     const Value& body = spec->body;
-    bool scalar = body.is_string() || body.is_number() || body.is_bool();
-    if (body.is_map() || body.is_list() || (scalar && isJsonRequest(ctx->point))) {
+    if (body.is_map() || body.is_list() || body.is_number() || body.is_bool() ||
+        (body.is_string() && isJsonRequest(ctx->point))) {
       map_put(fetchdef, "body", Value(Struct::jsonify(body)));
     } else {
       map_put(fetchdef, "body", body);

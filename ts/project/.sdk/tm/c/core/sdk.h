@@ -1296,6 +1296,8 @@ bool media_is_raw_request(voxgig_value* point);
 bool media_is_json_request(voxgig_value* point);
 void media_headers(voxgig_value* point, voxgig_value* headers);
 voxgig_value* media_raw_body(voxgig_value* reqdata);
+// The bytes sent for a definition's body, NULL for none. `made` is the caller's to free.
+const char* media_sent_bytes(voxgig_value* body, size_t* len, char** made);
 // A server's event stream: text, and no record. A 204 or a 304 has no body.
 bool media_is_event_stream(int64_t status, voxgig_value* headers);
 voxgig_value* prepare_headers_util(Context* ctx);
@@ -1420,7 +1422,7 @@ size_t transfer_cut_utf8(const char* text, size_t max);
 // The binary feature's clock: its `now` option, else the process clock.
 int64_t transfer_now(Context* ctx);
 PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms);
-// The timeout feature's deadline lapsed.
+// A request outlived the limit its definition sets.
 PNError* request_timeout_error(Context* ctx, int64_t ms);
 // Why a transfer may not take a redirect hop from one URL to another, or
 // NULL. A static string.

@@ -17,6 +17,7 @@ const LEFT_OUT_LINES = [
   'binary: origins has no read slot to follow',
   'binary: origins has no write slot to refuse',
   'clean: capability skipped, this SDK declares no binary slot',
+  'clean: link skipped, no answer of this SDK hands out a link to a file',
 ]
 
 // The line for an endpoint that a call reaches only by giving a header of its transfer.
@@ -26,7 +27,8 @@ const LEFT_OUT_ENDPOINT = new RegExp('^(binary|codec): \\w+\\.\\w+(:\\S+)? left 
 // The lines a suite prints that say how much it ran, and one per case.
 const TALLY_LINES = [
   /^(binary|codec|clean): ([a-z]+ ){0,2}ran \d+ case\(s\), \d+ failed$/,
-  /^clean: ((content|response|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
+  /^clean: ((content|response|answer|link|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
+  /^clean: capability left \d+ value\(s\) with the client, hid plain words in \d+ call\(s\)$/,
   /^clean: \d+ other credential record\(s\) carried a canary(: \S.*)?$/,
   /^binary: origins refused \d+ redirect\(s\), followed \d+, leaked \d+ credential\(s\)$/,
   /^(binary|codec|clean): (ok|FAILED) \S.*$/,
@@ -134,6 +136,8 @@ const platformLine = (target: string, line: string) =>
     ('string' === typeof p.line ? p.line === line : p.line.test(line)))
 
 
+const TERMINAL_CODES = /\x1b(\[[0-9;]*m|\([0B])/g
+
 // The suite lines of a run, and those of them that are neither a tally, the
 // reference's words, nor a platform line of `target`.
 function heldLines(target: string, out: string): { lines: string[], strange: string[] } {
@@ -141,7 +145,7 @@ function heldLines(target: string, out: string): { lines: string[], strange: str
   const strange: string[] = []
   let pending = false
   for (const raw of out.split(/\r?\n/)) {
-    const line = raw.trim().replace(/^#\s*/, '')
+    const line = raw.replace(TERMINAL_CODES, '').trim().replace(/^#\s*/, '')
     // busted names a pending test on the line after its location.
     const named = pending
     pending = /^Pending (->|→) \S+ @ \d+$/.test(line)

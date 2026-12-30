@@ -8,6 +8,8 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
+using Voxgig.Struct;
+
 using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Feature;
@@ -118,15 +120,25 @@ internal sealed class BinarySessions
 
     private static string OriginOf(Uri url) => url.Scheme + "://" + url.Authority;
 
-    private static string? ApiOrigin(Context ctx) =>
-        StructUtilsBase(ctx) is string base_ && Uri.TryCreate(base_, UriKind.Absolute, out var url) ? OriginOf(url) : null;
-
-    private static object? StructUtilsBase(Context ctx) => SdkOption.Option(ctx, SdkOption.OPTION["base"]);
+    // The URL is on an origin the entity's operations go to: the client's base,
+    // or a server that one of them declares.
+    private static bool OwnOrigin(Context ctx, string entity, Uri url)
+    {
+        var ops = StructUtils.GetPath(ctx.Config, new List<object?> { "entity", entity, "op" })
+            as Dictionary<string, object?>;
+        var servers = (ops ?? new Dictionary<string, object?>()).Values
+            .SelectMany(op => StructUtils.GetProp(op, "points") as List<object?> ?? new List<object?>())
+            .SelectMany(point => StructUtils.GetProp(point, "servers") as List<object?> ?? new List<object?>());
+        return SdkUtility.ApiOrigin(ctx, url.AbsoluteUri, new Dictionary<string, object?>
+        {
+            ["origins"] = servers.Select(server => (object?)SdkUtility.ServerUrl(ctx, server).Url).ToList(),
+        });
+    }
 
     // The API's own origin, or a host the hosts option names.
-    private static bool Reachable(Context ctx, string? origin, Uri url)
+    private static bool Reachable(Context ctx, bool own, Uri url)
     {
-        if (OriginOf(url) == origin)
+        if (own)
         {
             return true;
         }
@@ -250,7 +262,7 @@ internal sealed class BinarySessions
             {
                 throw Invalid("holds a session URL with credentials in it");
             }
-            if (!Reachable(ctx, ApiOrigin(ctx), url))
+            if (!Reachable(ctx, OwnOrigin(ctx, entity.GetName(), url), url))
             {
                 throw Invalid("holds a session URL on an origin this client does not reach");
             }
@@ -266,7 +278,7 @@ internal sealed class BinarySessions
         state.Size = size;
         state.Sha256 = sha as string;
         state.Location = url?.AbsoluteUri;
-        state.Origin = ApiOrigin(ctx);
+        state.Origin = url == null ? null : OriginOf(url);
         state.Resumed = true;
         return next;
     }
@@ -561,7 +573,7 @@ internal sealed class BinarySessions
         {
             return;
         }
-        if (!Reachable(ctx, state.Origin, url))
+        if (!Reachable(ctx, OriginOf(url) == state.Origin, url))
         {
             throw ctx.MakeError("binary_redirect_refused", "The upload session is on another origin, which no " +
                 "append reaches unless the binary feature's hosts option names it.");

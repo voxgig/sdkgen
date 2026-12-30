@@ -74,8 +74,19 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     val entities: MutableMap<String, Any?> = Helpers.toMapAny(Struct.clone(entity)) ?: linkedMapOf()
 
     val testFetcher: FetcherFn = { fctx, _, fetchdef ->
-      synchronized(this.lock) {
-        serve(fctx, entities, fetchdef)
+      val out = synchronized(this.lock) {
+        serve(fctx, entities, fetchdef, null)
+      }
+      if (out != null) {
+        out
+      } else {
+        // A body is read only for a record that is there, and outside the lock,
+        // as its source can make a request of its own; the answer then looks
+        // the record up again.
+        val body = bodyBytes(fetchdef?.get("body"))
+        synchronized(this.lock) {
+          serve(fctx, entities, fetchdef, body)
+        }
       }
     }
 
@@ -216,8 +227,9 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     return v != null && "__UNDEFINED__" != v
   }
 
+  // Answers null where it needs the request's body and was not given it.
   private fun serve(ctx: Context, entity: MutableMap<String, Any?>,
-    fetchdef: MutableMap<String, Any?>?): Any? {
+    fetchdef: MutableMap<String, Any?>?, body: ByteArray?): Any? {
     val op = ctx.op
     // A record created for an entity nothing seeded is kept for the next call.
     var entmap = Helpers.toMapAny(Struct.getprop(entity, op.entity))
@@ -228,7 +240,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
     val slotkind = slotKind(ctx.config, op.entity, ctx.point, op.name)
     if ("read" == slotkind || "write" == slotkind) {
-      return slotAnswer(ctx, op, entmap, fetchdef, slotkind)
+      return slotAnswer(ctx, op, entmap, fetchdef, slotkind, body)
     }
 
     when (op.name) {
@@ -257,6 +269,9 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
           // update miss: 404, never another record
           return respond(ctx, 404, null, extra("statusText", "Not found"))
         }
+        if ("parts" == slotkind && body == null) {
+          return null
+        }
         if (ent is MutableMap<*, *>) {
           Struct.merge(Struct.jt(ent, record(ctx)))
         }
@@ -264,7 +279,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val out = Struct.clone(ent)
         if ("parts" == slotkind) {
           return partsAnswer(ctx, op.entity, Struct.getprop(ent, "id", null), fetchdef,
-            respond(ctx, 200, out, null))
+            respond(ctx, 200, out, null), body!!)
         }
         return respond(ctx, 200, out, null)
       }
@@ -280,6 +295,9 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         return respond(ctx, 200, null, null)
       }
       "create" -> {
+        if ("parts" == slotkind && body == null) {
+          return null
+        }
         buildArgs(ctx, op, ctx.reqdata)
         var id = sentForm(paramValue(ctx, ctx.point, "id"))
         if (id == null) {
@@ -306,7 +324,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
           Struct.delprop(entm, "\$KEY")
           val out = Struct.clone(entm)
           if ("parts" == slotkind) {
-            return partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null))
+            return partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null), body!!)
           }
           return respond(ctx, 200, out, null)
         }
@@ -512,7 +530,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   }
 
   private fun slotAnswer(ctx: Context, op: Operation, entmap: MutableMap<String, Any?>,
-    fetchdef: MutableMap<String, Any?>?, way: String): Any? {
+    fetchdef: MutableMap<String, Any?>?, way: String, data: ByteArray?): Any? {
     val ent = slotRecord(ctx, op, entmap)
       ?: return respond(ctx, 404, null, extra("statusText", "Not found"))
     val slot = Struct.getpath(ctx.point, listOf("select", "\$action")) as? String ?: ""
@@ -523,7 +541,9 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     }
 
     if ("write" == way) {
-      val data = bodyBytes(fetchdef?.get("body"))
+      if (data == null) {
+        return null
+      }
       if (0 != precondition(stored, fetchdef, false)) {
         return respond(ctx, 412, null, extra("statusText", "Precondition Failed"))
       }
@@ -575,11 +595,10 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
   // A multipart write fills a slot per binary field, named for the field.
   private fun partsAnswer(ctx: Context, entity: Any?, id: Any?, fetchdef: MutableMap<String, Any?>?,
-    answer: Any?): Any? {
+    answer: Any?, body: ByteArray): Any? {
     val fields = Struct.getpath(ctx.point, listOf("body", "fields")) as? List<*> ?: listOf<Any?>()
     val binary = fields.filter { true == Struct.getprop(it, "binary", null) }
       .map { Struct.getprop(it, "name", null).toString() }
-    val body = bodyBytes(fetchdef?.get("body"))
     val b = Regex("boundary=(?:\"([^\"]+)\"|([^;\\s]+))", RegexOption.IGNORE_CASE)
       .find(header(fetchdef, "content-type"))
       ?: return respond(ctx, 400, null, extra("statusText", "Bad Request"))

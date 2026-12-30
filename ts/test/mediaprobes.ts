@@ -366,6 +366,22 @@ const MEDIA_CASES: MediaCase[] = [
       contentType: 'text/plain', bodyHex: Buffer.from(TEXT, 'utf8').toString('hex'),
     },
   },
+  ...[42, 0, 2.5, true, false].map((value): MediaCase => ({
+    name: 'a text body given as ' + value + ' goes out as its text',
+    entity: 'cat', op: 'update', input: { id: 'c01', $body: value },
+    expect: {
+      method: 'PUT', path: '/cat/c01', accept: null,
+      contentType: 'text/plain', bodyHex: Buffer.from(String(value)).toString('hex'),
+    },
+  })),
+  ...[42, false].map((value): MediaCase => ({
+    name: 'a raw request\'s body given as ' + value + ' goes out as its text',
+    entity: 'cat', op: 'direct', input: { method: 'POST', path: '/cat', body: value },
+    expect: {
+      method: 'POST', path: '/cat', accept: 'application/json',
+      bodyHex: Buffer.from(String(value)).toString('hex'),
+    },
+  })),
   {
     name: 'a declared JSON type replaces the default',
     entity: 'picture', op: 'update', input: { id: 'p01', title: 'Mars' },

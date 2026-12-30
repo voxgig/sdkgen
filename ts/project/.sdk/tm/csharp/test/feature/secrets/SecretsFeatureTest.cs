@@ -108,6 +108,11 @@ internal class Wire
     public int? Expires;
     public int TokenOk = int.MaxValue;
 
+    // Fields each token answer holds beside the token; and the one refresh
+    // token taken, each answer giving the next.
+    public Dictionary<string, object?> Beside = new();
+    public string? Takes;
+
     private int _issued;
     private int _apicalls;
 
@@ -153,6 +158,18 @@ internal class Wire
                 {
                     answer["expires_in"] = Expires;
                 }
+                foreach (var kv in Beside)
+                {
+                    answer[kv.Key] = kv.Value;
+                }
+                if (null != Takes && Takes != Sent("refresh_token").Last())
+                {
+                    return Response(401, new Dictionary<string, object?>());
+                }
+                if (null != Takes)
+                {
+                    answer["refresh_token"] = Takes = "ROTATED0" + _issued;
+                }
                 return Response(200, answer);
             }
 
@@ -190,6 +207,10 @@ internal class Wire
             return Calls.FindAll(c => c.Url.EndsWith("/" + TokenPath, StringComparison.Ordinal));
         }
     }
+
+    // What each token request held under a name.
+    public List<string?> Sent(string name) => Token().ConvertAll(call =>
+        JsonDocument.Parse(call.Body).RootElement.TryGetProperty(name, out var held) ? held.GetString() : null);
 
     // What went out, for a failure message that names the leak rather than
     // just its count.
@@ -1540,6 +1561,53 @@ public class SecretsFeatureTest
         }
     }
 
+    // A bare request to another origin carries nothing the feature resolves or
+    // refreshes, and a refusal from there refreshes nothing.
+    [Fact]
+    public void ARefusalFromAnotherOriginRefreshesNoTokenAndCarriesNone()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var w = new Wire { ApiStatus = new List<int> { 403, 200, 403 } };
+            var client = SecretsClient(w, new Dictionary<string, object?>
+            {
+                ["feature"] = ExchangeOpts(new Dictionary<string, object?>
+                {
+                    ["statuses"] = new List<object?> { 401, 403 },
+                }),
+            });
+
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            Assert.True(2 == w.Token().Count, "the API's own refusal refreshes a token");
+            CredentialIs(w.Api()[1].Auth, "ACCESS02");
+
+            var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+                client.GetRootCtx());
+            var res = SdkUtility.BareRequest(ctx, "http://elsewhere.test/denied", new Dictionary<string, object?>
+            {
+                ["headers"] = new Dictionary<string, object?> { ["Range"] = "bytes=0-9" },
+            });
+
+            Assert.Equal(403, StructUtils.GetProp(res, "status"));
+            Assert.True(2 == w.Token().Count, "another origin's refusal refreshed a token");
+            Assert.True(3 == w.Api().Count, "another origin's refusal was sent again");
+            var bare = w.Api()[2];
+            Assert.False(bare.HasAuth, "a credential went to another origin: " + w.Report());
+            Assert.Equal("bytes=0-9", bare.Values);
+            foreach (var secret in new[] { "REFRESH01", "ACCESS01", "ACCESS02" })
+            {
+                Assert.DoesNotContain(secret, bare.Url);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
     [Fact]
     public void ATokenRefreshedOnARefusalIsPlacedAsPrepareAuthPlacesIt()
     {
@@ -1564,6 +1632,76 @@ public class SecretsFeatureTest
         {
             Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
         }
+    }
+
+    // A new refresh token an answer gives is the one sent next, until the store
+    // changes its own.
+    [Fact]
+    public void ANewRefreshTokenAnAnswerGivesIsTheOneSentNextUntilTheStoreChangesItsOwn()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        var (held, uncached, changed, kept) = (0, 0, 0, 0);
+        try
+        {
+            foreach (var cache in new[] { true, false })
+            {
+                Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+                var w = new Wire { ApiStatus = new List<int> { 401, 200, 401, 200, 401, 200 }, Takes = "REFRESH01" };
+                var feature = ExchangeOpts(null);
+                (feature["secrets"] as Dictionary<string, object?>)!["cache"] = cache;
+                var client = SecretsClient(w, new Dictionary<string, object?> { ["feature"] = feature });
+
+                foreach (var path in new[] { "/one", "/two" })
+                {
+                    var res = client.Direct(new Dictionary<string, object?> { ["path"] = path });
+                    Assert.True(Equals(true, res["ok"]),
+                        path + ", cache " + cache + ": sent " + string.Join(", ", w.Sent("refresh_token")));
+                }
+                Assert.Equal(new[] { "REFRESH01", "ROTATED01", "ROTATED02" }, w.Sent("refresh_token"));
+                (held, uncached) = cache ? (held + 2, uncached) : (held, uncached + 2);
+
+                Assert.DoesNotContain("ROTATED0",
+                    client.GetUtility().Clean(client.GetRootCtx(), "sent ROTATED01, then ROTATED02") as string);
+
+                if (!cache)
+                {
+                    w.Takes = "REFRESH02";
+                    Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH02");
+                    var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/three" });
+                    Assert.True(Equals(true, res["ok"]),
+                        "a changed store: sent " + string.Join(", ", w.Sent("refresh_token")));
+                    Assert.Equal("REFRESH02", w.Sent("refresh_token")[3]);
+                    changed++;
+                }
+            }
+
+            // What each kind of request sends next, by what the answer holds.
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+            foreach (var (request, beside, next) in new (string, Dictionary<string, object?>, string)[]
+            {
+                ("refresh", new() { ["refresh"] = "NEXT01" }, "NEXT01"),
+                ("refreshToken", new() { ["refreshToken"] = "NEXT01", ["refresh_token"] = "OTHER01" }, "NEXT01"),
+                ("refreshToken", new() { ["refresh_token"] = "NEXT01" }, "NEXT01"),
+                ("refresh_token", new() { ["refresh_token"] = "" }, "REFRESH01"),
+                ("api_key", new() { ["api_key"] = "OTHER01", ["refresh_token"] = "OTHER01" }, "REFRESH01"),
+            })
+            {
+                var w = new Wire { ApiStatus = new List<int> { 401, 200 }, Beside = beside };
+                SecretsClient(w, new Dictionary<string, object?>
+                {
+                    ["feature"] = ExchangeOpts(new Dictionary<string, object?> { ["request"] = request }),
+                }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+                Assert.Equal(new[] { "REFRESH01", next }, w.Sent(request));
+                kept += "REFRESH01" == next ? 1 : 0;
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+        Console.WriteLine("secrets: rotated refresh tokens: sent next " + held + " of 2, with cache off " +
+            uncached + " of 2, a changed store's " + changed + " of 1, another kind's kept " + kept + " of 2");
     }
 
     // Whichever scheme the client chose, the re-placed token is what

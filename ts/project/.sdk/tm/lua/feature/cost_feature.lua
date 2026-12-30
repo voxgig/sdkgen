@@ -30,6 +30,7 @@ local BaseFeature = require("feature.base_feature")
 local vs = require("utility.struct.struct")
 local op_key = require("utility.op_key")
 local ascii = require("utility.ascii")
+local originmod = require("utility.origin")
 
 local CostFeature = {}
 CostFeature.__index = CostFeature
@@ -102,6 +103,9 @@ function CostFeature:init(ctx, options)
   local inner = utility.fetcher
 
   utility.fetcher = function(fctx, fullurl, fetchdef)
+    if originmod.bare_of(fctx, fullurl, fetchdef) ~= nil then
+      return inner(fctx, fullurl, fetchdef)
+    end
     return cost_self:_charge(fctx, fullurl, fetchdef, inner)
   end
 end
@@ -155,7 +159,7 @@ function CostFeature:_charge(ctx, fullurl, fetchdef, inner)
   -- could never stop it.
   local res, err = inner(ctx, fullurl, fetchdef)
 
-  local amount, source = self:_price(ctx, res)
+  local amount, source = self:_price(ctx, res, fullurl)
   local cost = self.client._cost
 
   local pending = self.pending[ctx]
@@ -331,11 +335,15 @@ function CostFeature:_commit(ctx, pending, call)
 end
 
 
--- Price one attempt: a reported header figure, else the rate table, else
--- the flat unit. Returns amount, source.
-function CostFeature:_price(ctx, res)
+-- Price one attempt: a header figure the API reported, else the rate table,
+-- else the flat unit. Returns amount, source. A redirect can leave the answer
+-- with another origin; one with no origin, which a transport given relative
+-- URLs reports, is the API's.
+function CostFeature:_price(ctx, res, url)
   local header = self.options["header"]
-  if type(header) == "string" and header ~= "" then
+  local answered = type(res) == "table" and type(res.url) == "string" and res.url ~= "" and res.url or url
+  local foreign = originmod.url_origin(answered) ~= nil and not originmod.api_origin(ctx, answered)
+  if type(header) == "string" and header ~= "" and not foreign then
     local v = self:_header(res, header)
     if v ~= nil then
       return v * self:_per_unit(), "header"

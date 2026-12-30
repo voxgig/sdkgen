@@ -362,6 +362,13 @@ describe("hmac", function()
     assert.is_true(direct(c, "POST", POSTED_BODY).ok)
     assert.are.equal(POSTED_BODY, w.sent[1].body)
     assert.are.equal(POSTED_HEADER, w.header(1, "authorization"))
+
+    for _, body in ipairs({ 42, 2.5, true, false }) do
+      local w = make_wire()
+      assert.is_true(direct(client({}, w), "POST", body).ok)
+      assert.are.equal(tostring(body), w.sent[1].body)
+      verify({ method = "POST", path = PATH, headers = w.sent[1].headers, body = w.sent[1].body })
+    end
   end)
 
   -- luasocket adds no Content-Type of its own, so an untyped body is signed,

@@ -50,23 +50,23 @@ it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 
 Optional `sv` lists the servers the operation declares for itself, or those
 its path item declares where it declares none, in declared order. Each has
-`url`, with each variable that has a default at it, and may have
-`description` and `variables`. apidef writes `sv` from 11.0.0. Where a
-default changed the URL, a later apidef also writes `template`, the URL
-before the defaults went in. `configDefinition` gives such a point
-`servers`, each with its `url`, its `template` where it has one and, where
-it declares any, `variables` mapping each name to its default. Every
-target's generated config carries it, and only the `ts` and `js` clients
-read it. They send the operation to the first server unless the caller sets
-`base`. Each variable of its `template`, else of its `url`, takes the value
-of the `server.variable` option under the variable's name, else its
+`url`, with each variable that has a default at it, and may have `description`
+and `variables`. apidef writes `sv` from 11.0.0. Where a default changed the
+URL, a later apidef also writes `template`, the URL before the defaults went
+in. `configDefinition` gives such a point `servers`, each with its `url`, its
+`template` where it has one and, where it declares any, `variables` mapping
+each name to its default. Every target's generated config carries it, and the
+clients of every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and
+`rust` read it. They send the operation to the first server unless the caller
+sets `base`. Each variable of its `template`, else of its `url`, takes the
+value of the `server.variable` option under the variable's name, else its
 default; a call that leaves one without a value fails with
-`server_var_required`. A variable that opens the URL stands for its origin,
-so a value that names no scheme and is not a path gets `https://`, as
-apidef gives it. The other targets send the operation to
-the client's base. In `ts` and `js` each server is also one of the API's
-origins for that operation's requests, so a redirect between it and the
-base's origin keeps the credential.
+`server_var_required`. A variable that opens the URL stands for its origin, so
+a value that names no scheme and is not a path gets `https://`, as apidef
+gives it. The other targets send the operation to the client's base. In the
+targets that read it each server is also one of the API's origins for that
+operation's requests, so a redirect between it and the base's origin keeps the
+credential.
 
 An operation itself takes `active: false` to leave it out of the SDK, as in
 `main: kit: entity: planet: op: remove: active: false`. Generation removes such
@@ -156,7 +156,7 @@ as declared:
 | `rb.kind` | Sent as |
 | --- | --- |
 | `json` | The request data, as JSON. |
-| `raw` | The `$body` of the data, as given, under the declared media type. |
+| `raw` | The `$body` of the data, as given, under the declared media type. A number or a boolean goes as its text. |
 | `form` | `application/x-www-form-urlencoded` pairs. |
 | `multipart` | `multipart/form-data` parts, under a random boundary. |
 
@@ -272,6 +272,7 @@ The task-first guide is [Move files with a generated SDK](../how-to/move-files.m
 | `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity; nothing else declares a slot. `entitySlots(entity)` derives them. |
 | `bn.max` | a binary point | The size bound the definition declares for the bytes. In generated code and documents, only a ts or js REFERENCE reads it, as the slot's size bound. |
 | `bn.field`, `bn.head` | a binary point | The record field holding the slot's metadata, and a `HEAD` declared on the route. Carried in the model; read by nothing in this release. |
+| `bn.link` | a point | The links to a file that the point's answer hands out. Each has `url`, where the link stands in the record: a field, a field of one object as `<object>.<field>`, or `header:` and the name of a response header. It has `dir`, `read` or `write`, and `slot`, the slot whose file it moves. apidef records them from 11.9.0. The generated config of every target lists them on the point and their places on the entity. `ts` and `js` [mask each link](../explanation/secret-redaction.md#two-layers) and [store no answer that holds one](./features.md#cache). Nothing moves a file by such a link in this release. |
 | `codec.tier` | `main.kit.target.<t>` | How far the target moves bodies that are not JSON; see the target table below. |
 | `provides.binary` | `main.kit.target.<t>` | The applicability tag the `binary` feature `needs`. A target that does not declare it gets none of the feature's source, and its documents never name the feature. `ts` and `js` declare it. |
 | `plugin.<p>.active` | `main.kit.feature.binary` | Turns on the `stream`, `fs` or `digest` plugin; each is `false` until the project sets it. An inactive plugin's files are not generated. |
@@ -1487,7 +1488,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `test.active` | Test mode: the `test` feature's mock transport answers every request, unless the caller sets `feature.test.active` itself. |
 | `clean` | Redaction of everything the SDK emits: `active`, the lists `keys` and `values`, `mask`, and the integers `hint` and `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server.name` | The name of a server the API declares, whose URL becomes the base. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
-| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In `ts` and `js` it also fills, by name, the variables of the server an operation declares. |
+| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and `rust` it also fills, by name, the variables of the server an operation declares. |
 | `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, an event stream, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. Some targets check an event stream only once it has ended: see [Event streams](#event-streams). |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 

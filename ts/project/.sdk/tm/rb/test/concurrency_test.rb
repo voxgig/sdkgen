@@ -3,7 +3,8 @@
 # Requests in flight at once on one client. Each resolves its operation
 # through the cache the client's root context shares with every request,
 # registers and cleans secrets through the one registry the client holds, and
-# updates what each active feature keeps for the client.
+# updates what each active feature keeps for the client. Those that need an
+# access token share one refresh of it.
 #
 # The interpreter switches threads about every 100ms, so each test runs long
 # enough to be switched in the middle of a resolution or a registration. A
@@ -11,6 +12,7 @@
 # threads at random lines of feature code instead.
 
 require "minitest/autorun"
+require "timeout"
 require_relative "../ProjectName_sdk"
 require_relative "runner"
 
@@ -48,6 +50,7 @@ class ConcurrencyTest < Minitest::Test
   # these requests, and a rate limit would hold them.
   BARE = { "cache" => { "active" => false }, "ratelimit" => { "active" => false } }.freeze
   LISTS = 100
+  STALE = "CONCURRENCY-STALE"
 
   # Runs the block on WIDTH threads, released once every one is waiting, and
   # returns what they raised.
@@ -293,6 +296,147 @@ class ConcurrencyTest < Minitest::Test
     nil
   end
 
+  # A token endpoint, and an API that refuses STALE, the first `refuses` times
+  # where that is given. A refresh runs the block, given its number, and answers
+  # the next token, the first with a life of `expires` seconds; while `failing`
+  # is set it is a 503, after 300 ms. With a `gap`, no request carrying STALE is
+  # refused before all have arrived, and each that much later than the last.
+  # Where it `rotates`, it takes each refresh token once, answering with the
+  # next, and the API refuses ACCESS01 too.
+  class RefreshApi
+    attr_reader :refreshed, :refused, :sent
+    attr_accessor :failing
+
+    def initialize(gap: 0, expires: nil, refuses: Float::INFINITY, rotates: false, &during)
+      @refreshed = 0
+      @refused = 0
+      @sent = []
+      @takes = "CONCURRENCY-REFRESH" if rotates
+      @stale = rotates ? [STALE, "ACCESS01"] : [STALE]
+      @failing = false
+      @gap = gap
+      @expires = expires
+      @refuses = refuses
+      @during = during || ->(_nth) { sleep 0.01 }
+      @lock = Mutex.new
+    end
+
+    def fetch
+      lambda { |url, fetchdef| url.end_with?("/auth/token") ? refresh(fetchdef) : list(url, fetchdef) }
+    end
+
+    private
+
+    def refresh(fetchdef)
+      nth = @lock.synchronize { @refreshed += 1 }
+      if @failing
+        sleep 0.3
+        return answer(503, {})
+      end
+      token = { "access_token" => format("ACCESS%02d", nth) }
+      token["expires_in"] = @expires if 1 == nth && !@expires.nil?
+      if @takes
+        @sent << JSON.parse(fetchdef["body"])["refresh_token"]
+        return answer(401, {}) if @sent.last != @takes
+        token["refresh_token"] = @takes = format("ROTATED%02d", nth)
+      end
+      @during.call(nth)
+      answer(200, token)
+    end
+
+    def list(url, fetchdef)
+      nth = nil
+      if @stale.any? { |token| carries?(url, fetchdef, token) }
+        nth = @lock.synchronize { @refused += 1 if @refused < @refuses }
+      end
+      return answer(200, [{ "id" => "c1" }]) if nth.nil?
+      if 0 < @gap
+        limit = Time.now + 10
+        sleep 0.001 until WIDTH <= @refused || limit < Time.now
+        sleep nth * @gap
+      end
+      answer(401, {})
+    end
+
+    def answer(status, body)
+      text = { 200 => "OK", 401 => "Unauthorized", 503 => "Service Unavailable" }[status]
+      [{ "status" => status, "statusText" => text, "headers" => { "content-type" => "application/json" },
+         "json" => lambda { body } }, nil]
+    end
+
+    # Whether a request carries the token: in its URL, in a header, or as the
+    # user of a Basic pair.
+    def carries?(url, fetchdef, token)
+      [url, *(fetchdef["headers"] || {}).values].map(&:to_s).any? do |text|
+        text.include?(token) ||
+          (text.downcase.start_with?("basic ") && text[6..].unpack1("m").start_with?("#{token}:"))
+      end
+    end
+  end
+
+  # The accessor the refresh tests list with. Where one cannot run on this SDK
+  # it skips, saying why after label.
+  def refresh_lister(label)
+    config = ProjectNameConfig.shared_config
+    accessor = nil
+    why = if !(config["feature"] || {}).key?("secrets")
+      "this SDK lacks the secrets feature"
+    elsif !ProjectNameTestRunner.at_home(config["options"] || {}).key?("auth")
+      "this SDK's config declares no auth"
+    elsif ProjectNameTestRunner.keyed.nil?
+      ProjectNameTestRunner::UNKEYED
+    else
+      accessor = lister(feature_client(nil, {}))
+      "no entity of this SDK lists"
+    end
+    if accessor.nil?
+      puts "\n#{label}: skipped, #{why}"
+      skip why
+    end
+    accessor
+  end
+
+  # A live client whose secrets feature refreshes its token at api, holding one
+  # to start with where token is given. A project may start retry, which would
+  # send another request.
+  def refreshing_client(api, token = nil, features = {})
+    exchange = {
+      "active" => true, "grant" => "refresh_token",
+      "url" => "http://concurrency.test/api/auth/token",
+      "request" => "refresh_token", "response" => "access_token",
+      "statuses" => [401], "retries" => 1,
+    }
+    options = ProjectNameTestRunner.credential(token).merge({
+      "refresh" => "CONCURRENCY-REFRESH",
+      "base" => "http://concurrency.test/api",
+      "system" => { "fetch" => api.fetch },
+      "feature" => BARE.merge("retry" => { "active" => false },
+                              "secrets" => { "active" => true, "exchange" => exchange }).merge(features),
+    })
+    ProjectNameSDK.new(ProjectNameTestRunner.keyed(ProjectNameTestRunner.at_path(options)))
+  end
+
+  def secrets_of(client)
+    client.features.find { |f| "secrets" == f.get_name }
+  end
+
+  # As refresh_lister, for a test of calls the timeout feature limits.
+  def limited_lister(label)
+    accessor = refresh_lister(label)
+    return accessor if ProjectNameConfig.shared_config["feature"].key?("timeout")
+    puts "\n#{label}: skipped, this SDK lacks the timeout feature"
+    skip "this SDK lacks the timeout feature"
+  end
+
+  # Lists on WIDTH threads released together, the nth after n times gap, and
+  # returns what they raised.
+  def lists(client, accessor, gap = 0)
+    at_once do |n|
+      sleep n * gap
+      client.public_send(accessor).list
+    end
+  end
+
   # Requests at once on one client with each of the SDK's features active:
   # what a feature keeps for the client is shared by every request, and
   # counts each request once.
@@ -386,5 +530,174 @@ class ConcurrencyTest < Minitest::Test
     answered = Array.new(wrong.size) { wrong.pop }
     assert_empty raised, "raised: #{raised.inspect}"
     assert_empty answered
+  end
+
+  # First requests at once on one client while its token endpoint fails: they
+  # make one refresh between them and each fails with its error, and the first
+  # request after it refreshes again.
+  def test_concurrent_first_requests_share_one_failed_refresh
+    accessor = refresh_lister("refresh")
+    api = RefreshApi.new
+    api.failing = true
+    client = refreshing_client(api)
+    raised = lists(client, accessor)
+    first = api.refreshed
+    shared = raised.count { |err| err.message.include?("token exchange failed: 503") }
+
+    puts "\nrefresh: #{shared} of #{WIDTH} first requests shared #{first} failed refresh(s)"
+    assert_equal 1, first
+    assert_equal WIDTH, shared, "raised: #{raised.inspect}"
+
+    api.failing = false
+    client.public_send(accessor).list
+    assert_equal 2, api.refreshed
+  end
+
+  # A request interrupted while it refreshes, as the timeout feature does: the
+  # requests that wait for its refresh share another.
+  def test_concurrent_requests_outlive_an_interrupted_refresh
+    accessor = refresh_lister("interrupt")
+    client = nil
+    waiting = []
+    api = RefreshApi.new do |nth|
+      next unless 1 == nth
+      waiting = Array.new(WIDTH) { Thread.new { client.public_send(accessor).list } }
+      sleep 0.001 until waiting.all?(&:stop?)
+      raise Interrupt
+    end
+    client = refreshing_client(api)
+    assert_raises(Interrupt) { client.public_send(accessor).list }
+    limit = Time.now + 10
+    answered = waiting.count { |thread| thread.join([limit - Time.now, 0].max) }
+
+    puts "\ninterrupt: #{answered} of #{WIDTH} requests waiting for an interrupted refresh " \
+         "shared #{api.refreshed - 1} more"
+    assert_equal WIDTH, answered
+    assert_equal 2, api.refreshed
+  end
+
+  # Calls their time limit stops while they wait for one refresh, at an endpoint
+  # that takes each refresh token once: the refresh goes on, on the one thread
+  # they leave behind, and the refresh token its answer gives is the one sent
+  # next.
+  def test_concurrent_refresh_outlives_the_calls_that_wait_for_it
+    accessor = limited_lister("stopped")
+    ended = Queue.new
+    api = RefreshApi.new(rotates: true) { |nth| ended.pop if 1 == nth }
+    client = refreshing_client(api, STALE, "timeout" => { "active" => true, "ms" => 500 })
+    Timeout.timeout(1) { nil } # starts the thread every time limit shares
+    threads = Thread.list
+    stopped = lists(client, accessor)
+    left = (Thread.list - threads).length
+    ended << true
+    raised = lists(client, accessor)
+
+    puts "\nstopped: #{WIDTH - raised.length} of #{WIDTH} requests answered after a call's limit " \
+         "stopped it refreshing, #{api.sent.length} refresh token(s) sent once each"
+    assert_equal WIDTH, stopped.count { |e| e.message.include?("timeout of 500ms") }, stopped.inspect
+    assert_equal 1, left, "threads left by #{WIDTH} stopped calls"
+    assert_empty raised
+    assert_equal %w[CONCURRENCY-REFRESH ROTATED01], api.sent
+  end
+
+  # A refresh its endpoint never answers ends at a limit of its own, and the
+  # next request refreshes again.
+  def test_concurrent_refresh_without_an_answer_ends
+    accessor = limited_lister("unanswered")
+    api = RefreshApi.new { |nth| sleep if 1 == nth }
+    client = refreshing_client(api, nil, "timeout" => { "active" => true, "ms" => 5000 })
+    secrets_of(client).instance_variable_set(:@refreshlimit, 0.2)
+    ended = lists(client, accessor).count { |e| e.message.include?("no answer in 0.2 seconds") }
+    client.public_send(accessor).list
+
+    puts "\nunanswered: #{ended} of #{WIDTH} requests ended with a refresh that got no answer"
+    assert_equal WIDTH, ended
+    assert_equal 2, api.refreshed
+  end
+
+  # A refresh has no less time than the calls that wait for it, and no limit
+  # where they have none.
+  def test_a_refresh_has_the_time_of_its_calls
+    limited_lister("limit")
+    limits = [{ "active" => true, "ms" => 500 }, { "active" => true, "ms" => 45_500 },
+              { "active" => true, "ms" => 0 }, { "active" => false, "ms" => 45_500 }].map do |timeout|
+      client = refreshing_client(RefreshApi.new, nil, "timeout" => timeout)
+      secrets_of(client).instance_variable_get(:@refreshlimit)
+    end
+    assert_equal [30, 45.5, nil, nil], limits
+  end
+
+  # A refresh whose thread is killed fails the calls that wait for it, and the
+  # next request refreshes again.
+  def test_a_killed_refresh_fails_its_calls_alone
+    accessor = limited_lister("killed")
+    api = RefreshApi.new { |nth| Thread.current.kill if 1 == nth }
+    client = refreshing_client(api, nil, "timeout" => { "active" => true, "ms" => 5000 })
+    failed = assert_raises(StandardError) { client.public_send(accessor).list }
+    client.public_send(accessor).list
+    assert_includes failed.message, "its thread was killed"
+    assert_equal 2, api.refreshed
+  end
+
+  # A request the API accepts while a slow refresh runs, which the refusal of
+  # another started.
+  def test_concurrent_requests_needing_no_refresh_are_not_held_up
+    accessor = refresh_lister("waiting")
+    client = nil
+    answered = nil
+    api = RefreshApi.new(refuses: 1) do
+      answered = Thread.new { client.public_send(accessor).list }.join(5)
+    end
+    client = refreshing_client(api, STALE)
+    client.public_send(accessor).list
+
+    puts "\nwaiting: #{answered.nil? ? 0 : 1} of 1 requests needing no refresh answered while one ran"
+    refute_nil answered
+    assert_equal 1, api.refreshed
+  end
+
+  # Requests at once whose token the API refuses, each refusal answered later
+  # than the last: they make one refresh between them.
+  def test_concurrent_refused_requests_share_one_refresh
+    accessor = refresh_lister("refusal")
+    api = RefreshApi.new(gap: 0.005)
+    raised = lists(refreshing_client(api, STALE), accessor)
+
+    puts "\nrefusal: #{WIDTH - raised.length} of #{api.refused} refused requests " \
+         "shared #{api.refreshed} refresh(s)"
+    assert_empty raised
+    assert_equal WIDTH, api.refused
+    assert_equal 1, api.refreshed
+  end
+
+  # Requests begun one after another while a token is refreshed, each carrying
+  # the token held when it began: one refused for its token takes the one
+  # refreshed since, rather than refreshing again.
+  def test_concurrent_requests_compare_the_token_they_sent
+    accessor = refresh_lister("placement")
+    api = RefreshApi.new
+    raised = lists(refreshing_client(api, STALE), accessor, 0.005)
+
+    puts "\nplacement: #{WIDTH - raised.length} of #{WIDTH} requests made while a token " \
+         "was refreshed shared #{api.refreshed} refresh(s)"
+    assert_empty raised
+    assert_equal 1, api.refreshed
+  end
+
+  # Requests begun one after another once the token is past its life: they make
+  # one renewal between them.
+  def test_concurrent_renewals_share_one_refresh
+    accessor = refresh_lister("renewal")
+    api = RefreshApi.new(expires: 1)
+    client = refreshing_client(api)
+    client.public_send(accessor).list
+    sleep 1.1
+    raised = lists(client, accessor, 0.005)
+    renewed = api.refreshed - 1
+
+    puts "\nrenewal: #{WIDTH - raised.length} of #{WIDTH} requests past their token's life " \
+         "shared #{renewed} refresh(s)"
+    assert_empty raised
+    assert_equal 1, renewed
   end
 end

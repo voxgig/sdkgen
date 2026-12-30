@@ -919,6 +919,50 @@ let store_client (reads : slot list) =
   test_client (jo [("entity", records); ("binary", seeds)])
     (jo [("feature", jo [("binary", jo [("active", Bool true)])])])
 
+(* What a call answers on a thread of its own, within 20 seconds. A source's
+ * request goes there as a pipe's writer makes it. *)
+let apart (call : unit -> 'a) : 'a =
+  let made = Atomic.make None in
+  ignore (Thread.create (fun () -> Atomic.set made (Some (try Ok (call ()) with e -> Error e))) ());
+  let until = Unix.gettimeofday () +. 20. in
+  let rec wait () = match Atomic.get made with
+    | Some (Ok answer) -> answer
+    | Some (Error e) -> raise e
+    | None ->
+      check "the call did not return" (Unix.gettimeofday () < until);
+      Thread.delay 0.005;
+      wait () in
+  wait ()
+
+(* A reader over chunks that are each made as they are asked for. *)
+let made_of (chunks : (unit -> string) list) : unit -> string option =
+  let left = ref chunks in
+  fun () -> match !left with [] -> None | c :: rest -> left := rest; Some (c ())
+
+let store_part_case (s : slot) =
+  let field = match getp (getp s.s_point "body") "fields" with
+    | List r -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !r with
+        | Some f -> get_str_d f "name" "" | None -> "")
+    | _ -> "" in
+  ("store " ^ s.s_entity ^ "." ^ s.s_op ^ ": a file part whose source writes with the same client is stored whole",
+   fun () ->
+     let cl = test_client (jo [("entity", jo [(s.s_entity, jo [("p1", jo (params s.s_point))])])])
+         (jo [("feature", jo [("binary", jo [("active", Bool true)])])]) in
+     let write chunks =
+       let ent = match Sdk_client.entity cl s.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
+       let data = jo (params s.s_point @ select s.s_point) in
+       let sources = [(field, Sdk_binary.stream cl ~name:"part.bin" (made_of chunks))] in
+       match s.s_op with
+       | "create" -> ent.e_create ~sources data Noval
+       | "patch" -> ent.e_patch ~sources data Noval
+       | _ -> ent.e_update ~sources data Noval in
+     let ent = apart (fun () -> write [(fun () -> "whole ");
+                                       (fun () -> ignore (apart (fun () -> write [(fun () -> "other")])); "part")]) in
+     let id = vstring (getp (ent.e_data_get ()) "id") in
+     let store = Sdk_features.test_slots cl in
+     check ("the part's size: " ^ jsonify store)
+       (getp (getp (getp (getp store s.s_entity) id) field) "size" = Num 10.))
+
 let store_cases (reads : slot list) (writes : slot list) =
   let out = ref [] in
   let add name run = out := !out @ [(name, run)] in
@@ -1002,7 +1046,14 @@ let store_cases (reads : slot list) (writes : slot list) =
               let (_, h) = handle cl w and (_, rh) = handle cl r in
               let q = ref ["two "; "chunks"] in
               ignore (h.bh_put (Sdk_binary.stream cl (fun () -> match !q with [] -> None | c :: t -> q := t; Some c)));
-              check_eq "read back" (rh.bh_bytes ()) "two chunks"))
+              check_eq "read back" (rh.bh_bytes ()) "two chunks");
+        if has "stream" then
+          add (label ^ ": a put of a source that reads from the same client is read back whole") (fun () ->
+              let cl = store_client reads in
+              let (_, h) = handle cl w and (_, rh) = handle cl r in
+              let copied = made_of [(fun () -> apart (fun () -> rh.bh_bytes ())); (fun () -> " more")] in
+              ignore (apart (fun () -> h.bh_put (Sdk_binary.stream cl copied)));
+              check_eq "read back" (rh.bh_bytes ()) (seed_of r.s_slot ^ " more")))
     writes;
   !out
 
@@ -3655,7 +3706,8 @@ let () =
             @ List.concat_map multipart_cases multipart @ vector_cases ()
             @ List.concat_map join_cases write @ limit_cases () in
   if all = [] then print_endline "FAIL this SDK has a binary slot to drive: none was found";
-  let stored = store_cases read write in
+  let stored = store_cases read write
+               @ (if read <> [] && has "stream" then List.map store_part_case multipart else []) in
   if read <> [] && stored = [] then print_endline "FAIL this SDK has a slot to store: none was found";
   let sfailed = if read = [] then (lacking "store" no_read; 0) else snd (run_block "binary: store ran" stored) in
   let argued = List.concat_map argument_cases (read @ write) in

@@ -426,6 +426,13 @@ describe('redirects', () => {
 describe('the ts and js transports: a file transfer and other origins', () => {
   const SECRET = 'TRANSFER-SECRET-k4j8h2'
   const CAPABILITY = 'CAPSIG-p9o8i7u6y5'
+  const KEYID = 'CAPKEY-q1w2e3/20261230/eu-west-1/s3/request'
+  const TOKEN = 'captok-7'
+  // As a store signs a download, plain values beside the secret ones.
+  const SIGNED = '/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=' + encodeURIComponent(KEYID) +
+    '&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=' + TOKEN +
+    '&X-Amz-Signature=' + CAPABILITY + '&response-content-type=application%2Foctet-stream' +
+    '&response-content-disposition=attachment%3B%20filename%3Dtalk.wav'
   let api: Http.Server
   let other: Http.Server
   let apibase = ''
@@ -442,6 +449,7 @@ describe('the ts and js transports: a file transfer and other origins', () => {
         arrived.push({ where, method: String(req.method), url, headers: req.headers, body })
         const out: Record<string, [number, string]> = {
           '/dl-out': [302, otherbase + '/file?sig=' + CAPABILITY + '&x=1'],
+          '/dl-signed': [302, otherbase + SIGNED],
           '/dl-in': [302, '/file'],
           '/up-out': [307, otherbase + '/up'],
           '/up-in': [307, '/up-landed'],
@@ -500,9 +508,14 @@ describe('the ts and js transports: a file transfer and other origins', () => {
     }
   }
 
+  function loadUtility(target: string, name: string): any {
+    return 'ts' === target ? loadTemplate('ts/src/utility/' + name + '.ts') :
+      require(Path.join(TM, 'js', 'src', 'utility', name + '.js'))
+  }
+
   const FETCHERS: Record<string, () => any> = {
-    ts: () => loadTemplate('ts/src/utility/FetcherUtility.ts').fetcher,
-    js: () => require(Path.join(TM, 'js', 'src', 'utility', 'FetcherUtility.js')).fetcher,
+    ts: () => loadUtility('ts', 'FetcherUtility').fetcher,
+    js: () => loadUtility('js', 'FetcherUtility').fetcher,
   }
 
   const DOWNLOAD = { slot: 'audio', direction: 'read' }
@@ -528,6 +541,30 @@ describe('the ts and js transports: a file transfer and other origins', () => {
         message: 'went to ' + otherbase + '/file?sig=' + CAPABILITY + '&x=1', query: 'sig=' + CAPABILITY,
       }))
       assert.ok(!cleaned.includes(CAPABILITY), cleaned)
+    })
+
+    test(target + ': what a redirect names is masked for its call, and the client keeps none of it', async () => {
+      const ctx = { ...transferCtx(target), out: {} as any }
+      const kept = [...ctx.cleancfg.values]
+      const transfer = loadUtility(target, 'TransferUtility')
+      const later = { ...ctx, out: {} as any }
+      const seen = 'CAPSIG ' + [CAPABILITY, KEYID, TOKEN, otherbase + SIGNED].join(' ')
+
+      const res = await load()(ctx, apibase + '/dl-signed',
+        { method: 'GET', headers: creds(), transfer: DOWNLOAD })
+      assert.equal(await res.text(), 'BYTES')
+      assert.equal(ctx.utility.clean(ctx, seen), 'CAPSIG' + ' [redacted]'.repeat(4))
+      const plain = 'host 3600 application/octet-stream attachment; filename=talk.wav'
+      assert.equal(ctx.utility.clean(ctx, plain), plain)
+
+      // An answer that names a resource there, as the create of an upload session does.
+      const create = { ...ctx, out: {} as any }
+      transfer.registerLocation(create, apibase + '/up', { headers: { location: otherbase + SIGNED } })
+      assert.equal(ctx.utility.clean(create, seen), 'CAPSIG' + ' [redacted]'.repeat(4))
+      assert.equal(ctx.utility.clean(create, plain), plain)
+
+      assert.deepEqual(ctx.cleancfg.values, kept)
+      assert.equal(ctx.utility.clean(later, seen), seen)
     })
 
     test(target + ': a record request keeps today\'s rule, and registers nothing', async () => {

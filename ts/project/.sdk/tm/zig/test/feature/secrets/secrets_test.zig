@@ -215,6 +215,7 @@ const Call = struct {
     values: []const u8 = "",
     body: ?[]const u8,
     redirect: ?[]const u8,
+    timeout: i64 = 0,
     ctype: ?[]const u8 = null,
     authz: ?[]const u8 = null,
     headers: Value = .{ .null = {} },
@@ -235,6 +236,12 @@ const Wire = struct {
     tokenstatus: []const i64 = &.{200},
     /// The expires_in each token answer states, when set.
     expires: ?i64 = null,
+    /// What each token answer holds beside the token.
+    answer: []const h.Pair = &.{},
+    /// The one refresh token it takes, each answer giving the next, when set.
+    /// An answer is written over the last.
+    takes: ?[]const u8 = null,
+    given: [16]u8 = undefined,
     issued: usize = 0,
     apicalls: usize = 0,
 
@@ -271,6 +278,7 @@ const Wire = struct {
             .values = values.items,
             .body = body,
             .redirect = redirect,
+            .timeout = h.to_int(h.getp(fetchdef, "timeout")),
             .ctype = h.get_str(headers, "content-type"),
             .authz = h.get_str(headers, "authorization"),
             .headers = if (headers == .object) h.clone(headers) else h.omap(),
@@ -281,8 +289,15 @@ const Wire = struct {
             const token = self.tokens[@min(self.issued, self.tokens.len - 1)];
             const status = self.tokenstatus[@min(self.issued, self.tokenstatus.len - 1)];
             self.issued += 1;
-            const answer = h.jo(&.{.{ self.tokenfield, h.vstr(token) }});
+            const answer = h.jo(self.answer);
+            h.setp(answer, self.tokenfield, h.vstr(token));
             if (self.expires) |seconds| h.setp(answer, "expires_in", h.vnum(seconds));
+            if (self.takes) |takes| {
+                const takeable = std.fmt.allocPrint(h.A(), "{{\"refresh_token\":\"{s}\"}}", .{takes}) catch "";
+                if (!std.mem.eql(u8, takeable, body orelse "")) return response(401, h.omap());
+                self.takes = std.fmt.bufPrint(&self.given, "ROTATED0{d}", .{self.issued}) catch "";
+                h.setp(answer, "refresh_token", h.vstr(self.takes.?));
+            }
             return response(status, answer);
         }
 
@@ -949,6 +964,7 @@ test "secrets exchange: the refresh token refreshes an access token, and the req
     try testing.expect(contains(w.calls.items[0].body orelse "", "\"refresh_token\":\"REFRESH01\""));
     try testing.expect(std.mem.endsWith(u8, w.calls.items[0].url, "/api/auth/token"));
     try testing.expectEqualStrings("manual", w.calls.items[0].redirect orelse "");
+    try testing.expectEqual(@as(i64, 30000), w.calls.items[0].timeout);
     try testing.expect(w.api().len == 1);
     try credential_is(w.api()[0].auth, "ACCESS01");
 }
@@ -1051,6 +1067,75 @@ test "secrets exchange: a token past its expires_in is renewed before it is sent
     const want = try std.fmt.allocPrint(h.A(), "ACCESS0{d}", .{w.token_calls()});
     try credential_is(w.api()[1].auth, want);
     std.debug.print("\nsecrets: refresh grant renewed {d} token(s) on expiry\n", .{renewed});
+}
+
+// The refresh token a refresh sent, under the name its request gives it, which
+// is the one thing its body holds.
+fn sent_as(c: Call, field: []const u8) []const u8 {
+    const body = c.body orelse "";
+    const head = std.fmt.allocPrint(h.A(), "{{\"{s}\":\"", .{field}) catch "";
+    if (!std.mem.startsWith(u8, body, head) or !std.mem.endsWith(u8, body, "\"}")) return body;
+    return body[head.len .. body.len - 2];
+}
+
+test "secrets exchange: a new refresh token an answer gives is the one sent next, until the store changes its own" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var next = [_]usize{ 0, 0 };
+    var changed: usize = 0;
+    var kept: usize = 0;
+
+    for ([_]bool{ false, true }) |cache| {
+        // The endpoint takes each refresh token once, and answers with the next.
+        const w = Wire.new();
+        w.takes = "REFRESH01";
+        w.apistatus = &.{ 401, 200, 401, 200, 401, 200 };
+        const store = Scripted.new("REFRESH01", null);
+        const fopts = exchange_opts(h.ja(&.{store.fn_val()}), vnull());
+        h.setp(fopts, "cache", h.vbool(cache));
+        const client = secrets_client(w, h.omap(), fopts);
+        for ([_][]const u8{ "/one", "/two" }) |path| {
+            try testing.expect(h.get_bool(direct_at(client, path), "ok") orelse false);
+        }
+        const sent = token_calls(w);
+        try testing.expectEqual(@as(usize, 3), sent.len);
+        try testing.expectEqualStrings("REFRESH01", sent_as(sent[0], "refresh_token"));
+        for (sent[1..], [_][]const u8{ "ROTATED01", "ROTATED02" }) |c, want| {
+            try testing.expectEqualStrings(want, sent_as(c, "refresh_token"));
+            next[@intFromBool(cache)] += 1;
+            const cleaned = client.get_utility().clean(client.get_root_ctx(), h.vstr(want));
+            try testing.expect(!contains(h.stringify(cleaned), want));
+        }
+
+        if (!cache) {
+            store.value = "REFRESH02";
+            w.takes = "REFRESH02";
+            try testing.expect(h.get_bool(direct_at(client, "/three"), "ok") orelse false);
+            try testing.expectEqualStrings("REFRESH02", sent_as(token_calls(w)[3], "refresh_token"));
+            changed += 1;
+        }
+    }
+
+    // What each kind of request sends next, by what the answer holds.
+    const Kind = struct { request: []const u8, answer: []const h.Pair, next: []const u8 };
+    for ([_]Kind{
+        .{ .request = "refresh", .answer = &.{.{ "refresh", h.vstr("NEXT01") }}, .next = "NEXT01" },
+        .{ .request = "refreshToken", .answer = &.{ .{ "refreshToken", h.vstr("NEXT01") }, .{ "refresh_token", h.vstr("OTHER01") } }, .next = "NEXT01" },
+        .{ .request = "refreshToken", .answer = &.{.{ "refresh_token", h.vstr("NEXT01") }}, .next = "NEXT01" },
+        .{ .request = "refresh_token", .answer = &.{.{ "refresh_token", h.vstr("") }}, .next = "REFRESH01" },
+        .{ .request = "api_key", .answer = &.{ .{ "api_key", h.vstr("OTHER01") }, .{ "refresh_token", h.vstr("OTHER01") } }, .next = "REFRESH01" },
+    }) |kind| {
+        const w = Wire.new();
+        w.apistatus = &.{ 401, 200 };
+        w.answer = kind.answer;
+        _ = direct_probe(secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), h.jo(&.{.{ "request", h.vstr(kind.request) }}))));
+        const sent = token_calls(w);
+        try testing.expectEqual(@as(usize, 2), sent.len);
+        try testing.expectEqualStrings("REFRESH01", sent_as(sent[0], kind.request));
+        try testing.expectEqualStrings(kind.next, sent_as(sent[1], kind.request));
+        if (std.mem.eql(u8, kind.next, "REFRESH01")) kept += 1;
+    }
+
+    std.debug.print("\nsecrets: rotated refresh tokens: sent next {d} of 2, with cache off {d} of 2, a changed store's {d} of 1, another kind's kept {d} of 2\n", .{ next[1], next[0], changed, kept });
 }
 
 // exchange.url is the token endpoint and path is not read, and a client cannot
@@ -1668,6 +1753,7 @@ fn granted(w: *Wire, body: []const u8, pair: []const u8) !usize {
         try testing.expectEqualStrings(basic_of(pair), c.authz orelse "");
         try testing.expectEqualStrings(body, c.body orelse "");
         try testing.expectEqualStrings("manual", c.redirect orelse "");
+        try testing.expectEqual(@as(i64, 30000), c.timeout);
     }
     return refreshed.len;
 }

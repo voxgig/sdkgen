@@ -16,7 +16,7 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.OptionUtility
+import SCALAPACKAGE.utility.{Fetcher, OptionUtility}
 import SCALAPACKAGE.utility.struct.Struct
 
 object HmacTestMain {
@@ -371,6 +371,13 @@ object HmacTestMain {
     okOf(direct(sdk, "POST", POSTED_BODY))
     same(POSTED_BODY, sent.get(0).body)
     same(POSTED_HEADER, sent.get(0).headers.get("authorization"))
+
+    for (body <- List[Object](Int.box(42), Double.box(2.5), Boolean.box(true), Boolean.box(false))) {
+      val (sdk, sent) = client()
+      okOf(direct(sdk, "POST", body))
+      same(body.toString, sent.get(0).body)
+      verify(sent.get(0))
+    }
   }
 
   def theSigningPrimitiveMeetsRfc4231TestCase2(): Unit =
@@ -637,6 +644,91 @@ object HmacTestMain {
     w.toString
   }
 
+  // A request to another origin goes bare: neither it nor a hop of it is
+  // signed, and the credential it states goes as stated.
+  def aBareRequestIsNeverSignedNorIsAHopOfIt(): Unit = {
+    scheme()
+    listening { ex =>
+      if ("/hop" == ex.getRequestURI.getPath) {
+        ex.getResponseHeaders.set("location", "/landed")
+        ex.sendResponseHeaders(302, -1)
+      }
+      else answerOk(ex)
+    } { (there, away) =>
+      serving(answerOk) { (sdk, home) =>
+        val ctx = sdk.getUtility().makeContext(jmap("opname" -> "load"), sdk.getRootCtx())
+        val res = Fetcher.bareRequest(ctx, there + "/hop", jmap("headers" -> jmap("Authorization" -> "Token STATED")))
+        same(200, asMap(res).get("status"))
+        same(2, away.size)
+        for (req <- away.toArray.toList.map(_.asInstanceOf[Sent])) {
+          same("Token STATED", req.headers.get("authorization"), req.url + " was signed")
+        }
+        same((0, 0), counts(sdk))
+
+        okOf(sdk.direct(jmap("method" -> "GET", "path" -> "/own")))
+        verify(home.get(0))
+        same((1, 0), counts(sdk))
+      }
+    }
+  }
+
+  // A hop to a server the request's point declares stays on the API's
+  // origins, so it is signed again.
+  def aHopToAServerThePointDeclaresIsSignedAgain(): Unit = {
+    scheme()
+    listening(answerOk) { (there, away) =>
+      listening { ex =>
+        ex.getResponseHeaders.set("location", there + "/landed")
+        ex.sendResponseHeaders(307, -1)
+      } { (here, home) =>
+        val sdk = live(here)
+        val ctx = sdk.getUtility().makeContext(jmap("opname" -> "load",
+          "point" -> jmap("servers" -> jlist(jmap("url" -> (there + "/api/2.0"))))), sdk.getRootCtx())
+        val res = ctx.utility.fetcher(ctx, here + "/up",
+          jmap("method" -> "GET", "headers" -> new LinkedHashMap[String, Object]()))
+        same(200, asMap(res).get("status"))
+        same(1, away.size)
+        val first = verify(home.get(0))
+        val again = verify(away.get(0))
+        check(first != again, "the hop to a declared server kept the first signature")
+        same((2, 0), counts(sdk))
+      }
+    }
+  }
+
+  // Once a chain leaves the API's origins no later hop is signed, one back on
+  // the API included.
+  def aHopAfterTheChainLeftTheApiIsNeverSigned(): Unit = {
+    scheme()
+    var homebase = ""
+    listening { ex =>
+      ex.getResponseHeaders.set("location", homebase + "/home")
+      ex.sendResponseHeaders(307, -1)
+    } { (there, away) =>
+      listening { ex =>
+        if ("/away-back" == ex.getRequestURI.getPath) {
+          ex.getResponseHeaders.set("location", there.replace("127.0.0.1", "localhost") + "/back")
+          ex.sendResponseHeaders(307, -1)
+        }
+        else answerOk(ex)
+      } { (here, home) =>
+        homebase = here
+        val sdk = live(here)
+        val ctx = sdk.getUtility().makeContext(jmap("opname" -> "load",
+          "point" -> jmap("servers" -> jlist(jmap("url" -> (there + "/api/2.0"))))), sdk.getRootCtx())
+        val res = ctx.utility.fetcher(ctx, here + "/away-back",
+          jmap("method" -> "GET", "headers" -> new LinkedHashMap[String, Object]()))
+        same(200, asMap(res).get("status"))
+        same((1, 0), counts(sdk))
+        val seen = List("home" -> home, "away" -> away).flatMap { case (name, server) =>
+          server.toArray.toList.map(_.asInstanceOf[Sent]).map(req => name + " " + new URI(req.url).getPath +
+            (if (req.headers.get("authorization") == null) " -" else " signed"))
+        }
+        same(List("home /away-back signed", "home /home -", "away /back -"), seen)
+      }
+    }
+  }
+
   def main(args: Array[String]): Unit = {
     val cases: List[(String, () => Unit)] = List(
       "aGetIsSignedAsTheVendorExampleIs" -> (() => aGetIsSignedAsTheVendorExampleIs()),
@@ -646,6 +738,9 @@ object HmacTestMain {
         (() => aRedirectOnTheSameOriginIsSignedAfreshForItsOwnPath()),
       "aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain" ->
         (() => aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain()),
+      "aBareRequestIsNeverSignedNorIsAHopOfIt" -> (() => aBareRequestIsNeverSignedNorIsAHopOfIt()),
+      "aHopToAServerThePointDeclaresIsSignedAgain" -> (() => aHopToAServerThePointDeclaresIsSignedAgain()),
+      "aHopAfterTheChainLeftTheApiIsNeverSigned" -> (() => aHopAfterTheChainLeftTheApiIsNeverSigned()),
       "anUntypedBodyIsSignedWithTheTypeItIsSentWith" -> (() => anUntypedBodyIsSignedWithTheTypeItIsSentWith()),
       "aHexKeySignsAsTheBytesItSpells" -> (() => aHexKeySignsAsTheBytesItSpells()),
       "aRetryIsSignedAfreshWhereverHmacIsActivated" -> (() => aRetryIsSignedAfreshWhereverHmacIsActivated()),

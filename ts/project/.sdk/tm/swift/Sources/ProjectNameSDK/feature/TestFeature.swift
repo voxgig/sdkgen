@@ -545,10 +545,9 @@ public final class TestFeature: BaseFeature {
       return val
     }, nil)
 
-    let testFetcher: FetcherFunc = { ctx2, _fullurl, _fetchdef in
+    // Answers nil where it needs the request's body and was not given it.
+    let answer: (Context, VMap, Data?) -> Value? = { ctx2, _fetchdef, body in
       let op = ctx2.op!
-      self.mockLock.lock()
-      defer { self.mockLock.unlock() }
       // A record created for an entity nothing seeded is kept for the next call.
       let entmap: VMap
       if let found = gp(entity, op.entity).asMap {
@@ -561,8 +560,9 @@ public final class TestFeature: BaseFeature {
       let loads = gpath(ctx2.config, "entity", op.entity, "op", "load", "points").asList?.items ?? []
       let slotkind = testSlotKind(ctx2.point, op.name, loads)
       if slotkind == "read" || slotkind == "write" {
-        return try self.slotAnswer(ctx2, op, entmap, _fetchdef, slotkind!)
+        return self.slotAnswer(ctx2, op, entmap, _fetchdef, slotkind!, body)
       }
+      let unread = slotkind == "parts" && body == nil
 
       if op.name == "load" {
         let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
@@ -594,12 +594,15 @@ public final class TestFeature: BaseFeature {
           extra.entries["statusText"] = .string("Not found")
           return testRespond(ctx2, 404, .noval, extra)
         }
+        if unread {
+          return nil
+        }
         if ent.isMap {
           _ = merge(.list(VList([ent, .map(testRecord(ctx2.reqdata))])))
         }
         _ = try? delprop(ent, .string("$KEY"))
         if slotkind == "parts" {
-          return try self.partsAnswer(ctx2, op.entity, gp(ent, "id"), _fetchdef) {
+          return self.partsAnswer(ctx2, op.entity, gp(ent, "id"), _fetchdef, body!) {
             testRespond(ctx2, 200, clone(ent), nil)
           }
         }
@@ -614,6 +617,9 @@ public final class TestFeature: BaseFeature {
         }
         return testRespond(ctx2, 200, .noval, nil)
       } else if op.name == "create" {
+        if unread {
+          return nil
+        }
         _ = testBuildArgs(ctx2, op, ctx2.reqdata)
         var id = paramValue(ctx2, ctx2.point, "id")
         if isNil(id) {
@@ -633,7 +639,7 @@ public final class TestFeature: BaseFeature {
           entmap.entries[stringify(id)] = .map(entm)
           _ = try? delprop(.map(entm), .string("$KEY"))
           if slotkind == "parts" {
-            return try self.partsAnswer(ctx2, op.entity, id, _fetchdef) {
+            return self.partsAnswer(ctx2, op.entity, id, _fetchdef, body!) {
               testRespond(ctx2, 200, clone(.map(entm)), nil)
             }
           }
@@ -645,6 +651,19 @@ public final class TestFeature: BaseFeature {
       let extra = VMap()
       extra.entries["statusText"] = .string("Unknown operation")
       return testRespond(ctx2, 404, .noval, extra)
+    }
+
+    // Requests at once read and write the records one at a time. A body is
+    // read only for a record that is there, and outside the lock, as its
+    // source can make a request of its own; the answer then looks the record
+    // up again.
+    let testFetcher: FetcherFunc = { ctx2, _fullurl, _fetchdef in
+      let held = { (body: Data?) -> Value? in
+        self.mockLock.lock()
+        defer { self.mockLock.unlock() }
+        return answer(ctx2, _fetchdef, body)
+      }
+      return try held(nil) ?? held(testBodyBytes(gp(_fetchdef, "body")))!
     }
 
     // Optional network behaviour simulation over the mock transport.
@@ -732,7 +751,7 @@ public final class TestFeature: BaseFeature {
   }
 
   private func slotAnswer(_ ctx: Context, _ op: Operation, _ entmap: VMap, _ fetchdef: VMap,
-    _ way: String) throws -> Value
+    _ way: String, _ body: Data?) -> Value?
   {
     let notFound = vm(("statusText", .string("Not found")))
     let ent = slotRecord(ctx, op, entmap)
@@ -749,7 +768,9 @@ public final class TestFeature: BaseFeature {
     lock.unlock()
 
     if way == "write" {
-      let data = try testBodyBytes(gp(fetchdef, "body"))
+      guard let data = body else {
+        return nil
+      }
       if precondition(found, headers, false) != nil {
         return testRespond(ctx, 412, .noval, vm(("statusText", .string("Precondition Failed"))))
       }
@@ -817,14 +838,12 @@ public final class TestFeature: BaseFeature {
 
   // A multipart write fills a slot per binary field, named for the field.
   private func partsAnswer(_ ctx: Context, _ entity: String, _ id: Value, _ fetchdef: VMap,
-    _ answer: () -> Value) throws -> Value
+    _ body: Data, _ answer: () -> Value) -> Value
   {
     let binary = (gpath(ctx.point, "body", "fields").asList?.items ?? [])
       .filter { gp($0, "binary").asBool == true }
       .compactMap { gp($0, "name").asString }
-    guard let parts = testMultipartParts(try testBodyBytes(gp(fetchdef, "body")),
-      testHeader(gp(fetchdef, "headers"), "content-type"))
-    else {
+    guard let parts = testMultipartParts(body, testHeader(gp(fetchdef, "headers"), "content-type")) else {
       return testRespond(ctx, 400, .noval, vm(("statusText", .string("Bad Request"))))
     }
     let idText = id.asString ?? stringify(id)

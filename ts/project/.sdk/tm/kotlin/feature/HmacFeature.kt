@@ -16,6 +16,7 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.CleanConfig
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -57,6 +58,9 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
 
   @Suppress("UNCHECKED_CAST")
   private fun sign(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>): MutableMap<String, Any?> {
+    if (null != bareOf(ctx, url, fetchdef)) {
+      return fetchdef
+    }
     val format = this.format!!
     val testmode = true == Option.option(ctx, Option.DERIVED.testmode)
 

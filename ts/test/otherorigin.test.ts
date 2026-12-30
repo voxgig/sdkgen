@@ -145,7 +145,8 @@ function stack(lang: Lang, spec: {
   // The constructor's check of a bare request sits in front of the transport.
   const utility: any = {
     struct, fetcher: mods.bareGuard(spec.base || mods.fetcher),
-    clean: cleanmod.clean, cleanAdd: cleanmod.cleanAdd, cleanSecret: cleanmod.cleanSecret,
+    clean: cleanmod.clean, cleanAdd: cleanmod.cleanAdd, cleanAddCall: cleanmod.cleanAddCall,
+    cleanSecret: cleanmod.cleanSecret,
   }
   const cleancfg = cleanmod.makeCleanConfig({ ...CLEAN_DEFAULTS })
   const client: any = {
@@ -350,6 +351,37 @@ describe('otherorigin: a point carries the servers it declares into the config',
 })
 
 
+// apidef records the links to a file that an answer hands out in a point's `bn`.
+describe('otherorigin: a point carries the links its answer hands out into the config', () => {
+  const audio = { url: 'url', slot: 'audio', dir: 'read', expires: 'expires_at', origins: ['https://files.example.test'] }
+  const upload = { url: 'upload.url', slot: 'audio', dir: 'write', fields: 'upload.fields', digest: 'upload.sha256' }
+
+  const linkModel = (...links: any[]): any => {
+    const model = serverModel()
+    const file = model.main.kit.entity.file
+    const [point] = file.op.create.points
+    file.op.create.points = links.map((link) => ({ ...point, ...(undefined === link ? {} : { bn: { max: 9, link } }) }))
+    file.op.load = { name: 'load', points: [{ ...point, m: 'GET', a: false, bn: { link: [{ ...audio, url: 'off' }] } }] }
+    return model
+  }
+
+  test('each link, as the model states it, and the entity names where its answers hold one', () => {
+    const def = configDefinition(linkModel([audio, upload], [{ ...audio, url: 'header:location' }, audio])).def.entity.file
+    assert.deepEqual(def.op.create.points.map((point: any) => point.links),
+      [[audio, upload], [{ ...audio, url: 'header:location' }, audio]])
+    assert.deepEqual(def.links, ['header:location', 'upload.url', 'url'])
+  })
+
+  test('a point and an entity without a link hold no links key', () => {
+    for (const link of [undefined, [], [{ slot: 'audio', dir: 'read' }], 'url']) {
+      const def = configDefinition(linkModel(link)).def.entity.file
+      assert.equal('links' in def.op.create.points[0], false, JSON.stringify(link))
+      assert.equal('links' in def, false, JSON.stringify(link))
+    }
+  })
+})
+
+
 describe('otherorigin: apiOrigin', () => {
   for (const lang of LANGS) {
     test(lang + ': the client\'s base origin, by scheme, host and port exactly', () => {
@@ -547,7 +579,7 @@ describe('otherorigin: a bare request', () => {
       }
     })
 
-    test(lang + ': a credential the link states is sent as stated, and masked from then on', async () => {
+    test(lang + ': a credential the link states is sent as stated, and masked for its call alone', async () => {
       arrivals.length = 0
       const s = stack(lang, { features: [{ name: 'hmac' }] })
       const ctx = s.ctx()
@@ -561,6 +593,8 @@ describe('otherorigin: a bare request', () => {
       assert.equal(at('other')[0].headers['x-hmac'], undefined)
       assert.equal(s.clean.cleanSecret(ctx, 'x-note', 'Token ' + STATED), true)
       assert.ok(!JSON.stringify(s.clean.clean(ctx, { note: 'the token is ' + STATED })).includes(STATED))
+      assert.equal(s.clean.cleanSecret(s.ctx(), 'x-note', 'Token ' + STATED), false)
+      assert.deepEqual(ctx.cleancfg.values.filter((v: string) => v.includes(STATED)), [])
     })
 
     test(lang + ': a bare request that is redirected is never signed, and its credential stays on its origin',
@@ -663,6 +697,46 @@ describe('otherorigin: a bare request', () => {
       assert.equal(refused.code, 'binary_link_refused')
       assert.ok(refused.message.includes('authorization') && !refused.message.includes(BEARER), refused.message)
       assert.equal(arrivals.length, 0, 'a refused request was sent')
+    })
+
+    test(lang + ': a wrapper that rebuilds a bare request and moves it fails it', async () => {
+      const moves: [string, (url: string) => string][] = [
+        ['adds a query', (url) => url + '?added=1'],
+        ['another host', () => otherhost + '/moved'],
+      ]
+      const features = [
+        { name: 'hmac' },
+        { name: 'secrets', options: { exchange: { active: true, url: apibase + '/token', statuses: [401, 403] } } },
+      ]
+      for (const [label, move] of moves) {
+        for (const added of [{}, { authorization: 'Bearer ' + BEARER }] as Record<string, string>[]) {
+          arrivals.length = 0
+          tokens = 0
+          const wrap = (inner: any) => async (ctx: any, url: string, def: any) =>
+            inner(ctx, move(url), { method: def.method, headers: { ...def.headers, ...added } })
+          const s = stack(lang, { features, wrap, set: credentialSet(HMAC_SCHEME, BEARER_TOKEN) })
+          const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed', { method: 'GET' })
+          assert.equal(res instanceof Error, true, label + ': not refused')
+          assert.equal(res.code, 'binary_link_refused', label)
+          assert.ok(res.message.includes('URL') && !res.message.includes(BEARER), res.message)
+          assert.equal(s.client._hmac.signed, 0, label + ': a request to another origin was signed')
+          assert.equal(arrivals.length, 0, label + ': a refused request was sent')
+        }
+      }
+    })
+
+    test(lang + ': a request to the API beside a bare one of the same call is the API\'s', async () => {
+      arrivals.length = 0
+      const wrap = (inner: any) => async (ctx: any, url: string, def: any) => {
+        const own = await inner(ctx, apibase + '/ok', { method: 'GET', headers: {} })
+        assert.equal(own.status, 200, own?.message)
+        return inner(ctx, url, def)
+      }
+      const s = stack(lang, { features: [{ name: 'hmac' }], wrap })
+      const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed', { method: 'GET' })
+      assert.equal(res.status, 200, res?.message)
+      assert.deepEqual(arrivals.map((a) => a.origin + a.url + (null == a.headers['x-hmac'] ? '' : ' signed')),
+        [apibase + '/ok signed', declared + '/landed'])
     })
 
     test(lang + ': cost, ratelimit and cache leave a bare request out of what they count', async () => {

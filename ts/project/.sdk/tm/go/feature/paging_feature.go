@@ -11,6 +11,7 @@ import (
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 type PagingFeature struct {
@@ -56,17 +57,17 @@ func pagingOrigin(text string) string {
 	return strings.ToLower(pagingOriginRe.FindString(text))
 }
 
-func pagingForeign(link string, base string) bool {
-	origin := pagingOrigin(link)
-	return origin != "" && origin != pagingOrigin(base)
+func pagingForeign(ctx *core.Context, link string) bool {
+	return pagingOrigin(link) != "" && !utility.ApiOrigin(ctx, link, nil)
 }
 
 var pagingSchemeRe = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:`)
 
 // RFC 3986 reference resolution against the URL of the request that
-// returned the link. A link on that URL's origin comes back as its path and
-// query; an absolute link is left as the server wrote it.
-func pagingResolve(link string, requrl string) string {
+// returned the link. A link on the operation's own origin, which a followed
+// request passes as own, comes back as its path and query, any other whole;
+// an absolute link is left as the server wrote it.
+func pagingResolve(link string, requrl string, own string) string {
 	if requrl == "" || pagingSchemeRe.MatchString(link) {
 		return link
 	}
@@ -79,7 +80,11 @@ func pagingResolve(link string, requrl string) string {
 		return link
 	}
 	out := from.ResolveReference(ref)
-	if out.Scheme == from.Scheme && out.Host == from.Host {
+	home := out.Scheme == from.Scheme && out.Host == from.Host
+	if "" != from.Host && "" != own {
+		home = utility.OriginOf(out.String()) == own
+	}
+	if home {
 		out.Scheme, out.Host, out.User = "", "", nil
 	}
 	out.Fragment = ""
@@ -115,7 +120,11 @@ func pagingFollow(spec *core.Spec, next string) {
 		query[key] = spec.Query[key]
 	}
 
-	spec.Base = pagingOriginRe.FindString(spec.Base)
+	if other := utility.OriginOf(next); "" != other && other != utility.OriginOf(spec.Base) {
+		spec.Base = other
+	} else {
+		spec.Base = pagingOriginRe.FindString(spec.Base)
+	}
 	spec.Prefix = ""
 	spec.Path = path
 	spec.Suffix = ""
@@ -177,7 +186,7 @@ func (f *PagingFeature) PreRequest(ctx *core.Context) {
 	}
 
 	next, linked := paging["next"].(string)
-	linked = linked && !pagingForeign(next, spec.Base)
+	linked = linked && !pagingForeign(ctx, next)
 	part := ""
 	for _, each := range f.order(ctx.Point) {
 		if part == "" && paging[each] != nil && (each != "next" || linked) {
@@ -189,6 +198,7 @@ func (f *PagingFeature) PreRequest(ctx *core.Context) {
 	case "cursor":
 		pagingPlace(ctx, cursorParam)[cursorParam] = paging["cursor"]
 	case "next":
+		ctx.Out["paging"] = map[string]any{"origin": utility.OriginOf(spec.Base)}
 		pagingFollow(spec, next)
 	default:
 		// A record written back by PreResult holds the page just fetched as
@@ -513,17 +523,13 @@ func (f *PagingFeature) read(ctx *core.Context, empty bool) {
 		}
 	}
 
-	// A link to another origin is recorded, never followed, and ends the walk.
-	base := ""
-	if ctx.Spec != nil {
-		base = ctx.Spec.Base
-	} else if b, ok := core.Option(ctx, core.OPTION["base"]).(string); ok {
-		base = b
-	}
+	// A link to an origin that is not the API's is recorded, never followed,
+	// and ends the walk.
 	if link, ok := paging["next"].(string); ok && ctx.Spec != nil {
-		paging["next"] = pagingResolve(link, ctx.Spec.Url)
+		own, _ := core.ToMapAny(ctx.Out["paging"])["origin"].(string)
+		paging["next"] = pagingResolve(link, ctx.Spec.Url, own)
 	}
-	if link, ok := paging["next"].(string); ok && pagingForeign(link, base) {
+	if link, ok := paging["next"].(string); ok && pagingForeign(ctx, link) {
 		paging["foreign"] = link
 		delete(paging, "next")
 	}
@@ -720,6 +726,10 @@ func (f *PagingFeature) repeats(ctx *core.Context, link string) bool {
 		return false
 	}
 	limitParam := foptStr(f.options, "limitParam", "limit")
+	home, _ := core.ToMapAny(ctx.Out["paging"])["origin"].(string)
+	if home == "" {
+		home = utility.OriginOf(ctx.Spec.Url)
+	}
 	own := func(text string) []string {
 		path, query := pagingSplit(text)
 		if f.options["limit"] != nil && !slices.ContainsFunc(query, func(pair [2]string) bool {
@@ -734,7 +744,11 @@ func (f *PagingFeature) repeats(ctx *core.Context, link string) bool {
 			}
 		}
 		slices.Sort(out)
-		return append(out, strings.TrimLeft(path, "/"))
+		origin := utility.OriginOf(text)
+		if origin == "" {
+			origin = home
+		}
+		return append(out, strings.TrimLeft(path, "/"), origin)
 	}
 	return slices.Equal(own(link), own(ctx.Spec.Url))
 }

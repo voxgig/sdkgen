@@ -106,6 +106,9 @@ pub struct SecretsState {
     declared: bool,
 
     cred: String,
+    /// The refresh token the chain last gave, and the one held: an answer can
+    /// give another in its place.
+    stored: String,
     refresh: String,
     clientid: String,
     clientsecret: String,
@@ -148,6 +151,7 @@ impl SecretsState {
             rootctx: Weak::new(),
             declared: false,
             cred: String::new(),
+            stored: String::new(),
             refresh: String::new(),
             clientid: String::new(),
             clientsecret: String::new(),
@@ -684,11 +688,17 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
         found = secret(state, &secretname)?;
     }
 
-    // Exchanging: what the chain resolved is the REFRESH token, kept for every
-    // later refresh. A miss is not fatal here - the credential the caller set
-    // may already be a usable access token, and the API is what gets to say
-    // whether it does.
-    state.borrow_mut().refresh = found.unwrap_or_default();
+    // Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
+    // the credential the caller set may be a usable access token. A chain that
+    // answers as before leaves the token an exchange gave in place of it.
+    let found = found.unwrap_or_default();
+    {
+        let mut s = state.borrow_mut();
+        if found != s.stored {
+            s.stored = found.clone();
+            s.refresh = found;
+        }
+    }
 
     Ok(hold(state)? && hit)
 }
@@ -1179,7 +1189,7 @@ fn refresh_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectName
         (
             jo(vec![("content-type", Value::str("application/json"))]),
             vs::jsonify(
-                &jo(vec![(x.request.as_str(), Value::str(refresh))]),
+                &jo(vec![(x.request.as_str(), Value::str(refresh.as_str()))]),
                 Some(&JsonFlags {
                     indent: 0,
                     offset: 0,
@@ -1242,9 +1252,32 @@ fn refresh_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectName
         )));
     }
 
+    // The endpoint may refuse the token sent from now on, or revoke both.
+    let next = if client { None } else { reissued(&x, &body) };
+    if let Some(next) = next {
+        register(&cleancfg, &next);
+        let mut s = state.borrow_mut();
+        if refresh == s.refresh {
+            s.refresh = next;
+        }
+    }
     state.borrow_mut().renewat = expiry(&getp(&body, "expires_in"));
 
     Ok(token)
+}
+
+// The refresh token an answer gives in place of the one sent, by the name that
+// one had, else `refresh_token`. An exchange can also send a key or a password,
+// which it is asked with again whatever the answer holds.
+fn reissued(x: &SecretsExchange, body: &Value) -> Option<String> {
+    if !x.request.to_ascii_lowercase().contains("refresh") {
+        return None;
+    }
+    [x.request.as_str(), "refresh_token"]
+        .into_iter()
+        .filter(|name| x.response != *name)
+        .filter_map(|name| get_str(body, name))
+        .find(|value| !value.is_empty())
 }
 
 // Renewed a minute early, as sekreto renews its own tokens, and never within

@@ -64,11 +64,12 @@ local helpers = require("core.helpers")
 local BaseFeature = require("feature.base_feature")
 local sekreto = require("feature.secrets.sekreto")
 local base64 = require("utility.clean").base64
-local fetcher_util = require("utility.fetcher")
+local fetcher_util = require("utility.fetcher").fetcher
 local transfer = require("utility.transfer")
 local getonly_refusal = require("utility.getonly")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local bare_of = require("utility.origin").bare_of
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -149,6 +150,23 @@ local function moved(url, at, res)
     return origin(resolved) == origin(url) and resolved or nil
   end)
   return ok and next or nil
+end
+
+
+-- The refresh token an answer gives in place of the one sent, by the name that
+-- one had, else `refresh_token`. An exchange can also send a key or a password,
+-- which it is asked with again whatever the answer holds.
+local function reissued(x, body)
+  if string.find(ascii.lower(x.request), "refresh", 1, true) == nil then
+    return nil
+  end
+  for _, name in ipairs({ x.request, "refresh_token" }) do
+    local value = body[name]
+    if name ~= x.response and type(value) == "string" and value ~= "" then
+      return value
+    end
+  end
+  return nil
 end
 
 
@@ -253,10 +271,11 @@ function SecretsFeature.new()
   self._cache = true
   self._sek = nil
 
-  -- Exchange state: nil config when off; the refresh credential, or the
-  -- client's own id and secret, the chain resolved; and when the token
-  -- refreshed is to be renewed.
+  -- Exchange state: nil config when off; the refresh token the chain gave
+  -- last, and the one the next refresh sends; or the client's own id and
+  -- secret; and when the token refreshed is to be renewed.
   self._exchange = nil
+  self._stored = nil
   self._refresh = nil
   self._clientid = nil
   self._clientsecret = nil
@@ -683,11 +702,13 @@ function SecretsFeature:_resolve_once()
     end
   end
 
-  -- Exchanging: what the chain resolved is the REFRESH token, kept for
-  -- every later refresh. A miss is not fatal here - an explicit credential
-  -- option may already hold a usable access token, and the API is what gets to
-  -- say whether it does.
-  self._refresh = found
+  -- Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
+  -- an explicit credential option may hold a usable access token. A chain that
+  -- answers as before leaves the token an exchange gave in place of it.
+  if found ~= self._stored then
+    self._stored = found
+    self._refresh = found
+  end
 
   local holderr = self:_hold()
   return holderr == nil and hit, holderr
@@ -718,6 +739,10 @@ end
 -- The transport wrapper: whatever transport was current at init, behind
 -- the fail-closed gate.
 function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
+  if bare_of(ctx, fullurl, fetchdef) ~= nil then
+    return inner(ctx, fullurl, fetchdef)
+  end
+
   -- A call that passes the client's one credential itself needs nothing
   -- resolved or refreshed for it.
   local own = helpers.own_names(ctx)
@@ -975,6 +1000,7 @@ end
 function SecretsFeature:_refresh_once()
   local x = self._exchange
   local client = x.grant == GRANT_CLIENT
+  local refresh = self._refresh
 
   -- Each named by the option the caller sets it with.
   local target = self._target
@@ -1000,7 +1026,7 @@ function SecretsFeature:_refresh_once()
           each.name .. "', and " .. each.at .. " is unset")
       end
     end
-  elseif type(self._refresh) ~= "string" or self._refresh == "" then
+  elseif type(refresh) ~= "string" or refresh == "" then
     return nil, sekreto.SekretoError(
       "secrets: no refresh token: the provider chain has no '" .. self._refreshname ..
       ((self._secretname ~= "" and self._secretname ~= self._refreshname)
@@ -1037,7 +1063,7 @@ function SecretsFeature:_refresh_once()
       ["content-type"] = "application/x-www-form-urlencoded",
       authorization = "Basic " .. self:_clientpair(),
     } or { ["content-type"] = "application/json" },
-    body = client and self:_grantbody() or json.encode({ [x.request] = self._refresh }),
+    body = client and self:_grantbody() or json.encode({ [x.request] = refresh }),
     -- Never followed by the client: a redirect would carry the refresh token on.
     redirect = "manual",
     -- Its own bound, in milliseconds: the timeout feature's wrapper is above it.
@@ -1101,6 +1127,16 @@ function SecretsFeature:_refresh_once()
   end
 
   self:_register(token)
+
+  -- The endpoint may refuse the token sent from now on, or revoke both.
+  local next = not client and reissued(x, body) or nil
+  if next ~= nil then
+    self:_register(next)
+    if self._refresh == refresh then
+      self._refresh = next
+    end
+  end
+
   self._renewat = expiry(body["expires_in"])
 
   return token, nil

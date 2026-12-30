@@ -534,6 +534,15 @@ test "a POST hashes its body exactly as sent" {
     try expect_ok(direct(c, "POST", POSTED_BODY, null));
     try testing.expectEqualStrings(POSTED_BODY, c.wire.sent.items[0].body orelse "");
     try testing.expectEqualStrings(POSTED_HEADER, c.wire.sent.items[0].header("authorization") orelse "");
+
+    for ([_]Value{ h.vnum(42), h.vfloat(2.5), h.vbool(true), h.vbool(false) }, [_][]const u8{ "42", "2.5", "true", "false" }) |body, text| {
+        const each = try client(.{});
+        try expect_ok(each.sdk.direct(h.jo(&.{
+            .{ "method", h.vstr("POST") }, .{ "path", h.vstr(PATH) }, .{ "body", body },
+        })));
+        try testing.expectEqualStrings(text, each.wire.sent.items[0].body orelse "");
+        _ = try verify(each.wire.sent.items[0]);
+    }
 }
 
 test "an untyped body is signed with the type it is sent with" {

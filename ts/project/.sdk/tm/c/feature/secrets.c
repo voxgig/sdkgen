@@ -163,6 +163,8 @@ typedef struct {
   bool resolved;
 
   SecretsExchange* exchange;
+  // The refresh token the chain gave last, and the one the next refresh sends.
+  char* stored;
   char* refresh;
   char* clientid;
   char* clientsecret;
@@ -562,6 +564,13 @@ static void secrets_setcred(SecretsFeature* f, const char* value) {
   secrets_share(f);
 }
 
+// A value the chain or an exchange gave, held by the feature and registered.
+static void secrets_held(SecretsFeature* f, char** slot, const char* value) {
+  free(*slot);
+  *slot = strdup(NULL == value ? "" : value);
+  if ('\0' != (*slot)[0]) clean_add_cfg(f->cleancfg, *slot);
+}
+
 // The transport's own refusal, in place of the last; NULL for none.
 static void secrets_refusal(SecretsFeature* f, PNError* e) {
   PNError* was = f->refused;
@@ -572,6 +581,9 @@ static void secrets_refusal(SecretsFeature* f, PNError* e) {
 // ---- the exchange -----------------------------------------------------------
 
 #define SECRETS_REDIRECT_MAX 5
+
+// The exchange's own bound: the timeout feature's wrapper is above it.
+#define SECRETS_TIMEOUT_MS 30000
 
 static void secrets_pool_free(void* pool) { sek_pool_free((sek_pool*)pool); }
 
@@ -642,6 +654,21 @@ static char* secrets_moved(sek_pool* pool, const char* url, const char* at, voxg
   return secrets_origin(next, to, sizeof(to), NULL) && 0 == strcmp(own, to) ? next : NULL;
 }
 
+// The refresh token an answer gives in place of the one sent, by the name that
+// one had, else `refresh_token`. An exchange can also send a key or a password,
+// which it is asked with again whatever the answer holds.
+static const char* secrets_reissued(const SecretsExchange* x, voxgig_value* body) {
+  const char* word = x->request;
+  while ('\0' != *word && 0 != ascii_ncasecmp(word, "refresh", 7)) word++;
+  if ('\0' == *word) return NULL;
+  const char* names[2] = {x->request, "refresh_token"};
+  for (int i = 0; i < 2; i++) {
+    const char* value = 0 == strcmp(names[i], x->response) ? NULL : get_str(body, names[i]);
+    if (NULL != value && '\0' != value[0]) return value;
+  }
+  return NULL;
+}
+
 // One request of the exchange, through the SDK's own transport beneath every
 // feature's wrapper: it holds the test feature's block and the GET-only
 // guard, and its refusal is kept for the gate. A pool-owned message on failure.
@@ -650,6 +677,12 @@ static const char* secrets_send(SecretsFeature* f, sek_pool* pool, Context* ctx,
   PNError* ferr = NULL;
   *res = fetcher_util(NULL, ctx, url, fetchdef, &ferr);
   if (NULL == ferr) return NULL;
+  // The exchange's own limit lapsed. Under that code the timeout feature would
+  // count it as the call's.
+  if (NULL != ferr->code && 0 == strcmp("timeout", ferr->code)) {
+    ferr = context_make_error(ctx, "fetch_transport",
+      sek_fmt(pool, "secrets: token exchange failed: no answer within %dms from %s", SECRETS_TIMEOUT_MS, url));
+  }
   secrets_refusal(f, ferr);
   return sek_strdup(pool, ferr->msg ? ferr->msg : "secrets: transport failed");
 }
@@ -706,13 +739,14 @@ static voxgig_value* secrets_grantdef(SecretsFeature* f, sek_pool* pool) {
     ? sek_fmt(pool, "grant_type=%s", SECRETS_GRANT_CLIENT)
     : sek_fmt(pool, "grant_type=%s&scope=%s", SECRETS_GRANT_CLIENT,
               secrets_form_part(pool, x->scope));
-  return cmap(4,
+  return cmap(5,
     "method", v_str(x->method),
     "headers", cmap(2,
       "content-type", v_str("application/x-www-form-urlencoded"),
       "authorization", v_str(authz)),
     "body", v_str(body),
-    "redirect", v_str("manual"));
+    "redirect", v_str("manual"),
+    "timeout", v_num(SECRETS_TIMEOUT_MS));
 }
 
 // Where a caller sets what refreshes a token: the record's option where the scheme
@@ -745,6 +779,8 @@ static const char* secrets_refresh_now(SecretsFeature* f, Context* ctx) {
   }
 
   sek_pool* pool = (sek_pool*)v_defer(sek_pool_new(), secrets_pool_free);
+  // Copied, since a nested request from a callback may replace the one held.
+  const char* refresh = sek_strdup(pool, f->refresh);
 
   // Each named by the option the caller sets it with.
   voxgig_value* target = secrets_target(f);
@@ -764,7 +800,7 @@ static const char* secrets_refresh_now(SecretsFeature* f, Context* ctx) {
         free(at);
       }
     }
-  } else if (NULL == f->refresh || '\0' == f->refresh[0]) {
+  } else if (NULL == refresh || '\0' == refresh[0]) {
     char* at = secrets_at(slot, "refresh", "exchange.refresh");
     bool or = '\0' != f->secretname[0] && 0 != strcmp(f->secretname, f->refreshname);
     missing = sek_fmt(pool,
@@ -794,15 +830,16 @@ static const char* secrets_refresh_now(SecretsFeature* f, Context* ctx) {
     fetchdef = secrets_grantdef(f, pool);
   } else {
     sek_json* body = sek_json_obj(pool);
-    sek_json_set(pool, body, x->request, sek_json_str(pool, f->refresh));
+    sek_json_set(pool, body, x->request, sek_json_str(pool, refresh));
     char* bodytext = sek_json_stringify(pool, body);
 
     // Never followed: a redirect would carry the refresh token on.
-    fetchdef = cmap(4,
+    fetchdef = cmap(5,
       "method", v_str(x->method),
       "headers", cmap(1, "content-type", v_str("application/json")),
       "body", v_str(bodytext),
-      "redirect", v_str("manual"));
+      "redirect", v_str("manual"),
+      "timeout", v_num(SECRETS_TIMEOUT_MS));
   }
 
   voxgig_value* res = NULL;
@@ -846,6 +883,13 @@ static const char* secrets_refresh_now(SecretsFeature* f, Context* ctx) {
                    x->response, url);
   }
 
+  // The endpoint may refuse the token sent from now on, or revoke both.
+  const char* next = x->client ? NULL : secrets_reissued(x, parsed);
+  if (NULL != next) {
+    clean_add_cfg(f->cleancfg, next);
+    if (0 == strcmp(refresh, f->refresh)) secrets_held(f, &f->refresh, next);
+  }
+
   f->renewat = secrets_expiry(getp(parsed, "expires_in"));
   secrets_setcred(f, token);
   f->track.refreshes++;
@@ -879,13 +923,6 @@ static sek_err secrets_refuse(void* ctx, sek_pool* pool, const char* method, con
 // outage never poisons the client - the next request asks again. Answers
 // the provider's own message, or NULL.
 static const char* secrets_hold(SecretsFeature* f, Context* ctx, bool hit);
-
-// A value the chain resolved, held by the feature and registered.
-static void secrets_held(SecretsFeature* f, char** slot, const char* value) {
-  free(*slot);
-  *slot = strdup(NULL == value ? "" : value);
-  if ('\0' != (*slot)[0]) clean_add_cfg(f->cleancfg, *slot);
-}
 
 static bool secrets_sends(SecretsFeature* f, const char* id) {
   for (size_t i = 0; i < f->nsends; i++) {
@@ -951,13 +988,14 @@ static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   if (NULL != err) return err;
   f->track.resolves++;
 
-  // Exchanging: what the chain resolved is the REFRESH token, kept for
-  // every later refresh. A miss is not fatal here - the credential the
-  // caller set may already be a usable access token, and the API is what
-  // gets to say whether it does.
-  free(f->refresh);
-  f->refresh = strdup(found ? found : "");
-  if ('\0' != f->refresh[0]) clean_add_cfg(f->cleancfg, f->refresh);
+  // Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
+  // the credential the caller set may be a usable access token. A chain that
+  // answers as before leaves the token an exchange gave in place of it.
+  const char* stored = NULL == found ? "" : found;
+  if (0 != strcmp(f->stored, stored)) {
+    secrets_held(f, &f->stored, stored);
+    secrets_held(f, &f->refresh, stored);
+  }
 
   return secrets_hold(f, ctx, hit);
 }
@@ -1133,6 +1171,7 @@ static void secrets_free(void* ptr) {
   secrets_refusal(f, NULL);
   free(f->initerr);
   free(f->cred);
+  free(f->stored);
   free(f->refresh);
   free(f->clientid);
   free(f->clientsecret);
@@ -1404,6 +1443,7 @@ Feature* feature_secrets_new(void) {
   f->clientnames[0] = SECRETS_CLIENT_ID;
   f->clientnames[1] = SECRETS_CLIENT_SECRET;
   f->cred = strdup("");
+  f->stored = strdup("");
   f->refresh = strdup("");
   f->clientid = strdup("");
   f->clientsecret = strdup("");

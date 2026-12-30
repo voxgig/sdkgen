@@ -376,7 +376,7 @@ fn default_http_fetch(
     let mut body = if plan.is_some() {
         None
     } else {
-        crate::utility::media::body_bytes(&getp(fetchdef, "body")).filter(|b| !b.is_empty())
+        Some(crate::utility::media::sent_bytes(&getp(fetchdef, "body"))).filter(|b| !b.is_empty())
     };
     let mut hops = 0;
     let mut left = false;

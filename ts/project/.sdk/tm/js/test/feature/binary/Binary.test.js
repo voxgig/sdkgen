@@ -1082,7 +1082,38 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
         })()))
         deepStrictEqual(Buffer.from(await h.bytes()), content)
       })
+
+      add(slot, 'put() of a source that reads from the same client stores it whole', async () => {
+        const sdk = offline(read)
+        const h = stored(sdk)
+        const other = stored(sdk)
+        await h.put(sdk.binary.stream((async function* () {
+          yield await other.bytes()
+          yield content
+        })()))
+        deepStrictEqual(Buffer.from(await h.bytes()), Buffer.concat([seeded(read), content]))
+      })
     }
+  }
+
+  for (const slot of has('stream') ? found.multipart : []) {
+    const field = slot.point.body.fields.find((f) => true === f.binary)
+
+    add(slot, 'a file part whose source writes with the same client is stored whole', async () => {
+      const sdk = ProjectNameSDK.test({
+        entity: { [slot.entity]: { p1: needs(slot.point).match } },
+      }, atPath({ feature: { binary: { active: true } } }))
+      const write = (chunks) => sdk[slot.accessor]()[slot.op](
+        { ...needs(slot.point).data, [field.name]: sdk.binary.stream(chunks, { name: 'part.bin' }) })
+
+      const ent = await write((async function* () {
+        yield Buffer.from('whole ')
+        await write((async function* () { yield Buffer.from('other') })())
+        yield Buffer.from('part')
+      })())
+      const store = sdk._features.find((f) => 'test' === f.name).slots()
+      strictEqual(store[slot.entity][ent.data().id][field.name].size, 10)
+    })
   }
 
   after(() => {
@@ -1636,6 +1667,8 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
 
 const SESSION_SIZE = 5000
 
+const SIGNED = 'q8Zt4LmW2xYb'
+
 function sessionContent(seed) {
   const buf = Buffer.alloc(SESSION_SIZE)
   for (let i = 0; i < SESSION_SIZE; i++) buf[i] = (i * 13 + seed) & 255
@@ -1705,7 +1738,8 @@ describe('binary: session', {
         if ('POST' === req.method) {
           const spec = JSON.parse(body.toString('utf8') || '{}')
           const id = 's' + Object.keys(kept).length
-          const location = 'elsewhere' === fault ? other + url + '/' + id : url + '/' + id
+          const location = 'elsewhere' === fault ? other + url + '/' + id + '?signature=' + SIGNED :
+            url + '/' + id
           kept[id] = { id, size: Number(spec.size), bytes: Buffer.alloc(0), dialect: String(dialect), location }
           return answer(res, 201, { 'content-type': 'application/json', location, ...own },
             { id, size: kept[id].size, offset: 0 })
@@ -1892,12 +1926,16 @@ describe('binary: session', {
     fault = 'elsewhere'
     const ent = await opened(sdk, ref)
     fault = undefined
-    const told = kept[ent.data().id].location
-    ok(!JSON.stringify(sdk._utility.clean(sdk._rootctx, { told })).includes(told))
+    const url = kept[ent.data().id].location
+    const forms = [url, url.slice('http://'.length), 'signature=' + SIGNED, SIGNED]
+    const masked = (own) =>
+      deepStrictEqual(own._utility.clean(own._rootctx, forms), forms.map(() => '[redacted]'))
+    masked(sdk)
     strictEqual((await refused(ent.send(sessionContent(7)))).code, 'binary_redirect_refused')
-    const url = ent.token().url
-    ok(url.startsWith(other), url)
-    ok(!JSON.stringify(sdk._utility.clean(sdk._rootctx, { url })).includes(url))
+    strictEqual(ent.token().url, url)
+    const later = client(base, { hosts: ['localhost'] })
+    later[ref.accessor]().resume(ent.token())
+    masked(later)
   })
 
   add('write: false refuses before any request', async (ref) => {

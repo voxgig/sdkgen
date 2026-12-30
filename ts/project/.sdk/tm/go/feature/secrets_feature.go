@@ -47,15 +47,23 @@ type SecretsFeature struct {
 	cache       bool
 	sek         *sekreto.Sekreto
 
-	exchange     *secretsExchange
-	refresh      string
-	clientid     string
-	clientsecret string
+	exchange *secretsExchange
+	initerr  error
 
+	// Guards what follows and `held`. It is never held across a lookup or an exchange.
 	mu         sync.Mutex
 	resolving  *secretsCall
 	refreshing *secretsRefresh
-	initerr    error
+
+	// The refreshes ended, and the last one's result.
+	refreshed int
+	last      *secretsRefresh
+
+	// The refresh token the chain last gave, and the one held, which an answer can replace.
+	stored       string
+	refresh      string
+	clientid     string
+	clientsecret string
 
 	cred string
 
@@ -94,6 +102,11 @@ type secretsRefresh struct {
 	done  chan struct{}
 	token string
 	err   error
+
+	// The refresh token sent, the one the answer gives in its place, and when to renew.
+	sent    string
+	next    string
+	renewat int64
 }
 
 // The credentials the client was given in code, each under its record's own name.
@@ -377,21 +390,23 @@ func (f *SecretsFeature) resolve() error {
 		<-call.done
 		return call.err
 	}
-	call := &secretsCall{done: make(chan struct{})}
+	call := &secretsCall{done: make(chan struct{}),
+		err: sekreto.Fail("secrets: the credential lookup did not finish")}
 	f.resolving = call
 	f.mu.Unlock()
 
-	hit, err := f.resolveonce()
+	hit := false
+	defer func() {
+		f.mu.Lock()
+		if nil != call.err || !f.cache || !hit {
+			f.resolving = nil
+		}
+		f.mu.Unlock()
+		close(call.done)
+	}()
 
-	f.mu.Lock()
-	call.err = err
-	if nil != err || !f.cache || !hit {
-		f.resolving = nil
-	}
-	f.mu.Unlock()
-	close(call.done)
-
-	return err
+	hit, call.err = f.resolveonce()
+	return call.err
 }
 
 // resolveonce resolves once, reporting whether a credential came out of it.
@@ -429,8 +444,9 @@ func (f *SecretsFeature) resolveonce() (bool, error) {
 		if nil != err {
 			return false, err
 		}
-		f.clientid = id
-		f.clientsecret = secret
+		f.mu.Lock()
+		f.clientid, f.clientsecret = id, secret
+		f.mu.Unlock()
 		ok, err := f.hold()
 		return ok && hit, err
 	}
@@ -450,11 +466,14 @@ func (f *SecretsFeature) resolveonce() (bool, error) {
 		return false, err
 	}
 
-	// Exchanging: what the chain resolved is the REFRESH token, kept for
-	// every later refresh. A miss is not fatal here - the credential the
-	// caller set may already be a usable access token, and the API is
-	// what gets to say whether it does.
-	f.refresh = found
+	// Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
+	// the credential the caller set may be a usable access token. A chain that
+	// answers as before leaves the token an exchange gave in place of it.
+	f.mu.Lock()
+	if found != f.stored {
+		f.stored, f.refresh = found, found
+	}
+	f.mu.Unlock()
 
 	ok, err := f.hold()
 	return ok && hit, err
@@ -470,21 +489,22 @@ func (f *SecretsFeature) secret(name string) (string, error) {
 }
 
 func (f *SecretsFeature) hold() (bool, error) {
-	f.mu.Lock()
-	given := f.cred
-	f.mu.Unlock()
-	if "" == given && "" != f.tokenid {
-		// A starting access token is spent first; a refusal refreshes it.
+	// A starting access token is spent first; a refusal refreshes it.
+	given := ""
+	if "" != f.tokenid {
 		given, _ = core.Option(f.rootctx, core.OPTION[f.tokenid]).(string)
-		f.mu.Lock()
-		f.cred = given
-		f.mu.Unlock()
 	}
-	if "" != given {
+	f.mu.Lock()
+	if "" == f.cred {
+		f.cred = given
+	}
+	held, seen := f.cred, f.refreshed
+	f.mu.Unlock()
+	if "" != held {
 		return true, nil
 	}
 
-	_, err := f.refreshnow()
+	_, err := f.refreshnow(seen)
 	return nil == err, err
 }
 
@@ -493,15 +513,19 @@ func (f *SecretsFeature) hold() (bool, error) {
 func (f *SecretsFeature) renew() {
 	f.mu.Lock()
 	expired := 0 != f.renewat && time.Now().UnixMilli() >= f.renewat
+	seen := f.refreshed
 	f.mu.Unlock()
 	if expired {
-		f.refreshnow()
+		f.refreshnow(seen)
 	}
 }
 
 func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	fetchdef map[string]any, inner core.FetcherFunc) (any, error) {
 
+	if nil != utility.BareOf(ctx, url, fetchdef) {
+		return inner(ctx, url, fetchdef)
+	}
 	if nil != f.initerr {
 		return nil, f.initerr
 	}
@@ -523,7 +547,7 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	// instead (see `cred` and `held`), so the wrapper writes them here - same
 	// construction, same suppression rules - and the shared options map
 	// stays untouched.
-	url = f.place(own, url, fetchdef)
+	url, token := f.place(own, url, fetchdef)
 	utility.RegisterQuery(f.rootctx, url, nil)
 
 	// A refusal of the call's own credential is not one of an expired token.
@@ -531,11 +555,12 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 		return inner(ctx, url, fetchdef)
 	}
 
-	return f.withrefresh(ctx, url, fetchdef, inner)
+	return f.withrefresh(ctx, url, fetchdef, token, inner)
 }
 
+// withrefresh sends the request, which carries `used`.
 func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
-	fetchdef map[string]any, inner core.FetcherFunc) (any, error) {
+	fetchdef map[string]any, used string, inner core.FetcherFunc) (any, error) {
 
 	if !f.authon() {
 		return inner(ctx, url, fetchdef)
@@ -545,21 +570,21 @@ func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
 	attempt := 0
 
 	for {
-		used := f.getcred()
-
 		res, err := inner(ctx, url, fetchdef)
 
 		if nil != err || attempt >= max || !f.spent(res) {
 			return res, err
 		}
 
-		current := f.getcred()
+		f.mu.Lock()
+		current, seen := f.cred, f.refreshed
+		f.mu.Unlock()
 		token := ""
 
 		if "" != current && current != used {
 			token = current
 		} else {
-			refreshed, berr := f.refreshnow()
+			refreshed, berr := f.refreshnow(seen)
 			if nil != berr {
 				// The refresh failed: answer with the API's own refusal
 				// rather than this one. The caller asked for data, and
@@ -567,15 +592,13 @@ func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
 				// exchange error is a symptom.
 				return res, nil
 			}
-			// refreshnow() held the token in the feature under its mutex -
-			// the REFRESHING goroutine is the only writer, so a burst
-			// of expired requests cannot race it. Waiters use the
-			// returned value directly.
+			// refreshnow() has published it under the mutex for later requests.
 			token = refreshed
 		}
 
 		utility.CancelBody(res)
 		url = f.reauth(url, fetchdef, token)
+		used = token
 
 		attempt++
 	}
@@ -625,9 +648,11 @@ func (f *SecretsFeature) owns(own []string, scheme map[string]any) bool {
 // place writes what the chain resolved where prepareAuth placed each scheme's
 // credential, over what the caller set under a scheme's name and beside what
 // the call passes. The hmac feature reads a signing scheme's records itself.
-func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any) string {
+// Beside the URL it gives the token the target's scheme got.
+func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any) (string, string) {
 	signing := true == core.FeatureOption(f.rootctx, "hmac", "active")
 	tokens := make([]string, len(f.schemes))
+	token := ""
 	placed := false
 	lacking := []map[string]any{}
 	for i, scheme := range f.schemes {
@@ -636,7 +661,8 @@ func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any
 			continue
 		}
 		if i == f.targetat {
-			tokens[i] = f.getcred()
+			token = f.getcred()
+			tokens[i] = token
 		} else if !signs {
 			tokens[i] = f.Credential(core.SlotId(scheme, ""))
 		}
@@ -648,7 +674,7 @@ func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any
 	}
 
 	if !placed || !f.authon() {
-		return url
+		return url, ""
 	}
 	headers, _ := fetchdef["headers"].(map[string]any)
 	for _, name := range utility.DropCaller(f.rootctx, headers, own, lacking) {
@@ -659,7 +685,7 @@ func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any
 			url = f.reauthAt(url, fetchdef, scheme, tokens[i])
 		}
 	}
-	return url
+	return url, token
 }
 
 // reauth places a refreshed token where prepareAuth placed the credential the API refused.
@@ -749,10 +775,9 @@ func (f *SecretsFeature) pair(scheme map[string]any, token string) string {
 	return pair
 }
 
-// refreshnow refreshes the access token. Concurrent callers share the
-// ONE in-flight refresh; the slot is cleared once settled, so the next
-// expiry refreshes the token rather than replaying this result.
-func (f *SecretsFeature) refreshnow() (string, error) {
+// refreshnow refreshes the access token, or takes the result of the refresh in
+// flight, or of the last where more have ended than the caller had `seen`.
+func (f *SecretsFeature) refreshnow(seen int) (string, error) {
 	if "live" != f.client.Mode {
 		token := "test-" + f.exchange.response
 		f.register(token)
@@ -768,28 +793,45 @@ func (f *SecretsFeature) refreshnow() (string, error) {
 		<-refreshing.done
 		return refreshing.token, refreshing.err
 	}
-	refreshing := &secretsRefresh{done: make(chan struct{})}
+	if f.refreshed != seen {
+		last := f.last
+		f.mu.Unlock()
+		return last.token, last.err
+	}
+	refreshing := &secretsRefresh{done: make(chan struct{}),
+		err: sekreto.Fail("secrets: the token refresh did not finish")}
 	f.refreshing = refreshing
 	f.mu.Unlock()
 
-	token, err := f.refreshonce()
+	// Settled however refreshonce ends, so no waiter is left waiting.
+	defer func() {
+		f.mu.Lock()
+		f.refreshing = nil
+		f.last = refreshing
+		f.refreshed++
+		if nil == refreshing.err {
+			f.cred, f.renewat = refreshing.token, refreshing.renewat
+			if "" != refreshing.next && refreshing.sent == f.refresh {
+				f.refresh = refreshing.next
+			}
+		}
+		f.mu.Unlock()
+		close(refreshing.done)
+	}()
 
-	f.mu.Lock()
-	refreshing.token = token
-	refreshing.err = err
-	f.refreshing = nil
-	if nil == err {
-		f.cred = token
-	}
-	f.mu.Unlock()
-	close(refreshing.done)
-
-	return token, err
+	refreshing.token, refreshing.err = f.refreshonce(refreshing)
+	return refreshing.token, refreshing.err
 }
 
-func (f *SecretsFeature) refreshonce() (string, error) {
+// refreshonce makes the exchange, noting on `refreshing` what its end publishes.
+func (f *SecretsFeature) refreshonce(refreshing *secretsRefresh) (string, error) {
 	x := f.exchange
 	client := secretsGrantClient == x.grant
+
+	f.mu.Lock()
+	refresh, id, secret := f.refresh, f.clientid, f.clientsecret
+	f.mu.Unlock()
+	refreshing.sent = refresh
 
 	// Each named by the option the caller sets it with.
 	path := func(key string, at string) string {
@@ -800,8 +842,8 @@ func (f *SecretsFeature) refreshonce() (string, error) {
 	}
 	if client {
 		for _, held := range [][3]string{
-			{f.clientid, f.clientnames[0], path("id", "exchange.clientid")},
-			{f.clientsecret, f.clientnames[1], path("secret", "exchange.clientsecret")},
+			{id, f.clientnames[0], path("id", "exchange.clientid")},
+			{secret, f.clientnames[1], path("secret", "exchange.clientsecret")},
 		} {
 			if "" == held[0] {
 				return "", sekreto.Fail(
@@ -809,7 +851,7 @@ func (f *SecretsFeature) refreshonce() (string, error) {
 						held[1] + "', and " + held[2] + " is unset")
 			}
 		}
-	} else if "" == f.refresh {
+	} else if "" == refresh {
 		also := ""
 		if "" != f.secretname && f.secretname != f.refreshname {
 			also = "' or '" + f.secretname
@@ -843,14 +885,14 @@ func (f *SecretsFeature) refreshonce() (string, error) {
 	if client {
 		headers = map[string]any{
 			"content-type":  "application/x-www-form-urlencoded",
-			"authorization": "Basic " + f.clientpair(),
+			"authorization": "Basic " + f.clientpair(id, secret),
 		}
 		reqbody = f.grantbody()
 	} else {
 		// The body is MARSHALLED, never concatenated: a refresh token (or a
 		// configured request-field name) carrying a quote, backslash or
 		// newline must arrive as that literal value, not as malformed JSON.
-		bodybytes, err := json.Marshal(map[string]string{x.request: f.refresh})
+		bodybytes, err := json.Marshal(map[string]string{x.request: refresh})
 		if nil != err {
 			return "", err
 		}
@@ -917,18 +959,35 @@ func (f *SecretsFeature) refreshonce() (string, error) {
 	f.register(token)
 
 	bodymap, _ := body.(map[string]any)
-	renewat := secretsExpiry(bodymap["expires_in"])
-	f.mu.Lock()
-	f.renewat = renewat
-	f.mu.Unlock()
+	if !client {
+		// The endpoint may refuse the token sent from now on, or revoke both.
+		refreshing.next = secretsReissued(x, bodymap)
+		f.register(refreshing.next)
+	}
+	refreshing.renewat = secretsExpiry(bodymap["expires_in"])
 
 	return token, nil
 }
 
+// secretsReissued is the refresh token an answer gives in place of the one
+// sent, by the name that one had, else `refresh_token`. An exchange can also
+// send a key or a password, which it is asked with again whatever the answer holds.
+func secretsReissued(x *secretsExchange, body map[string]any) string {
+	if !strings.Contains(strings.ToLower(x.request), "refresh") {
+		return ""
+	}
+	for _, name := range []string{x.request, "refresh_token"} {
+		if value, _ := body[name].(string); "" != value && x.response != name {
+			return value
+		}
+	}
+	return ""
+}
+
 // clientpair is RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
-func (f *SecretsFeature) clientpair() string {
+func (f *SecretsFeature) clientpair(id string, secret string) string {
 	pair := base64.StdEncoding.EncodeToString(
-		[]byte(secretsFormPart(f.clientid) + ":" + secretsFormPart(f.clientsecret)))
+		[]byte(secretsFormPart(id) + ":" + secretsFormPart(secret)))
 	f.register(pair)
 	return pair
 }

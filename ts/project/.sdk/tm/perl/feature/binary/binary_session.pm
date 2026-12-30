@@ -23,7 +23,7 @@ require(Cwd::abs_path("$__dir/../../utility/binary.pm"));
 require(Cwd::abs_path("$__dir/../../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../../utility/transfer.pm"));
 require(Cwd::abs_path("$__dir/../../utility/fetcher.pm"));
-require(Cwd::abs_path("$__dir/../../utility/option.pm"));
+require(Cwd::abs_path("$__dir/../../utility/origin.pm"));
 
 
 package ProjectNameBinarySession;
@@ -99,17 +99,22 @@ sub origin_of {
   return $u && '' ne $u->{hostname} ? ProjectNameUtilities::_url_origin($u) : undef;
 }
 
-sub api_origin {
-  my ($ctx) = @_;
-  return origin_of(ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base}));
+# The URL is on an origin the entity's operations go to: the client's base, or
+# a server one of them declares.
+sub own_origin {
+  my ($ctx, $entity, $url) = @_;
+  my $ops = (($ctx->{config}{entity} || {})->{$entity} || {})->{op} || {};
+  my @servers = map { @{ $_->{servers} || [] } } map { @{ $_->{points} || [] } } values %$ops;
+  return ProjectNameUtilities::api_origin($ctx, $url,
+    { origins => [map { ProjectNameUtilities::server_url($ctx, $_)->{url} } @servers] });
 }
 
 # The API's own origin, or a host the hosts option names.
 sub reachable {
-  my ($ctx, $origin, $url) = @_;
+  my ($ctx, $own, $url) = @_;
   my $u = ProjectNameUtilities::parse_url("$url");
   return 0 unless $u;
-  return 1 if defined $origin && ProjectNameUtilities::_url_origin($u) eq $origin;
+  return 1 if $own;
   my @hosts = ProjectNameUtilities::transfer_hosts($ctx);
   return (grep { $_ eq $u->{hostname} || $_ eq $u->{host} } @hosts) ? 1 : 0;
 }
@@ -387,7 +392,8 @@ sub resume {
     my ($authority) = "$url" =~ m{\A[^:]*://([^/?#]*)};
     die $invalid->('holds a session URL with credentials in it') if ($authority // '') =~ /@/;
     die $invalid->('holds a session URL on an origin this client does not reach')
-      unless ProjectNameBinarySession::reachable($ctx, ProjectNameBinarySession::api_origin($ctx), $url);
+      unless ProjectNameBinarySession::reachable($ctx,
+        ProjectNameBinarySession::own_origin($ctx, $entity->get_name, "$url"), $url);
   }
   $self->_capability($ctx, $token);
 
@@ -399,7 +405,7 @@ sub resume {
   $state->{size} = defined $token->{size} ? 0 + $token->{size} : undef;
   $state->{sha256} = $sha;
   $state->{location} = defined $url ? "$url" : undef;
-  $state->{origin} = ProjectNameBinarySession::api_origin($ctx);
+  $state->{origin} = ProjectNameBinarySession::origin_of($url);
   $state->{resumed} = 1;
   return $next;
 }
@@ -611,7 +617,9 @@ sub _verify {
 sub _origins {
   my ($self, $ctx, $state) = @_;
   return unless defined $state->{location};
-  return if ProjectNameBinarySession::reachable($ctx, $state->{origin}, $state->{location});
+  my $origin = ProjectNameBinarySession::origin_of($state->{location});
+  my $own = defined $origin && defined $state->{origin} && $origin eq $state->{origin};
+  return if ProjectNameBinarySession::reachable($ctx, $own, $state->{location});
   die $ctx->make_error('binary_redirect_refused', 'The upload session is on another origin, which '
     . "no append reaches unless the binary feature's hosts option names it.");
 }

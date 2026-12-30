@@ -1024,6 +1024,25 @@ def _store_client(slot, extra=None):
     }, at_path({"feature": {"binary": {"active": True}}}))
 
 
+# Runs a call on a thread of its own, so one that never returns fails its case.
+def _in_time(call):
+    out = []
+
+    def run():
+        try:
+            out.append((call(), None))
+        except BaseException as err:
+            out.append((None, err))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert out, "the call did not return"
+    if out[0][1] is not None:
+        raise out[0][1]
+    return out[0][0]
+
+
 # The handle that writes a slot, on an entity whose match serves its read too.
 def _store_handle(sdk, slot, read):
     ent, h = _handle(sdk, slot)
@@ -1124,6 +1143,38 @@ def _store_cases():
                 h = _store_handle(sdk, slot, read)
                 h.put(sdk.binary.stream(iter([content[:3], content[3:]])))
                 assert content == h.bytes()
+
+            @add(slot, "put() of a source that reads from the same client stores it whole")
+            def _(slot=slot, read=read, content=content):
+                sdk = _store_client(read)
+                h = _store_handle(sdk, slot, read)
+
+                def copied():
+                    yield _store_handle(sdk, slot, read).bytes()
+                    yield content
+                _in_time(lambda: h.put(sdk.binary.stream(copied())))
+                assert _store_seed(read) + content == h.bytes()
+
+    for slot in FOUND["multipart"] if has("stream") and FOUND["read"] else []:
+        field = next(f["name"] for f in slot["point"]["body"]["fields"] if f.get("binary") is True)
+
+        @add(slot, "a file part whose source writes with the same client is stored whole")
+        def _(slot=slot, field=field):
+            sdk = ProjectNameSDK.test({"entity": {slot["entity"]: {"p1": _params(slot["point"])}}},
+                                      at_path({"feature": {"binary": {"active": True}}}))
+
+            def write(chunks):
+                src = sdk.binary.stream(iter(chunks), {"name": "part.bin"})
+                return getattr(getattr(sdk, slot["accessor"])(), slot["op"])(
+                    _call(slot["point"], {field: src}))
+
+            def copied():
+                yield b"whole "
+                write([b"other"])
+                yield b"part"
+            got = _in_time(lambda: write(copied()))
+            store = next(f for f in sdk.features if "test" == f.name).slots()
+            assert 10 == store[slot["entity"]][got.data_get()["id"]][field]["size"]
 
     return out
 
@@ -3709,6 +3760,30 @@ def _session_cases():
         again = getattr(_client(SNET.base, {"session": {"chunk": 2000}}), ref["accessor"])().resume(token)
         again.send(_session_content(6))
         assert KEPT[token["match"]["id"]]["bytes"] == _session_content(6)
+
+    @add("a token on the server its operations declare resumes there")
+    def _(ref):
+        points = [point for op in CONFIG["entity"][ref["entity"]]["op"].values() for point in op["points"]]
+        held = [point.get("servers") for point in points]
+        for point in points:
+            point["servers"] = [{"url": SNET.base}]
+        try:
+            def own():
+                return getattr(_client("", {"session": {"chunk": 2000, "attempts": 1}}), ref["accessor"])()
+            ent = own()
+            ent.create({"size": SESSION_SIZE})
+            SNET.set_fault("drop")
+            _refused(lambda: ent.send(_session_content(10)))
+            token = json.loads(json.dumps(ent.token()))
+            assert token["url"].startswith(SNET.base), token["url"]
+            own().resume(token).send(_session_content(10))
+            assert KEPT[token["match"]["id"]]["bytes"] == _session_content(10)
+            _refused(lambda: own().resume(dict(token, url=SNET.other + "/x")), "binary_resume_invalid")
+        finally:
+            for point, servers in zip(points, held):
+                point.pop("servers")
+                if servers is not None:
+                    point["servers"] = servers
 
     @add("a token for another entity, or none, is refused")
     def _(ref):

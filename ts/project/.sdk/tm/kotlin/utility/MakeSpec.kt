@@ -21,7 +21,7 @@ fun makeSpec(ctx: Context): Spec {
   val point = ctx.point
   val utility = ctx.utility!!
 
-  val base = Option.option(ctx, Option.OPTION["base"])
+  val base = specBase(ctx)
   val prefix = Option.option(ctx, Option.OPTION["path.prefix"])
   val suffix = Option.option(ctx, Option.OPTION["path.suffix"])
 
@@ -102,4 +102,24 @@ fun makeSpec(ctx: Context): Spec {
 
   ctx.spec = authed
   return authed
+}
+
+
+// An operation that declares servers goes to the first, unless the caller
+// gave a base; any other goes to the client's base.
+private fun specBase(ctx: Context): Any? {
+  val server = (Struct.getprop(ctx.point, "servers") as? List<*>)?.firstOrNull()
+  val given = Struct.getprop(Option.option(ctx, Option.DERIVED.server), "base")
+  if (null == server || false != (given ?: true)) {
+    return Option.option(ctx, Option.OPTION["base"])
+  }
+  val filled = serverUrl(ctx, server)
+  if (filled.missing.isNotEmpty()) {
+    val template = Struct.getprop(server, "template")
+    throw ctx.makeError("server_var_required", "The server variable '" + filled.missing[0] +
+      "' is required: operation \"" + ctx.op.name + "\" is sent to " +
+      (if (template is String && "" != template) template else Struct.getprop(server, "url")) +
+      ", which has no default for it. Pass it in the SDK option " + Option.path("server.variable") + ".")
+  }
+  return filled.url
 }

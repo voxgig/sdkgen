@@ -180,7 +180,9 @@ pub const State = struct {
     /// The RESOLVED credential, injected into each request at the transport
     /// seam - never written into the shared options map.
     cred: []const u8 = "",
-    /// The refresh token the chain resolved, when exchanging.
+    /// The refresh token the chain gave last, and the one the next refresh
+    /// sends.
+    stored: []const u8 = "",
     refresh: []const u8 = "",
     /// The client's own id and secret, under the client-credentials grant.
     clientid: []const u8 = "",
@@ -855,15 +857,18 @@ fn resolve_once(st: *State, ctx: *Context) E!bool {
         return hit;
     }
 
-    // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later refresh. A miss is not fatal here - an explicit credential
-    // may already hold a usable access token, and the API is what gets to
-    // say whether it does.
+    // Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
+    // an explicit credential may hold a usable access token. A chain that
+    // answers as before leaves the token an exchange gave in place of it.
     var found = try lookup(st, ctx, s, st.refreshname);
     if (found == null and 0 < st.secretname.len and !std.mem.eql(u8, st.secretname, st.refreshname)) {
         found = try lookup(st, ctx, s, st.secretname);
     }
-    st.refresh = found orelse "";
+    const stored = found orelse "";
+    if (!std.mem.eql(u8, stored, st.stored)) {
+        st.stored = stored;
+        st.refresh = stored;
+    }
 
     try hold(st, ctx);
     return hit;
@@ -1111,6 +1116,8 @@ fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
         return token;
     }
 
+    const refresh = st.refresh;
+
     // Each named by the option the caller sets it with.
     const slot = refresher_slot(st);
     if (x.client) {
@@ -1127,7 +1134,7 @@ fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
                 ) catch "secrets: no client credentials");
             }
         }
-    } else if (0 == st.refresh.len) {
+    } else if (0 == refresh.len) {
         const also = 0 < st.secretname.len and !std.mem.eql(u8, st.secretname, st.refreshname);
         return ctx.fail(ERRCODE, std.fmt.allocPrint(
             h.A(),
@@ -1150,7 +1157,7 @@ fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
     // The body is SERIALISED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
     // must arrive as that literal value, not as malformed JSON.
-    const body = if (x.client) grantbody(x) else h.jsonify_compact(h.jo(&.{.{ x.request, h.vstr(st.refresh) }}));
+    const body = if (x.client) grantbody(x) else h.jsonify_compact(h.jo(&.{.{ x.request, h.vstr(refresh) }}));
 
     const headers: []const std.http.Header = if (x.client) h.A().dupe(std.http.Header, &.{
         .{ .name = "content-type", .value = "application/x-www-form-urlencoded" },
@@ -1199,6 +1206,13 @@ fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
     }
 
     ctx.util().clean_add(ctx, token);
+
+    // The endpoint may refuse the token sent from now on, or revoke both.
+    const next = if (x.client) null else reissued(x, payload);
+    if (next) |one| {
+        ctx.util().clean_add(ctx, one);
+        if (std.mem.eql(u8, refresh, st.refresh)) st.refresh = one;
+    }
 
     st.renewat = expiry(h.getp(payload, "expires_in"));
 
@@ -1276,6 +1290,8 @@ fn send(ctx: *Context, sysfetch: Value, url: []const u8, method: []const u8, hea
                 .{ "headers", given },
                 .{ "body", h.vstr(body) },
                 .{ "redirect", h.vstr("manual") },
+                // Its own bound, in milliseconds: the timeout feature's wrapper is above it.
+                .{ "timeout", h.vnum(30000) },
             }),
         }));
         if (h.get_str(res, "__err__")) |message| return ctx.fail(ERRCODE, message);
@@ -1309,6 +1325,20 @@ fn moved(url: []const u8, at: []const u8, res: Value) ?[]const u8 {
     const nexthost = (next.host orelse return null).toRawMaybeAlloc(h.A()) catch return null;
     if (!std.ascii.eqlIgnoreCase(ownhost, nexthost)) return null;
     return std.fmt.allocPrint(h.A(), "{f}", .{next}) catch null;
+}
+
+// The refresh token an answer gives in place of the one sent, by the name that
+// one had, else `refresh_token`. An exchange can also send a key or a password,
+// which it is asked with again whatever the answer holds. A copy, since the
+// answer is the transport's.
+fn reissued(x: Exchange, payload: Value) ?[]const u8 {
+    if (std.ascii.indexOfIgnoreCase(x.request, "refresh") == null) return null;
+    for ([_][]const u8{ x.request, "refresh_token" }) |name| {
+        if (std.mem.eql(u8, name, x.response)) continue;
+        const value = h.get_str(payload, name) orelse continue;
+        if (0 < value.len) return h.A().dupe(u8, value) catch value;
+    }
+    return null;
 }
 
 fn port_of(uri: std.Uri) ?u16 {
