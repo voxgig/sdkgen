@@ -6,6 +6,7 @@ type DocText = {
 };
 declare function sentinelName(v: any): string;
 declare function renderValue(v: any): string;
+declare function codeCell(text: string): string;
 declare function docTexts(model: any): DocText[];
-export { docTexts, renderValue, sentinelName, };
+export { codeCell, docTexts, renderValue, sentinelName, };
 export type { DocText };
