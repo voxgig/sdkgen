@@ -11,8 +11,8 @@ const opShape_1 = require("../helpers/opShape");
 const targetLanguage_1 = require("../helpers/targetLanguage");
 // An entity's actions, inside its REFERENCE entry, with a call of one. `call` writes that
 // call in the target's words, from its operation and its arguments: each has a name, a type
-// and the `text` that a value of a text type holds. `words` gives those of an operation's
-// `bodyNote`.
+// and the `text` that a value of a text type holds. `words`, where given, gives those of an
+// operation's `bodyNote`.
 const ReadmeRefActions = (0, component_1.cmp)(function ReadmeRefActions(props) {
     const { ctx$, target, entity, call, words } = props;
     const uses = (0, opShape_1.actionUses)(entity);
@@ -20,7 +20,7 @@ const ReadmeRefActions = (0, component_1.cmp)(function ReadmeRefActions(props) {
         return;
     }
     const again = (use, i) => use.op === uses[i - 1]?.op && use.action === uses[i - 1].action;
-    const notes = uses.filter((use, i) => !again(use, i))
+    const notes = null == words ? [] : uses.filter((use, i) => !again(use, i))
         .map((use) => (0, media_1.bodyNote)(entity.op[use.op], words(use.op), use.action));
     const bodies = uses.map((use) => use.body).filter((body) => null != body);
     (0, jostraca_1.Content)(`### Actions

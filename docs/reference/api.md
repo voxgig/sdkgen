@@ -189,7 +189,7 @@ takes a field.
 #### `ReadmeRefActions` and `ReadmeEntityActions`
 
 ```ts
-ReadmeRefActions({ target, entity, call: (op, args) => rubyCall(op, args) })
+ReadmeRefActions({ target, entity, words, call: (op, args) => rubyCall(op, args) })
 ```
 
 An entity's actions in a target's documents: the endpoints that a call uses
@@ -204,9 +204,23 @@ input. `call` writes the call in the target's language, from the operation's
 name and the arguments to pass, each as `{ name, type, text }`: its name, its
 canonical type, and the text to show where its type holds a text.
 
+With `words` the section also says what body an action takes. It gets an
+operation's name and returns how a caller of the target gives a body:
+
+| Key | Value |
+| --- | --- |
+| `values` | The types that hold a body of bytes or of text, in words. |
+| `tier` | What `codecTier(target)` returns. |
+| `feature` | Whether the SDK has the `binary` feature. |
+| `once` | The type among `values` that can be sent only once, if there is one. |
+| `source` | How a caller makes a part of a form that is a file. |
+| `binary` | `false` for a target that sends no bytes. |
+
 Each bundled `ReadmeEntity` calls `ReadmeEntityActions({ entity })` after the
 table of operations, to say that the entity has actions and to link to
 `REFERENCE.md`. Both write nothing for an entity without an action.
+`actionUses(entity)` returns what the section lists, so a target whose
+reference has no section for each entity can tell which one needs a heading.
 
 #### `ReadmeRefServers`
 

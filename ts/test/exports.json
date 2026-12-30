@@ -75,6 +75,7 @@
     "Test",
     "TestControl",
     "VERSION_EXCLUDE",
+    "actionUses",
     "activationNote",
     "activeArgs",
     "alongsideNote",
