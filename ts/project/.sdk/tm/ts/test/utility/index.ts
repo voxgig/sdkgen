@@ -446,7 +446,6 @@ function signed(opts: any = {}): any {
 }
 
 
-// Every endpoint of these operations, entity by entity.
 function endpoints(opnames: string[]): { entity: string, op: string, point: any }[] {
   const entities: any = (config as any).entity ?? {}
   return Object.keys(entities).sort().flatMap((entity) => opnames.flatMap((op) =>
@@ -457,7 +456,6 @@ function endpoints(opnames: string[]): { entity: string, op: string, point: any 
 const READS = endpoints(['list', 'load'])
 const ASKABLE = 0 < READS.length ? READS : endpoints(['remove', 'update', 'patch', 'create'])
 
-// Why a test that calls an operation skips, if it does.
 const UNCALLED = 0 === ASKABLE.length ? 'this SDK declares no operation to call' : false
 
 const SAMPLE: Record<string, any> = { INTEGER: 1, NUMBER: 1, BOOLEAN: true }

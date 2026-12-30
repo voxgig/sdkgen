@@ -705,7 +705,7 @@ defmodule ProjectName.SecretsTest do
       assert err_message(gql) =~ "not a provider or a provider spec"
 
       # Without an operation the two raw paths above still hold the rule.
-      unless @uncalled do
+      if ProjectName.Omni.askable() != [] do
         message = drive(client, &(api(r) != [] or &1 =~ "not a provider or a provider spec"))
 
         assert message =~ "not a provider or a provider spec",
