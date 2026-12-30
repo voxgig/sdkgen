@@ -1676,6 +1676,22 @@ public class PipelineTest {
     Assumptions.abort("this SDK has no record loaded by its id alone");
   }
 
+  @Test
+  public void passed_aGraphqlArgumentIsThatTextAndAnInputObjectHoldsTheRecordsParts() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("args", fhMap("params", List.of(fhMap("name", "id"))), "graphql", fhMap("doc", "doc",
+        "vars", List.of(fhMap("name", "noteId", "from", "id"), fhMap("name", "line", "from", "line"),
+            fhMap("name", "input", "from", ""))));
+    Id line = new Id("n1");
+    for (Object id : List.of(new Id("r2"), new Key())) {
+      ctx.reqdata = fhMap("id", id, "line", line, "n", line);
+      assertEquals(fhMap("query", "doc", "variables", fhMap("noteId", "r2", "line", line, "input", fhMap("n", line))),
+          client.getUtility().graphqlBody.apply(ctx));
+    }
+  }
+
   // A double holds 2^53 and the number after it as one.
   @Test
   public void passed_aNumberGoesOutAsJavaScriptWritesIt() {

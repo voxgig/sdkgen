@@ -2457,6 +2457,20 @@ class PipelineTest extends TestCase
         ], $sent);
     }
 
+    public function test_a_graphql_argument_is_its_text_and_an_input_object_is_not(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $utility = $client->get_utility();
+        $ctx = ($utility->make_context)(['opname' => 'update'], $client->get_root_ctx());
+        $ctx->op = new ProjectNameOperation(['name' => 'update', 'entity' => 'x', 'input' => 'data']);
+        $ctx->point = ['args' => ['params' => [['name' => 'id']]], 'graphql' => ['doc' => 'doc', 'vars' => [
+            ['name' => 'noteId', 'from' => 'id'], ['name' => 'line', 'from' => 'line'], ['name' => 'input', 'from' => '']]]];
+        $own = self::label('a 1');
+        $ctx->reqdata = ['id' => $own, 'line' => $own, 'n' => $own];
+        $this->assertSame(['query' => 'doc', 'variables' => ['noteId' => 'a 1', 'line' => $own, 'input' => ['n' => $own]]],
+            ($utility->graphql_body)($ctx));
+    }
+
     public function test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body(): void
     {
         foreach (self::answers() as $name => [$more, $json, $operation, $direct, $calls]) {

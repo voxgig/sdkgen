@@ -1050,6 +1050,17 @@ class TestWhatACallPasses:
         assert 200 == ran("remove", {"id": _Own()})[0]
         assert 404 == ran("load", {"id": "own"})[0]
 
+    def test_a_graphql_argument_is_its_text_and_an_input_object_is_not(self):
+        ctx = _ctx(_client(), opname="update")
+        ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
+        ctx.point = {"args": {"params": [{"name": "id"}, {"name": "cost"}]}, "graphql": {"doc": "doc", "vars": [
+            {"name": "noteId", "from": "id"}, {"name": "cost", "from": "cost"},
+            {"name": "line", "from": "line"}, {"name": "input", "from": ""}]}}
+        own = _Own()
+        ctx.reqdata = {"id": own, "cost": Decimal("1.50"), "line": own, "n": own}
+        assert ctx.utility.graphql_body(ctx) == {
+            "query": "doc", "variables": {"noteId": "own", "cost": 1.5, "line": own, "input": {"n": own}}}
+
     def test_an_entity_keeps_its_data_and_its_match_so(self):
         ent = TestListedRecords._entity(_client())
         ent.data_set({"at": DAY, "cost": Decimal("1.50")})

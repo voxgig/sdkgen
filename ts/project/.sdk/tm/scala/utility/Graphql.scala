@@ -79,6 +79,7 @@ object Graphql {
       case l: JList[_] => l.asInstanceOf[JList[Object]]
       case _ => new ArrayList[Object]()
     }
+    val args = Param.declaredArgs(ctx.point, "params").map(arg => Struct.getprop(arg, "name"))
     val taken = new HashSet[Object]()
     taken.add("$action")
     varlist.forEach(spec => taken.add(Struct.getprop(spec, "from")))
@@ -113,7 +114,8 @@ object Graphql {
             // explicit null would clear a field on many APIs.
             var v = Struct.getprop(reqsrc, from)
             if (v == null) v = Struct.getprop(datasrc, from)
-            if (v != null) variables.put(name, v)
+            // An argument is its text, as in a URL; an input object keeps its JSON form.
+            if (v != null) variables.put(name, if (args.contains(from)) Plain.sentForm(v) else v)
           }
         }
       }

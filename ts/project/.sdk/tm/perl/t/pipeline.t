@@ -399,6 +399,16 @@ sub linked {
     'a call passes: and so does a request whose body is declared JSON');
 }
 
+subtest 'a GraphQL argument is its text' => sub {
+  my $ctx = make_ctx(opname => 'update');
+  $ctx->{op} = ProjectNameOperation->new({ 'name' => 'update', 'entity' => 'x', 'input' => 'data' });
+  $ctx->{point} = { 'method' => 'POST', 'args' => { 'params' => [{ 'name' => 'id' }] },
+    'transform' => { 'req' => '`reqdata`', 'res' => '`body`' },
+    'graphql' => { 'doc' => 'doc', 'vars' => [{ 'name' => 'noteId', 'from' => 'id' }, { 'name' => 'input', 'from' => '' }] } };
+  $ctx->{reqdata} = ProjectNameUtilities::record({ 'id' => PipelineLabel->new('text' => 'a 1'), 'n' => 1 });
+  is_deeply($utility->{graphql_body}->($ctx), { 'query' => 'doc', 'variables' => { 'noteId' => 'a 1', 'input' => { 'n' => 1 } } });
+};
+
 # What an operation sends for a record: the body, or the code and the text of its error.
 sub passed_record {
   my ($data, $kind, $req) = @_;

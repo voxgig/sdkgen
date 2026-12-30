@@ -77,6 +77,7 @@ fun graphqlBody(ctx: Context): Any? {
   val variables = mutableMapOf<String, Any?>()
 
   val varlist = Struct.getprop(gql, "vars") as? List<Any?> ?: emptyList()
+  val args = declaredArgs(ctx.point, "params").map { Struct.getprop(it, "name", null) }
   val taken = setOf("\$action") + varlist.map { Struct.getprop(it, "from") as? String ?: "" }
 
   for (entry in varlist) {
@@ -102,7 +103,8 @@ fun graphqlBody(ctx: Context): Any? {
     // null would clear a field on many APIs.
     val value = Struct.getprop(src, from) ?: Struct.getprop(statesrc, from)
     if (null != value) {
-      variables[name] = value
+      // An argument is its text, as in a URL; an input object keeps its JSON form.
+      variables[name] = if (from in args) sentForm(value) else value
     }
   }
 

@@ -968,6 +968,17 @@ class PipelineTest < Minitest::Test
     assert_equal({ "id" => "e1", "at" => DAY_TEXT, "cost" => { "amount" => 5 }, "tags" => ["low"] }, res["json"].call)
   end
 
+  def test_passed_a_graphql_argument_is_its_text_and_an_input_object_is_not
+    ctx = make_ctx(opname: "update")
+    ctx.op = ProjectNameOperation.new({ "name" => "update", "entity" => "x", "input" => "data" })
+    ctx.point = { "args" => { "params" => [{ "name" => "id" }] }, "graphql" => { "doc" => "doc", "vars" => [
+      { "name" => "noteId", "from" => "id" }, { "name" => "line", "from" => "line" }, { "name" => "input", "from" => "" }] } }
+    own = Money.new
+    ctx.reqdata = { "id" => own, "line" => own, "n" => own }
+    assert_equal({ "query" => "doc", "variables" => { "noteId" => "5 EUR", "line" => own, "input" => { "n" => own } } },
+      @utility.graphql_body.call(ctx))
+  end
+
   def test_passed_test_mode_knows_a_record_by_the_text_its_id_has
     name = an_entity(@client).get_name
     client = ProjectNameSDK.test({ "entity" => { name => {} } })

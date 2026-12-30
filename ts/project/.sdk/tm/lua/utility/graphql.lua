@@ -17,6 +17,7 @@
 
 local vs = require("utility.struct.struct")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 local M = {}
 
@@ -94,6 +95,10 @@ function M.body(ctx)
     for _, spec in ipairs(varlist) do
       taken[vs.getprop(spec, "from") or ""] = true
     end
+    local args = {}
+    for _, arg in ipairs(vs.getpath(ctx.point, "args.params") or {}) do
+      args[arg.name] = true
+    end
     for _, spec in ipairs(varlist) do
       if type(spec) == "table" then
         local name = vs.getprop(spec, "name")
@@ -119,7 +124,8 @@ function M.body(ctx)
               val = vs.getprop(datasrc, from)
             end
             if val ~= nil then
-              variables[name] = val
+              -- An argument is its text, as in a URL; an input object keeps its JSON form.
+              variables[name] = args[from] and plainmod.sent_form(val) or val
             end
           end
         end

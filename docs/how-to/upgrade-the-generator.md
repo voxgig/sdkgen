@@ -7895,6 +7895,9 @@ Some input objects do declare a field of such a name. In the Linear API
 `customerNeedUpdate(id:, input:)` has an `id` in its `input` too. There the `id`
 of a call names the record, and `graphql()` sends a request that sets the field.
 
+An id of a type of your own, such as a class with a `toString()`, now goes out
+as its text there too, as it does in a URL.
+
 If your project reads a GraphQL schema, move to apidef 11.4.1 and regenerate it.
 An earlier apidef writes documents that a server refuses where a type has no
 `id`, where a field returns a union, and where a mutation takes a list of input

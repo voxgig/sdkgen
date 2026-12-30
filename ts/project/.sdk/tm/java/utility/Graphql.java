@@ -106,6 +106,10 @@ final class Graphql {
     Object rawvars = Struct.getprop(gql, "vars", null);
     List<Object> varlist =
         (rawvars instanceof List) ? (List<Object>) rawvars : new ArrayList<>();
+    Set<Object> args = new HashSet<>();
+    for (Object arg : Param.declaredArgs(ctx.point, "params")) {
+      args.add(Struct.getprop(arg, "name", null));
+    }
     Set<Object> taken = new HashSet<>();
     taken.add("$action");
     for (Object spec : varlist) {
@@ -143,7 +147,8 @@ final class Graphql {
         val = Struct.getprop(datasrc, from, null);
       }
       if (null != val) {
-        variables.put(name, val);
+        // An argument is its text, as in a URL; an input object keeps its JSON form.
+        variables.put(name, args.contains(from) ? Plain.sentForm(val) : val);
       }
     }
 

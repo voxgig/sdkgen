@@ -963,7 +963,7 @@ tm/java/test/FileContentTest.java 8b170dea9b17
 tm/java/test/NetsimTest.java a3a252748bc6
 tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
-tm/java/test/PipelineTest.java 8483cd4ce519
+tm/java/test/PipelineTest.java e85c8ef31b5f
 tm/java/test/PrimaryUtilityTest.java ec1db1325d0d
 tm/java/test/RunnerSupport.java 69df15c3468a
 tm/java/test/SharedConfigTest.java 5413f07a9079
@@ -982,7 +982,7 @@ tm/java/utility/FeatureAdd.java 77fd1ce39d5a
 tm/java/utility/FeatureHook.java 8cb7ddb1fd87
 tm/java/utility/FeatureInit.java 7e848b99fff1
 tm/java/utility/Fetcher.java a59ff7ad6b7d
-tm/java/utility/Graphql.java 37dac20ae704
+tm/java/utility/Graphql.java 521f6285b26d
 tm/java/utility/Json.java 713096c771da
 tm/java/utility/MakeContext.java c7789b287936
 tm/java/utility/MakeError.java 5698aa3b3249
@@ -1095,7 +1095,7 @@ tm/js/src/utility/FeatureAddUtility.js b55ddd4b1dbd
 tm/js/src/utility/FeatureHookUtility.js 7244239757cd
 tm/js/src/utility/FeatureInitUtility.js 410995651a29
 tm/js/src/utility/FetcherUtility.js 013d1b43f615
-tm/js/src/utility/GraphqlUtility.js d225a77607dd
+tm/js/src/utility/GraphqlUtility.js a5774d9f7148
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
 tm/js/src/utility/MakeFetchDefUtility.js 05f8639e88e9
@@ -1148,7 +1148,7 @@ tm/js/test/live-scenarios.js 9a1909229845
 tm/js/test/netsim.test.js cbf1a50c2b59
 tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
-tm/js/test/pipeline.test.js 80a654a889e4
+tm/js/test/pipeline.test.js 26d7589b4084
 tm/js/test/sdk-test-control.json 91aad509f363
 tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b5c8d83ad502
@@ -1245,7 +1245,7 @@ tm/kotlin/test/FileContentTest.kt d57473d7c237
 tm/kotlin/test/NetsimTest.kt 0dc5244d5ea4
 tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
-tm/kotlin/test/PipelineTest.kt 322098f825bb
+tm/kotlin/test/PipelineTest.kt f8801181223a
 tm/kotlin/test/PrimaryUtilityTest.kt a745f17660c4
 tm/kotlin/test/RunnerSupport.kt 231ce038139f
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
@@ -1264,7 +1264,7 @@ tm/kotlin/utility/FeatureAdd.kt a38599ce50f1
 tm/kotlin/utility/FeatureHook.kt 74232ed33401
 tm/kotlin/utility/FeatureInit.kt 82a7e46e8652
 tm/kotlin/utility/Fetcher.kt f80d285a4338
-tm/kotlin/utility/Graphql.kt fb8692325899
+tm/kotlin/utility/Graphql.kt 9d78cb6c13b3
 tm/kotlin/utility/Json.kt b9e11470b265
 tm/kotlin/utility/MakeContext.kt 9427aebf13c1
 tm/kotlin/utility/MakeError.kt 36ca236ed01e
@@ -1369,7 +1369,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/pipeline_test.lua e12bcd8419a5
+tm/lua/test/pipeline_test.lua b14d6633eb43
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 2c163a396df6
 tm/lua/test/sdk-test-control.json da0a617f04f6
@@ -1393,7 +1393,7 @@ tm/lua/utility/feature_hook.lua 89800afb15a7
 tm/lua/utility/feature_init.lua 4778c7ccb8bf
 tm/lua/utility/fetcher.lua b8515f65389c
 tm/lua/utility/getonly.lua d6109bd6e738
-tm/lua/utility/graphql.lua 326c51c25a9d
+tm/lua/utility/graphql.lua a9cb86b24cdc
 tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua ee99c13d1324
 tm/lua/utility/make_fetch_def.lua d4931a20dba6
@@ -1607,7 +1607,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/pipeline.t 40d30385638c
+tm/perl/t/pipeline.t 97378c452773
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm 0c697244c381
 tm/perl/t/sdk-test-control.json b75ea700c514
@@ -1729,7 +1729,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/PipelineTest.php 041cb797dcc6
+tm/php/test/PipelineTest.php 6120eef90cc2
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php ab02723110bb
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1744,7 +1744,7 @@ tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
 tm/php/utility/FeatureInit.php c656d852ef4c
 tm/php/utility/Fetcher.php 9617ecd6d921
-tm/php/utility/Graphql.php d329a9830c43
+tm/php/utility/Graphql.php 113372a4927e
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
 tm/php/utility/MakeFetchDef.php 65200ecff562
@@ -1855,7 +1855,7 @@ tm/py/pkg/utility/feature_add.py 57b992e90246
 tm/py/pkg/utility/feature_hook.py d3a83e401f90
 tm/py/pkg/utility/feature_init.py 855c429407ca
 tm/py/pkg/utility/fetcher.py 7420e6de1f7f
-tm/py/pkg/utility/graphql.py a3ae421d3958
+tm/py/pkg/utility/graphql.py 9eff98c280ae
 tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py 4b1382bc6a50
 tm/py/pkg/utility/make_fetch_def.py c31d225c72d5
@@ -1904,7 +1904,7 @@ tm/py/test/test_feature_corpus.py 950ec15335c4
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_pipeline.py e58d0b253081
+tm/py/test/test_pipeline.py 1104e8b711ce
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620
 tm/py/test/test_struct_utility.py d4f26a920054
@@ -2008,7 +2008,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/pipeline_test.rb 9c7647adcea2
+tm/rb/test/pipeline_test.rb 7c57f67a4c36
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb 656c1d5f0604
 tm/rb/test/sdk-test-control.json 9b96054952f6
@@ -2028,7 +2028,7 @@ tm/rb/utility/feature_add.rb e47bc76b2e97
 tm/rb/utility/feature_hook.rb 7e4ac0c1d5c1
 tm/rb/utility/feature_init.rb 26ccfa7f93dc
 tm/rb/utility/fetcher.rb 8e450af16776
-tm/rb/utility/graphql.rb 7a92be2a23be
+tm/rb/utility/graphql.rb e8b89bc280e4
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
 tm/rb/utility/make_fetch_def.rb 5513b14db625
@@ -2332,7 +2332,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala ab4f052a9b60
-tm/scala/sdktest/SdkTestMain.scala fb2bad5bd39f
+tm/scala/sdktest/SdkTestMain.scala 0ab2c169ad60
 tm/scala/sdktest/SdkTestSupport.scala 56b397dfb876
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
@@ -2370,7 +2370,7 @@ tm/scala/src/feature/validate/.gitkeep e3b0c44298fc
 tm/scala/utility/Binary.scala 27876c155065
 tm/scala/utility/FeatureUtils.scala a0bcdd4c33c4
 tm/scala/utility/Fetcher.scala 33b68ec47e52
-tm/scala/utility/Graphql.scala 46d4a8ce2c2c
+tm/scala/utility/Graphql.scala 14be092c9cde
 tm/scala/utility/Json.java dd5c2c0f42a2
 tm/scala/utility/Make.scala eab30221f59d
 tm/scala/utility/MakeOptions.scala 84237ec9d9b5
@@ -2593,7 +2593,7 @@ tm/ts/src/utility/FeatureAddUtility.ts 24de716a8fcf
 tm/ts/src/utility/FeatureHookUtility.ts b344060023d3
 tm/ts/src/utility/FeatureInitUtility.ts 16fb4a0f427e
 tm/ts/src/utility/FetcherUtility.ts 4f1ef25a96ac
-tm/ts/src/utility/GraphqlUtility.ts bc0ed7483b72
+tm/ts/src/utility/GraphqlUtility.ts 1345c195c6be
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts a46aae6ee4a4
@@ -2646,7 +2646,7 @@ tm/ts/test/live-scenarios.ts 2e59ade69a4b
 tm/ts/test/netsim.test.ts baf69fae0d23
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b
-tm/ts/test/pipeline.test.ts 8a3d2eefd565
+tm/ts/test/pipeline.test.ts 3ea1ba2b9e41
 tm/ts/test/sdk-test-control.json fc9f12dbb98c
 tm/ts/test/sharedconfig.test.ts 73420f720137
 tm/ts/test/tsconfig.json 919b2e464c0b

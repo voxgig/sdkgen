@@ -1951,6 +1951,22 @@ class PipelineTest {
   }
 
   @Test
+  fun passed_aGraphqlArgumentIsThatTextAndAnInputObjectHoldsWhatARecordDoes() {
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.op = Operation(fhMap("name", "update", "input", "data"))
+    ctx.point = fhMap("args", fhMap("params", listOf(fhMap("name", "id"))), "graphql", fhMap("doc", "doc",
+      "vars", listOf(fhMap("name", "noteId", "from", "id"), fhMap("name", "line", "from", "line"),
+        fhMap("name", "input", "from", ""))))
+    val line = Id("n1")
+    for (id in listOf(Id("r2"), Key("r2"))) {
+      ctx.reqdata = fhMap("id", id, "line", line, "n", line)
+      assertEquals(fhMap("query", "doc", "variables", fhMap("noteId", "r2", "line", line, "input", fhMap("n", line))),
+        client.getUtility().graphqlBody(ctx))
+    }
+  }
+
+  @Test
   fun passed_testModeFindsTheRecordSuchAnIdNames() {
     val plain = ProjectNameSDK.testSDK(null, null)
     val name = plEntities(plain).map { it.name }.firstOrNull { name ->

@@ -102,6 +102,7 @@ class ProjectNameGraphql
         if (!is_array($varlist)) {
             $varlist = [];
         }
+        $args = array_column(ProjectNameParam::declaredArgs($ctx->point, 'params'), 'name');
         $taken = ['$action'];
         foreach ($varlist as $spec) {
             $taken[] = \Voxgig\Struct\Struct::getprop($spec, 'from');
@@ -136,7 +137,8 @@ class ProjectNameGraphql
                 $val = \Voxgig\Struct\Struct::getprop($datasrc, $from);
             }
             if (null !== $val) {
-                $variables[$name] = $val;
+                // An argument is its text, as in a URL; an input object keeps its JSON form.
+                $variables[$name] = in_array($from, $args, true) ? ProjectNamePlain::sentForm($val) : $val;
             }
         }
 

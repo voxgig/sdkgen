@@ -1,16 +1,17 @@
 
 import { Context, Point } from '../types'
 
+import { sentForm } from './PlainUtility'
+
 
 
 
 const GRAPHQL_CONTENT_TYPE = 'application/json'
 
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// Map a GraphQL error to the codes the HTTP path produces, so a caller handles
+// auth or rate limiting alike on both transports. Servers put the code in
+// `extensions.code`; Linear-style APIs use `extensions.type`.
 function graphqlErrorCode(gqlerr: any): string {
   const ext = (null == gqlerr ? undefined : gqlerr.extensions) || {}
   const raw = String(ext.code || ext.type || '').toUpperCase()
@@ -55,6 +56,7 @@ function graphqlBody(ctx: Context): any {
 
   const vars: any[] = gql.vars || []
   const taken = ['$action', ...vars.map((spec) => spec.from)]
+  const args = (getprop(getprop(point, 'args'), 'params') || []).map((arg: any) => arg.name)
 
   for (const spec of vars) {
     if ('' === spec.from || null == spec.from) {
@@ -75,7 +77,8 @@ function graphqlBody(ctx: Context): any {
       // Only send variables the caller actually supplied: sending an
       // explicit null would clear a field on many APIs.
       if (undefined !== val && null !== val) {
-        variables[spec.name] = val
+        // An argument is its text, as in a URL; an input object keeps its JSON form.
+        variables[spec.name] = args.includes(spec.from) ? sentForm(val) : val
       }
     }
   }

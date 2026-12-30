@@ -16,6 +16,8 @@
 #                   never sees them.
 
 require_relative 'struct/voxgig_struct'
+require_relative 'param'
+require_relative 'plain'
 
 module ProjectNameUtilities
   # Content type every GraphQL-over-HTTP request uses.
@@ -78,6 +80,7 @@ module ProjectNameUtilities
     varlist = ProjectNameStruct.getprop(gql, 'vars')
     varlist = [] unless varlist.is_a?(Array)
     taken = ['$action', *varlist.map { |spec| ProjectNameStruct.getprop(spec, 'from') }]
+    args = ProjectNameUtilities.declared_args(ctx.point, 'params').map { |arg| ProjectNameStruct.getprop(arg, 'name') }
 
     varlist.each do |spec|
       next unless spec.is_a?(Hash)
@@ -96,7 +99,8 @@ module ProjectNameUtilities
       # explicit null would clear a field on many APIs.
       val = ProjectNameStruct.getprop(reqsrc, from)
       val = ProjectNameStruct.getprop(datasrc, from) if val.nil?
-      variables[name] = val unless val.nil?
+      # An argument is its text, as in a URL; an input object keeps its JSON form.
+      variables[name] = args.include?(from) ? ProjectNameUtilities.sent_form(val) : val unless val.nil?
     end
 
     {

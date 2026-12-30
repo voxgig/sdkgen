@@ -18,6 +18,8 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.utility.param import declared_args
+from projectname_sdk.utility.plain import plain, sent_form
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -79,6 +81,7 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
     if not isinstance(varlist, list):
         varlist = []
     taken = {"$action"} | {vs.getprop(spec, "from") for spec in varlist}
+    args = [vs.getprop(arg, "name") for arg in declared_args(ctx.point, "params")]
 
     for spec in varlist:
         if not isinstance(spec, dict):
@@ -102,7 +105,8 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
         if val is None:
             val = vs.getprop(datasrc, frm)
         if val is not None:
-            variables[name] = val
+            # An argument is its text, as in a URL; an input object keeps its JSON form.
+            variables[name] = plain(val, sent_form) if frm in args else val
 
     return {
         "query": vs.getprop(gql, "doc"),

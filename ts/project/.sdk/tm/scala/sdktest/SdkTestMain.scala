@@ -3218,6 +3218,21 @@ object SdkTestMain {
     }
   }
 
+  private def testPassedGraphqlArgument(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "update"), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> "update", "input" -> "data"))
+    ctx.point = om("args" -> om("params" -> jl(om("name" -> "id"))), "graphql" -> om("doc" -> "doc", "vars" ->
+      jl(om("name" -> "noteId", "from" -> "id"), om("name" -> "line", "from" -> "line"), om("name" -> "input", "from" -> ""))))
+    val line = Id("n1")
+    for (id <- Seq[Object](Id("r2"), new Key("r2"))) {
+      ctx.reqdata = om("id" -> id, "line" -> line, "n" -> line)
+      eq("passed.own.graphql", om("query" -> "doc", "variables" ->
+        om("noteId" -> "r2", "line" -> line, "input" -> om("n" -> line))), utility.graphqlBody(ctx))
+    }
+  }
+
   // Test mode finds the record such an id names, where an entity is loaded by its id alone.
   private def testPassedOwnTextInTestMode(): Unit = {
     val plain = ProjectNameSDK.testSDK()
@@ -3619,6 +3634,7 @@ object SdkTestMain {
       "passedFormlessBody" -> testPassedFormlessBody,
       "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
       "passedNumbers" -> testPassedNumbers, "passedAsOptions" -> testPassedAsOptions, "passedOwnText" -> testPassedOwnText,
+      "passedGraphqlArgument" -> testPassedGraphqlArgument,
       "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
