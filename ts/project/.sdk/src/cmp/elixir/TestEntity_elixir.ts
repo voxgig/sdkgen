@@ -283,7 +283,7 @@ function fileFlowTest(Name: string, EName: string, accessor: string, entity: any
     `${Name}.Entity.${EName}.binary(${ent})` : `${Name}.Entity.${EName}.binary(${ent}, ${ex(file.action)})`
 
   const unsized = steps.some((step: any) => (step.f || []).some((file: any) =>
-    'get' === file.dir && 'slot' === file.via && null == file.size))
+    'get' === file.dir && 'slot' === file.via && 'text' !== file.content && null == file.size))
 
   const lines: string[] = []
   steps.forEach((step: any, index: number) => {
@@ -382,7 +382,7 @@ function fileFlowTest(Name: string, EName: string, accessor: string, entity: any
 ${uses('sha256.(') ? `
     # The model's digest of what a read must return, independent of FileContent.
     sha256 = fn data -> Base.encode16(:crypto.hash(:sha256, data), case: :lower) end
-` : ''}${uses('seed.(') ? `
+` : ''}${unsized ? `
     # A read of content the flow did not write reads what the mock is seeded with:
     # under the record it names, or the first by key, and under each the flow made.
     own = S.jt([])

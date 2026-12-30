@@ -621,7 +621,7 @@ src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts 5c017db988a2
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
-src/cmp/elixir/TestEntity_elixir.ts 32629a3cf297
+src/cmp/elixir/TestEntity_elixir.ts b1547c786114
 src/cmp/elixir/TestHeap_elixir.ts 4c2d36283fda
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts 32a62710a3de
