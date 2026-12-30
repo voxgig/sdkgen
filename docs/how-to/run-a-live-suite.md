@@ -277,10 +277,10 @@ sent, and the start of the body, with credentials masked:
 
 `direct()` returns the same error as `err`, with `ok` set to `false`. The
 Rust, C and Zig SDKs return a plain value from `direct()`, so there `err`
-holds the error's message alone. The C++ and OCaml SDKs also return a plain
-value, but its `err` is a map of the error's `code`, `message`, and `status`. In
-Go and Lua the error that stands beside the result is always `nil`: a failure is
-in the result, as in the other languages.
+holds the error's message alone. In the plain value of the C++ and OCaml SDKs,
+`err` is a map of the error's `code`, `message`, and `status`. In Go and Lua the
+error that stands beside the result is always `nil`: a failure is in the result,
+as in the other languages.
 
 An event stream, a body of the type `text/event-stream`, is an error for a
 `list` alone. For any other operation, an answer below 400 with such a body is
