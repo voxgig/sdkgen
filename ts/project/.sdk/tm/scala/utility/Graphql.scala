@@ -106,7 +106,8 @@ object Graphql {
             var v = Struct.getprop(reqsrc, from, null)
             if (v == null) v = Struct.getprop(datasrc, from, null)
             // An argument is its text, as in a URL; an input object keeps its JSON form.
-            if (v != null) variables.put(name, if (args.contains(from)) Plain.sentForm(v) else v)
+            val text = args.contains(from) && java.lang.Boolean.TRUE != Struct.getprop(spec, "json", null)
+            if (v != null) variables.put(name, if (text) Plain.sentForm(v) else v)
           }
         }
       }

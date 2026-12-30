@@ -9,6 +9,7 @@ import { installCommand, isPublished, repoInfo } from '../helpers/packageMeta'
 import { languageFor } from '../helpers/targetLanguage'
 import { entityOps } from '../helpers/opShape'
 import { seriesList, wrapText } from '../helpers/text'
+import { graphqlApi } from './ReadmeGraphql'
 
 
 // A target installs by its command, or from the release tag when none installs it.
@@ -100,15 +101,17 @@ function agentPrompt(model: any, targets: any[]): string {
   const first = 'Write one test that builds the test client, which answers from an ' +
     'in-memory mock with no network or credentials, '
   const directless = targets.filter((t: any) => !hasDirect(model, t.name))
+  const graphql = graphqlApi(model)
   const test = hasEntityOp(model)
     ? first + 'calls one entity operation and checks the result. ' +
       resultSentence(model, targets) + ' Run the test until it passes.'
     : directless.length === targets.length
       ? first + 'and checks that it is constructed: with no entity operation and no direct ' +
         'method, the SDK has no route to call. Run the test until it passes.'
-      : first + "calls one route through the client's direct method and checks the result. " +
+      : first + (graphql ? "sends one query with the client's graphql method" :
+        "calls one route through the client's direct method") + ' and checks the result. ' +
         (0 < directless.length ? 'In ' + titles(directless) + ', which ' +
-          (1 === directless.length ? 'has' : 'have') + ' no direct method, ' +
+          (1 === directless.length ? 'has' : 'have') + ' no ' + (graphql ? 'such' : 'direct') + ' method, ' +
           'the test checks only that the client is constructed. ' : '') +
         'Run the test until it passes.'
   return `\`\`\`text

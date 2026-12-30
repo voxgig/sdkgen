@@ -1701,9 +1701,9 @@ public class PipelineTest {
     ProjectNameSDK client = plClient(null);
     Context ctx = plCtx(client, client.getUtility(), null);
     ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
-    ctx.point = fhMap("args", fhMap("params", List.of(fhMap("name", "id"))), "graphql", fhMap("doc", "doc",
-        "vars", List.of(fhMap("name", "noteId", "from", "id"), fhMap("name", "line", "from", "line"),
-            fhMap("name", "input", "from", ""))));
+    ctx.point = fhMap("args", fhMap("params", List.of(fhMap("name", "id"), fhMap("name", "line"))),
+        "graphql", fhMap("doc", "doc", "vars", List.of(fhMap("name", "noteId", "from", "id"),
+            fhMap("name", "line", "from", "line", "json", true), fhMap("name", "input", "from", ""))));
     Id line = new Id("n1");
     for (Object id : List.of(new Id("r2"), new Key())) {
       ctx.reqdata = fhMap("id", id, "line", line, "n", line);

@@ -1,5 +1,8 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs,
+  entityOps, entityPath, introOps, graphqlRow, pathLabel,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -62,7 +65,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`None\`.
 | \`options\` | property, \`dict\` | Deep copy of current SDK options, made on each read. |
 | \`get_utility\` | \`() -> Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> dict\` | Build an HTTP request definition without sending. Raises on error. |
-| \`direct\` | \`(fetchargs) -> dict\` | Build and send an HTTP request. Returns a result dict (branch on \`ok\`). |
+| \`direct\` | \`(fetchargs) -> dict\` | Build and send an HTTP request. Returns a result dict (branch on \`ok\`). |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
@@ -130,7 +133,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

@@ -2463,8 +2463,9 @@ class PipelineTest extends TestCase
         $utility = $client->get_utility();
         $ctx = ($utility->make_context)(['opname' => 'update'], $client->get_root_ctx());
         $ctx->op = new ProjectNameOperation(['name' => 'update', 'entity' => 'x', 'input' => 'data']);
-        $ctx->point = ['args' => ['params' => [['name' => 'id']]], 'graphql' => ['doc' => 'doc', 'vars' => [
-            ['name' => 'noteId', 'from' => 'id'], ['name' => 'line', 'from' => 'line'], ['name' => 'input', 'from' => '']]]];
+        $ctx->point = ['args' => ['params' => [['name' => 'id'], ['name' => 'line']]], 'graphql' => ['doc' => 'doc', 'vars' => [
+            ['name' => 'noteId', 'from' => 'id'], ['name' => 'line', 'from' => 'line', 'json' => true],
+            ['name' => 'input', 'from' => '']]]];
         $own = self::label('a 1');
         $ctx->reqdata = ['id' => $own, 'line' => $own, 'n' => $own];
         $this->assertSame(['query' => 'doc', 'variables' => ['noteId' => 'a 1', 'line' => $own, 'input' => ['n' => $own]]],

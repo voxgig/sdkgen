@@ -15,6 +15,7 @@ import { optionalComponent } from '../helpers/optional'
 import { targetLanguage, targetWording } from '../helpers/targetLanguage'
 import type { ErrorsWording } from '../helpers/wording'
 import { hasDirect } from './ReadmeAgentSetup'
+import { OWN_DOCUMENT, OWN_DOCUMENT_HREF, graphqlApi } from './ReadmeGraphql'
 import { fact } from '../helpers/facts'
 import { targetFeatures } from '../helpers/applicability'
 
@@ -30,7 +31,7 @@ status (for error responses) and \`err\` holds a transport error:
 
 
 // A target that supplies none writes neutral prose and no code.
-const NEUTRAL: ErrorsWording = {
+const NEUTRAL = {
   direct: `The low-level \`direct\` method does not fail on an error response — it
 returns the result envelope. Branch on \`ok\`; on failure \`status\` holds the
 HTTP status (for error responses) and \`err\` holds the error.
@@ -137,12 +138,71 @@ A signed request gets neither ending.` : ''}${placed}${endings}
 }
 
 
+// What the SDK's error holds, as the target reads it.
+const ReadmeErrorsValues = cmp(function ReadmeErrorsValues(props: any) {
+  const { target, ctx$ } = props
+  const { model } = ctx$
+  const err = targetWording(ctx$, target).errors?.error?.(model.const.Name)
+  if (null == err) {
+    return
+  }
+  Content(`${err.reach ?? 'The error says what failed:'}
+
+| Expression | Value |
+| --- | --- |
+| \`${err.code}\` | The kind of failure, such as \`request_status\` for an HTTP failure. |
+| \`${err.status}\` | The HTTP status, or \`-1\` where no answer arrived. |
+| \`${err.missing}\` | Whether the record doesn't exist: the status is \`404\`${graphqlApi(model)
+    ? ', or the server says so in its errors' : ''}. |
+| \`${err.message}\` | What happened, in words. |
+
+`)
+})
+
+
+// A GraphQL server names the kind of a failure in its errors, often under the status 200.
+const GRAPHQL_KINDS = `A GraphQL server answers most failures with the status \`200\` and a list
+of \`errors\`. The operation then fails with the message of the first one, and
+with a code for its kind, which a server names in \`extensions.code\`, in
+\`extensions.type\` or in \`type\`:
+
+| Code | What the server says |
+| --- | --- |
+| \`request_notfound\` | The record doesn't exist: \`NOT_FOUND\`. |
+| \`request_auth\` | The credential is missing or wrong, or lacks a right: \`UNAUTHENTICATED\`, \`FORBIDDEN\`, \`ACCESS_DENIED\`. |
+| \`request_ratelimit\` | The caller sent too much: \`RATE_LIMITED\`, \`THROTTLED\`. |
+| \`request_invalid\` | A value is not one it accepts: \`BAD_USER_INPUT\`. |
+| \`request_graphql\` | Anything else. |
+
+`
+
+
+// `kinds` says whether an operation can fail, so that its error has one.
+const ReadmeErrorsGraphql = cmp(function ReadmeErrorsGraphql(props: any) {
+  const { target, kinds, ctx$ } = props
+  if (!graphqlApi(ctx$.model)) {
+    return
+  }
+  if (kinds) {
+    Content(GRAPHQL_KINDS)
+  }
+  const raw = targetWording(ctx$, target).graphql
+  if (null != raw) {
+    Content(`\`${raw.method}\` sends a document of your own. It gives a failure in its
+result, under \`ok\`, \`status\` and \`err\`: see
+[${OWN_DOCUMENT}](${OWN_DOCUMENT_HREF}).
+
+`)
+  }
+})
+
+
 const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
   const { target, ctx$ } = props
   const { model } = ctx$
 
   const language = targetLanguage(ctx$, target)
-  const lang = targetWording(ctx$, target).errors ?? NEUTRAL
+  const lang: ErrorsWording = targetWording(ctx$, target).errors ?? NEUTRAL
 
   // An entity with a real op, a read op where it has one. Where no entity
   // has an op, only the direct() handling is written.
@@ -164,16 +224,19 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
     return
   }
 
-  if (ex && primaryOp && lang.entity) {
+  const example = ex && primaryOp ? lang.entity : null
+  if (ex && primaryOp && example) {
     const eName = entityName(ex)
     const eLower = exampleVarName(eName.toLowerCase(), language)
     const idF = entityIdField(ex)
     const call = primaryOpCall(language, eName, eLower, primaryOp, idF, ex)
-    Content(lang.entity({ model, ent: ex, op: primaryOp, idF, call }))
+    Content(example({ model, ent: ex, op: primaryOp, idF, call }))
+    ReadmeErrorsValues({ target })
     const features = Object.values(targetFeatures(model, target))
     const carried = (name: string) => features.some((f: any) => name === f?.name && false !== f.active)
     Content(unauthenticated(model.main[KIT], carried, lang))
   }
+  ReadmeErrorsGraphql({ target, kinds: null != example })
 
   if (!hasDirect(model, target.name)) {
     Content(`This SDK has no low-level \`direct\` method, so every failure comes from
@@ -183,12 +246,17 @@ an entity operation.
     return
   }
 
-  Content('function' === typeof lang.direct ? lang.direct(directRoute(model), model) : lang.direct)
+  if (!graphqlApi(model) || null == targetWording(ctx$, target).graphql) {
+    const direct = lang.direct ?? NEUTRAL.direct
+    Content('function' === typeof direct ? direct(directRoute(model), model) : direct)
+  }
 })
 
 
 export {
-  ReadmeErrors
+  ReadmeErrors,
+  ReadmeErrorsGraphql,
+  ReadmeErrorsValues,
 }
 
 export {

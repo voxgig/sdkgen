@@ -1,5 +1,8 @@
 
-import { cmp, Content, credentialIds, pickExampleEntity, cdTarget, directRoute, fact, stringLiteral, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, credentialIds, pickExampleEntity, cdTarget, directRoute, fact, stringLiteral,
+  clientPairs, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -62,7 +65,11 @@ if let ${eVar}Entity = ${eVar}.asNative as? Entity {
 ]))
 print(result)`
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -100,7 +107,10 @@ print(fetchdef.entries["method"] ?? .noval)
 print(fetchdef.entries["headers"] ?? .noval)
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

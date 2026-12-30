@@ -4,9 +4,9 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } from './pointPath'
 import { canonKey, canonScalarKey } from './canonType'
-import { RAW_BODY, declaresNoBody, opRawBody } from './media'
+import { RAW_BODY, declaresNoBody, openBody, opRawBody } from './media'
 import { isCallerArg, isCredentialArg, pointSelect } from './sentArg'
-import { graphqlNeeds, pointIsGraphql } from './graphqlPoint'
+import { graphqlNeeds, pointIsGraphql, recordFillsInput } from './graphqlPoint'
 
 import type { TargetOrigins } from '../action/resolve'
 import type { Language } from './language'
@@ -574,7 +574,8 @@ function actionUses(ent: any): ActionUse[] {
         action: pointAction(pt),
         route: pointIsGraphql(pt) ? String(pt.o ?? '') : pointRoute(pt),
         needs,
-        body: graphqlNeeds(pt).find((v) => '' === v.from)?.type ?? (leavesBody(pt, needs) ? '' : undefined),
+        body: null != bodyRequires(pt) ? undefined :
+          graphqlNeeds(pt).find((v) => '' === v.from)?.type ?? (leavesBody(pt, needs) ? '' : undefined),
         file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
           (pt.rb?.fields || []).some((part: any) => true === part.binary) ? 'part' : undefined,
       }
@@ -792,6 +793,9 @@ function bodyMembers(pt: any, opname: string, fields: any[]): Map<string, BodyMe
   const described = null != pt?.co || null != pt?.rb
   const says = null == named ? !described : null == pt.q?.['$action']
   const out = new Map<string, BodyMember>()
+  if (null == named && pointIsGraphql(pt) && !recordFillsInput(pt)) {
+    return out
+  }
   ;(named ?? new Map(fields.map((f: any) => [f.n, f]))).forEach((field: any, name: string) => {
     if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
       const required = says && null != field && !fieldOptional(field, opname, null)
@@ -895,7 +899,7 @@ function opTakes(ent: any, opname: string): string[] {
 // each as every route decides it, then what else a route takes, so an added
 // member never moves one a positional initializer sets.
 function opTypeShape(ent: any, opname: string):
-  { items: OpShapeItem[], fromParams: boolean, actions: ActionShape[] } {
+  { items: OpShapeItem[], fromParams: boolean, actions: ActionShape[], open: boolean } {
   const typed = requestShape(ent, opname, true)
   const shape = declaresCredential(ent?.op?.[opname]) ? typed : opRequestShape(ent, opname)
   const param: Record<string, OpShapeItem> = Object.create(null)
@@ -911,6 +915,8 @@ function opTypeShape(ent: any, opname: string):
     ].reduce(withMore, shape.fromParams ? items : items.map((it: OpShapeItem) => eitherType(it, body))),
     fromParams: shape.fromParams,
     actions: actionShapes(ent, opname),
+    open: ['create', 'update', 'patch'].includes(opname) &&
+      selectablePoints(ent?.op?.[opname]).some(openBody),
   }
 }
 
@@ -971,7 +977,10 @@ function requestShape(ent: any, opname: string, typed: boolean):
     }
   }
 
-  if (0 < paramItems.length) {
+  const points = selectablePoints(op)
+  const argumentsAlone = 0 < points.length &&
+    points.every((pt: any) => pointIsGraphql(pt) && (null != pt.bf || !recordFillsInput(pt)))
+  if (0 < paramItems.length || argumentsAlone) {
     return { items: paramItems, fromParams: true }
   }
 

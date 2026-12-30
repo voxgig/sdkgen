@@ -153,26 +153,6 @@ await client.${eName}().remove(${matchArg('remove')})
     }
   }
 
-
-  Content(`
-### Direct API Access
-
-Use \`client.direct()\` to call any API endpoint directly:
-
-\`\`\`js
-const result = await client.direct({
-  path: '/custom/endpoint/{id}',
-  method: 'GET',
-  params: { id: 'abc123' },
-})
-
-if (result.ok) {
-  console.log(result.data)
-}
-\`\`\`
-
-`)
-
 })
 
 

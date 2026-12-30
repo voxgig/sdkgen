@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReadmeTopDirect = exports.ReadmeTop = void 0;
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
+const ReadmeGraphql_1 = require("./ReadmeGraphql");
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const types_1 = require("../types");
@@ -208,15 +209,16 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
         });
         const exBlock = '' === snippet ? '.' :
             `:\n\n\`\`\`${writer.fence}\n${snippet}\n\`\`\``;
+        const graphql = (0, ReadmeGraphql_1.graphqlApi)(model);
         (0, jostraca_1.Content)(`## Entities, not endpoints
 
 This SDK exposes the API as ${surface} that you
-call directly, instead of assembling URL paths and query strings.${seeEntities} Entities are
+call directly, instead of ${graphql ? 'writing GraphQL documents' : 'assembling URL paths and query strings'}.${seeEntities} Entities are
 **Capitalised** to mark them as the primary surface${'' === opList ? '' : `, each with the operations they
 support (${opList})`}${exBlock}
 
 Thinking in entities keeps the mental model small — for people and AI agents alike —
-rather than reasoning about raw HTTP routes and query parameters.
+rather than reasoning about raw ${graphql ? 'queries and mutations' : 'HTTP routes and query parameters'}.
 
 `);
     }
@@ -403,7 +405,7 @@ const ReadmeTopEntities = (0, component_1.cmp)(function ReadmeTopEntities(props)
 
 The API exposes ${activeEntities.length === 1 ? 'one entity' : activeEntities.length + ' entities'}:
 
-| Entity | Description | API path |
+| Entity | Description | ${(0, ReadmeGraphql_1.pathLabel)(model)} |
 | --- | --- | --- |
 `);
         activeEntities.map((ent) => {
@@ -453,6 +455,22 @@ ${setBefore(model)}`);
 const ReadmeTopDirect = (0, component_1.cmp)(function ReadmeTopDirect(props) {
     const { ctx$, sdkTargets } = props.s;
     const directless = sdkTargets.filter((t) => !(0, ReadmeAgentSetup_1.hasDirect)(ctx$.model, t.name));
+    if ((0, ReadmeGraphql_1.graphqlApi)(ctx$.model)) {
+        (0, jostraca_1.Content)(`## Documents of your own
+
+For what the entity model doesn't cover, send a GraphQL document of your own:
+
+- **\`graphql(query, variables)\`** — send a query or a mutation, and get the
+  server's whole answer.
+
+See the [How-to guides](#how-to-guides) below.
+${0 < directless.length ? `
+The ${(0, ReadmeAgentSetup_1.titles)(directless)} SDK${1 === directless.length ? ' has' : 's have'} no such method: every call there is
+an entity operation.
+` : ''}
+`);
+        return;
+    }
     (0, jostraca_1.Content)(`## Direct and prepare
 
 For endpoints the entity model doesn't cover, use the low-level methods:
@@ -471,6 +489,24 @@ an entity operation.
 exports.ReadmeTopDirect = ReadmeTopDirect;
 const ReadmeTopHowtoGuides = (0, component_1.cmp)(function ReadmeTopHowtoGuides(props) {
     const { ctx$, sdkTargets } = props.s;
+    if ((0, ReadmeGraphql_1.graphqlApi)(ctx$.model)) {
+        (0, jostraca_1.Content)(`## How-to guides
+
+### ${ReadmeGraphql_1.OWN_DOCUMENT}
+
+For another selection of fields, or a field that no entity covers, use
+\`graphql\`:
+
+`);
+        for (const tgt of sdkTargets) {
+            const raw = (0, targetLanguage_1.targetWording)(ctx$, tgt).graphql;
+            if (null != raw) {
+                (0, jostraca_1.Content)(`**${(0, facts_1.fact)(tgt, 'title')}:**
+${(0, ReadmeGraphql_1.documentExample)(ctx$.model, tgt, raw)}`);
+            }
+        }
+        return;
+    }
     (0, jostraca_1.Content)(`## How-to guides
 
 ### Make a direct API call

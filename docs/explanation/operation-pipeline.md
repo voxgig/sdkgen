@@ -288,6 +288,11 @@ the [API reference](../reference/api.md#featurehook).
 
 ## Direct and prepare: escaping the entity model
 
+This section is about an API with paths. A client of a GraphQL API sends a
+document of your own with `graphql(query, variables)`, which answers as
+`direct()` does.
+
+
 For endpoints the entity model does not cover, every SDK exposes two
 low-level methods:
 

@@ -1,5 +1,8 @@
 
-import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute,
+  stringLiteral, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -60,7 +63,11 @@ std::cout << Struct::jsonify(result) << std::endl;`
     'entity\'s name in capitals: a JSON object of the ids of existing records, for\n' +
     'the tests that do not create their own.\n\n'
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -75,8 +82,8 @@ if (getp(result, "ok") == Value(true)) {
   std::cout << Helpers::toInt(getp(result, "status")) << std::endl;  // 200
   std::cout << Struct::jsonify(getp(result, "data")) << std::endl;   // response body
 } else {
-  // A non-2xx response carries status + data (the error body); a
-  // transport-level failure carries err instead. Only one is present.
+  // A non-2xx response carries its status and its data, the error body. A
+  // request that got no answer carries err.
   std::cerr << Helpers::toInt(getp(result, "status")) << " "
             << Struct::jsonify(getp(result, "err")) << std::endl;
 }
@@ -100,7 +107,10 @@ std::cout << Struct::stringify(getp(fetchdef, "method")) << std::endl;
 std::cout << Struct::jsonify(getp(fetchdef, "headers")) << std::endl;
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

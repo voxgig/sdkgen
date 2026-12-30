@@ -1,5 +1,9 @@
 
-import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps, opRequestShape } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, listMatchArg,
+  matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption,
+  entityOps, entityPath, introOps, opRequestShape, graphqlApi, graphqlRow, pathLabel,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -119,7 +123,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 | \`Options\` | \`() map[string]any\` | Deep copy of current SDK options. |
 | \`GetUtility\` | \`() *Utility\` | Copy of the SDK utility object. |
 | \`Prepare\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build an HTTP request definition without sending. |
-| \`Direct\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build and send an HTTP request. |
+| \`Direct\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build and send an HTTP request. |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
@@ -149,7 +153,7 @@ itself — there is no wrapper${'' === resultShapeRows ? '.' : `:
 | --- | --- |
 ${resultShapeRows}`}
 
-${resultCallExample}Only \`Direct()\` returns a response envelope — a \`map[string]any\` with
+${resultCallExample}Only ${graphqlApi(model) ? '`Direct()` and `Graphql()` return' : '`Direct()` returns'} a response envelope — a \`map[string]any\` with
 \`"ok"\`, \`"status"\`, \`"headers"\`, \`"data"\`, and \`"text"\` keys. \`"text"\` is the
 response body as received, before parsing: empty when the response has no
 body, and absent when the body is bytes rather than text or the client is in
@@ -181,7 +185,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.map((n: string) => n.charAt(0).toUpperCase() + n.slice(1)).join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

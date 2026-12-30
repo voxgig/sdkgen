@@ -95,7 +95,8 @@ module ProjectNameUtilities
       val = ProjectNameStruct.getprop(reqsrc, from)
       val = ProjectNameStruct.getprop(datasrc, from) if val.nil?
       # An argument is its text, as in a URL; an input object keeps its JSON form.
-      variables[name] = args.include?(from) ? ProjectNameUtilities.sent_form(val) : val unless val.nil?
+      text = args.include?(from) && !ProjectNameStruct.getprop(spec, 'json')
+      variables[name] = text ? ProjectNameUtilities.sent_form(val) : val unless val.nil?
     end
 
     {

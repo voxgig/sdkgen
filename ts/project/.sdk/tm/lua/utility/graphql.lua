@@ -125,7 +125,8 @@ function M.body(ctx)
             end
             if val ~= nil then
               -- An argument is its text, as in a URL; an input object keeps its JSON form.
-              variables[name] = args[from] and plainmod.sent_form(val) or val
+              local text = args[from] and not vs.getprop(spec, "json")
+              variables[name] = text and plainmod.sent_form(val) or val
             end
           end
         end

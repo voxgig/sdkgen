@@ -197,11 +197,12 @@ type ${matchName} struct {
           }
 
           const typeName = opTypeName(Name, opname)
-          const { items } = opTypeShape(ent, opname)
+          const { items, open } = opTypeShape(ent, opname)
           const payloadOf = null == owner ? 'the ' + opname + ' operation' : owner + '.' + cap(opname) + 'Typed'
 
           Content(`// ${typeName} is the typed request payload for ${payloadOf}.
-type ${typeName} struct {
+${open ? `// The API's definition names no field of the body: ${cap(opname)} takes a map with any.
+` : ''}type ${typeName} struct {
 `)
           const taggableItems = items.filter(
             (it: any) => skipUntaggable(it, typeName, omitted))

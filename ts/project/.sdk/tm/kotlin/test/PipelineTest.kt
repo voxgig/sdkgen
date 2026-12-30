@@ -1991,9 +1991,9 @@ class PipelineTest {
     val client = plClient(null)
     val ctx = plCtx(client, client.getUtility(), null)
     ctx.op = Operation(fhMap("name", "update", "input", "data"))
-    ctx.point = fhMap("args", fhMap("params", listOf(fhMap("name", "id"))), "graphql", fhMap("doc", "doc",
-      "vars", listOf(fhMap("name", "noteId", "from", "id"), fhMap("name", "line", "from", "line"),
-        fhMap("name", "input", "from", ""))))
+    ctx.point = fhMap("args", fhMap("params", listOf(fhMap("name", "id"), fhMap("name", "line"))),
+      "graphql", fhMap("doc", "doc", "vars", listOf(fhMap("name", "noteId", "from", "id"),
+        fhMap("name", "line", "from", "line", "json", true), fhMap("name", "input", "from", ""))))
     val line = Id("n1")
     for (id in listOf(Id("r2"), Key("r2"))) {
       ctx.reqdata = fhMap("id", id, "line", line, "n", line)

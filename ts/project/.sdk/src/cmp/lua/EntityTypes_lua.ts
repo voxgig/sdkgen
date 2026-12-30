@@ -71,7 +71,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opTypeShape(ent, opname)
+        const { items, open } = opTypeShape(ent, opname)
 
         Content(`---@class ${typeName}
 `)
@@ -80,6 +80,10 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
           Content(`---@field ${propKey(it.name)}${opt} ${canonToType(it.type, LANG)}
 `)
         })
+        if (open) {
+          Content(`---@field [string] any
+`)
+        }
         Content(`
 `)
       })

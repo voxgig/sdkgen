@@ -93,7 +93,8 @@ fun graphqlBody(ctx: Context): Any? {
     val value = Struct.getprop(src, from, null) ?: Struct.getprop(statesrc, from, null)
     if (null != value) {
       // An argument is its text, as in a URL; an input object keeps its JSON form.
-      variables[name] = if (from in args) sentForm(value) else value
+      val text = from in args && true != Struct.getprop(spec, "json", null)
+      variables[name] = if (text) sentForm(value) else value
     }
   }
 

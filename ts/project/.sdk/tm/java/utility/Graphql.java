@@ -147,7 +147,8 @@ public final class Graphql {
       }
       if (null != val) {
         // An argument is its text, as in a URL; an input object keeps its JSON form.
-        variables.put(name, args.contains(from) ? Plain.sentForm(val) : val);
+        boolean text = args.contains(from) && !Boolean.TRUE.equals(Struct.getprop(spec, "json", null));
+        variables.put(name, text ? Plain.sentForm(val) : val);
       }
     }
 

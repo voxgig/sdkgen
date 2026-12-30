@@ -672,4 +672,19 @@ describe('graphql-connpath', () => {
     assert.equal(pointGraphql(flat), flat.gq)
   })
 
+
+  test('input-object-argument-marked', () => {
+    const vars = [
+      ['id', 'String!', '`$STRING`'], ['filter', 'BookFilter', '`$OBJECT`'], ['rows', '[RowInput!]!', '`$ARRAY`'],
+      ['tags', '[String!]', '`$ARRAY`'], ['count', 'Int', '`$INTEGER`'], ['', 'BookInput!', ''],
+    ].map(([from, gqltype, t]) => ({ name: from || 'input', from, gqltype, t }))
+    const point = {
+      k: 'graphql', gq: { field: 'book', vars: vars.map(({ t: _t, ...spec }) => spec) },
+      g: { params: vars.filter((v) => '' !== v.from).map((v) => ({ n: v.from, t: v.t })) },
+    }
+    const marked = pointGraphql(point).vars
+    assert.deepStrictEqual(marked.filter((v: any) => v.json).map((v: any) => v.name), ['filter', 'rows'])
+    assert.deepStrictEqual(marked.map(({ json: _json, ...spec }: any) => spec), point.gq.vars)
+  })
+
 })

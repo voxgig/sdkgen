@@ -13,7 +13,7 @@ import { resolvesBundled } from '../action/resolve'
 import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
 import { termFacts } from './term'
-import { definitionKind } from './graphqlPoint'
+import { definitionKind, exampleDocument } from './graphqlPoint'
 import {
   chooseOptionDescs, featureOptionTexts, optionDocFacts, optionDocRows, optionDocTexts,
 } from './optiondoc'
@@ -168,6 +168,7 @@ function applyFacts(model: any): any {
   titleFacts(kit.target)
   kit.fact.external = externalTargets(model)
   place(kit, ['definitionKind'], definitionKind(model))
+  place(kit, ['document'], exampleDocument(model))
   return model
 }
 

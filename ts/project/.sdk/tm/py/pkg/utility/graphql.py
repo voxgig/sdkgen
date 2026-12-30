@@ -109,7 +109,8 @@ def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
             val = vs.getprop(datasrc, frm)
         if val is not None:
             # An argument is its text, as in a URL; an input object keeps its JSON form.
-            variables[name] = plain(val, sent_form) if frm in args else val
+            text = frm in args and not vs.getprop(spec, "json")
+            variables[name] = plain(val, sent_form) if text else val
 
     return {
         "query": vs.getprop(gql, "doc"),

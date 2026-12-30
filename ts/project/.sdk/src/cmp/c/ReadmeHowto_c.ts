@@ -1,5 +1,9 @@
 
-import { cmp, Content, envName, pickExampleEntity, targetFeatures, cdTarget, directRoute, entityListVar, fact, stringLiteral, clientPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
+import {
+  cmp, Content, envName, pickExampleEntity, targetFeatures, cdTarget, directRoute,
+  entityListVar, fact, stringLiteral, clientPairs, optionPath, credentialIds,
+  ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -105,7 +109,11 @@ Entity* result = ${evar}->vt->${primaryOp}(${evar}, ${test.arg}, NULL, &err);
     "method", v_str("GET")), &err);
 printf("%s\\n", voxgig_to_json(result));`
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity operations:
 
@@ -120,9 +128,10 @@ if (voxgig_as_bool(getp(result, "ok"))) {
     printf("%lld\\n", (long long)to_int(getp(result, "status")));  // 200
     printf("%s\\n", voxgig_to_json(getp(result, "data")));         // response body
 } else {
-    // A non-2xx response carries status + data (the error body); a
-    // transport-level failure carries err instead. Only one is present.
-    printf("%s\\n", voxgig_to_json(getp(result, "err")));
+    // A non-2xx response carries its status and its data, the error body. A
+    // request that got no answer carries err.
+    printf("%lld %s\\n", (long long)to_int(getp(result, "status")),
+        voxgig_to_json(getp(result, "err")));
 }
 \`\`\`
 
@@ -143,7 +152,10 @@ printf("%s\\n", get_str(fetchdef, "method"));
 printf("%s\\n", voxgig_to_json(getp(fetchdef, "headers")));
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

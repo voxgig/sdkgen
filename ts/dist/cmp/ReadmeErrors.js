@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ReadmeErrors = void 0;
+exports.ReadmeErrorsValues = exports.ReadmeErrorsGraphql = exports.ReadmeErrors = void 0;
 exports.errorsDirectLead = errorsDirectLead;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
@@ -12,6 +12,7 @@ const exampleCall_1 = require("../helpers/exampleCall");
 const optional_1 = require("../helpers/optional");
 const targetLanguage_1 = require("../helpers/targetLanguage");
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
+const ReadmeGraphql_1 = require("./ReadmeGraphql");
 const facts_1 = require("../helpers/facts");
 const applicability_1 = require("../helpers/applicability");
 // The direct() paragraph every row shares, with its own name for the call and for not failing.
@@ -119,6 +120,61 @@ A signed request gets neither ending.` : ''}${placed}${endings}
 
 `;
 }
+// What the SDK's error holds, as the target reads it.
+const ReadmeErrorsValues = (0, component_1.cmp)(function ReadmeErrorsValues(props) {
+    const { target, ctx$ } = props;
+    const { model } = ctx$;
+    const err = (0, targetLanguage_1.targetWording)(ctx$, target).errors?.error?.(model.const.Name);
+    if (null == err) {
+        return;
+    }
+    (0, jostraca_1.Content)(`${err.reach ?? 'The error says what failed:'}
+
+| Expression | Value |
+| --- | --- |
+| \`${err.code}\` | The kind of failure, such as \`request_status\` for an HTTP failure. |
+| \`${err.status}\` | The HTTP status, or \`-1\` where no answer arrived. |
+| \`${err.missing}\` | Whether the record doesn't exist: the status is \`404\`${(0, ReadmeGraphql_1.graphqlApi)(model)
+        ? ', or the server says so in its errors' : ''}. |
+| \`${err.message}\` | What happened, in words. |
+
+`);
+});
+exports.ReadmeErrorsValues = ReadmeErrorsValues;
+// A GraphQL server names the kind of a failure in its errors, often under the status 200.
+const GRAPHQL_KINDS = `A GraphQL server answers most failures with the status \`200\` and a list
+of \`errors\`. The operation then fails with the message of the first one, and
+with a code for its kind, which a server names in \`extensions.code\`, in
+\`extensions.type\` or in \`type\`:
+
+| Code | What the server says |
+| --- | --- |
+| \`request_notfound\` | The record doesn't exist: \`NOT_FOUND\`. |
+| \`request_auth\` | The credential is missing or wrong, or lacks a right: \`UNAUTHENTICATED\`, \`FORBIDDEN\`, \`ACCESS_DENIED\`. |
+| \`request_ratelimit\` | The caller sent too much: \`RATE_LIMITED\`, \`THROTTLED\`. |
+| \`request_invalid\` | A value is not one it accepts: \`BAD_USER_INPUT\`. |
+| \`request_graphql\` | Anything else. |
+
+`;
+// `kinds` says whether an operation can fail, so that its error has one.
+const ReadmeErrorsGraphql = (0, component_1.cmp)(function ReadmeErrorsGraphql(props) {
+    const { target, kinds, ctx$ } = props;
+    if (!(0, ReadmeGraphql_1.graphqlApi)(ctx$.model)) {
+        return;
+    }
+    if (kinds) {
+        (0, jostraca_1.Content)(GRAPHQL_KINDS);
+    }
+    const raw = (0, targetLanguage_1.targetWording)(ctx$, target).graphql;
+    if (null != raw) {
+        (0, jostraca_1.Content)(`\`${raw.method}\` sends a document of your own. It gives a failure in its
+result, under \`ok\`, \`status\` and \`err\`: see
+[${ReadmeGraphql_1.OWN_DOCUMENT}](${ReadmeGraphql_1.OWN_DOCUMENT_HREF}).
+
+`);
+    }
+});
+exports.ReadmeErrorsGraphql = ReadmeErrorsGraphql;
 const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
     const { target, ctx$ } = props;
     const { model } = ctx$;
@@ -141,16 +197,19 @@ const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
         });
         return;
     }
-    if (ex && primaryOp && lang.entity) {
+    const example = ex && primaryOp ? lang.entity : null;
+    if (ex && primaryOp && example) {
         const eName = (0, exampleCall_1.entityName)(ex);
         const eLower = (0, naming_1.exampleVarName)(eName.toLowerCase(), language);
         const idF = (0, opShape_1.entityIdField)(ex);
         const call = (0, opExample_1.primaryOpCall)(language, eName, eLower, primaryOp, idF, ex);
-        (0, jostraca_1.Content)(lang.entity({ model, ent: ex, op: primaryOp, idF, call }));
+        (0, jostraca_1.Content)(example({ model, ent: ex, op: primaryOp, idF, call }));
+        ReadmeErrorsValues({ target });
         const features = Object.values((0, applicability_1.targetFeatures)(model, target));
         const carried = (name) => features.some((f) => name === f?.name && false !== f.active);
         (0, jostraca_1.Content)(unauthenticated(model.main[types_1.KIT], carried, lang));
     }
+    ReadmeErrorsGraphql({ target, kinds: null != example });
     if (!(0, ReadmeAgentSetup_1.hasDirect)(model, target.name)) {
         (0, jostraca_1.Content)(`This SDK has no low-level \`direct\` method, so every failure comes from
 an entity operation.
@@ -158,7 +217,10 @@ an entity operation.
 `);
         return;
     }
-    (0, jostraca_1.Content)('function' === typeof lang.direct ? lang.direct((0, opShape_1.directRoute)(model), model) : lang.direct);
+    if (!(0, ReadmeGraphql_1.graphqlApi)(model) || null == (0, targetLanguage_1.targetWording)(ctx$, target).graphql) {
+        const direct = lang.direct ?? NEUTRAL.direct;
+        (0, jostraca_1.Content)('function' === typeof direct ? direct((0, opShape_1.directRoute)(model), model) : direct);
+    }
 });
 exports.ReadmeErrors = ReadmeErrors;
 //# sourceMappingURL=ReadmeErrors.js.map

@@ -22,6 +22,12 @@ function declaresNoBody(pt: any): boolean {
 }
 
 
+// A definition that names no field of a JSON body leaves the names to the caller.
+function openBody(pt: any): boolean {
+  return false === pt?.bf && 'graphql' !== pt.k
+}
+
+
 function activePoints(op: any): any[] {
   const points: any[] = op?.points ? each(op.points) : []
   return points.filter((pt: any) => false !== pt?.a)
@@ -103,6 +109,10 @@ function bodyNote(entop: any, target: {
       'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
       'the operation\'s arguments.\n\n'
   }
+  if ('' === action && 0 < op.points.length && op.points.every(openBody)) {
+    return 'Declares a request body without naming its fields: a call may give any name, and ' +
+      'each that is none of the operation\'s arguments goes out in the body, as JSON.\n\n'
+  }
 
   const rb = opRequestBody(op)
   if (null == rb || 'string' !== typeof rb.media) {
@@ -169,6 +179,7 @@ export {
   bodyNote,
   configBody,
   declaresNoBody,
+  openBody,
   fieldsComment,
   opRawBody,
   opRequestBody,

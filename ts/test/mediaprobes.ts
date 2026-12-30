@@ -144,6 +144,9 @@ function cardPoint(method: string, path: string, param: string, segs: string, ar
 const shelved = (method: string, path: string) =>
   point(method, path, `q: { exist: ["shelf_id"] } ${JSON_RS}`)
 
+const byAction = (action: string, needs: string[], pt: string) =>
+  pt.replace('{', () => `{ q: { "$action": "${action}", exist: ${JSON.stringify(needs)} }`)
+
 // cataas: JPEG, PNG, HTML and JSON, which the server picks between by Accept.
 const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: [
           { kind: "raw", media: "image/jpeg", binary: true }
@@ -160,7 +163,7 @@ const graphql = (optype: string, field: string, picked: string, ...args: [string
   return `{
         g: { params: [${vars.filter((v) => '' !== v.from).map((v) =>
     `{ k: "param", n: "${v.from}", or: "${v.from}", r: ${v.type.endsWith('!')}, ` +
-    `t: "\`${'Int' === v.type ? '$INTEGER' : '$STRING'}\`" }`).join(' ')}] }
+    `t: "\`${'Int' === v.type ? '$INTEGER' : /Filter/.test(v.type) ? '$OBJECT' : '$STRING'}\`" }`).join(' ')}] }
         k: "graphql", m: "POST", o: "${field}"
         gq: { optype: "${optype}", field: "${field}", doc: "${doc}"
           vars: [${vars.map((v) => `{ name: "${v.name}", from: "${v.from}", gqltype: "${v.type}" }`).join(' ')}] }
@@ -229,15 +232,20 @@ const MEDIA_MODEL =
   // A list whose route requires a path and a query parameter, which the test mock matches.
   entity('search', {
     list: point('GET', '/engine/{engine}/search', JSON_RS, '`reqdata`',
-      'query: [{ k: "query", n: "q", or: "q", r: true, t: "`$STRING`" }]'),
+      'query: [{ k: "query", n: "q", or: "q", r: true, t: "`$STRING`" }]') + ' ' +
+      byAction('recent', ['engine'], point('GET', '/engine/{engine}/search/recent', JSON_RS)),
   }) +
   // A record reached by its id or by its parent, so that a call's route is not
   // always the one the test mock would take for the entity's own.
   entity('volume', {
     list: point('GET', '/volume', JSON_RS) + ' ' + shelved('GET', '/shelf/{shelf_id}/volume'),
     load: point('GET', '/volume/{id}', JSON_RS) + ' ' + shelved('GET', '/shelf/{shelf_id}/top'),
-    update: point('PUT', '/volume/{id}', JSON_RS) + ' ' + shelved('PUT', '/shelf/{shelf_id}/top'),
-    remove: point('DELETE', '/volume/{id}', JSON_RS) + ' ' + shelved('DELETE', '/shelf/{shelf_id}/top'),
+    create: point('POST', '/volume', JSON_RS) + ' ' +
+      byAction('scan', ['id'], point('POST', '/volume/{id}/scan', JSON_RS)),
+    update: point('PUT', '/volume/{id}', JSON_RS) + ' ' + shelved('PUT', '/shelf/{shelf_id}/top') + ' ' +
+      byAction('lend', ['id'], point('PUT', '/volume/{id}/lend', JSON_RS)),
+    remove: point('DELETE', '/volume/{id}', JSON_RS) + ' ' + shelved('DELETE', '/shelf/{shelf_id}/top') + ' ' +
+      byAction('lock', ['id'], point('DELETE', '/volume/{id}/lock', JSON_RS)),
   }) +
   // A record whose routes name their parameter after it, which the test mock finds it by,
   // beside an action's shorter route, whose last parameter names no record.
@@ -250,9 +258,12 @@ const MEDIA_MODEL =
   }) +
   entity('ticket', {
     create: graphql('mutation', 'ticketCreate', 'id title', ['', 'TicketInput!']),
-    list: graphql('query', 'tickets', 'nodes { id title }', ['after', 'String'], ['first', 'Int']),
-    update: graphql('mutation', 'ticketUpdate', 'id title', ['id', 'String!'], ['label_id', 'String!'],
-      ['', 'TicketInput!']),
+    list: graphql('query', 'tickets', 'nodes { id title }', ['after', 'String'], ['first', 'Int'],
+      ['filter', 'TicketFilter']),
+    update: byAction('assign', ['id', 'reader_id'],
+      graphql('mutation', 'ticketAssign', 'id title', ['id', 'String!'], ['reader_id', 'String!'])) + ' ' +
+      graphql('mutation', 'ticketUpdate', 'id title', ['id', 'String!'], ['label_id', 'String!'],
+        ['', 'TicketInput!']),
   })
 
 
@@ -632,6 +643,14 @@ const MEDIA_CASES: MediaCase[] = [
     entity: 'ticket', op: 'list', input: { first: 2 },
     expect: {
       method: 'POST', path: '', accept: null, contentType: 'application/json', json: { variables: { first: 2 } },
+    },
+  },
+  {
+    name: 'a GraphQL argument that is an input object goes out as a call gives it',
+    entity: 'ticket', op: 'list', input: { filter: { title: { eq: 'Mars' } }, first: 2 },
+    expect: {
+      method: 'POST', path: '', accept: null, contentType: 'application/json',
+      json: { variables: { filter: { title: { eq: 'Mars' } }, first: 2 } },
     },
   },
   {

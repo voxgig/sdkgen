@@ -3256,8 +3256,9 @@ object SdkTestMain {
     val utility = client.getUtility()
     val ctx = utility.makeContext(om("opname" -> "update"), client.getRootCtx())
     ctx.op = new Operation(om("name" -> "update", "input" -> "data"))
-    ctx.point = om("args" -> om("params" -> jl(om("name" -> "id"))), "graphql" -> om("doc" -> "doc", "vars" ->
-      jl(om("name" -> "noteId", "from" -> "id"), om("name" -> "line", "from" -> "line"), om("name" -> "input", "from" -> ""))))
+    ctx.point = om("args" -> om("params" -> jl(om("name" -> "id"), om("name" -> "line"))), "graphql" -> om("doc" -> "doc",
+      "vars" -> jl(om("name" -> "noteId", "from" -> "id"),
+        om("name" -> "line", "from" -> "line", "json" -> java.lang.Boolean.TRUE), om("name" -> "input", "from" -> ""))))
     val line = Id("n1")
     for (id <- Seq[Object](Id("r2"), new Key("r2"))) {
       ctx.reqdata = om("id" -> id, "line" -> line, "n" -> line)

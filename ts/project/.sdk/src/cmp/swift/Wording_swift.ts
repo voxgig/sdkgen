@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { errorsDirectLead, exampleParts, explainDirect, explainFeatureClass, explainState, stringLiteral } from '@voxgig/sdkgen'
 
@@ -8,6 +8,12 @@ import { LANG } from './Language_swift'
 
 const errors: ErrorsWording = {
   feature: true,
+  error: (Name) => ({
+    code: 'err.code', status: 'err.status',
+    missing: 'err.notFound', message: 'err.message',
+    reach: `The error is a \`${Name}Error\`, so \`if let err = error as? ${Name}Error\` gives what
+failed:`,
+  }),
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const body = 'list' === x.op ? `    let ${v}List = try ${factory}.list(${arg}, nil)
@@ -49,6 +55,33 @@ if result.entries["ok"] != .bool(true) {
 }
 
 
+const graphql: GraphqlWording = {
+  method: 'graphql()',
+  direct: 'direct()',
+  signature: () => 'graphql(query, variables, ctrl) -> VMap',
+  types: ['String', 'VMap', 'VMap'],
+  row: () => ['graphql', '(query, variables, ctrl) -> VMap'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `(${stringLiteral(LANG, name)}, .string(${stringLiteral(LANG, value)}))`)
+    return `\`\`\`swift
+let result = client.graphql(
+    ${stringLiteral(LANG, x.text)}${0 === vars.length ? '' : `,
+    VMap([${vars.join(', ')}])`})
+
+if result.entries["ok"] == .bool(true) {
+    print(result.entries["data"] ?? .noval)
+}
+else {
+    print("request failed:", result.entries["status"] ?? .noval, result.entries["err"] ?? .noval)
+}
+\`\`\`
+
+`
+  },
+}
+
+
 const explanation: ExplanationWording = {
   featureKind: explainFeatureClass('Swift', 'prePoint', 'preSpec', ' extending `BaseFeature`'),
   entityState: (x) => {
@@ -71,6 +104,7 @@ const station: StationWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
 }

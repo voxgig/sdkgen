@@ -134,7 +134,8 @@ class ProjectNameGraphql
             }
             if (null !== $val) {
                 // An argument is its text, as in a URL; an input object keeps its JSON form.
-                $variables[$name] = in_array($from, $args, true) ? ProjectNamePlain::sentForm($val) : $val;
+                $text = in_array($from, $args, true) && true !== \Voxgig\Struct\Struct::getprop($spec, 'json');
+                $variables[$name] = $text ? ProjectNamePlain::sentForm($val) : $val;
             }
         }
 

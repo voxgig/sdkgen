@@ -1496,9 +1496,13 @@ describe('pipeline:what a call passes', () => {
 
   test('a GraphQL argument is that text, and an input object holds what such an object does', async (t) => {
     const point = {
-      kind: 'graphql', method: 'POST', parts: [], args: { params: [{ name: 'id', orig: 'id', reqd: true }] },
+      kind: 'graphql', method: 'POST', parts: [],
+      args: { params: [{ name: 'id', orig: 'id', reqd: true }, { name: 'line', orig: 'line' }] },
       transform: { req: '`reqdata`' },
-      graphql: { doc: 'doc', vars: [{ name: 'noteId', from: 'id' }, { name: 'line', from: 'line' }, { name: 'input', from: '' }] },
+      graphql: {
+        doc: 'doc', vars: [
+          { name: 'noteId', from: 'id' }, { name: 'line', from: 'line', json: true }, { name: 'input', from: '' }],
+      },
     }
     const sdk = driven('{"data":{}}', point)
     if (0 === sdk.ops.length) { return t.skip('this SDK has no such operation') }

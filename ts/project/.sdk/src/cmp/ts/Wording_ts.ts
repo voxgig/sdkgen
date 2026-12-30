@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { canonScalarKey, exampleVarName, featureDocs, idLiteral, listMatchArg, matchArg, optionMap, optionPath, requestExampleItems, stringLiteral } from '@voxgig/sdkgen'
 
@@ -24,6 +24,10 @@ function tsExampleLiteral(type: any): string {
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: 'err.code', status: 'err.status',
+    missing: 'err.notFound', message: 'err.message',
+  }),
   entity: ({ call, op }) => `Entity operations reject on failure, so wrap them in \`try\` / \`catch\`:
 
 \`\`\`ts
@@ -53,6 +57,34 @@ if (!result.ok) {
 \`\`\`
 
 `,
+}
+
+
+const graphql: GraphqlWording = {
+  method: 'graphql()',
+  direct: 'direct()',
+  signature: () => 'graphql(query: string, variables?: object, ctrl?: object)',
+  types: ['string', 'object', 'object'],
+  row: () => ['graphql(query, variables?)', 'Promise<DirectResult>'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${jsKey(name)}: ${stringLiteral(LANG, value)}`)
+    return `\`\`\`ts
+const result = await client.graphql(
+  ${stringLiteral(LANG, x.text)},${0 === vars.length ? '' : `
+  { ${vars.join(', ')} },`}
+)
+
+if (result.ok) {
+  console.log(result.data)
+}
+else {
+  console.error('request failed:', result.status, result.err)
+}
+\`\`\`
+
+`
+  },
 }
 
 
@@ -130,6 +162,7 @@ const intro: IntroWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
   intro,

@@ -2419,3 +2419,56 @@ describe('an action beside a plain route', () => {
     deepStrictEqual(uses(job('update', point)), [['update', 'launch', 'jobLaunch', 'job_id']])
   })
 })
+
+
+describe('a body whose definition names no field', () => {
+  const open = (opname: string, ...points: any[]) => opTypeShape(
+    { name: 'box', fields: {}, op: { [opname]: { name: opname, points } } }, opname).open
+  const body = (bf: any, more: any = {}) => ({ m: 'PUT', o: '/box/{id}', g: {}, bf, ...more })
+
+  test('opens the type of a write', () => {
+    for (const op of ['create', 'update', 'patch']) {
+      deepStrictEqual([body(false), body(['title']), body(undefined), body(undefined, { nb: true })]
+        .map((pt) => open(op, pt)), [true, false, false, false], op)
+      strictEqual(open(op, body(['title']), body(false)), true, op)
+    }
+  })
+
+  test('opens no other type, and none by an action or a GraphQL document', () => {
+    deepStrictEqual(['load', 'list', 'remove'].map((op) => open(op, body(false))), [false, false, false])
+    strictEqual(open('update', body(['title']), body(false, { q: { $action: 'close' } })), false)
+    strictEqual(open('update', body(false, { k: 'graphql', gq: { vars: [] } })), false)
+    strictEqual(opTypeShape({ name: 'box' }, 'update').open, false)
+  })
+})
+
+
+describe('the type of a GraphQL call', () => {
+  const arg = { k: 'param', n: 'book_id', or: 'bookId', r: true, t: '`$STRING`' }
+  const input = { name: 'input', from: '', gqltype: 'BookInput!' }
+  const gql = (vars: any[], more: any = {}) =>
+    ({ k: 'graphql', m: 'POST', o: 'book', gq: { field: 'book', vars }, g: { params: [] }, ...more })
+  const names = (opname: string, ...points: any[]) => opTypeShape({
+    name: 'book', fields: { id: { n: 'id', t: '`$STRING`' }, title: { n: 'title', t: '`$STRING`' } },
+    op: { [opname]: { name: opname, points } },
+  }, opname).items.map((it: any) => it.name)
+
+  const every = ['load', 'list', 'remove', 'create', 'update', 'patch']
+
+  test('names no field of the record where no input object takes one', () => {
+    for (const op of every) {
+      deepStrictEqual(names(op, gql([])), [], op)
+      deepStrictEqual(names(op, gql([{ name: 'bookId', from: 'book_id', gqltype: 'String!' }],
+        { g: { params: [arg] } })), ['book_id'], op)
+      deepStrictEqual(names(op, { k: 'http', m: 'GET', o: '/book', g: {} }), ['id', 'title'], op)
+    }
+  })
+
+  test('names the fields of its input object, or, where the model gives none, those of the record', () => {
+    for (const op of every) {
+      deepStrictEqual(names(op, gql([input], { bf: ['title'] })), ['title'], op)
+      deepStrictEqual(names(op, gql([input])), ['id', 'title'], op)
+    }
+    deepStrictEqual(names('update', gql([]), gql([input], { bf: ['title'] })), ['title'])
+  })
+})

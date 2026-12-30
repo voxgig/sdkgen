@@ -5,6 +5,7 @@ exports.RAW_BODY = void 0;
 exports.bodyNote = bodyNote;
 exports.configBody = configBody;
 exports.declaresNoBody = declaresNoBody;
+exports.openBody = openBody;
 exports.fieldsComment = fieldsComment;
 exports.opRawBody = opRawBody;
 exports.opRequestBody = opRequestBody;
@@ -22,6 +23,10 @@ function configBody(body) {
 // The definition declares no request body for the point (`nb`). An absent `nb` says nothing.
 function declaresNoBody(pt) {
     return true === pt?.nb && 'graphql' !== pt.k;
+}
+// A definition that names no field of a JSON body leaves the names to the caller.
+function openBody(pt) {
+    return false === pt?.bf && 'graphql' !== pt.k;
 }
 function activePoints(op) {
     const points = op?.points ? (0, jostraca_1.each)(op.points) : [];
@@ -82,6 +87,10 @@ function bodyNote(entop, target, action = '') {
         return '' !== action ? '' :
             'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
                 'the operation\'s arguments.\n\n';
+    }
+    if ('' === action && 0 < op.points.length && op.points.every(openBody)) {
+        return 'Declares a request body without naming its fields: a call may give any name, and ' +
+            'each that is none of the operation\'s arguments goes out in the body, as JSON.\n\n';
     }
     const rb = opRequestBody(op);
     if (null == rb || 'string' !== typeof rb.media) {

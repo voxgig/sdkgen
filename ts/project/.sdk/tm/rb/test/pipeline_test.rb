@@ -971,8 +971,9 @@ class PipelineTest < Minitest::Test
   def test_passed_a_graphql_argument_is_its_text_and_an_input_object_is_not
     ctx = make_ctx(opname: "update")
     ctx.op = ProjectNameOperation.new({ "name" => "update", "entity" => "x", "input" => "data" })
-    ctx.point = { "args" => { "params" => [{ "name" => "id" }] }, "graphql" => { "doc" => "doc", "vars" => [
-      { "name" => "noteId", "from" => "id" }, { "name" => "line", "from" => "line" }, { "name" => "input", "from" => "" }] } }
+    ctx.point = { "args" => { "params" => [{ "name" => "id" }, { "name" => "line" }] },
+      "graphql" => { "doc" => "doc", "vars" => [{ "name" => "noteId", "from" => "id" },
+        { "name" => "line", "from" => "line", "json" => true }, { "name" => "input", "from" => "" }] } }
     own = Money.new
     ctx.reqdata = { "id" => own, "line" => own, "n" => own }
     assert_equal({ "query" => "doc", "variables" => { "noteId" => "5 EUR", "line" => own, "input" => { "n" => own } } },

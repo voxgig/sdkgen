@@ -2,7 +2,7 @@
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
   ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
-  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -182,6 +182,8 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and dies on
 
 `)
 
+
+    ReadmeRefGraphql({ target })
 
     ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
 

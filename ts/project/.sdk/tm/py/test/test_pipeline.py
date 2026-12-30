@@ -1053,9 +1053,10 @@ class TestWhatACallPasses:
     def test_a_graphql_argument_is_its_text_and_an_input_object_is_not(self):
         ctx = _ctx(_client(), opname="update")
         ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
-        ctx.point = {"args": {"params": [{"name": "id"}, {"name": "cost"}]}, "graphql": {"doc": "doc", "vars": [
-            {"name": "noteId", "from": "id"}, {"name": "cost", "from": "cost"},
-            {"name": "line", "from": "line"}, {"name": "input", "from": ""}]}}
+        ctx.point = {"args": {"params": [{"name": "id"}, {"name": "cost"}, {"name": "line"}]}, "graphql": {
+            "doc": "doc", "vars": [
+                {"name": "noteId", "from": "id"}, {"name": "cost", "from": "cost"},
+                {"name": "line", "from": "line", "json": True}, {"name": "input", "from": ""}]}}
         own = _Own()
         ctx.reqdata = {"id": own, "cost": Decimal("1.50"), "line": own, "n": own}
         assert ctx.utility.graphql_body(ctx) == {

@@ -1676,8 +1676,9 @@ describe("pipeline", function()
 
     it("a GraphQL argument is its text, and an input object is not", function()
       local ctx = base_ctx({ op = Operation.new({ name = "update", entity = "x", input = "data" }) })
-      ctx.point = { args = { params = { { name = "id" } } }, graphql = { doc = "doc", vars = {
-        { name = "noteId", from = "id" }, { name = "line", from = "line" }, { name = "input", from = "" } } } }
+      ctx.point = { args = { params = { { name = "id" }, { name = "line" } } }, graphql = { doc = "doc", vars = {
+        { name = "noteId", from = "id" }, { name = "line", from = "line", json = true },
+        { name = "input", from = "" } } } }
       local own = labelled("a 1", { low = 1 })
       ctx.reqdata = { id = own, line = own, n = own }
       local variables = ctx.utility.graphql_body(ctx).variables

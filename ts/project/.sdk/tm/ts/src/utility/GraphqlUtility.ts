@@ -78,7 +78,7 @@ function graphqlBody(ctx: Context): any {
       // explicit null would clear a field on many APIs.
       if (undefined !== val && null !== val) {
         // An argument is its text, as in a URL; an input object keeps its JSON form.
-        variables[spec.name] = args.includes(spec.from) ? sentForm(val) : val
+        variables[spec.name] = args.includes(spec.from) && !spec.json ? sentForm(val) : val
       }
     }
   }

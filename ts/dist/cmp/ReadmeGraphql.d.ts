@@ -1,0 +1,10 @@
+import type { GraphqlWording } from '../helpers/wording';
+declare const OWN_DOCUMENT = "Send a GraphQL document of your own";
+declare const OWN_DOCUMENT_HREF: string;
+declare function graphqlApi(model: any): boolean;
+declare function pathLabel(model: any): string;
+declare function documentExample(model: any, target: any, raw: GraphqlWording): string;
+declare const ReadmeHowtoGraphql: import("jostraca").Component<any, never, never>;
+declare function graphqlRow(model: any, target: any): string;
+declare const ReadmeRefGraphql: import("jostraca").Component<any, never, never>;
+export { OWN_DOCUMENT, OWN_DOCUMENT_HREF, ReadmeHowtoGraphql, ReadmeRefGraphql, documentExample, graphqlApi, graphqlRow, pathLabel, };

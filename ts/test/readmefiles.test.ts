@@ -118,6 +118,18 @@ describe('readme files', () => {
   })
 
 
+  test('bodyNote says where a body names no field', () => {
+    const note = (points: any, action = '') => bodyNote({ points }, { values: 'x' }, action)
+    const any = 'Declares a request body without naming its fields: a call may give any name, and each ' +
+      'that is none of the operation\'s arguments goes out in the body, as JSON.\n\n'
+    deepStrictEqual(note([{ m: 'PUT', bf: false }]), any)
+    deepStrictEqual(note([{ m: 'PUT', bf: false }, { m: 'PUT', bf: ['title'], q: { $action: 'close' } }]), any)
+    deepStrictEqual(note([{ m: 'PUT', bf: false }, { m: 'PUT', bf: ['title'] }]), '')
+    deepStrictEqual(note([{ m: 'PUT', bf: false, q: { $action: 'close' } }], 'close'), '')
+    deepStrictEqual(note([{ m: 'POST', k: 'graphql', bf: false }]), '')
+  })
+
+
   test('fieldsComment ends an update\'s example, but one that declares no body', () => {
     const update = { points: [{ m: 'PUT', bf: ['title'] }, { m: 'PUT', nb: true }] }
     strictEqual(fieldsComment(update, 'update', '  // '), '  // Fields to update\n')
