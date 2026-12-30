@@ -46,5 +46,6 @@ type DefinitionPoint = {
     slot?: string;
 };
 declare function definitionPlan(ctx$: any): DefinitionPoint[];
-export type { DefinitionPoint, };
-export { definitionPlan, };
+declare function pointCredentials(ctx$: any, point: any): Credential[][];
+export type { Credential, DefinitionPoint, };
+export { definitionPlan, pointCredentials, };

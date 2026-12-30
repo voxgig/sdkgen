@@ -4,7 +4,7 @@
 // context, the spec and the fetch definition, by step. `onEntry` receives each
 // finished entry.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdlib.h>
@@ -14,7 +14,7 @@
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -101,9 +101,10 @@ static void debug_finish(DebugFeature* df, Context* ctx, bool ok) {
   // never saw.
   entry = clean_util(ctx, entry);
 
-  voxgig_list_push(voxgig_as_list(df->entries), voxgig_retain(entry));
+  voxgig_list_push(voxgig_as_list(df->entries), entry);
   int64_t max = fopt_int(df->options, "max", 100);
-  while (voxgig_list_len(voxgig_as_list(df->entries)) > (size_t)max) {
+  while (0 < voxgig_list_len(voxgig_as_list(df->entries)) &&
+         max < (int64_t)voxgig_list_len(voxgig_as_list(df->entries))) {
     voxgig_list_erase(voxgig_as_list(df->entries), 0);
   }
 
@@ -127,8 +128,7 @@ static voxgig_value* debug_open(DebugFeature* df, Context* ctx) {
   const char* opname = ctx->op->name;
 
   voxgig_value* entry = v_map();
-  char* op = dot_join(entity, opname);
-  setp(entry, "op", v_str(op));
+  setp(entry, "op", v_str(v_text(dot_join(entity, opname))));
   setp(entry, "correlationId", v_str(ctx->id));
   setp(entry, "start", v_num((double)fopt_now_call(df->options)));
   if (debug_tracing(df)) {
@@ -314,7 +314,7 @@ static void debug_hook(Feature* f, const char* name, Context* ctx) {
 static voxgig_value* debug_track(Feature* f) {
   DebugFeature* df = (DebugFeature*)f;
   int64_t n = (int64_t)voxgig_list_len(voxgig_as_list(df->entries));
-  return cmap(1, "entries", v_num((double)n));
+  return v_handed(cmap(1, "entries", v_num((double)n)));
 }
 
 static const FeatureVT DEBUG_VT = {
@@ -323,9 +323,9 @@ static const FeatureVT DEBUG_VT = {
 };
 
 Feature* feature_debug_new(void) {
-  DebugFeature* df = (DebugFeature*)calloc(1, sizeof(DebugFeature));
+  DebugFeature* df = (DebugFeature*)v_defer(calloc(1, sizeof(DebugFeature)), free);
   df->base.vt = &DEBUG_VT;
-  df->name = strdup("debug");
+  df->name = "debug";
   df->active = true;
   df->add_opts = NULL;
   df->options = voxgig_new_undef();

@@ -5,6 +5,7 @@
 //
 // POSIX calls only: on Windows every entry refuses, and the SDK still builds.
 
+#include "scope.h"
 #include "../../BinaryFeature.h"
 
 #include <stdio.h>

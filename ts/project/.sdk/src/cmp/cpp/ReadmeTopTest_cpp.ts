@@ -6,7 +6,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppVarName, testExample } from './utility_cpp'
+import { testExample } from './utility_cpp'
+import { cppAccessor } from './Language_cpp'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -23,7 +24,7 @@ ${seeded ? '// Seed fixture data so offline calls resolve without a live server.
 `)
 
   if (exampleEntity && primaryOp) {
-    const acc = cppVarName(exampleEntity.name)
+    const acc = cppAccessor(exampleEntity.name)
     if ('list' === primaryOp) {
       Content(`for (const auto& ${acc} : client->${acc}()->list(${arg}, Value::undef())) {
   std::cout << Struct::jsonify(${acc}->data()) << std::endl;

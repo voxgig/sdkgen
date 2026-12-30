@@ -1,6 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
+const { randomHex } = require('../../utility/RandomUtility')
 
 
 // Client tracking. Establishes a stable per-client session id at
@@ -58,7 +59,9 @@ class ClienttrackFeature extends BaseFeature {
 
     this._set(spec.headers, h.agent || 'User-Agent', this._name())
     this._set(spec.headers, h.client || 'X-Client-Id', this._session)
-    spec.headers[h.request || 'X-Request-Id'] = requestId
+    const request = h.request || 'X-Request-Id'
+    spec.headers[request] = requestId
+    ctx.out.percall = [...(ctx.out.percall || []), request]
 
     const client = this._client
     if (null == client._clienttrack) {
@@ -93,8 +96,7 @@ class ClienttrackFeature extends BaseFeature {
     if ('function' === typeof idgen) {
       return idgen(kind)
     }
-    const h = () => (1e7 * Math.random() | 0).toString(16)
-    return (kind.charAt(0) + '-' + h() + h() + h()).slice(0, 20)
+    return kind.charAt(0) + '-' + randomHex(9)
   }
 }
 

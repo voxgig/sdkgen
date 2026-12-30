@@ -10,6 +10,17 @@ import type { Point } from '../types'
 const RAW_BODY = '$body'
 
 
+// A body's text as the JSON parser takes it, without a byte-order mark at its start.
+function jsonText(text: string): string {
+  return '\uFEFF' === text[0] ? text.slice(1) : text
+}
+
+function parseText(res: any, text: string): any {
+  const already = res.text.parsed?.()
+  return undefined === already ? JSON.parse(jsonText(text)) : already
+}
+
+
 function isJsonMedia(type: unknown): boolean {
   const media = String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
   return 'application/json' === media || 'text/json' === media || media.endsWith('+json')
@@ -25,10 +36,16 @@ function isTextMedia(type: unknown): boolean {
 }
 
 
-// The declared JSON type alone, else every declared type in model order; nothing without a body.
 // A response whose body is bytes: by the model, or by the type it declares.
 function isBinaryResponse(point: Point | undefined, type: unknown): boolean {
   return true === point?.response?.binary || !isTextMedia(type)
+}
+
+
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+function isEventStream(status: any, headers: any): boolean {
+  return status < 400 && 204 !== status && 304 !== status && 'text/event-stream' ===
+    headerValue(headers, 'content-type').split(';')[0].trim().toLowerCase()
 }
 
 
@@ -79,6 +96,7 @@ function chosenMedia(point: Point | undefined, accept: unknown): string | undefi
 }
 
 
+// The declared JSON type alone, else every declared type in model order; nothing without a body.
 function acceptOf(point: Point | undefined): string | undefined {
   const res = point?.response
   if (null == res || 'string' !== typeof res.media || '' === res.media) {
@@ -202,6 +220,13 @@ function isRawValue(value: any): boolean {
 }
 
 
+// The platform's own forms, whose encoding and content type are fetch's to state.
+function isForm(value: any): boolean {
+  return ('undefined' !== typeof FormData && value instanceof FormData) ||
+    ('undefined' !== typeof URLSearchParams && value instanceof URLSearchParams)
+}
+
+
 export {
   RAW_BODY,
   acceptOf,
@@ -210,14 +235,18 @@ export {
   declaredMedia,
   headerValue,
   isBinaryResponse,
+  isEventStream,
+  isForm,
   isJsonMedia,
   isJsonRequest,
   isRawRequest,
   isRawValue,
   isStream,
   isTextMedia,
+  jsonText,
   mediaHeaders,
   defineHeader,
+  parseText,
   rawBody,
   readStream,
   readStreamWithin,

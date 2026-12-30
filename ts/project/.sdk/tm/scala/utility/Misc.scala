@@ -473,7 +473,8 @@ object Clean {
     if (v == null || MAXDEPTH <= depth) return
     v match {
       case s: String => if (under) registerValue(cfg, s)
-      case n: java.lang.Number => if (under) registerValue(cfg, Struct.stringify(n))
+      case n: java.lang.Number =>
+        if (under) for (text <- Seq(n.toString, Struct.stringify(n), Plain.wireText(n))) registerValue(cfg, text)
       case _ if seen.containsKey(v) =>
       case m: JMap[_, _] =>
         seen.put(v, v)
@@ -502,6 +503,11 @@ object Clean {
       if (live != null && copied != null) cleaned.put("fetchdef", sentFetchdef(copied, live))
       explain.clear()
       explain.putAll(cleaned)
+    }
+    // With clean off it is the live result, whose data the entity holds.
+    explain.get("result") match {
+      case live: Result => explain.put("result", live.detached())
+      case _ =>
     }
   }
 
@@ -580,13 +586,13 @@ object Param {
     val akey = alias(point, key)
 
     var v = Struct.getprop(ctx.reqmatch, key, null)
-    if (v == null) v = Struct.getprop(ctx.matchData, key, null)
+    if (v == null) v = Plain.plain(Struct.getprop(ctx.matchData, key, null))
     if (v == null && "" != akey) v = Struct.getprop(ctx.reqmatch, akey, null)
     if (v == null) v = Struct.getprop(ctx.reqdata, key, null)
-    if (v == null) v = Struct.getprop(ctx.data, key, null)
+    if (v == null) v = Plain.plain(Struct.getprop(ctx.data, key, null))
     if (v == null && "" != akey) {
       v = Struct.getprop(ctx.reqdata, akey, null)
-      if (v == null) v = Struct.getprop(ctx.data, akey, null)
+      if (v == null) v = Plain.plain(Struct.getprop(ctx.data, akey, null))
     }
     if (v == null) {
       ParamDef.list(point).find(pd => key == pd.name).foreach { pd =>
@@ -675,31 +681,47 @@ object Param {
   }
 
   // The arguments a point declares in one location, query or header, each as
-  // (name, wire, value): the name it travels under and the value this call
-  // passes in its match or else its data. Unlike a path parameter, the
-  // entity's stored match and data never supply one.
-  def callArgs(ctx: Context, kind: String): Seq[(String, String, Object)] = {
-    if (ctx.point == null) return Seq.empty
-    Struct.getpath(ctx.point, java.util.List.of("args", kind)) match {
-      case l: JList[_] =>
-        val out = scala.collection.mutable.ArrayBuffer[(String, String, Object)]()
-        val it = l.iterator()
-        while (it.hasNext) {
-          val ad = it.next()
-          Struct.getprop(ad, "name") match {
-            case name: String if name.nonEmpty =>
-              val wire = Struct.getprop(ad, "orig") match {
-                case o: String if o.nonEmpty => o
-                case _ => name
-              }
-              var v: Object = if (ctx.reqmatch == null) null else Struct.getprop(ctx.reqmatch, name, null)
-              if (v == null && ctx.reqdata != null) v = Struct.getprop(ctx.reqdata, name, null)
-              out += ((name, wire, v))
-            case _ =>
-          }
-        }
-        out.toSeq
-      case _ => Seq.empty
+  // (name, wire, value, held): the name it travels under, the value this call
+  // passes in its match or else its data, and whether the entity's match holds
+  // that. It gives one only to a call through a binary handle, which takes
+  // none of its own; no stored data gives one.
+  def callArgs(ctx: Context, kind: String): Seq[(String, String, Object, Boolean)] =
+    declaredArgs(ctx.point, kind).filter(ad => argText(ad, "name") != null).map { ad =>
+      val name = argText(ad, "name")
+      val orig = argText(ad, "orig")
+      var own = Struct.getprop(ctx.reqmatch, name, null)
+      if (own == null) own = Struct.getprop(ctx.reqdata, name, null)
+      val v = Plain.plain(if (own == null) heldArg(ctx, ctx.point, ad) else own)
+      (name, if (orig == null) name else orig, v, own == null && v != null)
     }
+
+  def declaredArgs(point: Object, kind: String): Seq[Object] =
+    if (point == null) Seq.empty else items(Struct.getpath(point, java.util.List.of("args", kind)))
+
+  private def argText(arg: Object, key: String): String = Struct.getprop(arg, key, null) match {
+    case text: String if text.nonEmpty => text
+    case _ => null
+  }
+
+  // Whether a binary handle, or an upload session, makes the call.
+  def throughHandle(ctx: Context): Boolean = ctx.ctrl != null && ctx.ctrl.transfer != null
+
+  // What the entity's match holds for an argument of a call through a handle,
+  // by its name or the name it is sent by, unless that is another argument's
+  // name.
+  private def heldArg(ctx: Context, point: Object, arg: Object): Object = {
+    if (!throughHandle(ctx)) return null
+    val orig = argText(arg, "orig")
+    val v = Plain.plain(Struct.getprop(ctx.matchData, argText(arg, "name"), null))
+    if (v != null || orig == null || Seq("params", "query", "header", "cookie").exists(kind =>
+      declaredArgs(point, kind).exists(one => orig == argText(one, "name")))) v
+    else Plain.plain(Struct.getprop(ctx.matchData, orig, null))
+  }
+
+  // That or, for a query argument, what the client's params option gives.
+  def handleArg(ctx: Context, point: Object, kind: String, arg: Object): Object = {
+    val held = heldArg(ctx, point, arg)
+    if (held != null || "query" != kind || !throughHandle(ctx)) held
+    else paramDefault(ctx, argText(arg, "name"), argText(arg, "orig"))
   }
 }

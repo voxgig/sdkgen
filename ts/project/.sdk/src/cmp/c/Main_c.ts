@@ -35,7 +35,7 @@ import { EntityBase } from './EntityBase_c'
 import { EntityTypes } from './EntityTypes_c'
 import { PrepareAuth } from './PrepareAuth_c'
 import { CodecIndex } from './CodecIndex_c'
-import { cVarName } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 const Main = cmp(async function Main(props: any) {
@@ -84,7 +84,7 @@ const Main = cmp(async function Main(props: any) {
           // By name, for code that knows no entity (the codec suite).
           Content(`
 Entity* sdk_entity(${model.const.Name}SDK* client, const char* name, voxgig_value* entopts) {
-${each(entity, (ent: ModelEntity) => `  if (0 == strcmp(name, "${ent.name}")) return ${cVarName(ent.name)}_entity_new(client, entopts);
+${each(entity, (ent: ModelEntity) => `  if (0 == strcmp(name, "${ent.name}")) return ${cEntityName(ent.name)}_entity_new(client, entopts);
 `).join('')}  return NULL;
 }
 `)

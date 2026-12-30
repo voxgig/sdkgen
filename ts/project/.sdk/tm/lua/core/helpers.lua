@@ -3,8 +3,62 @@
 local vs = require("utility.struct.struct")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local sha = require("utility.sha")
+local plainmod = require("utility.plain")
 
 local helpers = {}
+
+local gettime
+
+
+-- Milliseconds since the epoch. Lua's own clock counts whole seconds, so this
+-- is luasocket's where it is installed.
+function helpers.now_ms()
+  if gettime == nil then
+    local ok, socket = pcall(require, "socket")
+    gettime = ok and type(socket) == "table" and socket.gettime or os.time
+  end
+  return math.floor(gettime() * 1000)
+end
+
+
+local draws = 0
+
+-- Bytes of the system's random source. Where it has none to read, a digest of
+-- what no other process shares: math.random repeats in a program that seeds
+-- it, and in every run of Lua 5.3.
+---@param count integer
+---@return string
+function helpers.random_bytes(count)
+  local file = io.open("/dev/urandom", "rb")
+  local out = file and file:read(count) or ""
+  if file then
+    file:close()
+  end
+  while #out < count do
+    draws = draws + 1
+    local found, socket = pcall(require, "socket")
+    out = out .. sha.sha256(table.concat({ draws, os.time(), os.clock(),
+      found and type(socket) == "table" and socket.gettime and socket.gettime() or "",
+      tostring({}), tostring(helpers), os.getenv("COMPUTERNAME") or "" }, " "))
+  end
+  return out:sub(1, count)
+end
+
+
+-- Random bytes as hex digits, never all zeros.
+---@param count integer
+---@return string
+function helpers.random_hex(count)
+  while true do
+    local hex = helpers.random_bytes(count):gsub(".", function(c)
+      return string.format("%02x", c:byte())
+    end)
+    if hex:find("[^0]") then
+      return hex
+    end
+  end
+end
 
 
 function helpers.to_map(v)
@@ -12,6 +66,36 @@ function helpers.to_map(v)
     return v
   end
   return nil
+end
+
+
+-- A copy of a body's values, each table marked as a list or an object where it
+-- was. A table with another metatable is handed on as it is.
+---@param val any
+---@return any
+function helpers.copy_value(val)
+  local meta = getmetatable(val)
+  if type(val) ~= "table" or (meta ~= nil and (type(meta) ~= "table" or meta.__jsontype == nil)) then
+    return val
+  end
+  local out = {}
+  for k, v in pairs(val) do
+    out[k] = helpers.copy_value(v)
+  end
+  return setmetatable(out, meta)
+end
+
+
+-- The path of a transform that is one plain path: it reads a value and shapes
+-- none, so its reader takes the value as it stands.
+---@param form any
+---@return string?
+function helpers.form_path(form)
+  local path = type(form) == "string" and string.match(form, "^`([^`$]+)`$") or nil
+  if path == nil or string.find("." .. path .. ".", "..", 1, true) then
+    return nil
+  end
+  return path
 end
 
 
@@ -42,6 +126,16 @@ function helpers.param_alias(point, key)
 end
 
 
+-- The value a map holds, or nil for a null.
+local function held_value(map, key)
+  local val = vs.getprop(map, key)
+  if plainmod.given(val) then
+    return val
+  end
+  return nil
+end
+
+
 -- The value the call or its entity gives a point's parameter, under its name
 -- or the point's alias for it, else the client's default for a declared one.
 ---@param ctx ProjectNameContext
@@ -51,28 +145,28 @@ end
 function helpers.param_value(ctx, point, key)
   local akey = helpers.param_alias(point, key)
 
-  local val = vs.getprop(ctx.reqmatch, key)
+  local val = held_value(ctx.reqmatch, key)
 
   if val == nil then
-    val = vs.getprop(ctx.match, key)
+    val = held_value(ctx.match, key)
   end
 
   if val == nil and akey ~= "" then
-    val = vs.getprop(ctx.reqmatch, akey)
+    val = held_value(ctx.reqmatch, akey)
   end
 
   if val == nil then
-    val = vs.getprop(ctx.reqdata, key)
+    val = held_value(ctx.reqdata, key)
   end
 
   if val == nil then
-    val = vs.getprop(ctx.data, key)
+    val = held_value(ctx.data, key)
   end
 
   if val == nil and akey ~= "" then
-    val = vs.getprop(ctx.reqdata, akey)
+    val = held_value(ctx.reqdata, akey)
     if val == nil then
-      val = vs.getprop(ctx.data, akey)
+      val = held_value(ctx.data, akey)
     end
   end
 
@@ -88,7 +182,7 @@ function helpers.param_value(ctx, point, key)
     end
   end
 
-  return val
+  return plainmod.plain(val)
 end
 
 
@@ -199,31 +293,91 @@ function helpers.direct_params(ctx, path, params)
 end
 
 
--- The arguments a point declares in one location, query or header, each as
--- { name, wire, val }: the name it travels under and the value this call
--- passes in its match or else its data. Unlike a path parameter, the entity's
--- stored match and data never supply one.
+---@param point table?
+---@param kind string
+---@return table[]
+function helpers.declared_args(point, kind)
+  local defs = point ~= nil and vs.getpath(point, "args." .. kind) or nil
+  return type(defs) == "table" and defs or {}
+end
+
+
+-- Whether a binary handle, or an upload session, makes the call.
+---@param ctx ProjectNameContext
+---@return boolean
+function helpers.through_handle(ctx)
+  return type(ctx.ctrl) == "table" and ctx.ctrl.transfer ~= nil
+end
+
+
+-- What the entity's match holds for an argument of a call through a handle, by
+-- its name or the name it is sent by, unless that is another argument's name.
+---@param ctx ProjectNameContext
+---@param point table?
+---@param arg table
+---@return any
+local function held_arg(ctx, point, arg)
+  if not helpers.through_handle(ctx) then
+    return nil
+  end
+  local held = held_value(ctx.match, vs.getprop(arg, "name"))
+  local orig = vs.getprop(arg, "orig")
+  if held ~= nil or type(orig) ~= "string" then
+    return plainmod.plain(held)
+  end
+  for _, kind in ipairs({ "params", "query", "header", "cookie" }) do
+    for _, one in ipairs(helpers.declared_args(point, kind)) do
+      if orig == vs.getprop(one, "name") then
+        return nil
+      end
+    end
+  end
+  return plainmod.plain(held_value(ctx.match, orig))
+end
+
+
+-- That or, for a query argument, what the client's params option gives.
+---@param ctx ProjectNameContext
+---@param point table?
+---@param kind string
+---@param arg table
+---@return any
+function helpers.handle_arg(ctx, point, kind, arg)
+  local held = held_arg(ctx, point, arg)
+  if held == nil and kind == "query" and helpers.through_handle(ctx) then
+    return helpers.param_default(ctx, vs.getprop(arg, "name"), vs.getprop(arg, "orig"))
+  end
+  return held
+end
+
+
+-- The arguments a point declares in one location, query or header, each with
+-- the name it travels under, the value this call passes in its match or else
+-- its data, and whether the entity's match holds that. It gives one only to a
+-- call through a binary handle, which takes none of its own; no stored data
+-- gives one.
 ---@param ctx ProjectNameContext
 ---@param kind string
----@return { [1]: string, [2]: string, [3]: any }[]
+---@return { name: string, wire: string, val: any, held: boolean }[]
 function helpers.call_args(ctx, kind)
   local out = {}
-  local defs = ctx.point ~= nil and vs.getpath(ctx.point, "args." .. kind) or nil
-  if type(defs) ~= "table" then
-    return out
-  end
-  for _, ad in ipairs(defs) do
+  for _, ad in ipairs(helpers.declared_args(ctx.point, kind)) do
     local name = vs.getprop(ad, "name")
     if type(name) == "string" and name ~= "" then
       local wire = vs.getprop(ad, "orig")
       if type(wire) ~= "string" or wire == "" then
         wire = name
       end
-      local val = vs.getprop(ctx.reqmatch or {}, name)
+      local val = held_value(ctx.reqmatch or {}, name)
       if val == nil then
-        val = vs.getprop(ctx.reqdata or {}, name)
+        val = held_value(ctx.reqdata or {}, name)
       end
-      out[#out + 1] = { name = name, wire = wire, val = val }
+      val = plainmod.plain(val)
+      local own = val ~= nil
+      if not own then
+        val = held_arg(ctx, ctx.point, ad)
+      end
+      out[#out + 1] = { name = name, wire = wire, val = val, held = not own and val ~= nil }
     end
   end
   return out
@@ -264,19 +418,15 @@ end
 ---@return string
 function helpers.cookie_pair(wire, val)
   local function esc(v)
-    return vs.escurl(vs.stringify(v))
+    return vs.escurl(plainmod.wire_text(v))
+  end
+  if type(val) ~= "table" then
+    return wire .. "=" .. esc(val)
   end
   local pairs_ = {}
-  if vs.islist(val) then
-    for _, item in ipairs(val) do
-      pairs_[#pairs_ + 1] = wire .. "=" .. esc(item)
-    end
-  elseif vs.ismap(val) then
-    for _, key in ipairs(vs.keysof(val)) do
-      pairs_[#pairs_ + 1] = vs.escurl(key) .. "=" .. esc(val[key])
-    end
-  else
-    pairs_[#pairs_ + 1] = wire .. "=" .. esc(val)
+  local entries, listed = plainmod.entries(val)
+  for i, entry in ipairs(entries) do
+    pairs_[i] = (listed and wire or vs.escurl(entry[1])) .. "=" .. esc(entry[2])
   end
   return table.concat(pairs_, "; ")
 end
@@ -349,7 +499,7 @@ function helpers.direct_ctrl(fetchargs)
   local own = vs.getprop(fetchargs, "headers")
   if type(own) == "table" then
     local headers, names = {}, {}
-    for key, val in pairs(helpers.to_map(ctrl.headers) or {}) do
+    for key, val in pairs(plainmod.name_map(ctrl.headers) or {}) do
       headers[key] = val
     end
     for key in pairs(own) do
@@ -424,6 +574,29 @@ local function names_in(headers, query, path)
 end
 
 
+-- The arguments a call gives in its headers or cookies. One that the entity's
+-- match holds gives way to the call's own headers.
+---@param ctx ProjectNameContext
+---@param kind string
+---@return { name: string, wire: string, val: any, held: boolean }[]
+function helpers.carried_args(ctx, kind)
+  local call = type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil
+  local own, out = {}, {}
+  for name in pairs(type(call) == "table" and call or {}) do
+    own[helpers.placed("header", name)] = true
+  end
+  for _, cookie in ipairs(helpers.sent_cookies(call, {})) do
+    own[helpers.placed("cookie", (parted(cookie)))] = true
+  end
+  for _, arg in ipairs(helpers.call_args(ctx, kind)) do
+    if arg.val ~= nil and not (arg.held and own[helpers.placed(kind, arg.wire)]) then
+      out[#out + 1] = arg
+    end
+  end
+  return out
+end
+
+
 -- The names a call passes itself, as a set: in its headers, in the header and
 -- cookie arguments its operation declares, and in the query of a direct call or
 -- of the path. A query argument gives way to the client's credential: the types
@@ -435,12 +608,12 @@ function helpers.own_names(ctx)
   local path = direct.path ~= nil and direct.path or vs.getprop(ctx.point, "orig")
   local own = names_in(type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil, direct.query, path)
   for _, where in ipairs({ "header", "cookie" }) do
-    for _, arg in ipairs(helpers.call_args(ctx, where)) do
-      if arg.val ~= nil and where == "cookie" then
+    for _, arg in ipairs(helpers.carried_args(ctx, where)) do
+      if where == "cookie" then
         for _, cookie in ipairs(helpers.cookie_keep(helpers.cookie_pair(arg.wire, arg.val), {})) do
           own[helpers.placed(where, (parted(cookie)))] = true
         end
-      elseif arg.val ~= nil then
+      else
         own[helpers.placed(where, arg.wire)] = true
       end
     end
@@ -558,7 +731,7 @@ local function named_adder(ctx)
   end
   return function(where, name, val)
     if val ~= nil and val ~= false and named[helpers.placed(where, name)] then
-      ctx.utility.clean_add(ctx, vs.stringify(val))
+      ctx.utility.clean_add(ctx, plainmod.wire_text(val))
     end
   end
 end

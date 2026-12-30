@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,6 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
+import { phpOptionArray, quickOptions } from './utility_php'
 import { fileLang } from './fileexample_php'
 
 import { LANG, phpEntityAccessor } from './Language_php'
@@ -181,6 +183,30 @@ Prepare a fetch definition without sending the request. Returns the
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `DateTimeInterface`', 'its ISO 8601 text'],
+        ['a backed enum', 'its value'],
+        ['another enum', 'its name'],
+        ['a generator, an `ArrayObject` or another `Traversable` with keys that count up from 0', 'a list'],
+        ['any other `Traversable`', 'an object'],
+        ['a `JsonSerializable`', 'what its `jsonSerialize()` returns'],
+        ['an object with public properties', 'an object that holds them'],
+        ['an object with a `__toString()` and no public properties', 'its text'],
+        ['any object with a `__toString()`, in a path or a header', 'its text'],
+      ],
+      map: 'an array with names',
+      formless: 'a closure, a resource or text that is not UTF-8',
+      direct: '`direct()`',
+      names: 'an array with names, an object that holds them or a list of pairs',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -227,6 +253,24 @@ $${ent.name} = $client->${phpEntityAccessor(ent.Name)}();
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a string or a stream resource',
+        once: 'a stream resource',
+        source: "a source made by `$client->binary()->bytes($data, ['name' => $name, 'type' => $type])`",
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `$${'list' === op ? 'results' : 'result'} = $client->${phpEntityAccessor(ent.Name)}()->${op}([
+${args.map((it) => `  ${litString(LANG, it.name)} => ${phpLit(it.type, it.text)},\n`).join('')}]);`,
+      })
 
 
       // Operation details
@@ -313,13 +357,7 @@ ${updateLines}]);
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a string or a stream resource',
-              once: 'a stream resource',
-              source: "a source made by `$client->binary()->bytes($data, ['name' => $name, 'type' => $type])`",
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -382,22 +420,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), phpOptionArray)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`php
-$client = new ${model.const.Name}SDK([
-  "feature" => [
-`)
-        off.map((f: any) => {
-          Content(`    "${f.name}" => ["active" => true],
-`)
-        })
-        Content(`  ],
-]);
+\`\`\`php
+$client = new ${model.const.Name}SDK(${phpOptionArray(options, '', '  ')});
 \`\`\`
 
 `)

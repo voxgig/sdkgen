@@ -33,16 +33,16 @@ impl ProjectNameError {
         }
     }
 
-    /// A fetcher's error carrying the caller's own: the SDK error it becomes
-    /// keeps it as its source, so a caller can downcast it.
+    /// A fetcher's error whose source is the caller's own, which a caller can downcast.
     pub fn with_cause(code: &str, msg: &str, cause: impl std::error::Error + 'static) -> ProjectNameError {
         let mut err = ProjectNameError::new(code, msg);
         err.cause = Some(std::rc::Rc::new(cause));
         err
     }
 
+    /// A GraphQL server says so in its errors, under any status.
     pub fn not_found(&self) -> bool {
-        404 == self.status
+        404 == self.status || "request_notfound" == self.code
     }
 
     /// The error as a record. What makeError attached is already cleaned;

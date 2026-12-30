@@ -176,6 +176,7 @@ typedef struct {
   const char* tokenfield; // the response field name
   int64_t expires;  // expires_in on each token; 0 means none
   int tokenfail;    // purchases from this one (1-based) answer 500; 0 means none
+  bool marked;      // the endpoint answers by its text alone, after a byte-order mark
 } Rec;
 
 static Rec* rec_new(void) {
@@ -215,6 +216,11 @@ static voxgig_value* live_fetch(void* ud, voxgig_value* args) {
     const char* tok = (n < MAX_CALLS && r->tokens[n]) ? r->tokens[n] : buf;
     int64_t st = 0 == r->tokenstatus ? 200 : r->tokenstatus;
     if (0 < r->tokenfail && r->tokenfail <= n + 1) st = 500;
+    if (r->marked) {
+      char text[128];
+      snprintf(text, sizeof(text), "\xEF\xBB\xBF{\"%s\":\"%s\"}", r->tokenfield, tok);
+      return cmap(2, "status", v_num((double)st), "body", v_str(text));
+    }
     voxgig_value* body = cmap(1, r->tokenfield, v_str(tok));
     if (0 != r->expires) setp(body, "expires_in", v_num((double)r->expires));
     return respond(st, body);
@@ -295,11 +301,15 @@ static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* ext
   return live_or(r, secretsopts, extra, NULL);
 }
 
-static voxgig_value* direct(ProjectNameSDK* sdk) {
+static voxgig_value* direct_at(ProjectNameSDK* sdk, const char* path) {
   PNError* err = NULL;
-  voxgig_value* res = sdk_direct(sdk, cmap(2, "path", v_str("/thing"), "method", v_str("GET")), &err);
+  voxgig_value* res = sdk_direct(sdk, cmap(2, "path", v_str(path), "method", v_str("GET")), &err);
   CHECK(NULL == err, "sdk_direct never sets *err for a refused request");
   return res;
+}
+
+static voxgig_value* direct(ProjectNameSDK* sdk) {
+  return direct_at(sdk, "/thing");
 }
 
 static bool res_ok(voxgig_value* res) {
@@ -611,7 +621,7 @@ static void t_cache_false_asks_every_time(void) {
   Custom* c2 = custom_new("CUSTOM01", 0);
   ProjectNameSDK* cached = live(r2, providers1(custom_spec(c2, NULL)), v_map());
   direct(cached);
-  direct(cached);
+  direct_at(cached, "/next");
   CHECK_INT_EQ(c2->asked, 1, "cache true (default): the chain is asked once");
   CHECK_INT_EQ(r2->api, 2, "cache true: both requests went out");
 }
@@ -768,6 +778,15 @@ static void t_exchange_buys_and_carries(void) {
   CHECK_STR_EQ(get_str(call_fetchdef(r, 0), "redirect"), "manual", "exchange: the purchase follows no redirect");
 }
 
+static void t_exchange_reads_a_text_past_a_byte_order_mark(void) {
+  Rec* r = rec_new();
+  r->marked = true;
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
+  CHECK(res_ok(direct(sdk)), "exchange marked: the request succeeds");
+  CHECK_INT_EQ(r->token, 1, "exchange marked: one token purchase");
+  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "exchange marked: the request carries the token");
+}
+
 static void t_exchange_explicit_refresh_wins(void) {
   Rec* r = rec_new();
   // Pinned, since a scheme holding `refresh` buys where its definition says.
@@ -780,7 +799,7 @@ static void t_exchange_explicit_refresh_wins(void) {
 static void t_exchange_one_purchase_many_requests(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
-  direct(sdk); direct(sdk); direct(sdk);
+  direct(sdk); direct_at(sdk, "/next"); direct_at(sdk, "/last");
   CHECK_INT_EQ(r->token, 1, "exchange: one purchase serves many requests");
   CHECK_INT_EQ(r->api, 3, "exchange: all three went out");
 }
@@ -1160,8 +1179,10 @@ static const char* letgo_line(Letgo* g, char* out, size_t size) {
 
 static void letgo_direct(Letgo* g, voxgig_value* secretsopts, voxgig_value* extra) {
   setp(secretsopts, "active", v_bool(true));
-  voxgig_value* opts = cmap(3,
+  /* The project may give every client a prefix, which the paths below leave out. */
+  voxgig_value* opts = cmap(4,
     "base", v_str("http://api.test"),
+    "path", cmap(1, "prefix", v_str("")),
     "system", cmap(1, "fetch", vfn(letgo_fetch, g)),
     "feature", cmap(1, "secrets", secretsopts));
   with_cred(opts, extra);
@@ -1189,6 +1210,46 @@ static void t_exchange_answers_let_go(void) {
   CHECK_STR_EQ(letgo_line(&moved, line, sizeof(line)),
     "307 /auth/token: 1, 200 /auth/moved: 0, 200 /thing: 0",
     "let go: the redirect the exchange follows, once");
+}
+
+// The exchange answers 2xx in one shape: a reader alone, data beside it, or json.
+typedef struct {
+  const char* shape;
+  int released;
+} Unread;
+
+static voxgig_value* unread_fetch(void* ud, voxgig_value* args) {
+  Unread* u = (Unread*)ud;
+  voxgig_value* urlv = voxgig_getelem(args, v_int(0), voxgig_new_undef());
+  const char* url = voxgig_is_string(urlv) ? voxgig_as_string(urlv) : "";
+  if (NULL == strstr(url, "/auth/token")) return respond(200, cmap(1, "ok", v_bool(true)));
+  voxgig_value* token = cmap(1, "access_token", v_str("ACCESS01"));
+  voxgig_value* res = 0 == strcmp(u->shape, "read by its json") ? respond(200, token)
+    : cmap(3, "status", v_num(200), "statusText", v_str("OK"), "headers", v_map());
+  if (0 == strcmp(u->shape, "data")) setp(res, "body", token);
+  setp(res, "stream", vfn(letgo_stream, &u->released));
+  return res;
+}
+
+static void t_exchange_unread_answer_let_go(void) {
+  Unread shapes[] = { { "a reader", 0 }, { "data", 0 }, { "read by its json", 0 } };
+  bool ok[3];
+  for (int i = 0; i < 3; i++) {
+    voxgig_value* secretsopts = exchange_opts(refresh_store(), v_undef());
+    setp(secretsopts, "active", v_bool(true));
+    voxgig_value* opts = cmap(3,
+      "base", v_str("http://api.test"),
+      "system", cmap(1, "fetch", vfn(unread_fetch, &shapes[i])),
+      "feature", cmap(1, "secrets", secretsopts));
+    with_cred(opts, v_map());
+    ok[i] = res_ok(direct(projectname_sdk_new(keyed_or(at_path(opts)), NULL)));
+  }
+  CHECK(!ok[0] && ok[1] && ok[2], "let go: the token is taken from data or json, not a reader");
+  char line[96];
+  snprintf(line, sizeof(line), "a reader %d, data %d, read by its json %d",
+    shapes[0].released, shapes[1].released, shapes[2].released);
+  CHECK_STR_EQ(line, "a reader 1, data 1, read by its json 0",
+    "let go: an exchange answer json does not read, once");
 }
 
 #if !defined(_WIN32)
@@ -1579,7 +1640,7 @@ static void t_exchange_client_credentials(void) {
   r->expires = 3600;
   sdk = live(r, grant_opts(v_undef()), v_map());
   direct(sdk);
-  direct(sdk);
+  direct_at(sdk, "/next");
   CHECK_INT_EQ(r->token, 1, "grant: a token still in its life is not rebought");
   bought += granted(r, GRANT, pair, "grant: without a scope");
   CHECK(credential_is(call_auth(r, 2, NULL), "ACCESS01"), "grant: the token serves the next request");
@@ -2686,6 +2747,7 @@ int main(void) {
     RUN(t_selected_kinds_in_vocabulary);
     RUN(t_raw_paths_get_chain_credential);
     RUN(t_exchange_buys_and_carries);
+    RUN(t_exchange_reads_a_text_past_a_byte_order_mark);
     RUN(t_exchange_explicit_refresh_wins);
     RUN(t_exchange_one_purchase_many_requests);
     RUN(t_exchange_401_rebuys_and_retries);
@@ -2711,6 +2773,7 @@ int main(void) {
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_redirect_query_supplied);
     RUN(t_exchange_answers_let_go);
+    RUN(t_exchange_unread_answer_let_go);
     RUN(t_exchange_client_credentials);
     RUN(t_sets);
   }

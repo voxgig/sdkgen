@@ -540,7 +540,10 @@ fn clean_add_sensitive_in(cfg: Value, c: CleanCfg, val: Value, under: bool, dept
     if (CLEAN_MAXDEPTH <= depth) return;
     switch (val) {
         .string, .integer, .float, .number_string => {
-            if (under) clean_add_cfg(cfg, h.scalar_str(val));
+            if (under) {
+                clean_add_cfg(cfg, h.stringify(val));
+                clean_add_cfg(cfg, h.scalar_str(val));
+            }
         },
         .object => |m| {
             const id = @intFromPtr(m);
@@ -603,9 +606,16 @@ pub fn clean_explain_util(ctx: *Context) void {
         var it = cleaned.object.iterator();
         while (it.next()) |kv| h.setp(explain, kv.key_ptr.*, kv.value_ptr.*);
     }
-    // explain.result is a to_value snapshot, never the live result.
-    if (h.getp(explain, "result") == .object) {
-        h.del_prop(h.to_map(h.getp(explain, "result")), h.vstr("err"));
+    // explain.result is a to_value snapshot, never the live result. With clean
+    // off it holds that one's data, so it gets its own.
+    const record = h.getp(explain, "result");
+    if (record == .object) {
+        h.del_prop(record, h.vstr("err"));
+        const off = cleaned == .object and cleaned.object == explain.object;
+        for ([_][]const u8{ "body", "resdata" }) |key| {
+            const held = h.getp(record, key);
+            if (off and held != .null) h.setp(record, key, h.clone(held));
+        }
     }
 }
 
@@ -796,7 +806,8 @@ fn unfilled_params(ctx: *Context, point: Value) [][]const u8 {
 
 // Whether the call or its entity holds a select.exist key of a point: one of
 // the point's path parameters wherever param_util would find it, any other
-// key in the call's argument or the entity's selector.
+// key in the call's argument, the entity's selector or what a handle's call
+// takes.
 fn point_has(ctx: *Context, reqselector: Value, selector: Value, point: Value, key: []const u8) bool {
     const pl: Value = h.getpath(&.{ "args", "params" }, point);
     if (pl == .array) {
@@ -807,7 +818,15 @@ fn point_has(ctx: *Context, reqselector: Value, selector: Value, point: Value, k
             }
         }
     }
-    return !h.is_noval(h.getp(reqselector, key)) or !h.is_noval(h.getp(selector, key));
+    if (!h.is_noval(h.getp(reqselector, key)) or !h.is_noval(h.getp(selector, key))) return true;
+    for ([_][]const u8{ "query", "header", "cookie" }) |kind| {
+        for (declared_args(point, kind)) |arg| {
+            const name = h.getp(arg, "name");
+            if (name == .string and std.mem.eql(u8, name.string, key) and
+                !h.is_noval(handle_arg(ctx, point, kind, arg))) return true;
+        }
+    }
+    return false;
 }
 
 // How many of a point's path parameters the call's own argument names, under
@@ -1155,23 +1174,25 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
         }
     }
 
-    const resmatch = h.omap();
+    const handled = through_handle(ctx);
+    const resmatch = if (handled) map_copy(ctx.mtch) else h.omap();
 
     if (spec.params == .object) {
         var it = spec.params.object.iterator();
         while (it.next()) |kv| {
             const key = kv.key_ptr.*;
             const val = kv.value_ptr.*;
-            if (!h.is_noval(val)) {
+            const items = simple_items(val);
+            if (0 < items.len) {
                 // A whole . or .. is a dot segment, which moves the request to another route.
-                const text = h.scalar_str(val);
+                for (items) |*item| item.* = h.esc_url(item.*);
+                const text = std.mem.join(h.A(), ",", items) catch "";
                 if (std.mem.eql(u8, text, ".") or std.mem.eql(u8, text, "..")) {
                     return ctx.fail("url_param_invalid", fmt("URL path parameter {s} cannot be \"{s}\".", .{ key, text }));
                 }
                 const needle = fmt("{{{s}}}", .{key});
-                const sub = h.esc_url(text);
-                url = std.mem.replaceOwned(u8, h.A(), url, needle, sub) catch url;
-                tail = std.mem.replaceOwned(u8, h.A(), tail, needle, sub) catch tail;
+                url = std.mem.replaceOwned(u8, h.A(), url, needle, text) catch url;
+                tail = std.mem.replaceOwned(u8, h.A(), tail, needle, text) catch tail;
                 h.setp(resmatch, key, val);
             }
         }
@@ -1202,7 +1223,7 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
                     qsep = "&";
                 }
                 // Sent with the request, never recorded as the entity's match.
-                if (!spec.authquery_has(key)) h.setp(resmatch, key, val);
+                if (!handled and !spec.authquery_has(key)) h.setp(resmatch, key, val);
             }
         }
     }
@@ -1231,6 +1252,28 @@ fn query_arg(point: Value, key: []const u8) Value {
     return h.vnull();
 }
 
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+fn simple_items(val: Value) [][]const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (val != .array and val != .object) {
+        if (!h.is_noval(val)) out.append(h.A(), h.scalar_str(val)) catch {};
+        return out.items;
+    }
+    const entries = vs.items(h.A(), val) catch h.ja(&.{});
+    for (entries.array.data.items) |entry| {
+        const item = entry.array.data.items[1];
+        if (h.is_noval(item)) continue;
+        if (val == .object) out.append(h.A(), entry.array.data.items[0].string) catch {};
+        out.append(h.A(), h.scalar_str(item)) catch {};
+    }
+    return out.items;
+}
+
+fn esc_query(v: Value) []const u8 {
+    return if (h.is_noval(v)) "" else h.esc_url(h.scalar_str(v));
+}
+
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
 fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
@@ -1238,7 +1281,7 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     const is_list = val == .array;
     const is_map = val == .object;
     if (!is_list and !is_map) {
-        pairs.append(fmt("{s}={s}", .{ h.esc_url(key), h.esc_url(h.scalar_str(val)) })) catch {};
+        pairs.append(fmt("{s}={s}", .{ h.esc_url(key), esc_query(val) })) catch {};
         return pairs.items;
     }
     const arg = query_arg(point, key);
@@ -1253,15 +1296,15 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
         const v = entry.array.data.items[1];
         if (is_map and std.mem.eql(u8, style, "deepObject")) {
             const name = fmt("{s}[{s}]", .{ key, k });
-            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), h.esc_url(h.scalar_str(v)) })) catch {};
+            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), esc_query(v) })) catch {};
         } else if (explode) {
             const name = if (is_list) key else k;
-            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), h.esc_url(h.scalar_str(v)) })) catch {};
+            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), esc_query(v) })) catch {};
         } else if (is_list) {
-            parts.append(h.esc_url(h.scalar_str(v))) catch {};
+            parts.append(esc_query(v)) catch {};
         } else {
             parts.append(h.esc_url(k)) catch {};
-            parts.append(h.esc_url(h.scalar_str(v))) catch {};
+            parts.append(esc_query(v)) catch {};
         }
     }
     if (0 < parts.items.len) {
@@ -1271,12 +1314,11 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     return pairs.items;
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 fn drop_unused_type(ctx: *Context, spec: *Spec) void {
-    const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
     const bare = ctx.plan == null and h.is_noval(spec.body) and
-        (std.mem.eql(u8, spec.method, "DELETE") or std.mem.eql(u8, kind, "none"));
+        !std.mem.eql(u8, spec.method, "GET") and !std.mem.eql(u8, spec.method, "HEAD");
     if (bare and !among(placed("header", "content-type"), own_names(ctx))) drop_headers(spec.headers, &.{"content-type"});
 }
 
@@ -1489,6 +1531,7 @@ fn boundErrorBody(ctx: *Context, r: *Response) void {
         out.appendSlice(h.A(), chunk.string[0..@min(room, chunk.string.len)]) catch {};
     }
     if (r.cancel == .function) _ = h.call_vfn(r.cancel, h.vnull());
+    r.cancel = h.vnull();
     r.stream = h.vnull();
     r.body = h.vstr(out.items);
 }
@@ -1535,7 +1578,6 @@ pub fn make_result_util(ctx: *Context) E!*SdkResult {
     }
 
     const op = ctx.op;
-    const entity = ctx.entity;
     const spec = ctx.spec orelse return ctx.fail("result_no_spec", "Expected context spec property to be defined.");
     const result = ctx.result orelse return ctx.fail("result_no_result", "Expected context result property to be defined.");
 
@@ -1543,23 +1585,9 @@ pub fn make_result_util(ctx: *Context) E!*SdkResult {
 
     _ = transform_response_util(ctx);
 
-    if (std.mem.eql(u8, op.name, "list")) {
-        const resdata = result.resdata;
-        result.resdata = h.olist();
-
-        if (resdata == .array and entity != null) {
-            const ent = entity.?;
-            if (resdata.array.data.items.len != 0) {
-                const entities = h.olist();
-                for (resdata.array.data.items) |entry| {
-                    const e = ent.makeEnt();
-                    const out = e.data(entry);
-                    entities.array.append(out) catch {};
-                }
-                result.resdata = entities;
-            }
-        }
-    }
+    // Value has no slot for an entity, so the operation makes one of each
+    // record that a list holds.
+    if (std.mem.eql(u8, op.name, "list") and result.resdata != .array) result.resdata = h.olist();
 
     const c = ctx.ctrl;
     if (c.has_explain()) h.setp(c.explain, "result", result.to_value());
@@ -1635,9 +1663,9 @@ pub fn param_default(ctx: *Context, name: []const u8, orig: []const u8) Value {
     return val;
 }
 
-// A model-names table beside the config it came from.
-var model_names_config: Value = .{ .null = {} };
-var model_names_table: Value = .{ .null = {} };
+// A model-names table beside the config it came from, for each thread.
+threadlocal var model_names_config: Value = .{ .null = {} };
+threadlocal var model_names_table: Value = .{ .null = {} };
 
 fn model_name_less(_: void, a: Value, b: Value) bool {
     return std.mem.lessThan(u8, a.string, b.string);
@@ -1705,6 +1733,42 @@ fn direct_default(ctx: *Context, name: []const u8) Value {
     return param_default(ctx, name, "");
 }
 
+fn with_query(path: []const u8, asked: []const u8) []const u8 {
+    const lead = asked.len > 0 and (asked[0] == '?' or asked[0] == '&');
+    const text = if (lead) asked[1..] else asked;
+    if (text.len == 0) return path;
+    const parts = part_url(path);
+    const last: u8 = if (parts.query.len == 0) 0 else parts.query[parts.query.len - 1];
+    const sep: []const u8 = switch (last) {
+        0 => "?",
+        '?', '&' => "",
+        else => "&",
+    };
+    return std.mem.concat(h.A(), u8, &.{ parts.route, parts.query, sep, text, parts.fragment }) catch path;
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. One that holds no names is refused.
+pub fn direct_args(ctx: *Context, fetchargs: Value) E!Value {
+    if (!h.is_noval(fetchargs) and fetchargs != .object) {
+        const why = std.fmt.allocPrint(h.A(), "raw request: takes a map of arguments, got {s}", .{option.kind_of(fetchargs)});
+        return ctx.fail("request_args_invalid", why catch "");
+    }
+    const args = map_copy(fetchargs);
+    const query = h.getp(args, "query");
+    if (query == .string) {
+        h.setp(args, "path", h.vstr(with_query(h.get_str(args, "path") orelse "", query.string)));
+        h.setp(args, "query", h.vnull());
+    }
+    for ([_][]const u8{ "headers", "query", "params" }) |name| {
+        const val = h.getp(args, name);
+        if (h.is_noval(val) or val == .object) continue;
+        const why = std.fmt.allocPrint(h.A(), "raw request: \"{s}\" takes names with their values, got {s}", .{ name, option.kind_of(val) });
+        return ctx.fail("request_args_invalid", why catch "");
+    }
+    return args;
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 pub fn direct_params(ctx: *Context, path: []const u8, params: Value) Value {
@@ -1758,29 +1822,90 @@ pub fn prepare_method_util(ctx: *Context) []const u8 {
     return "";
 }
 
-// One argument a point declares, with the name it travels under and the value
-// the call passes for it.
-const CallArg = struct { name: []const u8, wire: []const u8, val: Value };
+// One argument a point declares, with the name it travels under, the value the
+// call passes for it, and whether the entity's match holds that.
+const CallArg = struct { name: []const u8, wire: []const u8, val: Value, held: bool };
 
 // The arguments a point declares in one location, query or header, each with
-// the name it travels under and the value this call passes in its match or
-// else its data. Unlike a path parameter, the entity's stored match and data
-// never supply one.
+// the name it travels under, the value this call passes in its match or else
+// its data, and whether the entity's match holds that. It gives one only to a
+// call through a binary handle, which takes none of its own; no stored data
+// gives one.
 fn call_args(ctx: *Context, kind: []const u8) []CallArg {
     var out: std.ArrayList(CallArg) = .empty;
-    const defs: Value = h.getpath(&.{ "args", kind }, ctx.point);
-    if (defs == .array) {
-        for (defs.array.data.items) |ad| {
-            const name = h.getp(ad, "name");
-            if (name != .string or name.string.len == 0) continue;
-            const orig = h.getp(ad, "orig");
-            const wire: []const u8 = if (orig == .string and orig.string.len != 0) orig.string else name.string;
-            var val = h.getp(ctx.reqmatch, name.string);
-            if (h.is_noval(val)) val = h.getp(ctx.reqdata, name.string);
-            out.append(h.A(), .{ .name = name.string, .wire = wire, .val = val }) catch {};
-        }
+    for (declared_args(ctx.point, kind)) |ad| {
+        const name = h.getp(ad, "name");
+        if (name != .string or name.string.len == 0) continue;
+        const orig = h.getp(ad, "orig");
+        const wire: []const u8 = if (orig == .string and orig.string.len != 0) orig.string else name.string;
+        var own = h.getp(ctx.reqmatch, name.string);
+        if (h.is_noval(own)) own = h.getp(ctx.reqdata, name.string);
+        const val = if (h.is_noval(own)) held_arg(ctx, ctx.point, ad) else own;
+        const held = h.is_noval(own) and !h.is_noval(val);
+        out.append(h.A(), .{ .name = name.string, .wire = wire, .val = val, .held = held }) catch {};
     }
     return out.toOwnedSlice(h.A()) catch &.{};
+}
+
+pub fn declared_args(point: Value, kind: []const u8) []const Value {
+    const defs = h.getpath(&.{ "args", kind }, point);
+    return if (defs == .array) defs.array.data.items else &.{};
+}
+
+/// Whether a binary handle, or an upload session, makes the call.
+pub fn through_handle(ctx: *Context) bool {
+    return ctx.ctrl.transfer != null;
+}
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+fn held_arg(ctx: *Context, point: Value, arg: Value) Value {
+    if (!through_handle(ctx)) return h.vnull();
+    const val = h.getp(ctx.mtch, h.get_str(arg, "name") orelse "");
+    const orig = h.get_str(arg, "orig") orelse "";
+    if (!h.is_noval(val) or 0 == orig.len) return val;
+    for ([_][]const u8{ "params", "query", "header", "cookie" }) |kind| {
+        if (names_key(h.getpath(&.{ "args", kind }, point), orig)) return val;
+    }
+    return h.getp(ctx.mtch, orig);
+}
+
+/// That or, for a query argument, what the client's params option gives.
+pub fn handle_arg(ctx: *Context, point: Value, kind: []const u8, arg: Value) Value {
+    const held = held_arg(ctx, point, arg);
+    if (!h.is_noval(held) or !std.mem.eql(u8, kind, "query") or !through_handle(ctx)) return held;
+    return param_default(ctx, h.get_str(arg, "name") orelse "", h.get_str(arg, "orig") orelse "");
+}
+
+// A header's value as the text that goes out.
+pub fn header_text(name: []const u8, val: Value) []const u8 {
+    const between = if (std.ascii.eqlIgnoreCase(name, "cookie")) "; " else ",";
+    return std.mem.join(h.A(), between, simple_items(val)) catch "";
+}
+
+// A call's own headers, each value as the text that goes out. A null stays,
+// since it drops the client's header of its name.
+fn call_headers(ctx: *Context) Value {
+    const out = h.omap();
+    for (h.items_vec(ctx.ctrl.headers)) |kv| {
+        h.setp(out, kv.k, if (h.is_noval(kv.v)) kv.v else h.vstr(header_text(kv.k, kv.v)));
+    }
+    return out;
+}
+
+// The arguments a call gives in its headers or cookies. One that the entity's
+// match holds gives way to the call's own headers.
+fn carried_args(ctx: *Context, kind: []const u8) []const CallArg {
+    const headers = call_headers(ctx);
+    var own: std.ArrayList([]const u8) = .empty;
+    for (h.keysof_vec(headers)) |key| own.append(h.A(), placed("header", key)) catch {};
+    for (parted(sent_cookies(headers, &.{}))) |kv| own.append(h.A(), placed("cookie", kv.k)) catch {};
+    var out: std.ArrayList(CallArg) = .empty;
+    for (call_args(ctx, kind)) |arg| {
+        if (h.is_noval(arg.val) or (arg.held and among(placed(kind, arg.wire), own.items))) continue;
+        out.append(h.A(), arg) catch {};
+    }
+    return out.items;
 }
 
 // ============================================================================
@@ -1800,6 +1925,12 @@ pub fn is_json_media(media: []const u8) bool {
     return std.ascii.eqlIgnoreCase(m, "application/json") or
         std.ascii.eqlIgnoreCase(m, "text/json") or
         (m.len >= 5 and std.ascii.eqlIgnoreCase(m[m.len - 5 ..], "+json"));
+}
+
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+pub fn is_event_stream(status: i64, headers: Value) bool {
+    return status < 400 and status != 204 and status != 304 and
+        std.mem.eql(u8, transfer_mod.essence(body_header(headers, "content-type")), "text/event-stream");
 }
 
 fn media_text(v: Value) ?[]const u8 {
@@ -1942,33 +2073,26 @@ pub fn prepare_headers_util(ctx: *Context) Value {
     // A call's own headers replace the client's of the same name, whatever its case.
     const own = option.option(ctx, option.entry("headers"));
     const out: Value = if (own == .object) own else h.omap();
-    const call = ctx.ctrl.headers;
-    if (call == .object) {
-        clean_add_sensitive_util(ctx, h.jo(&.{.{ "headers", call }}));
-        var cit = call.object.iterator();
-        while (cit.next()) |kv| {
-            drop_headers(out, &.{kv.key_ptr.*});
-            if (kv.value_ptr.* != .null) h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
-        }
+    const call = call_headers(ctx);
+    clean_add_sensitive_util(ctx, h.jo(&.{.{ "headers", call }}));
+    for (h.items_vec(call)) |kv| {
+        drop_headers(out, &.{kv.k});
+        if (!h.is_noval(kv.v)) h.setp(out, kv.k, kv.v);
     }
     media_headers(ctx.point, out);
 
     // A header argument replaces a default of the same name, whatever its case.
-    for (call_args(ctx, "header")) |arg| {
-        if (h.is_noval(arg.val)) continue;
+    for (carried_args(ctx, "header")) |arg| {
         drop_headers(out, &.{arg.wire});
-        h.setp(out, fold(arg.wire), h.vstr(h.stringify(arg.val)));
+        h.setp(out, fold(arg.wire), h.vstr(header_text(arg.wire, arg.val)));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
     // percent-encoded, replacing a same-named cookie the caller's headers send.
-    var args: std.ArrayList(CallArg) = .empty;
-    for (call_args(ctx, "cookie")) |arg| {
-        if (!h.is_noval(arg.val)) args.append(h.A(), arg) catch {};
-    }
-    if (0 < args.items.len) {
+    const args = carried_args(ctx, "cookie");
+    if (0 < args.len) {
         var names: std.ArrayList([]const u8) = .empty;
-        for (args.items) |arg| {
+        for (args) |arg| {
             if (arg.val == .object) {
                 for (h.keysof_vec(arg.val)) |key| names.append(h.A(), h.esc_url(key)) catch {};
             } else {
@@ -1977,7 +2101,7 @@ pub fn prepare_headers_util(ctx: *Context) Value {
         }
         var cookies: std.ArrayList([]const u8) = .empty;
         cookies.appendSlice(h.A(), sent_cookies(out, names.items)) catch {};
-        for (args.items) |arg| {
+        for (args) |arg| {
             const pair = cookie_pair(arg.wire, arg.val);
             if (0 < pair.len) cookies.append(h.A(), pair) catch {};
         }
@@ -2101,8 +2225,7 @@ fn names_in(headers: Value, query: Value, path: []const u8) []const []const u8 {
 pub fn own_names(ctx: *Context) []const []const u8 {
     var own: std.ArrayList([]const u8) = .empty;
     for ([_][]const u8{ "header", "cookie" }) |where| {
-        for (call_args(ctx, where)) |arg| {
-            if (h.is_noval(arg.val)) continue;
+        for (carried_args(ctx, where)) |arg| {
             if (std.mem.eql(u8, where, "cookie")) {
                 add_names(&own, where, parted(h.cookie_keep(cookie_pair(arg.wire, arg.val), &.{})));
             } else {
@@ -2112,7 +2235,7 @@ pub fn own_names(ctx: *Context) []const []const u8 {
     }
     const direct = ctx.out_val("direct");
     const path = h.get_str(direct, "path") orelse h.get_str(ctx.point, "orig") orelse "";
-    own.appendSlice(h.A(), names_in(ctx.ctrl.headers, h.getp(direct, "query"), path)) catch {};
+    own.appendSlice(h.A(), names_in(call_headers(ctx), h.getp(direct, "query"), path)) catch {};
     return own.items;
 }
 
@@ -2230,12 +2353,17 @@ pub fn register_query(ctx: *Context, url: []const u8, params: Value) void {
 fn register_named(ctx: *Context, names: []const []const u8, where: []const u8, name: []const u8, values: []const Value) void {
     if (!among(placed(where, name), names)) return;
     for (values) |value| {
-        if (!h.is_noval(value)) clean_add_util(ctx, h.stringify(value));
+        if (!h.is_noval(value)) clean_add_util(ctx, h.scalar_str(value));
     }
 }
 
 fn keyLessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
+}
+
+// JSON has no form for a number that is not finite, and its null stands for one.
+fn cookie_text(val: Value) []const u8 {
+    return h.esc_url(if (val == .float and !std.math.isFinite(val.float)) h.stringify(val) else h.scalar_str(val));
 }
 
 // The form style of a cookie parameter: a list repeats the name, a map sends
@@ -2245,7 +2373,7 @@ fn cookie_pair(wire: []const u8, val: Value) []const u8 {
     switch (val) {
         .array => |items| {
             for (items.data.items) |item| {
-                const text = h.esc_url(h.stringify(item));
+                const text = cookie_text(item);
                 const pair = std.fmt.allocPrint(h.A(), "{s}={s}", .{ wire, text }) catch continue;
                 pairs.append(h.A(), pair) catch {};
             }
@@ -2254,13 +2382,13 @@ fn cookie_pair(wire: []const u8, val: Value) []const u8 {
             const keys = h.keysof_vec(val);
             std.mem.sort([]const u8, keys, {}, keyLessThan);
             for (keys) |key| {
-                const text = h.esc_url(h.stringify(h.getp(val, key)));
+                const text = cookie_text(h.getp(val, key));
                 const pair = std.fmt.allocPrint(h.A(), "{s}={s}", .{ h.esc_url(key), text }) catch continue;
                 pairs.append(h.A(), pair) catch {};
             }
         },
         else => {
-            const text = h.esc_url(h.stringify(val));
+            const text = cookie_text(val);
             const pair = std.fmt.allocPrint(h.A(), "{s}={s}", .{ wire, text }) catch return "";
             pairs.append(h.A(), pair) catch {};
         },
@@ -2469,43 +2597,34 @@ pub fn prepare_query_util(ctx: *Context) Value {
 // Content type every GraphQL-over-HTTP request uses.
 pub const GRAPHQL_CONTENT_TYPE = "application/json";
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// What a server calls an error's kind, less its separators, by the SDK's code.
+const GRAPHQL_KINDS = [_]struct { code: []const u8, words: []const []const u8 }{
+    .{ .code = "request_notfound", .words = &.{"NOTFOUND"} },
+    .{ .code = "request_auth", .words = &.{ "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES" } },
+    .{ .code = "request_ratelimit", .words = &.{ "RATELIMIT", "TOOMANY", "THROTTLED" } },
+    .{ .code = "request_invalid", .words = &.{ "BADUSERINPUT", "VALIDATION", "INVALID" } },
+};
+
+// The SDK's code for a GraphQL error. A server names its kind in
+// `extensions.code`, in `extensions.type` or beside the message in `type`;
+// the first of them that says one listed above decides.
 pub fn graphql_error_code(gqlerr: Value) []const u8 {
     const ext = h.getp(gqlerr, "extensions");
-
-    var code: []const u8 = switch (h.getp(ext, "code")) {
-        .string => |s| s,
-        else => "",
-    };
-    if (code.len == 0) {
-        code = switch (h.getp(ext, "type")) {
-            .string => |s| s,
-            else => "",
-        };
-    }
-
-    const raw: []const u8 = std.ascii.allocUpperString(h.A(), code) catch "";
-
-    if (std.mem.indexOf(u8, raw, "AUTH") != null or
-        std.mem.indexOf(u8, raw, "FORBIDDEN") != null or
-        std.mem.indexOf(u8, raw, "UNAUTHENTICATED") != null)
-    {
-        return "request_auth";
-    }
-    if (std.mem.indexOf(u8, raw, "RATELIMIT") != null or
-        std.mem.indexOf(u8, raw, "RATE_LIMIT") != null or
-        std.mem.indexOf(u8, raw, "TOO_MANY") != null)
-    {
-        return "request_ratelimit";
-    }
-    if (std.mem.indexOf(u8, raw, "BAD_USER_INPUT") != null or
-        std.mem.indexOf(u8, raw, "VALIDATION") != null or
-        std.mem.indexOf(u8, raw, "INVALID") != null)
-    {
-        return "request_invalid";
+    const kinds = [_]Value{ h.getp(ext, "code"), h.getp(ext, "type"), h.getp(gqlerr, "type") };
+    for (kinds) |kind| {
+        if (kind != .string) continue;
+        const said = h.A().alloc(u8, kind.string.len) catch continue;
+        var held: usize = 0;
+        for (kind.string) |ch| {
+            if (!std.ascii.isAlphanumeric(ch)) continue;
+            said[held] = std.ascii.toUpper(ch);
+            held += 1;
+        }
+        for (GRAPHQL_KINDS) |known| {
+            for (known.words) |word| {
+                if (null != std.mem.indexOf(u8, said[0..held], word)) return known.code;
+            }
+        }
     }
 
     return "request_graphql";
@@ -2515,8 +2634,19 @@ pub fn graphql_error_code(gqlerr: Value) []const u8 {
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty `from`)
-// takes the request data as a whole — which is what makes a generated
+// takes the rest of the request data — which is what makes a generated
 // create/update call look exactly like its REST equivalent.
+// Whether another variable of the document takes this name of the call.
+fn graphql_taken(varlist: Value, key: []const u8) bool {
+    for (varlist.array.data.items) |spec| {
+        switch (h.getp(spec, "from")) {
+            .string => |s| if (std.mem.eql(u8, s, key)) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
 pub fn graphql_body_util(ctx: *Context) Value {
     const gql = h.getp(ctx.point, "graphql");
     if (gql != .object) return h.vnull();
@@ -2551,14 +2681,14 @@ pub fn graphql_body_util(ctx: *Context) Value {
             };
 
             if (from.len == 0) {
-                // The input object IS the request body. Strip the action
-                // selector, which is an SDK-side point discriminator, not
-                // an API field.
+                // The input object IS the request body, less the action
+                // selector, an SDK-side point discriminator, and each name
+                // another variable takes.
                 const body = h.omap();
                 var it = reqsrc.object.iterator();
                 while (it.next()) |kv| {
                     const key = kv.key_ptr.*;
-                    if (!std.mem.eql(u8, key, "$action")) {
+                    if (!std.mem.eql(u8, key, "$action") and !graphql_taken(varlist, key)) {
                         h.setp(body, key, kv.value_ptr.*);
                     }
                 }
@@ -2721,8 +2851,19 @@ pub fn result_body_util(ctx: *Context) ?*SdkResult {
             }
             const json = resp.json;
             const body = resp.body;
-            if (json == .function and !h.is_noval(body)) {
+            if (res.err == null and (resp.stream == .function or !h.is_noval(body)) and
+                is_event_answer(ctx, res.status, resp.headers))
+            {
+                read_events(ctx, resp, res) catch {
+                    res.err = ctx.take_err();
+                };
+                return result;
+            }
+            if (json == .function and (!h.is_noval(body) or resp.json_only)) {
                 res.body = h.call_json(json);
+            } else if (res.err != null and resp.cancel == .function) {
+                _ = h.call_vfn(resp.cancel, h.vnull());
+                resp.cancel = h.vnull();
             }
             if (body == .string) res.text = body;
             if (resp.unreadable) {
@@ -2732,6 +2873,136 @@ pub fn result_body_util(ctx: *Context) ?*SdkResult {
         }
     }
     return result;
+}
+
+// An event stream where the model gives JSON. A list keeps its error: a
+// stream is no list of records.
+fn is_event_answer(ctx: *Context, status: i64, headers: Value) bool {
+    const kind = h.get_str(h.getp(ctx.point, "response"), "kind") orelse "";
+    return !std.mem.eql(u8, ctx.op.name, "list") and !std.mem.eql(u8, kind, "raw") and
+        is_event_stream(status, headers);
+}
+
+// An event stream's text as the record. JSON sent under this type is read as
+// JSON. A stream is read once, so its text comes first.
+fn read_events(ctx: *Context, response: *Response, result: *SdkResult) E!void {
+    if (response.stream != .function) {
+        const given = h.call_json(response.json);
+        if (!h.is_noval(given)) {
+            result.body = given;
+            if (response.body == .string) result.text = response.body;
+            return;
+        }
+    }
+    const text = try read_text(ctx, response);
+    const parsed: Value = if (response.stream == .function)
+        jsonparse.json_parse(jsonparse.json_text(text.string)) catch h.vnull()
+    else
+        h.vnull();
+    result.body = if (h.is_noval(parsed)) text_record(text) else parsed;
+    result.text = text;
+}
+
+// Whether the record is an event stream's text, which no response transform reads.
+fn is_event_record(ctx: *Context, result: *SdkResult) bool {
+    const response = ctx.response orelse return false;
+    return h.get_str(result.body, RAW_BODY) != null and is_event_answer(ctx, result.status, response.headers);
+}
+
+// The whole body as text, within the bound.
+pub fn read_text(ctx: *Context, response: *Response) E!Value {
+    return h.vstr(try read_bounded(ctx, response, binary.max_buffer(ctx), "response_too_large", false));
+}
+
+pub fn text_record(text: Value) Value {
+    return h.jo(&.{.{ RAW_BODY, text }});
+}
+
+// Tells the transport that the rest of the body is not read.
+pub fn release_body(response: *Response) void {
+    if (response.cancel == .function) _ = h.call_vfn(response.cancel, h.vnull());
+}
+
+fn body_too_large(ctx: *Context, code: []const u8, max: usize, declared: ?usize) E {
+    const at = option.path("limit.buffer");
+    const msg = if (declared) |n|
+        std.fmt.allocPrint(h.A(), "response: body of {d} bytes exceeds {s} ({d} bytes)", .{ n, at, max })
+    else
+        std.fmt.allocPrint(h.A(), "response: body is longer than {s} ({d} bytes)", .{ at, max });
+    return ctx.fail(code, msg catch "response: body exceeds its limit");
+}
+
+// A body that stopped before its end.
+fn read_failed(ctx: *Context, response: *Response) E {
+    if (ctx.ctrl.cancelled()) return ctx.fail("request_aborted", "request aborted");
+    const ctype = body_header(response.headers, "content-type");
+    return ctx.fail("response_body_read", std.fmt.allocPrint(
+        h.A(),
+        "response: body could not be read (HTTP {d}, content-type {s})",
+        .{ response.status, if (0 == ctype.len) "none" else ctype },
+    ) catch "response: body could not be read");
+}
+
+// A body in chunks, as one slice: each chunk's bytes, in order.
+fn joined_chunks(chunks: []const Value) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (chunks) |chunk| {
+        out.appendSlice(h.A(), if (chunk == .string) chunk.string else h.stringify(chunk)) catch {};
+    }
+    return out.toOwnedSlice(h.A()) catch "";
+}
+
+// The whole body, refused past the bound: by its declared length before a
+// byte is taken, else by the count. A file is also held to its declared
+// length, and a read that fails is a truncated transfer.
+pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []const u8, file: bool) E![]const u8 {
+    const stated: ?u64 = switch (transfer_mod.headerInteger(response.headers, "content-length")) {
+        .unfit => {
+            release_body(response);
+            return body_too_large(ctx, code, max, null);
+        },
+        .value => |n| n,
+        .absent => null,
+    };
+    if (stated) |n| {
+        if (max < n) {
+            release_body(response);
+            return body_too_large(ctx, code, max, @intCast(@min(n, std.math.maxInt(usize))));
+        }
+    }
+    // A body handed over as a stream is read no further than the bound.
+    const body: []const u8 = if (response.stream == .function) blk: {
+        var out: std.ArrayList(u8) = .empty;
+        while (out.items.len <= max) {
+            const chunk = h.call_vfn(response.stream, h.vnull());
+            if (chunk != .string) {
+                const lapse: ?*err.ProjectNameError = if (ctx.transfer()) |t| t.lapse else null;
+                release_body(response);
+                if (file) return ctx.fail_err(transfer_mod.bodyFailure(lapse, out.items.len, stated));
+                if (lapse) |l| return ctx.fail_err(l);
+                return read_failed(ctx, response);
+            }
+            if (0 == chunk.string.len) break;
+            out.appendSlice(h.A(), chunk.string) catch {};
+            if (file) {
+                if (transfer_mod.lengthFailure(out.items.len, stated, false)) |e| return ctx.fail_err(e);
+            }
+        }
+        break :blk out.items;
+    } else switch (response.body) {
+        .null => "",
+        .string => |s| s,
+        .array => |chunks| joined_chunks(chunks.data.items),
+        else => |v| h.stringify(v),
+    };
+    if (max < body.len) {
+        release_body(response);
+        return body_too_large(ctx, code, max, null);
+    }
+    if (file) {
+        if (transfer_mod.lengthFailure(body.len, stated, true)) |e| return ctx.fail_err(e);
+    }
+    return body;
 }
 
 const PREVIEW_LENGTH = 160;
@@ -2767,6 +3038,17 @@ pub fn unreadable_body(
         return ctx.make_error("response_json_invalid", fmt("response: body is not valid JSON ({s})", .{detail}));
     }
     return ctx.make_error("response_content_type", fmt("response: expected JSON, got {s} ({s})", .{ ctype, detail }));
+}
+
+// Whether an answer has a body to read. A null one is no content; one left
+// out is read by the answer's json, unless its status or its length says none.
+pub fn has_body(res: Value) bool {
+    if (res == .object) {
+        if (res.object.get("body")) |body| return !h.is_noval(body);
+    }
+    const status = h.to_int(h.getp(res, "status"));
+    return status != 204 and status != 304 and
+        !std.mem.eql(u8, body_header(h.getp(res, "headers"), "content-length"), "0");
 }
 
 pub fn body_header(headers: Value, name: []const u8) []const u8 {
@@ -2888,12 +3170,36 @@ pub fn transform_request_util(ctx: *Context) Value {
     const reqform = h.getp(transform, "req");
     if (h.is_noval(reqform)) return strip_action(reqdata);
 
+    if (form_path(reqform)) |path| {
+        // A copy, since a step or a hook may write into the body.
+        return strip_action(h.clone(path_value(h.jo(&.{.{ "reqdata", reqdata }}), path)));
+    }
+
     const fields = body_fields(reqform);
     const store = h.jo(&.{.{ "reqdata", canonical_data(reqdata, fields) }});
     // transform now reports collected injection errors beside the value; .out
     // is what it used to return on its own, errors or not.
     const tres = vs.transform(h.A(), store, reqform) catch return strip_action(reqdata);
     return strip_action(pass_through(point, reqdata, tres.out, fields));
+}
+
+// The path of a transform that is one plain path: it reads a value and shapes
+// none, so its reader takes the value as it stands.
+fn form_path(form: Value) ?[]const u8 {
+    if (form != .string) return null;
+    const ref = form.string;
+    if (ref.len < 3 or ref[0] != '`' or ref[ref.len - 1] != '`') return null;
+    const path = ref[1 .. ref.len - 1];
+    var before: u8 = '.';
+    for (path) |c| {
+        if (c == '`' or c == '$' or (c == '.' and before == '.')) return null;
+        before = c;
+    }
+    return if (before == '.') null else path;
+}
+
+fn path_value(store: Value, path: []const u8) Value {
+    return vs.getpath(h.A(), h.vstr(path), h.jo(&.{.{ "$TOP", store }})) catch h.vnull();
 }
 
 fn field_arg(ctx: *Context, name: []const u8) bool {
@@ -3037,6 +3343,11 @@ pub fn transform_response_util(ctx: *Context) Value {
     const res = result orelse return h.vnull();
     if (!res.ok) return h.vnull();
 
+    if (is_event_record(ctx, res)) {
+        res.resdata = res.body;
+        return res.body;
+    }
+
     const transform = h.to_map(h.getp(point, "transform"));
     if (h.is_noval(transform)) return h.vnull();
 
@@ -3053,8 +3364,10 @@ pub fn transform_response_util(ctx: *Context) Value {
         .{ "resmatch", res.resmatch },
     });
 
-    const tres = vs.transform(h.A(), store, resform) catch return h.vnull();
-    const resdata = tres.out;
+    const resdata = if (form_path(resform)) |path|
+        path_value(store, path)
+    else
+        (vs.transform(h.A(), store, resform) catch return h.vnull()).out;
     res.resdata = resdata;
     return resdata;
 }

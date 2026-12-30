@@ -208,27 +208,37 @@ function cljListMatch(entity: any): string {
 }
 
 
-// Option pairs as a struct map; given an indent, one top-level pair a line.
-function cljOptions(pairs: OptionPairs, indent?: string): string {
-  const pair = ([k, v]: [string, any, string?]) =>
-    JSON.stringify(k) + ' ' + (Array.isArray(v) ? cljOptions(v) : v)
+// Option pairs as a struct map; given the column of its keys, one pair a line as
+// deep as `depth` nests, and a map below inline.
+function cljOptions(pairs: OptionPairs, indent?: string, depth: number = 1): string {
+  const pair = ([k, v]: [string, any, string?]): string => JSON.stringify(k) +
+    (!Array.isArray(v) ? ' ' + v : null == indent || depth < 2 ? ' ' + cljOptions(v) :
+      '\n' + indent + cljOptions(v, indent + '       ', depth - 1))
   return '(vs/jm ' + pairs.map(pair).join(null == indent ? ' ' : '\n' + indent) + ')'
 }
 
 
-// The quick start's client: each option it shows and each the model requires,
-// at its path.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `(System/getenv "${envName(model)}_APIKEY")`] as [string, any]] : []),
     ...(showSecret && null != secretId ?
       [[secretId, `(System/getenv "${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return 0 === pairs.length ? '(api/make-sdk nil)' : `(api/make-sdk ${cljOptions(pairs)})`
 }
 
@@ -257,5 +267,6 @@ export {
   cljString,
   projectPath,
   quickClient,
+  quickOptions,
   testExample,
 }

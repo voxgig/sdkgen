@@ -1,6 +1,6 @@
 import { KIT } from '@voxgig/apidef'
 
-import { carries, featureApplies, featureTags, providedBy } from './applicability'
+import { carries, featureApplies, unmetNeeds } from './applicability'
 import { fact } from './facts'
 import { surfaceOf } from './surface'
 import { optionContractNote } from './optioncontract'
@@ -61,9 +61,7 @@ function unappliedNote(name: string, target: any, feature: any): string {
       REQUIRED_FEATURE + '` feature' + need + ' Set `' + REQUIRED_FEATURE +
       '` to `true` in that map.'
   }
-  const provided = providedBy(target)
-  const unmet = featureTags(feature.needs).filter((n: string) => !provided.includes(n))
-  return 'Target "' + name + '" is an SDK that does not provide ' + unmet.join(', ') +
+  return 'Target "' + name + '" is an SDK that does not provide ' + unmetNeeds(feature, target).join(', ') +
     ', which the `' + REQUIRED_FEATURE + '` feature needs' + need
 }
 

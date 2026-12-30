@@ -309,8 +309,10 @@ class ConstructionTest {
       linkedMapOf<String, Any?>("status" to 200, "ok" to true,
         "json" to Supplier<Any?> { linkedMapOf<String, Any?>() })
     }
+    // A project may start cache for every client, which would answer the repeats.
     val client = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to base,
       "auth" to off, "headers" to linkedMapOf<String, Any?>("x-probe-a" to "1"),
+      "feature" to linkedMapOf<String, Any?>("cache" to off),
       "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))))
     val call = {
       val res = client.direct(linkedMapOf<String, Any?>("path" to "/probe", "method" to "GET"))
@@ -556,6 +558,29 @@ class ConstructionTest {
     assertEquals(true, Option.walk(client.options(), Option.featurePath("test", "active")))
   }
 
+  // A feature that starts has the settings the model gives it, whether its
+  // switch alone is given or the model starts it, and wherever this SDK sets
+  // the switch.
+  @Test
+  fun aFeatureThatStartsHasTheModelsSettings() {
+    val features = Helpers.toMapAny(Config.makeConfig()["feature"]) ?: linkedMapOf<String, Any?>()
+    var held = 0
+    for (on in listOf(listOf<String>()) + features.keys.map { listOf(it) }) {
+      val options = RunnerSupport.filled(turningOn(on))
+      val out = madeUnder(options, Config.makeConfig())
+      for (name in features.keys.filter { true == Option.walk(out, activePath(it)) }) {
+        val own = Helpers.toMapAny(Helpers.toMapAny(features[name])?.get("options")) ?: linkedMapOf<String, Any?>()
+        for (key in own.keys.filter { "active" != it }) {
+          val path = RunnerSupport.pathOf("feature") + ".$name.$key"
+          if (null != Option.walk(options, path)) continue
+          assertEquals(own[key], Option.walk(out, path), path)
+          held++
+        }
+      }
+    }
+    println("features: a client held $held setting(s) of the model")
+  }
+
   // A list replaces the default whole, where a merge by index would keep the
   // default's tail: the client's own, the project config's and a feature's.
   @Test
@@ -755,7 +780,11 @@ class ConstructionTest {
   // what it sent, and the message. Its operation declares the scheme's name as an
   // argument, which the match gives or not.
   private fun answer401(options: Map<String, Any?>, scheme: Map<String, Any?>? = null,
-    match: Map<String, Any?> = mapOf()): Refused {
+    match: Map<String, Any?> = mapOf()): Refused =
+    refusedCall(options, scheme, mapOf("reqmatch" to LinkedHashMap(match)))
+
+  private fun refusedCall(options: Map<String, Any?>, scheme: Map<String, Any?>?,
+    call: Map<String, Any?>): Refused {
     var wire: Map<String, Any?> = mapOf()
     val fetcher: FetcherFn = { _, fullurl, fetchdef ->
       wire = mapOf("url" to fullurl, "headers" to lowered(fetchdef))
@@ -776,8 +805,8 @@ class ConstructionTest {
     val point = linkedMapOf<String, Any?>("parts" to mutableListOf<Any?>(), "args" to args,
       "params" to mutableListOf<Any?>(), "alias" to linkedMapOf<String, Any?>(),
       "transform" to linkedMapOf<String, Any?>())
-    val ctx = utility.makeContext(linkedMapOf<String, Any?>("opname" to "list", "point" to point,
-      "reqmatch" to LinkedHashMap(match)), client.getRootCtx())
+    val ctx = utility.makeContext(LinkedHashMap(mapOf("opname" to "list", "point" to point) + call),
+      client.getRootCtx())
     utility.makeSpec(ctx)
     utility.makeRequest(ctx)
     utility.makeResponse(ctx)
@@ -1071,6 +1100,11 @@ class ConstructionTest {
         assertEquals(if (yields) "KEYED01" else "CALL01", carried(argued.wire, scheme),
           "an argument with $given: ${argued.wire}")
         assertFalse(yields && registered(argued.client, "CALL01"), "what gave way was registered")
+        // Through a binary handle, what the entity's match holds is the call's own.
+        val filed = refusedCall(given, scheme, mapOf("match" to linkedMapOf<String, Any?>(name to "HELD01"),
+          "ctrl" to mapOf("transfer" to linkedMapOf<String, Any?>("slot" to "", "direction" to "write"))))
+        assertEquals(if (yields) "KEYED01" else "HELD01", carried(filed.wire, scheme),
+          "a handle with $given: ${filed.wire}")
         sent += if (yields) 1 else 2
       }
     }

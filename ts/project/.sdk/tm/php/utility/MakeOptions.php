@@ -5,9 +5,13 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/Plain.php';
 
 class ProjectNameMakeOptions
 {
+    // The options whose names the caller chooses.
+    private const NAMED = ['headers', 'params', 'server.variable'];
+
     private const CLEAN = ['active', 'keys', 'values', 'mask', 'hint', 'min'];
 
     // The auth options a scheme sets, by the key after `auth.` in each option's id.
@@ -24,6 +28,29 @@ class ProjectNameMakeOptions
     private static function feature_active(array $options, string $name): bool
     {
         return true === ProjectNameOption::featureOption((object)['options' => $options], $name, 'active');
+    }
+
+    // A caller's options with those names from any form that holds them, and the
+    // records that seed the mock as JSON has them: Struct::clone empties a date.
+    private static function named(array $options): array
+    {
+        foreach (self::NAMED as $id) {
+            $names = ProjectNamePlain::sentForm(ProjectNamePlain::nameMap(self::read($options, $id)));
+            if (null !== $names) {
+                $options = self::with($options, ProjectNameOption::path($id), $names);
+            }
+        }
+        $seeds = ProjectNameOption::featurePath('test', 'entity');
+        if (self::present($options, $seeds)) {
+            $options = self::with($options, $seeds, ProjectNamePlain::bodyForm(self::walk($options, $seeds)));
+        }
+        $list = self::read($options, 'feature');
+        if (!is_array($list) || !array_is_list($list)) {
+            return $options;
+        }
+        return self::with($options, ProjectNameOption::path('feature'), array_map(static fn (mixed $entry): mixed =>
+            is_array($entry) && 'test' === ($entry['name'] ?? null) && isset($entry['entity'])
+                ? self::with($entry, 'entity', ProjectNamePlain::bodyForm($entry['entity'])) : $entry, $list));
     }
 
     private static function to_array_deep(mixed $val): mixed
@@ -44,9 +71,22 @@ class ProjectNameMakeOptions
         return $val;
     }
 
+    // Whether a feature starts: its switch may sit outside the feature map.
+    private static function starts(string $name, array $dflt, array $layers): bool
+    {
+        $path = ProjectNameOption::featurePath($name, 'active');
+        foreach ($layers as $layer) {
+            $given = self::walk($layer, $path);
+            if (null !== $given) {
+                return true === $given;
+            }
+        }
+        return true === ($dflt['active'] ?? null);
+    }
+
     // The model's options for a feature sit beneath the caller's, key by key: a
     // key the caller sets replaces the default whole, so a list is never merged.
-    private static function feature_defaults(mixed $cfgfeature, mixed $feature): ?array
+    private static function feature_defaults(mixed $cfgfeature, mixed $feature, array $layers): ?array
     {
         if (null !== $feature && !is_array($feature)) {
             return null;
@@ -55,7 +95,7 @@ class ProjectNameMakeOptions
         foreach (is_array($cfgfeature) ? $cfgfeature : [] as $name => $fdef) {
             $dflt = is_array($fdef) ? ($fdef['options'] ?? null) : null;
             $given = $out[$name] ?? null;
-            if (!is_array($dflt) || (null === $given && true !== ($dflt['active'] ?? null))
+            if (!is_array($dflt) || (null === $given && !self::starts((string)$name, $dflt, $layers))
                 || (null !== $given && !is_array($given))) {
                 continue;
             }
@@ -83,7 +123,7 @@ class ProjectNameMakeOptions
         return $base;
     }
 
-    // An empty array is a list here: an empty map has already become an object.
+    // An empty array is taken for a list, and lays nothing over a map.
     private static function is_map(mixed $val): bool
     {
         return $val instanceof \stdClass || (is_array($val) && [] !== $val && !array_is_list($val));
@@ -400,6 +440,7 @@ class ProjectNameMakeOptions
             }
         }
 
+        $options = self::named($options);
         $given = $options;
         $opts = self::to_array_deep(\Voxgig\Struct\Struct::clone($options));
         if (!is_array($opts)) {
@@ -504,7 +545,8 @@ class ProjectNameMakeOptions
             [$config, $cfgopts] = self::set_exchange($config, $cfgopts, $set);
         }
 
-        $fdefaults = self::feature_defaults($config['feature'] ?? null, self::walk($opts, $fpath));
+        $fdefaults = self::feature_defaults($config['feature'] ?? null, self::walk($opts, $fpath),
+            [$opts, $cfgopts]);
         if (null !== $fdefaults) {
             self::place($opts, $fpath, $fdefaults);
         }
@@ -539,19 +581,18 @@ class ProjectNameMakeOptions
             self::place($cfgopts, ProjectNameOption::path('headers'), $defaults);
         }
 
-        // An empty [] reads as a list and would clobber a map under merge.
-        $merged = self::overlay(ProjectNameHelpers::empty_maps($cfgopts, $optspec),
-            ProjectNameHelpers::empty_maps($opts, $optspec));
-        $merged = self::is_map($merged) ? $merged : [];
+        $merged = self::overlay($cfgopts, $opts);
+        $merged = is_array($merged) ? $merged : [];
         foreach (self::typed() as $entry) {
             if (!self::present($merged, $entry['path'])) {
                 self::place($merged, $entry['path'], $entry['default']);
             }
         }
         self::add_secrets($cleanctx, $merged);
+        // The config, the defaults and the caller write an empty map as [].
+        $merged = ProjectNameHelpers::empty_maps($merged, $optspec);
         try {
-            $validated = \Voxgig\Struct\Struct::validate([] === $merged ? new \stdClass() : $merged,
-                self::given_optspec($optspec, $merged));
+            $validated = \Voxgig\Struct\Struct::validate($merged, self::given_optspec($optspec, $merged));
         } catch (\Throwable $err) {
             // The message quotes the offending value.
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('options_invalid', $err->getMessage()));
@@ -799,6 +840,16 @@ class ProjectNameMakeOptions
             $at = [];
         }
         $at[$last] = $value;
+    }
+
+    // A copy of the map with another value at a path it holds; the given map is
+    // untouched, a member the caller holds by reference too.
+    private static function with(mixed $node, string $path, mixed $value): array
+    {
+        $keys = explode('.', $path, 2);
+        $node = is_object($node) ? get_object_vars($node) : $node;
+        return array_replace($node, [$keys[0] => isset($keys[1])
+            ? self::with($node[$keys[0]], $keys[1], $value) : $value]);
     }
 
     // A copy of the map without the value at the path; the given map is untouched.

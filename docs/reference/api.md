@@ -167,8 +167,8 @@ write example. A per-language `ReadmeEntity` calls
 slot: the slots and one example. `lang` holds the target's own spelling: its
 code fence, the handle expression, a row per handle method, and the two
 examples. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
-first lists the header and cookie arguments of the entity's operations, other
-than a read of bytes.
+first lists the header and cookie arguments of the entity's operations, and
+says which of them a handle takes from the entity's match.
 `fileMethods(model, target)` answers which handle methods the target's SDK
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
@@ -186,12 +186,120 @@ model does not record that. An entity gets the table where one of its fields
 has a type or a need of its own in some operation, and where some operation
 takes a field.
 
+#### `ReadmeRefActions` and `ReadmeEntityActions`
+
+```ts
+ReadmeRefActions({ target, entity, words, call: (op, args) => rubyCall(op, args) })
+```
+
+An entity's actions in a target's documents: the endpoints that a call uses
+only when it names one with `$action`. Each bundled `ReadmeRef` calls
+`ReadmeRefActions` inside the entity's section of `REFERENCE.md`, after the
+tables of its fields. The section lists each action with its operation, its
+endpoint, and the arguments that the endpoint requires, then shows one call.
+Where the model does not say which fields of a body are required, the section
+points to the API definition for them. A model that an apidef before 11.4.0
+wrote does not say it, and one from before 11.6.0 does not say it of a GraphQL
+input. `call` writes the call in the target's language, from the operation's
+name and the arguments to pass, each as `{ name, type, text }`: its name, its
+canonical type, and the text to show where its type holds a text.
+
+With `words` the section also says what body an action takes. It gets an
+operation's name and returns how a caller of the target gives a body:
+
+| Key | Value |
+| --- | --- |
+| `values` | The types that hold a body of bytes or of text, in words. |
+| `tier` | What `codecTier(target)` returns. |
+| `feature` | Whether the SDK has the `binary` feature. |
+| `once` | The type among `values` that can be sent only once, if there is one. |
+| `source` | How a caller makes a part of a form that is a file. |
+| `binary` | `false` for a target that sends no bytes. |
+
+Each bundled `ReadmeEntity` calls `ReadmeEntityActions({ entity })` after the
+table of operations, to say that the entity has actions and to link to
+`REFERENCE.md`. Both write nothing for an entity without an action.
+`actionUses(entity)` returns what the section lists, so a target whose
+reference has no section for each entity can tell which one needs a heading.
+
 #### `ReadmeRefServers`
 
 The servers section of a target's `REFERENCE.md`, which each per-language
 `ReadmeRef` writes after the constructor's options. It lists each server the
 API declares, by the name the `server.name` option takes and with its URL, from the
 `servers` fact. Where the model declares one server or none, it writes nothing.
+
+#### `ReadmeRefEvents`
+
+```ts
+ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+```
+
+The section of a target's `REFERENCE.md` that says what a call gives when the
+server answers it with an event stream, a body of the type `text/event-stream`,
+where the API declares JSON. Each bundled `ReadmeRef` writes it before the
+entities' sections, and the component of a target whose SDK does not read such
+an answer as text leaves it out. `data` says how the target reads an entity's
+data and `direct` names its `direct()` call, both as the Markdown to print.
+
+#### `ReadmeHowtoGraphql` and `ReadmeRefGraphql`
+
+```ts
+if (graphqlApi(model)) {
+  ReadmeHowtoGraphql({ target })
+}
+```
+
+How a program sends a GraphQL document of its own, with the client's
+`graphql()` method. `graphqlApi(model)` is true for a GraphQL API, where a
+request to a path says nothing. Each bundled `ReadmeHowto` then writes
+`ReadmeHowtoGraphql` in place of its guides on `direct()` and `prepare()`, and
+each bundled `ReadmeRef` calls `ReadmeRefGraphql({ target })`, which writes the
+entry of `graphql()`, before the section on event streams. The words of the language
+are the `graphql` part of
+[the wording module](./project-layout.md#the-wording-module). Both write
+nothing for a target without it.
+
+Two functions serve the tables. `graphqlRow(model, target)` gives the line of
+`graphql()` for the table of the client's methods, and nothing for another API.
+`pathLabel(model)` names what an entity's own endpoint is: `GraphQL field` or
+`API path`.
+
+#### `ReadmeErrorsValues` and `ReadmeErrorsGraphql`
+
+```ts
+ReadmeErrorsValues({ target })
+ReadmeErrorsGraphql({ target, kinds: true })
+```
+
+The parts of the README's error section that a target with a `ReadmeErrors`
+component of its own calls from it. `ReadmeErrorsValues` writes the table of what
+the SDK's error holds, from `errors.error` of
+[the wording module](./project-layout.md#the-wording-module).
+`ReadmeErrorsGraphql` writes what a GraphQL API's errors mean, where `kinds` is
+true, and what the raw `graphql()` request does with a failure. It writes
+nothing for another API, so the component writes its own words on `direct()`
+only where `graphqlApi(model)` is false.
+
+#### `ReadmeRefValues`
+
+```ts
+ReadmeRefValues({
+  target,
+  forms: [['a `Date`', 'its ISO 8601 text']],
+  formless: 'an object that holds itself',
+  direct: '`direct()`',
+  names: 'an object or a `Map`',
+})
+```
+
+The section of a target's `REFERENCE.md` that lists the values a call takes
+beyond JSON's own types, each with the form it goes out in. Each bundled
+`ReadmeRef` whose SDK takes a value of any type writes it after the section on
+event streams. `forms` pairs a type of the language with its JSON form,
+`formless` names a value that has none, and `names` says from what the raw call,
+named by `direct`, takes its headers, its query, and its path parameters. `body`
+adds a sentence on the raw call's body. All are the Markdown to print.
 
 #### `TargetLicense` and `TargetVersion`
 
@@ -291,6 +399,12 @@ What a client that a document builds outside test mode passes: `values`, as
 features the example switches on. `write` wraps the text of each value added, as
 `(code) => ({ code })` does for `optionMap`.
 
+### `optionLines(pairs, line) → OptionPairs`
+
+`pairs` with each map of the second level written as one piece of code by
+`line`, for a target whose writer puts every nested map on lines of its own. A
+client that switches many features on then takes one line for each.
+
 ### `requiredOptions(model, target, on?) → [id, value][]`
 
 The options a live client of `target` is refused without, by id, each with the
@@ -298,6 +412,16 @@ value [an example gives it](./model.md#what-an-example-gives-a-required-option).
 An option of a feature is among them where the model starts the feature or `on`
 names it. One with no value to write is left out; the `required` fact lists
 those too.
+
+### `optionVariables(model, target, on?) → OptionVariable[]`
+
+For a program that wraps an SDK, as `go-cli` does: the environment variable it
+takes each option of [`requiredOptions`](#requiredoptionsmodel-target-on--id-value)
+from. Each entry holds the option's `id` and `path`, the variable's `name`, and
+the `example` that `requiredOptions` gives. Its `text` is true where the
+variable's text is the value, and false where the program reads it as JSON. An
+option that the program reads from another variable already, such as the base
+URL, is among them.
 
 ### `credentialIds(model) → string[]`
 
@@ -581,6 +705,12 @@ What a target's language and wording modules build an example from:
 - **`exampleValue(grammar, type, placeholder?) → string`** — the literal the
   `grammar` of a `call` part writes for a value of the canonical `type`; a
   string holds `placeholder`, which defaults to `example`.
+- **`ownFetchLoad(model) → { at, ent, idF } | null`** — what a README's test
+  calls on a client that a block gives a transport of its own: `ent`, the
+  first active entity whose `load` keeps the JSON of its answer whole as its
+  record, with its id field, and `at`, the path of the `system.fetch` option,
+  in keys. `null` where the SDK has no such `load`, or the project retired the
+  option.
 - **`introCall(lang, x) → PrimaryCall | null`** — the call the root README's
   first example makes on the entity `x.entity`, as `{ expr, resultVar,
   isVoid }`, or `null` where `x.op` is not `list`, `load`, `create`,
@@ -643,10 +773,16 @@ The features a target's documents describe: every active feature of the
 model that applies to the target, leaving out `base`, sorted by name.
 Without a target, every active feature. Each entry carries the feature's
 name, its class name, its version, its title (inline, and escaped for a
-table cell), its transport role, whether it is on by default, its active
-hooks, and its option rows. The shared README and REFERENCE feature
-sections read it, and a per-language component that lists features calls it
-so that it lists the same ones.
+table cell), its transport role, whether it is on by default, the path a caller
+switches it on or off at, its active hooks, and its option rows. The shared
+README and REFERENCE feature sections read it, and a per-language component that
+lists features calls it so that it lists the same ones.
+
+### `activationNote(features) → string`
+
+The line that a REFERENCE writes before a client with these `featureDocs` entries
+switched on. It names the `feature` option where every switch is set there, and
+the client options where the project moved one out.
 
 ### `optionDocs(model, omit?) → OptionDoc[]`
 
@@ -746,6 +882,18 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
 - **`slotMedia(entity, slot)`** — what a slot's points declare, as
   `{ read?, write?, max? }`: the media type it answers, the one it takes,
   and the smallest declared size bound.
+- **`slotMatchItems(ent, slot, way)`** — the members an example gives the
+  entity's match before it calls the slot's handle, where `way` is `read` or
+  `write`: the id, then each argument the slot's endpoint requires, in the
+  path, the query, a header or a cookie.
+  **`sessionMatchItems(ent)`** — the same for the `send` of an upload
+  session, without the path parameters, which the record that its `create`
+  answered gives.
+  **`fileCallItems(ent, op)`** — the members a file example passes to an
+  operation itself: the id, then what else the call requires.
+- **`fileExampleText(ent, item)`** — the text a file example gives one of
+  these members whose type is text: `<entity>_id` for the id, `*` for the
+  `If-Match` header, and the member's own name for any other.
 - **`CODECS`** — the codec names: `form`, `multipart`, `raw` and `handle`.
 - **`CODEC_DIR`** — `codec`, the directory a target keeps one source per
   codec in.
@@ -804,6 +952,10 @@ The typed-model subsystem (full picture:
   no parameter, the type keeps those fields. `actions` holds the shape of
   each action of an op that has a plain route beside them: its name
   (`action`), its `items`, and whether its body is raw bytes (`raw`).
+  `open` is true for a create, update or patch whose definition names no
+  field of a JSON body, so that a call may give any name. `closed` is true for
+  a GraphQL operation that takes no argument and has no action, so that a call
+  may give none.
 - **`pointSelect(point) → { exist?, $action? }`** — what a call chooses a
   point by: its `q`, whose `exist` leaves out what
   [the client sends by itself](model.md#api-model-attributes). A component
@@ -811,7 +963,10 @@ The typed-model subsystem (full picture:
   never reads `q.exist`.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
-  active points, with every type the name is given.
+  active points, then each query, header and cookie argument of the points
+  that a slot's handle or an upload session calls, with every type the name is
+  given. A header or cookie the client sends its own credential in is left
+  out.
   **`matchTypeNames(entityColl, key, rule?) → Record<string, string>`** —
   the name of the type for it, by entity: `<Name>Match`, numbered from 2
   (`<Name>Match2`) where a generated type or class already has the name. A
@@ -848,6 +1003,10 @@ The typed-model subsystem (full picture:
   each of `names`, in their order, as `form` writes a name in the language: a
   name that is its own form keeps it, and any other takes its form, or the
   form with the lowest number from 2 that no other member has.
+  **`omittedMembers(log, target, why) → { skip(typeName, name), report() }`**
+  — counts the members a target's type module leaves out for their names:
+  `skip` logs one at debug level, and `report` logs their count in one line,
+  with `why`, or nothing where there are none.
 - **`entityTypeCollisions(entityColl) → string[]`** /
   **`warnEntityTypeCollisions(entityColl, log, lang)`** — detect (and
   warn about) duplicate generated type names across entities.
@@ -891,6 +1050,9 @@ The typed-model subsystem (full picture:
   session's dialect sends itself. **`liveArgs(point) → object`** — the ones a
   live call of the point passes: it leaves the client's own credential to the
   client, unless that is what chooses the route.
+  **`pointCredentials(ctx$, point) → { in, name, scheme? }[][]`** — where such
+  a call may carry that credential: the alternatives the operation's own
+  security names, and last the place the client puts its key in.
   **`entitySession(entity)`** — the upload session an entity is, by its model
   fact (`dialect`, the `append` operation and the `offset` one), or
   `undefined` when it is none the bundled plugins speak.

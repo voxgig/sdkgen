@@ -15,6 +15,7 @@ require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/clean.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
 require(Cwd::abs_path("$__dir/make_url.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -28,8 +29,9 @@ $REGISTRY{prepare_headers} = sub {
   $out = {} unless Voxgig::Struct::ismap($out);
 
   # A call's own headers replace the client's of the same name, whatever its case.
-  my $call = ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef;
-  if (Voxgig::Struct::ismap($call)) {
+  my $call = header_map(ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef);
+  if (defined $call) {
+    $ctx->{ctrl}{headers} = $call;
     ProjectNameCleanSupport::add_sensitive($ctx, { 'headers' => $call });
     for my $name (sort keys %$call) {
       drop_headers($out, $name);
@@ -40,27 +42,40 @@ $REGISTRY{prepare_headers} = sub {
 
   $out = ProjectNameUtilities::media_headers($ctx->{point}, $out);
   # A header argument replaces a default of the same name, whatever its case.
-  for my $arg (ProjectNameUtilities::call_args($ctx, 'header')) {
-    my (undef, $orig, $val) = @$arg;
-    next unless defined $val;
+  for my $arg (carried_args($ctx, 'header')) {
+    my ($orig, $val) = @$arg;
     my $wire = lc $orig;
     drop_headers($out, $wire);
-    $out->{$wire} = Voxgig::Struct::stringify($val);
+    $out->{$wire} = header_text($wire, $val);
   }
   # A cookie argument travels in the cookie header, form serialized and
   # percent-encoded, replacing a same-named cookie the caller's headers send.
-  my @sent = grep { defined $_->[2] } ProjectNameUtilities::call_args($ctx, 'cookie');
+  my @sent = carried_args($ctx, 'cookie');
   if (@sent) {
     my @names = map {
-      my (undef, $orig, $val) = @$_;
-      Voxgig::Struct::ismap($val) ? map { Voxgig::Struct::escurl($_) } @{ Voxgig::Struct::keysof($val) } : $orig;
+      my ($orig, $val) = @$_;
+      Voxgig::Struct::ismap($val) ? map { ProjectNameHelpers::escurl($_) } @{ Voxgig::Struct::keysof($val) } : $orig;
     } @sent;
-    set_cookies($out, sent_cookies($out, @names), grep { '' ne $_ } map { cookie_pair($_->[1], $_->[2]) } @sent);
+    set_cookies($out, sent_cookies($out, @names), grep { '' ne $_ } map { cookie_pair(@$_) } @sent);
   }
   # One cookie header goes out, however often the caller spells its name.
   set_cookies($out, sent_cookies($out)) if 1 < grep { 'cookie' eq lc $_ } keys %$out;
   return $out;
 };
+
+# The arguments a call gives in its headers or cookies, each by its wire name.
+# One that the entity's match holds gives way to the call's own headers.
+# (ProjectNameContext $ctx, Str $kind) -> [Str $wire, Any $val] list
+sub carried_args {
+  my ($ctx, $kind) = @_;
+  my $call = ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef;
+  my %own = map { ($_ => 1) } cookie_names(sent_cookies($call)),
+    map { placed('header', $_) } Voxgig::Struct::ismap($call) ? keys %$call : ();
+  return map { [@$_[1, 2]] } grep {
+    my (undef, $wire, $val, $held) = @$_;
+    defined $val && !Voxgig::Struct::is_jnull($val) && !($held && $own{ placed($kind, $wire) });
+  } ProjectNameUtilities::call_args($ctx, $kind);
+}
 
 # The caller's cookie pieces with the named cookies removed: a cookie is one
 # ;-delimited piece, whatever its value holds.
@@ -82,16 +97,16 @@ sub cookie_keep {
 # (Str $wire, Any $val) -> Str
 sub cookie_pair {
   my ($wire, $val) = @_;
-  my $esc = sub { Voxgig::Struct::escurl(Voxgig::Struct::stringify($_[0])) };
+  my $esc = sub { ProjectNameHelpers::escurl(ProjectNameHelpers::wire_text($_[0])) };
   my @pairs;
-  if (Voxgig::Struct::islist($val)) {
+  if (!is_plain_node($val)) {
+    @pairs = ($wire . '=' . $esc->($val));
+  }
+  elsif (Voxgig::Struct::islist($val)) {
     @pairs = map { $wire . '=' . $esc->($_) } @$val;
   }
-  elsif (Voxgig::Struct::ismap($val)) {
-    @pairs = map { Voxgig::Struct::escurl($_) . '=' . $esc->($val->{$_}) } @{ Voxgig::Struct::keysof($val) };
-  }
   else {
-    @pairs = ($wire . '=' . $esc->($val));
+    @pairs = map { ProjectNameHelpers::escurl($_) . '=' . $esc->($val->{$_}) } @{ Voxgig::Struct::keysof($val) };
   }
   return join('; ', @pairs);
 }
@@ -130,7 +145,7 @@ sub direct_ctrl {
   my %ctrl = %{ ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'ctrl')) || {} };
   my $own = ProjectNameHelpers::gp($fetchargs, 'headers');
   if (Voxgig::Struct::ismap($own)) {
-    my %headers = %{ ProjectNameHelpers::to_map($ctrl{'headers'}) || {} };
+    my %headers = %{ name_map($ctrl{'headers'}) || {} };
     drop_headers(\%headers, keys %$own);
     $ctrl{'headers'} = { %headers, %$own };
   }
@@ -185,10 +200,9 @@ sub names_in {
 # (ProjectNameContext $ctx) -> Str list
 sub own_names {
   my ($ctx) = @_;
-  my $given = sub { grep { defined $_->[2] && !Voxgig::Struct::is_jnull($_->[2]) } call_args($ctx, $_[0]) };
   my $direct = ref $ctx->{out} ? $ctx->{out}{direct} : undef;
-  return ((map { placed('header', $_->[1]) } $given->('header')),
-    cookie_names(map { @{ cookie_keep(cookie_pair($_->[1], $_->[2]), {}) } } $given->('cookie')),
+  return ((map { placed('header', $_->[0]) } carried_args($ctx, 'header')),
+    cookie_names(map { @{ cookie_keep(cookie_pair(@$_), {}) } } carried_args($ctx, 'cookie')),
     names_in(ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef, ProjectNameHelpers::gp($direct, 'query'),
       ProjectNameHelpers::gp($direct, 'path') // ProjectNameHelpers::gp($ctx->{point}, 'orig')));
 }
@@ -244,7 +258,7 @@ sub drop_caller {
 sub register_named {
   my ($ctx, $named, $where, $name, @values) = @_;
   return unless $named->{ placed($where, $name) };
-  $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($_)) for grep { defined } @values;
+  $ctx->{utility}{clean_add}->($ctx, ProjectNameHelpers::wire_text($_)) for grep { defined } @values;
   return;
 }
 

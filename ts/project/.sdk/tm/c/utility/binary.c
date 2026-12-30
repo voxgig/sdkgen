@@ -1,7 +1,7 @@
 // Binary sources, the lift and the body items (mirrors utility/BinaryUtility.ts).
 // Nothing here opens a file: a string is content.
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -46,24 +46,30 @@ static PNError* plugin_inactive(Context* ctx, const char* what, const char* plug
 
 BinarySource binary_stream(ProjectNameSDK* client, BinaryReadFn read, void* user, int64_t size,
                            const char* name, const char* type, PNError** err) {
-  *err = NULL;
   BinaryApi* api = client->binary;
+  PNError* failed = NULL;
+  BinarySource source = binary_bytes(NULL, 0, NULL, NULL);
   if (NULL == api || NULL == api->stream_source || !api->has(api->feature, "stream")) {
-    *err = plugin_inactive(client->rootctx, "binary_stream()", "stream");
-    return binary_bytes(NULL, 0, NULL, NULL);
+    failed = plugin_inactive(client->rootctx, "binary_stream()", "stream");
+  } else {
+    source = api->stream_source(api->feature, client->rootctx, read, user, size, name, type, &failed);
   }
-  return api->stream_source(api->feature, client->rootctx, read, user, size, name, type, err);
+  *err = pn_error_handed(failed);
+  return source;
 }
 
 BinarySource binary_path(ProjectNameSDK* client, const char* path, const char* name,
                          const char* type, PNError** err) {
-  *err = NULL;
   BinaryApi* api = client->binary;
+  PNError* failed = NULL;
+  BinarySource source = binary_bytes(NULL, 0, NULL, NULL);
   if (NULL == api || NULL == api->path_source || !api->has(api->feature, "fs")) {
-    *err = plugin_inactive(client->rootctx, "binary_path()", "fs");
-    return binary_bytes(NULL, 0, NULL, NULL);
+    failed = plugin_inactive(client->rootctx, "binary_path()", "fs");
+  } else {
+    source = api->path_source(api->feature, client->rootctx, path, name, type, &failed);
   }
-  return api->path_source(api->feature, client->rootctx, path, name, type, err);
+  *err = pn_error_handed(failed);
+  return source;
 }
 
 bool binary_has_plugin(ProjectNameSDK* client, const char* name) {
@@ -93,8 +99,7 @@ BinaryTransfer* binary_transfer_of(voxgig_value* v) {
 
 // ---- a response body, as it arrives ----------------------------------------
 
-size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err) {
-  *err = NULL;
+static size_t body_next(Response* r, uint8_t* buf, size_t n, PNError** err) {
   if (voxgig_is_func(r->stream)) {
     for (;;) {
       if (NULL != r->pending) {
@@ -105,7 +110,7 @@ size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err) {
           r->pending_at += take;
           return take;
         }
-        r->pending = NULL;
+        v_hold(&r->pending, NULL);
       }
       voxgig_value* chunk = call_vfn(r->stream, voxgig_new_undef());
       if (voxgig_is_map(chunk)) {
@@ -114,17 +119,17 @@ size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err) {
         *err = pn_error_new(NULL == code ? "response_body_read" : code,
           NULL == why ? "response: body could not be read" : why);
         voxgig_value* lapse = getp(chunk, "timeout");
-        if (voxgig_is_map(lapse)) (*err)->timeout = lapse;
+        if (voxgig_is_map(lapse)) (*err)->timeout = v_keep(lapse);
         return 0;
       }
       if (!voxgig_is_string(chunk)) return 0;
-      r->pending = chunk;
+      v_hold(&r->pending, chunk);
       r->pending_at = 0;
     }
   }
   if (!r->body_taken && voxgig_is_string(r->body)) {
     if (NULL == r->pending) {
-      r->pending = r->body;
+      v_hold(&r->pending, r->body);
       r->pending_at = 0;
     }
     size_t left = voxgig_string_len(r->pending) - r->pending_at;
@@ -135,6 +140,16 @@ size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err) {
     return take;
   }
   return 0;
+}
+
+// Each chunk goes with its read, so a file larger than memory passes through.
+size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err) {
+  PNError* failed = NULL;
+  v_scope* step = scope_step();
+  size_t got = body_next(r, buf, n, &failed);
+  scope_out(step, NULL, &failed);
+  *err = pn_error_own(failed);
+  return got;
 }
 
 void response_body_cancel(Response* r) {
@@ -150,8 +165,18 @@ void answer_body_cancel(voxgig_value* answer) {
 
 // ---- the body plan ---------------------------------------------------------
 
+static void body_plan_free(void* ptr) {
+  BodyPlan* plan = (BodyPlan*)ptr;
+  body_plan_release(plan);
+  for (size_t i = 0; i < plan->n; i++) free((void*)plan->parts[i].data);
+  free(plan->parts);
+  free(plan->type);
+  pn_error_free(plan->failure);
+  free(plan);
+}
+
 BodyPlan* body_plan_new(const char* type) {
-  BodyPlan* plan = (BodyPlan*)calloc(1, sizeof(BodyPlan));
+  BodyPlan* plan = (BodyPlan*)v_defer(calloc(1, sizeof(BodyPlan)), body_plan_free);
   plan->type = NULL == type ? NULL : strdup(type);
   return plan;
 }
@@ -219,12 +244,18 @@ void body_plan_release(BodyPlan* plan) {
   plan_close_part(plan);
 }
 
+// A step of the call reads the plan, and the call reads why one failed.
+static void plan_failure(BodyPlan* plan, PNError* failure) {
+  pn_error_own(plan->failure);
+  plan->failure = pn_error_keep(failure);
+}
+
 PNError* body_plan_open(BodyPlan* plan, Context* ctx) {
   plan_close_part(plan);
   plan->ctx = ctx;
   plan->at = 0;
   plan->off = 0;
-  plan->failure = NULL;
+  plan_failure(plan, NULL);
   BinaryTransfer* t = NULL == ctx ? NULL : ctx->transfer;
   if (NULL != t) {
     t->attempt += 1;
@@ -249,14 +280,14 @@ size_t body_plan_read(BodyPlan* plan, uint8_t* buf, size_t n, PNError** err) {
       if (!plan->opened) {
         PNError* refused = r->start(r, plan->ctx);
         if (NULL != refused) {
-          plan->failure = *err = refused;
+          plan_failure(plan, *err = refused);
           return 0;
         }
         plan->opened = true;
       }
       got = r->read(r, plan->ctx, buf, n, err);
       if (NULL != *err) {
-        plan->failure = *err;
+        plan_failure(plan, *err);
         r->close(r);
         plan->opened = false;
         return 0;
@@ -354,7 +385,6 @@ PNError* binary_lift_sources(Context* ctx) {
   for (size_t i = 0; i < ctx->ngiven; i++) {
     const char* name = NULL == ctx->given[i].name ? "" : ctx->given[i].name;
     if (!names_have(names, name)) {
-      voxgig_release(names);
       return refused_at(ctx, name);
     }
   }
@@ -368,13 +398,12 @@ PNError* binary_lift_sources(Context* ctx) {
       voxgig_value* copy = voxgig_new_map();
       for (size_t i = 0; i < rm->len; i++) {
         voxgig_value* target = names_have(names, rm->entries[i].key) ? ctx->lifted : copy;
-        setp(target, rm->entries[i].key, voxgig_retain(rm->entries[i].value));
+        setp(target, rm->entries[i].key, rm->entries[i].value);
       }
       ctx->reqdata = copy;
     }
   }
 
-  voxgig_release(names);
   ctx->sources_lifted = true;
   return NULL;
 }
@@ -387,7 +416,7 @@ PNError* binary_bytes_refused(Context* ctx) {
   voxgig_value* response = getp(ctx->point, "response");
   bool binary = false;
   if (!binary_raw_response(ctx->point) || !get_bool(response, "binary", &binary) || !binary ||
-      NULL != ctx->transfer || (NULL != ctx->ctrl && voxgig_is_map(ctx->ctrl->transfer))) {
+      through_handle(ctx)) {
     return NULL;
   }
   const char* action = get_str(getp(ctx->point, "select"), "$action");
@@ -417,8 +446,6 @@ size_t binary_max_buffer(Context* ctx) {
   voxgig_value* given = option_value(ctx, option_entry("limit.buffer"));
   int64_t fallback = transfer_numeric_option(spec, MAX_BUFFER_DEFAULT, 0);
   size_t max = (size_t)transfer_numeric_option(given, fallback, 0);
-  voxgig_release(given);
-  voxgig_release(spec);
   return max;
 }
 
@@ -442,7 +469,6 @@ char* binary_item_text(voxgig_value* val, size_t* len) {
   } else {
     voxgig_value* flags = cmap(1, "indent", v_int(0));
     out = voxgig_jsonify(val, flags);
-    voxgig_release(flags);
   }
   *len = strlen(out);
   return out;

@@ -13,7 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_c'
-import { cVarName } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -22,7 +22,7 @@ const Entity = cmp(function Entity(props: any) {
 
   const entityColl = entityCollection(model)
   const cls = entityClassName(entity, entityColl)
-  const evar = cVarName(entity.name)
+  const evar = cEntityName(entity.name)
 
   const entrep = {
     ...stdrep,
@@ -128,7 +128,7 @@ Entity* ${evar}_resume(Entity* e, const BinarySessionToken* token, PNError** err
           EntyClass: cls,
           entyvar: evar,
 
-          // Matches every `// #<Stage>-Hook` marker in run_op.
+          // For a project's own copy of the fragment that still holds the runner.
           '#Entity-Hook': ({ name, indent }: any) =>
             Content({ indent }, `feature_hook_util(ctx, "${name}");`),
 

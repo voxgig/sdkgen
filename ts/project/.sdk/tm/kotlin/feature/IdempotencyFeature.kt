@@ -1,6 +1,5 @@
 package KOTLINPACKAGE.feature
 
-import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Supplier
 
 import KOTLINPACKAGE.core.Context
@@ -90,12 +89,6 @@ class IdempotencyFeature : BaseFeature("idempotency", "0.0.1", true) {
     if (kg is Supplier<*>) {
       return (kg as Supplier<Any?>).get().toString()
     }
-    val r = ThreadLocalRandom.current()
-    val key = String.format(
-      "%06x%06x%06x%06x",
-      r.nextInt(0x1000000), r.nextInt(0x1000000),
-      r.nextInt(0x1000000), r.nextInt(0x1000000),
-    )
-    return key.substring(0, 24)
+    return FeatureOptions.frandomHex(12)
   }
 }

@@ -7,7 +7,8 @@ import {
   getModelPath
 } from '@voxgig/apidef'
 
-import { rustVarName, rustMethodName } from './utility_rust'
+import { rustMethodName } from './utility_rust'
+import { rustModuleName } from './Language_rust'
 
 
 // Entity accessor method on the SDK client, injected at the Main fragment
@@ -20,7 +21,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
   const entityColl = entityCollection(model)
   const cls = entityClassName(entity, entityColl)
   const method = rustMethodName(entity.name)
-  const mod = rustVarName(entity.name)
+  const mod = rustModuleName(entity.name)
 
   Content(`
     /// ${entity.Name} entity bound to this client.

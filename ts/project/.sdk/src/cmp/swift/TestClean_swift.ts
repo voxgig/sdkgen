@@ -14,6 +14,7 @@ import {
 
 
 import { swiftString } from './utility_swift'
+import { swiftAccessor } from './Language_swift'
 
 
 // The canary sweep, the swift twin of TestClean_ts.ts. The entity accessors
@@ -82,7 +83,7 @@ function render(
 ): string {
   const swiftList = (items: string[]) => '[' + items.map((i) => swiftString(i)).join(', ') + ']'
   const candidateLines = candidates.map((c) =>
-    `    Candidate(name: ${swiftString(c.name)}, accessor: { $0.${c.Name}(nil) }, ` +
+    `    Candidate(name: ${swiftString(c.name)}, accessor: { $0.${swiftAccessor(c.Name)}(nil) }, ` +
     `ops: ${swiftList(c.ops)}, params: [${c.ops.map((o) =>
       swiftString(o) + ': ' + swiftList(c.params[o] || [])).join(', ')}]),`)
     .join('\n')
@@ -583,7 +584,7 @@ ${candidateLines}
   }
 
   // The first operation with a point that sends a raw body the model marks
-  // binary, with every path parameter of that point filled in.
+  // binary, with all that a call on that point needs filled in.
   static func binaryOp() -> BinaryTarget? {
     let config = SdkConfig.makeConfig()
     for candidate in candidates {
@@ -594,12 +595,8 @@ ${candidateLines}
           guard gp(body, "kind").asString == "raw", gp(body, "binary").asBool == true else {
             continue
           }
-          var params: [String] = []
-          for arg in gpath(point, "args", "params").asList?.items ?? [] {
-            if let name = gp(arg, "name").asString { params.append(name) }
-          }
           return BinaryTarget(
-            target: Target(candidate: candidate, op: op, params: params),
+            target: Target(candidate: candidate, op: op, params: pointMatch(point).entries.keys),
             action: gp(gp(point, "select"), "$action"),
             media: gp(body, "media").asString)
         }

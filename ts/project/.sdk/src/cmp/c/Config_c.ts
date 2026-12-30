@@ -144,9 +144,12 @@ FEATURE_TEST_SRCS += $(wildcard tests/feature/${fname}/*.c)
 # A plugin group is active: the selected kinds and the five shared helpers
 # they call (the socket HTTP client and its OpenSSL binding, the encoders,
 # the clock and the child-process launcher), with the external library they
-# bring - OpenSSL for the vault kinds' TLS.
+# bring - OpenSSL for the vault kinds' TLS. All of it needs the headers of a
+# Unix system, so a build on Windows holds the four built-in kinds alone.
+ifneq ($(OS),Windows_NT)
 FEATURE_SRCS += $(wildcard feature/${fname}/plugins/*.c)
 LDLIBS += -lssl -lcrypto
+endif
 `)
           }
         })
@@ -180,13 +183,22 @@ void** ${fname}_plugins(size_t* n) {
   return NULL;
 }
 ` :
-`static void* ${fname.toUpperCase()}_KINDS[${syms.length}];
+`#if defined(_WIN32)
+// Windows builds none of them (see kinds.mk): a chain there can name the four
+// built-in kinds (env, memory, dotenv, file) and a custom provider.
+void** ${fname}_plugins(size_t* n) {
+  *n = 0;
+  return NULL;
+}
+#else
+static void* ${fname.toUpperCase()}_KINDS[${syms.length}];
 
 void** ${fname}_plugins(size_t* n) {
 ${syms.map((sym: string, i: number) => `  ${fname.toUpperCase()}_KINDS[${i}] = ${sym}();
 `).join('')}  *n = ${syms.length};
   return ${fname.toUpperCase()}_KINDS;
 }
+#endif
 `}`)
         })
       })
@@ -262,6 +274,7 @@ const Config = cmp(async function Config(props: any) {
     if (asData) {
       Content(`// Generated API configuration (mirrors core/config.go).
 
+#include "scope.h"
 #include "api.h"
 
 #include <string.h>
@@ -275,7 +288,8 @@ static const char CONFIG_DATA[] =
 ${cStringLiteral(configJson)};
 
 voxgig_value* make_config(void) {
-  return json_parse(CONFIG_DATA);
+  v_scope* step = scope_step();
+  return scope_out(step, json_parse(CONFIG_DATA), NULL);
 }
 
 // SHARED CONFIG (sdkgen rung L2).
@@ -285,9 +299,9 @@ voxgig_value* make_config(void) {
 // size threshold make_config re-parses the whole embedded JSON, so this is the
 // difference between parsing the model once and once per client.
 //
-// Deliberately never freed: it lives for the life of the process, like any
-// other program-lifetime singleton.
-static voxgig_value* shared_config_val = NULL;
+// Pinned, so no client frees it: it lives for the life of the process, like
+// any other program-lifetime singleton.
+static voxgig_value* _Atomic shared_config_val = NULL;
 
 // The process-wide config, built once on first use.
 //
@@ -295,7 +309,7 @@ static voxgig_value* shared_config_val = NULL;
 // mutate should use make_config, which always returns a fresh copy.
 voxgig_value* shared_config(void) {
   if (NULL == shared_config_val) {
-    shared_config_val = make_config();
+    shared_config_val = v_pin(make_config());
   }
   return shared_config_val;
 }
@@ -305,12 +319,15 @@ voxgig_value* shared_config(void) {
 
     Content(`// Generated API configuration (mirrors core/config.go).
 
+#include "scope.h"
 #include "api.h"
 
 #include <string.h>
 
 voxgig_value* make_config(void) {
-  return ${templateSafe(LANG, formatCValue(config, 1))};
+  v_scope* step = scope_step();
+  voxgig_value* config = ${templateSafe(LANG, formatCValue(config, 1))};
+  return scope_out(step, config, NULL);
 }
 
 // SHARED CONFIG (sdkgen rung L2).
@@ -320,9 +337,9 @@ voxgig_value* make_config(void) {
 // size threshold make_config re-parses the whole embedded JSON, so this is the
 // difference between parsing the model once and once per client.
 //
-// Deliberately never freed: it lives for the life of the process, like any
-// other program-lifetime singleton.
-static voxgig_value* shared_config_val = NULL;
+// Pinned, so no client frees it: it lives for the life of the process, like
+// any other program-lifetime singleton.
+static voxgig_value* _Atomic shared_config_val = NULL;
 
 // The process-wide config, built once on first use.
 //
@@ -330,7 +347,7 @@ static voxgig_value* shared_config_val = NULL;
 // mutate should use make_config, which always returns a fresh copy.
 voxgig_value* shared_config(void) {
   if (NULL == shared_config_val) {
-    shared_config_val = make_config();
+    shared_config_val = v_pin(make_config());
   }
   return shared_config_val;
 }

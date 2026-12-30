@@ -66,8 +66,8 @@ function ocamlString(s: string): string {
 
 
 // Render a JSON-shaped JS value as OCaml source constructing the equivalent
-// voxgig struct `value` (the OCaml twin of go's formatGoMap / rust's
-// formatRustValue). Uses the sdk_helpers `jo`/`ja` builders.
+// voxgig struct `value` (the OCaml twin of go's formatGoMap). Uses the
+// sdk_helpers `jo`/`ja` builders.
 function formatOcamlValue(val: any, indent: number = 0): string {
   const pad = '  '.repeat(indent)
   const padInner = '  '.repeat(indent + 1)
@@ -159,11 +159,11 @@ function ocamlListMatch(entity: any): string {
 }
 
 
-// Option pairs as a `jo` map; with an indent, one pair to a line and a nested
-// map on its key's line.
-function ocamlOptions(pairs: OptionPairs, indent?: string): string {
-  const pair = ([k, v]: [string, any, string?]): string =>
-    '("' + ocamlString(k) + '", ' + (Array.isArray(v) ? ocamlOptions(v) : v) + ')'
+// Option pairs as a `jo` map; with an indent, one pair to a line as deep as
+// `depth` nests, and a map below on its key's line.
+function ocamlOptions(pairs: OptionPairs, indent?: string, depth: number = 1): string {
+  const pair = ([k, v]: [string, any, string?]): string => '("' + ocamlString(k) + '", ' +
+    (Array.isArray(v) ? ocamlOptions(v, depth < 2 ? undefined : indent + '    ', depth - 1) : v) + ')'
   if (null == indent) {
     return 'jo [' + pairs.map(pair).join('; ') + ']'
   }
@@ -178,18 +178,26 @@ function ocamlEnv(name: string): string {
 }
 
 
-// The constructor refuses a templated URL it has no value for, and a client
-// without an option the model requires.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const env = (name: string) => ocamlEnv(envName(model) + '_' + name)
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `Str "<${v.name}>"`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return 0 === pairs.length ? 'Sdk_client.make0 ()' : 'Sdk_client.make (' + ocamlOptions(pairs) + ')'
 }
 
@@ -220,5 +228,6 @@ export {
   ocamlString,
   ocamlVarName,
   quickClient,
+  quickOptions,
   testExample,
 }

@@ -1,6 +1,6 @@
 // Endpoint point description (mirrors core/point.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -13,8 +13,15 @@ static char* dup_str(const char* s) {
   return d;
 }
 
+static void point_free(void* ptr) {
+  Point* p = (Point*)ptr;
+  free(p->method);
+  free(p->orig);
+  free(p);
+}
+
 Point* point_new(voxgig_value* altmap) {
-  Point* p = (Point*)calloc(1, sizeof(Point));
+  Point* p = (Point*)v_defer(calloc(1, sizeof(Point)), point_free);
 
   voxgig_value* args = to_map(getp(altmap, "args"));
   p->args = voxgig_is_map(args) ? args : cmap(1, "params", v_list());

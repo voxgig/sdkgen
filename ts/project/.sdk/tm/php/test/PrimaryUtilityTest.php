@@ -60,6 +60,19 @@ class PrimaryUtilityTest extends TestCase
     }
 
     /**
+     * What a case that gives no option expects: this SDK's own defaults, which
+     * its project may set.
+     */
+    private static function defaults(array $out, string $at = ''): array
+    {
+        foreach ($out as $key => $value) {
+            $out[$key] = is_array($value) ? self::defaults($value, $at . $key . '.')
+                : Runner::walk(ProjectNameSchema::optspec(), $at . $key);
+        }
+        return $out;
+    }
+
+    /**
      * The options a case gives, by id or by a former path, where this SDK
      * sets them, with what make_options returns; an error naming an option by
      * a former name names it by today's.
@@ -96,7 +109,9 @@ class PrimaryUtilityTest extends TestCase
                         $kase['in']['config']['options'] = Runner::translated($kase['in']['config']['options']);
                     }
                     if ('makeOptions' === $name && null !== ($kase['match']['out'] ?? null)) {
-                        $kase['match']['out'] = Runner::translated($kase['match']['out']);
+                        $out = Runner::translated($kase['match']['out']);
+                        $kase['match']['out'] = empty($kase['in']['options']) && empty($kase['in']['config']['options'])
+                            ? self::defaults($out) : $out;
                     }
                     if (is_string($kase['err'] ?? null)) {
                         $kase['err'] = Runner::renamedText($kase['err']);

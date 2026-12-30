@@ -1,5 +1,6 @@
 // application/x-www-form-urlencoded encoder (mirrors utility/codec/FormCodec.ts).
 
+#include "scope.h"
 #include "index.h"
 
 #include <stdio.h>

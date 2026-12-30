@@ -1,6 +1,7 @@
 package utility
 
 import (
+	"maps"
 	"regexp"
 	"strings"
 
@@ -35,7 +36,11 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 		}
 		url = spec.Base + "/" + path
 	}
+	handled := ThroughHandle(ctx)
 	resmatch := map[string]any{}
+	if handled {
+		maps.Copy(resmatch, ctx.Match)
+	}
 
 	// A route ending in a slash keeps it, as defined or as passed to direct(), for
 	// Django, and a host with no path takes /, or luasocket reads a query as the host.
@@ -54,16 +59,19 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 	for _, item := range vs.Items(params) {
 		key, _ := item[0].(string)
 		val := item[1]
-		if val != nil {
+		sent := []string{}
+		for _, part := range core.SimpleItems(val) {
+			sent = append(sent, vs.EscUrl(core.WireText(part)))
+		}
+		if 0 < len(sent) {
 			// A whole . or .. is a dot segment, which moves the request to another route.
-			text := vs.Stringify(val)
+			text := strings.Join(sent, ",")
 			if text == "." || text == ".." {
 				return "", ctx.MakeError("url_param_invalid",
 					"URL path parameter "+key+" cannot be \""+text+"\".")
 			}
-			re := regexp.MustCompile("\\{" + vs.EscRe(key) + "\\}")
-			url = re.ReplaceAllString(url, vs.EscUrl(text))
-			tail = re.ReplaceAllString(tail, vs.EscUrl(text))
+			url = strings.ReplaceAll(url, "{"+key+"}", text)
+			tail = strings.ReplaceAll(tail, "{"+key+"}", text)
 			resmatch[key] = val
 		}
 	}
@@ -93,7 +101,7 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 				url += qsep + pair
 				qsep = "&"
 			}
-			if !authQueryHas(spec, key) {
+			if !handled && !authQueryHas(spec, key) {
 				resmatch[key] = val
 			}
 		}
@@ -126,13 +134,16 @@ var queryDelimiter = map[string]string{
 }
 
 func escQuery(val any) string {
-	return vs.EscUrl(vs.Stringify(val))
+	if nil == val {
+		return ""
+	}
+	return vs.EscUrl(core.WireText(val))
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
 func queryPairs(ctx *core.Context, key string, val any) []string {
-	isList, isMap := vs.IsList(val), vs.IsMap(val)
+	isList, isMap := vs.IsList(val) && !core.IsBytes(val), vs.IsMap(val)
 	if !isList && !isMap {
 		return []string{escQuery(key) + "=" + escQuery(val)}
 	}

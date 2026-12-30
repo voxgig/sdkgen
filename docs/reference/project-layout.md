@@ -192,7 +192,9 @@ section whose part is left out is written in neutral prose with no code.
 | Part | Holds | When left out |
 | --- | --- | --- |
 | `errors.entity` | a function from an entity's example call to the error handling section's example | the section shows no entity example |
-| `errors.direct` | the `direct` paragraph and its example, as text or as a function of the direct route | required where `errors` is given |
+| `errors.direct` | the `direct` paragraph and its example, as text or as a function of the direct route | the section says in plain words how `direct` gives a failure, without an example |
+| `errors.error` | a function from the SDK's name to how a program reads the SDK's error: its `code`, its `status`, whether the record is `missing`, and its `message`, each as an expression, with `reach` for the sentence on how to get to the error where the caught value is not of its type | the section has no table of them |
+| `graphql` | the raw request of a GraphQL API: the names of `method` and `direct`, the `signature`, the `types` of its three arguments, the `row` of the table of methods, an `example` made from a document, and `err` where a failure's `err` is not the SDK's error | the documents of a GraphQL API leave it out |
 | `explanation.featureKind` | the paragraph on what a feature is in the language | required where `explanation` is given |
 | `explanation.entityState` | a function from an entity's example, with the match that the entity then holds, to the paragraph on entity state | the paragraph is left out |
 | `explanation.direct` | the paragraph on `direct` and `prepare` | the neutral paragraph |
@@ -407,6 +409,15 @@ same commands as on Linux and macOS:
 - A recipe that still needs a Unix shell is named in the target's README,
   under "On Windows", from the target's `make.unix` list. In most targets
   that includes `publish`. On Windows, run those from Git Bash or WSL.
+- The cpp `Makefile` links its tests with `-static`, since Git Bash puts an
+  older `libstdc++` of its own first on `PATH`. Link a program of your own the
+  same way, or put the folder of your compiler first there. Otherwise it can end
+  with exit code 127, and prints nothing.
+- A c or cpp SDK holds the four
+  [built-in provider kinds](./features.md#provider-kinds-the-built-ins-and-the-plugin-groups)
+  of `secrets` there and no other, whichever plugin groups the model switches
+  on. The HTTP client that asks the secret stores needs headers of a Unix
+  system, such as `netdb.h`.
 
 The `recipes` job in the build workflow generates ts, js, go, csharp, rust
 and java projects on Windows and Linux, and runs each one's `build`, `test`

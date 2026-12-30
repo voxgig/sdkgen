@@ -41,4 +41,20 @@ public final class Result {
 
     if let rmm = getprop(m, .string("resmatch")).asMap { resmatch = rmm }
   }
+
+  // Field for field, with a body and a record of its own.
+  init(copying result: Result) {
+    ok = result.ok
+    status = result.status
+    statusText = result.statusText
+    headers = result.headers
+    body = clone(result.body)
+    text = result.text
+    err = result.err
+    resdata = clone(result.resdata)
+    resmatch = result.resmatch
+    paging = result.paging
+    streaming = result.streaming
+    stream = result.stream
+  }
 }

@@ -24,11 +24,17 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     m.nil? ? nil : m[1]
   end
 
+  def self.action_of(point)
+    ProjectNameStruct.getpath(point, ["select", "$action"])
+  end
+
   # The record the mock keeps: the request data without `$body`, which only the
-  # wire carries.
-  def self.record(reqdata)
-    return reqdata unless reqdata.is_a?(Hash)
-    reqdata.reject { |k, _v| k == "$body" }
+  # wire carries, and `$action`. What the path names is the text it has there.
+  def self.record(ctx)
+    return ctx.reqdata unless ctx.reqdata.is_a?(Hash)
+    named = (ProjectNameStruct.getpath(ctx.point, "args.params") || []).map { |param| param["name"] }
+    sent = ctx.reqdata.slice(*named).transform_values { |val| ProjectNameUtilities.sent_form(val) }
+    ProjectNameUtilities.plain(ctx.reqdata.except("$body", "$action").merge(sent), true)
   end
 
   # The entity's declared identity field (`entity.id.field`), where it names
@@ -36,6 +42,41 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   def self.declared_id_field(config, entity_name)
     field = ProjectNameStruct.getpath(config, ["entity", entity_name, "id", "field"])
     field.is_a?(String) && !["", "id"].include?(field) ? field : nil
+  end
+
+  # The keys besides `id` a record is found by: declared field, then route
+  # parameter.
+  def self.own_id_fields(config, entity_name)
+    [declared_id_field(config, entity_name), route_id_field(config, entity_name)].compact.uniq - ["id"]
+  end
+
+  # The names of a route's path parameters, in order.
+  def self.path_params(point)
+    parts = ProjectNameStruct.getprop(point, "parts")
+    (parts.is_a?(Array) ? parts : []).map { |part| part.to_s[/\A\{([^{}\/]+)\}\z/, 1] }.compact
+  end
+
+  # The parameter the entity's own route ends in, else the one query parameter
+  # it requires. A route that ends in a literal gives its last parameter, where
+  # no operation has a better answer.
+  def self.route_id_field(config, entity_name)
+    fallback = nil
+    ["load", "remove", "update", "patch"].each do |opname|
+      points = ProjectNameStruct.getpath(config, ["entity", entity_name, "op", opname, "points"])
+      next unless points.is_a?(Array)
+      canonical = points.select { |pt| ProjectNameStruct.getpath(pt, ["select", "$action"]).nil? }
+      terminal = ->(pt) { (pt["parts"] || []).last.to_s.start_with?("{") }
+      best = (canonical.empty? ? points : canonical).each_with_index
+        .min_by { |pt, i| [terminal.call(pt) ? 0 : 1, (pt["parts"] || []).length, i] }&.first
+      next if best.nil?
+      names = path_params(best)
+      return names.last if terminal.call(best) && !names.empty?
+      query = ProjectNameStruct.getpath(best, ["args", "query"])
+      reqd = (query.is_a?(Array) ? query : []).select { |arg| true == arg["reqd"] }
+      return reqd[0]["name"].to_s if 1 == reqd.length
+      fallback ||= names.last
+    end
+    fallback || "id"
   end
 
   def initialize
@@ -56,7 +97,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     @bytes = {}
     seed_slots(own["binary"])
 
-    entity = own["entity"]
+    entity = ProjectNameUtilities.plain(own["entity"], true)
     entity = {} unless entity.is_a?(Hash)
 
     @client.mode = "test"
@@ -65,8 +106,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ProjectNameStruct.walk(entity, ->(key, val, _parent, path) {
       if path.length == 2 && val.is_a?(Hash) && key
         val["id"] = key
-        id_field = ProjectNameTestFeature.declared_id_field(ctx.config, path[0])
-        val[id_field] = key unless id_field.nil?
+        declared = ProjectNameTestFeature.declared_id_field(ctx.config, path[0])
+        ProjectNameTestFeature.own_id_fields(ctx.config, path[0]).each do |id_field|
+          # A seed that says what its route's parameter holds keeps it.
+          val[id_field] = key if id_field == declared || val[id_field].nil?
+        end
       end
       val
     })
@@ -122,8 +166,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       end
 
       if op.name == "load"
-        args = test_self.build_args(fctx, op, fctx.reqmatch)
-        found = ProjectNameStruct.select(entmap, args)
+        found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
         ent = ProjectNameStruct.getelem(found, 0)
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
         ProjectNameStruct.delprop(ent, "$KEY")
@@ -131,8 +174,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "list"
-        args = test_self.build_args(fctx, op, fctx.reqmatch)
-        found = ProjectNameStruct.select(entmap, args)
+        found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
         return respond.call(404, nil, { "statusText" => "Not found" }) unless found
         if found.is_a?(Array)
           found.each { |item| ProjectNameStruct.delprop(item, "$KEY") }
@@ -141,13 +183,12 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "update" || op.name == "patch"
-        args = test_self.build_args(fctx, op, ProjectNameTestFeature.record(fctx.reqdata))
-        found = ProjectNameStruct.select(entmap, args)
+        found = test_self.matching(fctx, op, entmap, ProjectNameTestFeature.record(fctx))
         ent = ProjectNameStruct.getelem(found, 0)
         # update miss: 404, never another record
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
         if ent.is_a?(Hash) && fctx.reqdata.is_a?(Hash)
-          ProjectNameStruct.merge([ent, ProjectNameTestFeature.record(fctx.reqdata)])
+          ProjectNameStruct.merge([ent, ProjectNameTestFeature.record(fctx)])
         end
         ProjectNameStruct.delprop(ent, "$KEY")
         out = ProjectNameStruct.clone(ent)
@@ -155,12 +196,12 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "remove"
-        args = test_self.build_args(fctx, op, fctx.reqmatch)
-        found = ProjectNameStruct.select(entmap, args)
+        found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
         ent = ProjectNameStruct.getelem(found, 0)
         # Remove only the first matched entity. If nothing matches,
-        # succeed as a no-op rather than erroring.
-        if ent.is_a?(Hash)
+        # succeed as a no-op rather than erroring. An action has an endpoint
+        # of its own, which leaves the record.
+        if ent.is_a?(Hash) && ProjectNameTestFeature.action_of(fctx.point).nil?
           id = ProjectNameStruct.getprop(ent, "id")
           ProjectNameStruct.delprop(entmap, id)
         end
@@ -168,15 +209,18 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
       elsif op.name == "create"
         test_self.build_args(fctx, op, fctx.reqdata)
-        id = ProjectNameUtilities.param_value(fctx, fctx.point, "id")
+        id = ProjectNameUtilities.sent_form(ProjectNameUtilities.param_value(fctx, fctx.point, "id"))
         id ||= "%04x%04x%04x%04x" % [rand(0x10000), rand(0x10000), rand(0x10000), rand(0x10000)]
 
-        ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx.reqdata))
+        ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx))
         if ent.is_a?(Hash)
+          held = ProjectNameTestFeature.action_of(fctx.point) && ProjectNameStruct.getprop(entmap, id)
+          ent = ProjectNameStruct.merge([held, ent]) if held.is_a?(Hash)
           ent["id"] = id
-          id_field = ProjectNameTestFeature.declared_id_field(fctx.config, op.entity)
-          ent[id_field] = id if !id_field.nil? && ent[id_field].nil?
-          entmap[id.to_s] = ent if id.is_a?(String)
+          ProjectNameTestFeature.own_id_fields(fctx.config, op.entity).each do |id_field|
+            ent[id_field] = id if ent[id_field].nil?
+          end
+          ProjectNameStruct.setprop(entmap, id, ent)
           ProjectNameStruct.delprop(ent, "$KEY")
           out = ProjectNameStruct.clone(ent)
           test_self.parts_answer(fctx, op.entity, id, _fetchdef) if slotkind == "parts"
@@ -362,14 +406,13 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # The record a slot point names by its path parameters. A point with none
   # names the entity's one record: the first by key, where more are held.
   def slot_record(ctx, op, entmap)
-    parts = ProjectNameStruct.getprop(ctx.point, "parts")
-    names = (parts.is_a?(Array) ? parts : []).map { |p| p.to_s[/\A\{([^{}\/]+)\}\z/, 1] }.compact
+    names = ProjectNameTestFeature.path_params(ctx.point)
     if names.empty?
       first = ProjectNameStruct.keysof(entmap).first
       ent = first.nil? ? nil : ProjectNameStruct.getprop(entmap, first)
     else
       args = names.to_h { |name| [name, ProjectNameUtilities.param_value(ctx, ctx.point, name)] }
-      ent = ProjectNameStruct.getelem(ProjectNameStruct.select(entmap, build_args(ctx, op, args)), 0)
+      ent = ProjectNameStruct.getelem(matching(ctx, op, entmap, args), 0)
     end
     ProjectNameStruct.delprop(ent, "$KEY") if ent.is_a?(Hash)
     ent
@@ -505,6 +548,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # and among equals the shallower path wins (the same rule as make_point).
   def pick_point(points)
     return nil unless points.is_a?(Array) && !points.empty?
+    plain = points.select { |p| ProjectNameTestFeature.action_of(p).nil? }
+    points = plain unless plain.empty?
     terminal = ->(p) {
       parts = ProjectNameStruct.getprop(p, "parts")
       parts.is_a?(Array) && !parts.empty? && parts[-1].is_a?(String) && parts[-1].start_with?("{")
@@ -522,6 +567,48 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       end
     end
     point
+  end
+
+  # The stored records a call means. The route it took may ask for more than the
+  # one build_args reads, or take it from the entity. Most seeds name no parent,
+  # so that rules out only a record that holds another value.
+  def matching(ctx, op, entmap, args)
+    point = ctx.point
+    found = ProjectNameStruct.select(entmap, build_args(ctx, op, args))
+    return found if point.nil? || !ProjectNameStruct.getpath(point, "select.$action").nil?
+
+    needs = {}
+    %w[params query].each do |kind|
+      (ProjectNameStruct.getpath(point, "args.#{kind}") || []).each do |arg|
+        name = ProjectNameStruct.getprop(arg, "name")
+        val = if "query" == kind
+                ProjectNameStruct.getprop(args, name)
+              else
+                ProjectNameUtilities.param_value(ctx, point, name)
+              end
+        next if true != ProjectNameStruct.getprop(arg, "reqd") || "id" == name || val.nil?
+        needs[name] = ProjectNameUtilities.wire_text(val)
+      end
+    end
+
+    idfrom = ProjectNameStruct.getpath(ctx.config, "entity.#{op.entity}.id.from")
+    found.select do |ent|
+      needs.all? do |name, val|
+        from = ProjectNameStruct.getprop(idfrom, name)
+        held = [ProjectNameStruct.getprop(ent, name)]
+        held << ProjectNameStruct.getpath(ent, from) if from.is_a?(String)
+        held = held.reject { |one| one.nil? || ProjectNameStruct.isnode(one) }
+        held.empty? || held.any? { |one| val == ProjectNameUtilities.wire_text(one) }
+      end
+    end
+  end
+
+  # An id is compared as text: the call or the record may hold it as a number.
+  def self.id_forms(val)
+    val = ProjectNameUtilities.sent_form(val)
+    text = ProjectNameUtilities.wire_text(val)
+    return [{ "`$LIKE`" => "^#{text}$" }] if /\A[0-9]+\z/.match?(text)
+    val.is_a?(Numeric) ? [val, text] : [val]
   end
 
   def build_args(ctx, op, args)
@@ -561,19 +648,14 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     end
 
     names.each do |key|
-      is_id = (key == "id")
-      selected = ProjectNameStruct.select(reqd, key)
-      is_reqd = !ProjectNameStruct.isempty(selected)
-
-      if is_id || is_reqd
+      if key == "id" || reqd.include?(key)
         v = ProjectNameUtilities.param_value(ctx, ctx.point, key)
         ka = op.alias_map ? ProjectNameStruct.getprop(op.alias_map, key) : nil
 
         kf = idfrom[key]
 
         qor = []
-        # A record's id is its map key, so a number is also tried as its text.
-        (v.is_a?(Numeric) ? [v, v.to_s] : [v]).each do |form|
+        ProjectNameTestFeature.id_forms(v).each do |form|
           qor << { key => form }
           qor << { ka => form } if ka.is_a?(String)
 

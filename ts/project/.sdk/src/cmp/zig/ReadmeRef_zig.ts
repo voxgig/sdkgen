@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,7 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { zigVarName, zigListMatch } from './utility_zig'
+import { zigVarName, zigListMatch, zigOptions, quickOptions } from './utility_zig'
 import { zigAccessor } from './Language_zig'
 import { fileLang } from './fileexample_zig'
 
@@ -190,6 +191,11 @@ Prepare a fetch definition without sending. Returns the fetchdef (use
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data(null)`', direct: '`direct()`' })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -237,6 +243,33 @@ const ${eVar} = client.${method}(h.vnull());
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a string value holding the bytes',
+        source: 'a source made by `sdk.BinarySource.bytes(data, name, type)`, beside the ' +
+          'data in `OpWith.sources` to the operation\'s `_with` form',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const print = 'std.debug.print("{s}\\n", .{h.stringify(result.asEntity().data(null))})'
+          return `switch (client.${method}(h.vnull()).${op}(h.jo(&.{
+${args.map((it) => `    .{ ${JSON.stringify(it.name)}, ${zigLit(it.type, it.text)} },\n`).join('')}}), h.vnull())) {
+${'list' === op ? `    .ok => |results| {
+        for (results) |result| {
+            ${print};
+        }
+    },` : `    .ok => |result| ${print},`}
+    .err => |e| std.debug.print("${op} failed: {s}\\n", .{e.msg}),
+}`
+        },
+      })
 
 
       // Operation details
@@ -331,13 +364,7 @@ ${updateLines}}), h.vnull())) {
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a string value holding the bytes',
-              source: 'a source made by `sdk.BinarySource.bytes(data, name, type)`, beside the ' +
-                'data in `OpWith.sources` to the operation\'s `_with` form',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -398,22 +425,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'h.vbool(true)']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`zig
-const client = switch (sdk.${model.const.Name}SDK.new(h.jo(&.{
-    .{ "feature", h.jo(&.{
-`)
-        off.map((f: any) => {
-          Content(`        .{ "${f.name}", h.jo(&.{.{ "active", h.vbool(true) }}) },
-`)
-        })
-        Content(`    }) },
-}))) {
+\`\`\`zig
+const client = switch (sdk.${model.const.Name}SDK.new(${zigOptions(options, '', true, 2)})) {
     .ok => |c| c,
     .err => |e| std.debug.panic("{s}", .{e.msg}),
 };

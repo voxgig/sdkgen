@@ -1,9 +1,9 @@
 package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Result
 import KOTLINPACKAGE.core.Spec
-import KOTLINPACKAGE.utility.struct.Struct
 
 fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   val spec = ctx.spec
@@ -14,6 +14,10 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   }
 
   spec.step = "prepare"
+
+  // A hook may have set these.
+  spec.params = Helpers.toMapAny(plain(spec.params)) ?: linkedMapOf()
+  spec.query = Helpers.toMapAny(plain(spec.query)) ?: linkedMapOf()
 
   val url = ctx.utility!!.makeUrl(ctx)
 
@@ -49,17 +53,22 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
     }
     planBody(ctx, body, fetchdef)
   } else if (body != null) {
-    fetchdef["body"] = Media.requestBody(ctx.point, body)
+    fetchdef["body"] = try {
+      Media.requestBody(ctx.point, body)
+    } catch (err: IllegalArgumentException) {
+      // The error holds a copy of the body, which one that holds itself would never end.
+      spec.body = bodyForm(body)
+      throw ctx.makeError("request_body_encode", err.message ?: "")
+    }
   }
 
   return fetchdef
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 private fun dropUnusedType(ctx: Context, spec: Spec) {
-  val bare = spec.body == null && ("DELETE" == spec.method ||
-    "none" == Struct.getprop(Struct.getprop(ctx.point, "body", null), "kind", null))
+  val bare = spec.body == null && spec.method !in listOf("GET", "HEAD")
   if (bare && placed("header", "content-type") !in ownNames(ctx)) {
     dropHeaders(spec.headers, listOf("content-type"))
   }

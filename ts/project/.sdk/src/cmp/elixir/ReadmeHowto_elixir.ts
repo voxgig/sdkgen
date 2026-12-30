@@ -1,5 +1,9 @@
 
-import { cmp, Content, pickExampleEntity, entityCollection, exampleVarName, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, pickExampleEntity, entityCollection, exampleVarName, cdTarget, directRoute,
+  entityListVar, fact, stringLiteral, credentialIds, clientPairs, optionPath,
+  ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -53,7 +57,11 @@ IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(${eVar})))`}`
     : `result = ${Name}.direct(sdk, H.deep(%{"path" => "/api/resource", "method" => "GET"}))
 IO.inspect(result)`
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity operations. \`direct/2\` never raises —
 it returns a result node you branch on with \`Voxgig.Struct.getprop/2\`:
@@ -72,9 +80,9 @@ if S.getprop(result, "ok") do
   IO.inspect(S.getprop(result, "status"))  # 200
   IO.inspect(S.getprop(result, "data"))    # response body
 else
-  # A non-2xx response carries status + data (the error body); a
-  # transport-level failure carries err instead.
-  IO.inspect(S.getprop(result, "err"))
+  # A non-2xx response carries its status and its data, the error body. A
+  # request that got no answer carries err.
+  IO.inspect({S.getprop(result, "status"), S.getprop(result, "err")})
 end
 \`\`\`
 
@@ -94,7 +102,10 @@ IO.inspect(Voxgig.Struct.getprop(fetchdef, "url"))
 IO.inspect(Voxgig.Struct.getprop(fetchdef, "method"))
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

@@ -37,6 +37,17 @@ let is_text_media (media : string) : bool =
 let is_binary_response (point : value) (ctype : string) : bool =
   getp (getp point "response") "binary" = Bool true || not (is_text_media ctype)
 
+(* A body's text as the JSON reader takes it, without a byte-order mark at its
+ * start. *)
+let json_text (text : string) : string =
+  if String.length text >= 3 && String.sub text 0 3 = "\xEF\xBB\xBF"
+  then String.sub text 3 (String.length text - 3) else text
+
+(* A server's event stream: text, and no record. A 204 or a 304 has no body. *)
+let is_event_stream (status : int) (headers : value) : bool =
+  status < 400 && status <> 204 && status <> 304
+  && Sdk_binary.essence (vstring (header_ci headers "content-type")) = "text/event-stream"
+
 let is_json_media (media : string) : bool =
   let base = match String.index_opt media ';' with
     | Some i -> String.sub media 0 i
@@ -46,8 +57,6 @@ let is_json_media (media : string) : bool =
   m = "application/json" || m = "text/json"
   || (n >= 5 && String.sub m (n - 5) 5 = "+json")
 
-(* The declared JSON type alone, else every declared type in the model's
- * order; nothing when no success response declares a body. *)
 (* Every response type a point declares, in model order. *)
 let declared_media (point : value) : string list =
   let res = getp point "response" in
@@ -61,6 +70,8 @@ let chosen_media (point : value) (accept : string) : string option =
   let want = String.lowercase_ascii (String.trim accept) in
   List.find_opt (fun m -> String.lowercase_ascii m = want) (declared_media point)
 
+(* The declared JSON type alone, else every declared type in the model's
+ * order; nothing when no success response declares a body. *)
 let accept_of (point : value) : string option =
   let res = getp point "response" in
   match getp res "media" with

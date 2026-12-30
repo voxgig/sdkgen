@@ -3,6 +3,8 @@ package utility
 import (
 	"reflect"
 
+	vs "github.com/voxgig/struct"
+
 	"GOMODULE/core"
 )
 
@@ -38,9 +40,14 @@ func cleanExplain(ctx *core.Context) {
 			explain[k] = v
 		}
 	}
-	// With clean off, explain.result is the live *core.Result, never a map.
+	// With clean off, explain.result is the live *core.Result, whose data the
+	// entity holds, so the record gets one with data of its own.
 	if rm, ok := explain["result"].(map[string]any); ok {
 		delete(rm, "err")
+	} else if live, ok := explain["result"].(*core.Result); ok && nil != live {
+		own := *live
+		own.Body, own.Resdata = vs.Clone(live.Body), vs.Clone(live.Resdata)
+		explain["result"] = &own
 	}
 }
 

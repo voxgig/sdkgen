@@ -35,7 +35,7 @@ public final class ProjectNameSDK {
 
     // The process-wide config (sdkgen rung L2): read-only on the request path,
     // so every client shares one rather than rebuilding it.
-    let config = SdkConfig.sharedConfig()
+    let config = ProjectNameSdk.SdkConfig.sharedConfig()
 
     var ctxmap: [String: Any?] = [
       "owner": self,
@@ -71,7 +71,7 @@ public final class ProjectNameSDK {
       if fname == "" || featureOption(root, fname, "active") != .bool(true) {
         continue
       }
-      let gen = SdkConfig.makeFeature(fname)
+      let gen = ProjectNameSdk.SdkConfig.makeFeature(fname)
       // An active name with no generated class is legal when an
       // extend-supplied instance carries that name (station's adopt
       // path): the instance takes the slot the order gives its name.
@@ -103,7 +103,7 @@ public final class ProjectNameSDK {
       utility.featureInit(rootctx, f)
     }
     utility.fetcher = bareGuard(utility.fetcher)
-    for f in signers + Array(rest[at...]) {
+    for f in signers + Swift.Array(rest[at...]) {
       utility.featureInit(rootctx, f)
     }
 
@@ -125,7 +125,7 @@ public final class ProjectNameSDK {
   public func prepare(_ fetchargsIn: ProjectNameSdk.VMap?) throws -> ProjectNameSdk.VMap {
     let utility = self.utility
 
-    let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
+    let fetchargs = try directArgs(rootctx, fetchargsIn)
 
     let ctx = utility.makeContext(["opname": "prepare", "ctrl": directCtrl(fetchargs)], rootctx)
     ctx.out["direct"] = fetchargs
@@ -211,9 +211,11 @@ public final class ProjectNameSDK {
 
     // The error is returned rather than passed through makeError, so it is
     // cleaned here.
+    let fetchargs: ProjectNameSdk.VMap
     let fetchdef: ProjectNameSdk.VMap
     do {
-      fetchdef = try prepare(fetchargsIn)
+      fetchargs = try directArgs(rootctx, fetchargsIn)
+      fetchdef = try prepare(fetchargs)
     } catch {
       let r = ProjectNameSdk.VMap()
       r.entries["ok"] = .bool(false)
@@ -221,8 +223,8 @@ public final class ProjectNameSDK {
       return r
     }
 
-    let ctx = utility.makeContext(["opname": "direct", "ctrl": directCtrl(fetchargsIn)], rootctx)
-    ctx.out["direct"] = fetchargsIn ?? ProjectNameSdk.VMap()
+    let ctx = utility.makeContext(["opname": "direct", "ctrl": directCtrl(fetchargs)], rootctx)
+    ctx.out["direct"] = fetchargs
 
     let url = gp(fetchdef, "url").asString ?? ""
 
@@ -254,14 +256,17 @@ public final class ProjectNameSDK {
         contentLength = stringify(cl)
       }
       let noBody = status == 204 || status == 304 || contentLength == "0"
+      let events = isEventStream(status, headers)
 
       var jsonData: ProjectNameSdk.Value = .noval
-      if !noBody, let jf = gp(fm, "json").asNative as? ProjectNameSdk.NativeCall0 {
+      if !noBody, ProjectNameSdk.Response.hasBody(fm),
+        let jf = gp(fm, "json").asNative as? ProjectNameSdk.NativeCall0
+      {
         jsonData = jf()
       }
 
       var bodyErr: Swift.Error? = nil
-      if !noBody, gp(fm, "unreadable") == .bool(true) {
+      if !noBody, !events, gp(fm, "unreadable") == .bool(true) {
         var failed: Swift.Error? = nil
         if status < 200 || status >= 300 {
           failed = ctx.makeError(
@@ -273,7 +278,7 @@ public final class ProjectNameSDK {
 
       let r = ProjectNameSdk.VMap()
       r.entries["ok"] = .bool(bodyErr == nil && status >= 200 && status < 300)
-      r.entries["status"] = .int(Int64(status))
+      r.entries["status"] = .int(Swift.Int64(status))
       r.entries["headers"] = headers
       r.entries["data"] = jsonData
       // Bytes are not text: decoding them would invent characters.
@@ -282,8 +287,12 @@ public final class ProjectNameSDK {
         !ProjectNameSdk.Response.isBinary(nil, ProjectNameSdk.Response.headerValue(headers, "content-type"))
       {
         r.entries["text"] = .string(text)
+        if events, isNil(jsonData) {
+          r.entries["data"] = .string(text)
+        }
       }
       if let bodyErr = bodyErr {
+        (bodyErr as? ProjectNameError)?.status = status
         r.entries["err"] = utility.clean(ctx, .nat(bodyErr))
       }
       // No reader is handed on: a body direct() did not read is let go.
@@ -343,9 +352,10 @@ public final class ProjectNameSDK {
     var msg = gp(errors.items[0], "message").asString ?? ""
     if msg.isEmpty { msg = "graphql error" }
 
+    let failed = rootctx.makeError(graphqlErrorCode(errors.items[0]), "ProjectNameSDK: graphql: " + msg)
+    failed.status = toInt(gp(.map(res), "status"))
     res.entries["ok"] = .bool(false)
-    res.entries["err"] = .nat(ProjectNameError(
-      "graphql_error", "ProjectNameSDK: graphql: " + msg, nil))
+    res.entries["err"] = utility.clean(rootctx, .nat(failed))
     res.entries["graphql"] = .list(errors)
 
     return res

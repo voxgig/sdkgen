@@ -1,9 +1,9 @@
 
-import type { ErrorsWording, ExplanationWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { introCall, optionMap, stringLiteral } from '@voxgig/sdkgen'
 
-import { LANG } from './Language_go'
+import { LANG, goAccessor } from './Language_go'
 
 
 function cap(s: string): string {
@@ -16,6 +16,12 @@ const quoted = (v: string) => JSON.stringify(v)
 
 const errors: ErrorsWording = {
   feature: true,
+  error: (Name) => ({
+    code: 'failure.Code', status: 'failure.Status',
+    missing: 'failure.NotFound()', message: 'failure.Error()',
+    reach: `The error is a \`*sdk.${Name}Error\` behind the \`error\` interface.
+\`errors.As(err, &failure)\` gives it, and it says what failed:`,
+  }),
   entity: ({ call, op }) => `Every entity operation returns \`(value, error)\`. Check \`err\` before
 using the value — there is no exception to catch:
 
@@ -29,21 +35,48 @@ _ = ${call.resultVar}
 \`\`\`
 
 `,
-  direct: (r) => `\`Direct\` follows the same \`(value, error)\` convention:
+  direct: (r) => `\`Direct\` gives a failure in its result, and the \`error\` beside it is
+always nil. Branch on \`ok\`; on failure \`status\` holds the HTTP status (for
+error responses) and \`err\` holds the error:
 
 \`\`\`go
-result, err := client.Direct(map[string]any{
+result, _ := client.Direct(map[string]any{
     "path":   ${stringLiteral(LANG, r.path)},
     "method": "${r.method}",
     "params": map[string]any{${stringLiteral(LANG, r.param)}: "example_id"},
 })
-if err != nil {
-    // handle err
+if result["ok"] != true {
+    fmt.Println("request failed:", result["status"], result["err"])
 }
-_ = result
 \`\`\`
 
 `,
+}
+
+
+const graphql: GraphqlWording = {
+  method: 'Graphql',
+  direct: 'Direct',
+  signature: () => 'Graphql(query string, variables map[string]any, ctrl map[string]any) (map[string]any, error)',
+  types: ['string', 'map[string]any', 'map[string]any'],
+  row: () => ['Graphql', '(query string, variables, ctrl map[string]any) (map[string]any, error)'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${stringLiteral(LANG, name)}: ${stringLiteral(LANG, value)}`)
+    return `\`\`\`go
+result, _ := client.Graphql(
+    ${stringLiteral(LANG, x.text)},
+    ${0 === vars.length ? 'nil' : `map[string]any{${vars.join(', ')}}`}, nil)
+
+if result["ok"] == true {
+    fmt.Println(result["data"])
+} else {
+    fmt.Println("request failed:", result["status"], result["err"])
+}
+\`\`\`
+
+`
+  },
 }
 
 
@@ -57,7 +90,7 @@ stage names.
 stores the returned data and match criteria internally.
 
 \`\`\`go
-${eLower} := client.${eName}(nil)
+${eLower} := client.${goAccessor(eName)}(nil)
 ${eLower}.${cap(op)}(${arg}, nil)
 
 // ${eLower}.Data() now returns the ${eLower} data from the last ${op}
@@ -107,6 +140,7 @@ const intro: IntroWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
   intro,

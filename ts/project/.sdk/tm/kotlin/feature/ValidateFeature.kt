@@ -3,10 +3,17 @@ package KOTLINPACKAGE.feature
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.core.Helpers
+import KOTLINPACKAGE.core.ParamDef
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.bodyForm
 import KOTLINPACKAGE.utility.canonicalRequest
+import KOTLINPACKAGE.utility.declaredArgs
+import KOTLINPACKAGE.utility.handleArg
+import KOTLINPACKAGE.utility.paramValue
+import KOTLINPACKAGE.utility.sentForm
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.utility.throughHandle
 
 // Payload validation against the model's own field types. The kotlin port of
 // tm/ts/src/feature/validate/ValidateFeature.ts.
@@ -87,7 +94,7 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     val opname = opname(ctx)
     val opspec = opSpec(entitySpec(ctx), opname) ?: return
 
-    val payload = payload(ctx, opname)
+    val payload = payload(ctx, opname, opspec)
     val contenterrs = mutableListOf<String>()
     val checked = liftedContent(ctx, opspec, payload, contenterrs)
     val errs = check(ctx, payload, checked, "request", contenterrs)
@@ -223,7 +230,7 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
   // reading reqdata for every op would check a `load(mapOf("id" to ...))`
   // against the entity's STALE stored match and reject it for the id the
   // caller had just supplied.
-  private fun payload(ctx: Context, opname: String): MutableMap<String, Any?> {
+  private fun payload(ctx: Context, opname: String, opspec: Any?): MutableMap<String, Any?> {
     val body = "create" == opname || "update" == opname || "patch" == opname
 
     val base = if (body) ctx.data else ctx.match
@@ -232,6 +239,9 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     val out = linkedMapOf<String, Any?>()
     out.putAll(base)
     out.putAll(req)
+    if (throughHandle(ctx)) {
+      handlePayload(ctx, opspec, out)
+    }
 
     // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
     // makePoint reads it off this same argument and the request transformer
@@ -242,7 +252,28 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     // Nor is `$body`, the raw request body.
     out.remove("\$body")
 
-    return if (body) canonicalRequest(ctx.point, out) else out
+    return if (body) canonicalRequest(ctx.point, Helpers.toMapAny(bodyForm(out)) ?: out)
+      else Helpers.toMapAny(sentForm(out)) ?: out
+  }
+
+  // A call through a handle takes its arguments from the entity's match, which
+  // may hold one under the name it is sent by. One the spec does not name is
+  // the slot's own: it is left out, for strict to find no unknown key.
+  private fun handlePayload(ctx: Context, opspec: Any?, out: MutableMap<String, Any?>) {
+    for (kind in listOf("query", "header", "cookie")) {
+      for (arg in declaredArgs(ctx.point, kind)) {
+        val v = handleArg(ctx, ctx.point, kind, arg) ?: continue
+        val name = Struct.getprop(arg, "name", null).toString()
+        out.remove(Struct.getprop(arg, "orig", null))
+        out.remove(name)
+        if (opspec is Map<*, *> && opspec.containsKey(name)) {
+          out[name] = v
+        }
+      }
+    }
+    for (name in ParamDef.list(ctx.point).mapNotNull { it.name }) {
+      paramValue(ctx, ctx.point, name)?.let { out[name] = it }
+    }
   }
 
   private fun entitySpec(ctx: Context): MutableMap<String, Any?>? {

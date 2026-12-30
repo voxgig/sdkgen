@@ -13,7 +13,6 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
-#include <random>
 #include <string>
 
 #include "../core/types.hpp"
@@ -72,10 +71,13 @@ public:
     Value h = fopt::foptMap(options, "headers");
     std::string traceId = getp(span, "traceId").is_string() ? getp(span, "traceId").as_string() : "";
     std::string spanId = getp(span, "spanId").is_string() ? getp(span, "spanId").as_string() : "";
-    map_put(spec->headers, fopt::foptStr(h, "trace", "X-Trace-Id"), Value(traceId));
-    map_put(spec->headers, fopt::foptStr(h, "span", "X-Span-Id"), Value(spanId));
-    map_put(spec->headers, fopt::foptStr(h, "parent", "traceparent"),
-            Value("00-" + traceId + "-" + spanId + "-01"));
+    std::string trace = fopt::foptStr(h, "trace", "X-Trace-Id");
+    std::string own = fopt::foptStr(h, "span", "X-Span-Id");
+    std::string parent = fopt::foptStr(h, "parent", "traceparent");
+    map_put(spec->headers, trace, Value(traceId));
+    map_put(spec->headers, own, Value(spanId));
+    map_put(spec->headers, parent, Value("00-" + traceId + "-" + spanId + "-01"));
+    fopt::fpercall(ctx, {trace, own, parent});
   }
 
   void preDone(CtxPtr ctx) override {
@@ -118,10 +120,14 @@ private:
 
     Value out = ctx->utility->clean(ctx, span);
 
+    int max = std::max(0, fopt::foptInt(options, "max", 1000));
     {
       std::lock_guard<std::mutex> hold(lock);
       activeSpans--;
       spans.as_list()->push_back(out);
+      while (max < (int) spans.as_list()->size()) {
+        spans.as_list()->erase(spans.as_list()->begin());
+      }
     }
 
     Value exporter = getp(options, "exporter");
@@ -143,22 +149,7 @@ private:
       Value r = idgen.as_injector()(inj, vlist({Value(kind)}), std::string(""), Value::undef());
       return r.is_string() ? r.as_string() : Struct::stringify(r);
     }
-    return randomHex(kind == "trace" ? 16 : 8);
-  }
-
-  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  static std::string randomHex(size_t bytes) {
-    static std::random_device rd;
-    std::string out;
-    while (out.empty() || out.find_first_not_of('0') == std::string::npos) {
-      out.clear();
-      for (size_t i = 0; i < bytes; i++) {
-        char buf[3];
-        std::snprintf(buf, sizeof(buf), "%02x", (unsigned) (rd() & 0xff));
-        out += buf;
-      }
-    }
-    return out;
+    return fopt::frandomHex(kind == "trace" ? 16 : 8);
   }
 };
 

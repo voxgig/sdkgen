@@ -31,7 +31,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { LANG } from './Language_go'
+import { LANG, goAccessor } from './Language_go'
 
 
 function projectPath(suffix?: string): string {
@@ -65,12 +65,17 @@ function paramCanonType(entity: any, op: any, paramName: string): unknown {
 // the empty `map[string]any{}`, everything else (STRING, unknown, missing)
 // as the quoted `placeholder`.
 function exampleValue(entity: any, op: any, paramName: string, placeholder: string): string {
+  return exampleLiteral(paramCanonType(entity, op, paramName), placeholder)
+}
+
+
+function exampleLiteral(type: any, placeholder: string): string {
   // canonScalarKey, not canonKey: a nullable field's sentinel is the union
   // ['`$ONE`', ['`$NUMBER`','`$NULL`']], which canonKey stringifies into
   // nothing recognizable — so a `number | null` id fell through to the
   // quoted placeholder and the example failed to compile against the type
   // generated from that very sentinel.
-  const key = canonScalarKey(paramCanonType(entity, op, paramName))
+  const key = canonScalarKey(type)
   if ('INTEGER' === key || 'NUMBER' === key) {
     return '1'
   }
@@ -96,6 +101,55 @@ function goVarName(name: string): string {
 }
 
 
+type GoEntry = [key: string, value: string]
+
+
+// Where gofmt's exprList ends its columns: at a longer key whose length is this
+// far from the mean of those before it.
+const SMALL_KEY = 40
+const FAR_KEY = 2.5
+
+
+// The entries of a literal, a line each, in columns as gofmt puts them. A value of
+// several lines stands alone.
+function goEntries(entries: GoEntry[], pad: string): string {
+  const runs: GoEntry[][] = []
+  let last = 0
+  let sum = 0
+
+  for (const entry of entries) {
+    const size = entry[1].includes('\n') ? 0 : Buffer.byteLength(entry[0])
+    const run = runs[runs.length - 1]
+    const near = () => {
+      const ratio = size / Math.exp(sum / run.length)
+      return 1 < FAR_KEY * ratio && ratio < FAR_KEY
+    }
+    if (0 < last && 0 < size && ((last <= SMALL_KEY && size <= SMALL_KEY) || near())) {
+      run.push(entry)
+    }
+    else {
+      runs.push([entry])
+      sum = 0
+    }
+    sum += 0 < size ? Math.log(size) : 0
+    last = size
+  }
+
+  return runs.map((run) => {
+    const width = Math.max(...run.map(([key]) => [...key].length))
+    return run.map(([key, value]) =>
+      `${pad}${key}: ${' '.repeat(width - [...key].length)}${value},\n`).join('')
+  }).join('')
+}
+
+
+function goMap(entries: GoEntry[], indent: number = 0): string {
+  const pad = '\t'.repeat(indent)
+  return 0 === entries.length ? 'map[string]any{}' :
+    `map[string]any{\n${goEntries(entries, pad + '\t')}${pad}}`
+}
+
+
 function formatGoMap(obj: any, indent: number = 0): string {
   if (obj == null) {
     return 'nil'
@@ -113,14 +167,8 @@ function formatGoMap(obj: any, indent: number = 0): string {
   }
 
   if (typeof obj === 'object') {
-    const entries = Object.entries(obj)
-    if (entries.length === 0) {
-      return 'map[string]any{}'
-    }
-    const items = entries
-      .map(([k, v]) => `${padInner}${formatGoString(k)}: ${formatGoValue(v, indent + 1)}`)
-      .join(',\n')
-    return `map[string]any{\n${items},\n${pad}}`
+    return goMap(Object.entries(obj)
+      .map(([k, v]): GoEntry => [formatGoString(k), formatGoValue(v, indent + 1)]), indent)
   }
 
   return formatGoValue(obj, indent)
@@ -219,20 +267,27 @@ function goOptionRef(path: string): string {
 }
 
 
-// The client a quick start creates: its credential read from the environment
-// where the start shows one, each server variable the URL has no default for,
-// and each option the model requires, every option at its path.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean, indent: string): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `os.Getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
     ...(showSecret && null != secretId ?
       [[secretId, `os.Getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean, indent: string): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return 0 === pairs.length ? 'sdk.New()' :
     `sdk.New${model.const.Name}SDK(${goObject(pairs, indent)})`
 }
@@ -257,7 +312,7 @@ function testCall(ent: any, op: string, arg: string): string {
   const one = goVarName(ent.name)
   const isList = 'list' === op
   const name = isList ? entityListVar(one, LANG) : one
-  return `${name}, err := client.${nom(ent, 'Name')}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(
+  return `${name}, err := client.${goAccessor(nom(ent, 'Name'))}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(
     ${arg}, nil,
 )
 if err != nil {
@@ -273,15 +328,21 @@ for _, item := range ${name}.([]any) {
 export {
   goFeatureName,
   clean,
+  exampleLiteral,
   exampleValue,
   formatGoMap,
   formatGoString,
   formatGoValue,
+  goEntries,
+  goMap,
   goObject,
   goOptionRef,
   goVarName,
   projectPath,
   quickClient,
+  quickOptions,
   testCall,
   testExample,
 }
+
+export type { GoEntry }

@@ -3,6 +3,7 @@
 // If-Range, and the token of a partial it keeps. It reaches the feature only
 // through the values the feature hands it (BinaryResumeEnv).
 
+#include "scope.h"
 #include "../../BinaryFeature.h"
 #include "ascii.h"
 
@@ -83,9 +84,12 @@ static PNError* check(Context* ctx, const BinaryResumeToken* token, const char* 
       0 != strcmp(token->slot, slot)) {
     return invalid(ctx, "it is for another entity or slot");
   }
-  if (0 != strcmp(NULL == token->match ? "{}" : token->match, match)) {
-    return invalid(ctx, "it is for another record");
-  }
+  // The token an error carries is a cleaned copy, its match too.
+  const char* theirs = NULL == token->match ? "{}" : token->match;
+  char* cleaned = clean_str(ctx, match);
+  bool same = 0 == strcmp(theirs, match) || 0 == strcmp(theirs, cleaned);
+  free(cleaned);
+  if (!same) return invalid(ctx, "it is for another record");
   if (!strong(token->etag)) return invalid(ctx, "it holds no strong validator");
   if (token->offset < 1 || token->size <= token->offset) {
     return invalid(ctx, "its offset is not within its size");
@@ -308,7 +312,7 @@ static Response* again(Run* r, PNError** err) {
     for (size_t i = 0; i < m->len; i++) {
       const char* key = m->entries[i].key;
       if (0 != ascii_casecmp(key, "range") && 0 != ascii_casecmp(key, "if-range")) {
-        setp(headers, key, voxgig_retain(m->entries[i].value));
+        setp(headers, key, m->entries[i].value);
       }
     }
   }

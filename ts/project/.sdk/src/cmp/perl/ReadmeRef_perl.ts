@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,7 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { perlListArgs, perlStringLiteral } from './utility_perl'
+import { perlListArgs, perlStringLiteral, perlObject, quickOptions } from './utility_perl'
 import { fileLang } from './fileexample_perl'
 
 
@@ -182,6 +183,28 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and dies on
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `Time::Piece` or a `DateTime`', 'its ISO 8601 text'],
+        ['a boolean of a JSON module, `\\1` or `\\0`', '`true` or `false`'],
+        ['a `Math::BigInt` or a `Math::BigFloat`', 'its number, with every digit'],
+        ['a `Set::Object`, a `Set::Scalar` or a `Set::Tiny`', 'a list'],
+        ['an object with a `TO_JSON` method', 'what that method returns'],
+        ['an object that overloads `""`', 'its text'],
+        ['any other object based on a hash', 'an object that holds its fields'],
+      ],
+      map: 'a hash',
+      formless: 'a code reference, a filehandle or a `qr//` pattern',
+      direct: '`direct()`',
+      names: 'a hash, an object based on one or a list of pairs',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -229,6 +252,24 @@ my $${eVar} = $client->${ent.Name};
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a byte string, a character string, sent as UTF-8, or a filehandle',
+        once: 'a filehandle',
+        source: 'a source made by `$client->binary->bytes($data, { name => ..., type => ... })`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `my $${'list' === op ? 'results' : 'result'} = $client->${ent.Name}->${op}({
+${args.map((it) => `    ${perlStringLiteral(it.name)} => ${perlLit(it.type, it.text)},\n`).join('')}});`,
+      })
 
 
       // Operation details
@@ -310,13 +351,7 @@ ${updateLines}});
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a byte string, a character string, sent as UTF-8, or a filehandle',
-              once: 'a filehandle',
-              source: 'a source made by `$client->binary->bytes($data, { name => ..., type => ... })`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -378,22 +413,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, '1']),
+          off.map((f: any) => f.name)), perlObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`perl
-my $client = ${model.const.Name}SDK->new({
-    'feature' => {
-`)
-        off.map((f: any) => {
-          Content(`        '${f.name}' => { 'active' => 1 },
-`)
-        })
-        Content(`    },
-});
+\`\`\`perl
+my $client = ${model.const.Name}SDK->new(${perlObject(options, '')});
 \`\`\`
 
 `)

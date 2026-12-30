@@ -132,17 +132,20 @@ describe('the activation example of each REFERENCE', () => {
 
   before(() => { targets = documentedTargets() })
 
+  const documents = (extra: string) =>
+    generateFiles(makeModel(targets, undefined, extra, FEATURES_IN), docsRoot({ nodes: [] }))
+
   // The text between the features table and what each feature does, by target.
-  const examples = async (on: string[]): Promise<[string, string][]> => {
-    const extra = on.map((name) => `main: kit: feature: ${name}: config: options: active: true\n`).join('')
-    const files = await generateFiles(makeModel(targets, undefined, extra, FEATURES_IN), docsRoot({ nodes: [] }))
-    return targets.map((target: string) => {
+  const examples = async (on: string[]): Promise<[string, string][]> => textIn(await documents(
+    on.map((name) => `main: kit: feature: ${name}: config: options: active: true\n`).join('')))
+
+  const textIn = (files: Record<string, string>): [string, string][] =>
+    targets.map((target: string) => {
       const features = files[target + '/REFERENCE.md'].split('\n## Features\n')[1]
         .split('\n### Configuring features\n')[0]
       for (const name of FEATURES_IN) ok(features.includes('| `' + name + '` |'), target + ': no row for ' + name)
       return [target, features.slice(features.lastIndexOf(' |\n') + 3)]
     })
-  }
 
   test('switches on the features that start off, and no other', async () => {
     for (const [on, off] of [[[], FEATURES_IN], [['log'], ['retry', 'test']], [['retry', 'test'], ['log']]]) {
@@ -158,5 +161,36 @@ describe('the activation example of each REFERENCE', () => {
 
   test('is left out where every feature starts on', async () => {
     deepStrictEqual((await examples(FEATURES_IN)).filter(([, text]) => '' !== text.trim()), [])
+  })
+
+  test('sets each switch where the project moved it, as every other text does', async () => {
+    const files = await documents(`main: kit: option: {
+  'feature.log.active': path: 'turn.log'
+  'feature.retry.active': path: 'repeat'
+}
+`)
+    for (const [target, text] of textIn(files)) {
+      const code = /^\n\nFeatures are activated in the client options:\n\n```\w+\n([^]*)\n```\n+$/.exec(text)?.[1]
+      ok(null != code, target + ': no example in: ' + text)
+      deepStrictEqual(['feature', 'log', 'repeat', 'retry', 'test', 'turn']
+        .filter((name) => new RegExp('\\b' + name + '\\b').test(code)),
+        ['feature', 'log', 'repeat', 'test', 'turn'], target + ':\n' + code)
+      for (const file of ['README.md', 'REFERENCE.md']) {
+        const said = files[target + '/' + file]
+        deepStrictEqual(['`feature.log.active`', '`feature.retry.active`', '`feature.test.active`',
+          'Set `turn.log` to', 'Set `repeat` to', 'Set `feature.test.active` to'].filter((name) => said.includes(name)),
+          ['`feature.test.active`', 'Set `turn.log` to', 'Set `repeat` to', 'Set `feature.test.active` to'],
+          target + '/' + file)
+        ok(!said.includes('via the `feature` option') && !said.includes('in the `feature` client option'),
+          target + '/' + file)
+      }
+    }
+  })
+
+  test('gives a feature what the project requires of it', async () => {
+    const files = await documents(`main: kit: option: 'feature.log.level': { required: true, example: 'warn' }\n`)
+    for (const [target, text] of textIn(files)) {
+      ok(/\blevel\b.*\bwarn\b/.test(text), target + ':\n' + text)
+    }
   })
 })

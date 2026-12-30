@@ -161,8 +161,8 @@ object Origin {
 
   // As the JDK transport reads headers, where ts reads them as fetch does: a
   // map, each name in lower case and the last of its spellings winning, a null
-  // value left unsent. A value that is not text, or a container that is not a
-  // map, cannot be read.
+  // value left unsent, any other as the text that goes out. A container that is
+  // not a map cannot be read.
   private[utility] def headerRecord(headers: Object): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
     headers match {
@@ -174,10 +174,9 @@ object Origin {
           val name = String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT)
           h.getValue match {
             case null => out.remove(name)
-            case v: String =>
+            case v: Object =>
               out.remove(name)
-              out.put(name, v)
-            case _ => return null
+              out.put(name, Plain.headerText(name, v))
           }
         }
         out

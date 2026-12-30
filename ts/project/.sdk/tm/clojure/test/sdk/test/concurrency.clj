@@ -49,6 +49,11 @@
             (t/is-true (identical? cached (aget ^objects (got n) k))
                        (str "round " round ": op" k " resolved to more than one Operation"))))))))
 
+;; A project may start these for every client: a cache would answer some of
+;; these requests, and a rate limit would hold them.
+(defn- bare []
+  (vs/jm "cache" (vs/jm "active" false) "ratelimit" (vs/jm "active" false)))
+
 ;; A live client whose transport answers at once.
 (defn- live-sdk []
   (client/make-sdk
@@ -56,6 +61,7 @@
     (vs/jm "auth" (vs/jm "active" false)
            "base" "http://concurrency.test/api"
            "allow" (vs/jm "op" (vs/jt "direct"))
+           "feature" (bare)
            "system" (vs/jm "fetch" (fn [_url _fetchdef]
                                      [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
                                              "json" (fn [] (vs/jm "ok" true)))
@@ -133,7 +139,7 @@
   {"audit" {:count ["_audit" "records"] :sink "sink"}
    "clienttrack" {:count ["_clienttrack" "requests"]}
    "cost" {:count ["_cost" "total" "calls"] :sink "sink"}
-   "idempotency" {:options ["methods" (vs/jt "GET")] :count ["_idempotency" "issued"]}
+   "idempotency" {:options ["methods" (vs/jt "GET" "POST")] :count ["_idempotency" "issued"]}
    "log" {:options ["logger" (fn [_record] nil)]}
    "metrics" {:count ["_metrics" "total" "count"]}
    "netsim" {:count ["_netsim" "calls"]}
@@ -164,11 +170,13 @@
     (vs/jm "auth" (vs/jm "active" false)
            "base" "http://concurrency.test/api"
            "system" (vs/jm "fetch" (feature-fetch answer))
-           "feature" (if (nil? name) (vs/jm) (vs/jm name options))))))
+           "feature" (let [features (bare)]
+                       (when (some? name) (vs/setprop features name options))
+                       features)))))
 
 ;; A list of the named entity on a client, and what it raised.
 (defn- entity-lister [entname]
-  (let [accessor (requiring-resolve (symbol "sdk.api" entname))
+  (let [accessor (t/accessor entname)
         list-op (requiring-resolve (symbol (str "sdk.entity." entname) "list"))]
     (fn [sdk]
       (try (list-op (accessor sdk nil) nil nil) nil
@@ -318,6 +326,7 @@
     entname))
 
 ;; Lists once on a new client whose attempt held holds, and returns the client.
+;; A project may start retry, which would send another.
 (defn- held-list [held entname ms & [cost]]
   (let [reads (atom 0)
         ;; The caller reads the clock again before it waits out the deadline,
@@ -332,7 +341,8 @@
                 ((feature-fetch nil) url fetchdef))
         features (remove nil? [cost
                                (vs/jm "name" "held" "active" true)
-                               (vs/jm "name" "timeout" "active" true "ms" ms "now" now)])
+                               (vs/jm "name" "timeout" "active" true "ms" ms "now" now)
+                               (vs/jm "name" "retry" "active" false)])
         sdk (client/make-sdk
              (t/at-path
               (vs/jm "auth" (vs/jm "active" false)
@@ -340,7 +350,7 @@
                      "system" (vs/jm "fetch" fetch)
                      "feature" (apply vs/jt features)
                      "extend" (vs/jt (:feature held)))))
-        accessor (requiring-resolve (symbol "sdk.api" entname))
+        accessor (t/accessor entname)
         list-op (requiring-resolve (symbol (str "sdk.entity." entname) "list"))]
     (list-op (accessor sdk nil) nil (vs/jm "explain" (vs/jm) "throw" false))
     sdk))

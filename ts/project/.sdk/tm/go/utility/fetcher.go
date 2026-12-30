@@ -19,12 +19,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
 )
@@ -47,7 +47,7 @@ func tlsTrust(ctx *core.Context) ([]byte, string, error) {
 	hexpin = strings.ReplaceAll(strings.TrimPrefix(hexpin, "sha256:"), ":", "")
 	pin, err := hex.DecodeString(hexpin)
 	if nil != err || 32 != len(pin) {
-		return nil, "", errors.New(core.OptionPath("tls.fingerprint") +
+		return nil, "", ctx.MakeError("fetch_tls", core.OptionPath("tls.fingerprint")+
 			" is not a SHA-256 fingerprint of 64 hex digits")
 	}
 	return pin, ca, nil
@@ -135,7 +135,7 @@ func clientFor(ctx *core.Context, fetchdef map[string]any) (*http.Client, error)
 			var roundtrip http.RoundTripper = transport
 			if nil != pin || "" != ca {
 				if _, cerr := tlsConfig(pin, ca, ""); nil != cerr {
-					return nil, cerr
+					return nil, ctx.MakeError("fetch_tls", cerr.Error())
 				}
 				// net/http would meet an https proxy with TLSClientConfig, the
 				// destination's trust; the proxy is met with the normal trust.
@@ -395,7 +395,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 		given, _ := def["headers"].(map[string]any)
 		for name, value := range given {
 			dropped := (toget && strings.HasPrefix(strings.ToLower(name), "content-")) ||
-				(cross && isCredential(ctx, name, fmt.Sprint(value)))
+				(cross && isCredential(ctx, name, core.HeaderText(name, value)))
 			if !dropped {
 				headers[name] = value
 			}
@@ -529,6 +529,13 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		bodyReader = bytes.NewReader(body)
 	case io.Reader:
 		bodyReader = body
+	case nil:
+	default:
+		text, err := core.BodyText(body, true)
+		if err != nil {
+			return nil, core.NewProjectNameError("request_body_encode", err.Error(), ctx)
+		}
+		bodyReader = strings.NewReader(text)
 	}
 
 	signal, _ := fetchdef["signal"].(context.Context)
@@ -561,11 +568,11 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	hasUA := false
 	if headers, ok := fetchdef["headers"].(map[string]any); ok {
 		for k, v := range headers {
-			if sv, ok := v.(string); ok {
+			if nil != v {
 				if strings.EqualFold(k, "user-agent") {
 					hasUA = true
 				}
-				req.Header.Set(k, sv)
+				req.Header.Set(k, core.HeaderText(k, v))
 			}
 		}
 	}
@@ -607,11 +614,15 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		statusText = statusText[idx+1:]
 	}
 
-	// An error answer to a file point is read to errorBodyMax; the rest is
-	// never read.
-	if ctx != nil && true == vs.GetPath(ctx.Point, []any{"response", "binary"}) &&
-		400 <= resp.StatusCode {
-		head, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyMax))
+	reader, takes := "json", int64(0)
+	if ctx != nil {
+		reader, takes = answerReader(ctx, resp.StatusCode, headers)
+	}
+
+	// An error answer to a file point is read to its bound; the rest is never
+	// read.
+	if "failed" == reader {
+		head, _ := io.ReadAll(io.LimitReader(resp.Body, takes))
 		resp.Body.Close()
 		return map[string]any{
 			"status":     resp.StatusCode,
@@ -622,8 +633,7 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	}
 
 	// A raw success body is left unread: the raw codec reads it to maxBuffer.
-	if ctx != nil && "raw" == vs.GetPath(ctx.Point, []any{"response", "kind"}) &&
-		resp.StatusCode < 400 {
+	if "text" == reader || "file" == reader {
 		body, err := decodeReader(resp.Body, resp.Header.Get("Content-Encoding"))
 		if err != nil {
 			resp.Body.Close()
@@ -639,29 +649,69 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	// An event stream need not end: an operation reads one byte past
+	// limit.buffer, and refuses it by that byte.
+	var bodyBytes []byte
+	if "events" == reader {
+		var body io.Reader
+		body, err = decodeReader(resp.Body, resp.Header.Get("Content-Encoding"))
+		if err == nil {
+			bodyBytes, err = io.ReadAll(io.LimitReader(body, takes))
+		}
+	} else {
+		bodyBytes, err = io.ReadAll(resp.Body)
+		if err == nil {
+			bodyBytes, err = decodeBody(bodyBytes, resp.Header.Get("Content-Encoding"))
+		}
 	}
-	bodyBytes, err = decodeBody(bodyBytes, resp.Header.Get("Content-Encoding"))
 	if err != nil {
 		return nil, err
 	}
 
 	var jsonBody any
 	unreadable := false
-	if len(bytes.TrimSpace(bodyBytes)) > 0 {
-		unreadable = json.Unmarshal(bodyBytes, &jsonBody) != nil
+	if text := JSONBytes(bodyBytes); len(bytes.TrimSpace(text)) > 0 {
+		unreadable = json.Unmarshal(text, &jsonBody) != nil
 	}
 
-	return map[string]any{
+	answer := map[string]any{
 		"status":     resp.StatusCode,
 		"statusText": statusText,
 		"headers":    headers,
-		"json":       (func() any)(func() any { return jsonBody }),
-		"body":       string(bodyBytes),
 		"unreadable": unreadable,
-	}, nil
+	}
+	SetText(answer, string(bodyBytes), jsonBody)
+	return answer, nil
+}
+
+// A textRead is the value of a text its transport has parsed already. It is
+// unread until the value is taken, which its taker may write into.
+type textRead struct {
+	text  string
+	value any
+	taken atomic.Bool
+}
+
+func (r *textRead) json() any {
+	r.taken.Store(true)
+	return r.value
+}
+
+const textReadKey = "read$"
+
+// SetText gives an answer its body's text, and a json with the value read of it.
+func SetText(answer map[string]any, text string, value any) {
+	read := &textRead{text: text, value: value}
+	answer["body"], answer["json"], answer[textReadKey] = text, read.json, read
+}
+
+// UnreadText tells whether to read an answer's text would give what its json
+// gives: both are as SetText set them, and no one has taken the value.
+func UnreadText(answer map[string]any) bool {
+	read, _ := answer[textReadKey].(*textRead)
+	given, _ := answer["json"].(func() any)
+	return nil != read && nil != given && !read.taken.Load() && read.text == answer["body"] &&
+		reflect.ValueOf(read.json).Pointer() == reflect.ValueOf(given).Pointer()
 }
 
 // A body net/http left encoded: it decodes gzip only when it asked for gzip
@@ -703,16 +753,23 @@ type readCloser struct {
 
 // The decoding counterpart of decodeBody, over a body still to be read.
 func decodeReader(body io.ReadCloser, encoding string) (io.ReadCloser, error) {
-	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	encoding = strings.ToLower(strings.TrimSpace(encoding))
+	if "gzip" != encoding && "x-gzip" != encoding && "deflate" != encoding {
+		return body, nil
+	}
+	buffered := bufio.NewReader(body)
+	if _, err := buffered.Peek(1); io.EOF == err {
+		return readCloser{buffered, body}, nil
+	}
+	switch encoding {
 	case "gzip", "x-gzip":
-		zr, err := gzip.NewReader(body)
+		zr, err := gzip.NewReader(buffered)
 		if err != nil {
 			return nil, fmt.Errorf("response body is not valid %s data: %w", encoding, err)
 		}
 		return readCloser{zr, body}, nil
-	case "deflate":
-		buffered := bufio.NewReader(body)
-		if head, err := buffered.Peek(2); err == nil && 0x78 == head[0] &&
+	default:
+		if head, err := buffered.Peek(2); err == nil && 8 == head[0]&0x0f &&
 			0 == (uint16(head[0])<<8|uint16(head[1]))%31 {
 			zr, err := zlib.NewReader(buffered)
 			if err != nil {
@@ -722,7 +779,6 @@ func decodeReader(body io.ReadCloser, encoding string) (io.ReadCloser, error) {
 		}
 		return readCloser{flate.NewReader(buffered), body}, nil
 	}
-	return body, nil
 }
 
 // A request its caller's context cancelled.

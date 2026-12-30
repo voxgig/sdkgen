@@ -29,6 +29,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Response;
+import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.SdkError;
@@ -287,8 +288,9 @@ final class Clean {
     }
     if (val instanceof String || val instanceof Number) {
       if (under) {
-        add(cfg, String.valueOf(val));
-        add(cfg, Struct.stringify(val));
+        for (String text : List.of(String.valueOf(val), Struct.stringify(val), Plain.wireText(val))) {
+          add(cfg, text);
+        }
       }
       return;
     }
@@ -721,6 +723,10 @@ final class Clean {
       }
       explain.clear();
       explain.putAll(cleaned);
+    }
+    // With clean off it is the live result, whose data the entity holds.
+    if (explain.get("result") instanceof Result live) {
+      explain.put("result", live.detached());
     }
   }
 

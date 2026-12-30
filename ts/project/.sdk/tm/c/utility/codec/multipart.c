@@ -4,6 +4,7 @@
 #define _CRT_RAND_S
 #endif
 
+#include "scope.h"
 #include "index.h"
 
 #include <stdio.h>
@@ -96,7 +97,9 @@ voxgig_value* codec_encode_multipart(Context* ctx, voxgig_value* data, char** ty
   *err = NULL;
   BoundaryFn boundary_of = NULL != ctx->utility && NULL != ctx->utility->multipart_boundary
     ? ctx->utility->multipart_boundary : codec_multipart_boundary;
+  v_window* w = window_open();
   char* boundary = boundary_of(ctx);
+  window_close(w);
 
   size_t n = 0;
   BodyItem* items = binary_body_items(ctx, data, &n);

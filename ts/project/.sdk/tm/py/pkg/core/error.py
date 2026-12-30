@@ -40,10 +40,11 @@ class ProjectNameError(Exception):
     def ctx(self, value: Any) -> None:
         self._ctx = value
 
-    # `err.not_found` rather than a magic number at every call site.
+    # `err.not_found` rather than a magic number at every call site. A GraphQL
+    # server says so in its errors, under any status.
     @property
     def not_found(self) -> bool:
-        return 404 == self.status
+        return 404 == self.status or "request_notfound" == self.code
 
     # What make_error attached is already cleaned; the context is not part
     # of the record.

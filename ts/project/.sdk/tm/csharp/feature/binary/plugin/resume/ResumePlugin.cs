@@ -125,7 +125,9 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             throw Invalid(ctx, "it is for another entity or slot");
         }
         var theirs = token.GetValueOrDefault("match") ?? new Dictionary<string, object?>();
-        if (Canonical(theirs) != Canonical(match ?? new Dictionary<string, object?>()))
+        var mine = match ?? new Dictionary<string, object?>();
+        // The token an error carries is a cleaned copy, its match too.
+        if (Canonical(theirs) != Canonical(mine) && Canonical(theirs) != Canonical(ctx.Utility?.Clean(ctx, mine)))
         {
             throw Invalid(ctx, "it is for another record");
         }

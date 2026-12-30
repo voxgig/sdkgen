@@ -3,7 +3,7 @@ package SCALAPACKAGE.core
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import scala.util.control.NonFatal
-import SCALAPACKAGE.utility.{OptionUtility, Origin, PrepareHeaders}
+import SCALAPACKAGE.utility.{Graphql, Media, OptionUtility, Origin, Plain, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, featureOption, option}
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -146,7 +146,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
 
   def prepare(fetchargs0: JMap[String, Object]): JMap[String, Object] = {
     val utility = this.utility
-    val fetchargs = if (fetchargs0 == null) new LinkedHashMap[String, Object]() else fetchargs0
+    val fetchargs = readArgs(fetchargs0)
 
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("opname", "prepare")
@@ -271,9 +271,11 @@ abstract class SdkClient(options0: JMap[String, Object]) {
             case m: String if m.nonEmpty => m
             case _ => "graphql error"
           }
+          val failed = new SdkError(Graphql.errorCode(errors.get(0).asInstanceOf[Object]),
+            "ProjectNameSDK: graphql: " + msg, this.rootctx)
+          failed.status = res.get("status").asInstanceOf[java.lang.Integer]
           res.put("ok", java.lang.Boolean.FALSE)
-          res.put("err", new SdkError("graphql_error",
-            "ProjectNameSDK: graphql: " + msg, null))
+          res.put("err", cleanErr(this.rootctx, failed))
           res.put("graphql", errors.asInstanceOf[Object])
         case _ =>
       }
@@ -282,27 +284,36 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     }
   }
 
+  // A raw request's arguments, or the error that names one it cannot read.
+  private def readArgs(passed: JMap[String, Object]): JMap[String, Object] =
+    try Plain.directArgs(passed)
+    catch { case err: IllegalArgumentException =>
+      val ctxmap = new LinkedHashMap[String, Object]()
+      ctxmap.put("opname", "prepare")
+      throw this.utility.makeContext(ctxmap, this.rootctx).makeError("request_args_invalid", err.getMessage)
+    }
+
   // Ungated request path shared by direct and graphql, each of which checks
   // its own allow.op token first. Private, rather than a flag on fetchargs: a
   // caller-supplied marker would let anyone opt straight back out of the gate
   // by passing it.
   private def rawRequest(fetchargs0: JMap[String, Object]): JMap[String, Object] = {
     val utility = this.utility
-    val fetchargs = if (fetchargs0 == null) new LinkedHashMap[String, Object]() else fetchargs0
+
+    val out = new LinkedHashMap[String, Object]()
+
+    var fetchargs: JMap[String, Object] = null
+    val fetchdef =
+      try { fetchargs = readArgs(fetchargs0); this.prepare(fetchargs) }
+      catch { case NonFatal(err) =>
+        out.put("ok", java.lang.Boolean.FALSE); out.put("err", cleanErr(this.rootctx, err)); return out
+      }
 
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("opname", "direct")
     ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs))
     val ctx = utility.makeContext(ctxmap, this.rootctx)
     ctx.out.put("direct", fetchargs)
-
-    val out = new LinkedHashMap[String, Object]()
-
-    val fetchdef =
-      try this.prepare(fetchargs)
-      catch { case NonFatal(err) =>
-        out.put("ok", java.lang.Boolean.FALSE); out.put("err", cleanErr(ctx, err)); return out
-      }
 
     val url = fetchdef.get("url")
     val fetched =
@@ -321,7 +332,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
       case fm0: JMap[_, _] =>
         val fm = fm0.asInstanceOf[JMap[String, Object]]
         val status = Helpers.toInt(Struct.getprop(fm, "status"))
-        val headers = Struct.getprop(fm, "headers")
+        val headers = Struct.getprop(fm, "headers", null)
 
         var contentLength = ""
         headers match {
@@ -331,19 +342,27 @@ abstract class SdkClient(options0: JMap[String, Object]) {
           case _ =>
         }
         val noBody = status == 204 || status == 304 || "0" == contentLength
+        val events = Media.isEventStream(status, headers)
 
         var jsonData: Object = null
         var bodyErr: RuntimeException = null
         if (!noBody) {
+          var thrown: RuntimeException = null
           Struct.getprop(fm, "json") match {
-            case jf: Supplier[_] => jsonData = jf.asInstanceOf[Supplier[Object]].get()
+            case jf: Supplier[_] if Response.hasBody(fm) =>
+              try jsonData = jf.asInstanceOf[Supplier[Object]].get()
+              catch { case e: RuntimeException => thrown = e }
             case _ =>
           }
-          if (java.lang.Boolean.TRUE == Struct.getprop(fm, "unreadable")) {
+          val body = Struct.getprop(fm, "body")
+          if ((thrown != null || java.lang.Boolean.TRUE == Struct.getprop(fm, "unreadable")) &&
+              !(events && body.isInstanceOf[String])) {
             val failed = if (status >= 200 && status < 300) null else ctx.makeError(
-              "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText"))
-            bodyErr = Response.unreadableBody(ctx, status, headers, Struct.getprop(fm, "body"),
-              fetchdef.get("headers"), failed)
+              "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText", ""))
+            val sent = fetchdef.get("headers")
+            bodyErr =
+              if (thrown == null) Response.unreadableBody(ctx, status, headers, body, sent, failed)
+              else Response.bodyError(ctx, status, headers, sent, failed, thrown)
           }
         }
 
@@ -354,7 +373,14 @@ abstract class SdkClient(options0: JMap[String, Object]) {
         // Bytes are not text: decoding them would invent characters.
         val text: Object = if (noBody) "" else Struct.getprop(fm, "body")
         val bytes = Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))
-        if (text.isInstanceOf[String] && !bytes) out.put("text", text)
+        if (text.isInstanceOf[String] && !bytes) {
+          out.put("text", text)
+          if (events && jsonData == null) out.put("data", text)
+        }
+        bodyErr match {
+          case coded: SdkError => coded.status = status
+          case _ =>
+        }
         if (bodyErr != null) out.put("err", cleanErr(ctx, bodyErr))
         // No reader is handed on: a body direct() did not read is let go.
         SCALAPACKAGE.utility.Fetcher.closeBody(fm)

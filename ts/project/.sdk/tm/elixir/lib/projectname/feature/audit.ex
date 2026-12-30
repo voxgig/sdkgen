@@ -132,7 +132,7 @@ defmodule ProjectName.Feature.Audit do
   end
 
   defp trim(records, mx) do
-    if S.size(records) > mx do
+    if S.size(records) > mx and S.size(records) > 0 do
       S.delprop(records, 0)
       trim(records, mx)
     end

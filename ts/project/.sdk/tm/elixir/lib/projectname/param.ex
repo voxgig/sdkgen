@@ -3,7 +3,7 @@
 defmodule ProjectName.Param do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.Utility
+  alias ProjectName.{Plain, Utility}
   alias ProjectName.Option, as: O
 
   @spec param_impl(Utility.vmap(), Utility.param_def()) :: term()
@@ -34,7 +34,9 @@ defmodule ProjectName.Param do
   # The value the call or its entity gives a point's parameter, under its name
   # or the point's alias for it, else the client's default for a declared one.
   @spec param_value(Utility.vmap(), Utility.vmap() | nil, binary()) :: term()
-  def param_value(ctx, point, key) do
+  def param_value(ctx, point, key), do: Plain.plain(given_value(ctx, point, key))
+
+  defp given_value(ctx, point, key) do
     akey = param_alias(point, key)
     reqmatch = S.getprop(ctx, "reqmatch")
     reqdata = S.getprop(ctx, "reqdata")
@@ -57,10 +59,7 @@ defmodule ProjectName.Param do
     pl = if val == nil and point != nil, do: S.getpath(point, "args.params"), else: nil
 
     if S.islist(pl) and S.size(pl) > 0 do
-      pd = Enum.find_value(0..(S.size(pl) - 1), fn i ->
-        pd = S.getelem(pl, i)
-        if S.getprop(pd, "name") == key, do: pd
-      end)
+      pd = Enum.find(H.elements(pl), &(S.getprop(&1, "name") == key))
 
       if pd != nil, do: param_default(ctx, key, S.getprop(pd, "orig")), else: nil
     else
@@ -75,9 +74,43 @@ defmodule ProjectName.Param do
     params = O.option(ctx, O.entry("params"))
     val = S.getprop(params, name)
 
-    if val == nil and is_binary(orig) and orig != "",
-      do: S.getprop(params, orig),
-      else: val
+    Plain.plain(if val == nil and is_binary(orig) and orig != "", do: S.getprop(params, orig), else: val)
+  end
+
+  # Whether a binary handle makes this call.
+  @spec through_handle?(Utility.vmap()) :: boolean()
+  def through_handle?(ctx), do: S.getprop(S.getprop(ctx, "ctrl"), "transfer") != nil
+
+  # The arguments a point declares in one location.
+  @spec declared_args(Utility.vmap() | nil, binary()) :: [term()]
+  def declared_args(point, kind) do
+    defs = if point != nil, do: S.getpath(point, "args." <> kind), else: nil
+    if S.islist(defs), do: Enum.map(H.entries(defs), &elem(&1, 1)), else: []
+  end
+
+  # What the entity's match holds for an argument of a call through a handle,
+  # by its name or the name it is sent by, unless that is another argument's
+  # name.
+  defp held_arg(ctx, point, arg) do
+    if through_handle?(ctx) do
+      match = S.getprop(ctx, "match")
+      orig = S.getprop(arg, "orig")
+      val = S.getprop(match, S.getprop(arg, "name"))
+      declared = Enum.flat_map(["params", "query", "header", "cookie"], &declared_args(point, &1))
+
+      own = val != nil or Enum.any?(declared, &(S.getprop(&1, "name") == orig))
+      Plain.plain(if own, do: val, else: S.getprop(match, orig))
+    end
+  end
+
+  # That or, for a query argument, what the client's params option gives.
+  @spec handle_arg(Utility.vmap(), Utility.vmap() | nil, binary(), term()) :: term()
+  def handle_arg(ctx, point, kind, arg) do
+    held = held_arg(ctx, point, arg)
+
+    if held == nil and kind == "query" and through_handle?(ctx),
+      do: param_default(ctx, S.getprop(arg, "name"), S.getprop(arg, "orig")),
+      else: held
   end
 
   # A model-names table beside the config it came from.
@@ -92,13 +125,12 @@ defmodule ProjectName.Param do
 
       _ ->
         values = fn node -> if S.ismap(node), do: Enum.map(H.entries(node), &elem(&1, 1)), else: [] end
-        elems = fn l -> if S.islist(l), do: Enum.map(0..(S.size(l) - 1)//1, &S.getelem(l, &1)), else: [] end
 
         pairs =
           for entity <- values.(S.getprop(config, "entity")),
               op <- values.(S.getprop(entity, "op")),
-              point <- elems.(S.getprop(op, "points")),
-              pd <- elems.(S.getpath(point, "args.params")),
+              point <- H.elements(S.getprop(op, "points")),
+              pd <- H.elements(S.getpath(point, "args.params")),
               do: {S.getprop(pd, "name"), S.getprop(pd, "orig")}
 
         names =
@@ -148,31 +180,27 @@ defmodule ProjectName.Param do
   end
 
   # The arguments a point declares in one location, query or header, each as
-  # {name, wire, val}: the name it travels under and the value this call
-  # passes in its match or else its data. Unlike a path parameter, the
-  # entity's stored match and data never supply one.
-  @spec call_args(Utility.vmap(), binary()) :: [{binary(), binary(), term()}]
+  # {name, wire, val, held}: the name it travels under, the value this call
+  # passes in its match or else its data, and whether the entity's stored
+  # match gave it. That match gives one only to a call through a binary
+  # handle, which takes none of its own; no stored data gives one.
+  @spec call_args(Utility.vmap(), binary()) :: [{binary(), binary(), term(), boolean()}]
   def call_args(ctx, kind) do
     point = S.getprop(ctx, "point")
-    defs = if point != nil, do: S.getpath(point, "args." <> kind), else: nil
 
-    if S.islist(defs) and S.size(defs) > 0 do
-      Enum.flat_map(0..(S.size(defs) - 1), fn i ->
-        ad = S.getelem(defs, i)
-        name = S.getprop(ad, "name")
+    Enum.flat_map(declared_args(point, kind), fn ad ->
+      name = S.getprop(ad, "name")
 
-        if is_binary(name) and name != "" do
-          orig = S.getprop(ad, "orig")
-          wire = if is_binary(orig) and orig != "", do: orig, else: name
-          val = S.getprop(S.getprop(ctx, "reqmatch"), name)
-          val = if val == nil, do: S.getprop(S.getprop(ctx, "reqdata"), name), else: val
-          [{name, wire, val}]
-        else
-          []
-        end
-      end)
-    else
-      []
-    end
+      if is_binary(name) and name != "" do
+        orig = S.getprop(ad, "orig")
+        wire = if is_binary(orig) and orig != "", do: orig, else: name
+        own = S.getprop(S.getprop(ctx, "reqmatch"), name)
+        own = if own == nil, do: S.getprop(S.getprop(ctx, "reqdata"), name), else: own
+        val = if own == nil, do: held_arg(ctx, point, ad), else: own
+        [{name, wire, val, own == nil and val != nil}]
+      else
+        []
+      end
+    end)
   end
 end

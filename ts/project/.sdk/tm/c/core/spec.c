@@ -1,6 +1,6 @@
 // Request specification (mirrors core/spec.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -23,8 +23,20 @@ void spec_set_method(Spec* s, const char* v) { set_str(&s->method, v); }
 void spec_set_url(Spec* s, const char* v) { set_str(&s->url, v); }
 void spec_set_path(Spec* s, const char* v) { set_str(&s->path, v); }
 
+static void spec_free(void* ptr) {
+  Spec* s = (Spec*)ptr;
+  free(s->base);
+  free(s->prefix);
+  free(s->suffix);
+  free(s->step);
+  free(s->method);
+  free(s->url);
+  free(s->path);
+  free(s);
+}
+
 Spec* spec_new(voxgig_value* specmap) {
-  Spec* s = (Spec*)calloc(1, sizeof(Spec));
+  Spec* s = (Spec*)v_defer(calloc(1, sizeof(Spec)), spec_free);
   s->parts = voxgig_new_undef();
   s->headers = voxgig_new_map();
   s->alias = voxgig_new_map();

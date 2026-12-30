@@ -47,7 +47,7 @@ function cName(model: any): string {
 
 
 // Render a JSON-shaped JS value as C source constructing the equivalent
-// voxgig struct Value (the C twin of formatRustValue / formatGoMap). Uses
+// voxgig struct Value (the C twin of go's formatGoMap). Uses
 // the SDK helper builders declared in sdk.h: cmap / clist / v_str / v_num /
 // v_bool / v_null.
 function formatCValue(val: any, indent: number = 0): string {
@@ -178,26 +178,35 @@ function cListMatch(entity: any): string {
 }
 
 
-// Option pairs as a cmap: one pair a line at the top, a nested map inline.
-function cOptions(pairs: OptionPairs, nested: boolean = false): string {
-  const items = pairs.map(([k, v]) => cString(k) + ', ' + (Array.isArray(v) ? cOptions(v, true) : v))
+// Option pairs as a cmap: one pair a line as deep as `depth` nests, the rest inline.
+function cOptions(pairs: OptionPairs, depth: number = 1, indent: string = '    '): string {
+  const items = pairs.map(([k, v]) =>
+    cString(k) + ', ' + (Array.isArray(v) ? cOptions(v, depth - 1, indent + '    ') : v))
   return 'cmap(' + pairs.length + ',' +
-    (nested ? ' ' + items.join(', ') : items.map((i) => '\n    ' + i).join(',')) + ')'
+    (depth < 1 ? ' ' + items.join(', ') : items.map((i) => '\n' + indent + i).join(',')) + ')'
 }
 
 
-// The quick start's client: the constructor refuses a templated URL it has
-// no value for, and a client without an option the model requires.
-function quickClient(model: any, target: any, ident: string, showKey: boolean,
-  showSecret: boolean): string {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, LANG, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, `v_str(getenv("${envName(model)}_APIKEY"))`] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, `v_str(getenv("${envName(model)}_SECRET"))`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `v_str(${cString('<' + v.name + '>')})`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
+}
+
+
+function quickClient(model: any, target: any, ident: string, showKey: boolean,
+  showSecret: boolean): string {
+  const pairs = quickOptions(model, target, showKey, showSecret)
   return `${ident}_sdk_new(` + (0 === pairs.length ? 'NULL' : cOptions(pairs)) + ', &err)'
 }
 
@@ -211,7 +220,7 @@ function testExample(model: any, ent: any, op: string | null):
   const seed = null == record ? 'NULL' : cOptions([['entity', [[ent.name, [[key, record]]]]]])
   return {
     client: `test_sdk(${seed}, NULL)`,
-    arg: null == call || 0 === call.length ? 'NULL' : cOptions(call, true),
+    arg: null == call || 0 === call.length ? 'NULL' : cOptions(call, 0),
     seeded: null != record,
   }
 }
@@ -222,6 +231,7 @@ export {
   cLit,
   cOptions,
   quickClient,
+  quickOptions,
   cString,
   cStringLiteral,
   clean,

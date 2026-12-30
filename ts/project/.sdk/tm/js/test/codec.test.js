@@ -31,6 +31,27 @@ function accessors(client) {
 }
 
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match', 'if-range',
+  'range']
+
+
+// The transfer header a call must give to reach an endpoint. The suite has no value for
+// one, so it leaves the endpoint out and says so. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+function transferHeader(points, point) {
+  const named = null != point.select?.$action
+  const rivals = points.filter((one) => named || null == one.select?.$action)
+  const arg = 1 === rivals.length ? undefined : (point.args?.header || [])
+    .find((arg) => (point.select?.exist || []).includes(arg.name) &&
+      TRANSFER_HEADERS.includes(String(arg.orig || arg.name).toLowerCase()))
+  return arg && String(arg.orig || arg.name)
+}
+
+const LEFT = []
+
+
 // What a call on a point needs: a value for each path parameter and each
 // field its selector requires (the match), and those with its action (the data).
 function needs(point) {
@@ -42,8 +63,11 @@ function needs(point) {
   for (const p of point.args?.params || []) {
     if ('string' === typeof p?.name) match[p.name] = 'p1'
   }
+  const left = (point.args?.header || [])
+    .filter((arg) => TRANSFER_HEADERS.includes(String(arg.orig || arg.name).toLowerCase()))
+    .map((arg) => arg.name)
   for (const name of point.select?.exist || []) {
-    match[name] = 'p1'
+    if (!left.includes(name)) match[name] = 'p1'
   }
   const action = point.select?.$action
   return { match, data: { ...match, ...(null == action ? {} : { $action: action }) } }
@@ -60,7 +84,7 @@ function slotsOf(ename) {
     if ('raw' === point.response?.kind && true === point.response.binary) {
       const name = point.select?.$action ?? ''
       slots[name] = slots[name] || { name, write: [] }
-      slots[name].read = slots[name].read || point
+      if (null == transferHeader(ops.load.points, point)) slots[name].read = slots[name].read || point
     }
   }
   for (const op of ['update', 'patch', 'create']) {
@@ -158,6 +182,15 @@ function cases() {
           ':' + point.select.$action)
         const rb = point.body
         const rs = point.response
+
+        const header = transferHeader(ops[opname].points, point)
+        if (null != header) {
+          if (['form', 'multipart', 'raw'].includes(rb?.kind) || 'raw' === rs?.kind) {
+            LEFT.push(label)
+            console.log('codec: ' + label + ' left out, its endpoint requires ' + header)
+          }
+          continue
+        }
 
         if (('form' === rb?.kind || 'multipart' === rb?.kind) &&
           ['create', 'update', 'patch'].includes(opname)) {
@@ -347,6 +380,7 @@ function storeCases(acc) {
 
     for (const opname of ['create', 'update', 'patch']) {
       for (const point of ops[opname]?.points || []) {
+        if (null != transferHeader(ops[opname].points, point)) continue
         const rb = point.body
         const slot = point.select?.$action ?? ''
         if (isSlotWrite(ename, point) && null != reads[slot]) {
@@ -354,6 +388,7 @@ function storeCases(acc) {
             name: ename + '.' + opname + ': slot "' + slot + '" round-trips offline, outside the record',
             run: async () => {
               const { client, ent } = offline(point)
+              ent.match({ ...needs(reads[slot]).match, ...needs(point).match })
               const bytes = content('offline ' + slot)
               const got = await ent.binary(slot || undefined).put(
                 client.binary.bytes(new Uint8Array(bytes), { type: rb.media }))
@@ -462,7 +497,7 @@ describe('codec', () => {
   })
 
   test('this SDK has a point to drive', () => {
-    ok(0 < CASES.length, 'no form, multipart or raw point was found')
+    ok(0 < CASES.length + LEFT.length, 'no form, multipart or raw point was found')
   })
 
   for (const kase of CASES) {
@@ -491,6 +526,7 @@ function originSlots() {
     const ops = CONFIG.entity[ename].op || {}
     for (const opname of ['load', 'update', 'patch', 'create']) {
       for (const point of ops[opname]?.points || []) {
+        if (null != transferHeader(ops[opname].points, point)) continue
         const read = 'load' === opname && 'raw' === point.response?.kind && true === point.response.binary
         const write = 'load' !== opname && isSlotWrite(ename, point)
         if (read || write) {
@@ -527,6 +563,8 @@ describe('binary: origins', {
   const slots = ORIGINS
   const SECRET = 'ORIGIN-SECRET-w2e3r4t5'
   const CAPABILITY = 'CAPSIG-q1w2e3r4t5'
+  // Where this SDK carries it, retry is on: it repeats no refusal.
+  const retry = null == CONFIG.feature?.retry ? {} : { retry: { active: true, delay: { min: 1 } } }
   const tally = { refused: 0, followed: 0, leaked: 0 }
   const arrived = []
   let api
@@ -598,7 +636,8 @@ describe('binary: origins', {
       arrived.length = 0
       const want = 'read' === way ? point.response.media : 'application/json'
       const client = new ProjectNameSDK(atPath(signed({ base: apibase, ...credential(SECRET, SECRET),
-        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })))
+        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want },
+        feature: retry })))
       const { match } = needs(point)
       const ent = client[accessor]()
       ent.data(match)

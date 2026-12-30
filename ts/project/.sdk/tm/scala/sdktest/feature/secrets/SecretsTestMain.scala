@@ -47,6 +47,13 @@ object SecretsTestMain {
   private var npass = 0
   private val failures = new ArrayList[String]()
 
+  // An SDK generated without the feature has no option for what a purchase spends.
+  private def spends(id: String): Boolean = {
+    val taken = SdkTestSupport.takesOption(id)
+    if (!taken) println("SKIP secrets: this SDK has no option " + id)
+    taken
+  }
+
   // The scheme these clients use, the option it reads its credential from,
   // and the name a memory or env store holds that secret under.
   private lazy val SCHEME: JMap[String, Object] = SdkTestSupport.schemeOf(keyed(null))
@@ -1203,7 +1210,7 @@ object SecretsTestMain {
 
   // The body is MARSHALLED, never concatenated: a refresh token carrying a
   // quote, backslash or newline must arrive as that literal value.
-  private def testExchangeBodyIsJson(): Unit = {
+  private def testExchangeBodyIsJson(): Unit = if (spends("refresh")) {
     val tricky = "re\"fresh\\to\nken"
     val w = new Wire()
     // Pinned, since a scheme holding `refresh` buys where its definition says.
@@ -1232,7 +1239,7 @@ object SecretsTestMain {
 
   // An explicit refresh option takes the first seat in the chain, so it wins
   // by sekreto's own first-hit rule.
-  private def testExchangeExplicitRefreshWins(): Unit = {
+  private def testExchangeExplicitRefreshWins(): Unit = if (spends("refresh")) {
     val w = new Wire()
     // Pinned, since a scheme holding `refresh` buys where its definition says.
     val client = secretsClient(w,
@@ -1386,7 +1393,7 @@ object SecretsTestMain {
     }
     catch { case err: RuntimeException => (null, errtext(err)) }
 
-  private def testExchangeRedirectRefused(): Unit = withOrigins { o =>
+  private def testExchangeRedirectRefused(): Unit = if (spends("refresh")) withOrigins { o =>
     val answers = List((307, o.away), (308, o.away), (302, o.away), (307, "/api/moved/token"))
     val allowed = ListBuffer.empty[String]
     var refused = 0
@@ -1414,7 +1421,7 @@ object SecretsTestMain {
     eqi("exchange.redirect.refused", answers.length, refused)
   }
 
-  private def testExchangeRedirectSameOrigin(): Unit = withOrigins { o =>
+  private def testExchangeRedirectSameOrigin(): Unit = if (spends("refresh")) withOrigins { o =>
     val sent = " {\"refresh_token\":\"REFRESH01\"}"
     // Each case: the status, the Location, and the path the exchange is
     // asked again at, or null where the redirect is refused.
@@ -1517,7 +1524,8 @@ object SecretsTestMain {
   private def exchangeClient(fetch: BiFunction[String, JMap[String, Object], Object],
       exchange: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>
-      val opts = keyed(jmap("base" -> BASE, "system" -> jmap("fetch" -> fetch),
+      // The project may give every client a prefix, which the paths a test names leave out.
+      val opts = keyed(jmap("base" -> BASE, "path" -> jmap("prefix" -> ""), "system" -> jmap("fetch" -> fetch),
         "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts(exchange*)))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
       SdkTestSupport.extendedClient(opts)
@@ -1581,7 +1589,7 @@ object SecretsTestMain {
 
     // An unnamed exchange names its secret as with auth on, by the scheme's
     // credential option, or not at all where the API declares no scheme.
-    val scenarios: List[(String, List[(String, Object)], List[Int])] = List(
+    val scenarios = List[(String, List[(String, Object)], List[Int])](
       ("a key the chain resolves",
         List("feature" -> secretsOpts(memchain(ENVKEY -> "OFFKEY01"))), List(200)),
       ("an explicit credential",
@@ -1594,7 +1602,9 @@ object SecretsTestMain {
         List("client" -> jmap("id" -> "OFFKEY01", "secret" -> "OFFKEY02"),
           "feature" -> secretsOpts(jlist(), "exchange" -> jmap("active" -> java.lang.Boolean.TRUE,
             "grant" -> "client_credentials"))), List(401)),
-    )
+    ).filter { case (_, opts, _) =>
+      opts.forall { case (k, _) => ("refresh" != k || spends(k)) && ("client" != k || spends("client.id")) }
+    }
 
     for ((what, opts, statuses) <- scenarios) {
       val w = new Wire()
@@ -1659,7 +1669,7 @@ object SecretsTestMain {
       SdkTestSupport.extendedClient(keyed(opts))
     })._2
 
-  private def testClientCredentialsGrant(): Unit = {
+  private def testClientCredentialsGrant(): Unit = if (spends("client.id")) {
     val probe = jmap("path" -> "/thing")
     var bought = 0
 
@@ -1697,7 +1707,7 @@ object SecretsTestMain {
     w.expires = Some(3600)
     var client = grant(w, clientStore())
     client.direct(probe)
-    client.direct(probe)
+    client.direct(jmap("path" -> "/next"))
     eqi("grant.kept", 1, w.token().length)
     granted(w, GRANTFORM, CLIENTPAIR, "without a scope")
     if (2 <= w.api().length) credentialIs("grant.next", w.authof(w.api()(1)), "ACCESS01")

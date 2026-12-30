@@ -212,10 +212,8 @@ pub const ProjectNameSDK = struct {
     }
 
     pub fn prepare(self: *ProjectNameSDK, fetchargs_in: Value) E!Value {
-        const fetchargs: Value = switch (fetchargs_in) {
-            .object => fetchargs_in,
-            else => h.omap(),
-        };
+        // The root context holds a failure, where direct() reads it.
+        const fetchargs = try utility_mod.direct_args(self.get_root_ctx(), fetchargs_in);
 
         const ctx = self.sdkUtility.make_context(CtxSpec{
             .opname = "prepare",
@@ -230,7 +228,6 @@ pub const ProjectNameSDK = struct {
             break :blk std.ascii.allocUpperString(h.A(), given) catch given;
         };
 
-        // The root context holds the failure, where direct() reads it.
         if (!option.allows(option.held(ctx, &option.DERIVED.allowmethod), method)) {
             const shown = option.listed(option.held(ctx, option.entry("allow.method")));
             return self.get_root_ctx().fail("spec_method_allow", std.fmt.allocPrint(h.A(), "Method \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ method, option.path("allow.method"), shown }) catch "");
@@ -316,11 +313,13 @@ pub const ProjectNameSDK = struct {
             });
         };
 
+        const fetchargs = utility_mod.direct_args(self.get_root_ctx(), fetchargs_in) catch fetchargs_in;
+
         const ctx = self.sdkUtility.make_context(CtxSpec{
             .opname = "direct",
-            .ctrl = utility_mod.direct_ctrl(fetchargs_in),
+            .ctrl = utility_mod.direct_ctrl(fetchargs),
         }, self.get_root_ctx());
-        ctx.out_set("direct", .{ .val = fetchargs_in });
+        ctx.out_set("direct", .{ .val = fetchargs });
 
         const url = h.get_str(fetchdef, "url") orelse "";
         const fetched = self.sdkUtility.fetch(ctx, url, fetchdef) catch {
@@ -347,8 +346,9 @@ pub const ProjectNameSDK = struct {
                 else => "",
             };
             const no_body = status == 204 or status == 304 or std.mem.eql(u8, content_length, "0");
+            const text = utility_mod.is_event_stream(status, headers);
 
-            const jf = if (no_body) h.vnull() else h.getp(fetched, "json");
+            const jf = if (no_body or !utility_mod.has_body(fetched)) h.vnull() else h.getp(fetched, "json");
             const json_data: Value = if (jf == .function) h.call_json(jf) else blk: {
                 transfer_mod.cancelBody(fetched);
                 break :blk h.vnull();
@@ -365,7 +365,7 @@ pub const ProjectNameSDK = struct {
             else
                 null;
 
-            if (!no_body and (h.get_bool(fetched, "unreadable") orelse false)) {
+            if (!no_body and !text and (h.get_bool(fetched, "unreadable") orelse false)) {
                 const failed: ?*errmod.ProjectNameError = if (200 <= status and status < 300) null else ctx.make_error(
                     "request_status",
                     std.fmt.allocPrint(h.A(), "request: {d}: {s}", .{ status, h.get_str(fetched, "statusText") orelse "" }) catch "",
@@ -386,7 +386,7 @@ pub const ProjectNameSDK = struct {
                 .{ "ok", h.vbool(200 <= status and status < 300) },
                 .{ "status", h.vnum(status) },
                 .{ "headers", headers },
-                .{ "data", json_data },
+                .{ "data", if (text and h.is_noval(json_data)) (rawtext orelse json_data) else json_data },
             });
             if (rawtext) |t| h.setp(answer, "text", t);
             return answer;

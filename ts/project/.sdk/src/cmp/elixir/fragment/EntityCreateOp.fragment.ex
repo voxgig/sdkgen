@@ -24,7 +24,7 @@
 
         if result != nil do
           rd = S.getprop(result, "resdata")
-          if rd != nil, do: S.setprop(ent, "_data", H.or_(H.to_map(S.clone(rd)), S.jm([])))
+          if rd != nil, do: S.setprop(ent, "_data", H.or_(H.to_map(rd), S.jm([])))
         end
       end
 

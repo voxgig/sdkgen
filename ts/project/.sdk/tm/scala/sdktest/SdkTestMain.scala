@@ -9,7 +9,7 @@ import java.util.function.{BiFunction, Consumer, Function => JFunction, IntConsu
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.{Fetcher, OptionUtility, Origin}
+import SCALAPACKAGE.utility.{Binary, Fetcher, Json, Media, OptionUtility, Origin, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 object SdkTestMain {
@@ -79,6 +79,16 @@ object SdkTestMain {
     out
   }
 
+  // fhTexted is fhResponse as the SDK's own transport answers: the text it
+  // read, and the values it parsed from it.
+  def fhTexted(text: String, headers: JMap[String, Object]): JMap[String, Object] = {
+    val out = fhResponse(200, null, headers)
+    out.put("body", text)
+    out.put("json", new Media.TextJson(text, Json.parse(text)))
+    out.put("unreadable", B(false))
+    out
+  }
+
   // fhHeld is fhResponse with a body that counts the times it is let go.
   def fhHeld(status: Int, body: FhLetGo): JMap[String, Object] = {
     val res = fhResponse(status, om("ok" -> B(status < 400)), null)
@@ -116,6 +126,7 @@ object SdkTestMain {
 
   final class FhOpSpec {
     var entity = ""; var op = ""; var method = ""; var path = ""
+    var point: JMap[String, Object] = null
     var query: JMap[String, Object] = null
     var headers: JMap[String, Object] = null
     var body: Object = null
@@ -129,6 +140,8 @@ object SdkTestMain {
     def withReqdata(d: JMap[String, Object]): FhOpSpec = { reqdata = d; this }
     def withPath(p: String): FhOpSpec = { path = p; this }
     def withMethod(m: String): FhOpSpec = { method = m; this }
+    def withPoint(p: JMap[String, Object]): FhOpSpec = { point = p; this }
+    def withBody(b: Object): FhOpSpec = { body = b; this }
     def withHeaders(h: JMap[String, Object]): FhOpSpec = { headers = h; this }
     def withQuery(q: JMap[String, Object]): FhOpSpec = { query = q; this }
     def withCtrl(c: JMap[String, Object]): FhOpSpec = { ctrl = c; this }
@@ -312,6 +325,15 @@ object SdkTestMain {
 
   // ================= feature behavior tests =================================
 
+  // What a feature that lists its records on the client keeps of them: the
+  // records made, those kept, and its options. The default keeps a thousand.
+  private def maxCases: Seq[(Int, Int, JMap[String, Object])] =
+    Seq((3, 2, om("max" -> I(2))), (3, 0, om("max" -> I(0))), (1001, 1000, om()))
+
+  // What the oldest record the feature still has says under a key.
+  private def oldest(records: JList[JMap[String, Object]], key: String): Object =
+    if (records.isEmpty) null else records.get(0).get(key)
+
   private def testNetsim(): Unit = {
     { val clk = new FhClock(); val f = new NetsimFeature()
       val h = fhMake(null, fhF(f, om("latency" -> I(250), "sleep" -> f0(clk.sleepFn))))
@@ -340,6 +362,14 @@ object SdkTestMain {
     { val f = new NetsimFeature()
       val h = fhMake(null, fhF(f, om("rateLimitTimes" -> I(1), "retryAfter" -> I(3))))
       val r = h.op(fhOp("load")); eqI("netsim.429", 429, r.result.status); eq("netsim.retryAfter", "3", r.result.headers.get("retry-after")) }
+    for ((records, kept, options) <- maxCases) {
+      val f = new NetsimFeature()
+      options.put("errorTimes", I(1)); options.put("failTimes", I(2))
+      val h = fhMake(null, fhF(f, options))
+      for (_ <- 1 to records) h.op(fhOp("load"))
+      eqI("netsim.max.calls", records, f.calls); eqI("netsim.max.kept", kept, f.applied.size())
+      eq("netsim.max.oldest", if (kept > 0) I(503) else null, oldest(f.applied, "failStatus"))
+    }
     { val f = new NetsimFeature()
       val h = fhMake(null, fhF(f, om("active" -> B(false), "offline" -> B(true))))
       val r = h.op(fhOp("load")); check("netsim.inactive.ok", r.ok, "err=" + r.err); eqI("netsim.inactive.calls", 0, f.calls) }
@@ -455,6 +485,17 @@ object SdkTestMain {
       val h = fhMake(null, fhF(new NetsimFeature(), om("failTimes" -> I(9), "failStatus" -> I(500))),
         fhF(rf, om("retries" -> I(2), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
       eqI("retry.givesUp", 500, h.op(fhOp("load")).result.status) }
+    for ((records, kept, options) <- maxCases) {
+      val clk = new FhClock(); val f = new RetryFeature()
+      val rec = new FhRecorder()
+      rec.reply = (n, fd) => fhResponse(if (n.intValue() <= records) 503 else 200, om(), null)
+      options.put("retries", I(records)); options.put("minDelay", I(1)); options.put("factor", I(1))
+      options.put("jitter", B(false)); options.put("sleep", f0(clk.sleepFn))
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, options))
+      val r = h.op(fhOp("load")); check("retry.max.ok", r.ok, "err=" + r.err)
+      eqI("retry.max.attempts", records, f.attempts); eqI("retry.max.kept", kept, f.retries.size())
+      eq("retry.max.oldest", if (kept > 0) I(2) else null, oldest(f.retries, "attempt"))
+    }
     { val rec = new FhRecorder(); rec.reply = (n, fd) => fhResponse(404, null, null)
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(0))))
       h.op(fhOp("load")); eqI("retry.nonRetryable", 1, rec.calls.size()) }
@@ -469,6 +510,32 @@ object SdkTestMain {
       val srv: FetcherFn = (c, u, fd) => { n(0) += 1; throw c.makeError("boom", "boom") }
       val h = fhMake(srv, fhF(new RetryFeature(), om("retries" -> I(2), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
       val r = h.op(fhOp("load")); check("retry.transportError.fail", !r.ok, "expected failure"); eqI("retry.transportError.attempts", 3, n(0)) }
+    // What a call with retry on does where the transport fails with `code`.
+    def retried(code: String): String = {
+      val clk = new FhClock(); val rf = new RetryFeature(); val n = new Array[Int](1)
+      val srv: FetcherFn = (c, u, fd) => {
+        n(0) += 1
+        if (code == null) throw new IllegalStateException("no answer")
+        throw c.makeError(code, "no answer")
+      }
+      val h = fhMake(srv, fhF(rf, om("retries" -> I(2), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
+      check("retry.refused.fail", !h.op(fhOp("load")).ok, "expected failure")
+      "" + n(0) + " sent, " + rf.retries.size() + " records, " + clk.t + " ms"
+    }
+    for (code <- List("fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted")) {
+      eq("retry.refused." + code, "1 sent, 0 records, 0 ms", retried(code))
+    }
+    for (code <- List("timeout", "netsim_conn", null)) {
+      eq("retry.failed." + code, "3 sent, 2 records, 3 ms", retried(code))
+    }
+    if (SdkTestSupport.takesOption("feature.retry.count")) { val clk = new FhClock()
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "https://127.0.0.1:1",
+        "auth" -> om("active" -> B(false)), "tls" -> om("fingerprint" -> "none"),
+        "feature" -> om("retry" -> om("active" -> B(true), "sleep" -> f0(clk.sleepFn))))))
+      val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
+      val code = try { ctx.utility.fetcher(ctx, "https://127.0.0.1:1/w", om("method" -> "GET", "headers" -> om())); "answered" }
+        catch { case e: SdkError => e.code }
+      eq("retry.aFingerprintThatIsNoneIsRefusedOnce", "fetch_tls after 0 ms", code + " after " + clk.t + " ms") }
     { val secret = "sk-retry-secret-0123456789"; val rf = new RetryFeature()
       val srv: FetcherFn = (c, u, fd) => throw new IllegalStateException("no answer from " + u + "?key=" + secret)
       val h = fhMake(srv, fhF(rf, om("retries" -> I(1), "minDelay" -> I(0))))
@@ -636,6 +703,27 @@ object SdkTestMain {
       eqI("cache.tenantHeader", 2, rec.calls.size())
       h.op(fhOp("load").withPath("/w/1").withHeaders(om("x-tenant" -> "tenant-b")))
       eqI("cache.sameHeaders", 2, rec.calls.size()) }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    for ((writer, own) <- Seq(
+        (fhF(new ClienttrackFeature(), om()), "X-Client-Id"),
+        (fhF(new ClienttrackFeature(), om("headers" -> om("request" -> "X-Call"))), "X-Request-Id"),
+        (fhF(new TelemetryFeature(), om()), "X-Mine"),
+        (fhF(new TelemetryFeature(),
+          om("headers" -> om("trace" -> "X-A", "span" -> "X-B", "parent" -> "X-C"))), "traceparent"))) {
+      val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))), writer)
+      val sent = Seq(om(), om(), om(own -> "a"), om(own -> "b"), om(own -> "b")).map { mine =>
+        h.op(fhOp("load").withPath("/w/1").withHeaders(mine))
+        rec.calls.size()
+      }
+      check("cache.writtenAnew beside " + own, sent == Seq(1, 1, 2, 3, 3), "requests sent: " + sent)
+    }
+    { val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd),
+        fhF(new CacheFeature(), om("methods" -> jl("GET", "POST"))), fhF(new IdempotencyFeature(), null))
+      h.op(fhOp("create").withPath("/w"))
+      h.op(fhOp("create").withPath("/w"))
+      eqI("cache.idempotentWrites", 2, rec.calls.size()) }
     { val rec = new FhRecorder(); val f = new CacheFeature()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
       val paths = Seq("/w/1", "/w", "/w/1/part", "/other/1", "/w/2")
@@ -660,11 +748,12 @@ object SdkTestMain {
     // The answer a replay stands in for, its body unread, is let go once; one
     // read by its json, or passed by unread for another type, is not.
     { val shapes = new LinkedHashMap[String, Object]()
-      for (shape <- Seq("no reader", "read by its json", "another type than JSON")) {
+      for (shape <- Seq("no reader", "a null body", "read by its json", "another type than JSON")) {
         val body = new FhLetGo(); val rec = new FhRecorder()
         rec.reply = (n, fd) => {
           val res = fhHeld(200, body)
-          if ("read by its json" != shape) res.remove("json")
+          if ("a null body" == shape) { res.put("stream", body); res.put("body", null) }
+          else if ("read by its json" != shape) res.remove("json")
           if ("another type than JSON" == shape) res.put("headers", om("content-type" -> "audio/wav"))
           res
         }
@@ -672,8 +761,165 @@ object SdkTestMain {
         h.op(fhOp("load").withPath("/w/1"))
         shapes.put(shape, I(body.count))
       }
-      eq("cache.letGo", om("no reader" -> I(1), "read by its json" -> I(0), "another type than JSON" -> I(0)),
-        shapes) }
+      eq("cache.letGo", om("no reader" -> I(1), "a null body" -> I(1), "read by its json" -> I(0),
+        "another type than JSON" -> I(0)), shapes) }
+  }
+
+  private def jsonOf(res: Object): Object =
+    res.asInstanceOf[JMap[String, Object]].get("json").asInstanceOf[Supplier[Object]].get()
+
+  // Changes an answer where a later one would show it: at its top and below it.
+  private def change(data: Object): Unit = {
+    val seen = data.asInstanceOf[JMap[String, Object]]
+    seen.get("list").asInstanceOf[JList[Object]].get(1).asInstanceOf[JMap[String, Object]].put("deep", "changed")
+    seen.put("id", "changed")
+  }
+
+  private def testCacheBodies(): Unit = {
+    // Each answer has a body of its own, and the entry holds the text alone.
+    { val text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5," +
+        "\"none\":null,\"empty\":[],\"bare\":{}}"
+      val rec = new FhRecorder(); rec.reply = (n, fd) => fhTexted(text, null); val f = new CacheFeature()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
+      def load(): FhOpResult = h.op(fhOp("load").withPath("/w/1"))
+      val miss = load(); val hit = load()
+      for (answer <- Seq(miss, hit)) {
+        check("cache.own.answer", Json.parse(text) == answer.data, "got " + answer.data)
+        change(answer.data)
+        eq("cache.own.later", text, Struct.jsonify(load().data, java.util.Map.of("indent", 0)))
+      }
+      eqI("cache.own.calls", 1, rec.calls.size()); eq("cache.own.text", text, hit.ctx.response.body)
+      // An entry counts the values it holds beside its text.
+      eqL("cache.own.size", text.length, f.size) }
+    // A byte-order mark stays in the text alone.
+    { val text = "\uFEFF{\"id\":\"w1\"}"
+      val rec = new FhRecorder(); val f = new CacheFeature()
+      rec.reply = (n, fd) => { val res = fhTexted("{\"id\":\"w1\"}", null); res.put("body", text); res }
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
+      for (which <- Seq("miss", "hit")) {
+        val answer = h.op(fhOp("load").withPath("/w/1"))
+        check("cache.marked." + which, om("id" -> "w1") == answer.data, "got " + answer.data)
+        eq("cache.marked.text." + which, text, answer.ctx.response.body)
+      }
+      eqI("cache.marked.calls", 1, rec.calls.size()); eqL("cache.marked.size", text.length, f.size) }
+    // Values come back as the transport gave them: from the text, each number
+    // would be a Long.
+    { def made(): JMap[String, Object] = om("id" -> "w1", "moons" -> I(3), "list" -> jl(I(1), om("deep" -> B(true))))
+      for (text <- Seq("not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}")) {
+        val seed = made(); val rec = new FhRecorder()
+        rec.reply = (n, fd) => { val res = fhResponse(200, seed, null); res.put("body", text); res }
+        val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
+        def load(): Object = h.op(fhOp("load").withPath("/w/1")).data
+        for (n <- 0 to 1) {
+          val seen = load()
+          check("cache.values.answer" + n, made() == seen, "got " + seen)
+          change(seen)
+          check("cache.values.seed" + n, made() == seed, "a change reached the transport's own value")
+        }
+        seed.put("id", "theirs")
+        check("cache.values.entry", made() == load(), "the entry holds the transport's own value")
+        eqI("cache.values.calls", 1, rec.calls.size())
+      } }
+    // What a wrapper beneath the cache changed is what every answer has.
+    { def ours(): JMap[String, Object] = om("id" -> "w1", "name" -> "ours")
+      def renamed(data: Object): Object = { data.asInstanceOf[JMap[String, Object]].put("name", "ours"); data }
+      def answering(res: JMap[String, Object], json: Supplier[Object]): Unit = res.put("json", json)
+      val wrappers = Seq[(String, JMap[String, Object] => Unit)](
+        ("inPlace", res => renamed(jsonOf(res))),
+        ("ownJson", res => answering(res, () => ours())),
+        ("inPlaceOnceRead", res => {
+          val read = res.get("json").asInstanceOf[Supplier[Object]]
+          answering(res, () => renamed(read.get()))
+        }))
+      for ((how, wrapper) <- wrappers) {
+        val rec = new FhRecorder()
+        rec.reply = (n, fd) => {
+          val res = fhTexted("{\"id\":\"w1\",\"name\":\"theirs\"}", null)
+          wrapper(res)
+          res
+        }
+        val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
+        for (n <- 0 to 1) {
+          val seen = h.op(fhOp("load").withPath("/w/1")).data
+          check("cache.wrapper." + how + n, ours() == seen, "got " + seen)
+        }
+        eqI("cache.wrapper." + how + ".calls", 1, rec.calls.size())
+      } }
+    // The text is no JSON, so that a reading of it shows.
+    for (timed <- Seq(false, true)) {
+      val value = om("id" -> "w1"); val f = new CacheFeature()
+      val srv: FetcherFn = (c, u, fd) => {
+        val res = fhResponse(200, null, null)
+        res.put("body", "unread"); res.put("json", new Media.TextJson("unread", value))
+        res
+      }
+      val cache = fhF(f, om("ttl" -> I(10000)))
+      val h = if (timed) fhMake(srv, fhF(new TimeoutFeature(), om("ms" -> I(10000))), cache) else fhMake(srv, cache)
+      val data = h.op(fhOp("load").withPath("/w/1")).data
+      check("cache.told.value." + timed, value eq data, "the value was copied: " + data)
+      eqL("cache.told.size." + timed, 6, f.size)
+    }
+    // What it will not store it hands on unread, but for how long values are,
+    // which shows only once they are read.
+    { val over = "x" * 99
+      val cases = Seq(
+        ("text", fhTexted("\"" + over + "\"", null), 0),
+        ("lifetime", fhTexted("\"x\"", om("cache-control" -> "no-store")), 0),
+        ("values", fhResponse(200, over, null), 1))
+      for ((what, res, reads) <- cases) {
+        val want = jsonOf(res); var seen = 0; val f = new CacheFeature()
+        val counted: Supplier[Object] = () => { seen += 1; want }
+        res.put("json", counted)
+        val h = fhMake((c, u, fd) => res, fhF(f, om("ttl" -> I(10000), "size" -> om("max" -> I(100)))))
+        val out = h.utility.fetcher(h.rootctx, "http://api.test/w/1", om("method" -> "GET"))
+        eqI("cache.unstored." + what + ".reads", reads, seen); eq("cache.unstored." + what, want, jsonOf(out))
+        eqI("cache.unstored." + what + ".bypass", 1, f.bypass); eqL("cache.unstored." + what + ".size", 0, f.size)
+      } }
+  }
+
+  // The bound on the text the whole store holds, and what gives it back.
+  private def testCacheSizes(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var calls = 0; val f = new CacheFeature()
+      val srv: FetcherFn = (c, u, fd) => { calls += 1; fhTexted("\"" + calls + "\"", null) }
+      val h = fhMake(srv, fhF(f, om("max" -> I(max))))
+      for (read <- Seq("1", "2")) eq("cache.max" + max + ".read" + read, read, h.op(fhOp("load")).data)
+      eqI("cache.max" + max + ".hit", 0, f.hit); eqI("cache.max" + max + ".miss", 0, f.miss)
+      eqI("cache.max" + max + ".bypass", 2, f.bypass); eqL("cache.max" + max + ".size", 0, f.size) }
+    { val sizes = Map("/a" -> 40, "/b" -> 40, "/c" -> 40, "/large" -> 90, "/over" -> 101)
+      var calls = 0; val f = new CacheFeature()
+      val srv: FetcherFn = (c, u, fd) => {
+        calls += 1
+        fhTexted("\"" + "x" * (sizes(u.substring("http://api.test".length)) - 2) + "\"", null)
+      }
+      val h = fhMake(srv, fhF(f, om("ttl" -> I(10000), "size" -> om("max" -> I(100)))))
+      val steps = Seq(("/a", 1, 40), ("/b", 2, 80),
+        // The oldest goes, and the two newest stay.
+        ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),
+        // Longer than the bound by itself: handed on whole, and nothing goes.
+        ("/over", 4, 80), ("/b", 4, 80),
+        ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40))
+      for ((path, wanted, total) <- steps) {
+        val data = h.op(fhOp("load").withPath(path)).data
+        eqI("cache.bound" + path + ".read", sizes(path) - 2, String.valueOf(data).length)
+        eqI("cache.bound" + path + ".calls", wanted, calls); eqL("cache.bound" + path + ".size", total, f.size)
+      }
+      eqI("cache.bound.bypass", 1, f.bypass) }
+    { val clk = new FhClock(); val rec = new FhRecorder(); val f = new CacheFeature()
+      rec.reply = (n, fd) => if (n.intValue() == 9) fhResponse(500, null, null) else fhTexted("\"" + n + "\"", null)
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd),
+        fhF(f, om("ttl" -> I(10000), "max" -> I(2), "now" -> f0(clk.nowFn))))
+      val steps = Seq(("load", "/a", 0, 3),
+        ("load", "/a", 20000, 3), // replaces the expired one
+        ("load", "/b", 0, 6),
+        ("load", "/c", 0, 6), // evicts /a
+        ("update", "/b", 0, 3), ("update", "/c", 0, 0),
+        ("load", "/d", 0, 3), ("load", "/e", 20000, 6),
+        ("load", "/d", 0, 3)) // expired, and the read then failed
+      for ((op, path, ms, total) <- steps) {
+        clk.advance(ms); h.op(fhOp(op).withPath(path))
+        eqL("cache.gives." + op + path, total, f.size)
+      } }
   }
 
   private def testIdempotency(): Unit = {
@@ -907,12 +1153,28 @@ object SdkTestMain {
       val idg: JFunction[String, String] = (k) => k + "-X"
       val h = fhMake(null, fhF(f, om("idgen" -> idg, "now" -> f0(clk.nowFn))))
       h.op(fhOp("load")); eq("telemetry.injId", "trace-X", f.spans.get(0).get("traceId")); eq("telemetry.injDur", java.lang.Long.valueOf(0L), f.spans.get(0).get("durationMs")) }
+    for ((records, kept, options) <- maxCases) {
+      val f = new TelemetryFeature(); var exported = 0
+      val exp: Consumer[JMap[String, Object]] = (m) => exported += 1
+      options.put("exporter", exp)
+      val h = fhMake(null, fhF(f, options))
+      for (n <- 1 to records) h.op(fhOp("load").withEntity("w" + n))
+      eqI("telemetry.max.exported", records, exported); eqI("telemetry.max.kept", kept, f.spans.size())
+      eqI("telemetry.max.open", 0, f.activeSpans)
+      eq("telemetry.max.oldest", if (kept > 0) "w2.load" else null, oldest(f.spans, "name"))
+    }
     { val f = new TelemetryFeature()
       val h = fhMake(null, fhF(f, om("active" -> B(false))))
       h.op(fhOp("load")); eqI("telemetry.inactive", 0, f.spans.size()) }
   }
 
   private def testDebug(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var seen = 0; val f = new DebugFeature()
+      val oe: Consumer[JMap[String, Object]] = (m) => seen += 1
+      val h = fhMake(null, fhF(f, om("max" -> I(max), "onEntry" -> oe)))
+      h.op(fhOp("load")); h.op(fhOp("list"))
+      eqI("debug.max" + max + ".kept", 0, f.entries.size()); eqI("debug.max" + max + ".onEntry", 2, seen) }
     { val seen = new ArrayList[JMap[String, Object]](); val f = new DebugFeature()
       val oe: Consumer[JMap[String, Object]] = (m) => seen.add(m)
       val h = fhMake(null, fhF(f, om("max" -> I(1), "onEntry" -> oe)))
@@ -970,6 +1232,12 @@ object SdkTestMain {
   }
 
   private def testAudit(): Unit = {
+    for (max <- Seq(0, -1)) {
+      var sunk = 0; val f = new AuditFeature()
+      val sink: Consumer[JMap[String, Object]] = (m) => sunk += 1
+      val h = fhMake(null, fhF(f, om("max" -> I(max), "sink" -> sink)))
+      h.op(fhOp("load")); h.op(fhOp("list"))
+      eqI("audit.max" + max + ".kept", 0, f.records.size()); eqI("audit.max" + max + ".sunk", 2, sunk) }
     { val sunk = new ArrayList[JMap[String, Object]](); val f = new AuditFeature()
       val sink: Consumer[JMap[String, Object]] = (m) => sunk.add(m)
       val h = fhMake(null, fhF(new NetsimFeature(), om("failTimes" -> I(1), "failStatus" -> I(500))), fhF(f, om("actor" -> "svc", "max" -> I(5), "sink" -> sink)))
@@ -1028,7 +1296,294 @@ object SdkTestMain {
       h.op(fhOp("load")); check("clienttrack.inactive", rec.headers(0).get("X-Client-Id") == null, "inactive must not stamp") }
   }
 
+  // What the config says of a list's paging, the answer the list gets, the
+  // requests it sends and the record it leaves. One with `answers` gets them in
+  // turn, and its record is that of the last one.
+  private val pagingCases = """
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+      {"name": "a blank cursor",
+        "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+        "urls": ["/w?page=1", "/w?cursor=c2"],
+        "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+      {"name": "a blank header",
+        "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+          {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+        "urls": ["/w?page=1", "/w?page=2"],
+        "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+      {"name": "a cursor of 0", "query": ["cursor"],
+        "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+        "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a next page of 0",
+        "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+          {"res": {}, "headers": {"x-next-page": "0"}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      {"name": "a next page of false",
+        "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      {"name": "more pages by their number", "query": ["page"],
+        "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+          {"res": {"has_more": false}}],
+        "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "more pages by their number in the body", "fields": ["page"],
+        "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+        "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "more pages and nothing to ask with",
+        "answers": [{"res": {"has_more": true}}],
+        "urls": ["/w?page=1"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+      {"name": "a link to the page just asked for", "options": {"limit": 5},
+        "answers": [{"res": {"next": "/w?page=1"}}],
+        "urls": ["/w?limit=5&page=1"],
+        "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+      {"name": "the page number just asked for",
+        "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+        "urls": ["/w?page=1", "/w?page=2"],
+        "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+      {"name": "a cursor that comes back",
+        "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+        "urls": ["/w?page=1", "/w?cursor=c2"],
+        "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+      {"name": "a scroll until a page is empty", "query": ["cursor"],
+        "page": {"cursor": "headers.x-cursor"},
+        "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+          {"res": [2], "headers": {"x-cursor": "s1"}},
+          {"res": [], "headers": {"x-cursor": "s1"}}],
+        "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+        "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+      {"name": "an empty page with a new cursor", "query": ["cursor"],
+        "page": {"cursor": "headers.x-cursor"},
+        "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+        "answers": [{"res": {"next_cursor": "c2"}},
+          {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+        "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+        "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+        "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+      {"name": "a cursor beside an empty next cursor",
+        "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+        "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a link to another origin",
+        "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+        "urls": ["/w?page=1"],
+        "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+          "hasMore": false, "unreachable": true}},
+      {"name": "a URL for the next page",
+        "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+      {"name": "a path for the next page",
+        "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+      {"name": "a page number where a next is a link", "options": {"next": "url"},
+        "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+      {"name": "a next that is a page number", "query": ["page"],
+        "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+        "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+        "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+      {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+        "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+        "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+        "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+        "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+        "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a link inside a next",
+        "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+          {"res": {"next": {"page": 4}}}],
+        "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+        "paging": {"next": null, "cursor": null, "hasMore": false}},
+      {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+        "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+      {"name": "a next that is a flag", "query": ["page"],
+        "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+      {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+        "answers": [{"res": {"meta": {"after": true}}}],
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+        "answers": [{"res": {"next_cursor": {"id": 5}}}],
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+        "body": {"about": "x"},
+        "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+          {"res": {"next_cursor": {}}}],
+        "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+        "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+      {"name": "a page count", "query": ["page"],
+        "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+        "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+        "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+        "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+        "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+          {"res": {"pages": [3], "limit": 2, "total": 4}}],
+        "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+      {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+        "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+          {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+      {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+        "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+        "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+      {"name": "a page size of 0", "query": ["page"],
+        "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+        "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+      {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+        "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+        "urls": ["/w?page=1", "/w?page=2"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a next link whose URL holds a comma", "query": ["page"],
+        "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+        "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a next page given as an object", "query": ["page"],
+        "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+          {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+        "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+        "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count beside a link that is not next", "query": ["page"],
+        "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count beside an empty header", "query": ["page"],
+        "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count beside a next of null", "query": ["page"],
+        "answers": [{"res": {"totalPages": 3, "next": null}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+        "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count on a route that takes no page",
+        "answers": [{"res": {"totalPages": 3}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+        "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+          {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+        "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+        "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+          {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+        "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+        "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+          {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+        "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+        "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+      {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+        "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+      {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+        "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+        "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+    ]
+  """
+
+  // A point as the generated config writes it.
+  private def pagingPoint(c: JMap[String, Object]): JMap[String, Object] = {
+    if (c.get("vars") != null) {
+      val vars = jl()
+      c.get("vars").asInstanceOf[JList[Object]].forEach(name => vars.add(om("name" -> name)))
+      return om("kind" -> "graphql", "method" -> "POST", "graphql" -> om("vars" -> vars, "page" ->
+        om("connpath" -> "data.w", "cursor" -> "pageInfo.endCursor", "more" -> "pageInfo.hasNextPage")))
+    }
+    val transform = om("res" -> "`body.items`")
+    val page = Helpers.toMapAny(c.get("page"))
+    if (page != null) {
+      val parts = om()
+      page.forEach((part, path) => parts.put(part, "`" + path + "`"))
+      transform.put("page", parts)
+    }
+    val query = jl()
+    val names = c.get("query").asInstanceOf[JList[Object]]
+    if (names != null) {
+      names.forEach(name => query.add(om("name" -> name, "orig" -> name, "kind" -> "query")))
+    }
+    val point = om("kind" -> "http", "method" -> "GET", "args" -> om("query" -> query),
+      "transform" -> transform)
+    if (c.get("fields") != null) {
+      point.put("method", "POST")
+      point.put("fields", c.get("fields"))
+    }
+    point
+  }
+
   private def testPaging(): Unit = {
+    val cases = Json.parse(pagingCases).asInstanceOf[JList[JMap[String, Object]]]
+    for (i <- 0 until cases.size) {
+      val c = cases.get(i)
+      val name = "paging." + c.get("name")
+      val rec = new FhRecorder()
+      val answers = if (c.get("answers") == null) jl(c) else c.get("answers").asInstanceOf[JList[Object]]
+      rec.reply = (n, fd) => {
+        val answer = Helpers.toMapAny(answers.get(math.min(n.intValue, answers.size) - 1))
+        fhResponse(200, answer.get("res"), Helpers.toMapAny(answer.get("headers")))
+      }
+      val h = fhMake((x, u, fd) => rec.fetch(x, u, fd),
+        fhF(new PagingFeature(), Helpers.toMapAny(c.get("options"))))
+      val pg = om()
+      val urls = c.get("urls").asInstanceOf[JList[Object]]
+      val bodies = c.get("bodies").asInstanceOf[JList[Object]]
+      for (n <- 0 until urls.size) {
+        val point = pagingPoint(c)
+        val body = Helpers.toMapAny(c.get("body"))
+        h.op(fhOp("list").withMethod(String.valueOf(point.get("method"))).withPath("/w").withPoint(point)
+          .withBody(if (body == null) null else new LinkedHashMap[String, Object](body))
+          .withCtrl(om("paging" -> pg)))
+        eq(name + ".url", "http://api.test" + urls.get(n), rec.url(n))
+        if (bodies != null) {
+          eq(name + ".body", bodies.get(n), Json.parse(String.valueOf(rec.fetchdef(n).get("body"))))
+        }
+        if (n + 1 < answers.size) {
+          eq(name + ".hasMore", B(true), pg.get("hasMore"))
+        } else if (n + 1 == answers.size) {
+          Helpers.toMapAny(c.get("paging")).forEach((part, want) => eq(name + "." + part, want, pg.get(part)))
+        }
+      }
+    }
     { val rec = new FhRecorder()
       rec.reply = (n, fd) => fhResponse(200, om("items" -> jl(I(1), I(2))),
         om("x-next-page" -> "2", "x-total-count" -> "5", "link" -> "</w?page=2>; rel=\"next\""))
@@ -1318,7 +1873,8 @@ object SdkTestMain {
   private def testMockOffersNoText(): Unit = {
     val clients = Seq(
       ProjectNameSDK.testSDK(),
-      ProjectNameSDK.testSDK(om("net" -> om("fail" -> om("times" -> I(1), "status" -> I(503)))), null))
+      ProjectNameSDK.testSDK(om("net" -> om("fail" -> om("times" -> I(1), "status" -> I(503)))),
+        SdkTestSupport.atPath(om("feature" -> om("retry" -> om("active" -> B(false)))))))
     clients.foreach { client =>
       val res = client.direct(om("path" -> "/ping"))
       check("netsim.mockOffersNoText", !res.containsKey("text"), "a test-mode result has no text: " + res)
@@ -1381,6 +1937,104 @@ object SdkTestMain {
     check("transformResponse.noValue.resdata", ctx.result.resdata == null, "resdata " + ctx.result.resdata)
   }
 
+  private def testFilePointErrorPastAByteOrderMark(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "load", "client" -> client, "utility" -> utility),
+      client.getRootCtx())
+    val body = "\uFEFF{\"id\":\"e1\"}".getBytes("UTF-8")
+    ctx.point = om("response" -> om("kind" -> "raw", "binary" -> B(true)))
+    ctx.response = new Response(om("status" -> I(422), "stream" -> new java.io.ByteArrayInputStream(body)))
+    ctx.result = new Result(om("status" -> I(422)))
+    utility.resultBody(ctx)
+    check("filePointError.marked", om("id" -> "e1") == ctx.result.body, "got " + ctx.result.body)
+  }
+
+  // ---- an answer and its body ----------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  // An answer, its json, what an operation and a raw request make of it, and
+  // the calls of json in two of each, without the cache and with it.
+  private final case class Answer(name: String, more: JMap[String, Object], json: () => Object,
+      operation: Seq[Object], direct: Seq[Object], calls: Int, cached: Int)
+
+  private def answers(): Seq[Answer] = {
+    val item: () => Object = () => om("id" -> "mock01")
+    val fails: () => Object = () => Json.parse("no json")
+    val cut: () => Object = () => throw new java.io.UncheckedIOException(new java.io.IOException("cut off"))
+    val read = Seq[Object](B(true), item(), null)
+    val none = Seq[Object](B(true), null, null)
+    val unreadable = Seq[Object](B(false), null, "response_json_invalid")
+    val unread = Seq[Object](B(false), null, "response_body_read")
+    val refused = Seq[Object](B(false), null, "request_status")
+    Seq(
+      Answer("one that names no body", om(), item, read, read, 4, 2),
+      Answer("a null body", om("body" -> null), item, none, none, 0, 0),
+      Answer("a 204", om("status" -> I(204)), item, none, none, 0, 0),
+      Answer("no length", om("headers" -> om("Content-Length" -> "0")), item, none, none, 0, 0),
+      Answer("a json that fails", om(), fails, unreadable, unreadable, 4, 4),
+      Answer("a body that is cut off", om(), cut, unread, unread, 4, 4),
+      Answer("an HTTP failure", om("status" -> I(500)), fails, refused, refused, 4, 4),
+      Answer("an HTTP failure that is cut off", om("status" -> I(500)), cut, refused, refused, 4, 4),
+      Answer("an HTTP failure that names a body", om("status" -> I(500), "body" -> "x"), fails,
+        refused, refused, 4, 4))
+  }
+
+  private def readAnswer(answer: Answer, feature: JMap[String, Object]): (Seq[Seq[Object]], Int) = {
+    var calls = 0
+    val json: Supplier[Object] = () => { calls += 1; answer.json() }
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => {
+      val res = om("status" -> I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
+      res.putAll(answer.more)
+      res
+    }
+    // A project may start retry or the cache for every client.
+    feature.put("retry", om("active" -> B(false)))
+    feature.putIfAbsent("cache", om("active" -> B(false)))
+    val client = new ProjectNameSDK(SdkTestSupport.atPath(
+      om("base" -> "http://h", "auth" -> om("active" -> B(false)), "feature" -> feature, "system" -> om("fetch" -> fetch))))
+    val status = answer.more.getOrDefault("status", I(200))
+    val out = (1 to 2).flatMap(_ => Seq(operate(client), ask(client, status)))
+    (out, calls)
+  }
+
+  private def operate(client: ProjectNameSDK): Seq[Object] = {
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "load", "client" -> client, "utility" -> utility),
+      client.getRootCtx())
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "GET",
+      "headers" -> om(), "step" -> "s"))
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
+    Seq[Object](B(ctx.result.ok), ctx.result.body, errCode(ctx.result.err))
+  }
+
+  private def ask(client: ProjectNameSDK, status: Object): Seq[Object] = {
+    val res = client.direct(om("path" -> "b"))
+    check("answer.status", status == res.get("status"), "expected " + status + ", got " + res.get("status"))
+    Seq[Object](res.get("ok"), res.get("data"), errCode(res.get("err").asInstanceOf[RuntimeException]))
+  }
+
+  private def errCode(err: RuntimeException): String = if (err == null) null else fhErrCode(err)
+
+  private def testAnswerBody(): Unit =
+    for (answer <- answers()) {
+      val want = Seq(answer.operation, answer.direct, answer.operation, answer.direct)
+      val (seen, calls) = readAnswer(answer, om())
+      check("answer." + answer.name, want == seen && answer.calls == calls,
+        "expected " + want + " in " + answer.calls + " calls of json, got " + seen + " in " + calls)
+    }
+
+  private def testAnswerBodyCached(): Unit =
+    if (Struct.getprop(Config.makeConfig(), "feature").asInstanceOf[JMap[String, Object]].get("cache") == null) {
+      println("answerBodyCached: no cache in this SDK")
+    } else for (answer <- answers()) {
+      val want = Seq(answer.operation, answer.direct, answer.operation, answer.direct)
+      val (seen, calls) = readAnswer(answer, om("cache" -> om("active" -> B(true), "ttl" -> I(10000))))
+      check("answerCached." + answer.name, want == seen && answer.cached == calls,
+        "expected " + want + " in " + answer.cached + " calls of json, got " + seen + " in " + calls)
+    }
+
   // ---- the explain record --------------------------------------------------
 
   // A body direct() does not read is let go once, whether or not it is
@@ -1397,11 +2051,30 @@ object SdkTestMain {
         if ("held as both" == shape) res.put("stream", body)
         res
       }
+      // A cache would read the answer itself.
       val res = new ProjectNameSDK(SdkTestSupport.atPath(om("auth" -> om("active" -> B(false)),
         "base" -> "http://direct.test/api", "allow" -> om("op" -> jl("direct")),
+        "feature" -> om("cache" -> om("active" -> B(false))),
         "system" -> om("fetch" -> fetch)))).direct(om("path" -> "/thing"))
       eq("direct.letGo." + shape + ".ok", B(true), res.get("ok"))
       eqI("direct.letGo." + shape, 1, body.count)
+    }
+  }
+
+  // A transport of a program's own may state neither headers nor a status text.
+  private def testDirectBareAnswer(): Unit = {
+    val cut: Supplier[Object] = () => throw new RuntimeException("cut")
+    val whole: Supplier[Object] = () => om("id" -> "a")
+    for (status <- Seq(200, 503)) {
+      val fetch: BiFunction[String, JMap[String, Object], Object] =
+        (_, _) => om("status" -> I(status), "json" -> (if (200 == status) whole else cut))
+      val res = new ProjectNameSDK(SdkTestSupport.atPath(om("auth" -> om("active" -> B(false)),
+        "base" -> "http://direct.test/api", "allow" -> om("op" -> jl("direct")),
+        "feature" -> om("retry" -> om("active" -> B(false))),
+        "system" -> om("fetch" -> fetch)))).direct(om("path" -> "/thing"))
+      eq("direct.bare." + status + ".ok", B(200 == status), res.get("ok"))
+      check("direct.bare." + status + ".headers", res.containsKey("headers") && null == res.get("headers"), "" + res)
+      check("direct.bare." + status + ".err", !String.valueOf(res.get("err")).contains("java.lang.Object"), "" + res)
     }
   }
 
@@ -1557,6 +2230,7 @@ object SdkTestMain {
       case _ => (om("x-other" -> "1", other -> "stale"), om("x-other" -> "1", name -> key))
     }
     val opts = SdkTestSupport.credential("K", "P", scheme)
+    opts.put("base", "http://h")
     SdkTestSupport.place(opts, "auth.prefix", "")
     for ((reqmatch, want) <- Seq((om(), wanted), (om("own" -> "stale"), if ("query" == where) wanted else seeded))) {
       val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
@@ -1678,6 +2352,8 @@ object SdkTestMain {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
       opts.put("auth", om("active" -> B(false)))
+      // A project may start cache for every client, which would answer the second.
+      opts.put("feature", om("cache" -> om("active" -> B(false))))
       val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
@@ -1959,8 +2635,10 @@ object SdkTestMain {
 
   // ---- listed records ------------------------------------------------------
 
-  // The first entity the client makes, whatever this API names it.
-  private def plAnEntity(client: ProjectNameSDK): Entity =
+  private def plAnEntity(client: ProjectNameSDK): Entity = plEntities(client).headOption.orNull
+
+  // The entities the client makes, whatever this API names them.
+  private def plEntities(client: ProjectNameSDK): List[Entity] =
     classOf[ProjectNameSDK].getMethods.sortBy(_.getName).iterator
       .filter { accessor =>
         val args = accessor.getParameterTypes
@@ -1968,8 +2646,8 @@ object SdkTestMain {
           classOf[JMap[?, ?]] == args(0) && classOf[Entity].isAssignableFrom(accessor.getReturnType)
       }
       .map(_.invoke(client, null.asInstanceOf[Object]))
-      .collectFirst { case e: Entity => e }
-      .orNull
+      .collect { case e: Entity => e }
+      .toList
 
   // A hook that records each name it fires, in front of the utility's own.
   private def plRecording(utility: Utility): JList[String] = {
@@ -1991,17 +2669,17 @@ object SdkTestMain {
     }
   }
 
-  // Whether an entity holds this utility, read off the entity.
-  private def plHolds(ent: Object, utility: Utility): Boolean = {
+  // What an entity holds in a field of its own.
+  private def plHeld(ent: Object, name: String): Object = {
     var c: Class[?] = ent.getClass
     while (c != null) {
       try {
-        val held = c.getDeclaredField("utility")
+        val held = c.getDeclaredField(name)
         held.setAccessible(true)
-        return utility eq held.get(ent)
+        return held.get(ent)
       } catch { case _: NoSuchFieldException => c = c.getSuperclass }
     }
-    throw new AssertionError(ent.getClass.getName + " holds no utility")
+    throw new AssertionError(ent.getClass.getName + " holds no " + name)
   }
 
   private def plItem(i: Int): JMap[String, Object] = om("id" -> ("item" + i))
@@ -2019,7 +2697,7 @@ object SdkTestMain {
     eqI("listedRecord.size", 3, listed.size())
     var i = 0
     while (i < listed.size()) {
-      check("listedRecord.utility." + i, plHolds(listed.get(i), utility),
+      check("listedRecord.utility." + i, utility eq plHeld(listed.get(i), "utility"),
         "listed record " + i + " holds a utility of its own, not the client's")
       eq("listedRecord.data." + i, Struct.jsonify(plItem(i)),
         Struct.jsonify(listed.get(i).asInstanceOf[Entity].data()))
@@ -2076,6 +2754,149 @@ object SdkTestMain {
       taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta)
   }
 
+  // ---- a transform that is one path ----------------------------------------
+
+  private val PathMethods = Seq("load" -> "GET", "create" -> "POST", "update" -> "PUT", "patch" -> "PATCH",
+    "remove" -> "DELETE")
+
+  private def pathRecord(): JMap[String, Object] = om("id" -> "item0",
+    "b" -> jl(java.lang.Long.valueOf(1L), om("x" -> null)), "a" -> java.lang.Double.valueOf(2.5))
+
+  private def pathChange(record: Object): Unit = {
+    val held = record.asInstanceOf[JMap[String, Object]]
+    held.put("id", "changed")
+    held.get("b").asInstanceOf[JList[Object]].get(1).asInstanceOf[JMap[String, Object]].put("x", "changed")
+  }
+
+  // A client whose every operation takes the test's transform and answer. Its
+  // hooks are the test's alone, so that no feature of the project takes a part.
+  private final class PathClient(res: Object, clean: Boolean = true) {
+    val sent = new ArrayList[Object]()
+    var asked: JMap[String, Object] = om()
+    var ctx: Context = null
+    var hook: HookFn = (_, _) => ()
+
+    private val client: ProjectNameSDK = {
+      def off: JMap[String, Object] = om("active" -> B(false))
+      val json: Supplier[Object] = () => om("items" -> pathRecord())
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, fetchdef) => {
+        asked = fetchdef
+        sent.add(fetchdef.get("body"))
+        om("status" -> I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
+      }
+      new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://h", "auth" -> off,
+        "clean" -> om("active" -> B(clean)), "feature" -> om("retry" -> off, "cache" -> off),
+        "system" -> om("fetch" -> fetch))))
+    }
+
+    client.getRootCtx().utility.featureHook = (hooked: Context, name: String) => {
+      if ("PrePoint" == name) {
+        ctx = hooked
+        hooked.out.put("point", om("method" -> PathMethods.toMap.apply(hooked.op.name), "parts" -> jl("a"),
+          "params" -> jl(), "args" -> om(), "transform" -> om("req" -> "`reqdata`", "res" -> res)))
+      }
+      hook(hooked, name)
+    }
+
+    // The first entity that has the operation, once it has run it, or null.
+    def run(op: String, arg: JMap[String, Object], ctrl: JMap[String, Object] = null): Entity = {
+      val ran = plEntities(client).collect { case ent: SdkEntity => ent }.find { ent =>
+        ctx = null
+        try call(ent, op, arg, ctrl)
+        catch { case _: RuntimeException if ctx == null => }
+        ctx != null
+      }
+      if (ran.isEmpty) println("onePath: skipped, this SDK has no entity with a " + op)
+      ran.orNull
+    }
+
+    def call(ent: SdkEntity, op: String, arg: JMap[String, Object], ctrl: JMap[String, Object] = null): Unit = op match {
+      case "load" => ent.load(arg, ctrl)
+      case "create" => ent.create(arg, ctrl)
+      case "update" => ent.update(arg, ctrl)
+      case "patch" => ent.patch(arg, ctrl)
+      case _ => ent.remove(arg, ctrl)
+    }
+  }
+
+  private def testOnePathRecord(): Unit =
+    for ((op, _) <- PathMethods) {
+      val run = new PathClient("`body.items`")
+      val ent = run.run(op, om())
+      if (ent != null) {
+        val result = run.ctx.result
+        check("onePath.record." + op, pathRecord() == result.resdata, "got " + result.resdata)
+        check("onePath.itself." + op, (Struct.getprop(result.body, "items") eq result.resdata) &&
+          (result.resdata eq plHeld(ent, "dataState")), "the record was copied")
+        pathChange(ent.data())
+        check("onePath.data." + op, pathRecord() == ent.data(), "a change to what data() gave reached the entity")
+      }
+    }
+
+  private def testOnePathRead(): Unit =
+    for ((res, want) <- Seq[(Object, Object)](("`body.nope`", null), ("`body.items.b.1.x`", null),
+        ("`body.items.id`", "item0"),
+        (om("id" -> "`body.items.id`", "none" -> "`body.nope`"), om("id" -> "item0")))) {
+      val run = new PathClient(res)
+      if (run.run("load", null) != null) {
+        val data = run.ctx.result.resdata
+        check("onePath.read." + res, want == data, "expected " + want + ", got " + data)
+      }
+    }
+
+  private def testOnePathBody(): Unit = {
+    def made(): JMap[String, Object] =
+      om("name" -> "n", "list" -> jl(om("n" -> java.lang.Double.valueOf(1.5))), "none" -> null)
+    val hook: HookFn = (ctx, name) =>
+      if ("PreRequest" == name) {
+        val body = ctx.spec.body.asInstanceOf[JMap[String, Object]]
+        body.put("name", "hook")
+        body.get("list").asInstanceOf[JList[Object]].get(0).asInstanceOf[JMap[String, Object]].put("n", "hook")
+      }
+    for (op <- Seq("create", "update", "patch")) {
+      val run = new PathClient("`body.items`")
+      val data = made()
+      if (run.run(op, data) != null) {
+        run.hook = hook
+        run.run(op, data)
+        val want = jl("{\"name\":\"n\",\"list\":[{\"n\":1.5}],\"none\":null}",
+          "{\"name\":\"hook\",\"list\":[{\"n\":\"hook\"}],\"none\":null}")
+        check("onePath.sent." + op, want == run.sent, "got " + run.sent)
+        check("onePath.caller." + op, made() == data, "a hook changed the data of the caller")
+      }
+    }
+  }
+
+  private def testOnePathExplain(): Unit =
+    for (clean <- Seq(true, false)) {
+      val explain = om()
+      val ent = new PathClient("`body.items`", clean).run("load", null, om("explain" -> explain))
+      if (ent != null) {
+        val (body, resdata) = explain.get("result") match {
+          case live: Result => (live.body, live.resdata)
+          case held => (Struct.getprop(held, "body"), Struct.getprop(held, "resdata"))
+        }
+        for (record <- Seq(Struct.getprop(body, "items"), resdata)) {
+          check("onePath.explain." + clean, pathRecord() == record, "got " + record)
+          pathChange(record)
+        }
+        check("onePath.explain.entity." + clean, pathRecord() == ent.data(), "a change to the record reached the entity")
+      }
+    }
+
+  // The cache then needs no reading of its own for a miss.
+  private def testTransportJson(): Unit =
+    for ((text, want) <- Seq[(String, Object)](("{\"id\":\"item0\"}", om("id" -> "item0")), ("", null))) {
+      val res = esServed(esReply(200, "application/json", text)) { base =>
+        val client = esLive(om("feature" -> om("cache" -> om("active" -> B(false)))))
+        val utility = client.getUtility()
+        utility.fetcher(utility.makeContext(om("opname" -> "load"), client.getRootCtx()), base, om("method" -> "GET"))
+      }.asInstanceOf[JMap[String, Object]]
+      check("transportJson.told", Media.TextJson.unread(res), "the text is to be read again")
+      eq("transportJson.value", want, jsonOf(res))
+      check("transportJson.taken", !Media.TextJson.unread(res), "a value that was taken may have changed")
+    }
+
   // The point is what the generated config holds for an update whose definition
   // declares no body.
   private def undeclaredBodySpec(data: JMap[String, Object], call: JMap[String, Object] = null): Spec = {
@@ -2093,7 +2914,7 @@ object SdkTestMain {
       "body" -> om("kind" -> "none"))
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "headers" -> ownHeaders(call)))
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "PUT", "headers" -> ownHeaders(call)))
     ctx.spec.params = utility.prepareParams(ctx)
     ctx.spec.body = utility.prepareBody(ctx)
     utility.makeFetchDef(ctx)
@@ -2130,10 +2951,13 @@ object SdkTestMain {
       utility.makeFetchDef(ctx).get("headers")
     }
     val own = om("Content-Type" -> "text/plain")
-    eq("unusedContentType.delete", om(), sentHeaders("DELETE"))
+    Seq("POST", "PUT", "PATCH", "DELETE").foreach { method =>
+      eq("unusedContentType." + method, om(), sentHeaders(method))
+    }
     eq("unusedContentType.deleteOwn", own, sentHeaders("DELETE", null, own))
     eq("unusedContentType.deleteBody", ownHeaders(), sentHeaders("DELETE", om("x" -> I(1))))
     eq("unusedContentType.get", ownHeaders(), sentHeaders("GET"))
+    eq("unusedContentType.head", ownHeaders(), sentHeaders("HEAD"))
   }
 
   // A buffer limit that is not a whole number of bytes is no limit: a stream
@@ -2153,10 +2977,848 @@ object SdkTestMain {
     }, "expected the stream read whole, got " + body)
   }
 
+  // ---- event streams -------------------------------------------------------
+
+  private val EVENTS = "text/event-stream"
+  private val STREAM = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+  private def esReply(status: Int, ctype: String, text: String): com.sun.net.httpserver.HttpHandler =
+    (exchange: com.sun.net.httpserver.HttpExchange) => {
+      val body = text.getBytes("UTF-8")
+      exchange.getRequestBody.readAllBytes()
+      exchange.getResponseHeaders.set("content-type", ctype)
+      exchange.sendResponseHeaders(status, if (body.isEmpty) -1L else body.length.toLong)
+      exchange.getResponseBody.write(body)
+      exchange.close()
+    }
+
+  // What the call gives, handed the base URL of a server that answers so.
+  private def esServed[T](answer: com.sun.net.httpserver.HttpHandler)(call: String => T): T = {
+    val server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    val handlers = java.util.concurrent.Executors.newCachedThreadPool()
+    server.setExecutor(handlers)
+    server.createContext("/", answer)
+    server.start()
+    try call("http://127.0.0.1:" + server.getAddress.getPort)
+    finally { server.stop(0); handlers.shutdownNow() }
+  }
+
+  private def esLive(sdkopts: JMap[String, Object]): ProjectNameSDK =
+    new ProjectNameSDK(SdkTestSupport.atPath(SdkTestSupport.merge(
+      om("base" -> "http://h", "auth" -> om("active" -> B(false))), sdkopts)))
+
+  // One operation through the pipeline's own steps and the SDK's own transport.
+  private def esAnswered(opname: String, sdkopts: JMap[String, Object],
+      answer: com.sun.net.httpserver.HttpHandler): Context = {
+    val client = esLive(sdkopts)
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> opname), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> opname))
+    ctx.point = om("response" -> om("kind" -> "json", "media" -> "application/json"),
+      "transform" -> om("res" -> "`body.item`"))
+    esServed(answer) { base =>
+      ctx.spec = new Spec(om("base" -> base, "path" -> "thing", "method" -> "POST",
+        "headers" -> om(), "step" -> "s"))
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      utility.makeResult(ctx)
+    }
+    ctx
+  }
+
+  private def testEventStreamRecord(): Unit = {
+    for (opname <- Seq("load", "create", "update", "patch", "remove")) {
+      val result = esAnswered(opname, om(), esReply(200, EVENTS, STREAM)).result
+      check("eventStream." + opname + ".ok", result.ok, "err=" + result.err)
+      eq("eventStream." + opname + ".text", STREAM, result.text)
+      eq("eventStream." + opname + ".record", om("$body" -> STREAM), result.resdata)
+    }
+    for (ctype <- Seq(EVENTS + "; charset=utf-8", "TEXT/Event-Stream", EVENTS + ";x=y")) {
+      eq("eventStream.type." + ctype, om("$body" -> STREAM),
+        esAnswered("create", om(), esReply(200, ctype, STREAM)).result.resdata)
+    }
+
+    val empty = esAnswered("load", om(), esReply(200, EVENTS, "")).result
+    check("eventStream.empty.ok", empty.ok, "err=" + empty.err)
+    eq("eventStream.empty.record", om("$body" -> ""), empty.resdata)
+    val none = esAnswered("load", om(), esReply(204, EVENTS, "")).result
+    check("eventStream.204.ok", none.ok, "err=" + none.err)
+    eq("eventStream.204.record", null, none.resdata)
+
+    // A server may send plain JSON under this type, which has always given its record.
+    eq("eventStream.oneJsonValue", om("id" -> "e1"), esAnswered("load", om(),
+      esReply(200, EVENTS, "{\"item\": {\"id\": \"e1\"}}")).result.resdata)
+  }
+
+  // A stream that a transport of the caller's hands over is read once.
+  private def testEventStreamHandedOver(): Unit =
+    for ((text, record) <- Seq(STREAM -> om("$body" -> STREAM),
+        "{\"item\": {\"id\": \"e1\"}}" -> om("id" -> "e1"))) {
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => {
+        val body = new java.io.ByteArrayInputStream(text.getBytes("UTF-8"))
+        val json: Supplier[Object] = () => SCALAPACKAGE.utility.Json.parse(new String(body.readAllBytes(), "UTF-8"))
+        om("status" -> I(200), "headers" -> om("content-type" -> EVENTS), "body" -> body, "json" -> json)
+      }
+      val result = esAnswered("load", om("system" -> om("fetch" -> fetch)), esReply(500, "text/html", "")).result
+      check("eventStream.handedOver.ok", result.ok, "err=" + result.err)
+      eq("eventStream.handedOver.text", text, result.text)
+      eq("eventStream.handedOver.record", record, result.resdata)
+    }
+
+  // Only a JSON failure of a transport falls back to the text.
+  private def testEventStreamTransportFails(): Unit =
+    for ((failure, code) <- Seq[(RuntimeException, String)](new IllegalArgumentException("json: unexpected d") -> "",
+        new java.io.UncheckedIOException(new java.io.IOException("reset")) -> "response_body_read",
+        new SdkError("caller_refused", "refused", null) -> "caller_refused")) {
+      val json: Supplier[Object] = () => throw failure
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) =>
+        om("status" -> I(200), "headers" -> om("content-type" -> EVENTS), "body" -> STREAM, "json" -> json)
+      val result = esAnswered("create", om("system" -> om("fetch" -> fetch)), esReply(500, "text/html", "")).result
+      eq("eventStream.fails.code", code, if (result.err == null) "" else fhErrCode(result.err))
+      eq("eventStream.fails.record", if (code.isEmpty) om("$body" -> STREAM) else null, result.resdata)
+    }
+
+  private def testEventStreamKeepsErrors(): Unit =
+    for ((opname, status, ctype, code) <- Seq(("list", 200, EVENTS, "response_content_type"),
+        ("load", 200, "text/html", "response_content_type"), ("load", 200, "text/plain", "response_content_type"),
+        ("load", 401, EVENTS, "request_status"))) {
+      val name = "eventStream.kept." + opname + "." + status + "." + ctype
+      val result = esAnswered(opname, om(), esReply(status, ctype, STREAM)).result
+      check(name + ".ok", !result.ok, "the call succeeded")
+      eq(name + ".code", code, fhErrCode(result.err))
+      check(name + ".text", String.valueOf(result.err).contains("body: event: ping"), "err=" + result.err)
+    }
+
+  // The second goes on for seconds, so a client that reads it whole waits for its end.
+  private def testEventStreamBound(): Unit = {
+    val bound = om("limit" -> om("buffer" -> I(64)))
+    eq("eventStream.bound.kept", om("$body" -> "x" * 64),
+      esAnswered("load", bound, esReply(200, EVENTS, "x" * 64)).result.resdata)
+
+    val whole = new java.util.concurrent.atomic.AtomicBoolean()
+    val result = esAnswered("load", bound, (exchange: com.sun.net.httpserver.HttpExchange) => {
+      exchange.getResponseHeaders.set("content-type", EVENTS)
+      exchange.sendResponseHeaders(200, 0L)
+      for (_ <- 0 until 500) {
+        exchange.getResponseBody.write(STREAM.getBytes("UTF-8"))
+        exchange.getResponseBody.flush()
+        java.util.concurrent.locks.LockSupport.parkNanos(20000000L)
+      }
+      whole.set(true)
+      exchange.close()
+    }).result
+    eq("eventStream.bound.code", "response_too_large", fhErrCode(result.err))
+    check("eventStream.bound.letGo", !whole.get(), "the stream was read whole")
+  }
+
+  // A cleaned copy masks a secret in it, and calls it no file.
+  private def testEventStreamClean(): Unit = {
+    val secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    val ctx = esAnswered("load", om("clean" -> om("values" -> jl(secret), "mask" -> "[redacted]")),
+      esReply(200, EVENTS, "data: " + secret + "\n\n"))
+    eq("eventStream.clean", om("$body" -> "data: [redacted]\n\n"), ctx.utility.clean(ctx, ctx.result.body))
+  }
+
+  private def testEventStreamDirect(): Unit = {
+    def direct(answer: com.sun.net.httpserver.HttpHandler): JMap[String, Object] = esServed(answer) { base =>
+      esLive(om("base" -> base)).direct(om("method" -> "POST", "path" -> "thing", "body" -> om("stream" -> B(true))))
+    }
+    for (text <- Seq(STREAM, "")) {
+      val res = direct(esReply(200, EVENTS + "; charset=utf-8", text))
+      eq("eventStream.direct.ok", B(true), res.get("ok"))
+      eq("eventStream.direct.data", text, res.get("data"))
+      eq("eventStream.direct.text", text, res.get("text"))
+      check("eventStream.direct.err", !res.containsKey("err"), "err=" + res.get("err"))
+    }
+    eq("eventStream.direct.oneJsonValue", om("id" -> "e1"),
+      direct(esReply(200, EVENTS, "{\"id\": \"e1\"}")).get("data"))
+    for ((status, ctype, code) <- Seq((200, "text/html", "response_content_type"), (401, EVENTS, "request_status"))) {
+      val res = direct(esReply(status, ctype, STREAM))
+      eq("eventStream.direct.kept." + status, B(false), res.get("ok"))
+      eq("eventStream.direct.kept." + status + ".err", code + " " + status, res.get("err") match {
+        case e: SdkError => e.code + " " + e.status
+        case other => other
+      })
+    }
+  }
+
+  private def testFailedGraphqlRequest(): Unit =
+    for ((first, code, missing) <- Seq(
+      (om("type" -> "NOT_FOUND", "message" -> "No such thing"), "request_notfound", true),
+      (om("extensions" -> om("code" -> "THROTTLED"), "message" -> "Too fast"), "request_ratelimit", false),
+      (om("message" -> "No kind"), "request_graphql", false))) {
+      val answer = Struct.jsonify(om("data" -> null, "errors" -> jl(first)))
+      val res = esServed(esReply(200, "application/json", answer)) { base =>
+        esLive(om("base" -> base)).graphql("query { a }", null, null)
+      }
+      eq("graphql.failed." + code, Seq(false, code, 200, missing, "ProjectNameSDK: graphql: " + first.get("message")).mkString("|"),
+        res.get("err") match {
+          case e: SdkError => Seq(res.get("ok"), e.code, e.status, e.notFound, e.getMessage).mkString("|")
+          case other => other
+        })
+    }
+
+  // ---- what a call passes --------------------------------------------------
+
+  private enum Shape { case Dot; case Ring(size: Int) }
+  private object Mode extends Enumeration { val Fast: Value = Value("fast") }
+  private case object Open
+  private final case class Home(street: String, since: List[java.time.LocalDate])
+
+  private val DAY = java.time.Instant.parse("2026-01-02T03:04:05Z")
+  private val ISO = "2026-01-02T03:04:05Z"
+
+  private def testPassedForms(): Unit = {
+    val id = java.util.UUID.randomUUID()
+    val cases = Seq[(Any, Object)](DAY -> ISO, java.util.Date.from(DAY) -> ISO,
+      java.time.LocalDate.of(2026, 1, 2) -> "2026-01-02",
+      java.time.LocalDateTime.of(2026, 1, 2, 3, 0) -> "2026-01-02T03:00:00",
+      DAY.atZone(java.time.ZoneId.of("Asia/Tokyo")) -> "2026-01-02T12:04:05+09:00",
+      java.time.Year.of(2026) -> I(2026), scala.concurrent.duration.Duration(90, "seconds") -> "PT1M30S",
+      id -> id.toString, java.util.concurrent.TimeUnit.DAYS -> "DAYS", Shape.Dot -> "Dot", Mode.Fast -> "fast",
+      Open -> "Open", 'c' -> "c", Symbol("name") -> "name", new StringBuilder("text") -> "text",
+      List(1, "a", null) -> jl(I(1), "a", null), Vector(1) -> jl(I(1)), Set(DAY) -> jl(ISO), (1 to 2) -> jl(I(1), I(2)),
+      Array(1, 2) -> jl(I(1), I(2)), java.util.Set.of(DAY) -> jl(ISO), ("a", 1) -> jl("a", I(1)), Nil -> jl(),
+      Some(DAY) -> ISO, None -> null, java.util.Optional.of(DAY) -> ISO, BigInt(5) -> java.math.BigInteger.valueOf(5L),
+      BigDecimal("1.10") -> new java.math.BigDecimal("1.10"), Map(Shape.Dot -> Some(1)) -> om("Dot" -> I(1)),
+      Shape.Ring(2) -> om("size" -> I(2)),
+      Home("s", List(java.time.LocalDate.of(2026, 1, 2))) -> om("street" -> "s", "since" -> jl("2026-01-02")))
+    for ((value, wanted) <- cases) {
+      eq("passed." + value, wanted, Plain.plain(value))
+      eq("passed.deep." + value, om("deep" -> jl(wanted, null)),
+        Plain.plain(om("deep" -> jl(value.asInstanceOf[Object], null))))
+    }
+    check("passed.sameNumber", Plain.plain(BigInt(5)).getClass == classOf[java.math.BigInteger], "a Scala number stayed")
+    for (entity <- plEntities(ProjectNameSDK.testSDK()).headOption) {
+      entity.data(om("due" -> DAY))
+      eq("passed.entity", om("near" -> om("due" -> ISO)), Plain.plain(om("near" -> entity)))
+    }
+  }
+
+  private def testPassedStays(): Unit = {
+    val bytes = Array[Byte](1)
+    val same = om("a" -> I(1), "b" -> jl(om("c" -> java.lang.Double.valueOf(2.5))), "bytes" -> bytes,
+      "stream" -> new java.io.ByteArrayInputStream(bytes), "none" -> null)
+    check("passed.same", Plain.plain(same) eq same, "a value that needs no change was copied")
+    val changed = Plain.plain(om("bytes" -> bytes, "at" -> DAY)).asInstanceOf[JMap[String, Object]]
+    check("passed.bytes", changed.get("bytes") eq bytes, "the bytes were copied")
+    eq("passed.at", ISO, changed.get("at"))
+  }
+
+  private def testPassedToAnOperation(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val ctx = client.getUtility().makeContext(om("opname" -> "update", "reqdata" -> om("due" -> DAY, "tags" -> List("a")),
+      "reqmatch" -> om("id" -> Shape.Dot)), client.getRootCtx())
+    eq("passed.reqdata", om("due" -> ISO, "tags" -> jl("a")), ctx.reqdata)
+    eq("passed.reqmatch", om("id" -> "Dot"), ctx.reqmatch)
+  }
+
+  // The body a request goes out with, or the error's code and message.
+  private def passedBody(body: Any, point: JMap[String, Object] = null): Object = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "create"), client.getRootCtx())
+    ctx.point = point
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
+      "headers" -> om("content-type" -> "application/json"), "body" -> body.asInstanceOf[Object]))
+    try utility.makeFetchDef(ctx).get("body")
+    catch { case err: SdkError => err.code + " " + err.getMessage }
+  }
+
+  private def testPassedBody(): Unit = {
+    for ((body, wanted) <- Seq[(Any, String)](
+        Map("at" -> DAY, "nums" -> Array(1.0, 0.5)) -> "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}",
+        Set(5) -> "[5]", Home("s", Nil) -> "{\"street\":\"s\",\"since\":[]}", 5 -> "5", false -> "false", "a=1" -> "a=1",
+        new java.lang.StringBuilder("a=1") -> "a=1")) {
+      eq("passed.body." + body, wanted, passedBody(body))
+    }
+    val loop = om("n" -> I(1))
+    loop.put("self", loop)
+    for ((body, wanted) <- Seq[(Any, String)](
+        Map("items" -> List(Map("v" -> new Object()))) -> "the value of \"items.0.v\" has no JSON form (java.lang.Object)",
+        om("file" -> Array[Byte](1)) -> "the value of \"file\" has no JSON form (byte[])",
+        loop -> "the value of \"self\" has no JSON form (a circular reference)")) {
+      val said = String.valueOf(passedBody(body))
+      check("passed.refused", said.startsWith("request_body_encode ") && said.contains("request body: " + wanted), said)
+    }
+  }
+
+  // Maps that each hold all of them.
+  private def linked(): JMap[String, Object] = {
+    val all = List.fill(40)(om())
+    all.foreach(one => one.put("near", jl(all*)))
+    all.head
+  }
+
+  private def testPassedLinked(): Unit = {
+    val wanted = "the value of \"near.0\" has no JSON form (a circular reference)"
+    val start = System.nanoTime()
+    val said = String.valueOf(passedBody(linked()))
+    check("passed.linked", said.contains(wanted), said)
+    // The second body of each operation is one that a hook sets.
+    for (op <- Seq("create", "update", "patch"); set <- Seq(false, true)) {
+      val driven = new PathClient("`body.items`")
+      driven.hook = (hooked, name) => if (set && "PreRequest" == name) hooked.spec.body = linked()
+      try check("passed.linked." + op, driven.run(op, if (set) om() else linked()) == null, "it was sent")
+      catch {
+        case err: SdkError =>
+          check("passed.linked." + op, "request_body_encode" == err.code && err.getMessage.contains(wanted), err.getMessage)
+      }
+    }
+    check("passed.linked.once", System.nanoTime() - start < 5000000000L, "each map is read once")
+  }
+
+  private def testPassedHooked(): Unit = {
+    val at = "2026-01-02T03:04:05Z"
+    val text = "2026-01-02T03%3A04%3A05Z"
+    for ((place, wanted) <- Seq("reqdata" -> ("{\"v\":\"" + at + "\",\"w\":[1,2]}"),
+      "reqmatch" -> ("?v=" + text + "&w=1&w=2"), "query" -> ("?v=" + text + "&w=1&w=2"),
+      "params" -> ("/" + text + "/1,2"), "headers" -> (" " + at + " 1,2"),
+      "args" -> (" " + at + " null w=1; w=2"))) {
+      val op = if ("reqdata" == place) "create" else "load"
+      val stage = if (Seq("query", "params").contains(place)) "PreRequest" else "PreSpec"
+      val held = om("v" -> java.time.Instant.parse(at), "w" -> Array(1, 2))
+      val driven = new PathClient("`body.items`")
+      driven.hook = (hooked, name) => if (stage == name) {
+        val set = new LinkedHashMap[String, Object](held)
+        place match {
+          case "reqdata" => hooked.reqdata = set
+          case "reqmatch" => hooked.reqmatch = set
+          case "headers" => hooked.ctrl.headers = set
+          case "args" =>
+            hooked.point.put("args", om("header" -> jl(om("name" -> "v")), "cookie" -> jl(om("name" -> "w"))))
+            hooked.reqmatch = set
+          case "query" => hooked.spec.query = set
+          case _ =>
+            hooked.spec.params = set
+            hooked.spec.path = hooked.spec.path + "/{v}/{w}"
+        }
+      }
+      if (driven.run(op, om()) != null) {
+        val headers = driven.asked.get("headers")
+        val sent = Seq(driven.asked.get("url"), driven.asked.get("body"), Struct.getprop(headers, "v", null),
+          Struct.getprop(headers, "w", null), Struct.getprop(headers, "cookie", null)).mkString(" ")
+        check("passed.hooked." + place, sent.contains(wanted), sent)
+
+        held.put("v", linked())
+        val start = System.nanoTime()
+        try {
+          driven.run(op, om(), om("explain" -> om("on" -> B(true))))
+          check("passed.hooked.linked." + place, "load" == op, "it was sent")
+        } catch {
+          case err: RuntimeException => check("passed.hooked.linked." + place,
+            err.getMessage.contains("\"v.near.0\" has no JSON form (a circular reference)"), err.getMessage)
+        }
+        check("passed.hooked.once." + place, System.nanoTime() - start < 5000000000L, "each map is read once")
+      }
+    }
+  }
+
+  private def testPassedFormlessBody(): Unit = {
+    val body = java.net.http.HttpRequest.BodyPublishers.ofString("a=1")
+    check("passed.formless.given", passedBody(body) eq body, String.valueOf(passedBody(body)))
+    val declared = String.valueOf(passedBody(body, om("body" -> om("kind" -> "json"))))
+    check("passed.formless.declared", declared.startsWith("request_body_encode "), declared)
+    val res = esLive(om("base" -> "http://127.0.0.1:1")).direct(om("path" -> "a", "method" -> "POST", "body" -> body))
+    eq("passed.formless.sent", "request_body_encode",
+      res.get("err") match { case err: RuntimeException => fhErrCode(err); case other => other })
+  }
+
+  // What a direct call sends, its method, URL and one header, or the error's code.
+  private def asked(args: JMap[String, Object], sdkopts: JMap[String, Object] = om()): Object = {
+    val out = jl()
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+      out.add(fetchdef.get("method")); out.add(url); out.add(Struct.getprop(fetchdef.get("headers"), "x-a", null))
+      fhResponse(200, om(), null)
+    }
+    val res = esLive(SdkTestSupport.merge(om("system" -> om("fetch" -> fetch),
+      "feature" -> om("cache" -> om("active" -> B(false)))), sdkopts)).direct(args)
+    res.get("err") match { case null => out; case err: RuntimeException => fhErrCode(err); case other => other }
+  }
+
+  private def sent(res: Object, at: Int): String = String.valueOf(Struct.getelem(res, I(at)))
+
+  private def testPassedToDirect(): Unit = {
+    def args(headers: Any, query: Any, params: Any): JMap[String, Object] = om("path" -> "x/{id}", "method" -> "POST",
+      "headers" -> headers.asInstanceOf[Object], "query" -> query.asInstanceOf[Object], "params" -> params.asInstanceOf[Object])
+    val wanted = asked(args(om("x-a" -> "one"), om("q" -> jl(I(1), I(2))), om("id" -> I(7))))
+    check("passed.direct", sent(wanted, 1).endsWith("x/7?q=1&q=2") && "one" == sent(wanted, 2), String.valueOf(wanted))
+    val http = java.net.http.HttpHeaders.of(java.util.Map.of("x-a", java.util.List.of("one")), (_, _) => true)
+    for (each <- Seq(args(http, List("q" -> 1, "q" -> 2), List("id" -> 7)), args(Map("x-a" -> "one"), "q=1&q=2", Map("id" -> 7L)),
+        args(Array("x-a" -> "one"), "?q=1&q=2", java.util.Map.of("id", "7")), args(Iterator("x-a" -> "one"), Map("q" -> Seq(1, 2)), Map("id" -> Some(7))))) {
+      eq("passed.direct.form", wanted, asked(each))
+    }
+    val inctrl = args(null, "q=1&q=2", Map("id" -> 7))
+    inctrl.put("ctrl", om("headers" -> Map("x-a" -> "one")))
+    eq("passed.direct.ctrl", wanted, asked(inctrl))
+    check("passed.direct.query", sent(asked(om("path" -> "x?z=0#end", "query" -> "q=1")), 1).endsWith("?z=0&q=1#end"), "no")
+    eq("passed.direct.null", asked(om()), asked(om("path" -> null, "method" -> null, "headers" -> null, "query" -> null,
+      "params" -> null, "body" -> null)))
+
+    val nulls = om("m" -> om("a" -> I(1), "b" -> null), "q" -> java.util.Arrays.asList("a", null, "b"), "z" -> null)
+    val nullurl = sent(asked(om("path" -> "x", "query" -> nulls)), 1)
+    check("passed.query.null", nullurl.endsWith("x?a=1&b=&q=a&q=&q=b"), nullurl)
+    for ((id, text) <- Seq[(Any, String)](List("a", "b c") -> "a,b%20c", Array(1, 2) -> "1,2",
+        Map("r" -> 1, "g" -> true, "n" -> null) -> "g,true,r,1", "a,b" -> "a%2Cb")) {
+      val url = sent(asked(om("path" -> "x/{id}", "params" -> om("id" -> id.asInstanceOf[Object]))), 1)
+      check("passed.path." + text, url.endsWith("x/" + text), url)
+    }
+    eq("passed.path.empty", "url_param_missing", asked(om("path" -> "x/{id}", "params" -> om("id" -> Nil))))
+    for ((name, value) <- Seq[(String, Any)]("headers" -> "X-A: 1", "query" -> 5, "params" -> List("id"))) {
+      eq("passed.direct.refused." + name, "request_args_invalid",
+        asked(om("path" -> "x", name -> value.asInstanceOf[Object])))
+    }
+  }
+
+  private def testPassedHeaders(): Unit = {
+    for ((value, text) <- Seq[(Any, String)](5 -> "5", 2.5 -> "2.5", false -> "false", List("a", 1) -> "a,1",
+        Map("a" -> 1) -> "a,1", DAY -> ISO)) {
+      eq("passed.header." + text, text, sent(asked(om("path" -> "x", "headers" -> om("x-a" -> value.asInstanceOf[Object]))), 2))
+    }
+    val client = ProjectNameSDK.testSDK()
+    val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
+    ctx.ctrl.headers = om("Cookie" -> List("a=1", "b=2"))
+    ctx.reqmatch = om("tags" -> jl("a", "b"))
+    ctx.point = om("args" -> om("header" -> jl(om("name" -> "tags", "orig" -> "X-Tags", "kind" -> "header"))))
+    val headers = client.getUtility().prepareHeaders(ctx)
+    eq("passed.cookie", "a=1; b=2", headers.get("Cookie"))
+    eq("passed.headerArg", "a,b", headers.get("x-tags"))
+  }
+
+  // Ids of a program's own types, of which JSON has a form for the first.
+  private final case class Id(value: String) { override def toString: String = value }
+  private final class Key(value: String) { override def toString: String = value }
+  private final case class Tags(values: List[String]) { override def toString: String = values.mkString("+") }
+
+  private def testPassedOwnText(): Unit = {
+    for ((id, text) <- Seq[(Object, String)](Id("a 1") -> "a 1", new Key("a 1") -> "a 1", Tags(List("a", "b")) -> "a+b")) {
+      val res = asked(om("path" -> "x/{id}", "params" -> om("id" -> id), "query" -> om("q" -> id), "headers" -> om("x-a" -> id)))
+      val part = Struct.escurl(text)
+      check("passed.own.url." + text, sent(res, 1).endsWith("x/" + part + "?q=" + part), String.valueOf(res))
+      eq("passed.own.header." + text, text, sent(res, 2))
+    }
+    eq("passed.own.body", "{\"v\":{\"value\":\"a 1\"}}", passedBody(om("v" -> Id("a 1"))))
+    val refused = String.valueOf(passedBody(om("v" -> new Key("a 1"))))
+    check("passed.own.refused", refused.contains("the value of \"v\" has no JSON form"), refused)
+
+    for ((op, _) <- PathMethods) {
+      val driven = new PathClient("`body.items`")
+      driven.hook = (hooked, name) => if ("PrePoint" == name) {
+        val point = hooked.out.get("point").asInstanceOf[JMap[String, Object]]
+        point.put("parts", jl("a", "{id}"))
+        point.put("args", om("params" -> jl(om("name" -> "id", "orig" -> "id", "reqd" -> B(true)))))
+      }
+      val ent = driven.run(op, om("id" -> Id("r1"), "n" -> Id("n1")))
+      if (ent != null) {
+        val writes = Seq("create", "update", "patch").contains(op)
+        eq("passed.own." + op, "http://h/a/r1" + (if (writes) "" else "?n=n1"), driven.asked.get("url"))
+        eq("passed.own.body." + op, if (writes) "{\"id\":{\"value\":\"r1\"},\"n\":{\"value\":\"n1\"}}" else null,
+          driven.asked.get("body"))
+        for (id <- Seq[Object](Id("r2"), new Key("r3"))) {
+          ent.matchArgs(om("id" -> id))
+          driven.call(ent.asInstanceOf[SdkEntity], op, om())
+          eq("passed.own.held." + op, "http://h/a/" + id, driven.asked.get("url"))
+        }
+      }
+    }
+  }
+
+  private def testPassedGraphqlArgument(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "update"), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> "update", "input" -> "data"))
+    ctx.point = om("args" -> om("params" -> jl(om("name" -> "id"), om("name" -> "line"))), "graphql" -> om("doc" -> "doc",
+      "vars" -> jl(om("name" -> "noteId", "from" -> "id"),
+        om("name" -> "line", "from" -> "line", "json" -> java.lang.Boolean.TRUE), om("name" -> "input", "from" -> ""))))
+    val line = Id("n1")
+    for (id <- Seq[Object](Id("r2"), new Key("r2"))) {
+      ctx.reqdata = om("id" -> id, "line" -> line, "n" -> line)
+      eq("passed.own.graphql", om("query" -> "doc", "variables" ->
+        om("noteId" -> "r2", "line" -> line, "input" -> om("n" -> line))), utility.graphqlBody(ctx))
+    }
+  }
+
+  // A GraphQL variable is the call's, else the entity's own, and else it is left out.
+  private def testPassedGraphqlVariable(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "update"), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> "update", "input" -> "data"))
+    ctx.point = om("args" -> om("params" -> jl(om("name" -> "id"), om("name" -> "after"))), "graphql" -> om("doc" -> "doc",
+      "vars" -> jl(om("name" -> "id", "from" -> "id"), om("name" -> "after", "from" -> "after"), om("name" -> "input", "from" -> ""))))
+    ctx.reqdata = om("title" -> "T")
+    ctx.data = om("id" -> "i1", "title" -> "S")
+    eq("passed.graphql.variable", om("query" -> "doc", "variables" ->
+      om("id" -> "i1", "input" -> om("title" -> "T"))), utility.graphqlBody(ctx))
+  }
+
+  // Test mode finds the record such an id names, where an entity is loaded by its id alone.
+  private def testPassedOwnTextInTestMode(): Unit = {
+    val plain = ProjectNameSDK.testSDK()
+    val named = plEntities(plain).map(_.getName()).find { name =>
+      val points = Struct.getpath(plain.getRootCtx().config, java.util.List.of("entity", name, "op", "load", "points"))
+      val point = Struct.getelem(points, I(0), null)
+      val args = Struct.getprop(point, "args", null)
+      1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
+        "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null) &&
+        java.lang.Boolean.TRUE != Struct.getpath(point, "response.binary")
+    }
+    if (named.isEmpty) println("passedOwnTextInTestMode: skipped, this SDK has no record loaded by its id alone")
+    for (name <- named; id <- Seq[Object](Id("r2"), new Key("r2"))) {
+      val seed = om("entity" -> om(name -> om("r1" -> om("id" -> "r1"), "r2" -> om("id" -> "r2"))))
+      val held = plEntities(ProjectNameSDK.testSDK(seed, null)).find(name == _.getName()).get.asInstanceOf[SdkEntity]
+      eq("passed.own.found", "r2", Struct.getprop(held.load(om("id" -> id), null).asInstanceOf[Entity].data(), "id"))
+    }
+  }
+
+  // A double holds 2^53 and the number after it as one.
+  private def testPassedNumbers(): Unit =
+    for ((value, text) <- Seq[(Any, String)](12345678.9 -> "12345678.9", 0.0005 -> "0.0005", 0.00005 -> "0.00005",
+        0.000001 -> "0.000001", 0.0000005 -> "5e-7", -0.0000000015 -> "-1.5e-9", 1767225600.123456 -> "1767225600.123456",
+        (0.1 + 0.2) -> "0.30000000000000004", 2.0 -> "2", -0.0 -> "0", 1e20 -> "100000000000000000000",
+        123456789012345683968.0 -> "123456789012345680000", 1e21 -> "1e+21", 1.5e300 -> "1.5e+300", 0.1f -> "0.1",
+        9007199254740993L -> "9007199254740993", BigInt("18446744073709551615") -> "18446744073709551615",
+        BigDecimal("0.00005") -> "0.00005", BigDecimal("5E-7") -> "5e-7", BigDecimal("1E+3") -> "1000",
+        BigDecimal("2.50") -> "2.50", BigDecimal("1E+30") -> "1e+30",
+        BigDecimal("12345678901234567890.5") -> "12345678901234567890.5")) {
+      val wire = Struct.escurl(text)
+      val res = asked(om("path" -> "x/{id}", "params" -> om("id" -> value.asInstanceOf[Object]),
+        "query" -> om("q" -> List(value, 1)), "headers" -> om("x-a" -> value.asInstanceOf[Object])))
+      check("passed.number.url." + text, sent(res, 1).endsWith("x/" + wire + "?q=" + wire + "&q=1"), String.valueOf(res))
+      eq("passed.number.header", text, sent(res, 2))
+      val client = ProjectNameSDK.testSDK()
+      val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
+      ctx.reqmatch = om("sid" -> Plain.plain(value))
+      ctx.point = om("args" -> om("cookie" -> jl(om("name" -> "sid", "orig" -> "sid", "kind" -> "cookie"))))
+      eq("passed.number.cookie", "sid=" + wire, client.getUtility().prepareHeaders(ctx).get("cookie"))
+      for (held <- Seq(value.asInstanceOf[Object], Plain.plain(value))) eq("passed.number.form", text, Binary.itemText(held))
+    }
+
+  private def testPassedAsOptions(): Unit =
+    if (Seq("headers", "params").forall(id => OptionUtility.OPTION.get(id).active)) {
+      val wanted = asked(om("path" -> "x/{id}"), om("headers" -> om("x-a" -> "one"), "params" -> om("id" -> I(7))))
+      check("passed.options", sent(wanted, 1).endsWith("x/7") && "one" == sent(wanted, 2), String.valueOf(wanted))
+      eq("passed.options.scala", wanted,
+        asked(om("path" -> "x/{id}"), om("headers" -> Map("x-a" -> "one"), "params" -> List("id" -> 7))))
+    }
+
+  // ---- an answer that breaks off -------------------------------------------
+
+  // How a connection ends: the header that says where the body ends, what is
+  // sent of it, and whether that is all.
+  private final case class Ending(form: String, head: String, sent: Array[Byte], whole: Boolean)
+
+  private def endings(text: String): Seq[Ending] = {
+    val data = text.getBytes("UTF-8")
+    def half(all: Array[Byte]): Array[Byte] = all.take(all.length / 2)
+    def packed(pack: java.io.OutputStream => java.io.OutputStream): Array[Byte] = {
+      val out = new java.io.ByteArrayOutputStream()
+      val to = pack(out)
+      to.write(data)
+      to.close()
+      out.toByteArray
+    }
+    val gzip = packed(out => new java.util.zip.GZIPOutputStream(out))
+    val deflate = packed(out => new java.util.zip.DeflaterOutputStream(out))
+    val chunk = (data.length.toHexString + "\r\n" + text + "\r\n").getBytes("UTF-8")
+    val length = "Content-Length: " + data.length
+    val chunked = "Transfer-Encoding: chunked"
+    Seq(
+      Ending("at its length", length, data, true),
+      Ending("at its last chunk", chunked, chunk ++ "0\r\n\r\n".getBytes("UTF-8"), true),
+      Ending("with its gzip data", "Content-Encoding: gzip", gzip, true),
+      Ending("with its deflate data", "Content-Encoding: deflate", deflate, true),
+      Ending("short of its length", length, half(data), false),
+      Ending("between two chunks", chunked, chunk, false),
+      Ending("inside a chunk", chunked, half(chunk), false),
+      Ending("inside its gzip data", "Content-Encoding: gzip", half(gzip), false),
+      Ending("inside its deflate data", "Content-Encoding: deflate", half(deflate), false))
+  }
+
+  // What the call gives, handed the base URL of a server that answers so and
+  // closes.
+  private def cutOff[T](ctype: String, ending: Ending)(call: String => T): T = {
+    val server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+    val answering = new Thread(() =>
+      try while (true) {
+        val socket = server.accept()
+        var head = ""
+        while (!head.endsWith("\r\n\r\n")) head += socket.getInputStream.read().toChar
+        socket.getOutputStream.write(("HTTP/1.1 200 OK\r\nContent-Type: " + ctype + "\r\nX-Asked: " +
+          head.takeWhile(_ != ' ') + "\r\n" + ending.head +
+          "\r\nConnection: close\r\n\r\n").getBytes("UTF-8") ++ ending.sent)
+        socket.close()
+      }
+      catch { case _: java.io.IOException => })
+    answering.setDaemon(true)
+    answering.start()
+    try call("http://127.0.0.1:" + server.getLocalPort) finally server.close()
+  }
+
+  private def testAnAnswerThatBreaksOff(): Unit = {
+    val title = "one " * 100
+    val lines = "data: one\n\n" * 40
+    val json = om("kind" -> "json")
+    val kinds = Seq(
+      ("application/json", "{\"id\": \"mock01\", \"title\": \"" + title + "\"}", json,
+        om("id" -> "mock01", "title" -> title)),
+      (EVENTS, lines, json, om("$body" -> lines))) ++
+      (if (readsText) Seq(("text/csv", lines, om("kind" -> "raw", "media" -> "text/csv"), om("$body" -> lines)))
+        else Nil)
+    for ((ctype, text, response, body) <- kinds; ending <- endings(text)) {
+      val name = "breaksOff." + ctype + " " + ending.form
+      def client(base: String): ProjectNameSDK = esLive(om("base" -> base, "feature" ->
+        om("cache" -> om("active" -> B(false)), "retry" -> om("active" -> B(false)))))
+      val result = cutOff(ctype, ending) { base =>
+        val sdk = client(base)
+        val utility = sdk.getUtility()
+        val ctx = utility.makeContext(om("opname" -> "load"), sdk.getRootCtx())
+        ctx.point = om("response" -> response)
+        ctx.spec = new Spec(om("base" -> base, "path" -> "a", "method" -> "GET", "headers" -> om(), "step" -> "s"))
+        utility.makeRequest(ctx)
+        try utility.makeResponse(ctx) catch { case e: SdkError => ctx.result.err = e }
+        ctx.result
+      }
+      check(name, ending.whole == (null == result.err), "err=" + result.err)
+      if (ending.whole) eq(name + ".body", body, result.body)
+      else {
+        val res = cutOff(ctype, ending)(base => client(base).direct(om("path" -> "a")))
+        check(name + ".direct", B(false) == res.get("ok") && null != res.get("err"), "got " + res)
+      }
+    }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  private def testDirectMethod(): Unit = {
+    def ask(method: String)(base: String): JMap[String, Object] = esLive(om("base" -> base,
+      "allow" -> om("method" -> jl("HEAD", "OPTIONS", "PURGE")), "feature" ->
+        om("cache" -> om("active" -> B(false)), "retry" -> om("active" -> B(false)))))
+      .direct(om("path" -> "a", "method" -> method))
+    for (method <- Seq("HEAD", "OPTIONS", "PURGE")) {
+      val body = if ("HEAD" == method) "" else "{\"id\":\"e1\"}"
+      val res = cutOff("application/json", Ending(method, "Content-Length: 11", body.getBytes("UTF-8"), true))(ask(method))
+      eq("directMethod." + method + ".ok", B(true), res.get("ok"))
+      eq("directMethod." + method, method, Struct.getprop(res.get("headers"), "x-asked"))
+      eq("directMethod." + method + ".data", if (body.isEmpty) null else om("id" -> "e1"), res.get("data"))
+    }
+    ask("TRACE")("http://127.0.0.1").get("err") match {
+      case err: SdkError =>
+        eq("directMethod.refused", "spec_method_allow", err.code)
+        check("directMethod.names", err.getMessage.contains("\"HEAD,OPTIONS,PURGE\""), err.getMessage)
+      case other => check("directMethod.refused", false, "got " + other)
+    }
+  }
+
+  // As a supplied transport's body may.
+  private def testATextWhoseReadFails(): Unit =
+    for ((code, cancel) <- Seq(("response_body_read", false), ("request_aborted", true))) {
+      val cut = new java.io.IOException("the connection is gone")
+      val signal = new java.util.concurrent.CompletableFuture[Object]()
+      val client = esLive(om())
+      val ctx = client.getUtility().makeContext(om("opname" -> "load", "ctrl" -> om("signal" -> signal)),
+        client.getRootCtx())
+      val body = new java.io.InputStream {
+        override def read(): Int = { if (cancel) signal.cancel(true); throw cut }
+      }
+      val answer = new Response(om("status" -> I(200), "headers" -> om(), "body" -> body))
+      val err: Throwable = try { SCALAPACKAGE.utility.ResultBody.readText(ctx, answer); null }
+        catch { case e: Throwable => e }
+      eq("readFails." + code, code, err match { case e: SdkError => e.code; case other => other })
+      check("readFails." + code + ".cause", null != err && (if (cancel) null else cut) == err.getCause, "err=" + err)
+    }
+
+  // ---- bodies under a deadline ---------------------------------------------
+
+  // An answer, what its point declares, and the body the pipeline gives.
+  private final case class Kind(name: String, status: Int, ctype: String, text: String,
+      response: JMap[String, Object], body: Object) {
+
+    // The text in parts, one at once and one every ms.
+    def slow(parts: Int, ms: Long): com.sun.net.httpserver.HttpHandler =
+      (exchange: com.sun.net.httpserver.HttpExchange) => {
+        exchange.getResponseHeaders.set("content-type", ctype)
+        exchange.sendResponseHeaders(status, 0L)
+        try {
+          for ((part, at) <- text.grouped((text.length + parts - 1) / parts).zipWithIndex) {
+            if (0 < at) Thread.sleep(ms)
+            exchange.getResponseBody.write(part.getBytes("UTF-8"))
+            exchange.getResponseBody.flush()
+          }
+          exchange.close()
+        }
+        catch { case _: InterruptedException => Thread.currentThread().interrupt() }
+      }
+
+    // A transport of the caller's that answers so.
+    def answers(more: (String, Object)*): (String, Object) = {
+      val res = om("status" -> I(status), "statusText" -> "OK", "headers" -> om("content-type" -> ctype))
+      more.foreach { case (k, v) => res.put(k, v) }
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => res
+      "system" -> om("fetch" -> fetch)
+    }
+
+    // One request through the pipeline's own steps, under a deadline of ms.
+    def read(ms: Int, base: String, signal: Object, more: (String, Object)*): Result = {
+      val opts = om("feature" ->
+        om("timeout" -> om("active" -> B(true), "ms" -> I(ms)), "retry" -> om("active" -> B(false))))
+      more.foreach { case (k, v) => opts.put(k, v) }
+      val client = esLive(opts)
+      val utility = client.getUtility()
+      val ctx = utility.makeContext(om("opname" -> "load", "ctrl" -> om("signal" -> signal)), client.getRootCtx())
+      ctx.op = new Operation(om("name" -> "load"))
+      ctx.point = om("response" -> response, "transform" -> om("res" -> "`body`"))
+      ctx.spec = new Spec(om("base" -> base, "path" -> "thing", "method" -> "GET", "headers" -> om(), "step" -> "s"))
+      utility.makeRequest(ctx)
+      try utility.makeResponse(ctx)
+      catch { case err: RuntimeException => ctx.result.err = err }
+      ctx.result
+    }
+  }
+
+  private val FILL = "x" * 20
+  private val A_JSON = Kind("a JSON body", 200, "application/json", "{\"id\":\"" + FILL + "\"}",
+    om("kind" -> "json"), om("id" -> FILL))
+  private val A_TEXT = Kind("a declared text", 200, "text/csv", FILL,
+    om("kind" -> "raw", "media" -> "text/csv"), om("$body" -> FILL))
+  private val A_STREAM = Kind("an event stream", 200, EVENTS, FILL, om("kind" -> "json"), om("$body" -> FILL))
+  private val A_FAILURE = Kind("a file point's error", 500, "application/json", "{\"why\":\"" + FILL + "\"}",
+    om("kind" -> "raw", "media" -> "image/png", "binary" -> B(true)), om("why" -> FILL))
+
+  // An SDK none of whose operations answers a text reads none.
+  private def readsText: Boolean = {
+    val codec = esLive(om()).getUtility().codec
+    codec != null && codec.get("raw") != null
+  }
+
+  // The declared text, or the event stream where this SDK reads no other.
+  private def aText: Kind = if (readsText) A_TEXT else A_STREAM
+
+  private def codeOf(result: Result): String = if (result.err == null) "" else fhErrCode(result.err)
+
+  // Gives its bytes, then ends, fails, or blocks until it is closed.
+  private final class Source(text: String, after: RuntimeException, blocks: Boolean) extends java.io.InputStream {
+    private val bytes = text.getBytes("UTF-8")
+    private val shut = if (blocks) new java.util.concurrent.CountDownLatch(1) else null
+    val released = new java.util.concurrent.atomic.AtomicInteger()
+    @volatile var sent = 0
+
+    override def read(): Int = {
+      val one = new Array[Byte](1)
+      if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+    }
+
+    override def read(into: Array[Byte], off: Int, len: Int): Int = {
+      val n = Math.min(len, bytes.length - sent)
+      if (0 < n) {
+        System.arraycopy(bytes, sent, into, off, n)
+        sent += n
+        n
+      }
+      else {
+        if (shut != null) shut.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        if (after != null) throw after
+        -1
+      }
+    }
+
+    override def close(): Unit = {
+      released.incrementAndGet()
+      if (shut != null) shut.countDown()
+    }
+  }
+
+  // The headers of an answer come at once and its body later: the deadline and
+  // the caller's cancel hold until the body has been read. The request made
+  // first loads the client, which outlasts a deadline.
+  private def testTimeoutBody(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
+    val kinds = (if (readsText) Seq(A_TEXT) else Nil) ++ Seq(A_JSON, A_STREAM, A_FAILURE)
+    esServed(A_JSON.slow(1, 0L))(base => A_JSON.read(20000, base, null))
+
+    for (kind <- kinds) {
+      val name = "timeout.body." + kind.name
+      val inTime = esServed(kind.slow(5, 5L))(base => kind.read(20000, base, null))
+      check(name + ".inTime.err", (400 <= kind.status) == (inTime.err != null), "err=" + inTime.err)
+      eq(name + ".inTime", kind.body, inTime.body)
+
+      for ((parts, ms) <- Seq((2, 3000L), (20, 20L))) {
+        val began = System.nanoTime()
+        val late = esServed(kind.slow(parts, ms))(base => kind.read(100, base, null))
+        val took = (System.nanoTime() - began) / 1000000L
+        eq(name + ".late.in" + parts, "timeout", codeOf(late))
+        check(name + ".late.in" + parts + ".took", took < 2000L, "it took " + took + " ms")
+      }
+
+      val caller = new java.util.concurrent.CompletableFuture[Object]()
+        .completeOnTimeout(null, 150L, java.util.concurrent.TimeUnit.MILLISECONDS)
+      val ended = esServed(kind.slow(2, 3000L))(base => kind.read(20000, base, caller))
+      eq(name + ".cancel", "request_aborted", codeOf(ended))
+    }
+  }
+
+  private def testTimeoutBodyLetGo(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
+    for (kind <- Seq(A_JSON, A_FAILURE)) {
+      // Let go after the call: a worker that waits holds a thread of the common
+      // pool, and the attempt of the next check would find none.
+      val body = new java.util.concurrent.CompletableFuture[Object]()
+        .completeOnTimeout(null, 3L, java.util.concurrent.TimeUnit.SECONDS)
+      val json: Supplier[Object] = () => body.join()
+      val result = kind.read(20, "http://h", null, kind.answers("body" -> "late", "json" -> json))
+      body.complete(null)
+      eq("timeout.lateJson." + kind.name, "timeout", codeOf(result))
+    }
+
+    for (kind <- (if (readsText) Seq(A_TEXT) else Nil) ++ Seq(A_STREAM, A_FAILURE); late <- Seq(true, false)) {
+      val name = "timeout.bodyLetGo." + kind.name + (if (late) ".late" else ".read")
+      val body = new Source(if (late) kind.text.take(5) else kind.text, null, late)
+      val result = kind.read(if (late) 20 else 20000, "http://h", null, kind.answers("body" -> body, "stream" -> body))
+      var i = 0
+      while (i < 200 && 0 == body.released.get()) { Thread.sleep(5L); i += 1 }
+      Thread.sleep(10L)
+      eq(name + ".code", if (late) "timeout" else if (400 <= kind.status) "request_status" else "", codeOf(result))
+      eqI(name, 1, body.released.get())
+    }
+  }
+
+  // A long text stops at the bound, and a file is not the pipeline's to read.
+  private def testTimeoutText(): Unit = if (SdkTestSupport.takesOption("feature.timeout.ms")) {
+    val text = aText
+    val cut = new IllegalStateException("cut")
+    val broken = text.read(20000, "http://h", null, text.answers("body" -> new Source("x", cut, false)))
+    check("timeout.text.cut", "response_body_read" == codeOf(broken) && (cut eq broken.err.getCause),
+      "err=" + broken.err)
+
+    val file = A_FAILURE.copy(name = "a file", status = 200, ctype = "image/png")
+    for ((kind, length, most, code) <- Seq((text, "", 8192, "response_too_large"),
+        (text, "100000", 0, "response_too_large"), (file, "", 0, "")) if (file ne kind) || readsText) {
+      val name = "timeout.text.bound." + kind.name + "." + length
+      val body = new Source("x" * 100000, null, false)
+      val headers = om("content-type" -> kind.ctype, "content-length" -> length)
+      val result = kind.read(20000, "http://h", null, "limit" -> om("buffer" -> I(64)),
+        kind.answers("body" -> body, "headers" -> headers))
+      eq(name + ".code", code, codeOf(result))
+      check(name + ".read", body.sent <= most, "read " + body.sent + " byte(s)")
+      eqI(name + ".letGo", 1, body.released.get())
+    }
+
+    if (SdkTestSupport.takesOption("feature.retry.count")) {
+      val sent = new java.util.concurrent.atomic.AtomicInteger()
+      val answer: com.sun.net.httpserver.HttpHandler = (exchange: com.sun.net.httpserver.HttpExchange) =>
+        text.slow(if (1 == sent.incrementAndGet()) 2 else 1, 3000L).handle(exchange)
+      val result = esServed(answer)(base => text.read(0, base, null, "feature" -> jl(
+        om("name" -> "timeout", "active" -> B(true), "ms" -> I(200)),
+        om("name" -> "retry", "active" -> B(true), "count" -> I(1), "delay" -> om("min" -> I(0))))))
+      eq("timeout.text.retried", FILL, result.text)
+      eqI("timeout.text.retried.sent", 2, sent.get())
+    }
+  }
+
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
-      "ratelimit" -> testRatelimit, "cache" -> testCache, "idempotency" -> testIdempotency,
+      "timeoutBody" -> testTimeoutBody, "timeoutBodyLetGo" -> testTimeoutBodyLetGo, "timeoutText" -> testTimeoutText,
+      "ratelimit" -> testRatelimit, "cache" -> testCache, "cacheBodies" -> testCacheBodies,
+      "cacheSizes" -> testCacheSizes, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
       "metrics" -> testMetrics, "sensitiveNames" -> testSensitiveNames, "telemetry" -> testTelemetry,
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,
@@ -2177,15 +3839,35 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
-      "directLetsGo" -> testDirectLetsGo, "failedAnswerLetsGo" -> testFailedAnswerLetsGo,
+      "filePointErrorPastAByteOrderMark" -> testFilePointErrorPastAByteOrderMark,
+      "answerBody" -> testAnswerBody, "answerBodyCached" -> testAnswerBodyCached,
+      "directLetsGo" -> testDirectLetsGo, "directBareAnswer" -> testDirectBareAnswer,
+      "failedAnswerLetsGo" -> testFailedAnswerLetsGo,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "makeUrlPathQuery" -> testMakeUrlPathQuery,
       "prepareAuthCaller" -> testPrepareAuthCaller,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
-      "contextTakesBase" -> testContextTakesBase, "undeclaredBody" -> testUndeclaredBody,
+      "contextTakesBase" -> testContextTakesBase, "onePathRecord" -> testOnePathRecord,
+      "onePathRead" -> testOnePathRead, "onePathBody" -> testOnePathBody, "onePathExplain" -> testOnePathExplain,
+      "transportJson" -> testTransportJson, "undeclaredBody" -> testUndeclaredBody,
       "unusedContentType" -> testUnusedContentType,
-      "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
+      "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer,
+      "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
+      "eventStreamTransportFails" -> testEventStreamTransportFails,
+      "passedForms" -> testPassedForms, "passedStays" -> testPassedStays, "passedToAnOperation" -> testPassedToAnOperation,
+      "passedBody" -> testPassedBody, "passedLinked" -> testPassedLinked, "passedHooked" -> testPassedHooked,
+      "passedFormlessBody" -> testPassedFormlessBody,
+      "passedToDirect" -> testPassedToDirect, "passedHeaders" -> testPassedHeaders,
+      "passedNumbers" -> testPassedNumbers, "passedAsOptions" -> testPassedAsOptions, "passedOwnText" -> testPassedOwnText,
+      "passedGraphqlArgument" -> testPassedGraphqlArgument,
+      "passedGraphqlVariable" -> testPassedGraphqlVariable,
+      "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
+      "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
+      "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
+      "failedGraphqlRequest" -> testFailedGraphqlRequest,
+      "anAnswerThatBreaksOff" -> testAnAnswerThatBreaksOff, "aTextWhoseReadFails" -> testATextWhoseReadFails,
+      "directMethod" -> testDirectMethod)
 
     suites.foreach { case (name, fn) =>
       try fn()

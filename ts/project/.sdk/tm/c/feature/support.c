@@ -1,7 +1,7 @@
 // Shared option readers for feature implementations (mirrors
 // feature/support.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdlib.h>
@@ -99,6 +99,27 @@ void fheader_set_default(voxgig_value* headers, const char* name, const char* va
   setp(headers, name, v_str(value));
 }
 
+void fpercall(Context* ctx, const char* name) {
+  voxgig_value* names = ctx_out_extra_get(ctx, "percall");
+  if (!voxgig_is_list(names)) {
+    names = v_list();
+    ctx_out_extra_set(ctx, "percall", names);
+  }
+  voxgig_list_push(voxgig_as_list(names), v_str(name));
+}
+
+bool fis_percall(Context* ctx, const char* name) {
+  voxgig_value* names = ctx_out_extra_get(ctx, "percall");
+  if (!voxgig_is_list(names)) return false;
+  voxgig_list* list = voxgig_as_list(names);
+  for (size_t i = 0; i < list->len; i++) {
+    if (voxgig_is_string(list->items[i]) && 0 == strcmp(voxgig_as_string(list->items[i]), name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool fres_status(voxgig_value* res, int64_t* out) {
   voxgig_value* v = getp(res, "status");
   if (voxgig_is_number(v)) {
@@ -127,6 +148,6 @@ int64_t fparse_int(const char* s, int64_t def) {
 
 // Test-support: dispatch to the feature's optional track() vtable slot.
 voxgig_value* feature_track(Feature* f) {
-  if (f && f->vt->track) return f->vt->track(f);
+  if (f && f->vt->track) return feature_ask(f, f->vt->track);
   return voxgig_new_undef();
 }

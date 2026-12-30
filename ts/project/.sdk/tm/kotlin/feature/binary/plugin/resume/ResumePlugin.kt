@@ -96,9 +96,11 @@ class ResumePlugin : BinaryFeature.Resumes {
     if (entity != token["entity"] || slot != token["slot"]) {
       throw invalid(ctx, "it is for another entity or slot")
     }
+    // The token an error carries is a cleaned copy, its match too.
     val mine = match as? Map<*, *> ?: mapOf<String, Any?>()
     val theirs = token["match"] as? Map<*, *> ?: mapOf<String, Any?>()
-    if (canonical(theirs) != canonical(mine)) {
+    if (canonical(theirs) != canonical(mine) &&
+      canonical(theirs) != canonical(ctx?.utility?.clean?.invoke(ctx, mine))) {
       throw invalid(ctx, "it is for another record")
     }
     if (!strong(token["etag"])) {

@@ -1,12 +1,13 @@
 -- ProjectName SDK utility: fetcher
 
 local vs = require("utility.struct.struct")
-local json = require("dkjson")
 local tls = require("utility.tls")
 local transfer = require("utility.transfer")
 local media = require("utility.media")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local response_body = require("utility.response_body")
+local plainmod = require("utility.plain")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -55,14 +56,24 @@ do
   FIXED_DIST = huffman(dists, 30)
 end
 
-local function inflate_raw(data, pos)
+-- What `data` holds from `pos`, then what `more` answers until it answers
+-- nil, decoded: `most` bytes of it at the most.
+local function inflate(data, pos, more, most)
   local size = #data
   local bitbuf, bitcnt = 0, 0
   local out, n = {}, 0
 
+  local function refill()
+    repeat
+      data, pos = more(), 1
+      if data == nil then error("inflate: the data ends early", 0) end
+      size = #data
+    until 0 < size
+  end
+
   local function bits(need)
     while bitcnt < need do
-      if pos > size then error("inflate: the data ends early", 0) end
+      if pos > size then refill() end
       bitbuf = bitbuf | (string.byte(data, pos) << bitcnt)
       pos = pos + 1
       bitcnt = bitcnt + 8
@@ -89,7 +100,7 @@ local function inflate_raw(data, pos)
   end
 
   local function codes(lencode, distcode)
-    while true do
+    while n < most do
       local sym = decode(lencode)
       if sym < 256 then
         n = n + 1
@@ -118,19 +129,16 @@ local function inflate_raw(data, pos)
     if kind == 0 then
       -- A stored block starts on a byte boundary: what is left of this byte goes.
       bitbuf, bitcnt = 0, 0
-      if pos + 3 > size then error("inflate: the data ends early", 0) end
-      local a, b, c, d = string.byte(data, pos, pos + 3)
-      local len = a | (b << 8)
-      if len ~= (~(c | (d << 8)) & 0xffff) then
+      local len = bits(16)
+      if len ~= (~bits(16) & 0xffff) then
         error("inflate: a stored block length is corrupt", 0)
       end
-      pos = pos + 4
-      if pos + len - 1 > size then error("inflate: the data ends early", 0) end
-      for i = pos, pos + len - 1 do
+      for _ = 1, math.min(len, most - n) do
+        if pos > size then refill() end
         n = n + 1
-        out[n] = string.byte(data, i)
+        out[n] = string.byte(data, pos)
+        pos = pos + 1
       end
-      pos = pos + len
     elseif kind == 1 then
       codes(FIXED_LEN, FIXED_DIST)
     elseif kind == 2 then
@@ -175,38 +183,209 @@ local function inflate_raw(data, pos)
     else
       error("inflate: an invalid block type", 0)
     end
-  until last == 1
+  until last == 1 or most <= n
 
   local parts = {}
+  n = math.min(n, most)
   for i = 1, n, 4096 do
     parts[#parts + 1] = string.char(table.unpack(out, i, math.min(i + 4095, n)))
   end
   return table.concat(parts)
 end
 
--- A gzip or deflate body decoded; deflate is zlib-wrapped, or raw as some
--- servers send it.
-local function decode_body(body, encoding)
-  if encoding == "gzip" or encoding == "x-gzip" then
-    local a, b, method, flags = string.byte(body, 1, 4)
+-- A gzip or deflate body decoded, `most` bytes of it at the most; deflate is
+-- zlib-wrapped, or raw as some servers send it. `more` answers its next chunk.
+local function decode_body(more, encoding, most)
+  local data, pos = "", 1
+  local function holds(count)
+    while #data - pos + 1 < count do
+      local chunk = more()
+      if chunk == nil then
+        return false
+      end
+      data, pos = string.sub(data, pos) .. chunk, 1
+    end
+    return true
+  end
+  local function byte()
+    if not holds(1) then error("the data ends early", 0) end
+    pos = pos + 1
+    return string.byte(data, pos - 1)
+  end
+
+  if not holds(1) then
+    return ""
+  end
+  if encoding ~= "deflate" then
+    holds(4)
+    local a, b, method, flags = string.byte(data, 1, 4)
     if a ~= 0x1f or b ~= 0x8b or method ~= 8 then
       error("not gzip data", 0)
     end
-    local pos = 11
+    for _ = 1, 10 do byte() end
     if flags & 4 ~= 0 then
-      local lo, hi = string.byte(body, pos, pos + 1)
-      pos = pos + 2 + (lo | ((hi or 0) << 8))
+      local low = byte()
+      for _ = 1, low | (byte() << 8) do byte() end
     end
-    if flags & 8 ~= 0 then pos = (string.find(body, "\0", pos, true) or #body) + 1 end
-    if flags & 16 ~= 0 then pos = (string.find(body, "\0", pos, true) or #body) + 1 end
-    if flags & 2 ~= 0 then pos = pos + 2 end
-    return inflate_raw(body, pos)
+    for _, named in ipairs({ 8, 16 }) do
+      while flags & named ~= 0 and byte() ~= 0 do end
+    end
+    if flags & 2 ~= 0 then
+      byte()
+      byte()
+    end
+  elseif holds(2) then
+    local cmf, flg = string.byte(data, 1, 2)
+    if cmf & 0x0f == 8 and ((cmf << 8) | flg) % 31 == 0 then
+      pos = 3
+    end
   end
-  local cmf, flg = string.byte(body, 1, 2)
-  if cmf ~= nil and flg ~= nil and cmf & 0x0f == 8 and ((cmf << 8) | flg) % 31 == 0 then
-    return inflate_raw(body, 3)
+  return inflate(data, pos, more, most)
+end
+
+-- The coding a body is sent in, where it is one decoded here.
+local function coding_of(headers)
+  local encoding = string.match(ascii.lower(tostring(headers["content-encoding"] or "")), "^%s*(.-)%s*$")
+  return (encoding == "gzip" or encoding == "x-gzip" or encoding == "deflate") and encoding or nil
+end
+
+local function not_valid(encoding, why)
+  return "response body is not valid " .. encoding .. " data: " .. tostring(why)
+end
+
+-- Reads a body as its headers frame it: answers the next chunk, and nil at
+-- the end, once `at_end` has heard how much of a stated length is missing.
+-- `some` answers up to so many bytes, "" at the connection's end, and `line`
+-- the next line.
+local function body_chunks(headers, some, line, at_end)
+  -- The feature's rule: a length not all digits, or too long to fit, is
+  -- undeclared, and the body is read to the connection's end.
+  local left = media.header_integer(headers, "content-length")
+  local chunked = string.find(ascii.lower(headers["transfer-encoding"] or ""), "chunked") ~= nil
+  local inchunk, done = 0, false
+  return function()
+    if done then
+      return nil
+    end
+    if chunked then
+      if inchunk == 0 then
+        inchunk = tonumber(string.match(line(), "^%s*(%x+)") or "", 16)
+        if inchunk == nil then
+          error("Malformed chunk head", 0)
+        end
+        if inchunk == 0 then
+          done = true
+          at_end(0)
+          return nil
+        end
+      end
+      local got = some(math.min(inchunk, 65536))
+      if got == "" then
+        error("Unexpected end of stream", 0)
+      end
+      inchunk = inchunk - #got
+      if inchunk == 0 then
+        line()
+      end
+      return got
+    end
+    local got = some(left ~= nil and math.min(left, 65536) or 65536)
+    if left ~= nil then
+      left = left - #got
+    end
+    if got == "" or left == 0 then
+      done = true
+      at_end(left or 0)
+    end
+    return got ~= "" and got or nil
   end
-  return inflate_raw(body, 1)
+end
+
+-- The start of a body, decoded as it arrives, `most` bytes of it at the most,
+-- under the timeout its socket has.
+local BLOCK = 2048
+
+local function body_start(sock, headers, most)
+  local function heard(data, err, partial)
+    if data == nil and err ~= "closed" then
+      error(err, 0)
+    end
+    return data or partial or ""
+  end
+  local failed
+  local chunks = body_chunks(headers, function(max)
+    return heard(sock:receive(math.min(max, BLOCK)))
+  end, function()
+    return heard(sock:receive("*l"))
+  end, function(missing)
+    if 0 < missing then
+      error("closed", 0)
+    end
+  end)
+  local function more()
+    local ok, chunk = pcall(chunks)
+    if not ok then
+      failed = chunk
+      error(chunk, 0)
+    end
+    return chunk
+  end
+
+  local encoding = coding_of(headers)
+  if encoding ~= nil and 0 < most then
+    local ok, text = pcall(decode_body, more, encoding, most)
+    return ok and text or error(failed or not_valid(encoding, text), 0)
+  end
+  local parts, count = {}, 0
+  while count < most do
+    local chunk = more()
+    if chunk == nil then
+      break
+    end
+    parts[#parts + 1] = chunk
+    count = count + #chunk
+  end
+  return string.sub(table.concat(parts), 1, most)
+end
+
+-- http.request tells nothing of an answer before its body is read, so each
+-- line its socket reads is kept in `head`, until `head.read`.
+local function heard_create(create, head)
+  return function()
+    local sock, err = create()
+    if sock == nil then
+      return nil, err
+    end
+    head.sock = sock
+    local over = transfer.over(sock)
+    over.receive = function(_, ...)
+      local data, rerr, partial = sock:receive(...)
+      if not head.read then
+        head[#head + 1] = data
+      end
+      return data, rerr, partial
+    end
+    return over
+  end
+end
+
+-- The status and headers of the last answer in those lines, a header that is
+-- repeated or folded joined as luasocket joins it.
+local function answer_head(lines)
+  local status, headers, name = nil, {}, nil
+  for _, line in ipairs(lines) do
+    local code = string.match(line, "^HTTP/%d*%.%d* (%d%d%d)")
+    local key, value = string.match(line, "^(.-):%s*(.*)")
+    if code ~= nil then
+      status, headers, name = tonumber(code), {}, nil
+    elseif name ~= nil and string.find(line, "^%s") then
+      headers[name] = headers[name] .. line
+    elseif key ~= nil then
+      name = ascii.lower(key)
+      headers[name] = headers[name] ~= nil and headers[name] .. ", " .. value or value
+    end
+  end
+  return status, headers
 end
 
 -- A file transfer's download, read as it is taken: the transport contract's
@@ -259,11 +438,6 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   local sock = h.c
   sock:settimeout(0.1)
   local done = method == "HEAD" or code == 204 or code == 304
-  -- The feature's rule: a length not all digits, or too long to fit, is
-  -- undeclared, and the body is read to the connection's end.
-  local left = require("utility.media").header_integer(rheaders, "content-length")
-  local chunked = string.find(ascii.lower(rheaders["transfer-encoding"] or ""), "chunked") ~= nil
-  local inchunk = 0
   local function close()
     done = true
     pcall(h.close, h)
@@ -312,41 +486,12 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
     end
   end
 
+  local next_chunk = body_chunks(rheaders, some, line, close)
   local stream = function()
     if done then
       return nil
     end
-    local ok2, chunk = pcall(function()
-      if chunked then
-        if inchunk == 0 then
-          inchunk = tonumber(string.match(line(), "^%s*(%x+)") or "", 16)
-          if inchunk == nil then
-            error("Malformed chunk head", 0)
-          end
-          if inchunk == 0 then
-            close()
-            return nil
-          end
-        end
-        local got = some(math.min(inchunk, 65536))
-        if got == "" then
-          error("Unexpected end of stream", 0)
-        end
-        inchunk = inchunk - #got
-        if inchunk == 0 then
-          line()
-        end
-        return got
-      end
-      local got = some(left ~= nil and math.min(left, 65536) or 65536)
-      if left ~= nil then
-        left = left - #got
-      end
-      if got == "" or left == 0 then
-        close()
-      end
-      return got ~= "" and got or nil
-    end)
+    local ok2, chunk = pcall(next_chunk)
     if not ok2 then
       close()
       return nil, chunk
@@ -372,7 +517,8 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
 end
 
 
-local function send_once(fullurl, fetchdef, trust)
+-- `most` gives the most bytes to read of an answer that is text.
+local function send_once(fullurl, fetchdef, trust, most)
   -- Use LuaSocket or similar for real HTTP requests.
   -- This is the default live implementation.
   local http_ok, http = pcall(require, "socket.http")
@@ -391,10 +537,21 @@ local function send_once(fullurl, fetchdef, trust)
   if type(body_str) ~= "string" then
     body_str = nil
   end
+  for name, val in pairs(headers) do
+    if type(val) ~= "string" then
+      headers[name] = val ~= false and plainmod.given(val) and plainmod.header_text(name, val) or nil
+    end
+  end
 
   if body_str ~= nil then
     headers["content-length"] = tostring(#body_str)
-  elseif body_source == nil and (method == "POST" or method == "PUT" or method == "PATCH") then
+  elseif body_source ~= nil then
+    -- luasocket sends a source of no stated length in chunks, and does not say so.
+    if media.header_value(headers, "content-length") == ""
+        and media.header_value(headers, "transfer-encoding") == "" then
+      headers["transfer-encoding"] = "chunked"
+    end
+  elseif method == "POST" or method == "PUT" or method == "PATCH" then
     -- A server may refuse a write that does not state its body's length.
     headers["content-length"] = "0"
   end
@@ -421,6 +578,8 @@ local function send_once(fullurl, fetchdef, trust)
   local limits = transfer.limits_of(fetchdef)
   if limits ~= nil then
     create = transfer.timed_create(create or require("socket").tcp, limits)
+  elseif type(fetchdef["deadline"]) == "number" then
+    create = transfer.held_create(create or require("socket").tcp, fetchdef["deadline"])
   end
   local mark = fetchdef["transfer"]
   if type(mark) == "table" and mark.direction == "read" and type(http.open) == "function" then
@@ -436,15 +595,36 @@ local function send_once(fullurl, fetchdef, trust)
     http.TIMEOUT = bound / 1000
   end
 
-  local response_body = {}
+  -- luasocket's own pump moves each body but an answer that is text, which is
+  -- read to its bound. The request's goes out before a line is read.
+  local head, start, cut = {}, nil, false
+  local function step(source, sink)
+    if 0 < #head and not head.read then
+      head.read = true
+      local status, heads = answer_head(head)
+      local bound = status ~= nil and most ~= nil and most(status, heads) or nil
+      if bound ~= nil then
+        local ok, text = pcall(body_start, head.sock, heads, bound)
+        if not ok then
+          return nil, text
+        end
+        start, cut = text, bound <= #text
+        return nil
+      end
+    end
+    return ltn12.pump.step(source, sink)
+  end
+
+  local parts = {}
   local res, code, response_headers = http.request({
     url = fullurl,
     method = method,
     headers = headers,
     source = body_source or (body_str and ltn12.source.string(body_str)) or nil,
-    sink = ltn12.sink.table(response_body),
+    sink = ltn12.sink.table(parts),
+    step = step,
     redirect = false,
-    create = create,
+    create = heard_create(create or require("socket").tcp, head),
   })
   http.TIMEOUT = was
 
@@ -452,7 +632,7 @@ local function send_once(fullurl, fetchdef, trust)
     return nil, code
   end
 
-  local body = table.concat(response_body)
+  local body = start or table.concat(parts)
   local resp_headers = {}
   if type(response_headers) == "table" then
     for k, v in pairs(response_headers) do
@@ -460,25 +640,18 @@ local function send_once(fullurl, fetchdef, trust)
     end
   end
 
-  local encoding = ascii.lower(tostring(resp_headers["content-encoding"] or ""))
-  encoding = string.match(encoding, "^%s*(.-)%s*$")
-  if body ~= "" and (encoding == "gzip" or encoding == "x-gzip" or encoding == "deflate") then
-    local decoded_ok, decoded = pcall(decode_body, body, encoding)
+  local encoding = coding_of(resp_headers)
+  if start == nil and encoding ~= nil then
+    local decoded_ok, decoded = pcall(decode_body, ltn12.source.string(body), encoding, math.huge)
     if not decoded_ok then
-      return nil, "response body is not valid " .. encoding .. " data: " .. tostring(decoded)
+      return nil, not_valid(encoding, decoded)
     end
     body = decoded
   end
 
-  local json_body = nil
-  local unreadable = false
-  if string.find(body, "%S") then
-    local decoded, pos, err = json.decode(body)
-    if err ~= nil or string.find(body, "%S", pos) then
-      unreadable = true
-    else
-      json_body = decoded
-    end
+  local json_body, unreadable = nil, false
+  if not cut then
+    json_body, unreadable = media.read_json(body)
   end
 
   local status_text = "OK"
@@ -490,7 +663,7 @@ local function send_once(fullurl, fetchdef, trust)
     status = code,
     statusText = status_text,
     headers = resp_headers,
-    json = function() return json_body end,
+    json = media.text_json(not cut and body or nil, json_body),
     body = body,
     unreadable = unreadable,
   }, nil
@@ -551,7 +724,14 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
   local trust, untrusted = tls.trust(option(ctx, OPTION["tls.fingerprint"]),
     option(ctx, OPTION["tls.ca"]))
   if untrusted ~= nil then
-    return nil, untrusted
+    return nil, ctx:make_error("fetch_tls", untrusted)
+  end
+  local body, refusal = plainmod.sent_body(fetchdef["body"])
+  if refusal ~= nil then
+    return nil, ctx:make_error("request_body_encode", refusal)
+  end
+  if not rawequal(body, fetchdef["body"]) then
+    fetchdef = plainmod.copied(fetchdef, { body = body }, false)
   end
   local method = ascii.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
@@ -574,7 +754,9 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       end
       fetchdef = signed
     end
-    local res, err = send_once(url, fetchdef, trust)
+    local res, err = send_once(url, fetchdef, trust, type(ctx) == "table" and function(status, headers)
+      return response_body.text_bound(ctx, status, headers)
+    end or nil)
     local location = res ~= nil and res.headers ~= nil and res.headers["location"] or nil
     if not follow or type(location) ~= "string" or hops >= REDIRECT_MAX
         or not REDIRECT_STATUS[res.status] then

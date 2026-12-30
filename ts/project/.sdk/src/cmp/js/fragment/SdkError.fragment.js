@@ -24,8 +24,9 @@ class ProjectNameError extends Error {
   }
 
 
-  // `err.notFound` rather than a magic number at every call site.
-  get notFound() { return 404 === this.status }
+  // `err.notFound` rather than a magic number at every call site. A GraphQL
+  // server says so in its errors, under any status.
+  get notFound() { return 404 === this.status || 'request_notfound' === this.code }
 
 
   // What makeError attached is already cleaned; the context is not part of

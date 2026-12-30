@@ -6,6 +6,8 @@ import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.param import call_args
+from projectname_sdk.utility.plain import attributes, plain
+from projectname_sdk.utility.transform_response import form_path
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -23,7 +25,7 @@ def _strip_action(reqdata: Any) -> Any:
 # the body keeps.
 def _routed_arg_names(ctx: ProjectNameContext) -> list[str]:
     return [name for kind in ("header", "cookie", "query", "path")
-            for name, _orig, _val in call_args(ctx, kind)
+            for name, _orig, _val, _held in call_args(ctx, kind)
             if not _field_arg(ctx, name)]
 
 
@@ -122,22 +124,48 @@ def _point_names(point: dict[str, Any] | None) -> set[str]:
     return names
 
 
-def transform_request_util(ctx: ProjectNameContext) -> Any:
-    spec = ctx.spec
-    point = ctx.point
+# A value JSON has no form for, for the body's writer to judge: struct copies
+# JSON data alone, and hands on what can be called.
+class _Held:
+    def __init__(self, val: Any) -> None:
+        self.val = val
 
-    if spec is not None:
-        spec.step = "reqform"
+    def __call__(self) -> Any:
+        return self.val
+
+
+def _hold(val: Any) -> Any:
+    own = attributes(val)
+    return _Held(val) if own is None else plain(own, _Held, True)
+
+
+def _release(val: Any) -> Any:
+    return val.val if isinstance(val, _Held) else val
+
+
+def transform_request_util(ctx: ProjectNameContext) -> Any:
+    if ctx.spec is not None:
+        ctx.spec.step = "reqform"
 
     data = _omit(ctx.reqdata, _routed_arg_names(ctx))
+    held = plain(data, _hold, True)
+    body = _transform(ctx, held)
+    return body if held is data else plain(body, _release)
 
-    transform = to_map(vs.getprop(point, "transform"))
+
+def _transform(ctx: ProjectNameContext, data: Any) -> Any:
+    transform = to_map(vs.getprop(ctx.point, "transform"))
     if transform is None:
         return _strip_action(data)
 
     reqform = vs.getprop(transform, "req")
     if reqform is None:
         return _strip_action(data)
+
+    path = form_path(reqform)
+    if path is not None:
+        # A copy, since a step or a hook may write into the body.
+        return _strip_action(vs.clone(vs.getpath({"reqdata": data}, path)))
 
     fields = _body_fields(reqform)
 

@@ -8,7 +8,7 @@
 // double-log). Timestamps use the injectable `now` clock so tests stay
 // deterministic.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +17,7 @@
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -78,9 +78,10 @@ static void audit_emit(AuditFeature* af, Context* ctx, const char* outcome) {
 
   record = clean_util(ctx, record);
 
-  voxgig_list_push(voxgig_as_list(af->records), voxgig_retain(record));
+  voxgig_list_push(voxgig_as_list(af->records), record);
   int64_t max = fopt_int(af->options, "max", 1000);
-  while (voxgig_list_len(voxgig_as_list(af->records)) > (size_t)max) {
+  while (0 < voxgig_list_len(voxgig_as_list(af->records)) &&
+         max < (int64_t)voxgig_list_len(voxgig_as_list(af->records))) {
     voxgig_list_erase(voxgig_as_list(af->records), 0);
   }
 
@@ -125,7 +126,7 @@ static void audit_hook(Feature* f, const char* name, Context* ctx) {
 static voxgig_value* audit_track(Feature* f) {
   AuditFeature* af = (AuditFeature*)f;
   int64_t n = (int64_t)voxgig_list_len(voxgig_as_list(af->records));
-  return cmap(2, "records", v_num((double)n), "seq", v_num((double)af->seq));
+  return v_handed(cmap(2, "records", v_num((double)n), "seq", v_num((double)af->seq)));
 }
 
 static const FeatureVT AUDIT_VT = {
@@ -134,9 +135,9 @@ static const FeatureVT AUDIT_VT = {
 };
 
 Feature* feature_audit_new(void) {
-  AuditFeature* af = (AuditFeature*)calloc(1, sizeof(AuditFeature));
+  AuditFeature* af = (AuditFeature*)v_defer(calloc(1, sizeof(AuditFeature)), free);
   af->base.vt = &AUDIT_VT;
-  af->name = strdup("audit");
+  af->name = "audit";
   af->active = true;
   af->add_opts = NULL;
   af->options = voxgig_new_undef();

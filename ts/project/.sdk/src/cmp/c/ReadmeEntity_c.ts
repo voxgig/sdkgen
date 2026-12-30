@@ -1,15 +1,15 @@
 
-import { cmp, each, Content, canonKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cListMatch, cString, cLit } from './utility_c'
+import { cIdent, cListMatch, cString, cLit } from './utility_c'
 import { fileLang } from './fileexample_c'
 
-import { LANG } from './Language_c'
+import { LANG, cEntityName } from './Language_c'
 
 
 // Canonical type sentinel -> a C type name for the field/param tables. The
@@ -71,7 +71,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     const opnames = entityOps(entity)
     const fields = Object.values(entity.fields || {})
     const idF = entityIdField(entity)
-    const evar = cVarName(entity.name)
+    const evar = cEntityName(entity.name)
     const acc = `${ident}_${evar}`
 
     Content(`
@@ -106,6 +106,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`
 `)
     }
+
+    ReadmeEntityActions({ entity })
 
     if (fields.length > 0) {
       Content(`#### Fields

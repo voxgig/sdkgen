@@ -1,5 +1,6 @@
 package KOTLINPACKAGE.feature
 
+import java.security.SecureRandom
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
@@ -7,6 +8,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.function.IntConsumer
 import java.util.function.LongSupplier
+
+import KOTLINPACKAGE.core.Context
 
 // Shared option readers for the feature implementations. Feature options
 // arrive as Map<String,Any?> (from SDK options or test harnesses), so numeric
@@ -193,6 +196,12 @@ object FeatureOptions {
     headers[name] = value
   }
 
+  // fpercall names headers a feature wrote anew for this call: the cache
+  // leaves them out of its key.
+  fun fpercall(ctx: Context, vararg names: String) {
+    (ctx.out.getOrPut("percall") { mutableListOf<String>() } as MutableList<String>).addAll(names)
+  }
+
   // fresStatus extracts the numeric status from a transport-shaped response.
   fun fresStatus(res: Any?): Int {
     if (res !is Map<*, *>) {
@@ -217,6 +226,18 @@ object FeatureOptions {
     }
     val v = fheaderGet(headers as Map<String, Any?>, name)
     return if (v is String) v else ""
+  }
+
+  private val RANDOM = SecureRandom()
+
+  // The system's random source as lowercase hex digits, never all zeros. The
+  // ordinary generators repeat in processes restored from one snapshot.
+  fun frandomHex(bytes: Int): String {
+    val buf = ByteArray(bytes)
+    do {
+      RANDOM.nextBytes(buf)
+    } while (buf.all { it.toInt() == 0 })
+    return buf.joinToString("") { String.format("%02x", it.toInt() and 0xff) }
   }
 
   // fparseInt parses a decimal string; def when unparseable.

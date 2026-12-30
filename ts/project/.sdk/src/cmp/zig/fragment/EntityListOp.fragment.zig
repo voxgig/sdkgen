@@ -8,7 +8,7 @@
             .data = self.data,
             .reqmatch = reqmatch,
         }, self.ent_ctx());
-        const out = switch (self.run_op(ctx, list_post_done)) {
+        const out = switch (self.run_op(ctx, store_match)) {
             .err => |e| return EntListResult{ .err = e },
             .ok => |v| v,
         };
@@ -26,12 +26,5 @@
         }
 
         return EntListResult{ .ok = items.toOwnedSlice(h.A()) catch &[_]*EntyClass{} };
-    }
-
-    fn list_post_done(self: *EntyClass, ctx: *Context) void {
-        if (ctx.result) |result| {
-            const resmatch = result.resmatch;
-            if (resmatch == .object) self.mtch = resmatch;
-        }
     }
 // EJECT-END

@@ -3,6 +3,8 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { ENTITYSPEC } from '../../Schema'
 
+import { handleArg, paramValue } from '../../utility/ParamUtility'
+import { bodyForm, queryForm, sentForm } from '../../utility/PlainUtility'
 import { canonicalRequest } from '../../utility/TransformRequestUtility'
 
 import { BaseFeature } from '../base/BaseFeature'
@@ -55,7 +57,7 @@ class ValidateFeature extends BaseFeature {
       return
     }
 
-    const payload = this._payload(ctx, opname)
+    const payload = this._payload(ctx, opname, opspec)
     const { spec: checked, errs: contenterrs } = liftedContent(ctx, opspec, payload)
     const errs = this._check(ctx, payload, checked, 'request', contenterrs)
     if (0 === errs.length || 'report' === this._mode) {
@@ -115,13 +117,16 @@ class ValidateFeature extends BaseFeature {
   }
 
 
-  _payload(this: any, ctx: any, opname: string): Record<string, any> {
+  _payload(this: any, ctx: any, opname: string, opspec: any): Record<string, any> {
     const body = 'create' === opname || 'update' === opname || 'patch' === opname
 
     const base = body ? ctx.data : ctx.match
     const req = body ? ctx.reqdata : ctx.reqmatch
 
     const out: Record<string, any> = { ...(base || {}), ...(req || {}) }
+    if (null != ctx.ctrl?.transfer) {
+      handlePayload(ctx, opspec, out)
+    }
 
     // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
     // makePoint reads it off this same argument and the request transformer
@@ -132,7 +137,19 @@ class ValidateFeature extends BaseFeature {
     // Nor is `$body`, the raw request body.
     delete out.$body
 
-    return body ? canonicalRequest(ctx.point, out) : out
+    if (body) {
+      return canonicalRequest(ctx.point, bodyForm(out))
+    }
+
+    // An object with a text of its own is that text, but in a query what it holds.
+    const sent = queryForm(out)
+    const args = ctx.point?.args || {}
+    for (const { name } of ['params', 'header', 'cookie'].flatMap((kind) => args[kind] || [])) {
+      if (undefined !== out[name]) {
+        sent[name] = sentForm(out[name])
+      }
+    }
+    return sent
   }
 
 
@@ -172,6 +189,32 @@ class ValidateFeature extends BaseFeature {
     }
 
     return errs
+  }
+}
+
+
+// A call through a handle takes its arguments from the entity's match, which
+// may hold one under the name it is sent by. One the spec does not name is
+// the slot's own: it is left out, for strict to find no unknown key.
+function handlePayload(ctx: any, spec: any, out: Record<string, any>): void {
+  const point = ctx.point
+  for (const kind of ['query', 'header', 'cookie']) {
+    for (const arg of point?.args?.[kind] || []) {
+      const val = handleArg(ctx, point, kind, arg)
+      if (null != val) {
+        delete out[arg.orig]
+        delete out[arg.name]
+        if (Object.prototype.hasOwnProperty.call(spec, arg.name)) {
+          out[arg.name] = val
+        }
+      }
+    }
+  }
+  for (const { name } of point?.args?.params || []) {
+    const val = paramValue(ctx, point, name)
+    if (null != val) {
+      out[name] = val
+    }
   }
 }
 

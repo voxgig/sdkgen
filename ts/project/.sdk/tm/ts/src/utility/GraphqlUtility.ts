@@ -1,33 +1,34 @@
 
 import { Context, Point } from '../types'
 
+import { sentForm } from './PlainUtility'
+
 
 
 
 const GRAPHQL_CONTENT_TYPE = 'application/json'
 
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// What a server calls an error's kind, less its separators, by the SDK's code.
+const GRAPHQL_KINDS: [string, string[]][] = [
+  ['request_notfound', ['NOTFOUND']],
+  ['request_auth', ['AUTH', 'FORBIDDEN', 'ACCESSDENIED', 'INSUFFICIENTSCOPES']],
+  ['request_ratelimit', ['RATELIMIT', 'TOOMANY', 'THROTTLED']],
+  ['request_invalid', ['BADUSERINPUT', 'VALIDATION', 'INVALID']],
+]
+
+
+// A server names the kind in `extensions.code`, in `extensions.type` or beside
+// the message in `type`; the first of them that says one listed above decides.
 function graphqlErrorCode(gqlerr: any): string {
-  const ext = (null == gqlerr ? undefined : gqlerr.extensions) || {}
-  const raw = String(ext.code || ext.type || '').toUpperCase()
-
-  if (raw.includes('AUTH') || raw.includes('FORBIDDEN') ||
-    raw.includes('UNAUTHENTICATED')) {
-    return 'request_auth'
+  const ext = gqlerr?.extensions
+  for (const kind of [ext?.code, ext?.type, gqlerr?.type]) {
+    const said = 'string' === typeof kind ? kind.toUpperCase().replace(/[^A-Z0-9]/g, '') : ''
+    const known = GRAPHQL_KINDS.find(([, words]) => words.some((word) => said.includes(word)))
+    if (null != known) {
+      return known[0]
+    }
   }
-  if (raw.includes('RATELIMIT') || raw.includes('RATE_LIMIT') ||
-    raw.includes('TOO_MANY')) {
-    return 'request_ratelimit'
-  }
-  if (raw.includes('BAD_USER_INPUT') || raw.includes('VALIDATION') ||
-    raw.includes('INVALID')) {
-    return 'request_invalid'
-  }
-
   return 'request_graphql'
 }
 
@@ -53,13 +54,17 @@ function graphqlBody(ctx: Context): any {
 
   const variables: Record<string, any> = {}
 
-  for (const spec of (gql.vars || [])) {
+  const vars: any[] = gql.vars || []
+  const taken = ['$action', ...vars.map((spec) => spec.from)]
+  const args = (getprop(getprop(point, 'args'), 'params') || []).map((arg: any) => arg.name)
+
+  for (const spec of vars) {
     if ('' === spec.from || null == spec.from) {
-      // The input object IS the request body. Strip the action selector,
-      // which is an SDK-side point discriminator, not an API field.
+      // The input object IS the request body, less the action selector, an
+      // SDK-side point discriminator, and each name another variable takes.
       const body: Record<string, any> = {}
       for (const key of Object.keys(reqsrc)) {
-        if ('$action' !== key) {
+        if (!taken.includes(key)) {
           body[key] = reqsrc[key]
         }
       }
@@ -72,7 +77,8 @@ function graphqlBody(ctx: Context): any {
       // Only send variables the caller actually supplied: sending an
       // explicit null would clear a field on many APIs.
       if (undefined !== val && null !== val) {
-        variables[spec.name] = val
+        // An argument is its text, as in a URL; an input object keeps its JSON form.
+        variables[spec.name] = args.includes(spec.from) && !spec.json ? sentForm(val) : val
       }
     }
   }

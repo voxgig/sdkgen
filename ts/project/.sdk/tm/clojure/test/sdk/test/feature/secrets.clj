@@ -478,7 +478,7 @@
        (let [stub (grant-fetch :expires 3600)
              sdk (grant-sdk stub {})]
          (client/direct sdk probe)
-         (client/direct sdk probe)
+         (client/direct sdk (vs/jm "path" "/next"))
          (t/is-eq (count (token-calls stub)) 1 "a token still in its life is not rebought")
          (swap! bought + (granted stub GRANTFORM CLIENTPAIR "without a scope"))
          (credential-is (:auth (second (api-calls stub))) "ACCESS01" "the token serves the next request"))
@@ -1281,7 +1281,9 @@
                                           [res err])))
                                 secrets (doto (xsecrets)
                                           (vs/setprop "exchange" (doto (xopts) (vs/setprop "redirect" redirect))))]
-                            (client/direct (live-sdk stub :secrets secrets) (vs/jm "path" "/thing"))
+                            ;; The project may give every client a prefix, which the paths below leave out.
+                            (client/direct (live-sdk stub :secrets secrets :extra (vs/jm "path" (vs/jm "prefix" "")))
+                                           (vs/jm "path" "/thing"))
                             (mapv (fn [[nm released]] (str nm ": " @released)) @seen)))
                    moved (let [w (wire [] nil)]
                            (fn [n url fd]

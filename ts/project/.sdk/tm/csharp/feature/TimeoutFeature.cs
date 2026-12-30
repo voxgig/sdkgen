@@ -1,8 +1,8 @@
-// Per-request timeout. Wraps the active transport and races each attempt
-// against a Task.Delay deadline; if the deadline wins, the request resolves
-// to a `timeout` error instead of hanging. The inner transport is left to
-// finish on its own task and its own copy of the call, and the answer it
-// still delivers is let go.
+// Per-request timeout. Wraps the active transport and races each attempt, its
+// answer's body included, against a Task.Delay deadline; if the deadline
+// wins, the request resolves to a `timeout` error instead of hanging. The
+// inner transport is left to finish on its own task and its own copy of the
+// call, and the answer it still delivers is let go.
 
 using ProjectNameSdk.Util;
 
@@ -66,11 +66,12 @@ public class TimeoutFeature : BaseFeature
         var start = now();
         long arrived = long.MaxValue;
         var apart = new Apart(ctx, fetchdef);
+        var lapse = new CancellationTokenSource();
         var task = Task.Run(() =>
         {
             try
             {
-                return inner(apart.Ctx, url, apart.Fetchdef);
+                return SdkUtility.ReadAhead(apart.Ctx, inner(apart.Ctx, url, apart.Fetchdef), lapse.Token);
             }
             finally
             {
@@ -80,18 +81,22 @@ public class TimeoutFeature : BaseFeature
 
         var remaining = Math.Max(0L, ms - (now() - start));
         var signal = FSignal(fetchdef);
-        var landed = Task.WhenAny(task, Task.Delay(TimeSpan.FromMilliseconds(remaining), signal))
+        // The delay ends with the wait, and leaves neither its timer nor a
+        // registration on the caller's token.
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(signal);
+        var landed = Task.WhenAny(task, Task.Delay(TimeSpan.FromMilliseconds(remaining), waiting.Token))
             .GetAwaiter().GetResult();
+        waiting.Cancel();
         if (task != landed && signal.IsCancellationRequested)
         {
-            Abandon(task);
+            Abandon(task, lapse);
             throw ctx.MakeError("request_aborted", "request aborted");
         }
         if (task == landed)
         {
             if (ms < Interlocked.Read(ref arrived) - start)
             {
-                Abandon(task);
+                Abandon(task, lapse);
                 throw TimedOut(ctx, ms);
             }
             apart.Keep();
@@ -99,13 +104,15 @@ public class TimeoutFeature : BaseFeature
             return task.GetAwaiter().GetResult();
         }
 
-        Abandon(task);
+        Abandon(task, lapse);
         throw TimedOut(ctx, ms);
     }
 
-    // An answer no one waits for any more is let go, now or when it lands.
-    private static void Abandon(Task<object?> task)
+    // An answer no one waits for any more is let go: now, while its body is
+    // read, or when it lands.
+    private static void Abandon(Task<object?> task, CancellationTokenSource lapse)
     {
+        lapse.Cancel();
         task.ContinueWith(t => SdkUtility.Release(t.Result),
             TaskContinuationOptions.OnlyOnRanToCompletion);
     }

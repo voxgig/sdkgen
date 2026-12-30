@@ -1,4 +1,3 @@
-
 package secretstest
 
 import (
@@ -1139,7 +1138,6 @@ func TestSecretsExchange(t *testing.T) {
 	})
 }
 
-
 // The exchange with NO system.fetch: the raw fallback transport carries
 // the purchase, and the body is MARSHALLED - a refresh token full of
 // JSON-hostile characters must arrive as that literal value. End to end
@@ -1175,7 +1173,7 @@ func TestSecretsExchangeRawFetch(t *testing.T) {
 	// transport and the token purchase takes the feature's raw fallback.
 	client := withSecrets(func(extend bool) *sdk.ProjectNameSDK {
 		opts := map[string]any{
-			"base": srv.URL + "/api",
+			"base":    srv.URL + "/api",
 			"refresh": tricky,
 			"feature": map[string]any{"secrets": map[string]any{
 				"active": true,
@@ -1578,6 +1576,8 @@ func TestSecretsExchangeLetsGo(t *testing.T) {
 		client := secretsClient(makewire(), map[string]any{
 			"allow":  map[string]any{"op": []any{"direct"}},
 			"system": map[string]any{"fetch": counting},
+			// The project may give every client a prefix, which the paths below leave out.
+			"path": map[string]any{"prefix": ""},
 			"feature": secretsOpts(map[string]any{
 				"name":     "refresh_token",
 				"exchange": exchange,
@@ -1800,7 +1800,8 @@ func TestSecretsGateRecovery(t *testing.T) {
 
 	w := makewire()
 	client := secretsClient(w, map[string]any{
-		"feature": map[string]any{"secrets": map[string]any{
+		// A cache would answer the second operation itself.
+		"feature": map[string]any{"cache": map[string]any{"active": false}, "secrets": map[string]any{
 			"active": true,
 			"cache":  false,
 			"providers": []any{

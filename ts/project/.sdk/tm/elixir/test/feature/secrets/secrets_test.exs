@@ -1518,7 +1518,9 @@ defmodule ProjectName.SecretsTest do
             {"exchange", x}
           ])
 
-        ProjectName.direct(sdk(%{fetch: fetch}, [{"feature", fopts}]), S.jm(["path", "/thing"]))
+        # The project may give every client a prefix, which the paths below leave out.
+        opts = [{"feature", fopts}, {"path", S.jm(["prefix", ""])}]
+        ProjectName.direct(sdk(%{fetch: fetch}, opts), S.jm(["path", "/thing"]))
 
         t
         |> :ets.tab2list()
@@ -1554,6 +1556,60 @@ defmodule ProjectName.SecretsTest do
                  "moved: 307 /auth/token: 1, 200 /moved/token: 0, 200 /thing: 0",
                  "beside: 200 /auth/token: 1"
                ], "\n")
+    end
+
+    test "an exchange answer json does not read is let go, once" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      run = fn shape ->
+        released = :counters.new(1, [])
+
+        fetch = fn url, _fetchdef ->
+          if String.contains?(url, "/auth/token") do
+            token = S.jm(["access_token", "ACCESS01"])
+
+            a = S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]),
+                      "cancel", fn -> :counters.add(released, 1, 1) end])
+
+            case shape do
+              "data" ->
+                S.setprop(a, "body", token)
+
+              "read by its json" ->
+                S.setprop(a, "body", "not-used")
+                S.setprop(a, "json", fn -> token end)
+
+              _ ->
+                S.setprop(a, "stream", Stream.map([""], & &1))
+            end
+
+            {a, nil}
+          else
+            {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "body", "not-used",
+                   "json", fn -> S.jm(["ok", true]) end]), nil}
+          end
+        end
+
+        fopts =
+          secrets([
+            {"name", "refresh_token"},
+            {"providers", providers([S.jm(["kind", "env", "prefix", @envprefix])])},
+            {"exchange", S.jm(["active", true])}
+          ])
+
+        res = ProjectName.direct(sdk(%{fetch: fetch}, [{"feature", fopts}]), S.jm(["path", "/thing"]))
+        {S.getprop(res, "ok") == true, :counters.get(released, 1)}
+      end
+
+      {reader_ok, reader} = run.("a reader")
+      {data_ok, data} = run.("data")
+      {json_ok, json} = run.("read by its json")
+
+      assert not reader_ok and data_ok and json_ok,
+             "the token is taken from data or json, not a reader"
+
+      assert "a reader #{reader}, data #{data}, read by its json #{json}" ==
+               "a reader 1, data 1, read by its json 0"
     end
 
     test "auth switched off suppresses the credential, refusal or not" do
@@ -1687,7 +1743,7 @@ defmodule ProjectName.SecretsTest do
       r = recorder(%{expires: 3600})
       client = grant_sdk(r)
       ProjectName.direct(client, path)
-      ProjectName.direct(client, path)
+      ProjectName.direct(client, S.jm(["path", "/next"]))
       assert length(token(r)) == 1, "a token still in its life is not rebought"
       bought = bought + granted(r, @grantform, @clientpair, "without a scope")
       auth_is(Enum.at(api(r), 1), "ACCESS01")
@@ -2588,16 +2644,11 @@ defmodule ProjectName.SecretsTest do
 
     found =
       Enum.find_value(names, fn name ->
-        factory = existing_atom(name)
+        ent = ProjectName.Omni.entity(client, name)
+        mod = S.getprop(ent, "_module")
 
-        if factory != nil and
-             Enum.member?(ProjectName.__info__(:functions), {factory, 2}) do
-          ent = apply(ProjectName, factory, [client, nil])
-          mod = S.getprop(ent, "_module")
-
-          if mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, op, 3) do
-            fn -> apply(mod, op, [ent, nil, nil]) end
-          end
+        if mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, op, 3) do
+          fn -> apply(mod, op, [ent, nil, nil]) end
         end
       end)
 
@@ -2628,12 +2679,6 @@ defmodule ProjectName.SecretsTest do
     if is_exception(out), do: Exception.message(out), else: ""
   rescue
     e -> Exception.message(e)
-  end
-
-  defp existing_atom(name) do
-    String.to_existing_atom(name)
-  rescue
-    ArgumentError -> nil
   end
 
   defp wait_dead(_pid, 0), do: :ok

@@ -40,7 +40,7 @@ function loadTemplate(rel: string, shims: Record<string, any> = {}): any {
 
 
 const paramUtility = loadTemplate('ts/src/utility/ParamUtility.ts',
-  { '../types': {}, './OptionUtility': optionUtility('ts') })
+  { '../types': {}, './OptionUtility': optionUtility('ts'), './PlainUtility': { plain: (val: any) => val } })
 
 const { ownIdField, ownIdFields } = loadTemplate('ts/src/feature/test/TestFeature.ts', {
   '../../types': {},
@@ -49,6 +49,7 @@ const { ownIdField, ownIdFields } = loadTemplate('ts/src/feature/test/TestFeatur
   '../../utility/MediaUtility': {},
   '../../utility/TransferUtility': {},
   '../../utility/ParamUtility': paramUtility,
+  '../../utility/PlainUtility': {},
 })
 
 

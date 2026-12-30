@@ -37,7 +37,7 @@ is no runtime to install and no service to call.
 | [`cost`](#cost) | Prices every call, attributes the spend, and stops on a budget | transport + hooks |
 | [`test`](#test) | An in-memory mock API served from seed data | transport (base) |
 | [`idempotency`](#idempotency) | Stamps `Idempotency-Key` on mutating calls | `PreRequest` |
-| [`paging`](#paging) | Reads and writes pagination signals for list operations | `PreRequest`, `PreResult` |
+| [`paging`](#paging) | Reads and writes pagination signals for list operations | `PreRequest`, `PreResult`, `PreDone` |
 | [`streaming`](#streaming) | Consumes list results incrementally by async iteration | `PreResult` |
 | [`rbac`](#rbac) | Denies disallowed operations before they reach the network | `PrePoint` |
 | [`telemetry`](#telemetry) | Opens a span per operation, propagates W3C trace context | `PrePoint`, `PreRequest`, `PreDone`, `PreUnexpected` |
@@ -324,6 +324,38 @@ goes through that function and the SDK opens no connection of its own. The
 is expected to honour the same way the default one does. It also carries
 the caller's `signal`, described next.
 
+An answer is read as JSON by calling its `json`. Its `body` says whether there
+is anything to read, and may be left out: an answer that names no `body` is
+read by its `json`, unless its status (`204` or `304`) or a `Content-Length` of
+`0` says it is empty. An answer whose `body` is null has no content, and its
+`json` is not called. In Lua, where a table holds no nil, that null is the
+`null` of `dkjson`. In Elixir, `json` may give the language's own maps and
+lists. An answer of status `400` or more is that HTTP failure even where its
+`json` fails. Where the `json` of any other answer fails, an operation and
+`direct()` report the error that
+[Responses that are not JSON](../how-to/run-a-live-suite.md#responses-that-are-not-json)
+lists. An entity can keep the value that `json` gives rather than a copy of it,
+so give each answer a value of its own.
+
+### Answers that break off
+
+A connection can drop before the whole answer has come. The call then fails.
+Where the transport reads the body before it hands the answer over, the error is
+that of a request that got no answer. Where the SDK reads the body itself, the
+error has the code `response_body_read` and names the status and the type.
+
+In some targets, the HTTP library takes a body that breaks off for a whole one,
+and reports nothing to the SDK:
+
+| Body | Targets |
+| --- | --- |
+| Data in `gzip` or `deflate` that states no length and ends with the connection | `ts`, `js`, `csharp`, `swift`, `php` with cURL, and the `requests` transport of `py` |
+| One that ends inside a chunk | `rust` |
+| One that ends between two chunks | `swift` on Apple's systems |
+
+JSON that ends so is not JSON, and fails with the code `response_json_invalid`.
+A text ends early, without an error.
+
 ### Redirects are followed
 
 A default transport follows a `301`, `302`, `303`, `307` or `308` answer to
@@ -535,6 +567,12 @@ of the way of your API's own surface.
 `telemetry` takes `exporter`, so records can be forwarded as they happen
 instead of polled.
 
+Each list in the table is bounded by its feature's `max` option: 1000
+records for `retry`, `telemetry`, `netsim` and `audit`, and 100 entries for
+`debug`. Past that the oldest record goes first, and a `max` of zero or
+below keeps none. The counts beside the lists, `attempts` and `calls`, count
+every record, kept or not, and `sink` and `exporter` are given every one.
+
 A record belongs to the client rather than to one call, so every request the
 client makes updates the same record. Where requests run at once, each one
 is still counted once, and a field that holds a last value (`last`,
@@ -592,6 +630,25 @@ Anything else, including a `404` or a `422`, is returned to the caller
 immediately: retrying a request the server understood and rejected only
 wastes time.
 
+An error with which the SDK itself refuses the request is final too, because
+the next attempt would meet the same refusal. The call fails with it at once,
+and `client._retry` records nothing. `retry` knows such an error by its code:
+
+| Code | Why the SDK refuses |
+| --- | --- |
+| `fetch_getonly_block`, `fetch_mode_block`, `fetch_test_block` | The run the client is part of allows no such request. |
+| `fetch_tls` | The `tls` options cannot be honoured. |
+| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing that can send the request. |
+| `binary_redirect_refused` | The file may not go where the server redirects it. |
+| `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
+| `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
+| `request_aborted` | The caller cancelled the call. |
+| `request_body_encode` | The SDK's own transport cannot write a body of this type. |
+
+An error with any other code, or with none, is retried. So is one that a
+transport or a feature of your own raises, unless it carries a code of this
+table.
+
 Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
 `delay.min`, capped at `delay.max`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `delay.max`), so a server that
@@ -613,6 +670,7 @@ backoff applies.
 | `factor` | `2` | Backoff multiplier. |
 | `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. An empty list retries no status; only an absent or null value takes the default. |
 | `jitter` | on | Set `false` for exact, testable delays. |
+| `max` | `1000` | Records kept in `client._retry.retries`, oldest dropped first. It is no limit on retries, which is `count`. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
 ```ts
@@ -651,6 +709,27 @@ a request in flight (`ts`, `js`, `go`, `csharp`, `java`, `kotlin`, `scala`
 and `swift`) the deadline also follows the caller's own signal, so either
 one ends the request: see [Cancelling a request](#cancelling-a-request).
 
+The deadline runs until the body has been read. Where a server stops in the
+middle of a body, or sends it too slowly, the call fails with the same `timeout`
+error. That holds for an operation, for `direct()` and `graphql()`, and for a
+body of JSON, of a declared text, and of an
+[event stream](./model.md#event-streams). How a late body ends depends on the
+target:
+
+| Target | A body that is late |
+| --- | --- |
+| `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `csharp`, `swift` | The call fails at the deadline, whether the SDK's own transport sent the request or a `system.fetch` did. |
+| `py`, `rb`, `php`, `perl`, `lua`, `c`, `rust`, `elixir`, `clojure` | The call fails at the deadline where the SDK's own transport sent the request. |
+| `cpp`, `zig`, `ocaml` | The SDK has no transport of its own, and the deadline covers what `system.fetch` does before it returns. |
+
+Outside the first row, a body that the answer of a `system.fetch` reads later,
+in its `json` function for example, is under no deadline. Only `py` measures
+that read, and fails the call once the body has been read.
+
+The `stream()` of an entity reads the whole answer before it gives the first
+item. So the deadline covers that read, and not the time the caller spends on
+the items.
+
 An attempt that is still running after its deadline has its answer dropped. In
 `go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `cpp` and `clojure`, where
 each attempt runs on a thread of its own, it works on a copy of the call: what
@@ -673,7 +752,24 @@ feature: { timeout: { active: true, ms: 10000 } }
 **Notes.** Whether the deadline covers one attempt or a whole retry
 sequence is a question of [ordering](#ordering-and-why-it-matters). With
 the default map ordering `timeout` sits outside `retry` and bounds the
-lot; put it first in the array form for a per-attempt deadline.
+lot; put it first in the array form for a per-attempt deadline. An attempt
+whose body is late then fails as any other, and `retry` sends the request again.
+
+In `py`, the fetch definition that a `system.fetch` receives carries the limit
+in two keys: `timeout`, the seconds the whole request has, and `deadline`, the
+reading of `time.monotonic()` at which they end. The `requests` transport that
+the SDK ships holds every read to it.
+
+In `lua` the two keys are `timeout`, the milliseconds the whole request has, and
+`deadline`, the reading of `socket.gettime()` at which they end. The SDK's own
+transport holds every wait to it but the lookup of the host name, which
+LuaSocket does not limit. Without LuaSocket the feature has only `os.time()`,
+which counts whole seconds, and an answer up to a second late counts as in time.
+
+In `perl` an alarm ends the request. Windows has none, so there the fetch
+definition carries `timeout`, the milliseconds the whole request has, and
+`deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
+own transport holds every wait to it but the lookup of the host name.
 
 **A file transfer has no deadline.** In `ts` and `js` a request that moves
 a binary slot's bytes is bounded instead by two limits, whether `timeout`
@@ -734,15 +830,31 @@ for a token and fails as `request_aborted`: see
 
 Serves a cached snapshot instead of hitting the network when the same
 request was answered within `ttl` milliseconds. Only successful (2xx)
-responses to cacheable methods are stored. The store is bounded: at `max`
-entries the oldest is evicted. A body that is not JSON is never stored: it
-passes through, so the operation raises the same `response_content_type`
-or `response_json_invalid` error it raises without the cache.
+responses to cacheable methods are stored. A body that is not JSON is never
+stored: it passes through, so the operation raises the same
+`response_content_type` or `response_json_invalid` error it raises without
+the cache, or gives the text of an event stream.
+
+The store is bounded twice, by its number of entries (`max`) and by the
+text of the bodies it holds (`size.max`). An answer that would pass either
+bound evicts the oldest entries until it fits. With a `max` of zero or
+below nothing is stored, and each answer counts as a `bypass`.
 
 Response bodies are one-shot streams, so a hit cannot simply replay the
-original object. The feature normalises the body on capture, which means
-both the caller who caused the fetch and every later hit can read the JSON
-repeatedly.
+original object. An entry keeps the text of the body, and each answer served
+from it is parsed from that text afresh. So a hit gives what the miss gave,
+and changing the value one call returned changes no other call's. In `zig`,
+where an SDK never frees the values of a call, each hit adds a parsed body to
+the memory the program holds.
+
+A transport can also hand over values that its text does not give: the mock
+of the [`test`](#test) feature, a `system.fetch` whose answer has only a
+`json` reader, or a wrapper of your own that changes what `json` gives. The
+entry then keeps a copy of the values, and each answer gets a copy of that
+one, with every number and string as the transport gave it. Only maps and
+lists are copied: any other object, such as an instance of a class, is
+handed on as it is. In `ts` and `js`, an answer that has a `text` reader is
+always kept as its text.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -751,12 +863,20 @@ repeatedly.
 | `active` | `false` | Enable the feature. |
 | `ttl` | `5000` | Freshness window in ms; a response's `max-age` can shorten it. |
 | `max` | `256` | Maximum entries in this client's store before eviction. |
+| `size.max` | `33554432` | Maximum length of the stored bodies together, before eviction. A body longer than that by itself is not stored. |
 | `methods` | `['GET']` | Methods eligible for caching. An empty list caches nothing. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
 feature: { cache: { active: true, ttl: 30000, max: 1000 } }
 ```
+
+`size.max` counts a body by the length the language gives its text: UTF-16
+code units in `ts`, `js`, `java`, `kotlin`, `scala`, `clojure` and `csharp`,
+characters in `py`, and bytes in every other target. The three are equal for
+text in ASCII. A copy of values counts as the length of its JSON text, so it
+takes more memory than it counts. The headers an entry keeps are not
+counted.
 
 ### The store and the key
 
@@ -769,6 +889,14 @@ its value. It is a keyed hash under a secret drawn at random when the
 client is built, so no header value appears in the key in plain form, and
 two clients digest the same headers differently. Two requests that differ
 only in a header, such as a tenant or a credential, never share an entry.
+
+A header that a feature writes anew for each call is left out, since no two
+calls would share an entry with it in the key: the request id of
+[`clienttrack`](#clienttrack) and the three headers of
+[`telemetry`](#telemetry), under the names your options give them. An answer
+from the cache sends no request, so the ids of that call never reach the
+server. The key that [`idempotency`](#idempotency) writes stays in the digest:
+where `methods` names a write, two writes are two requests.
 
 The keyed hash is HMAC-SHA256 wherever the standard library has it: `ts`,
 `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `kotlin`, `scala`,
@@ -898,6 +1026,7 @@ call.
 | `ratelimit.times` | `0` | First N calls return HTTP 429 with `Retry-After`. |
 | `ratelimit.after` | `0` | Seconds advertised in that header. |
 | `offline` | `false` | Hard outage: every call fails (`netsim_offline`). |
+| `max` | `1000` | Records kept in `client._netsim.applied`, oldest dropped first. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 | `body` | none | Faults inside a body: `{ cut: { after, times }, stall: { after, ms, times }, corrupt: { at, times } }`. |
 
@@ -948,7 +1077,9 @@ as a bare entity. A list whose response transform is
 out of an item of its own, so the mock answers it with each record wrapped
 as `{ customer: {...} }`. It also seeds each record under the entity's real
 identifier as the API names it, not a hardcoded `id`, so an API keyed on
-`record_id` behaves like itself.
+`record_id` behaves like itself. Where the entity's own endpoint names its
+parameter otherwise, as `/nova/{nova_id}` does, a record that is seeded or
+created without `nova_id` holds its key there as well.
 
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
@@ -961,9 +1092,24 @@ under another parent answers 404 rather than moving the record. Where the
 entity declares a composite id (`id.parts`), a call whose data has no `id`
 also matches each part the entity's stored match holds, and a part that
 `id.from` locates in a nested field matches a record that keeps it there as
-well as one that keeps it flat. A seed's keys are text, so a number in the
-call is also compared as text: `load({ id: 8 })` finds the record seeded
-under `8`. Every target applies the same rule.
+well as one that keeps it flat. An id is compared as text, so
+`load({ id: 8 })` and `load({ id: '8' })` both find the record seeded under
+`8`, and one that a `create` made with the number `8`, which its answer keeps
+as a number. Every target applies the same rule.
+
+Where an operation has several endpoints, as `GET /books` and
+`GET /authors/{author_id}/books`, the mock also compares what the endpoint that
+the call takes requires. It does so for a path parameter that the entity holds
+rather than the call, as after `book.match({ author_id: 'a2' })`. Most seeds
+name no parent, so this comparison leaves out only a record that holds another
+`author_id`: one that holds none is still found.
+
+The mock does not run a custom action. It takes a call that names an `$action`
+as one on the record that its `id` names, and compares it with the entity's own
+endpoint alone. A `load` or a `list` answers the record, an `update` or a
+`patch` writes what the call passes into it, and so does a `create` whose `id`
+names a stored record. A `remove` leaves the record, since the action removes
+something else. The record never holds the `$action`.
 
 While `test` is active, the live transport refuses to send anything
 (`fetch_test_block`), so a mis-seeded test fails loudly instead of silently
@@ -1231,7 +1377,7 @@ operation name is in `ops`.
 | `header` | `'Idempotency-Key'` | Header name. |
 | `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` | Methods treated as mutating. An empty list names none. |
 | `ops` | `['create', 'update', 'remove']` | Operation names treated as mutating. An empty list names none. |
-| `keygen()` | random 24-char | Injectable key generation. |
+| `keygen()` | 24 random hex digits | Injectable key generation. |
 
 ```ts
 feature: { idempotency: { active: true }, retry: { active: true } }
@@ -1240,6 +1386,14 @@ feature: { idempotency: { active: true }, retry: { active: true } }
 **Notes.** Turn this on whenever `retry` is on and the API supports it.
 Retrying a `POST` without an idempotency key is how one order becomes
 three.
+
+A server answers a second request under a known key with the first one's
+answer, and does nothing else, so a key that goes out twice loses a write
+without an error. The default takes each key from the system's random source,
+which no program seeds and no process inherits. In `ts` and `js` that is
+`crypto.getRandomValues`, with `Math.random` only where the platform has none.
+A `keygen` of your own has to return a new key for each call too, in every run
+and in every process.
 
 ## `paging`
 
@@ -1250,25 +1404,75 @@ the way back, reads whatever pagination signal the server actually sent
 and normalises it onto `result.paging`, so calling code does not have to
 know which convention this API picked.
 
+Each name goes into the request body where the operation's endpoint declares
+a body field of that name, as a search sent as a `POST` can, and into the
+query otherwise.
+
 Signals understood:
 
 - `Link: <...>; rel="next"`
 - `X-Page`, `X-Total-Count`, `X-Next-Page` headers
 - `next`, `cursor`, `nextCursor`, `nextPage`, `hasMore` in the body, and
   the underscore spellings `next_cursor`, `next_page`, `has_more`; when a
-  body carries both spellings, the first form wins
+  body carries both spellings, the first form wins, and beside a
+  `nextCursor` or a `next_cursor`, even an empty one, a `cursor` is that of
+  the page at hand and is not read
 - GraphQL Relay connections, read from the `pageInfo` beside the nodes the
   operation returns: at `data.issues` for a response path of
   `body.data.issues.nodes`, unless the model records a `connpath`
+- the places the model records for the list
+- a page count, or a page size beside a total, where the answer has no place
+  for the next page
 
-Normalised result: `{ page, totalCount, nextPage, next, cursor, foreign, hasMore }`.
+An empty or blank text is none of these: no cursor, no link, no page number and
+no total. A next cursor or a next page of `0` or `false` is none either, since
+some servers end a list with one. In a GraphQL answer, `endCursor` is none where
+it is empty or `null`. An object or a list is a cursor only where the endpoint's
+body declares the cursor's name, since a query cannot carry one.
 
-The `Link` header always holds a link. A body `next` is read by the `next`
-option. Under the default, `'auto'`, a URL or a path starting with `/` is a
-link to the next page, and the record holds it as `next`; anything else is
-a cursor, and the record holds it as `cursor`. A page number in `next` is a
-cursor too. `'cursor'` reads every body `next` as a cursor, for an API whose
-cursors can start with `/`, and `'url'` reads every one as a link.
+The model holds those places as `page` in the `transform` of the list's
+endpoint. apidef writes there each part of a page that it recognizes in the
+definition's response, and the project's guide can set one that has another
+name or another place:
+
+```
+guide: entity: trace: path: "/traces/query": op: list: transform: page: {
+  cursor: "`body.next_request.arguments.cursor`"
+}
+```
+
+| Part | Holds |
+| --- | --- |
+| `cursor` | The cursor of the next page. |
+| `more` | `true` or `false`, whether another page follows. |
+| `next` | The next page, read as a body `next` is. |
+| `total` | The number of records. An `X-Total-Count` header comes first. |
+| `pages` | The number of pages. |
+| `size` | The number of records in a full page. |
+
+A part that the model records is read at its place and nowhere else in the
+body. Each other part is read under the usual names. So where `cursor` is that
+of the page at hand, and the last answer leaves `next_cursor` out, the guide
+names the place of the next one, as ``cursor: "`body.next_cursor`"``.
+
+Normalised result:
+`{ page, totalCount, nextPage, next, cursor, foreign, hasMore, unreachable }`.
+
+The `Link` header always holds a link. A body `next` is read by what it holds:
+
+| What `next` holds | Is read as |
+| --- | --- |
+| A URL or a path starting with `/` | A link to the next page. The record holds it as `next`. |
+| An object with a text under `href`, `url` or `uri` | That text, as a link. |
+| `true` or `false` | Whether another page follows, as `has_more` is. |
+| A whole number, or text of digits alone, where the endpoint declares a page number and no cursor | The number of the next page. The record holds it as `nextPage`. |
+| Any other text or number | A cursor. The record holds it as `cursor`. |
+
+The `next` option changes how a text or a number is read: `'cursor'` reads each
+as a cursor, for an API whose cursors can start with `/`, and `'url'` reads each
+text as a link. A link in `nextPage` or `next_page`, or an object that holds
+one, is followed as in `next`, and digits there are a page number under each
+value of the option.
 
 A relative link is resolved against the URL of the request that returned
 it, by the rules of RFC 3986: `?page=2` keeps that request's path,
@@ -1279,10 +1483,10 @@ to, the record holds the whole URL, so the next page is asked of the same
 server.
 
 A link to another origin than the SDK's `base` is never followed: the
-record holds it as `foreign`, with `hasMore` false, so the walk ends there
-and the caller can see where the server pointed. In `ts` and `js` a link to
-one of the servers the operation declares for itself is followed as well,
-on that server.
+record holds it as `foreign`. Where the answer gives nothing else to ask with,
+`hasMore` is false, so the walk ends there and the caller can see where the
+server pointed. In `ts` and `js` a link to one of the servers the operation
+declares for itself is followed as well, on that server.
 
 The request keeps the link's path as the server wrote it, with any double
 slash in it. Where `base` names no host, as `/api` does in a web page, the URL
@@ -1293,23 +1497,63 @@ After every list operation the record is written back into the call's
 control argument as `ctrl.paging`, so the object the caller passed in
 carries it once the call returns. Passing the same control object to the
 next call continues from where the last one stopped, by the first of these
-the record holds:
+that the record holds and the endpoint can be asked with:
 
-1. A `cursor` is sent as the cursor parameter.
+1. A `cursor` is sent under the cursor's name.
 2. A `next` link, relative or on the origin of the SDK's `base`, becomes
    the next request: its path and its query replace the operation's own,
    and a credential sent in the query is kept.
-3. A `nextPage` is sent as the page parameter.
+3. A `nextPage` is sent as the page number.
 
-**Seam:** `PreRequest`, `PreResult`.
+A cursor or a page number whose name the endpoint does not declare comes last,
+because a server can ignore such a name and send its first page again.
+
+A walk does not repeat a request. A cursor, a link, or a page number that the
+page at hand was asked for with is passed over for another part of the answer,
+and leaves the record. One case is asked for again: a cursor that comes back
+unchanged, from an endpoint that declares it, where the answer holds nothing
+new. A scroll is asked for that way, with one id until a page holds no records.
+
+Where the answer says that another page exists, as `has_more: true` does, and
+gives no cursor, no link and no page number, `nextPage` is the page after the
+one asked for, if the endpoint declares a page number.
+
+Some answers state how many pages or records there are and name no next page.
+Where the endpoint declares a page number and the request asked with one, the
+feature counts. `nextPage` is then the page after the one asked for, as long as
+the pages asked for so far, from `start` on, are fewer than the page count. In an
+answer without a page count, they must hold fewer records than the total, at the
+page size that the answer states. The page size that the request asked for is
+not used, because a server can send fewer records than that. A page without
+records ends the walk, whatever the count says.
+
+The page count is read under `totalPages`, `pageCount`, `lastPage`, `numPages`,
+or `pages`, and the page size under `pageSize`, `perPage`, `itemsPerPage`, or
+`limit`, with the underscore spelling of each. Neither is read where the answer
+has a place for the next page, even an empty one: a `Link` or an `X-Next-Page`
+header, one of the body names of a cursor, a next page, or `hasMore`, or a place
+that the model records for one of these. So the search of GitHub, which counts
+more records than it serves, ends at the page whose `Link` names no next one.
+
+Where the answer says that another page exists and nothing new can ask for it,
+`hasMore` is false and the record holds `unreachable: true`. The walk ends, and
+the caller can tell that the server holds more. A walk that ends at a `foreign`
+link sets it as well. No other record holds the key.
+
+A call with no such record asks for the `start` page, unless its endpoint
+pages by a cursor. That is an endpoint that declares no page number, and
+either declares the cursor's name in its query or its body, or has its cursor
+recorded by the model. Such a call sends no page number.
+
+**Seam:** `PreRequest`, `PreResult`, `PreDone`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `param.page` | `'page'` | Query parameter for the page number. |
-| `param.limit` | `'limit'` | Query parameter for the page size. |
-| `param.cursor` | `'cursor'` | Query parameter for a cursor. |
-| `start` | `1` | First page number. |
+| `param.page` | `'page'` | Query parameter or body field for the page number. |
+| `param.limit` | `'limit'` | Query parameter or body field for the page size. |
+| `param.cursor` | `'cursor'` | Query parameter or body field for a cursor. |
+| `start` | `1` | First page number. Set `0` where the API counts its pages from zero. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
 | `ops` | `['list']` | Operation names treated as list operations. An empty list names none, so nothing is paged. |
@@ -1404,6 +1648,11 @@ and an empty list yields none, without error.
 iteration. It sends no request body of its own: a `body` in `callopts` is
 not read.
 
+What the feature streams is the records of an answer that has arrived. It
+reads no event stream from a server: an answer of the type
+`text/event-stream` gives its whole text at once, as
+[Event streams](./model.md#event-streams) describes.
+
 ## `rbac`
 
 > Client-side role/permission enforcement
@@ -1481,6 +1730,7 @@ span per operation, whatever the transport did underneath.
 | `exporter(span)` | none | Called with each finished span. |
 | `headers` | `{ trace: 'X-Trace-Id', span: 'X-Span-Id', parent: 'traceparent' }` | Header names. |
 | `idgen(kind)` | random | Injectable trace/span id generation; `kind` is `trace` or `span`. |
+| `max` | `1000` | Finished spans kept in `client._telemetry.spans`, oldest dropped first. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
@@ -1669,7 +1919,7 @@ individual call.
 | `version` | `'0.0.1'` | Version in the `User-Agent`. |
 | `session` | generated | Fixed session id, e.g. for tests. |
 | `headers` | `{ agent: 'User-Agent', client: 'X-Client-Id', request: 'X-Request-Id' }` | Header names. |
-| `idgen(kind)` | random | Injectable id generation. |
+| `idgen(kind)` | random | Injectable id generation; `kind` is `session` or `request`. |
 
 ```ts
 feature: { clienttrack: { active: true, name: 'acme-portal', version: '2.4.0' } }
@@ -1979,7 +2229,10 @@ main: kit: feature: secrets: {
 says what the chain asks, in order; `plugin.<group>.active` says what the SDK
 carries. Name a kind in the chain whose group is not active and the SDK has
 no code for it — the failure is at run time, when the chain is built, not at
-generation.
+generation. A `c` or `cpp` SDK built on Windows has no plugin group's code
+either, since the HTTP client those kinds share needs a Unix system. So a chain
+that names one of them fails there the same way, and the error lists the kinds
+the SDK has.
 
 **Why not ship everything.** Before the split, one import reached every
 provider, so an SDK whose chain was `[dotenv, env]` still linked AWS request
@@ -2063,6 +2316,11 @@ credential becomes the deterministic `test-<response-field>`, the same answer
 `makeOptions` gives a required server variable, so offline suites need no
 token endpoint. `sdk.secrets()` returns the live `Sekreto` for arbitrary
 lookups and redaction.
+
+In `c`, sekreto frees what it looked up with the client, not with the call. With
+`cache` off, each call adds about 60 bytes to what the client holds. A client
+that had the feature leaves about 1.3 KB behind when it is freed, however many
+calls it made.
 
 ## `validate`
 
@@ -2265,6 +2523,30 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | `info()` | what the server said of the last transfer of this slot | |
 | `token()` | the resume token of this slot's last kept partial, if any | |
 
+No method takes a record: a call through a handle takes the arguments its
+endpoint declares from the entity's match. Each is found under the name the
+model gives it, or else under the name it is sent by, and is sent once, under
+the latter. For each place an argument travels in, the first of these that
+has a value gives it:
+
+| Argument | Given by |
+| --- | --- |
+| path | the entity's match, its data, the client's `params` option |
+| query | the entity's match, the client's `params` option |
+| header, cookie | the headers in the call's control, the entity's match, the client's `headers` option |
+
+An argument no source gives is left out. Where a named slot shares its
+operation with other endpoints, a call that lacks a required argument fails
+with `point_no_match` before any request. A header or cookie argument stands in
+for a credential the client sends under the same name, and a query argument
+gives way to it, as an argument that a `load` passes does.
+
+A call leaves the match as it was, so the next one sends the same arguments
+until `match()` replaces them. A `save()` that asks again for the rest of a
+file, and each request of a `send()`, sends them too. The entity's data gives
+no query, header or cookie argument, and an operation called without a
+handle takes those from its own record alone.
+
 A `range` is `{ start, length }` or `{ last }`, one per call. A range the
 server answers with the whole file fails with `binary_range_ignored` unless
 `acceptWhole` is set. The control (`ctrl`) takes the caller's `signal`, and a
@@ -2314,7 +2596,9 @@ await client.Upload().resume(token).send(client.binary.path('./big.wav'))
 in chunks, and after a failed append reads the offset again and carries on,
 until the session holds the whole source; it resolves to the entity. Each
 offset read and each append is one run of the entity's own operation, so
-every hook and feature applies. The dialect's own headers are the plugin's
+every hook and feature applies, and each sends the query, header, and cookie
+arguments its endpoint declares from the entity's match, as
+[a handle](#the-handle) does. The dialect's own headers are the plugin's
 to send: a caller never supplies them. A `409` answer is a failed append:
 the next append starts from the offset an offset read then states, never
 from the `409`'s own header. Every offset the server states is checked: a
@@ -2345,13 +2629,13 @@ limit; a `max-append-size` of `0` is no limit. `send()` lets the caller's
 source go on every exit, success included: a stream is returned or
 cancelled, and a file's handle closed.
 
-`token()` returns plain data: the entity, its match, the offset, the size,
-the session URL where the server gave one, and `sha256`, the base64 SHA-256
-of the bytes the server has acknowledged, where the runtime has SHA-256 and
-the source could be hashed from its start. It is a capability, registered as
-a secret when it is made, and the SDK writes it nowhere. `resume(token)`
-returns a new instance of the entity, ready to send; a token for another
-entity or dialect, or one that is malformed, fails with
+`token()` returns plain data: the entity, its match (a list or map in it is
+left out), the offset, the size, the session URL where the server gave one, and
+`sha256`, the base64 SHA-256 of the bytes the server has acknowledged, where
+the runtime has SHA-256 and the source could be hashed from its start. It is a
+capability, registered as a secret when it is made, and the SDK writes it
+nowhere. `resume(token)` returns a new instance of the entity, ready to send; a
+token for another entity or dialect, or one that is malformed, fails with
 `binary_resume_invalid`. So does a token whose URL carries a user name or
 password, is not `http` or `https`, or is on an origin that is neither the
 API's own nor a host in `hosts`, and one whose offset is past its size.
@@ -2493,9 +2777,11 @@ destination and `sha256` the SHA-256 of the bytes it holds, kept as they
 were written. It holds no bytes and no path. `handle.token()` returns the
 slot's last one only as a convenience, and a later transfer of the slot
 does not clear it unless it resumed that partial. Pass it back as
-`save(path, { resume: token })`: a token for another slot, entity or
-record, or one without a strong `ETag`, fails with `binary_resume_invalid`
-before any request. The SDK
+`save(path, { resume: token })`: a token for another slot or entity, for
+another match than the entity now holds, or without a strong `ETag`, fails
+with `binary_resume_invalid` before any request. The copy on the error masks
+a match value held under a sensitive name, such as a key, and both forms are
+accepted. The SDK
 writes no state file of its own.
 
 A resume from a token opens the partial before any request, never through

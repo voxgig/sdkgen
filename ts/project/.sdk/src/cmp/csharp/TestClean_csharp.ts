@@ -11,6 +11,7 @@ import {
 import {
   KIT,
 } from '@voxgig/apidef'
+import { csharpAccessor } from './Language_csharp'
 
 
 // The canary sweep, the csharp twin of TestClean_ts.ts. The entity accessors
@@ -57,7 +58,7 @@ function render(
   cost: boolean,
 ): string {
   const candidateLines = candidates.map((c) =>
-    `        new Candidate("${c.name}", sdk => sdk.${c.Name}(null), new[] { ${c.ops.map((o) => `"${o}"`).join(', ')} }),`)
+    `        new Candidate("${c.name}", sdk => sdk.${csharpAccessor(c.Name)}(null), new[] { ${c.ops.map((o) => `"${o}"`).join(', ')} }),`)
     .join('\n')
 
   return `// The canary sweep: every credential slot holds a distinctive value, every
@@ -686,7 +687,7 @@ ${candidateLines}
     private const string NoOp = "no operation of this SDK completes against a plain 200; nothing to sweep";
 
     // The first operation with a point that sends a raw body the model marks
-    // binary, with every path parameter of that point filled in.
+    // binary, with all that a call on that point needs filled in.
     private static BinaryTarget? BinaryOp()
     {
         var plain = Construct(TestRunner.Credential(CanaryCredential));
@@ -704,15 +705,7 @@ ${candidateLines}
                     {
                         continue;
                     }
-                    var match = new Dictionary<string, object?>();
-                    var ps = StructUtils.GetPath(point, StructUtils.Jt("args", "params")) as List<object?>;
-                    foreach (var p in ps ?? new List<object?>())
-                    {
-                        if (StructUtils.GetProp(p, "name") is string pname)
-                        {
-                            match[pname] = "p1";
-                        }
-                    }
+                    var match = Needs(point);
                     var action = StructUtils.GetProp(StructUtils.GetProp(point, "select"), "$action");
                     if (null != action)
                     {

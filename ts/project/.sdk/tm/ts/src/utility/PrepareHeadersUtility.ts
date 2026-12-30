@@ -4,21 +4,22 @@ import { Context } from '../types'
 import type { StructUtility } from './StructUtility'
 
 import { callArgs } from './ParamUtility'
+import type { CallArg } from './ParamUtility'
 import { mediaHeaders } from './MediaUtility'
 import { OPTION, declaredSet, option } from './OptionUtility'
 import { cleanAddSensitive } from './CleanUtility'
 import { partUrl } from './MakeUrlUtility'
+import { headerMap, headerText, wireText } from './PlainUtility'
 
 
 function prepareHeaders(ctx: Context): Record<string, any> {
   const struct = ctx.utility.struct
   const clone = struct.clone
-  const stringify = struct.stringify
 
   // A call's own headers replace the client's of the same name, whatever its case.
   const own = clone(option(ctx, OPTION.headers) || {})
-  const call = ctx.ctrl?.headers
-  if (null != call && 'object' === typeof call) {
+  const call = headerMap(ctx.ctrl?.headers)
+  if (null != call) {
     cleanAddSensitive(ctx, { headers: call })
     for (const name of Object.keys(call)) {
       dropHeaders(own, [name.toLowerCase()])
@@ -31,17 +32,15 @@ function prepareHeaders(ctx: Context): Record<string, any> {
   let out = mediaHeaders(ctx.point, own)
 
   // A header argument replaces a default of the same name, whatever its case.
-  for (const arg of callArgs(ctx, 'header')) {
-    if (null != arg.val) {
-      const wire = arg.wire.toLowerCase()
-      dropHeaders(out, [wire])
-      out[wire] = stringify(arg.val)
-    }
+  for (const arg of carriedArgs(ctx, 'header')) {
+    const wire = arg.wire.toLowerCase()
+    dropHeaders(out, [wire])
+    out[wire] = headerText(wire, arg.val)
   }
 
   // A cookie argument travels in the cookie header, form serialized and
   // percent-encoded, replacing a same-named cookie the caller's headers send.
-  const sent = callArgs(ctx, 'cookie').filter((arg) => null != arg.val)
+  const sent = carriedArgs(ctx, 'cookie')
   if (0 < sent.length) {
     const names = sent.flatMap((arg) => struct.ismap(arg.val) ?
       struct.keysof(arg.val).map((key: string) => struct.escurl(key)) : [arg.wire])
@@ -58,10 +57,20 @@ function prepareHeaders(ctx: Context): Record<string, any> {
 }
 
 
+// An argument that the entity's match holds gives way to the call's own headers.
+function carriedArgs(ctx: Context, kind: string): CallArg[] {
+  const headers = headerMap(ctx.ctrl?.headers)
+  const own = [...Object.keys(headers ?? {}).map((name) => placed('header', name)),
+    ...cookieNames(sentCookies(headers, []))]
+  return callArgs(ctx, kind).filter((arg) =>
+    null != arg.val && !(arg.held && own.includes(placed(kind, arg.wire))))
+}
+
+
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 function cookiePair(struct: StructUtility, wire: string, val: any): string {
-  const esc = (v: any) => struct.escurl(struct.stringify(v))
+  const esc = (v: any) => struct.escurl(wireText(v))
   const pairs: string[] = struct.islist(val) ? val.map((item: any) => wire + '=' + esc(item)) :
     struct.ismap(val) ? struct.keysof(val).map((key: string) => struct.escurl(key) + '=' + esc(val[key])) :
       [wire + '=' + esc(val)]
@@ -110,7 +119,7 @@ function directCtrl(fetchargs: any): any {
   if (null == fetchargs?.headers) {
     return ctrl
   }
-  const headers = { ...ctrl.headers }
+  const headers = { ...headerMap(ctrl.headers) }
   dropHeaders(headers, Object.keys(fetchargs.headers).map((name) => name.toLowerCase()))
   return { ...ctrl, headers: { ...headers, ...fetchargs.headers } }
 }
@@ -168,14 +177,13 @@ function namesIn(headers: any, query: any, path: any): string[] {
 function ownNames(ctx: Context): string[] {
   const point: any = ctx.point
   const struct = ctx.utility?.struct
-  const given = (kind: string) =>
-    null == point ? [] : callArgs(ctx, kind).filter((arg) => null != arg.val)
+  const given = (kind: string) => null == point ? [] : carriedArgs(ctx, kind)
   const cookies = given('cookie').map((arg) => cookiePair(struct, arg.wire, arg.val))
   const direct = ctx.out?.direct
   return [
     ...given('header').map((arg) => placed('header', arg.wire)),
     ...cookieNames(cookieKeep(cookies.join(';'), [])),
-    ...namesIn(ctx.ctrl?.headers, direct?.query, direct?.path ?? point?.orig),
+    ...namesIn(headerMap(ctx.ctrl?.headers), direct?.query, direct?.path ?? point?.orig),
   ]
 }
 
@@ -234,7 +242,7 @@ function registerCaller(ctx: Context): void {
   const add = (where: string, name: string, ...values: any[]) => {
     for (const value of names.includes(placed(where, name)) ? values : []) {
       if (null != value) {
-        ctx.utility.cleanAdd(ctx, ctx.utility.struct.stringify(value))
+        ctx.utility.cleanAdd(ctx, wireText(value))
       }
     }
   }

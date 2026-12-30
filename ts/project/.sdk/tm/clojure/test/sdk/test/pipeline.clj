@@ -7,6 +7,8 @@
             [sdk.client :as client]
             [sdk.features :as features]
             [sdk.config :as config]
+            [sdk.binary :as binary]
+            [sdk.plain :as values]
             [sdk.testutil :as t]
             [voxgig.struct :as vs]))
 
@@ -33,8 +35,8 @@
 (defn- fake-client-opts [opts] {:options (atom (t/at-path opts)) :mode (atom "test") :features (atom []) :store (atom {})})
 
 ;; The first entity the client makes, whatever this API names it.
-(defn- an-entity [sdk]
-  (some (fn [ename] (when-let [accessor (requiring-resolve (symbol "sdk.api" ename))] (accessor sdk nil)))
+(defn- an-entity [sdk & [arg]]
+  (some (fn [ename] (when-let [accessor (t/accessor ename)] (accessor sdk arg)))
         (vs/keysof (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "entity"))))
 
 ;; A POST, then a GET, to a closed port: the guard's code and message, or
@@ -71,7 +73,9 @@
     (.start server)
     (try
       (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)))
-            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false))))
+            ;; A project may start cache for every client, which would answer the second.
+            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
+                                                   "feature" (vs/jm "cache" (vs/jm "active" false)))))
             ctx (make-ctx sdk "load")
             fetch (fn [& kvs] ((core/uget ctx :fetcher) ctx (str base "/redirect/r1")
                                (apply vs/jm "method" "GET" "headers" (vs/jm) kvs)))
@@ -220,6 +224,661 @@
     (t/is-eq (.waitFor proc) 0 text)
     text))
 
+;; ---- an event stream where the model gives JSON ----
+
+(def ^:private event-type "text/event-stream")
+(def ^:private event-text "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n")
+
+;; What a supplied fetch makes of this answer.
+(defn- event-answer [text & {:keys [status media json] :or {status 200 media event-type}}]
+  (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
+         "headers" (vs/jm "content-type" media)
+         "json" (fn [] json) "body" text "unreadable" (and (nil? json) (not= "" text))))
+
+;; The same body as a stream, beside how many chunks were read and how often
+;; it was let go.
+(defn- event-chunks [& chunks]
+  (let [left (atom chunks)
+        seen (atom [0 0])
+        in (proxy [java.io.InputStream] []
+             (read
+               ([] (throw (UnsupportedOperationException.)))
+               ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+               ([b off _len]
+                (if-let [chunk (first @left)]
+                  (let [bs (.getBytes ^String chunk "UTF-8")]
+                    (swap! left rest)
+                    (swap! seen update 0 inc)
+                    (System/arraycopy bs 0 b (int off) (alength bs))
+                    (alength bs))
+                  -1)))
+             (close [] (swap! seen update 1 inc)))]
+    [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm "content-type" event-type) "stream" in)
+     seen]))
+
+(defn- event-client [answer opts]
+  (let [given (vs/jm "base" "http://events.test" "auth" (vs/jm "active" false)
+                     "system" (vs/jm "fetch" (fn [_url _fetchdef] [answer nil])))]
+    (when opts (.putAll ^java.util.Map given opts))
+    (client/make-sdk (t/at-path given))))
+
+;; One operation through the pipeline's own steps, whose request is answered
+;; so.
+(defn- event-call [opname answer & [opts]]
+  (let [ctx (make-ctx (event-client answer opts) opname)]
+    (core/oset! ctx :op (core/make-operation (vs/jm "name" opname)))
+    (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" "json" "media" "application/json")
+                                  "transform" (vs/jm "res" "`body.item`")))
+    (core/oset! ctx :spec (spec-of "base" "http://events.test" "path" "a"))
+    (doseq [step [:make-request :make-response :make-result]]
+      (t/is-nil (second ((core/uget ctx step) ctx)) (str opname step)))
+    ctx))
+
+(defn- event-result [ctx k] (core/oget (core/oget ctx :result) k))
+
+(defn- event-record [text] (vs/jm "$body" text))
+
+(defn- event-bound [] (vs/jm "limit" (vs/jm "buffer" 64)))
+
+;; A server that sends one answer and, unless it closes at once, waits for its
+;; client to go: what `run` gives for its base URL, and whether the client went.
+(defn- held-open [head ^bytes sent run & [closes]]
+  (with-open [ss (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
+    (let [left (future
+                 (with-open [sock (.accept ss)]
+                   (.setSoTimeout sock 5000)
+                   (let [in (.getInputStream sock) out (.getOutputStream sock)]
+                     (let [asked (loop [asked ""]
+                                   (let [b (if (clojure.string/ends-with? asked "\r\n\r\n") -1 (.read in))]
+                                     (if (neg? b) asked (recur (str asked (char b))))))]
+                       (.write out (.getBytes (str "HTTP/1.1 200 X\r\nX-Asked: "
+                                                   (first (clojure.string/split asked #" ")) "\r\n" head "\r\n")
+                                              "UTF-8")))
+                     (.write out sent)
+                     (.flush out)
+                     (when-not closes
+                       (try (neg? (.read in))
+                            (catch java.net.SocketTimeoutException _ false)
+                            (catch java.io.IOException _ true))))))
+          got (run (str "http://127.0.0.1:" (.getLocalPort ss)))]
+      [got (deref left 7000 false)])))
+
+;; A live client that asks once and keeps no answer.
+(defn- plain [base & more]
+  (let [off (fn [] (vs/jm "active" false))]
+    (client/make-sdk (t/at-path (apply vs/jm "base" base "auth" (off)
+                                       "feature" (vs/jm "cache" (off) "retry" (off)) more)))))
+
+;; What the SDK's own transport reads of one answer, text held to 64 bytes:
+;; read-text's [text err].
+(defn- text-read [base kind]
+  (let [ctx (make-ctx (plain base "limit" (vs/jm "buffer" 64)) "load")
+        _ (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
+        [res err] ((core/uget ctx :fetcher) ctx base (vs/jm "method" "GET" "headers" (vs/jm)))]
+    (if err [nil err] (core/read-text ctx (core/make-response res)))))
+
+(defn- encoded ^bytes [encoding ^String text]
+  (let [out (java.io.ByteArrayOutputStream.)]
+    (with-open [to (case encoding
+                     "gzip" (java.util.zip.GZIPOutputStream. out)
+                     "deflate" (java.util.zip.DeflaterOutputStream. out)
+                     "raw" (java.util.zip.DeflaterOutputStream. out (java.util.zip.Deflater. 6 true))
+                     out)]
+      (.write ^java.io.OutputStream to (.getBytes text "UTF-8")))
+    (.toByteArray out)))
+
+;; How a connection ends: the header that says where the body ends, what is
+;; sent of it, and whether that is all.
+(defn- endings [^String text]
+  (let [data (encoded "" text) gzip (encoded "gzip" text) deflate (encoded "deflate" text)
+        half (fn [^bytes all] (java.util.Arrays/copyOf all (int (quot (alength all) 2))))
+        chunk (str (Integer/toHexString (alength data)) "\r\n" text "\r\n")
+        length (str "Content-Length: " (alength data))
+        chunked "Transfer-Encoding: chunked"]
+    [["at its length" length data true]
+     ["at its last chunk" chunked (encoded "" (str chunk "0\r\n\r\n")) true]
+     ["with its gzip data" "Content-Encoding: gzip" gzip true]
+     ["with its deflate data" "Content-Encoding: deflate" deflate true]
+     ["short of its length" length (half data) false]
+     ["between two chunks" chunked (encoded "" chunk) false]
+     ["inside a chunk" chunked (half (encoded "" chunk)) false]
+     ["inside its gzip data" "Content-Encoding: gzip" (half gzip) false]
+     ["inside its deflate data" "Content-Encoding: deflate" (half deflate) false]]))
+
+(defn- text-checks [chk]
+  (chk "an-answer-that-breaks-off-is-an-error"
+       (fn [] (let [title (apply str (repeat 100 "one "))
+                    lines (apply str (repeat 40 "data: one\n\n"))
+                    json (str "{\"id\": \"mock01\", \"title\": \"" title "\"}")
+                    codec (core/uget (make-ctx (plain "http://h") "load") :codec)]
+                ;; Only an SDK with an operation that answers a text carries its reader.
+                (doseq [[media kind text k value] [["application/json" "json" json "title" title]
+                                                   [event-type "json" lines "$body" lines]
+                                                   ["text/csv" "raw" lines "$body" lines]]
+                        :when (or (= "json" kind) (get codec kind))
+                        [form head sent whole] (endings text)]
+                  (let [at (str media " that ends " form)
+                        served (fn [run]
+                                 (first (held-open (str "Content-Type: " media "\r\n" head "\r\nConnection: close\r\n")
+                                                   sent run true)))
+                        [result raised] (served
+                                         (fn [base]
+                                           (let [ctx (make-ctx (plain base) "load")]
+                                             (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" kind)))
+                                             (core/oset! ctx :spec (spec-of "base" base "path" "a"))
+                                             (t/is-nil (second ((core/uget ctx :make-request) ctx)) at)
+                                             (let [[_ err] ((core/uget ctx :make-response) ctx)]
+                                               [(core/oget ctx :result) err]))))
+                        err (or (core/oget result :err) raised)]
+                    (t/is-eq (nil? err) whole (str at ": " err))
+                    (if whole
+                      (t/is-eq (mget (core/oget result :body) k) value at)
+                      (let [res (served (fn [base] (client/direct (plain base) (vs/jm "path" "a"))))]
+                        (t/is-eq [(mget res "ok") (nil? (mget res "err"))] [false false] (str at ": direct")))))))))
+  ;; A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  (chk "a-direct-request-goes-out-under-its-own-method"
+       (fn [] (let [head "Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n"
+                    ask (fn [method base]
+                          (client/direct (plain base "allow" (vs/jm "method" (vs/jt "HEAD" "OPTIONS" "PURGE")))
+                                         (vs/jm "path" "a" "method" method)))]
+                (doseq [[method ^String body id] [["HEAD" "" nil] ["OPTIONS" "{\"id\":\"e1\"}" "e1"]
+                                                  ["PURGE" "{\"id\":\"e1\"}" "e1"]]]
+                  (let [[res _] (held-open head (.getBytes body "UTF-8") (partial ask method) true)]
+                    (t/is-eq [(mget res "ok") (mget (mget res "headers") "x-asked") (mget (mget res "data") "id")]
+                             [true method id] (str method ": " (mget res "err")))))
+                (let [err (mget (ask "TRACE" "http://127.0.0.1") "err")]
+                  (t/is-eq [(:code err) (clojure.string/includes? (str (:msg err)) "\"HEAD,OPTIONS,PURGE\"")]
+                           ["spec_method_allow" true] (str err))))))
+  ;; As a supplied transport's body may.
+  (chk "a-text-whose-read-fails-is-a-failed-read-or-a-cancelled-call"
+       (fn [] (doseq [[code cancel] [["response_body_read" false] ["request_aborted" true]]]
+                (let [cancelled (atom false)
+                      ctx (make-ctx (plain "http://h") "load")
+                      in (proxy [java.io.InputStream] []
+                           (read
+                             ([] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))
+                             ([_] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))
+                             ([_ _ _] (reset! cancelled cancel) (throw (java.io.IOException. "the connection is gone")))))
+                      _ (core/oset! (core/oget ctx :ctrl) :signal (fn [] @cancelled))
+                      [_ err] (core/read-text ctx (core/make-response (vs/jm "status" 200 "headers" (vs/jm) "body" in)))]
+                  (t/is-eq (:code err) code code)
+                  (t/is-eq (instance? java.io.IOException (:cause (meta err))) (not cancel) (str code " cause"))))))
+  ;; The server sends one byte past the bound, or a longer length alone.
+  (chk "a-text-past-limit-buffer-is-let-go-before-its-server-ends-it"
+       (fn [] (let [long-text (apply str (repeat 65 "x"))
+                    packed (encoded "gzip" long-text)]
+                (doseq [[media kind] [[event-type "json"] ["text/vtt" "raw"]]
+                        [head sent] [["" (encoded "" long-text)]
+                                     ["Transfer-Encoding: chunked\r\n" (encoded "" (str "41\r\n" long-text "\r\n"))]
+                                     ["Content-Length: 65\r\n" (encoded "" "")]
+                                     [(str "Content-Encoding: gzip\r\nContent-Length: " (inc (alength packed)) "\r\n") packed]]]
+                  (let [[[_ err] left] (held-open (str "Content-Type: " media "\r\n" head) sent #(text-read % kind))]
+                    (t/is-eq [(:code err) left] ["response_too_large" true] (str media " " head)))))))
+  (chk "a-text-that-fits-limit-buffer-arrives-whole-plain-or-encoded"
+       (fn [] (let [fits (apply str (repeat 64 "y"))]
+                (doseq [[form encoding] [["" "identity"] ["gzip" "gzip"] ["deflate" "deflate"] ["raw" "deflate"]]]
+                  (let [sent (encoded form fits)
+                        head (str "Content-Type: text/vtt\r\nContent-Encoding: " encoding "\r\nContent-Length: "
+                                  (alength sent) "\r\nConnection: close\r\n")
+                        [got _] (held-open head sent #(text-read % "raw"))]
+                    (t/is-eq got [fits nil] form)))))))
+
+(defn- event-checks [chk]
+  (chk "event-stream-its-text-is-the-record-which-no-response-transform-reads"
+       (fn [] (doseq [opname ["load" "create" "update" "patch" "remove"]]
+                (let [ctx (event-call opname (event-answer event-text))]
+                  (t/is-true (event-result ctx :ok) opname)
+                  (t/is-eq (event-result ctx :text) event-text opname)
+                  (t/is-deep (event-result ctx :resdata) (event-record event-text) opname)))))
+  (chk "event-stream-its-type-counts-in-any-case-and-with-parameters"
+       (fn [] (doseq [media [(str event-type "; charset=utf-8") "TEXT/Event-Stream" (str event-type ";x=y")]]
+                (t/is-deep (event-result (event-call "create" (event-answer event-text :media media)) :resdata)
+                           (event-record event-text) media))))
+  (chk "event-stream-an-empty-one-is-an-empty-text-and-a-204-has-none"
+       (fn [] (let [blank (event-call "load" (event-answer ""))
+                    none (event-call "load" (event-answer "" :status 204))]
+                (t/is-true (event-result blank :ok) "empty")
+                (t/is-deep (event-result blank :resdata) (event-record "") "empty")
+                (t/is-true (event-result none :ok) "a 204")
+                (t/is-nil (event-result none :resdata) "a 204"))))
+  ;; A server may send plain JSON under this type, which has always given its
+  ;; record.
+  (chk "event-stream-a-body-that-is-one-json-value-is-its-record-not-a-text"
+       (fn [] (let [json (vs/jm "item" (vs/jm "id" "e1"))
+                    ctx (event-call "load" (event-answer "{\"item\": {\"id\": \"e1\"}}" :json json))]
+                (t/is-deep (event-result ctx :resdata) (vs/jm "id" "e1") "record"))))
+  (chk "event-stream-one-a-transport-hands-over-is-read-once-and-let-go-past-the-bound"
+       (fn [] (let [[two] (event-chunks "data: one\n\n" "data: two\n\n")
+                    [one] (event-chunks "{\"item\": {\"id\":" " \"e1\"}}")
+                    [over seen] (apply event-chunks (repeat 3 (apply str (repeat 40 "x"))))]
+                (t/is-deep (event-result (event-call "load" two) :resdata)
+                           (event-record "data: one\n\ndata: two\n\n") "its chunks")
+                (t/is-deep (event-result (event-call "load" one) :resdata) (vs/jm "id" "e1") "one JSON value")
+                (t/is-eq (:code (event-result (event-call "load" over (event-bound)) :err))
+                         "response_too_large" "past the bound")
+                (t/is-eq @seen [2 1] "chunks read, and times let go"))))
+  (chk "event-stream-a-list-another-type-and-a-failed-status-keep-their-errors"
+       (fn [] (doseq [[opname status media code] [["list" 200 event-type "response_content_type"]
+                                                  ["load" 200 "text/html" "response_content_type"]
+                                                  ["load" 200 "text/plain" "response_content_type"]
+                                                  ["load" 401 event-type "request_status"]]]
+                (let [ctx (event-call opname (event-answer event-text :status status :media media))
+                      err (event-result ctx :err)]
+                  (t/is-false (event-result ctx :ok) media)
+                  (t/is-eq (:code err) code media)
+                  (t/is-true (clojure.string/includes? (str (:msg err)) "body: event: ping") (:msg err))))))
+  (chk "event-stream-it-is-held-to-limit-buffer"
+       (fn [] (let [text (apply str (repeat 64 "x"))]
+                (t/is-deep (event-result (event-call "load" (event-answer text) (event-bound)) :resdata)
+                           (event-record text) "at the bound")
+                (t/is-eq (:code (event-result (event-call "load" (event-answer (str text "x")) (event-bound)) :err))
+                         "response_too_large" "past it"))))
+  (chk "event-stream-a-cleaned-copy-masks-a-secret-in-it-and-calls-it-no-file"
+       (fn [] (let [secret "PIPELINE-STREAM-a1b2c3d4e5f6"
+                    ctx (event-call "load" (event-answer (str "data: " secret "\n\n"))
+                                    (vs/jm "clean" (vs/jm "values" (vs/jt secret) "mask" "[redacted]")))]
+                (t/is-deep ((core/uget ctx :clean) ctx (event-result ctx :body))
+                           (event-record "data: [redacted]\n\n") "the copy"))))
+  (chk "event-stream-only-a-json-failure-of-a-transport-falls-back-to-the-text"
+       (fn [] (doseq [[fails want] [[#(throw (ex-info "json: unexpected input at 0" {})) (event-record "")]
+                                    [#(throw (java.io.IOException. "reset")) "response_body_read"]
+                                    [#(core/sdk-throw (core/make-error-obj "boom" "boom")) "boom"]]]
+                (let [ctx (event-call "load" (doto (event-answer "") (.put "json" fails)))
+                      err (event-result ctx :err)]
+                  (t/is-deep (if err (:code err) (event-result ctx :resdata)) want (str want))))))
+  (chk "event-stream-direct-answers-its-text-as-the-data"
+       (fn [] (let [direct (fn [answer]
+                             (client/direct (event-client answer nil)
+                                            (vs/jm "method" "POST" "path" "/thing" "body" (vs/jm "stream" true))))]
+                (doseq [text [event-text ""]]
+                  (let [res (direct (event-answer text :media (str event-type "; charset=utf-8")))]
+                    (t/is-eq (mget res "ok") true "ok")
+                    (t/is-eq (mget res "data") text "data")
+                    (t/is-eq (mget res "text") text "text")
+                    (t/is-nil (mget res "err") "error")))
+                (t/is-deep (mget (direct (event-answer "{\"id\": \"e1\"}" :json (vs/jm "id" "e1"))) "data")
+                           (vs/jm "id" "e1") "one JSON value")
+                (doseq [[status media said] [[200 "text/html" "expected JSON, got text/html"]
+                                             [401 event-type "request: 401: ERR"]]]
+                  (let [res (direct (event-answer event-text :status status :media media))
+                        msg (str (:msg (mget res "err")))]
+                    (t/is-eq (mget res "ok") false media)
+                    (t/is-eq (core/err-status (mget res "err")) status media)
+                    (t/is-true (clojure.string/includes? msg said) msg))))))
+  (chk "a-failed-graphql-request-gives-the-code-of-the-kind-its-server-names"
+       (fn [] (doseq [[error code missing] [[(vs/jm "type" "NOT_FOUND" "message" "No such thing") "request_notfound" true]
+                                            [(vs/jm "extensions" (vs/jm "code" "THROTTLED") "message" "Too fast")
+                                             "request_ratelimit" false]
+                                            [(vs/jm "message" "No kind") "request_graphql" false]]]
+                (let [answer (event-answer "{}" :media "application/json" :json (vs/jm "errors" (vs/jt error)))
+                      res (client/graphql (event-client answer nil) "query { a }")
+                      err (mget res "err")]
+                  (t/is-eq (mget res "ok") false "ok")
+                  (t/is-eq [(core/err-code err) (core/err-status err) (core/not-found? err)] [code 200 missing] code)
+                  (t/is-eq (core/err-msg err) (str "ProjectNameSDK: graphql: " (mget error "message")) "message"))))))
+
+;; ---- a transform that is one path ----
+
+(defn- path-record [] (vs/jm "id" "item0" "list" (vs/jt 1 (vs/jm "deep" 2.5)) "none" nil))
+
+(defn- path-change! [record]
+  (.put ^java.util.Map (nth (vs/getprop record "list") 1) "deep" "changed")
+  (.put ^java.util.Map record "id" "changed"))
+
+;; Gives each operation an endpoint of the test's own. Its hooks are the
+;; test's alone, so no feature of the project takes a part.
+(defn- path-client [& {:keys [clean res hook before record]
+                       :or {clean true res "`body.items`" hook (fn [_]) before (fn [_]) record path-record}}]
+  (let [off #(vs/jm "active" false)
+        sent (atom [])
+        asked (atom nil)
+        seen (atom nil)
+        fetch (fn [url fetchdef]
+                (reset! asked (into [url (vs/getprop fetchdef "body")]
+                                    (map #(vs/getprop (vs/getprop fetchdef "headers") %) ["v" "w"])))
+                (swap! sent conj (vs/getprop fetchdef "body"))
+                [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm "items" (record)))) nil])
+        sdk (client/make-sdk (t/at-path (vs/jm "base" "http://path.test" "auth" (off) "clean" (vs/jm "active" clean)
+                                               "feature" (vs/jm "cache" (off) "retry" (off))
+                                               "system" (vs/jm "fetch" fetch))))]
+    (reset! (:features sdk)
+            [(atom {:name "driver" :active true
+                    "PrePoint" (fn [ctx]
+                                 (reset! seen ctx)
+                                 (core/out-set! ctx "point"
+                                                (vs/jm "method" (if (= "load" (core/op-name (core/oget ctx :op))) "GET" "POST")
+                                                       "parts" (vs/jt "a") "params" (vs/jt) "args" (vs/jm)
+                                                       "transform" (vs/jm "req" "`reqdata`" "res" res))))
+                    "PreSpec" (fn [ctx] (before ctx))
+                    "PreRequest" (fn [ctx] (hook ctx))})])
+    {:sdk sdk :sent sent :asked asked :seen seen}))
+
+;; The operation on the first entity that has it: that entity, or nil.
+(defn- path-run [{:keys [sdk]} opname arg & [ctrl]]
+  (let [entities (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "entity")]
+    (some (fn [ename]
+            (when (vs/getpath entities (str ename ".op." opname))
+              ((requiring-resolve (symbol (str "sdk.entity." ename) opname)) ((t/accessor ename) sdk nil) arg ctrl)))
+          (vs/keysof entities))))
+
+(defn- path-checks [chk]
+  (let [each-op (fn [opnames check]
+                  (when-not (some true? (mapv check opnames))
+                    (println (str "pipeline: one path skipped, this SDK has none of " opnames))
+                    :skipped))]
+    (chk "one-path-an-entity-holds-the-record-itself-and-hands-out-copies"
+         #(each-op ["load" "create" "update" "patch" "remove"]
+                   (fn [opname]
+                     (let [run (path-client)]
+                       (when-let [ent (path-run run opname (vs/jm))]
+                         (t/is-true (identical? @(:_data ent) (mget (event-result @(:seen run) :body) "items"))
+                                    (str opname ": the record was copied"))
+                         (path-change! ((:data-get ent)))
+                         (t/is-deep ((:data-get ent)) (path-record)
+                                    (str opname ": a change to what data-get gave reached the entity")))))))
+    ;; What a path that leads nowhere gives, and a stored null, is what transform gives.
+    (chk "one-path-one-that-leads-nowhere-gives-nothing-and-a-map-is-shaped"
+         #(each-op ["load"]
+                   (fn [opname]
+                     (every? (fn [[form want]]
+                               (let [run (path-client :res form)]
+                                 (when (path-run run opname nil)
+                                   (t/is-deep (event-result @(:seen run) :resdata) want (str form)))))
+                             [["`body.nope`" nil] ["`body.items.none`" nil] ["`body.items.list.0`" 1]
+                              ["`body.items.id`" "item0"]
+                              [(vs/jm "name" "`body.items.id`") (vs/jm "name" "item0")]]))))
+    (chk "one-path-a-persistent-record-is-given-as-struct-nodes"
+         #(each-op ["load"]
+                   (fn [opname]
+                     (let [run (path-client :record (fn [] {"id" "item0" "list" [1 {"deep" 2.5}] "none" nil}))]
+                       (when-let [ent (path-run run opname nil)]
+                         (path-change! (event-result @(:seen run) :resdata))
+                         (t/is-eq (vs/getprop ((:data-get ent)) "id") "changed" "the record of the result"))))))
+    (chk "one-path-a-body-is-a-copy-which-a-hook-may-write-into"
+         #(each-op ["create" "update" "patch"]
+                   (fn [opname]
+                     (let [hook (atom (fn [_]))
+                           run (path-client :hook (fn [ctx] (@hook ctx)))
+                           data (path-record)]
+                       (when (path-run run opname data)
+                         (reset! hook (fn [ctx] (path-change! (core/oget (core/oget ctx :spec) :body))))
+                         (path-run run opname data)
+                         (t/is-deep data (path-record) (str opname ": a hook changed the data of the caller"))
+                         (t/is-eq @(:sent run) ["{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}"
+                                                "{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}"]
+                                  opname))))))
+    (chk "one-path-an-explain-record-holds-data-of-its-own-with-clean-off-too"
+         #(each-op ["load"]
+                   (fn [opname]
+                     (every? (fn [clean]
+                               (let [explain (vs/jm)]
+                                 (when-let [ent (path-run (path-client :clean clean) opname nil (vs/jm "explain" explain))]
+                                   (let [held (mget explain "result")
+                                         shown (fn [k] (if clean (mget held k) (core/oget held (keyword k))))]
+                                     (doseq [data [(mget (shown "body") "items") (shown "resdata")]]
+                                       (t/is-deep data (path-record) (str "clean " clean))
+                                       (path-change! data))
+                                     (t/is-deep ((:data-get ent)) (path-record)
+                                                (str "clean " clean ": a change to the record reached the entity"))))))
+                             [true false]))))
+    ;; The cache then needs no reading of its own for a miss.
+    (chk "an-answer-of-the-sdks-own-transport-holds-what-it-read-of-its-text"
+         (fn []
+           (let [server (origin-server (java.util.ArrayList.) (fn [_] [200 nil]))]
+             (try
+               (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/thing")
+                     sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
+                                                            "feature" (vs/jm "cache" (vs/jm "active" false)
+                                                                             "retry" (vs/jm "active" false)))))
+                     ctx (make-ctx sdk "load")
+                     [res err] ((core/uget ctx :fetcher) ctx base (vs/jm "method" "GET" "headers" (vs/jm)))]
+                 (t/is-nil err "error")
+                 (t/is-true (core/unread-text? res) "the text is to be read again")
+                 (t/is-deep ((mget res "json")) (vs/jm "id" "r1") "the value")
+                 (t/is-false (core/unread-text? res) "a value that was taken may have changed"))
+               (finally (.stop server 0))))))))
+
+;; ---- what a call passes ----
+
+(defrecord Home [street])
+
+(def ^:private day (java.time.Instant/parse "2026-01-02T03:04:05Z"))
+
+;; The body a request goes out with, or its error's code and message.
+(defn- sent-body [body & [point]]
+  (let [ctx (make-ctx (plain "http://h") "load")]
+    (when point (core/oset! ctx :point point))
+    (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a" "method" "POST" "body" body
+                                   "headers" (vs/jm "content-type" "application/json")))
+    (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+      (if err (str (:code err) " " (:msg err)) (mget fetchdef "body")))))
+
+;; What a direct call sends, its method, its URL and one header, or its
+;; error's code.
+(defn- asked [args & options]
+  (let [sent (atom nil)
+        fetch (fn [url fetchdef]
+                (reset! sent [(mget fetchdef "method") url (mget (mget fetchdef "headers") "x-a")])
+                [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm))) nil])
+        res (client/direct (apply plain "http://h" "system" (vs/jm "fetch" fetch) options) args)]
+    (if-let [err (mget res "err")] (:code err) @sent)))
+
+(defn- passed-checks [chk]
+  (chk "passed-a-value-is-read-as-the-one-json-has-for-it"
+       (fn []
+         (let [id (java.util.UUID/randomUUID)]
+           (doseq [[value want]
+                   [[day "2026-01-02T03:04:05Z"] [(java.util.Date/from day) "2026-01-02T03:04:05Z"]
+                    [(java.time.LocalDate/of 2026 1 2) "2026-01-02"]
+                    [(java.time.LocalDateTime/of 2026 1 2 3 0) "2026-01-02T03:00:00"]
+                    [(.atZone ^java.time.Instant day (java.time.ZoneId/of "Asia/Tokyo")) "2026-01-02T12:04:05+09:00"]
+                    [(java.time.Year/of 2026) 2026] [(java.time.Duration/ofSeconds 90) "PT1M30S"]
+                    [id (str id)] [:open "open"] [:a/b "a/b"] ['sym "sym"] [\c "c"] [(StringBuilder. "text") "text"]
+                    [(char-array "hi") "hi"] [java.util.concurrent.TimeUnit/DAYS "DAYS"] [1/2 0.5]
+                    [(int-array [1 2]) [1 2]] [(into-array String ["a"]) ["a"]] [#{day} ["2026-01-02T03:04:05Z"]]
+                    [[:a 1] ["a" 1]] [(map inc [1 2]) [2 3]] [(eduction (map inc) [1 2]) [2 3]]
+                    [(->Home :s) {"street" "s"}] [{:a {:b 1}} {"a" {"b" 1}}] [{1 nil} {"1" nil}]
+                    [(java.util.Optional/of :a) "a"] [(java.util.Optional/empty) nil]]]
+             (t/is-deep (values/plain value) want (pr-str value))
+             (t/is-deep (values/plain (vs/jm "deep" (vs/jt value nil))) {"deep" [want nil]} "within a list in a map")))))
+  (chk "passed-a-value-that-needs-no-change-bytes-and-a-stream-stay-the-same-object"
+       (fn []
+         (let [data (byte-array [1])
+               given (vs/jm "a" 1 "b" (vs/jt (vs/jm "c" 2.5)) "bytes" data
+                            "stream" (java.io.ByteArrayInputStream. data) "none" nil)
+               changed (values/plain (vs/jm "bytes" data "at" day))]
+           (t/is-true (identical? given (values/plain given)) "the whole value")
+           (t/is-true (identical? data (mget changed "bytes")) "the bytes beside a date")
+           (t/is-eq (mget changed "at") "2026-01-02T03:04:05Z" "the date"))))
+  (chk "passed-an-operation-reads-its-match-its-data-and-its-control-so"
+       (fn []
+         (let [ctx (core/make-context (vs/jm "opname" "update" "reqdata" {:due day :tags #{:a}} "reqmatch" {:id :e1}
+                                             "ctrl" {:throw false :headers {:x-a 1}})
+                                      (core/client-root-ctx (plain "http://h")))
+               ctrl (core/oget ctx :ctrl)]
+           (t/is-deep (core/oget ctx :reqdata) {"due" "2026-01-02T03:04:05Z" "tags" ["a"]} "the data")
+           (t/is-deep (core/oget ctx :reqmatch) {"id" "e1"} "the match")
+           (t/is-eq (core/oget ctrl :throw) false "a control value")
+           (t/is-deep (core/oget ctrl :headers) {"x-a" 1} "the headers"))))
+  (chk "passed-an-entity-holds-what-it-is-given-under-text-names"
+       (fn []
+         (if-let [ent (an-entity (plain "http://h") {:parent_id "p1"})]
+           (do (t/is-deep ((:match-get ent)) {"parent_id" "p1"} "the match it starts with")
+               ((:match-set ent) {:id "e1"})
+               ((:data-set ent) {:name "one"})
+               (t/is-deep ((:match-get ent)) {"id" "e1"} "its match")
+               (t/is-deep ((:data-get ent)) {"name" "one"} "its data")
+               (t/is-deep (values/plain {:near [ent]}) {"near" [{"name" "one"}]} "an entity in a record"))
+           (do (println "pipeline: an entity's names skipped, this SDK has no entity") :skipped))))
+  (chk "passed-a-body-of-them-is-written-as-json-and-a-text-goes-as-it-is"
+       (fn []
+         (doseq [[body want] [[{:at day :nums (double-array [1 0.5])} "{\"at\":\"2026-01-02T03:04:05Z\",\"nums\":[1,0.5]}"]
+                              [#{5} "[5]"] [5 "5"] [false "false"] ["a=1" "a=1"] [(StringBuilder. "a=1") "a=1"]
+                              [:a "\"a\""]]]
+           (t/is-eq (sent-body body) want (pr-str body)))))
+  (chk "passed-a-body-with-a-value-json-has-no-form-for-is-refused-and-the-error-names-the-place"
+       (fn []
+         (let [again (vs/jm "n" 1)]
+           (.put ^java.util.Map again "self" again)
+           (doseq [[body want] [[{:items [{:v (atom 1)}]} "the value of \"items.0.v\" has no JSON form (clojure.lang.Atom)"]
+                                [{:file (byte-array [1])} "the value of \"file\" has no JSON form (byte[])"]
+                                [{:f inc} "the value of \"f\" has no JSON form ("]
+                                [again "the value of \"self\" has no JSON form (a circular reference)"]]
+                   :let [said (str (sent-body body))]]
+             (t/is-true (and (clojure.string/starts-with? said "request_body_encode ")
+                             (clojure.string/includes? said (str "request body: " want)))
+                        said)))))
+  (chk "passed-each-of-many-maps-that-hold-each-other-is-read-once"
+       (fn []
+         ;; Maps that each hold all of them.
+         (let [linked #(let [all (vec (repeatedly 40 vs/jm))]
+                         (doseq [one all] (.put ^java.util.Map one "near" (java.util.ArrayList. ^java.util.Collection all)))
+                         (first all))
+               refused? #(and (clojure.string/starts-with? % "request_body_encode ")
+                              (clojure.string/includes? % "the value of \"near.0\" has no JSON form (a circular reference)"))
+               start (System/nanoTime)
+               said (str (sent-body (linked)))]
+           (t/is-true (refused? said) said)
+           (doseq [opname ["create" "update" "patch"]
+                   ;; One that a hook sets as well.
+                   hooked [false true]
+                   :let [run (path-client :hook (fn [ctx] (when hooked (core/oset! (core/oget ctx :spec) :body (linked)))))
+                         said (try (when (path-run run opname (if hooked (vs/jm) (linked))) "sent")
+                                   (catch Exception e
+                                     (let [err (core/ex->sdk e)] (str (:code err) " " (:msg err)))))]]
+             (t/is-true (or (nil? said) (refused? said)) (str opname ": " said)))
+           (t/is-true (< (- (System/nanoTime) start) 5000000000) "in time"))))
+  (chk "passed-what-a-hook-sets-is-read-as-what-a-call-passes"
+       (fn []
+         (let [at "2026-01-02T03:04:05Z"
+               text "2026-01-02T03%3A04%3A05Z"
+               query (str "?v=" text "&w=1&w=2")
+               all (vec (repeatedly 40 vs/jm))
+               ran (fn [run opname ctrl]
+                     (try (when (path-run run opname (vs/jm) ctrl) "sent")
+                          (catch Exception e (str (:msg (core/ex->sdk e))))))]
+           (doseq [one all] (.put ^java.util.Map one "near" (java.util.ArrayList. ^java.util.Collection all)))
+           (doseq [[place want] {:reqdata (str "{\"v\":\"" at "\",\"w\":[1,2]}") :reqmatch query :query query
+                                 :params (str "/" text "/1,2") :headers (str " " at " 1,2")}
+                   :let [held (atom {:v (java.time.Instant/parse at) :w [1 2]})
+                         opname (if (= :reqdata place) "create" "load")
+                         before (fn [ctx]
+                                  (case place
+                                    (:reqdata :reqmatch) (core/oset! ctx place @held)
+                                    :headers (core/oset! (core/oget ctx :ctrl) :headers @held)
+                                    nil))
+                         hook (fn [ctx]
+                                (let [spec (core/oget ctx :spec)]
+                                  (when (#{:query :params} place) (core/oset! spec place @held))
+                                  (when (= :params place)
+                                    (core/oset! spec :path (str (core/oget spec :path) "/{v}/{w}")))))
+                         run (path-client :before before :hook hook)
+                         said (ran run opname nil)]
+                   :when (some? said)
+                   :let [sent (clojure.string/join " " (into [said] @(:asked run)))
+                         _ (swap! held assoc :v (first all))
+                         start (System/nanoTime)
+                         said (ran run opname (vs/jm "explain" (vs/jm "on" true)))]]
+             (t/is-true (clojure.string/includes? sent want) (str place ": " sent))
+             (t/is-true (if (= "load" opname) (= "sent" said)
+                            (clojure.string/includes? said "\"v.near.0\" has no JSON form (a circular reference)"))
+                        (str place ": " said))
+             (t/is-true (< (- (System/nanoTime) start) 5000000000) (str place " in time"))))))
+  (chk "passed-a-whole-body-json-has-no-form-for-is-the-transports-to-send"
+       (fn []
+         (let [body (java.net.http.HttpRequest$BodyPublishers/ofString "a=1")
+               said (str (sent-body body (vs/jm "body" (vs/jm "kind" "json"))))
+               res (client/direct (plain "http://127.0.0.1:1") {:path "a" :method "POST" :body body})]
+           (t/is-true (identical? body (sent-body body)) "as given")
+           (t/is-true (clojure.string/starts-with? said "request_body_encode ") said)
+           (t/is-eq (:code (mget res "err")) "request_body_encode" "the SDK's own transport"))))
+  (chk "passed-a-direct-call-takes-its-arguments-in-any-form-that-holds-names"
+       (fn []
+         (let [answered (java.net.http.HttpHeaders/of {"x-a" ["one"]}
+                                                      (reify java.util.function.BiPredicate (test [_ _ _] true)))
+               want (asked (vs/jm "path" "x/{id}" "method" "POST" "headers" (vs/jm "x-a" "one")
+                                  "query" (vs/jm "q" (vs/jt 1 2)) "params" (vs/jm "id" 7)))]
+           (t/is-true (and (clojure.string/ends-with? (str (second want)) "x/7?q=1&q=2") (= "one" (last want)))
+                      (pr-str want))
+           (doseq [[headers query params] [[answered [[:q 1] [:q 2]] [[:id 7]]]
+                                           [{:x-a "one"} "q=1&q=2" {:id 7}]
+                                           [[["x-a" :one]] "?q=1&q=2" {"id" "7"}]]
+                   :let [args {:path "x/{id}" :method :post :query query :params params}]]
+             (t/is-eq (asked (assoc args :headers headers)) want (pr-str headers))
+             (t/is-eq (asked (assoc args :ctrl {:headers headers})) want "in its control")))))
+  (chk "passed-a-query-given-as-text-follows-the-one-in-the-path"
+       (fn []
+         (let [url (str (second (asked {:path "x?z=0#end" :query "q=1"})))]
+           (t/is-true (clojure.string/ends-with? url "?z=0&q=1#end") url))))
+  (chk "passed-a-direct-call-reads-a-nil-argument-as-one-not-given"
+       (fn []
+         (t/is-eq (asked {:path nil :method nil :headers nil :query nil :params nil :body nil}) (asked {})
+                  "each argument nil")))
+  (chk "passed-a-null-in-a-list-or-a-map-of-the-query-goes-out-empty-and-a-null-alone-is-not-sent"
+       (fn []
+         (let [url (str (second (asked {:path "x" :query {:m {:a 1 :b nil} :q ["a" nil "b"] :z nil}})))]
+           (t/is-true (clojure.string/ends-with? url "x?a=1&b=&q=a&q=&q=b") url))))
+  (chk "passed-a-list-or-a-map-in-a-path-goes-out-in-the-simple-style-and-an-empty-one-fills-nothing"
+       (fn []
+         (doseq [[id want] [[["a" "b c"] "a,b%20c"] [(int-array [1 2]) "1,2"] [{:r 1 :g true :n nil} "g,true,r,1"]
+                            ["a,b" "a%2Cb"]]
+                 :let [url (str (second (asked {:path "x/{id}" :params {:id id}})))]]
+           (t/is-true (clojure.string/includes? url (str "x/" want)) url))
+         (t/is-eq (asked {:path "x/{id}" :params {:id []}}) "url_param_missing" "an empty list")
+         (t/is-eq (asked {:path "x/{id}" :params {:id [".."]}}) "url_param_invalid" "a dot segment")))
+  (chk "passed-a-header-goes-out-as-text-whatever-the-call-gives"
+       (fn []
+         (doseq [[value want] [[5 "5"] [2.5 "2.5"] [false "false"] [["a" 1] "a,1"] [{:a 1} "a,1"]
+                               [day "2026-01-02T03:04:05Z"] [:on "on"]]]
+           (t/is-eq (last (asked {:path "x" :headers {:x-a value}})) want (pr-str value)))
+         (let [ctx (make-ctx (plain "http://h") "load")]
+           (core/oset! (core/oget ctx :ctrl) :headers {:Cookie ["a=1" "b=2"]})
+           (core/oset! ctx :reqmatch (vs/jm "tags" (vs/jt "a" "b")))
+           (core/oset! ctx :point (vs/jm "args" (vs/jm "header" (vs/jt (vs/jm "name" "tags" "orig" "X-Tags"
+                                                                              "kind" "header")))))
+           (let [headers ((core/uget ctx :prepare-headers) ctx)]
+             (t/is-eq (mget headers "Cookie") "a=1; b=2" "cookies")
+             (t/is-eq (mget headers "x-tags") "a,b" "an argument")))))
+  ;; A double holds 2**53 and the number after it as one.
+  (chk "passed-a-number-goes-out-as-javascript-writes-it"
+       (fn []
+         (doseq [[value want] [[12345678.9 "12345678.9"] [0.0005 "0.0005"] [0.00005 "0.00005"] [0.000001 "0.000001"]
+                               [0.0000005 "5e-7"] [-0.0000000015 "-1.5e-9"] [1767225600.123456 "1767225600.123456"]
+                               [(+ 0.1 0.2) "0.30000000000000004"] [2.0 "2"] [-0.0 "0"] [1e20 "100000000000000000000"]
+                               [123456789012345683968.0 "123456789012345680000"] [1e21 "1e+21"] [1.5e300 "1.5e+300"]
+                               [(float 0.1) "0.1"] [1/8 "0.125"] [9007199254740993 "9007199254740993"]
+                               [18446744073709551615N "18446744073709551615"] [0.00005M "0.00005"] [5E-7M "5e-7"]
+                               [1E+3M "1000"] [2.50M "2.50"] [1E+30M "1e+30"]
+                               [12345678901234567890.5M "12345678901234567890.5"]]
+                 :let [text (vs/escurl want)
+                       [_ url header] (asked {:path "x/{id}" :params {:id value} :query {:q [value 1]}
+                                              :headers {:x-a value}})
+                       ctx (make-ctx (plain "http://h") "load")]]
+           (core/oset! ctx :reqmatch (vs/jm "sid" value))
+           (core/oset! ctx :point (vs/jm "args" (vs/jm "cookie" (vs/jt (vs/jm "name" "sid" "orig" "sid"
+                                                                              "kind" "cookie")))))
+           (t/is-true (clojure.string/ends-with? (str url) (str "x/" text "?q=" text "&q=1")) (str want " " url))
+           (t/is-eq [header (mget ((core/uget ctx :prepare-headers) ctx) "cookie") (binary/item-text value)]
+                    [want (str "sid=" text) want] "a header, a cookie and a form"))))
+  (chk "passed-a-number-that-is-a-credential-is-a-secret-in-each-of-its-texts"
+       (fn []
+         (let [ctx (make-ctx (plain "http://h") "load")]
+           (core/oset! ctx :cleancfg (core/make-clean-config (vs/jm "keys" (vs/jt "apikey"))))
+           (core/u-clean-add-sensitive ctx (vs/jm "apikey" 0.00005))
+           (doseq [text [(str 0.00005) (vs/stringify 0.00005) "0.00005"]]
+             (t/is-eq ((core/uget ctx :clean) ctx (str "q=" text)) "q=[redacted]" text)))))
+  (chk "passed-a-direct-call-refuses-an-argument-that-holds-no-names"
+       (fn [] (doseq [[k value] {:headers "X-A: 1" :query 5 :params ["id"]}]
+                (t/is-eq (asked {:path "x" k value}) "request_args_invalid" (str k)))))
+  (chk "passed-the-headers-and-params-options-take-the-same-forms"
+       (fn []
+         (if-not (every? #(:active (core/OPTION %)) ["headers" "params"])
+           (do (println "pipeline: the forms of an option skipped, this SDK settles one of the two") :skipped)
+           (let [want (asked {:path "x/{id}"} "headers" (vs/jm "x-a" "one") "params" (vs/jm "id" 7))]
+             (t/is-true (and (clojure.string/ends-with? (str (second want)) "x/7") (= "one" (last want))) (pr-str want))
+             (doseq [[headers params] [[{:x-a "one"} {:id 7}] [[["x-a" "one"]] [[:id 7]]]]]
+               (t/is-eq (asked {:path "x/{id}"} "headers" headers "params" params) want (pr-str headers))))))))
+
 (defn run [rec]
   (let [sdk (client/test-sdk nil nil)
         utility (core/get-utility sdk)]
@@ -261,6 +920,8 @@
                                (let [released (atom 0)
                                      sdk (client/make-sdk (t/at-path (vs/jm "base" "http://direct.test/api"
                                                                             "auth" (vs/jm "active" false)
+                                                                            ;; A cache would read the answer itself, and retry ask for another.
+                                                                            "feature" (vs/jm "cache" (vs/jm "active" false) "retry" (vs/jm "active" false))
                                                                             "utility" (vs/jm "fetcher" (fn [_ _ _] (reply released))))))]
                                  (client/direct sdk (vs/jm "path" "/thing"))
                                  @released))]
@@ -448,6 +1109,62 @@
                             (t/is-eq (vs/jsonify ((:data-get e))) (vs/jsonify (vs/getelem (items) i))
                                      (str "listed record " i)))))))))
 
+      ;; ---- an answer and its body ----
+      ;; A transport may answer with its json alone, as the README's does.
+      (let [item (fn [] (vs/jm "id" "mock01"))
+            fails (fn [] (core/json-parse "no json"))
+            cut (fn [] (throw (java.io.IOException. "cut off")))
+            outcome (fn [ok body err] (vs/jt ok body (when err (or (:code err) (ex-message err)))))
+            ;; What an operation and a raw request make of an answer, twice each,
+            ;; and the calls of its json.
+            answered (fn [more json feature]
+                       (let [calls (atom 0)
+                             fetch (fn [_url _fetchdef]
+                                     [(doto ^java.util.Map (vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
+                                                                  "json" (fn [] (swap! calls inc) (json)))
+                                        (.putAll ^java.util.Map more))
+                                      nil])
+                             live (client/make-sdk (t/at-path (vs/jm "base" "http://h" "auth" (vs/jm "active" false)
+                                                                     "feature" feature "system" (vs/jm "fetch" fetch))))
+                             operate (fn []
+                                       (let [ctx (make-ctx live "load")]
+                                         (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
+                                         ((core/uget ctx :make-request) ctx)
+                                         ((core/uget ctx :make-response) ctx)
+                                         (let [result (core/oget ctx :result)]
+                                           (outcome (core/oget result :ok) (core/oget result :body) (core/oget result :err)))))
+                             ask (fn []
+                                   (let [res (client/direct live (vs/jm "path" "b"))]
+                                     (t/is-eq (mget res "status") (or (mget more "status") 200) "the status direct gives")
+                                     (outcome (mget res "ok") (mget res "data") (mget res "err"))))]
+                         [(vs/jt (operate) (ask) (operate) (ask)) @calls]))
+            read (vs/jt true (item) nil)
+            none (vs/jt true nil nil)
+            refused (fn [code] (vs/jt false nil code))
+            unreadable (refused "response_json_invalid")
+            unread (refused "response_body_read")
+            failed (refused "request_status")
+            carried (some? (vs/getprop (vs/getprop (config/shared-config) "feature") "cache"))]
+        ;; The calls are those without the cache and with it.
+        (doseq [[name more json operation direct calls cached]
+                [["names-no-body" (vs/jm) item read read 4 2]
+                 ["nil-body" (vs/jm "body" nil) item none none 0 0]
+                 ["status-204" (vs/jm "status" 204) item none none 0 0]
+                 ["no-length" (vs/jm "headers" (vs/jm "Content-Length" "0")) item none none 0 0]
+                 ["json-fails" (vs/jm) fails unreadable unreadable 4 4]
+                 ["body-cut-off" (vs/jm) cut unread unread 4 4]
+                 ["http-failure" (vs/jm "status" 500) fails failed failed 4 4]
+                 ["http-failure-cut-off" (vs/jm "status" 500) cut failed failed 4 4]
+                 ["http-failure-body" (vs/jm "status" 500 "body" "x") fails failed failed 4 4]]
+                through [false true]
+                :when (or carried (not through))]
+          (chk (str "answer-" name (when through "-through-the-cache"))
+               ;; A project may start retry or the cache for every client.
+               (fn [] (let [feature (vs/jm "retry" (vs/jm "active" false) "cache" (vs/jm "active" through "ttl" 10000))
+                            [got count] (answered more json feature)]
+                        (t/is-deep got (vs/jt operation direct operation direct) name)
+                        (t/is-eq count (if through cached calls) "calls of json"))))))
+
       ;; ---- make-request ----
       (chk "request-guards-missing-spec"
            (fn [] (let [ctx (make-ctx sdk "load")]
@@ -572,15 +1289,17 @@
              (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "note" "n") nil)]
                       (t/is-eq (:body spec) (vs/jm "note" "n") "body")
                       (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers"))))
-        (chk "fetchdef-a-delete-without-a-body-states-no-content-type"
-             (fn [] (t/is-eq (sent "DELETE" nil nil) (vs/jm) "headers")))
+        (chk "fetchdef-a-write-or-a-delete-without-a-body-states-no-content-type"
+             (fn [] (doseq [method ["POST" "PUT" "PATCH" "DELETE"]]
+                      (t/is-eq (sent method nil nil) (vs/jm) method))))
         (chk "fetchdef-a-delete-without-a-body-keeps-the-content-type-its-call-passes"
              (fn [] (let [own (vs/jm "Content-Type" "text/plain")]
                       (t/is-eq (sent "DELETE" nil own) own "headers"))))
-        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-does-without-one"
+        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-or-a-head-does"
              (fn [] (let [client (vs/jm "content-type" "application/json")]
                       (t/is-eq (sent "DELETE" (vs/jm "x" 1) nil) client "with a body")
-                      (t/is-eq (sent "GET" nil nil) client "a GET")))))
+                      (t/is-eq (sent "GET" nil nil) client "a GET")
+                      (t/is-eq (sent "HEAD" nil nil) client "a HEAD")))))
 
       ;; ---- make-url ----
       ;; With no origin in the base, a path that starts with // names a host.
@@ -826,10 +1545,23 @@
                     (core/oset! ctx :result (core/make-result (vs/jm)))
                     ((core/uget ctx :result-headers) ctx)
                     (t/is-eq (vs/size (core/oget (core/oget ctx :result) :headers)) 0 "empty"))))
-      (chk "result-body-skips-when-absent"
+      (chk "result-body-skips-a-nil-body"
            (fn [] (let [ctx (make-ctx sdk "load")]
                     (core/oset! ctx :response (core/make-response (vs/jm "status" 200 "json" (fn [] (vs/jm "a" 1)) "body" nil)))
                     (core/oset! ctx :result (core/make-result (vs/jm)))
                     ((core/uget ctx :result-body) ctx)
                     (t/is-nil (core/oget (core/oget ctx :result) :body) "no body"))))
+      (chk "result-body-reads-a-file-points-json-error-past-a-byte-order-mark"
+           (fn [] (let [ctx (make-ctx sdk "load")
+                        body (java.io.ByteArrayInputStream. (.getBytes "\uFEFF{\"id\":\"e1\"}" "UTF-8"))]
+                    (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" "raw" "binary" true)))
+                    (core/oset! ctx :response (core/make-response (vs/jm "status" 422 "stream" body)))
+                    (core/oset! ctx :result (core/make-result (vs/jm "status" 422)))
+                    ((core/uget ctx :result-body) ctx)
+                    (t/is-eq (vs/getprop (core/oget (core/oget ctx :result) :body) "id") "e1"
+                             "the record of the error"))))
+      (event-checks chk)
+      (text-checks chk)
+      (path-checks chk)
+      (passed-checks chk)
       nil)))

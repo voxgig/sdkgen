@@ -16,6 +16,8 @@ main: kit: feature: cache: {
       ttl: *5000 | number
       # maximum cached entries in this client's store (oldest evicted)
       max: *256 | number
+      # maximum total length of the stored bodies, as text (oldest evicted)
+      size: max: *33554432 | number
       # cacheable request methods; any other but GET and HEAD is a write, which
       # drops its own path, everything under it and its parent path's entry
       methods: *['GET'] | [&: string]
@@ -36,6 +38,9 @@ main: kit: feature: cache: config: optspec: {
 
 main: kit: feature: cache: option: {
   max: desc: 'The most entries the client\'s store holds before it evicts one.'
+  'size.max': {
+    desc: 'The most text the client\'s store holds, by the length of the bodies together, before it evicts an entry. A body longer than that by itself is not stored.'
+  }
   methods: desc: 'The HTTP methods whose responses are cached.'
   ttl: desc: 'How long a response stays fresh, in milliseconds. A response\'s `max-age` can shorten it.'
   now: desc: 'A clock to use in place of the system\'s.'

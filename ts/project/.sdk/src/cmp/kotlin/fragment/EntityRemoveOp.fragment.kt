@@ -29,7 +29,8 @@ abstract class EntityRemoveOpFragment(clientIn: SdkClient, entoptsIn: MutableMap
           this.match = result.resmatch!!
         }
         if (result.resdata != null) {
-          val d = Helpers.toMapAny(Struct.clone(result.resdata))
+          // A read-only map, as a transport of the caller's own may give, is copied.
+          val d = Helpers.toMapAny(result.resdata) ?: Helpers.toMapAny(Struct.clone(result.resdata))
           this.data = d ?: linkedMapOf<String, Any?>()
         }
       }

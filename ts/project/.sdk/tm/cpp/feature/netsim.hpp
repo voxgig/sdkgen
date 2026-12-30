@@ -139,9 +139,13 @@ private:
   void track(CtxPtr ctx, const Value& appliedRec) {
     bool explain = ctx->ctrl && ctx->ctrl->explain.is_map();
     Value rec = vmap();
+    int max = std::max(0, fopt::foptInt(options, "max", 1000));
     {
       std::lock_guard<std::mutex> hold(lock);
       applied.as_list()->push_back(appliedRec);
+      while (max < (int) applied.as_list()->size()) {
+        applied.as_list()->erase(applied.as_list()->begin());
+      }
       if (explain) {
         Value all = vlist();
         *all.as_list() = *applied.as_list();

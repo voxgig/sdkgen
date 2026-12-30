@@ -1,5 +1,6 @@
 
 import { ReadmeAgentSetup, hasDirect, titles } from './ReadmeAgentSetup'
+import { OWN_DOCUMENT, documentExample, graphqlApi, pathLabel } from './ReadmeGraphql'
 import { each, names, Content, File } from 'jostraca'
 import { cmp } from '../helpers/component'
 
@@ -15,7 +16,7 @@ import { PIPELINE_STAGES, pipelineLength } from './FeatureHook'
 import type { FeatureDoc } from './FeatureDocs'
 
 import {
-  entityPrimaryOp, entityIdField, entityPath, entityActions, entityOps, introOps,
+  actionUses, entityPrimaryOp, entityIdField, entityPath, entityOps, introOps,
 } from '../helpers/opShape'
 import { mcpTools, MCP_WRITE_OPS } from '../helpers/mcpTools'
 import { targetLanguage, targetWording } from '../helpers/targetLanguage'
@@ -265,15 +266,16 @@ const ReadmeTopEntityModel = cmp(function ReadmeTopEntityModel(props: any) {
     const exBlock = '' === snippet ? '.' :
       `:\n\n\`\`\`${writer.fence}\n${snippet}\n\`\`\``
 
+    const graphql = graphqlApi(model)
     Content(`## Entities, not endpoints
 
 This SDK exposes the API as ${surface} that you
-call directly, instead of assembling URL paths and query strings.${seeEntities} Entities are
+call directly, instead of ${graphql ? 'writing GraphQL documents' : 'assembling URL paths and query strings'}.${seeEntities} Entities are
 **Capitalised** to mark them as the primary surface${'' === opList ? '' : `, each with the operations they
 support (${opList})`}${exBlock}
 
 Thinking in entities keeps the mental model small — for people and AI agents alike —
-rather than reasoning about raw HTTP routes and query parameters.
+rather than reasoning about raw ${graphql ? 'queries and mutations' : 'HTTP routes and query parameters'}.
 
 `)
   }
@@ -469,7 +471,7 @@ Then add it to your agent's MCP config (Claude Desktop, Cursor, etc.):
 
 
 const ReadmeTopEntities = cmp(function ReadmeTopEntities(props: any) {
-  const { model, activeEntities } = props.s
+  const { model, activeEntities, sdkTargets } = props.s
 
   // Each box of the entity diagram leads to its entity's row.
   const diagram: EntityDiagram = fact(model.main[KIT], 'diagram')
@@ -481,7 +483,7 @@ const ReadmeTopEntities = cmp(function ReadmeTopEntities(props: any) {
 
 The API exposes ${activeEntities.length === 1 ? 'one entity' : activeEntities.length + ' entities'}:
 
-| Entity | Description | API path |
+| Entity | Description | ${pathLabel(model)} |
 | --- | --- | --- |
 `)
 
@@ -501,6 +503,14 @@ The operations available across these entities are ${opBold} — see each entity
 own list above for exactly which it supports.
 
 `)
+
+    if (activeEntities.some((ent: any) => 0 < actionUses(ent).length) &&
+      sdkTargets.some((tgt: any) => fact(tgt, 'docs').readme)) {
+      Content(`An entity can also have actions: endpoints that a call uses only when it asks for
+them by name. Each language's \`REFERENCE.md\` lists them.
+
+`)
+    }
   }
 })
 
@@ -533,6 +543,23 @@ const ReadmeTopDirect = cmp(function ReadmeTopDirect(props: any) {
   const { ctx$, sdkTargets } = props.s
   const directless = sdkTargets.filter((t: any) => !hasDirect(ctx$.model, t.name))
 
+  if (graphqlApi(ctx$.model)) {
+    Content(`## Documents of your own
+
+For what the entity model doesn't cover, send a GraphQL document of your own:
+
+- **\`graphql(query, variables)\`** — send a query or a mutation, and get the
+  server's whole answer.
+
+See the [How-to guides](#how-to-guides) below.
+${0 < directless.length ? `
+The ${titles(directless)} SDK${1 === directless.length ? ' has' : 's have'} no such method: every call there is
+an entity operation.
+` : ''}
+`)
+    return
+  }
+
   Content(`## Direct and prepare
 
 For endpoints the entity model doesn't cover, use the low-level methods:
@@ -552,6 +579,25 @@ an entity operation.
 
 const ReadmeTopHowtoGuides = cmp(function ReadmeTopHowtoGuides(props: any) {
   const { ctx$, sdkTargets } = props.s
+
+  if (graphqlApi(ctx$.model)) {
+    Content(`## How-to guides
+
+### ${OWN_DOCUMENT}
+
+For another selection of fields, or a field that no entity covers, use
+\`graphql\`:
+
+`)
+    for (const tgt of sdkTargets) {
+      const raw = targetWording(ctx$, tgt).graphql
+      if (null != raw) {
+        Content(`**${fact(tgt, 'title')}:**
+${documentExample(ctx$.model, tgt, raw)}`)
+      }
+    }
+    return
+  }
 
   Content(`## How-to guides
 

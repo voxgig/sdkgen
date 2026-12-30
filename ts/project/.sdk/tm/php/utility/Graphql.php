@@ -23,10 +23,17 @@ class ProjectNameGraphql
     // Content type every GraphQL-over-HTTP request uses.
     public const CONTENT_TYPE = 'application/json';
 
-    // Map a GraphQL error to the same error codes the HTTP path produces,
-    // so a caller handles auth or rate limiting identically on both
-    // transports. Servers put the machine-readable code in
-    // `extensions.code`; Linear-style APIs use `extensions.type`.
+    // What a server calls an error's kind, less its separators, by the SDK's code.
+    private const KINDS = [
+        'request_notfound' => ['NOTFOUND'],
+        'request_auth' => ['AUTH', 'FORBIDDEN', 'ACCESSDENIED', 'INSUFFICIENTSCOPES'],
+        'request_ratelimit' => ['RATELIMIT', 'TOOMANY', 'THROTTLED'],
+        'request_invalid' => ['BADUSERINPUT', 'VALIDATION', 'INVALID'],
+    ];
+
+    // The SDK's code for a GraphQL error. A server names its kind in
+    // `extensions.code`, in `extensions.type` or beside the message in `type`;
+    // the first of them that says one listed above decides.
     /**
      * @param mixed $gqlerr
      * @return string
@@ -34,27 +41,16 @@ class ProjectNameGraphql
     public static function errorCode(mixed $gqlerr): string
     {
         $ext = \Voxgig\Struct\Struct::getprop($gqlerr, 'extensions');
-        if (!is_array($ext)) {
-            $ext = [];
-        }
-
-        $raw = \Voxgig\Struct\Struct::getprop($ext, 'code');
-        if (null === $raw || '' === $raw) {
-            $raw = \Voxgig\Struct\Struct::getprop($ext, 'type');
-        }
-        $raw = strtoupper(is_string($raw) ? $raw : '');
-
-        if (str_contains($raw, 'AUTH') || str_contains($raw, 'FORBIDDEN')
-            || str_contains($raw, 'UNAUTHENTICATED')) {
-            return 'request_auth';
-        }
-        if (str_contains($raw, 'RATELIMIT') || str_contains($raw, 'RATE_LIMIT')
-            || str_contains($raw, 'TOO_MANY')) {
-            return 'request_ratelimit';
-        }
-        if (str_contains($raw, 'BAD_USER_INPUT') || str_contains($raw, 'VALIDATION')
-            || str_contains($raw, 'INVALID')) {
-            return 'request_invalid';
+        foreach ([[$ext, 'code'], [$ext, 'type'], [$gqlerr, 'type']] as [$from, $key]) {
+            $kind = \Voxgig\Struct\Struct::getprop($from, $key);
+            $said = is_string($kind) ? (string)preg_replace('/[^A-Z0-9]/', '', strtoupper($kind)) : '';
+            foreach (self::KINDS as $code => $words) {
+                foreach ($words as $word) {
+                    if (str_contains($said, $word)) {
+                        return $code;
+                    }
+                }
+            }
         }
 
         return 'request_graphql';
@@ -64,7 +60,7 @@ class ProjectNameGraphql
     //
     // Variables come from the op's own arguments: a named variable binds
     // to the like-named argument (`from`), and the input-object variable
-    // (empty `from`) takes the request data as a whole — which is what
+    // (empty `from`) takes the rest of the request data — which is what
     // makes a generated create/update call look exactly like its REST
     // equivalent.
     /**
@@ -102,6 +98,11 @@ class ProjectNameGraphql
         if (!is_array($varlist)) {
             $varlist = [];
         }
+        $args = array_column(ProjectNameParam::declaredArgs($ctx->point, 'params'), 'name');
+        $taken = ['$action'];
+        foreach ($varlist as $spec) {
+            $taken[] = \Voxgig\Struct\Struct::getprop($spec, 'from');
+        }
 
         foreach ($varlist as $spec) {
             if (!is_array($spec)) {
@@ -112,12 +113,12 @@ class ProjectNameGraphql
             $from = \Voxgig\Struct\Struct::getprop($spec, 'from');
 
             if (null === $from || '' === $from) {
-                // The input object IS the request body. Strip the action
-                // selector, which is an SDK-side point discriminator, not
-                // an API field.
+                // The input object IS the request body, less the action
+                // selector, an SDK-side point discriminator, and each name
+                // another variable takes.
                 $body = [];
                 foreach ($reqsrc as $k => $v) {
-                    if ('$action' !== $k) {
+                    if (!in_array($k, $taken, true)) {
                         $body[$k] = $v;
                     }
                 }
@@ -132,7 +133,9 @@ class ProjectNameGraphql
                 $val = \Voxgig\Struct\Struct::getprop($datasrc, $from);
             }
             if (null !== $val) {
-                $variables[$name] = $val;
+                // An argument is its text, as in a URL; an input object keeps its JSON form.
+                $text = in_array($from, $args, true) && true !== \Voxgig\Struct\Struct::getprop($spec, 'json');
+                $variables[$name] = $text ? ProjectNamePlain::sentForm($val) : $val;
             }
         }
 
@@ -140,6 +143,32 @@ class ProjectNameGraphql
             'query' => \Voxgig\Struct\Struct::getprop($gql, 'doc'),
             'variables' => $variables,
         ];
+    }
+
+    // The body with an object for each empty map in it: an empty array goes
+    // out as a JSON list, which a server refuses for variables and for an input.
+    /**
+     * @param mixed $point
+     * @param mixed $body
+     * @return mixed
+     */
+    public static function objects(mixed $point, mixed $body): mixed
+    {
+        if (!is_array($body) || !is_array($body['variables'] ?? null)) {
+            return $body;
+        }
+        $varlist = \Voxgig\Struct\Struct::getpath($point, 'graphql.vars');
+        foreach (is_array($varlist) ? $varlist : [] as $spec) {
+            $name = \Voxgig\Struct\Struct::getprop($spec, 'name');
+            if ('' === (string)\Voxgig\Struct\Struct::getprop($spec, 'from')
+                && [] === ($body['variables'][$name] ?? null)) {
+                $body['variables'][$name] = new \stdClass();
+            }
+        }
+        if ([] === $body['variables']) {
+            $body['variables'] = new \stdClass();
+        }
+        return $body;
     }
 
     // Inspect a decoded GraphQL response body and record a failure when

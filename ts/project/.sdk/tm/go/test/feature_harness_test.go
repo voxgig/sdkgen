@@ -1,6 +1,5 @@
 package sdktest
 
-
 import (
 	"encoding/json"
 	"fmt"
@@ -10,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	sdk "GOMODULE"
+	"GOMODULE/utility"
 )
 
 // --- harness ----------------------------------------------------------------
@@ -62,6 +63,17 @@ func fhResponse(status int, data any, headers map[string]any) map[string]any {
 	}
 }
 
+// fhTexted is fhResponse as the SDK's own transport answers: the text it read,
+// and the values it parsed from it.
+func fhTexted(text string) map[string]any {
+	var data any
+	_ = json.Unmarshal([]byte(text), &data)
+	res := fhResponse(200, nil, nil)
+	res["unreadable"] = false
+	utility.SetText(res, text, data)
+	return res
+}
+
 // fhLetGo is a body that counts the times it is let go.
 type fhLetGo struct {
 	mu       sync.Mutex
@@ -88,6 +100,38 @@ func fhHeld(status int, body *fhLetGo) map[string]any {
 	res := fhResponse(status, map[string]any{"ok": status < 400}, nil)
 	res["body"] = body
 	return res
+}
+
+// fhSource gives its bytes, then ends, fails, or blocks until it is closed.
+type fhSource struct {
+	fhLetGo
+	text  string
+	sent  int
+	after error
+	shut  chan struct{}
+}
+
+func (s *fhSource) Read(p []byte) (int, error) {
+	if "" != s.text {
+		n := copy(p, s.text)
+		s.text, s.sent = s.text[n:], s.sent+n
+		return n, nil
+	}
+	if nil == s.after {
+		select {
+		case <-s.shut:
+		case <-time.After(3 * time.Second):
+		}
+		return 0, io.ErrClosedPipe
+	}
+	return 0, s.after
+}
+
+func (s *fhSource) Close() error {
+	if 0 == s.count() && nil != s.shut {
+		close(s.shut)
+	}
+	return s.fhLetGo.Close()
 }
 
 // fhRecorder is a mock transport recording every call, replying via an
@@ -184,12 +228,13 @@ func fhMakeWith(sdkopts map[string]any, server sdk.FetcherFunc, features ...fhFe
 }
 
 type fhOpSpec struct {
-	entity  string
-	op      string
-	method  string
-	path    string
-	query   map[string]any
-	headers map[string]any
+	entity   string
+	op       string
+	method   string
+	path     string
+	point    map[string]any
+	query    map[string]any
+	headers  map[string]any
 	body     any
 	ctrl     map[string]any
 	reqmatch map[string]any
@@ -280,6 +325,7 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	}, h.rootctx)
 	ctx.Op = sdk.NewOperation(map[string]any{
 		"entity": entity, "name": opname, "input": fhOpInput(opname)})
+	ctx.Point = o.point
 	ctx.Sources = o.sources
 
 	h.utility.FeatureHook(ctx, "PostConstructEntity")

@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { csVarName, csListMatch, csStringLiteral, quickClient, quickOptions } from './utility_csharp'
+import { csharpAccessor } from './Language_csharp'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -78,7 +79,7 @@ raises on error; an entity's \`Data()\` reads its record.
 \`\`\`csharp
 try
 {
-    var ${eVar}List = (List<object?>)client.${eName}().List(${csListMatch(exampleEntity)})!;
+    var ${eVar}List = (List<object?>)client.${csharpAccessor(eName)}().List(${csListMatch(exampleEntity)})!;
     foreach (var ${eVar}Item in ${eVar}List)
     {
         Console.WriteLine(StructUtils.Jsonify(((IEntity)${eVar}Item!).Data()));
@@ -120,7 +121,7 @@ ${neName} is nested under ${parentName}, so provide the \`${parentParam}\`.
 \`\`\`csharp
 try
 {
-    var ${neVar} = (IEntity)client.${neName}().Load(new Dictionary<string, object?> { ${neMatch.join(', ')} })!;
+    var ${neVar} = (IEntity)client.${csharpAccessor(neName)}().Load(new Dictionary<string, object?> { ${neMatch.join(', ')} })!;
     Console.WriteLine(StructUtils.Jsonify(${neVar}.Data()));
 }
 catch (Exception err)
@@ -150,7 +151,7 @@ catch (Exception err)
 \`\`\`csharp
 try
 {
-    var ${eVar} = (IEntity)client.${eName}().Load(${loadArg})!;
+    var ${eVar} = (IEntity)client.${csharpAccessor(eName)}().Load(${loadArg})!;
     Console.WriteLine(StructUtils.Jsonify(${eVar}.Data()));
 }
 catch (Exception err)
@@ -191,7 +192,7 @@ catch (Exception err)
       if (opnames.includes('create')) {
         const given = examplePairs('create').join(', ')
         Content(`// Create — returns the created entity (as object?)
-var created = client.${eName}().Create(new Dictionary<string, object?> {${given && ` ${given} `}});
+var created = client.${csharpAccessor(eName)}().Create(new Dictionary<string, object?> {${given && ` ${given} `}});
 
 `)
       }
@@ -199,7 +200,7 @@ var created = client.${eName}().Create(new Dictionary<string, object?> {${given 
         const updatePairs = (sendsId(exampleEntity, 'update', idF) ? [`[${csStringLiteral(idF)}] = ${csLit(idParamType('update'), 'example_id')}`] : [])
           .concat(examplePairs('update'))
         Content(`// Update${sendsId(exampleEntity, 'update', idF) ? ' — supply the id in the match/data' : ''}
-client.${eName}().Update(new Dictionary<string, object?> { ${updatePairs.join(', ')} });
+client.${csharpAccessor(eName)}().Update(new Dictionary<string, object?> { ${updatePairs.join(', ')} });
 
 `)
       }
@@ -207,7 +208,7 @@ client.${eName}().Update(new Dictionary<string, object?> { ${updatePairs.join(',
         const patchPairs = (sendsId(exampleEntity, 'patch', idF) ? [`[${csStringLiteral(idF)}] = ${csLit(idParamType('patch'), 'example_id')}`] : [])
           .concat(examplePairs('patch'))
         Content(`// Patch — sends only the fields given
-client.${eName}().Patch(new Dictionary<string, object?> { ${patchPairs.join(', ')} });
+client.${csharpAccessor(eName)}().Patch(new Dictionary<string, object?> { ${patchPairs.join(', ')} });
 
 `)
       }
@@ -220,7 +221,7 @@ client.${eName}().Patch(new Dictionary<string, object?> { ${patchPairs.join(', '
             ? `[${csStringLiteral(it.name)}] = ${csLit(idParamType('remove'), 'example_id')}`
             : `[${csStringLiteral(it.name)}] = ${csLit(it.type, 'example_' + it.name)}`)
         Content(`// Remove
-client.${eName}().Remove(${removePairs.length ? `new Dictionary<string, object?> { ${removePairs.join(', ')} }` : 'null'});
+client.${csharpAccessor(eName)}().Remove(${removePairs.length ? `new Dictionary<string, object?> { ${removePairs.join(', ')} }` : 'null'});
 `)
       }
       Content(`\`\`\`

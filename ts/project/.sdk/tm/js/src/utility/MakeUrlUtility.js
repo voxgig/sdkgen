@@ -1,3 +1,5 @@
+const { islist, ismap, items: itemsOf } = require('./StructUtility')
+
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
 /**
@@ -11,7 +13,6 @@ function makeUrl(ctx) {
 
   const struct = utility.struct
   const escurl = struct.escurl
-  const escre = struct.escre
   const join = struct.join
   const items = struct.items
 
@@ -40,8 +41,10 @@ function makeUrl(ctx) {
   if (0 < authority && !/[/?#]/.test(url.slice(authority + 3))) {
     url += '/'
   }
+
+  const throughHandle = null != ctx.ctrl?.transfer
   /** @type {Record<string, any>} */
-  let resmatch = {}
+  let resmatch = throughHandle ? { ...ctx.match } : {}
 
   // Sent with the request, never recorded as the entity's match.
   const authquery = spec.authquery || []
@@ -49,14 +52,15 @@ function makeUrl(ctx) {
   const params = spec.params
 
   for (let [key, val] of items(params)) {
-    if (null != val) {
+    const sent = simpleItems(val)
+    if (0 < sent.length) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      const text = String(val)
+      const text = sent.map((item) => escurl(item)).join(',')
       if ('.' === text || '..' === text) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
-      url = url.replace(RegExp('{' + escre(key) + '}'), escurl(val))
-      tail = tail.replaceAll('{' + key + '}', escurl(val))
+      url = url.replaceAll('{' + key + '}', text)
+      tail = tail.replaceAll('{' + key + '}', text)
       resmatch[key] = val
     }
   }
@@ -78,7 +82,7 @@ function makeUrl(ctx) {
         url += qsep + pair
         qsep = '&'
       }
-      if (!authquery.includes(key)) {
+      if (!throughHandle && !authquery.includes(key)) {
         resmatch[key] = val
       }
     }
@@ -103,6 +107,41 @@ function partUrl(url) {
 /** @type {Record<string, string>} */
 const QUERY_DELIMITER = {
   spaceDelimited: '%20', pipeDelimited: '%7C', tabDelimited: '%09',
+}
+
+
+// Whether a path and a header take an object's own text: not a date's, nor a collection's.
+/**
+ * @param {any} val
+ * @returns {boolean}
+ */
+function hasText(val) {
+  if (null == val || 'object' !== typeof val || 'function' !== typeof val.toString ||
+    'function' === typeof val.toISOString) {
+    return false
+  }
+  let owner = val
+  while (null != owner && !Object.prototype.hasOwnProperty.call(owner, 'toString')) {
+    owner = Object.getPrototypeOf(owner)
+  }
+  // Object's own ends the chain in any realm, and Array's is itself an array.
+  return null != owner && null != Object.getPrototypeOf(owner) && !Array.isArray(owner) &&
+    (ArrayBuffer.isView(val) || 'function' !== typeof val[Symbol.iterator] || 'function' !== typeof val.toJSON)
+}
+
+
+// The simple style of a path or a header: a list's items, or a map's names and values in turn.
+/**
+ * @param {any} val
+ * @returns {any[]}
+ */
+function simpleItems(val) {
+  const given = (/** @type {any} */ item) => null != item
+  if (hasText(val)) {
+    return [val]
+  }
+  return ismap(val) ? itemsOf(val).filter((/** @type {any[]} */ [, item]) => given(item)).flat() :
+    (islist(val) ? val : [val]).filter(given)
 }
 
 
@@ -138,6 +177,8 @@ function queryPairs(ctx, key, val) {
 }
 
 module.exports = {
+  hasText,
   makeUrl,
   partUrl,
+  simpleItems,
 }

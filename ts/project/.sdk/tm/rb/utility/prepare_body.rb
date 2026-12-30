@@ -4,6 +4,7 @@ require_relative 'media'
 require_relative 'binary'
 require_relative 'transfer'
 require_relative 'option'
+require_relative 'plain'
 module ProjectNameUtilities
   # A refusal is answered as the body; make_spec raises it.
   # @param ctx [ProjectNameContext]
@@ -50,6 +51,7 @@ module ProjectNameUtilities
   # @param raw [IO, Enumerable]
   # @return [String, ProjectNameError]
   def self.bare_stream(ctx, raw)
+    return raw.open("rb") { |file| bare_stream(ctx, file) } if pathname?(raw)
     max = Float(ProjectNameUtilities.option(ctx, OPTION["limit.buffer"]).to_s, exception: false)
     max = max.nil? || max.negative? ? 16777216 : max.floor
     out = "".b
@@ -81,7 +83,10 @@ module ProjectNameUtilities
       return ctx.make_error("body_codec_missing", "This SDK was generated without a #{kind} encoder.")
     end
 
-    encoded = encode.call(ctx, data, ctx.sources || {})
+    fields = form_data(data)
+    return ctx.make_error("request_body_encode", fields.message) if fields.is_a?(ArgumentError)
+
+    encoded = encode.call(ctx, fields, ctx.sources || {})
     return encoded if encoded.is_a?(ProjectNameError)
 
     headers = ctx.spec ? ctx.spec.headers : nil

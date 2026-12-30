@@ -24,36 +24,33 @@ public static partial class SdkUtility
     // Content type every GraphQL-over-HTTP request uses.
     internal const string GraphqlContentType = "application/json";
 
-    // Map a GraphQL error to the same error codes the HTTP path produces,
-    // so a caller handles auth or rate limiting identically on both
-    // transports. Servers put the machine-readable code in
-    // `extensions.code`; Linear-style APIs use `extensions.type`.
+    // What a server calls an error's kind, less its separators, by the SDK's code.
+    private static readonly (string Code, string[] Words)[] GraphqlKinds =
+    {
+        ("request_notfound", new[] { "NOTFOUND" }),
+        ("request_auth", new[] { "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES" }),
+        ("request_ratelimit", new[] { "RATELIMIT", "TOOMANY", "THROTTLED" }),
+        ("request_invalid", new[] { "BADUSERINPUT", "VALIDATION", "INVALID" }),
+    };
+
+    // The SDK's code for a GraphQL error. A server names its kind in
+    // `extensions.code`, in `extensions.type` or beside the message in `type`;
+    // the first of them that says one listed above decides.
     internal static string GraphqlErrorCode(object? gqlerr)
     {
         var ext = StructUtils.GetProp(gqlerr, "extensions");
-
-        var code = StructUtils.GetProp(ext, "code") as string;
-        if (string.IsNullOrEmpty(code))
+        foreach (var kind in new[] { StructUtils.GetProp(ext, "code"), StructUtils.GetProp(ext, "type"),
+            StructUtils.GetProp(gqlerr, "type") })
         {
-            code = StructUtils.GetProp(ext, "type") as string;
-        }
-
-        var raw = (code ?? "").ToUpperInvariant();
-
-        if (raw.Contains("AUTH") || raw.Contains("FORBIDDEN")
-            || raw.Contains("UNAUTHENTICATED"))
-        {
-            return "request_auth";
-        }
-        if (raw.Contains("RATELIMIT") || raw.Contains("RATE_LIMIT")
-            || raw.Contains("TOO_MANY"))
-        {
-            return "request_ratelimit";
-        }
-        if (raw.Contains("BAD_USER_INPUT") || raw.Contains("VALIDATION")
-            || raw.Contains("INVALID"))
-        {
-            return "request_invalid";
+            var said = string.Concat((kind as string ?? "").ToUpperInvariant()
+                .Where(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9'));
+            foreach (var (code, words) in GraphqlKinds)
+            {
+                if (words.Any(word => said.Contains(word, StringComparison.Ordinal)))
+                {
+                    return code;
+                }
+            }
         }
 
         return "request_graphql";
@@ -63,7 +60,7 @@ public static partial class SdkUtility
     //
     // Variables come from the op's own arguments: a named variable binds to
     // the like-named argument (`from`), and the input-object variable
-    // (empty `from`) takes the request data as a whole — which is what
+    // (empty `from`) takes the rest of the request data — which is what
     // makes a generated create/update call look exactly like its REST
     // equivalent.
     internal static object? GraphqlBodyUtil(Context ctx)
@@ -95,6 +92,12 @@ public static partial class SdkUtility
         var varlist = StructUtils.GetProp(gql, "vars") as List<object?>;
         if (null != varlist)
         {
+            var taken = new HashSet<string> { "$action" };
+            foreach (var entry in varlist)
+            {
+                taken.Add(StructUtils.GetProp(entry, "from") as string ?? "");
+            }
+
             foreach (var entry in varlist)
             {
                 if (entry is not Dictionary<string, object?> spec)
@@ -112,13 +115,13 @@ public static partial class SdkUtility
 
                 if (string.IsNullOrEmpty(from))
                 {
-                    // The input object IS the request body. Strip the
-                    // action selector, which is an SDK-side point
-                    // discriminator, not an API field.
+                    // The input object IS the request body, less the action
+                    // selector, an SDK-side point discriminator, and each
+                    // name another variable takes.
                     var body = new Dictionary<string, object?>();
                     foreach (var kv in reqsrc)
                     {
-                        if ("$action" != kv.Key)
+                        if (!taken.Contains(kv.Key))
                         {
                             body[kv.Key] = kv.Value;
                         }

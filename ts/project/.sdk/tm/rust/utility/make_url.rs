@@ -3,6 +3,8 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, setp};
+use crate::utility::binary::wire_text;
+use crate::utility::prepare_headers::copied;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -90,7 +92,8 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
         }
     }
 
-    let resmatch = Value::empty_map();
+    let handled = ctx.transfer().is_some();
+    let resmatch = if handled { copied(&ctx.mtch.borrow()) } else { Value::empty_map() };
 
     // Sent with the request, never recorded as the entity's match.
     let authquery = spec.borrow().authquery.clone();
@@ -102,9 +105,10 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (key, val) in entries {
-            if !val.is_noval() && !val.is_null() {
+            let sent = simple_items(&val);
+            if !sent.is_empty() {
                 // A whole . or .. is a dot segment, which moves the request to another route.
-                let text = vs::stringify(&val, None, false);
+                let text = sent.join(",");
                 if text == "." || text == ".." {
                     return Err(ctx.make_error(
                         "url_param_invalid",
@@ -112,7 +116,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
                     ));
                 }
                 let pat = format!("\\{{{}\\}}", vs::esc_re(&Value::str(key.clone())));
-                let sub = vs::esc_url(&Value::str(text));
+                let sub = sent.iter().map(|item| esc_key(item)).collect::<Vec<String>>().join(",");
                 url = vs::re_replace(&pat, &url, &sub);
                 tail = vs::re_replace(&pat, &tail, &sub);
                 setp(&resmatch, &key, val);
@@ -155,7 +159,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
                     url.push_str(&pair);
                     qsep = "&";
                 }
-                if !authquery.contains(&key) {
+                if !handled && !authquery.contains(&key) {
                     setp(&resmatch, &key, val);
                 }
             }
@@ -166,6 +170,24 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
 
     url.push_str(fragment);
     Ok(url)
+}
+
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+pub(crate) fn simple_items(val: &Value) -> Vec<String> {
+    let given = |item: &Value| !item.is_noval() && !item.is_null();
+    match val {
+        Value::List(list) => list.borrow().iter().filter(|item| given(item)).map(wire_text).collect(),
+        Value::Map(map) => vs::keysof_vec(val)
+            .into_iter()
+            .filter_map(|name| {
+                let item = map.borrow().get(&name).filter(|item| given(item)).map(wire_text)?;
+                Some([name, item])
+            })
+            .flatten()
+            .collect(),
+        _ => Some(val).filter(|item| given(item)).map(wire_text).into_iter().collect(),
+    }
 }
 
 fn query_delimiter(style: &str) -> &'static str {
@@ -182,7 +204,10 @@ fn esc_key(key: &str) -> String {
 }
 
 fn esc_val(val: &Value) -> String {
-    vs::esc_url(&Value::str(vs::stringify(val, None, false)))
+    if matches!(val, Value::Null) {
+        return String::new();
+    }
+    vs::esc_url(&Value::Str(wire_text(val)))
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's

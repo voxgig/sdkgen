@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +9,7 @@ import {
 import { cljListMatch, cljString } from './utility_clojure'
 import { fileLang } from './fileexample_clojure'
 
-import { LANG } from './Language_clojure'
+import { LANG, clojureAccessor } from './Language_clojure'
 
 
 // A type-correct Clojure literal for a field's canonical type. The create
@@ -91,7 +91,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 `)
     }
 
-    Content(`Create an instance: \`(def ${eLow} (api/${eLow} client nil))\`
+    Content(`Create an instance: \`(def ${eLow} (api/${clojureAccessor(eLow)} client nil))\`
 
 `)
 
@@ -121,6 +121,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`
 `)
     }
+
+    ReadmeEntityActions({ entity })
 
     if (fields.length > 0) {
       Content(`#### Fields
@@ -153,7 +155,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`#### Example: Load
 
 \`\`\`clojure
-${requireLine()}(def ${eLow} (e-${eLow}/load (api/${eLow} client nil) ${loadArg} nil))
+${requireLine()}(def ${eLow} (e-${eLow}/load (api/${clojureAccessor(eLow)} client nil) ${loadArg} nil))
 \`\`\`
 
 `)
@@ -163,7 +165,7 @@ ${requireLine()}(def ${eLow} (e-${eLow}/load (api/${eLow} client nil) ${loadArg}
       Content(`#### Example: List
 
 \`\`\`clojure
-${requireLine()}(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(entity)} nil))
+${requireLine()}(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${clojureAccessor(eLow)} client nil) ${cljListMatch(entity)} nil))
 \`\`\`
 
 `)
@@ -178,7 +180,7 @@ ${requireLine()}(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} c
 
 \`\`\`clojure
 ${requireLine()}(def ${eLow}
-  (e-${eLow}/create (api/${eLow} client nil)
+  (e-${eLow}/create (api/${clojureAccessor(eLow)} client nil)
     (vs/jm
 `)
       createItems.map((it: any) => {

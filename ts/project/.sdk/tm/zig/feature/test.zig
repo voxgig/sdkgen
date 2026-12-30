@@ -58,7 +58,7 @@ pub const TestFeature = struct {
 
         // Ensure entity ids are correct.
         _ = vs.walk(h.A(), entity, fixIds, null, vs.MAXDEPTH) catch {};
-        seedDeclaredIds(entity, ctx.config);
+        seedOwnIds(entity, ctx.config);
 
         self.store = store.ByteStore.make();
         self.store.seed(h.getp(options, "binary"));
@@ -112,13 +112,47 @@ fn declaredIdField(config: Value, entname: []const u8) ?[]const u8 {
     return field.string;
 }
 
-// fixIds has no closure to read the config from, so the declared field is a
-// second pass over the same seed records.
-fn seedDeclaredIds(entity: Value, config: Value) void {
+// The keys besides `id` a record is found by: declared field, then route
+// parameter.
+fn ownIdFields(config: Value, entname: []const u8) Value {
+    const out = h.olist();
+    if (declaredIdField(config, entname)) |field| out.array.append(h.vstr(field)) catch {};
+    const route = routeIdField(config, entname);
+    if (!std.mem.eql(u8, route, "id") and !names_has(out, route)) out.array.append(h.vstr(route)) catch {};
+    return out;
+}
+
+// The parameter the entity's own route ends in, else the one query parameter
+// it requires. A route that ends in a literal gives its last parameter, where
+// no operation has a better answer.
+fn routeIdField(config: Value, entname: []const u8) []const u8 {
+    var fallback: ?[]const u8 = null;
+    for ([_][]const u8{ "load", "remove", "update", "patch" }) |opname| {
+        const best = pick_point(h.getpath(&.{ "entity", entname, "op", opname, "points" }, config));
+        if (best != .object) continue;
+        const names = store.pathParams(best);
+        if (0 < names.len and point_terminal(best)) return names[names.len - 1];
+
+        const reqd = reqd_names(best, "query").array.data.items;
+        if (1 == reqd.len) return reqd[0].string;
+        if (fallback == null and 0 < names.len) fallback = names[names.len - 1];
+    }
+    return fallback orelse "id";
+}
+
+// fixIds has no closure to read the config from, so these are a second pass
+// over the same seed records.
+fn seedOwnIds(entity: Value, config: Value) void {
     for (h.items_vec(entity)) |ent| {
-        const id_field = declaredIdField(config, ent.k) orelse continue;
-        for (h.items_vec(ent.v)) |rec| {
-            if (rec.v == .object) h.setp(rec.v, id_field, h.vstr(rec.k));
+        const declared = declaredIdField(config, ent.k) orelse "";
+        for (ownIdFields(config, ent.k).array.data.items) |field| {
+            for (h.items_vec(ent.v)) |rec| {
+                if (rec.v != .object) continue;
+                // A seed that says what its route's parameter holds keeps it.
+                if (std.mem.eql(u8, declared, field.string) or h.is_noval(h.getp(rec.v, field.string))) {
+                    h.setp(rec.v, field.string, h.vstr(rec.k));
+                }
+            }
         }
     }
 }
@@ -220,15 +254,22 @@ fn point_depth(p: Value) usize {
     return if (parts == .array) parts.array.data.items.len else 0;
 }
 
-// The entity's own endpoint: a terminal `{param}` marks a record route, and
-// among equals the shallower path wins (the same rule as make_point).
+fn action_of(point: Value) ?[]const u8 {
+    return h.get_str(h.getp(point, "select"), "$action");
+}
+
+// The entity's own endpoint: one that no action names, then a terminal
+// `{param}`, which marks a record route, then the shallower path (the same
+// rule as make_point).
 fn pick_point(points: Value) Value {
     if (points != .array) return h.vnull();
     const items = points.array.data.items;
     if (items.len == 0) return h.vnull();
     var point = items[0];
     for (items[1..]) |cand| {
-        if (point_terminal(cand) != point_terminal(point)) {
+        if ((action_of(cand) == null) != (action_of(point) == null)) {
+            if (action_of(cand) == null) point = cand;
+        } else if (point_terminal(cand) != point_terminal(point)) {
             if (point_terminal(cand)) point = cand;
         } else if (point_depth(cand) < point_depth(point)) {
             point = cand;
@@ -237,21 +278,81 @@ fn pick_point(points: Value) Value {
     return point;
 }
 
-// Each name is read from its arg: this struct port's `$EACH` transform answers
-// null for every `$KEY.name`, where the other ports answer the names.
 fn reqd_names(point: Value, kind: []const u8) Value {
-    // select marks each child it reads, and the point is the shared config's.
-    // The copy lives in the SDK's arena, freed with it at exit.
-    const args_path = h.clone(h.getpath(&.{ "args", kind }, point));
-    const reqd_args = vs.select(h.A(), args_path, h.jo(&.{.{ "reqd", h.vbool(true) }})) catch return h.olist();
     const names = h.olist();
-    if (reqd_args == .array) {
-        for (reqd_args.array.data.items) |arg| {
-            const name = h.getp(arg, "name");
-            if (name == .string) names.array.append(name) catch {};
-        }
+    const asked = h.getpath(&.{ "args", kind }, point);
+    if (asked != .array) return names;
+    for (asked.array.data.items) |arg| {
+        const name = h.getp(arg, "name");
+        if (name == .string and (h.get_bool(arg, "reqd") orelse false)) names.array.append(name) catch {};
     }
     return names;
+}
+
+// The record the mock keeps: the request data without `$body`, which only the
+// wire carries, and `$action`.
+fn kept_record(ctx: *Context) Value {
+    const out = if (ctx.reqdata == .object) h.clone(ctx.reqdata) else h.omap();
+    h.del_prop(out, h.vstr("$body"));
+    h.del_prop(out, h.vstr("$action"));
+    return out;
+}
+
+// The stored records a call means. The route it took may ask for more than the
+// one `build_args` reads, or take it from the entity. Most seeds name no parent,
+// so that rules out only a record that holds another value.
+fn matching(ctx: *Context, entmap: Value, args: Value) Value {
+    const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
+    const point = ctx.point;
+    if (found != .array or point != .object) return found;
+    if (action_of(point) != null) return found;
+
+    const out = h.olist();
+    for (found.array.data.items) |ent| {
+        if (agrees(ctx, args, ent)) out.array.append(ent) catch {};
+    }
+    return out;
+}
+
+fn agrees(ctx: *Context, args: Value, ent: Value) bool {
+    const idfrom = h.getpath(&.{ "entity", ctx.op.entity, "id", "from" }, ctx.config);
+    for ([_][]const u8{ "params", "query" }) |kind| {
+        const asked = h.getpath(&.{ "args", kind }, ctx.point);
+        if (asked != .array) continue;
+        for (asked.array.data.items) |arg| {
+            const name = h.get_str(arg, "name") orelse continue;
+            if (!(h.get_bool(arg, "reqd") orelse false) or std.mem.eql(u8, name, "id")) continue;
+            const want = if (std.mem.eql(u8, kind, "query"))
+                h.getp(args, name)
+            else
+                utilmod.param_value(ctx, ctx.point, name);
+            if (h.is_noval(want)) continue;
+
+            const from = h.getp(idfrom, name);
+            const nested = if (from == .string) vs.getpath(h.A(), from, ent) catch h.vnull() else h.vnull();
+            var other = false;
+            const agreed = for ([_]Value{ h.getp(ent, name), nested }) |one| {
+                if (h.is_noval(one) or h.ismap(one) or h.islist(one)) continue;
+                if (std.mem.eql(u8, h.scalar_str(one), h.scalar_str(want))) break true;
+                other = true;
+            } else !other;
+            if (!agreed) return false;
+        }
+    }
+    return true;
+}
+
+// An id is compared as text: the call or the record may hold it as a number.
+fn id_forms(val: Value) Value {
+    const text = h.scalar_str(val);
+    const other = for (text) |c| {
+        if (!std.ascii.isDigit(c)) break true;
+    } else text.len == 0;
+    if (!other) {
+        const like = std.mem.concat(h.A(), u8, &.{ "^", text, "$" }) catch text;
+        return h.ja(&.{h.jo(&.{.{ "`$LIKE`", h.vstr(like) }})});
+    }
+    return if (val == .integer or val == .float) h.ja(&.{ val, h.vstr(text) }) else h.ja(&.{val});
 }
 
 fn build_args(ctx: *Context, args: Value) Value {
@@ -293,22 +394,14 @@ fn build_args(ctx: *Context, args: Value) Value {
 
     for (names.array.data.items) |name| {
         const key = name.string;
-        const is_id = std.mem.eql(u8, key, "id");
-        const is_reqd = !h.is_empty(vs.select(h.A(), reqd_params, h.vstr(key)) catch h.olist()) or
-            !h.is_empty(vs.select(h.A(), reqd_query, h.vstr(key)) catch h.olist());
-
-        if (is_id or is_reqd) {
+        if (std.mem.eql(u8, key, "id") or names_has(reqd_params, key) or names_has(reqd_query, key)) {
             const v = utilmod.param_value(ctx, ctx.point, key);
             const ka = h.getp(op.alias, key);
 
             const kf = h.getp(idfrom, key);
 
-            // A record's id is its map key, so a number is also tried as its text.
-            const both = [_]Value{ v, h.vstr(h.scalar_str(v)) };
-            const forms = both[0..if (v == .integer or v == .float) 2 else 1];
-
             const qor = h.olist();
-            for (forms) |form| {
+            for (id_forms(v).array.data.items) |form| {
                 qor.array.append(h.jo(&.{.{ key, form }})) catch {};
                 if (ka == .string) qor.array.append(h.jo(&.{.{ ka.string, form }})) catch {};
 
@@ -360,8 +453,7 @@ fn slotRecord(ctx: *Context, entmap: Value) Value {
     const ent = if (0 == names.len) firstRecord(entmap) else blk: {
         const args = h.omap();
         for (names) |name| h.setp(args, name, utilmod.param_value(ctx, ctx.point, name));
-        const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
-        break :blk h.get_elem(found, h.vnum(0), h.vnull());
+        break :blk h.get_elem(matching(ctx, entmap, args), h.vnum(0), h.vnull());
     };
     if (ent != .object) return h.vnull();
     h.del_prop(ent, h.vstr("$KEY"));
@@ -402,8 +494,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
     }
 
     if (std.mem.eql(u8, op.name, "load")) {
-        const args = build_args(ctx, ctx.reqmatch);
-        const found = vs.select(h.A(), entmap, args) catch h.olist();
+        const found = matching(ctx, entmap, ctx.reqmatch);
         const ent = h.get_elem(found, h.vnum(0), h.vnull());
         if (h.is_noval(ent)) {
             return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
@@ -411,8 +502,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         h.del_prop(ent, h.vstr("$KEY"));
         return respond(ctx, 200, h.clone(ent), &.{});
     } else if (std.mem.eql(u8, op.name, "list")) {
-        const args = build_args(ctx, ctx.reqmatch);
-        const found = vs.select(h.A(), entmap, args) catch h.olist();
+        const found = matching(ctx, entmap, ctx.reqmatch);
         if (h.is_noval(found)) {
             return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
         }
@@ -421,29 +511,28 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         }
         return respond(ctx, 200, h.clone(found), &.{});
     } else if (std.mem.eql(u8, op.name, "update") or std.mem.eql(u8, op.name, "patch")) {
-        const reqdata = ctx.reqdata;
-        // `$body` travels on the wire alone; the record is the rest.
-        const rec = if (reqdata == .object) h.clone(reqdata) else h.omap();
-        h.del_prop(rec, h.vstr("$body"));
-        const args = build_args(ctx, rec);
-        const found = vs.select(h.A(), entmap, args) catch h.olist();
+        const rec = kept_record(ctx);
+        const found = matching(ctx, entmap, rec);
         var ent = h.get_elem(found, h.vnum(0), h.vnull());
         if (h.is_noval(ent)) {
             // update miss: 404, never another record
             return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
         }
-        if (ent == .object and reqdata == .object) {
+        // This port's merge answers a new record, where the others write into
+        // the first one.
+        const key = h.scalar_str(h.getp(ent, "$KEY"));
+        if (ent == .object and ctx.reqdata == .object) {
             ent = h.merge(h.ja(&.{ ent, rec }));
+            h.setp(entmap, key, ent);
         }
         h.del_prop(ent, h.vstr("$KEY"));
         return withParts(bs, ctx, kind, h.getp(ent, "id"), fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
     } else if (std.mem.eql(u8, op.name, "remove")) {
-        const args = build_args(ctx, ctx.reqmatch);
-        const found = vs.select(h.A(), entmap, args) catch h.olist();
+        const found = matching(ctx, entmap, ctx.reqmatch);
         const ent = h.get_elem(found, h.vnum(0), h.vnull());
-        if (ent == .object) {
-            const id = h.getp(ent, "id");
-            h.del_prop(entmap, id);
+        // An action has an endpoint of its own, which leaves the record.
+        if (ent == .object and action_of(ctx.point) == null) {
+            h.del_prop(entmap, h.vstr(h.scalar_str(h.getp(ent, "id"))));
         }
         return respond(ctx, 200, h.vnull(), &.{});
     } else if (std.mem.eql(u8, op.name, "create")) {
@@ -457,18 +546,17 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
                 @as(u64, @intCast(h.rand_int(0x10000))),
             }) catch "id");
         }
-        const ent = h.clone(ctx.reqdata);
-        if (ent == .object) {
-            h.del_prop(ent, h.vstr("$body"));
-            h.setp(ent, "id", id);
-            if (declaredIdField(ctx.config, op.entity)) |id_field| {
-                if (h.is_noval(h.getp(ent, id_field))) h.setp(ent, id_field, id);
-            }
-            if (id == .string) h.setp(entmap, id.string, ent);
-            h.del_prop(ent, h.vstr("$KEY"));
-            return withParts(bs, ctx, kind, id, fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
+        if (ctx.reqdata != .object) return respond(ctx, 200, h.clone(ctx.reqdata), &.{});
+        var ent = kept_record(ctx);
+        const had = if (action_of(ctx.point) == null) h.vnull() else h.getp(entmap, h.scalar_str(id));
+        if (had == .object) ent = h.merge(h.ja(&.{ had, ent }));
+        h.setp(ent, "id", id);
+        for (ownIdFields(ctx.config, op.entity).array.data.items) |field| {
+            if (h.is_noval(h.getp(ent, field.string))) h.setp(ent, field.string, id);
         }
-        return respond(ctx, 200, ent, &.{});
+        h.setp(entmap, h.scalar_str(id), ent);
+        h.del_prop(ent, h.vstr("$KEY"));
+        return withParts(bs, ctx, kind, id, fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
     }
 
     return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Unknown operation") }});

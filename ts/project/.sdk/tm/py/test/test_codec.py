@@ -54,6 +54,28 @@ def _session(accessor):
     return getattr(getattr(PROBE, accessor)(), "BINARY_SESSION", None) is not None
 
 
+# Headers that state a transfer's length, range or condition. A value of a
+# test's own there would spoil it, so a point that requires one goes without.
+TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+
+LEFT = []
+
+
+# The transfer header a call must give to reach an endpoint. The suite has no value for
+# one, so it leaves the endpoint out and says so. A call reaches its operation's only
+# endpoint, and the only one without an action, whatever it lacks.
+def _transfer_header(points, point):
+    named = _action(point) is not None
+    if 2 > len([one for one in points if named or _action(one) is None]):
+        return None
+    for arg in (point.get("args") or {}).get("header") or []:
+        wire = str(arg.get("orig") or arg["name"])
+        if wire.lower() in TRANSFER_HEADERS and \
+                arg["name"] in ((point.get("select") or {}).get("exist") or []):
+            return wire
+    return None
+
+
 # A value for each path parameter a point names, and each field its
 # selector requires.
 def _params(point):
@@ -65,13 +87,20 @@ def _params(point):
     for param in (point.get("args") or {}).get("params") or []:
         if isinstance(param, dict) and isinstance(param.get("name"), str):
             out[param["name"]] = "p1"
+    left = [arg["name"] for arg in (point.get("args") or {}).get("header") or []
+            if str(arg.get("orig") or arg["name"]).lower() in TRANSFER_HEADERS]
     for key in (point.get("select") or {}).get("exist") or []:
-        out[key] = "p1"
+        if key not in left:
+            out[key] = "p1"
     return out
 
 
 def _points(ops, opname):
     return [p for p in (ops.get(opname) or {}).get("points") or [] if p.get("active") is not False]
+
+
+def _left_out(ops, opname, point):
+    return _transfer_header(_points(ops, opname), point) is not None
 
 
 def _raw_binary(side):
@@ -92,14 +121,16 @@ def _entity_slots(ops):
             slot = _action(point) or ""
             if _raw_binary(point.get("body")) and slot not in writes and ("" != slot or "" in reads):
                 writes[slot] = (opname, point)
-    return reads, writes
+    return ({slot: point for slot, point in reads.items() if not _left_out(ops, "load", point)},
+            {slot: write for slot, write in writes.items() if not _left_out(ops, *write)})
 
 
 # The load a created record is read back by: no action, and a record rather
 # than bytes.
 def _plain_load(ops):
     for point in _points(ops, "load"):
-        if _action(point) is None and not _raw_binary(point.get("response")):
+        if _action(point) is None and not _raw_binary(point.get("response")) and \
+                not _left_out(ops, "load", point):
             return point
     return None
 
@@ -210,6 +241,13 @@ def _cases():
                 rb = point.get("body") or {}
                 rs = point.get("response") or {}
                 writes = opname in ("create", "update", "patch")
+
+                header = _transfer_header(_points(ops, opname), point)
+                if header is not None:
+                    if rb.get("kind") in ("form", "multipart", "raw") or "raw" == rs.get("kind"):
+                        LEFT.append(label)
+                        _say("codec: " + label + " left out, its endpoint requires " + header)
+                    continue
 
                 if rb.get("kind") in ("form", "multipart") and writes:
                     def run(client, net, accessor=accessor, opname=opname, point=point, rb=rb):
@@ -371,8 +409,9 @@ def _store_cases(acc, entities):
                 continue
             opname, wpoint = writes[slot]
 
-            def run(client, net, ename=ename, accessor=accessor, point=wpoint, slot=slot):
+            def run(client, net, ename=ename, accessor=accessor, rpoint=point, point=wpoint, slot=slot):
                 tclient, ent = _offline(ename, accessor, point)
+                ent.match_set({**_params(rpoint), **_params(point)})
                 data = _content("offline " + slot)
                 got = _binary(ent, slot).put(tclient.binary.bytes(
                     data, {"type": (point.get("body") or {}).get("media")}))
@@ -391,7 +430,8 @@ def _store_cases(acc, entities):
         # mode the operation answers its record, and no bytes are kept.
         for opname in ("create", "update", "patch"):
             for point in _points(ops, opname):
-                if not _raw_binary(point.get("body")) or _is_slot(writes, point) or _session(accessor):
+                if not _raw_binary(point.get("body")) or _is_slot(writes, point) or \
+                        _session(accessor) or _left_out(ops, opname, point):
                     continue
 
                 def run(client, net, ename=ename, accessor=accessor, opname=opname, point=point):
@@ -411,7 +451,7 @@ def _store_cases(acc, entities):
 
         for point in (ops.get("create") or {}).get("points") or []:
             rb = point.get("body") or {}
-            if "multipart" != rb.get("kind"):
+            if "multipart" != rb.get("kind") or _left_out(ops, "create", point):
                 continue
 
             def run(client, net, ename=ename, accessor=accessor, point=point):
@@ -471,7 +511,8 @@ def _mock_table(ename, accessor, slot, readpoint, writepoint):
     def ask(method, headers=None, body=None, rid="p1"):
         opname, point = ("load", readpoint) if "GET" == method else ("update", writepoint)
         match = {param: rid for param in _params(point)}
-        held = bare if "p1" != rid and not match else client
+        in_path = any(str(part).startswith("{") for part in point.get("parts") or [])
+        held = client if "p1" == rid or in_path else bare
         utility = held.get_utility()
         ctx = utility.make_context({"opname": opname, "ctrl": {}, "reqmatch": match,
                                     "reqdata": match, "entity": getattr(held, accessor)()},
@@ -587,7 +628,7 @@ def base():
 
 
 def test_this_sdk_has_a_point_to_drive():
-    assert 0 < len(CASES), "no form, multipart or raw point was found"
+    assert 0 < len(CASES + LEFT), "no form, multipart or raw point was found"
 
 
 @pytest.mark.parametrize("name,run", CASES, ids=[c[0] for c in CASES])
@@ -676,10 +717,15 @@ def _serve(handler):
 
 
 # A live client, and a context to call its fetcher with directly.
-def _live(base, binary=None):
-    options = {"base": base, "auth": {"active": False}, "clean": {"values": [ORIGIN_SECRET]}}
+# Retry, where this SDK carries it: it repeats no refusal.
+RETRY = {"retry": {"active": True, "delay": {"min": 1}}} if "retry" in (CONFIG.get("feature") or {}) else {}
+
+
+def _live(base, binary=None, feature=None):
+    options = {"base": base, "auth": {"active": False}, "clean": {"values": [ORIGIN_SECRET]},
+               "feature": dict(feature or {})}
     if binary is not None:
-        options["feature"] = {"binary": binary}
+        options["feature"]["binary"] = binary
     client = ProjectNameSDK(at_path(options))
 
     def at(raw=True):
@@ -808,7 +854,7 @@ def _fetcher_origins(origins, api, counts):
     assert err is None and 307 == res["status"], (res, err)
 
     # O3 an upload never follows to another origin.
-    _client, at = _live(api)
+    _client, at = _live(api, feature=RETRY)
     for body, transfer in ((b"UP", _write()), (io.BytesIO(b"UP"), _write()), (b"UP", _read())):
         origins.arrivals.clear()
         _res, err = _fetch(at(), api + "/up-out", "PUT", body, transfer)
@@ -900,7 +946,8 @@ def _handle_origins(origins, api, counts, slots):
                                                 **credential(ORIGIN_SECRET, ORIGIN_SECRET),
                                                 "clean": {"values": [ORIGIN_SECRET]},
                                                 "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
-                                                            "x-want": want}})))
+                                                            "x-want": want},
+                                                "feature": RETRY})))
         ent = getattr(client, accessor)()
         ent.data_set(_params(point))
         ent.match_set(_params(point))
@@ -991,8 +1038,9 @@ def test_binary_limits():
                 _body(res)
             timed_out(stalled.value, "idle", 1000)
 
-        # L4 an upload the server never reads stops within idle.
-        _c, at = _live(base, {"idle": 100})
+        # L4 an upload the server never reads stops within idle. With retry off:
+        # another attempt would find its stream spent.
+        _c, at = _live(base, {"idle": 100}, {"retry": {"active": False}})
         _res, err = _fetch(at(), base + "/stall-upload", "PUT", endless(), _write())
         timed_out(err, "idle", 100)
 
@@ -1019,9 +1067,9 @@ def _core_read():
     for ename in sorted(CONFIG.get("entity") or {}):
         if acc.get(ename) is None or _session(acc[ename]):
             continue
-        for point in ((CONFIG["entity"][ename].get("op") or {}).get("load") or {}).get("points") or []:
-            res = point.get("response") or {}
-            if "raw" == res.get("kind") and res.get("binary") is True:
+        ops = CONFIG["entity"][ename].get("op") or {}
+        for point in _points(ops, "load"):
+            if _raw_binary(point.get("response")) and not _left_out(ops, "load", point):
                 return acc[ename], point
     return None, None
 

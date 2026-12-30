@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,8 +10,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cljListMatch, cljString } from './utility_clojure'
+import { cljListMatch, cljString, cljOptions, quickOptions } from './utility_clojure'
 import { fileLang } from './fileexample_clojure'
+import { clojureAccessor } from './Language_clojure'
 
 
 // A type-correct Clojure literal for a field's canonical type.
@@ -137,7 +139,7 @@ Create a test client with mock features active. Both arguments may be \`nil\`.
 
     // Entity factory functions
     publishedEntities.map((ent: any) => {
-      Content(`#### \`(api/${ent.name} client data)\`
+      Content(`#### \`(api/${clojureAccessor(ent.name)} client data)\`
 
 Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
 Its \`active\` member is an entity option; any other member starts the
@@ -179,6 +181,27 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`((:data-get ent))`', direct: '`api/direct`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a keyword or a symbol', 'its name as text, with its namespace and a `/` before it where it has one'],
+        ['a date, a time or a duration of `java.time`, or a `java.util.Date`, as `#inst` reads', 'its ISO 8601 text'],
+        ['a UUID, a `URI`, an enum or a character', 'its text'],
+        ['a set, an array, a sequence or another collection', 'a list'],
+        ['a record, or a map whose keys are keywords', 'an object, with each key as text'],
+        ['a ratio', 'a number'],
+      ],
+      formless: 'a function or an atom',
+      direct: '`api/direct`',
+      names: 'a map, an `HttpHeaders` or a sequence of pairs',
+      body: 'The keys of `fetchargs` itself can be keywords.',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -203,7 +226,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       Content(`\`\`\`clojure
 (require '[sdk.entity.${eLow} :as e-${eLow}])
 
-(def ${eLow} (api/${eLow} client nil))
+(def ${eLow} (api/${clojureAccessor(eLow)} client nil))
 \`\`\`
 
 `)
@@ -228,6 +251,31 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a byte array, a `String` or an `InputStream`',
+        source: 'a source made by `(api/binary-bytes data {:name name :type type})`',
+        once: 'an `InputStream`',
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const list = 'list' === op
+          return `(def ${list ? 'results' : 'result'}
+  (e-${eLow}/${op} (api/${clojureAccessor(eLow)} client nil)
+    (vs/jm
+${args.map((it) => `      ${cljString(it.name)} ${cljLit(it.type, it.text)}`).join('\n')})
+    nil))${list ? `
+(doseq [${eLow} results]
+  (println ((:data-get ${eLow}))))` : ''}`
+        },
+      })
 
 
       // Operation details
@@ -260,14 +308,14 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(' ')})`
               : 'nil'
             Content(`\`\`\`clojure
-(def result (e-${eLow}/${opname} (api/${eLow} client nil) ${arg} nil))
+(def result (e-${eLow}/${opname} (api/${clojureAccessor(eLow)} client nil) ${arg} nil))
 \`\`\`
 
 `)
           }
           else if ('list' === opname) {
             Content(`\`\`\`clojure
-(doseq [${eLow} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(ent)} nil)]
+(doseq [${eLow} (e-${eLow}/list (api/${clojureAccessor(eLow)} client nil) ${cljListMatch(ent)} nil)]
   (println ((:data-get ${eLow}))))
 \`\`\`
 
@@ -278,7 +326,7 @@ ${desc}
               .filter((it: any) => !it.optional)
             Content(`\`\`\`clojure
 (def result
-  (e-${eLow}/create (api/${eLow} client nil)
+  (e-${eLow}/create (api/${clojureAccessor(eLow)} client nil)
     (vs/jm
 `)
             createItems.map((it: any) => {
@@ -303,7 +351,7 @@ ${desc}
 
             Content(`\`\`\`clojure
 (def result
-  (e-${eLow}/${opname} (api/${eLow} client nil)
+  (e-${eLow}/${opname} (api/${clojureAccessor(eLow)} client nil)
     (vs/jm
 ${updateLines}      )
     nil))
@@ -313,13 +361,7 @@ ${updateLines}      )
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a byte array, a `String` or an `InputStream`',
-              source: 'a source made by `(api/binary-bytes data {:name name :type type})`',
-              once: 'an `InputStream`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -384,23 +426,18 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`clojure
+\`\`\`clojure
 (def client
   (api/make-sdk
-    (vs/jm "feature"
-      (vs/jm
-`)
-        off.map((f: any) => {
-          Content(`        "${f.name}" (vs/jm "active" true)
-`)
-        })
-        Content(`        ))))
+    ${cljOptions(options, '           ', 2)}))
 \`\`\`
 
 `)

@@ -9,7 +9,7 @@ import {
 
 import { swiftVarName, swiftListMatch, swiftString, quickClient, quickOptions } from './utility_swift'
 
-import { LANG } from './Language_swift'
+import { LANG, swiftAccessor } from './Language_swift'
 
 
 // A type-correct Swift `Value` literal for a param: a typed literal for a
@@ -63,7 +63,7 @@ ${showKey ? 'import Foundation\n' : ''}
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (a Value list of entities, one per record; throws on error)
-let ${eVar}List = try client.${eName}().list(${swiftListMatch(exampleEntity)}, nil)
+let ${eVar}List = try client.${swiftAccessor(eName)}().list(${swiftListMatch(exampleEntity)}, nil)
 for ${eVar}Item in ${eVar}List.asList?.items ?? [] {
     if let ${eVar}Entity = ${eVar}Item.asNative as? Entity {
         print(${eVar}Entity.data())
@@ -86,7 +86,7 @@ for ${eVar}Item in ${eVar}List.asList?.items ?? [] {
         : 'nil'
       Content(`
 // Load a specific ${eNameLower} (returns the entity, throws on error)
-let ${eVar} = try client.${eName}().load(${loadArg}, nil)
+let ${eVar} = try client.${swiftAccessor(eName)}().load(${loadArg}, nil)
 if let ${eVar}Entity = ${eVar}.asNative as? Entity {
     print(${eVar}Entity.data())
 }

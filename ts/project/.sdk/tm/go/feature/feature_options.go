@@ -2,11 +2,15 @@ package feature
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
 	"time"
+
+	"GOMODULE/core"
 )
 
 // Shared option readers for the feature implementations. Options arrive as
@@ -288,6 +292,13 @@ func fheaderSetDefault(headers map[string]any, name string, value string) {
 	headers[name] = value
 }
 
+// fpercall names headers a feature wrote anew for this call: the cache leaves
+// them out of its key.
+func fpercall(ctx *core.Context, names ...string) {
+	had, _ := ctx.Out["percall"].([]string)
+	ctx.Out["percall"] = append(had, names...)
+}
+
 // fresStatus extracts the numeric status from a transport-shaped response
 // (map with a "status" entry). Returns ok=false when absent or non-numeric.
 func fresStatus(res any) (int, bool) {
@@ -332,4 +343,20 @@ func fparseInt(s string, def int) int {
 		return def
 	}
 	return n
+}
+
+// frandomHex returns n bytes of the system's random source as hex digits,
+// never all zeros. math/rand repeats in a program that seeds it.
+func frandomHex(n int) string {
+	buf := make([]byte, n)
+	for {
+		if _, err := rand.Read(buf); err != nil {
+			panic(err)
+		}
+		for _, b := range buf {
+			if b != 0 {
+				return hex.EncodeToString(buf)
+			}
+		}
+	}
 }

@@ -1,5 +1,8 @@
 
-import { cmp, Content, isAuthActive, credentialIds, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, isAuthActive, credentialIds, pickExampleEntity, envLocalAt, cdTarget, fact,
+  directRoute, stringLiteral, clientPairs, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +11,7 @@ import {
 
 import { kotlinVarName, kotlinOptions, testExample } from './utility_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinAccessor } from './Language_kotlin'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -36,7 +39,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eVar = exampleEntity ? kotlinVarName(exampleEntity.name) : 'entity'
-  const accessor = exampleEntity ? kotlinVarName(exampleEntity.name) : 'entity'
+  const accessor = exampleEntity ? kotlinAccessor(exampleEntity.name) : 'entity'
   const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
@@ -71,7 +74,11 @@ println(result)`
     'entity\'s name in capitals: a JSON object of the ids of existing records, for\n' +
     'the tests that do not create their own.\n\n'
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -107,7 +114,10 @@ println(fetchdef["method"])
 println(fetchdef["headers"])
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

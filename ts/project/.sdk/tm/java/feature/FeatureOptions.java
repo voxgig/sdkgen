@@ -1,5 +1,6 @@
 package JAVAPACKAGE.feature;
 
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
+
+import JAVAPACKAGE.core.Context;
 
 // Shared option readers for the feature implementations. Feature options
 // arrive as Map<String,Object> (from SDK options or test harnesses), so
@@ -209,6 +212,13 @@ final class FeatureOptions {
     headers.put(name, value);
   }
 
+  // fpercall names headers a feature wrote anew for this call: the cache
+  // leaves them out of its key.
+  static void fpercall(Context ctx, String... names) {
+    ((List<String>) ctx.out.computeIfAbsent("percall", k -> new ArrayList<String>()))
+        .addAll(List.of(names));
+  }
+
   // fresStatus extracts the numeric status from a transport-shaped response
   // (map with a "status" entry). Returns -1 when absent or non-numeric.
   static int fresStatus(Object res) {
@@ -234,6 +244,23 @@ final class FeatureOptions {
     }
     Object v = fheaderGet((Map<String, Object>) headers, name);
     return v instanceof String ? (String) v : "";
+  }
+
+  private static final SecureRandom RANDOM = new SecureRandom();
+
+  // The system's random source as lowercase hex digits, never all zeros. The
+  // ordinary generators repeat in processes restored from one snapshot.
+  static String frandomHex(int bytes) {
+    byte[] buf = new byte[bytes];
+    StringBuilder out = new StringBuilder();
+    while (out.length() == 0 || out.chars().allMatch((c) -> c == '0')) {
+      RANDOM.nextBytes(buf);
+      out.setLength(0);
+      for (byte b : buf) {
+        out.append(String.format("%02x", b & 0xff));
+      }
+    }
+    return out.toString();
   }
 
   // fparseInt parses a decimal string; def when unparseable.

@@ -22,6 +22,7 @@ from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.utility.clean import clean_add_util, clean_defaults, clean_util, make_clean_config
+from projectname_sdk.utility.media import TextJson
 
 from test.runner import at_path
 
@@ -80,6 +81,14 @@ def make_response(status, data=None, headers=None):
         "json": lambda: data,
         "headers": lower,
     }
+
+
+# make_response as the SDK's own transport answers: the text it read, and the
+# values it parsed from it.
+def make_texted(text, headers=None):
+    res = make_response(200, None, headers)
+    res.update(body=text, json=TextJson(text, json.loads(text)), unreadable=False)
+    return res
 
 
 # A body that counts the times it is let go.
@@ -305,7 +314,7 @@ class Harness:
     # entity _run_op: hook, short-circuit, make*, hook, ...).
     # `sources` are binary field values as the lift leaves them; `fetchdef`
     # is what a fetch definition carries beyond the request (transfer, reopen).
-    def op(self, op="load", entity="widget", method=None, path=None,
+    def op(self, op="load", entity="widget", method=None, path=None, point=None,
            query=None, headers=None, body=None, ctrl=None,
            reqmatch=None, reqdata=None, sources=None, fetchdef=None):
         opname = op
@@ -319,6 +328,7 @@ class Harness:
         if self.cleancfg is not None:
             ctx.cleancfg = self.cleancfg
         ctx.sources = sources
+        ctx.point = point or {}
 
         self.feature_hook(ctx, "PostConstructEntity")
 

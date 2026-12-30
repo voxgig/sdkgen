@@ -9,7 +9,7 @@ import {
 
 import { csVarName, csListMatch, csStringLiteral, quickClient, quickOptions } from './utility_csharp'
 
-import { LANG } from './Language_csharp'
+import { LANG, csharpAccessor } from './Language_csharp'
 
 
 // A type-correct C# literal for a param: numeric/boolean/array/object params
@@ -59,7 +59,7 @@ var client = ${ctor};
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (a list of entities, one per record, as object?; raises on error)
-var ${eVar}List = (List<object?>)client.${eName}().List(${csListMatch(exampleEntity)})!;
+var ${eVar}List = (List<object?>)client.${csharpAccessor(eName)}().List(${csListMatch(exampleEntity)})!;
 foreach (var ${eVar}Item in ${eVar}List)
 {
     Console.WriteLine(StructUtils.Jsonify(((IEntity)${eVar}Item!).Data()));
@@ -81,7 +81,7 @@ foreach (var ${eVar}Item in ${eVar}List)
         : 'null'
       Content(`
 // Load a specific ${eName.toLowerCase()} (returns the entity, raises on error)
-var ${eVar} = (IEntity)client.${eName}().Load(${loadArg})!;
+var ${eVar} = (IEntity)client.${csharpAccessor(eName)}().Load(${loadArg})!;
 Console.WriteLine(StructUtils.Jsonify(${eVar}.Data()));
 `)
     }

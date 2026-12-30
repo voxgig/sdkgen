@@ -40,14 +40,20 @@ private func pointParams(_ point: VMap) -> [String] {
 
 // Whether the call or its entity holds a select.exist key of a point: one of
 // the point's path parameters wherever paramUtil would find it, any other key
-// in the call's argument or the entity's selector.
+// in the call's argument, the entity's selector or what a handle's call takes.
 private func pointHas(_ ctx: Context, _ reqselector: VMap, _ selector: VMap, _ point: VMap,
   _ key: String) -> Bool {
   if pointParams(point).contains(key) {
     return !isNil(paramValue(ctx, point, key))
   }
-  return !isNil(getprop(.map(reqselector), .string(key))) ||
-    !isNil(getprop(.map(selector), .string(key)))
+  if !isNil(getprop(.map(reqselector), .string(key))) || !isNil(getprop(.map(selector), .string(key))) {
+    return true
+  }
+  return ["query", "header", "cookie"].contains { kind in
+    declaredArgs(point, kind).contains { arg in
+      gp(arg, "name").asString == key && !isNil(handleArg(ctx, point, kind, arg))
+    }
+  }
 }
 
 // How many of a point's path parameters the call's own argument names, under
@@ -364,7 +370,8 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
     let rest = route.hasPrefix("/") ? route.dropFirst() : Substring(route)
     url = spec.base + "/" + String(spec.base.isEmpty ? rest.drop(while: { "/" == $0 }) : rest)
   }
-  let resmatch = VMap()
+  let handled = throughHandle(ctx)
+  let resmatch = handled ? VMap(ctx.match.entries) : VMap()
 
   // Sent with the request, never recorded as the entity's match.
   let authquery = spec.authquery
@@ -385,15 +392,16 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
   for item in items(.map(spec.params)) {
     let key = item[0].asString ?? ""
     let val = item[1]
-    if !isNil(val) {
+    let sent = simpleItems(val)
+    if !sent.isEmpty {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      let text = stringify(val)
+      let text = sent.map(escKey).joined(separator: ",")
       if text == "." || text == ".." {
         throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
       }
       let pattern = "\\{" + escre(.string(key)) + "\\}"
-      url = regexReplace(url, pattern, escurl(.string(text)))
-      tail = regexReplace(tail, pattern, escurl(.string(text)))
+      url = regexReplace(url, pattern, text)
+      tail = regexReplace(tail, pattern, text)
       resmatch.entries[key] = val
     }
   }
@@ -420,7 +428,7 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
         url += qsep + pair
         qsep = "&"
       }
-      if !authquery.contains(key) {
+      if !handled && !authquery.contains(key) {
         resmatch.entries[key] = val
       }
     }
@@ -437,13 +445,23 @@ func partUrl(_ url: String) -> (route: String, query: String, fragment: String) 
   return (String(url[..<mark]), String(url[mark..<hash]), String(url[hash...]))
 }
 
+// What the simple style of a path or a header sends: a list's items, or a map's
+// names and values in turn, without a null one.
+func simpleItems(_ val: Value) -> [String] {
+  let all = ismap(val) ? items(val).filter { !isNil($0[1]) }.flatMap { $0 } : val.asList?.items ?? [val]
+  return all.filter { !isNil($0) }.map { stringify($0) }
+}
+
 private let queryDelimiter: [String: String] = [
   "spaceDelimited": "%20", "pipeDelimited": "%7C", "tabDelimited": "%09",
 ]
 
 private func escKey(_ key: String) -> String { escurl(.string(key)) }
 
-private func escVal(_ val: Value) -> String { escurl(.string(stringify(val))) }
+private func escVal(_ val: Value) -> String {
+  if case .null = val { return "" }
+  return escurl(.string(stringify(val)))
+}
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.
@@ -531,11 +549,10 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
   return fetchdef
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 private func dropUnusedType(_ ctx: Context, _ spec: Spec) {
-  let kind = gpath(ctx.point, "body", "kind").asString ?? ""
-  let bare = isNil(spec.body) && ("DELETE" == spec.method || "none" == kind)
+  let bare = isNil(spec.body) && !["GET", "HEAD"].contains(spec.method)
   if bare && !ownNames(ctx).contains(placed("header", "content-type")) {
     dropHeaders(spec.headers, ["content-type"])
   }

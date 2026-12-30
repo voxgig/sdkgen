@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	// #ImportJson
 	"errors"
 	"fmt"
 	"io"
@@ -26,35 +27,41 @@ const entitiesHelp = "// <[SLOT:entityNamesSpaced]>"
 // The variables the credential is read from.
 // #CredentialVars
 
-// refused is whether the last operation failed with a 401 or 403, or the
-// client was refused for want of its credential.
-var refused bool
+// The variables that set what a client is refused without.
+// #RequiredVars
 
-// boru's errors do not unwrap, so a word keeps the SDK's status as it fails.
+// refused holds the variables that set what the last operation, or the client,
+// was refused without.
+var refused []string
+
+// boru's errors do not unwrap, so a word keeps the SDK's refusal as it fails.
 func noteRefusal(err error) {
 	var sdkErr *sdk.ProjectNameError
-	if errors.As(err, &sdkErr) && (401 == sdkErr.Status || 403 == sdkErr.Status || "auth_required" == sdkErr.Code) {
-		refused = true
+	if !errors.As(err, &sdkErr) {
+		return
+	}
+	switch {
+	case "auth_required" == sdkErr.Code, "option_required" == sdkErr.Code:
+		refused = requiredVars
+	case 401 == sdkErr.Status, 403 == sdkErr.Status:
+		refused = credentialVars
 	}
 }
 
-// unsetLine names the credential variables that are unset, after a refusal.
+// unsetLine names the variables that are unset, after a refusal.
 func unsetLine(out io.Writer, indent string) {
-	if !refused {
-		return
-	}
 	unset := []string{}
-	for _, name := range credentialVars {
+	for _, name := range refused {
 		if os.Getenv(name) == "" {
 			unset = append(unset, name)
 		}
 	}
-	switch len(unset) {
+	switch last := len(unset) - 1; last {
+	case -1:
 	case 0:
-	case 1:
 		fmt.Fprintf(out, "%s%s is not set\n", indent, unset[0])
 	default:
-		fmt.Fprintf(out, "%s%s are not set\n", indent, strings.Join(unset, " and "))
+		fmt.Fprintf(out, "%s%s and %s are not set\n", indent, strings.Join(unset[:last], ", "), unset[last])
 	}
 }
 
@@ -126,7 +133,7 @@ func evalOnce(r *eng.Registry, src string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "parse: %v\n", err)
 		return 1
 	}
-	refused = false
+	refused = nil
 	result, err := eng.NewTop(r).Run(values)
 	if err != nil {
 		fmt.Fprintf(errOut, "error: %v\n", err)
@@ -167,7 +174,7 @@ func repl(r *eng.Registry, in io.Reader, out io.Writer) {
 			fmt.Fprintf(out, "  parse error: %v\n", err)
 			continue
 		}
-		refused = false
+		refused = nil
 		result, err := eng.NewTop(r).Run(values)
 		if err != nil {
 			fmt.Fprintf(out, "  error: %v\n", err)

@@ -1,5 +1,6 @@
 # ProjectName SDK utility: make_url
 require_relative 'struct/voxgig_struct'
+require_relative 'param'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Array(String, nil), Array(nil, ProjectNameError)]
@@ -10,6 +11,10 @@ module ProjectNameUtilities
     return "", ctx.make_error("url_no_spec", "Expected context spec property to be defined.") unless spec
     return "", ctx.make_error("url_no_result", "Expected context result property to be defined.") unless result
 
+    # A hook may have set these.
+    spec.params = ProjectNameUtilities.plain(spec.params)
+    spec.query = ProjectNameUtilities.plain(spec.query) if spec.respond_to?(:query=)
+
     # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
     path = spec.path.is_a?(String) ? spec.path : ""
     route = PartUrl.call(path)[0]
@@ -17,7 +22,8 @@ module ProjectNameUtilities
     url = ProjectNameStruct.join([spec.base, spec.prefix, route, spec.suffix], "/", true)
     followed = spec.respond_to?(:followed) && spec.followed
     url = "#{spec.base}/#{route.sub(spec.base.empty? ? %r{\A/+} : %r{\A/}, "")}" if followed
-    resmatch = {}
+    handled = ProjectNameUtilities.through_handle?(ctx)
+    resmatch = handled && ctx.match.is_a?(Hash) ? ctx.match.dup : {}
 
     # Sent with the request, never recorded as the entity's match.
     authquery = (spec.respond_to?(:authquery) ? spec.authquery : nil) || []
@@ -38,14 +44,15 @@ module ProjectNameUtilities
       param_items.each do |item|
         key = item[0]
         val = item[1]
-        if val && key.is_a?(String)
+        sent = ProjectNameUtilities.simple_items(val).map { |part| ProjectNameUtilities.utf8(ProjectNameUtilities.scalar_text(part)) }
+        if !sent.empty? && key.is_a?(String)
           placeholder = "{#{key}}"
-          val_str = val.is_a?(String) ? val : val.to_s
+          val_str = sent.join(",")
           # A whole . or .. is a dot segment, which moves the request to another route.
           if [".", ".."].include?(val_str)
             return "", ctx.make_error("url_param_invalid", "URL path parameter #{key} cannot be \"#{val_str}\".")
           end
-          encoded = ProjectNameStruct.escurl(val_str)
+          encoded = sent.map { |text| ProjectNameStruct.escurl(text) }.join(",")
           url = url.gsub(placeholder, encoded)
           tail = tail.gsub(placeholder, encoded)
           resmatch[key] = val
@@ -70,12 +77,12 @@ module ProjectNameUtilities
       query_items.each do |item|
         key = item[0]
         val = item[1]
-        if val && key.is_a?(String)
+        if !val.nil? && key.is_a?(String)
           MakeUrlQueryPairs.call(ctx, key, val).each do |pair|
             url += qsep + pair
             qsep = "&"
           end
-          resmatch[key] = val unless authquery.include?(key)
+          resmatch[key] = val unless handled || authquery.include?(key)
         end
       end
     end
@@ -83,6 +90,18 @@ module ProjectNameUtilities
     result.resmatch = resmatch
     return url + fragment, nil
   }
+
+  # A text in the encoding a URL holds it in, whatever its own. Bytes that are no
+  # UTF-8 stay as they are.
+  # @param text [String]
+  # @return [String]
+  def self.utf8(text)
+    return text.encode(Encoding::UTF_8) unless Encoding::BINARY == text.encoding
+    read = text.dup.force_encoding(Encoding::UTF_8)
+    read.valid_encoding? ? read : text
+  rescue EncodingError
+    text
+  end
 
   # A URL's or a path's route, its query with the ?, and its fragment with the #.
   PartUrl = ->(url) { url.match(/\A([^?#]*)(\??[^#]*)(.*)\z/m).captures }
@@ -94,7 +113,7 @@ module ProjectNameUtilities
   # A query value as its parameter's style and explode send it, where OpenAPI's
   # default is form and exploded. An empty list or map sends nothing.
   MakeUrlQueryPairs = ->(ctx, key, val) {
-    esc = ->(v) { ProjectNameStruct.escurl(v.is_a?(String) ? v : v.to_s) }
+    esc = ->(v) { ProjectNameStruct.escurl(ProjectNameUtilities.utf8(ProjectNameUtilities.scalar_text(v))) }
     islist = ProjectNameStruct.islist(val)
     ismap = ProjectNameStruct.ismap(val)
     return [esc.(key) + "=" + esc.(val)] unless islist || ismap

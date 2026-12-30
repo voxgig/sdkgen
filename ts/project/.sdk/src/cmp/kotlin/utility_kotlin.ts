@@ -117,22 +117,24 @@ function kotlinListMatch(entity: any): string {
 
 
 // Options as a map literal, each at its record's path. A block is a map of its
-// own pairs opened with `nest`; `lines` puts each top-level option on a line.
-function kotlinOptions(pairs: OptionPairs, nest: string, lines = false): string {
-  const value = (v: any): string => Array.isArray(v) ? nest + items(v).join(', ') + ')' : v
-  const items = (block: OptionPairs): string[] =>
-    block.map(([key, v]) => kotlinString(key) + ' to ' + value(v))
-  return 'mutableMapOf<String, Any?>(' + (lines ?
-    items(pairs).map((item) => '\n    ' + item + ',').join('') + '\n)' :
-    items(pairs).join(', ') + ')')
+// own pairs opened with `nest`. The options go one to a line as deep as `lines`
+// nests, true for the top alone.
+function kotlinOptions(pairs: OptionPairs, nest: string, lines: boolean | number = false): string {
+  const map = (open: string, block: OptionPairs, depth: number, indent: string): string => {
+    const items = block.map(([key, v]) => kotlinString(key) + ' to ' +
+      (Array.isArray(v) ? map(nest, v, depth - 1, indent + '    ') : v))
+    return open + (depth < 1 ? items.join(', ') :
+      items.map((item) => '\n' + indent + '    ' + item + ',').join('') + '\n' + indent) + ')'
+  }
+  return map('mutableMapOf<String, Any?>(', pairs, Number(lines), '')
 }
 
 
-// The options a quick start's client is given: its credential read from the
-// environment where the start shows one, each server variable the URL has no
-// default for, and each option the model requires.
-function quickOptions(model: any, target: any, showKey: boolean,
-  showSecret: boolean): OptionPairs {
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [first, second] = credentialIds(model)
   return clientPairs(model, target, LANG, [
@@ -142,7 +144,8 @@ function quickOptions(model: any, target: any, showKey: boolean,
       [[second, `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
-  ])
+    ...own,
+  ], on)
 }
 
 

@@ -12,6 +12,8 @@ class Response(resmap: Map<String, Any?>?) {
   var statusText: String = ""
   var headers: Any? = null
   var jsonFunc: Supplier<Any?>? = null
+  // An answer that names no body is read by its json alone.
+  var jsonOnly: Boolean = false
   var body: Any? = null
   // A reader of the body, its headers readable before the first byte.
   var stream: Any? = null
@@ -39,6 +41,10 @@ class Response(resmap: Map<String, Any?>?) {
     }
 
     this.body = Struct.getprop(resmap, "body", null)
+    this.jsonOnly = this.body == null && resmap != null && hasBody(resmap)
+    if (400 <= this.status) {
+      this.jsonFunc = this.jsonFunc?.let { quiet(it) }
+    }
     this.stream = Struct.getprop(resmap, "stream", null) ?: (this.body as? java.io.InputStream)
 
     val e = Struct.getprop(resmap, "err")
@@ -83,6 +89,63 @@ class Response(resmap: Map<String, Any?>?) {
         return ctx.makeError("response_json_invalid", "response: body is not valid JSON ($detail)")
       }
       return ctx.makeError("response_content_type", "response: expected JSON, got $type ($detail)")
+    }
+
+    /** What a transport's json threw, as a call reports it. */
+    fun bodyError(
+      ctx: Context,
+      status: Int,
+      headers: Any?,
+      sent: Any?,
+      failed: RuntimeException?,
+      err: RuntimeException,
+    ): RuntimeException =
+      if (isJsonFailure(err)) unreadableBody(ctx, status, headers, null, sent, failed)
+      else failed ?: readError(ctx, status, headers, err)
+
+    // Kotlin has no JSON parser of its own: each library names its failure for
+    // JSON, in the class or, as this SDK's, in the message.
+    fun isJsonFailure(err: Throwable): Boolean =
+      generateSequence(err) { it.cause }.takeWhile { it !is SdkError }.any {
+        val name = it.javaClass.name.lowercase()
+        name.contains("json") || name.contains("jackson") || true == it.message?.startsWith("json: ")
+      }
+
+    /**
+     * A body that stopped before its end, named by the failure's kind alone:
+     * its message can carry a value.
+     */
+    fun readError(ctx: Context, status: Int, headers: Any?, err: Exception): SdkError {
+      if (err is SdkError) {
+        return err
+      }
+      if (ctx.ctrl.cancelled) {
+        return ctx.makeError("request_aborted", "request aborted")
+      }
+      val type = headerValue(headers, "content-type").ifEmpty { "none" }
+      val out = ctx.makeError("response_body_read", "response: body could not be read (" +
+        err.javaClass.simpleName + ") (HTTP $status, content-type $type)")
+      out.initCause(err)
+      return out
+    }
+
+    // Whether an answer has a body to read. A null one is no content; one left
+    // out is read by the answer's json, unless its status or its length says none.
+    fun hasBody(res: Map<*, *>): Boolean {
+      if (res.containsKey("body")) {
+        return res["body"] != null
+      }
+      return Helpers.toInt(res["status"]) !in listOf(204, 304) &&
+        "0" != headerValue(res["headers"], "content-length")
+    }
+
+    // An HTTP failure stays the error where its json throws.
+    private fun quiet(json: Supplier<Any?>): Supplier<Any?> = Supplier {
+      try {
+        json.get()
+      } catch (e: Exception) {
+        null
+      }
     }
 
     fun headerValue(headers: Any?, name: String): String {

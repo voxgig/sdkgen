@@ -1638,6 +1638,8 @@ final class SecretsFeatureTest: XCTestCase {
       let opts = VMap()
       opts.entries["base"] = .string(SecretsFeatureTest.BASE)
       opts.entries["allow"] = .map(vm(("op", .list([.string("direct")]))))
+      // The project may give every client a prefix, which the paths a test names leave out.
+      opts.entries["path"] = .map(vm(("prefix", .string(""))))
       opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
       opts.entries["feature"] = chainOpts(working("REFRESH01"), [exchange])
       if extend {
@@ -1754,7 +1756,7 @@ final class SecretsFeatureTest: XCTestCase {
     w.expires = 3600
     var client = grant(w)
     _ = client.direct(probe)
-    _ = client.direct(probe)
+    _ = client.direct(vm(("path", .string("/next"))))
     XCTAssertEqual(1, w.token().count, "a token still in its life is not rebought")
     granted(w, grantform, clientpair, "without a scope")
     credentialIs(w.api()[1].auth, "ACCESS01")

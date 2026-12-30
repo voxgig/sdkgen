@@ -29,7 +29,10 @@ public static partial class SdkUtility
             var rest = route.StartsWith('/') ? route.Substring(1) : route;
             url = spec.Base + "/" + ("" == spec.Base ? rest.TrimStart('/') : rest);
         }
-        var resmatch = new Dictionary<string, object?>();
+        var handled = ThroughHandle(ctx);
+        var resmatch = handled
+            ? new Dictionary<string, object?>(ctx.Match)
+            : new Dictionary<string, object?>();
 
         // Sent with the request, never recorded as the entity's match.
         var authquery = spec.AuthQuery;
@@ -54,18 +57,19 @@ public static partial class SdkUtility
         {
             var key = item[0] as string ?? "";
             var val = item[1];
-            if (val != null)
+            var sent = SimpleItems(val);
+            if (0 < sent.Count)
             {
                 // A whole . or .. is a dot segment, which moves the request to another route.
-                var text = StructUtils.Stringify(val);
+                var text = string.Join(",", sent.Select(EscText));
                 if (text == "." || text == "..")
                 {
                     throw ctx.MakeError("url_param_invalid",
                         "URL path parameter " + key + " cannot be \"" + text + "\".");
                 }
                 var re = new Regex("\\{" + StructUtils.EscRe(key) + "\\}");
-                url = re.Replace(url, StructUtils.EscUrl(text));
-                tail = re.Replace(tail, StructUtils.EscUrl(text));
+                url = re.Replace(url, text);
+                tail = re.Replace(tail, text);
                 resmatch[key] = val;
             }
         }
@@ -97,7 +101,7 @@ public static partial class SdkUtility
                     url += qsep + pair;
                     qsep = "&";
                 }
-                if (!authquery.Contains(key))
+                if (!handled && !authquery.Contains(key))
                 {
                     resmatch[key] = val;
                 }
@@ -122,8 +126,21 @@ public static partial class SdkUtility
         ["spaceDelimited"] = "%20", ["pipeDelimited"] = "%7C", ["tabDelimited"] = "%09",
     };
 
-    private static string EscQuery(object? val) =>
-        StructUtils.EscUrl(StructUtils.Stringify(val));
+    // The simple style of a path or a header: a list's items, or a map's names and values in turn.
+    internal static List<object?> SimpleItems(object? val)
+    {
+        var items = val switch
+        {
+            List<object?> list => list,
+            Dictionary<string, object?> =>
+                StructUtils.Items(val).Where(pair => pair[1] != null).SelectMany(pair => pair),
+            _ => new List<object?> { val },
+        };
+        return items.Where(item => item != null).ToList();
+    }
+
+    private static string EscText(object? val) =>
+        val == null ? "" : StructUtils.EscUrl(WireText(val));
 
     // A query value as its parameter's style and explode send it, where
     // OpenAPI's default is form and exploded. An empty list or map sends nothing.
@@ -133,7 +150,7 @@ public static partial class SdkUtility
         var isMap = StructUtils.IsMap(val);
         if (!isList && !isMap)
         {
-            return new List<string> { EscQuery(key) + "=" + EscQuery(val) };
+            return new List<string> { EscText(key) + "=" + EscText(val) };
         }
         object? arg = null;
         if (ctx.Point != null &&
@@ -160,25 +177,25 @@ public static partial class SdkUtility
             var v = item[1];
             if (isMap && "deepObject" == style)
             {
-                pairs.Add(EscQuery(key + "[" + k + "]") + "=" + EscQuery(v));
+                pairs.Add(EscText(key + "[" + k + "]") + "=" + EscText(v));
             }
             else if (explode)
             {
-                pairs.Add(EscQuery(isList ? key : k) + "=" + EscQuery(v));
+                pairs.Add(EscText(isList ? key : k) + "=" + EscText(v));
             }
             else if (isList)
             {
-                parts.Add(EscQuery(v));
+                parts.Add(EscText(v));
             }
             else
             {
-                parts.Add(EscQuery(k));
-                parts.Add(EscQuery(v));
+                parts.Add(EscText(k));
+                parts.Add(EscText(v));
             }
         }
         if (0 < parts.Count)
         {
-            pairs.Add(EscQuery(key) + "=" +
+            pairs.Add(EscText(key) + "=" +
                 string.Join(QueryDelimiter.TryGetValue(style, out var delim) ? delim : ",", parts));
         }
         return pairs;

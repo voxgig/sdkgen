@@ -29,35 +29,28 @@ public final class PrepareHeaders {
     }
 
     // A call's own headers replace the client's of the same name, whatever its case.
-    Map<String, Object> call = ctx.ctrl == null ? null : ctx.ctrl.headers;
-    if (call != null) {
-      Clean.addSensitiveOptions(Clean.cleanConfig(ctx), Map.of("headers", call));
-      for (Map.Entry<String, Object> e : call.entrySet()) {
-        dropHeaders(own, List.of(String.valueOf(e.getKey())));
-        if (e.getValue() != null) {
-          own.put(e.getKey(), e.getValue());
-        }
+    Map<String, Object> call = ownHeaders(ctx);
+    Clean.addSensitiveOptions(Clean.cleanConfig(ctx), Map.of("headers", call));
+    for (Map.Entry<String, Object> e : call.entrySet()) {
+      dropHeaders(own, List.of(String.valueOf(e.getKey())));
+      if (e.getValue() != null) {
+        own.put(e.getKey(), e.getValue());
       }
     }
 
     Map<String, Object> out = Media.headers(ctx.point, own);
 
     // A header argument replaces a default of the same name, whatever its case.
-    for (Param.CallArg arg : Param.callArgs(ctx, "header")) {
-      if (arg.val() != null) {
-        dropHeaders(out, List.of(arg.wire()));
-        out.put(arg.wire().toLowerCase(Locale.ROOT), Struct.stringify(arg.val()));
-      }
+    for (Param.CallArg arg : carriedArgs(ctx, "header")) {
+      dropHeaders(out, List.of(arg.wire()));
+      out.put(arg.wire().toLowerCase(Locale.ROOT), Plain.headerText(arg.wire(), arg.val()));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
     // percent-encoded, replacing a same-named cookie the caller's headers send.
     List<String> names = new ArrayList<>();
     List<String> pairs = new ArrayList<>();
-    for (Param.CallArg arg : Param.callArgs(ctx, "cookie")) {
-      if (arg.val() == null) {
-        continue;
-      }
+    for (Param.CallArg arg : carriedArgs(ctx, "cookie")) {
       if (arg.val() instanceof Map<?, ?> map) {
         for (String key : Struct.keysof(map)) {
           names.add(Struct.escurl(key));
@@ -81,20 +74,30 @@ public final class PrepareHeaders {
     return out;
   }
 
+  // An argument that the entity's match holds gives way to the call's own headers.
+  private static List<Param.CallArg> carriedArgs(Context ctx, String kind) {
+    Map<String, Object> headers = ownHeaders(ctx);
+    List<String> own = new ArrayList<>();
+    headers.keySet().forEach((name) -> own.add(placed("header", name)));
+    sentCookies(headers, List.of()).forEach((cookie) -> own.add(placed("cookie", parted(cookie)[0])));
+    return Param.callArgs(ctx, kind).stream().filter((arg) -> arg.val() != null
+        && !(arg.held() && own.contains(placed(kind, arg.wire())))).toList();
+  }
+
   // The form style of a cookie parameter: a list repeats the name, a map sends
   // its own keys, and every value is percent-encoded.
   private static String cookiePair(String wire, Object val) {
     List<String> pairs = new ArrayList<>();
     if (val instanceof List<?> items) {
       for (Object item : items) {
-        pairs.add(wire + "=" + Struct.escurl(Struct.stringify(item)));
+        pairs.add(wire + "=" + Struct.escurl(Plain.wireText(item)));
       }
     } else if (val instanceof Map<?, ?> map) {
       for (String key : Struct.keysof(map)) {
-        pairs.add(Struct.escurl(key) + "=" + Struct.escurl(Struct.stringify(map.get(key))));
+        pairs.add(Struct.escurl(key) + "=" + Struct.escurl(Plain.wireText(map.get(key))));
       }
     } else {
-      pairs.add(wire + "=" + Struct.escurl(Struct.stringify(val)));
+      pairs.add(wire + "=" + Struct.escurl(Plain.wireText(val)));
     }
     return String.join("; ", pairs);
   }
@@ -143,12 +146,16 @@ public final class PrepareHeaders {
     Map<String, Object> ctrl = copied(Struct.getprop(fetchargs, "ctrl"));
     Map<String, Object> own = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"));
     if (own != null) {
-      Map<String, Object> headers = copied(ctrl.get("headers"));
+      Map<String, Object> headers = copied(Plain.headerMap(ctrl.get("headers")));
       dropHeaders(headers, own.keySet());
       headers.putAll(own);
       ctrl.put("headers", headers);
     }
     return ctrl;
+  }
+
+  private static Map<String, Object> ownHeaders(Context ctx) {
+    return copied(ctx.ctrl == null ? null : Plain.headerMap(ctx.ctrl.headers));
   }
 
   private static Map<String, Object> copied(Object val) {
@@ -210,15 +217,15 @@ public final class PrepareHeaders {
   public static List<String> ownNames(Context ctx) {
     Object direct = ctx.out == null ? null : ctx.out.get("direct");
     Object path = Struct.getprop(direct, "path", Struct.getprop(ctx.point, "orig", null));
-    List<String> own = namesIn(copied(ctx.ctrl == null ? null : ctx.ctrl.headers),
+    List<String> own = namesIn(ownHeaders(ctx),
         copied(Struct.getprop(direct, "query", null)), path);
     for (String where : List.of("header", "cookie")) {
-      for (Param.CallArg arg : Param.callArgs(ctx, where)) {
-        if (arg.val() != null && "cookie".equals(where)) {
+      for (Param.CallArg arg : carriedArgs(ctx, where)) {
+        if ("cookie".equals(where)) {
           for (String cookie : cookieKeep(cookiePair(arg.wire(), arg.val()), List.of())) {
             own.add(placed(where, parted(cookie)[0]));
           }
-        } else if (arg.val() != null) {
+        } else {
           own.add(placed(where, arg.wire()));
         }
       }
@@ -282,7 +289,7 @@ public final class PrepareHeaders {
   private static void registerNamed(Context ctx, List<String> names, String name, Object... values) {
     for (Object val : values) {
       if (val != null && names.contains(name)) {
-        ctx.utility.cleanAdd.apply(ctx, Struct.stringify(val));
+        ctx.utility.cleanAdd.apply(ctx, Plain.wireText(val));
       }
     }
   }

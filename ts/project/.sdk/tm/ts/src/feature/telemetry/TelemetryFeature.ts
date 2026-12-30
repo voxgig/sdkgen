@@ -3,16 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-
-
-// W3C trace context: lowercase hex from the platform's random source, never all zeros.
-function randomHex(bytes: number): string {
-  const buf = new Uint8Array(bytes)
-  do {
-    globalThis.crypto.getRandomValues(buf)
-  } while (buf.every((b) => 0 === b))
-  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')
-}
+import { randomHex } from '../../utility/RandomUtility'
 
 
 class TelemetryFeature extends BaseFeature {
@@ -65,10 +56,11 @@ class TelemetryFeature extends BaseFeature {
       spec.headers = {}
     }
     const h = this._options.headers || {}
-    spec.headers[h.trace || 'X-Trace-Id'] = span.traceId
-    spec.headers[h.span || 'X-Span-Id'] = span.spanId
-    spec.headers[h.parent || 'traceparent'] =
-      '00-' + span.traceId + '-' + span.spanId + '-01'
+    const names = [h.trace || 'X-Trace-Id', h.span || 'X-Span-Id', h.parent || 'traceparent']
+    spec.headers[names[0]] = span.traceId
+    spec.headers[names[1]] = span.spanId
+    spec.headers[names[2]] = '00-' + span.traceId + '-' + span.spanId + '-01'
+    ctx.out.percall = [...(ctx.out.percall || []), ...names]
   }
 
 
@@ -98,7 +90,12 @@ class TelemetryFeature extends BaseFeature {
 
     const client: any = this._client
     client._telemetry.active--
-    client._telemetry.spans.push(out)
+    const spans = client._telemetry.spans
+    spans.push(out)
+    const max = null == this._options.max ? 1000 : this._options.max
+    while (0 < spans.length && max < spans.length) {
+      spans.shift()
+    }
 
     const exporter = this._options.exporter
     if ('function' === typeof exporter) {

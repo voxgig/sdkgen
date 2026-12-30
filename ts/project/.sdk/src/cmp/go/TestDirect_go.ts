@@ -227,11 +227,11 @@ ${listSkipBlock}		if setup.live {
 			livePace()
 		}
 		client := setup.client
-
 `)
 
       if (listParams.length > 0 || '' !== listLiveQueryLines) {
-        Content(`		params := map[string]any{}
+        Content(`
+		params := map[string]any{}
 		query := map[string]any{}
 `)
         if (listLiveQueryLines) {
@@ -381,14 +381,14 @@ ${loadSkipBlock}		if setup.live {
 			livePace()
 		}
 		client := setup.client
-
 `)
 
       // Always emit a query map so the test can pass it to Direct(); only
       // set values in live mode.
       const needsQuery = loadParams.length > 0 || loadLiveQueryLines !== ''
       if (needsQuery) {
-        Content(`		params := map[string]any{}
+        Content(`
+		params := map[string]any{}
 		query := map[string]any{}
 `)
 

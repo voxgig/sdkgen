@@ -20,23 +20,43 @@ const Context = types.Context;
 const Feature = types.Feature;
 const Spec = @import("../core/spec.zig").Spec;
 
+// What the next page can be asked for with, best first.
+const PARTS = [_][]const u8{ "cursor", "next", "nextPage" };
+
+// The places of a next page in a body. A body with one of them, even an empty
+// one, says there whether a page follows, and its counts are not read.
+const PLACES = [_][]const u8{
+    "next",     "cursor",    "nextCursor", "next_cursor",
+    "nextPage", "next_page", "hasMore",    "has_more",
+};
+
+const PAGES = [_][]const u8{
+    "totalPages", "total_pages", "pageCount", "page_count", "lastPage",
+    "last_page",  "numPages",    "num_pages", "pages",
+};
+
+const SIZES = [_][]const u8{
+    "pageSize",     "page_size",      "perPage", "per_page",
+    "itemsPerPage", "items_per_page", "limit",
+};
+
 fn lowerAlloc(s: []const u8) []const u8 {
     const buf = h.A().alloc(u8, s.len) catch return s;
     return std.ascii.lowerString(buf, s);
 }
 
-// Extract the URL of the `rel="next"` entry from a Link header value.
+// Extract the URL of the `rel="next"` entry from a Link header value. The URL
+// may hold a comma.
 fn link_next(link: []const u8) ?[]const u8 {
-    var it = std.mem.splitScalar(u8, link, ',');
-    while (it.next()) |seg| {
-        const lower = lowerAlloc(seg);
-        if (std.mem.indexOf(u8, lower, "rel=\"next\"") != null or std.mem.indexOf(u8, lower, "rel=next") != null) {
-            const open = std.mem.indexOfScalar(u8, seg, '<') orelse return null;
-            const close = std.mem.indexOfScalar(u8, seg, '>') orelse return null;
-            if (open < close) {
-                return seg[open + 1 .. close];
-            }
+    var rest = link;
+    while (std.mem.indexOfScalar(u8, rest, '<')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, rest, open, '>') orelse return null;
+        const end = std.mem.indexOfScalarPos(u8, rest, close, '<') orelse rest.len;
+        const params = lowerAlloc(rest[close..end]);
+        if (std.mem.indexOf(u8, params, "rel=\"next\"") != null or std.mem.indexOf(u8, params, "rel=next") != null) {
+            return rest[open + 1 .. close];
         }
+        rest = rest[end..];
     }
     return null;
 }
@@ -151,38 +171,182 @@ fn resolve(link0: []const u8, url: []const u8) []const u8 {
     return std.mem.concat(h.A(), u8, &.{ lead, path }) catch link;
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
-fn follow(sp: *Spec, next: []const u8) void {
-    var rest = next[origin_len(next)..];
-    if (std.mem.indexOfScalar(u8, rest, '#')) |at| rest = rest[0..at];
-    const mark = std.mem.indexOfScalar(u8, rest, '?');
-    const path = if (mark) |m| rest[0..m] else rest;
-    const rawquery = if (mark) |m| rest[m + 1 ..] else "";
+const Split = struct { path: []const u8, pairs: []const [2][]const u8 };
 
-    const query = h.omap();
+// A URL's path as it is written, and the pairs of its query decoded.
+fn split(text: []const u8) Split {
+    var rest = text[origin_len(text)..];
+    if (std.mem.indexOfScalar(u8, rest, '#')) |hash| rest = rest[0..hash];
+    const asks = std.mem.indexOfScalar(u8, rest, '?');
+    const path = if (asks) |m| rest[0..m] else rest;
+    const rawquery = if (asks) |m| rest[m + 1 ..] else "";
+
+    var pairs: std.ArrayList([2][]const u8) = .empty;
     var it = std.mem.splitScalar(u8, rawquery, '&');
     while (it.next()) |pair| {
         if (pair.len == 0) continue;
-        if (std.mem.indexOfScalar(u8, pair, '=')) |eq| {
-            h.setp(query, unescape(pair[0..eq]), h.vstr(unescape(pair[eq + 1 ..])));
-        } else {
-            h.setp(query, unescape(pair), h.vstr(""));
-        }
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+        const val = if (eq < pair.len) pair[eq + 1 ..] else "";
+        pairs.append(h.A(), .{ unescape(pair[0..eq]), unescape(val) }) catch {};
     }
+    return .{ .path = path, .pairs = pairs.items };
+}
+
+// The request goes to the link's path and query, on the SDK's own origin.
+fn follow(sp: *Spec, next: []const u8) void {
+    const link = split(next);
+    const query = h.omap();
+    for (link.pairs) |pair| h.setp(query, pair[0], h.vstr(pair[1]));
     for (sp.authquery) |key| {
         h.setp(query, key, h.getp(sp.query, key));
     }
 
     sp.base = sp.base[0..origin_len(sp.base)];
     sp.prefix = "";
-    sp.path = path;
+    sp.path = link.path;
     sp.suffix = "";
     sp.followed = true;
     sp.query = query;
 }
 
+// Where the model says a list on this point puts the parts of a page.
+fn form(point: Value) Value {
+    return h.getpath(&.{ "transform", "page" }, point);
+}
+
+// What the answer holds at a path the model writes between backticks.
+fn at(answer: Value, path: Value) Value {
+    if (path != .string or path.string.len == 0) return h.vnull();
+    const bare = std.mem.replaceOwned(u8, h.A(), path.string, "`", "") catch return h.vnull();
+    return PagingFeature.getpath_dotted(bare, answer);
+}
+
+// A link, a page number or a count is text or a number. A last page often holds
+// blank text where the others hold a cursor.
+fn mark(val: Value) Value {
+    return switch (val) {
+        .string => |s| if (std.mem.trim(u8, s, &std.ascii.whitespace).len > 0) val else h.vnull(),
+        .integer, .float, .number_string => val,
+        else => h.vnull(),
+    };
+}
+
+fn text_eq(x: Value, y: Value) bool {
+    return std.mem.eql(u8, h.scalar_str(x), h.scalar_str(y));
+}
+
+// What stands for a next page. A scan that is over holds 0 there.
+fn onward(val: Value) Value {
+    return if (text_eq(val, h.vstr("0"))) h.vnull() else mark(val);
+}
+
+// A whole number, or text of digits alone, else -1.
+fn whole(val: Value) i64 {
+    const text = h.scalar_str(mark(val));
+    if (text.len == 0 or text.len > 18) return -1;
+    for (text) |c| {
+        if (!std.ascii.isDigit(c)) return -1;
+    }
+    return std.fmt.parseInt(i64, text, 10) catch -1;
+}
+
+// What an answer says of a page after this one, else what was said before.
+fn flag(val: Value, before: ?bool) ?bool {
+    return if (val == .bool) val.bool else before;
+}
+
+// The link a value holds. HAL writes one as an object.
+fn link_of(val: Value, mode: []const u8) ?[]const u8 {
+    if (val == .object) {
+        for ([_][]const u8{ "href", "url", "uri" }) |key| {
+            const text = mark(h.getp(val, key));
+            if (text == .string) return text.string;
+        }
+        return null;
+    }
+    const next = onward(val);
+    return if (is_link(next, mode)) next.string else null;
+}
+
+fn is_graphql(point: Value) bool {
+    return std.mem.eql(u8, h.get_str(point, "kind") orelse "", "graphql");
+}
+
+fn has(val: Value, key: []const u8) bool {
+    return val == .object and val.object.get(key) != null;
+}
+
+// A part that is none leaves no key in the record.
+fn put(paging: Value, key: []const u8, val: Value) void {
+    if (h.is_noval(val)) h.del_prop(paging, h.vstr(key)) else h.setp(paging, key, val);
+}
+
+fn count(parts: Value, answer: Value, part: []const u8, names: []const []const u8) i64 {
+    const path = h.getp(parts, part);
+    if (!h.is_noval(path)) return whole(at(answer, path));
+    for (names) |key| {
+        const n = whole(h.getp(h.getp(answer, "body"), key));
+        if (n >= 0) return n;
+    }
+    return -1;
+}
+
+fn str_less(_: void, x: []const u8, y: []const u8) bool {
+    return std.mem.lessThan(u8, x, y);
+}
+
+// Where a name travels: in the body where the route's body declares it, else
+// in the query.
+fn place(sp: *Spec, point: Value, name: []const u8) Value {
+    if (in_body(point, name)) {
+        if (h.is_noval(sp.body)) sp.body = h.omap();
+        if (sp.body == .object) return sp.body;
+    }
+    if (sp.query != .object) sp.query = h.omap();
+    return sp.query;
+}
+
+fn fill(sp: *Spec, point: Value, name: []const u8, val: Value) void {
+    const to = place(sp, point, name);
+    if (!h.is_noval(val) and h.is_noval(h.getp(to, name))) h.setp(to, name, val);
+}
+
+fn in_body(point: Value, name: []const u8) bool {
+    const fields = h.getp(point, "fields");
+    if (fields != .array) return false;
+    for (fields.array.data.items) |field| {
+        if (field == .string and std.mem.eql(u8, field.string, name)) return true;
+    }
+    return false;
+}
+
+fn declares(point: Value, name: []const u8) bool {
+    if (in_body(point, name)) return true;
+    for ([_]Value{ h.getpath(&.{ "args", "query" }, point), h.getpath(&.{ "graphql", "vars" }, point) }) |args| {
+        if (args != .array) continue;
+        for (args.array.data.items) |arg| {
+            for ([_][]const u8{ "name", "orig" }) |key| {
+                const said = h.get_str(arg, key) orelse continue;
+                if (std.mem.eql(u8, said, name)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// A route that takes or answers a cursor and declares no page number starts
+// without one, since its server may refuse a parameter it does not declare.
+fn by_cursor(point: Value, cursor_param: []const u8, page_param: []const u8) bool {
+    return !declares(point, page_param) and
+        (!h.is_noval(h.getp(form(point), "cursor")) or declares(point, cursor_param));
+}
+
 fn header_num(headers: Value, name: []const u8, paging: Value, key: []const u8) void {
     const v = sup.fheader_get(headers, name) orelse return;
+    num(v, paging, key);
+}
+
+fn num(v: Value, paging: Value, key: []const u8) void {
     switch (v) {
         .string => |s| {
             const n = sup.fparse_int(s, -1);
@@ -226,12 +390,6 @@ pub const PagingFeature = struct {
         if (!self.active or !self.is_list(ctx)) return;
         const sp = ctx.spec orelse return;
 
-        const query: Value = if (sp.query == .object) sp.query else blk: {
-            const nq = h.omap();
-            sp.query = nq;
-            break :blk nq;
-        };
-
         const page_param = sup.fopt_str(self.options, "pageParam", "page");
         const limit_param = sup.fopt_str(self.options, "limitParam", "limit");
         const cursor_param = sup.fopt_str(self.options, "cursorParam", "cursor");
@@ -243,35 +401,35 @@ pub const PagingFeature = struct {
         // string. This hook runs after make_spec, so spec.body already holds
         // the { query, variables } envelope, and before make_fetch_def
         // serialises it.
-        const kind: []const u8 = switch (h.getp(ctx.point, "kind")) {
-            .string => |k| k,
-            else => "",
-        };
-        if (std.mem.eql(u8, kind, "graphql")) {
+        if (is_graphql(ctx.point)) {
             self.graphql_pre_request(ctx, paging);
             return;
         }
 
-        const cursor = h.getp(paging, "cursor");
         const next = h.getp(paging, "next");
-        if (!h.is_noval(cursor)) {
-            h.setp(query, cursor_param, cursor);
-        } else if (next == .string and !foreign(next.string, sp.base)) {
+        const linked = next == .string and !foreign(next.string, sp.base);
+        const part: []const u8 = for (self.order(ctx.point)) |one| {
+            const held = if (std.mem.eql(u8, one, "next")) linked else !h.is_noval(h.getp(paging, one));
+            if (held) break one;
+        } else "";
+
+        if (std.mem.eql(u8, part, "cursor")) {
+            h.setp(place(sp, ctx.point, cursor_param), cursor_param, h.getp(paging, "cursor"));
+        } else if (std.mem.eql(u8, part, "next")) {
             follow(sp, next.string);
-        } else if (h.is_noval(h.getp(query, page_param))) {
+        } else {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
             var page = h.getp(paging, "nextPage");
             if (h.is_noval(page)) page = h.getp(paging, "page");
-            if (!h.is_noval(page)) {
-                h.setp(query, page_param, page);
-            } else {
-                h.setp(query, page_param, h.vnum(sup.fopt_int(self.options, "startPage", 1)));
+            if (h.is_noval(page) and !by_cursor(ctx.point, cursor_param, page_param)) {
+                page = h.vnum(sup.fopt_int(self.options, "startPage", 1));
             }
+            fill(sp, ctx.point, page_param, page);
         }
 
-        if (!h.is_noval(h.getp(self.options, "limit")) and h.is_noval(h.getp(sp.query, limit_param))) {
-            h.setp(sp.query, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
+        if (!h.is_noval(h.getp(self.options, "limit"))) {
+            fill(sp, ctx.point, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
         }
     }
 
@@ -349,31 +507,183 @@ pub const PagingFeature = struct {
         return h.getpath(segs[0..n], store);
     }
 
-    fn pre_result(self: *PagingFeature, ctx: *Context) void {
+    // The name a cursor or a page number travels under.
+    fn param(self: *PagingFeature, point: Value, part: []const u8) []const u8 {
+        if (std.mem.eql(u8, part, "nextPage")) return sup.fopt_str(self.options, "pageParam", "page");
+        if (is_graphql(point)) return sup.fopt_str(self.options, "afterVar", "after");
+        return sup.fopt_str(self.options, "cursorParam", "cursor");
+    }
+
+    // The parts a route can be asked with, best first. A link holds its own
+    // request, and a server may ignore a name that its route does not declare.
+    fn order(self: *PagingFeature, point: Value) []const []const u8 {
+        const out = h.A().alloc([]const u8, PARTS.len) catch return &PARTS;
+        var n: usize = 0;
+        for ([_]bool{ true, false }) |first| {
+            for (PARTS) |part| {
+                const is_cursor = std.mem.eql(u8, part, "cursor");
+                const known = std.mem.eql(u8, part, "next") or declares(point, self.param(point, part));
+                if (known != first or (is_graphql(point) and !(is_cursor and known))) continue;
+                out[n] = part;
+                n += 1;
+            }
+        }
+        return out[0..n];
+    }
+
+    // The pairs of a URL's query in order, then its path, without the
+    // credential and with the page size a followed link is given.
+    fn own(self: *PagingFeature, sp: *Spec, text: []const u8) []const []const u8 {
+        const url = split(text);
+        const limit_param = sup.fopt_str(self.options, "limitParam", "limit");
+        const limit = h.vnum(sup.fopt_int(self.options, "limit", 0));
+        var sized = h.is_noval(h.getp(self.options, "limit"));
+        var out: std.ArrayList([]const u8) = .empty;
+        pairs: for (url.pairs) |pair| {
+            if (std.mem.eql(u8, pair[0], limit_param)) sized = true;
+            for (sp.authquery) |key| {
+                if (std.mem.eql(u8, pair[0], key)) continue :pairs;
+            }
+            out.append(h.A(), std.mem.join(h.A(), "=", &pair) catch "") catch {};
+        }
+        if (!sized) {
+            out.append(h.A(), std.mem.join(h.A(), "=", &.{ limit_param, h.scalar_str(limit) }) catch "") catch {};
+        }
+        std.mem.sort([]const u8, out.items, {}, str_less);
+        out.append(h.A(), std.mem.trimStart(u8, url.path, "/")) catch {};
+        return out.items;
+    }
+
+    // Whether following a link would send the request just answered once more.
+    fn repeats(self: *PagingFeature, ctx: *Context, link: []const u8) bool {
+        const sp = ctx.spec orelse return false;
+        if (sp.url.len == 0) return false;
+        const was = self.own(sp, sp.url);
+        const now = self.own(sp, link);
+        if (was.len != now.len) return false;
+        for (was, now) |x, y| {
+            if (!std.mem.eql(u8, x, y)) return false;
+        }
+        return true;
+    }
+
+    fn asked(self: *PagingFeature, ctx: *Context, part: []const u8) Value {
+        const sp = ctx.spec orelse return h.vnull();
+        const key = self.param(ctx.point, part);
+        if (is_graphql(ctx.point)) return h.getp(h.getp(sp.body, "variables"), key);
+        const inside = sp.body == .object and in_body(ctx.point, key);
+        return h.getp(if (inside) sp.body else sp.query, key);
+    }
+
+    // Whether a part holds what the request just answered was asked for with.
+    fn same(self: *PagingFeature, ctx: *Context, part: []const u8, val: Value) bool {
+        if (std.mem.eql(u8, part, "next") and val == .string) return self.repeats(ctx, val.string);
+        const was = self.asked(ctx, part);
+        return !h.is_noval(was) and !h.is_noval(val) and text_eq(was, val);
+    }
+
+    // The walk goes on with the first part that asks for something new, else
+    // with the cursor of a scroll. A part that comes before it leaves the
+    // record.
+    fn advance(self: *PagingFeature, ctx: *Context, paging: Value) void {
+        const parts = self.order(ctx.point);
+        var found: ?usize = null;
+        for (parts, 0..) |part, n| {
+            const val = h.getp(paging, part);
+            if (found == null and !h.is_noval(val) and !self.same(ctx, part, val)) found = n;
+        }
+        const scroll = !h.is_noval(h.getp(paging, "cursor")) and
+            declares(ctx.point, self.param(ctx.point, "cursor"));
+        for (parts, 0..) |part, n| {
+            if (found == null and scroll and std.mem.eql(u8, part, "cursor")) found = n;
+        }
+        h.setp(paging, "hasMore", h.vbool(found != null));
+        if (found) |n| {
+            for (parts[0..n]) |part| put(paging, part, h.vnull());
+        } else {
+            h.setp(paging, "unreachable", h.vbool(true));
+        }
+    }
+
+    // The page after the one asked for, on a route that takes a page number.
+    fn page_after(self: *PagingFeature, ctx: *Context) ?i64 {
+        if (is_graphql(ctx.point) or !declares(ctx.point, self.param(ctx.point, "nextPage"))) return null;
+        const was = h.omap();
+        num(self.asked(ctx, "nextPage"), was, "page");
+        return (h.get_i64(was, "page") orelse return null) + 1;
+    }
+
+    // Whether the counts in an answer leave a page after this one: the number
+    // of pages, else a page's size and the total.
+    fn counts(self: *PagingFeature, ctx: *Context, answer: Value, paging: Value) bool {
+        const parts = form(ctx.point);
+        const headers = h.getp(answer, "headers");
+        const after = self.page_after(ctx) orelse return false;
+        for ([_][]const u8{ "cursor", "next", "more" }) |part| {
+            if (!h.is_noval(h.getp(parts, part))) return false;
+        }
+        for ([_][]const u8{ "link", "x-next-page" }) |key| {
+            if (sup.fheader_get(headers, key) != null) return false;
+        }
+        for (PLACES) |key| {
+            if (has(h.getp(answer, "body"), key)) return false;
+        }
+
+        const n = after - sup.fopt_int(self.options, "startPage", 1);
+        const pages = count(parts, answer, "pages", &PAGES);
+        if (pages >= 0) return n < pages;
+        const size: f64 = @floatFromInt(count(parts, answer, "size", &SIZES));
+        const total = h.get_f64(paging, "totalCount") orelse 0;
+        return size > 0 and @as(f64, @floatFromInt(n)) * size < total;
+    }
+
+    // Text or a number, and an object or a list too where the body carries it.
+    fn cursor_of(self: *PagingFeature, point: Value, val: Value) Value {
+        const node = (val == .object or val == .array) and !h.is_empty(val);
+        return if (node and in_body(point, self.param(point, "cursor"))) val else onward(val);
+    }
+
+    // Whether a number in `next` is that of a page: the route takes one, and no
+    // cursor.
+    fn by_number(self: *PagingFeature, point: Value) bool {
+        return !std.mem.eql(u8, sup.fopt_str(self.options, "next", "auto"), "cursor") and
+            declares(point, self.param(point, "nextPage")) and !declares(point, self.param(point, "cursor"));
+    }
+
+    fn read(self: *PagingFeature, ctx: *Context, empty: bool) void {
         if (!self.active or !self.is_list(ctx)) return;
         const result = ctx.result orelse return;
 
         const headers = result.headers;
         const body = result.body;
 
+        // The parts of a page the model finds in the answer. Each is read at
+        // its path alone, and the others under their usual names in the body.
+        const parts = form(ctx.point);
+        const own_cursor = !h.is_noval(h.getp(parts, "cursor"));
+        const own_next = !h.is_noval(h.getp(parts, "next"));
+        const own_more = !h.is_noval(h.getp(parts, "more"));
+        const answer = h.jo(&.{ .{ "headers", headers }, .{ "body", body } });
+
         const paging = h.omap();
         h.setp(paging, "hasMore", h.vbool(false));
         header_num(headers, "x-page", paging, "page");
+        num(at(answer, h.getp(parts, "total")), paging, "totalCount");
         header_num(headers, "x-total-count", paging, "totalCount");
         header_num(headers, "x-next-page", paging, "nextPage");
+        put(paging, "nextPage", onward(h.getp(paging, "nextPage")));
 
         // Link: <...>; rel="next"
         if (sup.fheader_get(headers, "link")) |lv| {
             if (lv == .string) {
                 if (link_next(lv.string)) |next| {
-                    h.setp(paging, "next", h.vstr(next));
+                    put(paging, "next", mark(h.vstr(next)));
                 }
             }
         }
 
-        // Set when the response states hasMore outright, rather than leaving
-        // it to be inferred from the presence of a cursor.
-        var explicit_more = false;
+        // Whether another page follows, where the answer states it.
+        var explicit_more: ?bool = null;
 
         // Relay connections carry the cursor in pageInfo, at the path the
         // model recorded for this op.
@@ -391,57 +701,59 @@ pub const PagingFeature = struct {
 
             const cursorpath = h.get_str(page, "cursor") orelse "";
             if (cursorpath.len != 0) {
-                const c = getpath_dotted(cursorpath, conn);
-                if (!h.is_noval(c) and !h.is_null(c)) h.setp(paging, "cursor", c);
+                put(paging, "cursor", mark(getpath_dotted(cursorpath, conn)));
             }
 
             const morepath = h.get_str(page, "more") orelse "";
             if (morepath.len != 0) {
-                const mv = getpath_dotted(morepath, conn);
-                if (mv == .bool) {
-                    h.setp(paging, "hasMore", h.vbool(mv.bool));
-                    explicit_more = true;
-                }
+                explicit_more = flag(getpath_dotted(morepath, conn), explicit_more);
             }
         }
 
+        // A `next` is a link, the number of a page, a cursor, or whether one
+        // follows.
+        const mode = sup.fopt_str(self.options, "next", "auto");
+        const held = if (own_next) at(answer, h.getp(parts, "next")) else h.getp(body, "next");
+        const next = self.cursor_of(ctx.point, held);
+        if (link_of(held, mode)) |href| {
+            if (own_next or h.is_noval(h.getp(paging, "next"))) h.setp(paging, "next", h.vstr(href));
+        } else if (whole(next) >= 0 and self.by_number(ctx.point)) {
+            if (h.is_noval(h.getp(paging, "nextPage"))) h.setp(paging, "nextPage", h.vnum(whole(next)));
+        } else if (!h.is_noval(next)) {
+            h.setp(paging, "cursor", next);
+        }
+        if (own_cursor) {
+            put(paging, "cursor", self.cursor_of(ctx.point, at(answer, h.getp(parts, "cursor"))));
+        }
+        explicit_more = flag(if (own_more) at(answer, h.getp(parts, "more")) else held, explicit_more);
+
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (body == .object) {
-            const next = h.getp(body, "next");
-            if (!h.is_noval(next)) {
-                if (!is_link(next, sup.fopt_str(self.options, "next", "auto"))) {
-                    h.setp(paging, "cursor", next);
-                } else if (h.is_noval(h.getp(paging, "next"))) {
-                    h.setp(paging, "next", next);
+            if (!own_cursor) {
+                // Beside a next cursor, even an empty one, `cursor` names the
+                // page at hand.
+                const beside = has(body, "nextCursor") or has(body, "next_cursor");
+                const names: []const []const u8 = if (beside) &.{ "next_cursor", "nextCursor" } else &.{"cursor"};
+                for (names) |key| {
+                    const cursor = self.cursor_of(ctx.point, h.getp(body, key));
+                    if (!h.is_noval(cursor)) h.setp(paging, "cursor", cursor);
                 }
             }
-            const snake_cursor = h.getp(body, "next_cursor");
-            if (!h.is_noval(snake_cursor)) {
-                h.setp(paging, "cursor", snake_cursor);
+            var np = onward(h.getp(body, "nextPage"));
+            if (h.is_noval(np)) np = onward(h.getp(body, "next_page"));
+            const along = if (whole(np) < 0)
+                link_of(h.getp(body, "nextPage"), mode) orelse link_of(h.getp(body, "next_page"), mode)
+            else
+                null;
+            if (along) |href| {
+                if (!own_next and h.is_noval(h.getp(paging, "next"))) h.setp(paging, "next", h.vstr(href));
+            } else if (h.is_noval(h.getp(paging, "nextPage"))) {
+                put(paging, "nextPage", np);
             }
-            const cursor = h.getp(body, "cursor");
-            if (!h.is_noval(cursor)) {
-                h.setp(paging, "cursor", cursor);
-            }
-            const next_cursor = h.getp(body, "nextCursor");
-            if (!h.is_noval(next_cursor)) {
-                h.setp(paging, "cursor", next_cursor);
-            }
-            if (h.is_noval(h.getp(paging, "nextPage"))) {
-                var np = h.getp(body, "nextPage");
-                if (h.is_noval(np)) np = h.getp(body, "next_page");
-                switch (np) {
-                    .integer, .float, .string => h.setp(paging, "nextPage", np),
-                    else => {},
+            if (!own_more) {
+                for ([_][]const u8{ "has_more", "hasMore" }) |key| {
+                    explicit_more = flag(h.getp(body, key), explicit_more);
                 }
-            }
-            if (h.get_bool(body, "has_more")) |has_more| {
-                h.setp(paging, "hasMore", h.vbool(has_more));
-                explicit_more = true;
-            }
-            if (h.get_bool(body, "hasMore")) |has_more| {
-                h.setp(paging, "hasMore", h.vbool(has_more));
-                explicit_more = true;
             }
         }
 
@@ -457,26 +769,25 @@ pub const PagingFeature = struct {
         const link = h.getp(paging, "next");
         if (link == .string and foreign(link.string, base)) {
             h.setp(paging, "foreign", link);
-            h.setp(paging, "next", h.vnull());
+            put(paging, "next", h.vnull());
         }
 
-        // Cursor presence only INFERS another page. When the server stated
-        // the answer outright — relay's `hasNextPage: false`, or a body
-        // `hasMore` — that wins: a final page normally carries both an end
-        // cursor and hasNextPage false, and inferring from the cursor there
-        // would send the caller back for a page that does not exist, forever.
-        if (!explicit_more and (h.get_bool(paging, "hasMore") orelse false) != true and
-            (!h.is_noval(h.getp(paging, "next")) or
-                !h.is_noval(h.getp(paging, "cursor")) or
-                !h.is_noval(h.getp(paging, "nextPage"))))
-        {
-            h.setp(paging, "hasMore", h.vbool(true));
+        // An unchanged cursor is no next one where no record came with it, or
+        // where the link that was followed held it.
+        const followed = if (ctx.spec) |sp| sp.followed else false;
+        if ((empty or followed) and self.same(ctx, "cursor", h.getp(paging, "cursor"))) {
+            put(paging, "cursor", h.vnull());
         }
 
-        if (!h.is_noval(h.getp(paging, "foreign")) and h.is_noval(h.getp(paging, "cursor")) and
-            h.is_noval(h.getp(paging, "nextPage")))
-        {
-            h.setp(paging, "hasMore", h.vbool(false));
+        // What the server states wins over what a cursor implies: a last page
+        // normally carries both an end cursor and `hasNextPage: false`.
+        var given = has(paging, "foreign");
+        for (PARTS) |part| given = given or has(paging, part);
+        if (explicit_more orelse (given or (!empty and self.counts(ctx, answer, paging)))) {
+            if (!given) {
+                if (self.page_after(ctx)) |after| h.setp(paging, "nextPage", h.vnum(after));
+            }
+            self.advance(ctx, paging);
         }
 
         result.paging = paging;
@@ -514,7 +825,14 @@ pub const PagingFeature = struct {
         if (std.mem.eql(u8, name, "PreRequest")) {
             self.pre_request(ctx);
         } else if (std.mem.eql(u8, name, "PreResult")) {
-            self.pre_result(ctx);
+            self.read(ctx, false);
+        } else if (std.mem.eql(u8, name, "PreDone")) {
+            // Only now are the records of a page unwrapped, and one without
+            // any ends a scroll.
+            const result = ctx.result orelse return;
+            if (!h.is_noval(result.paging) and result.resdata == .array and h.is_empty(result.resdata)) {
+                self.read(ctx, true);
+            }
         }
     }
 

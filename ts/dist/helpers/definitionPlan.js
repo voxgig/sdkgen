@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 Voxgig Ltd, MIT License */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.definitionPlan = definitionPlan;
+exports.pointCredentials = pointCredentials;
 const apidef_1 = require("@voxgig/apidef");
 const media_1 = require("./media");
 const opShape_1 = require("./opShape");
@@ -114,19 +115,19 @@ function definitionPlan(ctx$) {
                     const def = params.find((p) => 'query' === p?.in && (arg.or || arg.n) === p?.name);
                     selected[arg.n] = shared?.value ?? scalar(arg.ex ?? def?.example ?? def?.schema?.example) ?? 'v1';
                 }
-                // A create, update or patch sends its input as the body: only a match has a query.
-                const queryArgs = BODY_OPS.includes(op) ? [] :
-                    (point.g?.query || [])
-                        .filter((arg) => undefined !== selected[arg.n] &&
-                        !args.some((a) => a.name === arg.n))
-                        .map((arg) => ({ name: arg.n, wire: String(arg.or || arg.n) }))
-                        .filter((q) => params.some((p) => 'query' === p?.in && q.wire === p?.name));
                 const success = successResponse(facts.responses);
                 const media = null == success ? undefined : jsonMedia(success.response);
                 const responseMedia = recorded ? successMedia(facts) : [];
                 const rawBody = recorded && BODY_OPS.includes(op) ?
                     rawRequestBody(facts) : undefined;
                 const slot = byteSlot(op, point, slots, rawBody);
+                // Only a match has a query: a create, update or patch has one through a slot's handle alone.
+                const queryArgs = BODY_OPS.includes(op) && null == slot ? [] :
+                    (point.g?.query || [])
+                        .filter((arg) => undefined !== selected[arg.n] &&
+                        !args.some((a) => a.name === arg.n))
+                        .map((arg) => ({ name: arg.n, wire: String(arg.or || arg.n) }))
+                        .filter((q) => params.some((p) => 'query' === p?.in && q.wire === p?.name));
                 // An argument the request body declares writable goes out in both, from one value.
                 const declared = ('create' === op || 'update' === op) && null == rawBody ?
                     bodyProperties(facts) : [];
@@ -378,6 +379,13 @@ function credentialSets(facts, described, own) {
             sets.push(set);
     }
     return 0 === sets.length ? null : sets;
+}
+// Where a call of the point may carry the client's credential: the sets its own
+// security names, and the place the client puts its key in whatever that says.
+function pointCredentials(ctx$, point) {
+    const model = ctx$?.model;
+    const sets = credentialSets((0, resolved_1.pointFacts)(ctx$, point) ?? {}, describedSchemes(model), (0, utility_1.resolveAuthScheme)(model)) ?? [];
+    return [...sets, [{ in: (0, utility_1.resolveAuthIn)(model), name: (0, utility_1.resolveAuthName)(model) }]];
 }
 // A scheme only the guide declares is in the model, not the definition.
 function describedSchemes(model) {

@@ -280,6 +280,13 @@ let sourced (c : ctx) : unit =
 let body_guarded f c =
   try f c with Body_error e | Sdk_error_exc e -> raise (Failure e.err_msg)
 
+(* What a case that gives no option expects: this SDK's own defaults, which
+ * its project may set. *)
+let rec own_defaults (out : value) (spec : value) : value =
+  jo (List.map (fun (key, v) ->
+      let own = getp spec key in
+      (key, match v with Map _ -> own_defaults v own | _ -> own)) (Testutil.entries_of out))
+
 (* The options a case gives, by id or by a former path, where this SDK sets
  * them, with what make_options returns; an error naming an option by a former
  * name names it by today's. *)
@@ -301,7 +308,12 @@ let translated_corpus (spec : value) : unit =
                     | Map _ as opts -> setp holder "options" (Testutil.translated opts)
                     | _ -> ()) [["ctx"]; ["in"]; ["in"; "config"]];
                 (match name, getp (getp kase "match") "out" with
-                 | "makeOptions", (Map _ as out) -> setp (getp kase "match") "out" (Testutil.translated out)
+                 | "makeOptions", (Map _ as out) ->
+                   let given = List.exists (fun holder -> Testutil.entries_of (getp holder "options") <> [])
+                       [getp kase "in"; getp (getp kase "in") "config"] in
+                   let out = Testutil.translated out in
+                   setp (getp kase "match") "out"
+                     (if given then out else own_defaults out (Sdk_schema.opt_spec_value ()))
                  | _ -> ());
                 (match getp kase "err" with
                  | Str err -> setp kase "err" (Str (Testutil.renamed_text err))

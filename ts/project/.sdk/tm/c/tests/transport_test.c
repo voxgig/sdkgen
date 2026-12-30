@@ -277,7 +277,7 @@ static void answer(int c) {
 
   if (0 == strcmp(path, "/echo")) {
     const char* names[] = { "user-agent", "content-type", "content-length", "connection", "host",
-      "transfer-encoding", "x-rate" };
+      "transfer-encoding", "x-rate", "x-tags", "x-none" };
     voxgig_value* seen = cmap(3, "method", v_str(method), "target", v_str(target),
       "body", v_str(body));
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -299,6 +299,11 @@ static void answer(int c) {
     reply(c, "200 OK", "application/json", "{\"after\":100}");
   } else if (0 == strcmp(path, "/head")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n");
+  } else if (0 == strcmp(path, "/asked")) {
+    char head[256];
+    snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n"
+      "X-Asked: %s\r\n\r\n%s", method, 0 == strcmp(method, "HEAD") ? "" : "{\"id\":\"e1\"}");
+    say(c, head);
   } else if (0 == strcmp(path, "/moved")) {
     say(c, "HTTP/1.1 302 Found\r\nLocation: /length\r\nContent-Length: 0\r\n\r\n");
   } else if (0 == strcmp(path, "/missing")) {
@@ -319,9 +324,36 @@ static void answer(int c) {
     for (;;) {
       if (write(c, chunk, 7 + 65536 + 2) <= 0) return;
     }
+  } else if (0 == strcmp(path, "/events")) {
+    // Goes on for seconds, so a client that reads it whole waits for its end.
+    struct timespec pause = { 0, 20000000 };
+    say(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+    for (int i = 0; i < 500; i++) {
+      if (write(c, "b\r\ndata: one\n\n\r\n", 16) <= 0) return;
+      nanosleep(&pause, NULL);
+    }
+    say(c, "0\r\n\r\n");
   } else if (0 == strcmp(path, "/truncated")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
       "{\"short\":");
+  } else if (0 == strncmp(path, "/cut-", 5)) {
+    // Half of what each sends: a chunk without the last one, a part of a
+    // chunk, and the start of coded data that its connection ends.
+    static const char gzip[] = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4b\x49\x2c\x49\xb4\x52\xc8\xcf";
+    static const char deflate[] = "\x78\xda\x4b\x49\x2c\x49\xb4\x52\xc8\xcf\x4b\xe5";
+    bool events = NULL != strstr(target, "?events");
+    say(c, events ? "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+      : "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n");
+    if (0 == strcmp(path, "/cut-gzip")) {
+      say(c, "Content-Encoding: gzip\r\n\r\n");
+      if (write(c, gzip, sizeof(gzip) - 1) < 0) return;
+    } else if (0 == strcmp(path, "/cut-deflate")) {
+      say(c, "Content-Encoding: deflate\r\n\r\n");
+      if (write(c, deflate, sizeof(deflate) - 1) < 0) return;
+    } else {
+      say(c, "Transfer-Encoding: chunked\r\n\r\nb\r\ndata: one\n\n");
+      if (0 == strcmp(path, "/cut-chunks")) say(c, "\r\n");
+    }
   } else {
     reply(c, "400 Bad Request", "application/json", "{}");
   }
@@ -522,14 +554,23 @@ static voxgig_value* binary_opts(const char* base, voxgig_value* binary) {
     REDIRECT_SECRET);
 }
 
+// With retry on, where this SDK carries it: it repeats no refusal.
+static voxgig_value* retrying_opts(const char* base) {
+  voxgig_value* opts = binary_opts(base, v_map());
+  if (fh_has_feature("retry")) {
+    setp(getp(opts, "feature"), "retry", cmap(2, "active", v_bool(true), "delay", cmap(1, "min", v_num(1))));
+  }
+  return opts;
+}
+
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
   return projectname_sdk_new(at_path(binary_opts(base, binary)), NULL);
 }
 
 // A signer that hashes the body cannot read a stream, so a stream goes out on
 // the scheme keyed pins; NULL where the API declares none.
-static ProjectNameSDK* stream_client(const char* base, voxgig_value* binary) {
-  voxgig_value* opts = keyed(binary_opts(base, binary), PLACING);
+static ProjectNameSDK* stream_client(voxgig_value* opts) {
+  opts = keyed(opts, PLACING);
   return NULL == opts ? NULL : projectname_sdk_new(at_path(opts), NULL);
 }
 
@@ -649,16 +690,26 @@ int main(void) {
   char base[64];
   char url[256];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", port);
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)),
-    "allow", cmap(1, "op", clist(1, v_str("direct"))))), NULL);
+  // A project may start cache for every client, which would answer the second redirect.
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(4, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)),
+    "allow", cmap(1, "op", clist(1, v_str("direct"))),
+    "feature", cmap(1, "cache", cmap(1, "active", v_bool(false))))), NULL);
   PNError* err = NULL;
 
   // A GET with a query, and what the transport put on the wire.
-  voxgig_value* sent = cmap(1, "x-rate", v_num(2.5));
+  voxgig_value* sent = cmap(3, "x-rate", v_num(2.5), "x-tags", clist(2, v_str("a"), v_bool(true)),
+    "x-none", v_null());
   snprintf(url, sizeof(url), "%s/echo?x=1&y=two", base);
   voxgig_value* res = fetch(sdk, url, cmap(2, "method", v_str("GET"), "headers", sent), &err);
   CHECK(NULL == err, "a GET with a query is answered");
+  // The cache then needs no reading of its own for a miss.
+  CHECK(text_unread(res), "its text is to be read again");
+  voxgig_value* own = getp(res, "body");
+  setp(res, "body", v_str(voxgig_as_string(own)));
+  CHECK(!text_unread(res), "a text of a wrapper's own is not what was read");
+  setp(res, "body", own);
   voxgig_value* seen = json_of(res);
+  CHECK(!text_unread(res), "a value that was taken may have changed");
   CHECK_INT_EQ(to_int(getp(res, "status")), 200, "the GET's status");
   CHECK_STR_EQ(get_str(seen, "target"), "/echo?x=1&y=two", "the query reaches the server");
   CHECK_STR_EQ(get_str(seen, "user-agent"), "PROJECTUSERAGENT",
@@ -666,6 +717,8 @@ int main(void) {
   CHECK_STR_EQ(get_str(sent, "user-agent"), "PROJECTUSERAGENT",
     "the default agent is recorded with the headers sent");
   CHECK_STR_EQ(get_str(seen, "x-rate"), "2.5", "a fraction in a header has a point in every locale");
+  CHECK_STR_EQ(get_str(seen, "x-tags"), "a,true", "a list in a header goes out with commas");
+  CHECK(NULL == get_str(seen, "x-none"), "a null header does not go out");
   CHECK_STR_EQ(get_str(seen, "connection"), "close", "one request per connection");
   snprintf(url, sizeof(url), "127.0.0.1:%d", port);
   CHECK_STR_EQ(get_str(seen, "host"), url, "the Host header names the authority");
@@ -773,6 +826,24 @@ int main(void) {
   CHECK(get_bool(res, "unreadable", &unreadable) && unreadable,
     "a JSON document cut short is not read as the part that arrived");
 
+  // An operation reads an event stream no further than limit.buffer, then lets it go.
+  ProjectNameSDK* bounded = projectname_sdk_new(at_path(cmap(3, "base", v_str(base),
+    "auth", cmap(1, "active", v_bool(false)), "limit", cmap(1, "buffer", v_num(64)))), NULL);
+  CtxSpec events;
+  memset(&events, 0, sizeof(events));
+  events.opname = "load";
+  events.client = bounded;
+  events.utility = sdk_get_utility(bounded);
+  events.point = cmap(1, "response", cmap(1, "kind", v_str("json")));
+  snprintf(url, sizeof(url), "%s/events", base);
+  err = NULL;
+  time_t from = time(NULL);
+  res = http_fetch(make_context_util(events, NULL), url,
+    cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+  bool overflow = false;
+  CHECK(NULL == err && get_bool(res, "overflow", &overflow) && overflow, "an event stream past the bound");
+  CHECK(time(NULL) - from < 5, "an event stream past the bound is let go");
+
   // The failures, each a fetch_transport error.
   snprintf(url, sizeof(url), "http://127.0.0.1:%d/length", closed_port());
   err = NULL;
@@ -788,6 +859,20 @@ int main(void) {
     err = NULL;
     CHECK(NULL == get(sdk, url, &err) && mentions(err, "fetch_transport", failed[i][1]),
       failed[i][0]);
+  }
+
+  // An answer that its connection cuts short is none, whatever it holds.
+  const char* cut[][2] = {
+    { "/cut-chunks", "ended before its last chunk" }, { "/cut-chunk", "ended before its last chunk" },
+    { "/cut-gzip", "gzip" }, { "/cut-deflate", "deflate" },
+  };
+  events.client = sdk;
+  events.utility = sdk_get_utility(sdk);
+  for (size_t i = 0; i < 8; i++) {
+    snprintf(url, sizeof(url), "%s%s%s", base, cut[i / 2][0], 0 == i % 2 ? "" : "?events");
+    err = NULL;
+    CHECK(NULL == http_fetch(make_context_util(events, NULL), url, cmap(2, "method", v_str("GET"),
+      "headers", v_map()), &err) && mentions(err, "fetch_transport", cut[i / 2][1]), url);
   }
 
   err = NULL;
@@ -831,8 +916,8 @@ int main(void) {
   if (http_tls_available()) {
     CHECK(mentions(err, "fetch_transport", "TLS with 127.0.0.1 failed"), "the handshake fails");
   } else {
-    CHECK(mentions(err, "fetch_transport", "TLS=none") &&
-      mentions(err, "fetch_transport", "options.system.fetch"),
+    CHECK(mentions(err, "fetch_no_transport", "TLS=none") &&
+      mentions(err, "fetch_no_transport", "options.system.fetch"),
       "a build without TLS names it, and the seam that replaces it");
   }
 
@@ -842,6 +927,27 @@ int main(void) {
     "path", v_str("/length")), &err);
   CHECK(NULL == err && v_eq(getp(direct, "ok"), v_bool(true)), "a direct request goes live");
   CHECK_STR_EQ(get_str(getp(direct, "data"), "framing"), "length", "and reads the response");
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  const char* methods[] = { "HEAD", "OPTIONS", "PURGE" };
+  ProjectNameSDK* any = projectname_sdk_new(at_path(cmap(4, "base", v_str(base),
+    "auth", cmap(1, "active", v_bool(false)),
+    "allow", cmap(2, "op", clist(1, v_str("direct")),
+      "method", clist(3, v_str(methods[0]), v_str(methods[1]), v_str(methods[2]))),
+    "feature", cmap(2, "retry", cmap(1, "active", v_bool(false)), "cache", cmap(1, "active", v_bool(false))))), NULL);
+  for (size_t i = 0; i < 3; i++) {
+    err = NULL;
+    direct = sdk_direct(any, cmap(2, "method", v_str(methods[i]), "path", v_str("/asked")), &err);
+    CHECK(NULL == err && v_eq(getp(direct, "ok"), v_bool(true)), methods[i]);
+    CHECK_STR_EQ(get_str(getp(direct, "headers"), "x-asked"), methods[i], "goes out as it is");
+    CHECK(0 == i ? v_is_noval(getp(direct, "data"))
+      : 0 == strcmp(get_str(getp(direct, "data"), "id"), "e1"), "and is answered");
+  }
+  err = NULL;
+  direct = sdk_direct(any, cmap(2, "method", v_str("TRACE"), "path", v_str("/asked")), &err);
+  CHECK(v_eq(getp(direct, "ok"), v_bool(false)) &&
+    NULL != strstr(voxgig_jsonify(getp(direct, "err"), NULL), "HEAD,OPTIONS,PURGE"),
+    "another is refused, by the names the client allows");
 
   // The fetcher follows each hop, relative Location and all, and answers a
   // "manual" fetch with the 3xx.
@@ -962,10 +1068,11 @@ int main(void) {
   CHECK(NULL == err && 307 == to_int(getp(res, "status")), "O2: a PUT with a body answers the 307");
   seen_by(sdk, port);
 
-  ProjectNameSDK* streamer = stream_client(base, v_map());
+  ProjectNameSDK* uploader = projectname_sdk_new(at_path(retrying_opts(base)), NULL);
+  ProjectNameSDK* streamer = stream_client(retrying_opts(base));
   const char* upwhat[] = { "bytes, write", "a stream, write", "bytes, read" };
   for (int i = 0; i < 3; i++) {
-    ProjectNameSDK* via = 1 == i ? streamer : plain;
+    ProjectNameSDK* via = 1 == i ? streamer : uploader;
     if (NULL == via) {
       printf("transport: O3 (%s) skipped: %s\n", upwhat[i], UNKEYED);
       continue;
@@ -1087,7 +1194,10 @@ int main(void) {
   }
 
   snprintf(url, sizeof(url), "%s/stall-upload", lbase);
-  ProjectNameSDK* stalled = stream_client(lbase, cmap(1, "idle", v_num(100)));
+  // With retry off: another attempt would find the stream spent.
+  voxgig_value* once = binary_opts(lbase, cmap(1, "idle", v_num(100)));
+  setp(getp(once, "feature"), "retry", cmap(1, "active", v_bool(false)));
+  ProjectNameSDK* stalled = stream_client(once);
   if (NULL == stalled) {
     printf("transport: L4 (an upload the server never reads) skipped: %s\n", UNKEYED);
   } else {

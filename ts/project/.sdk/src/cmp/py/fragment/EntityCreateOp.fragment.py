@@ -1,4 +1,3 @@
-from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core import helpers
 
 entity_create_op = None
@@ -18,7 +17,7 @@ entity_create_op = None
         def post_done():
             if ctx.result is not None:
                 if ctx.result.resdata is not None:
-                    self._data = helpers.to_map(vs.clone(ctx.result.resdata)) or {}
+                    self._data = helpers.to_map(ctx.result.resdata) or {}
 
         return self._run_op(ctx, post_done)
 

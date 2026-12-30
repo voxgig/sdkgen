@@ -10,6 +10,7 @@ import {
 import { fact } from '../helpers/facts'
 import { entityClassName, entityCollection, introOps } from '../helpers/opShape'
 import { optionalComponent } from '../helpers/optional'
+import { graphqlRow } from './ReadmeGraphql'
 import { optionDocs } from './ReadmeRefOptions'
 
 
@@ -81,7 +82,7 @@ ${ctorSection}#### Methods
   Content(`| \`options()\` | \`object\` | Deep copy of current SDK options. |
 | \`utility()\` | \`Utility\` | Copy of the SDK utility object. |
 | \`prepare(fetchargs?)\` | \`FetchDef\` | Build an HTTP request definition without sending it. |
-| \`direct(fetchargs?)\` | \`DirectResult\` | Build and send an HTTP request. |
+| \`direct(fetchargs?)\` | \`DirectResult\` | Build and send an HTTP request. |${graphqlRow(model, target)}
 | \`tester(testopts?, sdkopts?)\` | \`${model.Name}SDK\` | Create a test-mode client instance. |
 
 #### Static methods

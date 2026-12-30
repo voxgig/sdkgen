@@ -45,11 +45,10 @@ void planBody(CtxPtr ctx, const BodyPlanPtr& plan, Value fetchdef) {
   }
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 void dropUnusedType(const CtxPtr& ctx, const SpecPtr& spec) {
-  bool bare = !spec->plan && is_nullish(spec->body) &&
-    ("DELETE" == spec->method || "none" == as_str(getp(getp(ctx->point, "body"), "kind")));
+  bool bare = !spec->plan && is_nullish(spec->body) && "GET" != spec->method && "HEAD" != spec->method;
   if (bare && !holds(ownNames(ctx), placed("header", "content-type"))) {
     dropHeaders(spec->headers, {"content-type"});
   }

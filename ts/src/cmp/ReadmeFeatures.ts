@@ -36,13 +36,15 @@ configured behaves exactly as if ${one ? 'it did not exist' : 'none of them exis
       'are **on by default** and run until you switch them off.'}${0 === off ? '' : 1 === off ?
         '\nThe other is **inactive until you switch it on**.' :
         '\nThe others are **inactive until you switch them on**.'}`
+  const apart = features.some((f) => f.outside.includes(f.at))
 
   Content(`## Features
 
 This SDK ships ${features.length} optional feature${one ? '' : 's'}.
 ${state}
 
-${0 === off ? 'Configure' : 'Activate'} a feature by name in the \`feature\` client option:
+${apart ? 'Set the options of a feature where its section below names them:' :
+      `${0 === off ? 'Configure' : 'Activate'} a feature by name in the \`feature\` client option:`}
 
 | Feature | What it does |
 |---|---|
@@ -95,9 +97,9 @@ ${f.title}.
     }
 
     const above = 0 < f.options.length || 0 < f.extras.length
-    Content(`${requiredNote(f)}${outsideNote(f)}${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to \`false\` to
+    Content(`${requiredNote(f)}${outsideNote(f)}${f.on ? `\`${f.name}\` is on by default. Set \`${f.at}\` to \`false\` to
 switch it off${above ? ', or override any of the options above' : ''}.` :
-      `Set \`feature.${f.name}.active\` to enable it${
+      `Set \`${f.at}\` to enable it${
         above ? ', then override any of the options above' : ''}.`}
 
 `)

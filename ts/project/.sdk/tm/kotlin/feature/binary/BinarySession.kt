@@ -338,6 +338,8 @@ internal class BinarySessions(
     val match = linkedMapOf<String, Any?>()
     record["id"]?.let { match["id"] = it }
     (entity.match() as? Map<String, Any?>)?.let { match.putAll(it) }
+    // resume() takes no list and no map in a token's match.
+    match.values.removeAll { !scalar(it) }
     val token = linkedMapOf<String, Any?>("binary\$" to TOKEN, "entity" to entity.name,
       "dialect" to def.dialect, "match" to match, "offset" to (state.offset ?: 0L))
     (state.size ?: wholeOf(record["size"]))?.let { token["size"] = it }

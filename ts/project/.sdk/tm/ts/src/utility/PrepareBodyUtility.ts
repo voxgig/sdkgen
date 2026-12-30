@@ -2,6 +2,7 @@ import { Context } from '../types'
 
 import { BinarySource, BinarySourceBase, BodyPlan, liftSources } from './BinaryUtility'
 import { RAW_BODY, isRawRequest, isRawValue } from './MediaUtility'
+import { bodyForm } from './PlainUtility'
 
 function prepareBody(ctx: Context) {
   const op = ctx.op
@@ -33,7 +34,7 @@ function prepareBody(ctx: Context) {
 
     const kind = ctx.point?.body?.kind
     if ('form' === kind || 'multipart' === kind) {
-      return encodeBody(ctx, kind, body)
+      return encodeBody(ctx, kind, bodyForm(body))
     }
   }
 

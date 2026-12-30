@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -127,6 +128,11 @@ func codecBinary(t *testing.T, ent sdk.ProjectNameEntityBase, slot string) codec
 
 var codecParamRe = regexp.MustCompile(`^\{(.+)\}$`)
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+var codecTransferHeaders = []string{"accept-encoding", "content-length", "if-match", "if-none-match",
+	"if-range", "range"}
+
 // A value for each path parameter a point names, and each field its
 // selector requires.
 func codecParams(point map[string]any) map[string]any {
@@ -149,7 +155,47 @@ func codecParams(point map[string]any) map[string]any {
 			out[name] = "p1"
 		}
 	}
+	headers, _ := vsPath(point, "args", "header").([]any)
+	for _, arg := range headers {
+		name, _ := vsPath(arg, "name").(string)
+		wire, _ := vsPath(arg, "orig").(string)
+		if "" == wire {
+			wire = name
+		}
+		if slices.Contains(codecTransferHeaders, strings.ToLower(wire)) {
+			delete(out, name)
+		}
+	}
 	return out
+}
+
+// The endpoints the cases leave out, each named by one line.
+var codecLeft int
+
+// The transfer header a call must give to reach an endpoint. The suite has no value for
+// one, so it leaves the endpoint out and says so. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+func codecTransferHeader(entcfg any, opname string, point map[string]any) string {
+	rivals := 0
+	for _, one := range codecPoints(entcfg, opname) {
+		if "" != codecAction(point) || "" == codecAction(one) {
+			rivals++
+		}
+	}
+	exist, _ := vsPath(point, "select", "exist").([]any)
+	headers, _ := vsPath(point, "args", "header").([]any)
+	for _, arg := range headers {
+		name, _ := vsPath(arg, "name").(string)
+		wire, _ := vsPath(arg, "orig").(string)
+		if "" == wire {
+			wire = name
+		}
+		if 1 < rivals && slices.Contains(exist, any(name)) &&
+			slices.Contains(codecTransferHeaders, strings.ToLower(wire)) {
+			return wire
+		}
+	}
+	return ""
 }
 
 func codecRawBinary(side any) bool {
@@ -186,7 +232,16 @@ func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[s
 			}
 			if _, unnamed := reads[""]; "" != action || unnamed {
 				writes[action] = point
+				// One left out keeps its slot's place: Put sends to no other.
+				if "" != codecTransferHeader(entcfg, opname, point) {
+					writes[action] = nil
+				}
 			}
+		}
+	}
+	for action, point := range reads {
+		if "" != codecTransferHeader(entcfg, "load", point) {
+			delete(reads, action)
 		}
 	}
 	return
@@ -196,7 +251,8 @@ func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[s
 // rather than bytes.
 func codecPlainLoad(entcfg any) map[string]any {
 	for _, point := range codecPoints(entcfg, "load") {
-		if "" == codecAction(point) && !codecRawBinary(point["response"]) {
+		if "" == codecAction(point) && !codecRawBinary(point["response"]) &&
+			"" == codecTransferHeader(entcfg, "load", point) {
 			return point
 		}
 	}
@@ -377,6 +433,14 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 				rb, _ := point["body"].(map[string]any)
 				rs, _ := point["response"].(map[string]any)
 				writes := "create" == opname || "update" == opname || "patch" == opname
+
+				if header := codecTransferHeader(entcfg, opname, point); "" != header {
+					if slices.Contains([]any{"form", "multipart", "raw"}, rb["kind"]) || "raw" == rs["kind"] {
+						codecLeft++
+						fmt.Println("codec: " + label + " left out, its endpoint requires " + header)
+					}
+					continue
+				}
 
 				if kind, _ := rb["kind"].(string); writes && ("form" == kind || "multipart" == kind) {
 					point, opname := point, opname
@@ -610,7 +674,7 @@ func TestCodec(t *testing.T) {
 	}()
 
 	t.Run("this SDK has a point to drive", func(t *testing.T) {
-		if 0 == len(cases) {
+		if 0 == len(cases)+codecLeft {
 			t.Fatal("no form, multipart or raw point was found")
 		}
 	})
@@ -768,6 +832,9 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 			points, _ := opcfg["points"].([]any)
 			for _, p := range points {
 				point, _ := p.(map[string]any)
+				if "" != codecTransferHeader(entcfg, opname, point) {
+					continue
+				}
 				rb, _ := point["body"].(map[string]any)
 				slot := codecAction(point)
 				if nil != reads[slot] && nil != writes[slot] &&
@@ -777,6 +844,11 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 						name: ename + "." + opname + ": slot \"" + slot + "\" round-trips offline, outside the record",
 						run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
 							client, ent := offline(point, nil)
+							match := codecParams(reads[slot])
+							for name, value := range codecParams(point) {
+								match[name] = value
+							}
+							ent.Match(match)
 							data := codecContent("offline " + slot)
 							mtype, _ := rb["media"].(string)
 							got, err := codecBinary(t, ent, slot).Put(context.Background(),
@@ -955,7 +1027,7 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 			match[param] = id
 		}
 		held := client
-		if "p1" != id && 0 == len(match) {
+		if "p1" != id && !strings.Contains(fmt.Sprint(point["parts"]), "{") {
 			held = bare
 		}
 		utility := held.GetUtility()
@@ -1326,10 +1398,16 @@ func codecOrigins(t *testing.T) {
 
 // A live client, and a context to call its fetcher with directly.
 func codecLive(t *testing.T, base string, binary map[string]any) (*sdk.ProjectNameSDK, func() *core.Context) {
-	options := map[string]any{"base": base, "auth": map[string]any{"active": false}, "clean": map[string]any{"values": []any{originSecret}}}
+	feature := map[string]any{}
 	if nil != binary {
-		options["feature"] = map[string]any{"binary": binary}
+		feature["binary"] = binary
 	}
+	return codecLiveWith(t, base, feature)
+}
+
+func codecLiveWith(t *testing.T, base string, feature map[string]any) (*sdk.ProjectNameSDK, func() *core.Context) {
+	options := map[string]any{"base": base, "auth": map[string]any{"active": false},
+		"clean": map[string]any{"values": []any{originSecret}}, "feature": feature}
 	client, err := sdk.NewProjectNameSDK(atPath(options))
 	if err != nil {
 		t.Fatal(err)
@@ -1492,8 +1570,13 @@ func codecFetcherOrigins(t *testing.T, refused, followed, leaked *int) {
 		}
 	})
 
+	// With retry on, where this SDK carries it: it repeats no refusal.
 	t.Run("O3 an upload never follows to another origin", func(t *testing.T) {
-		_, at := codecLive(t, api.URL, nil)
+		feature := map[string]any{}
+		if carried, _ := sdk.MakeConfig()["feature"].(map[string]any); nil != carried["retry"] {
+			feature["retry"] = map[string]any{"active": true, "delay": map[string]any{"min": 1}}
+		}
+		_, at := codecLiveWith(t, api.URL, feature)
 		for _, body := range []func() (any, *core.Transfer){
 			func() (any, *core.Transfer) { return []byte("UP"), write() },
 			func() (any, *core.Transfer) { return strings.NewReader("UP"), write() },
@@ -1623,6 +1706,13 @@ func codecLimits(t *testing.T) {
 		}
 	}
 
+	// With cache off: it would read a body that declares no type.
+	uncached := func(t *testing.T, binary map[string]any) func() *core.Context {
+		_, at := codecLiveWith(t, server.URL, map[string]any{
+			"binary": binary, "cache": map[string]any{"active": false}})
+		return at
+	}
+
 	t.Run("L1 nothing answers within connect", func(t *testing.T) {
 		_, at := codecLive(t, server.URL, map[string]any{"connect": 60})
 		_, err := codecFetch(at(), server.URL+"/silent", "GET", nil, read(), nil)
@@ -1632,7 +1722,7 @@ func codecLimits(t *testing.T) {
 	for _, path := range []string{"/stall-headers", "/stall-body"} {
 		path := path
 		t.Run("L2 L3 "+path+": the body stops moving within idle", func(t *testing.T) {
-			_, at := codecLive(t, server.URL, map[string]any{"idle": 1000})
+			at := uncached(t, map[string]any{"idle": 1000})
 			res, err := codecFetch(at(), server.URL+path, "GET", nil, read(), nil)
 			if nil != err || 200 != res["status"] {
 				t.Fatalf("%v %v", res, err)
@@ -1642,8 +1732,10 @@ func codecLimits(t *testing.T) {
 		})
 	}
 
+	// With retry off: another attempt would find the stream spent.
 	t.Run("L4 an upload the server never reads stops within idle", func(t *testing.T) {
-		_, at := codecLive(t, server.URL, map[string]any{"idle": 100})
+		_, at := codecLiveWith(t, server.URL, map[string]any{
+			"binary": map[string]any{"idle": 100}, "retry": map[string]any{"active": false}})
 		endless := io.MultiReader(strings.NewReader(""), codecEndless{})
 		_, err := codecFetch(at(), server.URL+"/stall-upload", "PUT", endless,
 			&core.Transfer{Slot: "file", Direction: "write"}, nil)
@@ -1652,7 +1744,7 @@ func codecLimits(t *testing.T) {
 
 	t.Run("L5 a trickle within idle is read whole", func(t *testing.T) {
 		// Well above the trickle's pace, so a loaded machine cannot stall it.
-		_, at := codecLive(t, server.URL, map[string]any{"idle": 1500})
+		at := uncached(t, map[string]any{"idle": 1500})
 		res, err := codecFetch(at(), server.URL+"/trickle", "GET", nil, read(), nil)
 		if nil != err || "xxxxxxxx" != codecBody(res) {
 			t.Fatalf("%v %v", res, err)
@@ -1699,11 +1791,8 @@ func codecCoreRead(t *testing.T) {
 		if _, ok := acc[ename]; !ok || nil != point || codecSession(probe, acc[ename]) {
 			continue
 		}
-		points, _ := vsPath(entities[ename], "op", "load", "points").([]any)
-		for _, p := range points {
-			pm, _ := p.(map[string]any)
-			rs, _ := pm["response"].(map[string]any)
-			if "raw" == rs["kind"] && true == rs["binary"] && nil == point {
+		for _, pm := range codecPoints(entities[ename], "load") {
+			if codecRawBinary(pm["response"]) && nil == point && "" == codecTransferHeader(entities[ename], "load", pm) {
 				accessor, point = acc[ename], pm
 			}
 		}

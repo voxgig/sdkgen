@@ -731,8 +731,29 @@ const NOTHING_TO_SWEEP: &str =
 const NO_BINARY_BODY: &str =
     "SKIP: no operation of this SDK sends a binary body; nothing to sweep";
 
+// What a call on a point needs: its path parameters, and the fields its
+// selector requires.
+fn call_args(point: &Value) -> Value {
+    let mtch = Value::empty_map();
+    if let Value::List(params) = getp(&getp(point, "args"), "params") {
+        for p in params.borrow().iter() {
+            if let Value::Str(pname) = getp(p, "name") {
+                setp(&mtch, &pname, Value::str("p1"));
+            }
+        }
+    }
+    if let Value::List(exist) = getp(&getp(point, "select"), "exist") {
+        for name in exist.borrow().iter() {
+            if let Value::Str(name) = name {
+                setp(&mtch, name, Value::str("p1"));
+            }
+        }
+    }
+    mtch
+}
+
 // The first operation with a point that sends a raw body the model marks
-// binary, with every path parameter of that point filled in, and the media
+// binary, with all that a call on that point needs filled in, and the media
 // type the point declares.
 fn binary_op() -> Option<(Target, Value)> {
     let plain = construct(with_credential(false, vec![]));
@@ -750,14 +771,7 @@ fn binary_op() -> Option<(Target, Value)> {
             if getp(&body, "kind") != Value::str("raw") || getp(&body, "binary") != Value::Bool(true) {
                 continue;
             }
-            let mtch = Value::empty_map();
-            if let Value::List(params) = getp(&getp(point, "args"), "params") {
-                for p in params.borrow().iter() {
-                    if let Value::Str(pname) = getp(p, "name") {
-                        setp(&mtch, &pname, Value::str("p1"));
-                    }
-                }
-            }
+            let mtch = call_args(point);
             let action = getp(&getp(point, "select"), "$action");
             if !action.is_nullish() {
                 setp(&mtch, "$action", action);
@@ -1508,7 +1522,7 @@ const SLOTS: &[(&str, &str, &str, &str, Transfer)] = &[
 ${slotTable}
 ];
 
-// The path parameters of the slot's point, and the media type it moves.
+// What a call on the slot's point needs, and the media type it moves.
 fn slot_point(entity: &str, op: &str, slot: &str, way: &str) -> (Value, Value) {
     let plain = construct(with_credential(false, vec![]));
     let entities = getp(&plain.get_root_ctx().config.borrow(), "entity");
@@ -1527,25 +1541,7 @@ fn slot_point(entity: &str, op: &str, slot: &str, way: &str) -> (Value, Value) {
             if action != slot {
                 continue;
             }
-            let mtch = Value::empty_map();
-            if let Value::List(params) = getp(&getp(point, "args"), "params") {
-                for p in params.borrow().iter() {
-                    if let Value::Str(pname) = getp(p, "name") {
-                        setp(&mtch, &pname, Value::str("p1"));
-                    }
-                }
-            }
-            // The fields the point's selector requires to exist.
-            if let Value::List(exist) = getp(&getp(point, "select"), "exist") {
-                for name in exist.borrow().iter() {
-                    if let Value::Str(name) = name {
-                        if getp(&mtch, name).is_noval() {
-                            setp(&mtch, name, Value::str("p1"));
-                        }
-                    }
-                }
-            }
-            return (mtch, getp(&part, "media"));
+            return (call_args(point), getp(&part, "media"));
         }
     }
     (Value::empty_map(), Value::Noval)

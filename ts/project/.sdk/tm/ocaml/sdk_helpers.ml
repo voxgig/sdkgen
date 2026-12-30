@@ -174,6 +174,51 @@ let part_url (url : string) : string * string * string =
   let mark = match String.index_opt url '?' with Some at when at < hash -> at | _ -> hash in
   (String.sub url 0 mark, String.sub url mark (hash - mark), String.sub url hash (ulen - hash))
 
+(* The shortest decimal that reads back as a positive double: its digits as a
+ * whole number, and the power of ten that scales them. Where the nearest of p
+ * digits misses a power of two, the decimal above it can still read back. *)
+let shortest (n : float) : int * int =
+  let reads digits scale = n = float_of_string (Printf.sprintf "%de%d" digits scale) in
+  let rec trimmed digits scale = if digits mod 10 = 0 then trimmed (digits / 10) (scale + 1) else (digits, scale) in
+  let rec find p =
+    let text = Printf.sprintf "%.*e" (p - 1) n in
+    let at = String.index text 'e' in
+    let digits = int_of_string (String.concat "" (String.split_on_char '.' (String.sub text 0 at))) in
+    let scale = int_of_string (String.sub text (at + 1) (String.length text - at - 1)) - p + 1 in
+    if p = 17 || reads digits scale then trimmed digits scale
+    else if reads (digits + 1) scale then trimmed (digits + 1) scale
+    else find (p + 1) in
+  find 1
+
+(* A number as JavaScript writes it: an exponent only below 0.000001 and from
+ * 1e21 on. *)
+let number_text (n : float) : string =
+  if n = 0. || not (Float.is_finite n) then num_to_string n
+  else begin
+    let (digits, scale) = shortest (Float.abs n) in
+    let text = string_of_int digits in
+    let size = String.length text in
+    let point = size + scale in
+    let split at = if at = size then text else String.sub text 0 at ^ "." ^ String.sub text at (size - at) in
+    (if n < 0. then "-" else "") ^
+    (if point <= -6 || 21 < point then Printf.sprintf "%se%+d" (split 1) (point - 1)
+     else if point <= 0 then "0." ^ String.make (- point) '0' ^ text
+     else if size <= point then text ^ String.make scale '0'
+     else split point)
+  end
+
+(* The text that goes out. *)
+let wire_text (v : value) : string = match v with Num n -> number_text n | _ -> stringify v
+
+(* What the simple style of a path or a header sends: a list's items, or a map's
+ * names and values in turn, without a null one. *)
+let simple_items (v : value) : string list =
+  let sent name item = if given item then name @ [wire_text item] else [] in
+  match v with
+  | List items -> List.concat_map (sent []) !items
+  | Map _ -> List.concat_map (fun (name, item) -> sent [name] item) (items_pairs v)
+  | _ -> sent [] v
+
 let pct_decode (s : string) : string =
   let n = String.length s in
   let b = Buffer.create n in
@@ -237,9 +282,17 @@ let random_hex4 () = Printf.sprintf "%04x" (Random.int 0x10000)
 let random_id16 () =
   random_hex4 () ^ random_hex4 () ^ random_hex4 () ^ random_hex4 ()
 
+(* A state the system seeds at each call. The default generator starts every
+   program with the same values, and repeats in one that seeds it. *)
+let random_state () : Random.State.t = Random.State.make_self_init ()
+
+let random_hex (bytes : int) : string =
+  let st = random_state () in
+  String.concat "" (List.init bytes (fun _ -> Printf.sprintf "%02x" (Random.State.int st 256)))
+
 (* val-as-string coercion (JS String(v)) *)
 let vstring (v : value) : string =
-  match v with Str s -> s | Noval | Null -> "" | _ -> js_string v
+  match v with Str s -> s | Noval | Null -> "" | Num n -> number_text n | _ -> js_string v
 
 (* ----- pipeline objects ----- *)
 
@@ -273,12 +326,32 @@ let new_spec (m : value) : spec =
     sp_url = gs "url" ""; sp_path = gs "path" "";
     sp_authquery = []; sp_followed = false; sp_plan = None }
 
+(* Whether an answer has a body to read. A null one is no content; one left out
+ * is read by the answer's json, unless its status or its length says none. *)
+let has_body (res : value) : bool =
+  match getprop_raw res "body" with
+  | Null -> false
+  | Noval ->
+    let headers = getp res "headers" in
+    not (List.mem (to_int (getp res "status")) [204; 304]
+         || List.exists (fun k -> String.lowercase_ascii k = "content-length" && vstring (getp headers k) = "0")
+           (keysof headers))
+  | _ -> true
+
 let new_response (m : value) : response =
-  { rs_status = (match getp m "status" with Num n -> int_of_float n | _ -> -1);
+  let status = to_int (getp m "status") in
+  let json_only = is_noval (getp m "body") && has_body m in
+  { rs_status = status;
     rs_status_text = (match getp m "statusText" with Str s -> s | _ -> "");
     rs_headers = getp m "headers";
-    rs_json = (match getp m "json" with Func _ as f -> f | _ -> Noval);
+    rs_json = (match getp m "json" with
+        (* An HTTP failure stays the error where its json raises. *)
+        | Func _ as f when status >= 400 ->
+          vfunc0 (fun () -> try call_json f with _ -> Noval)
+        | Func _ as f -> f
+        | _ -> Noval);
     rs_body = getp m "body";
+    rs_json_only = json_only;
     rs_err = None;
     rs_unreadable = (getp m "unreadable" = Bool true);
     rs_stream = (match getp m "stream", getp m "body" with

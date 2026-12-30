@@ -19,8 +19,8 @@ declare class SdkGenError extends Error {
 export { resolvePath, loadOptional, requirePath, isAuthActive, resolveAuthPrefix, resolveAuthIn, resolveAuthName, resolveAuthScheme, credentialPlacement, quickCredential, isAuthSuppressed, resolveAuthExchange, isHttpBasicAuth, SdkGenError, CONFIG_DATA_THRESHOLD, CONFIG_REPR_VALUES, isConfigData, configRepr, configReprSetting, configDefinition, configFeatures, configOff, configOptions, configPlaced, clean, rawStringLiteral, };
 declare const CONFIG_DATA_THRESHOLD: number;
 declare const CONFIG_REPR_VALUES: string[];
-declare function isConfigData(configJson: string, repr?: string): boolean;
-declare function configRepr(configJson: string, repr?: string): string;
+declare function isConfigData(configJson: string, repr?: string, threshold?: number): boolean;
+declare function configRepr(configJson: string, repr?: string, threshold?: number): string;
 declare function configReprSetting(model: any): string;
 declare function clean(o: any, dropDefaults?: boolean): any;
 declare function rawStringLiteral(s: string): string;

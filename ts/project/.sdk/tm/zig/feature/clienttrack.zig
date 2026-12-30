@@ -88,7 +88,9 @@ pub const ClienttrackFeature = struct {
 
         sup.fheader_set_default(headers, sup.fopt_str(hmap, "agent", "User-Agent"), self.full_name());
         sup.fheader_set_default(headers, sup.fopt_str(hmap, "client", "X-Client-Id"), self.session);
-        h.setp(headers, sup.fopt_str(hmap, "request", "X-Request-Id"), h.vstr(request_id));
+        const request = sup.fopt_str(hmap, "request", "X-Request-Id");
+        h.setp(headers, request, h.vstr(request_id));
+        sup.fpercall(ctx, &.{request});
 
         self.last_request_id = request_id;
         self.client_name = self.full_name();

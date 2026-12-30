@@ -46,8 +46,10 @@ the result.
    - **The match type** — ts, go and py also declare `<Name>Match`, the
      type the match takes and returns: `match()` in ts, `MatchTyped` in
      go, and `match_get` and `match_set` in py (`entityMatchItems`). It
-     holds every field of the record and every path parameter of a point
-     of the entity's operations, each optional. A parameter that shares a
+     holds every field of the record, every path parameter of a point
+     of the entity's operations, and every query, header and cookie
+     argument of a point that a slot's handle or an upload session calls,
+     each optional. A parameter that shares a
      field's name takes either type: GitLab's project record has a number
      `id`, and its routes take a string, so the member is
      `number | string` in ts, `any` in go and `Any` in py. go writes
@@ -72,18 +74,22 @@ the result.
      example shape's, in its order, then the parameters only other routes
      declare, so a member keeps its position when a route adds one. Where
      the example passes the entity's fields, the type keeps them.
-   - **A body op takes its request, not the record** — create, update and
-     patch take their route and query params plus the names the point's
-     request body declares: `bf` for a JSON body, and the names of
-     `rb.fields` for a form or a multipart one, as they are on the wire. A
-     name has the type of the entity field it stands for, and never stands
-     for a read-only (`ro`) one. A name that no entity field carries is an
-     optional member of any type. Create takes a field's own requirement
-     for create (`op.create.req`) over its record-wide `r`, and the body of
-     an action requires nothing, since the model does not say what it
-     requires. Where a definition names no member of the body, as for raw
-     bytes or a GraphQL input, the type takes every active field, each
-     optional, and no example passes one. An operation that declares no
+   - **A body op takes its request, not the record** — create, update and patch
+     take their route and query params plus the names the point's request
+     body declares: `bf` for a JSON body, and the names of `rb.fields` for a
+     form or a multipart one, as they are on the wire. A name has the type
+     of the entity field it stands for, and never stands for a read-only
+     (`ro`) one. A name that no entity field carries is an optional member
+     of any type. Create takes a field's own requirement for create
+     (`op.create.req`) over its record-wide `r`, and the type of an action's
+     body requires nothing. Where the model names no member of the body, as
+     for raw bytes, or for a GraphQL input object in a model from before
+     apidef 11.6.0, the type takes every active field, each optional, and no
+     example passes one. A definition can also declare a JSON body without
+     naming its fields (`bf: false`). The type then takes any name beside the
+     params, which `opTypeShape` says as `open`: an index signature in ts and
+     js, `dict[str, Any]` in py, and a `[string]` field in lua. The REFERENCE
+     says so for the operation. An operation that declares no
      body (`nb`) adds no member, so its type holds its params alone, or
      nothing where it has none. apidef records `nb` from 11.0.0, and an
      earlier model takes every active field there too. A point that no
@@ -91,17 +97,30 @@ the result.
      Where the op has several endpoints, a member is required only where
      every endpoint sends the field and the field requires it. A field that
      only some of them send is optional, and its member records the
-     endpoints that send and require it (`requiredBy`), which the `c`,
-     `cpp` and `elixir` type comments name.
-   - **A match op takes the body it sends** — a list, load or remove whose
-     point has a method that takes a body (POST, PUT or PATCH) and records
-     `bf` takes those names after its route and query params, each optional,
-     since the model does not say what such a body requires. In a load or a
-     remove a name has the type of the entity field it stands for. In a list
-     it is of any type unless the field records one for the list
-     (`op.list.type`), because a list's record is typed by its answer.
-     Where the type holds the record's fields, a name that is one of them
-     takes either type.
+     endpoints that send and require it (`requiredBy`), which the `c`, `cpp`
+     and `elixir` type comments name. Which of them require it is what each
+     endpoint's own body says (`br`, or the `required` of a form's field),
+     and where the model does not record that, what the field says. An
+     example passes what the endpoint it reaches requires. The type goes by
+     the field alone, so a call that compiled with an earlier model still
+     does.
+   - **A GraphQL call takes what its document sends** — the arguments of the
+     operation, and the fields of the input object that is the whole request.
+     A document without such an object sends its arguments alone, so the type
+     of any operation holds no field of the record there. In `ts` and `js` the
+     type of an operation without arguments refuses every name, where an empty
+     type would take any value.
+   - **A match op takes the body it sends** — a list, load or remove whose point
+     has a method that takes a body (POST, PUT, PATCH or DELETE) and records
+     `bf` takes those names after its route and query params, each optional.
+     `requiredBy` names the endpoints whose body requires one, where the
+     model says so, and an example passes what its own endpoint requires. A
+     DELETE sends a body only where the call gives a name of it. In a load
+     or a remove a name has the type of the entity field it stands for. In a
+     list it is of any type unless the field records one for the list
+     (`op.list.type`), because a list's record is typed by its answer. Where
+     the type holds the record's fields, a name that is one of them takes
+     either type.
    - **A file is typed by its content** — a part that the definition marks
      binary, in a multipart body, is a `` `$STRING` `` field of the record,
      since the JSON of an answer holds a text there. `opTypeShape` gives the
@@ -131,7 +150,8 @@ the result.
    - **An action beside a plain route takes its own** — `opTypeShape` also
      returns `actions`, the shape of each action of such an op: the params,
      headers and cookies of that action's points as they require them, and the
-     names of their body, each optional and of any type. ts writes them as a
+     names of their body, each optional and of any type, with `requiredBy` for
+     one that an endpoint's body requires. ts writes them as a
      union on `$action`, `<Name><Op>Action`, which the op's argument takes in
      place of the plain type. The plain type keeps its index signature and an
      optional `$action` of any string, so a call that types its action as a
@@ -152,9 +172,9 @@ the result.
      (rename/alias an entity).
    - **Names a language reserves** — the bare entity data type takes a
      suffix where the language already owns its name: `Type` in ts
-     (`Record`, `Context`), rb, php and swift, and `_type` in elixir, where
-     a built-in type such as `mfa`, `node` or `port` cannot be redefined
-     (`@type mfa_type`). The suffixed name is assigned over the whole
+     (`Record`, `Context`), c, java, kotlin, php, py, rb, rust, scala and
+     swift, and `_type` in elixir, where a built-in type such as `mfa`,
+     `node` or `port` cannot be redefined (`@type mfa_type`). The suffixed name is assigned over the whole
      entity collection, active or not, so it never lands on a name another
      entity derives: when `map_type` already holds `MapType`, `map` takes
      the lowest free number (`MapType2`), as `mfa` takes `mfa_type2` beside
@@ -163,10 +183,13 @@ the result.
      entity's class apart from another entity's data type: `FooEntity`
      beside `Fooentity` becomes `FooEntityClient`. The op types keep the
      plain stem, since their suffix already sets them apart.
-   - **An elixir accessor named after a reserved word** — `def end(client)`
-     does not parse, so the main module's function for such an entity takes
-     `_entity` (`end_entity`), numbered the same way when another entity
-     already has that name.
+   - **An accessor named like a part of the client** — the method or function
+     that stands for an entity takes an underscore in a language whose client
+     has a member of that name, or that keeps the word for itself:
+     `client.Direct_()` in go for an entity `direct`, `client.None_()` in py
+     for `none`. In elixir it takes `_entity` (`end_entity`), numbered the
+     same way when another entity already has that name. In every other
+     language the entity keeps its plain accessor.
 
 4. **`EntityTypes_<lang>.ts`** (scaffold, `ts/project/.sdk/src/cmp/<lang>/`)
    renders the typed model file per target. Emitters fetch the entity
@@ -205,9 +228,10 @@ language:
 | php | left out, and named in the type's comment | kept |
 
 The type's comment also says which of the names it leaves out are required.
-Each of those targets but `php` logs a warning for each name too
-(`point: entity-types-skip-field`), as `go` does for a name that a `json` tag
-cannot hold, such as one with a comma.
+Generation logs one line for each such target with their count
+(`point: entity-types-skipped`), and each name at debug level
+(`point: entity-types-skip-field`). `go` does the same for a name that a `json`
+tag cannot hold, such as one with a comma.
 
 Names that meet in one form are told apart by a number. In `c`, `pageSize`,
 `page[size]` and `page_size` give `page_size2`, `page_size3` and `page_size`,
@@ -287,9 +311,11 @@ a global, such as `Blob`, and a checked file reads either one. A list is
 - Optionality fidelity varies by tier: type-level (`?`/`Option<T>`) in
   ts/py/csharp/swift/rust; inherent nullability on the JVM; comment-only in
   c/cpp; dart renders all fields nullable and notes requiredness in docs.
-- An entity's match fills path parameters alone. A query parameter reaches
-  the request only through the operation's own argument, typed by
-  `<Name>*Match`, so `<Name>Match` does not carry one.
+- In a plain call of an operation, an entity's match fills path parameters
+  alone. A query parameter reaches that request only through the operation's
+  own argument, typed by `<Name>*Match`. `<Name>Match` carries a query,
+  header or cookie argument only where [a slot's
+  handle](./features.md#the-handle) or an upload session sends it.
 - The documentary-tier targets deliberately do NOT wire types into op
   signatures. Promoting one to go's additive `*Typed`-wrapper tier is a
   per-language feature (conversion helpers + wrappers), and needs

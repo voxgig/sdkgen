@@ -1,6 +1,6 @@
 // Operation result (mirrors core/result.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -13,8 +13,13 @@ static char* dup_str(const char* s) {
   return d;
 }
 
+static void result_free(void* ptr) {
+  free(((SdkResult*)ptr)->status_text);
+  free(ptr);
+}
+
 SdkResult* result_new(voxgig_value* resmap) {
-  SdkResult* r = (SdkResult*)calloc(1, sizeof(SdkResult));
+  SdkResult* r = (SdkResult*)v_defer(calloc(1, sizeof(SdkResult)), result_free);
   bool ok = false;
   get_bool(resmap, "ok", &ok);
   r->ok = ok;

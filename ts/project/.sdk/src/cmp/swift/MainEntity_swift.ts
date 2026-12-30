@@ -5,6 +5,7 @@ import {
   KIT,
   getModelPath
 } from '@voxgig/apidef'
+import { swiftAccessor } from './Language_swift'
 
 
 const MainEntity = cmp(async function MainEntity(props: any) {
@@ -17,13 +18,13 @@ const MainEntity = cmp(async function MainEntity(props: any) {
 
   const Name = model.const.Name
 
-  // Idiomatic usage: try client.${entity.Name}().list(nil) / .load(...).
+  // Idiomatic usage: try client.${swiftAccessor(entity.Name)}().list(nil) / .load(...).
   Content(`
   // ${entity.Name} returns a ${entity.Name} entity bound to this client.
-  // Idiomatic usage: try client.${entity.Name}().list(nil) or
-  // try client.${entity.Name}().load(vm(("id", .string("..."))), nil).
-  public func ${entity.Name}(_ entopts: VMap? = nil) -> ${Name}EntityBase {
-    return ${cls}(self, entopts)
+  // Idiomatic usage: try client.${swiftAccessor(entity.Name)}().list(nil) or
+  // try client.${swiftAccessor(entity.Name)}().load(vm(("id", .string("..."))), nil).
+  public func ${swiftAccessor(entity.Name)}(_ entopts: VMap? = nil) -> ${Name}EntityBase {
+    return ${Name}Sdk.${cls}(self, entopts)
   }
 `)
 

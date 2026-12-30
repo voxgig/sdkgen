@@ -150,7 +150,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
     return out
   }
 
-  private fun at(base: String, opts: Map<String, Any?>, sdkopts: Map<String, Any?>): ProjectNameSDK {
+  internal fun at(base: String, opts: Map<String, Any?>, sdkopts: Map<String, Any?>): ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
     val options = linkedMapOf<String, Any?>("auth" to mapOf("active" to false))
@@ -425,7 +425,10 @@ internal class BinaryHardening(private val t: BinaryTest) {
             hold("at the lapse" == shape)
             answer(200, typed(read), body)
           }
-          assertEquals("timeout", t.refused { t.H(via(s, map("connect", 20)), read).bytes() }.code)
+          // A project may start retry for every client: one body serves one attempt.
+          val sdk = at("http://api.test", map("connect", 20),
+            map("system", map("fetch", s.fetch), "feature", map("retry", map("active", false))))
+          assertEquals("timeout", t.refused { t.H(sdk, read).bytes() }.code)
           settle { 0 < body.closes.get() }
           shapes[shape] = body.closes.get()
         }

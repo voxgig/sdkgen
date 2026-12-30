@@ -1,6 +1,6 @@
 // make_fetch_def utility (mirrors utility/make_fetch_def.rs).
 
-#include "sdk.h"
+#include "scope.h"
 #include "ascii.h"
 
 #include <stdio.h>
@@ -51,11 +51,11 @@ static void plan_body(Context* ctx, BodyPlan* plan, voxgig_value* fetchdef) {
   if (body_plan_replayable(plan)) setp(fetchdef, "reopen", vfn(plan_reopen, plan));
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 static void drop_unused_type(Context* ctx, Spec* spec) {
   bool bare = NULL == spec->plan && (v_is_noval(spec->body) || v_is_null(spec->body)) &&
-    (0 == strcmp("DELETE", spec->method) || v_str_eq(getp(getp(ctx->point, "body"), "kind"), "none"));
+    0 != strcmp("GET", spec->method) && 0 != strcmp("HEAD", spec->method);
   if (!bare) return;
   voxgig_strvec own = own_names(ctx);
   if (!names_hold(&own, "header", "content-type")) drop_header(spec->headers, "content-type");
@@ -76,7 +76,7 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
 
   spec_set_step(spec, "prepare");
 
-  char* url = make_url_util(ctx, err);
+  char* url = v_text(make_url_util(ctx, err));
   if (*err) return NULL;
 
   spec_set_url(spec, url);
@@ -132,7 +132,6 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
     if (encode) {
       voxgig_value* flags = cmap(1, "indent", v_int(0));
       char* js = voxgig_jsonify(body, flags);
-      voxgig_release(flags);
       setp(fetchdef, "body", v_str(js ? js : ""));
       free(js);
     } else {

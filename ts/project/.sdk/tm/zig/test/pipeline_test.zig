@@ -36,7 +36,7 @@ fn reqSpec() *sdk.Spec {
     }));
 }
 
-// A minimal fake entity for the list-wrap test: data() records each call and
+// A minimal fake entity for the test of a list: data() records each call and
 // echoes the argument back.
 const FakeEntity = struct {
     made: *i64,
@@ -117,8 +117,10 @@ test "pipeline make_response: guards missing spec/response/result" {
 
 test "pipeline test mode: the mock offers no text" {
     const failing = h.jo(&.{.{ "net", h.jo(&.{.{ "fail", h.jo(&.{ .{ "times", h.vnum(1) }, .{ "status", h.vnum(503) } }) }}) }});
+    // A project may start retry for every client, whose next attempt would succeed.
+    const once = fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "retry", h.jo(&.{.{ "active", h.vbool(false) }}) }}) }}));
     for ([_]Value{ vnull(), failing }) |testopts| {
-        const client = sdk.test_sdk(testopts, vnull());
+        const client = sdk.test_sdk(testopts, once);
         const res = client.direct(h.jo(&.{.{ "path", h.vstr("/ping") }}));
         try testing.expect(h.is_noval(h.getp(res, "text")));
     }
@@ -129,6 +131,7 @@ test "pipeline test mode: the mock offers no text" {
 const DirectHeld = struct {
     status: i64,
     json: bool,
+    null_body: bool,
     released: usize = 0,
 
     fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
@@ -141,13 +144,14 @@ const DirectHeld = struct {
         const self: *DirectHeld = @ptrCast(@alignCast(p));
         const out = h.jo(&.{ .{ "status", h.vnum(self.status) }, .{ "statusText", h.vstr("OK") }, .{ "headers", h.omap() } });
         if (self.json) h.setp(out, "json", h.json_thunk(h.omap()));
+        if (self.null_body) h.setp(out, "body", vnull());
         h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
         return out;
     }
 
-    fn released_by_direct(status: i64, json: bool) usize {
+    fn released_by_direct(status: i64, json: bool, null_body: bool) usize {
         const held = h.A().create(DirectHeld) catch unreachable;
-        held.* = .{ .status = status, .json = json };
+        held.* = .{ .status = status, .json = json, .null_body = null_body };
         const client = sdk.test_sdk(vnull(), vnull());
         client.sdkUtility.fetcher = .{ .ctx = @ptrCast(held), .call = call };
         _ = client.direct(h.jo(&.{.{ "path", h.vstr("/thing") }}));
@@ -156,12 +160,59 @@ const DirectHeld = struct {
 };
 
 test "pipeline direct: a body it does not read is let go" {
-    const got = std.fmt.allocPrint(h.A(), "204 {d}, no json {d}, read {d}", .{
-        DirectHeld.released_by_direct(204, true),
-        DirectHeld.released_by_direct(200, false),
-        DirectHeld.released_by_direct(200, true),
+    const got = std.fmt.allocPrint(h.A(), "204 {d}, no json {d}, a null body {d}, read {d}", .{
+        DirectHeld.released_by_direct(204, true, false),
+        DirectHeld.released_by_direct(200, false, false),
+        DirectHeld.released_by_direct(200, true, true),
+        DirectHeld.released_by_direct(200, true, false),
     }) catch "";
-    try testing.expectEqualStrings("204 1, no json 1, read 0", got);
+    try testing.expectEqualStrings("204 1, no json 1, a null body 1, read 0", got);
+}
+
+// An answer to a failed call with a cancel that counts the times it is let
+// go: 1 for one that offers no json, whose body no step reads, 0 for one read.
+const FailedHeld = struct {
+    json: bool,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *FailedHeld = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *FailedHeld = @ptrCast(@alignCast(p));
+        const out = if (self.json) fh.fh_response(503, h.omap(), h.omap()) else h.jo(&.{
+            .{ "status", h.vnum(503) },
+            .{ "statusText", h.vstr("ERR") },
+            .{ "headers", h.omap() },
+        });
+        h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
+        return out;
+    }
+
+    fn released_by_response(json: bool) !usize {
+        const held = h.A().create(FailedHeld) catch unreachable;
+        held.* = .{ .json = json };
+        const client = sdk.test_sdk(vnull(), vnull());
+        const utility = client.get_utility();
+        utility.fetcher = .{ .ctx = @ptrCast(held), .call = call };
+        const ctx = plCtx(client, utility, null);
+        ctx.spec = reqSpec();
+        _ = utility.make_request(ctx) catch {};
+        _ = utility.make_response(ctx) catch {};
+        try testing.expect(ctx.result.?.err != null);
+        return held.released;
+    }
+};
+
+test "pipeline make_response: an unread answer to a failed call is let go once" {
+    const got = std.fmt.allocPrint(h.A(), "a failed status {d}, read by its json {d}", .{
+        try FailedHeld.released_by_response(false),
+        try FailedHeld.released_by_response(true),
+    }) catch "";
+    try testing.expectEqualStrings("a failed status 1, read by its json 0", got);
 }
 
 test "pipeline make_response: 4xx sets result err and copies headers" {
@@ -223,7 +274,7 @@ test "pipeline make_result: guards missing spec/result" {
     try testing.expect(std.mem.eql(u8, ctx.pending_err.?.code, "result_no_result"));
 }
 
-test "pipeline make_result: list op wraps resdata into entities" {
+test "pipeline make_result: leaves the entities of a list to the operation" {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     var made: i64 = 0;
@@ -239,7 +290,7 @@ test "pipeline make_result: list op wraps resdata into entities" {
 
     _ = utility.make_result(ctx) catch {};
     try testing.expect(h.sizeOf(ctx.result.?.resdata) == 2);
-    try testing.expect(made == 2);
+    try testing.expect(made == 0);
 }
 
 test "pipeline make_result: empty list yields empty resdata" {
@@ -256,6 +307,86 @@ test "pipeline make_result: empty list yields empty resdata" {
     _ = utility.make_result(ctx) catch {};
     try testing.expect(ctx.result.?.resdata == .array);
     try testing.expect(h.sizeOf(ctx.result.?.resdata) == 0);
+}
+
+// --- a transform that is one path --------------------------------------------
+
+fn onePathRecord() Value {
+    return h.jo(&.{
+        .{ "id", h.vstr("item0") },
+        .{ "list", h.ja(&.{ h.vnum(1), h.jo(&.{.{ "deep", h.vbool(true) }}) }) },
+        .{ "none", vnull() },
+    });
+}
+
+fn onePathChange(data: Value) void {
+    h.setp(h.getp(data, "list").array.data.items[1], "deep", h.vstr("changed"));
+    h.setp(data, "id", h.vstr("changed"));
+}
+
+fn onePathRead(client: *sdk.SDK, resform: Value, ctrl: ?Value) !*sdk.Context {
+    const utility = client.get_utility();
+    const ctx = plCtx(client, utility, ctrl);
+    ctx.spec = reqSpec();
+    ctx.point = h.jo(&.{.{ "transform", h.jo(&.{.{ "res", resform }}) }});
+    ctx.response = sdk.Response.make(fh.fh_response(200, h.jo(&.{.{ "items", onePathRecord() }}), vnull()));
+    ctx.result = sdk.SdkResult.make(h.omap());
+    _ = try utility.make_response(ctx);
+    _ = try utility.make_result(ctx);
+    return ctx;
+}
+
+test "pipeline one path: a result reads the record of the answer itself" {
+    const ctx = try onePathRead(sdk.test_sdk(vnull(), vnull()), h.vstr("`body.items`"), null);
+    const result = ctx.result.?;
+    try testing.expectEqualStrings(h.jsonify_compact(onePathRecord()), h.jsonify_compact(result.resdata));
+    try testing.expect(h.getp(result.body, "items").object == result.resdata.object);
+}
+
+// What a path that leads nowhere gives, and a stored null, is what a transform gives.
+test "pipeline one path: one that leads nowhere gives nothing, and a map is shaped" {
+    const Case = struct { form: Value, want: Value };
+    for ([_]Case{
+        .{ .form = h.vstr("`body.items.list.0`"), .want = h.vnum(1) },
+        .{ .form = h.vstr("`body.nope`"), .want = vnull() },
+        .{ .form = h.vstr("`body.items.none`"), .want = vnull() },
+        .{ .form = h.jo(&.{.{ "name", h.vstr("`body.items.id`") }}), .want = h.jo(&.{.{ "name", h.vstr("item0") }}) },
+    }) |case| {
+        const ctx = try onePathRead(sdk.test_sdk(vnull(), vnull()), case.form, null);
+        try testing.expectEqualStrings(h.jsonify_compact(case.want), h.jsonify_compact(ctx.result.?.resdata));
+    }
+}
+
+test "pipeline one path: a body is a copy, which a hook may write into" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const ctx = plCtx(client, client.get_utility(), null);
+    ctx.op = sdk.Operation.make(h.jo(&.{ .{ "name", h.vstr("create") }, .{ "input", h.vstr("data") } }));
+    ctx.point = h.jo(&.{.{ "transform", h.jo(&.{.{ "req", h.vstr("`reqdata`") }}) }});
+    const given = onePathRecord();
+    ctx.reqdata = given;
+    ctx.spec = reqSpec();
+    const body = try sdk.utilmod.prepare_body_util(ctx);
+    const want = h.jsonify_compact(onePathRecord());
+    try testing.expectEqualStrings(want, h.jsonify_compact(body));
+    onePathChange(body);
+    try testing.expectEqualStrings(want, h.jsonify_compact(given));
+}
+
+test "pipeline one path: an explain record holds data of its own, with clean off too" {
+    const want = h.jsonify_compact(onePathRecord());
+    for ([_]bool{ true, false }) |clean| {
+        errdefer std.debug.print("clean {}\n", .{clean});
+        const sdkopts = fh.at_path(h.jo(&.{.{ "clean", h.jo(&.{.{ "active", h.vbool(clean) }}) }}));
+        const client = sdk.test_sdk(vnull(), sdkopts);
+        const ctx = try onePathRead(client, h.vstr("`body.items`"), h.jo(&.{.{ "explain", h.omap() }}));
+        _ = try client.get_utility().done(ctx);
+        const shown = h.getp(ctx.ctrl.explain, "result");
+        for ([_]Value{ h.getp(h.getp(shown, "body"), "items"), h.getp(shown, "resdata") }) |data| {
+            try testing.expectEqualStrings(want, h.jsonify_compact(data));
+            onePathChange(data);
+        }
+        try testing.expectEqualStrings(want, h.jsonify_compact(ctx.result.?.resdata));
+    }
 }
 
 // =====================================================================
@@ -316,6 +447,88 @@ test "pipeline make_request: records fetchdef to ctrl explain" {
     try testing.expect(!h.is_noval(h.getp(ctx.ctrl.explain, "fetchdef")));
 }
 
+// --- an answer and its body -------------------------------------------------
+// A transport may answer with its json alone, as one that parses by itself does.
+
+const AnswerFetch = struct {
+    more: Value,
+    calls: i64 = 0,
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *AnswerFetch = @ptrCast(@alignCast(p));
+        const res = h.jo(&.{
+            .{ "status", h.vnum(200) },
+            .{ "statusText", h.vstr("OK") },
+            .{ "headers", h.omap() },
+            .{ "json", h.callable(p, parsed) },
+        });
+        var it = self.more.object.iterator();
+        while (it.next()) |kv| h.setp(res, kv.key_ptr.*, kv.value_ptr.*);
+        return res;
+    }
+    fn parsed(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *AnswerFetch = @ptrCast(@alignCast(p));
+        self.calls += 1;
+        return answerRecord();
+    }
+};
+
+fn answerRecord() Value {
+    return h.jo(&.{.{ "id", h.vstr("mock01") }});
+}
+
+// An answer, what an operation and a raw request make of it, and the calls of
+// its json in two of each, without the cache and with it.
+const Answer = struct { name: []const u8, more: Value, ok: bool, body: Value, code: []const u8, calls: i64, cached: i64 };
+
+fn readAnswers(cached: bool) !void {
+    const answers = [_]Answer{
+        .{ .name = "one that names no body", .more = h.omap(), .ok = true, .body = answerRecord(), .code = "", .calls = 4, .cached = 2 },
+        .{ .name = "a null body", .more = h.jo(&.{.{ "body", vnull() }}), .ok = true, .body = vnull(), .code = "", .calls = 0, .cached = 0 },
+        .{ .name = "a 204", .more = h.jo(&.{.{ "status", h.vnum(204) }}), .ok = true, .body = vnull(), .code = "", .calls = 0, .cached = 0 },
+        .{ .name = "no length", .more = h.jo(&.{.{ "headers", h.jo(&.{.{ "Content-Length", h.vstr("0") }}) }}), .ok = true, .body = vnull(), .code = "", .calls = 0, .cached = 0 },
+        .{ .name = "an HTTP failure", .more = h.jo(&.{.{ "status", h.vnum(500) }}), .ok = false, .body = answerRecord(), .code = "request_status", .calls = 4, .cached = 4 },
+    };
+    for (answers) |answer| {
+        errdefer std.debug.print("{s}\n", .{answer.name});
+        const wire = h.A().create(AnswerFetch) catch unreachable;
+        wire.* = .{ .more = answer.more };
+        // A project may start retry or the cache for every client.
+        const feature = h.jo(&.{
+            .{ "retry", h.jo(&.{.{ "active", h.vbool(false) }}) },
+            .{ "cache", h.jo(&.{ .{ "active", h.vbool(cached) }, .{ "ttl", h.vnum(10000) } }) },
+        });
+        const client = fh.live_client(h.jo(&.{
+            .{ "feature", feature },
+            .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(wire), AnswerFetch.call) }}) },
+        }));
+        const utility = client.get_utility();
+        for (0..2) |_| {
+            const ctx = plCtx(client, utility, null);
+            ctx.spec = reqSpec();
+            _ = try utility.make_request(ctx);
+            _ = try utility.make_response(ctx);
+            const result = ctx.result.?;
+            try testing.expectEqual(answer.ok, result.ok);
+            try testing.expectEqualStrings(h.stringify(answer.body), h.stringify(result.body));
+            try testing.expectEqualStrings(answer.code, fh.fh_err_code(result.err));
+            const res = client.direct(h.jo(&.{.{ "path", h.vstr("b") }}));
+            try testing.expectEqual(@as(?bool, answer.ok), h.get_bool(res, "ok"));
+            try testing.expectEqualStrings(h.stringify(answer.body), h.stringify(h.getp(res, "data")));
+            try testing.expect(h.is_noval(h.getp(res, "err")));
+        }
+        try testing.expectEqual(if (cached) answer.cached else answer.calls, wire.calls);
+    }
+}
+
+test "pipeline answer: read by its json unless it says it has no body" {
+    try readAnswers(false);
+}
+
+test "pipeline answer: reads the same through the cache" {
+    if (!fh.fh_present(&.{"cache"})) return error.SkipZigTest;
+    try readAnswers(true);
+}
+
 fn oneArg(kind: []const u8, wire: []const u8, orig: []const u8) Value {
     return h.ja(&.{h.jo(&.{ .{ "name", h.vstr(wire) }, .{ "orig", h.vstr(orig) }, .{ "kind", h.vstr(kind) } })});
 }
@@ -342,6 +555,7 @@ fn undeclaredBodySpec(data: Value, call: Value) !*sdk.Spec {
     ctx.reqdata = data;
     ctx.ctrl.headers = call;
     const spec = reqSpec();
+    spec.method = "PUT";
     spec.headers = ownHeaders(call);
     ctx.spec = spec;
     spec.params = sdk.utilmod.prepare_params_util(ctx);
@@ -371,8 +585,10 @@ fn sentHeaders(method: []const u8, body: Value, plan: ?*sdk.binary.BodyPlan, cal
     return h.jsonify_compact(h.getp(try sdk.utilmod.make_fetch_def_util(ctx), "headers"));
 }
 
-test "pipeline make_fetch_def: a DELETE without a body states no content type" {
-    try testing.expectEqualStrings("{}", try sentHeaders("DELETE", vnull(), null, vnull()));
+test "pipeline make_fetch_def: a write or a DELETE without a body states no content type" {
+    for ([_][]const u8{ "POST", "PUT", "PATCH", "DELETE" }) |method| {
+        try testing.expectEqualStrings("{}", try sentHeaders(method, vnull(), null, vnull()));
+    }
 }
 
 test "pipeline make_fetch_def: a DELETE without a body keeps the content type its call passes" {
@@ -380,7 +596,7 @@ test "pipeline make_fetch_def: a DELETE without a body keeps the content type it
     try testing.expectEqualStrings("{\"Content-Type\":\"text/plain\"}", try sentHeaders("DELETE", vnull(), null, own));
 }
 
-test "pipeline make_fetch_def: a DELETE with a body keeps that of the client, as a GET does without one" {
+test "pipeline make_fetch_def: a DELETE with a body keeps that of the client, as a GET or a HEAD does without one" {
     const kept = "{\"content-type\":\"application/json\"}";
     const given = h.jo(&.{.{ "x", h.vnum(1) }});
     try testing.expectEqualStrings(kept, try sentHeaders("DELETE", given, null, vnull()));
@@ -390,6 +606,7 @@ test "pipeline make_fetch_def: a DELETE with a body keeps that of the client, as
         try sentHeaders("DELETE", vnull(), plan, vnull()),
     );
     try testing.expectEqualStrings(kept, try sentHeaders("GET", vnull(), null, vnull()));
+    try testing.expectEqualStrings(kept, try sentHeaders("HEAD", vnull(), null, vnull()));
 }
 
 test "pipeline prepare_body: undeclared, the arguments go out without one" {
@@ -447,6 +664,10 @@ test "pipeline make_url: the parameters follow the query a path holds" {
         .{ .path = "/x/?next=https://a/b", .query = h.omap(), .want = "http://h/x/?next=https://a/b" },
         .{ .path = "/x/{id}?user={id}", .query = h.omap(), .want = "http://h/x/u1?user=u1" },
         .{ .path = "/x?user={name}", .query = h.omap(), .want = "url_param_missing" },
+        .{ .path = "/x", .query = h.jo(&.{
+            .{ "m", h.jo(&.{ .{ "a", h.vnum(1) }, .{ "b", vnull() } }) },
+            .{ "q", h.ja(&.{ h.vstr("a"), vnull(), h.vstr("b") }) },
+        }), .want = "http://h/x?a=1&b=&q=a&q=&q=b" },
     };
     for (cases) |case| {
         const ctx = plCtx(client, utility, null);
@@ -462,6 +683,103 @@ test "pipeline make_url: the parameters follow the query a path holds" {
         const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
         try testing.expectEqualStrings(case.want, url);
         try testing.expect(h.is_noval(h.getp(ctx.result.?.resmatch, "api_key")));
+    }
+}
+
+test "pipeline make_url: a list or a map in a path goes out in the simple style, and an empty one fills nothing" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { id: Value, want: []const u8 }{
+        .{ .id = h.ja(&.{ h.vstr("a"), h.vstr("b c") }), .want = "http://h/x/a,b%20c" },
+        .{ .id = h.jo(&.{ .{ "r", h.vnum(1) }, .{ "g", h.vbool(true) }, .{ "n", vnull() } }), .want = "http://h/x/g,true,r,1" },
+        .{ .id = h.vstr("a,b"), .want = "http://h/x/a%2Cb" },
+        .{ .id = h.ja(&.{}), .want = "url_param_missing" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        ctx.spec = sdk.Spec.make(h.jo(&.{
+            .{ "base", h.vstr("http://h") },
+            .{ "path", h.vstr("/x/{id}") },
+            .{ "params", h.jo(&.{.{ "id", case.id }}) },
+        }));
+        ctx.result = sdk.SdkResult.make(h.omap());
+        const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
+        try testing.expectEqualStrings(case.want, url);
+    }
+}
+
+test "pipeline prepare_headers: a header goes out as text, whatever the call gives" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { name: []const u8, val: Value, want: []const u8 }{
+        .{ .name = "X-A", .val = h.vnum(5), .want = "5" },
+        .{ .name = "X-A", .val = h.vfloat(2.5), .want = "2.5" },
+        .{ .name = "X-A", .val = h.vbool(false), .want = "false" },
+        .{ .name = "X-A", .val = h.ja(&.{ h.vstr("a"), h.vnum(1) }), .want = "a,1" },
+        .{ .name = "X-A", .val = h.jo(&.{.{ "a", h.vnum(1) }}), .want = "a,1" },
+        .{ .name = "Cookie", .val = h.ja(&.{ h.vstr("a=1"), h.vstr("b=2") }), .want = "a=1; b=2" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        ctx.point = h.jo(&.{.{ "args", h.jo(&.{.{ "header", oneArg("header", "tags", "X-Tags") }}) }});
+        ctx.reqmatch = h.jo(&.{.{ "tags", h.ja(&.{ h.vstr("a"), h.vnum(1) }) }});
+        ctx.ctrl.headers = h.jo(&.{.{ case.name, case.val }});
+        const headers = utility.prepare_headers(ctx);
+        try testing.expectEqualStrings(case.want, h.get_str(headers, case.name) orelse "none");
+        try testing.expectEqualStrings("a,1", h.get_str(headers, "x-tags") orelse "none");
+    }
+}
+
+// A double holds 2**53 and the number after it as one.
+test "pipeline passed: a number goes out as JavaScript writes it" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { val: Value, want: []const u8 }{
+        .{ .val = h.vfloat(12345678.9), .want = "12345678.9" },
+        .{ .val = h.vfloat(0.0005), .want = "0.0005" },
+        .{ .val = h.vfloat(0.00005), .want = "0.00005" },
+        .{ .val = h.vfloat(0.000001), .want = "0.000001" },
+        .{ .val = h.vfloat(0.0000005), .want = "5e-7" },
+        .{ .val = h.vfloat(-0.0000000015), .want = "-1.5e-9" },
+        .{ .val = h.vfloat(1767225600.123456), .want = "1767225600.123456" },
+        .{ .val = h.vfloat(0.30000000000000004), .want = "0.30000000000000004" },
+        .{ .val = h.vfloat(2.0), .want = "2" },
+        .{ .val = h.vfloat(-0.0), .want = "0" },
+        .{ .val = h.vfloat(1e20), .want = "100000000000000000000" },
+        .{ .val = h.vfloat(123456789012345683968.0), .want = "123456789012345680000" },
+        .{ .val = h.vfloat(1e21), .want = "1e+21" },
+        .{ .val = h.vfloat(1.5e300), .want = "1.5e+300" },
+        .{ .val = h.vnum(9007199254740993), .want = "9007199254740993" },
+        .{ .val = Value{ .number_string = "118446744073709551615" }, .want = "118446744073709551615" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        ctx.point = h.jo(&.{.{ "args", h.jo(&.{.{ "cookie", oneArg("cookie", "sid", "sid") }}) }});
+        ctx.reqmatch = h.jo(&.{.{ "sid", case.val }});
+        ctx.ctrl.headers = h.jo(&.{.{ "X-A", case.val }});
+        ctx.spec = sdk.Spec.make(h.jo(&.{
+            .{ "base", h.vstr("http://h") },
+            .{ "path", h.vstr("/x/{id}") },
+            .{ "params", h.jo(&.{.{ "id", case.val }}) },
+            .{ "query", h.jo(&.{.{ "q", h.ja(&.{ case.val, h.vnum(1) }) }}) },
+        }));
+        ctx.result = sdk.SdkResult.make(h.omap());
+        const sent = h.esc_url(case.want);
+        const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
+        try testing.expectEqualStrings(try std.mem.concat(h.A(), u8, &.{ "http://h/x/", sent, "?q=", sent, "&q=1" }), url);
+        const headers = utility.prepare_headers(ctx);
+        try testing.expectEqualStrings(case.want, h.get_str(headers, "X-A") orelse "none");
+        try testing.expectEqualStrings(try std.mem.concat(h.A(), u8, &.{ "sid=", sent }), h.get_str(headers, "cookie") orelse "none");
+        try testing.expectEqualStrings(case.want, sdk.binary.item_text(case.val));
+    }
+}
+
+test "pipeline passed: a number that is a credential is a secret in each of its texts" {
+    const cfg = sdk.utilmod.make_clean_config(h.jo(&.{.{ "keys", h.ja(&.{h.vstr("apikey")}) }}));
+    const given = h.vfloat(0.0000005);
+    sdk.utilmod.clean_add_sensitive_cfg(cfg, h.jo(&.{.{ "apikey", given }}));
+    for ([_][]const u8{ "0.0000005", h.stringify(given), "5e-7" }) |text| {
+        try testing.expectEqualStrings("[redacted]", sdk.utilmod.clean_cfg_string(cfg, text));
     }
 }
 
@@ -1306,6 +1624,10 @@ fn probeClient(options: Value, fetch: Value) !*sdk.SDK {
 // Its operation declares the scheme's name as an argument, which the match
 // gives or not.
 fn answer401(options: Value, scheme: Value, match: Value) !Asked {
+    return refusedCall(options, scheme, .{ .reqmatch = match });
+}
+
+fn refusedCall(options: Value, scheme: Value, given: sdk.CtxSpec) !Asked {
     const rec = h.A().create(Keyless401Fetch) catch unreachable;
     rec.* = .{ .given = h.vnull() };
     const client = try probeClient(options, h.callable(@ptrCast(rec), Keyless401Fetch.call));
@@ -1316,17 +1638,16 @@ fn answer401(options: Value, scheme: Value, match: Value) !Asked {
         h.setp(args, at.where, h.ja(&.{arg}));
     }
     const utility = client.get_utility();
-    const ctx = utility.make_context(sdk.CtxSpec{
-        .opname = "list",
-        .point = h.jo(&.{
-            .{ "parts", h.olist() },
-            .{ "args", args },
-            .{ "params", h.olist() },
-            .{ "alias", h.omap() },
-            .{ "transform", h.omap() },
-        }),
-        .reqmatch = match,
-    }, client.get_root_ctx());
+    var call = given;
+    call.opname = "list";
+    call.point = h.jo(&.{
+        .{ "parts", h.olist() },
+        .{ "args", args },
+        .{ "params", h.olist() },
+        .{ "alias", h.omap() },
+        .{ "transform", h.omap() },
+    });
+    const ctx = utility.make_context(call, client.get_root_ctx());
     _ = try utility.make_spec(ctx);
     _ = try utility.make_request(ctx);
     _ = try utility.make_response(ctx);
@@ -1553,6 +1874,13 @@ test "construction keyless: what a call passes replaces the client's whatever a 
             try expectCarried(argued.wire, scheme, if (yields) "KEYED01" else "CALL01");
             const cleaned = sdk.utilmod.clean_str_util(argued.client.get_root_ctx(), "CALL01");
             if (yields) try testing.expectEqualStrings("CALL01", cleaned);
+            // Through a binary handle, what the entity's match holds is the call's own.
+            const transfer = h.jo(&.{ .{ "slot", h.vstr("") }, .{ "direction", h.vstr("write") } });
+            const filed = try refusedCall(given, scheme, .{
+                .mtch = h.jo(&.{.{ name, h.vstr("HELD01") }}),
+                .ctrl = h.jo(&.{.{ "transfer", transfer }}),
+            });
+            try expectCarried(filed.wire, scheme, if (yields) "KEYED01" else "HELD01");
             sent += if (yields) @as(usize, 1) else 2;
         }
     }
@@ -2380,6 +2708,39 @@ test "construction: test.active switches test mode on" {
     try testing.expect(h.veq(sdk.option.feature_option(offctx, "test", "active"), h.vbool(false)));
 }
 
+// A feature that starts has the settings the model gives it, whether its switch
+// alone is given or the model starts it, and wherever this SDK sets the switch.
+test "construction: a feature that starts has the model's settings" {
+    const features = h.getp(sdk.make_config(), "feature");
+    if (features != .object) return;
+    const known = features.object.data.keys();
+    var held: usize = 0;
+    for (0..known.len + 1) |on| {
+        const options = fh.filled(try turningOn(if (on < known.len) known[on .. on + 1] else &.{}, false));
+        const made = switch (madeUnder(options, sdk.make_config())) {
+            .ok => |opts| opts,
+            .err => |e| {
+                std.debug.print("{s}\n", .{e.msg});
+                return error.ClientRefused;
+            },
+        };
+        for (known) |name| {
+            const own = h.getp(h.getp(features, name), "options");
+            if (own != .object or !h.veq(sdk.option.walk(made, try activePath(name)), h.vbool(true))) continue;
+            for (own.object.data.keys(), own.object.data.values()) |key, value| {
+                const path = try std.fmt.allocPrint(h.A(), "{s}.{s}.{s}", .{ fh.path_of("feature"), name, key });
+                if (std.mem.eql(u8, "active", key) or sdk.option.walk(options, path) != .null) continue;
+                if (!h.veq(value, sdk.option.walk(made, path))) {
+                    std.debug.print("{s} is not the model's\n", .{path});
+                    return error.SettingLost;
+                }
+                held += 1;
+            }
+        }
+    }
+    std.debug.print("features: a client held {d} setting(s) of the model\n", .{held});
+}
+
 // A list a caller passes replaces the option's default whole, and one left
 // unset holds the default.
 test "construction: a list option replaces its default" {
@@ -2599,6 +2960,7 @@ test "construction: a write into the options changes no request" {
         const client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
             .{ "auth", fh.auth_off() },
             .{ "base", h.vstr(before) },
+            .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
             .{ "headers", h.jo(&.{.{ "x-kept", h.vstr("kept") }}) },
             .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&rec), WrittenFetch.call) }}) },
         })))) {
@@ -2708,4 +3070,276 @@ test "construction: a call's own headers go with that call alone" {
     const cleaned = sdk.utilmod.clean_str_util(client.get_root_ctx(), token);
     try testing.expect(null == std.mem.indexOf(u8, cleaned, token));
     std.debug.print("call headers: the first call's own went with it alone\n", .{});
+}
+
+// =====================================================================
+// event stream
+// =====================================================================
+
+const EVENT_TYPE = "text/event-stream";
+const EVENT_TEXT = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n";
+
+// What a supplied fetch makes of this answer.
+fn eventAnswer(status: i64, media: []const u8, text: []const u8, json: Value) Value {
+    return h.jo(&.{
+        .{ "status", h.vnum(status) },
+        .{ "statusText", h.vstr(if (status < 400) "OK" else "ERR") },
+        .{ "headers", h.jo(&.{.{ "content-type", h.vstr(media) }}) },
+        .{ "json", h.json_thunk(json) },
+        .{ "body", h.vstr(text) },
+        .{ "unreadable", h.vbool(h.is_noval(json) and 0 < text.len) },
+    });
+}
+
+// The same body as a stream: how many chunks were read, and whether it was let go.
+const EventChunks = struct {
+    chunks: []const []const u8,
+    read: usize = 0,
+    released: usize = 0,
+
+    fn next(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *EventChunks = @ptrCast(@alignCast(p));
+        if (self.chunks.len <= self.read) return h.vstr("");
+        self.read += 1;
+        return h.vstr(self.chunks[self.read - 1]);
+    }
+    fn release(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *EventChunks = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return h.vnull();
+    }
+    fn answer(self: *EventChunks) Value {
+        return h.jo(&.{
+            .{ "status", h.vnum(200) },
+            .{ "statusText", h.vstr("OK") },
+            .{ "headers", h.jo(&.{.{ "content-type", h.vstr(EVENT_TYPE) }}) },
+            .{ "stream", h.callable(@ptrCast(self), next) },
+            .{ "cancel", h.callable(@ptrCast(self), release) },
+        });
+    }
+};
+
+fn eventClient(answer: Value, sdkopts: Value) !*sdk.SDK {
+    const given = if (sdkopts == .object) h.clone(sdkopts) else h.omap();
+    h.setp(given, "auth", fh.auth_off());
+    return probeClient(given, fh.constFn(answer));
+}
+
+// One operation through the pipeline's own steps, whose request is answered so.
+fn eventCall(opname: []const u8, answer: Value, sdkopts: Value) !*sdk.Context {
+    return controlledCall(opname, answer, sdkopts, null);
+}
+
+fn controlledCall(opname: []const u8, answer: Value, sdkopts: Value, ctrl: ?Value) !*sdk.Context {
+    const client = try eventClient(answer, sdkopts);
+    const utility = client.get_utility();
+    const ctx = plCtx(client, utility, ctrl);
+    ctx.op = sdk.Operation.make(h.jo(&.{.{ "name", h.vstr(opname) }}));
+    ctx.point = h.jo(&.{
+        .{ "response", h.jo(&.{ .{ "kind", h.vstr("json") }, .{ "media", h.vstr("application/json") } }) },
+        .{ "transform", h.jo(&.{.{ "res", h.vstr("`body.item`") }}) },
+    });
+    ctx.spec = reqSpec();
+    _ = try utility.make_request(ctx);
+    _ = try utility.make_response(ctx);
+    _ = try utility.make_result(ctx);
+    return ctx;
+}
+
+fn eventRecord(text: []const u8) Value {
+    return h.jo(&.{.{ "$body", h.vstr(text) }});
+}
+
+fn expectValue(want: Value, got: Value) !void {
+    try testing.expectEqualStrings(h.jsonify_compact(want), h.jsonify_compact(got));
+}
+
+test "pipeline event stream: its text is the record, which no response transform reads" {
+    for ([_][]const u8{ "load", "create", "update", "patch", "remove" }) |opname| {
+        const result = (try eventCall(opname, eventAnswer(200, EVENT_TYPE, EVENT_TEXT, vnull()), vnull())).result.?;
+        try testing.expect(result.ok);
+        try expectValue(h.vstr(EVENT_TEXT), result.text);
+        try expectValue(eventRecord(EVENT_TEXT), result.resdata);
+    }
+}
+
+test "pipeline event stream: its type counts in any case, and with parameters" {
+    for ([_][]const u8{ EVENT_TYPE ++ "; charset=utf-8", "TEXT/Event-Stream", EVENT_TYPE ++ ";x=y" }) |media| {
+        const ctx = try eventCall("create", eventAnswer(200, media, EVENT_TEXT, vnull()), vnull());
+        try expectValue(eventRecord(EVENT_TEXT), ctx.result.?.resdata);
+    }
+}
+
+test "pipeline event stream: an empty one is an empty text, and a 204 has none" {
+    const empty = (try eventCall("load", eventAnswer(200, EVENT_TYPE, "", vnull()), vnull())).result.?;
+    try testing.expect(empty.ok);
+    try expectValue(eventRecord(""), empty.resdata);
+    const none = (try eventCall("load", eventAnswer(204, EVENT_TYPE, "", vnull()), vnull())).result.?;
+    try testing.expect(none.ok);
+    try testing.expect(h.is_noval(none.resdata));
+}
+
+// A server may send plain JSON under this type, which has always given its record.
+test "pipeline event stream: a body that is one JSON value is its record, not a text" {
+    const record = h.jo(&.{.{ "id", h.vstr("e1") }});
+    const answer = eventAnswer(200, EVENT_TYPE, "{\"item\": {\"id\": \"e1\"}}", h.jo(&.{.{ "item", record }}));
+    try expectValue(record, (try eventCall("load", answer, vnull())).result.?.resdata);
+}
+
+test "pipeline event stream: a stream a transport hands over is read once, and let go past the bound" {
+    var two: EventChunks = .{ .chunks = &.{ "data: one\n\n", "data: two\n\n" } };
+    const kept = (try eventCall("load", two.answer(), vnull())).result.?;
+    try expectValue(eventRecord("data: one\n\ndata: two\n\n"), kept.resdata);
+    try testing.expectEqual(@as(usize, 0), two.released);
+
+    var one: EventChunks = .{ .chunks = &.{ "{\"item\": {\"id\":", " \"e1\"}}" } };
+    const record = (try eventCall("load", one.answer(), vnull())).result.?;
+    try expectValue(h.jo(&.{.{ "id", h.vstr("e1") }}), record.resdata);
+
+    const chunk = "x" ** 40;
+    var long: EventChunks = .{ .chunks = &.{ chunk, chunk, chunk } };
+    const bound = h.jo(&.{.{ "limit", h.jo(&.{.{ "buffer", h.vnum(64) }}) }});
+    const refused = (try eventCall("load", long.answer(), bound)).result.?;
+    try testing.expectEqualStrings("response_too_large", refused.err.?.code);
+    try testing.expectEqual(@as(usize, 2), long.read);
+    try testing.expectEqual(@as(usize, 1), long.released);
+}
+
+test "pipeline event stream: one whose read fails is a failed read, or a cancelled call" {
+    const Cut = struct {
+        cancel: bool,
+        flag: std.atomic.Value(bool) = .init(false),
+
+        fn next(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+            const self: *@This() = @ptrCast(@alignCast(p));
+            self.flag.store(self.cancel, .seq_cst);
+            return error.ConnectionGone;
+        }
+    };
+    const cases = [_]struct { cancel: bool, code: []const u8 }{
+        .{ .cancel = false, .code = "response_body_read" },
+        .{ .cancel = true, .code = "request_aborted" },
+    };
+    for (cases) |case| {
+        var cut: Cut = .{ .cancel = case.cancel };
+        const answer = h.jo(&.{
+            .{ "status", h.vnum(200) },
+            .{ "headers", h.jo(&.{.{ "content-type", h.vstr(EVENT_TYPE) }}) },
+            .{ "stream", h.callable(@ptrCast(&cut), Cut.next) },
+        });
+        const ctrl = h.jo(&.{.{ "signal", sdk.cancel_signal(&cut.flag) }});
+        const result = (try controlledCall("load", answer, vnull(), ctrl)).result.?;
+        try testing.expect(!result.ok);
+        try testing.expectEqualStrings(case.code, result.err.?.code);
+    }
+}
+
+test "pipeline event stream: a list, another type and a failed status keep their errors" {
+    const cases = [_]struct { opname: []const u8, status: i64, media: []const u8, code: []const u8 }{
+        .{ .opname = "list", .status = 200, .media = EVENT_TYPE, .code = "response_content_type" },
+        .{ .opname = "load", .status = 200, .media = "text/html", .code = "response_content_type" },
+        .{ .opname = "load", .status = 200, .media = "text/plain", .code = "response_content_type" },
+        .{ .opname = "load", .status = 401, .media = EVENT_TYPE, .code = "request_status" },
+    };
+    for (cases) |case| {
+        const ctx = try eventCall(case.opname, eventAnswer(case.status, case.media, EVENT_TEXT, vnull()), vnull());
+        const result = ctx.result.?;
+        try testing.expect(!result.ok);
+        try testing.expectEqualStrings(case.code, result.err.?.code);
+        try testing.expect(null != std.mem.indexOf(u8, result.err.?.msg, "body: event: ping"));
+    }
+}
+
+test "pipeline event stream: it is held to limit.buffer" {
+    const bound = h.jo(&.{.{ "limit", h.jo(&.{.{ "buffer", h.vnum(64) }}) }});
+    const text = "x" ** 64;
+    const kept = (try eventCall("load", eventAnswer(200, EVENT_TYPE, text, vnull()), bound)).result.?;
+    try expectValue(eventRecord(text), kept.resdata);
+    const refused = (try eventCall("load", eventAnswer(200, EVENT_TYPE, text ++ "x", vnull()), bound)).result.?;
+    try testing.expectEqualStrings("response_too_large", refused.err.?.code);
+}
+
+test "pipeline event stream: a cleaned copy masks a secret in it, and calls it no file" {
+    const secret = "PIPELINE-STREAM-a1b2c3d4e5f6";
+    const ctx = try eventCall("load", eventAnswer(200, EVENT_TYPE, "data: " ++ secret ++ "\n\n", vnull()), h.jo(&.{
+        .{ "clean", h.jo(&.{ .{ "values", h.ja(&.{h.vstr(secret)}) }, .{ "mask", h.vstr("[redacted]") } }) },
+    }));
+    try expectValue(eventRecord("data: [redacted]\n\n"), ctx.client.?.get_utility().clean(ctx, ctx.result.?.body));
+}
+
+// The query of the URL a raw request asks, or the code that refuses it.
+fn rawAsked(client: *sdk.SDK, args: Value) []const u8 {
+    const def = client.prepare(args) catch return client.get_root_ctx().pending_err.?.code;
+    const url = h.get_str(def, "url") orelse "";
+    return url[std.mem.indexOfScalar(u8, url, '?') orelse 0 ..];
+}
+
+test "pipeline raw request: takes a query as text, and refuses an argument without names" {
+    const client = try eventClient(vnull(), vnull());
+    const path = h.vstr("x?z=0#end");
+    for ([_][2][]const u8{ .{ "q=1", "?z=0&q=1#end" }, .{ "?q=1", "?z=0&q=1#end" }, .{ "", "?z=0#end" } }) |case| {
+        const args = h.jo(&.{ .{ "path", path }, .{ "query", h.vstr(case[0]) } });
+        try testing.expectEqualStrings(case[1], rawAsked(client, args));
+    }
+    for ([_][]const u8{ "headers", "query", "params" }) |name| {
+        try testing.expectEqualStrings("?z=0#end", rawAsked(client, h.jo(&.{ .{ "path", path }, .{ name, vnull() } })));
+        for ([_]Value{ h.ja(&.{h.vstr("a")}), h.vnum(5) }) |val| {
+            const args = h.jo(&.{ .{ "path", path }, .{ name, val } });
+            try testing.expectEqualStrings("request_args_invalid", rawAsked(client, args));
+        }
+    }
+    try testing.expectEqualStrings("request_args_invalid", rawAsked(client, h.vstr("x")));
+    const res = client.direct(h.jo(&.{ .{ "path", h.vstr("x") }, .{ "headers", h.vstr("X-A: 1") } }));
+    const told = h.get_str(res, "err") orelse "";
+    try testing.expect(null != std.mem.indexOf(u8, told, "takes names with their values, got string"));
+}
+
+test "pipeline: a failed GraphQL request gives the code of the kind its server names" {
+    const cases = [_]struct { first: Value, code: []const u8, missing: bool }{
+        .{ .first = h.jo(&.{.{ "type", h.vstr("NOT_FOUND") }}), .code = "request_notfound", .missing = true },
+        .{ .first = h.jo(&.{.{ "extensions", h.jo(&.{.{ "code", h.vstr("THROTTLED") }}) }}), .code = "request_ratelimit", .missing = false },
+        .{ .first = h.jo(&.{.{ "message", h.vstr("No kind") }}), .code = "request_graphql", .missing = false },
+    };
+    for (cases) |case| {
+        const code = sdk.utilmod.graphql_error_code(case.first);
+        try testing.expectEqualStrings(case.code, code);
+        try testing.expectEqual(case.missing, sdk.ProjectNameError.make(code, "x").not_found());
+    }
+
+    const answer = h.jo(&.{.{ "errors", h.ja(&.{h.jo(&.{.{ "message", h.vstr("No such thing") }})}) }});
+    const client = try eventClient(eventAnswer(200, "application/json", "{}", answer), vnull());
+    const res = client.graphql("query { a }", vnull(), vnull());
+    try expectValue(h.vbool(false), h.getp(res, "ok"));
+    try expectValue(h.vstr("ProjectNameSDK: graphql: No such thing"), h.getp(res, "err"));
+}
+
+test "pipeline event stream: direct answers its text as the data" {
+    const args = h.jo(&.{
+        .{ "method", h.vstr("POST") },
+        .{ "path", h.vstr("/thing") },
+        .{ "body", h.jo(&.{.{ "stream", h.vbool(true) }}) },
+    });
+    for ([_][]const u8{ EVENT_TEXT, "" }) |text| {
+        const client = try eventClient(eventAnswer(200, EVENT_TYPE ++ "; charset=utf-8", text, vnull()), vnull());
+        const res = client.direct(args);
+        try expectValue(h.vbool(true), h.getp(res, "ok"));
+        try expectValue(h.vstr(text), h.getp(res, "data"));
+        try expectValue(h.vstr(text), h.getp(res, "text"));
+        try testing.expect(h.is_noval(h.getp(res, "err")));
+    }
+
+    const record = h.jo(&.{.{ "id", h.vstr("e1") }});
+    const json = try eventClient(eventAnswer(200, EVENT_TYPE, "{\"id\": \"e1\"}", record), vnull());
+    try expectValue(record, h.getp(json.direct(args), "data"));
+
+    const cases = [_]struct { status: i64, media: []const u8, said: []const u8 }{
+        .{ .status = 200, .media = "text/html", .said = "expected JSON, got text/html" },
+        .{ .status = 401, .media = EVENT_TYPE, .said = "request: 401: ERR" },
+    };
+    for (cases) |case| {
+        const client = try eventClient(eventAnswer(case.status, case.media, EVENT_TEXT, vnull()), vnull());
+        const res = client.direct(args);
+        try expectValue(h.vbool(false), h.getp(res, "ok"));
+        try testing.expect(null != std.mem.indexOf(u8, h.get_str(res, "err") orelse "", case.said));
+    }
 }

@@ -20,8 +20,7 @@ sub create {
     my $result = $ctx->{result};
     if ($result) {
       if ($result->{resdata}) {
-        $self->{_data} = ProjectNameHelpers::to_map(
-          Voxgig::Struct::clone($result->{resdata})) || {};
+        $self->{_data} = ProjectNameHelpers::to_map($result->{resdata}) || {};
       }
     }
     return;

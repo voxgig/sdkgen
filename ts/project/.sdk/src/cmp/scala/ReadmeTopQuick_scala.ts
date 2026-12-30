@@ -9,7 +9,7 @@ import {
 
 import { scalaVarName, scalaPackage, scalaListMatch, scalaLit, quickClient, quickOptions } from './utility_scala'
 
-import { LANG, javaMapItems, javaMapOf } from './Language_scala'
+import { LANG, javaMapItems, javaMapOf, scalaAccessor } from './Language_scala'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -40,7 +40,7 @@ ${shown ? `import ${scalaPackage(model)}.core.SdkEntity\n` : ''}
 
   if (exampleEntity) {
     const eVar = scalaVarName(exampleEntity.name)
-    const accessor = scalaVarName(exampleEntity.name)
+    const accessor = scalaAccessor(exampleEntity.name)
     const eNameLower = nom(exampleEntity, 'Name').toLowerCase()
     const opnames = entityOps(exampleEntity)
     const primary = entityPrimaryOp(exampleEntity)

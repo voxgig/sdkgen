@@ -189,33 +189,28 @@ sub to_string {
 
 # #SecretsAccessor
 sub prepare {
-  my ($self, $fetchargs) = @_;
+  my ($self, @given) = @_;
   my $utility = $self->{_utility};
-  $fetchargs = {} unless defined $fetchargs;
+  my ($fetchargs, $refused) = ProjectNameUtilities::direct_args(@given);
 
   my $ctx = $utility->{make_context}->({
     'opname' => 'prepare',
     'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
-  $ctx->{out}{direct} = {
-    'query' => ProjectNameHelpers::gp($fetchargs, 'query'), 'path' => ProjectNameHelpers::gp($fetchargs, 'path'),
-  };
+  die $ctx->make_error('request_args_invalid', $refused) if defined $refused;
+  my $path = $fetchargs->{path};
+  $ctx->{out}{direct} = { 'query' => $fetchargs->{query}, 'path' => $path };
 
-  my $path = ProjectNameHelpers::gp($fetchargs, 'path');
-  $path = '' unless defined $path && !ref $path;
-  my $method_val = ProjectNameHelpers::gp($fetchargs, 'method');
-  $method_val = 'GET' unless defined $method_val && !ref $method_val && '' ne $method_val;
-  $method_val = uc $method_val;
+  my $method_val = uc $fetchargs->{method};
   unless (ProjectNameOption::allows(
     ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowmethod}), $method_val)) {
-    my $allow_method = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'});
-    $allow_method = '' unless defined $allow_method && !ref $allow_method;
+    my $allow_method = ProjectNameOption::listed(
+      ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'}));
     die $ctx->make_error('spec_method_allow', "Method \"$method_val\" not allowed by SDK option "
       . $ProjectNameOption::OPTION{'allow.method'}{path} . " value: \"$allow_method\"");
   }
-  my $params = ProjectNameUtilities::direct_params($ctx, $path,
-    ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'params')));
-  my $query = { %{ ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'query')) || {} } };
+  my $params = ProjectNameUtilities::direct_params($ctx, $path, $fetchargs->{params});
+  my $query = { %{ $fetchargs->{query} || {} } };
   my $headers = $utility->{prepare_headers}->($ctx);
 
   my $base = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
@@ -229,7 +224,7 @@ sub prepare {
     'base' => $base, 'prefix' => $prefix, 'suffix' => $suffix,
     'path' => $path, 'method' => $method_val,
     'params' => $params, 'query' => $query, 'headers' => $headers,
-    'body' => ProjectNameHelpers::gp($fetchargs, 'body'),
+    'body' => $fetchargs->{body},
     'step' => 'start',
   });
 
@@ -256,11 +251,11 @@ sub prepare {
 # Blocking it means denying BOTH the 'direct' and 'graphql' tokens, since
 # either one reaches the same endpoint.
 sub direct {
-  my ($self, $fetchargs) = @_;
+  my ($self, @fetchargs) = @_;
 
   return $self->_op_denied('direct') unless $self->_op_allowed('direct');
 
-  return $self->_raw_request($fetchargs);
+  return $self->_raw_request(@fetchargs);
 }
 
 # Is this raw-access op permitted by the SDK's allow.op option?
@@ -286,13 +281,17 @@ sub _op_denied {
 # caller-supplied marker would let anyone opt straight back out of the gate
 # by passing it.
 sub _raw_request {
-  my ($self, $fetchargs) = @_;
+  my ($self, @given) = @_;
   my $utility = $self->{_utility};
 
   # direct() is the raw-HTTP escape hatch: it always returns a result hash
   # ({ ok => ..., ... }) and never dies. prepare() dies on error, so trap
   # that and surface it in the hash.
-  my $fetchdef = eval { $self->prepare($fetchargs) };
+  my ($fetchargs, $refused);
+  my $fetchdef = eval {
+    ($fetchargs, $refused) = ProjectNameUtilities::direct_args(@given);
+    $self->prepare(defined $refused ? @given : $fetchargs);
+  };
   if (my $prep_err = $@) {
     return { 'ok' => 0, 'err' => $prep_err };
   }
@@ -301,9 +300,7 @@ sub _raw_request {
     'opname' => 'direct',
     'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
-  $ctx->{out}{direct} = {
-    'query' => ProjectNameHelpers::gp($fetchargs, 'query'), 'path' => ProjectNameHelpers::gp($fetchargs, 'path'),
-  };
+  $ctx->{out}{direct} = { 'query' => $fetchargs->{query}, 'path' => $fetchargs->{path} };
 
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my ($fetched, $fetch_err) = $utility->{fetcher}->($ctx, $url, $fetchdef);
@@ -335,25 +332,29 @@ sub _raw_request {
     my $no_body = (204 == $status || 304 == $status
       || (defined $content_length && '0' eq "$content_length")) ? 1 : 0;
 
+    my $events = ProjectNameUtilities::is_event_stream($status, $headers);
     my $json_data;
     my $body_err;
     my $jf = ProjectNameHelpers::gp($fetched, 'json');
+    my $reads = !$no_body && ref $jf eq 'CODE' && ProjectNameUtilities::has_body($fetched);
     unless ($no_body) {
-      if (ref $jf eq 'CODE') {
-        # Non-JSON body - leave data undef, keep status/headers.
-        $json_data = eval { $jf->() };
-      }
-      if (ProjectNameHelpers::gp($fetched, 'unreadable')) {
+      my $read = !$reads || eval { $json_data = $jf->(); 1 };
+      my $raised = $read ? undef : $@;
+      my $body = ProjectNameHelpers::gp($fetched, 'body');
+      if ((!$read || ProjectNameHelpers::gp($fetched, 'unreadable'))
+        && !($events && defined $body && !ref $body)) {
         my $reason = ProjectNameHelpers::gp($fetched, 'statusText');
         my $failed = ($status >= 200 && $status < 300) ? undef
           : $ctx->make_error('request_status',
             "request: $status: " . (defined $reason ? $reason : ''));
-        $body_err = ProjectNameUtilities::unreadable_body($ctx, $status, $headers,
-          ProjectNameHelpers::gp($fetched, 'body'), $fetchdef->{headers}, $failed);
+        my $sent = $fetchdef->{headers};
+        $body_err = $read
+          ? ProjectNameUtilities::unreadable_body($ctx, $status, $headers, $body, $sent, $failed)
+          : ProjectNameUtilities::body_error($ctx, $status, $headers, $sent, $failed, $raised);
       }
     }
     # An answer whose body direct() does not read is let go.
-    ProjectNameUtilities::cancel_body($fetched) if $no_body || ref $jf ne 'CODE';
+    ProjectNameUtilities::cancel_body($fetched) unless $reads;
 
     my $out = {
       'ok' => (!defined $body_err && $status >= 200 && $status < 300) ? 1 : 0,
@@ -366,7 +367,12 @@ sub _raw_request {
     $out->{text} = $text
       if defined $text && !ref $text && !ProjectNameUtilities::is_binary_response(undef,
         ProjectNameUtilities::header_value($headers, 'content-type'));
-    $out->{err} = $utility->{clean}->($ctx, $body_err) if defined $body_err;
+    $out->{data} = ProjectNameUtilities::body_text($text)
+      if $events && defined $out->{text} && (!defined $json_data || Voxgig::Struct::is_jnull($json_data));
+    if (defined $body_err) {
+      $body_err->{status} = $status;
+      $out->{err} = $utility->{clean}->($ctx, $body_err);
+    }
     return $out;
   }
 
@@ -397,7 +403,7 @@ sub graphql {
     'headers' => { 'content-type' => 'application/json' },
     'body' => {
       'query' => defined $query ? $query : '',
-      'variables' => (ref $variables eq 'HASH') ? $variables : {},
+      'variables' => ProjectNameUtilities::record($variables) || {},
     },
     'ctrl' => (ref $ctrl eq 'HASH') ? $ctrl : {},
   });
@@ -415,8 +421,11 @@ sub graphql {
     my $first = $errors->[0];
     my $msg = (ref $first eq 'HASH') ? $first->{'message'} : undef;
     $msg = 'graphql error' unless defined $msg && $msg ne '';
+    my $err = $self->{_rootctx}->make_error(ProjectNameUtilities::graphql_error_code($first),
+      "ProjectNameSDK: graphql: $msg");
+    $err->{status} = $res->{'status'};
     $res->{'ok'} = 0;
-    $res->{'err'} = "ProjectNameSDK: graphql: $msg";
+    $res->{'err'} = $self->{_utility}->{clean}->($self->{_rootctx}, $err);
     $res->{'graphql'} = $errors;
   }
 
@@ -427,12 +436,10 @@ sub graphql {
 
 sub test {
   my ($class, $testopts, $sdkopts) = @_;
-  $sdkopts = {} unless defined $sdkopts;
-  $sdkopts = Voxgig::Struct::clone($sdkopts);
   $sdkopts = {} unless Voxgig::Struct::ismap($sdkopts);
+  $sdkopts = Voxgig::Struct::clone(ProjectNameUtilities::named_options($sdkopts));
 
-  $testopts = {} unless defined $testopts;
-  $testopts = Voxgig::Struct::clone($testopts);
+  $testopts = Voxgig::Struct::clone(ProjectNameUtilities::plain($testopts));
   $testopts = {} unless Voxgig::Struct::ismap($testopts);
   $testopts->{active} = Voxgig::Struct::JTRUE();
 

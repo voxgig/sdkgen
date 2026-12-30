@@ -172,6 +172,14 @@ func hasOption(id string) bool {
 	return has && entry.Active
 }
 
+// Whether an option is refused as moved at a former path: a project's own list
+// of them may leave one out.
+func movedFrom(id string, was string) bool {
+	entry := core.OPTION[id]
+	return hasOption(id) && (slices.Contains(entry.Was, was) ||
+		nil != entry.Earlier && was == entry.Earlier.At && "option_moved" == entry.Earlier.Code)
+}
+
 // Whether a caller can set an option: active, or one the SDK has no record of,
 // which a feature an extend instance carries reads from the feature map.
 func settable(id string) bool {
@@ -445,66 +453,66 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 		return map[string]any{"feature": map[string]any{name: opts}}
 	}
 
+	// How many of the given options this SDK refuses as moved, each naming its path now.
+	type given struct {
+		options map[string]any
+		was, id string
+	}
+	moved := func(t *testing.T, cases ...given) int {
+		t.Helper()
+		count := 0
+		for _, c := range cases {
+			if movedFrom(c.id, c.was) {
+				says(t, c.options, "option_moved", c.was+" option has moved: set "+pathOf(c.id)+" instead")
+				count++
+			}
+		}
+		return count
+	}
+
 	t.Run("a moved option names its path now", func(t *testing.T) {
-		says(t, map[string]any{"prefix": "/v1"}, "option_moved",
-			"prefix option has moved: set "+pathOf("path.prefix")+" instead")
-		says(t, map[string]any{"suffix": ".json"}, "option_moved",
-			"suffix option has moved: set "+pathOf("path.suffix")+" instead")
-		says(t, map[string]any{"maxBuffer": 10}, "option_moved",
-			"maxBuffer option has moved: set "+pathOf("limit.buffer")+" instead")
-		says(t, map[string]any{"server": "sandbox"}, "option_moved",
-			"server option has moved: set "+pathOf("server.name")+" instead")
-		says(t, map[string]any{"server": map[string]any{"region": "us"}}, "option_moved",
-			"server option has moved: set "+pathOf("server.variable")+" instead")
+		if 0 == moved(t,
+			given{map[string]any{"prefix": "/v1"}, "prefix", "path.prefix"},
+			given{map[string]any{"suffix": ".json"}, "suffix", "path.suffix"},
+			given{map[string]any{"maxBuffer": 10}, "maxBuffer", "limit.buffer"},
+			given{map[string]any{"server": "sandbox"}, "server", "server.name"},
+			given{map[string]any{"server": map[string]any{"region": "us"}}, "server", "server.variable"},
+		) {
+			t.Skip("this SDK lists no former path of these options")
+		}
 	})
 
 	t.Run("a feature option at its source key names its path now, in either form of feature", func(t *testing.T) {
-		moved := 0
-		if hasOption("feature.retry.count") {
-			for _, given := range []any{map[string]any{"retry": map[string]any{"active": true, "retries": 3}},
-				[]any{map[string]any{"name": "retry", "active": true, "retries": 3}}} {
-				says(t, map[string]any{"feature": given}, "option_moved",
-					"feature.retry.retries option has moved: set "+pathOf("feature.retry.count")+" instead")
-			}
-			says(t, feature("retry", map[string]any{"maxDelay": 9}), "option_moved",
-				"feature.retry.maxDelay option has moved: set "+pathOf("feature.retry.delay.max")+" instead")
-			moved++
-		}
-		if hasOption("feature.proxy.bypass") {
-			says(t, feature("proxy", map[string]any{"noProxy": []any{"x"}}), "option_moved",
-				"feature.proxy.noProxy option has moved: set "+pathOf("feature.proxy.bypass")+" instead")
-			moved++
-		}
-		if hasOption("feature.binary.size.max") {
-			says(t, feature("binary", map[string]any{"maxBytes": 9}), "option_moved",
-				"feature.binary.maxBytes option has moved: set "+pathOf("feature.binary.size.max")+" instead")
-			moved++
-		}
-		if hasOption("feature.test.net.fail.times") {
-			says(t, feature("test", map[string]any{"net": map[string]any{"failTimes": 1}}), "option_moved",
-				"feature.test.net.failTimes option has moved: set "+pathOf("feature.test.net.fail.times")+" instead")
-			moved++
-		}
-		if 0 == moved {
-			t.Skip("this SDK generates none of the features whose options moved")
+		if 0 == moved(t,
+			given{feature("retry", map[string]any{"active": true, "retries": 3}),
+				"feature.retry.retries", "feature.retry.count"},
+			given{map[string]any{"feature": []any{map[string]any{"name": "retry", "active": true, "retries": 3}}},
+				"feature.retry.retries", "feature.retry.count"},
+			given{feature("retry", map[string]any{"maxDelay": 9}),
+				"feature.retry.maxDelay", "feature.retry.delay.max"},
+			given{feature("proxy", map[string]any{"noProxy": []any{"x"}}),
+				"feature.proxy.noProxy", "feature.proxy.bypass"},
+			given{feature("binary", map[string]any{"maxBytes": 9}),
+				"feature.binary.maxBytes", "feature.binary.size.max"},
+			given{feature("test", map[string]any{"net": map[string]any{"failTimes": 1}}),
+				"feature.test.net.failTimes", "feature.test.net.fail.times"},
+		) {
+			t.Skip("this SDK lists no source key of these feature options")
 		}
 	})
 
 	t.Run("a secrets credential moved to the client options names it", func(t *testing.T) {
-		if !hasOption("refresh") {
+		exchange := func(key string) map[string]any {
+			return feature("secrets", map[string]any{"exchange": map[string]any{key: "c1"}})
+		}
+		if 0 == moved(t,
+			given{exchange("refresh"), "feature.secrets.exchange.refresh", "refresh"},
+			given{exchange("clientid"), "feature.secrets.exchange.clientid", "client.id"},
+			given{exchange("clientsecret"), "feature.secrets.exchange.clientsecret", "client.secret"},
+			given{exchange("scope"), "feature.secrets.exchange.scope", "client.scope"},
+		) {
 			t.Skip("this SDK does not generate the secrets feature")
 		}
-		exchange := func(key string, value any) map[string]any {
-			return feature("secrets", map[string]any{"exchange": map[string]any{key: value}})
-		}
-		says(t, exchange("refresh", "r1"), "option_moved",
-			"feature.secrets.exchange.refresh option has moved: set "+pathOf("refresh")+" instead")
-		says(t, exchange("clientid", "c1"), "option_moved",
-			"feature.secrets.exchange.clientid option has moved: set "+pathOf("client.id")+" instead")
-		says(t, exchange("clientsecret", "c1"), "option_moved",
-			"feature.secrets.exchange.clientsecret option has moved: set "+pathOf("client.secret")+" instead")
-		says(t, exchange("scope", "s"), "option_moved",
-			"feature.secrets.exchange.scope option has moved: set "+pathOf("client.scope")+" instead")
 	})
 
 	// A former path that several options list names each of them.
@@ -681,6 +689,46 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 			t.Fatalf("test.active should switch the test feature on, got %v", on)
 		}
 	})
+}
+
+// A feature that starts has the settings the model gives it, whether its
+// switch alone is given or the model starts it, and wherever this SDK sets the
+// switch.
+func TestConstructionAFeatureThatStartsHasTheModelsSettings(t *testing.T) {
+	features := core.ToMapAny(sdk.MakeConfig()["feature"])
+	at := func(name string) string { return pathOf("feature." + name + ".active") }
+	switches := []string{""}
+	for name := range features {
+		switches = append(switches, name)
+	}
+	held := 0
+	for _, on := range switches {
+		given := asGiven(merged(map[string]any{"base": "https://required.example.test"}, authOff()))
+		if "" != on {
+			place(given, at(on), true)
+		}
+		options := filled(given)
+		out, err := constructAt(options, sdk.MakeConfig())
+		if nil != err {
+			t.Fatalf("%s: %v", on, err)
+		}
+		for name, own := range features {
+			if true != walk(out, at(name)) {
+				continue
+			}
+			for key, value := range core.ToMapAny(core.ToMapAny(own)["options"]) {
+				path := pathOf("feature") + "." + name + "." + key
+				if "active" == key || nil != walk(options, path) {
+					continue
+				}
+				if want, got := vs.Jsonify(value), vs.Jsonify(walk(out, path)); want != got {
+					t.Errorf("%s: %s, want %s", path, got, want)
+				}
+				held++
+			}
+		}
+	}
+	fmt.Printf("features: a client held %d setting(s) of the model\n", held)
 }
 
 // A list option replaces the default whole: a merge by index would keep the
@@ -874,8 +922,10 @@ func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
 		return map[string]any{"status": 200, "ok": true,
 			"json": func() (any, error) { return map[string]any{}, nil }}, nil
 	})
+	// A project may start cache for every client, which would answer the repeats.
 	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": keylessBase, "auth": map[string]any{"active": false},
-		"headers": map[string]any{"x-probe-a": "1"}, "utility": map[string]any{"fetcher": fetcher}}))
+		"headers": map[string]any{"x-probe-a": "1"}, "utility": map[string]any{"fetcher": fetcher},
+		"feature": map[string]any{"cache": map[string]any{"active": false}}}))
 	if nil != err {
 		t.Fatal(err)
 	}
@@ -1412,6 +1462,11 @@ type refusal struct {
 // argument, which the match gives or not.
 func answer401(t *testing.T, options map[string]any, scheme map[string]any, match map[string]any) refusal {
 	t.Helper()
+	return refusedCall(t, options, scheme, map[string]any{"reqmatch": match})
+}
+
+func refusedCall(t *testing.T, options map[string]any, scheme map[string]any, call map[string]any) refusal {
+	t.Helper()
 	var wire keylessRequest
 	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
 		wire = keylessRequest{url: fullurl, headers: lowered(fetchdef)}
@@ -1432,7 +1487,7 @@ func answer401(t *testing.T, options map[string]any, scheme map[string]any, matc
 	}
 	point := map[string]any{"parts": []any{}, "args": args,
 		"params": []any{}, "alias": map[string]any{}, "transform": map[string]any{}}
-	ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point, "reqmatch": match},
+	ctx := utility.MakeContext(merged(map[string]any{"opname": "list", "point": point}, call),
 		client.GetRootCtx())
 	if _, err := utility.MakeSpec(ctx); nil != err {
 		t.Fatal(err)
@@ -1919,6 +1974,13 @@ func TestConstructionWhatACallPassesReplacesTheClientsWhateverAHeadersCase(t *te
 			}
 			if want != carried(argued.wire, one.scheme) {
 				t.Errorf("an argument with %v: %+v", given, argued.wire)
+			}
+			// Through a binary handle, what the entity's match holds is the call's own.
+			handled := refusedCall(t, given, one.scheme, map[string]any{
+				"match": map[string]any{name: "HELD01"},
+				"ctrl":  map[string]any{"transfer": map[string]any{"slot": "", "direction": "write"}}})
+			if strings.Replace(want, "CALL01", "HELD01", 1) != carried(handled.wire, one.scheme) {
+				t.Errorf("a handle with %v: %+v", given, handled.wire)
 			}
 			sent++
 		}

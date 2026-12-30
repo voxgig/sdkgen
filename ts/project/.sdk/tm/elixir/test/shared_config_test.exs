@@ -27,7 +27,6 @@ defmodule ProjectName.SharedConfigTest do
   test "test-mode operations leave the shared config as built" do
     entities = S.getprop(ProjectName.Config.make_config(), "entity")
     names = if S.ismap(entities), do: S.keysof(entities), else: []
-    Code.ensure_loaded(ProjectName)
 
     if names == [] do
       IO.puts("shared config: skipped, this SDK has no entity")
@@ -36,13 +35,12 @@ defmodule ProjectName.SharedConfigTest do
 
       calls =
         for name <- names,
-            fun = String.to_atom(name),
-            function_exported?(ProjectName, fun, 2),
+            ProjectName.Omni.entity(sdk, name) != nil,
             ops = S.getprop(S.getprop(entities, name), "op"),
             opname <- S.keysof(ops),
             opname in @ops,
             point <- elems(S.getprop(S.getprop(ops, opname), "points")) do
-          ent = apply(ProjectName, fun, [sdk, nil])
+          ent = ProjectName.Omni.entity(sdk, name)
 
           try do
             apply(S.getprop(ent, "_module"), String.to_atom(opname), [ent, endpoint_args(point)])

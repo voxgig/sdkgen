@@ -24,7 +24,8 @@ defmodule ProjectName.Error do
     if is_number(s), do: trunc(s), else: -1
   end
 
-  def not_found?(%__MODULE__{} = e), do: 404 == status(e)
+  # A GraphQL server says so in its errors, under any status.
+  def not_found?(%__MODULE__{} = e), do: 404 == status(e) or "request_notfound" == e.code
 end
 
 # The context holds the live spec and options, and an error is what gets

@@ -42,6 +42,8 @@ fun transformRequest(ctx: Context): Any? {
     ctx.spec!!.step = "reqform"
   }
 
+  // A hook may have set it.
+  ctx.reqdata = Helpers.toMapAny(plain(ctx.reqdata)) ?: linkedMapOf()
   val reqdata = omitKeys(ctx.reqdata, routedArgNames(ctx))
 
   val transform = Helpers.toMapAny(Struct.getprop(ctx.point, "transform"))
@@ -49,6 +51,12 @@ fun transformRequest(ctx: Context): Any? {
 
   val reqform = Struct.getprop(transform, "req", null)
     ?: return stripAction(reqdata)
+
+  val path = formPath(reqform)
+  if (path != null) {
+    // A copy, since a step or a hook may write into the body.
+    return stripAction(Struct.clone(readPath(linkedMapOf("reqdata" to reqdata), path)))
+  }
 
   val fields = bodyFields(reqform)
 

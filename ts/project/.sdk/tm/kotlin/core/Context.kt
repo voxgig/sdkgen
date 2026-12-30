@@ -3,6 +3,8 @@ package KOTLINPACKAGE.core
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
 
+import KOTLINPACKAGE.utility.nameMap
+import KOTLINPACKAGE.utility.plainRecord
 import KOTLINPACKAGE.utility.struct.Struct
 
 /** Per-operation context threaded through the pipeline and feature hooks. */
@@ -83,10 +85,7 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) : Cloneable 
           this.ctrl.actor = a
         }
         (cm["accept"] as? String)?.let { this.ctrl.accept = it }
-        val h = cm["headers"]
-        if (h is MutableMap<*, *>) {
-          this.ctrl.headers = h as MutableMap<String, Any?>
-        }
+        this.ctrl.headers = nameMap(cm["headers"])
         val p = cm["paging"]
         if (p is MutableMap<*, *>) {
           this.ctrl.paging = p as MutableMap<String, Any?>
@@ -187,9 +186,9 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) : Cloneable 
 
     // Data
     this.data = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "data")) ?: linkedMapOf()
-    this.reqdata = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "reqdata")) ?: linkedMapOf()
+    this.reqdata = Helpers.toMapAny(plainRecord(Helpers.getCtxProp(ctxmap, "reqdata"))) ?: linkedMapOf()
     this.match = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "match")) ?: linkedMapOf()
-    this.reqmatch = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "reqmatch")) ?: linkedMapOf()
+    this.reqmatch = Helpers.toMapAny(plainRecord(Helpers.getCtxProp(ctxmap, "reqmatch"))) ?: linkedMapOf()
 
     // Point
     val t = Helpers.getCtxProp(ctxmap, "point")

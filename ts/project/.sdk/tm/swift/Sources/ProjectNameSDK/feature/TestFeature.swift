@@ -79,14 +79,107 @@ private func testDeclaredIdField(_ config: VMap?, _ entityName: String) -> Strin
   return field
 }
 
+// The keys besides `id` a record is found by: declared field, then route
+// parameter.
+private func testOwnIdFields(_ config: VMap?, _ entityName: String) -> [String] {
+  let declared = testDeclaredIdField(config, entityName)
+  let route = testRouteIdField(config, entityName)
+  return (declared.map { [$0] } ?? []) + ("id" == route || route == declared ? [] : [route])
+}
+
+private func testActionOf(_ point: VMap?) -> String? {
+  return gpath(point, "select", "$action").asString
+}
+
+private func testTerminal(_ point: Value) -> Bool {
+  return (gp(point, "parts").asList?.items.last?.asString ?? "").hasPrefix("{")
+}
+
+// The entity's own endpoint, not a cross-reference from another resource that
+// also returns it, by the rule makePoint falls back to: one that no action
+// names, then a terminal `{id}`, which marks a record route, then the
+// shallower path.
+private func testOwnPoint(_ points: Value) -> Value? {
+  func depth(_ point: Value) -> Int {
+    return gp(point, "parts").asList?.items.count ?? 0
+  }
+
+  let all = points.asList?.items ?? []
+  let plain = all.filter { nil == testActionOf($0.asMap) }
+  let routes = plain.isEmpty ? all : plain
+  guard var best = routes.first else { return nil }
+  for point in routes {
+    if testTerminal(point) != testTerminal(best) ? testTerminal(point) : depth(point) < depth(best) {
+      best = point
+    }
+  }
+  return best
+}
+
+private func testReqdNames(_ point: Value, _ kind: String) -> [String] {
+  let asked = gpath(point, "args", kind).asList?.items ?? []
+  return asked.filter { gp($0, "reqd").asBool == true }.compactMap { gp($0, "name").asString }
+}
+
+// The parameter the entity's own route ends in, else the one query parameter
+// it requires. A route that ends in a literal gives its last parameter, where
+// no operation has a better answer.
+private func testRouteIdField(_ config: VMap?, _ entityName: String) -> String {
+  var fallback: String? = nil
+  for opname in ["load", "remove", "update", "patch"] {
+    guard let best = testOwnPoint(gpath(config, "entity", entityName, "op", opname, "points")) else { continue }
+    let names = testPathParams(best.asMap)
+    if testTerminal(best), let last = names.last { return last }
+    let reqd = testReqdNames(best, "query")
+    if 1 == reqd.count { return reqd[0] }
+    fallback = fallback ?? names.last
+  }
+  return fallback ?? "id"
+}
+
 // The record the mock keeps: the request data without `$body`, which only the
-// wire carries.
+// wire carries, and `$action`.
 private func testRecord(_ reqdata: VMap) -> VMap {
   let out = VMap()
-  for (k, v) in reqdata.entries where k != "$body" {
+  for (k, v) in reqdata.entries where k != "$body" && k != "$action" {
     out.entries[k] = v
   }
   return out
+}
+
+// The stored records a call means. The route it took may ask for more than the
+// one testBuildArgs reads, or take it from the entity. Most seeds name no
+// parent, so that rules out only a record that holds another value.
+private func testMatching(_ ctx: Context, _ op: Operation, _ entmap: VMap, _ args: VMap?) -> Value {
+  let found = select(.map(entmap), testBuildArgs(ctx, op, args))
+  guard let point = ctx.point, nil == testActionOf(point) else { return found }
+
+  let idfrom = gpath(ctx.config, "entity", op.entity, "id", "from")
+  var ents = found.asList?.items ?? []
+  for kind in ["params", "query"] {
+    for arg in gpath(point, "args", kind).asList?.items ?? [] {
+      let name = gp(arg, "name").asString ?? ""
+      if gp(arg, "reqd").asBool != true || name.isEmpty || "id" == name { continue }
+      let want = "query" == kind ? gp(args, name) : paramValue(ctx, point, name)
+      if isNil(want) { continue }
+      let from = gp(idfrom, name).asString
+      ents = ents.filter { ent in
+        let nested: Value = nil == from ? .noval : getpath(ent, .string(from!))
+        let held = [gp(ent, name), nested].filter { !isNil($0) && !isnode($0) }.map { stringify($0) }
+        return held.isEmpty || held.contains(stringify(want))
+      }
+    }
+  }
+  return .list(ents)
+}
+
+// An id is compared as text: the call or the record may hold it as a number.
+private func testIdForms(_ val: Value) -> [Value] {
+  let text = stringify(val)
+  if !text.isEmpty && text.utf8.allSatisfy({ 48 <= $0 && $0 <= 57 }) {
+    return [mapv(("`$LIKE`", .string("^" + text + "$")))]
+  }
+  return val.isNumber ? [val, .string(text)] : [val]
 }
 
 private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Value {
@@ -94,45 +187,11 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
 
   let cfg: Value = ctx.config == nil ? .noval : .map(ctx.config!)
   let points = getpath(cfg, jtp("entity", ctx.entity!.getName(), "op", opname, "points"))
-
-  // Pick the entity's own endpoint from config, not a cross-reference from
-  // another resource that also returns it — the same rule makePoint falls
-  // back to, so the seed-data query is built from the endpoint the request
-  // will actually be sent to: a terminal `{id}` marks a record route, and
-  // failing that the shallower path wins.
-  func pointPartsLen(_ p: Value) -> Int {
-    return getprop(p, .string("parts")).asList?.items.count ?? 0
-  }
-  func pointTerminalParam(_ p: Value) -> Bool {
-    guard let items = getprop(p, .string("parts")).asList?.items, let last = items.last else {
-      return false
-    }
-    return (last.asString ?? "").hasPrefix("{")
-  }
-
-  var point = getelem(points, .int(0))
-  if let candidates = points.asList?.items {
-    for cand in candidates {
-      let candTerm = pointTerminalParam(cand)
-      let bestTerm = pointTerminalParam(point)
-      if candTerm != bestTerm {
-        if candTerm { point = cand }
-      }
-      else if pointPartsLen(cand) < pointPartsLen(point) {
-        point = cand
-      }
-    }
-  }
+  let point = testOwnPoint(points) ?? .noval
 
   // Path AND query: a path-only read misses a query-addressed record
   // (e.g. GET /result?trace_id=), which has no path param at all.
-  let reqdArgs = VList()
-  for kind in ["params", "query"] {
-    // select marks each child it reads, and the point is the shared config's.
-    let argsPath = clone(getpath(point, jtp("args", kind)))
-    reqdArgs.items.append(contentsOf: select(argsPath, .map(vm(("reqd", .bool(true))))).asList?.items ?? [])
-  }
-  let reqd = transformKept(.list(reqdArgs), jtp("`$EACH`", "", "`$KEY.name`"))
+  let compared = ["id"] + testReqdNames(point, "params") + testReqdNames(point, "query")
 
   let qand = VList()
   let q = VMap()
@@ -156,17 +215,12 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
   }
 
   for key in names {
-    let isId = key == "id"
-    let selected = select(reqd, .string(key))
-    let isReqd = !isempty(selected)
-
-    if isId || isReqd {
+    if compared.contains(key) {
       let v = paramValue(ctx, ctx.point, key)
       let ka = gp(op.alias, key)
 
       let qor = VList()
-      // A record's id is its map key, so a number is also tried as its text.
-      for form in v.isNumber ? [v, .string(stringify(v))] : [v] {
+      for form in testIdForms(v) {
         let qm1 = VMap()
         qm1.entries[key] = form
         qor.items.append(.map(qm1))
@@ -206,7 +260,7 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
 
 // A load point that answers bytes under no action: the entity's unnamed read.
 private func testUnnamedRead(_ load: Value) -> Bool {
-  return gpath(load, "select", "$action").asString == nil && gpath(load, "response", "kind").asString == "raw" &&
+  return testActionOf(load.asMap) == nil && gpath(load, "response", "kind").asString == "raw" &&
     gpath(load, "response", "binary").asBool == true
 }
 
@@ -222,7 +276,7 @@ private func testSlotKind(_ point: VMap?, _ opname: String, _ loads: [Value]) ->
     return "read"
   }
   if writes && gpath(point, "body", "kind").asString == "raw" && gpath(point, "body", "binary").asBool == true {
-    let named = gpath(point, "select", "$action").asString != nil
+    let named = testActionOf(point) != nil
     if named || loads.contains(where: { testUnnamedRead($0) }) {
       return "write"
     }
@@ -480,9 +534,12 @@ public final class TestFeature: BaseFeature {
     // Ensure entity ids are correct.
     _ = walk(.map(entity), { key, val, _, path in
       if path.count == 2, val.isMap, key.asString != nil {
-        val.asMap!.entries["id"] = .string(strkey(key))
-        if let idField = testDeclaredIdField(ctx.config, path[0]) {
-          val.asMap!.entries[idField] = .string(strkey(key))
+        let rec = val.asMap!
+        rec.entries["id"] = .string(strkey(key))
+        let declared = testDeclaredIdField(ctx.config, path[0])
+        // A seed that says what its route's parameter holds keeps it.
+        for idField in testOwnIdFields(ctx.config, path[0]) where idField == declared || isNil(gp(rec, idField)) {
+          rec.entries[idField] = .string(strkey(key))
         }
       }
       return val
@@ -508,8 +565,7 @@ public final class TestFeature: BaseFeature {
       }
 
       if op.name == "load" {
-        let args = testBuildArgs(ctx2, op, ctx2.reqmatch)
-        let found = select(.map(entmap), args)
+        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
         let ent = getelem(found, .int(0))
         if isNil(ent) {
           let extra = VMap()
@@ -519,8 +575,7 @@ public final class TestFeature: BaseFeature {
         _ = try? delprop(ent, .string("$KEY"))
         return testRespond(ctx2, 200, clone(ent), nil)
       } else if op.name == "list" {
-        let args = testBuildArgs(ctx2, op, ctx2.reqmatch)
-        let found = select(.map(entmap), args)
+        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
         if isNil(found) {
           let extra = VMap()
           extra.entries["statusText"] = .string("Not found")
@@ -531,8 +586,7 @@ public final class TestFeature: BaseFeature {
         }
         return testRespond(ctx2, 200, clone(found), nil)
       } else if op.name == "update" || op.name == "patch" {
-        let args = testBuildArgs(ctx2, op, testRecord(ctx2.reqdata))
-        let found = select(.map(entmap), args)
+        let found = testMatching(ctx2, op, entmap, testRecord(ctx2.reqdata))
         let ent = getelem(found, .int(0))
         if isNil(ent) {
           // update miss: 404, never another record
@@ -551,10 +605,10 @@ public final class TestFeature: BaseFeature {
         }
         return testRespond(ctx2, 200, clone(ent), nil)
       } else if op.name == "remove" {
-        let args = testBuildArgs(ctx2, op, ctx2.reqmatch)
-        let found = select(.map(entmap), args)
+        let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
         let ent = getelem(found, .int(0))
-        if let entm2 = ent.asMap {
+        // An action has an endpoint of its own, which leaves the record.
+        if let entm2 = ent.asMap, nil == testActionOf(ctx2.point) {
           let id = gp(entm2, "id")
           _ = try? delprop(.map(entmap), id)
         }
@@ -568,13 +622,15 @@ public final class TestFeature: BaseFeature {
             Int.random(in: 0..<0x10000), Int.random(in: 0..<0x10000),
             Int.random(in: 0..<0x10000), Int.random(in: 0..<0x10000)))
         }
-        let ent = clone(.map(testRecord(ctx2.reqdata)))
+        let made = clone(.map(testRecord(ctx2.reqdata)))
+        let stored: Value = nil == testActionOf(ctx2.point) ? .noval : gp(entmap, stringify(id))
+        let ent = stored.isMap ? merge(.list(VList([stored, made]))) : made
         if let entm = ent.asMap {
           entm.entries["id"] = id
-          if let idField = testDeclaredIdField(ctx2.config, op.entity), isNil(entm.entries[idField] ?? .noval) {
+          for idField in testOwnIdFields(ctx2.config, op.entity) where isNil(gp(entm, idField)) {
             entm.entries[idField] = id
           }
-          if let idStr = id.asString { entmap.entries[idStr] = .map(entm) }
+          entmap.entries[stringify(id)] = .map(entm)
           _ = try? delprop(.map(entm), .string("$KEY"))
           if slotkind == "parts" {
             return try self.partsAnswer(ctx2, op.entity, id, _fetchdef) {
@@ -667,7 +723,7 @@ public final class TestFeature: BaseFeature {
       for name in names {
         args.entries[name] = paramValue(ctx, ctx.point, name)
       }
-      ent = getelem(select(.map(entmap), testBuildArgs(ctx, op, args)), .int(0))
+      ent = getelem(testMatching(ctx, op, entmap, args), .int(0))
     }
     if !isNil(ent) {
       _ = try? delprop(ent, .string("$KEY"))
@@ -684,7 +740,7 @@ public final class TestFeature: BaseFeature {
       return testRespond(ctx, 404, .noval, notFound)
     }
 
-    let slot = gpath(ctx.point, "select", "$action").asString ?? ""
+    let slot = testActionOf(ctx.point) ?? ""
     let idv = gp(ent, "id")
     let key = SlotKey(entity: op.entity, id: idv.asString ?? stringify(idv), slot: slot)
     let headers = gp(fetchdef, "headers")

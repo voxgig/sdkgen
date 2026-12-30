@@ -9,7 +9,7 @@ import {
 
 import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString, quickClient, quickOptions } from './utility_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinAccessor } from './Language_kotlin'
 
 
 // A type-correct Kotlin literal for a param: numeric/boolean/array/object
@@ -53,7 +53,7 @@ ${shown ? `import ${kotlinPackage(model)}.core.SdkEntity\n` : ''}
 
   if (exampleEntity) {
     const eVar = kotlinVarName(exampleEntity.name)
-    const accessor = kotlinVarName(exampleEntity.name)
+    const accessor = kotlinAccessor(exampleEntity.name)
     const eNameLower = nom(exampleEntity, 'Name').toLowerCase()
     const opnames = entityOps(exampleEntity)
     const primary = entityPrimaryOp(exampleEntity)

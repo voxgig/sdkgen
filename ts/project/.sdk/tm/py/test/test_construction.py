@@ -427,8 +427,10 @@ def test_construction_a_write_into_the_options_changes_no_request():
         return {"status": 200, "statusText": "OK", "headers": {},
                 "json": lambda: {}, "body": "{}"}, None
 
+    # A project may start cache for every client, which would answer the repeats.
     client = ProjectNameSDK(at_path({"base": KEYLESS_BASE, "auth": OFF,
                                      "headers": {"x-probe-a": "1"},
+                                     "feature": {"cache": OFF},
                                      "utility": {"fetcher": fetcher}}))
     point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
 
@@ -718,6 +720,29 @@ def test_construction_a_list_replaces_its_default_whole():
     print("lists: " + ", ".join(entry["path"] for entry in lists) + " replaced whole")
 
 
+# A feature that starts has the settings the model gives it, whether its switch
+# alone is given or the model starts it, and wherever this SDK sets the switch.
+def test_construction_a_feature_that_starts_has_the_models_settings():
+    config = shared_config()
+    features = config.get("feature") or {}
+    held = 0
+    for on in [None] + list(features):
+        given = as_given({"base": KEYLESS_BASE, "auth": OFF})
+        if on is not None:
+            place(given, path_of("feature." + on + ".active"), True)
+        options = filled(given)
+        out = made(options, config)
+        for name, own in features.items():
+            if walk(out, path_of("feature." + name + ".active")) is not True:
+                continue
+            for key, value in (own.get("options") or {}).items():
+                path = path_of("feature") + "." + name + "." + key
+                if "active" != key and walk(options, path) is None:
+                    assert value == walk(out, path), path
+                    held += 1
+    print("features: a client held %d setting(s) of the model" % held)
+
+
 # Each map an option with a default sits in: an empty one is filled, and a
 # value of another kind is refused, never replaced by the defaults. So is one
 # in place of the feature map that test mode switches the mock on in.
@@ -819,10 +844,11 @@ def buildable(found):
         0 == len(found.get("credential") or [])
 
 
-def answer401(options, scheme=None, match=None):
+def answer401(options, scheme=None, match=None, held=None):
     """A request the server refuses as unauthorized, for a client of these options:
     the client, what it sent, and the message. Its operation declares the
-    scheme's name as an argument, which the match gives or not."""
+    scheme's name as an argument, which the call's match gives or not, or that
+    of the entity whose binary handle makes the call."""
     wire = {}
 
     def fetcher(ctx, fullurl, fetchdef):
@@ -839,7 +865,9 @@ def answer401(options, scheme=None, match=None):
         args[where_of(scheme)] = [
             {"name": name_of(scheme), "orig": name_of(scheme), "kind": where_of(scheme)}]
     point = {"parts": [], "args": args, "params": [], "alias": {}, "transform": {}}
-    ctx = utility.make_context({"opname": "list", "point": point, "reqmatch": match},
+    through = {} if held is None else \
+        {"match": held, "ctrl": {"transfer": {"slot": "", "direction": "write"}}}
+    ctx = utility.make_context(dict({"opname": "list", "point": point, "reqmatch": match}, **through),
                                client.get_root_ctx())
     for step in (utility.make_spec, utility.make_request, utility.make_response):
         _, err = step(ctx)
@@ -1106,6 +1134,10 @@ def test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers
             assert ("KEYED01" if yields else "CALL01") == carried(wire, scheme), \
                 repr(["an argument", given, wire])
             assert not yields or not registered(client, "CALL01"), "what gave way was registered"
+            # Through a binary handle, what the entity's match holds is the call's own.
+            _, wire, _ = answer401(given, scheme, None, {name: "HELD01"})
+            assert ("KEYED01" if yields else "HELD01") == carried(wire, scheme), \
+                repr(["a handle", given, wire])
             sent += 1 if yields else 2
     print("call: what a call passed went out %d time(s)" % sent)
 

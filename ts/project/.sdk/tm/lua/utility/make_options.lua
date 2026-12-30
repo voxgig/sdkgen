@@ -250,8 +250,22 @@ local function add_secrets(cleanctx, opts)
 end
 
 
+-- Whether a feature starts: its switch may sit outside the feature map.
+local function starts(name, dflt, opts, cfgopts)
+  local path = option.feature_path(name, "active")
+  local on = walk(opts, path)
+  if on == nil then
+    on = walk(cfgopts, path)
+  end
+  if on == nil then
+    on = dflt["active"]
+  end
+  return on == true
+end
+
+
 -- The model's options for a feature sit beneath the caller's.
-local function feature_defaults(cfgfeature, feature)
+local function feature_defaults(cfgfeature, feature, opts, cfgopts)
   if feature ~= nil and not is_map(feature) then
     return feature
   end
@@ -262,7 +276,7 @@ local function feature_defaults(cfgfeature, feature)
   for name, fdef in pairs(type(cfgfeature) == "table" and cfgfeature or {}) do
     local dflt = type(fdef) == "table" and fdef["options"] or nil
     local given = out[name]
-    if is_map(dflt) and not (given == nil and dflt["active"] ~= true)
+    if is_map(dflt) and not (given == nil and not starts(name, dflt, opts, cfgopts))
       and not (given ~= nil and not is_map(given)) then
       out[name] = overlay(vs.clone(dflt), given)
     end
@@ -620,6 +634,7 @@ local function make_options_util(ctx)
   if type(options) ~= "table" then
     options = {}
   end
+  options = option.named_options(options)
   local given = options
 
   local opts = vs.clone(options)
@@ -736,7 +751,7 @@ local function make_options_util(ctx)
     config, cfgopts = set_exchange(config, cfgopts, set)
   end
 
-  local fdefaults = feature_defaults(config["feature"], walk(opts, fpath))
+  local fdefaults = feature_defaults(config["feature"], walk(opts, fpath), opts, cfgopts)
   if fdefaults ~= nil then
     place(opts, fpath, fdefaults)
   end

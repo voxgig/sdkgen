@@ -37,46 +37,102 @@ func preparePathUtil(_ ctx: Context) -> String {
 }
 
 // The arguments a point declares in one location, query or header, each with
-// the name it travels under and the value this call passes in its match or
-// else its data. Unlike a path parameter, the entity's stored match and data
-// never supply one.
-func callArgs(_ ctx: Context, _ kind: String) -> [(name: String, wire: String, val: Value)] {
-  var out: [(name: String, wire: String, val: Value)] = []
-  guard let defs = gpath(ctx.point, "args", kind).asList else { return out }
-  for ad in defs.items {
+// the name it travels under, the value this call passes in its match or else
+// its data, and whether the entity's match holds that. It gives one only to a
+// call through a binary handle, which takes none of its own; no stored data
+// gives one.
+func callArgs(_ ctx: Context, _ kind: String) -> [(name: String, wire: String, val: Value, held: Bool)] {
+  var out: [(name: String, wire: String, val: Value, held: Bool)] = []
+  for ad in declaredArgs(ctx.point, kind) {
     guard let name = gp(ad, "name").asString, !name.isEmpty else { continue }
     let orig = gp(ad, "orig").asString ?? ""
-    var val = gp(ctx.reqmatch, name)
-    if isNil(val) { val = gp(ctx.reqdata, name) }
-    out.append((name: name, wire: orig.isEmpty ? name : orig, val: val))
+    var own = gp(ctx.reqmatch, name)
+    if isNil(own) { own = gp(ctx.reqdata, name) }
+    let val = isNil(own) ? heldArg(ctx, ctx.point, ad) : own
+    out.append((name: name, wire: orig.isEmpty ? name : orig, val: val, held: isNil(own) && !isNil(val)))
   }
   return out
+}
+
+func declaredArgs(_ point: VMap?, _ kind: String) -> [Value] {
+  return gpath(point, "args", kind).asList?.items ?? []
+}
+
+// Whether a binary handle, or an upload session, makes the call.
+func throughHandle(_ ctx: Context) -> Bool {
+  return ctx.ctrl.transfer != nil
+}
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+private func heldArg(_ ctx: Context, _ point: VMap?, _ arg: Value) -> Value {
+  guard throughHandle(ctx) else { return .noval }
+  let val = gp(ctx.match, gp(arg, "name").asString ?? "")
+  guard isNil(val), let orig = gp(arg, "orig").asString, !orig.isEmpty else { return val }
+  let taken = ["params", "query", "header", "cookie"].contains { kind in
+    declaredArgs(point, kind).contains { gp($0, "name").asString == orig }
+  }
+  return taken ? val : gp(ctx.match, orig)
+}
+
+// That or, for a query argument, what the client's params option gives.
+func handleArg(_ ctx: Context, _ point: VMap?, _ kind: String, _ arg: Value) -> Value {
+  let held = heldArg(ctx, point, arg)
+  if !isNil(held) || "query" != kind || !throughHandle(ctx) { return held }
+  return paramDefault(ctx, gp(arg, "name").asString ?? "", gp(arg, "orig").asString)
+}
+
+// A header's value as the text that goes out.
+func headerText(_ name: String, _ val: Value) -> String {
+  simpleItems(val).joined(separator: "cookie" == name.lowercased() ? "; " : ",")
+}
+
+// A call's own headers, each value as the text that goes out. A null stays,
+// since it drops the client's header of its name.
+private func callHeaders(_ ctx: Context) -> VMap {
+  let out = VMap()
+  for (name, val) in ctx.ctrl.headers?.entries ?? [:] {
+    out.entries[name] = isNil(val) ? val : .string(headerText(name, val))
+  }
+  return out
+}
+
+// The arguments a call gives in its headers or cookies. One that the entity's
+// match holds gives way to the call's own headers.
+private func carriedArgs(_ ctx: Context, _ kind: String)
+  -> [(name: String, wire: String, val: Value, held: Bool)]
+{
+  let headers = callHeaders(ctx)
+  let own = headers.entries.keys.map { placed("header", $0) } +
+    sentCookies(headers, []).map { placed("cookie", parted($0).name) }
+  return callArgs(ctx, kind).filter { arg in
+    !isNil(arg.val) && !(arg.held && own.contains(placed(kind, arg.wire)))
+  }
 }
 
 func prepareHeadersUtil(_ ctx: Context) -> VMap {
   // A call's own headers replace the client's of the same name, whatever its case.
   let own = clone(option(ctx, OPTION["headers"])).asMap ?? VMap()
-  if let call = ctx.ctrl.headers {
-    cleanAddSensitiveUtil(ctx, .map(VMap([("headers", .map(call))])))
-    for (name, val) in call.entries {
-      dropHeaders(own, [name])
-      if !isNil(val) {
-        own.entries[name] = val
-      }
+  let call = callHeaders(ctx)
+  cleanAddSensitiveUtil(ctx, .map(VMap([("headers", .map(call))])))
+  for (name, val) in call.entries {
+    dropHeaders(own, [name])
+    if !isNil(val) {
+      own.entries[name] = val
     }
   }
 
   let out = mediaHeaders(ctx.point, own)
 
   // A header argument replaces a default of the same name, whatever its case.
-  for arg in callArgs(ctx, "header") where !isNil(arg.val) {
+  for arg in carriedArgs(ctx, "header") {
     dropHeaders(out, [arg.wire])
-    out.entries[arg.wire.lowercased()] = .string(stringify(arg.val))
+    out.entries[arg.wire.lowercased()] = .string(headerText(arg.wire, arg.val))
   }
 
   // A cookie argument travels in the cookie header, form serialized and
   // percent-encoded, replacing a same-named cookie the caller's headers send.
-  let args = callArgs(ctx, "cookie").filter { !isNil($0.val) }
+  let args = carriedArgs(ctx, "cookie")
   let names = args.flatMap { arg in
     arg.val.asMap != nil ? keysof(arg.val).map { escurl(.string($0)) } : [arg.wire]
   }
@@ -202,9 +258,9 @@ private func namesIn(_ headers: VMap?, _ query: VMap?, _ path: String) -> [Strin
 func ownNames(_ ctx: Context) -> [String] {
   let direct = ctx.out["direct"] as? VMap
   let path = gp(direct, "path").asString ?? gp(ctx.point, "orig").asString ?? ""
-  var own = namesIn(ctx.ctrl.headers, gp(direct, "query").asMap, path)
+  var own = namesIn(callHeaders(ctx), gp(direct, "query").asMap, path)
   for at in ["header", "cookie"] {
-    for arg in callArgs(ctx, at) where !isNil(arg.val) {
+    for arg in carriedArgs(ctx, at) {
       let names = "cookie" == at ? cookieKeep(cookiePair(arg.wire, arg.val), []).map { parted($0).name } : [arg.wire]
       own += names.map { placed(at, $0) }
     }
@@ -578,6 +634,31 @@ private func directDefault(_ ctx: Context, _ name: String) -> Value {
     if !isNil(val) { return val }
   }
   return paramDefault(ctx, name)
+}
+
+private func withQuery(_ path: String, _ given: String) -> String {
+  let text = given.hasPrefix("?") || given.hasPrefix("&") ? String(given.dropFirst()) : given
+  if text.isEmpty { return path }
+  let (route, query, fragment) = partUrl(path)
+  let sep = query.isEmpty ? "?" : query.hasSuffix("?") || query.hasSuffix("&") ? "" : "&"
+  return route + query + sep + text + fragment
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. One that holds no names is refused.
+func directArgs(_ ctx: Context, _ given: VMap?) throws -> VMap {
+  let args = VMap(given?.entries ?? [:])
+  if let text = gp(args, "query").asString {
+    args.entries["path"] = .string(withQuery(gp(args, "path").asString ?? "", text))
+    args.entries["query"] = .null
+  }
+  for name in ["headers", "query", "params"] {
+    let val = gp(args, name)
+    if isNil(val) || val.asMap != nil { continue }
+    throw ctx.makeError("request_args_invalid",
+      "raw request: \"\(name)\" takes names with their values, got " + kindOf(val))
+  }
+  return args
 }
 
 // A direct call's path parameters: the call's own, and the client's params

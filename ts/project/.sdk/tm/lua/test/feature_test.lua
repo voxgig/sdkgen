@@ -12,6 +12,7 @@
 local vs = require("utility.struct.struct")
 local runner = require("test.runner")
 local ascii = require("utility.ascii")
+local media = require("utility.media")
 
 
 -- The module a pcall of require gave, or nil when it is absent; one that fails to load is raised.
@@ -85,12 +86,57 @@ local function make_response(status, data, headers)
 end
 
 
+-- make_response as the SDK's own transport answers: the text it read, and the
+-- values it parsed from it.
+local function make_texted(text, headers)
+  local res = make_response(200, nil, headers)
+  res.body = text
+  res.json = media.text_json(text, (media.read_json(text)))
+  res.unreadable = false
+  return res
+end
+
+
 -- A response that counts the times it is let go.
 local function held(status)
   local res = make_response(status, { ok = status < 400 })
   res.released = 0
   res.cancel = function() res.released = res.released + 1 end
   return res
+end
+
+
+-- What a feature that lists its records on the client keeps of them: the
+-- records made, those kept, and its options. The default keeps a thousand.
+local MAX_CASES = {
+  { 3, 2, { max = 2 } },
+  { 3, 0, { max = 0 } },
+  { 1001, 1000, {} },
+}
+
+local function with(options, more)
+  local out = {}
+  for _, from in ipairs({ options, more }) do
+    for k, v in pairs(from) do
+      out[k] = v
+    end
+  end
+  return out
+end
+
+
+local function shown(data)
+  return vs.jsonify(data, { indent = 0 })
+end
+
+-- Changes an answer where a later one would show it: at its top and below it.
+local function change(data)
+  data.list[2].deep = "changed"
+  data.id = "changed"
+end
+
+local function quoted(size)
+  return '"' .. string.rep("x", size - 2) .. '"'
 end
 
 
@@ -175,6 +221,7 @@ local function make_client(spec)
       ctrl = over.ctrl or {},
       meta = {},
       op = over.op,
+      point = over.point,
       entity = over.entity,
       reqdata = over.reqdata or {},
       reqmatch = over.reqmatch or {},
@@ -258,6 +305,7 @@ local function make_client(spec)
         result.body = body
       end
     end
+    result.text = response["body"]
     result.resdata = result.body
     if type(result.status) == "number" and result.status >= 400 then
       result.err = make_err("request_status",
@@ -298,6 +346,7 @@ local function make_client(spec)
 
     local ctx = make_ctx({
       op = { name = opname, entity = entity, input = op_input(opname) },
+      point = o.point,
       entity = { name = entity },
       ctrl = o.ctrl or {},
       reqdata = o.reqdata,
@@ -392,6 +441,22 @@ describe("feature", function()
 
   -- netsim --------------------------------------------------------------
   if has_feature("netsim") then describe("netsim", function()
+
+    it("keeps the last max records", function()
+      for _, case in ipairs(MAX_CASES) do
+        local records, kept, options = table.unpack(case)
+        local h = make_client({ features = {
+          { name = "netsim", options = with({ errorTimes = 1, failTimes = 2 }, options) },
+        } })
+        for _ = 1, records do
+          h.op()
+        end
+        local track = h.client._netsim
+        assert.are.equal(records, track.calls)
+        assert.are.equal(kept, #track.applied)
+        assert.are.equal(kept > 0 and 503 or nil, kept > 0 and track.applied[1].failStatus or nil)
+      end
+    end)
 
     it("fixed latency then delegate", function()
       local clock = make_clock()
@@ -586,6 +651,23 @@ describe("feature", function()
   -- retry ---------------------------------------------------------------
   if has_feature("retry") then describe("retry", function()
 
+    it("keeps the last max records", function()
+      for _, case in ipairs(MAX_CASES) do
+        local records, kept, options = table.unpack(case)
+        local clock = make_clock()
+        local rec = recording_server(function(n) return make_response(n <= records and 503 or 200, {}) end)
+        local h = make_client({ features = {
+          { name = "retry", options = with({
+            retries = records, minDelay = 1, factor = 1, jitter = false, sleep = clock.sleep }, options) },
+        }, server = rec.server })
+        assert.is_true(h.op().ok)
+        local track = h.client._retry
+        assert.are.equal(records, track.attempts)
+        assert.are.equal(kept, #track.retries)
+        assert.are.equal(kept > 0 and 2 or nil, kept > 0 and track.retries[1].attempt or nil)
+      end
+    end)
+
     if has_feature("netsim") then it("retries transient failures then succeeds", function()
       local clock = make_clock()
       local h = make_client({ features = {
@@ -659,6 +741,36 @@ describe("feature", function()
       }, server = rec.server })
       h.op({ op = "load" })
       assert.are.equal(1, #rec.calls)
+    end)
+
+    it("does not repeat a refusal of the SDK's own, but a failure", function()
+      local once, thrice = { 1, 0, 0 }, { 3, 2, 3 }
+      for code, want in pairs({
+        fetch_getonly_block = once, fetch_tls = once, hmac_secret = once, request_aborted = once,
+        request_body_encode = once, timeout = thrice, netsim_conn = thrice, [""] = thrice,
+      }) do
+        local clock = make_clock()
+        local calls = 0
+        local h = make_client({ features = {
+          { name = "retry", options = {
+            retries = 2, minDelay = 1, jitter = false, sleep = clock.sleep } },
+        }, server = function()
+          calls = calls + 1
+          return nil, code == "" and "no answer" or make_err(code, "no answer")
+        end })
+        assert.is_false(h.op({ op = "load" }).ok)
+        local records = (h.client._retry or { retries = {} }).retries
+        assert.are.same(want, { calls, #records, clock.time() }, code)
+      end
+    end)
+
+    it("refuses a fingerprint that is none once", function()
+      local clock = make_clock()
+      local client = require("project-name-_sdk").new(runner.at_path({
+        base = "https://127.0.0.1:1", auth = { active = false }, tls = { fingerprint = "none" },
+        feature = { retry = { active = true, sleep = clock.sleep } } }))
+      local res = client:direct({ path = "/w" })
+      assert.are.same({ "fetch_tls", 0 }, { res.err.code, clock.time() })
     end)
 
     it("retries a nil transport result", function()
@@ -820,7 +932,110 @@ describe("feature", function()
       assert.are.equal("timeout", res.error and res.error.code)
       assert.are.equal(1, answer.released, "the late answer was let go " .. answer.released .. " time(s)")
     end)
+
+    -- Answers /quick after a tenth of a second. The others are never done:
+    -- /still says nothing, /half stops inside its body, /slow drips it.
+    local live_server = [[
+      local socket = require("socket")
+      local server = assert(socket.bind("127.0.0.1", 0))
+      server:settimeout(20)
+      io.stdout:write(select(2, server:getsockname()), "\n")
+      io.stdout:flush()
+      local head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+      while true do
+        local sock = server:accept()
+        if not sock then break end
+        sock:settimeout(20)
+        local path = string.match(sock:receive("*l") or "", "^%S+ (%S+)")
+        repeat local line = sock:receive("*l") until line == nil or line == ""
+        if path == "/stop" then break end
+        if path == "/quick" then
+          socket.sleep(0.1)
+          sock:send(head .. "2\r\n\r\n{}")
+        elseif path == "/half" then
+          sock:send(head .. "400\r\n\r\n{")
+        elseif path == "/slow" then
+          sock:send(head .. "400\r\n\r\n")
+          for _ = 1, 400 do
+            if not sock:send(" ") then break end
+            socket.sleep(0.02)
+          end
+        end
+        sock:receive(1)
+        sock:close()
+      end
+    ]]
+
+    local has_socket = pcall(require, "socket.http")
+
+    -- Runs `work` with a function that calls one of the server's paths under
+    -- a deadline, and answers the envelope and the seconds it took.
+    local function live(work)
+      local first = 0
+      while arg and arg[first - 1] ~= nil do first = first - 1 end
+      local lua = arg and first < 0 and arg[first] or "lua"
+      local script = os.tmpname()
+      local f = assert(io.open(script, "w"))
+      f:write(string.format("package.path = %q\npackage.cpath = %q\n", package.path, package.cpath), live_server)
+      f:close()
+      local child = assert(io.popen(string.format("%q %q", lua, script)))
+      local port = assert(child:read("*l"))
+      local socket = require("socket")
+      local ok, err = pcall(work, function(path, ms)
+        local client = require("project-name-_sdk").new(runner.at_path({
+          base = "http://127.0.0.1:" .. port, auth = { active = false },
+          feature = { timeout = { active = true, ms = ms }, retry = { active = false }, cache = { active = false } },
+        }))
+        local started = socket.gettime()
+        local res = client:direct({ path = path, method = "GET" })
+        return res, socket.gettime() - started
+      end)
+      local stop = socket.connect("127.0.0.1", tonumber(port))
+      if stop then
+        stop:send("GET /stop HTTP/1.0\r\n\r\n")
+        stop:close()
+      end
+      child:close()
+      os.remove(script)
+      assert(ok, err)
+    end
+
+    ;(has_socket and it or pending)("an answer in time is no timeout when the second turns", function()
+      live(function(call)
+        for _ = 1, 12 do
+          local res = call("quick", 900)
+          assert.is_true(res.ok, tostring(res.err))
+        end
+      end)
+    end)
+
+    ;(has_socket and it or pending)("the deadline ends a call whose server is not done", function()
+      live(function(call)
+        for _, path in ipairs({ "still", "half", "slow" }) do
+          local res, took = call(path, 300)
+          assert.are.equal("timeout", type(res.err) == "table" and res.err.code or tostring(res.err), path)
+          assert.is_true(took < 5, path .. " took " .. took .. " seconds")
+        end
+      end)
+    end)
   end) end
+
+
+  -- clock ---------------------------------------------------------------
+  describe("clock", function()
+    for _, name in ipairs({ "audit", "cache", "debug", "metrics", "ratelimit", "telemetry" }) do
+      if has_feature(name) then
+        (pcall(require, "socket") and it or pending)(name .. " counts in milliseconds", function()
+          local feature = make_feature(name)
+          feature.options = {}
+          local began = feature:_now()
+          require("socket").sleep(0.03)
+          local took = feature:_now() - began
+          assert.is_true(0 < took and took < 900, "it counted " .. took .. " ms in 30")
+        end)
+      end
+    end
+  end)
 
 
   -- ratelimit -----------------------------------------------------------
@@ -918,12 +1133,15 @@ describe("feature", function()
 
     it("lets go once an answer the replay stands in for, its body unread", function()
       local shapes = {}
-      for _, shape in ipairs({ { "no reader", false, nil }, { "read by its json", true, nil },
-          { "another type than json", false, "audio/wav" } }) do
+      for _, shape in ipairs({ { "no reader", false, nil }, { "a null body", true, nil },
+          { "read by its json", true, nil }, { "another type than json", false, "audio/wav" } }) do
         local name, reads, mtype = shape[1], shape[2], shape[3]
         local answer = held(200)
         if not reads then
           answer.json = nil
+        end
+        if name == "a null body" then
+          answer.body = require("dkjson").null
         end
         if mtype ~= nil then
           answer.headers = { ["content-type"] = mtype }
@@ -932,7 +1150,8 @@ describe("feature", function()
         make_client({ features = { { name = "cache" } }, server = rec.server }).op({ op = "load", path = "/w/1" })
         shapes[name] = answer.released
       end
-      assert.are.same({ ["no reader"] = 1, ["read by its json"] = 0, ["another type than json"] = 0 }, shapes)
+      assert.are.same({ ["no reader"] = 1, ["a null body"] = 1, ["read by its json"] = 0,
+        ["another type than json"] = 0 }, shapes)
     end)
 
     it("re-fetches after the ttl", function()
@@ -993,6 +1212,204 @@ describe("feature", function()
       end
     end)
 
+    it("gives each answer a body of its own", function()
+      local text = '{"bare":{},"empty":[],"id":"w1","list":[1,{"deep":true}],"part":1.5,"whole":3}'
+      local rec = recording_server(function() return make_texted(text) end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = rec.server })
+      local miss = h.op({ op = "load", path = "/w/1" })
+      local hit = h.op({ op = "load", path = "/w/1" })
+      for _, answer in ipairs({ miss, hit }) do
+        assert.are.equal(text, shown(answer.data))
+        assert.are.equal("integer", math.type(answer.data.whole))
+        change(answer.data)
+        assert.are.equal(text, shown(h.op({ op = "load", path = "/w/1" }).data))
+      end
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal(text, hit.ctx.response.body)
+      -- An entry counts the values it holds beside its text.
+      assert.are.equal(#text, h.feature("cache").size)
+    end)
+
+    it("keeps a byte-order mark in the text alone", function()
+      local text = '\239\187\191{"id":"w1"}'
+      local rec = recording_server(function()
+        local res = make_texted('{"id":"w1"}')
+        res.body = text
+        return res
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = rec.server })
+      for _ = 1, 2 do
+        local answer = h.op({ op = "load", path = "/w/1" })
+        assert.are.equal('{"id":"w1"}', shown(answer.data))
+        assert.are.equal(text, answer.ctx.response.body)
+      end
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal(#text, h.feature("cache").size)
+    end)
+
+    -- Read from its text, the float would be an integer.
+    it("gives values back as the transport gave them", function()
+      for _, text in ipairs({ "not-used", '{"id":"w1","list":[1,{"deep":true}],"moons":3}' }) do
+        local seed = media.read_json('{"id":"w1","list":[1,{"deep":true}],"moons":3.0}')
+        local want = shown(seed)
+        local rec = recording_server(function()
+          local res = make_response(200, seed)
+          res.body = text
+          return res
+        end)
+        local h = make_client({ features = {
+          { name = "cache", options = { ttl = 10000 } },
+        }, server = rec.server })
+        for _ = 1, 2 do
+          local seen = h.op({ op = "load", path = "/w/1" }).data
+          assert.are.equal(want, shown(seen))
+          assert.are.equal("float", math.type(seen.moons))
+          change(seen)
+          assert.are.equal(want, shown(seed), "a change reached the transport's own value")
+        end
+        seed.id = "theirs"
+        assert.are.equal(want, shown(h.op({ op = "load", path = "/w/1" }).data))
+        assert.are.equal(1, #rec.calls)
+      end
+    end)
+
+    it("keeps what a wrapper beneath it changed", function()
+      for how, wrap in pairs({
+        ["in place"] = function(res) res.json().name = "ours" end,
+        ["its own json"] = function(res)
+          res.json = function() return { id = "w1", name = "ours" } end
+        end,
+        ["in place, once read"] = function(res)
+          local read = res.json
+          res.json = function()
+            local data = read()
+            data.name = "ours"
+            return data
+          end
+        end,
+      }) do
+        local rec = recording_server(function()
+          local res = make_texted('{"id":"w1","name":"theirs"}')
+          wrap(res)
+          return res
+        end)
+        local h = make_client({ features = {
+          { name = "cache", options = { ttl = 10000 } },
+        }, server = rec.server })
+        for _ = 1, 2 do
+          assert.are.equal('{"id":"w1","name":"ours"}', shown(h.op({ op = "load", path = "/w/1" }).data), how)
+        end
+        assert.are.equal(1, #rec.calls, how)
+      end
+    end)
+
+    -- No JSON, so that a reading of it shows.
+    it("takes, for a miss, the value the transport read, and reads no text", function()
+      local value = { id = "w1" }
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = function()
+        local res = make_response(200)
+        res.body, res.json = "unread", media.text_json("unread", value)
+        return res
+      end })
+      assert.are.equal(value, h.op({ op = "load", path = "/w/1" }).data)
+      assert.are.equal(6, h.feature("cache").size)
+    end)
+
+    it("hands on unread what it will not store", function()
+      for _, case in ipairs({
+        { "a text over the bound", make_texted(quoted(101)), 0 },
+        { "no lifetime", make_texted('"x"', { ["cache-control"] = "no-store" }), 0 },
+        -- How long values are shows only once they are read.
+        { "values over the bound", make_response(200, string.rep("x", 99)), 1 },
+      }) do
+        local what, res, reads = table.unpack(case)
+        local want, seen = res.json(), 0
+        res.json = function()
+          seen = seen + 1
+          return want
+        end
+        local h = make_client({ features = {
+          { name = "cache", options = { ttl = 10000, size = { max = 100 } } },
+        }, server = function() return res end })
+        local out, err = h.utility.fetcher(h.rootctx, "http://api.test/w/1", { method = "GET" })
+        assert.is_nil(err, what)
+        assert.are.equal(reads, seen, what)
+        assert.are.equal(want, out.json(), what)
+        assert.are.equal(1, h.client._cache.bypass, what)
+        assert.are.equal(0, h.feature("cache").size, what)
+      end
+    end)
+
+    it("stores nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local rec = recording_server(function(n) return make_texted('"' .. n .. '"') end)
+        local h = make_client({ features = {
+          { name = "cache", options = { max = max } },
+        }, server = rec.server })
+        assert.are.equal("1", h.op({ op = "load" }).data, max)
+        assert.are.equal("2", h.op({ op = "load" }).data, max)
+        local track = h.client._cache
+        assert.are.same({ 0, 0, 2 }, { track.hit, track.miss, track.bypass }, max)
+        assert.are.equal(0, #h.feature("cache").order, max)
+      end
+    end)
+
+    it("bounds the text of the store", function()
+      local sizes = { ["/a"] = 40, ["/b"] = 40, ["/c"] = 40, ["/large"] = 90, ["/over"] = 101 }
+      local rec = recording_server(function(_, fetchdef)
+        return make_texted(quoted(sizes[string.sub(fetchdef.url, #"http://api.test" + 1)]))
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000, size = { max = 100 } } },
+      }, server = rec.server })
+      for _, step in ipairs({
+        { "/a", 1, 40 }, { "/b", 2, 80 },
+        -- The oldest goes, and the two newest stay.
+        { "/c", 3, 80 }, { "/b", 3, 80 }, { "/c", 3, 80 },
+        -- Longer than the bound by itself: handed on whole, and nothing goes.
+        { "/over", 4, 80 }, { "/b", 4, 80 },
+        { "/large", 5, 90 }, { "/large", 5, 90 }, { "/b", 6, 40 },
+      }) do
+        local path, wanted, total = table.unpack(step)
+        assert.are.equal(sizes[path] - 2, #h.op({ op = "load", path = path }).data, path)
+        assert.are.equal(wanted, #rec.calls, path)
+        assert.are.equal(total, h.feature("cache").size, path)
+      end
+      assert.are.equal(1, h.client._cache.bypass)
+    end)
+
+    it("gives an entry's text back", function()
+      local clock = make_clock()
+      local rec = recording_server(function(n)
+        return n == 9 and make_response(500) or make_texted('"' .. n .. '"')
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000, max = 2, now = clock.now } },
+      }, server = rec.server })
+      for _, step in ipairs({
+        { "load", "/a", 0, 3 },
+        { "load", "/a", 20000, 3 }, -- replaces the expired one
+        { "load", "/b", 0, 6 },
+        { "load", "/c", 0, 6 }, -- evicts /a
+        { "update", "/b", 0, 3 },
+        { "update", "/c", 0, 0 },
+        { "load", "/d", 0, 3 },
+        { "load", "/e", 20000, 6 },
+        { "load", "/d", 0, 3 }, -- expired, and the read then failed
+      }) do
+        local opname, path, wait, total = table.unpack(step)
+        clock.advance(wait)
+        h.op({ op = opname, path = path })
+        assert.are.equal(total, h.feature("cache").size, opname .. " " .. path)
+      end
+    end)
+
     it("keys on the request headers", function()
       local rec = recording_server()
       local h = make_client({ features = {
@@ -1003,7 +1420,49 @@ describe("feature", function()
       assert.are.equal(2, #rec.calls)
       h.op({ op = "load", path = "/w/1", headers = { ["x-tenant"] = "tenant-b" } })
       assert.are.equal(2, #rec.calls)
+      for _, last in ipairs({ "b", "c", "c" }) do
+        h.op({ op = "load", path = "/w/1", headers = { ["x-tenant"] = { "a", last } } })
+      end
+      assert.are.equal(4, #rec.calls, "a list tells its items")
     end)
+
+    -- A feature, the names it gives its headers, and a header of the caller's.
+    for _, case in ipairs({
+      { "clienttrack", {}, "X-Client-Id" },
+      { "clienttrack", { request = "X-Call" }, "X-Request-Id" },
+      { "telemetry", {}, "X-Mine" },
+      { "telemetry", { trace = "X-A", span = "X-B", parent = "X-C" }, "traceparent" },
+    }) do
+      local name, headers, own = case[1], case[2], case[3]
+      if has_feature(name) then
+        it("keeps a header " .. name .. " writes anew for each call out of the key, not " .. own, function()
+          local rec = recording_server()
+          local h = make_client({ features = {
+            { name = "cache", options = { ttl = 10000 } },
+            { name = name, options = { headers = headers } },
+          }, server = rec.server })
+          local sent = {}
+          for _, mine in ipairs({ {}, {}, { [own] = "a" }, { [own] = "b" }, { [own] = "b" } }) do
+            h.op({ op = "load", path = "/w/1", headers = mine })
+            sent[#sent + 1] = #rec.calls
+          end
+          assert.are.same({ 1, 1, 2, 3, 3 }, sent)
+        end)
+      end
+    end
+
+    if has_feature("idempotency") then
+      it("keeps two equal writes apart by their idempotency keys", function()
+        local rec = recording_server()
+        local h = make_client({ features = {
+          { name = "cache", options = { methods = { "GET", "POST" } } },
+          { name = "idempotency" },
+        }, server = rec.server })
+        h.op({ op = "create", path = "/w" })
+        h.op({ op = "create", path = "/w" })
+        assert.are.equal(2, #rec.calls)
+      end)
+    end
 
     it("drops a write's collection", function()
       local rec = recording_server()
@@ -1090,15 +1549,47 @@ describe("feature", function()
       assert.are.equal("caller-1", rec.calls[1].fetchdef.headers["X-Idem"])
     end)
 
-    it("default key generation yields a hex key", function()
-      local rec = recording_server()
-      local h = make_client({ features = {
-        { name = "idempotency" },
-      }, server = rec.server })
-      h.op({ op = "create", path = "/w" })
-      local key = rec.calls[1].fetchdef.headers["Idempotency-Key"]
-      assert.is_truthy(string.match(key, "^[0-9a-f]+$"))
-    end)
+    -- Two clients that start from one seed.
+    local function assert_apart()
+      local seen = {}
+      for _ = 1, 2 do
+        math.randomseed(42)
+        local rec = recording_server()
+        local h = make_client({ features = {
+          { name = "idempotency" },
+          { name = "clienttrack" },
+        }, server = rec.server })
+        h.op({ op = "create", path = "/w" })
+        local headers = rec.calls[1].fetchdef.headers
+        for name, form in pairs({
+          ["Idempotency-Key"] = "^" .. ("[0-9a-f]"):rep(24) .. "$",
+          ["X-Client-Id"] = "^s%-" .. ("[0-9a-f]"):rep(18) .. "$",
+          ["X-Request-Id"] = "^r%-" .. ("[0-9a-f]"):rep(18) .. "$",
+        }) do
+          local id = headers[name]
+          assert.is_truthy(string.match(id, form), name .. ": " .. id)
+          assert.is_nil(seen[id], name .. " again: " .. id)
+          seen[id] = true
+        end
+      end
+    end
+
+    if has_feature("clienttrack") then
+      it("keys and client ids do not follow a seed", assert_apart)
+
+      it("keys and client ids differ where the system has no random device", function()
+        local open = io.open
+        io.open = function(path, ...)
+          if path == "/dev/urandom" then
+            return nil, "no such file"
+          end
+          return open(path, ...)
+        end
+        local good, err = pcall(assert_apart)
+        io.open = open
+        assert.is_true(good, tostring(err))
+      end)
+    end
 
     it("injected keygen is used", function()
       local rec = recording_server()
@@ -1272,6 +1763,25 @@ describe("feature", function()
   -- telemetry -------------------------------------------------------------
   if has_feature("telemetry") then describe("telemetry", function()
 
+    it("keeps the last max spans", function()
+      for _, case in ipairs(MAX_CASES) do
+        local records, kept, options = table.unpack(case)
+        local exported = 0
+        local h = make_client({ features = {
+          { name = "telemetry", options = with({
+            exporter = function() exported = exported + 1 end }, options) },
+        } })
+        for n = 1, records do
+          h.op({ entity = "w" .. n })
+        end
+        local track = h.client._telemetry
+        assert.are.equal(records, exported)
+        assert.are.equal(kept, #track.spans)
+        assert.are.equal(0, track.active)
+        assert.are.equal(kept > 0 and "w2.load" or nil, kept > 0 and track.spans[1].name or nil)
+      end
+    end)
+
     it("opens spans and propagates trace headers", function()
       local rec = recording_server()
       local spans = {}
@@ -1329,6 +1839,19 @@ describe("feature", function()
 
   -- debug -----------------------------------------------------------------
   if has_feature("debug") then describe("debug", function()
+
+    it("keeps nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local seen = 0
+        local h = make_client({ features = {
+          { name = "debug", options = { max = max, onEntry = function() seen = seen + 1 end } },
+        } })
+        h.op({ op = "load" })
+        h.op({ op = "list" })
+        assert.are.equal(0, #h.client._debug.entries, max)
+        assert.are.equal(2, seen, max)
+      end
+    end)
 
     it("captures a redacted trace and honours onEntry + max", function()
       local seen = {}
@@ -1419,6 +1942,19 @@ describe("feature", function()
 
   -- audit -----------------------------------------------------------------
   if has_feature("audit") then describe("audit", function()
+
+    it("keeps nothing at a max of zero or below", function()
+      for _, max in ipairs({ 0, -1 }) do
+        local sunk = 0
+        local h = make_client({ features = {
+          { name = "audit", options = { max = max, sink = function() sunk = sunk + 1 end } },
+        } })
+        h.op({ op = "load" })
+        h.op({ op = "list" })
+        assert.are.equal(0, #h.client._audit.records, max)
+        assert.are.equal(2, sunk, max)
+      end
+    end)
 
     if has_feature("netsim") then it("one record per op with sink + actor", function()
       local sink = {}
@@ -1917,6 +2453,295 @@ describe("feature", function()
 
   -- paging ------------------------------------------------------------------
   if has_feature("paging") then describe("paging", function()
+
+    local json = require("dkjson")
+
+    -- What the config says of a list's paging, the answer the list gets, the
+    -- requests it sends and the record it leaves. One with `answers` gets them
+    -- in turn, and its record is that of the last one.
+    local PAGING_CASES = json.decode([[
+      [
+        {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+          "res": {"cursor": "c1", "meta": {"after": "c2"}},
+          "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+        {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+          "res": {"cursor": "c1", "meta": {"after": ""}},
+          "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+          "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+          "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+          "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+        {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+          "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+          "bodies": [{"page": 1}, {"page": 2}]},
+        {"name": "a more flag that wins over a cursor",
+          "page": {"cursor": "body.page.end", "more": "body.page.more"},
+          "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+          "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+        {"name": "a total", "page": {"total": "body.meta.count"},
+          "res": {"meta": {"count": 240}},
+          "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+        {"name": "a total the header states", "page": {"total": "body.meta.count"},
+          "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+          "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+        {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+          "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+          "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+        {"name": "a route that takes a cursor", "query": ["cursor"],
+          "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+        {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+          "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+        {"name": "a blank cursor",
+          "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+          "urls": ["/w?page=1", "/w?cursor=c2"],
+          "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+        {"name": "a blank header",
+          "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+            {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+          "urls": ["/w?page=1", "/w?page=2"],
+          "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+        {"name": "a cursor of 0", "query": ["cursor"],
+          "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+          "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a next page of 0",
+          "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+            {"res": {}, "headers": {"x-next-page": "0"}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        {"name": "a next page of false",
+          "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        {"name": "more pages by their number", "query": ["page"],
+          "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+            {"res": {"has_more": false}}],
+          "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+          "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "more pages by their number in the body", "fields": ["page"],
+          "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+          "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+          "bodies": [{"page": 1}, {"page": 2}]},
+        {"name": "more pages and nothing to ask with",
+          "answers": [{"res": {"has_more": true}}],
+          "urls": ["/w?page=1"],
+          "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+        {"name": "a link to the page just asked for", "options": {"limit": 5},
+          "answers": [{"res": {"next": "/w?page=1"}}],
+          "urls": ["/w?limit=5&page=1"],
+          "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+        {"name": "the page number just asked for",
+          "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+          "urls": ["/w?page=1", "/w?page=2"],
+          "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+        {"name": "a cursor that comes back",
+          "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+          "urls": ["/w?page=1", "/w?cursor=c2"],
+          "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+        {"name": "a scroll until a page is empty", "query": ["cursor"],
+          "page": {"cursor": "headers.x-cursor"},
+          "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+            {"res": [2], "headers": {"x-cursor": "s1"}},
+            {"res": [], "headers": {"x-cursor": "s1"}}],
+          "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+          "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+        {"name": "an empty page with a new cursor", "query": ["cursor"],
+          "page": {"cursor": "headers.x-cursor"},
+          "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+          "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+          "answers": [{"res": {"next_cursor": "c2"}},
+            {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+          "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+          "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+          "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+        {"name": "a cursor beside an empty next cursor",
+          "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+          "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a link to another origin",
+          "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+          "urls": ["/w?page=1"],
+          "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+            "hasMore": false, "unreachable": true}},
+        {"name": "a URL for the next page",
+          "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+        {"name": "a path for the next page",
+          "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+          "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+        {"name": "a page number where a next is a link", "options": {"next": "url"},
+          "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+        {"name": "a next that is a page number", "query": ["page"],
+          "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+          "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+          "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+        {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+          "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+          "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+          "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+          "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+          "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a link inside a next",
+          "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+            {"res": {"next": {"page": 4}}}],
+          "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+          "paging": {"next": null, "cursor": null, "hasMore": false}},
+        {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+          "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+        {"name": "a next that is a flag", "query": ["page"],
+          "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+        {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+          "answers": [{"res": {"meta": {"after": true}}}],
+          "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+          "answers": [{"res": {"next_cursor": {"id": 5}}}],
+          "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+          "body": {"about": "x"},
+          "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+            {"res": {"next_cursor": {}}}],
+          "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+          "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+        {"name": "a page count", "query": ["page"],
+          "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+          "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+          "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+          "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+          "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+          "bodies": [{"page": 1}, {"page": 2}]},
+        {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+          "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+            {"res": {"pages": [3], "limit": 2, "total": 4}}],
+          "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+        {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+          "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+            {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+        {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+          "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+          "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+        {"name": "a page size of 0", "query": ["page"],
+          "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+          "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+        {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+          "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+          "urls": ["/w?page=1", "/w?page=2"],
+          "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a next link whose URL holds a comma", "query": ["page"],
+          "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+          "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a next page given as an object", "query": ["page"],
+          "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+            {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+          "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+          "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+          "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+          "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a page count beside a link that is not next", "query": ["page"],
+          "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+          "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a page count beside an empty header", "query": ["page"],
+          "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+          "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a page count beside a next of null", "query": ["page"],
+          "answers": [{"res": {"totalPages": 3, "next": null}}],
+          "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+          "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+          "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a page count on a route that takes no page",
+          "answers": [{"res": {"totalPages": 3}}],
+          "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+          "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+            {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+          "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+          "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+          "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+            {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+          "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+          "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+            {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+          "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+          "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+        {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+          "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+          "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+        {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+          "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+          "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+      ]
+    ]], 1, json.null)
+
+    -- A point as the generated config writes it.
+    local function paging_point(c)
+      if c.vars ~= nil then
+        local vars = {}
+        for i, name in ipairs(c.vars) do vars[i] = { name = name } end
+        return { kind = "graphql", method = "POST", graphql = { vars = vars, page = {
+          connpath = "data.w", cursor = "pageInfo.endCursor", more = "pageInfo.hasNextPage" } } }
+      end
+      local point = { kind = "http", method = "GET", args = { query = {} },
+        transform = { res = "`body.items`" } }
+      if c.page ~= nil then
+        point.transform.page = {}
+        for part, path in pairs(c.page) do
+          point.transform.page[part] = "`" .. path .. "`"
+        end
+      end
+      for _, name in ipairs(c.query or {}) do
+        table.insert(point.args.query, { name = name, orig = name, kind = "query" })
+      end
+      if c.fields ~= nil then
+        point.method = "POST"
+        point.fields = c.fields
+      end
+      return point
+    end
+
+    for _, c in ipairs(PAGING_CASES) do
+      it("follows what the config says: " .. c.name, function()
+        local answers = c.answers or { c }
+        local rec = recording_server(function(n)
+          local answer = answers[math.min(n, #answers)]
+          return make_texted(json.encode(answer.res or {}), answer.headers)
+        end)
+        local h = make_client({ features = {
+          { name = "paging", options = c.options },
+        }, server = rec.server })
+        local paging = {}
+        for n, url in ipairs(c.urls) do
+          local point = paging_point(c)
+          h.op({ op = "list", method = point.method, path = "/w", point = point,
+            body = vs.clone(c.body), ctrl = { paging = paging } })
+          assert.are.equal("http://api.test" .. url, rec.calls[n].url)
+          if c.bodies ~= nil then
+            assert.are.same(c.bodies[n], json.decode(rec.calls[n].fetchdef.body))
+          end
+          if n < #answers then
+            assert.is_true(paging.hasMore)
+          end
+          if n == #answers then
+            for key, want in pairs(c.paging) do
+              if want == json.null then
+                assert.is_nil(paging[key])
+              else
+                assert.are.equal(want, paging[key])
+              end
+            end
+          end
+        end
+      end)
+    end
 
     it("stamps page/limit and reads header signals", function()
       local rec = recording_server(function()

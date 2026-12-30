@@ -149,7 +149,7 @@ public class ProjectNameSDK
     {
         var utility = _utility;
 
-        fetchargs ??= new Dictionary<string, object?>();
+        fetchargs = ReadArgs(fetchargs);
 
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
@@ -261,6 +261,20 @@ public class ProjectNameSDK
         };
     }
 
+    // A raw request's arguments, or the error that names one it cannot read.
+    private Dictionary<string, object?> ReadArgs(Dictionary<string, object?>? given)
+    {
+        try
+        {
+            return global::ProjectNameSdk.Util.SdkUtility.DirectArgs(given);
+        }
+        catch (ArgumentException err)
+        {
+            throw _utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "prepare" }, _rootctx)
+                .MakeError("request_args_invalid", err.Message);
+        }
+    }
+
     // Ungated request path shared by Direct and Graphql, each of which
     // checks its own allow.op token first. Private, rather than a flag on
     // fetchargs: a caller-supplied marker would let anyone opt straight back
@@ -272,6 +286,7 @@ public class ProjectNameSDK
         Dictionary<string, object?> fetchdef;
         try
         {
+            fetchargs = ReadArgs(fetchargs);
             fetchdef = Prepare(fetchargs);
         }
         catch (Exception err)
@@ -329,22 +344,34 @@ public class ProjectNameSDK
                 contentLength = global::Voxgig.Struct.StructUtils.Stringify(cl);
             }
             var noBody = status == 204 || status == 304 || contentLength == "0";
+            var events = global::ProjectNameSdk.Util.SdkUtility.IsEventStream(status, headers);
 
             object? jsonData = null;
-            if (!noBody && global::Voxgig.Struct.StructUtils.GetProp(fm, "json") is Func<object?> jf)
+            Exception? thrown = null;
+            if (!noBody && global::ProjectNameSdk.Response.HasBody(fm) &&
+                global::Voxgig.Struct.StructUtils.GetProp(fm, "json") is Func<object?> jf)
             {
-                // jf() returns null on parse error in our fetcher.
-                jsonData = jf();
+                try
+                {
+                    jsonData = jf();
+                }
+                catch (Exception err)
+                {
+                    thrown = err;
+                }
             }
 
             Exception? bodyErr = null;
-            if (!noBody && global::Voxgig.Struct.StructUtils.GetProp(fm, "unreadable") is true)
+            var body = global::Voxgig.Struct.StructUtils.GetProp(fm, "body");
+            if (!noBody && !(events && body is string) &&
+                (thrown != null || global::Voxgig.Struct.StructUtils.GetProp(fm, "unreadable") is true))
             {
                 var failed = status >= 200 && status < 300 ? null : ctx.MakeError("request_status",
                     "request: " + status + ": " + global::Voxgig.Struct.StructUtils.GetProp(fm, "statusText"));
-                bodyErr = global::ProjectNameSdk.Response.UnreadableBody(ctx, status, headers,
-                    global::Voxgig.Struct.StructUtils.GetProp(fm, "body"),
-                    fetchdef.TryGetValue("headers", out var sent) ? sent : null, failed);
+                var sent = fetchdef.TryGetValue("headers", out var given) ? given : null;
+                bodyErr = thrown == null
+                    ? global::ProjectNameSdk.Response.UnreadableBody(ctx, status, headers, body, sent, failed)
+                    : global::ProjectNameSdk.Response.BodyError(ctx, status, headers, sent, failed, thrown);
             }
 
             var direct = new Dictionary<string, object?>
@@ -355,11 +382,19 @@ public class ProjectNameSDK
                 ["data"] = jsonData,
             };
             // Bytes are not text: decoding them would invent characters.
-            var text = noBody ? "" : global::Voxgig.Struct.StructUtils.GetProp(fm, "body");
+            var text = noBody ? "" : body;
             if (text is string && !global::ProjectNameSdk.Response.IsBinary(null,
                 global::ProjectNameSdk.Response.HeaderValue(headers, "content-type")))
             {
                 direct["text"] = text;
+                if (events)
+                {
+                    direct["data"] ??= text;
+                }
+            }
+            if (bodyErr is ProjectNameError coded)
+            {
+                coded.Status = status;
             }
             if (bodyErr != null)
             {
@@ -435,8 +470,11 @@ public class ProjectNameSDK
             {
                 msg = "graphql error";
             }
+            var failed = _rootctx.MakeError(global::ProjectNameSdk.Util.SdkUtility.GraphqlErrorCode(errors[0]),
+                "ProjectNameSDK: graphql: " + msg);
+            failed.Status = res["status"] is int status ? status : -1;
             res["ok"] = false;
-            res["err"] = new Exception("ProjectNameSDK: graphql: " + msg);
+            res["err"] = CleanErr(_rootctx, failed);
             res["graphql"] = errors;
         }
 

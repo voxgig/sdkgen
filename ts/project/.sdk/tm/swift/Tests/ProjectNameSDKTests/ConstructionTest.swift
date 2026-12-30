@@ -584,6 +584,29 @@ final class ConstructionTest: XCTestCase {
     XCTAssertEqual(Value.bool(true), optionWalk(.map(client.options()), featurePath("test", "active")))
   }
 
+  // A feature that starts has the settings the model gives it, whether its
+  // switch alone is given or the model starts it, and wherever this SDK sets
+  // the switch.
+  func testAFeatureThatStartsHasTheModelsSettings() throws {
+    let features = gp(SdkConfig.makeConfig(), "feature").asMap ?? VMap()
+    let switches: [[String]] = [[]] + features.entries.keys.map { [$0] }
+    var held = 0
+    for on in switches {
+      let options = SdkRunner.filled(turningOn(on))
+      let made = try madeUnder(options, SdkConfig.makeConfig())
+      for (name, own) in features.entries
+      where Value.bool(true) == optionWalk(.map(made), activePath(name)) {
+        for (key, value) in (gp(own, "options").asMap ?? VMap()).entries where "active" != key {
+          let path = SdkRunner.pathOf("feature") + "." + name + "." + key
+          if !isNil(optionWalk(.map(options), path)) { continue }
+          XCTAssertEqual(value, optionWalk(.map(made), path), path)
+          held += 1
+        }
+      }
+    }
+    print("features: a client held \(held) setting(s) of the model")
+  }
+
   // A list replaces the default whole, where a merge by index would keep the
   // default's tail: the client's own, the project config's and a feature's.
   func testAListReplacesItsDefault() throws {
@@ -789,9 +812,11 @@ final class ConstructionTest: XCTestCase {
       sent.append(([fullurl.hasPrefix(base) ? "base" : fullurl] + probes).joined(separator: " "))
       return answered()
     }
+    // A project may start cache for every client, which would answer the repeats.
     let client = try ProjectNameSDK(SdkRunner.atPath(vm(
       ("base", .string(base)), ("auth", off),
       ("headers", .map(vm(("x-probe-a", .string("1"))))),
+      ("feature", .map(vm(("cache", off)))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
     func call() {
       let res = client.direct(vm(("path", .string("/probe")), ("method", .string("GET"))))
@@ -983,6 +1008,10 @@ final class ConstructionTest: XCTestCase {
   // what it sent, and the message. Its operation declares the scheme's name as an
   // argument, which the match gives or not.
   private func answer401(_ options: VMap, _ scheme: VMap? = nil, _ match: VMap = VMap()) throws -> Refused {
+    return try refusedCall(options, scheme, ["reqmatch": match])
+  }
+
+  private func refusedCall(_ options: VMap, _ scheme: VMap?, _ call: [String: Any?]) throws -> Refused {
     var wire: Wired = (url: "", headers: [:])
     let fetcher: FetcherFunc = { _, fullurl, fetchdef in
       wire = self.wired(fullurl, fetchdef)
@@ -1001,7 +1030,8 @@ final class ConstructionTest: XCTestCase {
     }
     let point = vm(("parts", .list(VList())), ("args", .map(args)), ("params", .list(VList())),
       ("alias", .map(VMap())), ("transform", .map(VMap())))
-    let ctx = utility.makeContext(["opname": "list", "point": point, "reqmatch": match], client.getRootCtx())
+    let given: [String: Any?] = ["opname": "list", "point": point]
+    let ctx = utility.makeContext(given.merging(call) { $1 }, client.getRootCtx())
     _ = try utility.makeSpec(ctx)
     _ = try utility.makeRequest(ctx)
     _ = try utility.makeResponse(ctx)
@@ -1304,6 +1334,11 @@ final class ConstructionTest: XCTestCase {
         let yields = "query" == whereOf(scheme) && options !== switchedOff
         XCTAssertEqual(yields ? "KEYED01" : "CALL01", carried(argued.wire, scheme), "an argument: \(argued.wire)")
         XCTAssertTrue(!yields || !registered(argued.client, "CALL01"), "what gave way was registered")
+        // Through a binary handle, what the entity's match holds is the call's own.
+        let transfer = vm(("slot", .string("")), ("direction", .string("write")))
+        let filed = try refusedCall(given, scheme, ["match": vm((name, .string("HELD01"))),
+          "ctrl": vm(("transfer", .map(transfer)))])
+        XCTAssertEqual(yields ? "KEYED01" : "HELD01", carried(filed.wire, scheme), "a handle: \(filed.wire)")
         sent += yields ? 1 : 2
       }
     }

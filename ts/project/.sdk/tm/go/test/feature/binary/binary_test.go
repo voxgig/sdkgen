@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,13 +112,15 @@ type kase struct {
 	run  func(t *testing.T, net *listener)
 }
 
+// The listener finds a file by its route, to which a project may add a prefix.
 func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[string]any) *sdk.ProjectNameSDK {
 	t.Helper()
 	binary := map[string]any{"active": true}
 	for k, v := range opts {
 		binary[k] = v
 	}
-	options := map[string]any{"base": base, "auth": map[string]any{"active": false}, "feature": map[string]any{"binary": binary}}
+	options := map[string]any{"base": base, "auth": map[string]any{"active": false}, "feature": map[string]any{"binary": binary},
+		"path": map[string]any{"prefix": "", "suffix": ""}}
 	for k, v := range sdkopts {
 		options[k] = v
 	}
@@ -144,6 +147,31 @@ func plugins() map[string]bool {
 }
 
 var has = plugins()
+
+// The generated config, as the client holds it.
+var binaryConfig = func() map[string]any {
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
+	if nil != err {
+		panic(err)
+	}
+	return client.GetRootCtx().Config
+}()
+
+// An operation's endpoints, without those switched off.
+func opPoints(entity string, op string) []map[string]any {
+	list, _ := vsGet(binaryConfig, "entity", entity, "op", op, "points").([]any)
+	out := []map[string]any{}
+	for _, p := range list {
+		if point, _ := p.(map[string]any); nil != point && false != point["active"] {
+			out = append(out, point)
+		}
+	}
+	return out
+}
+
+func rawBinary(side map[string]any) bool {
+	return "raw" == side["kind"] && true == side["binary"]
+}
 
 func accessors(client *sdk.ProjectNameSDK) map[string]string {
 	out := map[string]string{}
@@ -203,10 +231,24 @@ func callArgs(s slot) map[string]any {
 	return args
 }
 
-// Gives the entity what a call on the point needs.
-func arm(ent sdk.ProjectNameEntityBase, point map[string]any) {
-	ent.Data(params(point))
-	ent.Match(params(point))
+// What a slot's entity holds: what the endpoint requires, less each transfer header, and
+// less any other header sent by itself where the endpoint is its operation's only one.
+func heldBy(s slot) map[string]any {
+	out, sent := params(s.point), setHeaders
+	if 1 < len(opPoints(s.entity, s.op)) {
+		sent = transferHeaders
+	}
+	for _, arg := range declaredArgs(s.point, "header") {
+		if name, wire := argNames(arg); slices.Contains(sent, strings.ToLower(wire)) {
+			delete(out, name)
+		}
+	}
+	return out
+}
+
+func arm(ent sdk.ProjectNameEntityBase, s slot) {
+	ent.Data(heldBy(s))
+	ent.Match(heldBy(s))
 }
 
 func pointURL(point map[string]any) string {
@@ -238,7 +280,7 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 		panic(err)
 	}
 	acc := accessors(probe)
-	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
+	entities, _ := binaryConfig["entity"].(map[string]any)
 	names := []string{}
 	for name := range entities {
 		names = append(names, name)
@@ -249,22 +291,7 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 		if !ok {
 			continue
 		}
-		entcfg, _ := entities[ename].(map[string]any)
-		ops, _ := entcfg["op"].(map[string]any)
-		pointsOf := func(opname string) []map[string]any {
-			opcfg, _ := ops[opname].(map[string]any)
-			list, _ := opcfg["points"].([]any)
-			out := []map[string]any{}
-			for _, p := range list {
-				if point, _ := p.(map[string]any); nil != point && false != point["active"] {
-					out = append(out, point)
-				}
-			}
-			return out
-		}
-		rawBinary := func(side map[string]any) bool {
-			return "raw" == side["kind"] && true == side["binary"]
-		}
+		pointsOf := func(opname string) []map[string]any { return opPoints(ename, opname) }
 		read := map[string]bool{}
 		for _, point := range pointsOf("load") {
 			if rs, _ := point["response"].(map[string]any); rawBinary(rs) {
@@ -299,7 +326,37 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 			}
 		}
 	}
-	return
+	return reached(reads), reached(writes), reached(multiparts)
+}
+
+// The endpoints left out so far, each named by one line.
+var leftOut sync.Map
+
+// The slots whose endpoint a call reaches without a transfer header, for which the
+// suite has no value: another one is left out, by name. A call reaches its operation's
+// only endpoint, and the only one without an action, whatever it lacks.
+func reached(found []slot) []slot {
+	return slices.DeleteFunc(found, func(s slot) bool {
+		rivals := 0
+		for _, one := range opPoints(s.entity, s.op) {
+			if "" != s.slot || "" == action(one) {
+				rivals++
+			}
+		}
+		exist, _ := vsGet(s.point, "select", "exist").([]any)
+		for _, arg := range declaredArgs(s.point, "header") {
+			name, wire := argNames(arg)
+			if 1 < rivals && slices.Contains(exist, any(name)) &&
+				slices.Contains(transferHeaders, strings.ToLower(wire)) {
+				line := "binary: " + label(s) + " left out, its endpoint requires " + wire
+				if _, said := leftOut.LoadOrStore(line, true); !said {
+					fmt.Println(line)
+				}
+				return true
+			}
+		}
+		return false
+	})
 }
 
 var noSlot sync.Once
@@ -313,7 +370,8 @@ func skipWithoutSlot(t *testing.T) {
 	}
 	noSlot.Do(func() {
 		fmt.Println("binary: skipped, this SDK declares no binary slot")
-		for _, block := range []string{"", "store ", "resume ", "session ", "hardening ", "transport "} {
+		for _, block := range []string{"", "store ", "arguments ", "resume ", "session ", "hardening ",
+			"transport "} {
 			fmt.Println("binary: " + block + "ran 0 case(s), 0 failed")
 		}
 	})
@@ -363,7 +421,12 @@ func entityOf(client *sdk.ProjectNameSDK, accessor string) sdk.ProjectNameEntity
 func handleOf(t *testing.T, client *sdk.ProjectNameSDK, s slot) (sdk.ProjectNameEntityBase, handle) {
 	t.Helper()
 	ent := entityOf(client, s.accessor)
-	arm(ent, s.point)
+	arm(ent, s)
+	return ent, slotHandle(t, ent, s)
+}
+
+func slotHandle(t *testing.T, ent sdk.ProjectNameEntityBase, s slot) handle {
+	t.Helper()
 	m := reflect.ValueOf(ent).MethodByName("Binary")
 	var args []reflect.Value
 	if 0 < m.Type().NumIn() && ("" != s.slot || !m.Type().IsVariadic()) {
@@ -373,7 +436,7 @@ func handleOf(t *testing.T, client *sdk.ProjectNameSDK, s slot) (sdk.ProjectName
 	if !ok {
 		t.Fatal("the binary handle lacks a method of the feature")
 	}
-	return ent, h
+	return h
 }
 
 // A slot's info, which a known slot always answers.
@@ -1565,10 +1628,16 @@ func TestBinaryStore(t *testing.T) {
 		}
 		s, read := s, reads[found]
 		content := []byte("stored\x00\xff" + s.slot)
+		// An entity whose match serves the slot's read too.
+		stored := func(t *testing.T, client *sdk.ProjectNameSDK) handle {
+			ent, h := handleOf(t, client, s)
+			ent.Match(merged(heldBy(read), heldBy(s)))
+			return h
+		}
 
 		add(s, "Put() stores what Bytes() then reads, under its conditions", func(t *testing.T) {
 			client := storeClient(read, nil)
-			_, h := handleOf(t, client, s)
+			h := stored(t, client)
 			if _, err := h.Bytes(bg(), nil, nil); nil != err {
 				t.Fatal(err)
 			}
@@ -1594,7 +1663,7 @@ func TestBinaryStore(t *testing.T) {
 		if has["digest"] {
 			add(s, "Put() with a digest is checked by the store", func(t *testing.T) {
 				client := storeClient(read, nil)
-				_, h := handleOf(t, client, s)
+				h := stored(t, client)
 				if _, err := h.Put(bg(), client.Binary.Bytes(content, nil), map[string]any{"digest": "sha-256"}, nil); nil != err {
 					t.Fatal(err)
 				}
@@ -1608,7 +1677,7 @@ func TestBinaryStore(t *testing.T) {
 		if has["stream"] {
 			add(s, "Put() of a stream source stores it whole", func(t *testing.T) {
 				client := storeClient(read, nil)
-				_, h := handleOf(t, client, s)
+				h := stored(t, client)
 				src, err := client.Binary.Stream(io.MultiReader(bytes.NewReader(content[:3]), bytes.NewReader(content[3:])), nil)
 				if nil != err {
 					t.Fatal(err)

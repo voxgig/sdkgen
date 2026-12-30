@@ -1,18 +1,26 @@
 
 
 import { test, describe } from 'node:test'
-import { strictEqual, ok, deepStrictEqual } from 'node:assert'
+import { strictEqual, ok, deepStrictEqual, rejects } from 'node:assert'
+import { createServer } from 'node:net'
 
 import { ProjectNameSDK, config, stdutil } from '..'
-import { DERIVED, featureOption, option } from '../dist/utility/OptionUtility'
+import { DERIVED, OPTION, featureOption, option } from '../dist/utility/OptionUtility'
+import { binary, itemText } from '../dist/utility/BinaryUtility'
+import { plain } from '../dist/utility/PlainUtility'
+import { hasFeature } from './feature/harness'
 import { atHome, atPath, credential, pathOf, place, walk } from './utility/index'
 
 
 const struct: any = (stdutil as any).struct
 
+// The project takes no headers or no parameters from its caller.
+const SETTLED = ['headers', 'params'].some((id) => true !== (OPTION as any)[id]?.active)
+
 
 function err(code: string, msg: string): any {
   const e: any = new Error(msg)
+  e.sdk = 'ProjectName'
   e.code = code
   return e
 }
@@ -142,10 +150,14 @@ describe('pipeline:direct', () => {
 
   test('an answer whose body direct() does not read is let go once', async () => {
     const shapes: Record<string, number> = {}
-    for (const shape of ['no content', 'no reader', 'read']) {
+    for (const shape of ['no content', 'no reader', 'a null body', 'read']) {
       const answer = held('no content' === shape ? 204 : 200)
-      if ('no content' === shape) {
+      const reader = answer.body
+      if ('no content' === shape || 'a null body' === shape) {
         answer.json = async () => ({})
+      }
+      if ('a null body' === shape) {
+        Object.assign(answer, { stream: reader, body: null })
       }
       if ('read' === shape) {
         answer.text = async () => '{}'
@@ -153,12 +165,14 @@ describe('pipeline:direct', () => {
       const fetch = async () => answer
       const sdk = new ProjectNameSDK(atPath({
         auth: { active: false }, base: 'http://direct.test/api', system: { fetch },
+        // A cache would read the answer itself.
+        feature: { cache: { active: false } },
       }))
       const res: any = await sdk.direct({ path: '/thing' })
       strictEqual(res.ok, true, shape + ': ' + res.err?.message)
-      shapes[shape] = answer.body.released
+      shapes[shape] = reader.released
     }
-    deepStrictEqual(shapes, { 'no content': 1, 'no reader': 1, read: 0 },
+    deepStrictEqual(shapes, { 'no content': 1, 'no reader': 1, 'a null body': 1, read: 0 },
       'the answers were let go ' + JSON.stringify(shapes) + ' time(s)')
   })
 })
@@ -268,13 +282,13 @@ describe('pipeline:makeResult', () => {
 })
 
 
-// The first entity the client makes, whatever this API names it.
-function anEntity(client: any): any {
+// The first entity the client makes that has an operation, whatever this API names it.
+function anEntity(client: any, op = 'make'): any {
   for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(client)).sort()) {
     if (!/^[A-Z]/.test(m) || 'function' !== typeof client[m]) { continue }
     try {
       const ent = client[m]()
-      if (null != ent && 'function' === typeof ent.make) { return ent }
+      if (null != ent && 'function' === typeof ent[op]) { return ent }
     }
     catch (_e) { }
   }
@@ -343,6 +357,146 @@ describe('pipeline:makeResult holds each listed record once', () => {
     utility.featureHook = (ctx: any, name: string) => (seen.push(name), hook(ctx, name))
     ent.data({ id: 'item0' })
     deepStrictEqual(seen, ['SetData', 'GetData'])
+  })
+})
+
+const SINGLE: Record<string, string> =
+  { load: 'GET', create: 'POST', update: 'PUT', patch: 'PATCH', remove: 'DELETE' }
+
+// A client whose every operation takes the test's point and answer. Its hooks
+// are the test's alone, so that no feature of the project takes a part.
+function driven(text: string, point: any, opts: any = {}): any {
+  const sent: any[] = []
+  const fetch = async (url: string, fetchdef: any) => {
+    out.asked = [url, fetchdef]
+    sent.push(fetchdef.body)
+    return { status: 200, statusText: 'OK', headers: {}, text: async () => text }
+  }
+  const client: any = new ProjectNameSDK(atPath({
+    base: 'http://h', auth: { active: false }, system: { fetch }, ...opts,
+    feature: { retry: { active: false }, cache: { active: false }, ...opts.feature },
+  }))
+  const out: any = { client, sent, hooks: {}, transforms: 0 }
+  let last: any
+  const utility = client._rootctx.utility
+  const { transform } = utility.struct
+  utility.struct = { ...utility.struct, transform: (...args: any[]) => (out.transforms++, transform(...args)) }
+  utility.featureHook = (ctx: any, name: string) => {
+    if ('PrePoint' === name) {
+      last = ctx
+      ctx.out.point = { method: SINGLE[ctx.op.name], parts: ['a'], params: [], args: {}, ...point }
+    }
+    return out.hooks[name]?.(ctx)
+  }
+  out.ops = Object.keys(SINGLE).filter((op) => null != anEntity(client, op))
+  out.run = async (op: string, arg?: any, ctrl?: any) => {
+    const ent = anEntity(client, op)
+    await ent[op](arg, ctrl)
+    return { ent, ctx: last }
+  }
+  return out
+}
+
+
+describe('pipeline:a transform that is one path', () => {
+
+  // Spaced, so that no copy of the body is this text again.
+  const TEXT = '{ "items": { "id": "item0", "b": [1, { "x": null }], "a": 2.5 } }'
+  const RECORD = JSON.parse(TEXT).items
+  const PATHS = { transform: { req: '`reqdata`', res: '`body.items`' } }
+  const NONE = 'this SDK has no such operation'
+
+  test('an entity holds the value itself, and hands out copies', async (t) => {
+    const sdk = driven(TEXT, PATHS)
+    if (0 === sdk.ops.length) { return t.skip(NONE) }
+    for (const op of sdk.ops) {
+      const { ent, ctx } = await sdk.run(op, {})
+      deepStrictEqual(ctx.result.resdata, RECORD, op)
+      strictEqual(ent._data, ctx.result.body.items, op + ' copied the record')
+      const given = ent.data()
+      given.b[1].x = given.id = 'changed'
+      deepStrictEqual(ent.data(), RECORD, op + ': a change to data() reached the entity')
+    }
+    strictEqual(sdk.transforms, 0)
+  })
+
+  test('a path that leads nowhere gives nothing, and a map is shaped', async (t) => {
+    const cases: any[] = [
+      ['`body.nope`', undefined], ['`body.items.b.1.x`', undefined], ['`body.items.id`', 'item0'],
+      [{ id: '`body.items.id`', none: '`body.nope`' }, { id: 'item0' }],
+    ]
+    for (const [res, want] of cases) {
+      const sdk = driven(TEXT, { transform: { req: '`reqdata`', res } })
+      if (0 === sdk.ops.length) { return t.skip(NONE) }
+      const { ctx } = await sdk.run(sdk.ops[0], {})
+      deepStrictEqual(ctx.result.resdata, want)
+      strictEqual(0 < sdk.transforms, 'string' !== typeof res, JSON.stringify(res))
+    }
+  })
+
+  test("a body is a copy of the caller's data, which a hook may write into", async (t) => {
+    const sdk = driven(TEXT, PATHS)
+    const ops = sdk.ops.filter((op: string) => !['load', 'remove'].includes(op))
+    if (0 === ops.length) { return t.skip(NONE) }
+    const make = () => ({ name: 'n', list: [{ n: 1.5 }], none: null })
+    const data: any = make()
+    for (const op of ops) {
+      delete sdk.hooks.PreRequest
+      await sdk.run(op, data)
+      strictEqual(sdk.sent.pop(), '{"name":"n","list":[{"n":1.5}],"none":null}', op)
+      sdk.hooks.PreRequest = ({ spec }: any) => { spec.body.list[0].n = spec.body.name = 'hook' }
+      await sdk.run(op, data)
+      strictEqual(sdk.sent.pop(), '{"name":"hook","list":[{"n":"hook"}],"none":null}', op)
+      deepStrictEqual(data, make(), op + ': a hook changed the data of the caller')
+    }
+    strictEqual(sdk.transforms, 0)
+  })
+
+  test('an explain record holds data of its own, with clean off too', async (t) => {
+    for (const active of [true, false]) {
+      const sdk = driven(TEXT, PATHS, { clean: { active } })
+      if (0 === sdk.ops.length) { return t.skip(NONE) }
+      const ctrl: any = { explain: {} }
+      const { ent } = await sdk.run(sdk.ops[0], {}, ctrl)
+      const { body, resdata } = ctrl.explain.result
+      deepStrictEqual([body.items, resdata], [RECORD, RECORD])
+      body.items.b[1].x = body.items.id = resdata.b[1].x = resdata.id = 'changed'
+      deepStrictEqual(ent.data(), RECORD, 'clean ' + active + ': a change to the record reached the entity')
+    }
+  })
+
+  test('an explain record holds the entities a list gave, with clean off', async (t) => {
+    const { client } = driven('{ "items": [{ "id": "item0" }] }', PATHS, { clean: { active: false } })
+    const ent = anEntity(client, 'list')
+    if (null == ent) { return t.skip(NONE) }
+    const ctrl: any = { explain: {} }
+    const listed = await ent.list({}, ctrl)
+    const { resdata } = ctrl.explain.result
+    ok(listed !== resdata && 1 === resdata.length)
+    strictEqual(resdata[0], listed[0])
+  })
+
+  test('an answer is parsed once: from the server, as a miss and as a hit', async (t) => {
+    const parse = t.mock.method(JSON, 'parse')
+    const parsed = async (read: () => Promise<any>): Promise<number> => {
+      parse.mock.resetCalls()
+      const record = await read()
+      const count = parse.mock.calls.filter((call) => TEXT === call.arguments[0]).length
+      deepStrictEqual(record, RECORD, 'a change made to an answer before it is here')
+      record.b[1].x = record.id = 'changed'
+      return count
+    }
+    for (const wrapped of ['', 'cache', 'timeout'].filter((name) => '' === name || hasFeature(name))) {
+      const cached = '' !== wrapped && hasFeature('cache')
+      const feature = { timeout: { active: 'timeout' === wrapped }, cache: { active: cached, ttl: 10000 } }
+      const sdk = driven(TEXT, PATHS, { feature })
+      const reads = [async () => (await sdk.client.direct({ path: 'b' })).data.items]
+      if (sdk.ops.includes('load')) { reads.push(async () => (await sdk.run('load')).ent._data) }
+      for (const read of reads) {
+        deepStrictEqual([await parsed(read), await parsed(read), await parsed(read)], [1, 1, 1], wrapped)
+      }
+      strictEqual(sdk.sent.length, reads.length * (cached ? 1 : 3))
+    }
   })
 })
 
@@ -462,17 +616,20 @@ describe('pipeline:makeFetchDef', () => {
     return (stdutil as any).makeFetchDef(ctx).headers
   }
 
-  test('a DELETE without a body states no content type', () => {
-    deepStrictEqual(sent('DELETE'), {})
+  test('a write or a DELETE without a body states no content type', () => {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      deepStrictEqual(sent(method), {}, method)
+    }
   })
 
   test('a DELETE without a body keeps the content type its call passes', () => {
     deepStrictEqual(sent('DELETE', undefined, { 'Content-Type': 'text/plain' }), { 'Content-Type': 'text/plain' })
   })
 
-  test('a DELETE with a body keeps the content type of the client, as a GET does without one', () => {
+  test('a DELETE with a body keeps the content type of the client, as a GET or a HEAD does without one', () => {
     deepStrictEqual(sent('DELETE', { x: 1 }), { 'content-type': 'application/json' })
     deepStrictEqual(sent('GET'), { 'content-type': 'application/json' })
+    deepStrictEqual(sent('HEAD'), { 'content-type': 'application/json' })
   })
 })
 
@@ -612,10 +769,11 @@ describe('pipeline:makeOptions', () => {
 
   test('clients built from one options object keep its maps and see its edits', () => {
     const probe = { x: 1 }
-    const testopts = { active: true, entity: { probe } }
+    const testopts = { entity: { probe } }
     const at = pathOf('feature.test')
     const options: any = {}
     place(options, at, testopts)
+    place(options, pathOf('feature.test.active'), true)
 
     const first = new ProjectNameSDK(options)
     strictEqual(walk(options, at), testopts)
@@ -846,7 +1004,7 @@ describe('pipeline:prepareBody', () => {
     const ctx = base({
       op: { name: 'update', entity: 'x', input: 'data' }, point: POINT, reqdata: data,
       ctrl: { headers: call },
-      spec: { base: 'http://h', path: 'a', headers: { ...(call || { 'content-type': 'application/json' }) } },
+      spec: { base: 'http://h', path: 'a', method: 'PUT', headers: { ...(call || { 'content-type': 'application/json' }) } },
     })
     const params = (stdutil as any).prepareParams(ctx)
     const body = ctx.spec.body = (stdutil as any).prepareBody(ctx)
@@ -878,10 +1036,20 @@ describe('pipeline:result helpers', () => {
     deepStrictEqual(ctx.result.headers, {})
   })
 
-  test('resultBody skips parsing when the body is absent', async () => {
+  test('resultBody skips parsing when the body is null', async () => {
     const ctx = base({ response: { json: async () => ({ a: 1 }), body: null }, result: {} })
     await (stdutil as any).resultBody(ctx)
     strictEqual(ctx.result.body, undefined)
+  })
+
+  test("resultBody reads a file point's JSON error past a byte-order mark", async () => {
+    const ctx = base({
+      point: { response: { kind: 'raw', binary: true } },
+      response: { body: '\uFEFF{"id":"e1"}' },
+      result: { status: 422 },
+    })
+    await (stdutil as any).resultBody(ctx)
+    deepStrictEqual(ctx.result.body, { id: 'e1' })
   })
 
   // The agent and the body preview may carry a registered value; the body is
@@ -902,5 +1070,610 @@ describe('pipeline:result helpers', () => {
     ok(message.includes('user-agent Probe [redacted]'), message)
     ok(message.includes('body: ' + 'x'.repeat(150) + '[redacted]'), message)
     ok(!message.includes(secret.slice(0, 8)), message)
+  })
+})
+
+
+// A transport may answer with its `json` alone, as the README's does.
+describe('pipeline:an answer and its body', () => {
+
+  const ITEM = { id: 'mock01' }
+  const NONE = [true, undefined, undefined]
+  const EMPTY = { headers: { get: () => '0', forEach: (each: any) => each('0', 'content-length') } }
+  const bad = () => { throw new SyntaxError('no json') }
+  const cut = () => { throw new TypeError('terminated') }
+
+  // What operations and then raw requests make of an answer, and how often its
+  // json was called.
+  const read = async (more: any, json: () => any, feature?: any): Promise<any[]> => {
+    let calls = 0
+    const fetch = async () => ({
+      status: 200, statusText: 'OK', headers: {}, json: async () => { calls++; return json() }, ...more,
+    })
+    // A project may start retry or the cache for every client.
+    const client: any = new ProjectNameSDK(atPath({
+      base: 'http://h', auth: { active: false }, system: { fetch },
+      feature: { retry: { active: false }, cache: { active: false }, ...feature },
+    }))
+    const utility = client._utility
+    const seen: any[] = []
+    for (let n = 0; n < 2; n++) {
+      const ctx = utility.makeContext({ opname: 'load' }, client._rootctx)
+      ctx.spec = { step: 's', method: 'GET', headers: {}, base: 'http://h', prefix: '', suffix: '', parts: ['a'] }
+      await utility.makeRequest(ctx)
+      await utility.makeResponse(ctx)
+      seen.push([ctx.result.ok, ctx.result.body, ctx.result.err?.code])
+    }
+    for (let n = 0; n < 2; n++) {
+      const res = await client.direct({ path: 'b' })
+      strictEqual(res.status, more.status ?? 200)
+      seen.push([res.ok, res.data, res.err?.code])
+    }
+    return [seen, calls]
+  }
+
+  // Each answer, its json, what a request makes of it, and the calls of json
+  // without the cache and with it.
+  const cases: [string, any, () => any, any[], number, number][] = [
+    ['one that names no body is read by its json', {}, () => ITEM, [true, ITEM, undefined], 4, 2],
+    ['a text of its own is read past a byte-order mark', { text: async () => '\uFEFF{"id":"mock01"}' }, bad,
+      [true, ITEM, undefined], 0, 0],
+    ['a null body is no content', { body: null }, () => ITEM, NONE, 0, 0],
+    ['a 204 that names no body has no content', { status: 204 }, () => ITEM, NONE, 0, 0],
+    ['nor has an answer of no length', EMPTY, () => ITEM, NONE, 0, 0],
+    ['a json that fails is an error', {}, bad, [false, undefined, 'response_json_invalid'], 4, 4],
+    ['a json that fails to read its body', {}, cut, [false, undefined, 'response_body_read'], 4, 4],
+    ['an HTTP failure stays the error', { status: 500 }, bad, [false, undefined, 'request_status'], 4, 4],
+    ['an HTTP failure whose body is cut off', { status: 500 }, cut, [false, undefined, 'request_status'], 4, 4],
+    ['an HTTP failure that names a body', { status: 500, body: 'x' }, bad, [false, undefined, 'request_status'], 4, 4],
+  ]
+
+  for (const [name, more, json, want, calls, cached] of cases) {
+    test(name, async () => {
+      deepStrictEqual(await read(more, json), [[want, want, want, want], calls])
+    })
+    test(name + ', with the cache', { skip: !hasFeature('cache') }, async () => {
+      deepStrictEqual(await read(more, json, { cache: { active: true, ttl: 10000 } }),
+        [[want, want, want, want], cached])
+    })
+  }
+})
+
+
+// A connection that ends in the middle of an answer.
+describe('pipeline:an answer that breaks off', () => {
+
+  const LINES = 'data: one\n\n'.repeat(40)
+  const RECORD = { id: 'mock01', title: 'x'.repeat(300) }
+  const KINDS: Record<string, [string, string, any, any]> = {
+    'a JSON answer': ['application/json', JSON.stringify(RECORD), undefined, RECORD],
+    'an event stream': ['text/event-stream', LINES, undefined, { $body: LINES }],
+    // Only an SDK with an operation that answers a text carries its reader.
+    ...('function' !== typeof (stdutil as any).codec?.raw ? {} :
+      { 'a declared text': ['text/csv', LINES, { kind: 'raw', media: 'text/csv' }, { $body: LINES }] }),
+  }
+
+  const half = (data: Buffer) => data.subarray(0, data.length >> 1)
+  const chunk = (data: Buffer) =>
+    Buffer.concat([Buffer.from(data.length.toString(16) + '\r\n'), data, Buffer.from('\r\n')])
+
+  // The header that says where a body ends, and what is sent of it.
+  const FORMS: Record<string, (data: Buffer) => [string, Buffer]> = {
+    'at its end': (data) => ['Content-Length: ' + data.length, data],
+    'short of its length': (data) => ['Content-Length: ' + data.length, half(data)],
+    'between two chunks': (data) => ['Transfer-Encoding: chunked', chunk(half(data))],
+    'inside a chunk': (data) => ['Transfer-Encoding: chunked', half(chunk(data))],
+  }
+
+  for (const [kind, [type, text, response, body]] of Object.entries(KINDS)) {
+    for (const [form, sent] of Object.entries(FORMS)) {
+      test(kind + ' that ends ' + form, async () => {
+        const [end, data] = sent(Buffer.from(text))
+        const server = createServer((socket) => {
+          socket.on('error', () => { })
+          socket.once('data', () => {
+            socket.write('HTTP/1.1 200 OK\r\nContent-Type: ' + type + '\r\n' + end + '\r\n\r\n')
+            socket.end(data)
+          })
+        })
+        await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+        try {
+          const at = 'http://127.0.0.1:' + (server.address() as any).port
+          // A project may start retry or the cache for every client.
+          const client: any = new ProjectNameSDK(atPath({
+            base: at, auth: { active: false }, feature: { retry: { active: false }, cache: { active: false } },
+          }))
+          const utility = client._utility
+          const ctx = utility.makeContext({ opname: 'load' }, client._rootctx)
+          ctx.point = { response: response ?? { kind: 'json' } }
+          ctx.spec = { step: 's', method: 'GET', headers: {}, base: at, prefix: '', suffix: '', parts: ['a'] }
+          await utility.makeRequest(ctx)
+          await utility.makeResponse(ctx)
+          const whole = 'at its end' === form
+          deepStrictEqual([ctx.result.ok, ctx.result.err?.code, whole ? ctx.result.body : undefined],
+            [whole, whole ? undefined : 'response_body_read', whole ? body : undefined])
+          if (!whole) {
+            const res = await client.direct({ path: 'a' })
+            deepStrictEqual([res.ok, res.err?.code], [false, 'response_body_read'])
+          }
+        }
+        finally {
+          server.close()
+        }
+      })
+    }
+  }
+})
+
+
+// A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+describe('pipeline:the method of a direct request', () => {
+
+  const METHODS = ['HEAD', 'OPTIONS', 'PURGE']
+
+  const asked = async (method: string): Promise<any> => {
+    const server = createServer((socket) => {
+      socket.on('error', () => { })
+      socket.once('data', (data) => {
+        const heard = String(data).split(' ')[0]
+        socket.end('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nX-Asked: ' +
+          heard + '\r\n\r\n' + ('HEAD' === heard ? '' : '{"id":"e1"}'))
+      })
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+    try {
+      const client: any = new ProjectNameSDK(atPath({
+        base: 'http://127.0.0.1:' + (server.address() as any).port, auth: { active: false }, allow: { method: METHODS },
+        feature: { retry: { active: false }, cache: { active: false } },
+      }))
+      return await client.direct({ path: 'a', method })
+    }
+    finally {
+      server.close()
+    }
+  }
+
+  for (const method of METHODS) {
+    test(method + ' goes out as it is', async () => {
+      const res = await asked(method)
+      deepStrictEqual([res.ok, res.status, res.headers.get('x-asked'), res.data],
+        [true, 200, method, 'HEAD' === method ? undefined : { id: 'e1' }])
+    })
+  }
+
+  test('one the client does not allow is refused, by the names it does', async () => {
+    const res = await asked('TRACE')
+    deepStrictEqual([res.ok, res.err.code, res.err.message.includes('"HEAD,OPTIONS,PURGE"')],
+      [false, 'spec_method_allow', true])
+  })
+})
+
+
+// A call's arguments may come in the types JavaScript has beyond JSON's own.
+describe('pipeline:what a call passes', () => {
+
+  const DAY = '2026-01-02T03:04:05.000Z'
+  const FORMS = 'function' === typeof Headers && 'function' === typeof URLSearchParams
+
+  test('a value is read as the one JSON has for it', () => {
+    const given: any = {
+      day: new Date(DAY), url: new URL('http://h/x'), tags: new Set(['a', 'b']), many: 7n,
+      rates: new Map<any, any>([['EUR', 1], [2, new Set([3])]]), deep: [{ at: new Date(DAY) }],
+      text: Object('t'), record: { toJSON: () => ({ id: new Set([1]) }) },
+      entity: { toJSON: () => ({ id: 'e1', 'voxgig$entity': 'Planet' }) },
+    }
+    deepStrictEqual(plain(given), {
+      day: DAY, url: 'http://h/x', tags: ['a', 'b'], many: 7, rates: { EUR: 1, 2: [3] },
+      deep: [{ at: DAY }], text: 't', record: { id: [1] }, entity: { id: 'e1' },
+    })
+  })
+
+  test('a toJSON is given the name its value stands under', () => {
+    const own = { toJSON: (name: string) => 'at ' + name }
+    const given = { a: own, b: [own, own], c: { a: own } }
+    deepStrictEqual(plain(given), JSON.parse(JSON.stringify(given)))
+  })
+
+  test('a value that needs no change, bytes and a stream stay the same object', () => {
+    const bytes = new Uint8Array([1])
+    const stream = new ReadableStream()
+    const given = { a: 1, b: [{ c: null }], bytes, stream, none: undefined }
+    strictEqual(plain(given), given)
+    const changed = plain({ bytes, stream, at: new Date(DAY) })
+    deepStrictEqual([changed.bytes === bytes, changed.stream === stream, changed.at], [true, true, DAY])
+  })
+
+  test('a key of __proto__ stays a key', () => {
+    const out = plain(new Map<string, any>([['__proto__', { x: 1 }], ['a', new Set([1])]]))
+    deepStrictEqual([Object.keys(out), ({} as any).x], [['__proto__', 'a'], undefined])
+  })
+
+  test('an operation reads its match and its data so', () => {
+    const ctx = (stdutil as any).makeContext({
+      opname: 'update', reqdata: { due: new Date(DAY) }, reqmatch: { id: new Set(['a']) },
+    }, base())
+    deepStrictEqual([ctx.reqdata, ctx.reqmatch], [{ due: DAY }, { id: ['a'] }])
+  })
+
+  const sent = (body: any) => (stdutil as any).makeFetchDef(base({
+    spec: { base: 'http://h', path: 'a', method: 'POST', body, headers: { 'content-type': 'application/json' } },
+  }))
+
+  test('a body of them is written as JSON, numbers as a list and every digit of a bigint', () => {
+    strictEqual(sent({ rates: new Map([['a', 1]]), nums: new Float32Array([1, 0.5]) }).body,
+      '{"rates":{"a":1},"nums":[1,0.5]}')
+    if ('function' === typeof (JSON as any).rawJSON) {
+      strictEqual(sent({ id: 1234567890123456789n }).body, '{"id":1234567890123456789}')
+    }
+  })
+
+  test('a body with a value JSON has no form for is refused, and the error names the place', () => {
+    const loop: any = { n: 1 }
+    loop.self = loop
+    const file = binary.bytes('hi')
+    for (const [body, want] of [
+      [{ items: [{ v: loop }] }, 'the value of "items.0.v.self" has no JSON form (a circular reference)'],
+      [{ list: [file] }, 'the value of "list.0" has no JSON form (BinarySource)'],
+      [{ file: new Blob(['hi']) }, 'the value of "file" has no JSON form (Blob)'],
+      [file, 'the value has no JSON form (BinarySource)'],
+    ] as [any, string][]) {
+      const refused = sent(body)
+      deepStrictEqual([refused.code, refused.message.includes(want)], ['request_body_encode', true], want)
+    }
+  })
+
+  test('each of many objects that hold each other is read once', async () => {
+    const linked = (): any => {
+      const all: any[] = Array.from({ length: 40 }, () => ({}))
+      all.forEach((one: any) => { one.near = all.slice() })
+      return all[0]
+    }
+    const want = 'the value of "near.0" has no JSON form (a circular reference)'
+    const start = Date.now()
+    ok(sent(linked()).message.includes(want))
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    // A hook can set such a body as well.
+    let set = false
+    sdk.hooks.PreRequest = (ctx: any) => { if (set) { ctx.spec.body = linked() } }
+    for (const op of sdk.ops.filter((name: string) => ['create', 'update', 'patch'].includes(name))) {
+      for (set of [false, true]) {
+        await rejects(sdk.run(op, set ? {} : linked()), (err: any) => {
+          deepStrictEqual([err.code, err.message.includes(want)], ['request_body_encode', true], op)
+          return true
+        })
+      }
+    }
+    ok(Date.now() - start < 5000)
+  })
+
+  test('what a hook sets is read as what a call passes', async (t) => {
+    const at = new Date(DAY)
+    const text = encodeURIComponent(DAY)
+    const linked = (): any => {
+      const all = Array.from({ length: 40 }, (): any => ({}))
+      all.forEach((one) => { one.near = all.slice() })
+      return all[0]
+    }
+    const places: [string, string, (ctx: any, val: any) => void, string][] = [
+      ['create', 'PreSpec', (ctx, val) => { ctx.reqdata = val }, `{"v":"${DAY}","w":[1,2]}`],
+      ['load', 'PreSpec', (ctx, val) => { ctx.reqmatch = val }, `?v=${text}&w=1&w=2`],
+      ['load', 'PreRequest', (ctx, val) => { ctx.spec.query = val }, `?v=${text}&w=1&w=2`],
+      ['load', 'PreRequest', (ctx, val) => { ctx.spec.params = val; ctx.spec.path += '/{v}/{w}' }, `/${text}/1,2`],
+      ['load', 'PreSpec', (ctx, val) => { ctx.ctrl.headers = val }, ` ${DAY} 1,2`],
+      ['load', 'PreSpec', (ctx, val) => {
+        ctx.point.args = { header: [{ name: 'v' }], cookie: [{ name: 'w' }] }
+        ctx.reqmatch = val
+      }, ` ${DAY} undefined w=1; w=2`],
+    ]
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    const known = places.filter(([op]) => sdk.ops.includes(op))
+    if (0 === known.length) { return t.skip('this SDK has no such operation') }
+    for (const [op, stage, set, want] of known) {
+      let val: any = { v: at, w: new Set([1, 2]) }
+      sdk.hooks = { [stage]: (ctx: any) => set(ctx, val) }
+      await sdk.run(op, {})
+      const [url, { body, headers }] = sdk.asked
+      const sent = `${url} ${body} ${headers.v} ${headers.w} ${headers.cookie}`
+      ok(sent.includes(want), sent)
+
+      val = { v: linked(), w: 1 }
+      const start = Date.now()
+      const made = sdk.run(op, {}, { explain: { on: true } })
+      await ('create' === op ? rejects(made, /"v\.near\.0" has no JSON form \(a circular reference\)/) : made)
+      ok(Date.now() - start < 5000, `${op} ${set}`)
+    }
+  })
+
+  test('a form goes to the transport as it is, under the type the transport states', { skip: !FORMS }, () => {
+    const form = new URLSearchParams('a=1')
+    const def = sent(form)
+    deepStrictEqual([def.body === form, def.headers], [true, {}])
+  })
+
+  // What a direct call sends: the URL, a header and the error's code.
+  const asked = async (args: any, opts?: any): Promise<any> => {
+    let out: any = undefined
+    const client: any = new ProjectNameSDK(atPath({
+      base: 'http://direct.test', auth: { active: false },
+      system: { fetch: async (url: any, def: any) => { out = [url, def.headers['x-a']]; return resp(200, {}) } },
+      feature: { cache: { active: false } }, ...opts,
+    }))
+    const res = await client.direct(args)
+    return res.err?.code ?? out
+  }
+
+  test('a direct call takes its headers, query and parameters in any form that holds names', { skip: !FORMS }, async () => {
+    const wanted = await asked({ path: 'x/{id}', headers: { 'x-a': 'one' }, query: { q: [1, 2] }, params: { id: 7 } })
+    deepStrictEqual([wanted[0].endsWith('x/7?q=1&q=2'), wanted[1]], [true, 'one'])
+    for (const [headers, query, params] of [
+      [new Headers({ 'X-A': 'one' }), new URLSearchParams('q=1&q=2'), new Map([['id', 7]])],
+      [new Map([['x-a', 'one']]), [['q', 1], ['q', 2]], [['id', 7]]],
+      [[['x-a', 'one']], 'q=1&q=2', new Map([['id', 7n]])],
+      [{ 'x-a': 'one' }, '?q=1&q=2', { id: 7 }],
+    ]) {
+      deepStrictEqual(await asked({ path: 'x/{id}', headers, query, params }), wanted)
+      deepStrictEqual(await asked({ path: 'x/{id}', ctrl: { headers }, query, params }), wanted)
+    }
+  })
+
+  test('a null in a list or a map of the query goes out empty, and a null alone is not sent', async () => {
+    const [url] = await asked({ path: 'x', query: { m: { a: 1, b: null }, q: ['a', null, 'b'], z: null } })
+    ok(url.endsWith('x?a=1&b=&q=a&q=&q=b'), url)
+  })
+
+  test('a list or a map in a path goes out in the simple style, and an empty one fills nothing', async () => {
+    const routes: [any, string][] = [[['a', 'b c'], 'a,b%20c'], [new Set([1, 2]), '1,2'],
+      [{ r: 1, g: true, n: null }, 'g,true,r,1'], ['a,b', 'a%2Cb']]
+    for (const [id, route] of routes) {
+      const [url] = await asked({ path: 'x/{id}', params: { id } })
+      ok(url.endsWith('x/' + route), url)
+    }
+    strictEqual(await asked({ path: 'x/{id}', params: { id: [] } }), 'url_param_missing')
+  })
+
+  // A double holds 2 ** 53 and the number after it as one.
+  test('a number goes out as JavaScript writes it', async () => {
+    const texts: [any, string][] = [[12345678.9, '12345678.9'], [0.0005, '0.0005'], [0.00005, '0.00005'],
+      [0.000001, '0.000001'], [0.0000005, '5e-7'], [-0.0000000015, '-1.5e-9'],
+      [1767225600.123456, '1767225600.123456'], [0.1 + 0.2, '0.30000000000000004'], [2.0, '2'], [-0, '0'],
+      [1e20, '100000000000000000000'], [123456789012345680000, '123456789012345680000'], [1e21, '1e+21'],
+      [1.5e300, '1.5e+300'], [BigInt('9007199254740993'), '9007199254740993']]
+    for (const [given, text] of texts) {
+      const sent = encodeURIComponent(text)
+      const [url, header] = await asked({ path: 'x/{id}', params: { id: given }, query: { q: [given, 1] }, headers: { 'x-a': given } })
+      const { cookie } = (stdutil as any).prepareHeaders(base({
+        reqmatch: { sid: given }, point: { args: { cookie: [{ name: 'sid', orig: 'sid', kind: 'cookie' }] } },
+      }))
+      deepStrictEqual([url.slice(url.indexOf('x/')), header, cookie, itemText(given)],
+        [`x/${sent}?q=${sent}&q=1`, text, `sid=${sent}`, text])
+    }
+  })
+
+  // Such are the numbers of other libraries, whose JSON may be hex or a map.
+  class Own { constructor(readonly low: number | bigint) { } toString() { return String(this.low) } }
+  class Hexed extends Own { toJSON() { return this.low.toString(16) } }
+  class Typed extends Own { toJSON() { return { hex: this.low.toString(16) } } }
+  class Digits extends Array { toString() { return [...this].join('') } }
+  class Day { toISOString() { return DAY } toJSON() { return DAY } toString() { return 'the day' } }
+
+  test('an object with a text of its own is that text in a path and a header, not in a body', async () => {
+    const forms: [any, string, string, string][] = [
+      [new Own(123), '123', 'low=123', '{"low":123}'], [new Hexed(123), '123', 'q=123', '"7b"'],
+      [new Typed(123), '123', 'hex=7b', '{"hex":"7b"}'], [Digits.from([1, 2, 3]), '123', 'q=1&q=2&q=3', '[1,2,3]'],
+      [new Own(7n), '7', 'low=7', '{"low":7}'],
+      [new Day(), DAY, 'q=' + encodeURIComponent(DAY), '"' + DAY + '"'],
+      [Buffer.from('ab'), 'ab', '0=97&1=98', '{"type":"Buffer","data":[97,98]}'],
+      [new URLSearchParams('a=1&b=2'), 'a=1&b=2', 'a=1&b=2', '{"a":"1","b":"2"}'],
+    ]
+    for (const [given, text, query, body] of forms) {
+      const [url, header] = await asked({
+        path: 'x/{id}', params: { id: given }, query: { q: given }, headers: { 'x-a': [given, 1] },
+      })
+      deepStrictEqual([url.slice(url.indexOf('x/')), header, sent({ v: given }).body],
+        [`x/${encodeURIComponent(text)}?${query}`, text + ',1', `{"v":${body}}`])
+    }
+  })
+
+  test('an operation puts that text in its path, and what such an object holds in its body', async (t) => {
+    const point = {
+      parts: ['a', '{id}'], args: { params: [{ name: 'id', orig: 'id', reqd: true }] }, transform: { req: '`reqdata`' },
+    }
+    const sdk = driven('{}', point, { params: { id: new Own(9) } })
+    if (0 === sdk.ops.length) { return t.skip('this SDK has no such operation') }
+    for (const op of sdk.ops) {
+      const writes = ['create', 'update', 'patch'].includes(op)
+      await sdk.run(op, { id: new Hexed(123), n: new Hexed(10) })
+      deepStrictEqual([sdk.asked[0], sdk.asked[1].body],
+        writes ? ['http://h/a/123', '{"id":"7b","n":"a"}'] : ['http://h/a/123?n=10', undefined], op)
+      await sdk.run(op, {})
+      strictEqual(sdk.asked[0], 'http://h/a/9', op)
+      const ent = anEntity(sdk.client, op)
+      ent.match({ id: new Hexed(5) })
+      await ent[op]({})
+      strictEqual(sdk.asked[0], 'http://h/a/5', op + ' with an entity\'s own match')
+    }
+  })
+
+  test('a GraphQL argument is that text, and an input object holds what such an object does', async (t) => {
+    const point = {
+      kind: 'graphql', method: 'POST', parts: [],
+      args: { params: [{ name: 'id', orig: 'id', reqd: true }, { name: 'line', orig: 'line' }] },
+      transform: { req: '`reqdata`' },
+      graphql: {
+        doc: 'doc', vars: [
+          { name: 'noteId', from: 'id' }, { name: 'line', from: 'line', json: true }, { name: 'input', from: '' }],
+      },
+    }
+    const sdk = driven('{"data":{}}', point)
+    if (0 === sdk.ops.length) { return t.skip('this SDK has no such operation') }
+    for (const op of sdk.ops) {
+      await sdk.run(op, { id: new Typed(9), line: new Own(1), n: new Hexed(10) })
+      deepStrictEqual(JSON.parse(sdk.asked[1].body),
+        { query: 'doc', variables: { noteId: '9', line: { low: 1 }, input: { n: 'a' } } }, op)
+    }
+  })
+
+  test('a GraphQL variable is the call\'s, else the entity\'s own, and else it is left out', () => {
+    const vars = ['id', 'after', ''].map((from) => ({ name: from || 'input', from }))
+    const ctx = base({
+      op: { name: 'update', entity: 'x', input: 'data' }, reqdata: { title: 'T' }, data: { id: 'i1', title: 'S' },
+      point: { args: { params: [{ name: 'id' }, { name: 'after' }] }, graphql: { doc: 'doc', vars } },
+    })
+    deepStrictEqual((stdutil as any).graphqlBody(ctx), { query: 'doc', variables: { id: 'i1', input: { title: 'T' } } })
+  })
+
+  test('a header goes out as text, whatever the call gives', async () => {
+    const texts: [any, string][] = [[5, '5'], [2.5, '2.5'], [false, 'false'], [['a', 1], 'a,1'],
+      [{ a: 1 }, 'a,1'], [new Date(DAY), DAY]]
+    for (const [given, text] of texts) {
+      strictEqual((await asked({ path: 'x', headers: { 'x-a': given } }))[1], text)
+    }
+    const headers = (stdutil as any).prepareHeaders(base({
+      ctrl: { headers: { Cookie: ['a=1', 'b=2'] } }, reqmatch: { tags: ['a', 'b'] },
+      point: { args: { header: [{ name: 'tags', orig: 'X-Tags', kind: 'header' }] } },
+    }))
+    deepStrictEqual([headers.Cookie, headers['x-tags']], ['a=1; b=2', 'a,b'])
+  })
+
+  test('a query given as text follows the one in the path', async () => {
+    const [url] = await asked({ path: 'x?z=0#end', query: 'q=1' })
+    strictEqual(url.slice(url.indexOf('?')), '?z=0&q=1#end')
+  })
+
+  test('a direct call reads a null argument as one not given', async () => {
+    deepStrictEqual(await asked({ path: null, method: null, headers: null, query: null, params: null, body: null }),
+      await asked({}))
+  })
+
+  test('a direct call refuses an argument that holds no names', async () => {
+    for (const args of ['x', [1], { path: 'x', headers: 'X-A: 1' }, { path: 'x', query: 5 },
+      { path: 'x', params: ['id'] }]) {
+      strictEqual(await asked(args), 'request_args_invalid')
+    }
+  })
+
+  test('the headers and params options take the same forms', { skip: !FORMS || SETTLED }, async () => {
+    const wanted = await asked({ path: 'x/{id}' }, { headers: { 'x-a': 'one' }, params: { id: 7 } })
+    deepStrictEqual([wanted[0].endsWith('x/7'), wanted[1]], [true, 'one'])
+    deepStrictEqual(await asked({ path: 'x/{id}' },
+      { headers: new Headers({ 'x-a': 'one' }), params: new Map([['id', 7]]) }), wanted)
+    deepStrictEqual(await asked({ path: 'x/{id}' }, { headers: [['x-a', 'one']], params: [['id', 7]] }), wanted)
+  })
+})
+
+
+// A server that answers with an event stream where the model gives JSON: its text is the record.
+describe('pipeline:event stream', () => {
+
+  const TYPE = 'text/event-stream'
+  const TEXT = 'event: ping\ndata: {"id": "e1"}\n\ndata: [DONE]\n\n'
+  const reply = (body: any, type = TYPE, status = 200) =>
+    new globalThis.Response(body, { status, headers: { 'content-type': type } })
+
+  // One operation through the pipeline's own steps, over a web Response.
+  const ran = async (opname: string, res: any, over?: any): Promise<any> => {
+    const ctx = base({
+      op: { name: opname, entity: 'x' },
+      utility: utilWith(async () => res),
+      spec: { method: 'POST', headers: {}, base: 'http://h', path: 'thing' },
+      point: { response: { kind: 'json', media: 'application/json' }, transform: { res: '`body.item`' } },
+      ...over,
+    })
+    await (stdutil as any).makeRequest(ctx)
+    await (stdutil as any).makeResponse(ctx)
+    ;(stdutil as any).makeResult(ctx)
+    return ctx
+  }
+
+  test('its text is the record, which no response transform reads', async () => {
+    for (const opname of ['load', 'create', 'update', 'patch', 'remove']) {
+      const { result } = await ran(opname, reply(TEXT))
+      deepStrictEqual([result.err, result.ok, result.resdata, result.text],
+        [undefined, true, { $body: TEXT }, TEXT], opname)
+    }
+  })
+
+  test('its type counts in any case, and with parameters', async () => {
+    for (const type of ['text/event-stream; charset=utf-8', 'TEXT/Event-Stream', 'text/event-stream;x=y']) {
+      deepStrictEqual((await ran('create', reply(TEXT, type))).result.resdata, { $body: TEXT }, type)
+    }
+  })
+
+  test('an empty one is an empty text, and a 204 has none', async () => {
+    deepStrictEqual((await ran('load', reply(''))).result.resdata, { $body: '' })
+    const none = (await ran('load', reply(null, TYPE, 204))).result
+    deepStrictEqual([none.err, none.ok, none.resdata], [undefined, true, undefined])
+  })
+
+  // A server may send plain JSON under this type, which has always given its record.
+  test('a body that is one JSON value is its record, not a text', async () => {
+    deepStrictEqual((await ran('load', reply('{"item": {"id": "e1"}}'))).result.resdata, { id: 'e1' })
+  })
+
+  test('a list, another type and a failed status keep their errors', async () => {
+    const code = async (opname: string, res: any) => (await ran(opname, res)).result.err?.code
+    strictEqual(await code('list', reply(TEXT)), 'response_content_type')
+    strictEqual(await code('load', reply(TEXT, 'text/html')), 'response_content_type')
+    strictEqual(await code('load', reply(TEXT, 'text/plain')), 'response_content_type')
+    const { err: refused } = (await ran('load', reply(TEXT, TYPE, 401))).result
+    strictEqual(refused.code, 'request_status')
+    ok(refused.message.includes('body: event: ping'), refused.message)
+  })
+
+  test('it is held to limit.buffer, and a long one is let go', async () => {
+    const options = { limit: { buffer: 64 } }
+    strictEqual((await ran('load', reply('x'.repeat(64)), { options })).result.resdata.$body.length, 64)
+    let sent = 0
+    let released = false
+    const long = new ReadableStream({
+      pull: (c: any) => 1000 < ++sent ? c.close() : c.enqueue(new TextEncoder().encode(TEXT)),
+      cancel: () => { released = true },
+    })
+    const { result } = await ran('load', reply(long), { options })
+    strictEqual(result.err?.code, 'response_too_large')
+    ok(released && sent < 10, 'the stream was read on to chunk ' + sent)
+  })
+
+  test('a cleaned copy masks a secret in it, and calls it no file', async () => {
+    const secret = 'PIPELINE-STREAM-a1b2c3d4e5f6'
+    const ctx = await ran('load', reply('data: ' + secret + '\n\n'), {
+      cleancfg: { active: true, keys: [], values: [], mask: '[redacted]', hint: 0, min: 4 },
+    })
+    ;(stdutil as any).cleanAdd(ctx, secret)
+    strictEqual((stdutil as any).clean(ctx, ctx.result).body.$body, 'data: [redacted]\n\n')
+  })
+
+  test('direct answers its text as the data', async () => {
+    const direct = async (res: any): Promise<any> => (new ProjectNameSDK(atPath({
+      base: 'http://h', auth: { active: false }, system: { fetch: async () => res },
+    })) as any).direct({ method: 'POST', path: 'thing', body: { stream: true } })
+    for (const text of [TEXT, '']) {
+      const { ok: fine, data, text: whole, err: failed } = await direct(reply(text, TYPE + '; charset=utf-8'))
+      deepStrictEqual([failed, fine, data, whole], [undefined, true, text, text])
+    }
+    deepStrictEqual((await direct(reply('{"id": "e1"}'))).data, { id: 'e1' })
+    const page = await direct(reply(TEXT, 'text/html'))
+    deepStrictEqual([page.err.code, page.err.status], ['response_content_type', 200])
+    const refused = await direct(reply(TEXT, TYPE, 401))
+    deepStrictEqual([refused.ok, refused.err.code, refused.err.status], [false, 'request_status', 401])
+  })
+
+  test('a raw GraphQL request that fails gives the code, by the kind its server names, and the status', async () => {
+    const kinds: [any, string, boolean][] = [
+      [{ type: 'NOT_FOUND', message: 'No such thing' }, 'request_notfound', true],
+      [{ extensions: { code: 'THROTTLED' }, message: 'Too fast' }, 'request_ratelimit', false],
+      [{ message: 'No kind' }, 'request_graphql', false],
+    ]
+    for (const [first, code, missing] of kinds) {
+      const answer = JSON.stringify({ data: null, errors: [first] })
+      const client: any = new ProjectNameSDK(atPath({
+        base: 'http://h', auth: { active: false },
+        system: { fetch: async () => reply(answer, 'application/json') },
+      }))
+      const { ok: fine, err: failed, graphql } = await client.graphql('query { a }')
+      deepStrictEqual([fine, failed.code, failed.status, failed.notFound, failed.message],
+        [false, code, 200, missing, 'ProjectNameSDK: graphql: ' + first.message])
+      deepStrictEqual([graphql, failed.graphql], [[first], [first]])
+    }
   })
 })

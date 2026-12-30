@@ -69,6 +69,21 @@ final class PrimaryUtilityTest: XCTestCase {
     utility = client.getUtility()
   }
 
+  // What a case that gives no option expects: this SDK's own defaults, which
+  // its project may set.
+  private static func ownDefaults(_ out: VMap, _ spec: Value) -> VMap {
+    let own = VMap()
+    for (key, value) in out.entries {
+      let given = gp(spec, key)
+      if let node = value.asMap {
+        own.entries[key] = .map(ownDefaults(node, given))
+      } else {
+        own.entries[key] = given
+      }
+    }
+    return own
+  }
+
   // The options a case gives, by id or by an earlier path, where this SDK sets
   // them, with what makeOptions returns; an error naming an option by an
   // earlier name names it by today's.
@@ -84,7 +99,12 @@ final class PrimaryUtilityTest: XCTestCase {
       if "makeOptions" == name, let match = kase.entries["match"]?.asMap,
         let out = match.entries["out"]?.asMap
       {
-        match.entries["out"] = .map(SdkRunner.translated(out))
+        let expected = SdkRunner.translated(out)
+        let vin = kase.entries["in"]?.asMap
+        let given = [vin, vin?.entries["config"]?.asMap].contains {
+          !($0?.entries["options"]?.asMap?.entries.isEmpty ?? true)
+        }
+        match.entries["out"] = .map(given ? expected : ownDefaults(expected, SdkSchema.optspec))
       }
       if let err = kase.entries["err"]?.asString {
         kase.entries["err"] = .string(SdkRunner.renamedText(err))
@@ -524,6 +544,8 @@ final class PrimaryUtilityTest: XCTestCase {
     let opts = VMap()
     opts.entries["auth"] = .map(vm(("active", .bool(false))))
     opts.entries["base"] = .string(base)
+    // A project may start cache for every client, which would answer the second.
+    opts.entries["feature"] = .map(vm(("cache", .map(vm(("active", .bool(false)))))))
     let liveClient = try ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
     let ctx = liveUtility.makeContext(
@@ -565,36 +587,6 @@ final class PrimaryUtilityTest: XCTestCase {
       ("x-tenant", .string("acme")))
   }
 
-  // A listener on a loopback port of its own: its descriptor and its origin.
-  private func redirectListener() -> (Int32, String) {
-    // A peer that closes first fails a write, not the process.
-    _ = signal(SIGPIPE, SIG_IGN)
-    #if os(Linux)
-    let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-    #else
-    let fd = socket(AF_INET, SOCK_STREAM, 0)
-    #endif
-    var addr = sockaddr_in()
-    addr.sin_family = sa_family_t(AF_INET)
-    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-    _ = withUnsafeMutablePointer(to: &addr) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa -> Int32 in
-        #if os(Linux)
-        return bind(fd, sa, len)
-        #else
-        // A bare bind here names an instance method XCTestCase inherits.
-        return Darwin.bind(fd, sa, len)
-        #endif
-      }
-    }
-    listen(fd, 8)
-    _ = withUnsafeMutablePointer(to: &addr) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
-    }
-    return (fd, "http://127.0.0.1:\(UInt16(bigEndian: addr.sin_port))")
-  }
-
   // The API's origin redirects; the other origin, another port, keeps what
   // reaches it. Each serves until it is told to stop. The secret is
   // registered as a caller's is: as the apikey. Answers the response, the
@@ -602,8 +594,8 @@ final class PrimaryUtilityTest: XCTestCase {
   private func redirectFetch(
     _ options: VMap, _ path: String, _ body: String?
   ) throws -> (res: Value, failed: Error?, arrived: [Arrival]) {
-    let (apifd, apibase) = redirectListener()
-    let (otherfd, otherbase) = redirectListener()
+    let (apifd, apibase) = SdkRunner.listener()
+    let (otherfd, otherbase) = SdkRunner.listener()
     let routes = [
       "/out": "302 X\r\nLocation: \(otherbase)/landed",
       "/out307": "307 X\r\nLocation: \(otherbase)/landed",

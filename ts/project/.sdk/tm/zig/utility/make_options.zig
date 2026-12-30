@@ -164,7 +164,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // caller's: maps merge key by key, and anything else replaces, so a list
     // is never merged by index.
     const layers = h.omap();
-    place(layers, fpath, feature_layer(cfgfeature, option.walk(opts, fpath)));
+    place(layers, fpath, feature_layer(cfgfeature, opts, cfgopts, option.walk(opts, fpath)));
     const beneath = overlay(h.clone(cfgopts), layers);
     // A header of the caller's replaces the default of its name in any case.
     utility.drop_headers(read(beneath, "headers"), h.keysof_vec(read(opts, "headers")));
@@ -803,9 +803,17 @@ fn optional_entry(spec: Value) bool {
     };
 }
 
+// Whether a feature starts: its switch may sit outside the feature map.
+fn starts(name: []const u8, dflt: Value, opts: Value, cfgopts: Value) bool {
+    const at = option.feature_path(name, "active");
+    var on = option.walk(opts, at);
+    if (on == .null) on = option.walk(cfgopts, at);
+    return is_true(if (on == .null) h.getp(dflt, "active") else on);
+}
+
 // Each feature's defaults the client starts from: those of a feature the
-// caller names, and of one its model switches on.
-fn feature_layer(cfgfeature: Value, feature: Value) Value {
+// caller names, and of one that starts without being named.
+fn feature_layer(cfgfeature: Value, opts: Value, cfgopts: Value, feature: Value) Value {
     const out = h.omap();
     if (cfgfeature != .object) return out;
     var it = cfgfeature.object.iterator();
@@ -813,7 +821,7 @@ fn feature_layer(cfgfeature: Value, feature: Value) Value {
         const dflt = h.getp(kv.value_ptr.*, "options");
         if (dflt != .object) continue;
         const given = h.getp(feature, kv.key_ptr.*);
-        if (given != .object and (given != .null or !is_true(h.getp(dflt, "active")))) continue;
+        if (given != .object and (given != .null or !starts(kv.key_ptr.*, dflt, opts, cfgopts))) continue;
         h.setp(out, kv.key_ptr.*, dflt);
     }
     return out;

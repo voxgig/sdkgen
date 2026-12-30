@@ -7,6 +7,7 @@ local media = require("utility.media")
 local xfer = require("utility.transfer")
 local sha = require("utility.sha")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 local TestFeature = {}
 TestFeature.__index = TestFeature
@@ -49,13 +50,20 @@ local function item_envelope_key(restf)
   return string.match(merge, "^`%.([^.`$]+)`$")
 end
 
+local function action_of(point)
+  return vs.getpath(point, { "select", "$action" })
+end
+
 -- The record the mock keeps: the request data without `$body`, which only the
--- wire carries.
-local function record(reqdata)
-  if type(reqdata) ~= "table" then return reqdata end
+-- wire carries, and `$action`. What the path names is the text it has there.
+local function record(ctx)
+  if type(ctx.reqdata) ~= "table" then return ctx.reqdata end
   local out = {}
-  for k, v in pairs(reqdata) do
-    if k ~= "$body" then out[k] = v end
+  for k, v in pairs(ctx.reqdata) do
+    if k ~= "$body" and k ~= "$action" then out[k] = v end
+  end
+  for _, param in ipairs(helpers.declared_args(ctx.point, "params")) do
+    out[param.name] = plainmod.sent_form(out[param.name])
   end
   return out
 end
@@ -117,6 +125,62 @@ local function path_params(point)
     if name ~= nil then
       out[#out + 1] = name
     end
+  end
+  return out
+end
+
+-- The parameter the entity's own route ends in, else the one query parameter
+-- it requires. A route that ends in a literal gives its last parameter, where
+-- no operation has a better answer.
+local function route_id_field(config, entity_name)
+  local function route(point)
+    local parts = vs.getprop(point, "parts") or {}
+    return #parts, string.sub(tostring(parts[#parts] or ""), 1, 1) == "{"
+  end
+  local fallback = nil
+  for _, opname in ipairs({ "load", "remove", "update", "patch" }) do
+    local points = vs.getpath(config, { "entity", entity_name, "op", opname, "points" }) or {}
+    local canonical = {}
+    for _, pt in ipairs(points) do
+      if vs.getpath(pt, { "select", "$action" }) == nil then
+        canonical[#canonical + 1] = pt
+      end
+    end
+    local best, depth, terminal = nil, 0, false
+    for _, pt in ipairs(#canonical > 0 and canonical or points) do
+      local ptdepth, ptterm = route(pt)
+      if best == nil or (ptterm and not terminal) or (ptterm == terminal and ptdepth < depth) then
+        best, depth, terminal = pt, ptdepth, ptterm
+      end
+    end
+    local names = path_params(best)
+    if terminal and #names > 0 then
+      return names[#names]
+    end
+    local reqd = {}
+    for _, arg in ipairs(vs.getpath(best, { "args", "query" }) or {}) do
+      if truthy(vs.getprop(arg, "reqd")) then
+        reqd[#reqd + 1] = vs.getprop(arg, "name")
+      end
+    end
+    if #reqd == 1 then
+      return reqd[1]
+    end
+    fallback = fallback or names[#names]
+  end
+  return fallback or "id"
+end
+
+-- The keys besides `id` a record is found by: declared field, then route
+-- parameter.
+local function own_id_fields(config, entity_name)
+  local out = {}
+  local declared, own = declared_id_field(config, entity_name), route_id_field(config, entity_name)
+  if declared ~= nil then
+    out[#out + 1] = declared
+  end
+  if own ~= "id" and own ~= declared then
+    out[#out + 1] = own
   end
   return out
 end
@@ -338,9 +402,12 @@ function TestFeature:init(ctx, options)
   vs.walk(entity, function(key, val, parent, path)
     if #path == 2 and type(val) == "table" and key ~= nil then
       val["id"] = key
-      local id_field = declared_id_field(ctx.config, path[1])
-      if id_field ~= nil then
-        val[id_field] = key
+      local declared = declared_id_field(ctx.config, path[1])
+      for _, id_field in ipairs(own_id_fields(ctx.config, path[1])) do
+        -- A seed that says what its route's parameter holds keeps it.
+        if id_field == declared or val[id_field] == nil then
+          val[id_field] = key
+        end
       end
     end
     return val
@@ -424,8 +491,7 @@ function TestFeature:init(ctx, options)
     end
 
     if op.name == "load" then
-      local args = test_self:build_args(fctx, op, fctx.reqmatch)
-      local found = vs.select(entmap, args)
+      local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
       local ent = vs.getelem(found, 0)
       if ent == nil then
         return respond(404, nil, { statusText = "Not found" })
@@ -435,8 +501,7 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "list" then
-      local args = test_self:build_args(fctx, op, fctx.reqmatch)
-      local found = vs.select(entmap, args)
+      local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
       if found == nil then
         return respond(404, nil, { statusText = "Not found" })
       end
@@ -449,15 +514,14 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "update" or op.name == "patch" then
-      local args = test_self:build_args(fctx, op, record(fctx.reqdata))
-      local found = vs.select(entmap, args)
+      local found = test_self:matching(fctx, op, entmap, record(fctx))
       local ent = vs.getelem(found, 0)
       if ent == nil then
         -- update miss: 404, never another record
         return respond(404, nil, { statusText = "Not found" })
       end
       if type(ent) == "table" and type(fctx.reqdata) == "table" then
-        vs.merge({ ent, record(fctx.reqdata) })
+        vs.merge({ ent, record(fctx) })
       end
       vs.delprop(ent, "$KEY")
       local out = vs.clone(ent)
@@ -467,12 +531,12 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "remove" then
-      local args = test_self:build_args(fctx, op, fctx.reqmatch)
-      local found = vs.select(entmap, args)
+      local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
       local ent = vs.getelem(found, 0)
       -- Remove only the first matched entity. If nothing matches,
-      -- succeed as a no-op rather than erroring.
-      if type(ent) == "table" then
+      -- succeed as a no-op rather than erroring. An action has an endpoint
+      -- of its own, which leaves the record.
+      if type(ent) == "table" and action_of(fctx.point) == nil then
         local id = vs.getprop(ent, "id")
         vs.delprop(entmap, id)
       end
@@ -480,23 +544,24 @@ function TestFeature:init(ctx, options)
 
     elseif op.name == "create" then
       test_self:build_args(fctx, op, fctx.reqdata)
-      local id = helpers.param_value(fctx, fctx.point, "id")
+      local id = plainmod.sent_form(helpers.param_value(fctx, fctx.point, "id"))
       if id == nil then
         id = string.format("%04x%04x%04x%04x",
           math.random(0, 0xFFFF), math.random(0, 0xFFFF),
           math.random(0, 0xFFFF), math.random(0, 0xFFFF))
       end
 
-      local ent = vs.clone(record(fctx.reqdata))
+      local ent = vs.clone(record(fctx))
       if type(ent) == "table" then
+        local stored = action_of(fctx.point) ~= nil and entmap[ascii.text(id)] or nil
+        if type(stored) == "table" then ent = vs.merge({ stored, ent }) end
         ent["id"] = id
-        local id_field = declared_id_field(fctx.config, op.entity)
-        if id_field ~= nil and ent[id_field] == nil then
-          ent[id_field] = id
+        for _, id_field in ipairs(own_id_fields(fctx.config, op.entity)) do
+          if ent[id_field] == nil then
+            ent[id_field] = id
+          end
         end
-        if type(id) == "string" then
-          entmap[id] = ent
-        end
+        entmap[ascii.text(id)] = ent
         vs.delprop(ent, "$KEY")
         local out = vs.clone(ent)
         if kind == "parts" then
@@ -802,6 +867,11 @@ end
 -- among equals the shallower path wins (the same rule as make_point).
 local function pick_point(points)
   if type(points) ~= "table" or #points == 0 then return nil end
+  local plain = {}
+  for _, one in ipairs(points) do
+    if action_of(one) == nil then table.insert(plain, one) end
+  end
+  if #plain > 0 then points = plain end
   local point = points[1]
   for i = 2, #points do
     local cand = points[i]
@@ -820,6 +890,60 @@ local function held(src, key)
   return v ~= nil and v ~= "__UNDEFINED__"
 end
 
+-- An id is compared as text: the call or the record may hold it as a number.
+local function id_forms(val)
+  val = plainmod.sent_form(val)
+  local text = ascii.text(val)
+  if string.find(text, "^[0-9]+$") then
+    return { { ["`$LIKE`"] = "^" .. text .. "$" } }
+  end
+  return type(val) == "number" and { val, text } or { val }
+end
+
+-- The stored records a call means. The route it took may ask for more than the
+-- one build_args reads, or take it from the entity. Most seeds name no parent,
+-- so that rules out only a record that holds another value.
+function TestFeature:matching(ctx, op, entmap, args)
+  local found = vs.select(entmap, self:build_args(ctx, op, args))
+  local point = ctx.point
+  if point == nil or vs.getpath(point, "select.$action") ~= nil then
+    return found
+  end
+
+  local idfrom = vs.getpath(ctx.config, "entity." .. op.entity .. ".id.from")
+  for _, kind in ipairs({ "params", "query" }) do
+    for _, arg in ipairs(vs.getpath(point, "args." .. kind) or {}) do
+      local name = arg.name
+      local want = nil
+      if arg.reqd == true and name ~= "id" then
+        if kind == "query" then
+          want = vs.getprop(args, name)
+        else
+          want = helpers.param_value(ctx, point, name)
+        end
+      end
+      if want ~= nil then
+        local from = idfrom ~= nil and vs.getprop(idfrom, name) or nil
+        local kept = {}
+        for _, ent in ipairs(found) do
+          local none, same = true, false
+          for _, one in pairs({ flat = vs.getprop(ent, name), nested = from and vs.getpath(ent, from) }) do
+            if type(one) ~= "table" then
+              none = false
+              same = same or ascii.text(one) == ascii.text(want)
+            end
+          end
+          if none or same then
+            table.insert(kept, ent)
+          end
+        end
+        found = kept
+      end
+    end
+  end
+  return found
+end
+
 function TestFeature:build_args(ctx, op, args)
   local opname = op.name
 
@@ -828,13 +952,12 @@ function TestFeature:build_args(ctx, op, args)
 
   -- Path AND query: a path-only read misses a query-addressed record
   -- (e.g. GET /result?trace_id=), which has no path param at all.
-  -- select marks each child it reads, and the point is the shared config's.
-  local params_path = vs.clone(vs.getpath(point, "args.params"))
-  local reqd_params = vs.select(params_path, { reqd = true })
-  local reqd_from_params = vs.transform(reqd_params, { "`$EACH`", "", "`$KEY.name`" })
-  local query_path = vs.clone(vs.getpath(point, "args.query"))
-  local reqd_query = vs.select(query_path, { reqd = true })
-  local reqd_from_query = vs.transform(reqd_query, { "`$EACH`", "", "`$KEY.name`" })
+  local reqd = { id = true }
+  for _, kind in ipairs({ "params", "query" }) do
+    for _, arg in ipairs(vs.getpath(point, { "args", kind }) or {}) do
+      if arg.reqd == true then reqd[arg.name] = true end
+    end
+  end
 
   local qand = {}
   local q = { ["`$AND`"] = qand }
@@ -864,11 +987,7 @@ function TestFeature:build_args(ctx, op, args)
   end
 
   for _, key in ipairs(names) do
-    local is_id = (key == "id")
-    local is_reqd = not vs.isempty(vs.select(reqd_from_params, key))
-      or not vs.isempty(vs.select(reqd_from_query, key))
-
-    if is_id or is_reqd then
+    if reqd[key] then
       local v = helpers.param_value(ctx, ctx.point, key)
       local ka = nil
       if op.alias ~= nil then
@@ -878,8 +997,7 @@ function TestFeature:build_args(ctx, op, args)
       local kf = idfrom ~= nil and vs.getprop(idfrom, key) or nil
 
       local qor = {}
-      -- A record's id is its map key, so a number is also tried as its text.
-      for _, form in ipairs(type(v) == "number" and { v, tostring(v) } or { v }) do
+      for _, form in ipairs(id_forms(v)) do
         table.insert(qor, { [key] = form })
         if ka ~= nil and type(ka) == "string" then
           table.insert(qor, { [ka] = form })

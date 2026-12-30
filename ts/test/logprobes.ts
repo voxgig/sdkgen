@@ -465,7 +465,9 @@ object LogProbeMain {
   }
 
   private val kept = new ArrayList[String]()
-  private val builtin = keeping(Logger.getLogger("DemoSDK.log"))
+  // Held for the run: the log manager holds a named logger only weakly, and
+  // Scala makes no field of a private value that nothing reads.
+  val builtin = keeping(Logger.getLogger("DemoSDK.log"))
 
   private def keeping(logger: Logger): Logger = {
     logger.setUseParentHandlers(false)

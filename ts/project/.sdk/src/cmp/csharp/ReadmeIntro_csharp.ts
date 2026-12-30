@@ -6,6 +6,7 @@ import {
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+import { csharpAccessor } from './Language_csharp'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
@@ -26,7 +27,7 @@ const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
     .map((o) => '`' + o + '`').join(', ')
 
   if (exampleEntity) {
-    Content(`The SDK exposes the API as capitalised, semantic **Entities** — for example \`client.${nom(exampleEntity, 'Name')}()\` —${'' === opList ? '' : ` each
+    Content(`The SDK exposes the API as capitalised, semantic **Entities** — for example \`client.${csharpAccessor(nom(exampleEntity, 'Name'))}()\` —${'' === opList ? '' : ` each
 carrying a small, uniform set of operations (${opList})`} instead of raw URL
 paths and query strings. You work with named resources and verbs, which
 keeps the cognitive load low.

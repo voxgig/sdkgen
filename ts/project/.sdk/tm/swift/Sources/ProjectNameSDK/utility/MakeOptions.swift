@@ -108,7 +108,7 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
     (config, cfgopts) = setExchange(config, cfgopts, set)
   }
 
-  let fdefaults = featureDefaults(gp(config, "feature"), opts.entries["feature"] ?? .noval)
+  let fdefaults = featureDefaults(gp(config, "feature"), opts, cfgopts)
   if !fdefaults.isNoval {
     opts.entries["feature"] = fdefaults
   }
@@ -573,8 +573,20 @@ func digestRefusal(_ sdkname: String, _ scheme: String, _ digest: String) -> Str
 }
 
 
+// Whether a feature starts: its switch may sit outside the feature map.
+private func starts(_ name: String, _ dflt: Value, _ opts: VMap, _ cfgopts: VMap) -> Bool {
+  let path = featurePath(name, "active")
+  var on = optionWalk(.map(opts), path)
+  if isNil(on) {
+    on = optionWalk(.map(cfgopts), path)
+  }
+  return .bool(true) == (isNil(on) ? gp(dflt, "active") : on)
+}
+
+
 // The model's options for a feature sit beneath the caller's.
-private func featureDefaults(_ cfgfeature: Value, _ feature: Value) -> Value {
+private func featureDefaults(_ cfgfeature: Value, _ opts: VMap, _ cfgopts: VMap) -> Value {
+  let feature = opts.entries["feature"] ?? .noval
   if !isNil(feature) && !feature.isMap {
     return feature
   }
@@ -582,7 +594,7 @@ private func featureDefaults(_ cfgfeature: Value, _ feature: Value) -> Value {
   for (name, fdef) in cfgfeature.asMap?.entries ?? [:] {
     let dflt = gp(fdef, "options")
     let given = out.entries[name] ?? .noval
-    if !dflt.isMap || (isNil(given) && gp(dflt, "active") != .bool(true))
+    if !dflt.isMap || (isNil(given) && !starts(name, dflt, opts, cfgopts))
       || (!isNil(given) && !given.isMap) {
       continue
     }

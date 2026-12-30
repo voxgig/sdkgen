@@ -15,6 +15,7 @@ const opExample_1 = require("../helpers/opExample");
 const naming_1 = require("../helpers/naming");
 const exampleCall_1 = require("../helpers/exampleCall");
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
+const ReadmeGraphql_1 = require("./ReadmeGraphql");
 const targetLanguage_1 = require("../helpers/targetLanguage");
 // A target that supplies none writes neutral prose and no code.
 const NEUTRAL = {
@@ -155,6 +156,19 @@ were added in.
         }));
     }
     const direct = (0, ReadmeAgentSetup_1.hasDirect)(model, target.name);
+    if (direct && (0, ReadmeGraphql_1.graphqlApi)(model)) {
+        (0, jostraca_1.Content)(`### Documents of your own vs entity access
+
+The entity interface writes the document of each operation, sends its
+variables, and reads the records from the answer. Use it for the operations
+each entity declares.
+
+\`${(0, targetLanguage_1.targetWording)(ctx$, target).graphql?.method ?? 'graphql'}\` sends any document. Use it for another selection of fields,
+for several fields in one request, or for a field that no entity covers.
+
+`);
+        return;
+    }
     (0, jostraca_1.Content)(`### ${direct ? 'Direct vs entity access' : 'Entity access'}
 
 The entity interface handles URL construction, parameter placement,

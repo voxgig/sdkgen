@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /** Per-operation context threaded through the pipeline and feature hooks. */
@@ -89,10 +90,7 @@ public class Context implements Cloneable {
         if (acc instanceof String) {
           this.ctrl.accept = (String) acc;
         }
-        Object h = cm.get("headers");
-        if (h instanceof Map) {
-          this.ctrl.headers = (Map<String, Object>) h;
-        }
+        this.ctrl.headers = Plain.nameMap(cm.get("headers"));
         Object p = cm.get("paging");
         if (p instanceof Map) {
           this.ctrl.paging = (Map<String, Object>) p;
@@ -215,7 +213,7 @@ public class Context implements Cloneable {
     if (this.data == null) {
       this.data = new LinkedHashMap<>();
     }
-    this.reqdata = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "reqdata"));
+    this.reqdata = Helpers.toMapAny(Plain.plainRecord(Helpers.getCtxProp(ctxmap, "reqdata")));
     if (this.reqdata == null) {
       this.reqdata = new LinkedHashMap<>();
     }
@@ -223,7 +221,7 @@ public class Context implements Cloneable {
     if (this.match == null) {
       this.match = new LinkedHashMap<>();
     }
-    this.reqmatch = Helpers.toMapAny(Helpers.getCtxProp(ctxmap, "reqmatch"));
+    this.reqmatch = Helpers.toMapAny(Plain.plainRecord(Helpers.getCtxProp(ctxmap, "reqmatch")));
     if (this.reqmatch == null) {
       this.reqmatch = new LinkedHashMap<>();
     }

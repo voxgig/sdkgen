@@ -89,4 +89,21 @@ describe('the API name and the definition kind', () => {
     strictEqual(fact(applyFacts({ main: { [KIT]: { target: {} } } }).main[KIT], 'definitionKind'), '')
   })
 
+
+  test('the document a page shows: a record by its id, with plain fields, or what any server answers', () => {
+    const shown = (extra?: string) => fact(makeModel(['ts'], undefined, extra).main[KIT], 'document')
+    const asks = (fields: string) =>
+      ({ text: 'query($id: String!) { issue(id: $id) { ' + fields + ' } }', vars: { id: 'example_id' } })
+    const written = (selection: string) => shown(graphqlOnly().replaceAll('{ id title } }', selection))
+    const bare = { text: 'query { __typename }', vars: {} }
+
+    deepStrictEqual(shown(graphqlOnly()), asks('id title'))
+    deepStrictEqual(written('{ ...F } } fragment F on Issue { team { id } labels(first: 5) { id } ...G body id url }'),
+      asks('id body'))
+    deepStrictEqual(written('{ ...F } } fragment F on Issue { team { id } }'), asks('__typename'))
+    deepStrictEqual(written('}'), bare)
+    deepStrictEqual(shown(graphqlOnly().replaceAll('gqltype: "String!"', 'gqltype: "IssueKey!"')), bare)
+    deepStrictEqual(shown(), bare)
+  })
+
 })

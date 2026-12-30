@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString, quickClient, quickOptions } from './utility_kotlin'
+import { kotlinAccessor } from './Language_kotlin'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -68,7 +69,7 @@ val client = ${ctor}
     // Sanitise the local variable name — a camelCased Kotlin keyword gets a
     // trailing underscore (kotlinVarName) so the snippet compiles.
     const eVar = kotlinVarName(exampleEntity.name)
-    const accessor = kotlinVarName(exampleEntity.name)
+    const accessor = kotlinAccessor(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: `idF` is the entity's id-like MATCH field name, or
     // null when it has none.
@@ -99,7 +100,7 @@ catch (err: RuntimeException) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
       const neVar = kotlinVarName(nestedEntity.name)
-      const neAccessor = kotlinVarName(nestedEntity.name)
+      const neAccessor = kotlinAccessor(nestedEntity.name)
 
       // Model-driven match: every REQUIRED load-match key. Parent keys (e.g.
       // page_id) first, the entity's own id last.

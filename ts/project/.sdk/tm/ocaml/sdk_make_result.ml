@@ -19,17 +19,10 @@ let make_result_util (ctx : ctx) : (result option * sdk_error option) =
         | Some result ->
           spec.sp_step <- "result";
           ignore (u.u_transform_response ctx);
-          if op.op_name = "list" then begin
-            let resdata = result.rt_resdata in
-            result.rt_resdata <- empty_list ();
-            (match resdata, ctx.c_entity with
-             | List r, Some entity ->
-               let entries = List.map (fun entry ->
-                   let ent = entity.e_make () in
-                   ent.e_data_set entry;
-                   entry) !r in
-               result.rt_resdata <- lst entries
-             | _ -> ())
-          end;
+          (* A value has no slot for an entity, so the operation makes one of
+             each record that a list holds. *)
+          (match result.rt_resdata with
+           | List _ -> ()
+           | _ -> if op.op_name = "list" then result.rt_resdata <- empty_list ());
           (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "result" (result_to_value result) | _ -> ());
           (Some result, None)))

@@ -6,9 +6,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, testExample } from './utility_c'
+import { cIdent, testExample } from './utility_c'
 
-import { LANG } from './Language_c'
+import { LANG, cEntityName } from './Language_c'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -30,7 +30,7 @@ PNError* err = NULL;
 `)
 
   if (exampleEntity && primaryOp) {
-    const evar = cVarName(exampleEntity.name)
+    const evar = cEntityName(exampleEntity.name)
     const acc = `${ident}_${evar}`
     Content(`Entity* ${evar} = ${acc}(client, NULL);
 `)

@@ -1,4 +1,3 @@
-local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
 
 local entityCreateOp = {}
@@ -22,7 +21,7 @@ function EntyClass:create(reqdata, ctrl)
   return self:_run_op(ctx, function()
     if ctx.result ~= nil then
       if ctx.result.resdata ~= nil then
-        self._data = helpers.to_map(vs.clone(ctx.result.resdata)) or {}
+        self._data = helpers.to_map(ctx.result.resdata) or {}
       end
     end
   end)

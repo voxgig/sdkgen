@@ -7,6 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { cljListMatch, cljString, quickClient } from './utility_clojure'
+import { clojureAccessor } from './Language_clojure'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -82,7 +83,7 @@ Read each record with \`((:data-get ${eLow}))\`.
 
 \`\`\`clojure
 (try
-  (doseq [${eLow} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(exampleEntity)} nil)]
+  (doseq [${eLow} (e-${eLow}/list (api/${clojureAccessor(eLow)} client nil) ${cljListMatch(exampleEntity)} nil)]
     (println ((:data-get ${eLow}))))
   (catch Exception err
     (println "list failed:" (.getMessage err))))
@@ -116,7 +117,7 @@ ${nestedEntity.Name} is nested under ${parentName}, so provide the
 
 \`\`\`clojure
 (try
-  (let [${neLow} (e-${neLow}/load (api/${neLow} client nil) (vs/jm ${neMatch.join(' ')}) nil)]
+  (let [${neLow} (e-${neLow}/load (api/${clojureAccessor(neLow)} client nil) (vs/jm ${neMatch.join(' ')}) nil)]
     (println ((:data-get ${neLow}))))
   (catch Exception err
     (println "load failed:" (.getMessage err))))
@@ -141,7 +142,7 @@ its record.
 
 \`\`\`clojure
 (try
-  (let [${eLow} (e-${eLow}/load (api/${eLow} client nil) ${loadArg} nil)]
+  (let [${eLow} (e-${eLow}/load (api/${clojureAccessor(eLow)} client nil) ${loadArg} nil)]
     (println ((:data-get ${eLow}))))
   (catch Exception err
     (println "load failed:" (.getMessage err))))
@@ -180,7 +181,7 @@ its record.
 `)
       if (opnames.includes('create')) {
         Content(`;; Create — returns the created entity
-(def created (e-${eLow}/create (api/${eLow} client nil) (vs/jm${examplePairs('create').map((pair) => ' ' + pair).join('')}) nil))
+(def created (e-${eLow}/create (api/${clojureAccessor(eLow)} client nil) (vs/jm${examplePairs('create').map((pair) => ' ' + pair).join('')}) nil))
 
 `)
       }
@@ -188,14 +189,14 @@ its record.
         const updatePairs = (sendsId(exampleEntity, 'update', idF) ? [`${cljString(idF)} ${idValueFor('update')}`] : []).concat(examplePairs('update'))
         const fromCreated = null != dataIdF && opnames.includes('create')
         Content(`;; Update${fromCreated ? " — the created entity's record holds its id" : ''}
-(e-${eLow}/update (api/${eLow} client nil) (vs/jm ${updatePairs.join(' ')}) nil)
+(e-${eLow}/update (api/${clojureAccessor(eLow)} client nil) (vs/jm ${updatePairs.join(' ')}) nil)
 
 `)
       }
       if (opnames.includes('patch')) {
         const patchPairs = (sendsId(exampleEntity, 'patch', idF) ? [`${cljString(idF)} ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
         Content(`;; Patch — sends only the fields given
-(e-${eLow}/patch (api/${eLow} client nil) (vs/jm ${patchPairs.join(' ')}) nil)
+(e-${eLow}/patch (api/${clojureAccessor(eLow)} client nil) (vs/jm ${patchPairs.join(' ')}) nil)
 
 `)
       }
@@ -207,7 +208,7 @@ its record.
             ? `${cljString(it.name)} ${idValueFor('remove')}`
             : `${cljString(it.name)} ${cljLit(it.type, 'example_' + it.name)}`)
         Content(`;; Remove
-(e-${eLow}/remove (api/${eLow} client nil) ${removePairs.length ? `(vs/jm ${removePairs.join(' ')})` : 'nil'} nil)
+(e-${eLow}/remove (api/${clojureAccessor(eLow)} client nil) ${removePairs.length ? `(vs/jm ${removePairs.join(' ')})` : 'nil'} nil)
 `)
       }
       Content(`\`\`\`

@@ -162,8 +162,8 @@ private fun methodOf(fetchdef: Map<String, Any?>): String {
 
 // As the JDK transport reads headers, where ts reads them as fetch does: a
 // map, each name in lower case and the last of its spellings winning, a null
-// value left unsent. A value that is not text, or a container that is not a
-// map, cannot be read.
+// value left unsent, any other as the text that goes out. A container that is
+// not a map cannot be read.
 internal fun headerRecord(headers: Any?): LinkedHashMap<String, Any?>? {
   val out = linkedMapOf<String, Any?>()
   if (null == headers) {
@@ -173,13 +173,10 @@ internal fun headerRecord(headers: Any?): LinkedHashMap<String, Any?>? {
     return null
   }
   for ((name, value) in headers) {
-    if (null != value && value !is String) {
-      return null
-    }
     val key = name.toString().lowercase()
     out.remove(key)
     if (null != value) {
-      out[key] = value
+      out[key] = headerText(key, value)
     }
   }
   return out

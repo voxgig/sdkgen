@@ -8,6 +8,7 @@ require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Option.php';
 require_once __DIR__ . '/Clean.php';
 require_once __DIR__ . '/MakeUrl.php';
+require_once __DIR__ . '/Plain.php';
 
 class ProjectNamePrepareHeaders
 {
@@ -17,11 +18,11 @@ class ProjectNamePrepareHeaders
      */
     public static function call(ProjectNameContext $ctx): array
     {
-        $out = ProjectNameOption::option($ctx, ProjectNameOption::entry('headers'));
-        $out = is_array($out) ? $out : [];
+        $out = ProjectNamePlain::headerMap(ProjectNameOption::option($ctx, ProjectNameOption::entry('headers'))) ?? [];
         // A call's own headers replace the client's of the same name, whatever its case.
-        $call = $ctx->ctrl->headers ?? null;
-        if (is_array($call)) {
+        $call = ProjectNamePlain::headerMap($ctx->ctrl->headers ?? null);
+        if (null !== $call) {
+            $ctx->ctrl->headers = $call;
             ProjectNameClean::add_sensitive($ctx, ['headers' => $call]);
             foreach ($call as $name => $val) {
                 self::dropHeaders($out, [strtolower((string)$name)]);
@@ -33,25 +34,21 @@ class ProjectNamePrepareHeaders
         $out = ProjectNameMedia::headers($ctx->point, $out);
         // A header argument replaces a default of the same name, whatever its
         // case.
-        foreach (ProjectNameParam::callArgs($ctx, 'header') as [$name, $orig, $val]) {
-            if (null !== $val) {
-                $wire = strtolower($orig);
-                self::dropHeaders($out, [$wire]);
-                $out[$wire] = \Voxgig\Struct\Struct::stringify($val);
-            }
+        foreach (self::carriedArgs($ctx, 'header') as [$orig, $val]) {
+            $wire = strtolower($orig);
+            self::dropHeaders($out, [$wire]);
+            $out[$wire] = ProjectNamePlain::headerText($wire, $val);
         }
         // A cookie argument travels in the cookie header, form serialized and
         // percent-encoded, replacing a same-named cookie the caller's headers send.
         $names = [];
         $pairs = [];
-        foreach (ProjectNameParam::callArgs($ctx, 'cookie') as [$name, $orig, $val]) {
-            if (null !== $val) {
-                array_push($names, ...(\Voxgig\Struct\Struct::ismap($val)
-                    ? array_map(fn($key) => \Voxgig\Struct\Struct::escurl((string) $key),
-                        \Voxgig\Struct\Struct::keysof($val))
-                    : [$orig]));
-                $pairs[] = self::cookiePair($orig, $val);
-            }
+        foreach (self::carriedArgs($ctx, 'cookie') as [$orig, $val]) {
+            array_push($names, ...(\Voxgig\Struct\Struct::ismap($val)
+                ? array_map(fn($key) => \Voxgig\Struct\Struct::escurl((string) $key),
+                    \Voxgig\Struct\Struct::keysof($val))
+                : [$orig]));
+            $pairs[] = self::cookiePair($orig, $val);
         }
         if ([] !== $names) {
             self::setCookies($out, array_merge(self::sentCookies($out, $names), array_filter($pairs, 'strlen')));
@@ -63,11 +60,28 @@ class ProjectNamePrepareHeaders
         return $out;
     }
 
+    // The arguments a call gives in its headers or cookies, each by its wire
+    // name. One that the entity's match holds gives way to the call's own headers.
+    /** @return list<array{0: string, 1: mixed}> */
+    private static function carriedArgs(ProjectNameContext $ctx, string $kind): array
+    {
+        $headers = $ctx->ctrl->headers ?? [];
+        $own = array_merge(self::cookieNames(self::sentCookies($headers, [])),
+            array_map(fn ($name) => self::placed('header', $name), array_keys($headers)));
+        $out = [];
+        foreach (ProjectNameParam::callArgs($ctx, $kind) as [, $wire, $val, $held]) {
+            if (null !== $val && !($held && in_array(self::placed($kind, $wire), $own, true))) {
+                $out[] = [$wire, $val];
+            }
+        }
+        return $out;
+    }
+
     // The form style of a cookie parameter: a list repeats the name, a map
     // sends its own keys, and every value is percent-encoded.
     private static function cookiePair(string $wire, mixed $val): string
     {
-        $esc = fn($v) => \Voxgig\Struct\Struct::escurl(\Voxgig\Struct\Struct::stringify($v));
+        $esc = fn($v) => \Voxgig\Struct\Struct::escurl(null === $v ? 'null' : ProjectNamePlain::wireText($v));
         if (\Voxgig\Struct\Struct::islist($val)) {
             $pairs = array_map(fn($item) => $wire . '=' . $esc($item), $val);
         } elseif (\Voxgig\Struct\Struct::ismap($val)) {
@@ -155,7 +169,7 @@ class ProjectNamePrepareHeaders
         if (is_array($own)) {
             $headers = ProjectNameHelpers::to_map($ctrl['headers'] ?? null) ?? [];
             self::dropHeaders($headers, array_map(fn ($name) => strtolower((string)$name), array_keys($own)));
-            $ctrl['headers'] = $own + $headers;
+            $ctrl = ['headers' => $own + $headers] + $ctrl;
         }
         return $ctrl;
     }
@@ -226,12 +240,10 @@ class ProjectNamePrepareHeaders
     {
         $own = [];
         foreach (['header', 'cookie'] as $where) {
-            foreach (ProjectNameParam::callArgs($ctx, $where) as [$name, $wire, $val]) {
-                if (null !== $val) {
-                    array_push($own, ...('cookie' === $where
-                        ? self::cookieNames(self::cookieKeep(self::cookiePair($wire, $val), []))
-                        : [self::placed($where, $wire)]));
-                }
+            foreach (self::carriedArgs($ctx, $where) as [$wire, $val]) {
+                array_push($own, ...('cookie' === $where
+                    ? self::cookieNames(self::cookieKeep(self::cookiePair($wire, $val), []))
+                    : [self::placed($where, $wire)]));
             }
         }
         $direct = $ctx->out['direct'] ?? [];
@@ -325,7 +337,7 @@ class ProjectNamePrepareHeaders
     {
         foreach (in_array(self::placed($where, $name), $names, true) ? $values : [] as $val) {
             if (null !== $val) {
-                ($ctx->utility->clean_add)($ctx, \Voxgig\Struct\Struct::stringify($val));
+                ($ctx->utility->clean_add)($ctx, ProjectNamePlain::wireText($val));
             }
         }
     }

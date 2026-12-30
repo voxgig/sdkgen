@@ -7,6 +7,7 @@ const types_1 = require("../types");
 const facts_1 = require("../helpers/facts");
 const opShape_1 = require("../helpers/opShape");
 const optional_1 = require("../helpers/optional");
+const ReadmeGraphql_1 = require("./ReadmeGraphql");
 const ReadmeRefOptions_1 = require("./ReadmeRefOptions");
 const ReadmeModel = (0, component_1.cmp)(function ReadmeModel(props) {
     const { target, ctx$ } = props;
@@ -65,7 +66,7 @@ ${ctorSection}#### Methods
     (0, jostraca_1.Content)(`| \`options()\` | \`object\` | Deep copy of current SDK options. |
 | \`utility()\` | \`Utility\` | Copy of the SDK utility object. |
 | \`prepare(fetchargs?)\` | \`FetchDef\` | Build an HTTP request definition without sending it. |
-| \`direct(fetchargs?)\` | \`DirectResult\` | Build and send an HTTP request. |
+| \`direct(fetchargs?)\` | \`DirectResult\` | Build and send an HTTP request. |${(0, ReadmeGraphql_1.graphqlRow)(model, target)}
 | \`tester(testopts?, sdkopts?)\` | \`${model.Name}SDK\` | Create a test-mode client instance. |
 
 #### Static methods

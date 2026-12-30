@@ -100,7 +100,7 @@ public final class AuditFeature: BaseFeature {
 
     // The sequence number is taken with the append, so the records stay in
     // its order when requests run at once.
-    let max = foptInt(options, "max", 1000)
+    let max = Swift.max(0, foptInt(options, "max", 1000))
     lock.lock()
     seq += 1
     raw.entries["seq"] = .int(Int64(seq))

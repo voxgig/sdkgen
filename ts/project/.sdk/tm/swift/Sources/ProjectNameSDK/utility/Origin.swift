@@ -172,8 +172,8 @@ private func methodOf(_ fetchdef: VMap) -> String {
 }
 
 // As the transport reads headers: a map, each name in lower case and the
-// last of its spellings winning, a null value left unsent. A value that is
-// not text, or a container that is not a map, cannot be read.
+// last of its spellings winning, a null value left unsent, any other as the
+// text that goes out. A container that is not a map cannot be read.
 func headerRecord(_ headers: Value) -> [String: String]? {
   if isNil(headers) {
     return [:]
@@ -183,14 +183,7 @@ func headerRecord(_ headers: Value) -> [String: String]? {
   }
   var out: [String: String] = [:]
   for (name, value) in map.entries {
-    if isNil(value) {
-      out[name.lowercased()] = nil
-      continue
-    }
-    guard let text = value.asString else {
-      return nil
-    }
-    out[name.lowercased()] = text
+    out[name.lowercased()] = isNil(value) ? nil : headerText(name, value)
   }
   return out
 }

@@ -3,6 +3,7 @@ require_relative 'struct/voxgig_struct'
 require_relative '../schema'
 require_relative 'clean'
 require_relative 'option'
+require_relative 'plain'
 module ProjectNameUtilities
   # The auth options a scheme sets, by the key after `auth.` in each option's id.
   SCHEME_AUTH = %w[prefix name].freeze
@@ -10,8 +11,34 @@ module ProjectNameUtilities
   # A credential is one by its record, wherever the model moves it.
   SECRET_OPTIONS = OPTION_ENTRIES.select { |entry| entry["active"] == true && entry["secret"] == true }.freeze
 
+  # The options whose names the caller chooses.
+  NAMED_OPTIONS = %w[headers params server.variable].freeze
+
   # The options whose type the spec cannot default: lists and integers.
   TYPED_OPTIONS = OPTION_ENTRIES.select { |entry| entry["active"] == true && entry.key?("default") }.freeze
+
+  # A copy of a caller's options with each name as text, and those whose names
+  # the caller chooses from any form that holds names.
+  # @param options [Object]
+  # @return [Object]
+  def self.named_options(options)
+    out = named_tree(options, "")
+    NAMED_OPTIONS.each do |id|
+      names = name_map(walk(out, option_path(id)))
+      place(out, option_path(id), sent_form(names)) unless names.nil?
+    end
+    out
+  end
+
+  # The utility option stays: its names are the caller's own functions.
+  # @param val [Object]
+  # @param path [String]
+  # @return [Object]
+  def self.named_tree(val, path)
+    return val.map { |item| named_tree(item, path) } if val.is_a?(Array)
+    return val if !val.is_a?(Hash) || OPTION.dig("utility", "path") == path
+    text_keys(val).to_h { |key, item| [key, named_tree(item, "#{path}.#{key}".delete_prefix("."))] }
+  end
 
   # Whether the constructor turns a feature on, asked before there is a table.
   # @param options [Hash]
@@ -21,18 +48,29 @@ module ProjectNameUtilities
     feature_option(OptionsOnly.new(options), name, "active") == true
   end
 
+  # Whether a feature starts: its switch may sit outside the feature map.
+  # @param name [String]
+  # @param dflt [Hash]
+  # @param layers [Array<Hash>]
+  # @return [Boolean]
+  def self.starts?(name, dflt, layers)
+    given = layers.map { |layer| walk(layer, feature_path(name, "active")) }.compact.first
+    (given.nil? ? dflt["active"] : given) == true
+  end
+
   # The model's options for a feature sit beneath the caller's.
   # @param cfgfeature [Hash, nil]
   # @param feature [Hash, nil]
+  # @param layers [Array<Hash>]
   # @return [Hash, nil]
-  def self.feature_defaults(cfgfeature, feature)
+  def self.feature_defaults(cfgfeature, feature, layers)
     return nil unless feature.nil? || feature.is_a?(Hash)
     out = (feature || {}).dup
     (cfgfeature.is_a?(Hash) ? cfgfeature : {}).each do |name, fdef|
       dflt = fdef.is_a?(Hash) ? fdef["options"] : nil
       given = out[name]
       next unless dflt.is_a?(Hash)
-      next if given.nil? && dflt["active"] != true
+      next if given.nil? && !starts?(name, dflt, layers)
       next unless given.nil? || given.is_a?(Hash)
       out[name] = out.key?(name) ? overlay(ProjectNameStruct.clone(dflt), given) : ProjectNameStruct.clone(dflt)
     end
@@ -261,12 +299,12 @@ module ProjectNameUtilities
   end
 
   private_class_method :scheme_auth, :read, :walk, :add_secrets, :passed, :place, :drop,
-                       :scheme_met, :named_set, :set_exchange, :option_path
+                       :scheme_met, :named_set, :named_tree, :set_exchange, :option_path
 
   # @param ctx [ProjectNameContext]
   # @return [Hash]
   MakeOptions = ->(ctx) {
-    options = ctx.options || {}
+    options = named_options(ctx.options)
     options = {} unless options.is_a?(Hash)
 
     opts = ProjectNameStruct.clone(options)
@@ -361,7 +399,7 @@ module ProjectNameUtilities
       cfgfeature = config["feature"]
     end
 
-    fdefaults = ProjectNameUtilities.feature_defaults(cfgfeature, walk(opts, fpath))
+    fdefaults = ProjectNameUtilities.feature_defaults(cfgfeature, walk(opts, fpath), [opts, cfgopts])
     place(opts, fpath, fdefaults) unless fdefaults.nil?
 
     # A key naming a real utility member REPLACES it; anything else is

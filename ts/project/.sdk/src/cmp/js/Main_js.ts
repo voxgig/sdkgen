@@ -3,10 +3,10 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, names, cmap,
-  List, File, Content, Copy, Folder, Fragment, Line, FeatureHook,
+  File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
   codecExcludes,
-  entityClassName, entityCollection, srcFeatureExcludes, pluginExcludes,
+  srcFeatureExcludes, pluginExcludes,
   fact,
   stationLibrary,
   targetFeatures,
@@ -82,11 +82,6 @@ const Main = cmp(async function Main(props: any) {
     File({ name: model.const.Name + 'SDK.' + target.ext }, () => {
 
       Line(`// ${model.const.Name} ${fact(target, 'title')} SDK\n`)
-
-      List({ item: entity }, ({ item }: any) => {
-        const cls = entityClassName(item, entityCollection(model))
-        return Line(`const { ${cls} } = require('./entity/${cls}')`)
-      })
 
       Fragment(
         {

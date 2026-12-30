@@ -17,8 +17,9 @@ class ProjectNameError extends Error {
   spec?: any
 
 
-  // `err.notFound` rather than a magic number at every call site.
-  get notFound(): boolean { return 404 === this.status }
+  // `err.notFound` rather than a magic number at every call site. A GraphQL
+  // server says so in its errors, under any status.
+  get notFound(): boolean { return 404 === this.status || 'request_notfound' === this.code }
 
   constructor(code: string, msg: string, ctx: Context) {
     super(msg)

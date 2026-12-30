@@ -18,12 +18,7 @@ defmodule ProjectName.PrepareQuery do
         S.jt([])
       end
 
-    param_strs =
-      if S.size(params) == 0 do
-        []
-      else
-        Enum.map(0..(S.size(params) - 1), fn i -> S.getelem(params, i) end)
-      end
+    param_strs = H.elements(params)
 
     # A path parameter travels in the path. The generated config lists them
     # as args.params, which prepare_params reads; params is the older list.
@@ -44,19 +39,12 @@ defmodule ProjectName.PrepareQuery do
     aquery = if point != nil, do: S.getpath(point, "args.query"), else: nil
 
     wire =
-      if S.islist(aquery) and S.size(aquery) > 0 do
-        Enum.reduce(0..(S.size(aquery) - 1), %{}, fn i, acc ->
-          qd = S.getelem(aquery, i)
-          name = S.getprop(qd, "name")
-          orig = S.getprop(qd, "orig")
-
-          if is_binary(name) and is_binary(orig) and orig != "",
-            do: Map.put(acc, name, orig),
-            else: acc
-        end)
-      else
-        %{}
-      end
+      for qd <- H.elements(aquery),
+          name = S.getprop(qd, "name"),
+          orig = S.getprop(qd, "orig"),
+          is_binary(name) and is_binary(orig) and orig != "",
+          into: %{},
+          do: {name, orig}
 
     out = S.jm([])
 
@@ -69,7 +57,7 @@ defmodule ProjectName.PrepareQuery do
 
     # A create or update passes its query arguments in its data, and the
     # client's params option gives one the call does not.
-    Enum.each(Param.call_args(ctx, "query"), fn {name, orig, val} ->
+    Enum.each(Param.call_args(ctx, "query"), fn {name, orig, val, _held} ->
       if not Enum.member?(param_strs, name) do
         val =
           if val == nil and S.getprop(out, orig) == nil,

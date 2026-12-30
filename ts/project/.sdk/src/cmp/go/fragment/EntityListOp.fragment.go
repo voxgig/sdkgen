@@ -3,7 +3,6 @@ package entity
 type entityListOp struct{}
 
 // EJECT-START
-
 func (e *EntyClass) List(reqmatch map[string]any, ctrl map[string]any) (any, error) {
 	utility := e.utility
 	ctx := utility.MakeContext(map[string]any{
@@ -14,13 +13,7 @@ func (e *EntyClass) List(reqmatch map[string]any, ctrl map[string]any) (any, err
 		"reqmatch": reqmatch,
 	}, e.entctx)
 
-	return e.runOp(ctx, func() {
-		if ctx.Result != nil {
-			if ctx.Result.Resmatch != nil {
-				e.match = ctx.Result.Resmatch
-			}
-		}
-	})
+	return e.runOp(ctx, func() { e.storeMatch(ctx) })
 }
 
 // ListTyped is the statically-typed variant of List: it takes an
@@ -33,5 +26,4 @@ func (e *EntyClass) ListTyped(reqmatch EntityNameListMatch, ctrl map[string]any)
 	}
 	return typedSliceFrom[EntityName](res), nil
 }
-
 // EJECT-END

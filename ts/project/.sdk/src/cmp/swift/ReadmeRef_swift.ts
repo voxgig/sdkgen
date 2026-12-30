@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,10 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { swiftVarName, swiftListMatch, swiftString } from './utility_swift'
+import { swiftVarName, swiftListMatch, swiftString, swiftOptionMap, quickClient, quickOptions } from './utility_swift'
 import { fileLang } from './fileexample_swift'
 
-import { LANG } from './Language_swift'
+import { LANG, swiftAccessor } from './Language_swift'
 
 
 // Type names come from the shared canonToType 'swift' column (single source of truth).
@@ -181,6 +182,11 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and throws 
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -189,7 +195,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and throws 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — swiftVarName guards Swift keywords.
       const eVar = swiftVarName(ent.name)
-      const accessor = ent.Name
+      const accessor = swiftAccessor(ent.Name)
 
       Content(`
 ---
@@ -230,6 +236,31 @@ let ${eVar} = client.${accessor}()
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `String`, or `Data` or `[UInt8]` as a `.nat` value',
+        source: 'a source made by `BinarySource.bytes(data, name: name, type: type)`, as a `.nat` value',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `VMap([
+${args.map((it) => `    (${swiftString(it.name)}, ${swiftLit(it.type, it.text)})`).join(',\n')}
+])`
+          return 'list' === op ? `let results = try client.${accessor}().list(${arg}, nil)
+for item in results.asList?.items ?? [] {
+    if let entity = item.asNative as? Entity {
+        print(entity.data())
+    }
+}` : `let result = try client.${accessor}().${op}(${arg}, nil)`
+        },
+      })
 
 
       // Operation details
@@ -315,12 +346,7 @@ ${updateLines}]), nil)
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `String`, or `Data` or `[UInt8]` as a `.nat` value',
-              source: 'a source made by `BinarySource.bytes(data, name: name, type: type)`, as a `.nat` value',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -375,22 +401,18 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        // ProcessInfo, which reads the credential, is Foundation's.
+        const imports = auth.refuses ? `import Foundation\nimport ${MODULE}\n\n` : ''
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, '.bool(true)']),
+          off.map((f: any) => f.name)), (own) => '.map(' + swiftOptionMap(own) + ')')
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`swift
-let feature = VMap()
-`)
-        off.map((f: any) => {
-          Content(`feature.entries["${f.name}"] = .map([("active", .bool(true))])
-`)
-        })
-        Content(`let options = VMap()
-options.entries["feature"] = .map(feature)
-let client = try ${SDK}(options)
+\`\`\`swift
+${imports}${quickClient(model, options)}
 \`\`\`
 
 `)

@@ -14,7 +14,7 @@ import {
 
 import { EntityOperation } from './EntityOperation_py'
 
-import { pyMatchTypeName } from './Language_py'
+import { pyMatchTypeName, pyTypeName } from './Language_py'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -31,7 +31,8 @@ const Entity = cmp(function Entity(props: any) {
   names(entrep, entity.Name, 'EntityName')
 
   const matchType = pyMatchTypeName(entity, entityColl)
-  const typeNames = [entity.Name]
+  const dataType = pyTypeName(entity, entityColl)
+  const typeNames = [dataType]
   const opnamesAll = Object.keys(entity.op || {})
   ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
     if (opnamesAll.includes(opname)) {
@@ -87,6 +88,7 @@ const Entity = cmp(function Entity(props: any) {
           entityname: entity.name,
 
           EntyClass: cls,
+          EntyDataType: dataType,
           EntyMatchType: matchType,
 
           '# #TypeImports': typeImport,

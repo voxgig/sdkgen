@@ -8,10 +8,11 @@
 defmodule ProjectName do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Utility, Context, Spec}
+  alias ProjectName.{Utility, Context, Plain, Spec}
   alias ProjectName.Option, as: O
 
   def new(options \\ nil) do
+    options = native_(options)
     client = S.jm([])
     S.setprop(client, "mode", "live")
     S.setprop(client, "features", [])
@@ -114,6 +115,10 @@ defmodule ProjectName do
     client
   end
 
+  # A map as a caller gives it, as a map node: itself where it is one, nil where
+  # it holds no names.
+  defp native_(given), do: Plain.named(H.deep(given))
+
   def options(client) do
     out = S.clone(S.getprop(client, "_options"))
     if S.ismap(out), do: out, else: S.jm([])
@@ -124,11 +129,8 @@ defmodule ProjectName do
   def mode(client), do: S.getprop(client, "mode")
 
   def test(testopts \\ nil, sdkopts \\ nil) do
-    sdkopts = S.clone(if(sdkopts != nil, do: sdkopts, else: S.jm([])))
-    sdkopts = if S.ismap(sdkopts), do: sdkopts, else: S.jm([])
-
-    testopts = S.clone(if(testopts != nil, do: testopts, else: S.jm([])))
-    testopts = if S.ismap(testopts), do: testopts, else: S.jm([])
+    sdkopts = S.clone(native_(sdkopts) || S.jm([]))
+    testopts = S.clone(native_(testopts) || S.jm([]))
     S.setprop(testopts, "active", true)
 
     # Each test option goes where the model puts it.
@@ -141,16 +143,22 @@ defmodule ProjectName do
   end
 
   def prepare(client, fetchargs \\ nil),
-    do: ProjectName.Pipeline.scoped(fn -> prepare_(client, fetchargs) end)
+    do: ProjectName.Pipeline.scoped(fn -> prepare_(client, read_args_(client, fetchargs)) end)
+
+  defp read_args_(client, given) do
+    Plain.direct_args(given)
+  rescue
+    err in ArgumentError ->
+      ctx = Context.new(S.jm(["opname", "prepare"]), get_root_ctx(client))
+      raise Context.make_error(ctx, "request_args_invalid", Exception.message(err))
+  end
 
   defp prepare_(client, fetchargs) do
-    fetchargs = if S.ismap(fetchargs), do: fetchargs, else: S.jm([])
     ctrl = ProjectName.PrepareHeaders.direct_ctrl(fetchargs)
     ctx = Context.new(S.jm(["opname", "prepare", "ctrl", ctrl]), get_root_ctx(client))
     S.setprop(S.getprop(ctx, "out"), "direct", fetchargs)
 
-    path0 = H.or_(S.getprop(fetchargs, "path"), "")
-    path = if is_binary(path0), do: path0, else: ""
+    path = S.getprop(fetchargs, "path")
     method = String.upcase(H.str_or(S.getprop(fetchargs, "method"), "GET"))
 
     if not O.allows?(O.option(ctx, O.derived("allowmethod")), method) do
@@ -243,19 +251,20 @@ defmodule ProjectName do
   defp raw_request(client, fetchargs),
     do: ProjectName.Pipeline.scoped(fn -> raw_request_(client, fetchargs) end)
 
-  defp raw_request_(client, fetchargs) do
-    fetchdef =
+  defp raw_request_(client, given) do
+    prepared =
       try do
-        prepare(client, fetchargs)
+        read = read_args_(client, given)
+        {read, prepare_(client, read)}
       rescue
         err -> {:direct_err, err}
       end
 
-    case fetchdef do
+    case prepared do
       {:direct_err, err} ->
         S.jm(["ok", false, "err", err])
 
-      _ ->
+      {fetchargs, fetchdef} ->
         ctrl = ProjectName.PrepareHeaders.direct_ctrl(fetchargs)
         ctx = Context.new(S.jm(["opname", "direct", "ctrl", ctrl]), get_root_ctx(client))
         S.setprop(S.getprop(ctx, "out"), "direct", fetchargs)
@@ -279,23 +288,28 @@ defmodule ProjectName do
               if S.ismap(headers), do: ProjectName.Feature.header_get(headers, "content-length"), else: nil
 
             no_body = status in [204, 304] or to_string(content_length) == "0"
+            events = Utility.event_stream?(status, headers)
 
-            jf = if no_body, do: nil, else: S.getprop(fetched, "json")
+            full = not no_body and ProjectName.Response.has_body?(fetched)
+            jf = if full, do: S.getprop(fetched, "json")
 
-            json_data =
+            {json_data, raised} =
               if S.isfunc(jf) do
                 try do
-                  jf.()
+                  {jf.(), nil}
                 rescue
-                  _ -> nil
+                  err -> {nil, err}
                 end
               else
                 ProjectName.Transfer.cancel_body(fetched)
-                nil
+                {nil, nil}
               end
 
+            body = S.getprop(fetched, "body")
+
             body_err =
-              if not no_body and S.getprop(fetched, "unreadable") == true do
+              if not no_body and not (events and is_binary(body)) and
+                   (raised != nil or S.getprop(fetched, "unreadable") == true) do
                 failed =
                   if status >= 200 and status < 300,
                     do: nil,
@@ -303,22 +317,26 @@ defmodule ProjectName do
                       Context.make_error(ctx, "request_status",
                         "request: " <> to_string(status) <> ": " <> to_string(H.or_(S.getprop(fetched, "statusText"), "")))
 
-                Utility.unreadable_body(ctx, status, headers, S.getprop(fetched, "body"),
-                  S.getprop(fetchdef, "headers"), failed)
+                sent = S.getprop(fetchdef, "headers")
+
+                if raised == nil,
+                  do: Utility.unreadable_body(ctx, status, headers, body, sent, failed),
+                  else: Utility.body_error(ctx, status, headers, sent, failed, raised)
               end
+
+            # Bytes are not text: decoding them would invent characters.
+            text = if no_body, do: "", else: body
+            ctype = ProjectName.Feature.header_get(headers, "content-type")
+            text = if is_binary(text) and not Utility.binary_response?(nil, ctype), do: text
 
             out =
               S.jm(["ok", body_err == nil and status >= 200 and status < 300,
-                    "status", status, "headers", headers, "data", json_data])
+                    "status", status, "headers", headers,
+                    "data", if(events and json_data == nil, do: text, else: json_data)])
 
-            # Bytes are not text: decoding them would invent characters.
-            text = if no_body, do: "", else: S.getprop(fetched, "body")
-            ctype = ProjectName.Feature.header_get(headers, "content-type")
+            if text != nil, do: S.setprop(out, "text", text)
 
-            if is_binary(text) and not Utility.binary_response?(nil, ctype),
-              do: S.setprop(out, "text", text)
-
-            if body_err != nil, do: S.setprop(out, "err", Utility.clean(ctx, body_err))
+            if body_err != nil, do: S.setprop(out, "err", raw_error(ctx, body_err, status))
             out
 
           true ->
@@ -348,9 +366,9 @@ defmodule ProjectName do
           "headers", S.jm(["content-type", "application/json"]),
           "body", S.jm([
             "query", query,
-            "variables", if(S.ismap(variables), do: variables, else: S.jm([]))
+            "variables", Plain.named(variables) || S.jm([])
           ]),
-          "ctrl", if(S.ismap(ctrl), do: ctrl, else: S.jm([]))
+          "ctrl", Plain.named(ctrl) || S.jm([])
         ]))
 
       # Errors are read BEFORE any status check: a GraphQL parse or
@@ -369,8 +387,10 @@ defmodule ProjectName do
         msg = strp(S.getprop(first, "message"))
         msg = if msg == "", do: "graphql error", else: msg
 
+        root = S.getprop(client, "_rootctx")
+        failed = Context.make_error(root, Utility.graphql_error_code(first), "ProjectNameSDK: graphql: " <> msg)
         S.setprop(res, "ok", false)
-        S.setprop(res, "err", "ProjectNameSDK: graphql: " <> msg)
+        S.setprop(res, "err", raw_error(root, failed, S.getprop(res, "status")))
         S.setprop(res, "graphql", errors)
         res
       end
@@ -378,6 +398,10 @@ defmodule ProjectName do
   end
 
   defp strp(v), do: if(is_binary(v), do: v, else: "")
+
+  # A raw request's error, whose status is the answer's.
+  defp raw_error(ctx, err, status),
+    do: ProjectName.Pipeline.scoped(fn -> Utility.clean(ctx, %{err | result: S.jm(["status", status])}) end)
 
   # <[SLOT]>
 end

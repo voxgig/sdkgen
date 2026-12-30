@@ -10,11 +10,18 @@
 use strict;
 use warnings;
 use Test::More;
+use Cwd ();
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Time::HiRes ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
+
+# A project may start retry for every client, whose next attempt would succeed.
+sub once {
+  return ProjectNameTestRunner::at_path({ 'feature' => { 'retry' => { 'active' => 0 } } });
+}
 
 {
   my $sdk = ProjectNameSDK->test({ 'net' => { 'offline' => 1 } }, undef);
@@ -24,19 +31,19 @@ use ProjectNameSDK;
 }
 
 {
-  my $sdk = ProjectNameSDK->test({ 'net' => { 'fail' => { 'times' => 1, 'status' => 503 } } }, undef);
+  my $sdk = ProjectNameSDK->test({ 'net' => { 'fail' => { 'times' => 1, 'status' => 503 } } }, once());
   my $res = $sdk->direct({ 'path' => '/ping' });
   ok(!$res->{ok}, 'a simulated failure fails the call');
   is($res->{status}, 503, 'simulated failure status is surfaced');
 }
 
 for my $opts (undef, { 'net' => { 'fail' => { 'times' => 1, 'status' => 503 } } }) {
-  my $res = ProjectNameSDK->test($opts, undef)->direct({ 'path' => '/ping' });
+  my $res = ProjectNameSDK->test($opts, once())->direct({ 'path' => '/ping' });
   ok(!exists $res->{text}, 'a test-mode result has no text');
 }
 
 {
-  my $sdk = ProjectNameSDK->test({ 'net' => { 'error' => { 'times' => 1 } } }, undef);
+  my $sdk = ProjectNameSDK->test({ 'net' => { 'error' => { 'times' => 1 } } }, once());
   my $res = $sdk->direct({ 'path' => '/ping' });
   ok(!$res->{ok}, 'a simulated connection error fails the call');
   like('' . $res->{err}, qr/connection error/i, 'a simulated connection error says so');

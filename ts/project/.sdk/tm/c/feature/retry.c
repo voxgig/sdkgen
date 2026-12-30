@@ -2,7 +2,7 @@
 // retry.rs). Wraps the active transport in init; a Retry-After header
 // overrides the computed backoff. All features inactive by default.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -16,7 +16,7 @@ typedef struct {
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -29,8 +29,21 @@ typedef struct {
   RetryTrack* track;
 } RetryState;
 
+// The SDK's own refusals: another attempt would be refused the same way.
+static const char* REFUSED[] = {
+  "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+  "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_client",
+  "fetch_no_transport", "fetch_test_block", "fetch_tls", "hmac_body", "hmac_credential",
+  "hmac_digest", "hmac_secret", "request_aborted",
+};
+
 static bool retryable(voxgig_value* options, voxgig_value* out, PNError* e) {
-  if (e) return true;
+  if (e) {
+    for (size_t i = 0; i < sizeof(REFUSED) / sizeof(REFUSED[0]); i++) {
+      if (NULL != e->code && 0 == strcmp(REFUSED[i], e->code)) return false;
+    }
+    return true;
+  }
   if (v_is_noval(out) || v_is_null(out)) return true;
   int64_t status;
   if (!fres_status(out, &status)) return false;
@@ -72,8 +85,8 @@ static bool retry_after_ms(const char* value, int64_t now, int64_t* out) {
     *out = INT64_MAX / 2;
     return true;
   }
-  static const char* MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
-  static const char* DAYS = " Mon Tue Wed Thu Fri Sat Sun ";
+  static const char* const MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  static const char* const DAYS = " Mon Tue Wed Thu Fri Sat Sun ";
   char wd[6] = {' ', value[0], len > 1 ? value[1] : 0, len > 2 ? value[2] : 0, ' ', 0};
   if (len != 29 || strncmp(value + 3, ", ", 2) != 0 || value[7] != ' ' || value[11] != ' ' ||
       value[16] != ' ' || value[19] != ':' || value[22] != ':' ||
@@ -120,8 +133,9 @@ static int64_t backoff(voxgig_value* options, voxgig_value* out, PNError* e, int
   return wait < max_delay ? wait : max_delay;
 }
 
-static void track_attempt(Context* ctx, RetryTrack* track, int64_t attempt, voxgig_value* out,
+static void track_attempt(Context* ctx, RetryState* st, int64_t attempt, voxgig_value* out,
                           PNError* e, int64_t wait) {
+  RetryTrack* track = st->track;
   track->attempts += 1;
   voxgig_value* entry = voxgig_new_map();
   setp(entry, "attempt", v_num((double)attempt));
@@ -132,7 +146,10 @@ static void track_attempt(Context* ctx, RetryTrack* track, int64_t attempt, voxg
   } else {
     setp(entry, "error", clean_util(ctx, v_str(e->msg)));
   }
-  voxgig_list_push(voxgig_as_list(track->retries), entry);
+  voxgig_list* retries = voxgig_as_list(track->retries);
+  voxgig_list_push(retries, entry);
+  int64_t max = fopt_int(st->options, "max", 1000);
+  while (0 < retries->len && max < (int64_t)retries->len) voxgig_list_erase(retries, 0);
 }
 
 static PNError* spent(Context* ctx, voxgig_value* out, PNError* e) {
@@ -146,9 +163,9 @@ static PNError* spent(Context* ctx, voxgig_value* out, PNError* e) {
     "which cannot be sent again.", failed);
   PNError* err = context_make_error(ctx, "binary_source_spent", msg);
   if (NULL != e) {
-    err->cause = e;
+    err->cause = pn_error_keep(e);
   } else {
-    err->cause = pn_error_new("http_status", failed);
+    err->cause = pn_error_keep(pn_error_new("http_status", failed));
     err->cause->status = (int)status;
   }
   return err;
@@ -173,7 +190,7 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
   voxgig_value* def = fetchdef;
   while (1) {
     PNError* e = NULL;
-    voxgig_value* out = st->inner->fn(st->inner, ctx, url, def, &e);
+    voxgig_value* out = fetcher_call(st->inner, ctx, url, def, &e);
 
     if (signal_cancelled(getp(fetchdef, "signal")) || !retryable(options, out, e) ||
         attempt >= max || (streamed && !transfer_idempotent(ctx, fetchdef))) {
@@ -187,7 +204,7 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
     }
 
     int64_t wait = backoff(options, out, e, attempt, min_delay, max_delay, factor);
-    track_attempt(ctx, st->track, attempt + 1, out, e, wait);
+    track_attempt(ctx, st, attempt + 1, out, e, wait);
     answer_body_cancel(out);
     if (fwait(options, fetchdef, wait)) {
       *err = context_make_error(ctx, "request_aborted", "request aborted");
@@ -199,7 +216,7 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
       def = voxgig_new_map();
       voxgig_map* fm = voxgig_as_map(fetchdef);
       for (size_t i = 0; i < fm->len; i++) {
-        setp(def, fm->entries[i].key, voxgig_retain(fm->entries[i].value));
+        setp(def, fm->entries[i].key, fm->entries[i].value);
       }
       setp(def, "body", call_vfn(reopen, voxgig_new_undef()));
     }
@@ -217,15 +234,12 @@ static void retry_init(Feature* f, Context* ctx, voxgig_value* options) {
   if (!rf->active) return;
 
   Utility* util = context_util(ctx);
-  RetryState* st = (RetryState*)calloc(1, sizeof(RetryState));
+  RetryState* st = (RetryState*)v_defer(calloc(1, sizeof(RetryState)), free);
   st->inner = util->fetcher;
   st->options = options;
   st->track = rf->track;
 
-  Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
-  wrapped->fn = retry_fetch;
-  wrapped->state = st;
-  util->fetcher = wrapped;
+  util->fetcher = fetcher_new(retry_fetch, st);
 }
 
 static void retry_hook(Feature* f, const char* name, Context* ctx) {
@@ -234,9 +248,9 @@ static void retry_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* retry_track(Feature* f) {
   RetryTrack* t = ((RetryFeature*)f)->track;
-  return cmap(3, "attempts", v_num((double)t->attempts),
+  return v_handed(cmap(3, "attempts", v_num((double)t->attempts),
               "retries", v_num((double)voxgig_list_len(voxgig_as_list(t->retries))),
-              "oldest", voxgig_getelem(t->retries, v_int(0), v_undef()));
+              "oldest", voxgig_getelem(t->retries, v_int(0), v_undef())));
 }
 
 static const FeatureVT RETRY_VT = {
@@ -245,13 +259,13 @@ static const FeatureVT RETRY_VT = {
 };
 
 Feature* feature_retry_new(void) {
-  RetryFeature* rf = (RetryFeature*)calloc(1, sizeof(RetryFeature));
+  RetryFeature* rf = (RetryFeature*)v_defer(calloc(1, sizeof(RetryFeature)), free);
   rf->base.vt = &RETRY_VT;
-  rf->name = strdup("retry");
+  rf->name = "retry";
   rf->active = true; // matches rust default (overridden by init from options)
   rf->add_opts = NULL;
   rf->options = voxgig_new_undef();
-  rf->track = (RetryTrack*)calloc(1, sizeof(RetryTrack));
+  rf->track = (RetryTrack*)v_defer(calloc(1, sizeof(RetryTrack)), free);
   rf->track->attempts = 0;
   rf->track->retries = voxgig_new_list();
   return (Feature*)rf;

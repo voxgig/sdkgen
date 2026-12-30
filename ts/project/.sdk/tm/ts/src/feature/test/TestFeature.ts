@@ -6,6 +6,7 @@ import { BaseFeature } from '../base/BaseFeature'
 import { RAW_BODY, headerValue, isStream, readStream } from '../../utility/MediaUtility'
 import { bodyFaults } from '../../utility/TransferUtility'
 import { paramValue } from '../../utility/ParamUtility'
+import { bodyForm, sentForm, wireText } from '../../utility/PlainUtility'
 
 
 const S_NOT_FOUND = 'Not found'
@@ -32,17 +33,6 @@ function declaredIdField(config: any, getpath: any, entityName: string): string 
 
 function ownIdField(config: any, getpath: any, entityName: string): string {
   return declaredIdField(config, getpath, entityName) ?? routeIdField(config, getpath, entityName)
-}
-
-
-// Whether a route takes this parameter beside `{id}`. The key then stands for
-// `id` alone, and the seed says what the parameter holds.
-function besideId(config: any, getpath: any, entityName: string, field: string): boolean {
-  return field !== declaredIdField(config, getpath, entityName) &&
-    ['load', 'remove', 'update', 'patch'].some((opname) =>
-      (getpath(config, ['entity', entityName, 'op', opname, 'points']) || [])
-        .map(pathParams)
-        .some((names: string[]) => names.includes('id') && names.includes(field)))
 }
 
 
@@ -101,12 +91,33 @@ function routeIdField(config: any, getpath: any, entityName: string): string {
 }
 
 
+// An id is compared as text: the call or the record may hold it as a number.
+function idForms(val: any): any[] {
+  const text = wireText(val)
+  if (/^[0-9]+$/.test(text)) {
+    return [{ '`$LIKE`': '^' + text + '$' }]
+  }
+  return 'number' === typeof val ? [val, text] : [sentForm(val)]
+}
+
+
 // The record the mock keeps: the request data without `$body`, which only the
-// wire carries.
-function recordOf(reqdata: any): any {
-  const out = { ...(reqdata || {}) }
+// wire carries, and `$action`. What the path names is the text it has there.
+function recordOf(ctx: Context): any {
+  const out = { ...bodyForm(ctx.reqdata || {}) }
+  for (const { name } of ctx.point?.args?.params || []) {
+    if (null != out[name]) {
+      out[name] = sentForm(ctx.reqdata[name])
+    }
+  }
   delete out.$body
+  delete out.$action
   return out
+}
+
+
+function actionOf(point: any) {
+  return point?.select?.$action
 }
 
 
@@ -397,8 +408,10 @@ class TestFeature extends BaseFeature {
       if (2 === size(path)) {
         setprop(v, 'id', k)
         const name = String(path[0])
+        const declared = declaredIdField(ctx.config, getpath, name)
         for (const idField of ownIdFields(ctx.config, getpath, name)) {
-          if (null == struct.getprop(v, idField) || !besideId(ctx.config, getpath, name, idField)) {
+          // A seed that says what its route's parameter holds keeps it.
+          if (declared === idField || null == struct.getprop(v, idField)) {
             setprop(v, idField, k)
           }
         }
@@ -415,7 +428,6 @@ class TestFeature extends BaseFeature {
       const clone = struct.clone
       const merge = struct.merge
       const getelem = struct.getelem
-      const select = struct.select
       const delprop = struct.delprop
       const getdef = struct.getdef
 
@@ -479,8 +491,7 @@ class TestFeature extends BaseFeature {
       }
 
       if ('load' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         const ent = getelem(found, 0)
         if (null == ent) {
           return respond(404, undefined, { statusText: S_NOT_FOUND })
@@ -492,8 +503,7 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('list' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         if (null == found) {
           return respond(404, undefined, { statusText: S_NOT_FOUND })
         }
@@ -504,15 +514,14 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('update' === op.name || 'patch' === op.name) {
-        const args = self.buildArgs(ctx, op, recordOf(ctx.reqdata))
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, recordOf(ctx))
         const ent = getelem(found, 0)
         if (null == ent) {
           // update miss: 404, never another record
           return respond(404, undefined, { statusText: S_NOT_FOUND })
         }
         else {
-          merge([ent, recordOf(ctx.reqdata)])
+          merge([ent, recordOf(ctx)])
           delprop(ent, '$KEY')
           const out = clone(ent)
           return 'parts' === slotkind ?
@@ -521,24 +530,25 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('remove' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         const ent = getelem(found, 0)
         // Remove only the first matched entity. If nothing matches,
-        // succeed as a no-op rather than erroring.
-        if (null != ent) {
+        // succeed as a no-op rather than erroring. An action has an endpoint
+        // of its own, which leaves the record.
+        if (null != ent && null == actionOf(ctx.point)) {
           delprop(entmap, getprop(ent, 'id'))
         }
         return respond(200)
       }
       else if ('create' === op.name) {
-        const args = self.buildArgs(ctx, op, recordOf(ctx.reqdata))
-        let id = paramValue(ctx, ctx.point, 'id')
+        const args = self.buildArgs(ctx, op, recordOf(ctx))
+        let id = sentForm(paramValue(ctx, ctx.point, 'id'))
         if (null == id) {
           id = mintId()
         }
 
-        const ent = clone(recordOf(ctx.reqdata))
+        const held = null == actionOf(ctx.point) ? undefined : getprop(entmap, id)
+        const ent = null == held ? clone(recordOf(ctx)) : merge([held, recordOf(ctx)])
         setprop(ent, 'id', id)
 
         // A record created during the run needs the same real-key seeding
@@ -695,7 +705,7 @@ class TestFeature extends BaseFeature {
       for (const name of names) {
         args[name] = paramValue(ctx, ctx.point, name)
       }
-      ent = struct.getelem(struct.select(entmap, this.buildArgs(ctx, op, args)), 0)
+      ent = struct.getelem(this.matching(ctx, op, entmap, args), 0)
     }
     if (null != ent) {
       struct.delprop(ent, '$KEY')
@@ -814,6 +824,40 @@ class TestFeature extends BaseFeature {
   }
 
 
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  matching(ctx: any, op: any, entmap: any, args: any): any[] {
+    const struct = ctx.utility.struct
+    const getprop = struct.getprop
+    const getpath = struct.getpath
+    const point = ctx.point
+
+    const found = struct.select(entmap, this.buildArgs(ctx, op, args))
+    if (null == point || null != getpath(point, ['select', '$action'])) {
+      return found
+    }
+
+    const needs: any[] = []
+    for (const kind of ['params', 'query']) {
+      for (const arg of getpath(point, ['args', kind]) || []) {
+        const val = 'query' === kind ? getprop(args, arg.name) : paramValue(ctx, point, arg.name)
+        if (true === arg.reqd && 'id' !== arg.name && null != val) {
+          needs.push([arg.name, wireText(val)])
+        }
+      }
+    }
+
+    const idfrom = getpath(ctx.config, ['entity', op.entity, 'id', 'from'])
+    return found.filter((ent: any) => needs.every(([name, val]) => {
+      const held = [getprop(ent, name), getpath(ent, getprop(idfrom, name))]
+        .filter((one) => null != one && !struct.isnode(one))
+        .map((one) => wireText(one))
+      return 0 === held.length || held.includes(val)
+    }))
+  }
+
+
   buildArgs(ctx: any, op: any, args: any): any {
     const struct = ctx.utility.struct
 
@@ -823,12 +867,13 @@ class TestFeature extends BaseFeature {
     const getelem = struct.getelem
     const select = struct.select
     const transform = struct.transform
-    const isempty = struct.isempty
     const clone = struct.clone
 
     const opname = getprop(op, 'name')
-    const points = getpath(ctx.config, [
+    const every = getpath(ctx.config, [
       'entity', getprop(ctx.entity, 'name'), 'op', opname, 'points']) || []
+    const plain = every.filter((pt: any) => null == actionOf(pt))
+    const points = 0 < plain.length ? plain : every
 
     // Pick the entity's own endpoint, not a cross-reference from another
     // resource that also returns it — the same rule makePoint falls back to,
@@ -896,15 +941,14 @@ class TestFeature extends BaseFeature {
     }
 
     for (let k of names) {
-      if ('id' === k || !isempty(select(reqd, k))) {
+      if ('id' === k || reqd.includes(k)) {
         const v = paramValue(ctx, ctx.point, k)
         const ka = getprop(op.alias, k)
 
         const kf = getprop(idfrom, k)
 
         let qor: any = []
-        // A record's id is its map key, so a number is also tried as its text.
-        for (const form of 'number' === typeof v ? [v, String(v)] : [v]) {
+        for (const form of idForms(v)) {
           qor.push({ [k]: form })
           if (null != ka) {
             qor.push({ [ka]: form })

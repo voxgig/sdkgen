@@ -1,6 +1,7 @@
 package KOTLINPACKAGE.utility
 
 import java.io.ByteArrayInputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.UncheckedIOException
@@ -19,8 +20,8 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.BiFunction
-import java.util.function.Supplier
 import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
@@ -101,6 +102,12 @@ internal fun tlsTrust(ctx: Context?): Pair<String, String>? {
   return Pair(if (fingerprint.isEmpty()) "" else pin, ca)
 }
 
+private fun untrusted(cause: Exception): SdkError {
+  val refused = SdkError("fetch_tls", "fetch: tls: " + cause.message, null)
+  refused.initCause(cause)
+  return refused
+}
+
 // Verification is replaced, never dropped: under a pin the certificate
 // presented must be the pinned one, which stands in for the trust store and
 // is still checked for its dates, and the JDK client checks its name as for
@@ -144,9 +151,9 @@ internal fun tlsContext(pin: String, ca: String): SSLContext {
     context.init(null, arrayOf<TrustManager>(trust), null)
     return context
   } catch (e: GeneralSecurityException) {
-    throw RuntimeException("fetch: tls: " + e.message, e)
+    throw untrusted(e)
   } catch (e: IOException) {
-    throw RuntimeException("fetch: tls: " + e.message, e)
+    throw untrusted(e)
   }
 }
 
@@ -198,10 +205,9 @@ private fun isCredential(ctx: Context?, name: String, value: Any?): Boolean {
 internal fun followRedirects(
   ctx: Context?, fullurl: String, fetchdef: MutableMap<String, Any?>,
 ): MutableMap<String, Any?> {
-  val raw = "raw" == Struct.getprop(Struct.getprop(ctx?.point, "response", null), "kind", null)
   val trust = tlsTrust(ctx)
   @Suppress("UNCHECKED_CAST")
-  return followRedirects(ctx, fullurl, fetchdef) { url, def -> fetchOnce(url, def, trust, raw) }
+  return followRedirects(ctx, fullurl, fetchdef) { url, def -> fetchOnce(ctx, url, def, trust) }
     as MutableMap<String, Any?>
 }
 
@@ -405,16 +411,20 @@ fun defaultHttpFetch(fullurl: String, fetchdef: MutableMap<String, Any?>): Mutab
 // A raw success body is left unread, as a stream, for the bounded reader;
 // every other body is read whole as text, as before.
 private fun fetchOnce(
-  fullurl: String, fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?, raw: Boolean,
+  ctx: Context?, fullurl: String, fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?,
 ): MutableMap<String, Any?> {
+  val raw = "raw" == Struct.getprop(Struct.getprop(ctx?.point, "response", null), "kind", null)
   var method = if (fetchdef["method"] is String) fetchdef["method"] as String else ""
   if ("" == method) {
     method = "GET"
   }
   getOnlyRefusal(fullurl, method)?.let { throw it }
 
-  var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   val body = fetchdef["body"]
+  if (body != null && body !is String && body !is ByteArray && body !is InputStream) {
+    throw SdkError("request_body_encode", formless(body, ""), null)
+  }
+  var bodyPublisher: HttpRequest.BodyPublisher = HttpRequest.BodyPublishers.noBody()
   if (body is String && "" != body) {
     bodyPublisher = HttpRequest.BodyPublishers.ofString(body)
   } else if (body is ByteArray) {
@@ -445,11 +455,11 @@ private fun fetchOnce(
   if (headersRaw is MutableMap<*, *>) {
     for (h in (headersRaw as MutableMap<String, Any?>).entries) {
       val hv = h.value
-      if (hv is String && !"content-length".equals(h.key, ignoreCase = true)) {
+      if (hv != null && !"content-length".equals(h.key, ignoreCase = true)) {
         if ("user-agent".equals(h.key, ignoreCase = true)) {
           hasUA = true
         }
-        reqb.setHeader(h.key, hv)
+        reqb.setHeader(h.key, headerText(h.key, hv))
       }
     }
   }
@@ -464,6 +474,8 @@ private fun fetchOnce(
   }
 
   val resp: HttpResponse<*>
+  // Closed once the answer is whole: the client fails one whose body closes before.
+  val opened = AtomicReference<InputStream?>()
   try {
     val req = reqb.build()
     val client = clientFor(fetchdef, trust)
@@ -471,9 +483,12 @@ private fun fetchOnce(
     fun <T> sendWith(handler: HttpResponse.BodyHandler<T>): HttpResponse<T> =
       if (signal is java.util.concurrent.Future<*>) sendUntil(client, req, handler, signal)
       else client.send(req, handler)
-    resp = if (raw) sendWith(HttpResponse.BodyHandlers.ofInputStream()) else sendWith(decodedText())
+    resp = if (raw) sendWith(HttpResponse.BodyHandlers.ofInputStream())
+      else sendWith(decodedText(ctx, opened))
   } catch (e: Exception) {
     throw RuntimeException("fetch: " + e.message, e)
+  } finally {
+    ResultBody.cancel(opened.get())
   }
 
   val headers = linkedMapOf<String, Any?>()
@@ -511,20 +526,19 @@ private fun fetchOnce(
   }
   var jsonBody: Any? = null
   var unreadable = false
-  if (bodyText.isNotBlank()) {
+  val jsonText = Media.jsonText(bodyText)
+  if (jsonText.isNotBlank()) {
     try {
-      jsonBody = Json.parse(bodyText)
+      jsonBody = Json.parse(jsonText)
     } catch (e: RuntimeException) {
       unreadable = true
     }
   }
-  val parsed = jsonBody
-
   val out = linkedMapOf<String, Any?>()
   out["status"] = resp.statusCode()
   out["statusText"] = statusText(resp.statusCode())
   out["headers"] = headers
-  out["json"] = Supplier<Any?> { parsed }
+  out["json"] = Media.TextJson(bodyText, jsonBody)
   out["body"] = bodyText
   out["unreadable"] = unreadable
   // Where the answer came from, which the cost feature checks before it reads a price.
@@ -535,40 +549,70 @@ private fun fetchOnce(
 // The body as text, as BodyHandlers.ofString reads it, once a gzip or deflate
 // Content-Encoding is undone: HttpClient decodes none, and a server may
 // compress its answer whatever the request asked for.
-internal fun decodedText(): HttpResponse.BodyHandler<String> =
-  HttpResponse.BodyHandler { info ->
+internal fun decodedText(ctx: Context?, opened: AtomicReference<InputStream?>):
+  HttpResponse.BodyHandler<String> = HttpResponse.BodyHandler { info ->
     val encoding = info.headers().firstValue("content-encoding").orElse("").trim().lowercase()
-    val charset = charsetOf(info.headers().firstValue("content-type").orElse(""))
-    HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofByteArray()) { bytes ->
-      try {
-        String(decodeBody(bytes, encoding), charset)
-      } catch (e: IOException) {
-        throw UncheckedIOException("response body is not valid $encoding data: ${e.message}", e)
+    val type = info.headers().firstValue("content-type").orElse("")
+    val charset = charsetOf(type)
+    val reading = if (ctx?.point == null) null else ResultBody.answerReader(ctx, info.statusCode(),
+      mapOf("content-type" to type,
+        "content-length" to info.headers().firstValue("content-length").orElse("")))
+    if (reading != null && "events" == reading.reader) {
+      HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream()) { input ->
+        opened.set(input)
+        eventText(input, encoding, charset, reading.takes)
+      }
+    } else {
+      HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofByteArray()) { bytes ->
+        try {
+          String(decodeBody(bytes, encoding), charset)
+        } catch (e: IOException) {
+          throw UncheckedIOException("response body is not valid $encoding data: ${e.message}", e)
+        }
       }
     }
   }
 
-// A compressed stream is undone as it is read, so the bound counts the body
-// the caller gets.
-internal fun decodedStream(input: InputStream, encoding: String): InputStream = when (encoding) {
-  "gzip", "x-gzip" -> GZIPInputStream(input)
-  "deflate" -> InflaterInputStream(input)
-  else -> input
+// An event stream need not end: this stops just past the bound, and the
+// result step refuses the text by what is over. A reader waits for more
+// where its stream has more available, as an inflater always says it has.
+private fun eventText(input: InputStream, encoding: String, charset: Charset, takes: Long): String {
+  val out = StringBuilder()
+  val chunk = CharArray(8192)
+  try {
+    val reader = object : FilterInputStream(decodedStream(input, encoding)) {
+      override fun available(): Int = 0
+    }.reader(charset)
+    while (out.length < takes) {
+      val n = reader.read(chunk)
+      if (n < 0) break
+      out.append(chunk, 0, n)
+    }
+  } catch (e: IOException) {
+    throw UncheckedIOException(e.message, e)
+  }
+  return out.toString()
 }
 
-// Deflate is zlib-wrapped, or raw as some servers send it.
-internal fun decodeBody(bytes: ByteArray?, encoding: String): ByteArray {
-  if (bytes == null || bytes.isEmpty()) return bytes ?: ByteArray(0)
-  if ("gzip" == encoding || "x-gzip" == encoding) {
-    return GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readAllBytes() }
-  }
-  if ("deflate" == encoding) {
-    val zlib = bytes.size > 1 && (bytes[0].toInt() and 0x0f) == 8 &&
-      (((bytes[0].toInt() and 0xff) shl 8) or (bytes[1].toInt() and 0xff)) % 31 == 0
-    return InflaterInputStream(ByteArrayInputStream(bytes), Inflater(!zlib)).use { it.readAllBytes() }
-  }
-  return bytes
+// A compressed stream is undone as it is read, so the bound counts the body
+// the caller gets. An empty one is empty. Deflate is zlib-wrapped, or raw as
+// some servers send it.
+internal fun decodedStream(input: InputStream, encoding: String): InputStream {
+  val gzip = "gzip" == encoding || "x-gzip" == encoding
+  if (!gzip && "deflate" != encoding) return input
+  val buffered = input.buffered()
+  buffered.mark(2)
+  val head = buffered.readNBytes(2)
+  buffered.reset()
+  if (head.isEmpty()) return buffered
+  if (gzip) return GZIPInputStream(buffered)
+  val zlib = head.size > 1 && (head[0].toInt() and 0x0f) == 8 &&
+    (((head[0].toInt() and 0xff) shl 8) or (head[1].toInt() and 0xff)) % 31 == 0
+  return InflaterInputStream(buffered, Inflater(!zlib))
 }
+
+internal fun decodeBody(bytes: ByteArray?, encoding: String): ByteArray =
+  decodedStream(ByteArrayInputStream(bytes ?: ByteArray(0)), encoding).use { it.readAllBytes() }
 
 internal fun charsetOf(contentType: String): Charset {
   for (part in contentType.split(";")) {
@@ -666,7 +710,7 @@ fun bareRequest(ctx: Context, url: String, spec: Map<String, Any?>?): Any? {
   val given = spec ?: mapOf()
   val headers = linkedMapOf<String, Any?>()
   (given["headers"] as? Map<*, *>)?.forEach { (name, raw) ->
-    val value = raw.toString()
+    val value = raw?.let { headerText(name.toString(), it) } ?: "null"
     headers[name.toString().lowercase()] = value
     if (isCredential(ctx, name.toString(), value)) {
       stated(ctx, value)

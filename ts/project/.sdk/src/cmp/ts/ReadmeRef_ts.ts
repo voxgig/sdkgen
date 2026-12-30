@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,10 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_ts'
+import { exampleLiteral, exampleValue, quickOptions } from './utility_ts'
 import { fileLang } from './fileexample_ts'
 
-import { LANG, jsKey } from './Language_ts'
+import { LANG, jsKey, jsObject } from './Language_ts'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -183,7 +184,11 @@ same parameters as \`direct()\`.
 
 **Returns:** \`Promise<{ url, method, headers, body } | Error>\`
 
-#### \`tester(testopts?, sdkopts?)\`
+`)
+
+    ReadmeRefGraphql({ target })
+
+    Content(`#### \`tester(testopts?, sdkopts?)\`
 
 Alias for \`${model.Name}SDK.test()\`.
 
@@ -199,6 +204,31 @@ whose signal has already aborted is not sent. \`stream()\` takes the signal
 as \`callopts.signal\`, and ends when it aborts.
 
 `)
+
+
+    ReadmeRefEvents({
+      target,
+      data: "`data()` as a\n`Record<string, any>`, since the entity's type need not name the key",
+      direct: '`direct()`',
+    })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `Date`', 'its ISO 8601 text'],
+        ['a `Map` or a `URLSearchParams`', 'an object'],
+        ['a `Set` or another iterable', 'a list'],
+        ['a `Float32Array` or another array of numbers, in a body', 'a list'],
+        ['a `bigint`', 'a number'],
+        ['an object with a `toJSON` method', 'what the method returns'],
+        ['an object with a `toString` method of its own, in a path or a header', 'its text'],
+      ],
+      map: 'an object',
+      formless: 'an object that holds itself',
+      direct: '`direct()`',
+      names: 'an object, a `Map`, a `Headers`, a `URLSearchParams` or a list of pairs',
+      body: 'A\n`FormData` or a `URLSearchParams` as its body goes out as a form, not as JSON.',
+    })
 
 
     // Entity reference sections
@@ -251,35 +281,22 @@ const ${eVar} = client.${ent.Name}()
       }
 
 
-      const actions = entityActions(ent)
-      if (0 < actions.length) {
-        Content(`### Actions
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a `Buffer`, `Uint8Array`, `ArrayBuffer`, `Blob`, stream or string',
+        once: 'a stream',
+        source: 'a source made by `client.binary.bytes(data, { name, type })`, a `Blob` or a `File`',
+      })
 
-This entity exposes custom API actions in addition to the standard
-operations. Select one with \`$action\` in the call's argument; the
-remaining keys are sent as that action's payload.
-
-| Action | Route | Call |
-| --- | --- | --- |
-`)
-        actions.forEach((a: any) => {
-          Content(`| \`${a.action}\` | \`${a.path}\` | \`client.${ent.Name}().${a.op}({ $action: '${a.action}', ... })\` |
-`)
-        })
-
-        Content(`
-An action returns that action's OWN response, which is not necessarily a
-${ent.Name} record — check the API definition for its shape.
-
-\`\`\`ts
-const result = await client.${ent.Name}().${actions[0].op}({
-  $action: '${actions[0].action}',
-  /* ...the action's own arguments */
-})
-\`\`\`
-
-`)
-      }
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `const ${'list' === op ? 'results' : 'result'} = await client.${ent.Name}().${op}({
+${args.map((it) => `  ${jsKey(it.name)}: ${exampleLiteral(it.type, it.text)},\n`).join('')}})`,
+      })
 
       // Operation details
       if (opnames.length > 0) {
@@ -366,13 +383,7 @@ ${updateLines}})
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a `Buffer`, `Uint8Array`, `ArrayBuffer`, `Blob`, stream or string',
-              once: 'a stream',
-              source: 'a source made by `client.binary.bytes(data, { name, type })`, a `Blob` or a `File`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -433,22 +444,16 @@ Return a copy of the entity options.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), jsObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`ts
-const client = new ${model.Name}SDK({
-  feature: {
-`)
-        off.map((f: any) => {
-          Content(`    ${f.name}: { active: true },
-`)
-        })
-        Content(`  }
-})
+\`\`\`ts
+const client = new ${model.Name}SDK(${jsObject(options, '')})
 \`\`\`
 
 `)

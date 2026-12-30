@@ -40,20 +40,25 @@ module ProjectNameUtilities
       end
       ProjectNameUtilities.plan_body(ctx, spec.body, fetchdef)
     elsif !spec.body.nil?
-      fetchdef["body"] = ProjectNameUtilities.request_body(ctx.point, spec.body)
+      body = ProjectNameUtilities.request_body(ctx.point, spec.body)
+      if body.is_a?(ArgumentError)
+        # The error holds a copy of the body, which one that holds itself would never end.
+        spec.body = ProjectNameUtilities.plain(spec.body)
+        return nil, ctx.make_error("request_body_encode", body.message)
+      end
+      fetchdef["body"] = body
     end
 
     return fetchdef, nil
   }
 
-  # A server may refuse a content type without a body. A GET, where none does,
-  # keeps the client's, and a call that passes a type itself keeps its own.
+  # A server may refuse a content type without a body. None does for a GET or a
+  # HEAD, which keep the client's, and a call that passes a type itself keeps it.
   # @param ctx [ProjectNameContext]
   # @param spec [ProjectNameSpec]
   # @return [void]
   def self.drop_unused_type(ctx, spec)
-    bare = spec.body.nil? &&
-      ("DELETE" == spec.method || "none" == ProjectNameStruct.getpath(ctx.point, "body.kind"))
+    bare = spec.body.nil? && !["GET", "HEAD"].include?(spec.method)
     return if !bare || own_names(ctx).include?(placed("header", "content-type"))
     drop_headers(spec.headers, ["content-type"])
   end

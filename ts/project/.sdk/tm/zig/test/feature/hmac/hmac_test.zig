@@ -387,6 +387,9 @@ const Untyped = struct {
 
 const OPS = [_][]const u8{ "create", "list", "load", "patch", "remove", "update" };
 
+// Enough for a loop over the client's declarations where the API has thousands of entities.
+const EVAL_BRANCHES = 100_000;
+
 const Target = struct {
     accessor: []const u8,
     op: []const u8,
@@ -406,6 +409,7 @@ fn is_accessor(comptime name: []const u8) bool {
 }
 
 fn accessors() [][]const u8 {
+    @setEvalBranchQuota(EVAL_BRANCHES);
     var out: std.ArrayList([]const u8) = .empty;
     inline for (@typeInfo(sdk.SDK).@"struct".decls) |d| {
         if (comptime is_accessor(d.name)) out.append(h.A(), d.name) catch {};
@@ -419,6 +423,7 @@ fn str_less(_: void, a: []const u8, b: []const u8) bool {
 }
 
 fn entity_name(c: Client, accessor: []const u8) []const u8 {
+    @setEvalBranchQuota(EVAL_BRANCHES);
     inline for (@typeInfo(sdk.SDK).@"struct".decls) |d| {
         if (comptime is_accessor(d.name)) {
             if (std.mem.eql(u8, d.name, accessor)) return @field(sdk.SDK, d.name)(c.sdk, vnull()).name;
@@ -429,6 +434,7 @@ fn entity_name(c: Client, accessor: []const u8) []const u8 {
 
 // The op's error, or null when it completed.
 fn call(c: Client, t: Target) ?*sdk.ProjectNameError {
+    @setEvalBranchQuota(EVAL_BRANCHES);
     inline for (@typeInfo(sdk.SDK).@"struct".decls) |d| {
         if (comptime is_accessor(d.name)) {
             if (std.mem.eql(u8, d.name, t.accessor)) {

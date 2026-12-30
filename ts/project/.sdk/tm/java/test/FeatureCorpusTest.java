@@ -197,10 +197,7 @@ public class FeatureCorpusTest {
     extended(given);
     opts.putAll(given);
     serverVariables(opts);
-    Object feature = scripted(kase.get("feature"));
-    if (feature != null) {
-      place(opts, pathOf("feature"), feature, true);
-    }
+    scripted(opts, kase.get("feature"));
     Map<String, Object> utility = new LinkedHashMap<>();
     utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt, got));
     place(opts, pathOf("utility"), utility, true);
@@ -298,25 +295,43 @@ public class FeatureCorpusTest {
     return (url, fetchdef) -> answer.fetch(null, url, fetchdef);
   }
 
-  // A case's features, with the mock transport off where the case names no
-  // test feature itself, so test mode answers from the case's script.
-  private static Object scripted(Object feature) {
-    Object carried = Config.sharedConfig().get("feature");
-    if (!(carried instanceof Map) || !((Map<String, Object>) carried).containsKey("test")
-        || (null != feature && !(feature instanceof List))) {
-      return feature;
-    }
-    List<Object> list = null == feature ? new ArrayList<>() : new ArrayList<>((List<Object>) feature);
+  // A case's features, and off where the case does not name it: the mock
+  // transport, so test mode answers from the case's script, and each feature the
+  // project starts for every client.
+  private static void scripted(Map<String, Object> opts, Object feature) {
+    boolean mapped = feature instanceof Map;
+    List<Object> list = feature instanceof List ? new ArrayList<>((List<Object>) feature) : new ArrayList<>();
+    Map<String, Object> byName = mapped ? new LinkedHashMap<>((Map<String, Object>) feature) : new LinkedHashMap<>();
+    List<Object> named = new ArrayList<>(byName.keySet());
     for (Object item : list) {
-      if (item instanceof Map && "test".equals(((Map<String, Object>) item).get("name"))) {
-        return feature;
-      }
+      named.add(item instanceof Map ? ((Map<String, Object>) item).get("name") : null);
     }
     Map<String, Object> off = new LinkedHashMap<>();
-    off.put("name", "test");
-    off.put("active", false);
-    list.add(off);
-    return list;
+    Object carried = Config.sharedConfig().get("feature");
+    for (String name : (carried instanceof Map
+        ? (Map<String, Object>) carried : new LinkedHashMap<String, Object>()).keySet()) {
+      boolean on = "test".equals(name) ? !mapped : RunnerSupport.turnedOn(new LinkedHashMap<>(), name);
+      if (!on || named.contains(name)) {
+        continue;
+      }
+      String path = pathOf("feature." + name + ".active");
+      String own = pathOf("feature") + "." + name + ".";
+      if (path.startsWith(own)) {
+        place(off, name + "." + path.substring(own.length()), false, false);
+      } else {
+        place(opts, path, false, false);
+      }
+    }
+    for (Map.Entry<String, Object> own : off.entrySet()) {
+      byName.put(own.getKey(), own.getValue());
+      Map<String, Object> entry = new LinkedHashMap<>((Map<String, Object>) own.getValue());
+      entry.put("name", own.getKey());
+      list.add(entry);
+    }
+    Object out = mapped ? byName : list.isEmpty() ? feature : list;
+    if (null != out) {
+      place(opts, pathOf("feature"), out, true);
+    }
   }
 
   // A case names an option by its id, or a path it was set at, and may give it
@@ -445,16 +460,23 @@ public class FeatureCorpusTest {
    * for that reason would read as a feature defect. So would one driving an op
    * that a feature of the case does not act on.
    */
-  private static List<Op> usableOps(int want, Map<String, List<List<Object>>> acts) {
+  private static List<Op> usableOps(int want, Acts acts) {
     List<Op> picked = new ArrayList<>();
-    for (Op cand : candidates(buildClient(Map.of()))) {
+    ProjectNameSDK probe = buildClient(Map.of());
+    for (Op cand : candidates(probe)) {
       String opname = cand.key.substring(cand.key.indexOf('.') + 1);
-      if (!acts.get("ops").stream().allMatch((ops) -> ops.contains(opname))) {
+      if (!acts.ops().stream().allMatch((ops) -> ops.contains(opname))) {
+        continue;
+      }
+      if (acts.numbered() && !pagesByNumber(probe, cand)) {
+        continue;
+      }
+      if (acts.whole() && !answersWhole(probe, cand)) {
         continue;
       }
       String method = methodSent(cand, Map.of());
       if (null == method
-          || !acts.get("methods").stream().allMatch((methods) -> methods.contains(method))) {
+          || !acts.methods().stream().allMatch((methods) -> methods.contains(method))) {
         continue;
       }
       picked.add(cand);
@@ -468,26 +490,83 @@ public class FeatureCorpusTest {
   /**
    * What some features act on: a list for each `ops` option, which names
    * operations, and for each `methods` option, which names request methods.
+   * The cases of `paging` script a list that is asked for by page number, and
+   * those of `streaming` an answer that is the list alone.
    */
-  private static Map<String, List<List<Object>>> actsOn(List<String> features) {
-    Map<String, List<List<Object>>> acts = new LinkedHashMap<>();
+  private record Acts(
+      List<List<Object>> ops, List<List<Object>> methods, boolean numbered, boolean whole) {}
+
+  private static Acts actsOn(List<String> features) {
+    List<List<List<Object>>> acts = new ArrayList<>();
     for (String key : List.of("ops", "methods")) {
       List<List<Object>> named = new ArrayList<>();
       for (String feature : features) {
-        Object node = Config.sharedConfig();
-        for (String at : List.of("feature", feature, "options", key)) {
-          node = node instanceof Map ? ((Map<String, Object>) node).get(at) : null;
-        }
-        if (node instanceof List) {
-          named.add((List<Object>) node);
+        Object list = nodeAt(Config.sharedConfig(), "feature", feature, "options", key);
+        if (list instanceof List) {
+          named.add((List<Object>) list);
         }
       }
-      acts.put(key, named);
+      acts.add(named);
     }
-    return acts;
+    java.util.function.Predicate<String> has = (feature) -> features.contains(feature)
+        && null != nodeAt(Config.sharedConfig(), "feature", feature);
+    return new Acts(acts.get(0), acts.get(1), has.test("paging"), has.test("streaming"));
   }
 
-  private static final Map<Map<String, List<List<Object>>>, List<Op>> ACTING = new LinkedHashMap<>();
+  private static Object nodeAt(Object node, String... path) {
+    for (String key : path) {
+      node = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
+    }
+    return node;
+  }
+
+  /**
+   * Whether every endpoint of an operation answers with its records alone, and
+   * not under a field of the body, as many APIs and all of GraphQL do.
+   */
+  private static boolean answersWhole(ProjectNameSDK client, Op op) {
+    for (Object point : pointsOf(client, op)) {
+      Object res = nodeAt(point, "transform", "res");
+      if (null != res && !"".equals(res) && !"`body`".equals(res)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Whether every endpoint of an operation is asked for by page number and
+   * keeps the parts of a page where the cases of `paging` script them.
+   */
+  private static boolean pagesByNumber(ProjectNameSDK client, Op op) {
+    Object param = nodeAt(Config.sharedConfig(), "feature", "paging", "options", "param");
+    Object page = java.util.Objects.requireNonNullElse(nodeAt(param, "page"), "page");
+    Object cursor = java.util.Objects.requireNonNullElse(nodeAt(param, "cursor"), "cursor");
+    for (Object point : pointsOf(client, op)) {
+      Object form = nodeAt(point, "transform", "page");
+      java.util.function.Function<String, String> at = (part) ->
+          nodeAt(form, part) instanceof String ? ((String) nodeAt(form, part)).replace("`", "") : "";
+      List<Object> query = new ArrayList<>();
+      if (nodeAt(point, "args", "query") instanceof List) {
+        for (Object arg : (List<Object>) nodeAt(point, "args", "query")) {
+          query.add(nodeAt(arg, "name"));
+          query.add(nodeAt(arg, "orig"));
+        }
+      }
+      Object fields = nodeAt(point, "fields");
+      List<Object> body = fields instanceof List ? (List<Object>) fields : List.of();
+      if ("graphql".equals(nodeAt(point, "kind")) || !at.apply("cursor").isEmpty()
+          || !List.of("", "body.next").contains(at.apply("next"))
+          || !List.of("", "body.has_more").contains(at.apply("more"))
+          || body.contains(page) || body.contains(cursor)
+          || (query.contains(cursor) && !query.contains(page))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static final Map<Acts, List<Op>> ACTING = new LinkedHashMap<>();
 
   /** What a case may drive as `#OP1` and `#OP2`: each of its features acts on them. */
   private static List<Op> actingOps(List<String> features) {
@@ -548,12 +627,9 @@ public class FeatureCorpusTest {
   /** An operation's endpoints, read from the client's config. */
   private static List<Object> pointsOf(ProjectNameSDK client, Op op) {
     int dot = op.key.indexOf('.');
-    Object node = client.getRootCtx().config;
-    for (String key : List.of("entity", op.key.substring(0, dot), "op", op.key.substring(dot + 1),
-        "points")) {
-      node = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
-    }
-    return node instanceof List ? (List<Object>) node : List.of();
+    Object points = nodeAt(client.getRootCtx().config, "entity", op.key.substring(0, dot), "op",
+        op.key.substring(dot + 1), "points");
+    return points instanceof List ? (List<Object>) points : List.of();
   }
 
   private static Object[] actionOf(Object point) {
@@ -837,11 +913,8 @@ public class FeatureCorpusTest {
       listed = listed || (each.get("credential") instanceof List && !((List<Object>) each.get("credential")).isEmpty());
     }
     boolean supplied = false;
-    Map<String, Object> features = mapOrNull(config.get("feature"));
     for (String name : List.of("secrets", "station")) {
-      Map<String, Object> feature = null == features ? null : mapOrNull(features.get(name));
-      Map<String, Object> options = null == feature ? null : mapOrNull(feature.get("options"));
-      supplied = supplied || (null != options && Boolean.TRUE.equals(options.get("active")));
+      supplied = supplied || RunnerSupport.turnedOn(new LinkedHashMap<>(), name);
     }
     if ((Boolean) required) {
       return listed && !supplied ? null : "a credential the project requires";
@@ -1526,10 +1599,7 @@ public class FeatureCorpusTest {
       }
     }
     place(opts, pathOf("test.active"), true, false);
-    Object feature = scripted(kase.get("feature"));
-    if (feature != null) {
-      place(opts, pathOf("feature"), feature, true);
-    }
+    scripted(opts, kase.get("feature"));
     Map<String, Object> utility = new LinkedHashMap<>();
     utility.put("fetcher", bytesFetcher(res, sent));
     place(opts, pathOf("utility"), utility, true);
@@ -1810,14 +1880,16 @@ public class FeatureCorpusTest {
       }
 
       List<Op> usable = actingOps(List.of(name));
+      Acts acts = actsOn(List.of(name));
       List<String> actedOn = new ArrayList<>();
-      for (List<List<Object>> lists : actsOn(List.of(name)).values()) {
+      for (List<List<Object>> lists : List.of(acts.ops(), acts.methods())) {
         lists.forEach((list) -> list.forEach((act) -> actedOn.add(String.valueOf(act))));
       }
       if (usable.isEmpty() && !actedOn.isEmpty()) {
         System.err.println(String.format(
-            "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
-            name, String.join(", ", actedOn)));
+            "feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s%s)",
+            name, String.join(", ", actedOn), acts.numbered() ? ", by page number" : "",
+            acts.whole() ? ", answered with the records alone" : ""));
         continue;
       }
 

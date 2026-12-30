@@ -271,19 +271,29 @@ sent, and the start of the body, with credentials masked:
 | --- | --- |
 | `response_content_type` | A body that is not JSON and is not labelled as JSON. |
 | `response_json_invalid` | A body labelled as JSON, or not labelled at all, that does not parse. |
+| `response_body_read` | A body that could not be read to its end. |
 | `request_status` | An HTTP failure; its message also describes a body that is not JSON, and, unless the client's `secrets` or `station` feature is active, says when a `401` or `403` answered a request that carried no credential. |
-| `response_too_large` | A raw text body, which an operation that declares one returns as `$body`, longer than the `limit.buffer` client option. |
+| `response_too_large` | A raw text body, which an operation that declares one returns as `$body`, or an event stream, longer than the `limit.buffer` client option. |
 
 `direct()` returns the same error as `err`, with `ok` set to `false`. The
 Rust, C and Zig SDKs return a plain value from `direct()`, so there `err`
-holds the error's message alone. The C++ SDK also returns a plain value, but
-its `err` is a map holding the message under `message`, as every other
-failure of its `direct()` returns.
+holds the error's message alone. In the plain value of the C++ and OCaml SDKs,
+`err` is a map of the error's `code`, `message`, and `status`. In Go and Lua the
+error that stands beside the result is always `nil`: a failure is in the result,
+as in the other languages.
 
-The C, C++, Zig and OCaml SDKs have no transport of their own. The function
-given as `system.fetch` reports a body it could not read as JSON by setting
-`unreadable: true` on the response it returns, and the SDK then raises the
-same errors.
+An event stream, a body of the type `text/event-stream`, is an error for a
+`list` alone. For any other operation, an answer below 400 with such a body is
+a success: the entity's data holds the text of the whole stream under `$body`.
+`direct()` and `graphql()` give that text as their `data`. The call returns when
+the server has ended the stream: see
+[Event streams](../reference/model.md#event-streams) for what ends a call to a
+server that goes on sending.
+
+The C++, Zig and OCaml SDKs have no transport of their own. There and in C, the
+function given as `system.fetch` reports a body it could not read as JSON by
+setting `unreadable: true` on the response it returns. The SDK then raises the
+same errors, or takes the text of an event stream from the response's `body`.
 
 Unless the client configures one, the SDKs of most targets send a
 browser-shaped `User-Agent`; the TS and JS SDKs do so under Node and leave the
@@ -303,6 +313,29 @@ client's `headers` option. For the live suite, put it under
   }
 }
 ```
+
+## Errors a GraphQL server reports
+
+A GraphQL server answers most failures with the status `200` and a list of
+`errors`. An operation then fails with the message of the first one, and with a
+code for its kind:
+
+| `err.code` | What the server names |
+| --- | --- |
+| `request_notfound` | `NOT_FOUND` |
+| `request_auth` | `UNAUTHENTICATED`, `AUTHENTICATION_ERROR`, `FORBIDDEN`, `ACCESS_DENIED`, `INSUFFICIENT_SCOPES` |
+| `request_ratelimit` | `RATE_LIMITED`, `THROTTLED`, `TOO_MANY_REQUESTS` |
+| `request_invalid` | `BAD_USER_INPUT`, `GRAPHQL_VALIDATION_FAILED`, `INVALID_INPUT` |
+| `request_graphql` | another kind, or none |
+
+An SDK looks for the kind in `extensions.code`, in `extensions.type`, and in
+`type` beside the message, in this order. The case of the word and the signs
+between its parts make no difference. The `status` of the error stays the HTTP
+status, so for a missing record it can be `200`; `err.notFound`, or what the
+language calls it, is true for `request_notfound` as it is for a `404`.
+
+`graphql()` gives the same error as `err`, with `ok` set to `false`, and the
+whole list as `graphql`.
 
 ## `sdk-test-control.json` is write-once
 
@@ -342,6 +375,10 @@ A live entry has an `id`, an `input` recipe, an authentication role
 A discovery recipe can select a row with `where` and require a matching row
 with `related: { from, local, foreign, where }`. An issued credential uses
 `credential: { from: 'key', path: 'key' }`; it is never included in reports.
+An `account` or `issued` step whose request carries no credential is blocked,
+and a `public` step whose request carries one fails. The suite looks for it in
+the header, the cookie, or the query parameter that the operation's security
+scheme names, and where the client puts its key.
 Literal nested input objects and arrays are retained. Response contracts,
 field equality, nonempty outputs, and vector count/dimension checks validate
 the result. Unknown required inputs and unsupported constraints block work.

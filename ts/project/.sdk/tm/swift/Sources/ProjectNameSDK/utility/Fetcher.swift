@@ -22,8 +22,48 @@ private func cookielessConfiguration() -> URLSessionConfiguration {
   return cfg
 }
 
-// Every 3xx comes back as a response: defaultHttpFetch follows redirects.
-private final class ManualRedirectDelegate: NSObject, URLSessionTaskDelegate {
+// The delegate of a session that requests share, for its pooled connections:
+// what comes in for a task goes to the exchange that started it. Every 3xx
+// comes back as a response: defaultHttpFetch follows redirects.
+private class SharedDelegate: NSObject, URLSessionDataDelegate {
+  private let lock = NSLock()
+  private var exchanges: [Int: Response.Exchange] = [:]
+
+  func begin(_ session: URLSession, _ request: URLRequest, _ exchange: Response.Exchange)
+    -> URLSessionDataTask
+  {
+    let task = session.dataTask(with: request)
+    lock.lock()
+    defer { lock.unlock() }
+    exchanges[task.taskIdentifier] = exchange
+    return task
+  }
+
+  private func exchange(_ task: URLSessionTask) -> Response.Exchange? {
+    lock.lock()
+    defer { lock.unlock() }
+    return exchanges[task.taskIdentifier]
+  }
+
+  func urlSession(
+    _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    exchange(dataTask)?.headed(response)
+    completionHandler(.allow)
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    exchange(dataTask)?.received(data)
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    lock.lock()
+    let ended = exchanges.removeValue(forKey: task.taskIdentifier)
+    lock.unlock()
+    ended?.completed(task.response, error)
+  }
+
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -36,7 +76,7 @@ private final class ManualRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 private let manualRedirectSession = URLSession(
   configuration: cookielessConfiguration(),
-  delegate: ManualRedirectDelegate(), delegateQueue: nil)
+  delegate: SharedDelegate(), delegateQueue: nil)
 
 // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 // the authority. Empty is unset; nil for neither.
@@ -75,20 +115,11 @@ func tlsTrust(_ ctx: Context?) throws -> TlsTrust? {
 // Verification is replaced, never dropped: under a pin the certificate
 // presented must be the pinned one, which becomes the trust's only anchor,
 // and SecTrust still checks its name and dates; a ca is the only authority.
-private final class TrustDelegate: NSObject, URLSessionTaskDelegate {
+private final class TrustDelegate: SharedDelegate {
   let trust: TlsTrust
 
   init(_ trust: TlsTrust) {
     self.trust = trust
-  }
-
-  func urlSession(
-    _ session: URLSession, task: URLSessionTask,
-    willPerformHTTPRedirection response: HTTPURLResponse,
-    newRequest request: URLRequest,
-    completionHandler: @escaping (URLRequest?) -> Void
-  ) {
-    completionHandler(nil)
   }
 
   func urlSession(
@@ -406,11 +437,9 @@ private func sendOnce(
 
   var hasUA = false
   if let headers = gp(fetchdef, "headers").asMap {
-    for (k, v) in headers.entries {
-      if let sv = v.asString {
-        if k.lowercased() == "user-agent" { hasUA = true }
-        req.setValue(sv, forHTTPHeaderField: k)
-      }
+    for (k, v) in headers.entries where !isNil(v) {
+      if k.lowercased() == "user-agent" { hasUA = true }
+      req.setValue(headerText(k, v), forHTTPHeaderField: k)
     }
   }
   // The default User-Agent is recorded with the headers the request sent; a
@@ -438,47 +467,11 @@ private func sendOnce(
       ProjectNameError("request_aborted", "The request was aborted.", nil)
   }
 
-  var respData: Data? = nil
-  var http: HTTPURLResponse? = nil
-  var exchange: Response.Exchange? = nil
-
-  // A file transfer is read as it arrives, under its connect and idle
-  // limits, which replace any deadline on the whole exchange.
-  if raw || transfer != nil || streamedBody != nil {
-    let streamed = Response.Exchange(watch, trust)
-    http = try streamed.start(req, signal, aborted, streamedBody)
-    exchange = streamed
-  } else {
-    final class FetchBox: @unchecked Sendable {
-      var data: Data?
-      var resp: URLResponse?
-      var err: Error?
-    }
-    let box = FetchBox()
-    let sem = DispatchSemaphore(value: 0)
-    let task = try sessionFor(trust).dataTask(with: req) { d, r, e in
-      box.data = d; box.resp = r; box.err = e; sem.signal()
-    }
-    task.resume()
-    if let signal = signal {
-      while sem.wait(timeout: .now() + .milliseconds(10)) == .timedOut {
-        if signal() {
-          task.cancel()
-          sem.wait()
-          break
-        }
-      }
-    } else {
-      sem.wait()
-    }
-
-    if let e = box.err { throw e }
-
-    respData = box.data
-    box.data = nil
-    http = box.resp as? HTTPURLResponse
-  }
-
+  // A file transfer is read under its connect and idle limits, which replace
+  // any deadline on the whole exchange, in a session of its own.
+  let exchange = Response.Exchange(watch, trust)
+  let http = try exchange.start(req, signal, aborted, streamedBody,
+    shared: !raw && transfer == nil && streamedBody == nil)
   let status = http?.statusCode ?? 0
 
   let resheaders = VMap()
@@ -491,49 +484,54 @@ private func sendOnce(
   }
 
   // A raw point's body is read as it arrives: a success's by the raw codec,
-  // an error's by the result, to a bound.
-  if let streamed = exchange {
-    if raw {
-      let reader: () throws -> Data? = { try streamed.next(signal, aborted) }
-      let release: () -> Void = { streamed.cancel() }
-      let m = VMap()
-      m.entries["status"] = .int(Int64(status))
-      m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
-      m.entries["headers"] = .map(resheaders)
-      m.entries["stream"] = .nat(reader)
-      m.entries["cancel"] = .nat(release)
-      m.entries["url"] = .string(fullurl)
-      return .map(m)
-    }
-    var all = Data()
-    while let chunk = try streamed.next(signal, aborted) {
-      all.append(chunk)
-    }
-    respData = all
+  // an error's by the result, to a bound. So is an event stream to a JSON
+  // call, by the result.
+  if raw || ctx.map({ answerReader($0, status, .map(resheaders)).reader }) == "events" {
+    let reader: () throws -> Data? = { try exchange.next(signal, aborted) }
+    let release: () -> Void = { exchange.cancel() }
+    let m = VMap()
+    m.entries["status"] = .int(Int64(status))
+    m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
+    m.entries["headers"] = .map(resheaders)
+    m.entries["stream"] = .nat(reader)
+    m.entries["cancel"] = .nat(release)
+    m.entries["url"] = .string(fullurl)
+    return .map(m)
   }
 
   // Bytes that are not text still reach the unreadable-body error. Only the
   // text is read from here on, so the bytes go before the parse copies it.
-  let bodyText = respData.map { String(decoding: $0, as: UTF8.self) } ?? ""
-  respData = nil
+  var all = Data()
+  while let chunk = try exchange.next(signal, aborted) {
+    all.append(chunk)
+  }
+  let bodyText = String(decoding: all, as: UTF8.self)
+  all = Data()
 
   var jsonBody: Value = .noval
   var unreadable = false
-  if !bodyText.allSatisfy({ $0.isWhitespace }) {
-    if let parsed = try? JSON.parse(bodyText) { jsonBody = parsed } else { unreadable = true }
-  }
-  let captured = jsonBody
+  if let parsed = try? readJson(bodyText) { jsonBody = parsed } else { unreadable = true }
 
   let m = VMap()
   m.entries["status"] = .int(Int64(status))
   m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
   m.entries["headers"] = .map(resheaders)
-  m.entries["json"] = .nat({ () -> Value in captured } as NativeCall0)
-  m.entries["body"] = .string(bodyText)
+  Response.TextJson.set(m, bodyText, jsonBody)
   m.entries["unreadable"] = .bool(unreadable)
   // Where the answer came from, which the cost feature checks before it reads a price.
   m.entries["url"] = .string(fullurl)
   return .map(m)
+}
+
+// readJson reads the text of a body, past a byte-order mark at its start: a
+// blank one gives none.
+func readJson(_ text: String) throws -> Value {
+  let marked = text.unicodeScalars.first == "\u{FEFF}"
+  let json = marked ? String(text.unicodeScalars.dropFirst()) : text
+  if json.allSatisfy({ $0.isWhitespace }) {
+    return .noval
+  }
+  return try JSON.parse(json)
 }
 
 func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> Value {
@@ -585,7 +583,7 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
 func bareRequest(_ ctx: Context, _ url: String, _ spec: VMap? = nil) throws -> Value {
   let headers = VMap()
   for (name, value) in gp(spec, "headers").asMap?.entries ?? [:] {
-    let text = isNil(value) ? "null" : itemText(value)
+    let text = isNil(value) ? "null" : headerText(name, value)
     headers.entries[name.lowercased()] = .string(text)
     if isCredential(ctx, name, .string(text)) {
       stated(ctx, text)
@@ -777,7 +775,7 @@ extension Response {
     private let watch: TransferWatch?
     private let trust: TlsTrust?
     private let lock = NSLock()
-    private let headed = DispatchSemaphore(value: 0)
+    private let ready = DispatchSemaphore(value: 0)
     private let arrived = DispatchSemaphore(value: 0)
     private var chunks: [Data] = []
     private var queued = 0
@@ -796,13 +794,14 @@ extension Response {
       super.init()
     }
 
-    // Sends the request, and returns once the headers are in.
+    // Sends the request, and returns once the headers are in. A shared session
+    // keeps its connections for the next request.
     func start(
       _ req: URLRequest, _ signal: (() -> Bool)?, _ aborted: () -> Error,
-      _ body: (() throws -> Data?)? = nil
+      _ body: (() throws -> Data?)? = nil, shared: Bool = false
     ) throws -> HTTPURLResponse? {
       // Refuses a trust this platform cannot honour before anything is sent.
-      _ = try sessionFor(trust)
+      let common = try sessionFor(trust)
       var request = req
       if let reader = body {
         #if canImport(FoundationNetworking)
@@ -820,9 +819,10 @@ extension Response {
         }
         #endif
       }
-      let session = URLSession(configuration: cookielessConfiguration(), delegate: self,
-        delegateQueue: nil)
-      let started = session.dataTask(with: request)
+      let own = shared ? nil : URLSession(
+        configuration: cookielessConfiguration(), delegate: self, delegateQueue: nil)
+      let started = own?.dataTask(with: request)
+        ?? (common.delegate as! SharedDelegate).begin(common, request, self)
       lock.lock()
       task = started
       lock.unlock()
@@ -832,9 +832,9 @@ extension Response {
         self?.cancel()
       }
       #endif
-      session.finishTasksAndInvalidate()
+      own?.finishTasksAndInvalidate()
 
-      while headed.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+      while ready.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
         if signal?() == true {
           cancel()
           throw aborted()
@@ -906,35 +906,57 @@ extension Response {
 
     // Apple's loader holds an answer back until it has the bytes it reads a
     // type from, so there the connect limit runs until then.
-    func urlSession(
-      _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-      completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-    ) {
+    func headed(_ response: URLResponse) {
       lock.lock()
       answer = response
       lock.unlock()
       watch?.moved()
-      headed.signal()
-      completionHandler(.allow)
+      ready.signal()
     }
 
     // Held back past the high water mark. URLSession outside Apple platforms
     // cannot pause a transfer it has begun (a suspended task starts it again
     // from nothing), so there the body is queued as it arrives.
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    func received(_ data: Data) {
       lock.lock()
       chunks.append(data)
       queued += data.count
       #if !canImport(FoundationNetworking)
       if !held && Exchange.highWater < queued && !finished {
         held = true
-        dataTask.suspend()
+        task?.suspend()
       }
       #endif
       lock.unlock()
       watch?.moved()
       arrived.signal()
     }
+
+    func completed(_ response: URLResponse?, _ error: Error?) {
+      lock.lock()
+      answer = answer ?? response
+      finished = true
+      failure = error
+      lock.unlock()
+      #if !canImport(FoundationNetworking)
+      fed?.stop()
+      #endif
+      ready.signal()
+      arrived.signal()
+    }
+
+    func urlSession(
+      _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+      completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+      headed(response)
+      completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+      received(data)
+    }
+
     func urlSession(
       _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
       totalBytesSent: Int64, totalBytesExpectedToSend: Int64
@@ -943,15 +965,7 @@ extension Response {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-      lock.lock()
-      finished = true
-      failure = error
-      lock.unlock()
-      #if !canImport(FoundationNetworking)
-      fed?.stop()
-      #endif
-      headed.signal()
-      arrived.signal()
+      completed(task.response, error)
     }
 
     // Every 3xx comes back as the answer, as for every other request.

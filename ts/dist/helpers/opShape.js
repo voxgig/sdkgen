@@ -3,9 +3,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
 exports.answersBytes = answersBytes;
 exports.bodyFieldNames = bodyFieldNames;
+exports.bodyIfGiven = bodyIfGiven;
 exports.matchBodyFields = matchBodyFields;
 exports.withMore = withMore;
+exports.carriedItems = carriedItems;
 exports.carriedUses = carriedUses;
+exports.actionUses = actionUses;
 exports.deriveEntityNames = deriveEntityNames;
 exports.entityCollection = entityCollection;
 exports.opTypeName = opTypeName;
@@ -16,6 +19,7 @@ exports.pointRequires = pointRequires;
 exports.activeArgs = activeArgs;
 exports.entitySession = entitySession;
 exports.opReachable = opReachable;
+exports.opPointAt = opPointAt;
 exports.opReachableAt = opReachableAt;
 exports.routeParams = routeParams;
 exports.routeDirectPath = routeDirectPath;
@@ -25,6 +29,8 @@ exports.ownPoint = ownPoint;
 exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
+exports.slotPoints = slotPoints;
+exports.handlePoints = handlePoints;
 exports.slotMedia = slotMedia;
 exports.modelCodecs = modelCodecs;
 exports.modelRawBody = modelRawBody;
@@ -58,6 +64,7 @@ const pointPath_1 = require("./pointPath");
 const canonType_1 = require("./canonType");
 const media_1 = require("./media");
 const sentArg_1 = require("./sentArg");
+const graphqlPoint_1 = require("./graphqlPoint");
 const _entityCollCache = new WeakMap();
 function entityCollection(model) {
     if (null == model || 'object' !== typeof model) {
@@ -113,22 +120,26 @@ function entityActions(entity) {
     return out;
 }
 const SLOT_WRITERS = ['update', 'patch', 'create'];
+// An operation's endpoints that answer (`rs`) or take (`rb`) a body of bytes.
+function binaryPoints(entity, opname, side) {
+    return (0, jostraca_1.each)(entity?.op?.[opname]?.points || [])
+        .filter((pt) => false !== pt?.a && true === pt?.[side]?.binary && 'raw' === pt?.[side]?.kind);
+}
+function pointAction(pt) {
+    return null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
+}
 // A slot is an action whose active points answer or take bytes; the entity's
 // own bytes, by its plain load, are the unnamed slot ''.
 function entitySlots(entity) {
     const slots = {};
-    const ops = (entity && entity.op) || {};
-    const binaryPoints = (opname, side) => (0, jostraca_1.each)(ops[opname]?.points || [])
-        .filter((pt) => false !== pt?.a && true === pt?.[side]?.binary &&
-        'raw' === pt?.[side]?.kind);
-    for (const pt of binaryPoints('load', 'rs')) {
-        const action = null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
+    for (const pt of binaryPoints(entity, 'load', 'rs')) {
+        const action = pointAction(pt);
         slots[action] = slots[action] || { name: action, action };
         slots[action].read = 'load';
     }
     for (const opname of SLOT_WRITERS) {
-        for (const pt of binaryPoints(opname, 'rb')) {
-            const action = null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
+        for (const pt of binaryPoints(entity, opname, 'rb')) {
+            const action = pointAction(pt);
             if ('' === action && null == slots['']) {
                 continue;
             }
@@ -138,25 +149,20 @@ function entitySlots(entity) {
     }
     return Object.keys(slots).sort().map((key) => slots[key]);
 }
+function slotPoints(entity, slot, way) {
+    const opname = slot[way];
+    return null == opname ? [] : binaryPoints(entity, opname, 'read' === way ? 'rs' : 'rb')
+        .filter((pt) => slot.action === pointAction(pt));
+}
 // The media types a slot's points declare, and the smallest size bound the
 // definition gave them (`bn.max`).
 function slotMedia(entity, slot) {
     const out = {};
-    const ops = (entity && entity.op) || {};
     const bounds = [];
     for (const [way, side] of [['read', 'rs'], ['write', 'rb']]) {
-        const opname = slot[way];
-        if (null == opname) {
-            continue;
-        }
-        for (const pt of (0, jostraca_1.each)(ops[opname]?.points || [])) {
-            const body = pt?.[side];
-            const action = null == pt?.q?.['$action'] ? '' : String(pt.q['$action']);
-            if (false === pt?.a || true !== body?.binary || 'raw' !== body?.kind || slot.action !== action) {
-                continue;
-            }
-            if (null == out[way] && 'string' === typeof body.media) {
-                out[way] = body.media;
+        for (const pt of slotPoints(entity, slot, way)) {
+            if (null == out[way] && 'string' === typeof pt[side].media) {
+                out[way] = pt[side].media;
             }
             if (Number.isSafeInteger(pt?.bn?.max) && 0 <= pt.bn.max) {
                 bounds.push(pt.bn.max);
@@ -202,21 +208,11 @@ function modelRawBody(model) {
             .some((pt) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind);
     });
 }
+// The path of an entity's first plain endpoint, else of its first action's.
 function entityPath(entity) {
-    const ops = (entity && entity.op) || {};
-    for (const opname of CANON_OP_ORDER) {
-        const op = ops[opname];
-        if (null == op) {
-            continue;
-        }
-        const points = op.points ? (0, jostraca_1.each)(op.points) : [];
-        const canonical = points.filter((pt) => null == (pt && pt.q && pt.q['$action']));
-        const pick = (0 < canonical.length ? canonical : points)[0];
-        if (null != pick && null != pick.o && '' !== pick.o) {
-            return String(pick.o);
-        }
-    }
-    return '';
+    const points = CANON_OP_ORDER.flatMap((op) => (0, jostraca_1.each)(entity?.op?.[op]?.points || []))
+        .filter((pt) => false !== pt?.a && null != pt?.o && '' !== pt.o);
+    return String((points.find((pt) => '' === pointAction(pt)) ?? points[0])?.o ?? '');
 }
 const PLACEHOLDER_ROUTE = { path: '/api/resource/{id}', method: 'GET', param: 'id' };
 // A direct() example's route, with one placeholder named as its path names it
@@ -247,7 +243,8 @@ function directRoute(model) {
     }
     return PLACEHOLDER_ROUTE;
 }
-function ownPoint(points) {
+// The endpoint of one record goes first, or, for a create, the one of the list.
+function ownPoint(points, creates = false) {
     let best = points[0];
     for (const pt of points) {
         if (null == pt || null == pt.s || null == best || null == best.s) {
@@ -256,15 +253,14 @@ function ownPoint(points) {
         const ptterm = (0, pointPath_1.pointTerminalParam)(pt);
         const bestterm = (0, pointPath_1.pointTerminalParam)(best);
         if (ptterm !== bestterm ?
-            ptterm : (0, pointPath_1.pointSegments)(pt).length < (0, pointPath_1.pointSegments)(best).length) {
+            creates !== ptterm : (0, pointPath_1.pointSegments)(pt).length < (0, pointPath_1.pointSegments)(best).length) {
             best = pt;
         }
     }
     return best;
 }
-// Do all these points describe the same route? Then they are alternative
-// selectors on one endpoint (the same path, chosen by different query
-// params), not cross-references to different resources.
+// Whether these points are one route, chosen by different query arguments,
+// rather than routes to different resources.
 function samePath(points) {
     const first = (0, pointPath_1.pointPathKey)(points[0]);
     return points.every((pt) => first === (0, pointPath_1.pointPathKey)(pt));
@@ -280,19 +276,21 @@ function opReachable(op, given) {
 }
 // A file flow's step calls the point its content names: a slot's through the
 // handle, a field's or a body's by its action. '' is the plain point.
-function opReachableAt(op, given, action) {
+function opPointAt(op, given, action) {
     const points = op && op.points ? (0, jostraca_1.each)(op.points) : [];
     const have = new Set(given);
-    return points.some((pt) => false !== pt?.a &&
-        action === String(pt?.q?.['$action'] ?? '') &&
+    return points.find((pt) => false !== pt?.a && action === pointAction(pt) &&
         (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name)));
+}
+function opReachableAt(op, given, action) {
+    return null != opPointAt(op, given, action);
 }
 // An operation's first plain route, when its path is all a call needs to reach it.
 function routePoint(op) {
     const pt = selectablePoints(op).find((p) => null == p?.q?.['$action'] && !answersBytes(p));
     const params = pt?.g?.params ? (0, jostraca_1.each)(pt.g.params) : [];
     const query = pt?.g?.query ? (0, jostraca_1.each)(pt.g.query) : [];
-    return null == pt || query.some((q) => mustGive(pt, q)) ||
+    return null == pt || (0, graphqlPoint_1.pointIsGraphql)(pt) || query.some((q) => mustGive(pt, q)) ||
         (0, pointPath_1.pointPlaceholders)(pt).some((n) => !params.some((p) => n === p?.n)) ? null : pt;
 }
 // The path parameters of an operation's first plain route, each with a test
@@ -466,13 +464,12 @@ function carriedItems(points) {
     return mergeParams(carriers, true)
         .map((arg) => ({ ...paramItem(arg), in: arg.k, wire: String(arg.or ?? arg.n) }));
 }
-// One for each need, with the operations and actions that have it. A read of
-// bytes has none, for the handle it goes through takes no argument.
+// One for each need, with the operations and actions that have it.
 function carriedUses(ent) {
     const found = new Map();
     for (const op of CANON_OP_ORDER) {
         const points = false === ent?.op?.[op]?.active ? [] :
-            (0, jostraca_1.each)(ent?.op?.[op]?.points || []).filter((pt) => false !== pt?.a && !answersBytes(pt));
+            (0, jostraca_1.each)(ent?.op?.[op]?.points || []).filter((pt) => false !== pt?.a);
         for (const action of new Set(points.map((pt) => pt?.q?.['$action']))) {
             for (const it of carriedItems(points.filter((pt) => action === pt?.q?.['$action']))) {
                 const key = JSON.stringify([it.name, it.in, it.wire, it.optional, it.requiredBy]);
@@ -484,13 +481,59 @@ function carriedUses(ent) {
     }
     return [...found.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
+function actionUses(ent) {
+    return CANON_OP_ORDER.flatMap((op) => (false === ent?.op?.[op]?.active ? [] :
+        (0, jostraca_1.each)(ent?.op?.[op]?.points || []))
+        .filter((pt) => false !== pt?.a && '' !== pointAction(pt))
+        .map((pt) => {
+        const needs = actionNeeds(ent, op, pt);
+        return {
+            op,
+            action: pointAction(pt),
+            route: (0, graphqlPoint_1.pointIsGraphql)(pt) ? String(pt.o ?? '') : pointRoute(pt),
+            needs,
+            body: null != bodyRequires(pt) ? undefined :
+                (0, graphqlPoint_1.graphqlNeeds)(pt).find((v) => '' === v.from)?.type ?? (leavesBody(pt, needs) ? '' : undefined),
+            file: answersBytes(pt) || true === pt.rb?.binary ? 'whole' :
+                (pt.rb?.fields || []).some((part) => true === part.binary) ? 'part' : undefined,
+        };
+    })
+        .sort((a, b) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
+}
+// The names that the endpoint's own body requires (`br`, or a form's flags), where the model
+// says it.
+function bodyRequires(pt) {
+    const parts = (pt.rb?.fields || []).filter((part) => true === part.required)
+        .map((part) => part.name);
+    return Array.isArray(pt.br) ? pt.br : false === pt.br ? [] : 0 < parts.length ? parts : undefined;
+}
+function leavesBody(pt, needs) {
+    const names = Array.isArray(pt.bf) ? pt.bf : (pt.rb?.fields || []).map((part) => part.name);
+    return null == bodyRequires(pt) &&
+        (false === pt.bf || names.some((name) => !needs.some((it) => name === it.name)));
+}
+// What the endpoint requires, each name that chooses it, and the content of a raw body.
+function actionNeeds(ent, opname, pt) {
+    const own = onlyPoint(ent, opname, pt);
+    const named = [...new Set([...(0, sentArg_1.pointSelect)(pt)?.exist ?? [], ...bodyRequires(pt) ?? [],
+            ...(0, graphqlPoint_1.graphqlNeeds)(pt).map((v) => v.from).filter((from) => '' !== from)])];
+    // A body that is one name of the data is an array.
+    const list = /^`reqdata\.(\w+)`$/.exec(String(pt.t?.req))?.[1];
+    return [
+        carriedItems([pt]),
+        rawItems(own, opname).map((it) => ({ ...it, optional: false })),
+        named.map((name) => ({ name, type: ANY, optional: false })),
+    ].reduce(withMore, opRequestShape(own, opname).items)
+        .filter((it) => named.includes(it.name) || (!it.optional && !it.credential))
+        .map((it) => list === it.name && ANY === it.type ? { ...it, type: '`$ARRAY`' } : it);
+}
 // Where no parameter is required on every point and the paths differ, the
 // entity's own route alone, so that an example reaches a route.
 function opParams(op) {
     const points = selectablePoints(op);
     const out = mergeParams(points, false);
     if (1 < points.length && !out.some((p) => p.r) && !samePath(points)) {
-        return mergeParams([ownPoint(points)], false);
+        return mergeParams([ownPoint(points, 'create' === op.name)], false);
     }
     return out;
 }
@@ -524,14 +567,16 @@ function fieldOptional(field, opname, op) {
             return true;
     }
 }
-// The names a point's request body sends: what it declares (`bf`), every
-// active field where no `bf` is recorded, and never a read-only field.
+// The names a point's request body sends: what it declares (`bf`, or a form's fields),
+// every active field where neither is recorded, and never a read-only field.
 function bodyFieldNames(pt, fields) {
     if (false === pt.bf || (0, media_1.declaresNoBody)(pt)) {
         return [];
     }
     const readOnly = fields.filter((f) => true === f.ro).map((f) => f.n);
-    const names = Array.isArray(pt.bf) ? pt.bf :
+    const declared = Array.isArray(pt.bf) || 0 < (pt.rb?.fields || []).length ? declaredFields(pt, fields) : null;
+    const names = null != declared ?
+        [...new Set([...declared].flatMap(([name, field]) => [name, field?.n ?? name]))] :
         fields.filter((f) => false !== f.a).map((f) => f.n);
     return names.filter((name) => !readOnly.includes(name));
 }
@@ -561,29 +606,38 @@ function declaredFields(pt, fields) {
     return new Map(names.map((name) => [name, own.get(name) ?? near(name)]));
 }
 // The names a list, load or remove sends as its body.
-const BODY_METHODS = ['POST', 'PUT', 'PATCH'];
+const BODY_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
 function matchBodyFields(opname, pt) {
     return 'Match' === OP_SUFFIX[opname] && BODY_METHODS.includes(String(pt?.m).toUpperCase()) &&
         Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined;
 }
-// None is required, for the model does not say. A record field types a list's answer,
-// not its body, unless it records a type for the list.
-function matchBodyItems(ent, opname) {
+// Most APIs take no body with a DELETE, so one goes out only where the call gives a field
+// of it, as on a point that declares none.
+function bodyIfGiven(opname, pt) {
+    return null == pt?.rb && 'DELETE' === String(pt?.m).toUpperCase() && null != matchBodyFields(opname, pt);
+}
+// A type requires none of them, as when the model did not say which a body does. A record
+// field types a list's answer, not its body, unless it records a type for the list.
+function matchBodyItems(ent, opname, points = selectablePoints(ent?.op?.[opname])) {
     const fields = new Map((ent?.fields ? (0, jostraca_1.each)(ent.fields) : []).map((f) => [f.n, f]));
-    const sent = new Set(selectablePoints(ent?.op?.[opname])
-        .flatMap((pt) => matchBodyFields(opname, pt) ?? []));
+    const sent = new Set(points.flatMap((pt) => matchBodyFields(opname, pt) ?? []));
     return [...sent].map((name) => ({ name, field: fields.get(name) }))
         .filter(({ field }) => null == field || (false !== field.a && fieldInOp(field, opname)))
-        .map(({ name, field }) => ({
+        .map(({ name, field }) => neededBy(points, {
         name,
         type: field?.op?.[opname]?.type ?? ('list' === opname ? null : field?.t) ?? ANY,
         optional: true,
         in: 'body',
     }));
 }
-// The shape of each action of an op with a plain route beside them. The model names an
-// action's body and says neither its types nor what it requires: a record field of the
-// same name types the record alone.
+// The item with the endpoints whose own body requires it.
+function neededBy(points, item) {
+    const by = points.filter((pt) => bodyRequires(pt)?.includes(item.name));
+    return 0 === by.length ? item : { ...item, requiredBy: by.map(pointRoute) };
+}
+// The shape of each action of an op with a plain route beside them. The model names what
+// an action's body holds and requires, not its types: a record field of the same name types
+// the record alone.
 function actionShapes(ent, opname) {
     const op = ent?.op?.[opname];
     if (opNeedsAction(op)) {
@@ -598,7 +652,7 @@ function actionShapes(ent, opname) {
             (matchBodyFields(opname, pt) ?? []).map((name) => [name, own.get(name)])));
         const sent = [...body]
             .filter(([_name, field]) => null == field || (false !== field.a && fieldInOp(field, opname)))
-            .map(([name]) => ({ name, type: ANY, optional: true, in: 'body' }));
+            .map(([name]) => neededBy(points, { name, type: ANY, optional: true, in: 'body' }));
         return {
             action,
             items: [sent, carriedItems(points)].reduce(withMore, mergeParams(points, true).map(paramItem)),
@@ -607,17 +661,21 @@ function actionShapes(ent, opname) {
     });
 }
 // A body the definition does not name assumes the record's fields, none of them
-// required. Nor does the model say what an action's body requires.
+// required. A name is `required` as every body of the operation has it, `needed` as this one.
 function bodyMembers(pt, opname, fields) {
     const named = declaredFields(pt, fields);
     const described = null != pt?.co || null != pt?.rb;
     const says = null == named ? !described : null == pt.q?.['$action'];
     const out = new Map();
+    if (null == named && (0, graphqlPoint_1.pointIsGraphql)(pt) && !(0, graphqlPoint_1.recordFillsInput)(pt)) {
+        return out;
+    }
+    ;
     (named ?? new Map(fields.map((f) => [f.n, f]))).forEach((field, name) => {
         if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
+            const required = says && null != field && !fieldOptional(field, opname, null);
             out.set(name, {
-                field,
-                required: says && null != field && !fieldOptional(field, opname, null),
+                field, required, needed: bodyRequires(pt)?.includes(name) ?? required,
                 assumed: null == named && described,
             });
         }
@@ -635,7 +693,8 @@ function bodyType(name, field, points) {
     return 0 === files || 'STRING' !== (0, canonType_1.canonScalarKey)(field.t) ? field.t :
         files === points.length && !Array.isArray(field.t) ? BINARY : unionType(field.t, BINARY);
 }
-// In the record's order, each required only where every endpoint sends and requires it.
+// In the record's order, each required only where every endpoint sends and requires it. A
+// type goes by the operation's rule: a call that compiled before still does.
 function bodyItems(op, opname, fields, typed) {
     const selectable = selectablePoints(op);
     const points = 0 < selectable.length ? selectable : [{}];
@@ -647,9 +706,10 @@ function bodyItems(op, opname, fields, typed) {
     return [...found]
         .sort(([aname, a], [bname, b]) => at(a) - at(b) || (aname < bname ? -1 : 1))
         .map(([name, field]) => {
-        const by = points.filter((_pt, i) => true === bodies[i].get(name)?.required);
+        const having = (key) => points.filter((_pt, i) => true === bodies[i].get(name)?.[key]);
+        const by = having('needed');
         const item = {
-            name, optional: by.length < points.length,
+            name, optional: (typed ? having('required') : by).length < points.length,
             type: null == field ? ANY : !typed ? field.t :
                 bodyType(name, field, points.filter((_pt, i) => bodies[i].has(name))),
         };
@@ -697,16 +757,21 @@ function opTypeShape(ent, opname) {
     const param = Object.create(null);
     typed.items.forEach((it) => { param[it.name] = it; });
     const body = matchBodyItems(ent, opname);
-    const items = shape.items.map((it) => param[it.name] ?? it);
+    const own = shape.items.map((it) => param[it.name] ?? it);
+    const points = selectablePoints(ent?.op?.[opname]);
+    const items = [
+        typed.items,
+        body,
+        carriedItems(points),
+        rawItems(ent, opname),
+    ].reduce(withMore, shape.fromParams ? own : own.map((it) => eitherType(it, body)));
     return {
-        items: [
-            typed.items,
-            body,
-            carriedItems(selectablePoints(ent?.op?.[opname])),
-            rawItems(ent, opname),
-        ].reduce(withMore, shape.fromParams ? items : items.map((it) => eitherType(it, body))),
+        items,
         fromParams: shape.fromParams,
         actions: actionShapes(ent, opname),
+        open: ['create', 'update', 'patch'].includes(opname) && points.some(media_1.openBody),
+        closed: 0 === items.length && 0 < points.length && points.every(graphqlPoint_1.pointIsGraphql) &&
+            0 === opActions(ent.op[opname]).length,
     };
 }
 // Where every route requires the client's own credential in the query, the type keeps
@@ -750,7 +815,10 @@ function requestShape(ent, opname, typed) {
             fromParams: false,
         };
     }
-    if (0 < paramItems.length) {
+    const points = selectablePoints(op);
+    const argumentsAlone = 0 < points.length &&
+        points.every((pt) => (0, graphqlPoint_1.pointIsGraphql)(pt) && (null != pt.bf || !(0, graphqlPoint_1.recordFillsInput)(pt)));
+    if (0 < paramItems.length || argumentsAlone) {
         return { items: paramItems, fromParams: true };
     }
     return {
@@ -760,12 +828,17 @@ function requestShape(ent, opname, typed) {
         fromParams: false,
     };
 }
+function onlyPoint(ent, opname, pt) {
+    return { ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } };
+}
 function pointRequestShape(ent, opname, pt) {
-    return opRequestShape({ ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } }, opname);
+    return opRequestShape(onlyPoint(ent, opname, pt), opname);
 }
 function exampleRequired(ent, opname) {
     const { items, pt } = exampleReach(ent, opname);
-    return withMore(items, carriedItems([pt]).filter((it) => !it.optional));
+    const sent = matchBodyItems(ent, opname, [pt]).filter((it) => null != it.requiredBy)
+        .map(({ requiredBy: _by, ...it }) => ({ ...it, optional: false }));
+    return [sent, carriedItems([pt]).filter((it) => !it.optional)].reduce(withMore, items);
 }
 // The endpoint an example reaches, picked as selectPoint picks it; where none
 // is reached, the endpoint that needs fewest.
@@ -811,14 +884,22 @@ function entityIdField(ent) {
         opRequestShape(ent, 'remove').items.some((it) => it.name === idName)) {
         return idName;
     }
-    // NO fallback to entity.fields: this is the load-MATCH key. An entity whose
-    // DATA type has an `id` field but whose load match does NOT (a query-param
-    // load, e.g. playstation-store's StoreLoadMatch { age, country, ... }) must
-    // degrade to a no-arg load(); `.id` access is decided by entityDataIdField.
+    // No fallback to the record's fields: a record may hold an `id` its load does not
+    // take. entityDataIdField decides whether an example reads `.id`.
     return null;
 }
+// The endpoints a slot's handle or an upload session's send calls.
+function handlePoints(ent) {
+    const session = entitySession(ent);
+    return [
+        ...entitySlots(ent).flatMap((slot) => [...slotPoints(ent, slot, 'read'), ...slotPoints(ent, slot, 'write')]),
+        ...(null == session ? [] : [session.offset, session.append]
+            .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt) => false !== pt?.a)),
+    ];
+}
 // What an entity's match holds: each field of its record, then each path
-// parameter of a point of its operations, with every type either is given.
+// parameter of a point of its operations, then what else a handle's endpoint
+// takes, with every type any of them is given.
 function entityMatchItems(ent) {
     const out = [];
     const byName = Object.create(null);
@@ -841,6 +922,10 @@ function entityMatchItems(ent) {
         .filter((pt) => false !== pt?.a)
         .forEach((pt) => (activeArgs(pt?.g).params || [])
         .forEach((p) => add(p?.n, p?.t))));
+    handlePoints(ent).map((pt) => activeArgs(pt?.g)).forEach((g) => [
+        ...(g.query || []),
+        ...CARRIED.flatMap((kind) => g[kind] || []).filter((p) => !(0, sentArg_1.isCredentialArg)(p)),
+    ].forEach((p) => add(p?.n, p?.t)));
     return out;
 }
 // A value of another type for each scalar item type, which validate rejects.
@@ -1006,11 +1091,9 @@ function warnUngeneratedOps(model, log, origins) {
     }
     return dropped;
 }
-// The entity's primary/representative op for a single illustrative call —
-// prefer a read op (list, then load) so the snippet needs no fabricated match,
-// then fall back to create/update/remove. null when the entity exposes no op.
-// Doc generators MUST pick their "primary" op through this rather than
-// hardcoding `load`: a create-only entity has no `load` method.
+// The op a single example shows: a read first, which needs no made-up match, and
+// null where the entity has no op. Never write `load` in its place: an entity
+// that only creates has no such method.
 function entityPrimaryOp(ent) {
     const ops = entityOps(ent);
     for (const o of CANON_OP_ORDER) {
@@ -1120,11 +1203,9 @@ function pickExampleEntity(entity) {
         return 'list' === op || 'load' === op;
     });
     const withOp = actives.filter((e) => null != entityPrimaryOp(e));
-    // Prefer a readable entity, then any entity with an op, then anything at all.
-    // WITHIN the chosen tier pick an entity of MEDIAN "size" — median name length
-    // and median field count — so the generated README/examples showcase a
-    // representative entity, not the alphabetically-first one (often a degenerate
-    // stub with a terse name and no fields) nor an atypically sprawling one.
+    // Prefer a readable entity, then any entity with an op, then anything at all, and
+    // among those the one of median name length and field count: the first by name is often
+    // a stub without fields.
     const pool = readable.length ? readable : (withOp.length ? withOp : actives);
     let chosen = pickMedianEntity(pool);
     // A bare list example cannot fill a nested route: prefer a reachable call.

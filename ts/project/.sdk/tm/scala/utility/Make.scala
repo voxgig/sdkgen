@@ -130,11 +130,13 @@ object MakePoint {
 
   // Whether the call or its entity holds a select.exist key of a point: one
   // of the point's path parameters wherever param finds it, any other key in
-  // the call's argument or the entity's selector.
+  // the call's argument, the entity's selector or what a handle's call takes.
   private def pointHas(ctx: Context, reqselector: JMap[String, Object], selector: JMap[String, Object],
     point: JMap[String, Object], key: String): Boolean =
     if (ParamDef.list(point).exists(pd => key == pd.name)) Param.paramValue(ctx, point, key) != null
-    else Struct.getprop(reqselector, key, null) != null || Struct.getprop(selector, key, null) != null
+    else Struct.getprop(reqselector, key, null) != null || Struct.getprop(selector, key, null) != null ||
+      Seq("query", "header", "cookie").exists(kind => Param.declaredArgs(point, kind).exists(arg =>
+        key == Struct.getprop(arg, "name", null) && Param.handleArg(ctx, point, kind, arg) != null))
 
   // How many of a point's path parameters the call's own argument names,
   // under the parameter's name or the point's alias for it.
@@ -321,6 +323,10 @@ object MakeFetchDef {
 
     spec.step = "prepare"
 
+    // A hook may have set these.
+    spec.params = Helpers.toMapAny(Plain.plain(spec.params))
+    spec.query = Helpers.toMapAny(Plain.plain(spec.query))
+
     val url = ctx.utility.makeUrl(ctx)
     spec.url = url
     dropUnusedType(ctx, spec)
@@ -354,17 +360,24 @@ object MakeFetchDef {
         }
         planBody(ctx, plan, fetchdef)
       case null =>
-      case body => fetchdef.put("body", Media.requestBody(ctx.point, body))
+      case body =>
+        fetchdef.put("body",
+          try Media.requestBody(ctx.point, body)
+          catch {
+            case err: IllegalArgumentException =>
+              // The error holds a copy of the body, which one that holds itself would never end.
+              spec.body = Plain.bodyForm(body)
+              throw ctx.makeError("request_body_encode", err.getMessage)
+          })
     }
 
     fetchdef
   }
 
-  // A server may refuse a content type without a body. A GET, where none does,
-  // keeps the client's, and a call that passes a type itself keeps its own.
+  // A server may refuse a content type without a body. None does for a GET or a
+  // HEAD, which keep the client's, and a call that passes a type itself keeps it.
   private def dropUnusedType(ctx: Context, spec: Spec): Unit = {
-    val kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")
-    val bare = null == spec.body && ("DELETE" == spec.method || "none" == kind)
+    val bare = null == spec.body && "GET" != spec.method && "HEAD" != spec.method
     if (bare && spec.headers != null &&
       !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
       PrepareHeaders.dropHeaders(spec.headers, Seq("content-type"))
@@ -583,7 +596,9 @@ object MakeUrl {
       url = url + "/"
     }
 
+    val handled = Param.throughHandle(ctx)
     val resmatch = new LinkedHashMap[String, Object]()
+    if (handled && ctx.matchData != null) resmatch.putAll(ctx.matchData)
 
     // Sent with the request, never recorded as the entity's match.
     val authquery: JList[String] =
@@ -594,14 +609,15 @@ object MakeUrl {
       val item = pit.next()
       val key = item.get(0) match { case s: String => s; case _ => "" }
       val v = item.get(1)
-      if (v != null) {
+      val sent = simpleItems(v)
+      if (sent.nonEmpty) {
         // A whole . or .. is a dot segment, which moves the request to another route.
-        val text = Struct.stringify(v)
+        val text = sent.map(each => escText(each)).mkString(",")
         if (text == "." || text == "..") {
           throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
         }
         val placeholder = "\\{" + Struct.escre(key) + "\\}"
-        val fill = java.util.regex.Matcher.quoteReplacement(Struct.escurl(text))
+        val fill = java.util.regex.Matcher.quoteReplacement(text)
         url = url.replaceAll(placeholder, fill)
         tail = tail.replaceAll(placeholder, fill)
         resmatch.put(key, v)
@@ -629,7 +645,7 @@ object MakeUrl {
           url += qsep + pair
           qsep = "&"
         }
-        if (!authquery.contains(key)) resmatch.put(key, v)
+        if (!handled && !authquery.contains(key)) resmatch.put(key, v)
       }
     }
 
@@ -647,14 +663,22 @@ object MakeUrl {
   private val QueryDelimiter =
     Map("spaceDelimited" -> "%20", "pipeDelimited" -> "%7C", "tabDelimited" -> "%09")
 
-  private def escQuery(v: Object): String = Struct.escurl(Struct.stringify(v))
+  // The simple style of a path or a header: a list's items, or a map's names and values in turn.
+  def simpleItems(v: Object): Seq[Object] = (v match {
+    case list: JList[_] => list.toArray.toSeq
+    case map: JMap[_, _] => Struct.items(map).toArray(Array.empty[JList[Object]]).toSeq
+      .filter(pair => pair.get(1) != null).flatMap(pair => pair.toArray.toSeq)
+    case _ => Seq(v)
+  }).filter(_ != null)
+
+  private def escText(v: Object): String = if (v == null) "" else Struct.escurl(Plain.wireText(v))
 
   // A query value as its parameter's style and explode send it, where OpenAPI's
   // default is form and exploded. An empty list or map sends nothing.
   private def queryPairs(ctx: Context, key: String, v: Object): Seq[String] = {
     val isList = Struct.islist(v)
     val isMap = Struct.ismap(v)
-    if (!isList && !isMap) return Seq(escQuery(key) + "=" + escQuery(v))
+    if (!isList && !isMap) return Seq(escText(key) + "=" + escText(v))
     val ql: Object =
       if (ctx.point == null) null else Struct.getpath(ctx.point, java.util.List.of("args", "query"))
     val args: Seq[Object] = ql match {
@@ -678,15 +702,15 @@ object MakeUrl {
       val item = it.next()
       val k = item.get(0) match { case s: String => s; case _ => "" }
       val iv = item.get(1)
-      if (isMap && "deepObject" == style) pairs += escQuery(key + "[" + k + "]") + "=" + escQuery(iv)
-      else if (explode) pairs += escQuery(if (isList) key else k) + "=" + escQuery(iv)
-      else if (isList) parts += escQuery(iv)
+      if (isMap && "deepObject" == style) pairs += escText(key + "[" + k + "]") + "=" + escText(iv)
+      else if (explode) pairs += escText(if (isList) key else k) + "=" + escText(iv)
+      else if (isList) parts += escText(iv)
       else {
-        parts += escQuery(k)
-        parts += escQuery(iv)
+        parts += escText(k)
+        parts += escText(iv)
       }
     }
-    if (parts.nonEmpty) pairs += escQuery(key) + "=" + parts.mkString(QueryDelimiter.getOrElse(style, ","))
+    if (parts.nonEmpty) pairs += escText(key) + "=" + parts.mkString(QueryDelimiter.getOrElse(style, ","))
     pairs.toSeq
   }
 }

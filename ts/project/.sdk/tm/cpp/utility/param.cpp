@@ -133,6 +133,37 @@ Value paramDefault(CtxPtr ctx, const std::string& name, const std::string& orig)
   return val;
 }
 
+static std::string withQuery(const std::string& path, const std::string& given) {
+  const std::string text = given.substr(!given.empty() && ('?' == given[0] || '&' == given[0]) ? 1 : 0);
+  if (text.empty()) return path;
+  const auto [route, query, fragment] = partUrl(path);
+  const std::string sep = query.empty() ? "?" : '?' == query.back() || '&' == query.back() ? "" : "&";
+  return route + query + sep + text + fragment;
+}
+
+// A raw request's arguments as the pipeline reads them: its path takes a query
+// given as text. One that holds no names is refused.
+Value directArgs(const CtxPtr& ctx, const Value& given) {
+  const auto refused = [&](const std::string& why) {
+    return ctx->makeError("request_args_invalid", "raw request: " + why);
+  };
+  if (!is_nullish(given) && !given.is_map()) throw refused("takes a map of arguments, got " + kindOf(given));
+
+  Value args = copied(given);
+  const Value query = getp(args, "query");
+  if (query.is_string()) {
+    const Value path = getp(args, "path");
+    map_put(args, "path", Value(withQuery(path.is_string() ? path.as_string() : "", query.as_string())));
+    map_put(args, "query", Value(nullptr));
+  }
+  for (const std::string name : {"headers", "query", "params"}) {
+    const Value val = getp(args, name);
+    if (is_nullish(val) || val.is_map()) continue;
+    throw refused("\"" + name + "\" takes names with their values, got " + kindOf(val));
+  }
+  return args;
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 Value directParams(CtxPtr ctx, const std::string& path, const Value& params) {
@@ -155,23 +186,54 @@ Value directParams(CtxPtr ctx, const std::string& path, const Value& params) {
   return out;
 }
 
+std::vector<Value> declaredArgs(const Value& point, const std::string& kind) {
+  Value defs = point.is_map() ? getp(getp(point, "args"), kind) : Value::undef();
+  return defs.is_list() ? *defs.as_list() : std::vector<Value>{};
+}
+
+bool throughHandle(const CtxPtr& ctx) {
+  return ctx->transfer || (ctx->ctrl && ctx->ctrl->transfer.is_map());
+}
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+static Value heldArg(const CtxPtr& ctx, const Value& point, const Value& arg) {
+  if (!throughHandle(ctx)) return Value::undef();
+  Value val = getp(ctx->match, as_str(getp(arg, "name")));
+  const std::string orig = as_str(getp(arg, "orig"));
+  if (!is_nullish(val) || orig.empty()) return val;
+  for (const std::string kind : {"params", "query", "header", "cookie"}) {
+    for (const Value& one : declaredArgs(point, kind)) {
+      if (orig == as_str(getp(one, "name"))) return Value::undef();
+    }
+  }
+  return getp(ctx->match, orig);
+}
+
+// That or, for a query argument, what the client's params option gives.
+Value handleArg(CtxPtr ctx, const Value& point, const std::string& kind, const Value& arg) {
+  Value val = heldArg(ctx, point, arg);
+  if (is_nullish(val) && "query" == kind && throughHandle(ctx)) {
+    return paramDefault(ctx, as_str(getp(arg, "name")), as_str(getp(arg, "orig")));
+  }
+  return val;
+}
+
 // The arguments a point declares in one location, query or header, each with
 // the name it travels under and the value this call passes in its match or
-// else its data. Unlike a path parameter, the entity's stored match and data
-// never supply one.
+// else its data. The entity's stored match gives one only to a call through a
+// binary handle, which takes none of its own; no stored data gives one.
 std::vector<CallArg> callArgs(CtxPtr ctx, const std::string& kind) {
   std::vector<CallArg> out;
-  Value defs = ctx->point.is_map() ? getp(getp(ctx->point, "args"), kind) : Value::undef();
-  if (!defs.is_list()) return out;
-  for (const auto& ad : *defs.as_list()) {
-    Value name = getp(ad, "name");
-    if (!name.is_string() || name.as_string().empty()) continue;
-    Value orig = getp(ad, "orig");
-    std::string wire = orig.is_string() && !orig.as_string().empty() ?
-      orig.as_string() : name.as_string();
-    Value val = getp(ctx->reqmatch, name.as_string(), Value(nullptr));
-    if (is_nullish(val)) val = getp(ctx->reqdata, name.as_string(), Value(nullptr));
-    out.push_back({name.as_string(), wire, val});
+  for (const Value& ad : declaredArgs(ctx->point, kind)) {
+    const std::string name = as_str(getp(ad, "name"));
+    if (name.empty()) continue;
+    const std::string orig = as_str(getp(ad, "orig"));
+    Value val = getp(ctx->reqmatch, name, Value(nullptr));
+    if (is_nullish(val)) val = getp(ctx->reqdata, name, Value(nullptr));
+    const bool own = !is_nullish(val);
+    if (!own) val = heldArg(ctx, ctx->point, ad);
+    out.push_back({name, orig.empty() ? name : orig, val, !own && !is_nullish(val)});
   }
   return out;
 }

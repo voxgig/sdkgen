@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import {
-  SDK, TEST_JSON_FILE, define, filled, pathOf, place, translated as translateOptions, walk,
+  SDK, TEST_JSON_FILE, define, filled, pathOf, place, translated as translateOptions, turnedOn,
+  walk,
 } from '../utility/index'
 import { OPTION } from '../../dist/Schema'
 import { config } from '../..'
@@ -105,14 +106,23 @@ function translated(kase: any): any {
 }
 
 
-// A case's features, with the mock transport off where the case names no
-// test feature itself, so test mode answers from the case's script.
-function scripted(feature: any): any {
-  if (null == (config as any).feature?.test || (null != feature && !Array.isArray(feature)) ||
-    (feature || []).some((item: any) => 'test' === item?.name)) {
-    return feature
+// A case's features, and off where the case does not name it: the mock
+// transport, so test mode answers from the case's script, and each feature the
+// project starts for every client.
+function scripted(opts: any, feature: any): void {
+  const listed = null == feature || Array.isArray(feature)
+  const named = listed ? (feature || []).map((item: any) => item?.name) : Object.keys(feature)
+  const off: any = {}
+  for (const name of Object.keys((config as any).feature || {})) {
+    if (named.includes(name) || !('test' === name ? listed : turnedOn({}, name))) { continue }
+    const path = pathOf('feature.' + name + '.active')
+    const own = pathOf('feature') + '.' + name + '.'
+    if (path.startsWith(own)) { place(off, name + '.' + path.slice(own.length), false) }
+    else { place(opts, path, false) }
   }
-  return [...(feature || []), { name: 'test', active: false }]
+  place(opts, pathOf('feature'), 0 === Object.keys(off).length ? feature :
+    !listed ? { ...feature, ...off } :
+      [...(feature || []), ...Object.keys(off).map((name) => ({ name, ...off[name] }))], true)
 }
 
 
@@ -126,7 +136,7 @@ function makeClient(kase: any, sent: string[] = [], at: number[] = [], got: any[
   extended(given)
   for (const key of Object.keys(given)) { define(opts, key, given[key]) }
   serverVariables(opts)
-  place(opts, pathOf('feature'), scripted(kase.feature), true)
+  scripted(opts, kase.feature)
   place(opts, pathOf('utility'),
     { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) }, true)
   // Outside test mode each required option is set, but the one a refusal names.
@@ -198,8 +208,11 @@ async function methodSent(cand: OpRef, args: any = {}): Promise<string | undefin
 // would one driving an op that a feature of the case does not act on.
 async function usableOps(want: number, acts: Acts): Promise<OpRef[]> {
   const picked: OpRef[] = []
-  for (const cand of candidates(makeClient({}))) {
+  const probe = makeClient({})
+  for (const cand of candidates(probe)) {
     if (!acts.ops.every((ops) => ops.includes(cand.op))) { continue }
+    if (acts.numbered && !pagesByNumber(probe, cand)) { continue }
+    if (acts.whole && !answersWhole(probe, cand)) { continue }
     const method = await methodSent(cand)
     if (null == method || !acts.methods.every((methods) => methods.includes(method))) { continue }
     picked.push(cand)
@@ -209,14 +222,48 @@ async function usableOps(want: number, acts: Acts): Promise<OpRef[]> {
 }
 
 
-type Acts = { ops: string[][], methods: string[][] }
+type Acts = { ops: string[][], methods: string[][], numbered: boolean, whole: boolean }
 
 // What some features act on: a list for each `ops` option, which names
-// operations, and for each `methods` option, which names request methods.
+// operations, and for each `methods` option, which names request methods. The
+// cases of `paging` script a list that is asked for by page number, and those
+// of `streaming` an answer that is the list alone.
 function actsOn(client: any, features: string[]): Acts {
+  const config = client._rootctx.config
   const named = (key: string): string[][] => features
-    .map((name) => client._rootctx.config.feature?.[name]?.options?.[key]).filter(Array.isArray)
-  return { ops: named('ops'), methods: named('methods') }
+    .map((name) => config.feature?.[name]?.options?.[key]).filter(Array.isArray)
+  return {
+    ops: named('ops'), methods: named('methods'),
+    numbered: features.includes('paging') && config.hasFeature('paging'),
+    whole: features.includes('streaming') && config.hasFeature('streaming'),
+  }
+}
+
+
+// Whether every endpoint of an operation is asked for by page number and
+// keeps the parts of a page where the cases of `paging` script them.
+function pagesByNumber(client: any, ref: OpRef): boolean {
+  const param = client._rootctx.config.feature.paging.options?.param || {}
+  const page = param.page || 'page'
+  const cursor = param.cursor || 'cursor'
+  return pointsOf(client, ref).every((pt: any) => {
+    const form = pt?.transform?.page || {}
+    const at = (part: string) => String(form[part] ?? '').replace(/`/g, '')
+    const query = (pt?.args?.query || []).flatMap((arg: any) => [arg?.name, arg?.orig])
+    const body = pt?.fields || []
+    return 'graphql' !== pt?.kind && '' === at('cursor') &&
+      ['', 'body.next'].includes(at('next')) && ['', 'body.has_more'].includes(at('more')) &&
+      !body.includes(page) && !body.includes(cursor) &&
+      (query.includes(page) || !query.includes(cursor))
+  })
+}
+
+
+// Whether every endpoint of an operation answers with its records alone, and
+// not under a field of the body, as many APIs and all of GraphQL do.
+function answersWhole(client: any, ref: OpRef): boolean {
+  return pointsOf(client, ref).every((pt: any) =>
+    ['', '`body`'].includes(pt?.transform?.res ?? ''))
 }
 
 
@@ -360,7 +407,7 @@ function requiredLacking(client: any, kase: any): string | undefined {
   const config = client._rootctx.config
   const sets: any[] = Array.isArray(config.sets) ? config.sets : []
   const listed = sets.some((s: any) => 0 < (s.credential || []).length)
-  const supplied = ['secrets', 'station'].some((f) => true === config.feature?.[f]?.options?.active)
+  const supplied = ['secrets', 'station'].some((name) => turnedOn({}, name))
   if (kase.required) {
     return listed && !supplied ? undefined : 'a credential the project requires'
   }
@@ -758,7 +805,7 @@ async function runBinaryCase(kase: any, ref: SlotRef) {
   const opts: any = {}
   for (const key of Object.keys(kase.options || {})) { place(opts, key, kase.options[key]) }
   place(opts, pathOf('test.active'), true)
-  place(opts, pathOf('feature'), scripted(kase.feature), true)
+  scripted(opts, kase.feature)
   place(opts, pathOf('utility'),
     { fetcher: bytesFetcher(kase.res || [{ status: 200, body: '' }], sent) }, true)
   const client = new (SDK as any)(opts)
@@ -1039,7 +1086,8 @@ describe('FeatureCorpus', () => {
       const usable = await actingOps([name])
       if (0 < actedOn.length && 0 === usable.length) {
         t.diagnostic(`feature.${name}: inert (this SDK has no usable operation ` +
-          `the feature acts on: ${actedOn.join(', ')})`)
+          `the feature acts on: ${actedOn.join(', ')}${acts.numbered ? ', by page number' : ''}${
+            acts.whole ? ', answered with the records alone' : ''})`)
         return t.skip(`this SDK has no usable operation the ${name} feature acts on`)
       }
 

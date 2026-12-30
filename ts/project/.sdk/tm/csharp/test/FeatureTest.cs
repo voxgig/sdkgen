@@ -7,6 +7,8 @@
 // compiles with the COMPLETE feature set - it is listed in the csharp
 // target's `feature.fullset` and dropped when a project trims its features.
 
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -16,13 +18,58 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
+
+// What a feature that lists its records on the client keeps of them: the
+// records made, those kept, and its max. The default keeps a thousand.
+internal static class FhMax
+{
+    public static readonly (int Records, int Kept, int? Max)[] Cases =
+        { (3, 2, 2), (3, 0, 0), (1001, 1000, null) };
+
+    public static Dictionary<string, object?> With(int? max, Dictionary<string, object?> options)
+    {
+        if (max != null)
+        {
+            options["max"] = max.Value;
+        }
+        return options;
+    }
+
+    // What the oldest record the feature still has says under a key.
+    public static object? Oldest(List<Dictionary<string, object?>> records, string key)
+    {
+        return 0 < records.Count ? records[0][key] : null;
+    }
+}
 
 // --- netsim -----------------------------------------------------------------
 
 public class FeatureNetsimTest
 {
+    [Fact]
+    public void KeepsTheLastMaxRecords()
+    {
+        if (Fh.SkipWithout("netsim")) return;
+        foreach (var (records, kept, max) in FhMax.Cases)
+        {
+            var f = new NetsimFeature();
+            var h = Fh.Make(null, (f, FhMax.With(max, new Dictionary<string, object?>
+            {
+                ["errorTimes"] = 1,
+                ["failTimes"] = 2,
+            })));
+            for (var n = 0; n < records; n++)
+            {
+                h.Op(new FhOpSpec { Op = "load" });
+            }
+            Assert.Equal((records, kept), (f.Calls, f.Applied.Count));
+            Assert.Equal(0 < kept ? (object)503 : null, FhMax.Oldest(f.Applied, "failStatus"));
+        }
+    }
+
     [Fact]
     public void FixedLatencyThenDelegate()
     {
@@ -358,6 +405,33 @@ public class FeatureRetryTest
     }
 
     [Fact]
+    public void KeepsTheLastMaxRecords()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        foreach (var (records, kept, max) in FhMax.Cases)
+        {
+            var clock = new FhClock();
+            var rec = new FhRecorder
+            {
+                Reply = (n, _) => Fh.Response(n <= records ? 503 : 200, new Dictionary<string, object?>(), null),
+            };
+            var f = new RetryFeature();
+            var h = Fh.Make(rec.Fetch, (f, FhMax.With(max, new Dictionary<string, object?>
+            {
+                ["retries"] = records,
+                ["minDelay"] = 1,
+                ["factor"] = 1,
+                ["jitter"] = false,
+                ["sleep"] = (Action<int>)clock.Sleep,
+            })));
+            var res = h.Op(new FhOpSpec { Op = "load" });
+            Assert.True(res.Ok, $"expected success after {records} retries: {res.Err}");
+            Assert.Equal((records, kept), (f.Attempts, f.Retries.Count));
+            Assert.Equal(0 < kept ? (object)2 : null, FhMax.Oldest(f.Retries, "attempt"));
+        }
+    }
+
+    [Fact]
     public void DoesNotRetryNonRetryableStatus()
     {
         if (Fh.SkipWithout("retry")) return;
@@ -395,6 +469,68 @@ public class FeatureRetryTest
         var res = h.Op(new FhOpSpec { Op = "load" });
         Assert.False(res.Ok, "expected failure");
         Assert.Equal(3, n);
+    }
+
+    [Fact]
+    public void ARefusalOfTheSdksOwnIsNotRepeatedAFailureIs()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        foreach (var code in new[] { "fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted" })
+        {
+            Assert.Equal($"{code}: 1 sent, 0 records, 0 ms", Retried(code));
+        }
+        foreach (var code in new string?[] { "timeout", "netsim_conn", null })
+        {
+            Assert.Equal($"{code}: 3 sent, 2 records, 3 ms", Retried(code));
+        }
+    }
+
+    [Fact]
+    public void AFingerprintThatIsNoneIsRefusedOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var clock = new FhClock();
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = "https://127.0.0.1:1",
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["tls"] = new Dictionary<string, object?> { ["fingerprint"] = "none" },
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["retry"] = new Dictionary<string, object?> { ["active"] = true, ["sleep"] = (Action<int>)clock.Sleep },
+            },
+        }));
+        var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+            client.GetRootCtx());
+        var err = Assert.ThrowsAny<ProjectNameError>(() => client.GetUtility().Fetcher(ctx, "https://127.0.0.1:1/w",
+            new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>() }));
+        Assert.Equal("fetch_tls after 0 ms", $"{err.Code} after {clock.T} ms");
+    }
+
+    // What a call with retry on does where the transport fails with `code`.
+    private static string Retried(string? code)
+    {
+        var clock = new FhClock();
+        var rf = new RetryFeature();
+        var n = 0;
+        FetcherFunc server = (ctx, _, _) =>
+        {
+            n++;
+            if (code == null)
+            {
+                throw new InvalidOperationException("no answer");
+            }
+            throw ctx.MakeError(code, "no answer");
+        };
+        var h = Fh.Make(server, (rf, new Dictionary<string, object?>
+        {
+            ["retries"] = 2,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)clock.Sleep,
+        }));
+        Assert.False(h.Op(new FhOpSpec { Op = "load" }).Ok, "expected failure");
+        return $"{code}: {n} sent, {rf.Retries.Count} records, {clock.T} ms";
     }
 
     [Fact]
@@ -742,6 +878,319 @@ public class FeatureTimeoutTest
     }
 }
 
+// The headers of an answer come at once and its body later: the deadline and
+// the caller's cancel hold until the body has been read.
+public class FeatureTimeoutBodyTest
+{
+    private static readonly string Fill = new('x', 20);
+
+    // A worker whose attempt the deadline gave up keeps its thread until the
+    // transport returns. The pool adds one at a time beyond its minimum, too
+    // slowly for the deadlines here.
+    static FeatureTimeoutBodyTest() => ThreadPool.SetMinThreads(64, 64);
+
+    private static Dictionary<string, object?> Map(params (string Name, object? Value)[] entries) =>
+        entries.ToDictionary(entry => entry.Name, entry => entry.Value);
+
+    // An answer, what its point declares, and the body the pipeline gives.
+    private sealed record Kind(string Name, int Status, string Type, string Text,
+        Dictionary<string, object?> Response, Dictionary<string, object?> Body)
+    {
+        // A transport of the caller's that answers so.
+        public (string, object?) Answers(params (string Name, object? Value)[] more)
+        {
+            var res = Map(("status", Status), ("statusText", "OK"), ("headers", Map(("content-type", Type))));
+            foreach (var (name, value) in more)
+            {
+                res[name] = value;
+            }
+            Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (_, _) => res;
+            return ("system", Map(("fetch", fetch)));
+        }
+
+        // One request through the pipeline's own steps, under a deadline of ms.
+        public Result Read(int ms, string url, CancellationToken signal,
+            params (string Name, object? Value)[] more)
+        {
+            var opts = Map(("base", url), ("auth", Map(("active", false))),
+                ("feature", Map(("retry", Map(("active", false))),
+                    ("timeout", Map(("active", true), ("ms", ms))))));
+            foreach (var (name, value) in more)
+            {
+                opts[name] = value;
+            }
+            var client = new ProjectNameSDK(TestRunner.AtPath(opts));
+            var utility = client.GetUtility();
+            var ctx = utility.MakeContext(Map(("opname", "load"), ("ctrl", Map(("signal", signal)))),
+                client.GetRootCtx());
+            ctx.Op = new Operation(Map(("name", "load")));
+            ctx.Point = Map(("response", Response), ("transform", Map(("res", "`body`"))));
+            ctx.Spec = new Spec(Map(("base", url), ("path", "thing"), ("method", "GET"),
+                ("headers", Map()), ("step", "s")));
+            utility.MakeRequest(ctx);
+            utility.MakeResponse(ctx);
+            return ctx.Result!;
+        }
+    }
+
+    private static readonly Kind Json = new("a JSON body", 200, "application/json",
+        "{\"id\":\"" + Fill + "\"}", Map(("kind", "json")), Map(("id", Fill)));
+    private static readonly Kind Text = new("a declared text", 200, "text/csv", Fill,
+        Map(("kind", "raw"), ("media", "text/csv")), Map(("$body", Fill)));
+    private static readonly Kind Events = new("an event stream", 200, "text/event-stream", Fill,
+        Map(("kind", "json")), Map(("$body", Fill)));
+    private static readonly Kind Failed = new("a file point's error", 500, "application/json",
+        "{\"why\":\"" + Fill + "\"}", Map(("kind", "raw"), ("media", "image/png"), ("binary", true)),
+        Map(("why", Fill)));
+
+    // The kinds this SDK reads: a declared text only where an operation answers
+    // one. The request made first loads the client, which outlasts a deadline.
+    private static List<Kind> Kinds()
+    {
+        using var server = new SlowServer(_ => (Json, 1, 0));
+        Json.Read(20000, server.Url, default);
+        var codec = new ProjectNameSDK(TestRunner.AtPath(Map(("base", server.Url), ("auth", Map(("active", false))))))
+            .GetUtility().Codec;
+        return codec?.GetValueOrDefault("raw") == null ? new() { Json, Events, Failed }
+            : new() { Json, Text, Events, Failed };
+    }
+
+    // The declared text, or the event stream where this SDK reads no other.
+    private static Kind AText() => Kinds().Contains(Text) ? Text : Events;
+
+    // Answers each request with the text of a kind in parts, one at once and
+    // one every ms.
+    private sealed class SlowServer : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly Func<int, (Kind Kind, int Parts, int Ms)> _answer;
+        public readonly string Url;
+        public int Sent;
+
+        public SlowServer(Func<int, (Kind Kind, int Parts, int Ms)> answer)
+        {
+            _answer = answer;
+            _listener.Start();
+            Url = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Task.Run(Serve);
+        }
+
+        public void Dispose() => _listener.Stop();
+
+        private async Task Serve()
+        {
+            while (true)
+            {
+                TcpClient conn;
+                try
+                {
+                    conn = await _listener.AcceptTcpClientAsync();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                _ = Task.Run(() => Handle(conn));
+            }
+        }
+
+        private async Task Handle(TcpClient conn)
+        {
+            using var held = conn;
+            try
+            {
+                var stream = conn.GetStream();
+                var head = new StreamReader(stream);
+                while (await head.ReadLineAsync() is { Length: > 0 })
+                {
+                }
+                var (kind, parts, ms) = _answer(Interlocked.Increment(ref Sent));
+                await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 " + kind.Status +
+                    " OK\r\ncontent-type: " + kind.Type + "\r\nconnection: close\r\n\r\n"));
+                foreach (var part in kind.Text.Chunk((kind.Text.Length + parts - 1) / parts))
+                {
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(part));
+                    await Task.Delay(ms);
+                }
+            }
+            catch (Exception)
+            {
+                // The client left.
+            }
+        }
+    }
+
+    // Gives its bytes, then ends, fails, or blocks until it is let go.
+    private sealed class Source : MemoryStream
+    {
+        private readonly Exception? _after;
+        private readonly ManualResetEventSlim? _shut;
+        private int _released;
+        public int Sent;
+
+        public Source(string text, Exception? after = null, bool blocks = false)
+            : base(Encoding.UTF8.GetBytes(text))
+        {
+            _after = after;
+            _shut = blocks ? new ManualResetEventSlim() : null;
+        }
+
+        public int Released => Volatile.Read(ref _released);
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = Sent < Capacity ? base.Read(buffer, offset, count) : 0;
+            Sent += n;
+            if (0 == n)
+            {
+                _shut?.Wait(TimeSpan.FromSeconds(3));
+            }
+            return 0 == n && _after != null ? throw _after : n;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Interlocked.Increment(ref _released);
+                _shut?.Set();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
+    public void ABodyThatComesBeforeTheDeadlineIsReadAsEver()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        foreach (var kind in Kinds())
+        {
+            using var server = new SlowServer(_ => (kind, 5, 5));
+            var result = kind.Read(20000, server.Url, default);
+            Assert.True((400 <= kind.Status) == (result.Err != null), kind.Name + ": " + result.Err);
+            Assert.Equal(kind.Body, Assert.IsType<Dictionary<string, object?>>(result.Body));
+        }
+    }
+
+    [Fact]
+    public void ABodyThatStallsOrTricklesFailsAtTheDeadline()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        foreach (var kind in Kinds())
+        {
+            foreach (var (parts, ms) in new[] { (2, 3000), (20, 20) })
+            {
+                using var server = new SlowServer(_ => (kind, parts, ms));
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var result = kind.Read(100, server.Url, default);
+                Assert.True("timeout" == Fh.ErrCode(result.Err) && watch.ElapsedMilliseconds < 2000,
+                    $"{kind.Name} in {parts} parts: got {result.Err} after {watch.ElapsedMilliseconds} ms");
+            }
+        }
+    }
+
+    [Fact]
+    public void ABodyUnderWayEndsAtTheCallersCancel()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        foreach (var kind in Kinds())
+        {
+            using var server = new SlowServer(_ => (kind, 2, 3000));
+            using var caller = new CancellationTokenSource(150);
+            var result = kind.Read(20000, server.Url, caller.Token);
+            Assert.True("request_aborted" == Fh.ErrCode(result.Err), kind.Name + ": " + result.Err);
+        }
+    }
+
+    [Fact]
+    public void ATransportWhoseAnswerReadsItsBodyLateIsHeldToTheDeadline()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        Func<object?> late = () =>
+        {
+            Thread.Sleep(1000);
+            return null;
+        };
+        foreach (var kind in new[] { Json, Failed })
+        {
+            var result = kind.Read(20, "http://h", default, kind.Answers(("body", "late"), ("json", late)));
+            Assert.True("timeout" == Fh.ErrCode(result.Err), kind.Name + ": " + result.Err);
+        }
+    }
+
+    [Fact]
+    public void AnAnswerIsLetGoOnceWhetherTheDeadlineGivesItUpOrItIsRead()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        foreach (var kind in Kinds().Where(kind => Json != kind))
+        {
+            foreach (var late in new[] { true, false })
+            {
+                var body = new Source(late ? kind.Text.Substring(0, 5) : kind.Text, blocks: late);
+                var result = kind.Read(late ? 20 : 20000, "http://h", default,
+                    kind.Answers(("body", body), ("stream", body)));
+                for (var i = 0; i < 200 && 0 == body.Released; i++)
+                {
+                    Thread.Sleep(5);
+                }
+                Thread.Sleep(10);
+                var code = late ? "timeout" : 400 <= kind.Status ? "request_status" : "";
+                Assert.True(code == Fh.ErrCode(result.Err) && 1 == body.Released,
+                    $"{kind.Name}, late {late}: got {result.Err}, let go {body.Released} time(s)");
+            }
+        }
+    }
+
+    [Fact]
+    public void ABodyThatBreaksOffKeepsItsError()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        var text = AText();
+        var cut = new InvalidOperationException("cut");
+        var result = text.Read(20000, "http://h", default, text.Answers(("body", new Source("x", cut))));
+        Assert.Equal("response_body_read", Fh.ErrCode(result.Err));
+        Assert.Same(cut, Assert.IsType<ProjectNameError>(result.Err).Cause);
+    }
+
+    // A long text stops at the bound, and a file is not the pipeline's to read.
+    [Fact]
+    public void ABodyIsReadNoFurtherThanThePipelineReadsIt()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        var text = AText();
+        var file = Failed with { Name = "a file", Status = 200, Type = "image/png" };
+        foreach (var (kind, length, most, code) in new[]
+        {
+            (text, "", 8192, "response_too_large"),
+            (text, "100000", 0, "response_too_large"),
+            (file, "", 0, ""),
+        }.Where(row => file != row.Item1 || Text == text))
+        {
+            var body = new Source(new string('x', 100000));
+            var result = kind.Read(20000, "http://h", default, ("limit", Map(("buffer", 64))),
+                kind.Answers(("body", body),
+                    ("headers", Map(("content-type", kind.Type), ("content-length", length)))));
+            Assert.True(code == Fh.ErrCode(result.Err) && body.Sent <= most && 1 == body.Released,
+                $"{kind.Name}: got {result.Err}, read {body.Sent} byte(s), let go {body.Released} time(s)");
+        }
+    }
+
+    [Fact]
+    public void RetryTriesAnAttemptAgainWhoseBodyStalls()
+    {
+        if (Fh.SkipWithout("timeout", "retry")) return;
+        var text = AText();
+        using var server = new SlowServer(sent => (text, 1 == sent ? 2 : 1, 1 == sent ? 3000 : 0));
+        var result = text.Read(0, server.Url, default, ("feature", new List<object?>
+        {
+            Map(("name", "timeout"), ("active", true), ("ms", 500)),
+            Map(("name", "retry"), ("active", true), ("count", 1), ("delay", Map(("min", 0)))),
+        }));
+        Assert.True(null == result.Err && 2 == server.Sent, $"after {server.Sent} request(s): {result.Err}");
+        Assert.Equal(Fill, result.Text);
+    }
+}
+
 // --- ratelimit ----------------------------------------------------------------
 
 public class FeatureRatelimitTest
@@ -945,6 +1394,301 @@ public class FeatureCacheTest
         Assert.Equal(3, rec.Calls.Count);
     }
 
+    private static string Shown(object? data)
+    {
+        return StructUtils.Jsonify(data, 0);
+    }
+
+    // Changes an answer where a later one would show it: at its top and below it.
+    private static void Change(object? data)
+    {
+        var seen = (Dictionary<string, object?>)data!;
+        ((Dictionary<string, object?>)((List<object?>)seen["list"]!)[1]!)["deep"] = "changed";
+        seen["id"] = "changed";
+    }
+
+    [Fact]
+    public void EachAnswerHasABodyOfItsOwn()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        // Jsonify writes the keys in order.
+        var text = "{\"bare\":{},\"empty\":[],\"id\":\"w1\",\"list\":[1,{\"deep\":true}]," +
+            "\"none\":null,\"part\":1.5,\"whole\":3}";
+        var rec = new FhRecorder { Reply = (_, _) => Fh.Texted(text) };
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?> { ["ttl"] = 10000 }));
+        FhOpResult Load() => h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
+        var miss = Load();
+        var hit = Load();
+        foreach (var answer in new[] { miss, hit })
+        {
+            Assert.Equal(text, Shown(answer.Data));
+            Change(answer.Data);
+            Assert.Equal(text, Shown(Load().Data));
+        }
+        Assert.Single(rec.Calls);
+        Assert.Equal(text, hit.Ctx?.Response?.Body);
+        // An entry counts the values it holds beside its text.
+        Assert.Equal(text.Length, f.Size);
+    }
+
+    [Fact]
+    public void AByteOrderMarkStaysInTheTextAlone()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var text = "\uFEFF{\"id\":\"w1\"}";
+        var rec = new FhRecorder
+        {
+            Reply = (_, _) =>
+            {
+                var res = Fh.Texted("{\"id\":\"w1\"}");
+                res["body"] = text;
+                return res;
+            },
+        };
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?> { ["ttl"] = 10000 }));
+        for (var n = 0; n < 2; n++)
+        {
+            var answer = h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
+            Assert.Equal("{\"id\":\"w1\"}", Shown(answer.Data));
+            Assert.Equal(text, answer.Ctx?.Response?.Body);
+        }
+        Assert.Single(rec.Calls);
+        Assert.Equal(text.Length, f.Size);
+    }
+
+    // Read from its text, each number would be a long.
+    [Fact]
+    public void ValuesComeBackAsTheTransportGaveThem()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        static Dictionary<string, object?> Made() => new()
+        {
+            ["id"] = "w1",
+            ["moons"] = 3,
+            ["list"] = new List<object?> { 1, new Dictionary<string, object?> { ["deep"] = true } },
+        };
+        foreach (var text in new[] { "not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}" })
+        {
+            var seed = Made();
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) =>
+                {
+                    var res = Fh.Response(200, seed, null);
+                    res["body"] = text;
+                    return res;
+                },
+            };
+            var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }));
+            for (var n = 0; n < 2; n++)
+            {
+                var seen = h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data as Dictionary<string, object?>;
+                Assert.Equal(Shown(Made()), Shown(seen));
+                Assert.IsType<int>(seen!["moons"]);
+                Change(seen);
+                Assert.True(Shown(Made()) == Shown(seed), "a change reached the transport's own value");
+            }
+            seed["id"] = "theirs";
+            Assert.Equal(Shown(Made()), Shown(h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data));
+            Assert.Single(rec.Calls);
+        }
+    }
+
+    [Fact]
+    public void KeepsWhatAWrapperBeneathItChanged()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        const string ours = "{\"id\":\"w1\",\"name\":\"ours\"}";
+        var changes = new Dictionary<string, Action<Dictionary<string, object?>>>
+        {
+            ["in place"] = res =>
+                ((Dictionary<string, object?>)((Func<object?>)res["json"]!)()!)["name"] = "ours",
+            ["its own json"] = res => res["json"] = (Func<object?>)(() => SdkUtility.ReadJson(ours)),
+            ["in place, once read"] = res =>
+            {
+                var read = (Func<object?>)res["json"]!;
+                res["json"] = (Func<object?>)(() =>
+                {
+                    var data = (Dictionary<string, object?>)read()!;
+                    data["name"] = "ours";
+                    return data;
+                });
+            },
+        };
+        foreach (var (how, change) in changes)
+        {
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) =>
+                {
+                    var res = Fh.Texted("{\"id\":\"w1\",\"name\":\"theirs\"}");
+                    change(res);
+                    return res;
+                },
+            };
+            var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }));
+            for (var n = 0; n < 2; n++)
+            {
+                var seen = Shown(h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data);
+                Assert.True(ours == seen, $"{how}: answer {n} is {seen}");
+            }
+            Assert.Single(rec.Calls);
+        }
+    }
+
+    // The text is no JSON, so that a reading of it shows.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMissTakesTheValueTheTransportReadAndReadsNoText(bool timed)
+    {
+        if (Fh.SkipWithout("cache") || timed && Fh.SkipWithout("timeout")) return;
+        var value = new Dictionary<string, object?> { ["id"] = "w1" };
+        FetcherFunc server = (_, _, _) =>
+        {
+            var res = Fh.Response(200, null, null);
+            res["body"] = "unread";
+            res["json"] = SdkUtility.TextJson.Of("unread", value);
+            return res;
+        };
+        var f = new CacheFeature();
+        var opts = new Dictionary<string, object?> { ["ttl"] = 10000 };
+        var h = timed
+            ? Fh.Make(server, (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 10000 }), (f, opts))
+            : Fh.Make(server, (f, opts));
+        Assert.Same(value, h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data);
+        Assert.Equal(6L, f.Size);
+    }
+
+    [Fact]
+    public void HandsOnUnreadWhatItWillNotStore()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var over = new string('x', 99);
+        var cases = new (string What, Dictionary<string, object?> Res, int Reads)[]
+        {
+            ("a text over the bound", Fh.Texted("\"" + over + "\""), 0),
+            ("no lifetime", Fh.Texted("\"x\"", new() { ["cache-control"] = "no-store" }), 0),
+            // How long values are shows only once they are read.
+            ("values over the bound", Fh.Response(200, over, null), 1),
+        };
+        foreach (var (what, res, reads) in cases)
+        {
+            var want = ((Func<object?>)res["json"]!)();
+            var seen = 0;
+            res["json"] = (Func<object?>)(() =>
+            {
+                seen++;
+                return want;
+            });
+            var f = new CacheFeature();
+            var h = Fh.Make((_, _, _) => res, (f, new Dictionary<string, object?>
+            {
+                ["ttl"] = 10000,
+                ["size"] = new Dictionary<string, object?> { ["max"] = 100 },
+            }));
+            var answer = (Dictionary<string, object?>)h.Utility.Fetcher(h.Rootctx, "http://api.test/w/1",
+                new Dictionary<string, object?> { ["method"] = "GET" })!;
+            Assert.True(reads == seen, $"{what}: the json was read {seen} times");
+            Assert.Equal(want, ((Func<object?>)answer["json"]!)());
+            Assert.Equal((1, 0L), (f.Bypass, f.Size));
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowStoresNothing(int max)
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var calls = 0;
+        var f = new CacheFeature();
+        var h = Fh.Make((_, _, _) => Fh.Texted("\"" + ++calls + "\""),
+            (f, new Dictionary<string, object?> { ["max"] = max }));
+        Assert.Equal("1", h.Op(new FhOpSpec { Op = "load" }).Data);
+        Assert.Equal("2", h.Op(new FhOpSpec { Op = "load" }).Data);
+        Assert.Equal((0, 0, 2, 0L), (f.Hit, f.Miss, f.Bypass, f.Size));
+    }
+
+    [Fact]
+    public void BoundsTheTextOfTheStore()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var sizes = new Dictionary<string, int>
+        {
+            ["/a"] = 40,
+            ["/b"] = 40,
+            ["/c"] = 40,
+            ["/large"] = 90,
+            ["/over"] = 101,
+        };
+        var calls = 0;
+        var f = new CacheFeature();
+        var h = Fh.Make((_, url, _) =>
+        {
+            calls++;
+            return Fh.Texted("\"" + new string('x', sizes[url["http://api.test".Length..]] - 2) + "\"");
+        }, (f, new Dictionary<string, object?>
+        {
+            ["ttl"] = 10000,
+            ["size"] = new Dictionary<string, object?> { ["max"] = 100 },
+        }));
+        var steps = new (string Path, int Calls, long Size)[]
+        {
+            ("/a", 1, 40), ("/b", 2, 80),
+            // The oldest goes, and the two newest stay.
+            ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),
+            // Longer than the bound by itself: handed on whole, and nothing goes.
+            ("/over", 4, 80), ("/b", 4, 80),
+            ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40),
+        };
+        foreach (var (path, wanted, size) in steps)
+        {
+            var data = h.Op(new FhOpSpec { Op = "load", Path = path }).Data as string;
+            Assert.Equal(sizes[path] - 2, data?.Length);
+            Assert.Equal((path, wanted, size), (path, calls, f.Size));
+        }
+        Assert.Equal(1, f.Bypass);
+    }
+
+    [Fact]
+    public void AnEntryGivesItsTextBack()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var clock = new FhClock();
+        var rec = new FhRecorder
+        {
+            Reply = (n, _) => 9 == n ? Fh.Response(500, null, null) : Fh.Texted("\"" + n + "\""),
+        };
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?>
+        {
+            ["ttl"] = 10000,
+            ["max"] = 2,
+            ["now"] = (Func<long>)clock.Now,
+        }));
+        var steps = new (string Op, string Path, int Wait, long Size)[]
+        {
+            ("load", "/a", 0, 3),
+            ("load", "/a", 20000, 3), // replaces the expired one
+            ("load", "/b", 0, 6),
+            ("load", "/c", 0, 6), // evicts /a
+            ("update", "/b", 0, 3),
+            ("update", "/c", 0, 0),
+            ("load", "/d", 0, 3),
+            ("load", "/e", 20000, 6),
+            ("load", "/d", 0, 3), // expired, and the read then failed
+        };
+        foreach (var (op, path, wait, size) in steps)
+        {
+            clock.Advance(wait);
+            h.Op(new FhOpSpec { Op = op, Path = path });
+            Assert.Equal((op, path, size), (op, path, f.Size));
+        }
+    }
+
     [Fact]
     public void BodyOfAnotherTypeThanJsonPassesByUnread()
     {
@@ -981,7 +1725,7 @@ public class FeatureCacheTest
     {
         if (Fh.SkipWithout("cache")) return;
         var shapes = new Dictionary<string, int>();
-        foreach (var shape in new[] { "no reader", "read by its json", "another type than JSON" })
+        foreach (var shape in new[] { "no reader", "a null body", "read by its json", "another type than JSON" })
         {
             var body = new FhLetGo();
             var rec = new FhRecorder
@@ -989,7 +1733,12 @@ public class FeatureCacheTest
                 Reply = (_, _) =>
                 {
                     var res = Fh.Held(200, body);
-                    if ("read by its json" != shape)
+                    if ("a null body" == shape)
+                    {
+                        res["stream"] = body;
+                        res["body"] = null;
+                    }
+                    else if ("read by its json" != shape)
                     {
                         res.Remove("json");
                     }
@@ -1007,6 +1756,7 @@ public class FeatureCacheTest
         Assert.Equal(new Dictionary<string, int>
         {
             ["no reader"] = 1,
+            ["a null body"] = 1,
             ["read by its json"] = 0,
             ["another type than JSON"] = 0,
         }, shapes);
@@ -1022,6 +1772,56 @@ public class FeatureCacheTest
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["X-Tenant"] = "tenant-b" } });
         Assert.Equal(2, rec.Calls.Count);
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = "tenant-b" } });
+        Assert.Equal(2, rec.Calls.Count);
+        foreach (var last in new[] { "b", "c", "c" })
+        {
+            h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = new List<object?> { "a", last } } });
+        }
+        Assert.Equal(4, rec.Calls.Count);
+    }
+
+    [Fact]
+    public void AHeaderWrittenAnewForEachCallStaysOutOfTheKey()
+    {
+        if (Fh.SkipWithout("cache", "clienttrack", "telemetry")) return;
+        // Each writer, under names of its own as well, and a header of the caller's.
+        var cases = new (BaseFeature Writer, Dictionary<string, object?> Names, string Own)[]
+        {
+            (new ClienttrackFeature(), new Dictionary<string, object?>(), "X-Client-Id"),
+            (new ClienttrackFeature(), new Dictionary<string, object?> { ["request"] = "X-Call" }, "X-Request-Id"),
+            (new TelemetryFeature(), new Dictionary<string, object?>(), "X-Mine"),
+            (new TelemetryFeature(),
+                new Dictionary<string, object?> { ["trace"] = "X-A", ["span"] = "X-B", ["parent"] = "X-C" },
+                "traceparent"),
+        };
+        foreach (var (writer, names, own) in cases)
+        {
+            var rec = new FhRecorder();
+            var h = Fh.Make(rec.Fetch,
+                (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }),
+                (writer, new Dictionary<string, object?> { ["headers"] = names }));
+            var sent = new List<int>();
+            foreach (var mine in new[] { "", "", "a", "b", "b" })
+            {
+                var headers = new Dictionary<string, object?>();
+                if ("" != mine) headers[own] = mine;
+                h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = headers });
+                sent.Add(rec.Calls.Count);
+            }
+            Assert.Equal(new List<int> { 1, 1, 2, 3, 3 }, sent);
+        }
+    }
+
+    [Fact]
+    public void IdempotencyKeysKeepTwoEqualWritesApart()
+    {
+        if (Fh.SkipWithout("cache", "idempotency")) return;
+        var rec = new FhRecorder();
+        var h = Fh.Make(rec.Fetch,
+            (new CacheFeature(), new Dictionary<string, object?> { ["methods"] = new List<object?> { "GET", "POST" } }),
+            (new IdempotencyFeature(), null));
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
         Assert.Equal(2, rec.Calls.Count);
     }
 
@@ -1396,6 +2196,27 @@ public class FeatureTelemetryTest
     }
 
     [Fact]
+    public void KeepsTheLastMaxSpans()
+    {
+        if (Fh.SkipWithout("telemetry")) return;
+        foreach (var (records, kept, max) in FhMax.Cases)
+        {
+            var exported = 0;
+            var f = new TelemetryFeature();
+            var h = Fh.Make(null, (f, FhMax.With(max, new Dictionary<string, object?>
+            {
+                ["exporter"] = (Action<Dictionary<string, object?>>)(_ => exported++),
+            })));
+            for (var n = 1; n <= records; n++)
+            {
+                h.Op(new FhOpSpec { Op = "load", Entity = "w" + n });
+            }
+            Assert.Equal((records, kept, 0), (exported, f.Spans.Count, f.ActiveSpans));
+            Assert.Equal(0 < kept ? "w2.load" : null, FhMax.Oldest(f.Spans, "name"));
+        }
+    }
+
+    [Fact]
     public void RecordsFailedSpan()
     {
         if (Fh.SkipWithout("telemetry", "netsim")) return;
@@ -1443,6 +2264,24 @@ public class FeatureTelemetryTest
 
 public class FeatureDebugTest
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowKeepsNothing(int max)
+    {
+        if (Fh.SkipWithout("debug")) return;
+        var seen = 0;
+        var f = new DebugFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["max"] = max,
+            ["onEntry"] = (Action<Dictionary<string, object?>>)(_ => seen++),
+        }));
+        h.Op(new FhOpSpec { Op = "load" });
+        h.Op(new FhOpSpec { Op = "list" });
+        Assert.Equal((0, 2), (f.Entries.Count, seen));
+    }
+
     [Fact]
     public void RedactsAndHonoursOnentryMax()
     {
@@ -1592,6 +2431,24 @@ public class FeatureDebugTest
 
 public class FeatureAuditTest
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AMaxOfZeroOrBelowKeepsNothing(int max)
+    {
+        if (Fh.SkipWithout("audit")) return;
+        var sunk = 0;
+        var f = new AuditFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["max"] = max,
+            ["sink"] = (Action<Dictionary<string, object?>>)(_ => sunk++),
+        }));
+        h.Op(new FhOpSpec { Op = "load" });
+        h.Op(new FhOpSpec { Op = "list" });
+        Assert.Equal((0, 2), (f.Records.Count, sunk));
+    }
+
     [Fact]
     public void OneRecordPerOpSinkActor()
     {
@@ -2035,6 +2892,344 @@ public class FeatureClienttrackTest
 
 public class FeaturePagingTest
 {
+    // What the config says of a list's paging, the answer the list gets, the
+    // requests it sends and the record it leaves. One with `answers` gets them in
+    // turn, and its record is that of the last one.
+    private const string PagingCases = """
+        [
+          {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+            "res": {"cursor": "c1", "meta": {"after": "c2"}},
+            "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+          {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+            "res": {"cursor": "c1", "meta": {"after": ""}},
+            "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+            "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+            "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+            "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+          {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+            "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+            "bodies": [{"page": 1}, {"page": 2}]},
+          {"name": "a more flag that wins over a cursor",
+            "page": {"cursor": "body.page.end", "more": "body.page.more"},
+            "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+            "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+          {"name": "a total", "page": {"total": "body.meta.count"},
+            "res": {"meta": {"count": 240}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+          {"name": "a total the header states", "page": {"total": "body.meta.count"},
+            "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+          {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+            "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+            "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+          {"name": "a route that takes a cursor", "query": ["cursor"],
+            "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+          {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+            "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+          {"name": "a blank cursor",
+            "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+            "urls": ["/w?page=1", "/w?cursor=c2"],
+            "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+          {"name": "a blank header",
+            "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+              {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+            "urls": ["/w?page=1", "/w?page=2"],
+            "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+          {"name": "a cursor of 0", "query": ["cursor"],
+            "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+            "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a next page of 0",
+            "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+              {"res": {}, "headers": {"x-next-page": "0"}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+          {"name": "a next page of false",
+            "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+          {"name": "more pages by their number", "query": ["page"],
+            "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+              {"res": {"has_more": false}}],
+            "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+            "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "more pages by their number in the body", "fields": ["page"],
+            "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+            "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+            "bodies": [{"page": 1}, {"page": 2}]},
+          {"name": "more pages and nothing to ask with",
+            "answers": [{"res": {"has_more": true}}],
+            "urls": ["/w?page=1"],
+            "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+          {"name": "a link to the page just asked for", "options": {"limit": 5},
+            "answers": [{"res": {"next": "/w?page=1"}}],
+            "urls": ["/w?limit=5&page=1"],
+            "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+          {"name": "the page number just asked for",
+            "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+            "urls": ["/w?page=1", "/w?page=2"],
+            "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+          {"name": "a cursor that comes back",
+            "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+            "urls": ["/w?page=1", "/w?cursor=c2"],
+            "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+          {"name": "a scroll until a page is empty", "query": ["cursor"],
+            "page": {"cursor": "headers.x-cursor"},
+            "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+              {"res": [2], "headers": {"x-cursor": "s1"}},
+              {"res": [], "headers": {"x-cursor": "s1"}}],
+            "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+            "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+          {"name": "an empty page with a new cursor", "query": ["cursor"],
+            "page": {"cursor": "headers.x-cursor"},
+            "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+            "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+            "answers": [{"res": {"next_cursor": "c2"}},
+              {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+            "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+            "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+            "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+          {"name": "a cursor beside an empty next cursor",
+            "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+            "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a link to another origin",
+            "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+            "urls": ["/w?page=1"],
+            "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+              "hasMore": false, "unreachable": true}},
+          {"name": "a URL for the next page",
+            "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+          {"name": "a path for the next page",
+            "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+            "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+          {"name": "a page number where a next is a link", "options": {"next": "url"},
+            "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+          {"name": "a next that is a page number", "query": ["page"],
+            "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+            "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+            "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+          {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+            "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+            "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+            "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+            "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+            "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a link inside a next",
+            "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+              {"res": {"next": {"page": 4}}}],
+            "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+            "paging": {"next": null, "cursor": null, "hasMore": false}},
+          {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+            "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+          {"name": "a next that is a flag", "query": ["page"],
+            "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+          {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+            "answers": [{"res": {"meta": {"after": true}}}],
+            "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+            "answers": [{"res": {"next_cursor": {"id": 5}}}],
+            "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+            "body": {"about": "x"},
+            "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+              {"res": {"next_cursor": {}}}],
+            "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+            "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+          {"name": "a page count", "query": ["page"],
+            "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+            "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+            "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+            "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+            "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+            "bodies": [{"page": 1}, {"page": 2}]},
+          {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+            "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+              {"res": {"pages": [3], "limit": 2, "total": 4}}],
+            "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+          {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+            "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+              {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+          {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+            "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+            "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+          {"name": "a page size of 0", "query": ["page"],
+            "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+            "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+          {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+            "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+            "urls": ["/w?page=1", "/w?page=2"],
+            "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a next link whose URL holds a comma", "query": ["page"],
+            "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+            "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a next page given as an object", "query": ["page"],
+            "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+              {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+            "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+            "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+            "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+            "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a page count beside a link that is not next", "query": ["page"],
+            "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+            "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a page count beside an empty header", "query": ["page"],
+            "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+            "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a page count beside a next of null", "query": ["page"],
+            "answers": [{"res": {"totalPages": 3, "next": null}}],
+            "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+            "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+            "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a page count on a route that takes no page",
+            "answers": [{"res": {"totalPages": 3}}],
+            "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+            "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+              {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+            "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+            "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+            "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+              {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+            "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+          {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+            "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+              {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+            "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+            "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+          {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+            "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+            "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+          {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+            "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+            "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+        ]
+        """;
+
+    private static object? FromJson(object? text) =>
+        StructRunner.ConvertElement(System.Text.Json.JsonDocument.Parse((string)text!).RootElement);
+
+    // A point as the generated config writes it.
+    private static Dictionary<string, object?> PagingPoint(Dictionary<string, object?> c)
+    {
+        if (c.GetValueOrDefault("vars") is List<object?> vars)
+        {
+            return new Dictionary<string, object?>
+            {
+                ["kind"] = "graphql",
+                ["method"] = "POST",
+                ["graphql"] = new Dictionary<string, object?>
+                {
+                    ["vars"] = vars.Select(name => (object?)new Dictionary<string, object?>
+                    {
+                        ["name"] = name,
+                    }).ToList(),
+                    ["page"] = new Dictionary<string, object?>
+                    {
+                        ["connpath"] = "data.w",
+                        ["cursor"] = "pageInfo.endCursor",
+                        ["more"] = "pageInfo.hasNextPage",
+                    },
+                },
+            };
+        }
+        var transform = new Dictionary<string, object?> { ["res"] = "`body.items`" };
+        if (c.GetValueOrDefault("page") is Dictionary<string, object?> page)
+        {
+            transform["page"] = page.ToDictionary(part => part.Key, part => (object?)$"`{part.Value}`");
+        }
+        var names = c.GetValueOrDefault("query") as List<object?> ?? new List<object?>();
+        var point = new Dictionary<string, object?>
+        {
+            ["kind"] = "http",
+            ["method"] = "GET",
+            ["args"] = new Dictionary<string, object?>
+            {
+                ["query"] = names.Select(name => (object?)new Dictionary<string, object?>
+                {
+                    ["name"] = name, ["orig"] = name, ["kind"] = "query",
+                }).ToList(),
+            },
+            ["transform"] = transform,
+        };
+        if (c.TryGetValue("fields", out var fields))
+        {
+            point["method"] = "POST";
+            point["fields"] = fields;
+        }
+        return point;
+    }
+
+    [Fact]
+    public void FollowsWhatTheConfigSays()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        foreach (var each in (List<object?>)FromJson(PagingCases)!)
+        {
+            var c = (Dictionary<string, object?>)each!;
+            var name = c["name"];
+            var answers = c.GetValueOrDefault("answers") as List<object?> ?? new List<object?> { c };
+            var rec = new FhRecorder
+            {
+                Reply = (n, _) =>
+                {
+                    var answer = (Dictionary<string, object?>)answers[Math.Min(n, answers.Count) - 1]!;
+                    return Fh.Response(200, answer.GetValueOrDefault("res"),
+                        answer.GetValueOrDefault("headers") as Dictionary<string, object?>);
+                },
+            };
+            var h = Fh.Make(rec.Fetch, (new PagingFeature(),
+                c.GetValueOrDefault("options") as Dictionary<string, object?>));
+            var pg = new Dictionary<string, object?>();
+            var urls = (List<object?>)c["urls"]!;
+            for (var n = 0; n < urls.Count; n++)
+            {
+                var point = PagingPoint(c);
+                h.Op(new FhOpSpec
+                {
+                    Op = "list",
+                    Method = (string)point["method"]!,
+                    Path = "/w",
+                    Point = point,
+                    Body = c.TryGetValue("body", out var body)
+                        ? new Dictionary<string, object?>((Dictionary<string, object?>)body!) : null,
+                    Ctrl = new Dictionary<string, object?> { ["paging"] = pg },
+                });
+                Assert.Equal($"{name}: http://api.test{urls[n]}", $"{name}: {rec.Url(n)}");
+                if (c.TryGetValue("bodies", out var bodies))
+                {
+                    var sent = rec.Fetchdef(n)["body"];
+                    Assert.True(StructRunner.DeepEqual(((List<object?>)bodies!)[n], FromJson(sent)),
+                        $"{name}: {sent}");
+                }
+                if (n + 1 < answers.Count)
+                {
+                    Assert.True(true.Equals(pg["hasMore"]), $"{name}: page {n + 1} is the last");
+                }
+                else if (n + 1 == answers.Count)
+                {
+                    foreach (var (part, want) in (Dictionary<string, object?>)c["paging"]!)
+                    {
+                        var got = pg.GetValueOrDefault(part);
+                        Assert.True(StructRunner.DeepEqual(want, got), $"{name}: {part} is {got}");
+                    }
+                }
+            }
+        }
+    }
+
     [Fact]
     public void StampsPageLimitAndReadsHeaders()
     {

@@ -59,9 +59,11 @@ const TestEntity = cmp(function TestEntity(props: any) {
     Json.parse(File.read!(${JSON.stringify(fixture)}))
   end
 
+  # Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
   defp mk_sdk do
     existing = H.or_(S.getpath(fixture(), "existing"), S.jm([]))
-    ${Name}.test(S.jm(["entity", existing]))
+    held = S.jm(["feature", S.jm(["rbac", S.jm(["permissions", S.jt(["*"])]), "validate", S.jm(["active", false])])])
+    ${Name}.test(S.jm(["entity", existing]), ${Name}.Omni.at_path(held))
   end`] : []),
     ...(hasLoad ? [`
   defp first_id do
@@ -149,7 +151,8 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
     Enum.to_list(${Name}.EntityBase.stream(${Name}.${accessor}(${Name}.test(offline)), "list", nil, quiet))
 
     if ${Name}.FeatureHarness.has_feature("rbac") do
-      denied = ${Name}.test(nil, ${Name}.Omni.at_path(S.jm(["feature", S.jm(["rbac", S.jm(["active", true, "deny", true])])])))
+      rules = S.jm(["${entity.name}.list", "nobody"])
+      denied = ${Name}.test(nil, ${Name}.Omni.at_path(S.jm(["feature", S.jm(["rbac", S.jm(["active", true, "rules", rules])])])))
 
       err =
         assert_raise ${Name}.Error, fn ->
@@ -282,7 +285,8 @@ function fileFlowTest(Name: string, EName: string, accessor: string, entity: any
     const files: any[] = step.f || []
     const pairs = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
     const match = '[' + pairs.map(([k, v]) => '{' + ex(k) + ', ' + ('id' === k && created ?
-      'S.getprop(record, ' + idfield + ')' : `idmap[${ex(v)}] || idmap[${ex(k)}]`) + '}').join(', ') + ']'
+      'S.getprop(record, ' + idfield + ')' : '*' === v ? ex(v) :
+        `idmap[${ex(v)}] || idmap[${ex(k)}]`) + '}').join(', ') + ']'
     const m = 'm' + index
 
     const start = lines.length

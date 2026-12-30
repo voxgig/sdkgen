@@ -6,10 +6,13 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
 from projectname_sdk.utility.option import (
     DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
+from projectname_sdk.utility.graphql import graphql_error_code
+from projectname_sdk.utility.make_options import named_options
 from projectname_sdk.utility.param import direct_params
-from projectname_sdk.utility.result_body import unreadable_body
+from projectname_sdk.utility.plain import direct_args, json_number, plain
+from projectname_sdk.utility.result_body import body_error, unreadable_body
 from projectname_sdk.utility.transfer import cancel_body
-from projectname_sdk.utility.media import header_value, is_binary_response
+from projectname_sdk.utility.media import has_body, header_value, is_binary_response, is_event_stream
 from projectname_sdk.utility.prepare_headers import direct_ctrl
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
@@ -142,26 +145,20 @@ class ProjectNameSDK:
     # #SecretsAccessor
     def prepare(self, fetchargs=None):
         utility = self._utility
-
-        if fetchargs is None:
-            fetchargs = {}
+        fetchargs = direct_args(fetchargs)
 
         ctx = utility.make_context({
             "opname": "prepare",
             "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
-        ctx.out["direct"] = {"query": vs.getprop(fetchargs, "query"), "path": vs.getprop(fetchargs, "path")}
+        if isinstance(fetchargs, ValueError):
+            raise ctx.make_error("request_args_invalid", str(fetchargs))
+        ctx.out["direct"] = {"query": fetchargs["query"], "path": fetchargs["path"]}
 
         # #SecretsResolve
 
-        path = vs.getprop(fetchargs, "path") or ""
-        if not isinstance(path, str):
-            path = ""
-
-        method = vs.getprop(fetchargs, "method") or "GET"
-        if not isinstance(method, str):
-            method = "GET"
-        method = method.upper()
+        path = fetchargs["path"]
+        method = fetchargs["method"].upper()
 
         if not allows(option(ctx, DERIVED["allowmethod"]), method):
             raise ctx.make_error("spec_method_allow",
@@ -169,8 +166,8 @@ class ProjectNameSDK:
                 OPTION["allow.method"]["path"] + ' value: "' +
                 listed(option(ctx, OPTION["allow.method"])) + '"')
 
-        params = direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
-        query = dict(helpers.to_map(vs.getprop(fetchargs, "query")) or {})
+        params = direct_params(ctx, path, fetchargs["params"])
+        query = dict(fetchargs["query"] or {})
 
         headers = utility.prepare_headers(ctx)
 
@@ -193,7 +190,7 @@ class ProjectNameSDK:
             "params": params,
             "query": query,
             "headers": headers,
-            "body": vs.getprop(fetchargs, "body"),
+            "body": fetchargs.get("body"),
             "step": "start",
         })
 
@@ -244,6 +241,7 @@ class ProjectNameSDK:
         utility = self._utility
 
         try:
+            fetchargs = direct_args(fetchargs)
             fetchdef = self.prepare(fetchargs)
         except Exception as err:
             # direct() is the raw-HTTP escape hatch: it never raises, it
@@ -255,7 +253,7 @@ class ProjectNameSDK:
             "opname": "direct",
             "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
-        ctx.out["direct"] = {"query": vs.getprop(fetchargs, "query"), "path": vs.getprop(fetchargs, "path")}
+        ctx.out["direct"] = {"query": fetchargs["query"], "path": fetchargs["path"]}
 
         url = fetchdef.get("url", "")
         fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
@@ -280,27 +278,33 @@ class ProjectNameSDK:
             if isinstance(headers, dict):
                 content_length = headers.get("content-length")
             no_body = status in (204, 304) or str(content_length) == "0"
+            events = is_event_stream(status, headers)
 
             json_data = None
+            raised = None
             body_err = None
             jf = vs.getprop(fetched, "json")
+            reads = not no_body and callable(jf) and has_body(fetched)
             if not no_body:
-                if callable(jf):
+                if reads:
                     try:
                         json_data = jf()
-                    except Exception:
-                        # Non-JSON body (e.g. text/plain, text/html). Surface
-                        # status + headers but leave data as None.
-                        json_data = None
-                if vs.getprop(fetched, "unreadable") is True:
+                    except Exception as err:
+                        raised = err
+                body = vs.getprop(fetched, "body")
+                if (raised is not None or vs.getprop(fetched, "unreadable") is True) and \
+                        not (events and isinstance(body, str)):
+                    sent = fetchdef.get("headers")
                     failed = None if 200 <= status < 300 else ctx.make_error(
                         "request_status",
                         "request: " + str(status) + ": " + str(vs.getprop(fetched, "statusText")))
-                    body_err = unreadable_body(ctx, status, headers, vs.getprop(fetched, "body"),
-                                               fetchdef.get("headers"), failed)
+                    if raised is None:
+                        body_err = unreadable_body(ctx, status, headers, body, sent, failed)
+                    else:
+                        body_err = body_error(ctx, status, headers, sent, failed, raised)
 
             # An answer whose body direct() does not read is let go.
-            if no_body or not callable(jf):
+            if not reads:
                 cancel_body(fetched)
 
             out = {
@@ -314,7 +318,10 @@ class ProjectNameSDK:
             if isinstance(text, str) and \
                     not is_binary_response(None, header_value(headers, "content-type")):
                 out["text"] = text
+                if events and json_data is None:
+                    out["data"] = text
             if body_err is not None:
+                body_err.status = status
                 out["err"] = utility.clean(ctx, body_err)
             return out
 
@@ -355,10 +362,12 @@ class ProjectNameSDK:
         errors = vs.getpath(res, "data.errors")
 
         if isinstance(errors, list) and 0 < len(errors):
-            first = errors[0] if isinstance(errors[0], dict) else {}
-            msg = first.get("message") or "graphql error"
+            msg = vs.getprop(errors[0], "message") or "graphql error"
+            err = self._rootctx.make_error(graphql_error_code(errors[0]),
+                                           "ProjectNameSDK: graphql: " + str(msg))
+            err.status = res["status"]
             res["ok"] = False
-            res["err"] = Exception("ProjectNameSDK: graphql: " + str(msg))
+            res["err"] = self._utility.clean(self._rootctx, err)
             res["graphql"] = errors
 
         return res
@@ -367,15 +376,11 @@ class ProjectNameSDK:
 
     @classmethod
     def test(cls, testopts=None, sdkopts=None) -> "ProjectNameSDK":
-        if sdkopts is None:
-            sdkopts = {}
-        sdkopts = vs.clone(sdkopts)
-        if not isinstance(sdkopts, dict):
-            sdkopts = {}
+        sdkopts = vs.clone(named_options(sdkopts))
 
         if testopts is None:
             testopts = {}
-        testopts = vs.clone(testopts)
+        testopts = vs.clone(plain(testopts, json_number))
         if not isinstance(testopts, dict):
             testopts = {}
         testopts["active"] = True

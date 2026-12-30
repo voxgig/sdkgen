@@ -7,6 +7,11 @@ exports.requiredItems = requiredItems;
 exports.requestExampleItems = requestExampleItems;
 exports.sendsId = sendsId;
 exports.matchExampleItems = matchExampleItems;
+exports.fileCallItems = fileCallItems;
+exports.slotMatchItems = slotMatchItems;
+exports.sessionMatchItems = sessionMatchItems;
+exports.fileExampleText = fileExampleText;
+exports.isIfMatch = isIfMatch;
 exports.matchArg = matchArg;
 exports.heldMatch = heldMatch;
 exports.listMatchArg = listMatchArg;
@@ -59,18 +64,25 @@ function litPair(language, name, value) {
 function requiredItems(ent, op) {
     return (0, opShape_1.exampleRequired)(ent, op);
 }
-// Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// Shape-ordered request members, required as requiredItems decides, so an example reaches a route,
+// with the optional query arguments last: an example that shows only some shows fields.
 // A member the model only assumes, and the client's own credential, are never shown.
 function requestExampleItems(ent, op) {
     const needed = requiredItems(ent, op);
     const required = new Set(needed.map((it) => it.name));
-    return (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
+    const items = (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
         .filter((it) => !it.assumed && !it.credential)
-        .map((it) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried));
+        .map((it) => ({ ...it, optional: !required.has(it.name) })), needed.filter(outside));
+    const points = (0, opShape_1.selectablePoints)(ent?.op?.[op]);
+    const asked = new Set(points.flatMap((pt) => (0, opShape_1.activeArgs)(pt?.g).query || []).map((q) => q.n));
+    const fields = ent?.fields ? (0, jostraca_1.each)(ent.fields) : [];
+    const sent = new Set(points.flatMap((pt) => (0, opShape_1.bodyFieldNames)(pt, fields)));
+    const last = (it) => it.optional && asked.has(it.name) && !sent.has(it.name);
+    return [...items.filter((it) => !last(it)), ...items.filter(last)];
 }
-// Sent as a header or a cookie, so no part of a record.
-function carried(it) {
-    return null != it.wire;
+// Sent as a header, a cookie or a match's body, so no part of a record.
+function outside(it) {
+    return null != it.in;
 }
 function sendsId(ent, op, idF) {
     return null != idF && (0, opShape_1.opRequestShape)(ent, op).items.some((it) => it.name === idF);
@@ -82,7 +94,38 @@ function matchExampleItems(ent, op, idF) {
     needed.forEach((it) => { required[it.name] = it; });
     return (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
         .filter((it) => null != required[it.name] || it.name === idF)
-        .map((it) => required[it.name] || it), needed.filter(carried));
+        .map((it) => required[it.name] || it), needed.filter(outside));
+}
+// What a file example passes to an operation: the id first, then what else the call requires.
+function fileCallItems(ent, op, idF = (0, opShape_1.entityIdField)(ent)) {
+    return requestExampleItems(ent, op)
+        .filter((it) => !it.optional || idF === it.name)
+        .sort((a, b) => Number(idF === b.name) - Number(idF === a.name));
+}
+// What a slot's example gives its entity's match, which holds every argument that the slot's
+// own endpoint requires, wherever it is sent.
+function slotMatchItems(ent, slot, way) {
+    const op = String(slot[way]);
+    return fileCallItems({
+        ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: (0, opShape_1.slotPoints)(ent, slot, way) } },
+    }, op, (0, opShape_1.entityIdField)(ent));
+}
+// What an upload session's example gives its entity's match: each argument its send requires,
+// but for the path, which the record its create answered fills.
+function sessionMatchItems(ent) {
+    const session = (0, opShape_1.entitySession)(ent);
+    return null == session ? [] : [session.offset, session.append].map((op) => {
+        const { params = [] } = (0, opShape_1.activeArgs)((0, opShape_1.exampleReach)(ent, op).pt?.g);
+        return requiredItems(ent, op).filter((it) => !params.some((p) => p.n === it.name));
+    }).reduce(opShape_1.withMore);
+}
+// Takes `*` from a caller that knows no entity tag: any stored file meets it.
+function isIfMatch(it) {
+    return 'header' === it.in && 'if-match' === String(it.wire).toLowerCase();
+}
+// The text a file example gives an argument: the entity's id, `*` for If-Match, or its own name.
+function fileExampleText(ent, it) {
+    return it.name === (0, opShape_1.entityIdField)(ent) ? ent.name + '_id' : isIfMatch(it) ? '*' : it.name;
 }
 function matchArg(language, ent, op, idF, idLit) {
     const items = requiredItems(ent, op);
@@ -116,7 +159,7 @@ function seededList(language, ent, idF, key) {
         .sort((a, b) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1));
     const lit = (it) => litFor(language, it.type, it.name === idF || 'id' === it.name ? key : 'example');
     const record = new Map(null == idF ? [] : [[idF, `"${key}"`]]);
-    items.filter((it) => !carried(it))
+    items.filter((it) => !outside(it))
         .forEach((it) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)));
     return {
         call: items.map((it) => litPair(language, it.name, lit(it))),
@@ -129,12 +172,12 @@ function dataItems(ent, op, idF) {
     const addresses = (it) => it.name === idF || it.name === 'id' || routed.has(it.name);
     const all = requestExampleItems(ent, op);
     const items = all
-        .filter((it) => !carried(it) &&
+        .filter((it) => !outside(it) &&
         ((it.name !== idF && it.name !== 'id') || !it.optional));
     const required = items.filter((it) => !it.optional);
     const changed = ('update' === op || 'patch' === op) && required.every(addresses) ?
         items.filter((it) => it.optional && !addresses(it)).slice(0, 1) : [];
-    return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(carried)];
+    return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(outside)];
 }
 function dataArg(language, ent, op, idF) {
     const chosen = dataItems(ent, op, idF);
@@ -202,15 +245,15 @@ function mockExample(ent, op, lit, more = 0) {
     }
     const idF = (0, opShape_1.entityIdField)(ent);
     const own = new Set([idF, 'id', ent?.id?.field, ownRouteParam(ent)]);
-    const isKey = (it) => own.has(it.name) && !carried(it);
+    const isKey = (it) => own.has(it.name) && !outside(it);
     const isMatch = 'list' === op || 'load' === op || 'remove' === op;
     const sent = [...('list' === op ? requiredItems(ent, op) :
             isMatch ? matchExampleItems(ent, op, idF) : dataItems(ent, op, idF))]
         .sort((a, b) => Number(isKey(b)) - Number(isKey(a)));
     const routed = new Set((0, opShape_1.selectablePoints)(ent?.op?.[op]).map((pt) => (0, opShape_1.activeArgs)(pt?.g))
         .flatMap((g) => [...(g.params || []), ...(g.query || [])]).map((p) => p.n));
-    const record = 'create' === op ? [] : (0, opShape_1.withMore)(recordItems(ent, sent.filter((it) => !carried(it) &&
-        (isMatch || isKey(it) || routed.has(it.name)))), requestExampleItems(ent, 'create').filter((it) => !it.optional && !carried(it)).slice(0, more));
+    const record = 'create' === op ? [] : (0, opShape_1.withMore)(recordItems(ent, sent.filter((it) => !outside(it) &&
+        (isMatch || isKey(it) || routed.has(it.name)))), requestExampleItems(ent, 'create').filter((it) => !it.optional && !outside(it)).slice(0, more));
     const numeric = [...record, ...sent].some((it) => isKey(it) && isNumeric(it.type));
     const key = numeric ? '1' : 'test01';
     const pairs = (items) => items.flatMap((it) => {

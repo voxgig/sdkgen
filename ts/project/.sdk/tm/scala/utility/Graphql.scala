@@ -1,6 +1,6 @@
 package SCALAPACKAGE.utility
 
-import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
+import java.util.{ArrayList, HashSet, LinkedHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -23,40 +23,31 @@ object Graphql {
   // Content type every GraphQL-over-HTTP request uses.
   val ContentType: String = "application/json"
 
-  // Map a GraphQL error to the same error codes the HTTP path produces, so
-  // a caller handles auth or rate limiting identically on both transports.
-  // Servers put the machine-readable code in `extensions.code`;
-  // Linear-style APIs use `extensions.type`.
+  // What a server calls an error's kind, less its separators, by the SDK's code.
+  private val Kinds = Seq(
+    "request_notfound" -> Seq("NOTFOUND"),
+    "request_auth" -> Seq("AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"),
+    "request_ratelimit" -> Seq("RATELIMIT", "TOOMANY", "THROTTLED"),
+    "request_invalid" -> Seq("BADUSERINPUT", "VALIDATION", "INVALID"))
+
+  // The SDK's code for a GraphQL error. A server names its kind in
+  // `extensions.code`, in `extensions.type` or beside the message in `type`;
+  // the first of them that says one listed above decides.
   def errorCode(gqlerr: Object): String = {
-    val ext = Struct.getprop(gqlerr, "extensions")
-
-    var code = Struct.getprop(ext, "code") match {
-      case s: String => s
-      case _ => ""
+    val ext = Struct.getprop(gqlerr, "extensions", null)
+    val said = Seq(Struct.getprop(ext, "code", null), Struct.getprop(ext, "type", null),
+      Struct.getprop(gqlerr, "type", null)).collect {
+      case kind: String => kind.toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9]", "")
     }
-    if (code == null || code.isEmpty) {
-      code = Struct.getprop(ext, "type") match {
-        case s: String => s
-        case _ => ""
-      }
-    }
-    val raw = code.toUpperCase(java.util.Locale.ROOT)
-
-    if (raw.contains("AUTH") || raw.contains("FORBIDDEN") ||
-        raw.contains("UNAUTHENTICATED")) return "request_auth"
-    if (raw.contains("RATELIMIT") || raw.contains("RATE_LIMIT") ||
-        raw.contains("TOO_MANY")) return "request_ratelimit"
-    if (raw.contains("BAD_USER_INPUT") || raw.contains("VALIDATION") ||
-        raw.contains("INVALID")) return "request_invalid"
-
-    "request_graphql"
+    said.flatMap(kind => Kinds.collectFirst { case (code, words) if words.exists(word => kind.contains(word)) => code })
+      .headOption.getOrElse("request_graphql")
   }
 
   // Build the request body for a GraphQL point.
   //
   // Variables come from the op's own arguments: a named variable binds to
   // the like-named argument (`from`), and the input-object variable (empty
-  // `from`) takes the request data as a whole — which is what makes a
+  // `from`) takes the rest of the request data — which is what makes a
   // generated create/update call look exactly like its REST equivalent.
   def graphqlBody(ctx: Context): Object = {
     val gql = Helpers.toMapAny(Struct.getprop(ctx.point, "graphql"))
@@ -79,6 +70,10 @@ object Graphql {
       case l: JList[_] => l.asInstanceOf[JList[Object]]
       case _ => new ArrayList[Object]()
     }
+    val args = Param.declaredArgs(ctx.point, "params").map(arg => Struct.getprop(arg, "name"))
+    val taken = new HashSet[Object]()
+    taken.add("$action")
+    varlist.forEach(spec => taken.add(Struct.getprop(spec, "from")))
 
     val it = varlist.iterator()
     while (it.hasNext) {
@@ -95,22 +90,24 @@ object Graphql {
 
         if (name != null) {
           if (from == null || from.isEmpty) {
-            // The input object IS the request body. Strip the action
-            // selector, which is an SDK-side point discriminator, not an
-            // API field.
+            // The input object IS the request body, less the action
+            // selector, an SDK-side point discriminator, and each name
+            // another variable takes.
             val body = new LinkedHashMap[String, Object]()
             val ks = reqsrc.keySet().iterator()
             while (ks.hasNext) {
               val k = ks.next()
-              if ("$action" != k) body.put(k, reqsrc.get(k))
+              if (!taken.contains(k)) body.put(k, reqsrc.get(k))
             }
             variables.put(name, body)
           } else {
             // Only send variables the caller actually supplied: sending an
             // explicit null would clear a field on many APIs.
-            var v = Struct.getprop(reqsrc, from)
-            if (v == null) v = Struct.getprop(datasrc, from)
-            if (v != null) variables.put(name, v)
+            var v = Struct.getprop(reqsrc, from, null)
+            if (v == null) v = Struct.getprop(datasrc, from, null)
+            // An argument is its text, as in a URL; an input object keeps its JSON form.
+            val text = args.contains(from) && java.lang.Boolean.TRUE != Struct.getprop(spec, "json", null)
+            if (v != null) variables.put(name, if (text) Plain.sentForm(v) else v)
           }
         }
       }

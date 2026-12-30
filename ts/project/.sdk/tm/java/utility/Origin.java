@@ -217,8 +217,8 @@ public final class Origin {
 
   // As the JDK transport reads headers, where ts reads them as fetch does: a
   // map, each name in lower case and the last of its spellings winning, a null
-  // value left unsent. A value that is not text, or a container that is not a
-  // map, cannot be read.
+  // value left unsent, any other as the text that goes out. A container that is
+  // not a map cannot be read.
   static Map<String, Object> headerRecord(Object headers) {
     Map<String, Object> out = new LinkedHashMap<>();
     if (null == headers) {
@@ -228,14 +228,10 @@ public final class Origin {
       return null;
     }
     for (Map.Entry<?, ?> h : ((Map<?, ?>) headers).entrySet()) {
-      Object value = h.getValue();
-      if (null != value && !(value instanceof String)) {
-        return null;
-      }
       String name = String.valueOf(h.getKey()).toLowerCase(Locale.ROOT);
       out.remove(name);
-      if (null != value) {
-        out.put(name, value);
+      if (null != h.getValue()) {
+        out.put(name, Plain.headerText(name, h.getValue()));
       }
     }
     return out;

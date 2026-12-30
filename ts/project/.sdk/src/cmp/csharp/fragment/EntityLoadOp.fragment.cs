@@ -30,9 +30,7 @@ public override object? Load(Dictionary<string, object?>? reqmatch,
             }
             if (ctx.Result.Resdata != null)
             {
-                data = Helpers.ToMapAny(
-                    Voxgig.Struct.StructUtils.Clone(ctx.Result.Resdata))
-                    ?? new Dictionary<string, object?>();
+                data = Helpers.ToMapAny(ctx.Result.Resdata) ?? new Dictionary<string, object?>();
             }
         }
     });

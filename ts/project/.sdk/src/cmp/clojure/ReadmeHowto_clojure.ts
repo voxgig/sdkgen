@@ -1,5 +1,8 @@
 
-import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral,
+  credentialIds, clientPairs, optionPath, ReadmeHowtoGraphql, graphqlApi,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +11,7 @@ import {
 
 import { cljOptions, testExample } from './utility_clojure'
 
-import { LANG } from './Language_clojure'
+import { LANG, clojureAccessor } from './Language_clojure'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -38,12 +41,12 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   const testModeExample = 'list' === primaryOp
     ? `;; list returns a vector of entities, one per mock record; it raises on error.
-(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${test.arg} nil))
+(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${clojureAccessor(eLow)} client nil) ${test.arg} nil))
 (doseq [item ${entityListVar(eLow, LANG)}]
   (println ((:data-get item))))`
     : primaryOp
     ? `;; Entity ops return the entity; they raise on error.
-(def ${eLow} (e-${eLow}/${primaryOp} (api/${eLow} client nil) ${test.arg} nil))
+(def ${eLow} (e-${eLow}/${primaryOp} (api/${clojureAccessor(eLow)} client nil) ${test.arg} nil))
 ;; ((:data-get ${eLow})) reads the entity's mock record
 (println ((:data-get ${eLow})))`
     : `(def result (api/direct client (vs/jm "path" "/api/resource" "method" "GET")))
@@ -53,7 +56,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     ? `\n         '[sdk.entity.${eLow} :as e-${eLow}]`
     : ''
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity operations:
 
@@ -68,8 +75,8 @@ For endpoints not covered by entity operations:
   (do
     (println (vs/getprop result "status"))  ;; 200
     (println (vs/getprop result "data")))   ;; response body
-  ;; A non-2xx response carries status + data (the error body); a
-  ;; transport-level failure carries err instead. Only one is present.
+  ;; A non-2xx response carries its status and its data, the error body. A
+  ;; request that got no answer carries err.
   (println (vs/getprop result "status") (vs/getprop result "err")))
 \`\`\`
 
@@ -88,7 +95,10 @@ For endpoints not covered by entity operations:
 (println (vs/getprop fetchdef "headers"))
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
 data via the \`entity\` option so offline calls resolve without a live server` : ''}:

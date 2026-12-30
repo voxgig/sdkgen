@@ -257,4 +257,27 @@ describe('feature add and the features a target carries', () => {
       Fs.rmSync(sdk, { recursive: true, force: true })
     }
   })
+
+  test('nor is one that lacks what the feature needs, though no model holds the feature yet', async () => {
+    const sdk = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-needs-'))
+    try {
+      const log = recordLog()
+      const project = makeProject({
+        target: {
+          cli: { name: 'cli', base: sdk, provides: { option: 5 } },
+          sdk: { name: 'sdk', base: sdk, provides: { option: 5, schema: true } },
+        },
+        log,
+      })
+      await feature_add(['validate'], project.actx)
+
+      const about = (point: string): any[] => log.lines.filter((l: any) => point === l.point)
+        .map((l: any) => [l.level, l.target, ...(l.unmet ?? [])])
+      deepStrictEqual(about('feature-not-applicable'), [['info', 'cli', 'schema']])
+      deepStrictEqual(about('feature-source-missing'), [['warn', 'sdk']])
+    }
+    finally {
+      Fs.rmSync(sdk, { recursive: true, force: true })
+    }
+  })
 })

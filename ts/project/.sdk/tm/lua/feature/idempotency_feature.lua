@@ -9,6 +9,7 @@
 -- (`keygen`) for deterministic tests.
 
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local ascii = require("utility.ascii")
 
 local IdempotencyFeature = {}
@@ -118,13 +119,7 @@ function IdempotencyFeature:_genkey()
   if type(keygen) == "function" then
     return keygen()
   end
-  local key = string.format("%x%x%x%x",
-    math.random(0, 9999999), math.random(0, 9999999),
-    math.random(0, 9999999), math.random(0, 9999999))
-  if #key < 24 then
-    key = key .. string.rep("0", 24 - #key)
-  end
-  return key:sub(1, 24)
+  return helpers.random_hex(12)
 end
 
 

@@ -104,6 +104,18 @@ fn keys(v: Value) []const []const u8 {
     return out.items;
 }
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const TRANSFER_HEADERS = [_][]const u8{ "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range" };
+
+fn ofTransfer(arg: Value) bool {
+    const wire = h.get_str(arg, "orig") orelse h.get_str(arg, "name") orelse return false;
+    for (TRANSFER_HEADERS) |one| {
+        if (std.ascii.eqlIgnoreCase(one, wire)) return true;
+    }
+    return false;
+}
+
 // What a call on the point must carry: its path parameters, and the fields
 // its selector requires.
 fn params(point: Value) Value {
@@ -116,11 +128,33 @@ fn params(point: Value) Value {
     for (items(h.getp(h.getp(point, "select"), "exist"))) |f| {
         if (f == .string and h.getp(out, f.string) == .null) h.setp(out, f.string, h.vstr("p1"));
     }
+    for (items(h.getp(h.getp(point, "args"), "header"))) |arg| {
+        if (ofTransfer(arg)) h.del_prop(out, h.getp(arg, "name"));
+    }
     return out;
 }
 
 fn action(point: Value) ?[]const u8 {
     return h.get_str(h.getp(point, "select"), "$action");
+}
+
+// The transfer header a call must give to reach an endpoint. The suite has no value for
+// one, so it leaves the endpoint out and says so. A call reaches its operation's only
+// endpoint, and the only one without an action, whatever it lacks.
+fn transferHeader(ops: Value, opname: []const u8, point: Value) ?[]const u8 {
+    var rivals: usize = 0;
+    for (items(h.getp(h.getp(ops, opname), "points"))) |one| {
+        if (action(point) != null or action(one) == null) rivals += 1;
+    }
+    if (rivals < 2) return null;
+    for (items(h.getp(h.getp(point, "args"), "header"))) |arg| {
+        const name = h.get_str(arg, "name") orelse continue;
+        if (!ofTransfer(arg)) continue;
+        for (items(h.getp(h.getp(point, "select"), "exist"))) |field| {
+            if (field == .string and eql(field.string, name)) return h.get_str(arg, "orig") orelse name;
+        }
+    }
+    return null;
 }
 
 fn args(point: Value) Value {
@@ -344,7 +378,9 @@ fn runStore(c: Case) !void {
         .store_write => {
             const cl = storeClient(c.entity, c.point, h.vnull());
             const e = ents.entity(cl, c.entity) orelse return error.NoEntity;
-            e.set(e.ptr, params(c.point));
+            const both = params(c.read);
+            for (keys(params(c.point))) |k| h.setp(both, k, h.vstr("p1"));
+            e.set(e.ptr, both);
             const bytes = content(try std.fmt.allocPrint(A(), "offline {s}", .{c.slot}));
             const media = h.get_str(h.getp(c.point, "body"), "media");
             switch (e.put.?(e.ptr, c.slot, sdk.BinarySource.bytes(bytes, null, media), h.vnull())) {
@@ -556,7 +592,8 @@ fn slotted(ename: []const u8, opname: []const u8, point: Value) bool {
     return false;
 }
 
-fn cases() []const Case {
+// The cases, and in left a line for each endpoint left out.
+fn cases(left: *std.ArrayList([]const u8)) []const Case {
     const config = sdk.make_config();
     var out: std.ArrayList(Case) = .empty;
     const entmap = h.getp(config, "entity");
@@ -571,6 +608,12 @@ fn cases() []const Case {
                 const rbkind = h.get_str(h.getp(point, "body"), "kind") orelse "";
                 const rskind = h.get_str(h.getp(point, "response"), "kind") orelse "";
                 const writes = eql(opname, "create") or eql(opname, "update") or eql(opname, "patch");
+                if (transferHeader(ops, opname, point)) |wire| {
+                    if (eql(rbkind, "form") or eql(rbkind, "multipart") or eql(rbkind, "raw") or eql(rskind, "raw")) {
+                        left.append(A(), std.fmt.allocPrint(A(), "codec: {s} left out, its endpoint requires {s}", .{ label, wire }) catch "") catch {};
+                    }
+                    continue;
+                }
                 const base = Case{ .name = label, .kind = .encoded, .entity = ename, .opname = opname, .point = point };
                 if ((eql(rbkind, "form") or eql(rbkind, "multipart")) and writes) {
                     var c = base;
@@ -615,7 +658,7 @@ fn cases() []const Case {
 fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
     var reads: std.ArrayList(Case) = .empty;
     for (items(h.getp(h.getp(ops, "load"), "points"))) |point| {
-        if (!slotted(ename, "load", point)) continue;
+        if (!slotted(ename, "load", point) or transferHeader(ops, "load", point) != null) continue;
         const slot = action(point) orelse "";
         const c = Case{ .name = std.fmt.allocPrint(A(), "{s}: slot \"{s}\" never written answers 404, and a seeded one its bytes", .{ ename, slot }) catch "", .kind = .store_read, .entity = ename, .point = point, .slot = slot };
         reads.append(A(), c) catch {};
@@ -623,12 +666,13 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
     }
     for ([_][]const u8{ "create", "update", "patch" }) |opname| {
         for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
+            if (transferHeader(ops, opname, point) != null) continue;
             const rb = h.getp(point, "body");
             const slot = action(point) orelse "";
             const raw = slotted(ename, opname, point);
             for (reads.items) |r| {
                 if (raw and eql(r.slot, slot)) {
-                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "", .kind = .store_write, .entity = ename, .point = point, .slot = slot }) catch {};
+                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "", .kind = .store_write, .entity = ename, .point = point, .slot = slot, .read = r.point }) catch {};
                 }
             }
             if (!eql(h.get_str(rb, "kind") orelse "", "multipart") or !eql(opname, "create")) continue;
@@ -645,8 +689,9 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
 }
 
 test "codec: every body point round-trips through system.fetch" {
-    const all = cases();
-    try std.testing.expect(0 < all.len);
+    var left: std.ArrayList([]const u8) = .empty;
+    const all = cases(&left);
+    try std.testing.expect(0 < all.len + left.items.len);
 
     var ran: usize = 0;
     var failed: usize = 0;
@@ -661,6 +706,7 @@ test "codec: every body point round-trips through system.fetch" {
         };
         std.debug.print("codec: ok {s} {s}\n", .{ c.name, @tagName(c.kind) });
     }
+    for (left.items) |line| std.debug.print("{s}\n", .{line});
     std.debug.print("codec: ran {d} case(s), {d} failed\n", .{ ran, failed });
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
@@ -701,8 +747,9 @@ test "codec: core read" {
     const entmap = h.getp(config, "entity");
     var found: ?struct { ename: []const u8, point: Value } = null;
     for (keys(entmap)) |ename| {
-        for (items(h.getp(h.getp(h.getp(h.getp(entmap, ename), "op"), "load"), "points"))) |point| {
-            if (found == null and slotted(ename, "load", point)) {
+        const ops = h.getp(h.getp(entmap, ename), "op");
+        for (items(h.getp(h.getp(ops, "load"), "points"))) |point| {
+            if (found == null and slotted(ename, "load", point) and transferHeader(ops, "load", point) == null) {
                 found = .{ .ename = ename, .point = point };
             }
         }
@@ -835,8 +882,14 @@ const OriginFetch = struct {
 fn originEntity(ename: []const u8, point: Value, want: []const u8, self_follows: bool) !ents.CodecEntity {
     const f = A().create(OriginFetch) catch unreachable;
     f.* = .{ .self_follows = self_follows };
+    // Where this SDK carries it, retry is on: it repeats no refusal.
+    const feature = h.omap();
+    if (fh.fh_has_feature("retry")) {
+        h.setp(feature, "retry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "delay", h.jo(&.{.{ "min", h.vnum(1) }}) } }));
+    }
     const opts = fh.bound(h.jo(&.{
         .{ "base", h.vstr(API) },
+        .{ "feature", feature },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(f), OriginFetch.call) }}) },
         .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr(ORIGIN_SECRET)}) }}) },
         .{ "headers", h.jo(&.{ .{ "authorization", h.vstr("Bearer " ++ ORIGIN_SECRET) }, .{ "x-want", h.vstr(want) } }) },
@@ -867,6 +920,7 @@ test "codec: another origin" {
         const ops = h.getp(h.getp(entmap, ename), "op");
         for (keys(ops)) |op| {
             for (items(h.getp(h.getp(ops, op), "points"))) |point| {
+                if (transferHeader(ops, op, point) != null) continue;
                 const rs = h.getp(point, "response");
                 const rb = h.getp(point, "body");
                 const read = eql(op, "load") and slotted(ename, op, point);

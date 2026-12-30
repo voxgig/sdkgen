@@ -223,7 +223,7 @@ static void test_make_result_guards_missing_spec_result(void) {
   CHECK_STR_EQ(err ? err->code : "", "result_no_result", "make_result: no result");
 }
 
-static void test_make_result_list_op_wraps_resdata_into_entities(void) {
+static void test_make_result_leaves_the_entities_of_a_list_to_the_operation(void) {
   pl_client(v_undef());
   voxgig_value* made = v_list();
   Context* ctx = pl_ctx(NULL);
@@ -234,8 +234,8 @@ static void test_make_result_list_op_wraps_resdata_into_entities(void) {
                                 clist(2, cmap(1, "a", v_num(1)), cmap(1, "a", v_num(2)))));
   PNError* err = NULL;
   SdkResult* result = make_result_util(ctx, &err);
-  CHECK_INT_EQ(voxgig_size(result->resdata), 2, "make_result list: 2 wrapped entries");
-  CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(made)), 2, "make_result list: 2 data() calls");
+  CHECK_INT_EQ(voxgig_size(result->resdata), 2, "make_result list: 2 records");
+  CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(made)), 0, "make_result list: no data() call");
 }
 
 static void test_make_result_empty_list_yields_empty_resdata(void) {
@@ -328,6 +328,7 @@ static Spec* undeclared_body_spec(voxgig_value* data, voxgig_value* call, voxgig
   ctx->reqdata = data;
   ctx->ctrl->headers = call;
   ctx->spec = req_spec();
+  spec_set_method(ctx->spec, "PUT");
   ctx->spec->headers = headers;
   PNError* err = NULL;
   ctx->spec->params = prepare_params_util(ctx);
@@ -376,9 +377,13 @@ static voxgig_value* sent_headers(const char* method, voxgig_value* body, BodyPl
   return getp(fetchdef, "headers");
 }
 
-static void test_make_fetch_def_a_delete_without_a_body_states_no_content_type(void) {
-  CHECK(v_eq(sent_headers("DELETE", v_undef(), NULL, v_undef(), cmap(1, "content-type", v_str("application/json"))),
-             v_map()), "make_fetch_def: a DELETE without a body states no content type");
+static void test_make_fetch_def_a_write_or_a_delete_without_a_body_states_no_content_type(void) {
+  const char* methods[] = {"POST", "PUT", "PATCH", "DELETE"};
+  for (size_t i = 0; i < 4; i++) {
+    voxgig_value* sent = sent_headers(methods[i], v_undef(), NULL, v_undef(),
+      cmap(1, "content-type", v_str("application/json")));
+    CHECK(v_eq(sent, v_map()), "make_fetch_def: a write or a DELETE without a body states no content type");
+  }
 }
 
 static void test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes(void) {
@@ -388,15 +393,15 @@ static void test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_i
         "make_fetch_def: a DELETE without a body keeps the content type its call passes");
 }
 
-static void test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(void) {
+static void test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does(void) {
   BodyPlan* plan = body_plan_new(NULL);
   body_plan_add_bytes(plan, "x", 1);
-  const char* wants[] = {"DELETE", "DELETE", "GET"};
-  for (size_t i = 0; i < 3; i++) {
+  const char* wants[] = {"DELETE", "DELETE", "GET", "HEAD"};
+  for (size_t i = 0; i < 4; i++) {
     voxgig_value* sent = sent_headers(wants[i], 0 == i ? cmap(1, "x", v_int(1)) : v_undef(), 1 == i ? plan : NULL,
       v_undef(), cmap(1, "content-type", v_str("application/json")));
     CHECK_STR_EQ(get_str(sent, "content-type"), "application/json",
-                 "make_fetch_def: a DELETE with a body, streamed or not, and a GET keep that of the client");
+                 "make_fetch_def: a DELETE with a body, streamed or not, a GET and a HEAD keep that of the client");
   }
 }
 
@@ -446,6 +451,104 @@ static void test_make_url_the_parameters_follow_the_query_a_path_holds(void) {
     CHECK_STR_EQ(err ? err->code : url, CASES[i][3], CASES[i][0]);
     CHECK(v_is_noval(getp(ctx->result->resmatch, "api_key")), "make_url: no credential in the match");
     if (NULL == err) free(url);
+  }
+}
+
+static void test_make_url_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty(void) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  voxgig_value* query = cmap(2, "m", cmap(2, "a", v_int(1), "b", v_null()),
+                             "q", clist(3, v_str("a"), v_null(), v_str("b")));
+  ctx->spec = spec_new(cmap(3, "base", v_str("http://h"), "path", v_str("/x"), "query", query));
+  ctx->result = result_new(v_map());
+  PNError* err = NULL;
+  char* url = make_url_util(ctx, &err);
+  CHECK_STR_EQ(err ? err->code : url, "http://h/x?a=1&b=&q=a&q=&q=b", "make_url: an empty value for each null");
+  if (NULL == err) free(url);
+}
+
+// OpenAPI's simple style, which a path and a header have where they declare none.
+static void test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style(void) {
+  const struct { voxgig_value* id; const char* want; } cases[] = {
+    {clist(2, v_str("a"), v_str("b c")), "http://h/x/a,b%20c"},
+    {cmap(3, "r", v_num(1), "g", v_bool(true), "n", v_null()), "http://h/x/g,true,r,1"},
+    {v_str("a,b"), "http://h/x/a%2Cb"},
+    {v_list(), "url_param_missing"},
+  };
+  pl_client(v_undef());
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    Context* ctx = pl_ctx(v_undef());
+    ctx->spec = spec_new(cmap(3, "base", v_str("http://h"), "path", v_str("/x/{id}"),
+                              "params", cmap(1, "id", cases[i].id)));
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    CHECK_STR_EQ(err ? err->code : url, cases[i].want, cases[i].want);
+    if (NULL == err) free(url);
+  }
+}
+
+static voxgig_value* prepared_headers(voxgig_value* call) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  ctx->point = cmap(1, "args", cmap(1, "header", ub_arg("header", "tags", "X-Tags")));
+  ctx->reqmatch = cmap(1, "tags", clist(2, v_str("a"), v_num(1)));
+  ctx->ctrl->headers = call;
+  return prepare_headers_util(ctx);
+}
+
+static void test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives(void) {
+  const struct { voxgig_value* given; const char* want; } cases[] = {
+    {v_num(5), "5"}, {v_num(2.5), "2.5"}, {v_bool(false), "false"},
+    {clist(3, v_str(""), v_str("a"), v_num(1)), ",a,1"}, {cmap(1, "a", v_num(1)), "a,1"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    CHECK_STR_EQ(get_str(prepared_headers(cmap(1, "X-A", cases[i].given)), "X-A"), cases[i].want, cases[i].want);
+  }
+  voxgig_value* out = prepared_headers(cmap(1, "Cookie", clist(2, v_str("a=1"), v_str("b=2"))));
+  CHECK_STR_EQ(get_str(out, "Cookie"), "a=1; b=2", "prepare_headers: the cookies of a list");
+  CHECK_STR_EQ(get_str(out, "x-tags"), "a,1", "prepare_headers: the list of a declared header");
+}
+
+static void test_a_number_goes_out_as_javascript_writes_it(void) {
+  const struct { voxgig_value* given; const char* text; } cases[] = {
+    {v_num(12345678.9), "12345678.9"}, {v_num(0.0005), "0.0005"}, {v_num(0.00005), "0.00005"},
+    {v_num(0.000001), "0.000001"}, {v_num(0.0000005), "5e-7"}, {v_num(-0.0000000015), "-1.5e-9"},
+    {v_num(1767225600.123456), "1767225600.123456"}, {v_num(0.1 + 0.2), "0.30000000000000004"},
+    {v_num(2.0), "2"}, {v_num(-0.0), "0"}, {v_num(1e20), "100000000000000000000"},
+    {v_num(123456789012345683968.0), "123456789012345680000"}, {v_num(1e21), "1e+21"},
+    {v_num(1.5e300), "1.5e+300"}, {v_int(INT64_C(9007199254740993)), "9007199254740993"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    voxgig_value* given = cases[i].given;
+    const char* text = cases[i].text;
+    char* sent = voxgig_escurl(v_str(text));
+    char want[128];
+    pl_client(v_undef());
+    Context* ctx = pl_ctx(v_undef());
+    ctx->spec = spec_new(cmap(4, "base", v_str("http://h"), "path", v_str("/x/{id}"),
+                              "params", cmap(1, "id", v_share(given)),
+                              "query", cmap(1, "q", clist(2, v_share(given), v_num(1)))));
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    snprintf(want, sizeof(want), "http://h/x/%s?q=%s&q=1", sent, sent);
+    CHECK_STR_EQ(err ? err->code : url, want, "a number in the URL");
+    if (NULL == err) free(url);
+
+    ctx = pl_ctx(v_undef());
+    ctx->point = cmap(1, "args", cmap(1, "cookie", ub_arg("cookie", "sid", "sid")));
+    ctx->reqmatch = cmap(1, "sid", v_share(given));
+    ctx->ctrl->headers = cmap(1, "x-a", v_share(given));
+    voxgig_value* headers = prepare_headers_util(ctx);
+    snprintf(want, sizeof(want), "sid=%s", sent);
+    CHECK_STR_EQ(get_str(headers, "x-a"), text, "a number in a header");
+    CHECK_STR_EQ(get_str(headers, "cookie"), want, "a number in a cookie");
+    size_t len = 0;
+    char* item = binary_item_text(given, &len);
+    CHECK_STR_EQ(item, text, "a number in a form");
+    free(item);
+    free(sent);
   }
 }
 
@@ -996,7 +1099,453 @@ static void test_make_point_allow_entry_may_name_an_action(void) {
   CHECK(err && strstr(err->msg, "Operation \"load:audio\""), "allow refusal names load:audio");
 }
 
+static voxgig_value* marked_chunk(void* ud, voxgig_value* arg) {
+  int* left = (int*)ud;
+  (void)arg;
+  return 0 < (*left)-- ? v_str("\xEF\xBB\xBF{\"id\":\"e1\"}") : v_undef();
+}
+
+static void test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark(void) {
+  pl_client(v_undef());
+  int left = 1;
+  Context* ctx = pl_ctx(NULL);
+  ctx->point = cmap(1, "response", cmap(2, "kind", v_str("raw"), "binary", v_bool(true)));
+  ctx->response = response_new(cmap(2, "status", v_num(422), "stream", vfn(marked_chunk, &left)));
+  ctx->result = result_new(cmap(1, "status", v_num(422)));
+  result_body_util(ctx);
+  CHECK(v_str_eq(getp(ctx->result->body, "id"), "e1"), "the record of a file point's error");
+}
+
 // =============================================================================
+// an answer and its body
+// =============================================================================
+// A transport may answer with its json alone, as the README's does.
+
+typedef struct {
+  voxgig_value* more;
+  int calls;
+} PlAnswer;
+
+static voxgig_value* an_record(void* ud, voxgig_value* arg) {
+  (void)arg;
+  ((PlAnswer*)ud)->calls++;
+  return cmap(1, "id", v_str("mock01"));
+}
+
+static voxgig_value* an_fetch(void* ud, voxgig_value* arg) {
+  (void)arg;
+  voxgig_value* res = cmap(4, "status", v_num(200), "statusText", v_str("OK"),
+    "headers", v_map(), "json", vfn(an_record, ud));
+  voxgig_map* more = voxgig_as_map(((PlAnswer*)ud)->more);
+  for (size_t i = 0; i < more->len; i++) setp(res, more->entries[i].key, more->entries[i].value);
+  return res;
+}
+
+static void check_outcome(voxgig_value* ok, voxgig_value* body, bool want_ok, bool want_body, const char* what) {
+  bool got = voxgig_is_bool(ok) && voxgig_as_bool(ok);
+  bool read = want_body ? v_eq(body, cmap(1, "id", v_str("mock01"))) : v_is_noval(body);
+  char msg[200];
+  snprintf(msg, sizeof(msg), "%s: ok %d, body %s", what, got, voxgig_stringify(body, -1));
+  CHECK(want_ok == got && read, msg);
+}
+
+static void read_answers(bool cached) {
+  static const struct {
+    const char* name;
+    bool ok;
+    bool body;
+    const char* code;
+    // The calls of json in two operations and two raw requests, without the
+    // cache and with it.
+    int calls;
+    int cached;
+  } CASES[] = {
+    {"names no body", true, true, "", 4, 2},
+    {"a null body", true, false, "", 0, 0},
+    {"a 204", true, false, "", 0, 0},
+    {"no length", true, false, "", 0, 0},
+    {"an HTTP failure", false, true, "request_status", 4, 4},
+  };
+  voxgig_value* more[] = {
+    v_map(),
+    cmap(1, "body", v_null()),
+    cmap(1, "status", v_num(204)),
+    cmap(1, "headers", cmap(1, "Content-Length", v_str("0"))),
+    cmap(1, "status", v_num(500)),
+  };
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+    PlAnswer answer = {more[i], 0};
+    // A project may start retry or the cache for every client.
+    voxgig_value* feature = cmap(2, "retry", cmap(1, "active", v_bool(false)),
+      "cache", cmap(2, "active", v_bool(cached), "ttl", v_num(10000)));
+    PNError* err = NULL;
+    PL_CLIENT = projectname_sdk_new(at_path(cmap(4, "base", v_str("http://h"), "auth", cmap(1, "active", v_bool(false)),
+      "feature", feature, "system", cmap(1, "fetch", vfn(an_fetch, &answer)))), &err);
+    CHECK(PL_CLIENT != NULL, err ? err->msg : "a client");
+    if (!PL_CLIENT) return;
+    PL_UTIL = sdk_get_utility(PL_CLIENT);
+
+    for (int round = 0; round < 2; round++) {
+      char what[120];
+      Context* ctx = pl_ctx(NULL);
+      ctx->spec = req_spec();
+      make_request_util(ctx, &err);
+      CHECK(err == NULL, "no request error");
+      make_response_util(ctx, &err);
+      CHECK(err == NULL, "no response error");
+      snprintf(what, sizeof(what), "%s%s, an operation", CASES[i].name, cached ? ", cached" : "");
+      check_outcome(v_bool(ctx->result->ok), ctx->result->body, CASES[i].ok, CASES[i].body, what);
+      CHECK_STR_EQ(ctx->result->err ? ctx->result->err->code : "", CASES[i].code, what);
+
+      voxgig_value* res = sdk_direct(PL_CLIENT, cmap(1, "path", v_str("b")), &err);
+      CHECK(err == NULL, "no direct error");
+      snprintf(what, sizeof(what), "%s%s, a raw request", CASES[i].name, cached ? ", cached" : "");
+      check_outcome(getp(res, "ok"), getp(res, "data"), CASES[i].ok, CASES[i].body, what);
+    }
+    CHECK_INT_EQ(answer.calls, cached ? CASES[i].cached : CASES[i].calls, CASES[i].name);
+  }
+}
+
+static void test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body(void) {
+  read_answers(false);
+}
+
+static void test_an_answer_reads_the_same_through_the_cache(void) {
+  if (!fh_has_feature("cache")) {
+    printf("SKIP [an_answer_reads_the_same_through_the_cache]: no cache in this SDK\n");
+    return;
+  }
+  read_answers(true);
+}
+
+// =============================================================================
+// a transform that is one path
+// =============================================================================
+
+static voxgig_value* op_record(void) {
+  return cmap(3, "id", v_str("item0"), "list",
+    clist(2, v_num(1), cmap(1, "deep", v_num(2.5))), "none", v_null());
+}
+
+static void op_change(voxgig_value* data) {
+  setp(voxgig_getelem(getp(data, "list"), v_int(1), v_undef()), "deep", v_str("changed"));
+  setp(data, "id", v_str("changed"));
+}
+
+// Gives each operation the test's own endpoint, and keeps what it resolved to.
+typedef struct {
+  Feature base;
+  bool asked;
+  bool write;
+  voxgig_value* sent;
+  voxgig_value* body;
+  voxgig_value* resdata;
+} OpDriver;
+
+static const char* op_driver_name(Feature* f) { (void)f; return "driver"; }
+
+static void op_driver_hook(Feature* f, const char* name, Context* ctx) {
+  OpDriver* d = (OpDriver*)f;
+  if (0 == strcmp(name, "PrePoint")) {
+    d->asked = true;
+    ctx_out_set_point_val(ctx, cmap(5, "method", v_str(0 == strcmp(ctx->op->name, "load") ? "GET" : "POST"),
+      "parts", clist(1, v_str("a")), "params", v_list(), "args", v_map(),
+      "transform", cmap(2, "req", v_str("`reqdata`"), "res", v_str("`body.items`"))));
+  }
+  if (d->write && 0 == strcmp(name, "PreRequest")) op_change(ctx->spec->body);
+  // The context ends with the call.
+  if (0 == strcmp(name, "PreDone")) {
+    d->body = voxgig_retain(ctx->result->body);
+    d->resdata = voxgig_retain(ctx->result->resdata);
+  }
+}
+
+static const FeatureVT OP_DRIVER_VT = {
+  op_driver_name, nf_active, NULL, nf_init, op_driver_hook, NULL,
+};
+
+static voxgig_value* op_fetch(void* ud, voxgig_value* arg) {
+  voxgig_value* body = getp(voxgig_getelem(arg, v_int(1), v_undef()), "body");
+  voxgig_list_push(voxgig_as_list(((OpDriver*)ud)->sent), body);
+  return cmap(4, "status", v_num(200), "statusText", v_str("OK"), "headers", v_map(),
+    "json", json_thunk(cmap(1, "items", op_record())));
+}
+
+// Its hooks are the test's alone, so that no feature of the project takes a part.
+static OpDriver* op_driver(bool clean) {
+  OpDriver* d = (OpDriver*)calloc(1, sizeof(OpDriver));
+  d->base.vt = &OP_DRIVER_VT;
+  d->sent = v_list();
+  voxgig_value* feature = cmap(2, "retry", cmap(1, "active", v_bool(false)),
+    "cache", cmap(1, "active", v_bool(false)));
+  PNError* err = NULL;
+  PL_CLIENT = projectname_sdk_new(at_path(cmap(5, "base", v_str("http://h"), "auth", cmap(1, "active", v_bool(false)),
+    "clean", cmap(1, "active", v_bool(clean)), "feature", feature,
+    "system", cmap(1, "fetch", vfn(op_fetch, d)))), &err);
+  CHECK(NULL != PL_CLIENT, err ? err->msg : "one path: a client");
+  PL_CLIENT->features = (Feature**)calloc(1, sizeof(Feature*));
+  PL_CLIENT->features[0] = (Feature*)d;
+  PL_CLIENT->features_len = PL_CLIENT->features_cap = 1;
+  return d;
+}
+
+// The entity the operation resolves to, or NULL where none has it.
+static Entity* op_run(OpDriver* d, const char* op, voxgig_value* arg, voxgig_value* ctrl) {
+  voxgig_map* names = voxgig_as_map(getp(make_config(), "entity"));
+  Entity* e = NULL;
+  for (size_t i = 0; i < names->len && NULL == e; i++) {
+    voxgig_value* found = getp(getp(names->entries[i].value, "op"), op);
+    if (voxgig_is_map(found)) e = sdk_entity(PL_CLIENT, names->entries[i].key, NULL);
+  }
+  if (NULL == e) return NULL;
+  PNError* err = NULL;
+  d->asked = false;
+  const EntityVT* vt = e->vt;
+  Entity* (*call)(Entity*, voxgig_value*, voxgig_value*, PNError**) =
+    0 == strcmp(op, "load") ? vt->load : 0 == strcmp(op, "create") ? vt->create
+    : 0 == strcmp(op, "update") ? vt->update : 0 == strcmp(op, "patch") ? vt->patch : vt->remove;
+  Entity* got = call(e, arg, ctrl, &err);
+  CHECK(NULL == err && NULL != got && d->asked, err ? err->msg : op);
+  return err || !d->asked ? NULL : got;
+}
+
+static const char* OP_SINGLE[] = { "load", "create", "update", "patch", "remove" };
+
+static void test_one_path_an_entity_holds_the_record_itself_and_hands_out_copies(void) {
+  for (int i = 0; i < 5; i++) {
+    OpDriver* d = op_driver(true);
+    Entity* e = op_run(d, OP_SINGLE[i], v_map(), v_undef());
+    if (NULL == e) continue;
+    op_change(e->vt->data(e, NULL));
+    CHECK(v_eq(e->vt->data(e, NULL), op_record()), "one path: a change to what data() gave reached the entity");
+    voxgig_value* items = getp(d->body, "items");
+    CHECK(items == d->resdata, "one path: the result is the value at that path itself");
+    op_change(items);
+    CHECK(v_str_eq(getp(e->vt->data(e, NULL), "id"), "changed"), "one path: the record was copied");
+  }
+}
+
+static void test_one_path_a_body_is_a_copy_which_a_hook_may_write_into(void) {
+  for (int i = 1; i < 4; i++) {
+    OpDriver* d = op_driver(true);
+    voxgig_value* data = op_record();
+    op_run(d, OP_SINGLE[i], data, v_undef());
+    d->write = true;
+    op_run(d, OP_SINGLE[i], data, v_undef());
+    CHECK(v_eq(data, op_record()), "one path: a hook changed the data of the caller");
+    voxgig_list* sent = voxgig_as_list(d->sent);
+    if (0 == sent->len) continue;
+    CHECK(v_str_eq(sent->items[0], "{\"id\":\"item0\",\"list\":[1,{\"deep\":2.5}],\"none\":null}"), "one path: the body");
+    CHECK(v_str_eq(sent->items[1], "{\"id\":\"changed\",\"list\":[1,{\"deep\":\"changed\"}],\"none\":null}"),
+      "one path: the body a hook wrote into");
+  }
+}
+
+// What a path that leads nowhere gives, and a stored null, is what transform() gives.
+static void test_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped(void) {
+  voxgig_value* shape = cmap(2, "id", v_str("`body.items.id`"), "none", v_str("`body.nope`"));
+  struct { voxgig_value* form; voxgig_value* want; } cases[] = {
+    { v_str("`body.items`"), op_record() },
+    { v_str("`body.items.list.0`"), v_num(1) },
+    { v_str("`body.nope`"), v_undef() },
+    { v_str("`body.items.none`"), v_undef() },
+    { shape, cmap(1, "id", v_str("item0")) },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    pl_client(v_undef());
+    Context* ctx = pl_ctx(NULL);
+    ctx->spec = req_spec();
+    ctx->point = cmap(1, "transform", cmap(1, "res", cases[i].form));
+    ctx->result = result_new(cmap(2, "ok", v_bool(true), "body", cmap(1, "items", op_record())));
+    PNError* err = NULL;
+    make_result_util(ctx, &err);
+    voxgig_value* got = ctx->result->resdata;
+    CHECK(NULL == err && (v_is_noval(cases[i].want) ? v_is_noval(got) : v_eq(got, cases[i].want)),
+      voxgig_stringify(cases[i].form, -1));
+  }
+}
+
+static void test_one_path_an_explain_record_holds_data_of_its_own_with_clean_off_too(void) {
+  for (int clean = 0; clean < 2; clean++) {
+    voxgig_value* explain = v_map();
+    Entity* e = op_run(op_driver(1 == clean), "load", v_map(), cmap(1, "explain", explain));
+    if (NULL == e) continue;
+    voxgig_value* held = getp(explain, "result");
+    voxgig_value* data[] = { getp(getp(held, "body"), "items"), getp(held, "resdata") };
+    for (int i = 0; i < 2; i++) {
+      CHECK(v_eq(data[i], op_record()), "one path: the data of the explain record");
+      op_change(data[i]);
+    }
+    CHECK(v_eq(e->vt->data(e, NULL), op_record()), "one path: a change to the explain record reached the entity");
+  }
+}
+
+// =============================================================================
+// event stream
+// =============================================================================
+
+#define EVENTS "text/event-stream"
+#define STREAM "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+static int EV_STATUS;
+static const char* EV_TYPE;
+static const char* EV_TEXT;
+
+// Answers as the SDK's own transport does: the JSON value where the text is one.
+static voxgig_value* fx_events(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  voxgig_value* json = json_parse(EV_TEXT);
+  return cmap(6, "status", v_num(EV_STATUS), "statusText", v_str("Said"),
+    "headers", cmap(1, "content-type", v_str(EV_TYPE)), "json", json_thunk(json),
+    "body", v_str(EV_TEXT), "unreadable", v_bool('\0' != EV_TEXT[0] && v_is_noval(json)));
+}
+
+static void ev_answers(voxgig_value* sdkopts, int status, const char* type, const char* text) {
+  pl_client(sdkopts);
+  util_with(fx_events);
+  EV_STATUS = status;
+  EV_TYPE = type;
+  EV_TEXT = text;
+}
+
+static Context* ev_call(const char* opname, voxgig_value* sdkopts, int status, const char* type,
+                        const char* text) {
+  ev_answers(sdkopts, status, type, text);
+  Context* ctx = pl_ctx(v_undef());
+  ctx->op = operation_new(cmap(1, "name", v_str(opname)));
+  ctx->point = cmap(2, "response", cmap(2, "kind", v_str("json"), "media", v_str("application/json")),
+    "transform", cmap(1, "res", v_str("`body.item`")));
+  ctx->spec = req_spec();
+  PNError* err = NULL;
+  make_request_util(ctx, &err);
+  make_response_util(ctx, &err);
+  make_result_util(ctx, &err);
+  CHECK(NULL == err, "the pipeline's steps raise nothing");
+  return ctx;
+}
+
+static bool ev_record_is(Context* ctx, const char* text) {
+  return ctx->result->ok && v_eq(ctx->result->resdata, cmap(1, "$body", v_str(text)));
+}
+
+static void test_event_stream_its_text_is_the_record_which_no_response_transform_reads(void) {
+  const char* ops[] = { "load", "create", "update", "patch", "remove" };
+  for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+    Context* ctx = ev_call(ops[i], v_undef(), 200, EVENTS, STREAM);
+    CHECK(ev_record_is(ctx, STREAM), ops[i]);
+    CHECK_STR_EQ(voxgig_as_string(ctx->result->text), STREAM, ops[i]);
+  }
+}
+
+static void test_event_stream_its_type_counts_in_any_case_and_with_parameters(void) {
+  const char* types[] = { "text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y" };
+  for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+    CHECK(ev_record_is(ev_call("create", v_undef(), 200, types[i], STREAM), STREAM), types[i]);
+  }
+}
+
+static void test_event_stream_an_empty_one_is_an_empty_text_and_a_204_has_none(void) {
+  CHECK(ev_record_is(ev_call("load", v_undef(), 200, EVENTS, ""), ""), "an empty stream");
+  Context* ctx = ev_call("load", v_undef(), 204, EVENTS, "");
+  CHECK(ctx->result->ok && v_is_noval(ctx->result->resdata), "a 204");
+}
+
+// A server may send plain JSON under this type, which has always given its record.
+static void test_event_stream_a_body_that_is_one_json_value_is_its_record_not_a_text(void) {
+  Context* ctx = ev_call("load", v_undef(), 200, EVENTS, "{\"item\": {\"id\": \"e1\"}}");
+  CHECK(v_eq(ctx->result->resdata, cmap(1, "id", v_str("e1"))), "one JSON value");
+}
+
+static void test_event_stream_a_list_another_type_and_a_failed_status_keep_their_errors(void) {
+  struct { const char* op; int status; const char* type; const char* code; } cases[] = {
+    { "list", 200, EVENTS, "response_content_type" },
+    { "load", 200, "text/html", "response_content_type" },
+    { "load", 200, "text/plain", "response_content_type" },
+    { "load", 401, EVENTS, "request_status" },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    Context* ctx = ev_call(cases[i].op, v_undef(), cases[i].status, cases[i].type, STREAM);
+    PNError* err = ctx->result->err;
+    CHECK(!ctx->result->ok && NULL != err, cases[i].code);
+    if (NULL == err) continue;
+    CHECK_STR_EQ(err->code, cases[i].code, cases[i].type);
+    CHECK(NULL != strstr(err->msg, "body: event: ping"), err->msg);
+  }
+}
+
+static void test_event_stream_it_is_held_to_limit_buffer(void) {
+  char text[66];
+  memset(text, 'x', sizeof(text));
+  text[64] = '\0';
+  voxgig_value* bound = cmap(1, "limit", cmap(1, "buffer", v_num(64)));
+  CHECK(ev_record_is(ev_call("load", bound, 200, EVENTS, text), text), "a text as long as the bound");
+  text[64] = 'x';
+  text[65] = '\0';
+  Context* ctx = ev_call("load", bound, 200, EVENTS, text);
+  CHECK_STR_EQ(NULL == ctx->result->err ? "" : ctx->result->err->code, "response_too_large", "one byte past it");
+}
+
+static void test_event_stream_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file(void) {
+  voxgig_value* clean = cmap(2, "values", clist(1, v_str("PIPELINE-STREAM-a1b2c3d4e5f6")),
+    "mask", v_str("[redacted]"));
+  Context* ctx = ev_call("load", cmap(1, "clean", clean), 200, EVENTS,
+    "data: PIPELINE-STREAM-a1b2c3d4e5f6\n\n");
+  CHECK(v_eq(clean_util(ctx, ctx->result->body), cmap(1, "$body", v_str("data: [redacted]\n\n"))),
+    "the cleaned copy");
+}
+
+static voxgig_value* ev_direct(int status, const char* type, const char* text) {
+  ev_answers(v_undef(), status, type, text);
+  PL_CLIENT->utility->fetcher = PL_UTIL->fetcher;
+  PNError* err = NULL;
+  voxgig_value* res = sdk_direct(PL_CLIENT, cmap(3, "method", v_str("POST"), "path", v_str("/thing"),
+    "body", cmap(1, "stream", v_bool(true))), &err);
+  CHECK(NULL == err, "a direct call raises nothing");
+  return res;
+}
+
+static void test_event_stream_direct_answers_its_text_as_the_data(void) {
+  const char* texts[] = { STREAM, "" };
+  for (size_t i = 0; i < 2; i++) {
+    voxgig_value* res = ev_direct(200, "text/event-stream; charset=utf-8", texts[i]);
+    CHECK(v_eq(getp(res, "ok"), v_bool(true)) && v_is_noval(getp(res, "err")), "the call is a success");
+    CHECK(v_eq(getp(res, "data"), v_str(texts[i])), "its data");
+    CHECK(v_eq(getp(res, "text"), v_str(texts[i])), "its text");
+  }
+  voxgig_value* one = ev_direct(200, EVENTS, "{\"id\": \"e1\"}");
+  CHECK(v_eq(getp(one, "data"), cmap(1, "id", v_str("e1"))), "one JSON value");
+  struct { int status; const char* type; const char* said; } failed[] = {
+    { 200, "text/html", "expected JSON, got text/html" }, { 401, EVENTS, "request: 401: Said" },
+  };
+  for (size_t i = 0; i < 2; i++) {
+    voxgig_value* res = ev_direct(failed[i].status, failed[i].type, STREAM);
+    const char* said = get_str(res, "err");
+    CHECK(v_eq(getp(res, "ok"), v_bool(false)), failed[i].said);
+    CHECK(NULL != said && NULL != strstr(said, failed[i].said), NULL == said ? "no error" : said);
+  }
+}
+
+static void test_failed_graphql_gives_the_code_of_the_kind_its_server_names(void) {
+  struct { const char* first; const char* code; bool missing; } cases[] = {
+    { "{\"type\": \"NOT_FOUND\"}", "request_notfound", true },
+    { "{\"extensions\": {\"code\": \"THROTTLED\"}}", "request_ratelimit", false },
+    { "{\"message\": \"No kind\"}", "request_graphql", false },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char* code = graphql_error_code(json_parse(cases[i].first));
+    CHECK_STR_EQ(code, cases[i].code, cases[i].first);
+    PNError* named = pn_error_new(code, "x");
+    CHECK(cases[i].missing == pn_error_not_found(named), cases[i].first);
+    pn_error_free(named);
+  }
+  ev_answers(v_undef(), 200, "application/json", "{\"errors\": [{\"message\": \"No such thing\"}]}");
+  PL_CLIENT->utility->fetcher = PL_UTIL->fetcher;
+  PNError* err = NULL;
+  voxgig_value* res = sdk_graphql(PL_CLIENT, "query { a }", v_undef(), v_undef(), &err);
+  CHECK(NULL == err && v_eq(getp(res, "ok"), v_bool(false)), "a failed request");
+  CHECK(v_eq(getp(res, "err"), v_str("ProjectNameSDK: graphql: No such thing")), "its message");
+}
+
 // an answer the SDK does not hand on is let go, once
 // =============================================================================
 
@@ -1030,9 +1579,48 @@ static voxgig_value* fx_unread(Fetcher* s, Context* c, const char* u, voxgig_val
   (void)s; (void)c; (void)u; (void)fd; *e = NULL;
   return pl_held(200, false);
 }
+static voxgig_value* fx_null_body(Fetcher* s, Context* c, const char* u, voxgig_value* fd,
+                                  PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  voxgig_value* res = pl_held(200, true);
+  voxgig_map_set(voxgig_as_map(res), "body", v_null());
+  return res;
+}
 static voxgig_value* fx_read(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
   (void)s; (void)c; (void)u; (void)fd; *e = NULL;
   return pl_held(200, true);
+}
+
+// The query of the URL a raw request asks, or the code that refuses it.
+static const char* ra_asked(voxgig_value* args) {
+  PNError* err = NULL;
+  voxgig_value* def = sdk_prepare(PL_CLIENT, args, &err);
+  if (NULL != err) return err->code;
+  const char* url = get_str(def, "url");
+  const char* query = NULL == url ? NULL : strchr(url, '?');
+  return NULL == query ? "" : query;
+}
+
+static void test_raw_request_takes_a_query_as_text_and_refuses_an_argument_without_names(void) {
+  pl_client(cmap(1, "base", v_str("http://h")));
+  const char* path = "x?z=0#end";
+  const char* texts[] = { "q=1", "?q=1" };
+  for (size_t i = 0; i < 2; i++) {
+    CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), "query", v_str(texts[i]))), "?z=0&q=1#end", texts[i]);
+  }
+  CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), "query", v_str(""))), "?z=0#end", "an empty text");
+  const char* names[] = { "headers", "query", "params" };
+  for (size_t i = 0; i < 3; i++) {
+    CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), names[i], v_null())), "?z=0#end", names[i]);
+    CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), names[i], clist(1, v_str("a")))),
+      "request_args_invalid", names[i]);
+    CHECK_STR_EQ(ra_asked(cmap(2, "path", v_str(path), names[i], v_num(5))), "request_args_invalid", names[i]);
+  }
+  CHECK_STR_EQ(ra_asked(v_str("x")), "request_args_invalid", "a text in place of the arguments");
+  PNError* err = NULL;
+  voxgig_value* res = sdk_direct(PL_CLIENT, cmap(2, "path", v_str("x"), "headers", v_str("X-A: 1")), &err);
+  const char* told = get_str(res, "err");
+  CHECK(NULL != told && NULL != strstr(told, "takes names with their values, got string"), "what direct() says");
 }
 
 static void test_letgo_make_request_beside_an_error(void) {
@@ -1048,9 +1636,9 @@ static void test_letgo_make_request_beside_an_error(void) {
 }
 
 static void test_letgo_direct(void) {
-  FetchFn fns[] = { fx_beside, fx_204, fx_unread, fx_read };
-  int released[4];
-  for (int i = 0; i < 4; i++) {
+  FetchFn fns[] = { fx_beside, fx_204, fx_unread, fx_null_body, fx_read };
+  int released[5];
+  for (int i = 0; i < 5; i++) {
     pl_client(cmap(1, "base", v_str("http://h")));
     Fetcher* f = (Fetcher*)calloc(1, sizeof(Fetcher));
     f->fn = fns[i];
@@ -1061,10 +1649,33 @@ static void test_letgo_direct(void) {
     released[i] = PL_RELEASED;
   }
   char got[96];
-  snprintf(got, sizeof(got), "beside an error %d, 204 %d, no json %d, read %d",
-    released[0], released[1], released[2], released[3]);
-  CHECK_STR_EQ(got, "beside an error 1, 204 1, no json 1, read 0",
+  snprintf(got, sizeof(got), "beside an error %d, 204 %d, no json %d, a null body %d, read %d",
+    released[0], released[1], released[2], released[3], released[4]);
+  CHECK_STR_EQ(got, "beside an error 1, 204 1, no json 1, a null body 1, read 0",
     "let go: an answer direct() does not read, once");
+}
+
+// A failed call's answer that offers no json: no step reads it.
+static void test_letgo_an_unread_answer_to_a_failed_call(void) {
+  int released[3];
+  for (int i = 0; i < 3; i++) {
+    pl_client(v_undef());
+    Context* ctx = pl_ctx(NULL);
+    ctx->spec = spec_new(cmap(1, "step", v_str("s")));
+    ctx->response = response_new(pl_held(0 == i ? 200 : 503, 2 == i));
+    if (0 == i) ctx->response->err = context_make_error(ctx, "own", "own");
+    ctx->result = result_new(v_map());
+    PL_RELEASED = 0;
+    PNError* err = NULL;
+    make_response_util(ctx, &err);
+    CHECK(NULL != ctx->result->err, "let go: the call failed");
+    released[i] = PL_RELEASED;
+  }
+  char got[96];
+  snprintf(got, sizeof(got), "its own error %d, a failed status %d, read by its json %d",
+    released[0], released[1], released[2]);
+  CHECK_STR_EQ(got, "its own error 1, a failed status 1, read by its json 0",
+    "let go: an unread answer to a failed call, once");
 }
 
 int main(void) {
@@ -1073,7 +1684,7 @@ int main(void) {
   RUN(test_make_response_2xx_parses_body_and_marks_ok);
   RUN(test_make_response_records_to_ctrl_explain);
   RUN(test_make_result_guards_missing_spec_result);
-  RUN(test_make_result_list_op_wraps_resdata_into_entities);
+  RUN(test_make_result_leaves_the_entities_of_a_list_to_the_operation);
   RUN(test_make_result_empty_list_yields_empty_resdata);
   RUN(test_make_request_guards_missing_spec);
   RUN(test_make_request_transport_error_carried_on_response);
@@ -1083,11 +1694,15 @@ int main(void) {
   RUN(test_prepare_body_undeclared_sends_the_arguments_without_one);
   RUN(test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays);
   RUN(test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments);
-  RUN(test_make_fetch_def_a_delete_without_a_body_states_no_content_type);
+  RUN(test_make_fetch_def_a_write_or_a_delete_without_a_body_states_no_content_type);
   RUN(test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes);
-  RUN(test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one);
+  RUN(test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
   RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
+  RUN(test_make_url_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty);
+  RUN(test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style);
+  RUN(test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives);
+  RUN(test_a_number_goes_out_as_javascript_writes_it);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);
@@ -1123,8 +1738,26 @@ int main(void) {
     }
   }
   RUN(test_make_point_allow_entry_may_name_an_action);
+  RUN(test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark);
+  RUN(test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body);
+  RUN(test_an_answer_reads_the_same_through_the_cache);
+  RUN(test_one_path_an_entity_holds_the_record_itself_and_hands_out_copies);
+  RUN(test_one_path_a_body_is_a_copy_which_a_hook_may_write_into);
+  RUN(test_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped);
+  RUN(test_one_path_an_explain_record_holds_data_of_its_own_with_clean_off_too);
+  RUN(test_event_stream_its_text_is_the_record_which_no_response_transform_reads);
+  RUN(test_event_stream_its_type_counts_in_any_case_and_with_parameters);
+  RUN(test_event_stream_an_empty_one_is_an_empty_text_and_a_204_has_none);
+  RUN(test_event_stream_a_body_that_is_one_json_value_is_its_record_not_a_text);
+  RUN(test_event_stream_a_list_another_type_and_a_failed_status_keep_their_errors);
+  RUN(test_event_stream_it_is_held_to_limit_buffer);
+  RUN(test_event_stream_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file);
+  RUN(test_event_stream_direct_answers_its_text_as_the_data);
+  RUN(test_failed_graphql_gives_the_code_of_the_kind_its_server_names);
+  RUN(test_raw_request_takes_a_query_as_text_and_refuses_an_argument_without_names);
   RUN(test_letgo_make_request_beside_an_error);
   RUN(test_letgo_direct);
+  RUN(test_letgo_an_unread_answer_to_a_failed_call);
 
   printf("pipeline: %d unit tests run\n", TESTS);
   TEST_SUMMARY("pipeline");

@@ -8,6 +8,7 @@
 # (case-insensitive). The key generator is injectable via "keygen".
 
 require_relative 'base_feature'
+require_relative '../core/helpers'
 
 class ProjectNameIdempotencyFeature < ProjectNameBaseFeature
   def initialize
@@ -76,7 +77,6 @@ class ProjectNameIdempotencyFeature < ProjectNameBaseFeature
   def _genkey
     keygen = @options["keygen"]
     return keygen.call if keygen.is_a?(Proc)
-    h = -> { rand(0x10000000).to_s(16) }
-    (h.call + h.call + h.call + h.call).ljust(24, "0")[0, 24]
+    ProjectNameHelpers.random_hex(12)
   end
 end

@@ -29,6 +29,7 @@ import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ParamDef
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Result
+import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
@@ -71,6 +72,13 @@ class PrimaryUtilityTest {
       return r
     }
 
+    // What a case that gives no option expects: this SDK's own defaults, which
+    // its project may set.
+    private fun ownDefaults(out: Map<*, *>, spec: Any?): Map<String, Any?> = out.entries.associate { (key, value) ->
+      val own = (spec as? Map<*, *>)?.get(key)
+      key as String to if (value is Map<*, *>) ownDefaults(value, own) else own
+    }
+
     // The options a case gives, by id or by an earlier path, where this SDK sets
     // them, with what makeOptions returns; an error naming an option by an
     // earlier name names it by today's.
@@ -90,7 +98,13 @@ class PrimaryUtilityTest {
             }
             val match = kase["match"] as? MutableMap<String, Any?>
             val out = match?.get("out")
-            if ("makeOptions" == name && out is Map<*, *>) match["out"] = RunnerSupport.translated(out as Map<String, Any?>)
+            if ("makeOptions" == name && out is Map<*, *>) {
+              val expected = RunnerSupport.translated(out as Map<String, Any?>)
+              val vin = Helpers.toMapAny(kase["in"])
+              val given = listOf(vin?.get("options"), Helpers.toMapAny(vin?.get("config"))?.get("options"))
+              match["out"] = if (given.any { it is Map<*, *> && it.isNotEmpty() }) expected
+                else ownDefaults(expected, Schema.optspec)
+            }
             val err = kase["err"]
             if (err is String) kase["err"] = RunnerSupport.renamedText(err)
           }
@@ -467,7 +481,9 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", mapOf("active" to false))))
+      // A project may start cache for every client, which would answer the second.
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", mapOf("active" to false),
+        "feature", mapOf("cache" to mapOf("active" to false)))))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)

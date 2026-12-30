@@ -19,7 +19,8 @@ import {
 } from '@voxgig/apidef'
 
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 // A custom action is not a vtable slot the sweep can call by name.
@@ -58,7 +59,7 @@ const TestClean = cmp(function TestClean(props: any) {
   const candidates: Candidate[] = []
   const entities = each(entityCollection(model)).filter((e: any) => false !== e.active)
   each(entities, (entity: ModelEntity) => {
-    const evar = cVarName(entity.name)
+    const evar = cEntityName(entity.name)
     const ops = Object.keys((entity as any).op || {})
       .filter((op) => CRUD.includes(op))
       .sort((a, b) => CRUD.indexOf(a) - CRUD.indexOf(b))

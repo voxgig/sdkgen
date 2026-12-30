@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,6 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
+import { luaObject, quickOptions } from './utility_lua'
 import { fileLang } from './fileexample_lua'
 
 import { LANG, luaKey } from './Language_lua'
@@ -174,6 +176,29 @@ same parameters as \`direct()\`.
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data_get()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['the `null` of `dkjson` or of `lua-cjson`', '`null`'],
+        ['a table whose keys count up from 1', 'a list'],
+        ['what `table.pack` returns', 'a list, with `null` for a `nil` between two values'],
+        ['a date of LuaDate, or another date object whose text is ISO 8601', 'its ISO 8601 text'],
+        ['an object with a `__tojson` metamethod', 'what that metamethod returns'],
+        ['an object with a `__tostring` metamethod and no fields', 'its text'],
+        ['any object with a `__tostring` metamethod, in a path or a header', 'its text'],
+        ['any other table or object', 'an object that holds its fields, except for functions'],
+      ],
+      map: 'a table of names',
+      formless: 'a coroutine, an open file or a table with names beside a list',
+      direct: '`direct()`',
+      names: 'a table of names or a list of pairs',
+    })
+
+
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
@@ -222,6 +247,23 @@ local ${eVar} = client:${ent.Name}(nil)
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a string',
+        source: 'a source made by `client.binary.bytes(data, { name = ..., type = ... })`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `local ${'list' === op ? 'results' : 'result'}, err = client:${ent.Name}():${op}({
+${args.map((it) => `  ${luaKey(it.name)} = ${luaLit(it.type, it.text)},\n`).join('')}})`,
+      })
 
 
       if (opnames.length > 0) {
@@ -308,12 +350,7 @@ ${updateLines}})
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a string',
-              source: 'a source made by `client.binary.bytes(data, { name = ..., type = ... })`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -373,22 +410,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), luaObject)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`lua
-local client = sdk.new({
-  feature = {
-`)
-        off.map((f: any) => {
-          Content(`    ${f.name} = { active = true },
-`)
-        })
-        Content(`  },
-})
+\`\`\`lua
+local client = sdk.new(${luaObject(options, '')})
 \`\`\`
 
 `)

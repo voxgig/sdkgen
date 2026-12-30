@@ -157,6 +157,23 @@ describe('client options table', () => {
     strictEqual(token['auth.active'][1], '`true`')
   })
 
+  test('a moved option keeps the project configuration as its default', async () => {
+    const moves: Record<string, string> = {
+      base: 'endpoint.base', headers: 'request.headers', 'server.variable': 'endpoint.vars', auth: 'security',
+      'auth.active': 'security.active', 'auth.name': 'security.name', 'auth.prefix': 'security.prefix',
+      'auth.scheme': 'security.scheme',
+    }
+    const named = BASIC_TEMPLATED.replace("name: 'Authorization'", "name: 'X-Key'")
+    const rows = table(await render(makeModel(['ts'], undefined, named)))
+    const moved = table(await render(makeModel(['ts'], undefined, named + 'main: kit: option: {\n' +
+      Object.entries(moves).map(([id, path]) => `  '${id}': path: '${path}'\n`).join('') + '}\n')))
+    for (const [id, path] of Object.entries(moves).filter(([id]) => null != rows[id])) {
+      deepStrictEqual(moved[path], rows[id], path)
+    }
+    deepStrictEqual([moved['endpoint.base'][1], moved['security.name'][1]],
+      ["`'https://{tenant}.example.test/{region}'`", "`'X-Key'`"])
+  })
+
   test('a credential\'s default is never printed', async () => {
     const out = await render(makeModel(['ts'], undefined, BASIC_TEMPLATED + PROBE))
     const rows = table(out)

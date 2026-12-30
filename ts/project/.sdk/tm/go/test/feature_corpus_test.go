@@ -1,6 +1,5 @@
 package sdktest
 
-
 import (
 	"bytes"
 	"context"
@@ -192,9 +191,7 @@ func fcOptions(kase map[string]any, fetcher any) map[string]any {
 		opts[k] = v
 	}
 	fcServerVariables(opts)
-	if f := fcScripted(kase["feature"]); nil != f {
-		place(opts, pathOf("feature"), f, true)
-	}
+	fcScripted(opts, kase["feature"])
 	place(opts, pathOf("utility"), map[string]any{"fetcher": fetcher}, true)
 	// Outside test mode each required option is set, but the one a refusal names.
 	left := ""
@@ -229,20 +226,58 @@ func fcServerVariables(opts map[string]any) {
 	}
 }
 
-// A case's features, with the mock transport off where the case names no
-// test feature itself, so test mode answers from the case's script.
-func fcScripted(feature any) any {
+// A case's features, and off where the case does not name it: the mock
+// transport, so test mode answers from the case's script, and each feature the
+// project starts for every client.
+func fcScripted(opts map[string]any, feature any) {
 	carried, _ := sdk.MakeConfig()["feature"].(map[string]any)
-	list, listed := feature.([]any)
-	if _, has := carried["test"]; !has || (nil != feature && !listed) {
-		return feature
-	}
+	list, _ := feature.([]any)
+	byName, mapped := feature.(map[string]any)
+	named := map[string]bool{}
 	for _, item := range list {
-		if entry, _ := item.(map[string]any); "test" == entry["name"] {
-			return feature
+		entry, _ := item.(map[string]any)
+		name, _ := entry["name"].(string)
+		named[name] = true
+	}
+	outList := append([]any{}, list...)
+	outMap := map[string]any{}
+	for name, own := range byName {
+		named[name] = true
+		outMap[name] = own
+	}
+	off := map[string]any{}
+	for _, name := range fcKeys(carried) {
+		on := !mapped
+		if "test" != name {
+			on = turnedOn(map[string]any{}, name)
+		}
+		if !on || named[name] {
+			continue
+		}
+		path := pathOf("feature." + name + ".active")
+		own := pathOf("feature") + "." + name + "."
+		if strings.HasPrefix(path, own) {
+			place(off, name+"."+path[len(own):], false)
+		} else {
+			place(opts, path, false)
 		}
 	}
-	return append(append([]any{}, list...), map[string]any{"name": "test", "active": false})
+	for _, name := range fcKeys(off) {
+		entry := map[string]any{"name": name}
+		for key, val := range core.ToMapAny(off[name]) {
+			entry[key] = val
+		}
+		outMap[name] = off[name]
+		outList = append(outList, entry)
+	}
+	if mapped {
+		feature = outMap
+	} else if 0 < len(outList) {
+		feature = outList
+	}
+	if nil != feature {
+		place(opts, pathOf("feature"), feature, true)
+	}
 }
 
 // An `extend` entry a case names becomes a feature of that name whose stages
@@ -454,8 +489,15 @@ func fcUsableOps(want int, acts fcActs) []fcOp {
 	each := func(lists [][]string, val string) bool {
 		return !slices.ContainsFunc(lists, func(list []string) bool { return !slices.Contains(list, val) })
 	}
-	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
+	probe := fcClient(map[string]any{})
+	for _, cand := range fcCandidates(probe) {
 		if !each(acts.ops, strings.ToLower(cand.method)) {
+			continue
+		}
+		if acts.numbered && !fcPagesByNumber(probe, cand) {
+			continue
+		}
+		if acts.whole && !fcAnswersWhole(probe, cand) {
 			continue
 		}
 		method := fcMethodSent(cand, map[string]any{})
@@ -472,17 +514,18 @@ func fcUsableOps(want int, acts fcActs) []fcOp {
 
 // fcActs is what some features act on: a list for each `ops` option, which
 // names operations, and for each `methods` option, which names request methods.
-type fcActs struct{ ops, methods [][]string }
+// The cases of `paging` script a list that is asked for by page number, and
+// those of `streaming` an answer that is the list alone.
+type fcActs struct {
+	ops, methods    [][]string
+	numbered, whole bool
+}
 
 func fcActsOn(features []string) fcActs {
 	named := func(key string) [][]string {
 		out := [][]string{}
 		for _, feature := range features {
-			node := sdk.SharedConfig()
-			for _, at := range []string{"feature", feature, "options"} {
-				node, _ = node[at].(map[string]any)
-			}
-			if vals, ok := node[key].([]any); ok {
+			if vals, ok := fcAt(sdk.SharedConfig(), "feature", feature, "options", key).([]any); ok {
 				list := []string{}
 				for _, val := range vals {
 					list = append(list, fmt.Sprint(val))
@@ -492,14 +535,70 @@ func fcActsOn(features []string) fcActs {
 		}
 		return out
 	}
-	return fcActs{ops: named("ops"), methods: named("methods")}
+	return fcActs{ops: named("ops"), methods: named("methods"),
+		numbered: slices.Contains(features, "paging") && fhHasFeature("paging"),
+		whole:    slices.Contains(features, "streaming") && fhHasFeature("streaming")}
+}
+
+func fcAt(node any, path ...string) any {
+	for _, key := range path {
+		m, _ := node.(map[string]any)
+		node = m[key]
+	}
+	return node
+}
+
+// fcPagesByNumber says whether every endpoint of an operation is asked for by
+// page number and keeps the parts of a page where the cases of `paging` script
+// them.
+func fcPagesByNumber(client *sdk.ProjectNameSDK, op fcOp) bool {
+	named := func(role string) string {
+		if name, _ := fcAt(sdk.SharedConfig(), "feature", "paging", "options", "param", role).(string); name != "" {
+			return name
+		}
+		return role
+	}
+	page, cursor := named("page"), named("cursor")
+	for _, point := range fcPoints(client, op) {
+		at := func(part string) string {
+			path, _ := fcAt(point, "transform", "page", part).(string)
+			return strings.ReplaceAll(path, "`", "")
+		}
+		query, _ := fcAt(point, "args", "query").([]any)
+		inQuery := func(name string) bool {
+			return slices.ContainsFunc(query, func(arg any) bool {
+				return fcAt(arg, "name") == name || fcAt(arg, "orig") == name
+			})
+		}
+		body, _ := fcAt(point, "fields").([]any)
+		if fcAt(point, "kind") == "graphql" || at("cursor") != "" ||
+			!slices.Contains([]string{"", "body.next"}, at("next")) ||
+			!slices.Contains([]string{"", "body.has_more"}, at("more")) ||
+			slices.Contains(body, any(page)) || slices.Contains(body, any(cursor)) ||
+			(inQuery(cursor) && !inQuery(page)) {
+			return false
+		}
+	}
+	return true
+}
+
+// fcAnswersWhole says whether every endpoint of an operation answers with its
+// records alone, and not under a field of the body, as many APIs and all of
+// GraphQL do.
+func fcAnswersWhole(client *sdk.ProjectNameSDK, op fcOp) bool {
+	for _, point := range fcPoints(client, op) {
+		if res, _ := fcAt(point, "transform", "res").(string); res != "" && res != "`body`" {
+			return false
+		}
+	}
+	return true
 }
 
 // fcActingOps finds what a case may drive as `#OP1` and `#OP2`: each of its
 // features acts on them.
 func fcActingOps(found map[string][]fcOp, features ...string) []fcOp {
 	acts := fcActsOn(features)
-	key := fmt.Sprintf("%q", acts)
+	key := fmt.Sprintf("%q %q %t %t", acts.ops, acts.methods, acts.numbered, acts.whole)
 	if _, done := found[key]; !done {
 		found[key] = fcUsableOps(2, acts)
 	}
@@ -566,12 +665,7 @@ func fcItemArgs() map[string]any {
 // fcPoints reads an operation's endpoints from the client's config.
 func fcPoints(client *sdk.ProjectNameSDK, op fcOp) []any {
 	entity, opname, _ := strings.Cut(op.key, ".")
-	node := any(client.GetRootCtx().Config)
-	for _, key := range []string{"entity", entity, "op", opname, "points"} {
-		m, _ := node.(map[string]any)
-		node = m[key]
-	}
-	points, _ := node.([]any)
+	points, _ := fcAt(client.GetRootCtx().Config, "entity", entity, "op", opname, "points").([]any)
 	return points
 }
 
@@ -1395,9 +1489,7 @@ func fcRunBinaryCase(kase map[string]any, ref *fcSlotRef) []string {
 		place(opts, key, options[key])
 	}
 	place(opts, pathOf("test.active"), true)
-	if f := fcScripted(kase["feature"]); nil != f {
-		place(opts, pathOf("feature"), f, true)
-	}
+	fcScripted(opts, kase["feature"])
 	place(opts, pathOf("utility"), map[string]any{"fetcher": fcBytesFetcher(res, &sent)}, true)
 	client, err := sdk.NewProjectNameSDK(opts)
 	if nil != err {
@@ -1791,8 +1883,7 @@ func fcRequiredLacking(client *sdk.ProjectNameSDK, kase map[string]any) string {
 	}
 	supplied := false
 	for _, name := range []string{"secrets", "station"} {
-		feature := core.ToMapAny(core.ToMapAny(config["feature"])[name])
-		supplied = supplied || true == core.ToMapAny(feature["options"])["active"]
+		supplied = supplied || turnedOn(map[string]any{}, name)
 	}
 	if required {
 		if listed && !supplied {
@@ -2008,8 +2099,15 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				actedOn = append(actedOn, list...)
 			}
 			if len(actedOn) > 0 && len(usable) == 0 {
-				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
-					name, strings.Join(actedOn, ", "))
+				how := ""
+				if acts.numbered {
+					how = ", by page number"
+				}
+				if acts.whole {
+					how += ", answered with the records alone"
+				}
+				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s)",
+					name, strings.Join(actedOn, ", "), how)
 				t.Skipf("this SDK has no usable operation the %s feature acts on", name)
 			}
 

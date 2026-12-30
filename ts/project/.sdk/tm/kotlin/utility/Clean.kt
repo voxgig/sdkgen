@@ -197,8 +197,7 @@ private fun addSensitive(cfg: CleanConfig, v: Any?, under: Boolean, depth: Int, 
   }
   if (v is String || v is Number) {
     if (under) {
-      registerValue(cfg, v.toString())
-      registerValue(cfg, Struct.stringify(v))
+      for (text in listOf(v.toString(), Struct.stringify(v), wireText(v))) registerValue(cfg, text)
     }
     return
   }

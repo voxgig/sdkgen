@@ -11,10 +11,12 @@ import java.util.function.Supplier;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Operation;
+import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.Param;
+import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /**
@@ -55,13 +57,17 @@ public class TestFeature extends BaseFeature {
   // cross-reference that also returns it.
   @SuppressWarnings("unchecked")
   // The record the mock keeps: the request data without `$body`, which only the
-  // wire carries.
-  private static Map<String, Object> record(Map<String, Object> reqdata) {
-    if (reqdata == null) {
+  // wire carries, and `$action`. What the path names is the text it has there.
+  private static Map<String, Object> record(Context ctx) {
+    if (ctx.reqdata == null) {
       return null;
     }
-    Map<String, Object> out = new LinkedHashMap<>(reqdata);
+    Map<String, Object> out = new LinkedHashMap<>((Map<String, Object>) Plain.bodyForm(ctx.reqdata));
+    for (ParamDef param : ParamDef.list(ctx.point)) {
+      out.computeIfPresent(param.name(), (name, held) -> Plain.sentForm(ctx.reqdata.get(name)));
+    }
     out.remove("$body");
+    out.remove("$action");
     return out;
   }
 
@@ -70,6 +76,87 @@ public class TestFeature extends BaseFeature {
   private static String declaredIdField(Object config, String entityName) {
     Object field = Struct.getpath(config, List.of("entity", entityName == null ? "" : entityName, "id", "field"));
     return field instanceof String && !"".equals(field) && !"id".equals(field) ? (String) field : null;
+  }
+
+  // The keys besides `id` a record is found by: declared field, then route
+  // parameter.
+  private static List<String> ownIdFields(Object config, String entityName) {
+    List<String> out = new ArrayList<>();
+    for (String field : new String[] {declaredIdField(config, entityName), routeIdField(config, entityName)}) {
+      if (field != null && !"id".equals(field) && !out.contains(field)) {
+        out.add(field);
+      }
+    }
+    return out;
+  }
+
+  private static final java.util.regex.Pattern PATH_PARAM =
+      java.util.regex.Pattern.compile("^\\{([^{}/]+)\\}$");
+
+  // The names of a route's path parameters, in order.
+  private static List<String> pathParams(Object point) {
+    List<String> names = new ArrayList<>();
+    Object parts = Struct.getprop(point, "parts", null);
+    for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
+      java.util.regex.Matcher m = PATH_PARAM.matcher(String.valueOf(part));
+      if (m.matches()) {
+        names.add(m.group(1));
+      }
+    }
+    return names;
+  }
+
+  private static Object actionOf(Object point) {
+    return Struct.getprop(Struct.getprop(point, "select", null), "$action", null);
+  }
+
+  // The entity's own endpoint, not a cross-reference from another resource
+  // that also returns it, by the rule makePoint falls back to: one that no
+  // action names, then a terminal `{id}`, which marks a record route, then the
+  // shallower path.
+  private static Object ownPoint(Object points) {
+    List<Object> all = points instanceof List ? (List<Object>) points : List.of();
+    List<Object> plain = all.stream().filter((pt) -> actionOf(pt) == null).toList();
+    Object best = null;
+    for (Object pt : plain.isEmpty() ? all : plain) {
+      if (best == null || (pointTerminalParam(pt) != pointTerminalParam(best) ? pointTerminalParam(pt)
+          : pointPartsLen(pt) < pointPartsLen(best))) {
+        best = pt;
+      }
+    }
+    return best;
+  }
+
+  // The parameter the entity's own route ends in, else the one query parameter
+  // it requires. A route that ends in a literal gives its last parameter, where
+  // no operation has a better answer.
+  private static String routeIdField(Object config, String entityName) {
+    String fallback = null;
+    for (String opname : new String[] {"load", "remove", "update", "patch"}) {
+      Object best = ownPoint(Struct.getpath(config,
+          List.of("entity", entityName == null ? "" : entityName, "op", opname, "points")));
+      if (best == null) {
+        continue;
+      }
+      List<String> names = pathParams(best);
+      if (pointTerminalParam(best) && !names.isEmpty()) {
+        return names.get(names.size() - 1);
+      }
+      Object query = Struct.getpath(best, List.of("args", "query"));
+      List<Object> reqd = new ArrayList<>();
+      for (Object arg : query instanceof List ? (List<Object>) query : List.of()) {
+        if (Boolean.TRUE.equals(Struct.getprop(arg, "reqd", null))) {
+          reqd.add(Struct.getprop(arg, "name", null));
+        }
+      }
+      if (reqd.size() == 1) {
+        return String.valueOf(reqd.get(0));
+      }
+      if (fallback == null && !names.isEmpty()) {
+        fallback = names.get(names.size() - 1);
+      }
+    }
+    return fallback == null ? "id" : fallback;
   }
 
   private static final java.util.regex.Pattern ITEM_ENVELOPE_RE =
@@ -131,10 +218,14 @@ public class TestFeature extends BaseFeature {
     // Ensure entity ids are correct.
     Struct.walk(entity, (key, val, parent, path) -> {
       if (path != null && path.size() == 2 && val instanceof Map && key != null) {
-        ((Map<String, Object>) val).put("id", key);
-        String idField = declaredIdField(ctx.config, path.get(0));
-        if (idField != null) {
-          ((Map<String, Object>) val).put(idField, key);
+        Map<String, Object> rec = (Map<String, Object>) val;
+        rec.put("id", key);
+        String declared = declaredIdField(ctx.config, path.get(0));
+        for (String idField : ownIdFields(ctx.config, path.get(0))) {
+          // A seed that says what its route's parameter holds keeps it.
+          if (idField.equals(declared) || rec.get(idField) == null) {
+            rec.put(idField, key);
+          }
         }
       }
       return val;
@@ -247,8 +338,7 @@ public class TestFeature extends BaseFeature {
     }
 
     if ("load".equals(op.name)) {
-      Object args = buildArgs(ctx, op, ctx.reqmatch);
-      List<Object> found = Struct.select(entmap, args);
+      List<Object> found = matching(ctx, op, entmap, ctx.reqmatch);
       Object ent = Struct.getelem(found, 0, null);
       if (ent == null) {
         return respond(ctx, 404, null, extra("statusText", "Not found"));
@@ -258,8 +348,7 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("list".equals(op.name)) {
-      Object args = buildArgs(ctx, op, ctx.reqmatch);
-      List<Object> found = Struct.select(entmap, args);
+      List<Object> found = matching(ctx, op, entmap, ctx.reqmatch);
       if (found == null) {
         return respond(ctx, 404, null, extra("statusText", "Not found"));
       }
@@ -270,15 +359,14 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("update".equals(op.name) || "patch".equals(op.name)) {
-      Object args = buildArgs(ctx, op, record(ctx.reqdata));
-      List<Object> found = Struct.select(entmap, args);
+      List<Object> found = matching(ctx, op, entmap, record(ctx));
       Object ent = Struct.getelem(found, 0, null);
       if (ent == null) {
         // update miss: 404, never another record
         return respond(ctx, 404, null, extra("statusText", "Not found"));
       }
       if (ent instanceof Map && ctx.reqdata != null) {
-        Struct.merge(Struct.jt(ent, record(ctx.reqdata)));
+        Struct.merge(Struct.jt(ent, record(ctx)));
       }
       Struct.delprop(ent, "$KEY");
       Object out = Struct.clone(ent);
@@ -289,12 +377,12 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("remove".equals(op.name)) {
-      Object args = buildArgs(ctx, op, ctx.reqmatch);
-      List<Object> found = Struct.select(entmap, args);
+      List<Object> found = matching(ctx, op, entmap, ctx.reqmatch);
       Object ent = Struct.getelem(found, 0, null);
       // Remove only the first matched entity. If nothing matches,
-      // succeed as a no-op rather than erroring.
-      if (ent instanceof Map) {
+      // succeed as a no-op rather than erroring. An action has an endpoint
+      // of its own, which leaves the record.
+      if (ent instanceof Map && null == actionOf(ctx.point)) {
         Object id = Struct.getprop(ent, "id", null);
         Struct.delprop(entmap, id);
       }
@@ -302,7 +390,7 @@ public class TestFeature extends BaseFeature {
     }
     else if ("create".equals(op.name)) {
       buildArgs(ctx, op, ctx.reqdata);
-      Object id = Param.paramValue(ctx, ctx.point, "id");
+      Object id = Plain.sentForm(Param.paramValue(ctx, ctx.point, "id"));
       if (id == null) {
         ThreadLocalRandom r = ThreadLocalRandom.current();
         id = String.format("%04x%04x%04x%04x",
@@ -310,17 +398,20 @@ public class TestFeature extends BaseFeature {
             r.nextInt(0x10000), r.nextInt(0x10000));
       }
 
-      Object ent = Struct.clone(record(ctx.reqdata));
+      Object ent = Struct.clone(record(ctx));
+      Object held = null == actionOf(ctx.point) ? null : Struct.getprop(entmap, id, null);
+      if (held instanceof Map) {
+        ent = Struct.merge(Struct.jt(held, ent));
+      }
       if (ent instanceof Map) {
         Map<String, Object> entm = (Map<String, Object>) ent;
         entm.put("id", id);
-        String idField = declaredIdField(ctx.config, op.entity);
-        if (idField != null && entm.get(idField) == null) {
-          entm.put(idField, id);
+        for (String idField : ownIdFields(ctx.config, op.entity)) {
+          if (entm.get(idField) == null) {
+            entm.put(idField, id);
+          }
         }
-        if (id instanceof String) {
-          entmap.put((String) id, entm);
-        }
+        Struct.setprop(entmap, id, entm);
         Struct.delprop(entm, "$KEY");
         Object out = Struct.clone(entm);
         if ("parts".equals(slotkind)) {
@@ -347,8 +438,7 @@ public class TestFeature extends BaseFeature {
     }
     if (writes && "raw".equals(Struct.getprop(body, "kind", null))
         && Boolean.TRUE.equals(Struct.getprop(body, "binary", null))) {
-      return null != Struct.getprop(Struct.getprop(point, "select", null), "$action", null)
-          || unnamedRead(config, entityName) ? "write" : null;
+      return null != actionOf(point) || unnamedRead(config, entityName) ? "write" : null;
     }
     Object fields = Struct.getprop(body, "fields", null);
     if (writes && "multipart".equals(Struct.getprop(body, "kind", null)) && fields instanceof List
@@ -366,7 +456,7 @@ public class TestFeature extends BaseFeature {
       Object res = Struct.getprop(point, "response", null);
       if ("raw".equals(Struct.getprop(res, "kind", null))
           && Boolean.TRUE.equals(Struct.getprop(res, "binary", null))
-          && null == Struct.getprop(Struct.getprop(point, "select", null), "$action", null)) {
+          && null == actionOf(point)) {
         return true;
       }
     }
@@ -577,20 +667,15 @@ public class TestFeature extends BaseFeature {
   // names the entity's one record: the first by key, where more are held.
   private Object slotRecord(Context ctx, Operation op, Map<String, Object> entmap) {
     Map<String, Object> args = new LinkedHashMap<>();
-    Object parts = Struct.getprop(ctx.point, "parts", null);
-    for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
-      java.util.regex.Matcher m =
-          java.util.regex.Pattern.compile("^\\{([^{}/]+)\\}$").matcher(String.valueOf(part));
-      if (m.matches()) {
-        args.put(m.group(1), Param.paramValue(ctx, ctx.point, m.group(1)));
-      }
+    for (String name : pathParams(ctx.point)) {
+      args.put(name, Param.paramValue(ctx, ctx.point, name));
     }
     Object ent;
     if (args.isEmpty()) {
       List<String> keys = Struct.keysof(entmap);
       ent = keys.isEmpty() ? null : entmap.get(keys.get(0));
     } else {
-      ent = Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), 0, null);
+      ent = Struct.getelem(matching(ctx, op, entmap, args), 0, null);
     }
     if (ent != null) {
       Struct.delprop(ent, "$KEY");
@@ -803,42 +888,78 @@ public class TestFeature extends BaseFeature {
     return v != null && !"__UNDEFINED__".equals(v);
   }
 
-  private Object buildArgs(Context ctx, Operation op, Map<String, Object> args) {
-    String opname = op.name;
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  private List<Object> matching(Context ctx, Operation op, Map<String, Object> entmap,
+      Map<String, Object> args) {
+    List<Object> found = Struct.select(entmap, buildArgs(ctx, op, args));
+    if (ctx.point == null || found == null || null != actionOf(ctx.point)) {
+      return found;
+    }
 
-    // Pick the entity's own endpoint from config, not a cross-reference from
-    // another resource that also returns it — the same rule makePoint falls
-    // back to, so the seed-data query is built from the endpoint the request
-    // will actually be sent to: a terminal `{id}` marks a record route, and
-    // failing that the shallower path wins.
-    Object points = Struct.getpath(ctx.config,
-        List.of("entity", ctx.entity == null ? "" : ctx.entity.getName(),
-            "op", opname, "points"));
-    Object point = Struct.getelem(points, 0);
-    if (points instanceof List) {
-      for (Object cand : (List<Object>) points) {
-        boolean candTerm = pointTerminalParam(cand);
-        boolean bestTerm = pointTerminalParam(point);
-        if (candTerm != bestTerm) {
-          if (candTerm) {
-            point = cand;
-          }
-        } else if (pointPartsLen(cand) < pointPartsLen(point)) {
-          point = cand;
+    Map<String, String> needs = new LinkedHashMap<>();
+    for (String kind : List.of("params", "query")) {
+      Object given = Struct.getpath(ctx.point, List.of("args", kind));
+      for (Object arg : given instanceof List ? (List<Object>) given : List.of()) {
+        String name = String.valueOf(Struct.getprop(arg, "name", null));
+        Object val = "query".equals(kind) ? Struct.getprop(args, name, null)
+            : Param.paramValue(ctx, ctx.point, name);
+        if (Boolean.TRUE.equals(Struct.getprop(arg, "reqd", null)) && !"id".equals(name) && val != null) {
+          needs.put(name, Plain.wireText(val));
         }
       }
     }
 
+    Object idfrom = Struct.getpath(ctx.config, List.of("entity", op.entity, "id", "from"));
+    List<Object> out = new ArrayList<>();
+    for (Object ent : found) {
+      if (needs.entrySet().stream().noneMatch((need) ->
+          holdsOther(ent, need.getKey(), Struct.getprop(idfrom, need.getKey(), null), need.getValue()))) {
+        out.add(ent);
+      }
+    }
+    return out;
+  }
+
+  private static boolean holdsOther(Object ent, String name, Object from, String val) {
+    List<String> held = new ArrayList<>();
+    for (Object path : from instanceof String ? List.of(List.of(name), from) : List.of(List.of(name))) {
+      Object one = Struct.getpath(ent, path);
+      if (one != null && one != Struct.UNDEF && !Struct.isnode(one)) {
+        held.add(Plain.wireText(one));
+      }
+    }
+    return !held.isEmpty() && !held.contains(val);
+  }
+
+  // An id is compared as text: the call or the record may hold it as a number.
+  private static List<Object> idForms(Object val) {
+    String text = Plain.wireText(val);
+    if (text.matches("[0-9]+")) {
+      return Struct.jt(Struct.jm("`$LIKE`", "^" + text + "$"));
+    }
+    return val instanceof Number ? Struct.jt(val, text) : Struct.jt(Plain.sentForm(val));
+  }
+
+  private Object buildArgs(Context ctx, Operation op, Map<String, Object> args) {
+    String opname = op.name;
+
+    Object point = ownPoint(Struct.getpath(ctx.config,
+        List.of("entity", ctx.entity == null ? "" : ctx.entity.getName(),
+            "op", opname, "points")));
+
     // Path AND query: a path-only read misses a query-addressed record
     // (e.g. GET /result?trace_id=), which has no path param at all.
-    List<Object> reqdArgs = Struct.jt();
-    for (String kind : new String[] { "params", "query" }) {
-      // select marks each child it reads, and the point is the shared config's.
-      Object argsPath = Struct.clone(Struct.getpath(point, List.of("args", kind)));
-      reqdArgs.addAll(Struct.select(argsPath, Struct.jm("reqd", true)));
+    List<String> compared = new ArrayList<>(List.of("id"));
+    for (String kind : List.of("params", "query")) {
+      Object given = Struct.getpath(point, List.of("args", kind));
+      for (Object arg : given instanceof List ? (List<Object>) given : List.of()) {
+        if (Boolean.TRUE.equals(Struct.getprop(arg, "reqd", null))) {
+          compared.add(String.valueOf(Struct.getprop(arg, "name", null)));
+        }
+      }
     }
-    Object reqd = Struct.transform(reqdArgs,
-        Struct.jt("`$EACH`", "", "`$KEY.name`"));
 
     List<Object> qand = Struct.jt();
     Map<String, Object> q = Struct.jm("`$AND`", qand);
@@ -863,19 +984,14 @@ public class TestFeature extends BaseFeature {
     }
 
     for (String key : names) {
-      boolean isId = "id".equals(key);
-      List<Object> selected = Struct.select(reqd, key);
-      boolean isReqd = !Struct.isempty(selected);
-
-      if (isId || isReqd) {
+      if (compared.contains(key)) {
         Object v = Param.paramValue(ctx, ctx.point, key);
         Object ka = Struct.getprop(op.alias, key);
 
         Object kf = Struct.getprop(idfrom, key);
 
         List<Object> qor = Struct.jt();
-        // A record's id is its map key, so a number is also tried as its text.
-        for (Object form : v instanceof Number ? Struct.jt(v, Struct.stringify(v)) : Struct.jt(v)) {
+        for (Object form : idForms(v)) {
           qor.add(Struct.jm(key, form));
           if (ka instanceof String) {
             qor.add(Struct.jm((String) ka, form));

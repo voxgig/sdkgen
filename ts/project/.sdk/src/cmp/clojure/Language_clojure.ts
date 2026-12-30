@@ -11,7 +11,19 @@ function literal(s: string): string {
 const varName: LanguageCall['varName'] = (name) => name
 
 
-const factory: LanguageCall['factory'] = (x) => `(api/${x.ent.name} client nil)`
+// The namespace's own functions, and the words the reader takes for a value, which the accessor of an entity must not meet.
+const API_NAMES = new Set<string>([
+  'binary-bytes', 'binary-path', 'binary-stream', 'direct', 'false', 'graphql',
+  'make-sdk', 'nil', 'options', 'prepare', 'test-sdk', 'true',
+])
+
+
+function clojureAccessor(name: string): string {
+  return API_NAMES.has(name) ? name + '_' : name
+}
+
+
+const factory: LanguageCall['factory'] = (x) => `(api/${clojureAccessor(x.ent.name)} client nil)`
 
 
 const jm = (pairs: [string, string][]): string =>
@@ -83,6 +95,7 @@ function jvmStringChunks(text: string, maxBytes: number = JVM_CHUNK_BYTES): stri
 
 
 export {
+  clojureAccessor,
   JVM_CHUNK_BYTES,
   LANG,
   jvmStringChunks,

@@ -1,6 +1,6 @@
 // make_url utility (mirrors utility/make_url.rs). Returns a malloc'd URL.
 
-#include "sdk.h"
+#include "scope.h"
 
 #include <stdio.h>   // snprintf
 #include <stdlib.h>
@@ -39,14 +39,13 @@ static char* placeholders(const char* text) {
 
 // A text escaped for a URL, malloc'd.
 static char* url_esc_text(const char* text) {
-  voxgig_value* v = v_str(text);
-  char* out = voxgig_escurl(v);
-  voxgig_release(v);
+  char* out = voxgig_escurl(v_str(text));
   return NULL == out ? strdup("") : out;
 }
 
 // A query value escaped for a URL as a scalar is printed, malloc'd.
 static char* url_esc_value(voxgig_value* val) {
+  if (v_is_null(val)) return strdup("");
   char* text = voxgig_stringify(val, -1);
   char* out = url_esc_text(NULL == text ? "" : text);
   free(text);
@@ -194,7 +193,8 @@ char* make_url_util(Context* ctx, PNError** err) {
     url = str_append(url, "/");
   }
 
-  voxgig_value* resmatch = voxgig_new_map();
+  bool handled = through_handle(ctx);
+  voxgig_value* resmatch = handled ? map_copied(ctx->mtch) : voxgig_new_map();
 
   // Path params substitution.
   if (voxgig_is_map(spec->params)) {
@@ -202,32 +202,38 @@ char* make_url_util(Context* ctx, PNError** err) {
     for (size_t i = 0; i < pm->len; i++) {
       const char* key = pm->entries[i].key;
       voxgig_value* val = pm->entries[i].value;
-      if (!v_is_noval(val) && !v_is_null(val)) {
+      voxgig_strvec sent = simple_items(val);
+      if (0 < sent.len) {
         // pattern: \{escaped_key\}
         char* esc_key = voxgig_escre(v_str(key));
         char pat[512];
         snprintf(pat, sizeof(pat), "\\{%s\\}", esc_key ? esc_key : key);
         free(esc_key);
-        char* valstr = voxgig_stringify(val, -1);
+        char* fill = NULL;
+        for (size_t j = 0; j < sent.len; j++) {
+          char* part = url_esc_text(sent.data[j]);
+          fill = str_append(str_append(fill, 0 == j ? "" : ","), part);
+          free(part);
+        }
         // A whole . or .. is a dot segment, which moves the request to another route.
-        if (NULL != valstr && (0 == strcmp(valstr, ".") || 0 == strcmp(valstr, ".."))) {
+        if (0 == strcmp(fill, ".") || 0 == strcmp(fill, "..")) {
           char buf[512];
-          snprintf(buf, sizeof(buf), "URL path parameter %s cannot be \"%s\".", key, valstr);
-          free(valstr);
+          snprintf(buf, sizeof(buf), "URL path parameter %s cannot be \"%s\".", key, fill);
+          free(fill);
+          voxgig_strvec_free(&sent);
           free(tail);
           free(url);
           *err = context_make_error(ctx, "url_param_invalid", buf);
           return NULL;
         }
-        char* sub = voxgig_escurl(v_str(valstr ? valstr : ""));
-        free(valstr);
-        char* newurl = voxgig_re_replace(pat, url, sub ? sub : "");
-        char* newtail = voxgig_re_replace(pat, tail, sub ? sub : "");
-        free(sub);
+        char* newurl = voxgig_re_replace(pat, url, fill);
+        char* newtail = voxgig_re_replace(pat, tail, fill);
+        free(fill);
         if (newurl) { free(url); url = newurl; }
         if (newtail) { free(tail); tail = newtail; }
         setp(resmatch, key, v_share(val));
       }
+      voxgig_strvec_free(&sent);
     }
   }
 
@@ -263,7 +269,7 @@ char* make_url_util(Context* ctx, PNError** err) {
       if (!v_is_noval(val) && !v_is_null(val)) {
         url = url_append_query(url, &qsep, ctx->point, key, val);
         // Sent with the request, never recorded as the entity's match.
-        if (!spec_authquery_has(spec, key)) setp(resmatch, key, v_share(val));
+        if (!handled && !spec_authquery_has(spec, key)) setp(resmatch, key, v_share(val));
       }
     }
   }

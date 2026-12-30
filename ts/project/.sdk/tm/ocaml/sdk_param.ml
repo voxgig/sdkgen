@@ -4,24 +4,48 @@ open Voxgig_struct
 open Sdk_types
 open Sdk_helpers
 
+(* Whether a binary handle makes this call. *)
+let through_handle (ctx : ctx) : bool =
+  match ctx.c_ctrl.ctrl_transfer with Map _ -> true | _ -> false
+
+(* The arguments a point declares in one location. *)
+let declared_args (point : value) (kind : string) : value list =
+  match getp (getp point "args") kind with List r -> !r | _ -> []
+
+(* What the entity's match holds for an argument of a call through a handle,
+ * by its name or the name it is sent by, unless that is another argument's
+ * name. *)
+let held_arg (ctx : ctx) (point : value) (arg : value) : value =
+  if not (through_handle ctx) then Noval
+  else
+    let held field = match getp arg field with Str name -> getp ctx.c_match name | _ -> Noval in
+    let names_another = List.exists (fun kind ->
+        List.exists (fun ad -> getp ad "name" = getp arg "orig") (declared_args point kind))
+        ["params"; "query"; "header"; "cookie"] in
+    match held "name" with
+    | Noval when not names_another -> held "orig"
+    | v -> v
+
 (* The arguments a point declares in one location, query or header, each as
- * (name, wire, value): the name it travels under and the value this call
- * passes in its match or else its data. Unlike a path parameter, the
- * entity's stored match and data never supply one. *)
-let call_args (ctx : ctx) (kind : string) : (string * string * value) list =
-  match getp (getp ctx.c_point "args") kind with
-  | List r ->
-    List.filter_map (fun ad ->
-        match getp ad "name" with
-        | Str name when name <> "" ->
-          let wire = match getp ad "orig" with Str o when o <> "" -> o | _ -> name in
-          let v = match getp ctx.c_reqmatch name with
-            | Noval | Null -> getp ctx.c_reqdata name
-            | v -> v
-          in
-          Some (name, wire, v)
-        | _ -> None) !r
-  | _ -> []
+ * (name, wire, value, held): the name it travels under, the value this call
+ * passes in its match or else its data, and whether the entity's stored match
+ * gave it. That match gives one only to a call through a binary handle, which
+ * takes none of its own; no stored data gives one. *)
+let call_args (ctx : ctx) (kind : string) : (string * string * value * bool) list =
+  List.filter_map (fun ad ->
+      match getp ad "name" with
+      | Str name when name <> "" ->
+        let wire = match getp ad "orig" with Str o when o <> "" -> o | _ -> name in
+        let own = match getp ctx.c_reqmatch name with
+          | Noval | Null -> getp ctx.c_reqdata name
+          | v -> v
+        in
+        if given own then Some (name, wire, own, false)
+        else
+          let v = held_arg ctx ctx.c_point ad in
+          Some (name, wire, v, given v)
+      | _ -> None)
+    (declared_args ctx.c_point kind)
 
 (* The name a point gives a parameter in the call, if it renames it. *)
 let param_alias (point : value) (key : string) : string =
@@ -35,6 +59,14 @@ let param_default (ctx : ctx) (name : string) (orig : string) : value =
   let params = Sdk_option.option ctx (Sdk_option.entry "params") in
   match getp params name with
   | Noval when orig <> "" -> getp params orig
+  | v -> v
+
+(* What the entity's match holds for an argument of a call through a handle
+ * or, for a query argument, what the client's params option gives. *)
+let handle_arg (ctx : ctx) (point : value) (kind : string) (arg : value) : value =
+  match held_arg ctx point arg with
+  | Noval when kind = "query" && through_handle ctx ->
+    param_default ctx (get_str_d arg "name" "") (get_str_d arg "orig" "")
   | v -> v
 
 (* The value the call or its entity gives a point's parameter, under its name
@@ -129,6 +161,38 @@ let direct_default (ctx : ctx) (name : string) : value =
   match List.find_map held models with
   | Some v -> v
   | None -> param_default ctx name ""
+
+let with_query (path : string) (given : string) : string =
+  let lead = given <> "" && (given.[0] = '?' || given.[0] = '&') in
+  let text = if lead then String.sub given 1 (String.length given - 1) else given in
+  if text = "" then path
+  else
+    let (route, query, fragment) = part_url path in
+    let sep = if query = "" then "?"
+      else match query.[String.length query - 1] with '?' | '&' -> "" | _ -> "&" in
+    route ^ query ^ sep ^ text ^ fragment
+
+(* A raw request's arguments as the pipeline reads them: its path takes a query
+ * given as text. One that holds no names is refused. *)
+let direct_args (fetchargs : value) : value =
+  let refused why = raise (Sdk_error_exc (mk_error "request_args_invalid" ("raw request: " ^ why))) in
+  let args = empty_map () in
+  (match fetchargs with
+   | Noval | Null -> ()
+   | Map _ -> List.iter (fun key -> setp args key (getp fetchargs key)) (keysof fetchargs)
+   | v -> refused ("takes a map of arguments, got " ^ Sdk_option.kind_of v));
+  (match getp args "query" with
+   | Str text ->
+     let path = match getp args "path" with Str s -> s | _ -> "" in
+     setp args "path" (Str (with_query path text));
+     setp args "query" Null
+   | _ -> ());
+  List.iter (fun name ->
+      match getp args name with
+      | Noval | Null | Map _ -> ()
+      | v -> refused ("\"" ^ name ^ "\" takes names with their values, got " ^ Sdk_option.kind_of v))
+    ["headers"; "query"; "params"];
+  args
 
 (* A direct call's path parameters: the call's own, and the client's params
    option for each other placeholder its path names. It follows placeholders,

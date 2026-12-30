@@ -1,7 +1,7 @@
 
 import {
-  cmp, each, Content, isAuthActive, fact, optionDocs, entityOps, entityPath, introOps, optionPath,
-  serverVariableOption,
+  cmp, each, Content, isAuthActive, fact, optionDocs, entityOps, entityPath, introOps,
+  optionPath, serverVariableOption, graphqlRow, pathLabel,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,7 +9,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent } from './utility_c'
+import { cEntityName } from './Language_c'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -76,12 +77,12 @@ Creates a test-mode client with mock transport. Both arguments may be
 | Function | Signature | Description |
 | --- | --- | --- |
 | \`sdk_prepare\` | \`(${Name}SDK*, fetchargs, PNError**) -> voxgig_value*\` | Build an HTTP request definition without sending. |
-| \`sdk_direct\` | \`(${Name}SDK*, fetchargs, PNError**) -> voxgig_value*\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`). |
+| \`sdk_direct\` | \`(${Name}SDK*, fetchargs, PNError**) -> voxgig_value*\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`). |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
     const article = /^[aeiou]/i.test(ent.Name) ? 'an' : 'a'
-    Content(`| \`${ident}_${cVarName(ent.name)}\` | \`(${Name}SDK*, entopts) -> Entity*\` | Create ${article} ${ent.Name} entity instance. |
+    Content(`| \`${ident}_${cEntityName(ent.name)}\` | \`(${Name}SDK*, entopts) -> Entity*\` | Create ${article} ${ent.Name} entity instance. |
 `)
   })
 
@@ -144,7 +145,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

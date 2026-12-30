@@ -1,10 +1,10 @@
 // Shared Value helpers for the ProjectName SDK pipeline. The SDK data model
 // is the vendored voxgig struct `Value` type (utility/voxgigstruct) — the
 // JSON-shaped, reference-stable (Rc<RefCell>) node used for ctx data, specs,
-// options, transport payloads and results, exactly as the Go SDK passes
-// map[string]any around.
+// options, transport payloads and results.
 
-use std::cell::RefCell;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::core::error::ProjectNameError;
@@ -103,34 +103,26 @@ pub fn sleep_ms(ms: i64) {
     }
 }
 
-thread_local! {
-    static RAND_SEED: RefCell<i64> = RefCell::new(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as i64 + d.as_millis() as i64)
-            .unwrap_or(123456789)
-    );
-}
-
+/// The system's random source: programs that start together share a clock.
 pub fn rand_int(n: i64) -> i64 {
     if n <= 0 {
         return 0;
     }
-    RAND_SEED.with(|s| {
-        let mut seed = s.borrow_mut();
-        *seed = (seed.wrapping_mul(1103515245).wrapping_add(12345)) & 0x7fffffff;
-        *seed % n
-    })
+    let mut bytes = [0u8; 8];
+    let bits = match getrandom::getrandom(&mut bytes) {
+        Ok(()) => u64::from_le_bytes(bytes),
+        Err(_) => RandomState::new().build_hasher().finish(),
+    };
+    (bits % n as u64) as i64
 }
 
-/// Call a `Value::Func` callable with a single argument. The voxgig struct
-/// NativeFn signature is injector-shaped `(inj, val, ref, store)`; SDK
-/// callables (injected clocks, key generators, mock transports, custom
-/// utilities) receive their argument via `val` and ignore the rest.
 pub fn cancelled(signal: &Value) -> bool {
     matches!(signal, Value::Func(_)) && matches!(call_vfn(signal, &Value::Noval), Value::Bool(true))
 }
 
+/// Call a `Value::Func` callable with a single argument. The voxgig struct
+/// NativeFn signature is injector-shaped `(inj, val, ref, store)`; an SDK
+/// callable receives its argument via `val` and ignores the rest.
 pub fn call_vfn(f: &Value, arg: &Value) -> Value {
     match f {
         Value::Func(nf) => {

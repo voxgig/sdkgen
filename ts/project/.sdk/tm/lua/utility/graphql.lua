@@ -17,48 +17,49 @@
 
 local vs = require("utility.struct.struct")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 local M = {}
 
 -- Content type every GraphQL-over-HTTP request uses.
 M.CONTENT_TYPE = "application/json"
 
--- Map a GraphQL error to the same error codes the HTTP path produces, so a
--- caller handles auth or rate limiting identically on both transports.
--- Servers put the machine-readable code in `extensions.code`; Linear-style
--- APIs use `extensions.type`.
+-- What a server calls an error's kind, less its separators, by the SDK's code.
+local KINDS = {
+  { "request_notfound", { "NOTFOUND" } },
+  { "request_auth", { "AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES" } },
+  { "request_ratelimit", { "RATELIMIT", "TOOMANY", "THROTTLED" } },
+  { "request_invalid", { "BADUSERINPUT", "VALIDATION", "INVALID" } },
+}
+
+local function known_kind(kind)
+  local said = type(kind) == "string" and ascii.upper(kind):gsub("[^A-Z0-9]", "") or ""
+  for _, known in ipairs(KINDS) do
+    for _, word in ipairs(known[2]) do
+      if said:find(word, 1, true) then
+        return known[1]
+      end
+    end
+  end
+  return nil
+end
+
+-- The SDK's code for a GraphQL error. A server names its kind in
+-- `extensions.code`, in `extensions.type` or beside the message in `type`; the
+-- first of them that says one listed above decides.
 ---@param gqlerr any
 ---@return string
 function M.error_code(gqlerr)
   local ext = vs.getprop(gqlerr, "extensions")
-
-  local raw = vs.getprop(ext, "code")
-  if raw == nil or raw == "" then
-    raw = vs.getprop(ext, "type")
-  end
-  raw = type(raw) == "string" and ascii.upper(raw) or ""
-
-  if raw:find("AUTH", 1, true) or raw:find("FORBIDDEN", 1, true)
-    or raw:find("UNAUTHENTICATED", 1, true) then
-    return "request_auth"
-  end
-  if raw:find("RATELIMIT", 1, true) or raw:find("RATE_LIMIT", 1, true)
-    or raw:find("TOO_MANY", 1, true) then
-    return "request_ratelimit"
-  end
-  if raw:find("BAD_USER_INPUT", 1, true) or raw:find("VALIDATION", 1, true)
-    or raw:find("INVALID", 1, true) then
-    return "request_invalid"
-  end
-
-  return "request_graphql"
+  return known_kind(vs.getprop(ext, "code")) or known_kind(vs.getprop(ext, "type"))
+    or known_kind(vs.getprop(gqlerr, "type")) or "request_graphql"
 end
 
 -- Build the request body for a GraphQL point.
 --
 -- Variables come from the op's own arguments: a named variable binds to the
 -- like-named argument (`from`), and the input-object variable (empty
--- `from`) takes the request data as a whole — which is what makes a
+-- `from`) takes the rest of the request data — which is what makes a
 -- generated create/update call look exactly like its REST equivalent.
 ---@param ctx ProjectNameContext
 ---@return table?
@@ -90,6 +91,14 @@ function M.body(ctx)
 
   local varlist = vs.getprop(gql, "vars")
   if type(varlist) == "table" then
+    local taken = { ["$action"] = true }
+    for _, spec in ipairs(varlist) do
+      taken[vs.getprop(spec, "from") or ""] = true
+    end
+    local args = {}
+    for _, arg in ipairs(vs.getpath(ctx.point, "args.params") or {}) do
+      args[arg.name] = true
+    end
     for _, spec in ipairs(varlist) do
       if type(spec) == "table" then
         local name = vs.getprop(spec, "name")
@@ -97,12 +106,12 @@ function M.body(ctx)
 
         if name ~= nil then
           if from == nil or from == "" then
-            -- The input object IS the request body. Strip the action
-            -- selector, which is an SDK-side point discriminator, not an
-            -- API field.
+            -- The input object IS the request body, less the action
+            -- selector, an SDK-side point discriminator, and each name
+            -- another variable takes.
             local body = {}
             for k, v in pairs(reqsrc) do
-              if k ~= "$action" then
+              if not taken[k] then
                 body[k] = v
               end
             end
@@ -115,7 +124,9 @@ function M.body(ctx)
               val = vs.getprop(datasrc, from)
             end
             if val ~= nil then
-              variables[name] = val
+              -- An argument is its text, as in a URL; an input object keeps its JSON form.
+              local text = args[from] and not vs.getprop(spec, "json")
+              variables[name] = text and plainmod.sent_form(val) or val
             end
           end
         end

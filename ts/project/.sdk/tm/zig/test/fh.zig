@@ -169,12 +169,29 @@ fn moves(to_path: bool) []const Move {
 /// Options a test writes at the generator's paths, at this SDK's model paths,
 /// with each one this SDK requires that the test leaves out.
 pub fn at_path(opts: Value) Value {
-    return filled(as_given(opts));
+    return filled(cleared(as_given(opts)));
 }
 
 /// The same with nothing added: for a test whose subject is an option left out.
 pub fn as_given(opts: Value) Value {
     return moved(opts, moves(true));
+}
+
+// Options less each retired one they only clear, which this SDK refuses in any form.
+fn cleared(opts: Value) Value {
+    if (opts != .object) return opts;
+    for (sdk.option.OPTION) |*entry| {
+        if (null != entry.retired) return changed(opts, {}, clear);
+    }
+    return opts;
+}
+
+fn clear(_: void, out: Value) void {
+    for (sdk.option.OPTION) |*entry| {
+        if (null == entry.retired) continue;
+        const val = sdk.option.walk(out, entry.path);
+        if (h.veq(val, h.vbool(false)) or h.veq(val, h.vstr(""))) _ = take(out, entry.path);
+    }
 }
 
 /// Options this SDK hands back, where the generator sets them.
@@ -1090,6 +1107,17 @@ pub fn fh_response(status: i64, data: Value, headers: Value) Value {
     });
 }
 
+// fh_texted is fh_response as a transport that reads text answers: the text,
+// and the values it parsed from it.
+pub fn fh_texted(text: []const u8, headers: Value) Value {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, h.A(), text, .{}) catch unreachable;
+    const data = sdk.vs.fromStdJson(h.A(), parsed) catch unreachable;
+    const res = fh_response(200, data, headers);
+    h.setp(res, "body", h.vstr(text));
+    h.setp(res, "unreadable", h.vbool(false));
+    return res;
+}
+
 // ---- mock transports -----------------------------------------------------
 
 // Optional reply hook: (call-count, opctx, fetchdef) -> response|error.
@@ -1192,6 +1220,7 @@ pub const FhOpSpec = struct {
     op: []const u8 = "",
     method: []const u8 = "",
     path: []const u8 = "",
+    point: Value = .{ .null = {} },
     query: Value = .{ .null = {} },
     headers: Value = .{ .null = {} },
     body: Value = .{ .null = {} },
@@ -1310,6 +1339,7 @@ pub const FhHarness = struct {
             .{ "name", h.vstr(opname) },
             .{ "input", h.vstr(fhOpInput(opname)) },
         }));
+        if (o.point == .object) ctx.point = o.point;
         ctx.reqmatch = if (o.reqmatch == .object) o.reqmatch else h.omap();
         ctx.reqdata = if (o.reqdata == .object) o.reqdata else h.omap();
 

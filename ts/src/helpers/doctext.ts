@@ -47,6 +47,15 @@ function renderValue(v: any): string {
 }
 
 
+// Text as code in a table's cell, where a pipe needs a backslash before it. A code span
+// cannot show a backslash before a pipe, so such text goes out as character references.
+function codeCell(text: string): string {
+  return text.includes('\\|') ?
+    '<code>' + text.replace(/[^A-Za-z0-9 ]/gu, (c) => `&#${c.codePointAt(0)};`) + '</code>' :
+    '`' + text.split('|').join('\\|') + '`'
+}
+
+
 function given(value: any): boolean {
   return null != value && '' !== value
 }
@@ -105,6 +114,7 @@ function docTexts(model: any): DocText[] {
 
 
 export {
+  codeCell,
   docTexts,
   renderValue,
   sentinelName,

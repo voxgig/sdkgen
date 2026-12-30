@@ -1,6 +1,5 @@
 package KOTLINPACKAGE.feature
 
-import java.security.SecureRandom
 import java.util.function.Consumer
 import java.util.function.Function
 
@@ -63,9 +62,13 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
     val h = FeatureOptions.foptMap(this.options, "headers")
     val traceId = if (span["traceId"] is String) span["traceId"] as String else ""
     val spanId = if (span["spanId"] is String) span["spanId"] as String else ""
-    spec.headers[FeatureOptions.foptStr(h, "trace", "X-Trace-Id")] = traceId
-    spec.headers[FeatureOptions.foptStr(h, "span", "X-Span-Id")] = spanId
-    spec.headers[FeatureOptions.foptStr(h, "parent", "traceparent")] = "00-$traceId-$spanId-01"
+    val trace = FeatureOptions.foptStr(h, "trace", "X-Trace-Id")
+    val own = FeatureOptions.foptStr(h, "span", "X-Span-Id")
+    val parent = FeatureOptions.foptStr(h, "parent", "traceparent")
+    spec.headers[trace] = traceId
+    spec.headers[own] = spanId
+    spec.headers[parent] = "00-$traceId-$spanId-01"
+    FeatureOptions.fpercall(ctx, trace, own, parent)
   }
 
   override fun preDone(ctx: Context) {
@@ -96,6 +99,10 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
     synchronized(this.lock) {
       this.activeSpans--
       this.spans.add(out)
+      val max = maxOf(0, FeatureOptions.foptInt(this.options, "max", 1000))
+      while (this.spans.size > max) {
+        this.spans.removeAt(0)
+      }
     }
 
     val exporter = this.options?.get("exporter")
@@ -113,20 +120,10 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
     if (ig is Function<*, *>) {
       return (ig as Function<String, String>).apply(kind)
     }
-    return randomHex(if ("trace" == kind) 16 else 8)
-  }
-
-  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
-  private fun randomHex(bytes: Int): String {
-    val buf = ByteArray(bytes)
-    do {
-      RANDOM.nextBytes(buf)
-    } while (buf.all { it.toInt() == 0 })
-    return buf.joinToString("") { String.format("%02x", it.toInt() and 0xff) }
+    return FeatureOptions.frandomHex(if ("trace" == kind) 16 else 8)
   }
 
   companion object {
     private const val TELEMETRY_SPAN_KEY = "telemetry_span"
-    private val RANDOM = SecureRandom()
   }
 }

@@ -25,6 +25,10 @@ const TS = Path.join(__dirname, '..')
 const TESTS = 'dist-test/**/*.test.js'
 const LANES = 'dist-test/generatedcompile.test.js'
 
+const FLAGS = ['--enable-source-maps', '--test',
+  '--test-reporter=spec', '--test-reporter-destination=stdout',
+  '--test-reporter=./build/failed-now.js', '--test-reporter-destination=stderr']
+
 
 function namePattern(targets) {
   return '^(' + targets.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + '): '
@@ -44,12 +48,11 @@ function steps(part) {
       { args: ['--test', '../tools/dep-gate.test.cjs'] },
       { args: ['--test', '../tools/auth-shapes.test.cjs'] },
       {
-        args: ['--enable-source-maps', '--test', ...testFiles().filter((f) => LANES !== f)],
-        show: '--enable-source-maps --test <' + TESTS + ' but ' + LANES + '>',
+        args: [...FLAGS, ...testFiles().filter((f) => LANES !== f)],
+        show: FLAGS.join(' ') + ' <' + TESTS + ' but ' + LANES + '>',
       },
       {
-        args: ['--enable-source-maps', '--test',
-          '--test-skip-pattern=' + namePattern(Object.values(PARTS).flat()), LANES],
+        args: [...FLAGS, '--test-skip-pattern=' + namePattern(Object.values(PARTS).flat()), LANES],
       },
     ]
   }
@@ -57,7 +60,7 @@ function steps(part) {
     return null
   }
   return [{
-    args: ['--enable-source-maps', '--test', '--test-name-pattern=' + namePattern(PARTS[part]), LANES],
+    args: [...FLAGS, '--test-name-pattern=' + namePattern(PARTS[part]), LANES],
   }]
 }
 

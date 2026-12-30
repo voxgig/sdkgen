@@ -408,13 +408,14 @@ def test_a_response_served_from_the_cache_is_never_signed():
 def test_a_stream_body_is_refused_naming_it_before_it_is_sent():
     if not HASHES:
         pytest.skip("this SDK's hmac scheme does not hash the body")
-    sdk, sent = client()
-    res = sdk.direct({"method": "POST", "path": VENDOR["path"], "body": io.BytesIO(b"\x01\x02\x03")})
-    assert res["ok"] is False
-    assert res["err"].code == "hmac_body"
-    assert "a stream body" in str(res["err"])
-    assert len(sent) == 0
-    assert sdk._hmac == {"signed": 0, "refused": 1}
+    for body in (io.BytesIO(b"\x01\x02\x03"), iter([b"\x01", b"\x02\x03"])):
+        sdk, sent = client()
+        res = sdk.direct({"method": "POST", "path": VENDOR["path"], "body": body})
+        assert res["ok"] is False
+        assert res["err"].code == "hmac_body"
+        assert "a stream body" in str(res["err"])
+        assert len(sent) == 0
+        assert sdk._hmac == {"signed": 0, "refused": 1}
 
 
 @skip_unless(NO_SCHEME)

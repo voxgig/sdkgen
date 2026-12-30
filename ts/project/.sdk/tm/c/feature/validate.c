@@ -19,6 +19,7 @@
 // schemas, no enums, formats or bounds, so this checks the shape the model
 // knows and nothing more.
 
+#include "scope.h"
 #include "validate.h"
 
 #include <stdio.h>
@@ -27,7 +28,7 @@
 
 typedef struct {
   Feature base;
-  char* name;
+  const char* name;
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
@@ -35,20 +36,14 @@ typedef struct {
 
   bool request;
   bool response;
-  char* mode;
+  const char* mode;
 
   ValidateReportFn on_invalid;
   void* on_invalid_ud;
 } ValidateFeature;
 
-// Built rather than written, so the backticks cannot be lost in an edit.
-static const char* validate_open_key(void) {
-  static char key[8];
-  if ('\0' == key[0]) {
-    snprintf(key, sizeof(key), "%c$OPEN%c", (char)96, (char)96);
-  }
-  return key;
-}
+// By its codes, so the backticks cannot be lost in an edit.
+static const char VALIDATE_OPEN_KEY[] = { 96, '$', 'O', 'P', 'E', 'N', 96, '\0' };
 
 // The entity name for the current op: the resolved entity when present, else
 // the operation's declared entity.
@@ -83,17 +78,41 @@ static voxgig_value* validate_close(voxgig_value* node) {
 
   if (voxgig_is_map(node)) {
     voxgig_map* m = voxgig_as_map(node);
-    const char* open = validate_open_key();
     voxgig_value* out = v_map();
     for (size_t i = 0; i < voxgig_map_len(m); i++) {
       const char* k = voxgig_map_key_at(m, i);
-      if (0 == strcmp(k, open)) continue;
+      if (0 == strcmp(k, VALIDATE_OPEN_KEY)) continue;
       setp(out, k, validate_close(voxgig_map_val_at(m, i)));
     }
     return out;
   }
 
-  return voxgig_retain(node);
+  return node;
+}
+
+// A call through a handle takes its arguments from the entity's match, which
+// may hold one under the name it is sent by. One the spec does not name is
+// the slot's own: it is left out, for strict to find no unknown key.
+static void handle_payload(Context* ctx, voxgig_value* opspec, voxgig_value* out) {
+  static const char* const kinds[] = { "query", "header", "cookie", "params" };
+  for (size_t k = 0; k < 4; k++) {
+    voxgig_value* defs = getpath2(ctx->point, "args", kinds[k]);
+    voxgig_list* dl = voxgig_is_list(defs) ? voxgig_as_list(defs) : NULL;
+    for (size_t i = 0; NULL != dl && i < dl->len; i++) {
+      bool path = 0 == strcmp(kinds[k], "params");
+      const char* name = get_str(dl->items[i], "name");
+      const char* orig = get_str(dl->items[i], "orig");
+      if (NULL == name) continue;
+      voxgig_value* val = path ? param_value(ctx, ctx->point, name) :
+        handle_arg(ctx, ctx->point, kinds[k], dl->items[i]);
+      if (v_is_noval(val) || v_is_null(val)) continue;
+      if (!path) {
+        if (NULL != orig) voxgig_map_erase(voxgig_as_map(out), orig);
+        voxgig_map_erase(voxgig_as_map(out), name);
+      }
+      if (path || !v_is_noval(getp(opspec, name))) setp(out, name, val);
+    }
+  }
 }
 
 // The payload an operation is about to send.
@@ -105,7 +124,7 @@ static voxgig_value* validate_close(voxgig_value* node) {
 // reading `reqdata` for every op would check a `load({id})` against the
 // entity's STALE stored match and reject it for the id the caller had just
 // supplied.
-static voxgig_value* validate_payload(Context* ctx, const char* opname) {
+static voxgig_value* validate_payload(Context* ctx, const char* opname, voxgig_value* opspec) {
   bool body = 0 == strcmp(opname, "create") || 0 == strcmp(opname, "update") ||
               0 == strcmp(opname, "patch");
 
@@ -118,9 +137,10 @@ static voxgig_value* validate_payload(Context* ctx, const char* opname) {
     if (!voxgig_is_map(srcs[s])) continue;
     voxgig_map* m = voxgig_as_map(srcs[s]);
     for (size_t i = 0; i < voxgig_map_len(m); i++) {
-      setp(out, voxgig_map_key_at(m, i), voxgig_retain(voxgig_map_val_at(m, i)));
+      setp(out, voxgig_map_key_at(m, i), voxgig_map_val_at(m, i));
     }
   }
+  if (through_handle(ctx)) handle_payload(ctx, opspec, out);
 
   // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
   // make_point reads it off this same argument and the request transformer
@@ -163,14 +183,13 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
                            voxgig_value* errs, size_t from) {
   voxgig_injection* sub = voxgig_inj_new(NULL, NULL);
   sub->mode = 0;
-  voxgig_release(sub->errs);
-  sub->errs = voxgig_new_list();
+  v_hold(&sub->errs, voxgig_new_list());
 
   voxgig_validate(data, spec, sub);
 
   voxgig_list* collected = voxgig_as_list(sub->errs);
   for (size_t i = 0; i < collected->len; i++) {
-    voxgig_list_push(voxgig_as_list(errs), voxgig_retain(collected->items[i]));
+    voxgig_list_push(voxgig_as_list(errs), collected->items[i]);
   }
 
   voxgig_inj_free(sub);
@@ -183,16 +202,18 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
   voxgig_value* reported = v_list();
   voxgig_list* all = voxgig_as_list(errs);
   for (size_t i = from; i < all->len; i++) {
-    voxgig_list_push(voxgig_as_list(reported), voxgig_retain(all->items[i]));
+    voxgig_list_push(voxgig_as_list(reported), all->items[i]);
   }
 
-  voxgig_value* report = cmap(5,
+  voxgig_value* report = clean_util(ctx, cmap(5,
       "entity", v_str(validate_entity_name(ctx)),
       "op", v_str(validate_op_name(ctx)),
       "direction", v_str(direction),
       "errs", reported,
-      "data", voxgig_retain(data));
-  vf->on_invalid(clean_util(ctx, report), vf->on_invalid_ud);
+      "data", data));
+  v_window* w = window_open();
+  vf->on_invalid(report, vf->on_invalid_ud);
+  window_close(w);
 }
 
 // A lifted value as file content: a string's bytes, or a list of them,
@@ -263,10 +284,10 @@ static voxgig_value* lifted_content(Context* ctx, voxgig_value* opspec, voxgig_v
   if (0 == fm->len || !voxgig_is_map(opspec)) return opspec;
   voxgig_value* spec = v_map();
   voxgig_map* om = voxgig_as_map(opspec);
-  for (size_t i = 0; i < om->len; i++) setp(spec, om->entries[i].key, voxgig_retain(om->entries[i].value));
+  for (size_t i = 0; i < om->len; i++) setp(spec, om->entries[i].key, om->entries[i].value);
   for (size_t i = 0; i < fm->len; i++) {
     setp(spec, fm->entries[i].key, v_str("`$ANY`"));
-    setp(payload, fm->entries[i].key, voxgig_retain(fm->entries[i].value));
+    setp(payload, fm->entries[i].key, fm->entries[i].value);
   }
   return spec;
 }
@@ -281,7 +302,7 @@ static void validate_pre_spec(ValidateFeature* vf, Context* ctx) {
   if (v_is_noval(opspec) || v_is_null(opspec)) return;
 
   voxgig_value* errs = v_list();
-  voxgig_value* payload = validate_payload(ctx, opname);
+  voxgig_value* payload = validate_payload(ctx, opname, opspec);
   voxgig_value* checked = lifted_content(ctx, opspec, payload, errs);
   validate_check(vf, ctx, payload, checked, "request", errs, 0);
 
@@ -394,16 +415,12 @@ static void validate_init(Feature* f, Context* ctx, voxgig_value* options) {
   // typo (`mode: "thow"`) still rejects rather than silently turning
   // enforcement off - the failure nobody would notice. The option spec
   // rejects the typo outright; this is what happens if it ever does not.
-  free(vf->mode);
-  vf->mode = strdup(0 == strcmp(fopt_str(options, "mode", "throw"), "report")
-                        ? "report" : "throw");
+  vf->mode = 0 == strcmp(fopt_str(options, "mode", "throw"), "report") ? "report" : "throw";
 
   // `strict` is applied ONCE, here, by rebuilding the spec tree without the
   // `$OPEN` markers - rather than per call, which would clone a spec for
   // every request an SDK ever makes.
-  voxgig_value* entityspec = shared_entityspec();
-  vf->spec = fopt_bool(options, "strict", false) ? validate_close(entityspec)
-                                                 : entityspec;
+  feature_validate_spec(f, shared_entityspec());
 }
 
 static void validate_hook(Feature* f, const char* name, Context* ctx) {
@@ -421,16 +438,17 @@ static const FeatureVT VALIDATE_VT = {
 };
 
 Feature* feature_validate_new(void) {
-  ValidateFeature* vf = (ValidateFeature*)calloc(1, sizeof(ValidateFeature));
+  ValidateFeature* vf = (ValidateFeature*)v_defer(calloc(1, sizeof(ValidateFeature)), free);
   vf->base.vt = &VALIDATE_VT;
-  vf->name = strdup("validate");
+  vf->name = "validate";
   vf->active = true; // matches rust new() (overridden by init from options)
   vf->add_opts = NULL;
   vf->options = voxgig_new_undef();
-  vf->spec = voxgig_new_map();
+  vf->spec = v_keep(voxgig_new_map());
+  v_slot(&vf->spec);
   vf->request = true;
   vf->response = false;
-  vf->mode = strdup("throw");
+  vf->mode = "throw";
   vf->on_invalid = NULL;
   vf->on_invalid_ud = NULL;
   return (Feature*)vf;
@@ -445,5 +463,7 @@ void feature_validate_on_invalid(Feature* f, ValidateReportFn fn, void* ud) {
 
 void feature_validate_spec(Feature* f, voxgig_value* spec) {
   ValidateFeature* vf = (ValidateFeature*)f;
-  vf->spec = fopt_bool(vf->options, "strict", false) ? validate_close(spec) : spec;
+  v_scope* scope = scope_open();
+  v_hold(&vf->spec, fopt_bool(vf->options, "strict", false) ? validate_close(spec) : spec);
+  scope_close(scope);
 }

@@ -3,7 +3,7 @@ import { Copy, Folder } from 'jostraca'
 import { cmp } from '../helpers/component'
 
 import { ensureStdrep } from '../helpers/stdrep'
-import { carries, featureApplies, featureTags, providedBy, shippedProvides } from '../helpers/applicability'
+import { carries, featureApplies, shippedProvides, unmetNeeds } from '../helpers/applicability'
 import { pluginExcludesFor } from '../helpers/featureSource'
 import { originName } from '../helpers/packageMeta'
 import { resolvesBundled } from '../action/resolve'
@@ -19,8 +19,7 @@ const Feature = cmp(function Feature(props: any) {
   // target with it. See helpers/applicability and docs/design/feature-tags.
   if (!featureApplies(feature, target)) {
     const carried = carries(target, feature)
-    const provided = providedBy(target)
-    const unmet = featureTags(feature.needs).filter((n) => !provided.includes(n))
+    const unmet = unmetNeeds(feature, target)
     const origin = originName(ctx$.model, target.name)
     const stale = carried && resolvesBundled(target, target.name) &&
       unmet.every((n) => shippedProvides(origin).includes(n))

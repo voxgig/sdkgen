@@ -15,7 +15,7 @@ public override func remove(_ reqmatch: VMap?, _ ctrl: VMap?) throws -> Value {
     if let result = ctx.result {
       if let rm = result.resmatch { self.match = rm }
       if !isNil(result.resdata) {
-        self.data = .map(clone(result.resdata).asMap ?? VMap())
+        self.data = .map(result.resdata.asMap ?? VMap())
       }
     }
   }

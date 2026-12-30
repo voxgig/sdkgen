@@ -32,11 +32,16 @@ module ProjectNameUtilities
 
   # Whether the call or its entity holds a select.exist key of a point: one of
   # the point's path parameters wherever param() would find it, any other key
-  # in the call's argument or the entity's selector.
+  # in the call's argument, the entity's selector or what a handle's call takes.
   # @return [Boolean]
   def self.point_key_present(ctx, reqselector, selector, point, key)
     return !param_value(ctx, point, key).nil? if path_params(point).include?(key)
-    !ProjectNameStruct.getprop(reqselector, key).nil? || !ProjectNameStruct.getprop(selector, key).nil?
+    !ProjectNameStruct.getprop(reqselector, key).nil? || !ProjectNameStruct.getprop(selector, key).nil? ||
+      %w[query header cookie].any? do |kind|
+        declared_args(point, kind).any? do |arg|
+          key == ProjectNameStruct.getprop(arg, "name") && !handle_arg(ctx, point, kind, arg).nil?
+        end
+      end
   end
 
   # How many of a point's path parameters the call's own argument names, under

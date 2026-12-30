@@ -1695,11 +1695,17 @@ main: kit: flow: BasicAccessFlow: {
 
 
 // Entities whose routes name their own id after themselves, `/nova/{nova_id}`
-// and `/planet/{planet_id}/meteor/{meteor_id}`, with flows binding it under
-// that name; `nebula` has no list to show a remove left its record behind.
-// `pulsar`, `asteroid` and `quasar` are those shapes as apidef writes them,
-// the placeholder renamed `id`.
-function ownIdRoutes(names: string[] = ['nova', 'meteor', 'nebula']): string {
+// and `/planet/{planet_id}/meteor/{meteor_id}`, with flows binding it so. `nebula`
+// has no list to show a remove left its record behind, `nova` is updated too, and
+// `comet` is updated and never created. `pulsar`, `asteroid` and `quasar` are
+// those shapes as apidef writes them, the placeholder renamed `id`.
+function ownIdRoutes(names?: string[]): string {
+  return entityOnly(ownIdEntities(names))
+}
+
+
+// The same entities beside the fixture's own.
+function ownIdEntities(names: string[] = ['nova', 'meteor', 'nebula']): string {
   const S = '"`$STRING`"'
   const point = (m: string, segs: string[], own?: string) => {
     const vn = (s: string) => own === s.slice(1, -1) ? 'id' : s.slice(1, -1)
@@ -1711,7 +1717,8 @@ function ownIdRoutes(names: string[] = ['nova', 'meteor', 'nebula']): string {
         ${null != own && segs.includes(`{${own}}`) ? `r: { param: { ${own}: "id" } }` : ''}
         t: { req: "\`reqdata\`", res: "\`body\`" } }`
   }
-  const entity = (name: string, base: string[], parents: string[], list: boolean, renamed = false) => {
+  const entity = (name: string, base: string[], parents: string[], list: boolean, renamed = false,
+    update = false, create = true) => {
     const coll = [...base, name]
     const rec = [...coll, `{${name}_id}`]
     const own = renamed ? `${name}_id` : undefined
@@ -1727,34 +1734,39 @@ main: kit: entity: ${name}: {
     ${['id', 'name', ...parents].map((f) => `"${f}": { h: '${f}', n: "${f}", r: ${'id' === f}, t: ${S} }`).join('\n    ')}
   }
   op: {
-    create: { name: "create", points: [ ${point('POST', coll, own)} ] }
+    ${create ? `create: { name: "create", points: [ ${point('POST', coll, own)} ] }` : ''}
     ${list ? `list: { name: "list", points: [ ${point('GET', coll, own)} ] }` : ''}
+    ${update ? `update: { name: "update", points: [ ${point('PUT', rec, own)} ] }` : ''}
     load: { name: "load", points: [ ${point('GET', rec, own)} ] }
-    remove: { name: "remove", points: [ ${point('DELETE', rec, own)} ] }
+    ${create ? `remove: { name: "remove", points: [ ${point('DELETE', rec, own)} ] }` : ''}
   }
 }
 
 main: kit: flow: Basic${Name}Flow: {
   entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
   step: [
-    { o: "create", m: { ${pm} }, i: { ref: "${name}_ref01" } }
+    ${create ? `{ o: "create", m: { ${pm} }, i: { ref: "${name}_ref01" } }` : ''}
     ${list ? `{ o: "list", m: { ${pm} }, v: [ { apply: "ItemExists", def: { ref: "${name}_ref01" } } ] }` : ''}
+    ${update ? `{ o: "update", m: ${m}
+      i: { ref: "${name}_ref01", srcdatavar: "${name}_ref01_data", suffix: "_up0", textfield: "name" }
+      s: [ { apply: "TextFieldMark", def: { mark: "Mark01-${name}_ref01" } } ] }` : ''}
     { o: "load", m: ${m}, i: { ref: "${name}_ref01", suffix: "_dt0", srcdatavar: "${name}_ref01_data" } }
-    { o: "remove", m: ${m}, i: { ref: "${name}_ref01", suffix: "_rm0" } }
-    ${list ? `{ o: "list", m: { ${pm} }, i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ref: "${name}_ref01" } } ] }` : ''}
+    ${create ? `{ o: "remove", m: ${m}, i: { ref: "${name}_ref01", suffix: "_rm0" } }` : ''}
+    ${create && list ? `{ o: "list", m: { ${pm} }, i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ref: "${name}_ref01" } } ] }` : ''}
   ]
 }
 `
   }
   const all: Record<string, string> = {
-    nova: entity('nova', [], [], true),
+    nova: entity('nova', [], [], true, false, true),
+    comet: entity('comet', [], [], true, false, true, false),
     meteor: entity('meteor', ['planet', '{planet_id}'], ['planet_id'], true),
     nebula: entity('nebula', [], [], false),
     pulsar: entity('pulsar', [], [], true, true),
     asteroid: entity('asteroid', ['planet', '{planet_id}'], ['planet_id'], true, true),
     quasar: entity('quasar', [], [], false, true),
   }
-  return entityOnly(names.map((name) => all[name]).join(''))
+  return names.map((name) => all[name]).join('')
 }
 
 
@@ -2226,12 +2238,120 @@ function graphqlOnly(): string {
 }
 
 
+// A record of a GraphQL API with each operation, as apidef builds one: a list
+// whose arguments may all be left out, and an input object beside an update's id.
+const GRAPHQL_RECORD = (() => {
+  const op = (name: string, field: string, args: [string, string][], input: string, picked: string, more = '') => {
+    const vars = [...args.map(([n, type]) => [n, n, type]), ...('' === input ? [] : [['input', '', input]])]
+    const optype = ['list', 'load'].includes(name) ? 'query' : 'mutation'
+    const doc = `${optype} Tier(${vars.map(([n, , type]) => `$${n}: ${type}`).join(', ')}) ` +
+      `{ ${field}(${vars.map(([n]) => `${n}: $${n}`).join(', ')}) ` + picked.split('*').join('{ ...TierFields }') + ' }' +
+      (picked.includes('*') ? ' fragment TierFields on Tier { archivedAt displayName id position }' : '')
+    const held = /\{ (\w+) \*/.exec(picked)
+    return `
+    ${name}: { name: "${name}", points: [ {
+      cr: "unspecified"${more}
+      g: { params: [${args.map(([n, type]) => `{ k: "param", n: "${n}", or: "${n}", r: ${type.endsWith('!')}, ` +
+      `t: "\`${'Int' === type ? '$INTEGER' : '$STRING'}\`" }`).join(', ')}] }
+      gq: {
+        doc: ${JSON.stringify(doc)}, field: "${field}", optype: "${optype}"
+        vars: [${vars.map(([n, from, type]) => `{ name: "${n}", from: "${from}", gqltype: "${type}" }`).join(', ')}]${
+      'list' === name ? `
+        page: { cursor: "pageInfo.endCursor", more: "pageInfo.hasNextPage", nodes: "nodes", style: "relay" }` : ''}
+      }
+      k: "graphql", m: "POST", o: "${field}"${args.some(([n]) => 'id' === n) ? ', q: { exist: ["id"] }' : ''}
+      t: { req: "\`reqdata\`", res: "\`body.data.${field}${null == held ? '' : '.' + held[1]}\`" }
+    } ] }`
+  }
+  const field = (n: string, type: string, r: boolean, ...ops: string[]) =>
+    `"${n}": { h: "${n}", n: "${n}", r: ${r}, t: "\`${type}\`"${0 === ops.length ? '' : ', op: { ' +
+      ops.map((name) => `${name}: { req: false, type: "\`${type}\`" }`).join(', ') + ' }'} }`
+  const ref = 'ref: "tier_ref01"'
+  const held = ref + ', srcdatavar: "tier_ref01_data"'
+  const mark = '[ { apply: "TextFieldMark", def: { mark: "Mark01-tier_ref01" } } ]'
+  return `
+main: kit: entity: tier: {
+  alias: field: {}
+  name: "tier"
+  id: { field: "id", name: "id" }
+  fields: {
+    ${field('archivedAt', '$ANY', false)}
+    ${field('displayName', '$STRING', true, 'create', 'update')}
+    ${field('id', '$STRING', true, 'create')}
+    ${field('position', '$NUMBER', true, 'create', 'update')}
+  }
+  op: {${op('create', 'tierCreate', [], 'TierCreateInput!', '{ tier * success }',
+    ', bf: ["displayName", "id", "position"], br: ["displayName"]')}${
+    op('list', 'tiers', [['after', 'String'], ['first', 'Int']], '', '{ nodes * pageInfo { endCursor hasNextPage } }')}${
+    op('load', 'tier', [['id', 'String!']], '', '*')}${
+    op('remove', 'tierDelete', [['id', 'String!']], '', '{ entityId success }')}${
+    op('update', 'tierUpdate', [['id', 'String!']], 'TierUpdateInput!', '{ tier * success }',
+      ', bf: ["displayName", "position"], br: false')}
+  }
+}
+
+main: kit: flow: BasicTierFlow: {
+  entity: "tier", kind: "basic", name: "BasicTierFlow"
+  step: [
+    { o: "create", i: { ${ref} } }
+    { o: "list", v: [ { apply: "ItemExists", def: { ${ref} } } ] }
+    { o: "update", i: { ${held}, suffix: "_up0", textfield: "displayName" }, s: ${mark} }
+    { o: "load", i: { ${held}, suffix: "_dt0" }, m: { id: "tier01" }, v: ${mark} }
+    { o: "remove", i: { ${ref}, suffix: "_rm0" }, m: { id: "tier01" } }
+    { o: "list", i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ${ref} } } ] }
+  ]
+}
+`
+})()
+
+
 // The fixture's own entities made inactive, but those kept, beside the given source.
 function entityOnly(source: string, ...kept: string[]): string {
   return source + [...API_MODEL.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1])
     .filter((name: string) => !kept.includes(name))
     .map((name: string) => `main: kit: entity: ${name}: active: false\n`).join('')
 }
+
+
+// Entities a data consumer reaches only by what the API requires: a list and a load beneath
+// a parent, a query argument whose name an accessor keeps for itself, one whose name is no
+// Python identifier, one name for a table and its record, and a number id found by a text.
+const ASKED_MODEL = [
+  { name: 'abode', list: '/org/{org_id}/abode', load: '/org/{org_id}/abode/{id}', query: ['limit', 'page[size]'] },
+  { name: 'pilot', load: '/pilot/{id}', id: '`$INTEGER`' },
+  { name: 'series', list: '/series', load: '/series/{id}' },
+].map(({ name, list, load, query, id }: Record<string, any>) => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  const op = (opname: string, path: string, asked: string[]) => {
+    const params = [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1])
+    return `
+  op: ${opname}: { name: "${opname}", points: [ {
+    g: {
+      params: [${params.map((n) => `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$STRING\`", ex: "x01" }`).join(', ')}]
+      query: [${asked.map((n) => `{ k: "query", n: "${n}", or: "${n}", r: true, t: "\`$STRING\`" }`).join(', ')}]
+    }
+    q: { exist: [${[...params, ...asked].map((n) => `"${n}"`).join(', ')}] }
+    m: "GET", o: "${path}"
+    s: [${path.slice(1).split('/').map((s) => s.startsWith('{') ? `{ var: "${s.slice(1, -1)}" }` : `{ lit: "${s}" }`).join(', ')}]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json" }
+  } ] }`
+  }
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+    "facts": { h: 'Facts', n: "facts", r: false, t: "\`$OBJECT\`" }
+    "id": { h: 'Id', n: "id", r: true, t: "${id ?? '`$STRING`'}" }
+    "ready": { h: 'Ready', n: "ready", r: false, t: "\`$BOOLEAN\`" }
+  }${null == list ? '' : op('list', list, query ?? [])}${op('load', load, [])}
+}
+
+main: kit: flow: Basic${Name}Flow: { entity: "${name}", kind: "basic", name: "Basic${Name}Flow", step: [] }
+`
+}).join('')
 
 
 // Calls the runtime refuses when made bare: moon lists and loads under its
@@ -3074,8 +3194,14 @@ async function rootReadme(extra = '', change?: (model: any) => void): Promise<st
 
 
 // The files a Root writes for the model, by path under the project, in memory.
-async function generateFiles(model: any, root: any): Promise<Record<string, string>> {
+// `edited` stands a project's own text in for a file of the staged scaffold.
+async function generateFiles(model: any, root: any, edited: Record<string, string> = {}):
+  Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
+  for (const [file, text] of Object.entries(edited)) {
+    fs.mkdirSync(Path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, text)
+  }
   const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
   const cwd = process.cwd()
   try {
@@ -3166,6 +3292,13 @@ const RUST_SDK_TYPE_ENTITY = ['value', 'value_type'].map(namedEntity).join('')
 // parameter, locals), the parameter of an accessor, and a primitive.
 const ZIG_MEMBER_ENTITY = ['config', 'mode', 'new', 'query', 'role', 'self', 'status', 'type']
   .map(namedEntity).join('')
+
+
+// Names the client's own members, a language's keywords or the types its files
+// name would take.
+const CLIENT_NAME_ENTITY = ['any', 'array', 'binary', 'copy', 'data', 'definition', 'direct', 'entities', 'error',
+  'features', 'if', 'int', 'list', 'map', 'mode', 'new', 'none', 'object', 'option', 'options', 'place', 'prepare',
+  'raw_request', 'secrets', 'signer', 'string', 'type', 'types', 'value'].map(namedEntity).join('')
 
 
 // go: `new_licence`'s class is the constructor name `licence` would take.
@@ -3413,22 +3546,92 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
     entity('vault', 'STRING', [['vault', 'id']], 'backup', '_id')
 }
 
+// Entities whose endpoints are actions, each entity's first of another
+// operation. They take an argument of every type, names that are no
+// identifiers, a header, a body that is an array or a text, and a file, and
+// two of them share a name.
+function actionEntities(): string {
+  const arg = (k: string, n: string, type = 'STRING') => ({ k, n, or: n, r: true, t: '`$' + type + '`' })
+  const id = arg('param', 'id')
+  const point = (route: string, action: string, args: any[] = [], more: any = {}, exist: string[] = []) => {
+    const [m, o] = route.split(' ')
+    const placed = (k: string) => args.filter((a) => k === a.k)
+    return {
+      g: { params: placed('param'), query: placed('query'), header: placed('header') }, m, o,
+      s: o.slice(1).split('/').map((seg) => seg.startsWith('{') ? { var: seg.slice(1, -1) } : { lit: seg }),
+      q: { ...('' === action ? {} : { $action: action }), exist: [...args.map((a) => a.n), ...exist] },
+      t: { req: '`reqdata`', res: '`body`' },
+      ...more,
+    }
+  }
+  const entities: Record<string, Record<string, any[]>> = {
+    badge: { update: [point('PUT /badge/{id}/name', 'rename', [id, arg('header', 'X-Reason')], { bf: ['title'] })] },
+    crew: {
+      create: [point('POST /crew/createWithList', 'create_with_list', [],
+        { bf: ['members'], t: { req: '`reqdata.members`', res: '`body`' } }, ['members'])],
+    },
+    depot: { load: [point('GET /depot/inventory', 'inventory')] },
+    lease: { remove: [point('DELETE /lease/{id}/hold', 'release', [id])] },
+    note: {
+      patch: [point('PATCH /note/{id}/text', 'append', [id], { rb: { kind: 'raw', media: 'text/plain' } })],
+    },
+    parcel: {
+      list: [point('GET /parcel/track', 'track', [
+        arg('query', 'codes', 'ARRAY'), arg('query', 'area', 'OBJECT'), arg('query', 'limit', 'INTEGER'),
+        arg('query', 'weight', 'NUMBER'), arg('query', 'open', 'BOOLEAN'), arg('query', '$filter'),
+        arg('query', 'page[size]', 'ANY')])],
+      load: [point('GET /parcel/{id}', '', [id])],
+    },
+    roster: {
+      create: [point('POST /roster/{id}/clone', 'clone', [id]),
+        point('POST /league/{league_id}/roster/{id}/clone', 'clone', [arg('param', 'league_id'), id])],
+    },
+    scan: {
+      load: [point('GET /scan/{id}/image', 'image', [id],
+        { rs: { kind: 'raw', media: 'image/png', binary: true } })],
+      create: [point('POST /scan/{id}/upload', 'upload', [id],
+        { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [{ name: 'title' }, { name: 'file', binary: true }] } })],
+    },
+  }
+  const field = (n: string) => ({ h: n, n, r: false, t: '`$STRING`' })
+  return Object.entries(entities).map(([name, ops]) => {
+    const flow = 'Basic' + name.charAt(0).toUpperCase() + name.slice(1) + 'Flow'
+    return `
+main: kit: entity: ${name}: ${JSON.stringify({
+      alias: { field: {} }, name, id: { field: 'id', name: 'id' },
+      fields: { id: field('id'), title: field('title') },
+      op: Object.fromEntries(Object.entries(ops).map(([op, points]) => [op, { name: op, points }])),
+    })}
+main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
+`
+  }).join('')
+}
+
+
 const TS_CONFIG_LITERAL = /^\s*entity: Record<string, any> = \{/m
+
+
+function withoutGoColumns(text: string): string {
+  return text.replace(/(\S) {2,}/g, '$1 ')
+}
 
 
 export {
   KIT,
   TS_CONFIG_LITERAL,
+  withoutGoColumns,
   largeModel,
   wideModel,
   WIDE_WIDTHS,
   matchSlotModel,
+  actionEntities,
   STAGE,
   SCAFFOLD,
   toolchain,
   rubyEnv,
   pythonEnv,
   API_MODEL,
+  ASKED_MODEL,
   CREATELESS_ENTITY,
   STEPLESS_ENTITY,
   ROUTING_MODEL,
@@ -3458,6 +3661,7 @@ export {
   shadowedLoad,
   actionList,
   parentedCreate,
+  ownIdEntities,
   ownIdRoutes,
   splitCreate,
   routeShapes,
@@ -3476,6 +3680,8 @@ export {
   seedableList,
   soleOp,
   graphqlOnly,
+  GRAPHQL_ENTITY,
+  GRAPHQL_RECORD,
   entityOnly,
   entityTestData,
   FOLD_ENTITY,
@@ -3489,6 +3695,7 @@ export {
   RUST_SDK_TYPE_ENTITY,
   INHERITED_FIELDS,
   NEW_PREFIX_ENTITY,
+  CLIENT_NAME_ENTITY,
   CRUD_MODEL,
   CREATE_FIRST,
   DOC_MODELS,

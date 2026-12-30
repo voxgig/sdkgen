@@ -3,7 +3,7 @@
 defmodule ProjectName.Clean do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Media, ResultBody, Utility}
+  alias ProjectName.{Media, Plain, ResultBody, Utility}
 
   # Everything that leaves the pipeline passes through clean; inside it data
   # stays raw, so a hook can still read the header it must add to. See
@@ -33,14 +33,10 @@ defmodule ProjectName.Clean do
   @spec splitvalues(term()) :: [binary()]
   def splitvalues(values) do
     cond do
-      S.islist(values) -> list_values(values) |> Enum.filter(&is_binary/1)
+      S.islist(values) -> Enum.filter(H.elements(values), &is_binary/1)
       is_list(values) -> Enum.filter(values, &is_binary/1)
       true -> []
     end
-  end
-
-  defp list_values(node) do
-    if S.islist(node), do: Enum.map(H.entries(node), &elem(&1, 1)), else: []
   end
 
   defp count_opt(v, _dflt) when is_integer(v) and v >= 0, do: v
@@ -109,7 +105,7 @@ defmodule ProjectName.Clean do
 
       # A registration reads the registry and writes a new one, so a request
       # in another process registering at once would drop it; they take turns.
-      have = list_values(S.getprop(cfg, "values"))
+      have = H.elements(S.getprop(cfg, "values"))
 
       if Enum.any?(forms, &(&1 not in have)) do
         registering(fn -> publish(cfg, forms) end)
@@ -133,7 +129,7 @@ defmodule ProjectName.Clean do
   end
 
   defp publish(cfg, forms) do
-    have = list_values(S.getprop(cfg, "values"))
+    have = H.elements(S.getprop(cfg, "values"))
     add = Enum.reject(forms, &(&1 in have))
 
     # Longest first, so a value is never masked by a substring of itself.
@@ -154,7 +150,7 @@ defmodule ProjectName.Clean do
   end
 
   defp clean_string(cfg, text) do
-    Enum.reduce(list_values(S.getprop(cfg, "values")), text, fn value, out ->
+    Enum.reduce(H.elements(S.getprop(cfg, "values")), text, fn value, out ->
       if is_binary(value) and String.contains?(out, value) do
         String.replace(out, value, mask_value(cfg, value))
       else
@@ -168,7 +164,7 @@ defmodule ProjectName.Clean do
       false
     else
       nk = normkey(key)
-      Enum.any?(list_values(S.getprop(cfg, "keys")), fn k -> is_binary(k) and String.contains?(nk, k) end)
+      Enum.any?(H.elements(S.getprop(cfg, "keys")), fn k -> is_binary(k) and String.contains?(nk, k) end)
     end
   end
 
@@ -189,7 +185,7 @@ defmodule ProjectName.Clean do
         if under, do: clean_add_impl(ctx, val)
 
       is_number(val) ->
-        if under, do: clean_add_impl(ctx, number_text(val))
+        if under, do: Enum.each([to_string(val), S.stringify(val), Plain.wire_text(val)], &clean_add_impl(ctx, &1))
 
       val in seen ->
         nil
@@ -213,11 +209,6 @@ defmodule ProjectName.Clean do
 
     nil
   end
-
-  defp number_text(n) when is_float(n) and abs(n) < 9.0e15 and n == trunc(n),
-    do: Integer.to_string(trunc(n))
-
-  defp number_text(n), do: to_string(n)
 
   # A registered value used as a property name is masked like any other
   # string; names that mask alike take a counter, so none is lost.
@@ -341,14 +332,7 @@ defmodule ProjectName.Clean do
         out
 
       S.islist(val) ->
-        out = S.jt([])
-
-        Enum.each(H.entries(val), fn {i, v} ->
-          c = clean_snapshot(cfg, bin, v, i, depth + 1, [val | seen])
-          S.setprop(out, S.size(out), if(c == :__drop__, do: nil, else: c))
-        end)
-
-        out
+        clean_items(cfg, bin, H.entries(val), depth, [val | seen])
 
       match?(%ProjectName.Error{}, val) ->
         S.jm(["code", clean_code(cfg, val.code), "message", clean_string(cfg, strof(val.msg))])
@@ -384,18 +368,20 @@ defmodule ProjectName.Clean do
 
       is_list(val) or is_tuple(val) ->
         items = if is_tuple(val), do: Tuple.to_list(val), else: val
-        out = S.jt([])
-
-        Enum.each(items, fn v ->
-          c = clean_snapshot(cfg, bin, v, nil, depth + 1, [val | seen])
-          S.setprop(out, S.size(out), if(c == :__drop__, do: nil, else: c))
-        end)
-
-        out
+        clean_items(cfg, bin, Enum.map(items, &{nil, &1}), depth, [val | seen])
 
       true ->
         clean_string(cfg, inspect(val))
     end
+  end
+
+  defp clean_items(cfg, bin, items, depth, seen) do
+    S.jt(
+      Enum.map(items, fn {key, item} ->
+        copy = clean_snapshot(cfg, bin, item, key, depth + 1, seen)
+        if copy != :__drop__, do: copy
+      end)
+    )
   end
 
   defp clean_field(cfg, bin, v, key) do
@@ -464,7 +450,7 @@ defmodule ProjectName.Clean do
   # The explain map is the CALLER's node, so it is cleaned in place: what
   # they hold after the call is the cleaned record. With clean off,
   # explain.result is the live result make_error reads, so err is pruned
-  # from a copy.
+  # from a copy, with data of its own, since the entity holds the result's.
   @spec clean_explain(Utility.vmap()) :: term()
   def clean_explain(ctx) do
     ctrl = S.getprop(ctx, "ctrl")
@@ -485,10 +471,23 @@ defmodule ProjectName.Clean do
       end
 
       er = S.getprop(explain, "result")
-      if S.ismap(er), do: S.setprop(explain, "result", H.without(er, "err"))
+
+      if S.ismap(er) do
+        kept = H.without(er, "err")
+        if cleaned == explain, do: detach(kept)
+        S.setprop(explain, "result", kept)
+      end
     end
 
     nil
+  end
+
+  # A list result holds entities, whose data is their own.
+  defp detach(result) do
+    body = S.getprop(result, "body")
+    if S.isnode(body), do: S.setprop(result, "body", S.clone(body))
+    resdata = S.getprop(result, "resdata")
+    if S.ismap(resdata), do: S.setprop(result, "resdata", S.clone(resdata))
   end
 
   # The body is serialised here, where clean cannot mask a field by its name,
@@ -516,6 +515,6 @@ defmodule ProjectName.Clean do
 
     sensitive_key?(cfg, key) or
       (is_binary(value) and
-         Enum.any?(list_values(S.getprop(cfg, "values")), &(is_binary(&1) and String.contains?(value, &1))))
+         Enum.any?(H.elements(S.getprop(cfg, "values")), &(is_binary(&1) and String.contains?(value, &1))))
   end
 end

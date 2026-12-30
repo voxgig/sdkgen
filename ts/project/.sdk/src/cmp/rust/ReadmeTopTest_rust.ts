@@ -1,5 +1,5 @@
 
-import { cmp, Content, pickExampleEntity } from '@voxgig/sdkgen'
+import { cmp, Content, graphqlApi, pickExampleEntity } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -21,7 +21,7 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
   const { client, arg, seeded } = testExample(model, exampleEntity, primaryOp)
 
   Content(`\`\`\`rust
-use ${rustcrate}::{jo, test_sdk, ${model.const.Name}EntityBase, Entity, Value};
+use ${rustcrate}::{${graphqlApi(model) ? 'getp, ' : ''}jo, test_sdk, ${model.const.Name}EntityBase, Entity, Value};
 
 ${seeded ? '// Seed fixture data so offline calls resolve without a live server.\n' : ''}let client = ${client};
 `)

@@ -7,6 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { kotlinVarName, testExample } from './utility_kotlin'
+import { kotlinAccessor } from './Language_kotlin'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -25,13 +26,14 @@ ${seeded ? '// Seed fixture data so offline calls resolve without a live server.
 
   if (exampleEntity && primaryOp) {
     const eVar = kotlinVarName(exampleEntity.name)
+    const accessor = kotlinAccessor(exampleEntity.name)
     Content('list' === primaryOp
-      ? `val ${eVar}List = client.${eVar}(null).list(${arg}, null) as List<*>
+      ? `val ${eVar}List = client.${accessor}(null).list(${arg}, null) as List<*>
 for (${eVar}Item in ${eVar}List) {
     println((${eVar}Item as SdkEntity).data())
 }
 `
-      : `val ${eVar} = client.${eVar}(null).${primaryOp}(${arg}, null) as SdkEntity
+      : `val ${eVar} = client.${accessor}(null).${primaryOp}(${arg}, null) as SdkEntity
 println(${eVar}.data())
 `)
   }

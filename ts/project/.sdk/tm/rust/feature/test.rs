@@ -4,9 +4,10 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, ja, jo, json_thunk, rand_int, setp, to_map};
+use crate::core::helpers::{getp, getpath, ja, jo, json_thunk, rand_int, setp, to_map};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::binary::wire_text;
 use crate::utility::media::bytes_value;
 use crate::utility::param::param_value;
 use crate::utility::voxgigstruct as vs;
@@ -50,8 +51,7 @@ fn slot_record(ctx: &Rc<Context>, entmap: &Value) -> Value {
         for name in names {
             setp(&args, &name, param_value(ctx, &ctx.point.borrow().clone(), &name));
         }
-        let found = vs::select(entmap, &build_args(ctx, &args));
-        vs::get_elem(&found, &Value::Num(0.0), Value::Noval)
+        vs::get_elem(&matching(ctx, entmap, &args), &Value::Num(0.0), Value::Noval)
     };
     if let Value::Map(_) = &ent {
         vs::del_prop(ent.clone(), &Value::str("$KEY"));
@@ -157,13 +157,20 @@ fn point_depth(p: &Value) -> usize {
     }
 }
 
-// The entity's own endpoint: a terminal `{param}` marks a record route, and
-// among equals the shallower path wins (the same rule as make_point).
+fn action_of(point: &Value) -> Value {
+    getpath(&["select", "$action"], point)
+}
+
+// The entity's own endpoint: one that no action names, then a terminal
+// `{param}`, which marks a record route, then the shallower path (the same
+// rule as make_point).
 fn pick_point(points: &Value) -> Value {
-    let list: Vec<Value> = match points {
+    let all: Vec<Value> = match points {
         Value::List(l) => l.borrow().clone(),
         _ => return Value::Noval,
     };
+    let plain: Vec<Value> = all.iter().filter(|p| action_of(p).is_nullish()).cloned().collect();
+    let list = if plain.is_empty() { all } else { plain };
     let mut point = match list.first() {
         Some(p) => p.clone(),
         None => return Value::Noval,
@@ -180,20 +187,86 @@ fn pick_point(points: &Value) -> Value {
     point
 }
 
-fn reqd_names(point: &Value, kind: &str) -> Value {
-    // select marks each child it reads, and the point is the shared config's.
-    let args_path = vs::clone(&crate::core::helpers::getpath(&["args", kind], point));
-    let reqd_args = vs::select(&args_path, &jo(vec![("reqd", Value::Bool(true))]));
-    vs::transform(
-        &reqd_args,
-        &ja(vec![
-            Value::str("`$EACH`"),
-            Value::str(""),
-            Value::str("`$KEY.name`"),
-        ]),
-        None,
-    )
-    .unwrap_or_else(|_| Value::empty_list())
+fn reqd_names(point: &Value, kind: &str) -> Vec<String> {
+    let mut names = vec![];
+    if let Value::List(l) = getpath(&["args", kind], point) {
+        for arg in l.borrow().iter() {
+            if let (Value::Bool(true), Value::Str(name)) = (getp(arg, "reqd"), getp(arg, "name")) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+// The record the mock keeps: the request data without `$body`, which only the
+// wire carries, and `$action`.
+fn record(ctx: &Rc<Context>) -> Value {
+    let out = vs::clone(&ctx.reqdata.borrow());
+    for name in ["$body", "$action"] {
+        vs::del_prop(out.clone(), &Value::str(name));
+    }
+    out
+}
+
+// The stored records a call means. The route it took may ask for more than
+// the one build_args reads, or take it from the entity. Most seeds name no
+// parent, so that rules out only a record that holds another value.
+fn matching(ctx: &Rc<Context>, entmap: &Value, args: &Value) -> Value {
+    let found = vs::select(entmap, &build_args(ctx, args));
+    let point = ctx.point.borrow().clone();
+    if point.is_nullish() || !action_of(&point).is_nullish() {
+        return found;
+    }
+
+    let mut needs: Vec<(String, String)> = vec![];
+    for kind in ["params", "query"] {
+        let list = match getpath(&["args", kind], &point) {
+            Value::List(list) => list.borrow().clone(),
+            _ => continue,
+        };
+        for arg in list {
+            let name = match getp(&arg, "name") {
+                Value::Str(name) if "id" != name => name,
+                _ => continue,
+            };
+            let val = if "query" == kind { getp(args, &name) } else { param_value(ctx, &point, &name) };
+            if Some(true) == getp(&arg, "reqd").as_bool() && !val.is_nullish() {
+                needs.push((name, wire_text(&val)));
+            }
+        }
+    }
+
+    let entname = ctx.op.borrow().entity.clone();
+    let idfrom = getpath(&["entity", &entname, "id", "from"], &ctx.config.borrow());
+    let holds = |ent: &Value| {
+        needs.iter().all(|(name, val)| {
+            let mut texts = vec![getp(ent, name)];
+            if let Value::Str(path) = getp(&idfrom, name) {
+                texts.push(vs::get_path(ent, &Value::Str(path), None));
+            }
+            texts.retain(|one| !one.is_nullish() && !vs::is_node(one));
+            texts.is_empty() || texts.iter().any(|one| *val == wire_text(one))
+        })
+    };
+    match &found {
+        Value::List(list) => {
+            Value::list(list.borrow().iter().filter(|ent| holds(ent)).cloned().collect())
+        }
+        _ => found,
+    }
+}
+
+// An id is compared as text: the call or the record may hold it as a number.
+fn id_forms(val: &Value) -> Vec<Value> {
+    let text = wire_text(val);
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return vec![jo(vec![("`$LIKE`", Value::str(format!("^{}$", text)))])];
+    }
+    match val {
+        Value::Num(_) => vec![val.clone(), Value::str(text)],
+        _ => vec![val.clone()],
+    }
 }
 
 fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
@@ -212,8 +285,7 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
 
     // Path AND query: a path-only read misses a query-addressed record
     // (e.g. GET /result?trace_id=), which has no path param at all.
-    let reqd_params = reqd_names(&point, "params");
-    let reqd_query = reqd_names(&point, "query");
+    let reqd = [reqd_names(&point, "params"), reqd_names(&point, "query")].concat();
 
     let qand = Value::empty_list();
     let q = jo(vec![("`$AND`", qand.clone())]);
@@ -246,22 +318,12 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
     }
 
     for key in names {
-        let is_id = key == "id";
-        let is_reqd = !vs::is_empty(&vs::select(&reqd_params, &Value::str(key.clone())))
-            || !vs::is_empty(&vs::select(&reqd_query, &Value::str(key.clone())));
-
-        if is_id || is_reqd {
+        if key == "id" || reqd.contains(&key) {
             let v = param_value(ctx, &ctx.point.borrow().clone(), &key);
             let ka = getp(&op.alias, &key);
 
-            // A record's id is its map key, so a number is also tried as its text.
-            let mut forms = vec![v.clone()];
-            if let Value::Num(_) = v {
-                forms.push(Value::str(vs::stringify(&v, None, false)));
-            }
-
             let mut qor: Vec<Value> = vec![];
-            for form in forms {
+            for form in id_forms(&v) {
                 qor.push(jo(vec![(key.as_str(), form.clone())]));
                 if let Value::Str(kas) = &ka {
                     qor.push(jo(vec![(kas.as_str(), form.clone())]));
@@ -306,6 +368,38 @@ fn declared_id_field(config: &Value, entname: &str) -> Option<String> {
     }
 }
 
+// The keys besides `id` a record is found by: declared field, then route
+// parameter.
+fn own_id_fields(config: &Value, entname: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for field in declared_id_field(config, entname).into_iter().chain([route_id_field(config, entname)]) {
+        if field != "id" && !out.contains(&field) {
+            out.push(field);
+        }
+    }
+    out
+}
+
+// The parameter the entity's own route ends in, else the one query parameter
+// it requires. A route that ends in a literal gives its last parameter, where
+// no operation has a better answer.
+fn route_id_field(config: &Value, entname: &str) -> String {
+    let mut fallback: Option<String> = None;
+    for opname in ["load", "remove", "update", "patch"] {
+        let best = pick_point(&getpath(&["entity", entname, "op", opname, "points"], config));
+        let last = store::path_params(&best).pop();
+        if let (true, Some(name)) = (point_terminal(&best), &last) {
+            return name.clone();
+        }
+        let mut reqd = reqd_names(&best, "query");
+        if reqd.len() == 1 {
+            return reqd.remove(0);
+        }
+        fallback = fallback.or(last);
+    }
+    fallback.unwrap_or_else(|| "id".to_string())
+}
+
 fn test_fetch(
     entity: &Value,
     store: &ByteStore,
@@ -336,8 +430,7 @@ fn test_fetch(
 
     match op.name.as_str() {
         "load" => {
-            let args = build_args(ctx, &ctx.reqmatch.borrow().clone());
-            let found = vs::select(&entmap, &args);
+            let found = matching(ctx, &entmap, &ctx.reqmatch.borrow().clone());
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             if ent.is_noval() || ent.is_null() {
                 return Ok(respond(ctx, 404,
@@ -350,8 +443,7 @@ fn test_fetch(
         }
 
         "list" => {
-            let args = build_args(ctx, &ctx.reqmatch.borrow().clone());
-            let found = vs::select(&entmap, &args);
+            let found = matching(ctx, &entmap, &ctx.reqmatch.borrow().clone());
             if found.is_noval() || found.is_null() {
                 return Ok(respond(ctx, 404,
                     Value::Noval,
@@ -367,12 +459,8 @@ fn test_fetch(
         }
 
         "update" | "patch" => {
-            let reqdata = ctx.reqdata.borrow().clone();
-            // `$body` travels on the wire alone; the record is the rest.
-            let rec = vs::clone(&reqdata);
-            vs::del_prop(rec.clone(), &Value::str("$body"));
-            let args = build_args(ctx, &rec);
-            let found = vs::select(&entmap, &args);
+            let rec = record(ctx);
+            let found = matching(ctx, &entmap, &rec);
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             if ent.is_noval() || ent.is_null() {
                 // update miss: 404, never another record
@@ -390,12 +478,12 @@ fn test_fetch(
         }
 
         "remove" => {
-            let args = build_args(ctx, &ctx.reqmatch.borrow().clone());
-            let found = vs::select(&entmap, &args);
+            let found = matching(ctx, &entmap, &ctx.reqmatch.borrow().clone());
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             // Remove only the first matched entity. If nothing matches,
-            // succeed as a no-op rather than erroring.
-            if let Value::Map(_) = &ent {
+            // succeed as a no-op rather than erroring. An action has an
+            // endpoint of its own, which leaves the record.
+            if let (Value::Map(_), true) = (&ent, action_of(&ctx.point.borrow()).is_nullish()) {
                 let id = getp(&ent, "id");
                 vs::del_prop(entmap, &id);
             }
@@ -415,18 +503,22 @@ fn test_fetch(
                 ));
             }
 
-            let ent = vs::clone(&ctx.reqdata.borrow().clone());
+            let mut ent = record(ctx);
+            let stored = match action_of(&ctx.point.borrow()) {
+                action if action.is_nullish() => Value::Noval,
+                _ => vs::get_prop(&entmap, &id, Value::Noval),
+            };
+            if let (Value::Map(_), Value::Map(_)) = (&stored, &ent) {
+                ent = vs::merge(&Value::list(vec![stored.clone(), ent.clone()]), None);
+            }
             if let Value::Map(_) = &ent {
-                vs::del_prop(ent.clone(), &Value::str("$body"));
                 setp(&ent, "id", id.clone());
-                if let Some(id_field) = declared_id_field(&ctx.config.borrow(), &op.entity) {
+                for id_field in own_id_fields(&ctx.config.borrow(), &op.entity) {
                     if getp(&ent, &id_field).is_noval() || getp(&ent, &id_field).is_null() {
                         setp(&ent, &id_field, id.clone());
                     }
                 }
-                if let Value::Str(id_str) = &id {
-                    setp(&entmap, id_str, ent.clone());
-                }
+                vs::set_prop(entmap.clone(), &id, ent.clone());
                 vs::del_prop(ent.clone(), &Value::str("$KEY"));
                 let out = respond(ctx, 200, vs::clone(&ent), vec![]);
                 return with_parts(store, ctx, &op.entity, &id, fetchdef, &kind, out);
@@ -543,8 +635,13 @@ impl Feature for TestFeature {
                 if let Value::Map(_) = val {
                     if let Value::Str(k) = key {
                         setp(val, "id", Value::str(k.clone()));
-                        if let Some(id_field) = declared_id_field(&config, &path[0]) {
-                            setp(val, &id_field, Value::str(k.clone()));
+                        let declared = declared_id_field(&config, &path[0]);
+                        for id_field in own_id_fields(&config, &path[0]) {
+                            // A seed that says what its route's parameter holds keeps it.
+                            let had = getp(val, &id_field);
+                            if had.is_noval() || had.is_null() || declared.as_ref() == Some(&id_field) {
+                                setp(val, &id_field, Value::str(k.clone()));
+                            }
                         }
                     }
                 }

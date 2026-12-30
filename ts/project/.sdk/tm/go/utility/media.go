@@ -1,6 +1,7 @@
 package utility
 
 import (
+	"bytes"
 	"io"
 	"strconv"
 	"strings"
@@ -16,12 +17,18 @@ import (
 // The data key of a raw request body; like `$action`, never an argument name.
 const rawBodyKey = "$body"
 
+const byteOrderMark = "\uFEFF"
+
+// JSONBytes is a body as the JSON parser takes it.
+func JSONBytes(body []byte) []byte {
+	return bytes.TrimPrefix(body, []byte(byteOrderMark))
+}
+
 func IsJSONMedia(media string) bool {
 	m := strings.ToLower(strings.TrimSpace(strings.SplitN(media, ";", 2)[0]))
 	return "application/json" == m || "text/json" == m || strings.HasSuffix(m, "+json")
 }
 
-// The declared JSON type alone, else every declared type in model order; "" without a body.
 // Every response type a point declares, in model order.
 func declaredMedia(point map[string]any) []string {
 	res := vs.GetProp(point, "response")
@@ -50,6 +57,7 @@ func chosenMedia(point map[string]any, accept string) string {
 	return ""
 }
 
+// The declared JSON type alone, else every declared type in model order; "" without a body.
 func acceptOf(point map[string]any) string {
 	res := vs.GetProp(point, "response")
 	media, _ := vs.GetProp(res, "media").(string)
@@ -78,17 +86,20 @@ func isJSONRequest(point map[string]any) bool {
 	return "json" == vs.GetPath(point, []any{"body", "kind"})
 }
 
-// Bytes or a reader go as given. A map or a list is JSON, and so is a scalar
-// on a point that declares a JSON body.
-func requestBody(point map[string]any, body any) any {
-	switch body.(type) {
-	case []byte, io.Reader:
-		return body
+// Where the point declares no JSON body, one that JSON has no form for is the
+// transport's to send, but not a file source.
+func requestBody(point map[string]any, body any) (any, error) {
+	if core.IsBytes(body) || core.IsStream(body) {
+		return body, nil
 	}
-	if vs.IsNode(body) || isJSONRequest(point) {
-		return vs.Jsonify(body, map[string]any{"indent": 0})
+	declared := isJSONRequest(point)
+	text, err := core.BodyText(body, declared)
+	if none, ok := err.(*core.NoJSONForm); ok && !declared && 0 == len(none.At) {
+		if _, source := core.AsAnySource(body); !source {
+			return body, nil
+		}
 	}
-	return body
+	return text, err
 }
 
 func hasHeader(headers map[string]any, name string) bool {

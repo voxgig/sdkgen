@@ -1,6 +1,6 @@
 // prepare_params utility (mirrors utility/prepare_params.rs).
 
-#include "sdk.h"
+#include "scope.h"
 
 voxgig_value* prepare_params_util(Context* ctx) {
   voxgig_value* point = ctx->point;

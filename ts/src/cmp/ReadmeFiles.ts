@@ -3,7 +3,12 @@ import { cmp } from '../helpers/component'
 
 import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
-import { carriedUses, entitySession, entitySlots, slotMedia } from '../helpers/opShape'
+import { codeCell } from '../helpers/doctext'
+import {
+  carriedItems, carriedUses, entitySession, entitySlots, handlePoints, slotMedia,
+} from '../helpers/opShape'
+import type { BinarySlot, OpShapeItem } from '../helpers/opShape'
+import { fileCallItems, isIfMatch, sessionMatchItems, slotMatchItems } from '../helpers/opExample'
 import { featureDocs, codeList } from './FeatureDocs'
 import { optionPath } from '../helpers/optionkey'
 
@@ -113,6 +118,28 @@ function coreSentence(lang: FileLang, feature: boolean, token: boolean,
 }
 
 
+const HANDLE_ARGS = `The entity's match
+gives the endpoint's arguments: path parameters, which the record can give
+too, and any in the query, a header or a cookie.`
+
+
+// Follows an example that gives If-Match `*`.
+function tagNote(items: OpShapeItem[]): string {
+  const tag = items.find(isIfMatch)
+  return null == tag ? '' : `With \`*\` for \`${tag.name}\`, the request succeeds only where a file is there
+already; with that file's ETag, only while the file is unchanged.
+
+`
+}
+
+
+// The same for the slot an example takes, the first that is read or written.
+function slotNote(entity: any, slots: BinarySlot[], way: 'read' | 'write'): string {
+  const slot = slots.find((s) => null != s[way])
+  return null == slot ? '' : tagNote(slotMatchItems(entity, slot, way))
+}
+
+
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
 const ReadmeRefFiles = cmp(function ReadmeRefFiles(props: any) {
@@ -129,23 +156,23 @@ const ReadmeRefCarried = cmp(function ReadmeRefCarried(props: any) {
     return
   }
 
-  const code = (text: string) => '`' + text.replace(/\|/g, '\\|') + '`'
-
   Content(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
-the first column. The request sends it as the header or cookie named.
+the first column. The request sends it as the header or cookie named.${
+  0 === carriedItems(handlePoints(props.entity)).length ? '' : `
+A slot's handle, or an upload session, takes it from the entity's match.`}
 
 | Argument | Sent as | Operations | Required |
 | --- | --- | --- | --- |
 `)
 
   for (const it of carried) {
-    const uses = it.uses.map((use) => code(use.op) +
-      (null == use.action ? '' : ' (action ' + code(use.action) + ')')).join(', ')
+    const uses = it.uses.map((use) => codeCell(use.op) +
+      (null == use.action ? '' : ' (action ' + codeCell(use.action) + ')')).join(', ')
     const required = !it.optional ? 'Yes' :
-      null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(code).join(', ')
-    Content(`| ${code(it.name)} | ${it.in} ${code(it.wire!)} | ${uses} | ${required} |
+      null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(codeCell).join(', ')
+    Content(`| ${codeCell(it.name)} | ${it.in} ${codeCell(it.wire!)} | ${uses} | ${required} |
 `)
   }
 
@@ -174,7 +201,7 @@ This entity keeps file content in ${1 === slots.length ? 'a binary slot' : 'bina
 bytes never enter ${lang.data}: they move through the slot's handle,
 \`${lang.handle(slots[0].name)}\`, and each call of the handle is one run
 of the entity's own operation on the slot's endpoint, so every pipeline
-hook and every active feature applies to it.
+hook and every active feature applies to it. ${HANDLE_ARGS}
 
 | Slot | Read by | Written by | Media type |${bounded ? ' Size bound (bytes) |' : ''}
 | --- | --- | --- | --- |${bounded ? ' --- |' : ''}
@@ -216,7 +243,7 @@ read or a write the slot does not offer with \`binary_slot_direction\`.
 ${lang.read}
 \`\`\`
 
-`)
+${slotNote(entity, slots, 'read')}`)
   }
 
   if (null != lang.write && slots.some((s: any) => null != s.write)) {
@@ -226,7 +253,7 @@ ${lang.read}
 ${lang.write}
 \`\`\`
 
-`)
+${slotNote(entity, slots, 'write')}`)
   }
 
   if (shown.includes('save') && shown.includes('token') && null != lang.resumeOption &&
@@ -237,7 +264,7 @@ ${lang.write}
 
 
 function methodRow(m: FileMethodDoc): void {
-  Content(`| \`${m.sig}\` | \`${m.returns.replace(/\|/g, '\\|')}\` | ${m.desc} |
+  Content(`| \`${m.sig}\` | ${codeCell(m.returns)} | ${m.desc} |
 `)
 }
 
@@ -295,7 +322,7 @@ const ReadmeRefSession = cmp(function ReadmeRefSession(props: any) {
 This entity is an upload session: an upload that survives a broken
 connection, in ${dialect.name}.
 Beside its operations it has three methods, which drive the upload through the entity's own operations, so
-every pipeline hook and every active feature applies to each request.
+every pipeline hook and every active feature applies to each request. ${HANDLE_ARGS}
 
 | Method | Resolves to | Description |
 | --- | --- | --- |
@@ -324,7 +351,7 @@ those the token binds.
 ${lang.sessionExample}
 \`\`\`
 
-`)
+${tagNote([...fileCallItems(entity, 'create'), ...sessionMatchItems(entity)])}`)
   }
 })
 
@@ -364,8 +391,9 @@ ${example}
 `)
   }
 
+  const note = null == example ? '' : slotNote(entity, slots, reads ? 'read' : 'write')
   Content(`
-[REFERENCE.md](REFERENCE.md) lists every method of the handle.
+${note}[REFERENCE.md](REFERENCE.md) lists every method of the handle.
 
 `)
 })

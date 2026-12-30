@@ -24,6 +24,9 @@ public static partial class SdkUtility
     // The auth options a scheme sets, by the key after `auth.` in each option's id.
     private static readonly string[] SchemeAuthKeys = { "prefix", "name" };
 
+    // The options that hold the caller's own names.
+    private static readonly string[] NamedOptions = { "headers", "params", "server.variable" };
+
     // A credential is one by its record, wherever the model moves it.
     private static readonly List<OptionEntry> SecretOptions =
         SdkOption.ENTRIES.Where(entry => entry.Active && entry.Secret).ToList();
@@ -162,6 +165,13 @@ public static partial class SdkUtility
 
         var opts = StructUtils.Clone(options) as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();
+        foreach (var id in NamedOptions)
+        {
+            if (NameMap(OptionRead(opts, id)) is { } held)
+            {
+                OptionPlace(opts, OptionPath(id), held);
+            }
+        }
 
         var config = ctx.Config ?? new Dictionary<string, object?>();
         var cfgopts = config.TryGetValue("options", out var co) &&
@@ -274,8 +284,7 @@ public static partial class SdkUtility
             (config, cfgopts) = SetExchange(config, cfgopts, set);
         }
 
-        var fdefaults = FeatureDefaults(StructUtils.GetProp(config, "feature"),
-            StructUtils.GetProp(opts, "feature"));
+        var fdefaults = FeatureDefaults(StructUtils.GetProp(config, "feature"), opts, cfgopts);
         if (fdefaults != null)
         {
             opts["feature"] = fdefaults;
@@ -406,7 +415,7 @@ public static partial class SdkUtility
                 OptionPlace(opts, OptionPath("base"), named.TryGetValue("url", out var url) ? url : null);
             }
             variables = Overlay(StructUtils.Clone(named.GetValueOrDefault("variables") ??
-                new Dictionary<string, object?>()), OptionRead(options, "server.variable"));
+                new Dictionary<string, object?>()), NameMap(OptionRead(options, "server.variable")));
             OptionPlace(opts, OptionPath("server.variable"), variables);
         }
 
@@ -894,9 +903,20 @@ public static partial class SdkUtility
             && least is 1 or 1L or 1.0 or 1.0f;
     }
 
-    // The model's options for a feature sit beneath the caller's.
-    private static Dictionary<string, object?>? FeatureDefaults(object? cfgfeature, object? feature)
+    // Whether a feature starts: its switch may sit outside the feature map.
+    private static bool Starts(string name, Dictionary<string, object?> dflt,
+        Dictionary<string, object?> opts, Dictionary<string, object?> cfgopts)
     {
+        var path = SdkOption.FeaturePath(name, "active");
+        return true.Equals(SdkOption.Walk(opts, path) ?? SdkOption.Walk(cfgopts, path)
+            ?? StructUtils.GetProp(dflt, "active"));
+    }
+
+    // The model's options for a feature sit beneath the caller's.
+    private static Dictionary<string, object?>? FeatureDefaults(object? cfgfeature,
+        Dictionary<string, object?> opts, Dictionary<string, object?> cfgopts)
+    {
+        var feature = StructUtils.GetProp(opts, "feature");
         if (feature != null && feature is not Dictionary<string, object?>)
         {
             return null;
@@ -907,7 +927,7 @@ public static partial class SdkUtility
         {
             var dflt = Helpers.ToMapAny(StructUtils.GetProp(Helpers.ToMapAny(kv.Value), "options"));
             output.TryGetValue(kv.Key, out var given);
-            if (dflt == null || (given == null && !true.Equals(StructUtils.GetProp(dflt, "active"))) ||
+            if (dflt == null || (given == null && !Starts(kv.Key, dflt, opts, cfgopts)) ||
                 (given != null && given is not Dictionary<string, object?>))
             {
                 continue;

@@ -14,7 +14,7 @@ public static partial class SdkUtility
         var headers = SdkOption.Option(ctx, SdkOption.OPTION["headers"]);
         var own = (headers == null ? null : StructUtils.Clone(headers) as Dictionary<string, object?>)
             ?? new Dictionary<string, object?>();
-        var call = ctx.Ctrl?.Headers;
+        var call = HeaderMap(ctx.Ctrl?.Headers);
         if (call != null)
         {
             CleanAddSensitive(ctx, new Dictionary<string, object?> { ["headers"] = call });
@@ -32,18 +32,15 @@ public static partial class SdkUtility
 
         // A header argument replaces a default of the same name, whatever its
         // case.
-        foreach (var arg in CallArgs(ctx, "header"))
+        foreach (var arg in CarriedArgs(ctx, "header"))
         {
-            if (arg.Val != null)
-            {
-                DropHeaders(result, new[] { arg.Wire });
-                result[arg.Wire.ToLowerInvariant()] = StructUtils.Stringify(arg.Val);
-            }
+            DropHeaders(result, new[] { arg.Wire });
+            result[arg.Wire.ToLowerInvariant()] = HeaderText(arg.Wire, arg.Val);
         }
 
         // A cookie argument travels in the cookie header, form serialized and
         // percent-encoded, replacing a same-named cookie the caller's headers send.
-        var args = CallArgs(ctx, "cookie").Where(arg => arg.Val != null).ToList();
+        var args = CarriedArgs(ctx, "cookie");
         var names = args.SelectMany(arg => arg.Val is IDictionary map
             ? CookieKeys(map).Select(key => StructUtils.EscUrl(key))
             : new List<string> { arg.Wire }).ToList();
@@ -55,6 +52,18 @@ public static partial class SdkUtility
         }
 
         return result;
+    }
+
+    // The arguments a call gives in its headers or cookies. One that the
+    // entity's match holds gives way to the call's own headers.
+    private static List<(string Name, string Wire, object? Val, bool Held)> CarriedArgs(Context ctx, string kind)
+    {
+        var headers = HeaderMap(ctx.Ctrl?.Headers) ?? new();
+        var own = headers.Keys.Select(name => Placed("header", name))
+            .Concat(SentCookies(headers, new List<string>()).Select(cookie => Placed("cookie", Parted(cookie).Name)))
+            .ToList();
+        return CallArgs(ctx, kind)
+            .Where(arg => arg.Val != null && !(arg.Held && own.Contains(Placed(kind, arg.Wire)))).ToList();
     }
 
     // The caller's cookie pieces with the named cookies removed: a cookie is
@@ -103,7 +112,7 @@ public static partial class SdkUtility
         var ctrl = Copied(StructUtils.GetProp(fetchargs, "ctrl"));
         if (Helpers.ToMapAny(StructUtils.GetProp(fetchargs, "headers")) is { } own)
         {
-            var headers = Copied(StructUtils.GetProp(ctrl, "headers"));
+            var headers = HeaderMap(StructUtils.GetProp(ctrl, "headers")) ?? new();
             DropHeaders(headers, own.Keys);
             foreach (var kv in own)
             {
@@ -153,17 +162,13 @@ public static partial class SdkUtility
     internal static List<string> OwnNames(Context ctx)
     {
         ctx.Out.TryGetValue("direct", out var direct);
-        var own = NamesIn(ctx.Ctrl?.Headers ?? new Dictionary<string, object?>(),
+        var own = NamesIn(HeaderMap(ctx.Ctrl?.Headers) ?? new(),
             Copied(StructUtils.GetProp(direct, "query")),
             StructUtils.GetProp(direct, "path") ?? StructUtils.GetProp(ctx.Point, "orig"));
         foreach (var place in new[] { "header", "cookie" })
         {
-            foreach (var arg in CallArgs(ctx, place))
+            foreach (var arg in CarriedArgs(ctx, place))
             {
-                if (null == arg.Val)
-                {
-                    continue;
-                }
                 var names = "cookie" != place ? new List<string> { arg.Wire }
                     : CookieKeep(CookiePair(arg.Wire, arg.Val), new List<string>())
                         .Select(cookie => Parted(cookie).Name).ToList();
@@ -237,7 +242,7 @@ public static partial class SdkUtility
         {
             if (null != value)
             {
-                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(value));
+                ctx.Utility!.CleanAdd(ctx, WireText(value));
             }
         }
     }
@@ -293,7 +298,7 @@ public static partial class SdkUtility
     // sends its own keys, and every value is percent-encoded.
     private static string CookiePair(string wire, object? val)
     {
-        string Esc(object? v) => StructUtils.EscUrl(StructUtils.Stringify(v));
+        string Esc(object? v) => StructUtils.EscUrl(WireText(v));
         var pairs = new List<string>();
         if (val is IList items)
         {

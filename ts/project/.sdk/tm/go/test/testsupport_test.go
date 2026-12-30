@@ -1,4 +1,3 @@
-
 package sdktest
 
 import (
@@ -245,6 +244,7 @@ var (
 	atPath         = testsupport.AtPath
 	asGiven        = testsupport.AsGiven
 	filled         = testsupport.Filled
+	turnedOn       = testsupport.TurnedOn
 	atHome         = testsupport.AtHome
 	pathOf         = testsupport.PathOf
 	homeOf         = testsupport.HomeOf
@@ -319,7 +319,6 @@ func entityListToData(list []any) []any {
 	}
 	return out
 }
-
 
 // liveMiss settles a live check that did not pass, as
 // main.kit.test.live.strict decides: strict fails, lenient skips.
@@ -462,7 +461,6 @@ func liveIdString(v any) string {
 func livePace() {
 	time.Sleep(time.Duration(liveDelayMs()) * time.Millisecond)
 }
-
 
 // The content a file flow step moves, by apidef's rule: each value twice, so
 // a step's content holds the pairs a codec must not touch.

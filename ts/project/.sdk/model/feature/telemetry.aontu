@@ -12,6 +12,8 @@ main: kit: feature: telemetry: {
   config: {
     options: {
       active: *false | boolean
+      # maximum retained spans
+      max: *1000 | number
     }
   }
 
@@ -40,5 +42,6 @@ main: kit: feature: telemetry: option: {
   exporter: desc: 'A function called with each finished span.'
   headers: desc: 'The names of the headers the feature sets, keyed by role.'
   idgen: desc: 'A function that makes trace and span ids, in place of a random one.'
+  max: desc: 'The most finished spans the feature keeps.'
   now: desc: 'A clock to use in place of the system\'s.'
 }

@@ -586,7 +586,7 @@ public final class RunnerSupport {
   // Options a test writes at the generator's paths, at this SDK's model paths,
   // with each one this SDK requires that the test leaves out.
   public static Map<String, Object> atPath(Map<String, Object> opts) {
-    return filled(asGiven(opts));
+    return filled(cleared(asGiven(opts)));
   }
 
   // The same with nothing added: for a test whose subject is an option left out.
@@ -959,6 +959,21 @@ public final class RunnerSupport {
     });
   }
 
+  private static final List<String> RETIRED = ENTRIES.stream()
+      .filter((opt) -> null != opt.entry().retired()).map((opt) -> opt.entry().path()).toList();
+
+  // Options less each retired one they only clear, which this SDK refuses in any form.
+  private static Map<String, Object> cleared(Map<String, Object> opts) {
+    return RETIRED.isEmpty() || null == opts ? opts : changed(opts, (out) -> {
+      for (String path : RETIRED) {
+        Object val = walk(out, path);
+        if (Boolean.FALSE.equals(val) || "".equals(val)) {
+          take(out, path.split("\\.", -1));
+        }
+      }
+    });
+  }
+
   // The options the model requires, each with the value a test that leaves it out gives.
   private static final List<Opt> ASKED =
       ENTRIES.stream().filter((opt) -> null != opt.entry().example()).toList();
@@ -1003,7 +1018,7 @@ public final class RunnerSupport {
     static final Map<String, Object> OPTIONS = ProjectNameSDK.testSDK().options();
   }
 
-  private static boolean turnedOn(Map<String, Object> opts, String name) {
+  public static boolean turnedOn(Map<String, Object> opts, String name) {
     String path = pathOf("feature." + name + ".active");
     Object given = walk(opts, path);
     return Boolean.TRUE.equals(null == given ? walk(Started.OPTIONS, path) : given);

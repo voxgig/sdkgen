@@ -7,7 +7,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { scalaPackage, scalaVarName } from './utility_scala'
+import { scalaPackage } from './utility_scala'
+import { scalaAccessor } from './Language_scala'
 
 
 // Emits the per-entity accessor on the generated client class (injected at
@@ -20,7 +21,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
   const scalapackage = scalaPackage(model)
   const entityColl = entityCollection(model)
   const cls = entityClassName(entity, entityColl)
-  const accessor = scalaVarName(entity.name)
+  const accessor = scalaAccessor(entity.name)
 
   Content(`
   /**

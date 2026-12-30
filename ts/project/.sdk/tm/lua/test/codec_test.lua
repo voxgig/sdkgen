@@ -11,6 +11,8 @@ local ascii = require("utility.ascii")
 
 local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
 local CONFIG = PROBE:get_root_ctx().config
+-- Only an SDK with an operation that answers a text carries its reader.
+local READS_TEXT = type((PROBE:get_utility().codec or {}).raw) == "function"
 
 -- Busted's progress marks share stdout, so a suite line starts a line of
 -- its own.
@@ -59,8 +61,14 @@ local len = tonumber(headers["content-length"] or "0") or 0
 if 0 < len then body = conn:receive(len) or "" end
 local out = answer.body or ""
 conn:send("HTTP/1.1 " .. (answer.status or 200) .. " OK\r\nContent-Type: " ..
-  (answer.type or "application/json") .. "\r\nContent-Length: " .. #out ..
-  "\r\nConnection: close\r\n\r\n" .. out)
+  (answer.type or "application/json") .. "\r\n" ..
+  (answer.more or "Content-Length: " .. #out .. "\r\nConnection: close\r\n") .. "\r\n" .. out)
+-- With headers of the answer's own the body is no end: the client is to go,
+-- unless they say that the connection closes.
+if answer.more ~= nil and answer.more:find("^Connection: close") == nil then
+  conn:settimeout(5)
+  conn:receive(1)
+end
 conn:close()
 local hex = function(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 io.write(hex(line or ""), "\n", hex(headers["content-type"] or ""), "\n", hex(body), "\n")
@@ -87,7 +95,8 @@ local function serve(answer)
   local afile = os.tmpname()
   f = assert(io.open(afile, "w"))
   f:write("return { status = ", tostring(answer.status or 200), ", type = ",
-    lua_string(answer.type or "application/json"), ", body = ", lua_string(answer.body or ""), " }")
+    lua_string(answer.type or "application/json"), ", body = ", lua_string(answer.body or ""),
+    ", more = ", answer.more ~= nil and lua_string(answer.more) or "nil", " }")
   f:close()
   local proc = assert(io.popen(interpreter() .. " " .. script .. " " .. afile, "r"))
   local port = proc:read("*l")
@@ -128,6 +137,12 @@ local function session(accessor)
 end
 
 
+-- Headers that state a transfer's length, range or condition. A value of a
+-- test's own there would spoil it, so a point that requires one goes without.
+local TRANSFER_HEADERS = { ["accept-encoding"] = true, ["content-length"] = true, ["if-match"] = true,
+  ["if-none-match"] = true, ["if-range"] = true, range = true }
+
+
 -- What a call on a point must give: each path parameter, and each field its
 -- selector requires.
 local function params(point)
@@ -142,6 +157,10 @@ local function params(point)
   for _, name in ipairs(type(exist) == "table" and exist or {}) do
     out[name] = out[name] or "p1"
   end
+  local args = type(point.args) == "table" and point.args or {}
+  for _, arg in ipairs(type(args.header) == "table" and args.header or {}) do
+    if TRANSFER_HEADERS[ascii.lower(arg.orig or arg.name)] then out[arg.name] = nil end
+  end
   return out
 end
 
@@ -153,6 +172,37 @@ end
 
 local function raw_binary(side)
   return type(side) == "table" and side.kind == "raw" and side.binary == true
+end
+
+
+local LEFT = {}
+
+-- An operation's endpoints that a call reaches without a transfer header, for which the
+-- suite has no value: another one is left out, by name. A call reaches its operation's
+-- only endpoint, and the only one without an action, whatever it lacks.
+local function reachable(ename, opname)
+  local points = ((CONFIG.entity[ename].op or {})[opname] or {}).points or {}
+  local out, unnamed = {}, 0
+  for _, point in ipairs(points) do
+    if action_of(point) == nil then unnamed = unnamed + 1 end
+  end
+  for _, point in ipairs(points) do
+    local rivals = action_of(point) == nil and unnamed or #points
+    local needed, header = {}, nil
+    for _, name in ipairs((point.select or {}).exist or {}) do needed[name] = 1 < rivals end
+    for _, arg in ipairs((point.args or {}).header or {}) do
+      local wire = arg.orig or arg.name
+      if needed[arg.name] and TRANSFER_HEADERS[ascii.lower(wire)] then header = header or wire end
+    end
+    local body, action = (point.body or {}).kind, action_of(point)
+    if header == nil then
+      out[#out + 1] = point
+    elseif body == "form" or body == "multipart" or body == "raw" or (point.response or {}).kind == "raw" then
+      LEFT["codec: " .. ename .. "." .. opname .. (action == nil and "" or ":" .. action) ..
+        " left out, its endpoint requires " .. header] = true
+    end
+  end
+  return out
 end
 
 
@@ -369,7 +419,9 @@ local function mock_store_case(ename, accessor, read, write)
   return { name = ename .. ': the mock answers slot "' .. slot .. '" as a server would', run = function()
     local hook = store_hook()
     local idmap = {}
-    for k in pairs(params(read)) do idmap[k] = "d1" end
+    for _, point in ipairs({ read, write }) do
+      for k in pairs(params(point)) do idmap[k] = "d1" end
+    end
     local mock = function(opts)
       local client = runner.extended_client({ feature = { test = merge({ active = true }, opts) }, extend = { hook } })
       client.mode = "test"
@@ -452,10 +504,11 @@ local function mock_store_case(ename, accessor, read, write)
     if write ~= nil then
       -- A route with no path parameter names the one record held, so a
       -- record not held is written through a client that holds none.
-      local owner = next(params(write)) == nil and mock({ entity = { [ename] = {} } }) or none
+      local in_path = table.concat(write.parts or {}, "/"):find("{", 1, true) ~= nil
+      local owner = in_path and none or mock({ entity = { [ename] = {} } })
       local gone = owner[accessor](owner)
       local gid = { id = "gone" }
-      for k in pairs(params(read)) do gid[k] = "gone" end
+      for k in pairs(params(write)) do gid[k] = "gone" end
       gone:match_set(gid)
       gone:binary(slot ~= "" and slot or nil):put(owner.binary.bytes("x"))
       assert.are.equal(404, hook.seen.status)
@@ -479,17 +532,15 @@ local function store_cases(acc)
     local accessor = acc[ename]
     local ops = accessor ~= nil and (CONFIG.entity[ename].op or {}) or {}
     local reads, writes = {}, {}
-    for _, point in ipairs((ops.load or {}).points or {}) do
-      local rs = point.response
-      if type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
+    for _, point in ipairs(accessor ~= nil and reachable(ename, "load") or {}) do
+      if raw_binary(point.response) then
         reads[action_of(point) or ""] = point
       end
     end
     for _, opname in ipairs({ "update", "patch", "create" }) do
-      for _, point in ipairs((ops[opname] or {}).points or {}) do
-        local rb = point.body
+      for _, point in ipairs(accessor ~= nil and reachable(ename, opname) or {}) do
         local slot = action_of(point) or ""
-        if type(rb) == "table" and rb.kind == "raw" and rb.binary == true and writes[slot] == nil then
+        if is_slot(ops, opname, point) and writes[slot] == nil then
           writes[slot] = { point = point, op = opname }
         end
       end
@@ -519,7 +570,7 @@ local function store_cases(acc)
 
     for _, slot in ipairs(sorted(reads)) do
       local point = reads[slot]
-      out[#out + 1] = mock_store_case(ename, accessor, point, writes[slot])
+      out[#out + 1] = mock_store_case(ename, accessor, point, (writes[slot] or {}).point)
       out[#out + 1] = { name = ename .. ': slot "' .. slot .. '" never written answers 404, and a seeded one its bytes',
         run = function()
         local _, ent = offline(point)
@@ -534,6 +585,7 @@ local function store_cases(acc)
         out[#out + 1] = { name = ename .. "." .. writes[slot].op .. ': slot "' .. slot ..
           '" round-trips offline, outside the record', run = function()
           local client, ent = offline(wpoint)
+          ent:match_set(merge(params(reads[slot]), params(wpoint)))
           local bytes = content("offline " .. slot)
           local h = ent:binary(slot ~= "" and slot or nil)
           local got, err = h:put(client.binary.bytes(bytes, { type = wpoint.body.media }))
@@ -552,7 +604,7 @@ local function store_cases(acc)
       end
     end
 
-    for _, point in ipairs((ops.create or {}).points or {}) do
+    for _, point in ipairs(accessor ~= nil and reachable(ename, "create") or {}) do
       local rb = point.body
       if type(rb) == "table" and rb.kind == "multipart" then
         for _, field in ipairs(rb.fields or {}) do
@@ -580,7 +632,7 @@ local function store_cases(acc)
     -- A raw binary body that is no slot is the operation's own: in test mode
     -- the operation answers its record, and no bytes are kept.
     for _, opname in ipairs({ "create", "update", "patch" }) do
-      for _, point in ipairs((ops[opname] or {}).points or {}) do
+      for _, point in ipairs(accessor ~= nil and reachable(ename, opname) or {}) do
         local rb = point.body
         if type(rb) == "table" and rb.kind == "raw" and rb.binary == true
           and not is_slot(ops, opname, point) and not session(accessor) then
@@ -618,7 +670,7 @@ local function cases()
     local accessor = acc[ename]
     local ops = accessor ~= nil and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs(sorted(ops)) do
-      for _, point in ipairs(ops[opname].points or {}) do
+      for _, point in ipairs(reachable(ename, opname)) do
         local action = action_of(point)
         local label = ename .. "." .. opname .. (action == nil and "" or ":" .. action)
         local rb, rs = point.body, point.response
@@ -942,11 +994,12 @@ describe("codec", function()
   local ran, failed = 0, 0
 
   teardown(function()
+    for _, line in ipairs(sorted(LEFT)) do say(line) end
     say("codec: ran " .. ran .. " case(s), " .. failed .. " failed")
   end)
 
   it("this SDK has a point to drive", function()
-    assert.is_true(0 < #CASES, "no form, multipart or raw point was found")
+    assert.is_true(0 < #CASES + #sorted(LEFT), "no form, multipart or raw point was found")
   end)
 
   for _, kase in ipairs(CASES) do
@@ -959,6 +1012,171 @@ describe("codec", function()
       end
     end)
   end
+end)
+
+
+-- An answer that is text is read to one byte past limit.buffer. The server
+-- has more to send, or says so, and waits for the client to go.
+describe("codec: a text answer past limit.buffer", function()
+  local BOUND = 5000
+  local LONG = string.rep("x", 8192)
+  -- 10,000 letters, in a body that is longer than they need.
+  local PACKED = unhex("1f8b08000000000002ffedc1010d000000c2a0da8f6f0e37a0000000000000000000e0df00a3a4550d10270000") .. string.rep("\0", 4096)
+
+  local function refused(point, media, body, more)
+    if point.kind == "raw" and not READS_TEXT then
+      return
+    end
+    local server = serve({ type = media, body = body, more = more })
+    local client = sdk.new(runner.at_path({ base = server.base, auth = { active = false },
+      limit = { buffer = BOUND }, feature = { retry = { active = false }, cache = { active = false } } }))
+    local utility = client:get_utility()
+    local ctx = utility.make_context({ opname = "load", client = client, utility = utility }, client:get_root_ctx())
+    ctx.point = { response = point }
+    ctx.spec = require("core.spec").new({ base = server.base, path = "thing", method = "GET", headers = {}, step = "s" })
+    local began = require("socket").gettime()
+    for _, step in ipairs({ "make_request", "make_response", "make_result" }) do
+      local _, err = utility[step](ctx)
+      assert.is_nil(err)
+    end
+    assert.is_true(require("socket").gettime() - began < 3, "it was read to its end")
+    assert.are.equal("response_too_large", code_of(ctx.result.err))
+    server.arrived()
+  end
+
+  for how, frame in pairs({
+    ["with no length"] = { LONG, "" },
+    ["in chunks"] = { "2000\r\n" .. LONG .. "\r\n", "Transfer-Encoding: chunked\r\n" },
+    ["with a length past it"] = { "", "Content-Length: " .. BOUND + 1 .. "\r\n" },
+    ["compressed"] = { PACKED, "Content-Encoding: gzip\r\nContent-Length: " .. #PACKED + 1 .. "\r\n" },
+  }) do
+    it(how .. " is refused before it ends", function()
+      refused({ kind = "json", media = "application/json" }, "text/event-stream", frame[1], frame[2])
+      refused({ kind = "raw", media = "text/vtt" }, "text/vtt", frame[1], frame[2])
+    end)
+  end
+end)
+
+
+-- A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+describe("codec: the method of a direct request", function()
+  local METHODS = { "HEAD", "OPTIONS", "PURGE" }
+  local function ask(base, method)
+    return sdk.new(runner.at_path({ base = base, auth = { active = false }, allow = { method = METHODS },
+      feature = { retry = { active = false }, cache = { active = false } } })):direct({ path = "a", method = method })
+  end
+
+  for _, method in ipairs(METHODS) do
+    it(method .. " goes out as it is", function()
+      local server = serve({ body = method == "HEAD" and "" or '{"id":"e1"}',
+        more = "Connection: close\r\nContent-Length: 11\r\n" })
+      local res = ask(server.base, method)
+      assert.are.equal(method, server.arrived().line:match("^%S+"))
+      assert.are.same({ true, 200 }, { res.ok, res.status })
+      assert.are.same(method ~= "HEAD" and { id = "e1" } or nil, res.data)
+    end)
+  end
+
+  it("one the client does not allow is refused, by the names it does", function()
+    local res = ask("http://127.0.0.1", "TRACE")
+    assert.are.same({ false, "spec_method_allow" }, { res.ok, res.err.code })
+    assert.is_truthy(res.err.msg:find('"HEAD,OPTIONS,PURGE"', 1, true))
+  end)
+end)
+
+
+-- A connection that ends in the middle of an answer.
+describe("codec: an answer that breaks off", function()
+  local LINES = string.rep("data: one\n\n", 40)
+  local TITLE = string.rep("one ", 100)
+  local function half(data) return data:sub(1, #data // 2) end
+  local function chunk(data) return string.format("%x\r\n%s\r\n", #data, data) end
+
+  local kinds = {
+    {
+      name = "a JSON answer", type = "application/json", point = { kind = "json" },
+      text = '{"id":"mock01","title":"' .. TITLE .. '"}', body = { id = "mock01", title = TITLE },
+      gzip = unhex("1f8b08000000000002ffab56ca4c51b252cacd4fce363054d2512ac92cc949050ae4e7a52a8ce2c183956a01eca185c4aa010000"),
+      deflate = unhex("78daab56ca4c51b252cacd4fce363054d2512ac92cc949050ae4e7a52a8ce2c183956a01f82691eb"),
+    },
+    {
+      name = "an event stream", type = "text/event-stream", point = { kind = "json" },
+      text = LINES, body = { ["$body"] = LINES },
+      gzip = unhex("1f8b08000000000002ff4b492c49b452c8cf4be5e24a19650e1d2600a137a408b8010000"),
+      deflate = unhex("78da4b492c49b452c8cf4be5e24a19650e1d2600d13f8391"),
+    },
+  }
+  kinds[3] = setmetatable({ name = "a declared text", type = "text/csv",
+    point = { kind = "raw", media = "text/csv" } }, { __index = kinds[2] })
+
+  -- Each form of its end: the headers, what is sent of the body, and whether
+  -- that is all of it.
+  local ends = {
+    ["at its length"] = function(k) return "Content-Length: " .. #k.text, k.text, true end,
+    ["at its last chunk"] = function(k) return "Transfer-Encoding: chunked", chunk(k.text) .. "0\r\n\r\n", true end,
+    ["with its gzip data"] = function(k) return "Content-Encoding: gzip", k.gzip, true end,
+    ["with its deflate data"] = function(k) return "Content-Encoding: deflate", k.deflate, true end,
+    ["short of its length"] = function(k) return "Content-Length: " .. #k.text, half(k.text), false end,
+    ["between two chunks"] = function(k) return "Transfer-Encoding: chunked", chunk(k.text), false end,
+    ["inside a chunk"] = function(k) return "Transfer-Encoding: chunked", half(chunk(k.text)), false end,
+    ["inside its gzip data"] = function(k) return "Content-Encoding: gzip", half(k.gzip), false end,
+    ["inside its deflate data"] = function(k) return "Content-Encoding: deflate", half(k.deflate), false end,
+  }
+
+  local function client_of(base)
+    return sdk.new(runner.at_path({ base = base, auth = { active = false },
+      feature = { retry = { active = false }, cache = { active = false } } }))
+  end
+
+  for _, kind in ipairs(kinds) do
+    for form, ending in pairs(ends) do
+      it(kind.name .. " that ends " .. form, function()
+        if kind.point.kind == "raw" and not READS_TEXT then
+          return
+        end
+        local more, sent, whole = ending(kind)
+        local answer = { type = kind.type, body = sent, more = "Connection: close\r\n" .. more .. "\r\n" }
+        local server = serve(answer)
+        local client = client_of(server.base)
+        local utility = client:get_utility()
+        local ctx = utility.make_context({ opname = "load", client = client, utility = utility }, client:get_root_ctx())
+        ctx.point = { response = kind.point }
+        ctx.spec = require("core.spec").new({ base = server.base, path = "thing", method = "GET", headers = {}, step = "s" })
+        utility.make_request(ctx)
+        utility.make_response(ctx)
+        server.arrived()
+        assert.are.same({ whole, whole }, { ctx.result.ok, ctx.result.err == nil })
+        if whole then
+          assert.are.same(kind.body, ctx.result.body)
+          return
+        end
+        server = serve(answer)
+        local res = client_of(server.base):direct({ path = "thing" })
+        server.arrived()
+        assert.are.same({ false, false }, { res.ok, res.err == nil })
+      end)
+    end
+  end
+
+  -- As a supplied transport's body may.
+  it("a text whose read fails is a failed read, or a cancelled call", function()
+    for code, cancel in pairs({ response_body_read = false, request_aborted = true }) do
+      local cancelled, chunks = false, { "data: " }
+      local client = client_of("http://127.0.0.1")
+      local ctx = client:get_utility().make_context({ opname = "load", client = client, utility = client:get_utility(),
+        ctrl = { signal = function() return cancelled end } }, client:get_root_ctx())
+      local text, err = require("utility.response_body").read_text(ctx, require("core.response").new({
+        status = 200, headers = {}, body = function()
+          if #chunks > 0 then return table.remove(chunks) end
+          cancelled = cancel
+          error("gone", 0)
+        end,
+      }))
+      assert.is_nil(text)
+      assert.are.equal(code, code_of(err))
+      assert.are.equal(not cancel and "gone" or nil, err:cause())
+    end
+  end)
 end)
 
 
@@ -1029,8 +1247,8 @@ describe("binary: origins", function()
   end
   -- A signer that hashes the body cannot read a stream, so a stream goes out
   -- on the scheme keyed pins; nil where the API declares none.
-  local function stream_with()
-    local opts = runner.keyed(client_opts())
+  local function stream_with(extra)
+    local opts = runner.keyed(client_opts(extra))
     return opts ~= nil and sdk.new(runner.at_path(opts)) or nil
   end
   local function fetch(client, path, def)
@@ -1049,7 +1267,7 @@ describe("binary: origins", function()
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local ops = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs({ "load", "update", "patch", "create" }) do
-      for _, point in ipairs((ops[opname] or {}).points or {}) do
+      for _, point in ipairs(acc[ename] ~= nil and reachable(ename, opname) or {}) do
         local read = opname == "load" and is_slot(ops, opname, point)
         local write = opname ~= "load" and is_slot(ops, opname, point)
         if read or write then
@@ -1128,11 +1346,15 @@ describe("binary: origins", function()
         local i = 0
         return function() i = i + 1 return parts[i] end
       end
-      local streamer = stream_with()
+      -- Where this SDK carries it, retry is on: it repeats no refusal.
+      local carried = require("config_shared")().feature or {}
+      local feature = carried.retry and { retry = { active = true, delay = { min = 1 } } } or {}
+      local uploader = client_with({ feature = feature })
+      local streamer = stream_with({ feature = feature })
       for _, up in ipairs({ { { body = "UP", transfer = { direction = "write" } }, "bytes" },
         { { body = streamed("U", "P"), transfer = { direction = "write" } }, "stream" },
         { { body = "UP", transfer = { direction = "read" } }, "read direction" } }) do
-        local via = client
+        local via = uploader
         if up[2] == "stream" then via = streamer end
         if via == nil then
           say("binary: origins O3 " .. up[2] .. " skipped: " .. runner.UNKEYED)
@@ -1211,8 +1433,10 @@ describe("binary: limits", function()
 
   teardown(function() net.stop() end)
 
+  -- With cache off: it would read a body that declares no type.
   local function fetch(binary, path, def, extra)
-    local client = sdk.new(runner.at_path({ base = net.base, auth = { active = false }, feature = merge({ binary = binary }, extra or {}) }))
+    local client = sdk.new(runner.at_path({ base = net.base, auth = { active = false },
+      feature = merge({ binary = binary, cache = { active = false } }, extra or {}) }))
     local ctx = client:get_root_ctx()
     return ctx.utility.fetcher(ctx, net.base .. path, merge({ method = "GET" }, def))
   end
@@ -1241,10 +1465,12 @@ describe("binary: limits", function()
     end)
   end
 
+  -- With retry off: another attempt would find the stream spent.
   it("L4: an upload the server never reads fails its idle limit", function()
     local started = require("socket").gettime()
     local _, err = fetch({ idle = 100 }, "/stall-upload", { method = "PUT",
-      body = function() return string.rep("u", 65536) end, transfer = { direction = "write" } })
+      body = function() return string.rep("u", 65536) end, transfer = { direction = "write" } },
+      { retry = { active = false } })
     timeout(err, "idle", 100)
     assert.is_true(require("socket").gettime() - started < 10)
   end)
@@ -1277,10 +1503,8 @@ describe("codec: core read", function()
     local acc = accessors(PROBE)
     local read
     for _, ename in ipairs(sorted(CONFIG.entity)) do
-      local load = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}).load or nil
-      for _, point in ipairs(load ~= nil and load.points or {}) do
-        local rs = point.response
-        if read == nil and type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
+      for _, point in ipairs(acc[ename] ~= nil and reachable(ename, "load") or {}) do
+        if read == nil and raw_binary(point.response) then
           read = { accessor = acc[ename], point = point }
         end
       end

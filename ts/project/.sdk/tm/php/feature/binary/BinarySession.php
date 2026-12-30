@@ -159,7 +159,9 @@ class ProjectNameBinarySessions
         $record = $entity->data_get();
         $record = is_array($record) ? $record : [];
         $match = null === ($record['id'] ?? null) ? [] : ['id' => $record['id']];
-        $match = array_merge($match, is_array($entity->match_get()) ? $entity->match_get() : []);
+        // resume() takes no list and no map in a token's match.
+        $match = array_filter(array_merge($match, is_array($entity->match_get()) ? $entity->match_get() : []),
+            fn ($val) => self::scalar($val));
         $token = [
             'binary$' => self::TOKEN,
             'entity' => $entity->get_name(),

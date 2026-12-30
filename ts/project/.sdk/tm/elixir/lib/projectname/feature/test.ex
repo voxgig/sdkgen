@@ -8,7 +8,7 @@
 defmodule ProjectName.Feature.Test do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Feature, Context, Utility}
+  alias ProjectName.{Feature, Context, Plain, Utility}
 
   def new do
     f = Feature.base("test")
@@ -32,8 +32,12 @@ defmodule ProjectName.Feature.Test do
       before: fn key, val, _parent, path ->
         if S.size(path) == 2 and S.ismap(val) and key != nil do
           S.setprop(val, "id", key)
-          id_field = declared_id_field(config, S.getelem(path, 0))
-          if id_field != nil, do: S.setprop(val, id_field, key)
+          declared = declared_id_field(config, S.getelem(path, 0))
+
+          for id_field <- own_id_fields(config, S.getelem(path, 0)),
+              # A seed that says what its route's parameter holds keeps it.
+              id_field == declared or S.getprop(val, id_field) == nil,
+              do: S.setprop(val, id_field, key)
         end
 
         val
@@ -91,7 +95,7 @@ defmodule ProjectName.Feature.Test do
     key = item_envelope_key(spec)
 
     if key != nil and S.islist(data) do
-      S.jt(for i <- 0..(S.size(data) - 1)//1, do: S.jm([key, S.getelem(data, i)]))
+      S.jt(for item <- H.elements(data), do: S.jm([key, item]))
     else
       # Rebuild whatever nesting the transform unwraps. Multi-segment on purpose:
       # GraphQL ops unwrap `body.data.<field>`, not just one envelope property.
@@ -187,8 +191,7 @@ defmodule ProjectName.Feature.Test do
   defp respond_record(f, _entity, entmap, fctx, op, opname) do
     case opname do
       "load" ->
-        args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
-        found = S.select(entmap, args)
+        found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
         ent = S.getelem(found, 0)
 
         if ent == nil do
@@ -199,26 +202,16 @@ defmodule ProjectName.Feature.Test do
         end
 
       "list" ->
-        args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
-        found = S.select(entmap, args)
+        found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
 
-        if found == nil do
-          respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
-        else
-          if S.islist(found) and S.size(found) > 0 do
-            Enum.each(0..(S.size(found) - 1), fn i -> S.delprop(S.getelem(found, i), "$KEY") end)
-          end
+        Enum.each(H.elements(found), &S.delprop(&1, "$KEY"))
 
-          respond(fctx, 200, S.clone(found))
-        end
+        respond(fctx, 200, S.clone(found))
 
       opn when opn in ["update", "patch"] ->
         reqdata = S.getprop(fctx, "reqdata")
-        # `$body` travels on the wire alone; the record is the rest.
-        rec = if S.ismap(reqdata), do: S.clone(reqdata), else: S.jm([])
-        S.delprop(rec, "$body")
-        args = build_args(f, fctx, op, rec)
-        found = S.select(entmap, args)
+        rec = if S.ismap(reqdata), do: kept_record(fctx), else: S.jm([])
+        found = matching(f, fctx, op, entmap, rec)
         ent = S.getelem(found, 0)
 
         if ent == nil do
@@ -234,13 +227,12 @@ defmodule ProjectName.Feature.Test do
         end
 
       "remove" ->
-        args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
-        found = S.select(entmap, args)
+        found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
         ent = S.getelem(found, 0)
 
-        if S.ismap(ent) do
-          eid = S.getprop(ent, "id")
-          S.delprop(entmap, eid)
+        # An action has an endpoint of its own, which leaves the record.
+        if S.ismap(ent) and action_of(S.getprop(fctx, "point")) == nil do
+          S.delprop(entmap, S.stringify(S.getprop(ent, "id")))
         end
 
         respond(fctx, 200, nil)
@@ -249,14 +241,18 @@ defmodule ProjectName.Feature.Test do
         build_args(f, fctx, op, S.getprop(fctx, "reqdata"))
         eid = Utility.param_value(fctx, S.getprop(fctx, "point"), "id")
         eid = if eid == nil, do: gen_id(), else: eid
-        ent = S.clone(S.getprop(fctx, "reqdata"))
+        made = kept_record(fctx)
+        held = if action_of(S.getprop(fctx, "point")) != nil, do: S.getprop(entmap, S.stringify(eid))
+        ent = if S.ismap(held), do: S.merge(S.jt([held, made])), else: made
 
         if S.ismap(ent) do
-          S.delprop(ent, "$body")
           S.setprop(ent, "id", eid)
-          id_field = declared_id_field(S.getprop(fctx, "config"), S.getprop(op, "entity"))
-          if id_field != nil and S.getprop(ent, id_field) == nil, do: S.setprop(ent, id_field, eid)
-          if is_binary(eid), do: S.setprop(entmap, eid, ent)
+
+          for id_field <- own_id_fields(S.getprop(fctx, "config"), S.getprop(op, "entity")),
+              S.getprop(ent, id_field) == nil,
+              do: S.setprop(ent, id_field, eid)
+
+          S.setprop(entmap, S.stringify(eid), ent)
           S.delprop(ent, "$KEY")
           respond(fctx, 200, S.clone(ent))
         else
@@ -288,7 +284,7 @@ defmodule ProjectName.Feature.Test do
 
     cond do
       opname == "load" and raw?.(res) -> "read"
-      writes and raw?.(body) and (S.getprop(S.getprop(point, "select"), "$action") != nil or unnamed_read?(config, entname)) -> "write"
+      writes and raw?.(body) and (action_of(point) != nil or unnamed_read?(config, entname)) -> "write"
       writes and S.getprop(body, "kind") == "multipart" and S.islist(fields) and
           Enum.any?(H.entries(fields), fn {_, fd} -> S.getprop(fd, "binary") == true end) -> "parts"
       true -> nil
@@ -302,7 +298,7 @@ defmodule ProjectName.Feature.Test do
       Enum.any?(H.entries(points), fn {_, p} ->
         rs = S.getprop(p, "response")
         S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true and
-          S.getprop(S.getprop(p, "select"), "$action") == nil
+          action_of(p) == nil
       end)
   end
 
@@ -444,18 +440,20 @@ defmodule ProjectName.Feature.Test do
     end)
   end
 
+  # The names of a route's path parameters, in order.
+  defp path_params(point) do
+    Enum.flat_map(H.entries(S.getprop(point, "parts")), fn {_, p} ->
+      case Regex.run(~r/^\{([^{}\/]+)\}$/, to_string(p)) do
+        [_, n] -> [n]
+        _ -> []
+      end
+    end)
+  end
+
   # The record a slot point names by its path parameters. A point with none
   # names the entity's one record: the first by key, where more are held.
   defp slot_record(f, fctx, op, entmap) do
-    parts = S.getprop(S.getprop(fctx, "point"), "parts")
-
-    names =
-      Enum.flat_map(H.entries(parts), fn {_, p} ->
-        case Regex.run(~r/^\{([^{}\/]+)\}$/, to_string(p)) do
-          [_, n] -> [n]
-          _ -> []
-        end
-      end)
+    names = path_params(S.getprop(fctx, "point"))
 
     if names == [] do
       case S.keysof(entmap) do
@@ -464,8 +462,7 @@ defmodule ProjectName.Feature.Test do
       end
     else
       args = S.jm(Enum.flat_map(names, fn n -> [n, Utility.param_value(fctx, S.getprop(fctx, "point"), n)] end))
-      found = S.select(entmap, build_args(f, fctx, op, args))
-      ent = S.getelem(found, 0)
+      ent = S.getelem(matching(f, fctx, op, entmap, args), 0)
       if ent != nil, do: S.delprop(ent, "$KEY")
       ent
     end
@@ -487,7 +484,7 @@ defmodule ProjectName.Feature.Test do
     if ent == nil do
       respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
     else
-      slot = to_string(S.getprop(S.getprop(S.getprop(fctx, "point"), "select"), "$action") || "")
+      slot = to_string(action_of(S.getprop(fctx, "point")) || "")
       key = {to_string(S.getprop(op, "entity")), to_string(S.getprop(ent, "id")), slot}
       headers = S.getprop(fetchdef, "headers")
       stored = Map.get(S.getprop(f, "_bytes"), key)
@@ -600,32 +597,42 @@ defmodule ProjectName.Feature.Test do
     if S.islist(parts), do: S.size(parts), else: 0
   end
 
-  # The entity's own endpoint: a terminal `{param}` marks a record route,
-  # and among equals the shallower path wins (the same rule as make_point).
+  defp action_of(point), do: S.getprop(S.getprop(point, "select"), "$action")
+
+  # The entity's own endpoint: one that no action names, then a terminal
+  # `{param}`, which marks a record route, then the shallower path (the same
+  # rule as make_point).
   defp pick_point(points) do
-    n = if S.islist(points), do: S.size(points), else: 0
+    all = H.elements(points)
+    plain = Enum.filter(all, &(action_of(&1) == nil))
 
-    if n == 0 do
-      nil
-    else
-      rest = if n > 1, do: Enum.to_list(1..(n - 1)), else: []
+    case if(plain == [], do: all, else: plain) do
+      [] ->
+        nil
 
-      Enum.reduce(rest, S.getelem(points, 0), fn i, point ->
-        cand = S.getelem(points, i)
-
-        cond do
-          point_terminal?(cand) != point_terminal?(point) -> if point_terminal?(cand), do: cand, else: point
-          point_depth(cand) < point_depth(point) -> cand
-          true -> point
-        end
-      end)
+      [first | rest] ->
+        Enum.reduce(rest, first, fn cand, point ->
+          cond do
+            point_terminal?(cand) != point_terminal?(point) -> if point_terminal?(cand), do: cand, else: point
+            point_depth(cand) < point_depth(point) -> cand
+            true -> point
+          end
+        end)
     end
   end
 
-  # select marks each child it reads, and the point is the shared config's.
   defp reqd_names(point, kind) do
-    reqd_args = S.select(S.clone(S.getpath(point, "args." <> kind)), S.jm(["reqd", true]))
-    S.transform(reqd_args, S.jt(["`$EACH`", "", "`$KEY.name`"]))
+    for arg <- H.elements(S.getprop(S.getprop(point, "args"), kind)),
+        S.getprop(arg, "reqd") == true,
+        do: S.getprop(arg, "name")
+  end
+
+  # The record the mock keeps: the request data without `$body`, which only the
+  # wire carries, and `$action`.
+  defp kept_record(fctx) do
+    rec = S.clone(S.getprop(fctx, "reqdata"))
+    if S.ismap(rec), do: Enum.each(["$body", "$action"], &S.delprop(rec, &1))
+    rec
   end
 
   # The entity's declared identity field (`entity.id.field`), where it names
@@ -637,6 +644,79 @@ defmodule ProjectName.Feature.Test do
 
   def declared_id_field(_config, _entname), do: nil
 
+  # The keys besides `id` a record is found by: declared field, then route
+  # parameter.
+  defp own_id_fields(config, entname) do
+    [declared_id_field(config, entname), route_id_field(config, entname)]
+    |> Enum.reject(&(&1 in [nil, "id"]))
+    |> Enum.uniq()
+  end
+
+  # The parameter the entity's own route ends in, else the one query parameter
+  # it requires. A route that ends in a literal gives its last parameter, where
+  # no operation has a better answer.
+  defp route_id_field(config, entname) when is_binary(entname) do
+    routes =
+      for opname <- ["load", "remove", "update", "patch"],
+          point = pick_point(S.getpath(config, S.jt(["entity", entname, "op", opname, "points"]))),
+          do: point
+
+    own =
+      Enum.find_value(routes, fn point ->
+        case {point_terminal?(point) and path_params(point) != [], reqd_names(point, "query")} do
+          {true, _} -> List.last(path_params(point))
+          {_, [name]} -> name
+          _ -> nil
+        end
+      end)
+
+    own || Enum.find_value(routes, &List.last(path_params(&1))) || "id"
+  end
+
+  defp route_id_field(_config, _entname), do: "id"
+
+  # The stored records a call means. The route it took may ask for more than the
+  # one build_args reads, or take it from the entity. Most seeds name no parent,
+  # so that rules out only a record that holds another value.
+  defp matching(f, ctx, op, entmap, args) do
+    found = S.select(entmap, build_args(f, ctx, op, args))
+    point = S.getprop(ctx, "point")
+
+    if point == nil or action_of(point) != nil do
+      found
+    else
+      wants =
+        for kind <- ["params", "query"],
+            {_, arg} <- H.entries(S.getprop(S.getprop(point, "args"), kind)),
+            name = S.getprop(arg, "name"),
+            S.getprop(arg, "reqd") == true and name != "id",
+            val <- [if(kind == "query", do: S.getprop(args, name), else: Utility.param_value(ctx, point, name))],
+            val != nil,
+            do: {name, Plain.wire_text(val)}
+
+      idfrom = S.getpath(S.getprop(ctx, "config"), S.jt(["entity", S.getprop(op, "entity"), "id", "from"]))
+      S.jt(for {_, ent} <- H.entries(found), Enum.all?(wants, &agrees?(ent, idfrom, &1)), do: ent)
+    end
+  end
+
+  defp agrees?(ent, idfrom, {name, text}) do
+    from = S.getprop(idfrom, name)
+    nested = if is_binary(from), do: S.getpath(ent, from), else: nil
+    held = for one <- [S.getprop(ent, name), nested], one != nil and not S.isnode(one), do: Plain.wire_text(one)
+    held == [] or text in held
+  end
+
+  # An id is compared as text: the call or the record may hold it as a number.
+  defp id_forms(val) do
+    text = Plain.wire_text(val)
+
+    cond do
+      Regex.match?(~r/\A[0-9]+\z/, text) -> [S.jm(["`$LIKE`", "^" <> text <> "$"])]
+      is_number(val) -> [val, text]
+      true -> [val]
+    end
+  end
+
   # Build a struct select query ($AND of $OR alternatives) from the required
   # params + id, resolving each value through the pipeline param resolver.
   def build_args(_f, ctx, op, args) do
@@ -647,8 +727,7 @@ defmodule ProjectName.Feature.Test do
     point = pick_point(points)
     # Path AND query: a path-only read misses a query-addressed record
     # (e.g. GET /result?trace_id=), which has no path param at all.
-    reqd_params = reqd_names(point, "params")
-    reqd_query = reqd_names(point, "query")
+    compared = ["id"] ++ reqd_names(point, "params") ++ reqd_names(point, "query")
 
     qand = S.jt([])
     q = S.jm(["`$AND`", qand])
@@ -665,7 +744,7 @@ defmodule ProjectName.Feature.Test do
 
         parts =
           cond do
-            S.islist(declared) -> Enum.map(0..(S.size(declared) - 1)//1, &to_string(S.getelem(declared, &1)))
+            S.islist(declared) -> Enum.map(H.elements(declared), &to_string/1)
             opname == "list" -> []
             true -> ["id"]
           end
@@ -678,21 +757,15 @@ defmodule ProjectName.Feature.Test do
       end
 
     Enum.each(names, fn key ->
-      is_id = key == "id"
-      is_reqd = not S.isempty(S.select(reqd_params, key)) or not S.isempty(S.select(reqd_query, key))
-
-      if is_id or is_reqd do
+      if key in compared do
         v = Utility.param_value(ctx, S.getprop(ctx, "point"), key)
         ka = if S.getprop(op, "alias") != nil, do: S.getprop(S.getprop(op, "alias"), key), else: nil
 
         kf = if idfrom != nil, do: S.getprop(idfrom, key), else: nil
 
-        # A record's id is its map key, so a number is also tried as its text.
-        forms = if is_number(v), do: [v, S.stringify(v)], else: [v]
-
         qor = S.jt([])
 
-        Enum.each(forms, fn form ->
+        Enum.each(id_forms(v), fn form ->
           Feature.list_push(qor, S.jm([key, form]))
           if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, form]))
 

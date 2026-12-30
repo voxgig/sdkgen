@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <random>
+#include <set>
 #include <string>
 
 #include "../core/types.hpp"
@@ -21,8 +23,7 @@ class RetryFeature : public BaseFeature {
 public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
-  // The jitter's seed and the activity tracking change under the lock.
-  long long jseed = 1;
+  // The activity tracking changes under the lock.
   int attempts = 0;
   Value retries = vlist();
 
@@ -105,8 +106,18 @@ private:
     return out;
   }
 
+  // The SDK's own refusals: another attempt would be refused the same way.
+  static bool refused(const std::string& code) {
+    static const std::set<std::string> codes = {
+      "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+      "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_transport",
+      "fetch_test_block", "hmac_body", "hmac_credential", "hmac_digest", "hmac_secret",
+      "request_aborted"};
+    return 0 < codes.count(code);
+  }
+
   bool retryable(const Value& res, const SdkErrorPtr& err) {
-    if (err) return true;
+    if (err) return !refused(err->code);
     if (is_nullish(res)) return true;
     int status = fopt::fresStatus(res);
     if (status < 0) return false;
@@ -126,7 +137,7 @@ private:
     double base = minDelay * std::pow(factor, attempt);
     int jitter = 0;
     if (fopt::foptBool(options, "jitter", true) && minDelay > 0) {
-      jitter = (int)(nextRand() % (unsigned long long)minDelay);
+      jitter = (int)(std::random_device{}() % (unsigned)minDelay);
     }
     int wait = (int)base + jitter;
     return std::min(wait, maxDelay);
@@ -188,12 +199,6 @@ private:
 
   std::mutex lock;
 
-  unsigned long long nextRand() {
-    std::lock_guard<std::mutex> hold(lock);
-    jseed = (jseed * 1103515245LL + 12345LL) & 0x7fffffffLL;
-    return (unsigned long long)jseed;
-  }
-
   void track(const CtxPtr& ctx, int attempt, const Value& res, const SdkErrorPtr& err, int wait) {
     Value entry = vmap();
     map_put(entry, "attempt", Value(attempt));
@@ -202,9 +207,13 @@ private:
     if (status >= 0) map_put(entry, "status", Value(status));
     if (err) map_put(entry, "error", ctx->utility->clean(ctx, Value(err->getMessage())));
 
+    int max = std::max(0, fopt::foptInt(options, "max", 1000));
     std::lock_guard<std::mutex> hold(lock);
     attempts++;
     retries.as_list()->push_back(entry);
+    while (max < (int) retries.as_list()->size()) {
+      retries.as_list()->erase(retries.as_list()->begin());
+    }
   }
 };
 

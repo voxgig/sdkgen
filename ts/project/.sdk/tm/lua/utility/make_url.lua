@@ -2,7 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
-local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 
 local QUERY_DELIMITER = {
@@ -11,7 +11,7 @@ local QUERY_DELIMITER = {
 
 
 local function esc(val)
-  return vs.escurl(ascii.text(val))
+  return vs.escurl(plainmod.wire_text(val))
 end
 
 
@@ -21,7 +21,7 @@ local function query_pairs(ctx, key, val)
   if type(val) ~= "table" then
     return { esc(key) .. "=" .. esc(val) }
   end
-  local islist = vs.islist(val)
+  local entries, islist = plainmod.entries(val)
   local ql = ctx.point ~= nil and vs.getpath(ctx.point, "args.query") or nil
   local arg = nil
   for _, field in ipairs({ "orig", "name" }) do
@@ -41,7 +41,7 @@ local function query_pairs(ctx, key, val)
     explode = "form" == style
   end
   local pairs_, parts = {}, {}
-  for _, item in ipairs(vs.items(val)) do
+  for _, item in ipairs(entries) do
     local k, v = item[1], item[2]
     if not islist and "deepObject" == style then
       table.insert(pairs_, esc(key .. "[" .. k .. "]") .. "=" .. esc(v))
@@ -86,6 +86,9 @@ local function make_url_util(ctx)
       "Expected context result property to be defined.")
   end
 
+  -- A hook may have set these.
+  spec.params, spec.query = plainmod.plain(spec.params), plainmod.plain(spec.query)
+
   -- join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
   local path = type(spec.path) == "string" and spec.path or ""
   local route = helpers.part_url(path)
@@ -94,7 +97,11 @@ local function make_url_util(ctx)
   if spec.followed then
     url = spec.base .. "/" .. string.gsub(route, spec.base == "" and "^/+" or "^/", "")
   end
+  local handled = helpers.through_handle(ctx)
   local resmatch = {}
+  for key, val in pairs(handled and type(ctx.match) == "table" and ctx.match or {}) do
+    resmatch[key] = val
+  end
 
   -- Sent with the request, never recorded as the entity's match.
   local authquery = {}
@@ -120,15 +127,19 @@ local function make_url_util(ctx)
     for _, item in ipairs(param_items) do
       local key = item[1]
       local val = item[2]
-      if val ~= nil and type(key) == "string" then
+      local texts, escaped = {}, {}
+      for i, sent in ipairs(plainmod.simple_items(val)) do
+        texts[i], escaped[i] = plainmod.wire_text(sent), esc(sent)
+      end
+      if 0 < #texts and type(key) == "string" then
         local placeholder = "{" .. key .. "}"
-        local val_str = ascii.text(val)
+        local val_str = table.concat(texts, ",")
         -- A whole . or .. is a dot segment, which moves the request to another route.
         if val_str == "." or val_str == ".." then
           return "", ctx:make_error("url_param_invalid",
             "URL path parameter " .. key .. " cannot be \"" .. val_str .. "\".")
         end
-        local encoded = vs.escurl(val_str)
+        local encoded = table.concat(escaped, ",")
         url = replace_all(url, placeholder, encoded)
         tail = replace_all(tail, placeholder, encoded)
         resmatch[key] = val
@@ -158,12 +169,12 @@ local function make_url_util(ctx)
     for _, item in ipairs(query_items) do
       local key = item[1]
       local val = item[2]
-      if val ~= nil and type(key) == "string" then
+      if plainmod.given(val) and type(key) == "string" then
         for _, pair in ipairs(query_pairs(ctx, key, val)) do
           url = url .. qsep .. pair
           qsep = "&"
         end
-        if not authquery[key] then
+        if not handled and not authquery[key] then
           resmatch[key] = val
         end
       end

@@ -39,6 +39,7 @@ class CodecTest extends TestCase
     private const ORIGIN_SECRET = 'ORIGIN-SECRET-w2e3r4t5';
     private const CAPABILITY = 'CAPSIG-q1w2e3r4t5';
     private const NOSLOT = 'this SDK declares no binary slot';
+    private const ALL_LEFT = 'this SDK has no endpoint the suite can reach';
 
     // The API redirects every request to the other origin, which records what
     // reaches it and answers 200; each prints what it received.
@@ -146,6 +147,9 @@ class CodecTest extends TestCase
     {
         // The progress line PHPUnit is writing has no newline yet.
         fwrite(STDOUT, "\ncodec: ran " . self::$ran . ' case(s), ' . self::$failed . " failed\n");
+        foreach (array_keys(self::$left) as $line) {
+            fwrite(STDOUT, "{$line}\n");
+        }
         $ways = array_column(self::originSlots(), 3);
         $lack = array_filter([in_array('read', $ways, true) ? '' : 'no read slot to follow',
             in_array('write', $ways, true) ? '' : 'no write slot to refuse']);
@@ -208,6 +212,31 @@ class CodecTest extends TestCase
         return $out;
     }
 
+    // Headers that state a transfer's length, range or condition. A value of a
+    // test's own there would spoil it, so a point that requires one goes without.
+    private const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
+        'if-range', 'range'];
+
+    // The endpoints left out, each named by one line.
+    private static array $left = [];
+
+    // The transfer header a call must give to reach an endpoint. The suite has no value
+    // for one, so it leaves the endpoint out and says so. A call reaches its operation's
+    // only endpoint, and the only one without an action, whatever it lacks.
+    private static function transferHeader(array $points, array $point): ?string
+    {
+        $rivals = isset($point['select']['$action']) ? $points :
+            array_filter($points, fn ($one) => !isset($one['select']['$action']));
+        foreach ($point['args']['header'] ?? [] as $arg) {
+            $wire = (string)($arg['orig'] ?? $arg['name']);
+            if (1 < count($rivals) && in_array($arg['name'], $point['select']['exist'] ?? [], true) &&
+                in_array(strtolower($wire), self::TRANSFER_HEADERS, true)) {
+                return $wire;
+            }
+        }
+        return null;
+    }
+
     // What a call on a point must give: each path parameter, and each field
     // its selector requires.
     private static function params(array $point): array
@@ -220,6 +249,11 @@ class CodecTest extends TestCase
         }
         foreach ($point['select']['exist'] ?? [] as $name) {
             $out[(string)$name] ??= 'p1';
+        }
+        foreach ($point['args']['header'] ?? [] as $arg) {
+            if (in_array(strtolower((string)($arg['orig'] ?? $arg['name'])), self::TRANSFER_HEADERS, true)) {
+                unset($out[$arg['name']]);
+            }
         }
         return $out;
     }
@@ -350,6 +384,14 @@ class CodecTest extends TestCase
                     $rb = $point['body'] ?? [];
                     $rs = $point['response'] ?? [];
                     $writes = in_array($opname, ['create', 'update', 'patch'], true);
+                    $header = self::transferHeader($ops[$opname]['points'], $point);
+                    if (null !== $header) {
+                        if (in_array($rb['kind'] ?? null, ['form', 'multipart', 'raw'], true) ||
+                            'raw' === ($rs['kind'] ?? null)) {
+                            self::$left["codec: {$label} left out, its endpoint requires {$header}"] = true;
+                        }
+                        continue;
+                    }
                     if (in_array($rb['kind'] ?? null, ['form', 'multipart'], true) && $writes) {
                         $out["{$label} sends a {$rb['kind']} body"] = ['send', $accessor, $opname, $point];
                     }
@@ -372,7 +414,8 @@ class CodecTest extends TestCase
             }
             $out += self::storeCases($probe, $ename, $accessor, $ops);
         }
-        return $out;
+        // A provider gives one row to skip, as an empty one is an error.
+        return [] === $out && [] !== self::$left ? [self::ALL_LEFT => ['none', '', '', []]] : $out;
     }
 
     // The slots of an entity that answer bytes, by name, and the write points
@@ -382,7 +425,8 @@ class CodecTest extends TestCase
         $out = [];
         $reads = [];
         foreach ($ops['load']['points'] ?? [] as $point) {
-            if ('raw' === ($point['response']['kind'] ?? null) && true === ($point['response']['binary'] ?? null)) {
+            if ('raw' === ($point['response']['kind'] ?? null) && true === ($point['response']['binary'] ?? null) &&
+                null === self::transferHeader($ops['load']['points'], $point)) {
                 $reads[(string)($point['select']['$action'] ?? '')] = $point;
             }
         }
@@ -396,11 +440,15 @@ class CodecTest extends TestCase
         }
         foreach (['create', 'update', 'patch'] as $opname) {
             foreach ($ops[$opname]['points'] ?? [] as $point) {
+                if (null !== self::transferHeader($ops[$opname]['points'], $point)) {
+                    continue;
+                }
                 $rb = $point['body'] ?? [];
                 $slot = (string)($point['select']['$action'] ?? '');
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) && isset($reads[$slot])) {
                     $out["{$ename}.{$opname}: slot \"{$slot}\" round-trips offline, outside the record"] =
-                        ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point]];
+                        ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point,
+                            'read' => $reads[$slot]]];
                 }
                 // A raw binary body that is no slot is the operation's own: in
                 // test mode the operation answers its record, and no bytes are kept.
@@ -500,6 +548,7 @@ class CodecTest extends TestCase
         if ('offline' === $kind) {
             $slot = $c['slot'];
             [$client, $ent] = self::offline($accessor, $ename, $c['point']);
+            $ent->match_set(array_merge(self::params($c['read']), self::params($c['point'])));
             $bytes = self::content("offline {$slot}");
             $got = self::handle($ent, '' === $slot ? null : $slot)->put($client->binary()->bytes($bytes,
                 ['type' => $c['point']['body']['media']]));
@@ -548,6 +597,9 @@ class CodecTest extends TestCase
             $ops = $config['entity'][$ename]['op'] ?? [];
             foreach (['load', 'update', 'patch', 'create'] as $opname) {
                 foreach ($ops[$opname]['points'] ?? [] as $point) {
+                    if (null !== self::transferHeader($ops[$opname]['points'], $point)) {
+                        continue;
+                    }
                     $read = 'load' === $opname && self::isSlot($ent, $opname, $point);
                     $write = 'load' !== $opname && self::isSlot($ent, $opname, $point);
                     if ($read || $write) {
@@ -665,6 +717,9 @@ class CodecTest extends TestCase
     #[DataProvider('cases')]
     public function test_codec(string $kind, string $accessor, string $opname, array $point): void
     {
+        if ('none' === $kind) {
+            $this->markTestSkipped(self::ALL_LEFT);
+        }
         self::$ran++;
         self::$seq++;
         try {

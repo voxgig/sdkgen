@@ -130,8 +130,11 @@ func extractData(x any) any {
 // The variables the credential is read from.
 // #CredentialVars
 
-// opError is an operation's error as the SDK made it, and, after a 401 or 403,
-// a sentence naming the credential variables that are unset.
+// The variables that set what a client is refused without.
+// #RequiredVars
+
+// opError is an operation's error as the SDK made it, and, after a refusal, a
+// sentence naming the variables that are unset.
 func opError(err error) (*mcp.CallToolResult, any, error) {
 	if line := unsetLine(err); "" != line {
 		return toolError(err.Error() + "\n" + line + ".")
@@ -139,27 +142,34 @@ func opError(err error) (*mcp.CallToolResult, any, error) {
 	return toolError(err.Error())
 }
 
-// unsetLine names the credential variables that are unset, after a 401 or 403
-// or a client refused for want of its credential; empty otherwise.
+// unsetLine names the variables that are unset: the credential's after a 401 or
+// 403, and all a client is refused without after such a refusal; else empty.
 func unsetLine(err error) string {
 	var sdkErr *sdk.ProjectNameError
-	if !errors.As(err, &sdkErr) ||
-		(401 != sdkErr.Status && 403 != sdkErr.Status && "auth_required" != sdkErr.Code) {
+	if !errors.As(err, &sdkErr) {
 		return ""
 	}
+	names := []string{}
+	switch {
+	case "auth_required" == sdkErr.Code, "option_required" == sdkErr.Code:
+		names = requiredVars
+	case 401 == sdkErr.Status, 403 == sdkErr.Status:
+		names = credentialVars
+	}
 	unset := []string{}
-	for _, name := range credentialVars {
+	for _, name := range names {
 		if os.Getenv(name) == "" {
 			unset = append(unset, name)
 		}
 	}
-	switch len(unset) {
-	case 0:
+	switch last := len(unset) - 1; last {
+	case -1:
 		return ""
-	case 1:
+	case 0:
 		return unset[0] + " is not set"
+	default:
+		return strings.Join(unset[:last], ", ") + " and " + unset[last] + " are not set"
 	}
-	return strings.Join(unset, " and ") + " are not set"
 }
 
 func toolError(msg string) (*mcp.CallToolResult, any, error) {

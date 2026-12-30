@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,10 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString } from './utility_kotlin'
+import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString, kotlinOptions, quickOptions } from './utility_kotlin'
 import { fileLang } from './fileexample_kotlin'
 
-import { LANG } from './Language_kotlin'
+import { LANG, kotlinAccessor } from './Language_kotlin'
 
 
 // Type names come from the shared canonToType 'kotlin' column (single source of truth).
@@ -136,7 +137,7 @@ val client = ${SDK}.testSDK(null, null)
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${kotlinVarName(ent.name)}(entopts)\`
+      Content(`#### \`${kotlinAccessor(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
 \`null\` for none. Its \`active\` member is an entity option; any other member starts the
@@ -181,6 +182,26 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a date, a time or a duration of `java.time`, a `Date`, a `Calendar` or a `kotlin.time.Duration`', 'its ISO 8601 text'],
+        ['an enum, a `UUID`, a `URI` or a `Char`', 'its text'],
+        ['an array, a `Set`, a `Sequence`, a `Pair` or another collection', 'a list'],
+        ['a map whose keys are not text', 'an object, with each key as text'],
+        ['a `UInt` or another unsigned number', 'a number'],
+        ['an object with a `toString` method of its own, in a path, a query or a header', 'its text'],
+      ],
+      formless: 'an object of a data class',
+      direct: '`direct()`',
+      names: 'a map, an `HttpHeaders` or a list of pairs',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -189,7 +210,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — kotlinVarName guards Kotlin keywords.
       const eVar = kotlinVarName(ent.name)
-      const accessor = kotlinVarName(ent.name)
+      const accessor = kotlinAccessor(ent.name)
 
       Content(`
 ---
@@ -230,6 +251,30 @@ val ${eVar} = client.${accessor}(null)
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `ByteArray`, a `String` or an `InputStream`',
+        once: 'an `InputStream`',
+        source: 'a source made by `client.binary.bytes(data, name, type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `mutableMapOf<String, Any?>(
+${args.map((it) => `    ${kotlinString(it.name)} to ${kotlinLit(it.type, it.text)}`).join(',\n')}
+)`
+          return 'list' === op ? `val results = client.${accessor}(null).list(${arg}, null) as List<*>
+for (item in results) {
+    println((item as SdkEntity).data())
+}` : `val result = client.${accessor}(null).${op}(${arg}, null)`
+        },
+      })
 
 
       // Operation details
@@ -313,13 +358,7 @@ ${updateLines}), null)
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `ByteArray`, a `String` or an `InputStream`',
-              once: 'an `InputStream`',
-              source: 'a source made by `client.binary.bytes(data, name, type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -374,21 +413,16 @@ The entity name (read-only property).
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`kotlin
-val feature = mutableMapOf<String, Any?>(
-`)
-        off.map((f: any) => {
-          Content(`    "${f.name}" to mapOf("active" to true),
-`)
-        })
-        Content(`)
-val client = ${SDK}(mutableMapOf<String, Any?>("feature" to feature))
+\`\`\`kotlin
+val client = ${SDK}(${kotlinOptions(options, 'mapOf(', 2)})
 \`\`\`
 
 `)

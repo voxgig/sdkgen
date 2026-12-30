@@ -167,8 +167,8 @@ public static partial class SdkUtility
 
     // As the transport reads headers: a Dictionary<string, object?>, each name in
     // lower case with the values of its spellings joined, a null value left
-    // unsent. A value that is not text, or headers in any other container,
-    // cannot be read.
+    // unsent, any other as the text that goes out. Headers in any other
+    // container cannot be read.
     internal static Dictionary<string, object?>? HeaderRecord(object? headers)
     {
         var record = new Dictionary<string, object?>();
@@ -186,11 +186,8 @@ public static partial class SdkUtility
             {
                 continue;
             }
-            if (kv.Value is not string value)
-            {
-                return null;
-            }
             var name = kv.Key.ToLowerInvariant();
+            var value = HeaderText(name, kv.Value);
             record[name] = record.GetValueOrDefault(name) is string first ? first + ", " + value : value;
         }
         return record;

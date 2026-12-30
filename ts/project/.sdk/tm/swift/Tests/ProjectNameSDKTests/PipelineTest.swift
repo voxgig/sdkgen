@@ -3,6 +3,7 @@
 // featureAdd ordering, auth placement) a normal success-path op never
 // reaches. API-agnostic. Swift twin of the go pipeline_test.go.
 
+import Foundation
 import XCTest
 
 @testable import ProjectNameSdk
@@ -413,6 +414,91 @@ final class PipelineTest: XCTestCase {
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
   }
 
+  func testAFilePointsJsonErrorIsReadPastAByteOrderMark() {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    var chunks = [Data("\u{FEFF}{\"id\":\"e1\"}".utf8)]
+    let read: () throws -> Data? = { chunks.isEmpty ? nil : chunks.removeFirst() }
+    ctx.point = vm(("response", .map(vm(("kind", .string("raw")), ("binary", .bool(true))))))
+    ctx.response = Response(vm(("status", .int(422)), ("stream", .nat(read))))
+    ctx.result = Result(vm(("status", .int(422))))
+    _ = utility.resultBody(ctx)
+    XCTAssertEqual(ctx.result?.body.asMap?.entries["id"]?.asString, "e1")
+  }
+
+  // --- an answer and its body ---------------------------------------------
+  // A transport may answer with its json alone, as the README's does.
+
+  private func plOutcome(_ ok: Bool, _ body: Value, _ code: String) -> Value {
+    return .list([.bool(ok), isNil(body) ? .null : body, .string(code)])
+  }
+
+  // What an operation and a raw request make of an answer, twice each, and the
+  // calls of its json.
+  private func readAnswer(_ more: VMap, _ feature: VMap) throws -> ([Value], Int) {
+    var calls = 0
+    let fetch: SystemFetch = { _, _ in
+      let res = vm(("status", .int(200)), ("statusText", .string("OK")), ("headers", .map(VMap())))
+      res.entries["json"] = .nat({ () -> Value in
+        calls += 1
+        return .map(vm(("id", .string("mock01"))))
+      } as NativeCall0)
+      for (k, v) in more.entries { res.entries[k] = v }
+      return .map(res)
+    }
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("base", .string("http://h")), ("auth", .map(vm(("active", .bool(false))))),
+      ("feature", .map(feature)), ("system", .map(vm(("fetch", .nat(fetch))))))))
+    let utility = client.getUtility()
+    var out: [Value] = []
+    for _ in 0..<2 {
+      let ctx = plCtx(client, utility, nil)
+      ctx.spec = reqSpec()
+      _ = try utility.makeRequest(ctx)
+      _ = try utility.makeResponse(ctx)
+      let result = try XCTUnwrap(ctx.result)
+      out.append(plOutcome(result.ok, result.body, SdkRunner.errCode(result.err)))
+      let res = client.direct(vm(("path", .string("b"))))
+      out.append(plOutcome(gp(res, "ok") == .bool(true), gp(res, "data"), ""))
+      XCTAssertTrue(isNil(gp(res, "err")), "direct: \(gp(res, "err"))")
+    }
+    return (out, calls)
+  }
+
+  private func readAnswers(_ cached: Bool) throws {
+    let record: Value = .map(vm(("id", .string("mock01"))))
+    // A project may start retry or the cache for every client.
+    let feature = vm(
+      ("retry", .map(vm(("active", .bool(false))))),
+      ("cache", .map(vm(("active", .bool(cached)), ("ttl", .int(10000))))))
+    // An answer, what is made of it, and the calls of its json without the
+    // cache and with it.
+    let answers: [(name: String, more: VMap, ok: Bool, body: Value, code: String, calls: Int, cached: Int)] = [
+      ("one that names no body", VMap(), true, record, "", 4, 2),
+      ("a null body", vm(("body", .null)), true, .null, "", 0, 0),
+      ("a 204", vm(("status", .int(204))), true, .null, "", 0, 0),
+      ("no length", vm(("headers", .map(vm(("Content-Length", .string("0")))))), true, .null, "", 0, 0),
+      ("an HTTP failure", vm(("status", .int(500))), false, record, "request_status", 4, 4),
+    ]
+    for answer in answers {
+      let once = [plOutcome(answer.ok, answer.body, answer.code), plOutcome(answer.ok, answer.body, "")]
+      let (read, calls) = try readAnswer(answer.more, feature)
+      XCTAssertEqual(read, once + once, answer.name)
+      XCTAssertEqual(calls, cached ? answer.cached : answer.calls, answer.name)
+    }
+  }
+
+  func testAnAnswerIsReadByItsJsonUnlessItSaysItHasNoBody() throws {
+    try readAnswers(false)
+  }
+
+  func testAnAnswerReadsTheSameThroughTheCache() throws {
+    if isNil(gp(gp(SdkConfig.makeConfig(), "feature"), "cache")) {
+      throw XCTSkip("no cache in this SDK")
+    }
+    try readAnswers(true)
+  }
+
   // An answer direct() does not read is let go once: one of no content, one of
   // bytes.
   func testDirectLetsGoAnAnswerItDoesNotReadOnce() throws {
@@ -434,6 +520,8 @@ final class PipelineTest: XCTestCase {
         ("auth", .map(vm(("active", .bool(false))))),
         ("base", .string("http://direct.test/api")),
         ("allow", .map(vm(("op", .list([.string("direct")]))))),
+        // A cache would read the answer itself.
+        ("feature", .map(vm(("cache", .map(vm(("active", .bool(false)))))))),
         ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
       let res = client.direct(vm(("path", .string("/thing"))))
       XCTAssertEqual(res.entries["ok"], .bool(true), shape)
@@ -468,6 +556,7 @@ final class PipelineTest: XCTestCase {
     ctx.reqdata = data
     ctx.ctrl.headers = call
     let spec = reqSpec()
+    spec.method = "PUT"
     spec.headers = ownHeaders(call)
     ctx.spec = spec
     spec.params = utility.prepareParams(ctx)
@@ -522,9 +611,11 @@ final class PipelineTest: XCTestCase {
     return try utility.makeFetchDef(ctx).entries["headers"] ?? .noval
   }
 
-  func testMakeFetchDefDeleteWithoutABodyStatesNoContentType() throws {
-    let sent = try sentHeaders("DELETE")
-    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())))
+  func testMakeFetchDefWriteOrDeleteWithoutABodyStatesNoContentType() throws {
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+      let sent = try sentHeaders(method)
+      XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())), method)
+    }
   }
 
   func testMakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses() throws {
@@ -533,11 +624,13 @@ final class PipelineTest: XCTestCase {
     XCTAssertTrue(SdkRunner.deepEqual(sent, .map(own)))
   }
 
-  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() throws {
+  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() throws {
     let removed = try sentHeaders("DELETE", .map(vm(("x", .string("1")))))
     let read = try sentHeaders("GET")
+    let asked = try sentHeaders("HEAD")
     XCTAssertTrue(SdkRunner.deepEqual(removed, .map(ownHeaders())))
     XCTAssertTrue(SdkRunner.deepEqual(read, .map(ownHeaders())))
+    XCTAssertTrue(SdkRunner.deepEqual(asked, .map(ownHeaders())))
   }
 
   // With no origin in the base, a path that starts with // names a host.
@@ -580,6 +673,48 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(asked("/x/?next=https://a/b", VMap()), "http://h/x/?next=https://a/b")
     XCTAssertEqual(asked("/x/{id}?user={id}", VMap()), "http://h/x/u1?user=u1")
     XCTAssertEqual(asked("/x?user={name}", VMap()), "url_param_missing")
+    let nulls = vm(("m", .map(vm(("a", .int(1)), ("b", .null)))), ("q", .list([.string("a"), .null, .string("b")])))
+    XCTAssertEqual(asked("/x", nulls), "http://h/x?a=1&b=&q=a&q=&q=b")
+  }
+
+  func testMakeUrlAListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing() {
+    let (client, utility) = plClient(nil)
+    func asked(_ id: Value) -> String {
+      let ctx = plCtx(client, utility, nil)
+      ctx.spec = Spec(vm(("base", .string("http://h")), ("path", .string("/x/{id}")),
+        ("params", .map(vm(("id", id))))))
+      ctx.result = Result(nil)
+      var url = ""
+      let code = errCode { url = try utility.makeUrl(ctx) }
+      return "" == code ? url : code
+    }
+    let map = vm(("r", .int(1)), ("g", .bool(true)), ("n", .null))
+    XCTAssertEqual(asked(.list([.string("a"), .string("b c")])), "http://h/x/a,b%20c")
+    XCTAssertEqual(asked(.map(map)), "http://h/x/g,true,r,1")
+    XCTAssertEqual(asked(.string("a,b")), "http://h/x/a%2Cb")
+    XCTAssertEqual(asked(.list([])), "url_param_missing")
+  }
+
+  func testPrepareHeadersAHeaderGoesOutAsTextWhateverTheCallGives() {
+    let (client, utility) = plClient(nil)
+    func sent(_ call: VMap) -> VMap {
+      let ctx = plCtx(client, utility, nil)
+      let tags = vm(("name", .string("tags")), ("orig", .string("X-Tags")), ("kind", .string("header")))
+      ctx.point = vm(("args", .map(vm(("header", .list([.map(tags)]))))))
+      ctx.reqmatch = vm(("tags", .list([.string("a"), .int(1)])))
+      ctx.ctrl.headers = call
+      return utility.prepareHeaders(ctx)
+    }
+    let texts: [(Value, String)] = [
+      (.int(5), "5"), (.double(2.5), "2.5"), (.bool(false), "false"), (.list([.string("a"), .int(1)]), "a,1"),
+      (.map(vm(("a", .int(1)))), "a,1"),
+    ]
+    for (given, text) in texts {
+      XCTAssertEqual(sent(vm(("X-A", given))).entries["X-A"]?.asString, text)
+    }
+    let out = sent(vm(("Cookie", .list([.string("a=1"), .string("b=2")]))))
+    XCTAssertEqual(out.entries["Cookie"]?.asString, "a=1; b=2")
+    XCTAssertEqual(out.entries["x-tags"]?.asString, "a,1")
   }
 
   func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
@@ -908,5 +1043,612 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(placed("K", nil, nil), .string("Basic " + sent(probe, "K")))
     XCTAssertEqual(placed("K", "", nil), .string("Basic " + sent(probe, "K")))
     XCTAssertEqual(placed("", "S", "stale"), authLeft())
+  }
+
+  // --- a transform that is one path -----------------------------------------
+
+  private static func plRecord() -> Value {
+    return .map(vm(
+      ("id", .string("item0")), ("b", .list([.int(1), .map(vm(("x", .null)))])), ("a", .double(2.5))))
+  }
+
+  private static func plChange(_ record: Value) {
+    record.asMap?.entries["id"] = .string("changed")
+    gp(record, "b").asList?.items[1].asMap?.entries["x"] = .string("changed")
+  }
+
+  // A client whose every operation takes the test's transform and answer. Its
+  // hooks are the test's alone, so that no feature of the project takes a part.
+  private final class Driven {
+    final class Seen {
+      var sent: [String] = []
+      var ctx: Context? = nil
+      var hook: (Context, String) -> Void = { _, _ in }
+    }
+
+    static let methods = ["load": "GET", "create": "POST", "update": "PUT", "patch": "PATCH", "remove": "DELETE"]
+    let seen = Seen()
+    private let client: ProjectNameSDK
+
+    init(_ res: Value, clean: Bool = true) throws {
+      let seen = self.seen
+      func off() -> Value { .map(vm(("active", .bool(false)))) }
+      let fetch: SystemFetch = { _, fetchdef in
+        seen.sent.append(fetchdef.entries["body"]?.asString ?? "")
+        let json: NativeCall0 = { .map(vm(("items", PipelineTest.plRecord()))) }
+        return .map(vm(
+          ("status", .int(200)), ("statusText", .string("OK")), ("headers", .map(VMap())), ("json", .nat(json))))
+      }
+      client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string("http://h")), ("auth", off()), ("clean", .map(vm(("active", .bool(clean))))),
+        ("feature", .map(vm(("retry", off()), ("cache", off())))), ("system", .map(vm(("fetch", .nat(fetch))))))))
+      client.getRootCtx().utility!.featureHook = { ctx, name in
+        if "PrePoint" == name {
+          seen.ctx = ctx
+          ctx.out["point"] = vm(
+            ("method", .string(Driven.methods[ctx.op!.name] ?? "")), ("parts", .list([.string("a")])),
+            ("params", .list([])), ("args", .map(VMap())),
+            ("transform", .map(vm(("req", .string("`reqdata`")), ("res", res)))))
+        }
+        seen.hook(ctx, name)
+      }
+    }
+
+    // The first entity that has the operation, once it has run it, or nil.
+    func run(_ op: String, _ arg: VMap? = nil, _ ctrl: VMap? = nil) throws -> ProjectNameEntityBase? {
+      for name in CodecEntities.entities.keys.sorted() {
+        seen.ctx = nil
+        guard let ent = CodecEntities.entities[name]?(client) else { continue }
+        do {
+          switch op {
+          case "load": _ = try ent.load(arg, ctrl)
+          case "create": _ = try ent.create(arg, ctrl)
+          case "update": _ = try ent.update(arg, ctrl)
+          case "patch": _ = try ent.patch(arg, ctrl)
+          default: _ = try ent.remove(arg, ctrl)
+          }
+        } catch _ where nil == seen.ctx {
+          continue
+        }
+        return ent
+      }
+      print("skip: this SDK has no entity with a \(op)")
+      return nil
+    }
+  }
+
+  func testOnePathAnEntityHoldsTheRecordItselfAndHandsOutCopies() throws {
+    for op in Driven.methods.keys.sorted() {
+      let run = try Driven(.string("`body.items`"))
+      guard let ent = try run.run(op, VMap()), let result = run.seen.ctx?.result else { continue }
+      Self.plChange(ent.data(nil))
+      XCTAssertEqual(ent.data(nil), Self.plRecord(), "\(op): a change to what data() gave reached the entity")
+      let items = gp(result.body, "items")
+      XCTAssertTrue(items.isMap && items.asMap === result.resdata.asMap, "\(op): the transform copied the record")
+      Self.plChange(items)
+      XCTAssertEqual(gp(ent.data(nil), "id"), .string("changed"), "\(op): the record was copied")
+    }
+  }
+
+  func testOnePathThatLeadsNowhereGivesNothingAndAMapIsShaped() throws {
+    let shape = Value.map(vm(("id", .string("`body.items.id`")), ("none", .string("`body.nope`"))))
+    let cases: [(res: Value, want: Value)] = [
+      (.string("`body.nope`"), .noval), (.string("`body.items.b.1.x`"), .noval),
+      (.string("`body.items.id`"), .string("item0")), (shape, .map(vm(("id", .string("item0"))))),
+    ]
+    for (res, want) in cases {
+      let run = try Driven(res)
+      guard nil != (try run.run("load")) else { return }
+      XCTAssertEqual(run.seen.ctx?.result?.resdata, want, jsonify(res, indent: 0))
+    }
+  }
+
+  func testOnePathABodyIsACopyWhichAHookMayWriteInto() throws {
+    for op in ["create", "update", "patch"] {
+      let run = try Driven(.string("`body.items`"))
+      let data = Self.plRecord()
+      guard nil != (try run.run(op, data.asMap)) else { continue }
+      run.seen.hook = { ctx, name in
+        if "PreRequest" == name { PipelineTest.plChange(ctx.spec!.body) }
+      }
+      _ = try run.run(op, data.asMap)
+      XCTAssertEqual(run.seen.sent, [
+        "{\"id\":\"item0\",\"b\":[1,{\"x\":null}],\"a\":2.5}",
+        "{\"id\":\"changed\",\"b\":[1,{\"x\":\"changed\"}],\"a\":2.5}",
+      ], op)
+      XCTAssertEqual(data, Self.plRecord(), "\(op): a hook changed the data of the caller")
+    }
+  }
+
+  func testOnePathAnExplainRecordHoldsDataOfItsOwnWithCleanOffToo() throws {
+    for clean in [true, false] {
+      let explain = VMap()
+      let run = try Driven(.string("`body.items`"), clean: clean)
+      guard let ent = try run.run("load", nil, vm(("explain", .map(explain)))) else { return }
+      let held = explain.entries["result"] ?? .noval
+      let live = held.asNative as? Result
+      for record in [gp(live?.body ?? gp(held, "body"), "items"), live?.resdata ?? gp(held, "resdata")] {
+        XCTAssertEqual(record, Self.plRecord(), "clean \(clean)")
+        Self.plChange(record)
+      }
+      XCTAssertEqual(ent.data(nil), Self.plRecord(), "clean \(clean): a change to the record reached the entity")
+    }
+  }
+
+  // The cache then needs no reading of its own for a miss.
+  func testAnAnswerOfTheSdksOwnTransportHoldsWhatItReadOfItsText() throws {
+    for text in ["{\"id\":\"item0\"}", ""] {
+      let server = heldOpen(
+        "Content-Type: application/json\r\nContent-Length: \(text.utf8.count)\r\nConnection: close\r\n",
+        Array(text.utf8))
+      let client = try plain(server.base)
+      let utility = client.getUtility()
+      let res = try utility.fetcher(plCtx(client, utility, nil), server.base,
+        vm(("method", .string("GET")), ("headers", .map(VMap()))))
+      let answer = try XCTUnwrap(res.asMap)
+      XCTAssertTrue(Response.TextJson.unread(answer), "the text is to be read again")
+      let json = try XCTUnwrap(gp(answer, "json").asNative as? NativeCall0)
+      XCTAssertEqual(json(), try readJson(text))
+      XCTAssertFalse(Response.TextJson.unread(answer), "a value that was taken may have changed")
+    }
+  }
+
+  // --- event stream ---------------------------------------------------------
+
+  private static let eventType = "text/event-stream"
+  private static let eventText = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+  // What the SDK's own transport makes of this answer.
+  private func answers(_ status: Int, _ type: String, _ text: String, _ json: Value = .noval) -> FetcherFunc {
+    let reader: NativeCall0 = { json }
+    let res = vm(
+      ("status", .int(Int64(status))),
+      ("statusText", .string(400 <= status ? "ERR" : "OK")),
+      ("headers", .map(vm(("content-type", .string(type))))),
+      ("json", .nat(reader)),
+      ("body", .string(text)),
+      ("unreadable", .bool(isNil(json) && !text.isEmpty)))
+    return { _, _, _ in .map(res) }
+  }
+
+  // One operation through the pipeline's own steps, whose request is answered so.
+  private func answered(_ opname: String, _ fetcher: @escaping FetcherFunc, _ sdkopts: VMap? = nil) throws
+    -> Context
+  {
+    let (client, _) = plClient(sdkopts)
+    let utility = utilWith(client, fetcher)
+    let ctx = plCtx(client, utility, nil)
+    ctx.op = Operation(vm(("name", .string(opname))))
+    ctx.point = vm(
+      ("response", .map(vm(("kind", .string("json")), ("media", .string("application/json"))))),
+      ("transform", .map(vm(("res", .string("`body.item`"))))))
+    ctx.spec = reqSpec()
+    _ = try utility.makeRequest(ctx)
+    _ = try utility.makeResponse(ctx)
+    _ = try utility.makeResult(ctx)
+    return ctx
+  }
+
+  private func isText(_ ctx: Context, _ text: String, _ said: String = "", line: UInt = #line) {
+    XCTAssertEqual(true, ctx.result?.ok, said, line: line)
+    XCTAssertEqual(text, ctx.result?.text, said, line: line)
+    XCTAssertEqual(Value.map(vm(("$body", .string(text)))), ctx.result?.resdata, said, line: line)
+  }
+
+  func testEventStreamItsTextIsTheRecordWhichNoResponseTransformReads() throws {
+    for opname in ["load", "create", "update", "patch", "remove"] {
+      isText(try answered(opname, answers(200, Self.eventType, Self.eventText)), Self.eventText, opname)
+    }
+  }
+
+  func testEventStreamItsTypeCountsInAnyCaseAndWithParameters() throws {
+    for type in [Self.eventType + "; charset=utf-8", "TEXT/Event-Stream", Self.eventType + ";x=y"] {
+      isText(try answered("create", answers(200, type, Self.eventText)), Self.eventText, type)
+    }
+  }
+
+  func testEventStreamAnEmptyOneIsAnEmptyTextAndA204HasNone() throws {
+    isText(try answered("load", answers(200, Self.eventType, "")), "")
+    let none = try answered("load", answers(204, Self.eventType, ""))
+    XCTAssertEqual(true, none.result?.ok)
+    XCTAssertTrue(isNil(none.result?.resdata ?? .noval))
+  }
+
+  // A server may send plain JSON under this type, which has always given its record.
+  func testEventStreamABodyThatIsOneJsonValueIsItsRecordNotAText() throws {
+    let item: Value = .map(vm(("item", .map(vm(("id", .string("e1")))))))
+    let ctx = try answered("load", answers(200, Self.eventType, "{\"item\": {\"id\": \"e1\"}}", item))
+    XCTAssertEqual(Value.map(vm(("id", .string("e1")))), ctx.result?.resdata)
+  }
+
+  func testEventStreamAStreamATransportHandsOverIsReadOnceAndLetGoPastTheBound() throws {
+    var reads = 0
+    var released = false
+    func streams(_ chunks: [String]) -> FetcherFunc {
+      reads = 0
+      let reader: () throws -> Data? = {
+        reads += 1
+        return reads <= chunks.count ? Data(chunks[reads - 1].utf8) : nil
+      }
+      let release: () -> Void = { released = true }
+      let res = vm(
+        ("status", .int(200)), ("statusText", .string("OK")),
+        ("headers", .map(vm(("content-type", .string(Self.eventType))))),
+        ("stream", .nat(reader)), ("cancel", .nat(release)))
+      return { _, _, _ in .map(res) }
+    }
+
+    isText(try answered("load", streams(["data: one\n\n", "data: two\n\n"])), "data: one\n\ndata: two\n\n")
+    let one = try answered("load", streams(["{\"item\": {\"id\":", " \"e1\"}}"]))
+    XCTAssertEqual(Value.map(vm(("id", .string("e1")))), one.result?.resdata)
+    XCTAssertFalse(released)
+
+    let chunk = String(repeating: "x", count: 40)
+    let bound = vm(("limit", .map(vm(("buffer", .int(64))))))
+    let long = try answered("load", streams([chunk, chunk, chunk]), bound)
+    XCTAssertEqual("response_too_large", SdkRunner.errCode(long.result?.err))
+    XCTAssertEqual(2, reads)
+    XCTAssertTrue(released)
+  }
+
+  func testEventStreamAListAnotherTypeAndAFailedStatusKeepTheirErrors() throws {
+    for (opname, status, type, code) in [
+      ("list", 200, Self.eventType, "response_content_type"),
+      ("load", 200, "text/html", "response_content_type"),
+      ("load", 200, "text/plain", "response_content_type"),
+      ("load", 401, Self.eventType, "request_status"),
+    ] {
+      let ctx = try answered(opname, answers(status, type, Self.eventText))
+      XCTAssertEqual(false, ctx.result?.ok, type)
+      let err = try XCTUnwrap(ctx.result?.err as? ProjectNameError, type)
+      XCTAssertEqual(code, err.code)
+      XCTAssertTrue(err.message.contains("body: event: ping"), err.message)
+    }
+  }
+
+  func testEventStreamIsHeldToLimitBuffer() throws {
+    let bound = vm(("limit", .map(vm(("buffer", .int(64))))))
+    let text = String(repeating: "x", count: 64)
+    isText(try answered("load", answers(200, Self.eventType, text), bound), text)
+    let long = try answered("load", answers(200, Self.eventType, text + "x"), bound)
+    XCTAssertEqual("response_too_large", SdkRunner.errCode(long.result?.err))
+  }
+
+  // A server that sends one answer and, unless it closes at once, waits for
+  // its client to go: its base URL, and whether the client went.
+  private func heldOpen(_ head: String, _ sent: [UInt8], closes: Bool = false)
+    -> (base: String, left: () -> Bool)
+  {
+    final class Seen: @unchecked Sendable {
+      var left = false
+      let ended = DispatchSemaphore(value: 0)
+    }
+    let (fd, base) = SdkRunner.listener()
+    let seen = Seen()
+    Thread.detachNewThread {
+      let conn = accept(fd, nil, nil)
+      close(fd)
+      var limit = timeval(tv_sec: 5, tv_usec: 0)
+      setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+      var asked = ""
+      var buf = [UInt8](repeating: 0, count: 4096)
+      while !asked.contains("\r\n\r\n") {
+        let got = buf.withUnsafeMutableBytes { read(conn, $0.baseAddress, $0.count) }
+        if got <= 0 { break }
+        asked += String(decoding: buf[0..<got], as: UTF8.self)
+      }
+      let answer = Array("HTTP/1.1 200 X\r\nX-Asked: \(asked.prefix { $0 != " " })\r\n\(head)\r\n".utf8) + sent
+      _ = answer.withUnsafeBytes { write(conn, $0.baseAddress, $0.count) }
+      if !closes {
+        let got = buf.withUnsafeMutableBytes { read(conn, $0.baseAddress, $0.count) }
+        seen.left = got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+      }
+      close(conn)
+      seen.ended.signal()
+    }
+    return (base, { seen.ended.wait(); return seen.left })
+  }
+
+  // A live client that asks once and keeps no answer.
+  private func plain(_ base: String, _ limit: Int64 = 1 << 20) throws -> ProjectNameSDK {
+    func off() -> Value { .map(vm(("active", .bool(false)))) }
+    return try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("base", .string(base)), ("auth", off()),
+      ("feature", .map(vm(("cache", off()), ("retry", off())))),
+      ("limit", .map(vm(("buffer", .int(limit))))))))
+  }
+
+  // The media types a call answers as text, and what its point declares: a
+  // text of its own only in an SDK that has such an operation's reader.
+  private func texts() throws -> [(String, String)] {
+    let events = [(Self.eventType, "json")]
+    return try plain("http://h").getUtility().codec["raw"] == nil ? events : events + [("text/vtt", "raw")]
+  }
+
+  // What the SDK's own transport and body step make of one answer, text held
+  // to 64 bytes.
+  private func textRead(_ base: String, _ kind: String) throws -> Result {
+    let client = try plain(base, 64)
+    let utility = client.getUtility()
+    let ctx = plCtx(client, utility, nil)
+    ctx.op = Operation(vm(("name", .string("load"))))
+    ctx.point = vm(("response", .map(vm(("kind", .string(kind))))))
+    let answer = try utility.fetcher(
+      ctx, base, vm(("method", .string("GET")), ("headers", .map(VMap()))))
+    ctx.response = Response(try XCTUnwrap(answer.asMap))
+    ctx.result = Result(vm(("status", .int(200))))
+    return utility.resultBody(ctx)
+  }
+
+  // The server sends one byte past the bound, or a longer length alone.
+  func testATextPastLimitBufferIsLetGoBeforeItsServerEndsIt() throws {
+    let text = String(repeating: "x", count: 65)
+    let packed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/6uooBAAAGe1X39BAAAA"))
+    let answers: [(String, [UInt8])] = [
+      ("", Array(text.utf8)),
+      ("Transfer-Encoding: chunked\r\n", Array("41\r\n\(text)\r\n".utf8)),
+      ("Content-Encoding: gzip\r\nContent-Length: \(packed.count + 1)\r\n", Array(packed)),
+    ]
+    #if canImport(FoundationNetworking)
+    let stated: [(String, [UInt8])] = [("Content-Length: 65\r\n", [])]
+    #else
+    // Apple's loader hands over no headers before it has some of the body.
+    let stated: [(String, [UInt8])] = []
+    #endif
+    for (type, kind) in try texts() {
+      for (head, sent) in answers + stated {
+        let server = heldOpen("Content-Type: \(type)\r\n\(head)", sent)
+        let result = try textRead(server.base, kind)
+        XCTAssertEqual("response_too_large", SdkRunner.errCode(result.err), "\(type) \(head)")
+        XCTAssertTrue(server.left(), "\(type) \(head)")
+      }
+    }
+  }
+
+  func testATextThatFitsLimitBufferArrivesWholePlainOrEncoded() throws {
+    let text = String(repeating: "y", count: 64)
+    let packed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/6uspAwAAIulkkRAAAAA"))
+    for (type, kind) in try texts() {
+      for (encoding, sent) in [("identity", Array(text.utf8)), ("gzip", Array(packed))] {
+        let server = heldOpen("Content-Type: \(type)\r\nContent-Encoding: \(encoding)\r\n"
+          + "Content-Length: \(sent.count)\r\nConnection: close\r\n", sent)
+        let result = try textRead(server.base, kind)
+        XCTAssertNil(result.err, "\(type) \(encoding)")
+        XCTAssertEqual(text, result.text, "\(type) \(encoding)")
+        _ = server.left()
+      }
+    }
+  }
+
+  func testAnAnswerThatBreaksOffIsAnError() throws {
+    let title = String(repeating: "one ", count: 100)
+    let text = "{\"id\": \"mock01\", \"title\": \"\(title)\"}"
+    let data = Array(text.utf8)
+    let gzip = Array(try XCTUnwrap(Data(base64Encoded:
+      "H4sIAAAAAAAC/6tWykxRslJQys1PzjYwVNJRUCrJLMlJBQnl56UqjOLBg5VqAaaOKqCtAQAA")))
+    let deflate = Array(try XCTUnwrap(Data(base64Encoded:
+      "eNqrVspMUbJSUMrNT842MFTSUVAqySzJSQUJ5eelKoziwYOVagGgIJJL")))
+    let chunk = Array("\(String(data.count, radix: 16))\r\n\(text)\r\n".utf8)
+    let length = "Content-Length: \(data.count)"
+    let chunked = "Transfer-Encoding: chunked"
+    func half(_ all: [UInt8]) -> [UInt8] { Array(all[..<(all.count / 2)]) }
+    let endings: [(form: String, head: String, sent: [UInt8], whole: Bool)] = [
+      ("at its length", length, data, true),
+      ("at its last chunk", chunked, chunk + Array("0\r\n\r\n".utf8), true),
+      ("with its gzip data", "Content-Encoding: gzip", gzip, true),
+      ("with its deflate data", "Content-Encoding: deflate", deflate, true),
+      ("short of its length", length, half(data), false),
+      ("between two chunks", chunked, chunk, false),
+      ("inside a chunk", chunked, half(chunk), false),
+      ("inside its gzip data", "Content-Encoding: gzip", half(gzip), false),
+      ("inside its deflate data", "Content-Encoding: deflate", half(deflate), false),
+    ]
+    for (type, kind) in try [("application/json", "json")] + texts() {
+      for ending in endings {
+        // A compressed body that states no length and breaks off: URLSession gives what came, without an error.
+        if "application/json" != type && ending.form.hasPrefix("inside its") { continue }
+        #if !canImport(FoundationNetworking)
+        // Apple's loader takes an answer that ends here for a whole one.
+        if "between two chunks" == ending.form { continue }
+        #endif
+        let at = "\(type) that ends \(ending.form)"
+        let served = {
+          self.heldOpen("Content-Type: \(type)\r\n\(ending.head)\r\nConnection: close\r\n", ending.sent, closes: true)
+            .base
+        }
+        let base = served()
+        let client = try plain(base)
+        let utility = client.getUtility()
+        let ctx = plCtx(client, utility, nil)
+        ctx.point = vm(("response", .map(vm(("kind", .string(kind))))))
+        let spec = reqSpec()
+        spec.base = base
+        ctx.spec = spec
+        _ = try utility.makeRequest(ctx)
+        do {
+          _ = try utility.makeResponse(ctx)
+        } catch {
+          ctx.result?.err = error
+        }
+        let result = try XCTUnwrap(ctx.result, at)
+        XCTAssertEqual(ending.whole, result.err == nil, "\(at): \(String(describing: result.err))")
+        if ending.whole {
+          let record = result.body.asMap?.entries
+          let raw = "raw" == kind
+          XCTAssertEqual(Value.string(raw ? text : title), record?[raw ? "$body" : "title"], at)
+          continue
+        }
+        let res = try plain(served()).direct(vm(("path", .string("a"))))
+        XCTAssertEqual(Value.bool(false), res.entries["ok"], at)
+        XCTAssertNotNil(res.entries["err"], at)
+      }
+    }
+  }
+
+  func testARawRequestTakesAQueryAsTextAndRefusesAnArgumentWithoutNames() throws {
+    let client = try plain("http://h")
+    func asked(_ name: String, _ val: Value) -> String {
+      do {
+        let url = gp(try client.prepare(vm(("path", .string("x?z=0#end")), (name, val))), "url").asString ?? ""
+        return String(url[(url.firstIndex(of: "?") ?? url.startIndex)...])
+      } catch {
+        return SdkRunner.errCode(error)
+      }
+    }
+    for (text, query) in [("q=1", "?z=0&q=1#end"), ("?q=1", "?z=0&q=1#end"), ("", "?z=0#end")] {
+      XCTAssertEqual(query, asked("query", .string(text)), text)
+    }
+    for name in ["headers", "query", "params"] {
+      XCTAssertEqual("?z=0#end", asked(name, .null), name)
+      XCTAssertEqual("request_args_invalid", asked(name, .list([.string("a")])), name)
+      XCTAssertEqual("request_args_invalid", asked(name, .int(5)), name)
+    }
+    let res = client.direct(vm(("path", .string("x")), ("headers", .string("X-A: 1"))))
+    XCTAssertEqual("request_args_invalid", SdkRunner.errCode(res.entries["err"]?.asNative as? Error))
+  }
+
+  // A double holds 2**53 and the number after it as one.
+  func testANumberGoesOutAsJavaScriptWritesIt() throws {
+    let client = try plain("http://h")
+    let rows: [(Value, String)] = [
+      (.double(12345678.9), "12345678.9"), (.double(0.0005), "0.0005"), (.double(0.00005), "0.00005"),
+      (.double(0.000001), "0.000001"), (.double(0.0000005), "5e-7"), (.double(-0.0000000015), "-1.5e-9"),
+      (.double(1767225600.123456), "1767225600.123456"), (.double(0.1 + 0.2), "0.30000000000000004"),
+      (.double(2.0), "2"), (.double(-0.0), "0"), (.double(1e20), "100000000000000000000"),
+      (.double(123456789012345683968.0), "123456789012345680000"), (.double(1e21), "1e+21"),
+      (.double(1.5e300), "1.5e+300"), (.double(2.98023223876953125e-8), "2.9802322387695312e-8"),
+      (.int(9007199254740993), "9007199254740993"),
+    ]
+    for (given, text) in rows {
+      let sent = escurl(.string(text))
+      let fetchdef = try client.prepare(vm(
+        ("path", .string("x/{id}")), ("params", .map(vm(("id", given)))),
+        ("query", .map(vm(("q", .list([given, .int(1)]))))), ("headers", .map(vm(("X-A", given))))))
+      let url = gp(fetchdef, "url").asString ?? ""
+      XCTAssertTrue(url.hasSuffix("/x/\(sent)?q=\(sent)&q=1"), url)
+      XCTAssertEqual(text, gp(gp(fetchdef, "headers"), "X-A").asString)
+      let ctx = plCtx(client, client.getUtility(), nil)
+      let sid = vm(("name", .string("sid")), ("orig", .string("sid")), ("kind", .string("cookie")))
+      ctx.point = vm(("args", .map(vm(("cookie", .list([.map(sid)]))))))
+      ctx.reqmatch = vm(("sid", given))
+      XCTAssertEqual("sid=" + sent, client.getUtility().prepareHeaders(ctx).entries["cookie"]?.asString)
+      XCTAssertEqual(text, itemText(given))
+    }
+  }
+
+  func testANumberThatIsACredentialIsASecretInEachOfItsTexts() {
+    let ctx = Context(["cleancfg": makeCleanConfig(.map(vm(("keys", .list([.string("apikey")])))))], nil)
+    cleanAddSensitiveUtil(ctx, .map(vm(("apikey", .double(0.00005)))))
+    for text in ["\(0.00005)", "0.00005"] {
+      XCTAssertEqual(Value.string("q=[redacted]"), cleanUtil(ctx, .string("q=" + text)), text)
+    }
+  }
+
+  // A server hears the method a call asks for, and a HEAD's answer states a length but has no body.
+  func testADirectRequestGoesOutUnderItsOwnMethod() throws {
+    let methods = ["HEAD", "OPTIONS", "PURGE"]
+    func ask(_ base: String, _ method: String) throws -> VMap {
+      func off() -> Value { .map(vm(("active", .bool(false)))) }
+      let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string(base)), ("auth", off()),
+        ("allow", .map(vm(("method", .list([.string("HEAD"), .string("OPTIONS"), .string("PURGE")]))))),
+        ("feature", .map(vm(("cache", off()), ("retry", off())))))))
+      return client.direct(vm(("path", .string("a")), ("method", .string(method))))
+    }
+    let head = "Content-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n"
+    for method in methods {
+      let body = "HEAD" == method ? "" : "{\"id\":\"e1\"}"
+      let res = try ask(heldOpen(head, Array(body.utf8), closes: true).base, method)
+      XCTAssertEqual(Value.bool(true), res.entries["ok"], "\(method): \(res.entries["err"] ?? .null)")
+      XCTAssertEqual(Value.string(method), res.entries["headers"]?.asMap?.entries["x-asked"])
+      let id: Value? = "" == body ? nil : .string("e1")
+      XCTAssertEqual(id, res.entries["data"]?.asMap?.entries["id"], method)
+    }
+    let refused = try ask("http://127.0.0.1", "TRACE").entries["err"]?.asNative as? ProjectNameError
+    XCTAssertEqual("spec_method_allow", refused?.code)
+    XCTAssertTrue(refused?.message.contains("\"HEAD,OPTIONS,PURGE\"") == true, "\(refused?.message ?? "no error")")
+  }
+
+  // As a supplied transport's body may.
+  func testATextWhoseReadFailsIsAFailedReadOrACancelledCall() throws {
+    struct Cut: Error {}
+    for (cancel, code) in [(false, "response_body_read"), (true, "request_aborted")] {
+      let client = try plain("http://h")
+      var cancelled = false
+      let signal: () -> Bool = { cancelled }
+      let ctx = plCtx(client, client.getUtility(), vm(("signal", .nat(signal))))
+      let reader: () throws -> Data? = {
+        cancelled = cancel
+        throw Cut()
+      }
+      let response = Response(vm(("status", .int(200)), ("headers", .map(VMap())), ("stream", .nat(reader))))
+      XCTAssertThrowsError(try readText(ctx, response)) { raised in
+        XCTAssertEqual(code, SdkRunner.errCode(raised))
+        XCTAssertEqual(!cancel, (raised as? ProjectNameError)?.cause is Cut)
+      }
+    }
+  }
+
+  func testEventStreamACleanedCopyMasksASecretInItAndCallsItNoFile() throws {
+    let secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    let ctx = try answered("load", answers(200, Self.eventType, "data: \(secret)\n\n"), vm(
+      ("clean", .map(vm(("values", .list([.string(secret)])), ("mask", .string("[redacted]")))))))
+    XCTAssertEqual(Value.map(vm(("$body", .string("data: [redacted]\n\n")))),
+      ctx.utility!.clean(ctx, ctx.result!.body))
+  }
+
+  func testEventStreamDirectAnswersItsTextAsTheData() throws {
+    func direct(_ fetcher: @escaping FetcherFunc) throws -> VMap {
+      let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string("http://h")),
+        ("auth", .map(vm(("active", .bool(false))))),
+        ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
+      return client.direct(vm(
+        ("method", .string("POST")), ("path", .string("/thing")),
+        ("body", .map(vm(("stream", .bool(true)))))))
+    }
+
+    for text in [Self.eventText, ""] {
+      let res = try direct(answers(200, Self.eventType + "; charset=utf-8", text))
+      XCTAssertEqual(Value.bool(true), res.entries["ok"])
+      XCTAssertEqual(Value.string(text), res.entries["data"])
+      XCTAssertEqual(Value.string(text), res.entries["text"])
+      XCTAssertNil(res.entries["err"])
+    }
+    let record: Value = .map(vm(("id", .string("e1"))))
+    let one = try direct(answers(200, Self.eventType, "{\"id\": \"e1\"}", record))
+    XCTAssertEqual(record, one.entries["data"])
+    for (status, type, code) in [
+      (200, "text/html", "response_content_type"), (401, Self.eventType, "request_status"),
+    ] {
+      let res = try direct(answers(status, type, Self.eventText))
+      XCTAssertEqual(Value.bool(false), res.entries["ok"], type)
+      let err = res.entries["err"]?.asNative as? ProjectNameError
+      XCTAssertEqual(code, err?.code)
+      XCTAssertEqual(status, err?.status)
+    }
+  }
+
+  func testAFailedGraphqlRequestGivesTheCodeOfTheKindItsServerNames() throws {
+    let cases: [(VMap, String, Bool)] = [
+      (vm(("type", .string("NOT_FOUND")), ("message", .string("No such thing"))), "request_notfound", true),
+      (vm(("extensions", .map(vm(("code", .string("THROTTLED"))))), ("message", .string("Too fast"))),
+        "request_ratelimit", false),
+      (vm(("message", .string("No kind"))), "request_graphql", false),
+    ]
+    for (first, code, missing) in cases {
+      let fetcher = answers(200, "application/json", "{}", .map(vm(("errors", .list([.map(first)])))))
+      let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+        ("base", .string("http://h")),
+        ("auth", .map(vm(("active", .bool(false))))),
+        ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
+      let res = client.graphql("query { a }")
+      XCTAssertEqual(Value.bool(false), res.entries["ok"], code)
+      let err = res.entries["err"]?.asNative as? ProjectNameError
+      XCTAssertEqual(code, err?.code)
+      XCTAssertEqual(200, err?.status)
+      XCTAssertEqual(missing, err?.notFound)
+      XCTAssertEqual("ProjectNameSDK: graphql: " + (first.entries["message"]?.asString ?? ""), err?.message)
+    }
   }
 }

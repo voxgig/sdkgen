@@ -1,5 +1,5 @@
 
-import type { ErrorsWording, ExplanationWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
+import type { ErrorsWording, ExplanationWording, GraphqlWording, IntroWording, StationWording, Wording } from '@voxgig/sdkgen'
 
 import { introCall, optionMap, stringLiteral } from '@voxgig/sdkgen'
 
@@ -11,6 +11,10 @@ const quoted = (v: string) => JSON.stringify(v)
 
 const errors: ErrorsWording = {
   feature: true,
+  error: () => ({
+    code: 'err.code', status: 'err.status',
+    missing: 'err.not_found?', message: 'err.message',
+  }),
   entity: ({ call, op }) => `Entity operations raise on failure, so rescue them:
 
 \`\`\`ruby
@@ -37,6 +41,33 @@ warn "request failed: #{result["err"] || "HTTP #{result["status"]}"}" unless res
 \`\`\`
 
 `,
+}
+
+
+const graphql: GraphqlWording = {
+  method: 'graphql',
+  direct: 'direct',
+  signature: () => 'graphql(query, variables = nil, ctrl = nil) -> Hash',
+  types: ['String', 'Hash', 'Hash'],
+  row: () => ['graphql', '(query, variables = nil, ctrl = nil) -> Hash'],
+  example: (x) => {
+    const vars = Object.entries(x.vars)
+      .map(([name, value]) => `${stringLiteral(LANG, name)} => ${stringLiteral(LANG, value)}`)
+    return `\`\`\`ruby
+result = client.graphql(
+  ${stringLiteral(LANG, x.text)},${0 === vars.length ? '' : `
+  { ${vars.join(', ')} },`}
+)
+
+if result["ok"]
+  puts result["data"]
+else
+  warn "request failed: #{result["status"]} #{result["err"]}"
+end
+\`\`\`
+
+`
+  },
 }
 
 
@@ -93,6 +124,7 @@ const intro: IntroWording = {
 
 const WORDING: Wording = {
   errors,
+  graphql,
   explanation,
   station,
   intro,

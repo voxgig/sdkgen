@@ -7,9 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cListMatch, cString, quickClient } from './utility_c'
+import { cIdent, cListMatch, cString, quickClient } from './utility_c'
 
-import { LANG } from './Language_c'
+import { LANG, cEntityName } from './Language_c'
 
 
 // A type-correct C expression constructing a voxgig struct Value for a param.
@@ -60,7 +60,7 @@ if (NULL == client) {
 
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
-    const evar = cVarName(exampleEntity.name)
+    const evar = cEntityName(exampleEntity.name)
     const acc = `${ident}_${evar}`
     const opnames = entityOps(exampleEntity)
     const primary = entityPrimaryOp(exampleEntity)

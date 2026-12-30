@@ -131,7 +131,8 @@ fn bound_error_body(ctx: &Rc<Context>, response: &Rc<RefCell<Response>>) {
     let mut bytes = Vec::new();
     let _ = stream.take(crate::utility::transfer::ERROR_BODY_MAX).read_to_end(&mut bytes);
     let text = String::from_utf8_lossy(&bytes).to_string();
-    let parsed = crate::utility::jsonparse::json_parse(&text).unwrap_or(Value::Noval);
+    let json = crate::utility::media::json_text(&text);
+    let parsed = crate::utility::jsonparse::json_parse(json).unwrap_or(Value::Noval);
     let mut r = response.borrow_mut();
     r.json = crate::core::helpers::json_thunk(parsed);
     r.body = Value::str(text);

@@ -44,7 +44,7 @@ public static partial class SdkUtility
     // A plain value as the text of a form pair or a multipart part.
     internal static string ItemText(object? value)
     {
-        return value switch
+        return FractionText(value) ?? value switch
         {
             null => "null",
             string text => text,
@@ -58,38 +58,34 @@ public static partial class SdkUtility
         };
     }
 
-    // The path of the first source in a value, or null.
-    // The path of the first source anywhere in a value, or null.
+    // The path of the first source anywhere in a value, empty for the value
+    // itself, or null.
     internal static string? SourceIn(object? value)
     {
-        return SourceAt(value, "", 0, new List<object>());
+        return SourceAt(value, 0, new HashSet<object>(ReferenceEqualityComparer.Instance));
     }
 
-    private static string? SourceAt(object? value, string path, int depth, List<object> seen)
+    private static string? SourceAt(object? value, int depth, HashSet<object> seen)
     {
-        if (value == null || value is string || BinaryMaxDepth <= depth ||
-            seen.Exists(o => ReferenceEquals(o, value)))
+        if (BinaryMaxDepth <= depth || IsSettled(value))
         {
             return null;
         }
         if (value is BinarySourceBase)
         {
-            return path;
+            return "";
         }
-        if (IsBytes(value) || value is Stream)
+        if (IsBytes(value) || value is not (IDictionary or IList) || !seen.Add(value))
         {
             return null;
         }
-        seen.Add(value);
         if (value is IDictionary dict)
         {
             foreach (DictionaryEntry kv in dict)
             {
-                var key = Convert.ToString(kv.Key, CultureInfo.InvariantCulture) ?? "";
-                var found = SourceAt(kv.Value, "" == path ? key : path + "." + key, depth + 1, seen);
-                if (found != null)
+                if (SourceAt(kv.Value, depth + 1, seen) is { } found)
                 {
-                    return found;
+                    return Within(Convert.ToString(kv.Key, CultureInfo.InvariantCulture) ?? "", found);
                 }
             }
         }
@@ -97,16 +93,16 @@ public static partial class SdkUtility
         {
             for (var i = 0; i < list.Count; i++)
             {
-                var key = i.ToString(CultureInfo.InvariantCulture);
-                var found = SourceAt(list[i], "" == path ? key : path + "." + key, depth + 1, seen);
-                if (found != null)
+                if (SourceAt(list[i], depth + 1, seen) is { } found)
                 {
-                    return found;
+                    return Within(i.ToString(CultureInfo.InvariantCulture), found);
                 }
             }
         }
         return null;
     }
+
+    private static string Within(string name, string path) => "" == path ? name : name + "." + path;
 
     // The data keys whose values are file content: a multipart or form body's
     // binary fields, and the whole of a raw body.
@@ -155,8 +151,7 @@ public static partial class SdkUtility
             }
         }
 
-        var stray = SourceAt(reqdata, "", 0, new List<object>()) ??
-            SourceAt(ctx.Reqmatch, "", 0, new List<object>());
+        var stray = SourceIn(reqdata) ?? SourceIn(ctx.Reqmatch);
         if (stray != null)
         {
             throw ctx.MakeError("binary_source_refused", "A binary source was passed in \"" + stray +

@@ -1,6 +1,7 @@
 
 import {
   cmp, each, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
+  ownFetchLoad, primaryOpCall, entityName,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,6 +10,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
+import { LANG } from './Language_py'
 import { fileSeed } from './fileexample_py'
 import { formatPyDict, pyObject } from './utility_py'
 
@@ -57,6 +59,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
+  // The call on a client that a block gives a transport of its own.
+  const ownFetch = ownFetchLoad(model)
+  const ownLoad = null == ownFetch ? 'None' :
+    primaryOpCall(LANG, entityName(ownFetch.ent), '', 'load', ownFetch.idF, ownFetch.ent).expr + '.data_get()'
 
   File({ name: 'test_readme_examples.' + target.ext }, () => {
     Content(`# ${Name} SDK — documentation python-examples COMPLETENESS gate.
@@ -100,7 +106,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      empty, hold a placeholder for that build. A construction whose
 #      arguments are all names the block never assigns is a signature, and
 #      runs seeded only; one whose arguments cannot be evaluated here, or that
-#      fails with any other error, is not judged.
+#      fails with any other error, is not judged. Where the options give the
+#      client a transport of the block's own, an operation on that client must
+#      read the record that direct() reads, or the block FAILS.
 #
 #   3. COMPLETENESS: every block is partitioned into exactly one of
 #      {executed, compiled-nonrunnable, compiled-session, illustration} and
@@ -182,9 +190,14 @@ _AS_WRITTEN = "_readme_as_written"
 _BUILT = "@@VOXBUILT"
 _REFUSED = "@@VOXREFUSED "
 _UNJUDGED = "@@VOXUNJUDGED"
+_READ = "@@VOXREAD"
+_MISREAD = "@@VOXMISREAD "
+
+# Where the options hold a transport of the block's own.
+_FETCH_AT = (${(ownFetch?.at ?? []).map((key) => JSON.stringify(key) + ', ').join('')})
 
 # What the runs built as written, over every document, for the summary line.
-_TALLY = {"built": 0, "signatures": 0, "unjudged": 0}
+_TALLY = {"built": 0, "signatures": 0, "unjudged": 0, "read": 0}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -192,6 +205,7 @@ def _readme_summary():
     yield
     print(_NL + "readme: built " + str(_TALLY["built"]) + " as written, "
           + str(_TALLY["signatures"]) + " signatures, " + str(_TALLY["unjudged"]) + " not evaluable")
+    print("readme: read " + str(_TALLY["read"]) + " records through a transport of a block's own")
 
 # The three documents held to the gate, tagged by human label.
 _DOCS = (
@@ -604,7 +618,7 @@ def _readme_as_written(thunk):
     elif args:
         args[0] = given(args[0])
     try:
-        _READMESDK(*args, **kwargs)
+        client = _READMESDK(*args, **kwargs)
         print(_BUILT, flush=True)
     except Exception as err:
         code = getattr(err, "code", "")
@@ -612,7 +626,26 @@ def _readme_as_written(thunk):
             print(_REFUSED + json.dumps(code + ": " + str(getattr(err, "msg", "") or err)), flush=True)
         else:
             print(_UNJUDGED, flush=True)
+    else:
+        _readme_read(client, kwargs["options"] if "options" in kwargs else (args + [None])[0])
     return _READMESDK.test(_READMESEED, _READMEOPTS)
+
+
+def _readme_read(client, options):
+    # Copied beside _readme_as_written: a client on a transport of the block's
+    # own reads by an operation the record that direct reads.
+    for name in _FETCH_AT:
+        options = options.get(name) if isinstance(options, dict) else None
+    said = client.direct({"path": "/", "method": "GET"}).get("data") if _FETCH_AT and options else None
+    if not (isinstance(said, dict) and said):
+        return
+    try:
+        record = ${ownLoad}
+    except Exception:
+        print(_UNJUDGED, flush=True)
+        return
+    whole = isinstance(record, dict) and all(name in record and record[name] == said[name] for name in said)
+    print(_READ if whole else _MISREAD + "answered " + repr(said) + ", read " + repr(record), flush=True)
 
 
 _ENV_READ = re.compile(
@@ -633,6 +666,9 @@ def _as_written_preamble(block):
         "_BUILT = " + repr(_BUILT),
         "_REFUSED = " + repr(_REFUSED),
         "_UNJUDGED = " + repr(_UNJUDGED),
+        "_READ = " + repr(_READ),
+        "_MISREAD = " + repr(_MISREAD),
+        "_FETCH_AT = " + repr(_FETCH_AT),
         "_READMESDK = " + _SDK_CLASS,
         "_READMESEED = " + repr(_seed_literal(block)),
         "_READMEOPTS = " + repr(_SDK_OPTS),
@@ -640,12 +676,12 @@ def _as_written_preamble(block):
     for name in _env_read(block):
         lines.append("if not os.environ.get(" + repr(name) + "): os.environ[" + repr(name) + "] = _PLACEHOLDER")
     return (_NL.join(lines) + _NL + inspect.getsource(_readme_args)
-            + inspect.getsource(_readme_as_written))
+            + inspect.getsource(_readme_as_written) + inspect.getsource(_readme_read))
 
 
 def _as_written_failures(text, label, index, block):
     # The builds a block's output reports, counted in _TALLY, and a failure
-    # for each client the SDK refused.
+    # for each client the SDK refused, or whose operation missed its record.
     failures = []
     for line in (text or "").split(_NL):
         line = line.strip()
@@ -653,6 +689,13 @@ def _as_written_failures(text, label, index, block):
             _TALLY["built"] += 1
         elif line == _UNJUDGED:
             _TALLY["unjudged"] += 1
+        elif line == _READ:
+            _TALLY["read"] += 1
+        elif line.startswith(_MISREAD):
+            failures.append(
+                label + " python block #" + str(index) + " gives its client a transport of its own, and an "
+                + "operation on that client misses the record:" + _NL + "    " + line[len(_MISREAD):]
+                + _NL + _NL + block)
         elif line.startswith(_REFUSED):
             _TALLY["built"] += 1
             said = json.loads(line[len(_REFUSED):])

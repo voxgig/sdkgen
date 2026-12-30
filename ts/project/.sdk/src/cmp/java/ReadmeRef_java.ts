@@ -1,7 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefGraphql, ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,10 +10,10 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { javaVarName, javaPackage, javaListMatch, javaLit } from './utility_java'
+import { javaVarName, javaPackage, javaListMatch, javaLit, javaOptionMap, quickClient, quickOptions } from './utility_java'
 import { fileLang } from './fileexample_java'
 
-import { LANG, javaMap, javaMapItems, javaMapOf } from './Language_java'
+import { LANG, javaMap, javaMapItems, javaMapOf, javaAccessor } from './Language_java'
 
 
 // Type names come from the shared canonToType 'java' column (single source of truth).
@@ -125,7 +126,7 @@ ${SDK} client = ${SDK}.testSDK(null, null);
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${javaVarName(ent.name)}(entopts)\`
+      Content(`#### \`${javaAccessor(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
 \`null\` for none. Its \`active\` member is an entity option; any other member starts the
@@ -170,6 +171,27 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 `)
 
 
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a date, a time or a duration of `java.time`, a `Date` or a `Calendar`', 'its ISO 8601 text'],
+        ['an enum, a `UUID`, a `URI` or a `Character`', 'its text'],
+        ['an array, a `Set` or another collection', 'a list'],
+        ['a map whose keys are not text', 'an object, with each key as text'],
+        ['a record', 'an object that holds its components by name'],
+        ['an object with a `toString` method of its own, in a path, a query or a header', 'its text'],
+        ['an `Optional`', 'its value, or null'],
+      ],
+      formless: 'an object of a class of your own',
+      direct: '`direct()`',
+      names: 'a map, an `HttpHeaders` or a list of pairs',
+    })
+
+
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const opnames = entityOps(ent)
@@ -178,7 +200,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — javaVarName guards Java keywords.
       const eVar = javaVarName(ent.name)
-      const accessor = javaVarName(ent.name)
+      const accessor = javaAccessor(ent.name)
 
       Content(`
 ---
@@ -219,6 +241,32 @@ SdkEntity ${eVar} = client.${accessor}(null);
 
         ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `byte[]`, a `String` or an `InputStream`',
+        once: 'an `InputStream`',
+        source: 'a source made by `client.binary.bytes(data, name, type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const items = javaMapItems(args)
+          const map = javaMap(items.length)
+          const arg = `${map.open}
+${items.map((it: any) => '    ' + map.pair(`${JSON.stringify(it.name)}, ${javaLit(it.type, it.text)}`)).join(',\n')}
+)`
+          return 'list' === op ? `List<?> results = (List<?>) client.${accessor}(null).list(${arg}, null);
+for (Object item : results) {
+    System.out.println(((SdkEntity) item).data());
+}` : `Object result = client.${accessor}(null).${op}(${arg}, null);`
+        },
+      })
 
 
       // Operation details
@@ -304,13 +352,7 @@ ${updateLines}), null);
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `byte[]`, a `String` or an `InputStream`',
-              once: 'an `InputStream`',
-              source: 'a source made by `client.binary.bytes(data, name, type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -364,22 +406,16 @@ Return the entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = optionLines(quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name)), javaOptionMap)
         Content(`
 
-Features are activated via the \`feature\` option:
+${activationNote(off)}
 
-`)
-
-        Content(`\`\`\`java
-Map<String, Object> feature = new java.util.LinkedHashMap<>();
-`)
-        off.map((f: any) => {
-          Content(`feature.put("${f.name}", Map.of("active", true));
-`)
-        })
-        Content(`Map<String, Object> options = new java.util.LinkedHashMap<>();
-options.put("feature", feature);
-${SDK} client = new ${SDK}(options);
+\`\`\`java
+${quickClient(model, options).trimEnd()}
 \`\`\`
 
 `)

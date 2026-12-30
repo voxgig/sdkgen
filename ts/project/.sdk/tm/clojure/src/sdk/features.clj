@@ -23,6 +23,7 @@
   (:require [sdk.core :as core]
             [sdk.binary :as binary]
             [sdk.config :as config]
+            [sdk.plain :as plain]
             [voxgig.struct :as vs]
             [clojure.string :as str]))
 
@@ -36,6 +37,17 @@
 
 (defn- active? [fa] (true? (:active @fa)))
 (defn- opts-active? [options] (= true (mget options "active")))
+
+;; The system's random source as lowercase hex digits, never all zeros. The
+;; ordinary generators repeat in processes restored from one snapshot.
+(def ^:private secure-random (java.security.SecureRandom.))
+
+(defn- random-hex [nbytes]
+  (let [buf (byte-array nbytes)]
+    (loop []
+      (.nextBytes ^java.security.SecureRandom secure-random buf)
+      (if (every? zero? buf) (recur)
+          (apply str (map #(format "%02x" (bit-and (long %) 0xff)) buf))))))
 
 (defn- now-ms [fa]
   (let [n (opt fa "now")] (if (fn? n) (n) (System/currentTimeMillis))))
@@ -71,6 +83,17 @@
 (defn- track-ensure! [fa k default]
   (or (track-get fa k)
       (get (core/client-track-update! (:client @fa) k #(or % default)) k)))
+
+;; Appends to a list of records, which keeps the last `max` of them.
+(defn- push-record! [fa ^java.util.List records record]
+  (.add records record)
+  (let [max (opt fa "max" 1000)]
+    (while (and (pos? (.size records)) (> (.size records) max)) (.remove records 0))))
+
+;; Names headers a feature wrote anew for this call: the cache leaves them out
+;; of its key.
+(defn- percall! [ctx & names]
+  (core/out-set! ctx "percall" (into (or (core/out-get ctx "percall") []) names)))
 
 ;; A feature atom seeded with the common metadata.
 (defn- new-feature [name active version]
@@ -110,9 +133,12 @@
                         (fn? logger) (logger record)
                         (and (vs/ismap logger) (fn? (mget logger "info"))) ((mget logger "info") record)
                         :else
+                        ;; One write, or the lines of calls on other threads mix.
                         (binding [*out* *err*]
-                          (println (str "[INFO] hook=" hook " op=" opname " "
-                                        (vs/jsonify record (vs/jm "indent" 0)))))))))]
+                          (print (str "[INFO] hook=" hook " op=" opname " "
+                                      (vs/jsonify record (vs/jm "indent" 0))
+                                      (System/lineSeparator)))
+                          (flush))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client) :options options
@@ -144,7 +170,7 @@
 ;; test — installs the in-memory mock transport (optionally net-simulated).
 ;; ---------------------------------------------------------------------------
 
-(declare test-build-args make-netsim)
+(declare test-build-args test-matching make-netsim pick-point point-terminal?)
 
 ;; The key a list's response transform
 ;; ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under.
@@ -163,6 +189,46 @@
     (let [field (vs/getpath config (vs/jt "entity" entname "id" "field"))]
       (when (and (string? field) (not= field "") (not= field "id")) field))))
 
+(defn- items-of [node] (if (vs/islist node) (vec node) []))
+
+(defn- action-of [point] (mget (mget point "select") "$action"))
+
+(defn- reqd-names [point kind]
+  (for [arg (items-of (mget (mget point "args") kind))
+        :when (true? (mget arg "reqd"))]
+    (mget arg "name")))
+
+;; The record the mock keeps: the request data without `$body`, which only the
+;; wire carries, and `$action`.
+(defn- kept-record [fctx]
+  (let [rec (vs/clone (core/oget fctx :reqdata))]
+    (when (vs/ismap rec) (doseq [k ["$body" "$action"]] (vs/delprop rec k)))
+    rec))
+
+;; The names of a route's path parameters, in order.
+(defn- path-params [point]
+  (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %))) (items-of (vs/getprop point "parts"))))
+
+;; The parameter the entity's own route ends in, else the one query parameter
+;; it requires. A route that ends in a literal gives its last parameter, where
+;; no operation has a better answer.
+(defn- route-id-field [config entname]
+  (let [routes (keep #(pick-point (vs/getpath config (vs/jt "entity" entname "op" % "points")))
+                     ["load" "remove" "update" "patch"])
+        own (fn [point]
+              (let [reqd (reqd-names point "query")]
+                (cond
+                  (and (point-terminal? point) (seq (path-params point))) (last (path-params point))
+                  (= 1 (count reqd)) (first reqd))))]
+    (or (some own routes) (some #(last (path-params %)) routes) "id")))
+
+;; The keys besides `id` a record is found by: declared field, then route
+;; parameter.
+(defn- own-id-fields [config entname]
+  (when (string? entname)
+    (distinct (remove #(contains? #{nil "id"} %)
+                      [(declared-id-field config entname) (route-id-field config entname)]))))
+
 ;; ---- the byte store --------------------------------------------------------
 ;;
 ;; Bytes per [entity record-id slot], beside the record store and never in
@@ -175,7 +241,7 @@
   (let [points (when (string? entname) (vs/getpath config (str "entity." entname ".op.load.points")))]
     (boolean (some #(let [rs (vs/getprop % "response")]
                       (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))
-                           (nil? (vs/getprop (vs/getprop % "select") "$action"))))
+                           (nil? (action-of %))))
                    (if (vs/islist points) (vec points) [])))))
 
 ;; What a point moves: bytes out of a slot, bytes into one, or a multipart
@@ -190,7 +256,7 @@
     (cond
       (and (= "load" opname) (= "raw" (vs/getprop res "kind")) (true? (vs/getprop res "binary"))) "read"
       (and writes (= "raw" (vs/getprop body "kind")) (true? (vs/getprop body "binary"))
-           (or (some? (vs/getprop (vs/getprop point "select") "$action")) (unnamed-read? config entname))) "write"
+           (or (some? (action-of point)) (unnamed-read? config entname))) "write"
       (and writes (= "multipart" (vs/getprop body "kind")) (vs/islist fields)
            (some #(true? (vs/getprop % "binary")) (vec fields))) "parts"
       :else nil)))
@@ -310,17 +376,16 @@
       (.put ^java.util.Map t "slot" (describe-slot stored))
       (.put ^java.util.Map ex "test" t))))
 
-(declare test-build-args)
+(declare test-matching)
 
 ;; The record a slot point names by its path parameters. A point with none
 ;; names the entity's one record: the first by key, where more are held.
 (defn- slot-record [fctx op entmap]
-  (let [names (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %)))
-                    (let [p (vs/getprop (core/oget fctx :point) "parts")] (if (vs/islist p) (vec p) [])))
+  (let [names (path-params (core/oget fctx :point))
         ent (if (seq names)
               (let [args (vs/jm)]
                 (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
-                (vs/getelem (vs/select entmap (test-build-args fctx op args)) 0))
+                (vs/getelem (test-matching fctx op entmap args) 0))
               (when-let [first-key (first (vs/keysof entmap))]
                 (vs/getprop entmap first-key)))]
     (when ent (vs/delprop ent "$KEY"))
@@ -353,7 +418,7 @@
   (let [ent (slot-record fctx op entmap)]
     (if (nil? ent)
       (respond 404 nil (vs/jm "statusText" "Not found"))
-      (let [slot (str (or (vs/getprop (vs/getprop (core/oget fctx :point) "select") "$action") ""))
+      (let [slot (str (or (action-of (core/oget fctx :point)) ""))
             key [(str (core/op-entity op)) (str (vs/getprop ent "id")) slot]
             headers (vs/getprop fetchdef "headers")
             stored (some-> (get (:bytes @fa) key) tagged)]
@@ -424,8 +489,12 @@
                (vs/walk entity (fn [key val _parent path]
                                  (when (and (= (vs/size path) 2) (vs/ismap val) key)
                                    (.put ^java.util.Map val "id" key)
-                                   (when-let [id-field (declared-id-field (core/oget ctx :config) (vs/getelem path 0))]
-                                     (.put ^java.util.Map val id-field key)))
+                                   (let [config (core/oget ctx :config)
+                                         declared (declared-id-field config (vs/getelem path 0))]
+                                     (doseq [id-field (own-id-fields config (vs/getelem path 0))]
+                                       ;; A seed that says what its route's parameter holds keeps it.
+                                       (when (or (= id-field declared) (nil? (vs/getprop val id-field)))
+                                         (.put ^java.util.Map val id-field key)))))
                                  val))
                (swap! fa assoc :bytes (seed-slots (vs/getprop options "binary")))
                (swap! fa assoc
@@ -483,23 +552,19 @@
                            (slot-answer fa fctx op entmap fetchdef way respond)
 
                            (= opn "load")
-                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
-                                 found (vs/select entmap args)
+                           (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))
                                  ent (vs/getelem found 0)]
                              (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
                                  (do (vs/delprop ent "$KEY") (respond 200 (vs/clone ent) nil))))
                            (= opn "list")
-                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
-                                 found (vs/select entmap args)]
+                           (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))]
                              (if (nil? found) (respond 404 nil (vs/jm "statusText" "Not found"))
                                  (do (when (vs/islist found) (doseq [item (vec found)] (vs/delprop item "$KEY")))
                                      (respond 200 (vs/clone found) nil))))
                            (or (= opn "update") (= opn "patch"))
                            (let [reqdata (core/oget fctx :reqdata)
-                                 ;; `$body` travels on the wire alone; the record is the rest.
-                                 rec (if (vs/ismap reqdata) (doto (vs/clone reqdata) (vs/delprop "$body")) (vs/jm))
-                                 args (test-build-args fctx op rec)
-                                 found (vs/select entmap args)
+                                 rec (if (vs/ismap reqdata) (kept-record fctx) (vs/jm))
+                                 found (test-matching fctx op entmap rec)
                                  ent (vs/getelem found 0)]
                              ;; update miss: 404, never another record
                              (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
@@ -508,23 +573,26 @@
                                      (vs/delprop ent "$KEY")
                                      (respond 200 (vs/clone ent) nil))))
                            (= opn "remove")
-                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
-                                 found (vs/select entmap args)
+                           (let [found (test-matching fctx op entmap (core/oget fctx :reqmatch))
                                  ent (vs/getelem found 0)]
-                             (when (vs/ismap ent) (vs/delprop entmap (vs/getprop ent "id")))
+                             ;; An action has an endpoint of its own, which leaves the record.
+                             (when (and (vs/ismap ent) (nil? (action-of (core/oget fctx :point))))
+                               (vs/delprop entmap (vs/stringify (vs/getprop ent "id"))))
                              (respond 200 nil nil))
                            (= opn "create")
                            (do (test-build-args fctx op (core/oget fctx :reqdata))
                                (let [id (or (core/param-value fctx (core/oget fctx :point) "id")
                                             (format "%04x%04x%04x%04x" (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000)))
-                                     ent (vs/clone (core/oget fctx :reqdata))]
+                                     made (kept-record fctx)
+                                     held (when (action-of (core/oget fctx :point))
+                                            (vs/getprop entmap (vs/stringify id)))
+                                     ent (if (vs/ismap held) (vs/merge (vs/jt held made)) made)]
                                  (if (vs/ismap ent)
-                                   (do (vs/delprop ent "$body")
-                                       (.put ^java.util.Map ent "id" id)
-                                       (when-let [id-field (declared-id-field (core/oget fctx :config) (core/op-entity op))]
+                                   (do (.put ^java.util.Map ent "id" id)
+                                       (doseq [id-field (own-id-fields (core/oget fctx :config) (core/op-entity op))]
                                          (when (nil? (vs/getprop ent id-field))
                                            (.put ^java.util.Map ent id-field id)))
-                                       (when (string? id) (.put ^java.util.Map entmap (str id) ent))
+                                       (.put ^java.util.Map entmap (vs/stringify id) ent)
                                        (vs/delprop ent "$KEY")
                                        (respond 200 (vs/clone ent) nil))
                                    (respond 200 ent nil))))
@@ -546,22 +614,53 @@
   (let [parts (vs/getprop p "parts")]
     (if (vs/islist parts) (vs/size parts) 0)))
 
-;; The entity's own endpoint: a terminal `{param}` marks a record route, and
-;; among equals the shallower path wins (the same rule as make-point).
+;; The entity's own endpoint: one that no action names, then a terminal
+;; `{param}`, which marks a record route, then the shallower path (the same
+;; rule as make-point).
 (defn- pick-point [points]
-  (when (and (vs/islist points) (pos? (vs/size points)))
-    (reduce (fn [point cand]
-              (cond
-                (not= (point-terminal? cand) (point-terminal? point)) (if (point-terminal? cand) cand point)
-                (< (point-depth cand) (point-depth point)) cand
-                :else point))
-            (vs/getelem points 0)
-            (map #(vs/getelem points %) (range 1 (vs/size points))))))
+  (let [all (items-of points)
+        plain (remove action-of all)]
+    (when (seq all)
+      (reduce (fn [point cand]
+                (cond
+                  (not= (point-terminal? cand) (point-terminal? point)) (if (point-terminal? cand) cand point)
+                  (< (point-depth cand) (point-depth point)) cand
+                  :else point))
+              (if (seq plain) plain all)))))
 
-(defn- reqd-names [point kind]
-  ;; select marks each child with its key, and the point is the shared config's.
-  (vs/transform (vs/select (vs/clone (vs/getpath point (str "args." kind))) (vs/jm "reqd" true))
-                (vs/jt "`$EACH`" "" "`$KEY.name`")))
+(defn- test-agrees? [ent idfrom [name text]]
+  (let [from (mget idfrom name)
+        held (->> [(mget ent name) (when (string? from) (vs/getpath ent from))]
+                  (remove #(or (nil? %) (vs/isnode %)))
+                  (map plain/wire-text))]
+    (or (empty? held) (boolean (some #(= text %) held)))))
+
+;; The stored records a call means. The route it took may ask for more than the
+;; one test-build-args reads, or take it from the entity. Most seeds name no
+;; parent, so that rules out only a record that holds another value.
+(defn- test-matching [ctx op entmap args]
+  (let [found (vs/select entmap (test-build-args ctx op args))
+        point (core/oget ctx :point)]
+    (if (or (nil? point) (some? (action-of point)))
+      found
+      (let [idfrom (vs/getpath (core/oget ctx :config) (str "entity." (core/op-entity op) ".id.from"))
+            wants (for [kind ["params" "query"]
+                        :let [asked (vs/getpath point (str "args." kind))]
+                        arg (if (vs/islist asked) (vec asked) [])
+                        :let [name (mget arg "name")]
+                        :when (and (= true (mget arg "reqd")) (string? name) (not= "id" name))
+                        :let [v (if (= "query" kind) (mget args name) (core/param-value ctx point name))]
+                        :when (some? v)]
+                    [name (plain/wire-text v)])]
+        (apply vs/jt (filter (fn [ent] (every? #(test-agrees? ent idfrom %) wants)) (vec found)))))))
+
+;; An id is compared as text: the call or the record may hold it as a number.
+(defn- id-forms [v]
+  (let [text (plain/wire-text v)]
+    (cond
+      (re-matches #"[0-9]+" text) [(vs/jm "`$LIKE`" (str "^" text "$"))]
+      (number? v) [v text]
+      :else [v])))
 
 (defn- test-build-args [ctx op args]
   (let [opname (core/op-name op)
@@ -570,8 +669,7 @@
         point (pick-point points)
         ;; Path AND query: a path-only read misses a query-addressed record
         ;; (e.g. GET /result?trace_id=), which has no path param at all.
-        reqd-params (reqd-names point "params")
-        reqd-query (reqd-names point "query")
+        compared (into #{"id"} (mapcat #(reqd-names point %) ["params" "query"]))
         qand (vs/jt)
         ename (core/entity-get-name (core/oget ctx :entity))
         idfrom (vs/getpath (core/oget ctx :config) (str "entity." ename ".id.from"))
@@ -586,25 +684,20 @@
                                        (or (held (core/oget ctx :match) p) (held (core/oget ctx :data) p)))
                                 (conj acc p) acc))
                             given parts)))]
-    (doseq [key names]
-      (let [is-id (= key "id")
-            is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
-                        (not (vs/isempty (vs/select reqd-query key))))]
-        (when (or is-id is-reqd)
-          (let [v (core/param-value ctx (core/oget ctx :point) key)
-                ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
-                kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
-                qor (vs/jt)]
-            ;; A record's id is its map key, so a number is also tried as its text.
-            (doseq [form (if (number? v) [v (vs/stringify v)] [v])]
-              (.add ^java.util.List qor (vs/jm key form))
-              (when (string? ka) (.add ^java.util.List qor (vs/jm ka form)))
-              ;; An alternative, never a replacement: a seed keeping the parameter
-              ;; flat is still found.
-              (when (and (string? kf) (not= kf key))
-                (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) form
-                                                  (reverse (clojure.string/split kf #"\."))))))
-            (.add ^java.util.List qand (vs/jm "`$OR`" qor))))))
+    (doseq [key (filter compared names)]
+      (let [v (core/param-value ctx (core/oget ctx :point) key)
+            ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
+            kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
+            qor (vs/jt)]
+        (doseq [form (id-forms v)]
+          (.add ^java.util.List qor (vs/jm key form))
+          (when (string? ka) (.add ^java.util.List qor (vs/jm ka form)))
+          ;; An alternative, never a replacement: a seed keeping the parameter
+          ;; flat is still found.
+          (when (and (string? kf) (not= kf key))
+            (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) form
+                                              (reverse (clojure.string/split kf #"\."))))))
+        (.add ^java.util.List qand (vs/jm "`$OR`" qor))))
     (let [q (vs/jm "`$AND`" qand)]
       (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "test" (vs/jm "query" q)))
       q)))
@@ -653,8 +746,14 @@
 ;; retry
 ;; ---------------------------------------------------------------------------
 
+;; The SDK's own refusals: another attempt would be refused the same way.
+(def ^:private retry-refused
+  #{"binary_redirect_refused" "binary_source_refused" "binary_source_spent"
+    "fetch_getonly_block" "fetch_invalid" "fetch_mode_block" "fetch_test_block" "fetch_tls"
+    "hmac_body" "hmac_credential" "hmac_secret" "request_aborted" "request_body_encode"})
+
 (defn- retry-retryable? [fa res err]
-  (cond (some? err) true
+  (cond (some? err) (not (contains? retry-refused (core/err-code err)))
         (nil? res) true
         :else (let [status (when (vs/ismap res) (vs/getprop res "status"))]
                 (if (number? status)
@@ -745,7 +844,7 @@
                       (locking fa
                         (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
                           (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
-                          (.add ^java.util.List (mget track "retries") entry))))
+                          (push-record! fa (mget track "retries") entry))))
                     (core/cancel-body res)
                     (if (cancel-wait fa wait fetchdef)
                       (aborted ctx)
@@ -890,15 +989,13 @@
 
 (def ^:private cache-unstored #{"no-store" "private" "no-cache"})
 
-(defn- cache-header-text [v]
-  (cond (nil? v) nil
-        (string? v) v
-        (and (number? v) (== v (Math/floor (double v)))) (str (long v))
-        :else (str v)))
-
-(defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret headers]
-  (let [pairs (if (instance? java.util.Map headers)
-                (sort (keep (fn [[k v]] (when-let [t (cache-header-text v)] [(core/lower (str k)) t]))
+;; A header that a feature writes anew for each call is no part of the request.
+(defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret ctx headers]
+  (let [percall (set (core/out-get ctx "percall"))
+        pairs (if (instance? java.util.Map headers)
+                (sort (keep (fn [[k v]]
+                              (when-not (or (nil? v) (contains? percall k))
+                                [(core/lower (str k)) (plain/header-text k v)]))
                             (seq ^java.util.Map headers)))
                 [])
         mac (doto (javax.crypto.Mac/getInstance "HmacSHA256") (.init secret))]
@@ -909,7 +1006,7 @@
 ;; The configured ttl capped by the response's Cache-Control; zero when the
 ;; response may not be stored.
 (defn- cache-lifetime [headers ttl]
-  (let [control (core/lower (or (some (fn [[k v]] (when (= "cache-control" (core/lower (str k))) (cache-header-text v)))
+  (let [control (core/lower (or (some (fn [[k v]] (when (and (some? v) (= "cache-control" (core/lower (str k)))) (plain/header-text k v)))
                                           (when (instance? java.util.Map headers) (seq ^java.util.Map headers)))
                                     ""))
         directives (map str/trim (str/split control #","))]
@@ -934,16 +1031,34 @@
 (defn- cache-under? [scope prefix]
   (or (= scope prefix) (str/starts-with? scope (str prefix "/"))))
 
+;; A copy of a body's values. A persistent collection, which no caller can
+;; change, is handed on as it is.
+(defn- cache-copy [v]
+  (cond (instance? clojure.lang.IPersistentCollection v) v
+        (vs/ismap v) (let [out ^java.util.Map (vs/jm)] (doseq [[k x] v] (.put out k (cache-copy x))) out)
+        (vs/islist v) (let [out ^java.util.List (vs/jt)] (doseq [x v] (.add out (cache-copy x))) out)
+        :else v))
+
+;; Whether two bodies are the same in kind, in value and in order. What the
+;; reader never makes is not the same.
+(defn- cache-same? [a b]
+  (cond (or (nil? a) (nil? b)) (and (nil? a) (nil? b))
+        (not= (class a) (class b)) false
+        (instance? java.util.LinkedHashMap a)
+        (and (= (count a) (count b))
+             (every? true? (map (fn [[k x] [l y]] (and (= k l) (cache-same? x y))) a b)))
+        (instance? java.util.ArrayList a) (and (= (count a) (count b)) (every? true? (map cache-same? a b)))
+        :else (and (or (string? a) (number? a) (boolean? a)) (.equals ^Object a b))))
+
 (defn cache-feature []
   (let [fa (new-feature "cache" false "0.0.1")
         track! (fn [kind]
                  (locking fa
                    (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
                      (.put ^java.util.Map t kind (inc (long (mget t kind)))))))
-        ;; A body the transport could not read as JSON passes through, for the operation to report.
-        cacheable? (fn [res] (and (vs/ismap res)
-                                  (not (true? (vs/getprop res "unreadable")))
-                                  (let [s (vs/getprop res "status")] (and (number? s) (>= s 200) (< s 300)))))
+        ;; No text where the store may hold no entry.
+        size-max (fn [] (if (< (opt fa "max" 256) 1) -1 (mget (opt fa "size") "max" 33554432)))
+        text-of (fn [res] (let [body (vs/getprop res "body")] (when (string? body) body)))
         json? (fn [res]
                 (let [h (vs/getprop res "headers")
                       type (or (when (vs/ismap h)
@@ -952,70 +1067,102 @@
                                        (or (vs/items h) [])))
                                "")]
                   (or (= "" type) (core/json-media? type))))
+        ;; A body the transport could not read as JSON passes through, for the operation to report.
+        ;; A body that declares another type than JSON, or is too long, passes by unread.
+        storable? (fn [res] (and (vs/ismap res)
+                                 (let [s (vs/getprop res "status")] (and (number? s) (>= s 200) (< s 300)))
+                                 (not (true? (vs/getprop res "unreadable")))
+                                 (json? res)
+                                 (<= (count (text-of res)) (size-max))))
         snapshot (fn [res]
-                   (let [jf (vs/getprop res "json")
-                         data (when (fn? jf) (try (jf) (catch Throwable _ nil)))
-                         headers (if (vs/ismap (vs/getprop res "headers")) (vs/clone (vs/getprop res "headers")) (vs/jm))]
-                     (when-not (or (fn? jf) (string? (vs/getprop res "body")))
+                   (let [headers (vs/getprop res "headers") full (core/has-body? res)]
+                     (when-not (or (and full (fn? (vs/getprop res "json"))) (text-of res))
                        (core/cancel-body res))
-                     (vs/jm "status" (vs/getprop res "status") "statusText" (vs/getprop res "statusText")
-                            "data" data "headers" headers
-                            "text" (let [body (vs/getprop res "body")] (when (string? body) body)))))
+                     {:status (vs/getprop res "status") :status-text (vs/getprop res "statusText")
+                      :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)
+                      :empty (not full)}))
+        ;; What the answer's json gave, and what it threw.
+        read-of (fn [res]
+                  (let [jf (vs/getprop res "json")]
+                    (try [(when (and (fn? jf) (core/has-body? res)) (jf)) nil]
+                         (catch Throwable failed [nil failed]))))
+        ;; A body of one answer's own.
+        body (fn [{:keys [text valued data]}]
+               (if valued (cache-copy data) (try (core/read-json text) (catch Exception _ nil))))
+        ;; The snapshot with its body, and the body of this answer. It keeps the text
+        ;; where reading it gives what the answer's json gave, else a copy of those
+        ;; values. Where the transport read them from that text it is not read again.
+        hold (fn [{:keys [text] :as snap} given told]
+               (let [data (if told given (when text (body snap)))]
+                 (if (or told (and text (cache-same? data given)))
+                   [snap data]
+                   (let [snap (assoc snap :valued true :data (cache-copy given))]
+                     [snap (body snap)]))))
+        size-of (fn [{:keys [text valued data]}]
+                  (+ (count text) (if valued (count (vs/jsonify data (vs/jm "indent" 0))) 0)))
         ;; The text the transport read, or bytes when it read none: a replay
         ;; offers no text the original did not.
-        replay (fn [snap]
-                 (let [data (mget snap "data")]
-                   (vs/jm "status" (mget snap "status") "statusText" (mget snap "statusText")
-                          "body" (or (mget snap "text") (.getBytes "not-used" "UTF-8")) "json" (fn [] data)
-                          "headers" (if (vs/ismap (mget snap "headers")) (vs/clone (mget snap "headers")) (vs/jm)))))
-        evict! (fn []
-                 (let [max (opt fa "max" 256)]
-                   (loop []
-                     (when (>= (count (:store @fa)) max)
-                       (when-let [oldest (first (keys (:store @fa)))]
-                         (swap! fa update :store dissoc oldest)
-                         (recur))))))
+        replay (fn [snap data]
+                 (vs/jm "status" (:status snap) "statusText" (:status-text snap)
+                        "body" (when-not (:empty snap) (or (:text snap) (.getBytes "not-used" "UTF-8")))
+                        "json" (fn [] data)
+                        "headers" (vs/clone (:headers snap))))
+        ;; put! and drop! run under the lock. The oldest entries go first.
+        drop! (fn [key]
+                (when-let [entry (.remove ^java.util.Map (:store @fa) key)]
+                  (swap! fa update :size - (:size entry))))
+        put! (fn [key entry]
+               (drop! key)
+               (let [^java.util.Map store (:store @fa)]
+                 (while (and (pos? (.size store))
+                             (or (>= (.size store) (opt fa "max" 256))
+                                 (< (size-max) (+ (:size @fa) (:size entry)))))
+                   (drop! (first (.keySet store))))
+                 (.put store key entry)
+                 (swap! fa update :size + (:size entry))))
         invalidate! (fn [url]
                       (let [path (cache-scope url)
                             collection (cache-parent path)]
                         (locking fa
-                          (swap! fa update :store
-                                 (fn [store]
-                                   (into {} (remove (fn [[_ e]] (let [scope (mget e "scope")]
-                                                                  (or (cache-under? scope path)
-                                                                      (= scope collection))))
-                                                    store)))))))
+                          (doseq [[key {:keys [scope]}] (vec (.entrySet ^java.util.Map (:store @fa)))]
+                            (when (or (cache-under? scope path) (= scope collection))
+                              (drop! key))))))
         through (fn [ctx url fetchdef inner]
                   (let [method (core/upper (str (or (and (vs/ismap fetchdef) (vs/getprop fetchdef "method")) "GET")))
                         methods (or (opt fa "methods") (vs/jt "GET"))]
                     (cond
                       (some #(= % method) (vec methods))
                       (let [key (str method " " url " "
-                                     (cache-digest (:secret @fa) (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
+                                     (cache-digest (:secret @fa) ctx (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
                             now (now-ms fa)
-                            hit (get (:store @fa) key)]
-                        (if (and (some? hit) (> (mget hit "expiry") now))
-                          (do (track! "hit") [(replay (mget hit "snapshot")) nil])
-                          (let [[res err] (inner ctx url fetchdef)]
+                            hit (locking fa
+                                  (when-let [entry (.get ^java.util.Map (:store @fa) key)]
+                                    (if (> (:expiry entry) now)
+                                      (do (track! "hit") (:snapshot entry))
+                                      (do (drop! key) nil))))]
+                        (if hit
+                          [(replay hit (body hit)) nil]
+                          (let [[res err] (inner ctx url fetchdef)
+                                ttl (if (and (nil? err) (storable? res))
+                                      (cache-lifetime (vs/getprop res "headers") (opt fa "ttl" 5000))
+                                      0)
+                                told (core/unread-text? res)
+                                [given failed] (when (pos? ttl) (read-of res))]
                             (cond
-                              ;; A body that declares another type than JSON passes by, unread.
-                              (and (nil? err) (cacheable? res) (not (json? res)))
-                              (do (track! "bypass") [res err])
-
-                              (and (nil? err) (cacheable? res))
-                              (let [snap (snapshot res)
-                                    ttl (cache-lifetime (mget snap "headers") (opt fa "ttl" 5000))]
-                                (if (<= ttl 0)
-                                  (do (track! "bypass") [(replay snap) nil])
-                                  (do
-                                    (locking fa
-                                      (swap! fa update :store dissoc key)
-                                      (evict!)
-                                      (swap! fa update :store assoc key
-                                             (vs/jm "expiry" (+ now ttl) "scope" (cache-scope url) "snapshot" snap))
-                                      (track! "miss"))
-                                    [(replay snap) nil])))
-
+                              ;; Not stored: the operation meets the failure.
+                              failed (do (track! "bypass")
+                                         [(doto (java.util.LinkedHashMap. ^java.util.Map res)
+                                            (.put "json" (fn [] (throw failed))))
+                                          nil])
+                              (pos? ttl)
+                              (let [[snap data] (hold (snapshot res) given told)
+                                    entry {:expiry (+ now ttl) :scope (cache-scope url)
+                                           :size (size-of snap) :snapshot snap}]
+                                (locking fa
+                                  (if (< (size-max) (:size entry))
+                                    (track! "bypass")
+                                    (do (put! key entry) (track! "miss"))))
+                                [(replay snap data) nil])
                               :else (do (track! "bypass") [res err])))))
 
                       (contains? #{"GET" "HEAD"} method)
@@ -1027,7 +1174,9 @@
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
-                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :store {}
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options)
+                           ;; The entries, oldest first, and the total of their sizes.
+                           :store (vs/jm) :size 0
                            :secret (let [bytes (byte-array 32)]
                                      (.nextBytes (java.security.SecureRandom.) bytes)
                                      (javax.crypto.spec.SecretKeySpec. bytes "HmacSHA256")))
@@ -1056,9 +1205,7 @@
                      @v))
         genkey (fn []
                  (let [kg (opt fa "keygen")]
-                   (if (fn? kg) (kg)
-                       (let [h (fn [] (Long/toHexString (long (rand-int 0x10000000))))]
-                         (subs (apply str (take 24 (concat (str (h) (h) (h) (h)) (repeat "0")))) 0 24)))))]
+                   (if (fn? kg) (kg) (random-hex 12))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -1153,16 +1300,20 @@
               rooted (if (str/starts-with? path "/") path (str "/" path))]
           (if (nil? query) rooted (str rooted "?" query)))))))
 
+;; A URL's path as it is written, and the pairs of its query decoded.
+(defn- paging-split [url]
+  (let [link (first (str/split (str/replace-first url paging-origin "") #"#" 2))
+        [path rawquery] (str/split link #"\?" 2)]
+    [path (vec (for [pair (str/split (or rawquery "") #"&") :when (seq pair)]
+                 (let [[k v] (str/split pair #"=" 2)]
+                   [(paging-unescape k) (paging-unescape (or v ""))])))]))
+
 ;; The request goes to the link's path and query, on the SDK's own origin.
 (defn- paging-follow! [spec nxt]
-  (let [link (first (str/split (str/replace-first nxt paging-origin "") #"#" 2))
-        [path rawquery] (str/split link #"\?" 2)
+  (let [[path pairs] (paging-split nxt)
         q (vs/jm)
         old (core/oget spec :query)]
-    (doseq [pair (str/split (or rawquery "") #"&")
-            :when (seq pair)]
-      (let [[k v] (str/split pair #"=" 2)]
-        (.put ^java.util.Map q (paging-unescape k) (paging-unescape (or v "")))))
+    (doseq [[k v] pairs] (.put ^java.util.Map q k v))
     (doseq [k (core/oget spec :authquery [])]
       (.put ^java.util.Map q k (mget old k)))
     (core/oset! spec :base (or (re-find paging-origin (str (or (core/oget spec :base) ""))) ""))
@@ -1171,6 +1322,284 @@
     (core/oset! spec :suffix "")
     (core/oset! spec :followed true)
     (core/oset! spec :query q)))
+
+;; Where the model says a list on this point puts the parts of a page.
+(defn- paging-form [point] (vs/getpath point "transform.page"))
+
+;; What the answer holds at a path the model writes between backticks.
+(defn- paging-at [answer path]
+  (when (and (string? path) (seq path)) (vs/getpath answer (str/replace path "`" ""))))
+
+;; What the next page can be asked for with, best first.
+(def ^:private paging-parts ["cursor" "next" "nextPage"])
+
+;; The places of a next page in a body. A body with one of them, even an empty
+;; one, says there whether a page follows, and its counts are not read.
+(def ^:private paging-places
+  ["next" "cursor" "nextCursor" "next_cursor" "nextPage" "next_page" "hasMore" "has_more"])
+
+(def ^:private paging-pages
+  ["totalPages" "total_pages" "pageCount" "page_count" "lastPage" "last_page" "numPages" "num_pages"
+   "pages"])
+
+(def ^:private paging-sizes
+  ["pageSize" "page_size" "perPage" "per_page" "itemsPerPage" "items_per_page" "limit"])
+
+;; A link, a page number or a count is text or a number. A last page often holds
+;; blank text where the others hold a cursor.
+(defn- paging-mark [v]
+  (when (or (number? v) (and (string? v) (not (str/blank? v)))) v))
+
+;; What stands for a next page. A scan that is over holds 0 there.
+(defn- paging-next [v]
+  (let [mark (paging-mark v)]
+    (when-not (= "0" (plain/wire-text mark)) mark)))
+
+;; A whole number, or text of digits alone, else nil.
+(defn- paging-whole [v]
+  (let [text (plain/wire-text (paging-mark v))]
+    (when (re-matches #"[0-9]{1,18}" text) (Long/parseLong text))))
+
+(defn- paging-has? [v name]
+  (and (vs/ismap v) (.containsKey ^java.util.Map v name)))
+
+(defn- paging-graphql? [point] (= "graphql" (vs/getprop point "kind")))
+
+(defn- paging-in-body? [point name]
+  (let [fields (vs/getprop point "fields")]
+    (boolean (and (vs/islist fields) (some #(= name %) (vec fields))))))
+
+(defn- paging-declares? [point name]
+  (let [args (filter vs/islist [(vs/getpath point "args.query") (vs/getpath point "graphql.vars")])]
+    (or (paging-in-body? point name)
+        (boolean (some #(or (= name (mget % "name")) (= name (mget % "orig"))) (mapcat vec args))))))
+
+;; The name a cursor or a page number travels under.
+(defn- paging-param [fa point part]
+  (cond
+    (= "nextPage" part) (opt fa "pageParam" "page")
+    (paging-graphql? point) (opt fa "afterVar" "after")
+    :else (opt fa "cursorParam" "cursor")))
+
+;; The link a value holds. HAL writes one as an object.
+(defn- paging-link-of [v mode]
+  (if (vs/ismap v)
+    (some #(when (string? %) (paging-mark %)) [(mget v "href") (mget v "url") (mget v "uri")])
+    (let [nxt (paging-next v)] (when (paging-link? nxt mode) nxt))))
+
+;; Text or a number, and an object or a list too where the body carries it.
+(defn- paging-cursor [fa point v]
+  (if (and (vs/isnode v) (not (vs/isempty v))
+           (paging-in-body? point (paging-param fa point "cursor")))
+    v
+    (paging-next v)))
+
+;; Whether a number in `next` is that of a page: the route takes one, and no
+;; cursor.
+(defn- paging-by-number? [fa point]
+  (and (not= "cursor" (opt fa "next"))
+       (paging-declares? point (paging-param fa point "nextPage"))
+       (not (paging-declares? point (paging-param fa point "cursor")))))
+
+;; The parts a route can be asked with, best first. A link holds its own
+;; request, and a server may ignore a name that its route does not declare.
+(defn- paging-order [fa point]
+  (let [known? #(or (= "next" %) (paging-declares? point (paging-param fa point %)))]
+    (if (paging-graphql? point)
+      (filterv known? ["cursor"])
+      (into (filterv known? paging-parts) (remove known? paging-parts)))))
+
+;; A URL's path and the pairs of its query in order, without the credential and
+;; with the page size a followed link is given.
+(defn- paging-own [fa spec url]
+  (let [[path pairs] (paging-split url)
+        limit (opt fa "limit")
+        limit-param (opt fa "limitParam" "limit")
+        sized? (or (nil? limit) (some #(= limit-param (first %)) pairs))
+        auth (set (core/oget spec :authquery []))]
+    [(str/replace (or path "") #"^/+" "")
+     (sort (remove #(auth (first %))
+                   (if sized? pairs (conj pairs [limit-param (plain/wire-text limit)]))))]))
+
+;; Whether following a link would send the request just answered once more.
+(defn- paging-repeats? [fa ctx link]
+  (let [spec (core/oget ctx :spec)
+        url (when spec (core/oget spec :url))]
+    (and (string? url) (not= "" url) (= (paging-own fa spec url) (paging-own fa spec link)))))
+
+(defn- paging-asked [fa ctx part]
+  (when-let [spec (core/oget ctx :spec)]
+    (let [point (core/oget ctx :point)
+          name (paging-param fa point part)
+          body (core/oget spec :body)]
+      (cond
+        (paging-graphql? point) (mget (mget body "variables") name)
+        (and (vs/ismap body) (paging-in-body? point name)) (mget body name)
+        :else (mget (core/oget spec :query) name)))))
+
+;; Whether a part holds what the request just answered was asked for with.
+(defn- paging-same? [fa ctx part v]
+  (if (and (= "next" part) (string? v))
+    (paging-repeats? fa ctx v)
+    (let [was (paging-asked fa ctx part)]
+      (and (some? was) (some? v) (= (plain/wire-text was) (plain/wire-text v))))))
+
+;; The walk goes on with the first part that asks for something new, else with
+;; the cursor of a scroll. A part that comes before it leaves the record.
+(defn- paging-advance! [fa ctx paging]
+  (let [point (core/oget ctx :point)
+        order (paging-order fa point)
+        given (filter #(some? (mget paging %)) order)
+        scroll? #(and (= "cursor" %) (paging-declares? point (paging-param fa point %)))
+        part (or (first (remove #(paging-same? fa ctx % (mget paging %)) given))
+                 (first (filter scroll? given)))]
+    (.put ^java.util.Map paging "hasMore" (some? part))
+    (if (nil? part)
+      (.put ^java.util.Map paging "unreachable" true)
+      (doseq [before (take-while #(not= part %) order)] (.put ^java.util.Map paging before nil)))))
+
+;; The page after the one asked for, on a route that takes a page number.
+(defn- paging-page-after [fa ctx]
+  (let [point (core/oget ctx :point)]
+    (when (and (not (paging-graphql? point))
+               (paging-declares? point (paging-param fa point "nextPage")))
+      (some-> (to-num (paging-asked fa ctx "nextPage")) inc))))
+
+;; A route that takes or answers a cursor and declares no page number starts
+;; without one, since its server may refuse a parameter it does not declare.
+(defn- paging-by-cursor? [point cursor-param page-param]
+  (and (not (paging-declares? point page-param))
+       (or (some? (mget (paging-form point) "cursor")) (paging-declares? point cursor-param))))
+
+;; Where a name travels: in the body where the route's body declares it, else
+;; in the query.
+(defn- paging-place [ctx name]
+  (let [spec (core/oget ctx :spec)
+        body? (paging-in-body? (core/oget ctx :point) name)]
+    (when (and body? (nil? (core/oget spec :body))) (core/oset! spec :body (vs/jm)))
+    (if (and body? (vs/ismap (core/oget spec :body)))
+      (core/oget spec :body)
+      (core/oget spec :query))))
+
+(defn- paging-fill! [ctx name v]
+  (let [to (paging-place ctx name)]
+    (when (and (some? v) (nil? (mget to name))) (.put ^java.util.Map to name v))))
+
+;; Whether the counts in an answer leave a page after this one: the number of
+;; pages, else a page's size and the total.
+(defn- paging-counts? [fa ctx answer total]
+  (let [parts (paging-form (core/oget ctx :point))
+        headers (mget answer "headers")
+        body (mget answer "body")
+        page (paging-page-after fa ctx)
+        tally (fn [part names]
+                (let [path (mget parts part)]
+                  (some paging-whole (if (some? path) [(paging-at answer path)] (map #(mget body %) names)))))]
+    (when (and (some? page)
+               (not-any? #(some? (mget parts %)) ["cursor" "next" "more"])
+               (not-any? #(some? (header-of headers %)) ["link" "x-next-page"])
+               (not-any? #(paging-has? body %) paging-places))
+      (let [asked (- page (opt fa "startPage" 1))
+            pages (tally "pages" paging-pages)
+            size (or (tally "size" paging-sizes) 0)]
+        (if (some? pages)
+          (< asked pages)
+          (and (pos? size) (< (* asked size) (or total 0))))))))
+
+(defn- paging-read! [fa ctx no-records?]
+  (let [result (core/oget ctx :result)
+        spec (core/oget ctx :spec)
+        point (core/oget ctx :point)
+        headers (or (core/oget result :headers) (vs/jm))
+        body (core/oget result :body)
+        mode (opt fa "next" "auto")
+        answer (vs/jm "headers" headers "body" body)
+        ;; The parts of a page the model finds in the answer. Each is read at
+        ;; its path alone, and the others under their usual names in the body.
+        parts (paging-form point)
+        own? (fn [part] (some? (mget parts part)))
+        found (fn [part] (paging-at answer (mget parts part)))
+        total (to-num (header-of headers "x-total-count"))
+        paging (vs/jm "page" (to-num (header-of headers "x-page"))
+                      "totalCount" (if (some? total) total (to-num (found "total")))
+                      "nextPage" (paging-next (to-num (header-of headers "x-next-page")))
+                      "next" nil "cursor" nil "hasMore" false)
+        put! (fn [part v] (.put ^java.util.Map paging part v))
+        link (header-of headers "link")
+        page (vs/getpath point "graphql.page")
+        ;; Whether another page follows, where the answer states it.
+        explicit-more (atom nil)
+        flag! (fn [v] (when (boolean? v) (reset! explicit-more (= true v))))]
+    (when (some? link)
+      (when-let [m (re-find #"(?i)<([^>]+)>\s*;\s*rel=\"?next\"?" (str link))]
+        (put! "next" (paging-mark (nth m 1)))))
+    ;; Relay connections carry the cursor in pageInfo, at the path the model
+    ;; recorded for this op.
+    (when (and (vs/ismap page) (vs/ismap body))
+      ;; `connpath` locates the connection object inside the response envelope
+      ;; (data.<field>); the cursor/more paths are relative to it.
+      (let [conn (or (paging-at body (mget page "connpath")) body)]
+        (put! "cursor" (paging-mark (paging-at conn (mget page "cursor"))))
+        (flag! (paging-at conn (mget page "more")))))
+    ;; A `next` is a link, the number of a page, a cursor, or whether one
+    ;; follows.
+    (let [held (if (own? "next") (found "next") (mget body "next"))
+          nxt (paging-cursor fa point held)
+          href (paging-link-of held mode)]
+      (cond
+        (some? href)
+        (when (or (own? "next") (nil? (mget paging "next"))) (put! "next" href))
+        (and (some? (paging-whole nxt)) (paging-by-number? fa point))
+        (when (nil? (mget paging "nextPage")) (put! "nextPage" (paging-whole nxt)))
+        (some? nxt)
+        (put! "cursor" nxt))
+      (when (own? "cursor") (put! "cursor" (paging-cursor fa point (found "cursor"))))
+      (flag! (if (own? "more") (found "more") held)))
+    ;; Body-level signals; camelCase forms win over snake_case ones. Beside a
+    ;; next cursor, even an empty one, `cursor` names the page at hand.
+    (let [beside? (or (paging-has? body "nextCursor") (paging-has? body "next_cursor"))
+          cursor (some #(paging-cursor fa point (mget body %))
+                       (if beside? ["nextCursor" "next_cursor"] ["cursor"]))
+          number (or (paging-next (mget body "nextPage")) (paging-next (mget body "next_page")))
+          along (when (nil? (paging-whole number))
+                  (some #(paging-link-of (mget body %) mode) ["nextPage" "next_page"]))]
+      (when (and (some? cursor) (not (own? "cursor"))) (put! "cursor" cursor))
+      (cond
+        (nil? along) (when (nil? (mget paging "nextPage")) (put! "nextPage" number))
+        (and (not (own? "next")) (nil? (mget paging "next"))) (put! "next" along))
+      (when-not (own? "more")
+        (flag! (mget body "has_more"))
+        (flag! (mget body "hasMore"))))
+    ;; A link to another origin is recorded, never followed, and ends the walk.
+    (let [base (if spec (core/oget spec :base) (core/option ctx (core/OPTION "base")))]
+      (when (and spec (string? (mget paging "next")))
+        (put! "next" (paging-resolve (mget paging "next") (core/oget spec :url))))
+      (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
+        (put! "foreign" (mget paging "next"))
+        (put! "next" nil)))
+    ;; An unchanged cursor is no next one where no record came with it, or where
+    ;; the link that was followed held it.
+    (when (and (or no-records? (and spec (core/oget spec :followed)))
+               (paging-same? fa ctx "cursor" (mget paging "cursor")))
+      (put! "cursor" nil))
+    ;; What the server states wins over what a cursor implies: a last page
+    ;; normally carries both an end cursor and `hasNextPage: false`.
+    (let [given? (some #(some? (mget paging %)) (conj paging-parts "foreign"))]
+      (when (if (some? @explicit-more)
+              @explicit-more
+              (or given? (and (not no-records?) (paging-counts? fa ctx answer (mget paging "totalCount")))))
+        (when-not given? (put! "nextPage" (paging-page-after fa ctx)))
+        (paging-advance! fa ctx paging)))
+    (core/oset! result :paging paging)
+    (when-let [ctrl (core/oget ctx :ctrl)]
+      (let [held (core/oget ctrl :paging)]
+        (if (vs/ismap held)
+          ;; The caller holds this map, so refill it in place as the other typed
+          ;; ports do; a fresh map on ctrl would never reach them.
+          (do (.clear ^java.util.Map held)
+              (.putAll ^java.util.Map held paging))
+          (core/oset! ctrl :paging paging))))
+    (track-set! fa "_paging" (vs/jm "last" paging))))
 
 ;; Relay pagination: the cursor is the `after` variable (or whatever the model
 ;; named it), and the page size is `first`.
@@ -1210,8 +1639,7 @@
                (let [spec (core/oget ctx :spec)]
                  (when spec
                    (when (nil? (core/oget spec :query)) (core/oset! spec :query (vs/jm)))
-                   (let [q (core/oget spec :query)
-                         page-param (opt fa "pageParam" "page")
+                   (let [page-param (opt fa "pageParam" "page")
                          limit-param (opt fa "limitParam" "limit")
                          cursor-param (opt fa "cursorParam" "cursor")
                          ctrl (core/oget ctx :ctrl)
@@ -1220,121 +1648,38 @@
                      ;; the query string. This hook runs after make-spec, so
                      ;; spec.body already holds the { query, variables }
                      ;; envelope, and before make-fetch-def serialises it.
-                     (if (= "graphql" (vs/getprop (core/oget ctx :point) "kind"))
+                     (if (paging-graphql? (core/oget ctx :point))
                        (graphql-pre-request fa spec (core/oget ctx :point) paging)
-                       (do
-                         (cond
-                           (some? (mget paging "cursor")) (.put ^java.util.Map q cursor-param (mget paging "cursor"))
-                           (and (string? (mget paging "next"))
-                                (not (paging-foreign? (mget paging "next") (core/oget spec :base))))
-                           (paging-follow! spec (mget paging "next"))
-                           (nil? (mget q page-param))
+                       (let [nxt (mget paging "next")
+                             linked? (and (string? nxt) (not (paging-foreign? nxt (core/oget spec :base))))
+                             part (first (filter #(if (= "next" %) linked? (some? (mget paging %)))
+                                                 (paging-order fa (core/oget ctx :point))))]
+                         (case part
+                           "cursor"
+                           (.put ^java.util.Map (paging-place ctx cursor-param) cursor-param (mget paging "cursor"))
+                           "next"
+                           (paging-follow! spec nxt)
                            ;; A record written back by PreResult holds the page
                            ;; just fetched as `page` and the one to fetch as
                            ;; `nextPage`, so nextPage wins.
-                           (.put ^java.util.Map q page-param
-                                 (cond
-                                   (some? (mget paging "nextPage")) (mget paging "nextPage")
-                                   (some? (mget paging "page")) (mget paging "page")
-                                   :else (opt fa "startPage" 1))))
-                         (let [q (core/oget spec :query)]
-                           (when (and (some? (opt fa "limit")) (nil? (mget q limit-param)))
-                             (.put ^java.util.Map q limit-param (opt fa "limit")))))))))))
+                           (paging-fill! ctx page-param
+                                         (cond
+                                           (some? (mget paging "nextPage")) (mget paging "nextPage")
+                                           (some? (mget paging "page")) (mget paging "page")
+                                           (not (paging-by-cursor? (core/oget ctx :point) cursor-param page-param))
+                                           (opt fa "startPage" 1))))
+                         (paging-fill! ctx limit-param (opt fa "limit")))))))))
            "PreResult"
            (fn [ctx]
-             (when (and (active? fa) (list? ctx))
-               (let [result (core/oget ctx :result)]
-                 (when result
-                   (let [headers (or (core/oget result :headers) (vs/jm))
-                         body (core/oget result :body)
-                         paging (vs/jm "page" (to-num (header-of headers "x-page"))
-                                       "totalCount" (to-num (header-of headers "x-total-count"))
-                                       "nextPage" (to-num (header-of headers "x-next-page"))
-                                       "next" nil "cursor" nil "hasMore" false)
-                         link (header-of headers "link")]
-                     (when (some? link)
-                       (when-let [m (re-find #"(?i)<([^>]+)>\s*;\s*rel=\"?next\"?" (str link))]
-                         (.put ^java.util.Map paging "next" (nth m 1))))
-                     ;; Set when the response states hasMore outright, rather
-                     ;; than leaving it to be inferred from a cursor.
-                     (let [explicit-more (atom false)
-                           point (core/oget ctx :point)
-                           page (vs/getpath point "graphql.page")]
-                       ;; Relay connections carry the cursor in pageInfo, at
-                       ;; the path the model recorded for this op.
-                       (when (and (vs/ismap page) (vs/ismap body))
-                         ;; `connpath` locates the connection object inside the
-                         ;; response envelope (data.<field>); the cursor/more
-                         ;; paths are relative to it.
-                         (let [connpath (mget page "connpath")
-                               conn (if (and (string? connpath) (seq connpath))
-                                      (or (vs/getpath body connpath) body)
-                                      body)
-                               cursorpath (mget page "cursor")
-                               morepath (mget page "more")]
-                           (when (and (string? cursorpath) (seq cursorpath))
-                             (when-let [c (vs/getpath conn cursorpath)]
-                               (.put ^java.util.Map paging "cursor" c)))
-                           (when (and (string? morepath) (seq morepath))
-                             (let [more (vs/getpath conn morepath)]
-                               (when (or (= more true) (= more false))
-                                 (.put ^java.util.Map paging "hasMore" more)
-                                 (reset! explicit-more true))))))
-                       (when (vs/ismap body)
-                         (when (some? (mget body "next"))
-                           (if (paging-link? (mget body "next") (opt fa "next" "auto"))
-                             (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next")))
-                             (.put ^java.util.Map paging "cursor" (mget body "next"))))
-                         ;; Both spellings, camelCase last so it wins when a
-                         ;; body carries the two.
-                         (when (some? (mget body "next_cursor")) (.put ^java.util.Map paging "cursor" (mget body "next_cursor")))
-                         (when (some? (mget body "cursor")) (.put ^java.util.Map paging "cursor" (mget body "cursor")))
-                         (when (some? (mget body "nextCursor")) (.put ^java.util.Map paging "cursor" (mget body "nextCursor")))
-                         (when (nil? (mget paging "nextPage"))
-                           (let [np (if (some? (mget body "nextPage"))
-                                      (mget body "nextPage") (mget body "next_page"))]
-                             (when (or (number? np) (string? np))
-                               (.put ^java.util.Map paging "nextPage" np))))
-                         (doseq [k ["has_more" "hasMore"]]
-                           (let [hm (mget body k)]
-                             (when (or (= hm true) (= hm false))
-                               (.put ^java.util.Map paging "hasMore" hm)
-                               (reset! explicit-more true)))))
-                       ;; A link to another origin is recorded, never followed,
-                       ;; and ends the walk.
-                       (let [spec (core/oget ctx :spec)
-                             base (if spec (core/oget spec :base) (core/option ctx (core/OPTION "base")))]
-                         (when (and spec (string? (mget paging "next")))
-                           (.put ^java.util.Map paging "next" (paging-resolve (mget paging "next") (core/oget spec :url))))
-                         (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
-                           (.put ^java.util.Map paging "foreign" (mget paging "next"))
-                           (.put ^java.util.Map paging "next" nil)))
-                       ;; Cursor presence only INFERS another page. When the
-                       ;; server stated the answer outright — relay's
-                       ;; `hasNextPage: false`, or a body `hasMore` — that
-                       ;; wins: a final page normally carries both an end
-                       ;; cursor and hasNextPage false, and inferring from the
-                       ;; cursor there would send the caller back for a page
-                       ;; that does not exist, forever.
-                       (when-not @explicit-more
-                         (.put ^java.util.Map paging "hasMore"
-                               (boolean (or (mget paging "hasMore") (some? (mget paging "next"))
-                                            (some? (mget paging "cursor")) (some? (mget paging "nextPage"))))))
-                       (when (and (some? (mget paging "foreign")) (nil? (mget paging "cursor"))
-                                  (nil? (mget paging "nextPage")))
-                         (.put ^java.util.Map paging "hasMore" false)))
-                     (core/oset! result :paging paging)
-                     (when-let [ctrl (core/oget ctx :ctrl)]
-                       (let [held (core/oget ctrl :paging)]
-                         (if (vs/ismap held)
-                           ;; The caller holds this map, so refill it in place
-                           ;; as the other typed ports do; a fresh map on ctrl
-                           ;; would never reach them. Every key of the record
-                           ;; is written, so no key of an earlier page lives on.
-                           (doseq [k (vec (vs/keysof paging))]
-                             (.put ^java.util.Map held k (mget paging k)))
-                           (core/oset! ctrl :paging paging))))
-                     (track-set! fa "_paging" (vs/jm "last" paging)))))))
+             (when (and (active? fa) (list? ctx) (core/oget ctx :result)) (paging-read! fa ctx false)))
+           ;; Only now are the records of a page unwrapped. One without any ends
+           ;; a scroll.
+           "PreDone"
+           (fn [ctx]
+             (when-let [result (and (active? fa) (list? ctx) (core/oget ctx :result))]
+               (let [records (core/oget result :resdata)]
+                 (when (and (some? (core/oget result :paging)) (vs/islist records) (vs/isempty records))
+                   (paging-read! fa ctx true)))))
            )
     fa))
 
@@ -1650,16 +1995,6 @@
 ;; telemetry
 ;; ---------------------------------------------------------------------------
 
-;; W3C trace context: lowercase hex from the platform's random source, never all zeros.
-(def ^:private secure-random (java.security.SecureRandom.))
-
-(defn- random-hex [nbytes]
-  (let [buf (byte-array nbytes)]
-    (loop []
-      (.nextBytes ^java.security.SecureRandom secure-random buf)
-      (if (every? zero? buf) (recur)
-          (apply str (map #(format "%02x" (bit-and (long %) 0xff)) buf))))))
-
 (defn telemetry-feature []
   (let [fa (new-feature "telemetry" false "0.0.1")
         telem (fn [] (track-get fa "_telemetry"))
@@ -1678,7 +2013,7 @@
                       (when-let [t (telem)]
                         (locking fa
                           (.put ^java.util.Map t "active" (dec (long (mget t "active"))))
-                          (.add ^java.util.List (mget t "spans") out)))
+                          (push-record! fa (mget t "spans") out)))
                       (let [exporter (opt fa "exporter")]
                         (when (fn? exporter) (try (exporter out) (catch Throwable _ nil))))))))]
     (swap! fa assoc :spans {})
@@ -1706,11 +2041,15 @@
                (let [span (get (:spans @fa) ctx) spec (core/oget ctx :spec)]
                  (when (and span spec)
                    (when (nil? (core/oget spec :headers)) (core/oset! spec :headers (vs/jm)))
-                   (let [h (or (opt fa "headers") (vs/jm)) headers (core/oget spec :headers)]
-                     (.put ^java.util.Map headers (or (mget h "trace") "X-Trace-Id") (mget span "traceId"))
-                     (.put ^java.util.Map headers (or (mget h "span") "X-Span-Id") (mget span "spanId"))
-                     (.put ^java.util.Map headers (or (mget h "parent") "traceparent")
-                           (str "00-" (mget span "traceId") "-" (mget span "spanId") "-01")))))))
+                   (let [h (or (opt fa "headers") (vs/jm)) headers (core/oget spec :headers)
+                         trace (or (mget h "trace") "X-Trace-Id")
+                         own (or (mget h "span") "X-Span-Id")
+                         parent (or (mget h "parent") "traceparent")]
+                     (.put ^java.util.Map headers trace (mget span "traceId"))
+                     (.put ^java.util.Map headers own (mget span "spanId"))
+                     (.put ^java.util.Map headers parent
+                           (str "00-" (mget span "traceId") "-" (mget span "spanId") "-01"))
+                     (percall! ctx trace own parent))))))
            "PreDone"
            (fn [ctx]
              (when (active? fa)
@@ -1834,7 +2173,7 @@
                              max (opt fa "max" 100)]
                          (locking fa
                            (.add ^java.util.List buf entry)
-                           (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0)))
+                           (while (and (seq buf) (> (.size ^java.util.List buf) max)) (.remove ^java.util.List buf 0)))
                          (let [on-entry (opt fa "onEntry")]
                            (when (fn? on-entry) (try (on-entry entry) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :entries {})
@@ -1945,7 +2284,7 @@
                                 (let [record (core/ucall ctx :clean entry)
                                       recs (mget (track-ensure! fa "_audit" (vs/jm "records" (vs/jt))) "records")]
                                   (.add ^java.util.List recs record)
-                                  (while (> (.size ^java.util.List recs) max) (.remove ^java.util.List recs 0))
+                                  (while (and (seq recs) (> (.size ^java.util.List recs) max)) (.remove ^java.util.List recs 0))
                                   record))]
                    (let [sink (opt fa "sink")] (when (fn? sink) (try (sink record) (catch Throwable _ nil)))))))]
     (swap! fa assoc :seq 0)
@@ -1973,9 +2312,7 @@
         gen-id (fn [kind]
                  (let [idgen (opt fa "idgen")]
                    (if (fn? idgen) (idgen kind)
-                       (let [h (fn [] (Long/toHexString (long (rand-int 0x10000000))))
-                             s (str (subs kind 0 1) "-" (h) (h) (h))]
-                         (subs s 0 (min 20 (count s)))))))
+                       (str (subs kind 0 1) "-" (random-hex 9)))))
         setk (fn [headers name value]
                (let [lower (core/lower name)]
                  (when-not (some (fn [k] (= (core/lower (str k)) lower)) (or (vs/keysof headers) []))
@@ -2011,7 +2348,9 @@
                              [session request-id]))]
                      (setk headers (or (mget h "agent") "User-Agent") (client-name))
                      (setk headers (or (mget h "client") "X-Client-Id") session)
-                     (.put ^java.util.Map headers (or (mget h "request") "X-Request-Id") request-id)))))))
+                     (let [request (or (mget h "request") "X-Request-Id")]
+                       (.put ^java.util.Map headers request request-id)
+                       (percall! ctx request))))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -2093,7 +2432,7 @@
                        copied (locking fa
                                 (let [t (track-ensure! fa "_netsim" (vs/jm "calls" 0 "applied" (vs/jt)))]
                                   (.put ^java.util.Map t "calls" (inc (long (mget t "calls"))))
-                                  (.add ^java.util.List (mget t "applied") applied)
+                                  (push-record! fa (mget t "applied") applied)
                                   (when ex
                                     (vs/jm "calls" (mget t "calls")
                                            "applied" (java.util.ArrayList. ^java.util.Collection (mget t "applied"))))))]
@@ -2242,6 +2581,24 @@
                         msg))]
         [spec data errs]))))
 
+;; A call through a handle takes its arguments from the entity's match, which
+;; may hold one under the name it is sent by. One the spec does not name is
+;; the slot's own: it is left out, for strict to find no unknown key.
+(defn- validate-handle! [ctx spec ^java.util.Map out]
+  (let [point (core/oget ctx :point)]
+    (doseq [kind ["query" "header" "cookie"]
+            arg (core/declared-args point kind)
+            :let [name (vs/getprop arg "name")
+                  v (core/handle-arg ctx point kind arg)]
+            :when (some? v)]
+      (.remove out (vs/getprop arg "orig"))
+      (.remove out name)
+      (when (some? (mget spec name)) (.put out name v)))
+    (doseq [{:keys [name]} (core/param-defs point)
+            :let [v (core/param-value ctx point name)]
+            :when (some? v)]
+      (.put out name v))))
+
 (defn validate-feature []
   (let [fa (new-feature "validate" false "0.0.1")
         entname (fn [ctx]
@@ -2288,7 +2645,7 @@
         ;; `match`. So reading `reqdata` for every op would check a
         ;; `load({id})` against the entity's STALE stored match and reject it
         ;; for the id the caller had just supplied.
-        payload (fn [ctx op]
+        payload (fn [ctx op opspec]
                   (let [body (contains? #{"create" "update" "patch"} op)
                         base (core/oget ctx (if body :data :match))
                         req (core/oget ctx (if body :reqdata :reqmatch))
@@ -2297,6 +2654,7 @@
                       (when (vs/ismap src)
                         (doseq [k (vec (vs/keysof src))]
                           (.put ^java.util.Map out k (mget src k)))))
+                    (when (core/through-handle? ctx) (validate-handle! ctx opspec out))
                     ;; `$action` SELECTS A CUSTOM ENDPOINT; it is not a field
                     ;; of the record, and under `strict` every custom-action
                     ;; call would be rejected for the one key that made it
@@ -2338,7 +2696,7 @@
                (let [op (opname ctx)
                      opspec (mget (mget (espec ctx) "op") op)]
                  (when (some? opspec)
-                   (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op))
+                   (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op opspec))
                          errs (check ctx data checked "request" contenterrs)]
                      (when (and (seq errs) (not= "report" (:mode @fa)))
                        (let [err (core/ctx-error ctx "validate_failed"

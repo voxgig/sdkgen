@@ -5,7 +5,9 @@ import { targetFeatures } from './applicability'
 import { alternatives, isAnyOf, sentinel } from './canonSpec'
 import { renderValue, sentinelName } from './doctext'
 import type { DocText } from './doctext'
-import { OPTION_GROUPS, assembleOptionSpec, featureOptions, isOptionKey, legacyRoot } from './option'
+import {
+  OPTION_GROUPS, assembleOptionSpec, clone, featureOptions, isOptionKey, legacyRoot, placeDefaults,
+} from './option'
 import type { OptionRecord } from './option'
 
 
@@ -122,7 +124,8 @@ function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
     return []
   }
 
-  const configured = configOptions(model)
+  const configured = clone(configOptions(model))
+  placeDefaults(records, configured, {})
   const rows: OptionDocRow[] = []
 
   // A block's value leaves out the members whose own default is not printed.

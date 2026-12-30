@@ -10,6 +10,9 @@ defmodule ProjectName.NetsimTest do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
 
+  # A project may start retry for every client, whose next attempt would succeed.
+  defp once, do: ProjectName.Omni.at_path(H.deep(%{"feature" => %{"retry" => %{"active" => false}}}))
+
   test "offline simulation fails the request" do
     sdk = ProjectName.test(H.deep(%{"net" => %{"offline" => true}}))
     res = ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
@@ -17,14 +20,14 @@ defmodule ProjectName.NetsimTest do
   end
 
   test "fail status simulation surfaces the error status" do
-    sdk = ProjectName.test(H.deep(%{"net" => %{"fail" => %{"times" => 1, "status" => 503}}}))
+    sdk = ProjectName.test(H.deep(%{"net" => %{"fail" => %{"times" => 1, "status" => 503}}}), once())
     res = ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
     assert S.getprop(res, "ok") == false
     assert S.getprop(res, "status") == 503
   end
 
   test "error times simulation yields a connection error" do
-    sdk = ProjectName.test(H.deep(%{"net" => %{"error" => %{"times" => 1}}}))
+    sdk = ProjectName.test(H.deep(%{"net" => %{"error" => %{"times" => 1}}}), once())
     res = ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
     assert S.getprop(res, "ok") == false
     err = S.getprop(res, "err")
@@ -59,7 +62,7 @@ defmodule ProjectName.NetsimTest do
   test "the mock offers no text" do
     for sdk <- [
           ProjectName.test(),
-          ProjectName.test(H.deep(%{"net" => %{"fail" => %{"times" => 1, "status" => 503}}}))
+          ProjectName.test(H.deep(%{"net" => %{"fail" => %{"times" => 1, "status" => 503}}}), once())
         ] do
       res = ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
       assert S.getprop(res, "text") == nil

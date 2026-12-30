@@ -6,7 +6,9 @@ const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const types_1 = require("../types");
 const codec_1 = require("../helpers/codec");
+const doctext_1 = require("../helpers/doctext");
 const opShape_1 = require("../helpers/opShape");
+const opExample_1 = require("../helpers/opExample");
 const FeatureDocs_1 = require("./FeatureDocs");
 const optionkey_1 = require("../helpers/optionkey");
 const CORE_METHODS = ['bytes', 'put'];
@@ -63,6 +65,22 @@ function coreSentence(lang, feature, token, buffer) {
             ', within the client\'s `' + buffer + '` option') + ', and ' + m.put.name +
             ' sends content held in memory.';
 }
+const HANDLE_ARGS = `The entity's match
+gives the endpoint's arguments: path parameters, which the record can give
+too, and any in the query, a header or a cookie.`;
+// Follows an example that gives If-Match `*`.
+function tagNote(items) {
+    const tag = items.find(opExample_1.isIfMatch);
+    return null == tag ? '' : `With \`*\` for \`${tag.name}\`, the request succeeds only where a file is there
+already; with that file's ETag, only while the file is unchanged.
+
+`;
+}
+// The same for the slot an example takes, the first that is read or written.
+function slotNote(entity, slots, way) {
+    const slot = slots.find((s) => null != s[way]);
+    return null == slot ? '' : tagNote((0, opExample_1.slotMatchItems)(entity, slot, way));
+}
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
 const ReadmeRefFiles = (0, component_1.cmp)(function ReadmeRefFiles(props) {
@@ -77,21 +95,21 @@ const ReadmeRefCarried = (0, component_1.cmp)(function ReadmeRefCarried(props) {
     if (0 === carried.length) {
         return;
     }
-    const code = (text) => '`' + text.replace(/\|/g, '\\|') + '`';
     (0, jostraca_1.Content)(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
-the first column. The request sends it as the header or cookie named.
+the first column. The request sends it as the header or cookie named.${0 === (0, opShape_1.carriedItems)((0, opShape_1.handlePoints)(props.entity)).length ? '' : `
+A slot's handle, or an upload session, takes it from the entity's match.`}
 
 | Argument | Sent as | Operations | Required |
 | --- | --- | --- | --- |
 `);
     for (const it of carried) {
-        const uses = it.uses.map((use) => code(use.op) +
-            (null == use.action ? '' : ' (action ' + code(use.action) + ')')).join(', ');
+        const uses = it.uses.map((use) => (0, doctext_1.codeCell)(use.op) +
+            (null == use.action ? '' : ' (action ' + (0, doctext_1.codeCell)(use.action) + ')')).join(', ');
         const required = !it.optional ? 'Yes' :
-            null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(code).join(', ');
-        (0, jostraca_1.Content)(`| ${code(it.name)} | ${it.in} ${code(it.wire)} | ${uses} | ${required} |
+            null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(doctext_1.codeCell).join(', ');
+        (0, jostraca_1.Content)(`| ${(0, doctext_1.codeCell)(it.name)} | ${it.in} ${(0, doctext_1.codeCell)(it.wire)} | ${uses} | ${required} |
 `);
     }
     (0, jostraca_1.Content)(`
@@ -114,7 +132,7 @@ This entity keeps file content in ${1 === slots.length ? 'a binary slot' : 'bina
 bytes never enter ${lang.data}: they move through the slot's handle,
 \`${lang.handle(slots[0].name)}\`, and each call of the handle is one run
 of the entity's own operation on the slot's endpoint, so every pipeline
-hook and every active feature applies to it.
+hook and every active feature applies to it. ${HANDLE_ARGS}
 
 | Slot | Read by | Written by | Media type |${bounded ? ' Size bound (bytes) |' : ''}
 | --- | --- | --- | --- |${bounded ? ' --- |' : ''}
@@ -148,7 +166,7 @@ read or a write the slot does not offer with \`binary_slot_direction\`.
 ${lang.read}
 \`\`\`
 
-`);
+${slotNote(entity, slots, 'read')}`);
     }
     if (null != lang.write && slots.some((s) => null != s.write)) {
         (0, jostraca_1.Content)(`Write a slot:
@@ -157,7 +175,7 @@ ${lang.read}
 ${lang.write}
 \`\`\`
 
-`);
+${slotNote(entity, slots, 'write')}`);
     }
     if (shown.includes('save') && shown.includes('token') && null != lang.resumeOption &&
         slots.some((s) => null != s.read)) {
@@ -165,7 +183,7 @@ ${lang.write}
     }
 });
 function methodRow(m) {
-    (0, jostraca_1.Content)(`| \`${m.sig}\` | \`${m.returns.replace(/\|/g, '\\|')}\` | ${m.desc} |
+    (0, jostraca_1.Content)(`| \`${m.sig}\` | ${(0, doctext_1.codeCell)(m.returns)} | ${m.desc} |
 `);
 }
 // How a broken download is continued, where the resume plugin is active.
@@ -214,7 +232,7 @@ const ReadmeRefSession = (0, component_1.cmp)(function ReadmeRefSession(props) {
 This entity is an upload session: an upload that survives a broken
 connection, in ${dialect.name}.
 Beside its operations it has three methods, which drive the upload through the entity's own operations, so
-every pipeline hook and every active feature applies to each request.
+every pipeline hook and every active feature applies to each request. ${HANDLE_ARGS}
 
 | Method | Resolves to | Description |
 | --- | --- | --- |
@@ -240,7 +258,7 @@ those the token binds.
 ${lang.sessionExample}
 \`\`\`
 
-`);
+${tagNote([...(0, opExample_1.fileCallItems)(entity, 'create'), ...(0, opExample_1.sessionMatchItems)(entity)])}`);
     }
 });
 exports.ReadmeRefSession = ReadmeRefSession;
@@ -274,8 +292,9 @@ ${example}
 \`\`\`
 `);
     }
+    const note = null == example ? '' : slotNote(entity, slots, reads ? 'read' : 'write');
     (0, jostraca_1.Content)(`
-[REFERENCE.md](REFERENCE.md) lists every method of the handle.
+${note}[REFERENCE.md](REFERENCE.md) lists every method of the handle.
 
 `);
 });

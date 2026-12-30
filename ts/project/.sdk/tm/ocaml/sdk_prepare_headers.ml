@@ -9,7 +9,7 @@ open Sdk_param
 (* The form style of a cookie parameter: a list repeats the name, a map sends
  * its own keys, and every value is percent-encoded. *)
 let cookie_pair (wire : string) (v : value) : string =
-  let esc x = escurl_s (stringify x) in
+  let esc x = escurl_s (wire_text x) in
   let pairs = match v with
     | List items -> List.map (fun item -> wire ^ "=" ^ esc item) !items
     | Map _ -> List.map (fun k -> escurl_s k ^ "=" ^ esc (getp v k)) (keysof v)
@@ -79,23 +79,41 @@ let names_in (headers : value) (query : value) (path : string) : string list =
   @ List.map (fun cookie -> placed "cookie" (fst (parted cookie))) (sent_cookies headers [])
   @ List.map (fun (name, _) -> placed "query" name) (path_query path)
 
+(* A header's value as the text that goes out. *)
+let header_text (name : string) (v : value) : string =
+  String.concat (if "cookie" = String.lowercase_ascii name then "; " else ",") (simple_items v)
+
+(* A call's own headers, each value as the text that goes out. A null stays,
+ * since it drops the client's header of its name. *)
+let call_headers (ctx : ctx) : value =
+  jo (List.map (fun (name, v) -> (name, if given v then Str (header_text name v) else v))
+        (items_pairs ctx.c_ctrl.ctrl_headers))
+
+(* An argument that the entity's match holds gives way to the call's own headers. *)
+let carried_args (ctx : ctx) (kind : string) : (string * value) list =
+  let headers = call_headers ctx in
+  let own = List.map (placed "header") (keysof headers)
+            @ List.map (fun cookie -> placed "cookie" (fst (parted cookie))) (sent_cookies headers []) in
+  List.filter_map (fun (_, wire, v, held) ->
+      if given v && not (held && List.mem (placed kind wire) own) then Some (wire, v) else None)
+    (call_args ctx kind)
+
 (* The names a call passes itself: in its headers, in the header and cookie
  * arguments its operation declares, and in the query of a direct call or of
  * the path. A query argument gives way to the client's credential: the types
  * name it, so a call may pass a placeholder there. *)
 let own_names (ctx : ctx) : string list =
   let declared where =
-    List.concat_map (fun (_, wire, v) ->
-        if not (given v) then []
-        else if "cookie" = where then
+    List.concat_map (fun (wire, v) ->
+        if "cookie" = where then
           List.map (fun cookie -> placed where (fst (parted cookie))) (cookie_keep (cookie_pair wire v) [])
         else [placed where wire])
-      (call_args ctx where) in
+      (carried_args ctx where) in
   let direct = Option.value ~default:Noval (scratch_get ctx "direct") in
   let path = match getp direct "path", getp ctx.c_point "orig" with
     | Str path, _ | _, Str path -> path
     | _ -> "" in
-  declared "header" @ declared "cookie" @ names_in ctx.c_ctrl.ctrl_headers (getp direct "query") path
+  declared "header" @ declared "cookie" @ names_in (call_headers ctx) (getp direct "query") path
 
 (* The names what the request carries is sent under. *)
 let sent_names (ctx : ctx) : string list =
@@ -150,7 +168,7 @@ let drop_caller (ctx : ctx) (headers : value) (own : string list)
 
 let register_named (ctx : ctx) (names : string list) (where : string) (name : string) (values : value list) : unit =
   if List.mem (placed where name) names then
-    List.iter (fun v -> if given v then (cu ctx).u_clean_add ctx (stringify v)) values
+    List.iter (fun v -> if given v then (cu ctx).u_clean_add ctx (wire_text v)) values
 
 (* Registers what the query of a URL or a path carries under a scheme's name. *)
 let register_query (ctx : ctx) (url : string) (params : value) : unit =
@@ -186,35 +204,28 @@ let prepare_headers_util (ctx : ctx) : value =
     | Map _ as m -> m
     | _ -> empty_map () in
   (* A call's own headers replace the client's of the same name, whatever its case. *)
-  (match ctx.c_ctrl.ctrl_headers with
-   | Map _ as call ->
-     Sdk_clean.clean_add_sensitive ctx (jo [("headers", call)]);
-     List.iter (fun name ->
-         drop_headers out [String.lowercase_ascii name];
-         match getprop_raw call name with
-         | Noval | Null -> ()
-         | v -> setp out name v)
-       (keysof call)
-   | _ -> ());
+  let call = call_headers ctx in
+  Sdk_clean.clean_add_sensitive ctx (jo [("headers", call)]);
+  List.iter (fun (name, v) ->
+      drop_headers out [String.lowercase_ascii name];
+      if given v then setp out name v)
+    (items_pairs call);
   media_headers ctx.c_point out;
   (* A header argument replaces a default of the same name, whatever its case. *)
-  List.iter (fun (_, wire, v) ->
-      match v with
-      | Noval | Null -> ()
-      | v ->
-        let key = String.lowercase_ascii wire in
-        drop_headers out [key];
-        setp out key (Str (stringify v)))
-    (call_args ctx "header");
+  List.iter (fun (wire, v) ->
+      let key = String.lowercase_ascii wire in
+      drop_headers out [key];
+      setp out key (Str (header_text wire v)))
+    (carried_args ctx "header");
   (* A cookie argument travels in the cookie header, form serialized and
    * percent-encoded, replacing a same-named cookie the caller's headers send. *)
-  let args = List.filter (fun (_, _, v) -> given v) (call_args ctx "cookie") in
-  let names = List.concat_map (fun (_, wire, v) ->
+  let args = carried_args ctx "cookie" in
+  let names = List.concat_map (fun (wire, v) ->
       match v with Map _ -> List.map escurl_s (keysof v) | _ -> [wire]) args in
   let spelled = List.filter (fun key -> "cookie" = String.lowercase_ascii key) (keysof out) in
   (* One cookie header goes out, however often the caller spells its name. *)
   if [] <> names || 1 < List.length spelled then begin
-    let pairs = List.map (fun (_, wire, v) -> cookie_pair wire v) args in
+    let pairs = List.map (fun (wire, v) -> cookie_pair wire v) args in
     set_cookies out (sent_cookies out names @ List.filter (fun pair -> "" <> pair) pairs)
   end;
   out

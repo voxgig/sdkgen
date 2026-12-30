@@ -1016,6 +1016,37 @@ fn construction_a_required_option() {
     println!("required: refused {} client(s), created {} with its feature off", refused, created);
 }
 
+// A feature that starts has the settings the model gives it, whether its
+// switch alone is given or the model starts it, and wherever this SDK sets the
+// switch.
+#[test]
+fn construction_a_feature_that_starts_has_the_models_settings() {
+    let features = getp(&make_config(), "feature");
+    let names = vs::keysof_vec(&features);
+    let mut switches: Vec<Vec<&str>> = vec![vec![]];
+    switches.extend(names.iter().map(|name| vec![name.as_str()]));
+    let mut held = 0;
+    for on in &switches {
+        let options = filled(&turning_on(on, false), &[]);
+        let made = made_raw(make_config(), options.clone()).unwrap_or_else(|err| panic!("{}", err.msg));
+        for name in &names {
+            if Value::Bool(true) != walk(&made, &active_path(name)) {
+                continue;
+            }
+            let own = getp(&getp(&features, name), "options");
+            for key in vs::keysof_vec(&own) {
+                let path = format!("{}.{}.{}", path_of("feature"), name, key);
+                if "active" == key || !matches!(walk(&options, &path), Value::Noval | Value::Null) {
+                    continue;
+                }
+                assert_eq!(walk(&made, &path), getp(&own, &key), "{}", path);
+                held += 1;
+            }
+        }
+    }
+    println!("features: a client held {} setting(s) of the model", held);
+}
+
 // Where an option set at a former path is set now: each option that names it.
 fn moved_to(at: &str) -> String {
     let mut paths: Vec<&str> =
@@ -1183,6 +1214,7 @@ fn a_write_into_the_options_changes_no_request() {
         let client = ProjectNameSDK::new(at_path(&jo(vec![
             ("auth", off()),
             ("base", Value::str(before)),
+            ("path", jo(vec![("prefix", Value::str("")), ("suffix", Value::str(""))])),
             ("headers", jo(vec![("x-kept", Value::str("kept"))])),
             ("system", jo(vec![("fetch", fetch.clone())])),
         ])))
@@ -1316,6 +1348,10 @@ struct Refused {
 // what it sent, and the message. Its operation declares the scheme's name as an
 // argument, which the match gives or not.
 fn answer_401(options: Value, scheme: Option<&Value>, reqmatch: Value) -> Refused {
+    refused_call(options, scheme, CtxSpec { reqmatch: Some(reqmatch), ..Default::default() })
+}
+
+fn refused_call(options: Value, scheme: Option<&Value>, call: CtxSpec) -> Refused {
     let (fetch, sent) = answering(401.0, "Unauthorized");
     let given = jo(vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch)]))]);
     if let Value::Map(map) = &options {
@@ -1338,12 +1374,7 @@ fn answer_401(options: Value, scheme: Option<&Value>, reqmatch: Value) -> Refuse
         ("transform", jo(vec![])),
     ]);
     let ctx = utility.make_context(
-        CtxSpec {
-            opname: Some("list".to_string()),
-            point: Some(point),
-            reqmatch: Some(reqmatch),
-            ..Default::default()
-        },
+        CtxSpec { opname: Some("list".to_string()), point: Some(point), ..call },
         Some(&client.get_root_ctx()),
     );
     utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
@@ -1753,6 +1784,15 @@ fn construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case(
             let want = if yields { "KEYED01" } else { "CALL01" };
             assert_eq!(carried(&argued.wire, scheme).as_deref(), Some(want), "an argument: {:?}", argued.wire);
             assert!(!yields || !registered(&argued.client, "CALL01"), "what gave way was registered");
+            // Through a binary handle, what the entity's match holds is the call's own.
+            let transfer = jo(vec![("slot", Value::str("")), ("direction", Value::str("write"))]);
+            let filed = refused_call(options(), Some(scheme), CtxSpec {
+                mtch: Some(header(&name, "HELD01")),
+                ctrl: Some(jo(vec![("transfer", transfer)])),
+                ..Default::default()
+            });
+            let want = if yields { "KEYED01" } else { "HELD01" };
+            assert_eq!(carried(&filed.wire, scheme).as_deref(), Some(want), "a handle: {:?}", filed.wire);
             sent += if yields { 1 } else { 2 };
         }
     }

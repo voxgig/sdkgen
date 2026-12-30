@@ -611,8 +611,7 @@ defmodule ProjectName.Transfer do
 
   @default_max 16_777_216
 
-  # A request body read into memory is bounded too, so this lives here and
-  # not on the raw codec, which an SDK with no raw response does not carry.
+  # The bound on a body read into memory, a request's as well as an answer's.
   def max_buffer(ctx) do
     dflt = numeric_option(O.walk(ProjectName.Schema.optspec(), O.path("limit.buffer")), @default_max)
     numeric_option(O.option(ctx, O.entry("limit.buffer")), dflt)

@@ -8,7 +8,6 @@
 #ifndef SDK_FEATURE_IDEMPOTENCY_HPP
 #define SDK_FEATURE_IDEMPOTENCY_HPP
 
-#include <cstdio>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -23,7 +22,6 @@ class IdempotencyFeature : public BaseFeature {
 public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
-  long long kseed = 1;
 
   // Activity tracking (mirrors the ts client._idempotency record), changed
   // under the lock.
@@ -93,12 +91,6 @@ private:
     return false;
   }
 
-  unsigned long long nextRand() {
-    std::lock_guard<std::mutex> hold(lock);
-    kseed = (kseed * 1103515245LL + 12345LL) & 0x7fffffffLL;
-    return (unsigned long long) kseed;
-  }
-
   std::string genkey() {
     Value kg = getp(options, "keygen");
     if (kg.is_injector()) {
@@ -106,16 +98,7 @@ private:
       Value r = kg.as_injector()(inj, vlist(), std::string(""), Value::undef());
       return r.is_string() ? r.as_string() : Struct::stringify(r);
     }
-
-    unsigned a = (unsigned)(nextRand() % 0x1000000);
-    unsigned b = (unsigned)(nextRand() % 0x1000000);
-    unsigned c = (unsigned)(nextRand() % 0x1000000);
-    unsigned d = (unsigned)(nextRand() % 0x1000000);
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%06x%06x%06x%06x", a, b, c, d);
-    std::string key(buf);
-    if (key.size() > 24) key = key.substr(0, 24);
-    return key;
+    return fopt::frandomHex(12);
   }
 };
 

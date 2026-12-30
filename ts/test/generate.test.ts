@@ -12,18 +12,19 @@ import { memfs } from 'memfs'
 import { cmp, each, names, Project, Folder } from 'jostraca'
 import * as sucrase from 'sucrase'
 
-import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs } from '../dist/sdkgen.js'
+import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs, configDefinition } from '../dist/sdkgen.js'
 
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
 import {
-  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, graphqlOnly, entityOnly,
+  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ASKED_MODEL, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, DOC_MODELS, namedEntity, toolchain,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, CLIENT_NAME_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
-  directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
+  directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
+  offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
+  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
@@ -262,6 +263,14 @@ function filesFor(out: Record<string, string>, target: string): [string, string]
 }
 
 
+// A c call that passes a map built above it, with the lines that build it.
+function withMap(call: string, lines: string[], at: number): string {
+  const map = call.match(/->vt->\w+\(\w+, (\w+), NULL/)?.[1]
+  const from = null == map ? -1 : lines.lastIndexOf(`    voxgig_value* ${map} = v_map();`, at)
+  return -1 === from ? call : call + ' ' + lines.slice(from, at).map((line) => line.trim()).join(' ')
+}
+
+
 // Every list call the docs of one target make on an entity, a call that breaks
 // after its open parenthesis read with its next line; comments and table rows
 // left out.
@@ -270,7 +279,7 @@ function listCalls(out: Record<string, string>, target: string, entity: RegExp):
     .filter((path: string) => path.startsWith(target + '/') && path.endsWith('.md'))
     .flatMap((path: string) => out[path].split('\n')
       .map((line: string, i: number, lines: string[]) =>
-        /\(\s*$/.test(line) ? line + ' ' + lines[i + 1] : line)
+        withMap(/\(\s*$/.test(line) ? line + ' ' + lines[i + 1] : line, lines, i))
       .filter((line: string) => /(\.|:|->|\/)(e_)?(list|List)\b/.test(line) && entity.test(line))
       .filter((line: string) => !/^\s*(\/\/|#|--|\||-|\*|;|\(\*)/.test(line) && !/Value::List\(/.test(line))
       .map((line: string) => path + ': ' + line.trim()))
@@ -288,7 +297,7 @@ function opCalls(out: Record<string, string>, target: string, op: string, entity
       .map((line: string, i: number, lines: string[]) => {
         let text = line
         for (let j = i + 1; j < lines.length && j < i + 12 && 0 < depth(text); j++) text += ' ' + lines[j].trim()
-        return text
+        return withMap(text, lines, i)
       })
       .filter((line: string) => call.test(line) && entity.test(line))
       .filter((line: string) => !/^\s*(\/\/|#|--|\||-|\*|;|\(\*|`)/.test(line))
@@ -797,7 +806,7 @@ describe('generate', () => {
       ts: [/^export interface (\w+) \{/gm, ['MapType', 'MapType2', 'ArrayType', 'ArrayType2'], 'DemoTypes.ts'],
       rb: [/^\s*(\w+) = Struct\.new/gm, ['ArrayType', 'ArrayType2', 'Map'], 'Demo_types.rb'],
       php: [/^class (\w+)$/gm, ['ArrayType', 'ArrayType2', 'Map'], 'DemoTypes.php'],
-      swift: [/^public struct (\w+)/gm, ['ValueType', 'ValueType2', 'Map', 'Array'], 'DemoTypes.swift'],
+      swift: [/^public struct (\w+)/gm, ['ValueType', 'ValueType2', 'ArrayType', 'ArrayType2', 'Map'], 'DemoTypes.swift'],
     }
     for (const lang of Object.keys(want)) {
       const [decl, expected, suffix] = want[lang]
@@ -810,6 +819,26 @@ describe('generate', () => {
       for (const type of expected) {
         ok(declared.includes(type), lang + ': no type ' + type + ': ' + declared.join(', '))
       }
+    }
+  })
+
+
+  // A types file writes its members with the language's own types, and an
+  // entity's type of that name would take their place.
+  test('java, kotlin, scala, swift, py: a data type named like one of the language\'s own takes a suffix', async () => {
+    const want: Record<string, [RegExp, string[]]> = {
+      java: [/\brecord (\w+)\(/g, ['ListType', 'MapType', 'StringType', 'Error', 'Any']],
+      kotlin: [/\bdata class (\w+)\(/g, ['AnyType', 'ListType', 'MapType', 'StringType', 'Error']],
+      scala: [/\bcase class (\w+)\(/g, ['ArrayType', 'ObjectType', 'StringType', 'List', 'Map']],
+      swift: [/^public struct (\w+)/gm, ['AnyType', 'ArrayType', 'DefinitionType', 'ErrorType', 'IntType', 'StringType', 'Map']],
+      py: [/^class (\w+)\(TypedDict/gm, ['AnyType', 'NoneType', 'Error', 'List', 'String']],
+    }
+    for (const [lang, [decl, expected]] of Object.entries(want)) {
+      const files = filesFor(await generate([lang], undefined, CLIENT_NAME_ENTITY), lang)
+      const declared = files.flatMap(([, text]) => [...text.matchAll(decl)].map((m) => m[1]))
+      deepStrictEqual(expected.filter((type) => !declared.includes(type)), [], lang + ' declares ' + declared.join(', '))
+      const plain = expected.filter((type) => type.endsWith('Type')).map((type) => type.replace(/Type$/, ''))
+      deepStrictEqual(plain.filter((type) => declared.includes(type)), [], lang + ': an entity\'s type is the language\'s')
     }
   })
 
@@ -2151,8 +2180,7 @@ main: kit: feature: station: {
     ['rb', /^rb\/config\.rb$/, /CONFIG_DATA = '/, /"main" => \{/],
     ['php', /config\.php$/, /const CONFIG_DATA = '/, /"main" => \[/],
     ['lua', /config\.lua$/, /local CONFIG_DATA = \[=*\[/, /^\s*main = \{$/m],
-    ['c', /core\/config\.c$/, /static const char CONFIG_DATA\[\] =/, /return cmap\(/],
-    ['rust', /core\/config\.rs$/, /const CONFIG_DATA: &str = r/, /Value::map_of\(\[/],
+    ['c', /core\/config\.c$/, /static const char CONFIG_DATA\[\] =/, /voxgig_value\* config = cmap\(/],
     ['zig', /core\/config\.zig$/, /const CONFIG_DATA: \[\]const u8 =/, /return h\.jo\(&\./],
     ['elixir', /lib\/config\.ex$/, /@config_data "/, /Helpers\.deep\(%\{/],
     ['clojure', /src\/sdk\/config\.clj$/, /def \^:private config-data/, /formatCljValue|vs\/jm/],
@@ -2210,33 +2238,57 @@ main: kit: feature: station: {
   }
 
 
-  // The targets whose config a component assembles rather than embeds as
-  // data; with L1_DATA, every SDK target. A block built from a feature's
-  // options alone loses the transport role the client orders a signer by,
-  // which only a suite with a signer and a wrapper notices.
-  const ASSEMBLED_CONFIG: [string, RegExp][] = [
+  // The sizes: one below either threshold, one between them.
+  test('csharp: a config of more than 64 KB is data, where another target writes a literal', async () => {
+    const forms = await Promise.all([20, 30].map(async (entities) => {
+      const extra = largeModel(entities, 10)
+      const model = makeModel(['csharp'], undefined, extra)
+      model.const = { name: model.name, year: 2026 }
+      names(model.const, model.name)
+      const { json } = configDefinition(model, 'csharp')
+      const out = await generate(['csharp', 'go'], undefined, extra)
+      const data = ['csharp', 'go'].map((target) => {
+        const [, file, dataMark, litMark] = L1_DATA.find(([t]) => t === target)!
+        const src = String(filesFor(out, target).find(([n]) => file.test(n))![1])
+        ok(dataMark.test(src) !== litMark.test(src), target + ': both forms, or neither')
+        return dataMark.test(src)
+      })
+      return [64 * 1024 < Buffer.byteLength(json), ...data]
+    }))
+    deepStrictEqual(forms, [[false, false, false], [true, true, false]])
+  })
+
+
+  // The targets whose config is data at every size; with L1_DATA, every SDK
+  // target. A block built from a feature's options alone loses the transport
+  // role the client orders a signer by, which only a suite with a signer and a
+  // wrapper notices.
+  const ALWAYS_DATA: [string, RegExp][] = [
     ['java', /Config\.java$/],
     ['kotlin', /Config\.kt$/],
     ['scala', /Config\.scala$/],
     ['swift', /Config\.swift$/],
     ['perl', /config\.pm$/],
+    ['rust', /core\/config\.rs$/],
     // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
     ['cpp', /core\/config\.cpp$/],
   ]
 
   test('every SDK target\'s config is checked for the feature transport role', () => {
     deepStrictEqual(
-      [...L1_DATA.map(([t]) => t), ...ASSEMBLED_CONFIG.map(([t]) => t)].sort(), sdkTargets())
+      [...L1_DATA.map(([t]) => t), ...ALWAYS_DATA.map(([t]) => t)].sort(), sdkTargets())
   })
 
-  for (const [target, file] of ASSEMBLED_CONFIG) {
-    test(target + ': the assembled config JSON carries the transport role', async () => {
-      const out = await generate([target])
-      const config = filesFor(out, target).find(([n]) => file.test(n))
-      ok(config, target + ': no config file matching ' + file)
-      const src = String(config![1])
-      ok(/transport/.test(src),
-        target + ': assembled config lost the feature transport role')
+  for (const [target, file] of ALWAYS_DATA) {
+    test(target + ': the config is data whatever main.kit.config.repr says, with the transport role', async () => {
+      const [literal, data] = await Promise.all(['literal', 'data'].map(async (repr) => {
+        const out = await generate([target], undefined, `main: kit: config: repr: '${repr}'`)
+        const config = filesFor(out, target).find(([n]) => file.test(n))
+        ok(config, target + ': no config file matching ' + file)
+        return String(config![1])
+      }))
+      strictEqual(literal, data, target + ': a pinned literal changes the config')
+      ok(/transport/.test(data), target + ': the config lost the feature transport role')
     })
   }
 
@@ -2460,8 +2512,9 @@ main: kit: feature: station: {
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
-      // rust's crate root of the entity tests holds module lines alone.
-      .filter(([n]) => 'rust/tests/entity/main.rs' !== n)
+      // rust's crate of entity tests also holds its root, module lines alone, and
+      // a test that never goes live.
+      .filter(([n]) => !/^rust\/tests\/entity\/(main|answer_test)\.rs$/.test(n))
       .filter(([n]) => /(entity|direct)/i.test(n) &&
         (/test/i.test(n) || /\.t$/.test(n)) &&
         !/\.(json|md|txt|ya?ml)$/i.test(n))
@@ -2623,6 +2676,33 @@ main: kit: feature: station: {
       }
     }
     deepStrictEqual(gaps, [])
+  })
+
+
+  // A live run takes its ids from the environment, where `*` names none.
+  test('a file flow gives If-Match its `*` as it is, in every target that writes one', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const model = makeModel(targets, undefined, CODEC_MODEL)
+    const audio = model.main[KIT].entity.episode.op.update.points
+      .find((point: any) => '/episode/{id}/audio' === point.o)
+    audio.g.header = [{ k: 'header', n: 'if_match', or: 'If-Match', r: true, t: '`$STRING`' }]
+    audio.q.exist = [...audio.q.exist, 'if_match']
+
+    const out = await generateFiles(model, makeRoot())
+    const silent: string[] = []
+    for (const target of targets) {
+      const flows = filesFor(out, target).filter(([, text]) => text.includes('FileEpisodeFlow'))
+      if (0 === flows.length) {
+        silent.push(target)
+        continue
+      }
+      const given = flows.flatMap(([, text]) => text.split('\n'))
+        .filter((line) => /if_match.*["']\*["']/.test(line))
+      ok(0 < given.length, target + ': no step gives If-Match')
+      deepStrictEqual(given.filter((line) =>
+        !/if_match\W{1,8}(?:(?:Value::str|Value|v_str)\(|Str |to )?["']\*["']/.test(line)), [], target)
+    }
+    deepStrictEqual(silent, ['swift', 'zig'])
   })
 
 
@@ -3110,7 +3190,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         new Function('exports', 'require', 'module', js)(mod.exports,
           (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } :
             path.endsWith('OptionUtility') ? optionUtility(lang) :
-              path.endsWith('PrepareHeadersUtility') ? load('PrepareHeadersUtility') : {}, mod)
+              path.endsWith('PlainUtility') ? { headerMap: (val: any) => val } :
+                path.endsWith('PrepareHeadersUtility') ? load('PrepareHeadersUtility') : {}, mod)
         return mod.exports
       }
       const { prepareAuth } = load('PrepareAuthUtility')
@@ -3759,7 +3840,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   test('go: MatchTyped takes a match type that holds every route parameter', async () => {
     const out = await generate(['go'], undefined, matchSlotModel())
 
-    const types = findFile(out, 'go/entity/types.go') ?? ''
+    const types = withoutGoColumns(findFile(out, 'go/entity/types.go') ?? '')
     const struct = (name: string) =>
       (new RegExp('type ' + name + ' struct \\{[^}]*\\}').exec(types) ?? [''])[0]
     strictEqual(struct('ProjectMatch'), 'type ProjectMatch struct {\n' +
@@ -3780,6 +3861,84 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       ok(ent.includes('func (e *' + cls + ') MatchTyped(match ...' + match + ') ' + match + ' {'),
         'go: ' + cls + '.MatchTyped does not take ' + match)
     }
+  })
+
+
+  // Where a target's entities are written, the file of the runner they share, what
+  // only its body calls, and what it declares.
+  const ENTITY_RUNNER: Record<string, { entity: RegExp, base: string, body: RegExp, declares: RegExp[] }> = {
+    go: {
+      entity: /^go\/entity\/\w+_entity\.go$/,
+      base: 'go/entity/entity_base.go',
+      body: /\b(MakePoint|MakeSpec|MakeRequest|MakeResponse|MakeResult|Done|CleanExplain|recover)\(|\bRes(data|match)\b/,
+      declares: [/^func \(e \*\w+\) runOp\(entity /gm, /^func \(e \*\w+\) streamSteps\(/gm,
+        /^func \(e \*\w+\) lateDone\(/gm, /^func \(e \*\w+\) recovered\(/gm,
+        /^func \(e \*\w+\) storeMatch\(/gm, /^func \(e \*\w+\) storeData\(/gm],
+    },
+    c: {
+      entity: /^c\/entity\/\w+\.c$/,
+      base: 'c/core/entity_base.c',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)_util\(|->res(data|match)\b/,
+      declares: [/^voxgig_value\* entity_run_op\([^)]*\) \{/gm, /^static voxgig_value\* failed\(/gm,
+        /^voxgig_value\* entity_stream\([^)]*\) \{/gm,
+        /^void entity_store_match\([^)]*\) \{/gm, /^void entity_store_data\([^)]*\) \{/gm],
+    },
+    rust: {
+      entity: /^rust\/entity\/(?!mod\.|types\.)\w+\.rs$/,
+      base: 'rust/core/entity_base.rs',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)\(|\.res(data|match)\b/,
+      declares: [/^ +(pub\(crate\) )?fn run_op\(/gm, /^ +fn run_steps\(/gm, /^fn stream_items\(/gm,
+        /^ +(pub\(crate\) )?fn store_match\(/gm, /^ +(pub\(crate\) )?fn store_data\(/gm],
+    },
+    zig: {
+      entity: /^zig\/entity\/\w+\.zig$/,
+      base: 'zig/core/entity_base.zig',
+      body: /\b(make_point|make_spec|make_request|make_response|make_result|done|clean_explain)\(|\.res(data|match)\b/,
+      declares: [/^pub fn run_steps\(/gm, /^ *fn opFailed\(/gm, /^ *fn streamItems\(/gm,
+        /^pub fn store_match\(/gm, /^pub fn store_data\(/gm],
+    },
+  }
+
+  for (const [target, { entity, base, body, declares }] of Object.entries(ENTITY_RUNNER)) {
+    test(target + ': the entities share one operation runner, in a file of its own', async () => {
+      const files = filesFor(await generate([target], undefined, CODEC_MODEL + SESSION_MODEL), target)
+      const entities = files.filter(([path]) => entity.test(path))
+      ok(5 < entities.length, target + ': too few entity files to compare: ' + entities.length)
+      deepStrictEqual(entities.filter(([, src]) => body.test(src)).map(([path]) => path), [],
+        target + ': an entity file holds a body of the runner')
+      for (const declared of declares) {
+        deepStrictEqual(files.flatMap(([path, src]) => (src.match(declared) ?? []).map(() => path)), [base],
+          target + ': not declared once, in the shared file: ' + declared)
+      }
+    })
+  }
+
+
+  // Go refuses an unused import, so an entity's file cannot hold them all.
+  test('go: an entity file imports what a project\'s own copy of an operation reads', async () => {
+    const load = Path.join(STAGE, '.sdk', 'src', 'cmp', 'go', 'fragment', 'EntityLoadOp.fragment.go')
+    const own = (line: string) => ({
+      [load]: readFileSync(load, 'utf8').replace(/^\/\/ EJECT-START$/m, '// EJECT-START\n\n' + line)
+    })
+    const imports = async (edited: Record<string, string>) => {
+      const files = await generateFiles(makeModel(['go'], undefined, CODEC_MODEL + SESSION_MODEL), makeRoot(), edited)
+      return Object.fromEntries(Object.entries(files)
+        .filter(([path]) => ENTITY_RUNNER.go.entity.test(path))
+        .map(([path, src]) => [Path.basename(path, '_entity.go'),
+          [.../^import \(\n([^)]*)^\)/m.exec(src)![1].matchAll(/^\t(.*)$/gm)].map((m) => m[1])]))
+    }
+    const core = '"github.com/voxgig-sdk/demo-sdk/go/core"'
+    const struct = 'vs "github.com/voxgig-sdk/demo-sdk/go/utility/struct"'
+    const std = ['"encoding/json"', '"fmt"']
+
+    // A list alone, a load, and a load in an upload session.
+    const shipped = await imports({})
+    deepStrictEqual([shipped.console, shipped.ambient, shipped.upload], [[core], [core], ['"context"', core]])
+    const edited = await imports(own('var _ = fmt.Sprint(vs.Clone(json.Valid(nil)))'))
+    deepStrictEqual([edited.console, edited.ambient, edited.upload],
+      [[core], [...std, core, struct], ['"context"', ...std, core, struct]])
+    deepStrictEqual(await imports(own('// As fmt.Sprint, json.Valid and vs.Clone do.')), shipped,
+      'a comment alone brings an import, which Go refuses')
   })
 
 
@@ -4996,6 +5155,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       'no entity test carries definition facts, so the fixture tests nothing of them')
     ok(plans.ts.live.some((point: any) => null != point.facts.live) && 0 < plans.ts.definition.length,
       'the fixture plans no live or definition point')
+    ok(plans.ts.live.every((point: any) => 'Authorization' === point.credentials.at(-1)[0].name),
+      'a live point does not say where the client puts its key')
     deepStrictEqual([passed.js, plans.js], [passed.ts, plans.ts], 'ts and js pass their tests different values')
     deepStrictEqual(JSON.stringify([passed, plans]).match(/"(index|key|val)\$"/g), null,
       'a test carries the marks generation leaves on the model')
@@ -5771,7 +5932,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const plain = findFile(await generate(['go']), 'core/config.go')
     ok(!/feature\/secrets\/plugins/.test(plain!),
       'go: an inactive model still emitted plugin imports')
-    ok(/var featurePlugins = map\[string\]\[\]any\{\n\}/.test(plain!),
+    ok(/var featurePlugins = map\[string\]\[\]any\{\}\n/.test(plain!),
       'go: an inactive model must emit an EMPTY featurePlugins map')
   })
 
@@ -6896,7 +7057,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         }
         const run = spawnSync(make, ['-n', 'test'], { encoding: 'utf8', cwd: Path.join(dir, 'ocaml') })
         strictEqual(run.status, 0, 'ocaml: make -n test failed:\n' + run.stderr)
-        const commands = run.stdout.replace(/\\\n/g, ' ').split('\n').filter((line) => /^ocamlc\s/.test(line))
+        const commands = run.stdout.replace(/\\\r?\n/g, ' ').split(/\r?\n/)
+          .filter((line) => /^ocamlc\s/.test(line))
         const compiled: Record<string, number> = {}
         for (const command of commands) {
           for (const word of command.split(/\s+/).filter((w) => w.endsWith('.ml'))) {
@@ -8068,7 +8230,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       .filter((m) => 'common' !== m).sort()
     deepStrictEqual(declared, written, 'rust: the crate root and the files it builds differ')
     for (const [path, src] of modules) {
-      ok(/^use crate::common::\*;$/m.test(src) && !/^mod common;$/m.test(src),
+      ok(/^use crate::common::(\*|\w+);$/m.test(src) && !/^mod common;$/m.test(src),
         'rust: ' + path + ' does not reach the shared helpers through the crate root')
     }
   })
@@ -8080,7 +8242,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const model = makeModel(['rust'])
     const retired = supersededPaths(model, model.main[KIT].target.rust)
     const moved = filesFor(await generate(['rust']), 'rust').map(([p]) => p.slice('rust/'.length))
-      .filter((p) => /^tests\/entity\/[^/]+\.rs$/.test(p) && !p.endsWith('/main.rs'))
+      .filter((p) => /^tests\/entity\/[^/]+_(entity|direct)_test\.rs$/.test(p))
       .map((p) => p.replace(/^tests\/entity\//, 'tests/'))
     ok(0 < moved.length, 'rust: no entity or direct test under tests/entity/')
     deepStrictEqual(moved.filter((p) => !retired.includes(p)), [],
@@ -8167,6 +8329,25 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const found = docs.flatMap((path: string) => out[path].split('\n')
       .filter((line: string) => formed.test(line)).map((line: string) => path + ': ' + line.trim()))
     deepStrictEqual(found, [], 'a document pluralises an entity name')
+  })
+
+
+  test('every target: a document says an where the name of an entity asks for it', async () => {
+    const ops = [['create', 'POST'], ['load', 'GET'], ['update', 'PUT'], ['patch', 'PATCH'], ['remove', 'DELETE']]
+      .map(([name, method]) => {
+        const own = 'create' !== name
+        return `main: kit: entity: aardvark: op: ${name}: { name: "${name}", points: [ {
+          g: { params: [ ${own ? '{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }' : ''} ] }
+          m: "${method}", o: "/aardvark${own ? '/{id}' : ''}"
+          s: [ { lit: "aardvark" }${own ? ', { var: "id" }' : ''} ], q: { exist: [ ${own ? '"id"' : ''} ] }
+          t: { req: "\`reqdata\`", res: "\`body\`" } } ] }\n`
+      })
+    const out = await generate(sdkTargets(), undefined, namedEntity('aardvark') + ops.join(''))
+    ok(/^### Update an Aardvark$/m.test(out['js/README.md']), 'js: no heading names the entity')
+    const found = Object.keys(out).filter((path: string) => path.endsWith('.md'))
+      .flatMap((path: string) => out[path].split('\n')
+        .filter((line: string) => /\ba [`*]*aardvark/i.test(line)).map((line: string) => path + ': ' + line.trim()))
+    deepStrictEqual(found, [])
   })
 
 
@@ -8265,6 +8446,27 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  test('go-cli, go-mcp: each option the project requires has a variable, as text or as JSON', async () => {
+    const want = [['LIMIT_BUFFER', 'limit.buffer', true], ['RATIO', 'ratio', true], ['REGION', 'region', false],
+      ['SANDBOX', 'sandbox', true], ['SHARD', 'shard', true], ['SPAN', 'span', true], ['TAGS', 'tags', true],
+      ['ZONES', 'zones', true]]
+    for (const [auth, first] of [['', []], [AUTH_REQUIRED, ['APIKEY', 'SECRET']]] as [string, string[]][]) {
+      const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, BASIC_TEMPLATED + REQUIRED_OPTIONS + auth,
+        undefined, ['test', 'log'])
+      const names = [...first, ...want.map(([name]) => name)].map((name) => 'DEMO_' + name)
+      for (const target of ['go-cli', 'go-mcp']) {
+        const readme = out[target + '/README.md']
+        const rows = [...readme.matchAll(/^\| `DEMO_(\w+)` \| Required: the `([\w.]+)` option( as JSON)?\./gm)]
+        deepStrictEqual(rows.map(([, name, id, json]) => [name, id, null != json]), want, target)
+        ok(readme.includes('`' + names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] + ' are not set`'),
+          target)
+        const vars = (out[target + '/main.go'] + (out[target + '/tools.go'] ?? '')).match(/var requiredVars = .*/)?.[0]
+        strictEqual(vars, 'var requiredVars = []string{' + names.map((name) => JSON.stringify(name)).join(', ') + '}')
+      }
+    }
+  })
+
+
   // `go install` refuses a module with a replace and reads no workspace, so
   // each binary requires the SDK at its release and builds locally through go.work.
   test('go-cli, go-mcp: require the SDK at its release, and build locally through go.work', async () => {
@@ -8316,6 +8518,31 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(name && version, 'py: no name or version:\n' + py)
     ok(out['py-data/pyproject.toml'].includes(`    "${name}>=${version}",\n`),
       'py-data does not require the py SDK at its version:\n' + out['py-data/pyproject.toml'])
+  })
+
+
+  test('py-data names each accessor once, and shows it with what the API requires', async () => {
+    const out = await generate(['py', 'py-data'], undefined, entityOnly(ASKED_MODEL))
+    const calls = ['abodes(org_id=..., params={"limit": ..., "page[size]": ...})', 'all_series()',
+      'abode(id, org_id=...)', 'pilot(id)', 'series(id)']
+    const readme = out['py-data/README.md']
+    deepStrictEqual([...readme.matchAll(/^\| `(\w+\(.*?\))` \|/gm)].map((m) => m[1]), calls)
+    deepStrictEqual([...out['py-data/AGENTS.md'].matchAll(/^- `ad\.(\w+\(.*?\))` ->/gm)].map((m) => m[1]), calls)
+
+    // Its is the first list that needs no argument.
+    ok(/^df = ad\.all_series\(\) /m.test(readme) && /^df\.groupby\("id"\)/m.test(readme), readme.slice(0, 900))
+    const methods = [...out['py-data/demo_data/entity_frames.py'].matchAll(/^    def ([a-z]\w*)\(/gm)].map((m) => m[1])
+    deepStrictEqual(methods, ['abodes', 'all_series', 'abode', 'pilot', 'series'])
+  })
+
+
+  // Nothing groups by a column of maps or lists.
+  test('py-data shows no groupby of a table whose columns are all maps or lists', async () => {
+    const out = await generate(['py', 'py-data'], undefined, entityOnly(ASKED_MODEL) +
+      ['id', 'ready'].map((name) => `main: kit: entity: series: fields: "${name}": a: false\n`).join(''))
+    for (const file of ['README.md', 'notebooks/quickstart.ipynb']) {
+      ok(/ad\.all_series\(/.test(out['py-data/' + file]) && !/groupby/.test(out['py-data/' + file]), file)
+    }
   })
 
 
@@ -9090,6 +9317,26 @@ main: kit: flow: BasicBadgeFlow: {
   })
 
 
+  test('a call may give any name to a body whose definition names none, in the types and every reference', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets, undefined, parentedCreate())
+    const file = (pattern: RegExp) => Object.entries(out).find(([p]) => pattern.test(p))?.[1] ?? ''
+    const ts = /interface AttachmentUrlCreateData \{[^}]*\}/.exec(file(/^ts\/src\/\w+Types\.ts$/))?.[0] ?? ''
+    ok(/\battachment_id: string\n/.test(ts) && /\[name: string\]: any\n/.test(ts), ts)
+    const js = /@typedef AttachmentUrlCreateData[^]*?\*\//.exec(file(/^js\/src\/\w+Types\.js$/))?.[0] ?? ''
+    ok(/\battachment_id: string,/.test(js) && /\[name: string\]: any,/.test(js), js)
+    ok(file(/^py\/.*_types\.py$/).includes('\nAttachmentUrlCreateData = dict[str, Any]\n'), 'py')
+    const lua = /---@class AttachmentUrlCreateData\n(?:---@field .*\n)*/.exec(file(/^lua\/.*types\.lua$/))?.[0] ?? ''
+    ok(/---@field attachment_id string\n/.test(lua) && /---@field \[string\] any\n/.test(lua), lua)
+    const go = /\/\/ AttachmentUrlCreateData is[^{]*/.exec(file(/^go\/entity\/types\.go$/))?.[0] ?? ''
+    ok(go.includes('names no field of the body: Create takes a map with any.'), go)
+
+    const without = targets.filter((target: string) =>
+      1 !== out[target + '/REFERENCE.md'].split('Declares a request body without naming its fields').length - 1)
+    deepStrictEqual(without, [], 'references without the note')
+  })
+
+
   // A list by status or by tag is typed with both, optional, and its example
   // still passes the status its own route needs.
   test('a create whose routes each need a parent of their own passes one route\'s parent, in every target', async () => {
@@ -9189,6 +9436,67 @@ main: kit: flow: BasicBadgeFlow: {
       }
     }
     deepStrictEqual(silent, [], 'direct tests that neither cover a GraphQL point nor skip it with the reason')
+  })
+
+
+  test('a GraphQL SDK\'s documents send a document of the caller\'s own, and no request to a path', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets, undefined, graphqlOnly())
+    const raw = /\bdirect\(|\bDirect\(|sdk_direct|->direct|:direct|\.direct\b|api\/direct/
+    const asked = fact(makeModel(['ts'], undefined, graphqlOnly()).main[KIT], 'document').text
+    const shows = (text: string, target: string) => text.includes(stringLiteral(bundledLanguage(target), asked))
+
+    const wrong: string[] = []
+    for (const target of targets) {
+      const readme = findFile(out, target + '/README.md')!
+      const reference = findFile(out, target + '/REFERENCE.md')!
+      const guides = readme.slice(readme.indexOf('\n### Send a GraphQL document of your own\n'))
+      if (guides === readme || !shows(guides.slice(0, guides.indexOf('\n### Use test mode\n')), target)) {
+        wrong.push(target + ': the README has no guide that sends a document')
+      }
+      if (!/^\| `[\w()?, ]*[gG]raphql[\w()?, ]*` \| .*document of your own/m.test(readme)) {
+        wrong.push(target + ': the README\'s table of methods has no graphql')
+      }
+      if (!/^#### `.*[gG]raphql\b.*query.*`$/m.test(reference)) {
+        wrong.push(target + ': the REFERENCE has no entry for graphql')
+      }
+      if (!readme.includes('| `request_ratelimit` |')) {
+        wrong.push(target + ': the README does not list the kinds of a GraphQL failure')
+      }
+    }
+    if (targets.some((target) => !shows(out['README.md'], target))) {
+      wrong.push('the root README does not send a document in each language')
+    }
+
+    for (const [path, text] of Object.entries(out).filter(([path]) => /\.md$/.test(path))) {
+      if (/\/api\/resource|\/custom\/endpoint/.test(text)) {
+        wrong.push(path + ': shows a path that the API does not have')
+      }
+      wrong.push(...[...text.matchAll(/^```[^]*?^```$/gm)].filter((block) => raw.test(block[0]))
+        .map((block) => path + ': an example sends a request to a path: ' + block[0].slice(0, 80)))
+    }
+    deepStrictEqual(wrong, [])
+  })
+
+
+  test('each SDK\'s README says what its error holds, and its raw request what a failure is', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets)
+    const wrong: string[] = []
+    for (const target of targets) {
+      const readme = findFile(out, target + '/README.md')!
+      const errors = readme.slice(readme.indexOf('\n## Error handling\n')).split(/\n## (?!Error)/)[0]
+      const table = errors.slice(errors.indexOf('| Expression | Value |')).split('\n\n')[0]
+      if (5 !== [...table.matchAll(/^\| (?:`[^`]+`|---) \| /gm)].length || !table.includes('`404`')) {
+        wrong.push(target + ': no table of what the error holds')
+      }
+      const guide = readme.slice(readme.indexOf('\n### Make a direct HTTP request\n')).split('\n### Prepare')[0]
+      const failure = guide.split('response body')[1] ?? ''
+      if (!/status/.test(failure) || !/err/.test(failure)) {
+        wrong.push(target + ': the example of a raw request does not show a failure\'s status and error')
+      }
+    }
+    deepStrictEqual(wrong, [])
   })
 
 
@@ -9351,6 +9659,19 @@ main: kit: flow: BasicNoteFlow: {
       deepStrictEqual(ref.split('\n').filter((l: string) =>
         l.startsWith('| `username` |') || /^\| `\$?options(\.|\[|->)/.test(l)).length, 1,
       target + '/REFERENCE.md: an option listed outside its table')
+    }
+  })
+
+  // The base URL then sits in the block that holds the server variables, which this API has none of.
+  test('every target generates where the base URL moves in beside the server options', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const out = await generate(targets, undefined, "main: kit: info: servers: [{ url: 'https://api.test/v2' }]\n" +
+      "main: kit: option: base: { path: 'server.url', was: ['base'] }\n")
+    for (const target of targets) {
+      const row = String(out[target + '/REFERENCE.md']).split('\n').find((line) => line.startsWith('| `server.url` |'))
+      ok(row?.includes("`'https://api.test/v2'`"), target + ': ' + row)
+      ok(Object.entries(out).some(([path, text]) => path.startsWith(target + '/') && /config/i.test(path) &&
+        /server[^]{0,200}?url[^]{0,40}?api\.test/.test(text)), target + ': no config holds the base URL at server.url')
     }
   })
 

@@ -162,35 +162,45 @@ function cppListMatch(entity: any): string {
 }
 
 
-// An option's value: code as given, or the vmap of the pairs nested under it.
-function cppOptionValue(value: any): string {
-  return Array.isArray(value) ?
-    'vmap({' + value.map(([key, val]: [string, any]) =>
-      '{"' + cppEscape(key) + '", ' + cppOptionValue(val) + '}').join(', ') + '})' :
-    value
+// An option's value: code as given, or a vmap of its pairs, one a line under an indent.
+function cppOptionValue(value: any, indent?: string): string {
+  if (!Array.isArray(value)) {
+    return value
+  }
+  const pairs = value.map(([key, val]: [string, any]) =>
+    '{"' + cppEscape(key) + '", ' + cppOptionValue(val) + '}')
+  return 'vmap({' + (null == indent ? pairs.join(', ') :
+    pairs.map((pair: string) => '\n' + indent + '    ' + pair + ',').join('') + '\n' + indent) + '})'
 }
 
 
-// The client a quick start makes: its credential read from the environment
-// where the start shows one, each server variable the URL has no default for,
-// and each option the model requires, each at its record's path.
-function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
-  const SDK = model.const.Name + 'SDK'
+// The options of a client a document creates, each at its path: the credential
+// where shown, each server variable with no default, an example's `own`, and
+// those the model requires, a feature's where `on` names it.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const key = showKey && null != credId
-  const secret = showSecret && null != secretId
-  const pairs: OptionPairs = clientPairs(model, target, LANG, [
-    ...(key ? [[credId, 'Value(key ? key : "")'] as [string, any]] : []),
-    ...(secret ? [[secretId, 'Value(secret ? secret : "")'] as [string, any]] : []),
+  return clientPairs(model, target, LANG, [
+    ...(showKey && null != credId ? [[credId, 'Value(key ? key : "")'] as [string, any]] : []),
+    ...(showSecret && null != secretId ? [[secretId, 'Value(secret ? secret : "")'] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, 'Value("<' + v.name + '>")'])] as [string, any]]),
-  ])
-  return 0 === pairs.length ? 'auto client = ' + SDK + '::create();' :
-    (key ? 'const char* key = std::getenv("' + envName(model) + '_APIKEY");\n' : '') +
-    (secret ? 'const char* secret = std::getenv("' + envName(model) + '_SECRET");\n' : '') +
+    ...own,
+  ], on)
+}
+
+
+// The client of these options, after the environment variables they read.
+function quickClient(model: any, options: OptionPairs, showKey: boolean, showSecret: boolean,
+  lines: boolean = false): string {
+  const SDK = model.const.Name + 'SDK'
+  const [credId, secretId] = credentialIds(model)
+  return 0 === options.length ? 'auto client = ' + SDK + '::create();' :
+    (showKey && null != credId ? 'const char* key = std::getenv("' + envName(model) + '_APIKEY");\n' : '') +
+    (showSecret && null != secretId ? 'const char* secret = std::getenv("' + envName(model) + '_SECRET");\n' : '') +
     'auto client = std::make_shared<' + SDK + '>(vmap({' +
-    pairs.map(([k, v]) => '\n    {"' + cppEscape(k) + '", ' + cppOptionValue(v) + '},').join('') +
+    options.map(([k, v]) => '\n    {"' + cppEscape(k) + '", ' + cppOptionValue(v, lines ? '    ' : undefined) + '},').join('') +
     '\n}));'
 }
 
@@ -223,5 +233,6 @@ export {
   ownNames,
   ownNamespace,
   quickClient,
+  quickOptions,
   testExample,
 }

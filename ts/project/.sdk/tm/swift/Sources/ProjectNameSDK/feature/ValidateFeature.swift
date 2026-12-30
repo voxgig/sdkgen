@@ -89,7 +89,7 @@ public final class ValidateFeature: BaseFeature {
       return
     }
 
-    let data = payload(ctx, opname)
+    let data = payload(ctx, opname, opspec)
     let content = liftedContent(ctx, opspec, data.asMap ?? VMap())
     let errs = check(ctx, data, content.spec, "request", content.errs)
     if errs.isEmpty || "report" == mode {
@@ -172,7 +172,7 @@ public final class ValidateFeature: BaseFeature {
   // reading `reqdata` for every op would check a `load(["id": ...])` against
   // the entity's STALE stored match and reject it for the id the caller had
   // just supplied.
-  private func payload(_ ctx: Context, _ opname: String) -> Value {
+  private func payload(_ ctx: Context, _ opname: String, _ opspec: Value) -> Value {
     let body = "create" == opname || "update" == opname || "patch" == opname
 
     let base = body ? ctx.data : ctx.match
@@ -183,6 +183,9 @@ public final class ValidateFeature: BaseFeature {
       for (k, v) in src.entries {
         out.entries[k] = v
       }
+    }
+    if throughHandle(ctx) {
+      handlePayload(ctx, opspec, out)
     }
 
     // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
@@ -195,6 +198,33 @@ public final class ValidateFeature: BaseFeature {
     out.entries.removeValue(forKey: "$body")
 
     return body ? canonicalRequest(ctx.point, .map(out)) : .map(out)
+  }
+
+  // A call through a handle takes its arguments from the entity's match, which
+  // may hold one under the name it is sent by. One the spec does not name is
+  // the slot's own: it is left out, for strict to find no unknown key.
+  private func handlePayload(_ ctx: Context, _ opspec: Value, _ out: VMap) {
+    for kind in ["query", "header", "cookie"] {
+      for arg in declaredArgs(ctx.point, kind) {
+        let val = handleArg(ctx, ctx.point, kind, arg)
+        guard !isNil(val), let name = gp(arg, "name").asString else {
+          continue
+        }
+        out.entries.removeValue(forKey: gp(arg, "orig").asString ?? name)
+        out.entries.removeValue(forKey: name)
+        if opspec.asMap?.entries[name] != nil {
+          out.entries[name] = val
+        }
+      }
+    }
+    for pd in declaredArgs(ctx.point, "params") {
+      if let name = gp(pd, "name").asString {
+        let val = paramValue(ctx, ctx.point, name)
+        if !isNil(val) {
+          out.entries[name] = val
+        }
+      }
+    }
   }
 
   private static let ANY = String(UnicodeScalar(96)) + "$ANY" + String(UnicodeScalar(96))

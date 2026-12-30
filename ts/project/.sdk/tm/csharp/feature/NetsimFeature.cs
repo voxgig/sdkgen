@@ -178,9 +178,14 @@ public class NetsimFeature : BaseFeature
     private void Track(Context ctx, Dictionary<string, object?> applied)
     {
         var explain = ctx.Ctrl?.Explain;
+        var max = FoptInt(_options, "max", 1000);
         lock (_lock)
         {
             Applied.Add(applied);
+            while (Math.Max(0, max) < Applied.Count)
+            {
+                Applied.RemoveAt(0);
+            }
             if (explain != null)
             {
                 explain["netsim"] = new Dictionary<string, object?>
