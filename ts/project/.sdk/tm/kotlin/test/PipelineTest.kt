@@ -590,6 +590,26 @@ class PipelineTest {
       "the answers were let go $shapes time(s)")
   }
 
+  // A transport of a program's own may state neither headers nor a status text.
+  @Test
+  fun direct_anAnswerWithoutHeadersOrAStatusText() {
+    val cut = Supplier<Any?> { throw RuntimeException("cut") }
+    val whole = Supplier<Any?> { fhMap("id", "a") }
+    for (status in listOf(200, 503)) {
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+        fhMap("status", status, "json", if (200 == status) whole else cut)
+      }
+      val res = ProjectNameSDK(RunnerSupport.atPath(fhMap("auth", fhMap("active", false),
+        "base", "http://direct.test/api", "allow", fhMap("op", listOf("direct")),
+        "feature", fhMap("retry", fhMap("active", false)),
+        "system", fhMap("fetch", fetch))))
+        .direct(fhMap("path", "/thing"))
+      assertEquals(200 == status, res["ok"], "$status: $res")
+      assertTrue(res.containsKey("headers") && null == res["headers"], "$status: $res")
+      assertFalse(res["err"].toString().contains("java.lang.Object"), "$status: $res")
+    }
+  }
+
   // The point is what the generated config holds for an update whose definition
   // declares no body.
   private fun undeclaredBodySpec(data: MutableMap<String, Any?>, call: MutableMap<String, Any?>? = null): Spec {
@@ -1964,6 +1984,20 @@ class PipelineTest {
       assertEquals(fhMap("query", "doc", "variables", fhMap("noteId", "r2", "line", line, "input", fhMap("n", line))),
         client.getUtility().graphqlBody(ctx))
     }
+  }
+
+  @Test
+  fun passed_aGraphqlVariableIsTheCallsElseTheEntitysAndElseLeftOut() {
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.op = Operation(fhMap("name", "update", "input", "data"))
+    val named = listOf("id", "after").map { fhMap("name", it, "from", it) }
+    ctx.point = fhMap("args", fhMap("params", named), "graphql", fhMap("doc", "doc",
+      "vars", named + fhMap("name", "input", "from", "")))
+    ctx.reqdata = fhMap("title", "T")
+    ctx.data = fhMap("id", "i1", "title", "S")
+    assertEquals(fhMap("query", "doc", "variables", fhMap("id", "i1", "input", fhMap("title", "T"))),
+      client.getUtility().graphqlBody(ctx))
   }
 
   @Test

@@ -684,6 +684,26 @@ public class PipelineTest {
         "the answers were let go " + shapes + " time(s)");
   }
 
+  // A transport of a program's own may state neither headers nor a status text.
+  @Test
+  public void direct_anAnswerWithoutHeadersOrAStatusText() {
+    Supplier<Object> cut = () -> {
+      throw new RuntimeException("cut");
+    };
+    Supplier<Object> whole = () -> fhMap("id", "a");
+    for (int status : List.of(200, 503)) {
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) ->
+          fhMap("status", status, "json", 200 == status ? whole : cut);
+      Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
+          "auth", fhMap("active", false), "base", "http://direct.test/api",
+          "allow", fhMap("op", List.of("direct")), "feature", fhMap("retry", fhMap("active", false)),
+          "system", fhMap("fetch", fetch)))).direct(fhMap("path", "/thing"));
+      assertEquals(200 == status, res.get("ok"), status + ": " + res);
+      assertTrue(res.containsKey("headers") && null == res.get("headers"), status + ": " + res);
+      assertFalse(String.valueOf(res.get("err")).contains("java.lang.Object"), status + ": " + res);
+    }
+  }
+
   // The point is what the generated config holds for an update whose definition
   // declares no body.
   static Spec undeclaredBodySpec(Map<String, Object> data, Map<String, Object> call) {
@@ -1690,6 +1710,20 @@ public class PipelineTest {
       assertEquals(fhMap("query", "doc", "variables", fhMap("noteId", "r2", "line", line, "input", fhMap("n", line))),
           client.getUtility().graphqlBody.apply(ctx));
     }
+  }
+
+  @Test
+  public void passed_aGraphqlVariableIsTheCallsElseTheEntitysAndElseLeftOut() {
+    ProjectNameSDK client = plClient(null);
+    Context ctx = plCtx(client, client.getUtility(), null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("args", fhMap("params", List.of(fhMap("name", "id"), fhMap("name", "after"))),
+        "graphql", fhMap("doc", "doc", "vars", List.of(fhMap("name", "id", "from", "id"),
+            fhMap("name", "after", "from", "after"), fhMap("name", "input", "from", ""))));
+    ctx.reqdata = fhMap("title", "T");
+    ctx.data = fhMap("id", "i1", "title", "S");
+    assertEquals(fhMap("query", "doc", "variables", fhMap("id", "i1", "input", fhMap("title", "T"))),
+        client.getUtility().graphqlBody.apply(ctx));
   }
 
   // A double holds 2^53 and the number after it as one.

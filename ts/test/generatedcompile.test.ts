@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -1069,6 +1069,13 @@ const HQ_SHAPE = AUTH_SHAPES.find((shape) => 'hq-live-sports' === shape.slug)!
 const HQ_REFUSAL = new RegExp('auth_required: HqLiveSports: the API requires a credential: set the ' +
   HQ_SHAPE.needs.join(' and ') + (1 < HQ_SHAPE.needs.length ? ' options' : ' option'))
 
+// Every feature but these declared off, as in a project that ships no other.
+function featuresOff(on: string[]): string {
+  return EVERY_FEATURE.filter((name) => !on.includes(name))
+    .map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join('')
+}
+
+
 // An SDK of that definition with the test feature alone, every other feature
 // declared off, in a project that requires its credential or does not. With
 // `moves` it has an entity that moves files, and the binary feature.
@@ -1076,10 +1083,8 @@ async function generateAsWritten(
   target: string, sdkroot: string, required: boolean, api: string, ctor = /new HqLiveSportsSDK\(/, moves = false,
 ): Promise<Record<string, string>> {
   const on = moves ? ['test', 'binary'] : ['test']
-  const off = EVERY_FEATURE.filter((feature) => !on.includes(feature))
-    .map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join('')
   const files = await generateTo(target, sdkroot,
-    (required ? AUTH_REQUIRED : '') + (moves ? CODEC_MODEL : '') + off, on, { top: true, api })
+    (required ? AUTH_REQUIRED : '') + (moves ? CODEC_MODEL : '') + featuresOff(on), on, { top: true, api })
   deepStrictEqual(findFeatureSources(Fs, sdkroot, EVERY_FEATURE)
     .map((source: { name: string }) => source.name).filter((name: string) => !on.includes(name)), [],
   target + ': the SDK carries the source of a feature other than ' + on.join(' and '))
@@ -25141,10 +25146,11 @@ describe('a project\'s test files are where its generated tests read them', () =
 })
 
 
-// The lane's SDK in a FULL project, its model the secrets model and `extra`,
-// and the last run of its whole suite; undefined where the lane skipped.
+// The lane's SDK in a FULL project, its model the secrets model and `extra`
+// unless `model` is another, and the last run of its whole suite; undefined
+// where the lane skipped.
 async function wholeSuite(
-  t: any, lane: WholeLane, tmp: string, extra = '',
+  t: any, lane: WholeLane, tmp: string, extra = '', model = SECRETS_MODEL + extra, features = EVERY_FEATURE,
 ): Promise<Run | undefined> {
   if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
   const corpus = projectCorpus()
@@ -25159,11 +25165,10 @@ async function wholeSuite(
 
   const project = Path.join(tmp, lane.target)
   const sdkroot = Path.join(project, lane.target)
-  const model = SECRETS_MODEL + extra
   try {
-    await generateTo(lane.target, sdkroot, model, EVERY_FEATURE, { top: true })
+    await generateTo(lane.target, sdkroot, model, features, { top: true })
     materialise(projectTestFiles(
-      makeModel([lane.target], undefined, model, EVERY_FEATURE), corpus), project)
+      makeModel([lane.target], undefined, model, features), corpus), project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
     ok(null == notready, lane.target + ': ' + notready)
 
@@ -25326,6 +25331,94 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
       if (null == ran) return
       ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))
+    })
+  }
+})
+
+
+// A record of a GraphQL API with each operation, as apidef builds one: a list
+// whose arguments may all be left out, and an input object beside an update's id.
+const GRAPHQL_RECORD = (() => {
+  const op = (name: string, field: string, args: [string, string][], input: string, picked: string, more = '') => {
+    const vars = [...args.map(([n, type]) => [n, n, type]), ...('' === input ? [] : [['input', '', input]])]
+    const optype = ['list', 'load'].includes(name) ? 'query' : 'mutation'
+    const doc = `${optype} Tier(${vars.map(([n, , type]) => `$${n}: ${type}`).join(', ')}) ` +
+      `{ ${field}(${vars.map(([n]) => `${n}: $${n}`).join(', ')}) ` + picked.replace('*', '{ ...TierFields }') + ' }' +
+      (picked.includes('*') ? ' fragment TierFields on Tier { archivedAt displayName id position }' : '')
+    const held = /\{ (\w+) \*/.exec(picked)
+    return `
+    ${name}: { name: "${name}", points: [ {
+      cr: "unspecified"${more}
+      g: { params: [${args.map(([n, type]) => `{ k: "param", n: "${n}", or: "${n}", r: ${type.endsWith('!')}, ` +
+      `t: "\`${'Int' === type ? '$INTEGER' : '$STRING'}\`" }`).join(', ')}] }
+      gq: {
+        doc: ${JSON.stringify(doc)}, field: "${field}", optype: "${optype}"
+        vars: [${vars.map(([n, from, type]) => `{ name: "${n}", from: "${from}", gqltype: "${type}" }`).join(', ')}]${
+      'list' === name ? `
+        page: { cursor: "pageInfo.endCursor", more: "pageInfo.hasNextPage", nodes: "nodes", style: "relay" }` : ''}
+      }
+      k: "graphql", m: "POST", o: "${field}"${args.some(([n]) => 'id' === n) ? ', q: { exist: ["id"] }' : ''}
+      t: { req: "\`reqdata\`", res: "\`body.data.${field}${null == held ? '' : '.' + held[1]}\`" }
+    } ] }`
+  }
+  const field = (n: string, type: string, r: boolean, ...ops: string[]) =>
+    `"${n}": { h: "${n}", n: "${n}", r: ${r}, t: "\`${type}\`"${0 === ops.length ? '' : ', op: { ' +
+      ops.map((name) => `${name}: { req: false, type: "\`${type}\`" }`).join(', ') + ' }'} }`
+  const ref = 'ref: "tier_ref01"'
+  const held = ref + ', srcdatavar: "tier_ref01_data"'
+  const mark = '[ { apply: "TextFieldMark", def: { mark: "Mark01-tier_ref01" } } ]'
+  return `
+main: kit: entity: tier: {
+  alias: field: {}
+  name: "tier"
+  id: { field: "id", name: "id" }
+  fields: {
+    ${field('archivedAt', '$ANY', false)}
+    ${field('displayName', '$STRING', true, 'create', 'update')}
+    ${field('id', '$STRING', true, 'create')}
+    ${field('position', '$NUMBER', true, 'create', 'update')}
+  }
+  op: {${op('create', 'tierCreate', [], 'TierCreateInput!', '{ tier * success }',
+    ', bf: ["displayName", "id", "position"], br: ["displayName"]')}${
+    op('list', 'tiers', [['after', 'String'], ['first', 'Int']], '', '{ nodes * pageInfo { endCursor hasNextPage } }')}${
+    op('load', 'tier', [['id', 'String!']], '', '*')}${
+    op('remove', 'tierDelete', [['id', 'String!']], '', '{ entityId success }')}${
+    op('update', 'tierUpdate', [['id', 'String!']], 'TierUpdateInput!', '{ tier * success }',
+      ', bf: ["displayName", "position"], br: false')}
+  }
+}
+
+main: kit: flow: BasicTierFlow: {
+  entity: "tier", kind: "basic", name: "BasicTierFlow"
+  step: [
+    { o: "create", i: { ${ref} } }
+    { o: "list", v: [ { apply: "ItemExists", def: { ${ref} } } ] }
+    { o: "update", i: { ${held}, suffix: "_up0", textfield: "displayName" }, s: ${mark} }
+    { o: "load", i: { ${held}, suffix: "_dt0" }, m: { id: "tier01" }, v: ${mark} }
+    { o: "remove", i: { ${ref}, suffix: "_rm0" }, m: { id: "tier01" } }
+    { o: "list", i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ${ref} } } ] }
+  ]
+}
+`
+})()
+
+
+describe('each generated SDK\'s whole suite passes for a GraphQL API', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholegraphql-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes for a GraphQL API', async (t) => {
+      await wholeSuite(t, { ...lane, twice: false }, tmp, '',
+        graphqlOnly() + GRAPHQL_RECORD + featuresOff(['test', 'log']), ['test', 'log'])
     })
   }
 })

@@ -332,7 +332,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     if (fetched is MutableMap<*, *>) {
       val fm = fetched as MutableMap<String, Any?>
       val status = Helpers.toInt(Struct.getprop(fm, "status"))
-      val headers = Struct.getprop(fm, "headers")
+      val headers = Struct.getprop(fm, "headers", null)
 
       // No-body responses (204, 304) and explicit zero content-length
       // must skip JSON parsing — parsing an empty body errors.
@@ -361,7 +361,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
         val body = Struct.getprop(fm, "body")
         if ((thrown != null || true == Struct.getprop(fm, "unreadable")) && !(events && body is String)) {
           val failed = if (status in 200..299) null else ctx.makeError(
-            "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText"))
+            "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText", ""))
           val sent = fetchdef["headers"]
           bodyErr = if (thrown == null) Response.unreadableBody(ctx, status, headers, body, sent, failed)
             else Response.bodyError(ctx, status, headers, sent, failed, thrown)

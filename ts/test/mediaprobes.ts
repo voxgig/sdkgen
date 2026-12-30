@@ -151,19 +151,20 @@ const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: 
           { kind: "raw", media: "text/html" }
         ] }`
 
-// A GraphQL mutation that takes each of `args` as a variable of its own, beside its input object.
-const mutation = (field: string, ...args: string[]) => {
-  const vars = [...args.map((name) => [name, name, 'String!']), ['input', '', 'TicketInput!']]
-  const doc = `mutation ${field}(${vars.map(([name, , type]) => `$${name}: ${type}`).join(', ')}) ` +
-    `{ ${field}(${vars.map(([name]) => `${name}: $${name}`).join(', ')}) { id title } }`
+// A GraphQL operation that takes each argument as a variable of its own, `!` after the type of
+// one a call must give. An argument with no name is the input object.
+const graphql = (optype: string, field: string, picked: string, ...args: [string, string][]) => {
+  const vars = args.map(([from, type]) => ({ name: '' === from ? 'input' : from, from, type }))
+  const doc = `${optype} ${field}(${vars.map((v) => `$${v.name}: ${v.type}`).join(', ')}) ` +
+    `{ ${field}(${vars.map((v) => `${v.name}: $${v.name}`).join(', ')}) { ${picked} } }`
   return `{
-        g: { params: [${args.map((name) =>
-    `{ k: "param", n: "${name}", or: "${name}", r: true, t: "\`$STRING\`" }`).join(' ')}] }
+        g: { params: [${vars.filter((v) => '' !== v.from).map((v) =>
+    `{ k: "param", n: "${v.from}", or: "${v.from}", r: ${v.type.endsWith('!')}, ` +
+    `t: "\`${'Int' === v.type ? '$INTEGER' : '$STRING'}\`" }`).join(' ')}] }
         k: "graphql", m: "POST", o: "${field}"
-        gq: { optype: "mutation", field: "${field}", doc: "${doc}"
-          vars: [${vars.map(([name, from, type]) =>
-    `{ name: "${name}", from: "${from}", gqltype: "${type}" }`).join(' ')}] }
-        t: { req: "\`reqdata\`", res: "\`body.data.${field}\`" }
+        gq: { optype: "${optype}", field: "${field}", doc: "${doc}"
+          vars: [${vars.map((v) => `{ name: "${v.name}", from: "${v.from}", gqltype: "${v.type}" }`).join(' ')}] }
+        t: { req: "\`reqdata\`", res: "\`body.data.${field}${picked.startsWith('nodes') ? '.nodes' : ''}\`" }
       }`
 }
 
@@ -248,8 +249,10 @@ const MEDIA_MODEL =
     update: point('PUT', '/sky/chart/nova/{nova_id}', JSON_RS),
   }) +
   entity('ticket', {
-    create: mutation('ticketCreate'),
-    update: mutation('ticketUpdate', 'id', 'label_id'),
+    create: graphql('mutation', 'ticketCreate', 'id title', ['', 'TicketInput!']),
+    list: graphql('query', 'tickets', 'nodes { id title }', ['after', 'String'], ['first', 'Int']),
+    update: graphql('mutation', 'ticketUpdate', 'id title', ['id', 'String!'], ['label_id', 'String!'],
+      ['', 'TicketInput!']),
   })
 
 
@@ -615,6 +618,20 @@ const MEDIA_CASES: MediaCase[] = [
     expect: {
       method: 'POST', path: '', accept: null, contentType: 'application/json',
       json: { variables: { id: 't01', label_id: 'l01', input: { title: 'Mars' } } },
+    },
+  },
+  {
+    name: 'a GraphQL list without arguments sends no variable',
+    entity: 'ticket', op: 'list', input: {},
+    expect: {
+      method: 'POST', path: '', accept: null, contentType: 'application/json', json: { variables: {} },
+    },
+  },
+  {
+    name: 'a GraphQL list sends the one argument a call gives',
+    entity: 'ticket', op: 'list', input: { first: 2 },
+    expect: {
+      method: 'POST', path: '', accept: null, contentType: 'application/json', json: { variables: { first: 2 } },
     },
   },
   {
@@ -1641,6 +1658,7 @@ const CLOJURE_PROBE = String.raw`
                 ["card" "update"] e-card/update
                 ["card" "patch"] e-card/patch
                 ["ticket" "create"] e-ticket/create
+                ["ticket" "list"] e-ticket/list
                 ["ticket" "update"] e-ticket/update
                 e-planet/create)
             out (f ent data (or (vs/getprop c "ctrl") (vs/jm)))
@@ -1727,6 +1745,7 @@ fn media_probe() {
             ("card", "update") => call!(client.card(Value::Noval), update, data, getp(&c, "ctrl")),
             ("card", "patch") => call!(client.card(Value::Noval), patch, data, getp(&c, "ctrl")),
             ("ticket", "create") => call!(client.ticket(Value::Noval), create, data, getp(&c, "ctrl")),
+            ("ticket", "list") => call!(client.ticket(Value::Noval), list, data, getp(&c, "ctrl")),
             ("ticket", "update") => call!(client.ticket(Value::Noval), update, data, getp(&c, "ctrl")),
             _ => call!(client.planet(Value::Noval), create, data, getp(&c, "ctrl")),
         };
@@ -2075,6 +2094,7 @@ test "media probe" {
         if (is(u8, entity, "card") and is(u8, op, "update")) report(i, client.card(vnull()).update(data, ctrl));
         if (is(u8, entity, "card") and is(u8, op, "patch")) report(i, client.card(vnull()).patch(data, ctrl));
         if (is(u8, entity, "ticket") and is(u8, op, "create")) report(i, client.ticket(vnull()).create(data, ctrl));
+        if (is(u8, entity, "ticket") and is(u8, op, "list")) report(i, client.ticket(vnull()).list(data, ctrl));
         if (is(u8, entity, "ticket") and is(u8, op, "update")) report(i, client.ticket(vnull()).update(data, ctrl));
         if (is(u8, entity, "planet")) report(i, client.planet(vnull()).create(data, ctrl));
     }

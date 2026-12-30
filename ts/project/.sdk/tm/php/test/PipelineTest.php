@@ -2471,6 +2471,20 @@ class PipelineTest extends TestCase
             ($utility->graphql_body)($ctx));
     }
 
+    public function test_a_graphql_variable_is_the_calls_else_the_entitys_and_else_left_out(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $utility = $client->get_utility();
+        $ctx = ($utility->make_context)(['opname' => 'update'], $client->get_root_ctx());
+        $ctx->op = new ProjectNameOperation(['name' => 'update', 'entity' => 'x', 'input' => 'data']);
+        $ctx->point = ['args' => ['params' => [['name' => 'id'], ['name' => 'after']]], 'graphql' => ['doc' => 'doc', 'vars' => [
+            ['name' => 'id', 'from' => 'id'], ['name' => 'after', 'from' => 'after'], ['name' => 'input', 'from' => '']]]];
+        $ctx->reqdata = ['title' => 'T'];
+        $ctx->data = ['id' => 'i1', 'title' => 'S'];
+        $this->assertSame(['query' => 'doc', 'variables' => ['id' => 'i1', 'input' => ['title' => 'T']]],
+            ($utility->graphql_body)($ctx));
+    }
+
     public function test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body(): void
     {
         foreach (self::answers() as $name => [$more, $json, $operation, $direct, $calls]) {

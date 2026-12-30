@@ -1061,6 +1061,14 @@ class TestWhatACallPasses:
         assert ctx.utility.graphql_body(ctx) == {
             "query": "doc", "variables": {"noteId": "own", "cost": 1.5, "line": own, "input": {"n": own}}}
 
+    def test_a_graphql_variable_is_the_calls_else_the_entitys_and_else_left_out(self):
+        ctx = _ctx(_client(), opname="update")
+        ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
+        ctx.point = {"args": {"params": [{"name": "id"}, {"name": "after"}]}, "graphql": {"doc": "doc", "vars": [
+            {"name": "id", "from": "id"}, {"name": "after", "from": "after"}, {"name": "input", "from": ""}]}}
+        ctx.reqdata, ctx.data = {"title": "T"}, {"id": "i1", "title": "S"}
+        assert ctx.utility.graphql_body(ctx) == {"query": "doc", "variables": {"id": "i1", "input": {"title": "T"}}}
+
     def test_an_entity_keeps_its_data_and_its_match_so(self):
         ent = TestListedRecords._entity(_client())
         ent.data_set({"at": DAY, "cost": Decimal("1.50")})

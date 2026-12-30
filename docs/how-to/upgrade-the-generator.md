@@ -7898,6 +7898,11 @@ of a call names the record, and `graphql()` sends a request that sets the field.
 An id of a type of your own, such as a class with a `toString()`, now goes out
 as its text there too, as it does in a URL.
 
+A Kotlin or Scala SDK can again leave out an argument that its operation doesn't
+require. 5.9.0 refused such a call with `request_body_encode`, a plain `list()`
+among them, and earlier releases sent a `null` for each. An id that the entity
+holds is now used there too, as in every other language.
+
 If your project reads a GraphQL schema, move to apidef 11.5.0 and regenerate it.
 An apidef before 11.4.1 writes documents that a server refuses where a type has
 no `id`, where a field returns a union, and where a mutation takes a list of
