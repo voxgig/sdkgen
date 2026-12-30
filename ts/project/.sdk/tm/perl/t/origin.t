@@ -692,6 +692,8 @@ case('a bare request that is redirected is never signed, and its credential stay
 my @WRAPPERS = (
   ['adds', sub { +{ %{ $_[0] }, 'x-added' => 'added-value' } }, 'x-added'],
   ['adds, spelled otherwise', sub { +{ %{ $_[0] }, 'X-Added' => 'added-value' } }, 'x-added'],
+  ['adds, as a number,', sub { +{ %{ $_[0] }, 'x-added' => 99999 } }, 'x-added'],
+  ['adds, as a list,', sub { +{ %{ $_[0] }, 'x-added' => ['added-value', 'b'] } }, 'x-added'],
   ['adds in place', sub { $_[0]{'x-added'} = 'added-value'; $_[0] }, 'x-added'],
   ['changes', sub { +{ %{ $_[0] }, range => 'bytes=0-99999' } }, 'range'],
   ['changes, spelled otherwise', sub { +{ %{ $_[0] }, Range => 'bytes=0-99999' } }, 'range'],
@@ -839,7 +841,7 @@ for my $carrier (@CARRIERS) {
 
 for my $skipped (
   ['a name only a lookup answers', sub { tied_with('ProjectNameOriginTestLookup', %{ $_[0] }) }],
-  ['a value the transport skips', sub { +{ %{ $_[0] }, authorization => ["Bearer $BEARER"] } }],
+  ['a value the transport skips', sub { +{ %{ $_[0] }, authorization => undef } }],
 ) {
   my ($label, $carry) = @$skipped;
   case("a bare request is sent as recorded, not $label", sub {

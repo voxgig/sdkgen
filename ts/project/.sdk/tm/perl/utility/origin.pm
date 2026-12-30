@@ -12,6 +12,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/plain.pm"));
 require(Cwd::abs_path("$__dir/fetcher.pm"));
 
 # A bare request's record: it reads as a hash and refuses every change.
@@ -170,8 +171,8 @@ sub _bare_method {
   return '' eq $method ? 'GET' : $method;
 }
 
-# The transport sends each defined value that is not a reference, under its
-# name lower-cased; a name spelled twice is read joined, in sorted order.
+# The transport sends the text of each value given, under its name lower-cased;
+# a name spelled twice is read joined, in sorted order.
 # (Any $headers) -> HashRef|undef
 sub header_record {
   my ($headers) = @_;
@@ -181,7 +182,8 @@ sub header_record {
   my $read = eval {
     for my $name (sort keys %$headers) {
       my $value = $headers->{$name};
-      next unless defined $value && !ref $value;
+      next unless ProjectNameHelpers::given($value);
+      $value = header_text($name, $value);
       my $key = lc $name;
       $out{$key} = exists $out{$key} ? "$out{$key}, $value" : "$value";
     }
