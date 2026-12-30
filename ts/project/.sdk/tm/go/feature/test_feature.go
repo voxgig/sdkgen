@@ -166,7 +166,8 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 
 	self := f
 
-	testFetcher := func(ctx *core.Context, _fullurl string, _fetchdef map[string]any) (any, error) {
+	// Answers nil where it needs the request's body and was not given it.
+	answer := func(ctx *core.Context, fetchdef map[string]any, body *mockBody) map[string]any {
 		envelope := func(data any) any {
 			if data == nil || ctx.Point == nil {
 				return data
@@ -229,34 +230,37 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 
 		slotkind := slotKind(ctx.Config, op.Entity, ctx.Point, op.Name)
 		if "read" == slotkind || "write" == slotkind {
-			return self.slotAnswer(ctx, op, entmap, _fetchdef, slotkind, respond), nil
+			return self.slotAnswer(ctx, op, entmap, fetchdef, slotkind, respond, body)
 		}
 
 		if op.Name == "load" {
 			found := self.matching(ctx, op, entmap, ctx.Reqmatch)
 			ent := vs.GetElem(found, 0)
 			if ent == nil {
-				return respond(404, nil, map[string]any{"statusText": "Not found"}), nil
+				return respond(404, nil, map[string]any{"statusText": "Not found"})
 			}
 			vs.DelProp(ent, "$KEY")
 			out := vs.Clone(ent)
-			return respond(200, out, nil), nil
+			return respond(200, out, nil)
 		} else if op.Name == "list" {
 			found := self.matching(ctx, op, entmap, ctx.Reqmatch)
 			if found == nil {
-				return respond(404, nil, map[string]any{"statusText": "Not found"}), nil
+				return respond(404, nil, map[string]any{"statusText": "Not found"})
 			}
 			for _, item := range found {
 				vs.DelProp(item, "$KEY")
 			}
 			out := vs.Clone(found)
-			return respond(200, out, nil), nil
+			return respond(200, out, nil)
 		} else if op.Name == "update" || op.Name == "patch" {
 			found := self.matching(ctx, op, entmap, testRecord(ctx))
 			ent := vs.GetElem(found, 0)
 			if ent == nil {
 				// update miss: 404, never another record
-				return respond(404, nil, map[string]any{"statusText": "Not found"}), nil
+				return respond(404, nil, map[string]any{"statusText": "Not found"})
+			}
+			if "parts" == slotkind && nil == body {
+				return nil
 			}
 			if _, ok := ent.(map[string]any); ok && ctx.Reqdata != nil {
 				vs.Merge([]any{ent, testRecord(ctx)})
@@ -264,10 +268,10 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			vs.DelProp(ent, "$KEY")
 			out := vs.Clone(ent)
 			if "parts" == slotkind {
-				return self.partsAnswer(ctx, op.Entity, vs.GetProp(ent, "id"), _fetchdef,
-					respond(200, out, nil)), nil
+				return self.partsAnswer(ctx, op.Entity, vs.GetProp(ent, "id"), fetchdef,
+					respond(200, out, nil), body)
 			}
-			return respond(200, out, nil), nil
+			return respond(200, out, nil)
 		} else if op.Name == "remove" {
 			found := self.matching(ctx, op, entmap, ctx.Reqmatch)
 			ent := vs.GetElem(found, 0)
@@ -278,8 +282,11 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 				id := vs.GetProp(entm, "id")
 				vs.DelProp(entmap, id)
 			}
-			return respond(200, nil, nil), nil
+			return respond(200, nil, nil)
 		} else if op.Name == "create" {
+			if "parts" == slotkind && nil == body {
+				return nil
+			}
 			_ = self.buildArgs(ctx, op, ctx.Reqdata)
 			id := core.SentForm(utility.ParamValue(ctx, ctx.Point, "id"))
 			if id == nil {
@@ -303,14 +310,25 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 				vs.DelProp(entm, "$KEY")
 				out := vs.Clone(entm)
 				if "parts" == slotkind {
-					return self.partsAnswer(ctx, op.Entity, id, _fetchdef, respond(200, out, nil)), nil
+					return self.partsAnswer(ctx, op.Entity, id, fetchdef, respond(200, out, nil), body)
 				}
-				return respond(200, out, nil), nil
+				return respond(200, out, nil)
 			}
-			return respond(200, ent, nil), nil
+			return respond(200, ent, nil)
 		}
 
-		return respond(404, nil, map[string]any{"statusText": "Unknown operation"}), nil
+		return respond(404, nil, map[string]any{"statusText": "Unknown operation"})
+	}
+
+	testFetcher := func(ctx *core.Context, _fullurl string, fetchdef map[string]any) (any, error) {
+		if out := answer(ctx, fetchdef, nil); nil != out {
+			return out, nil
+		}
+		// A body is read only for a record that is there, and outside the lock,
+		// as its source can make a request of its own; the answer then looks the
+		// record up again.
+		data, err := requestBytes(fetchdef["body"])
+		return answer(ctx, fetchdef, &mockBody{data, err}), nil
 	}
 
 	// Optional network behaviour simulation over the mock transport. Enable
@@ -762,6 +780,12 @@ func tagged(stored *storedSlot) *storedSlot {
 	return stored
 }
 
+// A request's body as the mock read it.
+type mockBody struct {
+	data []byte
+	err  error
+}
+
 // The whole request body as bytes, copied: the caller keeps its own buffer.
 // Not bodyBytes: hmac_feature.go shares the package.
 func requestBytes(body any) ([]byte, error) {
@@ -908,7 +932,7 @@ func (f *TestFeature) slotRecord(ctx *core.Context, op *core.Operation, entmap m
 
 func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap map[string]any,
 	fetchdef map[string]any, way string,
-	respond func(int, any, map[string]any) map[string]any) map[string]any {
+	respond func(int, any, map[string]any) map[string]any, body *mockBody) map[string]any {
 	ent := f.slotRecord(ctx, op, entmap)
 	if nil == ent {
 		return respond(404, nil, map[string]any{"statusText": "Not found"})
@@ -925,8 +949,11 @@ func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap m
 	f.slotsMu.Unlock()
 
 	if "write" == way {
-		data, err := requestBytes(fetchdef["body"])
-		if nil != err {
+		if nil == body {
+			return nil
+		}
+		data := body.data
+		if nil != body.err {
 			return respond(400, nil, map[string]any{"statusText": "Bad Request"})
 		}
 		if 0 != precondition(stored, headers, false) {
@@ -989,11 +1016,10 @@ var partTypeRe = regexp.MustCompile(`(?im)^content-type:\s*([^\r\n]*)$`)
 
 // A multipart write fills a slot per binary field, named for the field.
 func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetchdef map[string]any,
-	answer map[string]any) map[string]any {
+	answer map[string]any, body *mockBody) map[string]any {
 	binary := binaryFields(ctx.Point)
-	data, err := requestBytes(fetchdef["body"])
 	m := boundaryRe.FindStringSubmatch(core.HeaderValue(fetchdef["headers"], "content-type"))
-	if nil != err || nil == m {
+	if nil != body.err || nil == m {
 		return map[string]any{"status": 400, "statusText": "Bad Request", "headers": map[string]any{}}
 	}
 	boundary := m[1]
@@ -1001,7 +1027,7 @@ func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetc
 		boundary = m[2]
 	}
 	delim := []byte("--" + boundary)
-	for _, chunk := range bytes.Split(data, delim)[1:] {
+	for _, chunk := range bytes.Split(body.data, delim)[1:] {
 		if bytes.HasPrefix(chunk, []byte("--")) {
 			break
 		}

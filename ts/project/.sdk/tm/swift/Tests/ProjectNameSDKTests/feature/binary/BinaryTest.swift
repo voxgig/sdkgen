@@ -1562,6 +1562,66 @@ final class BinaryTest: XCTestCase {
       SdkRunner.atPath(vm(("feature", .map(vm(("binary", .map(vm(("active", .bool(true)))))))))))
   }
 
+  final class Answered<T>: @unchecked Sendable { var made: Swift.Result<T, Error>? }
+
+  // What a call answers on a thread of its own, within 20 seconds. A source's
+  // request goes there as a pipe's writer makes it.
+  static func apart<T>(_ call: @escaping () throws -> T) throws -> T {
+    let box = Answered<T>()
+    let done = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      box.made = Swift.Result(catching: call)
+      done.signal()
+    }
+    guard done.wait(timeout: .now() + 20) == .success, let made = box.made else {
+      throw Failed(description: "the call did not return")
+    }
+    return try made.get()
+  }
+
+  // A reader over chunks that are each made as they are asked for.
+  static func made(_ chunks: [() throws -> Data]) -> () throws -> Data? {
+    var at = 0
+    return {
+      if chunks.count <= at { return nil }
+      at += 1
+      return try chunks[at - 1]()
+    }
+  }
+
+  static func storePartCase(_ slot: Slot) -> () throws -> Void {
+    let field = (gpath(slot.point, "body", "fields").asList?.items ?? [])
+      .first(where: { gp($0, "binary").asBool == true })
+    let fieldName = gp(field ?? .noval, "name").asString ?? "file"
+    return {
+      let sdk = try ProjectNameSDK.testSDK(
+        vm(("entity", .map(vm((slot.entity, .map(vm(("p1", .map(needs(slot.point)))))))))),
+        SdkRunner.atPath(vm(("feature", .map(vm(("binary", .map(vm(("active", .bool(true)))))))))))
+      func write(_ chunks: [() throws -> Data]) throws -> ProjectNameEntityBase {
+        let args = VMap(needs(slot.point).entries)
+        args.entries[fieldName] = .nat(try BinarySource.stream(sdk, made(chunks), name: "part.bin"))
+        args.entries["$action"] = gpath(slot.point, "select", "$action")
+        let ent = slot.make(sdk)
+        switch slot.op {
+        case "create": _ = try ent.create(args, nil)
+        case "patch": _ = try ent.patch(args, nil)
+        default: _ = try ent.update(args, nil)
+        }
+        return ent
+      }
+      let ent = try apart {
+        try write([{ Data("whole ".utf8) }, {
+          _ = try apart { try write([{ Data("other".utf8) }]) }
+          return Data("part".utf8)
+        }])
+      }
+      let id = gp(ent.data(nil), "id")
+      let store = sdk.features.compactMap { $0 as? TestFeature }.first?.slots()
+      let described = gpath(store, slot.entity, id.asString ?? stringify(id), fieldName)
+      try check(gp(described, "size").asInt == 10, jsonify(.map(store ?? VMap()), indent: 0))
+    }
+  }
+
   static func storeCases() -> [Case] {
     let found = slots()
     var out: [Case] = []
@@ -1690,7 +1750,20 @@ final class BinaryTest: XCTestCase {
             nil, nil)
           try check(try h.bytes(nil, nil) == content, "read back")
         }
+
+        add(slot, "put() of a source that reads from the same client stores it whole") {
+          let sdk = offline(reading)
+          let (_, h) = try handleOf(sdk, slot, both)
+          let (_, other) = try handleOf(sdk, slot, both)
+          let copied = made([{ try apart { try other.bytes(nil, nil) } }, { content }])
+          _ = try apart { try h.put(try BinarySource.stream(sdk, copied), nil, nil) }
+          try check(try h.bytes(nil, nil) == seeded(reading) + content, "read back")
+        }
       }
+    }
+
+    for slot in has("stream") ? found.multipart : [] {
+      add(slot, "a file part whose source writes with the same client is stored whole", storePartCase(slot))
     }
     return out
   }

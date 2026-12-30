@@ -697,6 +697,29 @@
     ((:match-set ent) (jmap (concat (held-by read) (held-by slot))))
     [c ent h]))
 
+;; What a call answers on a thread of its own, within 20 seconds. A source's
+;; request goes there as a pipe's writer makes it: the lock a request holds
+;; admits its own thread again.
+(defn- apart [f]
+  (let [made (java.util.concurrent.FutureTask. ^Callable f)]
+    (doto (Thread. made) (.setDaemon true) (.start))
+    (.get made 20 java.util.concurrent.TimeUnit/SECONDS)))
+
+(defn- store-part-case [slot]
+  [(str (label slot) ": a file part whose source writes with the same client is stored whole")
+   (fn []
+     (let [c (client/test-sdk (vs/jm "entity" (vs/jm (:entity slot) (vs/jm "p1" (jmap (params slot)))))
+                              (t/at-path (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true)))))
+           write (fn [chunks]
+                   (let [src (client/binary-stream c chunks {:name "part.bin"})]
+                     ((ens (:entity slot) (:op slot)) ((ens (:entity slot) "make") c nil)
+                      (jmap (concat (params slot) (select slot) [[(:field slot) src]])) nil)))
+           copied (lazy-cat [(latin1 "whole ")]
+                            (do (apart #(write [(latin1 "other")])) [(latin1 "part")]))
+           id (vs/getprop ((:data-get (apart #(write copied)))) "id")
+           test (some #(when (= "test" (core/feature-get-name %)) %) @(core/client-features c))]
+       (t/is-eq (vs/getpath ((get @test "slots")) [(:entity slot) id (:field slot) "size"]) 10 "the part's size")))])
+
 (defn- store-cases [has found]
   (let [reads (:read found)
         readable (fn [s] (some #(when (and (= (:entity %) (:entity s)) (= (:slot %) (:slot s))) %) reads))]
@@ -772,8 +795,17 @@
                      [["put() of a stream is read back whole"
                        (fn [] (let [[c _ h] (storing read slot)]
                                 (handle-put h (client/binary-stream c [(latin1 "two ") (latin1 "chunks")] {:type (:media read)}))
-                                (t/is-eq (String. ^bytes (handle-bytes h) "ISO-8859-1") "two chunks" "read back")))]]))]
-       [(str (label slot) ": " nm) f]))))
+                                (t/is-eq (String. ^bytes (handle-bytes h) "ISO-8859-1") "two chunks" "read back")))]
+                      ["put() of a source that reads from the same client is read back whole"
+                       (fn [] (let [[c _ h] (storing read slot)
+                                    held (jmap (concat (held-by read) (held-by slot)))
+                                    copied (lazy-cat [(apart #(handle-bytes (second (handle-of c slot held))))]
+                                                     [(latin1 " more")])]
+                                (apart #(handle-put h (client/binary-stream c copied {:type (:media read)})))
+                                (t/is-true (same? (handle-bytes h) (byte-array (concat (seed-of read) (latin1 " more"))))
+                                           "read back")))]]))]
+       [(str (label slot) ": " nm) f])
+     (when (has "stream") (map store-part-case (:multipart found))))))
 
 (defn- run-store [rec has found]
   (if (empty? (:read found))

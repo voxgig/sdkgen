@@ -92,6 +92,7 @@ sub with_timeout {
   my $armed = eval { Time::HiRes::ualarm(int($ms * 1000)); 1 };
   $fetchdef = { %$fetchdef, 'timeout' => $ms, 'deadline' => $start + $ms / 1000 } unless $armed;
   my $ok = eval {
+    local $ProjectNameUtilities::ARMED = $armed;
     ($res, $err) = $inner->($ctx, $url, $fetchdef);
     1;
   };

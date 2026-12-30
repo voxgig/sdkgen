@@ -872,6 +872,41 @@
                (t/is-eq (sent stub) 1 "the recovered op reaches the wire")
                (credential-is (:auth (call-at stub 0)) "RECOVERED01" "recovered")))))
 
+    ;; A lookup its call's limit interrupts is no answer to the request that
+    ;; waits for it, which asks the chain itself.
+    (chk "secrets-an-interrupted-lookup-is-asked-again"
+         (fn []
+           (let [entered (java.util.concurrent.CountDownLatch. 1)
+                 asked (atom 0)
+                 slow (reify provider/Provider
+                        (lookup [_ n]
+                          (when (= n CREDID)
+                            (when (= 1 (swap! asked inc))
+                              (.countDown entered)
+                              (try (Thread/sleep 10000)
+                                   (catch InterruptedException _
+                                     (.interrupt (Thread/currentThread))
+                                     (throw (sekreto/sekretoerror "the lookup was interrupted")))))
+                            "WAITKEY01"))
+                        (describe [_] "slow:test"))
+                 stub (counting-fetch)
+                 sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt slow)))
+                 answers (atom {})
+                 asking (fn [at]
+                          (doto (Thread. ^Runnable #(swap! answers assoc at (client/direct sdk (vs/jm "path" at))))
+                            (.start)))
+                 stopped (asking "/stopped")
+                 _ (.await entered)
+                 waiting (asking "/thing")]
+             (while (= Thread$State/RUNNABLE (.getState ^Thread waiting)) (Thread/sleep 1))
+             (.interrupt ^Thread stopped)
+             (doseq [^Thread thread [stopped waiting]] (.join thread))
+             (t/is-eq (vs/getprop (get @answers "/stopped") "ok") false "the interrupted request fails")
+             (t/is-eq (vs/getprop (get @answers "/thing") "ok") true
+                      (str "the request that waited: " (brief (get @answers "/thing"))))
+             (credential-is (:auth (call-at stub 0)) "WAITKEY01" "the request that waited")
+             (t/is-eq @asked 2 "lookups"))))
+
     ;; ---- DECLARATIVE SPECS, IN BOTH SPELLINGS ----
     ;;
     ;; The option pipeline delivers string-keyed struct maps; a caller may
@@ -1106,6 +1141,78 @@
                (credential-is (:auth (second (api-calls stub)))
                               (str "ACCESS0" (count (token-calls stub))) "the renewed token")
                (println (str "secrets: refresh grant renewed " renewed " token(s) on expiry")))))
+
+      (chk "secrets-exchange-a-new-refresh-token-an-answer-gives-is-the-one-sent-next-until-the-store-changes-its-own"
+           (fn []
+             (let [;; A stub whose token answers hold what `more` gives for the
+                   ;; body of the request too, or refuse it where that is nil.
+                   answering (fn [api more]
+                               (let [stub (grant-fetch :api api)]
+                                 (assoc stub :fetch
+                                        (fn [url fetchdef]
+                                          (let [[res err] ((:fetch stub) url fetchdef)]
+                                            (if-not (str/ends-with? url tokenpath)
+                                              [res err]
+                                              (if-let [extra (more (core/json-parse (str (vs/getprop fetchdef "body"))))]
+                                                [(response 200 (doto ((vs/getprop res "json")) (.putAll extra))) nil]
+                                                [(response 401 (vs/jm)) nil])))))))
+                   seen (atom {:held 0 :uncached 0 :changed 0 :kept 0})]
+               (doseq [cache [true false]]
+                 (let [;; An endpoint that takes each refresh token once, and answers with the next.
+                       store (atom "REFRESH01")
+                       takes (atom @store)
+                       sent-tokens (atom [])
+                       stub (answering #(if (odd? %) 401 200)
+                                       (fn [body]
+                                         (let [token (vs/getprop body "refresh_token")
+                                               taken (= @takes token)]
+                                           (swap! sent-tokens conj token)
+                                           (when taken
+                                             (vs/jm "refresh_token"
+                                                    (reset! takes (str "ROTATED0" (count @sent-tokens))))))))
+                       chain (reify provider/Provider
+                               (lookup [_ n] (when (= n "refresh_token") @store))
+                               (describe [_] "changing:test"))
+                       sdk (live-sdk stub :secrets (sekopts "name" "refresh_token" "cache" cache
+                                                            "providers" (vs/jt chain) "exchange" (xopts)))
+                       went (fn [path] (client/direct sdk (vs/jm "path" path)))]
+                   (doseq [path ["/one" "/two"]]
+                     (let [res (went path)]
+                       (t/is-eq (vs/getprop res "ok") true
+                                (str path ", cache " cache ": sent " @sent-tokens ", " (brief res)))))
+                   (t/is-eq @sent-tokens ["REFRESH01" "ROTATED01" "ROTATED02"] (str "cache " cache))
+                   (swap! seen update (if cache :held :uncached) + 2)
+
+                   (t/is-true (and (registered? sdk "ROTATED01") (registered? sdk "ROTATED02"))
+                              "the clean registry lacks a new refresh token")
+
+                   (when-not cache
+                     (reset! takes (reset! store "REFRESH02"))
+                     (let [res (went "/three")]
+                       (t/is-eq (vs/getprop res "ok") true
+                                (str "a changed store: sent " @sent-tokens ", " (brief res)))
+                       (t/is-eq (nth @sent-tokens 3 nil) "REFRESH02" "a changed store")
+                       (swap! seen update :changed inc)))))
+
+               ;; What each kind of request sends next, by what the answer holds.
+               (doseq [[request answer next] [["refresh" {"refresh" "NEXT01"} "NEXT01"]
+                                              ["refreshToken" {"refreshToken" "NEXT01" "refresh_token" "OTHER01"} "NEXT01"]
+                                              ["refreshToken" {"refresh_token" "NEXT01"} "NEXT01"]
+                                              ["refresh_token" {"refresh_token" ""} "REFRESH01"]
+                                              ["api_key" {"api_key" "OTHER01" "refresh_token" "OTHER01"} "REFRESH01"]]]
+                 (let [stub (answering #(if (= 1 %) 401 200) (constantly answer))]
+                   (client/direct (live-sdk stub :secrets (doto (xsecrets)
+                                                            (vs/setprop "exchange"
+                                                                        (doto (xopts) (vs/setprop "request" request)))))
+                                  (vs/jm "path" "/thing"))
+                   (t/is-eq (mapv #(into {} (core/json-parse (str (:body %)))) (token-calls stub))
+                            [{request "REFRESH01"} {request next}]
+                            (str request " answered " answer))
+                   (when (= "REFRESH01" next) (swap! seen update :kept inc))))
+
+               (println (str "secrets: rotated refresh tokens: sent next " (:held @seen) " of 2, with cache off "
+                             (:uncached @seen) " of 2, a changed store's " (:changed @seen)
+                             " of 1, another kind's kept " (:kept @seen) " of 2")))))
 
       ;; exchange.url is the token endpoint and path is not read, and a client
       ;; cannot be built with a url that is not absolute http(s).

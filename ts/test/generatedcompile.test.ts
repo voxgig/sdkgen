@@ -3068,6 +3068,8 @@ describe('auth off', () => {
     authOff('js', probe.out, 'option')
     clientGrant('js', probe.out)
     refreshExpiry('js', probe.out)
+    refreshRotated('js', probe.out)
+    carriedToken('js', probe.out)
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
     ownCredential('js', probe.out)
@@ -3163,6 +3165,7 @@ describe('auth off', () => {
     authOff('lua', out, 'option')
     clientGrant('lua', out)
     refreshExpiry('lua', out)
+    refreshRotated('lua', out)
     exchangeUrl('lua', out)
     refusalBare('lua', out)
     ownCredential('lua', out)
@@ -3232,6 +3235,7 @@ describe('auth off', () => {
     authOff('rb', probe.out, 'option')
     clientGrant('rb', probe.out)
     refreshExpiry('rb', probe.out)
+    refreshRotated('rb', probe.out)
     exchangeUrl('rb', probe.out)
     refusalBare('rb', probe.out)
     ownCredential('rb', probe.out)
@@ -3343,6 +3347,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     authOff('c', out, 'option')
     clientGrant('c', out)
     refreshExpiry('c', out)
+    refreshRotated('c', out)
     exchangeUrl('c', out)
     refusalBare('c', out)
     ownCredential('c', out)
@@ -3948,7 +3953,7 @@ int main(void) {
     const sdkroot = Path.join(tmp, 'perl-secrets')
     await generateTo('perl', sdkroot,
       SECRETS_MODEL,
-      ['test', 'log', 'secrets'])
+      ['test', 'log', 'secrets', 'timeout'])
 
     // The shipped suite must actually be there: `perl <path>` on a missing
     // file IS an error, but a lane whose runner moved would then fail for
@@ -3991,6 +3996,10 @@ int main(void) {
     authOff('perl', probe.out, 'option')
     clientGrant('perl', probe.out)
     refreshExpiry('perl', probe.out)
+    refreshRotated('perl', probe.out)
+    for (const line of STOPPED_LINES) {
+      ok(line.test(probe.out), 'perl: the secrets suite did not print ' + line + ':\n' + tail(probe.out))
+    }
     exchangeUrl('perl', probe.out)
     refusalBare('perl', probe.out)
     ownCredential('perl', probe.out)
@@ -4064,6 +4073,7 @@ int main(void) {
     authOff('zig', out, 'option')
     clientGrant('zig', out)
     refreshExpiry('zig', out)
+    refreshRotated('zig', out)
     exchangeUrl('zig', out)
     refusalBare('zig', out)
     ownCredential('zig', out)
@@ -4139,6 +4149,7 @@ int main(void) {
     authOff('swift', probe.out, 'option')
     clientGrant('swift', probe.out)
     refreshExpiry('swift', probe.out)
+    refreshRotated('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
     ownCredential('swift', probe.out)
@@ -4297,6 +4308,7 @@ func TestTypesProbe(t *testing.T) {
     authOff('csharp', probe.out, 'option')
     clientGrant('csharp', probe.out)
     refreshExpiry('csharp', probe.out)
+    refreshRotated('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
     ownCredential('csharp', probe.out)
@@ -4352,6 +4364,7 @@ func TestTypesProbe(t *testing.T) {
     authOff('cpp', out, 'option')
     clientGrant('cpp', out)
     refreshExpiry('cpp', out)
+    refreshRotated('cpp', out)
     exchangeUrl('cpp', out)
     refusalBare('cpp', out)
     ownCredential('cpp', out)
@@ -4876,6 +4889,7 @@ echo get_class($client->ContactsField(null)), ' ',
     authOff('clojure', probe.out, 'option')
     clientGrant('clojure', probe.out)
     refreshExpiry('clojure', probe.out)
+    refreshRotated('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
     refusalBare('clojure', probe.out)
     ownCredential('clojure', probe.out)
@@ -4947,6 +4961,7 @@ echo get_class($client->ContactsField(null)), ' ',
     authOff('ocaml', out, 'option')
     clientGrant('ocaml', out)
     refreshExpiry('ocaml', out)
+    refreshRotated('ocaml', out)
     exchangeUrl('ocaml', out)
     refusalBare('ocaml', out)
     ownCredential('ocaml', out)
@@ -5141,6 +5156,37 @@ function refreshExpiry(target: string, out: string) {
   ok(null != line, target + ': the secrets suite did not say what its refresh grant ' +
     'renewed on expiry:\n' + tail(out))
   ok(0 < Number(line![1]), target + ': a refresh-grant token past its expires_in was not renewed')
+}
+
+
+// Each secrets suite refreshes at an endpoint that takes each refresh token
+// once and answers with the next, and says how often the next one was sent, with
+// caching on and off, how often a store's changed token took its place, and how
+// often an exchange that sends another kind of secret sent the same one again.
+const ROTATED_LINE = new RegExp('secrets: rotated refresh tokens: sent next ([1-9]\\d*) of \\1, ' +
+  "with cache off ([1-9]\\d*) of \\2, a changed store's ([1-9]\\d*) of \\3, " +
+  "another kind's kept ([1-9]\\d*) of \\4")
+
+function refreshRotated(target: string, out: string) {
+  ok(ROTATED_LINE.test(out), target + ': the secrets suite did not send each new refresh token ' +
+    'an endpoint gave:\n' + tail(out))
+}
+
+
+// The secrets suites of these targets hold a request between its auth step and
+// its send while another refreshes the token, and have one refused at each step
+// around the end of a refresh. The threaded targets' concurrency suites say the
+// same of requests on threads of their own (REFRESH_LINES).
+const CARRIED_LINES = [
+  /secrets: a request refused on the token it carried took the one refreshed since: 1 exchange\(s\)/,
+  /secrets: a refusal at [1-9]\d* step\(s\) around the end of a refresh took its token/,
+]
+const CARRIED_TARGETS = ['ts', 'js']
+
+function carriedToken(target: string, out: string) {
+  for (const line of CARRIED_TARGETS.includes(target) ? CARRIED_LINES : []) {
+    ok(line.test(out), target + ': the secrets suite did not report (' + line.source + '):\n' + tail(out))
+  }
 }
 
 
@@ -5539,6 +5585,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     authOff('elixir', out, 'option')
     clientGrant('elixir', out)
     refreshExpiry('elixir', out)
+    refreshRotated('elixir', out)
     exchangeUrl('elixir', out)
     refusalBare('elixir', out)
     ownCredential('elixir', out)
@@ -5568,6 +5615,7 @@ const HEAP_LINES = [
   /heap: results: \d+ rounds of \d+ calls: \d+ row\(s\) held by results, \d+ by the clients, \d+ dropped by them, 0 by nothing; unscoped control, \d+ rounds: [1-9]\d* by nothing$/m,
   /heap: own scopes: \d+ rounds of reads left 0 row\(s\); with writes, \d+ row\(s\) the clients hold, \d+ dropped by them, 0 by nothing$/m,
   /heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+, telemetry max 5 [\d.+]+$/m,
+  /heap: values registered to be masked: (\d+) of \1 masked, 0 row\(s\) left$/m,
   /heap: a client returned from a scope: (\d+) of \1 operations$/m,
   /heap: cold caches filled in a scope, then a second client: (\d+) of \1 operations$/m,
   /heap: lazy fills: 2 of 2 operations, each in a scope of its own$/m,
@@ -5896,6 +5944,8 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
         authOff(lane.target, out, 'option')
         clientGrant(lane.target, out)
         refreshExpiry(lane.target, out)
+        refreshRotated(lane.target, out)
+        carriedToken(lane.target, out)
         exchangeUrl(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
@@ -6066,6 +6116,8 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         authOff(lane.target, out, 'option')
         clientGrant(lane.target, out)
         refreshExpiry(lane.target, out)
+        refreshRotated(lane.target, out)
+        carriedToken(lane.target, out)
         exchangeUrl(lane.target, out)
         refusalBare(lane.target, out)
         replaced(lane.target, out, 'header')
@@ -12559,6 +12611,12 @@ const CLEAN_CONTENT_LINE = /clean: content swept (\d+) surface\(s\), (\d+) leak\
 // The third: the same search, for a response of bytes.
 const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
+// An answer whose text states a secret that only its field's name gives away.
+const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
+
+// The targets that mask it.
+const ANSWER_TARGETS = ['js', 'ts']
+
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
 // says so.
@@ -13183,6 +13241,15 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
   ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
   strictEqual(Number(answered![2]), 0,
     'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
+
+  if (ANSWER_TARGETS.includes(lane.target)) {
+    const answer = ran.out.match(CLEAN_ANSWER_LINE)
+    ok(null != answer, 'the ' + lane.target + ' sweep did not report a search ' +
+      'for a field of an answer:\n' + tail(ran.out))
+    ok(0 < Number(answer![1]), 'the ' + lane.target + ' sweep searched no answer')
+    strictEqual(Number(answer![2]), 0,
+      'the ' + lane.target + ' sweep found a field of an answer that left the SDK')
+  }
 
   if (CAPABILITY_TARGETS.includes(lane.target)) {
     const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
@@ -13823,6 +13890,26 @@ const BASIC_AUTH_MODEL = `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 `
 
+// A credential the client places, which the secrets feature refreshes.
+const PLACED_AUTH_MODEL = 'main: kit: config: auth: active: true\n'
+
+// Requests at once that need a token share one refresh: the first requests,
+// requests refused for their token, requests made while one is refreshed, and
+// requests past the token's life.
+const REFRESH_LINES = [
+  /\brefresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)\s*$/m,
+  /\brefusal: ([1-9]\d*) of \1 refused requests shared 1 refresh\(s\)\s*$/m,
+  /\bplacement: ([1-9]\d*) of \1 requests made while a token was refreshed shared 1 refresh\(s\)\s*$/m,
+  /\brenewal: ([1-9]\d*) of \1 requests past their token's life shared 1 refresh\(s\)\s*$/m,
+]
+
+// Where a call's time limit interrupts it, the refresh it was making goes on,
+// and one that is never answered ends at a limit of its own.
+const STOPPED_LINES = [
+  /\bstopped: ([1-9]\d*) of \1 requests answered after a call's limit stopped it refreshing, 2 refresh token\(s\) sent once each\s*$/m,
+  /\bunanswered: ([1-9]\d*) of \1 requests ended with a refresh that got no answer\s*$/m,
+]
+
 const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   target: 'cpp',
   runner: 'test/concurrency_test.cpp',
@@ -13840,10 +13927,12 @@ const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   },
   every: true,
   ran: [
-    /concurrency_test: 9 tests, 14 checks, 0 failures/,
+    /concurrency_test: 15 tests, 30 checks, 0 failures/,
     /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
     /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
     /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
+    ...REFRESH_LINES,
+    /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
     ABANDONED_WRITES,
     ABANDONED_COST,
   ],
@@ -13869,8 +13958,8 @@ const OCAML_CONCURRENCY_LANE: ConcurrencyLane = {
     /^test mode: kept ([1-9]\d*) of \1 records$/m,
     /^cache: max 0 answered 2 of 2 requests$/m,
     /^signing: ([1-9]\d*) signing clients signed ([1-9]\d*) and resolved \2 of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
-    /^refresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/m,
-    /concurrency_test: 8 passed, 0 failed/,
+    ...REFRESH_LINES,
+    /concurrency_test: 11 passed, 0 failed/,
   ],
   unsupported: /Cannot find file .*threads\.cma/,
 }
@@ -13896,6 +13985,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFirstRequestsSucceed\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentResolutionsShareOneCachedOperation\b/m,
@@ -13905,8 +13995,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptLeavesItsCallAlone\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
-      /^\s*Total tests: 8\b/m,
+      /^\s*Total tests: 12\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -13921,6 +14012,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     exec: goConcurrency,
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /^--- PASS: TestConcurrentFirstRequests /m,
       /^--- PASS: TestConcurrentOperationResolution /m,
@@ -13933,6 +14025,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^--- PASS: TestConcurrentAbandonedAttempt /m,
       /^--- PASS: TestConcurrentAbandonedCost /m,
       /: features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -13951,9 +14044,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
-      /Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -13970,9 +14065,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: gradle, args: ['--console=plain', 'test', '--tests', '*ConcurrencyTest*'] }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
-      /<testsuite name="[^"]*ConcurrencyTest" tests="8" skipped="0" failures="0" errors="0"/,
+      /<testsuite name="[^"]*ConcurrencyTest" tests="12" skipped="0" failures="0" errors="0"/,
       /^\s*features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -13994,11 +14091,14 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConcurrencyTestMain'] }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     // The concurrency checks, and the shared config check that ends every
     // report.
     ran: [
-      /CONCURRENCY PASS 10 {2}FAIL 0/,
+      /CONCURRENCY PASS 15 {2}FAIL 0/,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
+      /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14013,7 +14113,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     extra: undefined,
     exec: cppConcurrencyPlain,
     ran: [
-      /concurrency_test: 9 tests, 14 checks, 0 failures/,
+      /concurrency_test: 15 tests, 14 checks, 0 failures/,
       /concurrency_test: 0 of [1-9]\d* requests carried the Basic pair/,
       /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
       /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
@@ -14029,6 +14129,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     // -rP shows what a passing test printed, the features line among it.
     command: () => pytest(['test/test_concurrency.py', '-v', '-rP', '-p', 'no:cacheprovider']),
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /::test_concurrent_resolutions_share_one_cached_operation PASSED/,
       /::test_concurrent_registration_keeps_every_secret_masked PASSED/,
@@ -14036,6 +14137,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /::test_concurrent_features_count_each_request_once PASSED/,
       /::test_concurrent_test_mode_requests_succeed PASSED/,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
     ],
   },
   {
@@ -14044,6 +14146,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     needs: 'ruby with minitest',
     command: () => minitest(['test/concurrency_test.rb', '-v']),
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /ConcurrencyTest#test_concurrent_resolutions_share_one_cached_operation = [\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_registration_keeps_every_secret_masked = [\d.]+ s = \./,
@@ -14052,7 +14155,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /ConcurrencyTest#test_concurrent_features_count_each_request_once = [^=]*[\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_test_mode_requests_succeed = [\d.]+ s = \./,
       /^features: ran ([1-9]\d*) of \1$/m,
-      /^5 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      ...REFRESH_LINES,
+      /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
+      ...STOPPED_LINES,
+      /^13 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {
@@ -14065,9 +14171,13 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 7 check\(s\), 0 failed$/m,
+      /^concurrency: 14 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
+      /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
+      ...STOPPED_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14103,11 +14213,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
       /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
-      /\brefresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/m,
+      ...REFRESH_LINES,
+      ...STOPPED_LINES,
       /\block: the server outlived its starter's application$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      exunitPassed('9'),
+      exunitPassed('14'),
     ],
   },
   {
@@ -14126,13 +14237,15 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'ConcurrencyTest'] }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
       /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      /Executed 7 tests, with 0 failures/,
+      /Executed 11 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,
@@ -14150,7 +14263,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^cache: skipped, this SDK lacks the cache feature$/m,
       /^signing: skipped, this SDK lacks the hmac or the secrets feature$/m,
       /^refresh: skipped, this SDK lacks the secrets feature$/m,
-      /concurrency_test: 8 passed, 0 failed/,
+      /^refusal: skipped, this SDK lacks the secrets feature$/m,
+      /^placement: skipped, this SDK lacks the secrets feature$/m,
+      /^renewal: skipped, this SDK lacks the secrets feature$/m,
+      /concurrency_test: 11 passed, 0 failed/,
     ],
   },
 ]
@@ -15699,6 +15815,8 @@ describe('the secrets suite runs from a generated SDK', () => {
       authOff(lane.target, ran.out, 'option')
       clientGrant(lane.target, ran.out)
       refreshExpiry(lane.target, ran.out)
+      refreshRotated(lane.target, ran.out)
+      carriedToken(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
       ownCredential(lane.target, ran.out)

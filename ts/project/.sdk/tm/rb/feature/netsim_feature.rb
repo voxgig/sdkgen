@@ -130,6 +130,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
   end
 
   def _track(ctx, applied)
+    explain = ctx.ctrl && ctx.ctrl.explain
     seen = @lock.synchronize do
       kept = @client.instance_variable_get(:@_netsim)
       if kept.nil?
@@ -141,11 +142,9 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
       records << applied
       max = @options["max"].nil? ? 1000 : @options["max"]
       records.shift while !records.empty? && records.length > max
-      { "calls" => kept["calls"], "applied" => records.dup }
+      { "calls" => kept["calls"], "applied" => records.dup } if explain
     end
-    if ctx.ctrl && ctx.ctrl.explain
-      ctx.ctrl.explain["netsim"] = seen
-    end
+    explain["netsim"] = seen if explain
   end
 
   # Build a transport-shaped response (matching the test feature's mock)

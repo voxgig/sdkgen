@@ -685,7 +685,9 @@ let () =
       check "the body has no indentation"
         (getp (getp tc "fetchdef") "body" = Str "{\"refresh_token\":\"R1\"}");
       check "the exchange follows no redirect"
-        (getp (getp tc "fetchdef") "redirect" = Str "manual"));
+        (getp (getp tc "fetchdef") "redirect" = Str "manual");
+      check "the exchange states its own limit, in seconds"
+        (getp (getp tc "fetchdef") "timeout" = Num 30.));
 
   test "exchange.an_answer_of_its_text_alone_is_read_past_a_byte_order_mark" (fun () ->
       let (r, fetch) = recorder () in
@@ -794,6 +796,68 @@ let () =
       check "the renewed token is sent"
         (credential_is (auth_of r 1) ("ACCESS" ^ string_of_int (List.length (token_calls r))));
       Printf.printf "secrets: refresh grant renewed %d token(s) on expiry\n" renewed);
+
+  test "exchange.a_new_refresh_token_is_the_one_sent_next_until_the_store_changes_its_own" (fun () ->
+      let first = "REFRESH01" in
+      let held = ref 0 and uncached = ref 0 and changed = ref 0 and kept = ref 0 in
+      let access r = ("access_token", Str ("ACCESS0" ^ string_of_int (List.length (token_calls r)))) in
+      (* The API refuses each request once. *)
+      let api r = status_res (if 1 = List.length (api_calls r) mod 2 then 401 else 200)
+          (jo [("id", Str "r01")]) in
+      let sent r request tokens =
+        let bodies = ja (List.map body_of (token_calls r)) in
+        check (request ^ " sent " ^ stringify bodies)
+          (veq bodies (ja (List.map (fun token -> jo [(request, Str token)]) tokens))) in
+
+      List.iter (fun cache ->
+          let store = ref first and takes = ref first in
+          let (r, fetch) = recorder () in
+          (* An endpoint that takes each refresh token once, and answers with the next. *)
+          r.reply <- Some (fun _n url fd ->
+              if not (is_token url) then api r
+              else if getp (body_of (jo [("fetchdef", fd)])) "refresh_token" <> Str !takes
+              then status_res 400 (empty_map ())
+              else begin
+                takes := "ROTATED0" ^ string_of_int (List.length (token_calls r));
+                ok200 (jo [access r; ("refresh_token", Str !takes)])
+              end);
+          let provider = vfunc1 (fun name -> if name = Str "refresh_token" then Str !store else Null) in
+          let client = live fetch [("providers", ja [provider]); ("name", Str "refresh_token");
+                                   ("cache", Bool cache); xchg []] in
+          List.iter (fun path ->
+              check (path ^ " was refused") (res_ok (direct ~path client));
+              incr (if cache then held else uncached)) ["/one"; "/two"];
+          sent r "refresh_token" [first; "ROTATED01"; "ROTATED02"];
+
+          let rootctx = match client.cl_rootctx with Some c -> c | None -> failwith "no root context" in
+          let said = stringify ((cu rootctx).u_clean rootctx (Str "sent ROTATED01, then ROTATED02")) in
+          check ("the diagnostics leaked a refresh token: " ^ said) (not (contains said "ROTATED0"));
+
+          if not cache then begin
+            store := "REFRESH02";
+            takes := !store;
+            check "a changed store: the request was refused" (res_ok (direct ~path:"/three" client));
+            sent r "refresh_token" [first; "ROTATED01"; "ROTATED02"; "REFRESH02"];
+            incr changed
+          end) [true; false];
+
+      (* What each kind of request sends next, by what the answer holds. *)
+      List.iter (fun (request, answer, next) ->
+          let (r, fetch) = recorder () in
+          r.reply <- Some (fun _n url _fd ->
+              if is_token url then ok200 (jo (access r :: List.map (fun (k, v) -> (k, Str v)) answer))
+              else api r);
+          ignore (direct (live fetch [refresh_chain first; ("name", Str "refresh_token");
+                                      xchg [("request", Str request)]]));
+          sent r request [first; next];
+          if next = first then incr kept)
+        [ ("refresh", [("refresh", "NEXT01")], "NEXT01");
+          ("refreshToken", [("refreshToken", "NEXT01"); ("refresh_token", "OTHER01")], "NEXT01");
+          ("refreshToken", [("refresh_token", "NEXT01")], "NEXT01");
+          ("refresh_token", [("refresh_token", "")], first);
+          ("api_key", [("api_key", "OTHER01"); ("refresh_token", "OTHER01")], first) ];
+      Printf.printf "secrets: rotated refresh tokens: sent next %d of 2, with cache off %d of 2, \
+                     a changed store's %d of 1, another kind's kept %d of 2\n" !held !uncached !changed !kept);
 
   (* exchange.url is the token endpoint and path is not read, and a client
    * cannot be built with a url that is not absolute http(s). *)
@@ -1227,7 +1291,8 @@ let () =
             check (what ^ ": the client's Basic credentials")
               (getp h "authorization" = Str ("Basic " ^ base64_encode basic));
             check (what ^ ": the form body") (getp fd "body" = Str body);
-            check (what ^ ": no redirect followed") (getp fd "redirect" = Str "manual"))
+            check (what ^ ": no redirect followed") (getp fd "redirect" = Str "manual");
+            check (what ^ ": its own limit, in seconds") (getp fd "timeout" = Num 30.))
           (token_calls r);
         refreshed := !refreshed + List.length (token_calls r) in
 

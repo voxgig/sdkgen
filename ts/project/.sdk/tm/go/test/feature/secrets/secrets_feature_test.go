@@ -303,6 +303,38 @@ func min(a, b int) int {
 	return b
 }
 
+// answering is this transport with a token endpoint that `answer` has the last
+// word on: given the field and the value a refresh sent, it gives the fields it
+// adds, or nil to refuse it.
+func (w *wire) answering(answer func(field string, sent string) map[string]any) func(
+	string, map[string]any) (map[string]any, error) {
+	return func(url string, fetchdef map[string]any) (map[string]any, error) {
+		res, err := w.fetch(url, fetchdef)
+		if nil != err || !strings.HasSuffix(url, "/"+w.tokenpath) {
+			return res, err
+		}
+		body, _ := fetchdef["body"].(string)
+		var added map[string]any
+		for field, sent := range refreshBody(body) {
+			added = answer(field, sent)
+		}
+		payload := map[string]any{}
+		if nil == added {
+			res["status"] = 401
+		} else {
+			payload = with(res["json"].(func() any)().(map[string]any), added)
+		}
+		res["json"] = func() any { return payload }
+		return res, nil
+	}
+}
+
+func refreshBody(body string) map[string]string {
+	sent := map[string]string{}
+	json.Unmarshal([]byte(body), &sent)
+	return sent
+}
+
 // api returns the recorded calls that did NOT go to the token endpoint.
 func (w *wire) api() []wirecall {
 	w.mu.Lock()
@@ -959,6 +991,106 @@ func TestSecretsExchange(t *testing.T) {
 		}
 		credentialIs(t, w.api()[1].auth, "ACCESS0"+strconv.Itoa(len(w.token())))
 		fmt.Printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed)
+	})
+
+	t.Run("a new refresh token an answer gives is the one sent next, until the store changes its own", func(t *testing.T) {
+		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+		client := func(w *wire, cache bool, exchange map[string]any,
+			answer func(string, string) map[string]any) *sdk.ProjectNameSDK {
+			return secretsClient(w, map[string]any{
+				"system": map[string]any{"fetch": w.answering(answer)},
+				"feature": secretsOpts(map[string]any{
+					"name":     "refresh_token",
+					"cache":    cache,
+					"exchange": with(exchange, map[string]any{"active": true}),
+				}),
+			})
+		}
+		next, uncached, changed, kept := 0, 0, 0, 0
+
+		for _, cache := range []bool{true, false} {
+			os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+			w := makewire()
+			w.apistatus = []int{401, 200, 401, 200, 401, 200}
+			// It takes each refresh token once, and answers with the next.
+			takes, sent := "REFRESH01", []string{}
+			rotating := client(w, cache, nil, func(_ string, token string) map[string]any {
+				sent = append(sent, token)
+				if takes != token {
+					return nil
+				}
+				takes = "ROTATED0" + strconv.Itoa(len(sent))
+				return map[string]any{"refresh_token": takes}
+			})
+			direct := func(path string) {
+				t.Helper()
+				if res, err := rotating.Direct(map[string]any{"path": path}); nil != err || true != res["ok"] {
+					t.Fatalf("%s, cache %v: sent %v, answered %v %v", path, cache, sent, res, err)
+				}
+			}
+
+			direct("/one")
+			direct("/two")
+			if want := []string{"REFRESH01", "ROTATED01", "ROTATED02"}; !slices.Equal(want, sent) {
+				t.Fatalf("cache %v: sent %v", cache, sent)
+			}
+			if cache {
+				next += 2
+			} else {
+				uncached += 2
+			}
+
+			rootctx := rotating.GetRootCtx()
+			said := fmt.Sprint(rootctx.Utility.Clean(rootctx, "sent ROTATED01, then ROTATED02"))
+			if strings.Contains(said, "ROTATED0") {
+				t.Fatalf("the clean registry lacks a new refresh token: %s", said)
+			}
+
+			if !cache {
+				takes = "REFRESH02"
+				os.Setenv(envprefix+"REFRESH_TOKEN", takes)
+				direct("/three")
+				if "REFRESH02" != sent[3] {
+					t.Fatalf("a changed store: sent %v", sent)
+				}
+				changed++
+			}
+		}
+
+		// What each kind of request sends next, by what the answer holds.
+		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+		for _, kind := range []struct {
+			request string
+			answer  map[string]any
+			next    string
+		}{
+			{"refresh", map[string]any{"refresh": "NEXT01"}, "NEXT01"},
+			{"refreshToken", map[string]any{"refreshToken": "NEXT01", "refresh_token": "OTHER01"}, "NEXT01"},
+			{"refreshToken", map[string]any{"refresh_token": "NEXT01"}, "NEXT01"},
+			{"refresh_token", map[string]any{"refresh_token": ""}, "REFRESH01"},
+			{"api_key", map[string]any{"api_key": "OTHER01", "refresh_token": "OTHER01"}, "REFRESH01"},
+		} {
+			w := makewire()
+			w.apistatus = []int{401, 200}
+			client(w, true, map[string]any{"request": kind.request},
+				func(string, string) map[string]any { return kind.answer }).
+				Direct(map[string]any{"path": "/thing"})
+			sent := []map[string]string{}
+			for _, call := range w.token() {
+				sent = append(sent, refreshBody(call.body))
+			}
+			if want := []map[string]string{{kind.request: "REFRESH01"}, {kind.request: kind.next}}; !reflect.DeepEqual(want, sent) {
+				t.Fatalf("%s answered %v: sent %v", kind.request, kind.answer, sent)
+			}
+			if "REFRESH01" == kind.next {
+				kept++
+			}
+		}
+
+		fmt.Printf("secrets: rotated refresh tokens: sent next %d of 2, with cache off %d of 2, "+
+			"a changed store's %d of 1, another kind's kept %d of 2\n", next, uncached, changed, kept)
 	})
 
 	t.Run("exchange.url is the token endpoint and path is not read, and construction refuses a url that is not absolute http(s)", func(t *testing.T) {

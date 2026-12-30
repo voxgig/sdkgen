@@ -1396,7 +1396,10 @@ emitted broken source reached the fleet unchallenged.
   and the credential that a link states for itself. A client that registered
   those kept each one for good, and searched for them all whenever it cleaned
   anything. ts and js do this; the other targets still register them with the
-  client.
+  client. A string that holds JSON is masked by field name as well, by
+  `cleanFields` in ts and js: the text of an answer is kept beside the body
+  parsed from it, and a field that is masked in the one must not show in the
+  other. The other targets still mask a text by registered values alone.
 - **A body of bytes is DESCRIBED in a cleaned copy, never copied (ADR-006).**
   `clean` used to copy one like any other value, so a failed upload carried
   its file into the error, the explain record, the context a hook serialises

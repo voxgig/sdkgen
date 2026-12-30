@@ -15,6 +15,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -1468,6 +1470,57 @@ void partsCase(const Slot& p) {
   });
 }
 
+// What a call answers on a thread of its own, within 20 seconds. A source's
+// request goes there as a pipe's writer makes it.
+template <class T>
+T apart(std::function<T()> call) {
+  std::packaged_task<T()> made(std::move(call));
+  std::future<T> got = made.get_future();
+  std::thread(std::move(made)).detach();
+  if (std::future_status::ready != got.wait_for(std::chrono::seconds(20))) {
+    throw Fail{ "the call did not return" };
+  }
+  return got.get();
+}
+
+void partSourceCase(const Slot& p) {
+  if (!has("stream")) return;
+  store(p.entity + "." + p.op, "a file part whose source writes with the same client is stored whole", [&]() {
+    auto sdk = ProjectNameSDK::testSDK(
+      vmap({ { "entity", vmap({ { p.entity, vmap({ { "p1", params(p.point) } }) } }) } }),
+      sdktest::atPath(vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } })));
+    static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
+    keep.push_back(sdk);
+    auto write = [sdk, p](std::function<std::optional<std::string>()> read) {
+      SdkEntityPtr e = sdk->entityByName(p.entity);
+      BinarySources parts{ { p.field, binary::stream(*sdk, std::move(read), -1, std::string("part.bin")) } };
+      if ("update" == p.op) return e->updateWith(callData(p), parts, Value::undef());
+      if ("patch" == p.op) return e->patchWith(callData(p), parts, Value::undef());
+      return e->createWith(callData(p), parts, Value::undef());
+    };
+    auto n = std::make_shared<int>(0);
+    SdkEntityPtr made = apart<SdkEntityPtr>([write, n]() {
+      return write([write, n]() -> std::optional<std::string> {
+        if (0 == (*n)++) return "whole ";
+        if (2 < *n) return std::nullopt;
+        auto done = std::make_shared<bool>(false);
+        apart<SdkEntityPtr>([write, done]() {
+          return write([done]() -> std::optional<std::string> {
+            if (*done) return std::nullopt;
+            *done = true;
+            return "other";
+          });
+        });
+        return "part";
+      });
+    });
+    std::string id = as_str(getp(made->data(), "id"));
+    Value slot = getp(getp(getp(testFeature(sdk)->slots(), p.entity), id), p.field);
+    expect(slot.is_map() && 10 == getp(slot, "size").as_int(),
+      "the field's slot: " + vs::jsonify(testFeature(sdk)->slots(), 0));
+  });
+}
+
 void storeCases(const Slot& s) {
   std::string label = s.entity + "." + s.op + (s.slot.empty() ? "" : ":" + s.slot);
   std::string seed = seedOf(s);
@@ -1574,6 +1627,18 @@ void storeCases(const Slot& s) {
         return std::string(0 == (*n)++ ? "two " : "chunks");
       }, -1, std::nullopt, s.media));
       expect("two chunks" == bytesOf(h.bytes()), "read back");
+    });
+    store(label, "put() of a source that reads from the same client reads back whole", [&]() {
+      auto sdk = offline(s);
+      auto h = storing(sdk);
+      auto other = storing(sdk);
+      auto n = std::make_shared<int>(0);
+      auto copied = binary::stream(*sdk, [other, n]() -> std::optional<std::string> {
+        if (0 == (*n)++) return apart<std::string>([other]() mutable { return bytesOf(other.bytes()); });
+        return 2 == *n ? std::optional<std::string>(" more") : std::nullopt;
+      }, -1, std::nullopt, s.media);
+      apart<bool>([h, copied]() mutable { h.put(copied); return true; });
+      expect(seed + " more" == bytesOf(h.bytes()), "read back");
     });
   }
 }
@@ -5023,6 +5088,7 @@ int main() {
   } else {
     for (const auto& s : READS) storeCases(s);
     for (const auto& p : PARTS) partsCase(p);
+    for (const auto& p : PARTS) partSourceCase(p);
     std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
   }
 

@@ -296,6 +296,19 @@ class StubFetch:
     def token(self):
         return [c for c in self.calls if c["url"].endswith(self.path)]
 
+    def answering(self, answer):
+        """This transport with a token endpoint `answer` has the last word on:
+        given what a refresh sent, it gives the fields it adds, or None to
+        refuse it."""
+        def fetch(url, fetchdef):
+            res, err = self(url, fetchdef)
+            if url.endswith(self.path):
+                added = answer(json.loads(fetchdef["body"]))
+                payload = {} if added is None else {**res["json"](), **added}
+                res = {**res, "status": 401 if added is None else 200, "json": lambda: payload}
+            return res, err
+        return fetch
+
 
 class HeldBody:
     """An answer's body that counts the times it is let go."""
@@ -831,6 +844,57 @@ class TestSecretsReviewPins(unittest.TestCase):
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
+    # A project's own hook rewrites what prepare_auth placed, so a request
+    # carries its token in no form the feature writes. Each call begins with a
+    # token the API has ended.
+    def test_a_refusal_of_a_credential_a_hook_rewrote_refreshes_the_token(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            stub = StubFetch()
+            taken = [None]
+
+            def fetch(url, fetchdef):
+                res, err = stub(url, fetchdef)
+                carried = placed(url, fetchdef["headers"]) or ""
+                if not url.endswith(stub.path) and not carried.endswith(taken[0]):
+                    res = {**res, "status": 401}
+                return res, err
+
+            sdk = secrets_sdk({
+                "base": "http://exchange.test/api",
+                **cred("STALE01"),
+                "system": {"fetch": fetch},
+                "feature": {"secrets": {
+                    "active": True,
+                    "name": "refresh_token",
+                    "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                    # Pinned, since a scheme holding `refresh` is exchanged
+                    # where its definition says.
+                    "exchange": {"active": True, "url": "http://exchange.test/api/auth/token"},
+                }},
+            })
+
+            send = sdk._utility.fetcher
+
+            def rewriting(ctx, url, fetchdef):
+                headers = fetchdef["headers"]
+                carried = placed(url, headers)
+                for name, value in headers.items():
+                    headers[name] = str(value).replace(carried, "hook." + carried)
+                return send(ctx, url.replace(carried, "hook." + carried), fetchdef)
+
+            sdk._utility.fetcher = rewriting
+
+            for nth, held in enumerate(["STALE01", "ACCESS01"], 1):
+                taken[0] = credential("ACCESS0%d" % nth)
+                res = sdk.direct({"path": "/thing"})
+                sent = [call["auth"] for call in stub.api()]
+                self.assertIs(True, res.get("ok"), "call %d failed, having sent %s" % (nth, sent))
+                self.assertEqual(["hook." + credential(held), taken[0]], sent[-2:])
+                self.assertEqual(nth, len(stub.token()))
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
     def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent(self):
         os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
         try:
@@ -868,6 +932,84 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual(credential("ACCESS0%d" % len(stub.token())),
                              stub.api()[1]["auth"])
             print("secrets: refresh grant renewed %d token(s) on expiry" % renewed)
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    def test_a_new_refresh_token_an_answer_gives_is_the_one_sent_next_until_the_store_changes_its_own(self):
+        def exchange_sdk(fetch, extra):
+            return secrets_sdk({
+                "base": "http://exchange.test/api",
+                "system": {"fetch": fetch},
+                "feature": {"secrets": {
+                    "active": True,
+                    "name": "refresh_token",
+                    "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                    "exchange": {"active": True},
+                    **extra,
+                }},
+            })
+
+        def store(token):
+            os.environ[ENVPREFIX + "REFRESH_TOKEN"] = token
+
+        # What each refresh sends a token endpoint that takes each refresh token
+        # once, and answers with the next.
+        def rotated(cache):
+            takes = ["REFRESH01"]
+            sent = []
+
+            def rotate(body):
+                sent.append(body["refresh_token"])
+                if takes[-1] != sent[-1]:
+                    return None
+                takes.append("ROTATED0%d" % len(sent))
+                return {"refresh_token": takes[-1]}
+
+            store("REFRESH01")
+            stub = StubFetch([401, 200, 401, 200, 401, 200])
+            sdk = exchange_sdk(stub.answering(rotate), {"cache": cache})
+
+            def direct(path):
+                res = sdk.direct({"path": path})
+                self.assertIs(True, res.get("ok"), "%s, cache %s: sent %s" % (path, cache, sent))
+
+            direct("/one")
+            direct("/two")
+            self.assertEqual(["REFRESH01", "ROTATED01", "ROTATED02"], sent, "cache %s" % cache)
+            said = sdk._utility.clean(sdk.get_root_ctx(), "sent ROTATED01, then ROTATED02")
+            self.assertNotIn("ROTATED0", said, "the clean registry lacks a new refresh token")
+
+            if not cache:
+                store("REFRESH02")
+                takes.append("REFRESH02")
+                direct("/three")
+            return sent[1:]
+
+        try:
+            held, uncached = rotated(True), rotated(False)
+            self.assertEqual("REFRESH02", uncached[2])
+
+            # What each kind of request sends next, by what the answer holds.
+            store("REFRESH01")
+            kept = 0
+            for request, answer, following in [
+                    ("refresh", {"refresh": "NEXT01"}, "NEXT01"),
+                    ("refreshToken", {"refreshToken": "NEXT01", "refresh_token": "OTHER01"}, "NEXT01"),
+                    ("refreshToken", {"refresh_token": "NEXT01"}, "NEXT01"),
+                    ("refresh_token", {"refresh_token": ""}, "REFRESH01"),
+                    ("api_key", {"api_key": "OTHER01", "refresh_token": "OTHER01"}, "REFRESH01")]:
+                stub = StubFetch([401, 200])
+                exchange_sdk(stub.answering(lambda _body: answer),
+                             {"exchange": {"active": True, "request": request}}) \
+                    .direct({"path": "/thing"})
+                self.assertEqual([{request: "REFRESH01"}, {request: following}],
+                                 [json.loads(call["body"]) for call in stub.token()],
+                                 "%s answered %s" % (request, answer))
+                kept += "REFRESH01" == following
+
+            print("secrets: rotated refresh tokens: sent next %d of 2, with cache off %d of 2, "
+                  "a changed store's %d of 1, another kind's kept %d of 2"
+                  % (len(held), len(uncached[:2]), len(uncached[2:]), kept))
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
