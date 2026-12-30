@@ -8255,10 +8255,10 @@ from one of those instead.
 ### Expect a `ts` or `js` client to mask the links to a file that an answer hands out
 
 An API can answer with a signed link: the URL to send a file to, or to read one
-from. apidef records where such a link stands, as `bn.link`, from the release
-after 11.8.0. Once a project builds its model with it, these clients mask the
-links in their errors, explain records, and logs. The data of the entity holds
-them as before, so read them there.
+from. apidef records where such a link stands, as `bn.link`, from 11.9.0. Once a
+project builds its model with it, these clients mask the links in their errors,
+explain records, and logs. The data of the entity holds them as before, so read
+them there.
 
 The [`cache` feature](../reference/features.md#cache) no longer stores such an
 answer: the client asks the API each time, and counts a `bypass`. A stored link
