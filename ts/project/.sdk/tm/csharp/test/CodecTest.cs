@@ -351,6 +351,15 @@ public class CodecTest
                 expect.Add(form ? new Expect(name, Text(Content(name)))
                     : new Expect(name, Text(Content(name)), name + ".bin", type, true));
             }
+            else if ("deepObject".Equals(field.GetValueOrDefault("style")))
+            {
+                var list = field.GetValueOrDefault("list") is true;
+                var inner = new List<object?> { new Dictionary<string, object?> { ["e"] = new List<object?> { "f" } } };
+                data[name] = list ? new List<object?> { "a", "b c" }
+                    : new Dictionary<string, object?> { ["a"] = "b c", ["d"] = inner };
+                expect.Add(new Expect(name + (list ? "[]" : "[a]"), list ? "a" : "b c"));
+                expect.Add(new Expect(name + (list ? "[]" : "[d][0][e][]"), list ? "b c" : "f"));
+            }
             else if (field.GetValueOrDefault("list") is true)
             {
                 data[name] = new List<object?> { "a", "b c" };

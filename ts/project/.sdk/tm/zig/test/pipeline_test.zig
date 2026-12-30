@@ -721,8 +721,8 @@ fn onePoint(kind: []const u8, style: []const u8, explode: Value) Value {
     return h.jo(&.{.{ "args", h.jo(&.{.{ kind, args }}) }});
 }
 
-// The path and the query of a request that sends a value in both.
-fn askedWith(val: Value, point: Value) []const u8 {
+// The path and the query of a request that sends a value in each.
+fn askedWith(id: Value, val: Value, point: Value) []const u8 {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     const ctx = plCtx(client, utility, null);
@@ -730,7 +730,7 @@ fn askedWith(val: Value, point: Value) []const u8 {
     ctx.spec = sdk.Spec.make(h.jo(&.{
         .{ "base", h.vstr("http://h") },
         .{ "path", h.vstr("/x/{id}") },
-        .{ "params", h.jo(&.{.{ "id", val }}) },
+        .{ "params", h.jo(&.{.{ "id", id }}) },
         .{ "query", h.jo(&.{.{ "q", val }}) },
     }));
     ctx.result = sdk.SdkResult.make(h.omap());
@@ -740,7 +740,8 @@ fn askedWith(val: Value, point: Value) []const u8 {
 }
 
 fn askedQuery(val: Value, style: []const u8, explode: Value) []const u8 {
-    const asked = askedWith(val, onePoint("query", style, explode));
+    const asked = askedWith(h.vnum(1), val, onePoint("query", style, explode));
+    if (std.mem.eql(u8, asked, "1")) return "";
     const at = std.mem.indexOfScalar(u8, asked, '?') orelse return asked;
     return asked[at + 1 ..];
 }
@@ -770,7 +771,7 @@ test "pipeline sent: a list or a map inside another goes out as its JSON text" {
             try std.mem.join(h.A(), ",", path.items),
             try std.mem.join(h.A(), "&", pairs.items),
         });
-        try testing.expectEqualStrings(want, askedWith(val, vnull()));
+        try testing.expectEqualStrings(want, askedWith(val, val, vnull()));
 
         const ctx = plCtx(client, utility, null);
         ctx.point = onePoint("cookie", "form", vnull());
@@ -807,9 +808,6 @@ test "pipeline sent: under deepObject, a list of plain values in a map is its it
         .{ .val = "[500,1000]", .want = "500,1000" },
         .{ .val = "[\"Brand\",\"a, b\"]", .want = "Brand,a, b" },
         .{ .val = "[1,null,true]", .want = "1,true" },
-        .{ .val = "{\"b\":1}", .want = "{\"b\":1}" },
-        .{ .val = "[5,{\"b\":1}]", .want = "[5,{\"b\":1}]" },
-        .{ .val = "[[1],2]", .want = "[[1],2]" },
         .{ .val = "null", .want = "" },
     };
     for (cases) |case| {
@@ -819,6 +817,108 @@ test "pipeline sent: under deepObject, a list of plain values in a map is its it
     }
     for ([_][]const u8{ "{\"a\":[],\"z\":1}", "{\"a\":[null],\"z\":1}" }) |text| {
         try testing.expectEqualStrings("q%5Bz%5D=1", askedQuery(try jsonValue(text), "deepObject", vnull()));
+    }
+}
+
+fn bracketEdge(_: *sdk.Context) []const u8 {
+    return "edge";
+}
+
+// The body of a create whose one field, q, is declared so, or the error's code.
+fn bracketBody(kind: []const u8, field: Value, val: Value, sources: []const sdk.SourceEntry) []const u8 {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    utility.multipart_boundary = bracketEdge;
+    const ctx = plCtx(client, utility, null);
+    ctx.op = sdk.Operation.make(h.jo(&.{ .{ "name", h.vstr("create") }, .{ "input", h.vstr("data") } }));
+    h.setp(field, "name", h.vstr("q"));
+    h.setp(field, "style", h.vstr("deepObject"));
+    ctx.point = h.jo(&.{
+        .{ "transform", h.jo(&.{.{ "req", h.vstr("`reqdata`") }}) },
+        .{ "body", h.jo(&.{ .{ "kind", h.vstr(kind) }, .{ "fields", h.ja(&.{field}) } }) },
+    });
+    ctx.reqdata = h.jo(&.{.{ "q", val }});
+    ctx.passed = sources;
+    ctx.spec = reqSpec();
+    const body = sdk.utilmod.prepare_body_util(ctx) catch return ctx.pending_err.?.code;
+    return if (body == .string) body.string else "none";
+}
+
+// The pairs of a row as a query, a form or a multipart body writes them.
+fn bracketText(kind: []const u8, pairs: []const u8) ![]const u8 {
+    const parted = std.mem.eql(u8, kind, "multipart");
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, pairs, '&');
+    while (it.next()) |pair| {
+        const at = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const lead = "--edge\r\nContent-Disposition: form-data; name=\"";
+        if (parted) {
+            try out.append(h.A(), try std.mem.concat(h.A(), u8, &.{ lead, pair[0..at], "\"\r\n\r\n", pair[at + 1 ..], "\r\n" }));
+        } else {
+            const text = try std.fmt.allocPrint(h.A(), "{s}={s}", .{ h.esc_url(pair[0..at]), h.esc_url(pair[at + 1 ..]) });
+            const form = std.mem.eql(u8, kind, "form");
+            try out.append(h.A(), if (form) try std.mem.replaceOwned(u8, h.A(), text, "%20", "+") else text);
+        }
+    }
+    const joined = try std.mem.join(h.A(), if (parted) "" else "&", out.items);
+    return if (parted) try std.mem.concat(h.A(), u8, &.{ joined, "--edge--\r\n" }) else joined;
+}
+
+test "pipeline sent: under deepObject, a list or a map goes out in brackets" {
+    // A value, the pairs of a form and of a multipart body, and a query's where they differ.
+    const cases = [_]struct { val: []const u8, sent: []const u8, asked: ?[]const u8 = null }{
+        .{ .val = "\"x y\"", .sent = "q=x y" },
+        .{ .val = "{\"b\":1,\"c d\":\"x y\"}", .sent = "q[b]=1&q[c d]=x y" },
+        .{ .val = "{\"b\":{\"d\":{\"e\":true},\"c\":2}}", .sent = "q[b][d][e]=true&q[b][c]=2" },
+        .{ .val = "[\"x y\",2,false]", .sent = "q[]=x y&q[]=2&q[]=false" },
+        .{ .val = "[{\"b\":\"p\",\"c\":2},{\"b\":\"r\"}]", .sent = "q[0][b]=p&q[0][c]=2&q[1][b]=r" },
+        .{ .val = "[1,{\"b\":2},\"c\"]", .sent = "q[0]=1&q[1][b]=2&q[2]=c" },
+        .{ .val = "[[1,2],[3]]", .sent = "q[0][]=1&q[0][]=2&q[1][]=3" },
+        .{ .val = "{\"b\":[1,\"x y\"]}", .sent = "q[b][]=1&q[b][]=x y", .asked = "q[b]=1,x y" },
+        .{ .val = "{\"b\":{\"c\":[1,2]}}", .sent = "q[b][c][]=1&q[b][c][]=2" },
+        .{
+            .val = "{\"b\":[{\"c\":1,\"d\":[2,3]},4]}",
+            .sent = "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4",
+        },
+        .{ .val = "{\"b\":[[1],2]}", .sent = "q[b][0][]=1&q[b][1]=2" },
+        .{ .val = "[null,1]", .sent = "q[]=1" },
+        .{ .val = "[null,{\"b\":1,\"c\":null}]", .sent = "q[1][b]=1" },
+        .{ .val = "{\"b\":null,\"c\":{\"d\":null},\"e\":[null]}", .sent = "", .asked = "q[b]=" },
+        .{ .val = "{}", .sent = "" },
+        .{ .val = "[]", .sent = "" },
+        .{ .val = "{\"b\":{},\"c\":[],\"d\":[{}]}", .sent = "" },
+        .{ .val = "{\"b\":\"\",\"c\":[\"\"]}", .sent = "q[b]=&q[c][]=", .asked = "q[b]=&q[c]=" },
+        .{ .val = "{\"b\":2.50,\"c\":[{\"d\":9007199254740993}]}", .sent = "q[b]=2.5&q[c][0][d]=9007199254740993" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("value {s}\n", .{case.val});
+        const val = try jsonValue(case.val);
+        for ([_]Value{ vnull(), h.vbool(false) }) |explode| {
+            const want = try bracketText("query", case.asked orelse case.sent);
+            try testing.expectEqualStrings(want, askedQuery(val, "deepObject", explode));
+        }
+        for ([_][]const u8{ "form", "multipart" }) |kind| {
+            const got = bracketBody(kind, h.omap(), val, &.{});
+            if (std.mem.eql(u8, got, "body_codec_missing")) continue;
+            try testing.expectEqualStrings(try bracketText(kind, case.sent), got);
+        }
+    }
+}
+
+test "pipeline sent: under deepObject, the files of a list are named in brackets" {
+    const one = sdk.SourceEntry{ .name = "q", .source = sdk.BinarySource.bytes("hi", null, null) };
+    for ([_][]const u8{ "form", "multipart" }) |kind| {
+        const lead: []const u8 = if (std.mem.eql(u8, kind, "form")) "" else "name=\"";
+        const end: []const u8 = if (std.mem.eql(u8, kind, "form")) "=" else "\"";
+        const single = try std.mem.concat(h.A(), u8, &.{ lead, "q", end });
+        const listed = try std.mem.concat(h.A(), u8, &.{ lead, if (0 == lead.len) "q%5B%5D" else "q[]", end });
+        const field = h.jo(&.{.{ "binary", h.vbool(true) }});
+        const list = h.jo(&.{ .{ "binary", h.vbool(true) }, .{ "list", h.vbool(true) } });
+        const alone = bracketBody(kind, field, vnull(), &.{one});
+        if (std.mem.eql(u8, alone, "body_codec_missing")) continue;
+        try testing.expectEqual(1, std.mem.count(u8, alone, single));
+        try testing.expectEqual(2, std.mem.count(u8, bracketBody(kind, field, vnull(), &.{ one, one }), listed));
+        try testing.expectEqual(1, std.mem.count(u8, bracketBody(kind, list, vnull(), &.{one}), listed));
     }
 }
 

@@ -256,6 +256,13 @@ object SdkCodecTestMain {
         expect += (if (form) Expect(name, text(content(name)))
           else Expect(name, text(content(name)), name + ".bin", mediaType, true))
       }
+      else if ("deepObject" == field.get("style")) {
+        val list = java.lang.Boolean.TRUE == field.get("list")
+        data.put(name, if (list) java.util.List.of("a", "b c")
+          else om("a" -> "b c", "d" -> java.util.List.of(om("e" -> java.util.List.of("f")))))
+        expect += Expect(name + (if (list) "[]" else "[a]"), if (list) "a" else "b c")
+        expect += Expect(name + (if (list) "[]" else "[d][0][e][]"), if (list) "b c" else "f")
+      }
       else if (java.lang.Boolean.TRUE == field.get("list")) {
         data.put(name, java.util.List.of("a", "b c"))
         expect += Expect(name, "a")

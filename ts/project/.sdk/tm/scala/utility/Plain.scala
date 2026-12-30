@@ -327,13 +327,13 @@ object Plain {
 
   /** What of an argument a path, a query, a header or a cookie has no text for,
     * in the words of the call's refusal. Null where it has one for all of it. An
-    * item goes out by its own text, what is deeper as JSON. In a deepObject's
-    * map, so does an item of a flat list.
+    * item goes out by its own text, what is deeper as JSON, or under a deepObject
+    * by its own as well.
     */
   def textless(passed: Object, name: String, deep: Boolean): String = {
     val value = plain(passed)
     def found(item: Object, at: String): String =
-      if (deep && value.isInstanceOf[JMap[_, _]] && isFlat(item)) textless(item, at, false) else textlessItem(item, at)
+      if (deep) textless(item, at, true) else textlessItem(item, at)
     namedItems(value) match {
       case null => textlessItem(value, name)
       case items => items.iterator.map { case (key, item) => found(item, name + "." + key) }.find(_ != null).orNull
@@ -354,7 +354,7 @@ object Plain {
     }
 
   // The items of a list or a map, by the positions or the names they have in it.
-  private def namedItems(value: Object): Seq[(String, Object)] = value match {
+  def namedItems(value: Object): Seq[(String, Object)] = value match {
     case list: JList[_] => list.toArray.toSeq.zipWithIndex.map { case (item, i) => (i.toString, item) }
     case map: JMap[_, _] =>
       map.asInstanceOf[JMap[Object, Object]].asScala.toSeq.map { case (name, item) => (String.valueOf(name), item) }

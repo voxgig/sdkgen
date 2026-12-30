@@ -208,6 +208,16 @@ fn plan(body: Value) Plan {
                 .filename = std.fmt.allocPrint(A(), "{s}.bin", .{name}) catch "",
                 .ty = ty,
             }) catch {};
+        } else if (eql(h.get_str(field, "style") orelse "", "deepObject")) {
+            const many = h.getp(field, "list") == .bool and h.getp(field, "list").bool;
+            const inner = h.ja(&.{h.jo(&.{.{ "e", h.ja(&.{h.vstr("f")}) }})});
+            const texts: [2][]const u8 = if (many) .{ "a", "b c" } else .{ "b c", "f" };
+            const ends: [2][]const u8 = if (many) .{ "[]", "[]" } else .{ "[a]", "[d][0][e][]" };
+            h.setp(data, name, if (many) h.ja(&.{ h.vstr("a"), h.vstr("b c") }) else h.jo(&.{ .{ "a", h.vstr("b c") }, .{ "d", inner } }));
+            for (texts, ends) |text, end| {
+                const at = std.fmt.allocPrint(A(), "{s}{s}", .{ name, end }) catch "";
+                expect.append(A(), .{ .name = at, .value = text }) catch {};
+            }
         } else if (h.getp(field, "list") == .bool and h.getp(field, "list").bool) {
             h.setp(data, name, h.ja(&.{ h.vstr("a"), h.vstr("b c") }));
             expect.append(A(), .{ .name = name, .value = "a" }) catch {};
