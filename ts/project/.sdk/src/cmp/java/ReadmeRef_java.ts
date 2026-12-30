@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -241,6 +241,32 @@ SdkEntity ${eVar} = client.${accessor}(null);
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `byte[]`, a `String` or an `InputStream`',
+        once: 'an `InputStream`',
+        source: 'a source made by `client.binary.bytes(data, name, type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const items = javaMapItems(args)
+          const map = javaMap(items.length)
+          const arg = `${map.open}
+${items.map((it: any) => '    ' + map.pair(`${JSON.stringify(it.name)}, ${javaLit(it.type, it.text)}`)).join(',\n')}
+)`
+          return 'list' === op ? `List<?> results = (List<?>) client.${accessor}(null).list(${arg}, null);
+for (Object item : results) {
+    System.out.println(((SdkEntity) item).data());
+}` : `Object result = client.${accessor}(null).${op}(${arg}, null);`
+        },
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -324,13 +350,7 @@ ${updateLines}), null);
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `byte[]`, a `String` or an `InputStream`',
-              once: 'an `InputStream`',
-              source: 'a source made by `client.binary.bytes(data, name, type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

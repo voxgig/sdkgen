@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterable, Iterator
+from decimal import Decimal
+from numbers import Number, Rational, Real
 from typing import Any, TypeGuard
 
 from projectname_sdk.core.helpers import get_attr, settled
@@ -306,19 +308,15 @@ class SizedPlanBody(PlanBody):
         return self._size
 
 
-# The shortest text that reads back as the number, with an exponent only
-# where JavaScript would write one.
-def _number_text(f: float) -> str:
-    if math.isnan(f) or math.isinf(f):
-        return json.dumps(None)
-    if f.is_integer() and abs(f) < 1e21:
-        return str(int(f))
-    text = repr(f)
-    if "e" in text:
-        mant, exp = text.split("e")
-        sign = exp[0] if exp[0] in "+-" else "+"
-        return mant + "e" + sign + exp.lstrip("+-").lstrip("0")
-    return text
+# A number as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on.
+def number_text(num: Any) -> str:
+    dec = num
+    if isinstance(num, Real) and not isinstance(num, Rational):
+        val = float(num if isinstance(num, float) else str(num))
+        dec = Decimal(repr(val or 0.0).removesuffix(".0"))
+    if not isinstance(dec, Decimal) or not dec.is_finite():
+        return str(num)
+    return format(dec, "f") if not dec or -7 < dec.adjusted() < 21 else str(dec).lower()
 
 
 # A plain value as the text of a form pair or a multipart part.
@@ -327,10 +325,10 @@ def item_text(value: Any) -> str:
         return value
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        return _number_text(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return "null"
+    if isinstance(value, Number):
+        return number_text(value)
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
 
 

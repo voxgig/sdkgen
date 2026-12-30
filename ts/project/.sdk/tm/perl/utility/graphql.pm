@@ -61,7 +61,7 @@ sub graphql_error_code {
 #
 # Variables come from the op's own arguments: a named variable binds to the
 # like-named argument (`from`), and the input-object variable (empty
-# `from`) takes the request data as a whole — which is what makes a
+# `from`) takes the rest of the request data — which is what makes a
 # generated create/update call look exactly like its REST equivalent.
 # (ProjectNameContext $ctx) -> HashRef|undef
 $REGISTRY{graphql_body} = sub {
@@ -86,6 +86,8 @@ $REGISTRY{graphql_body} = sub {
 
   my $varlist = ProjectNameHelpers::gp($gql, 'vars');
   $varlist = [] unless ref($varlist) eq 'ARRAY';
+  my %taken = map { $_ => 1 } '$action',
+    grep { defined } map { ProjectNameHelpers::gp($_, 'from') } @$varlist;
 
   for my $spec (@$varlist) {
     next unless ref($spec) eq 'HASH';
@@ -95,11 +97,11 @@ $REGISTRY{graphql_body} = sub {
     next unless defined $name;
 
     if (!defined $from || '' eq $from) {
-      # The input object IS the request body. Strip the action selector,
-      # which is an SDK-side point discriminator, not an API field.
+      # The input object IS the request body, less the action selector, an
+      # SDK-side point discriminator, and each name another variable takes.
       my %body;
       for my $k (keys %$reqsrc) {
-        $body{$k} = $reqsrc->{$k} unless '$action' eq $k;
+        $body{$k} = $reqsrc->{$k} unless $taken{$k};
       }
       $variables{$name} = \%body;
       next;

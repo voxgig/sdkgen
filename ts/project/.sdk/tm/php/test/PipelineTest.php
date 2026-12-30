@@ -1628,11 +1628,35 @@ class PipelineTest extends TestCase
         $this->assertStringEndsWith('x?a=1&b=&q=a&q=&q=b', self::asked(['path' => 'x', 'query' => $query])[1]);
     }
 
-    public function test_passed_a_fraction_keeps_its_digits_in_the_url_and_in_a_form(): void
+    // A double holds 2**53 and the number after it as one.
+    public function test_passed_a_number_goes_out_as_javascript_writes_it(): void
     {
-        $asked = self::asked(['path' => 'x/{id}', 'params' => ['id' => 0.1 + 0.2], 'query' => ['q' => 1767225600.123456]]);
-        $this->assertStringEndsWith('x/0.30000000000000004?q=1767225600.123456', $asked[1]);
-        $this->assertSame('1767225600.123456', ProjectNameBinaryUtility::itemText(1767225600.123456));
+        $utility = self::utility();
+        foreach ([[12345678.9, '12345678.9'], [0.0005, '0.0005'], [0.00005, '0.00005'], [0.000001, '0.000001'],
+            [0.0000005, '5e-7'], [-0.0000000015, '-1.5e-9'], [1767225600.123456, '1767225600.123456'],
+            [0.1 + 0.2, '0.30000000000000004'], [2.0, '2'], [-0.0, '0'], [1e20, '100000000000000000000'],
+            [123456789012345683968.0, '123456789012345680000'], [1e21, '1e+21'], [1.5e300, '1.5e+300'],
+            [9007199254740993, '9007199254740993']] as [$given, $text]) {
+            $sent = rawurlencode($text);
+            [, $url, $header] = self::asked(['path' => 'x/{id}', 'params' => ['id' => $given],
+                'query' => ['q' => [$given, 1]], 'headers' => ['x-a' => $given]]);
+            $this->assertStringEndsWith("x/{$sent}?q={$sent}&q=1", $url);
+            $ctx = new ProjectNameContext(['client' => new PlClient([]), 'utility' => $utility, 'opname' => 'load',
+                'point' => ['args' => ['cookie' => [['name' => 'sid', 'orig' => 'sid', 'kind' => 'cookie']]]]], null);
+            $ctx->reqmatch = ['sid' => $given];
+            $this->assertSame([$text, "sid={$sent}", $text], [$header, ($utility->prepare_headers)($ctx)['cookie'] ?? null,
+                ProjectNameBinaryUtility::itemText($given)]);
+        }
+    }
+
+    public function test_passed_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts(): void
+    {
+        $ctx = self::ctx();
+        $ctx->cleancfg = ProjectNameClean::config(['keys' => ['apikey']]);
+        ProjectNameClean::add_sensitive($ctx, ['apikey' => 0.00005]);
+        foreach ([(string)0.00005, \Voxgig\Struct\Struct::stringify(0.00005), '0.00005'] as $text) {
+            $this->assertSame('q=[redacted]', ProjectNameClean::call($ctx, "q={$text}"));
+        }
     }
 
     public function test_passed_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing(): void
@@ -2431,6 +2455,34 @@ class PipelineTest extends TestCase
             '{"query":"q","variables":{"input":{}}}',
             '{"query":"q","variables":{"id":"a","input":{"title":"t"}}}',
         ], $sent);
+    }
+
+    public function test_a_graphql_argument_is_its_text_and_an_input_object_is_not(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $utility = $client->get_utility();
+        $ctx = ($utility->make_context)(['opname' => 'update'], $client->get_root_ctx());
+        $ctx->op = new ProjectNameOperation(['name' => 'update', 'entity' => 'x', 'input' => 'data']);
+        $ctx->point = ['args' => ['params' => [['name' => 'id']]], 'graphql' => ['doc' => 'doc', 'vars' => [
+            ['name' => 'noteId', 'from' => 'id'], ['name' => 'line', 'from' => 'line'], ['name' => 'input', 'from' => '']]]];
+        $own = self::label('a 1');
+        $ctx->reqdata = ['id' => $own, 'line' => $own, 'n' => $own];
+        $this->assertSame(['query' => 'doc', 'variables' => ['noteId' => 'a 1', 'line' => $own, 'input' => ['n' => $own]]],
+            ($utility->graphql_body)($ctx));
+    }
+
+    public function test_a_graphql_variable_is_the_calls_else_the_entitys_and_else_left_out(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $utility = $client->get_utility();
+        $ctx = ($utility->make_context)(['opname' => 'update'], $client->get_root_ctx());
+        $ctx->op = new ProjectNameOperation(['name' => 'update', 'entity' => 'x', 'input' => 'data']);
+        $ctx->point = ['args' => ['params' => [['name' => 'id'], ['name' => 'after']]], 'graphql' => ['doc' => 'doc', 'vars' => [
+            ['name' => 'id', 'from' => 'id'], ['name' => 'after', 'from' => 'after'], ['name' => 'input', 'from' => '']]]];
+        $ctx->reqdata = ['title' => 'T'];
+        $ctx->data = ['id' => 'i1', 'title' => 'S'];
+        $this->assertSame(['query' => 'doc', 'variables' => ['id' => 'i1', 'input' => ['title' => 'T']]],
+            ($utility->graphql_body)($ctx));
     }
 
     public function test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body(): void

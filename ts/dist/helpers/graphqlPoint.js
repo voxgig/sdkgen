@@ -6,6 +6,7 @@ exports.pointGraphql = pointGraphql;
 exports.ownPointFirst = ownPointFirst;
 exports.primaryPoint = primaryPoint;
 exports.graphqlDirectSkip = graphqlDirectSkip;
+exports.graphqlNeeds = graphqlNeeds;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const sentArg_1 = require("./sentArg");
@@ -38,6 +39,13 @@ function ownField(point, entityName, opname) {
     return 'list' === opname ?
         snake !== entityName && (0, apidef_1.depluralize)(snake) === entityName :
         snake === entityName;
+}
+// The type of each variable that a field requires, and the argument it is filled from: ''
+// where that is all of them, as the fields of an input object.
+function graphqlNeeds(point) {
+    return (point?.gq?.vars || [])
+        .filter((v) => String(v.gqltype).endsWith('!'))
+        .map((v) => ({ from: v.from ?? '', type: String(v.gqltype).replace(/\W/g, '') }));
 }
 function pointExist(point) {
     const exist = (0, sentArg_1.pointSelect)(point)?.exist;

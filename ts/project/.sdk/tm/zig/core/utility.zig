@@ -540,7 +540,10 @@ fn clean_add_sensitive_in(cfg: Value, c: CleanCfg, val: Value, under: bool, dept
     if (CLEAN_MAXDEPTH <= depth) return;
     switch (val) {
         .string, .integer, .float, .number_string => {
-            if (under) clean_add_cfg(cfg, h.scalar_str(val));
+            if (under) {
+                clean_add_cfg(cfg, h.stringify(val));
+                clean_add_cfg(cfg, h.scalar_str(val));
+            }
         },
         .object => |m| {
             const id = @intFromPtr(m);
@@ -2350,12 +2353,17 @@ pub fn register_query(ctx: *Context, url: []const u8, params: Value) void {
 fn register_named(ctx: *Context, names: []const []const u8, where: []const u8, name: []const u8, values: []const Value) void {
     if (!among(placed(where, name), names)) return;
     for (values) |value| {
-        if (!h.is_noval(value)) clean_add_util(ctx, h.stringify(value));
+        if (!h.is_noval(value)) clean_add_util(ctx, h.scalar_str(value));
     }
 }
 
 fn keyLessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
+}
+
+// JSON has no form for a number that is not finite, and its null stands for one.
+fn cookie_text(val: Value) []const u8 {
+    return h.esc_url(if (val == .float and !std.math.isFinite(val.float)) h.stringify(val) else h.scalar_str(val));
 }
 
 // The form style of a cookie parameter: a list repeats the name, a map sends
@@ -2365,7 +2373,7 @@ fn cookie_pair(wire: []const u8, val: Value) []const u8 {
     switch (val) {
         .array => |items| {
             for (items.data.items) |item| {
-                const text = h.esc_url(h.stringify(item));
+                const text = cookie_text(item);
                 const pair = std.fmt.allocPrint(h.A(), "{s}={s}", .{ wire, text }) catch continue;
                 pairs.append(h.A(), pair) catch {};
             }
@@ -2374,13 +2382,13 @@ fn cookie_pair(wire: []const u8, val: Value) []const u8 {
             const keys = h.keysof_vec(val);
             std.mem.sort([]const u8, keys, {}, keyLessThan);
             for (keys) |key| {
-                const text = h.esc_url(h.stringify(h.getp(val, key)));
+                const text = cookie_text(h.getp(val, key));
                 const pair = std.fmt.allocPrint(h.A(), "{s}={s}", .{ h.esc_url(key), text }) catch continue;
                 pairs.append(h.A(), pair) catch {};
             }
         },
         else => {
-            const text = h.esc_url(h.stringify(val));
+            const text = cookie_text(val);
             const pair = std.fmt.allocPrint(h.A(), "{s}={s}", .{ wire, text }) catch return "";
             pairs.append(h.A(), pair) catch {};
         },
@@ -2635,8 +2643,19 @@ pub fn graphql_error_code(gqlerr: Value) []const u8 {
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty `from`)
-// takes the request data as a whole — which is what makes a generated
+// takes the rest of the request data — which is what makes a generated
 // create/update call look exactly like its REST equivalent.
+// Whether another variable of the document takes this name of the call.
+fn graphql_taken(varlist: Value, key: []const u8) bool {
+    for (varlist.array.data.items) |spec| {
+        switch (h.getp(spec, "from")) {
+            .string => |s| if (std.mem.eql(u8, s, key)) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
 pub fn graphql_body_util(ctx: *Context) Value {
     const gql = h.getp(ctx.point, "graphql");
     if (gql != .object) return h.vnull();
@@ -2671,14 +2690,14 @@ pub fn graphql_body_util(ctx: *Context) Value {
             };
 
             if (from.len == 0) {
-                // The input object IS the request body. Strip the action
-                // selector, which is an SDK-side point discriminator, not
-                // an API field.
+                // The input object IS the request body, less the action
+                // selector, an SDK-side point discriminator, and each name
+                // another variable takes.
                 const body = h.omap();
                 var it = reqsrc.object.iterator();
                 while (it.next()) |kv| {
                     const key = kv.key_ptr.*;
-                    if (!std.mem.eql(u8, key, "$action")) {
+                    if (!std.mem.eql(u8, key, "$action") and !graphql_taken(varlist, key)) {
                         h.setp(body, key, kv.value_ptr.*);
                     }
                 }

@@ -320,7 +320,7 @@ class ProjectNamePlain
     }
 
     // A value as its text in a URL, a header or a form. PHP's own text for a boolean
-    // is 1 or nothing, and of a fraction it has fewer digits than JSON's.
+    // is 1 or nothing.
     /**
      * @param mixed $val
      * @return string
@@ -331,7 +331,7 @@ class ProjectNamePlain
             return $val ? 'true' : 'false';
         }
         if (is_float($val) && is_finite($val)) {
-            return \Voxgig\Struct\Struct::stringify($val);
+            return self::numberText($val);
         }
         if ($val instanceof \SplFileInfo) {
             return $val->getPathname();
@@ -341,6 +341,29 @@ class ProjectNamePlain
         }
         return null === $val || is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify(
             self::plainIn($val, 0, new ProjectNameWalk(false, ProjectNameLoop::Mark->value)));
+    }
+
+    // A number as JavaScript writes it: an exponent only below 0.000001 and from
+    // 1e21 on. PHP's own text has fewer digits than JSON's.
+    private static function numberText(float $num): string
+    {
+        [$text, $exp] = explode('e', json_encode(abs($num)) . 'e0');
+        [$whole, $part] = explode('.', $text . '.');
+        $digits = ltrim($whole . $part, '0');
+        $point = strlen($digits) - strlen($part) + (int)$exp;
+        $digits = rtrim($digits, '0');
+        $sign = $num < 0 ? '-' : '';
+        if ('' === $digits) {
+            return '0';
+        }
+        if ($point < -5 || 21 < $point) {
+            return $sign . rtrim($digits[0] . '.' . substr($digits, 1), '.') . sprintf('e%+d', $point - 1);
+        }
+        if ($point <= 0) {
+            return $sign . '0.' . str_repeat('0', -$point) . $digits;
+        }
+        $digits = str_pad($digits, $point, '0');
+        return $sign . rtrim(substr($digits, 0, $point) . '.' . substr($digits, $point), '.');
     }
 
     // The simple style of a path or a header: a list's items, or a map's names

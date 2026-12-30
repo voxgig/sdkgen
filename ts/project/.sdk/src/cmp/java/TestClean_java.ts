@@ -1365,7 +1365,7 @@ public class CleanTest {
     List<Sink> sinks = new ArrayList<>();
     Map<String, Exception> errors = new LinkedHashMap<>();
     Map<String, Map<String, Object>> explains = new LinkedHashMap<>();
-    Object numbered = null;
+    List<String> numbered = new ArrayList<>();
     Object named = null;
 
     Handler handler = capture(sinks);
@@ -1427,11 +1427,13 @@ public class CleanTest {
         }
 
         // A number is registered as the text the refusal quotes it in.
-        try {
-          new ${sdk}(RunnerSupport.atPath(offline(RunnerSupport.credential(918273645))));
-        }
-        catch (RuntimeException e) {
-          numbered = String.valueOf(e.getMessage());
+        for (Object number : List.of(918273645, 0.00005)) {
+          try {
+            new ${sdk}(RunnerSupport.atPath(offline(RunnerSupport.credential(number))));
+          }
+          catch (RuntimeException e) {
+            numbered.add(String.valueOf(e.getMessage()));
+          }
         }
       }
 
@@ -1516,8 +1518,11 @@ public class CleanTest {
     assertEquals(0, leaked.size(), "credential leaked through: " + String.join("; ", leaked));
 
     if (!KEYS.isEmpty()) {
-      assertTrue(null != numbered && ((String) numbered).contains(MASK) &&
-          !((String) numbered).contains("918273645"), "a numeric credential: " + numbered);
+      assertEquals(2, numbered.size());
+      for (String text : numbered) {
+        assertTrue(text.contains(MASK) && !text.matches("(?is).*(918273645|5.0e-5|0.00005).*"),
+            "a numeric credential: " + text);
+      }
     }
     assertEquals(jm(MASK, 1, MASK + "#1", 2, "plain", 3), named);
 

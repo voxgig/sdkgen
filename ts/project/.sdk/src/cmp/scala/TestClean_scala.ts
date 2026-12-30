@@ -647,6 +647,18 @@ object SdkCleanTestMain {
       if (rejected != null) collect(sinks, "rejected", rejected)
     }
 
+    // A number is registered as the text the refusal quotes it in.
+    for (number <- if (KEYS.isEmpty) Nil else List[Any](918273645, 0.00005)) {
+      val said =
+        try {
+          new ${SDK}(SdkTestSupport.atPath(offline(SdkTestSupport.credential(number.asInstanceOf[Object]))))
+          "accepted"
+        }
+        catch { case e: RuntimeException => String.valueOf(e.getMessage) }
+      rep.check("clean.numbered", said.contains(MASK) && !said.matches("(?is).*(918273645|5.0e-5|0.00005).*"),
+        "a numeric credential: " + said)
+    }
+
     // An exception a feature hook throws, quoting the request, skips makeError.
     for (unexpected <- List(false, true)) {
       val hooked = makeSdk(SCENARIOS.head, sinks, null, new ThrowFeature(unexpected))

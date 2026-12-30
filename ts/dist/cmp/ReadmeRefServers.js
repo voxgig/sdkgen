@@ -4,6 +4,7 @@ exports.ReadmeRefServers = void 0;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const component_1 = require("../helpers/component");
+const doctext_1 = require("../helpers/doctext");
 const facts_1 = require("../helpers/facts");
 const optionkey_1 = require("../helpers/optionkey");
 // The servers a caller chooses between by name. One server leaves no choice.
@@ -15,7 +16,6 @@ const ReadmeRefServers = (0, component_1.cmp)(function ReadmeRefServers(props) {
     if (servers.length < 2 || null == server) {
         return;
     }
-    const cell = (text) => '`' + String(text).replace(/\|/g, '\\|') + '`';
     (0, jostraca_1.Content)(`
 ### Servers
 
@@ -26,7 +26,7 @@ it, and with neither`} the client uses the first server.
 
 | Name | URL |
 | --- | --- |
-${servers.map((s) => '| ' + cell(s.name) + ' | ' + cell(s.url) + ' |').join('\n')}
+${servers.map((s) => '| ' + (0, doctext_1.codeCell)(String(s.name)) + ' | ' + (0, doctext_1.codeCell)(String(s.url)) + ' |').join('\n')}
 
 `);
 });

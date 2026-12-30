@@ -3,6 +3,7 @@ import { cmp } from '../helpers/component'
 
 import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
+import { codeCell } from '../helpers/doctext'
 import {
   carriedItems, carriedUses, entitySession, entitySlots, handlePoints, slotMedia,
 } from '../helpers/opShape'
@@ -155,8 +156,6 @@ const ReadmeRefCarried = cmp(function ReadmeRefCarried(props: any) {
     return
   }
 
-  const code = (text: string) => '`' + text.replace(/\|/g, '\\|') + '`'
-
   Content(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
@@ -169,11 +168,11 @@ A slot's handle, or an upload session, takes it from the entity's match.`}
 `)
 
   for (const it of carried) {
-    const uses = it.uses.map((use) => code(use.op) +
-      (null == use.action ? '' : ' (action ' + code(use.action) + ')')).join(', ')
+    const uses = it.uses.map((use) => codeCell(use.op) +
+      (null == use.action ? '' : ' (action ' + codeCell(use.action) + ')')).join(', ')
     const required = !it.optional ? 'Yes' :
-      null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(code).join(', ')
-    Content(`| ${code(it.name)} | ${it.in} ${code(it.wire!)} | ${uses} | ${required} |
+      null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(codeCell).join(', ')
+    Content(`| ${codeCell(it.name)} | ${it.in} ${codeCell(it.wire!)} | ${uses} | ${required} |
 `)
   }
 
@@ -265,7 +264,7 @@ ${slotNote(entity, slots, 'write')}`)
 
 
 function methodRow(m: FileMethodDoc): void {
-  Content(`| \`${m.sig}\` | \`${m.returns.replace(/\|/g, '\\|')}\` | ${m.desc} |
+  Content(`| \`${m.sig}\` | ${codeCell(m.returns)} | ${m.desc} |
 `)
 }
 

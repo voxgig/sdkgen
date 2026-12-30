@@ -510,6 +510,48 @@ static void test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_giv
   CHECK_STR_EQ(get_str(out, "x-tags"), "a,1", "prepare_headers: the list of a declared header");
 }
 
+static void test_a_number_goes_out_as_javascript_writes_it(void) {
+  const struct { voxgig_value* given; const char* text; } cases[] = {
+    {v_num(12345678.9), "12345678.9"}, {v_num(0.0005), "0.0005"}, {v_num(0.00005), "0.00005"},
+    {v_num(0.000001), "0.000001"}, {v_num(0.0000005), "5e-7"}, {v_num(-0.0000000015), "-1.5e-9"},
+    {v_num(1767225600.123456), "1767225600.123456"}, {v_num(0.1 + 0.2), "0.30000000000000004"},
+    {v_num(2.0), "2"}, {v_num(-0.0), "0"}, {v_num(1e20), "100000000000000000000"},
+    {v_num(123456789012345683968.0), "123456789012345680000"}, {v_num(1e21), "1e+21"},
+    {v_num(1.5e300), "1.5e+300"}, {v_int(INT64_C(9007199254740993)), "9007199254740993"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    voxgig_value* given = cases[i].given;
+    const char* text = cases[i].text;
+    char* sent = voxgig_escurl(v_str(text));
+    char want[128];
+    pl_client(v_undef());
+    Context* ctx = pl_ctx(v_undef());
+    ctx->spec = spec_new(cmap(4, "base", v_str("http://h"), "path", v_str("/x/{id}"),
+                              "params", cmap(1, "id", v_share(given)),
+                              "query", cmap(1, "q", clist(2, v_share(given), v_num(1)))));
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    snprintf(want, sizeof(want), "http://h/x/%s?q=%s&q=1", sent, sent);
+    CHECK_STR_EQ(err ? err->code : url, want, "a number in the URL");
+    if (NULL == err) free(url);
+
+    ctx = pl_ctx(v_undef());
+    ctx->point = cmap(1, "args", cmap(1, "cookie", ub_arg("cookie", "sid", "sid")));
+    ctx->reqmatch = cmap(1, "sid", v_share(given));
+    ctx->ctrl->headers = cmap(1, "x-a", v_share(given));
+    voxgig_value* headers = prepare_headers_util(ctx);
+    snprintf(want, sizeof(want), "sid=%s", sent);
+    CHECK_STR_EQ(get_str(headers, "x-a"), text, "a number in a header");
+    CHECK_STR_EQ(get_str(headers, "cookie"), want, "a number in a cookie");
+    size_t len = 0;
+    char* item = binary_item_text(given, &len);
+    CHECK_STR_EQ(item, text, "a number in a form");
+    free(item);
+    free(sent);
+  }
+}
+
 static voxgig_value* FX_SENT = NULL;
 static voxgig_value* fx_record(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
   (void)s; (void)c; (void)u; *e = NULL;
@@ -1639,6 +1681,7 @@ int main(void) {
   RUN(test_make_url_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty);
   RUN(test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style);
   RUN(test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives);
+  RUN(test_a_number_goes_out_as_javascript_writes_it);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);

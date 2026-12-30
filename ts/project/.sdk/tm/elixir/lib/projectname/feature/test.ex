@@ -8,7 +8,7 @@
 defmodule ProjectName.Feature.Test do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Feature, Context, Utility}
+  alias ProjectName.{Feature, Context, Plain, Utility}
 
   def new do
     f = Feature.base("test")
@@ -688,7 +688,7 @@ defmodule ProjectName.Feature.Test do
             S.getprop(arg, "reqd") == true and name != "id",
             val <- [if(kind == "query", do: S.getprop(args, name), else: Utility.param_value(ctx, point, name))],
             val != nil,
-            do: {name, S.stringify(val)}
+            do: {name, Plain.wire_text(val)}
 
       idfrom = S.getpath(S.getprop(ctx, "config"), S.jt(["entity", S.getprop(op, "entity"), "id", "from"]))
       S.jt(for {_, ent} <- H.entries(found), Enum.all?(wants, &agrees?(ent, idfrom, &1)), do: ent)
@@ -698,13 +698,13 @@ defmodule ProjectName.Feature.Test do
   defp agrees?(ent, idfrom, {name, text}) do
     from = S.getprop(idfrom, name)
     nested = if is_binary(from), do: S.getpath(ent, from), else: nil
-    held = for one <- [S.getprop(ent, name), nested], one != nil and not S.isnode(one), do: S.stringify(one)
+    held = for one <- [S.getprop(ent, name), nested], one != nil and not S.isnode(one), do: Plain.wire_text(one)
     held == [] or text in held
   end
 
   # An id is compared as text: the call or the record may hold it as a number.
   defp id_forms(val) do
-    text = S.stringify(val)
+    text = Plain.wire_text(val)
 
     cond do
       Regex.match?(~r/\A[0-9]+\z/, text) -> [S.jm(["`$LIKE`", "^" <> text <> "$"])]

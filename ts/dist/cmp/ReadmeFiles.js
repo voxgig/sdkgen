@@ -6,6 +6,7 @@ const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const types_1 = require("../types");
 const codec_1 = require("../helpers/codec");
+const doctext_1 = require("../helpers/doctext");
 const opShape_1 = require("../helpers/opShape");
 const opExample_1 = require("../helpers/opExample");
 const FeatureDocs_1 = require("./FeatureDocs");
@@ -94,7 +95,6 @@ const ReadmeRefCarried = (0, component_1.cmp)(function ReadmeRefCarried(props) {
     if (0 === carried.length) {
         return;
     }
-    const code = (text) => '`' + text.replace(/\|/g, '\\|') + '`';
     (0, jostraca_1.Content)(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
@@ -105,11 +105,11 @@ A slot's handle, or an upload session, takes it from the entity's match.`}
 | --- | --- | --- | --- |
 `);
     for (const it of carried) {
-        const uses = it.uses.map((use) => code(use.op) +
-            (null == use.action ? '' : ' (action ' + code(use.action) + ')')).join(', ');
+        const uses = it.uses.map((use) => (0, doctext_1.codeCell)(use.op) +
+            (null == use.action ? '' : ' (action ' + (0, doctext_1.codeCell)(use.action) + ')')).join(', ');
         const required = !it.optional ? 'Yes' :
-            null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(code).join(', ');
-        (0, jostraca_1.Content)(`| ${code(it.name)} | ${it.in} ${code(it.wire)} | ${uses} | ${required} |
+            null == it.requiredBy ? 'No' : 'On ' + it.requiredBy.map(doctext_1.codeCell).join(', ');
+        (0, jostraca_1.Content)(`| ${(0, doctext_1.codeCell)(it.name)} | ${it.in} ${(0, doctext_1.codeCell)(it.wire)} | ${uses} | ${required} |
 `);
     }
     (0, jostraca_1.Content)(`
@@ -183,7 +183,7 @@ ${slotNote(entity, slots, 'write')}`);
     }
 });
 function methodRow(m) {
-    (0, jostraca_1.Content)(`| \`${m.sig}\` | \`${m.returns.replace(/\|/g, '\\|')}\` | ${m.desc} |
+    (0, jostraca_1.Content)(`| \`${m.sig}\` | ${(0, doctext_1.codeCell)(m.returns)} | ${m.desc} |
 `);
 }
 // How a broken download is continued, where the resume plugin is active.

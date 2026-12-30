@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -10,7 +10,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue, quickOptions } from './utility_js'
+import { exampleLiteral, exampleValue, quickOptions } from './utility_js'
 import { fileLang } from './fileexample_js'
 
 import { LANG, jsKey, jsObject } from './Language_js'
@@ -272,6 +272,24 @@ const ${eVar} = client.${ent.Name}()
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a `Buffer`, `Uint8Array`, `ArrayBuffer`, `Blob`, stream or string',
+        once: 'a stream',
+        source: 'a source made by `client.binary.bytes(data, { name, type })`, a `Blob` or a `File`',
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `const ${'list' === op ? 'results' : 'result'} = await client.${ent.Name}().${op}({
+${args.map((it) => `  ${jsKey(it.name)}: ${exampleLiteral(it.type, it.text)},\n`).join('')}})`,
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -358,13 +376,7 @@ ${updateLines}})
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a `Buffer`, `Uint8Array`, `ArrayBuffer`, `Blob`, stream or string',
-              once: 'a stream',
-              source: 'a source made by `client.binary.bytes(data, { name, type })`, a `Blob` or a `File`',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })

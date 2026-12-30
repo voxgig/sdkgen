@@ -102,7 +102,9 @@ class ProjectNameClean
         }
         if (is_string($val) || is_int($val) || is_float($val)) {
             if ($under) {
-                self::add($ctx, (string)$val);
+                foreach ([(string)$val, \Voxgig\Struct\Struct::stringify($val), ProjectNamePlain::wireText($val)] as $text) {
+                    self::add($ctx, $text);
+                }
             }
             return;
         }

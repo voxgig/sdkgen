@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -115,6 +115,8 @@ entity${opnames.includes('list') ? ' (for `list`, a slice of entities, one per r
 
 `)
     }
+
+    ReadmeEntityActions({ entity })
 
     if (fields.length > 0) {
       Content(`#### Fields

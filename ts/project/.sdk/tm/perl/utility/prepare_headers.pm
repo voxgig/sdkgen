@@ -54,7 +54,7 @@ $REGISTRY{prepare_headers} = sub {
   if (@sent) {
     my @names = map {
       my ($orig, $val) = @$_;
-      Voxgig::Struct::ismap($val) ? map { Voxgig::Struct::escurl($_) } @{ Voxgig::Struct::keysof($val) } : $orig;
+      Voxgig::Struct::ismap($val) ? map { ProjectNameHelpers::escurl($_) } @{ Voxgig::Struct::keysof($val) } : $orig;
     } @sent;
     set_cookies($out, sent_cookies($out, @names), grep { '' ne $_ } map { cookie_pair(@$_) } @sent);
   }
@@ -97,7 +97,7 @@ sub cookie_keep {
 # (Str $wire, Any $val) -> Str
 sub cookie_pair {
   my ($wire, $val) = @_;
-  my $esc = sub { Voxgig::Struct::escurl(ProjectNameHelpers::wire_text($_[0])) };
+  my $esc = sub { ProjectNameHelpers::escurl(ProjectNameHelpers::wire_text($_[0])) };
   my @pairs;
   if (!is_plain_node($val)) {
     @pairs = ($wire . '=' . $esc->($val));
@@ -106,7 +106,7 @@ sub cookie_pair {
     @pairs = map { $wire . '=' . $esc->($_) } @$val;
   }
   else {
-    @pairs = map { Voxgig::Struct::escurl($_) . '=' . $esc->($val->{$_}) } @{ Voxgig::Struct::keysof($val) };
+    @pairs = map { ProjectNameHelpers::escurl($_) . '=' . $esc->($val->{$_}) } @{ Voxgig::Struct::keysof($val) };
   }
   return join('; ', @pairs);
 }
@@ -258,7 +258,7 @@ sub drop_caller {
 sub register_named {
   my ($ctx, $named, $where, $name, @values) = @_;
   return unless $named->{ placed($where, $name) };
-  $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($_)) for grep { defined } @values;
+  $ctx->{utility}{clean_add}->($ctx, ProjectNameHelpers::wire_text($_)) for grep { defined } @values;
   return;
 }
 

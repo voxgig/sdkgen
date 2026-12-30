@@ -294,7 +294,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
   # A whole number, or text of digits alone.
   def _whole(val)
-    /\A[0-9]+\z/.match?(_text(val)) ? val.to_i : nil unless _mark(val).nil?
+    /\A[0-9]+\z/.match?(ProjectNameUtilities.wire_text(val)) ? val.to_i : nil unless _mark(val).nil?
   end
 
   # Whether a `next` is the number of a page: the route takes one, and no cursor.
@@ -356,12 +356,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
   def _same?(ctx, part, val)
     return _repeats?(ctx, val) if "next" == part && !val.nil?
     asked = _asked(ctx, part)
-    !asked.nil? && !val.nil? && _text(asked) == _text(val)
-  end
-
-  def _text(val)
-    val = val.to_i if val.is_a?(Float) && val.finite? && val == val.to_i
-    ProjectNameStruct.stringify(val)
+    !asked.nil? && !val.nil? && ProjectNameUtilities.wire_text(asked) == ProjectNameUtilities.wire_text(val)
   end
 
   def _asked(ctx, part)
@@ -415,7 +410,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     sent, nxt = [url, link].map do |text|
       path, query = _split(text)
       if !@options["limit"].nil? && query.none? { |key, _| limit_param == key }
-        query += [[limit_param, _text(@options["limit"])]]
+        query += [[limit_param, ProjectNameUtilities.wire_text(@options["limit"])]]
       end
       own = query.reject { |key, _| (spec.authquery || []).include?(key) }
       [path.sub(%r{\A/+}, ""), own.sort]

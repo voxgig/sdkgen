@@ -265,7 +265,7 @@ defmodule ProjectName.PrepareHeaders do
 
   defp register_named(ctx, names, where, name, vals) do
     if placed(where, name) in names do
-      for val <- vals, val != nil, do: Utility.clean_add(ctx, S.stringify(val))
+      for val <- vals, val != nil, do: Utility.clean_add(ctx, Plain.wire_text(val))
     end
   end
 
@@ -281,7 +281,7 @@ defmodule ProjectName.PrepareHeaders do
   # The form style of a cookie parameter: a list repeats the name, a map sends
   # its own keys, and every value is percent-encoded.
   defp cookie_pair(wire, val) do
-    esc = fn v -> S.escurl(S.stringify(v)) end
+    esc = fn v -> S.escurl(Plain.wire_text(v)) end
 
     pairs =
       cond do

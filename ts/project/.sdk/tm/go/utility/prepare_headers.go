@@ -96,7 +96,7 @@ func argCookieNames(arg callArg) []string {
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 func cookiePair(wire string, val any) string {
-	esc := func(v any) string { return vs.EscUrl(vs.Stringify(v)) }
+	esc := func(v any) string { return vs.EscUrl(core.WireText(v)) }
 	pairs := []string{}
 	switch {
 	case vs.IsList(val) && !core.IsBytes(val):
@@ -301,7 +301,7 @@ func DropCaller(ctx *core.Context, headers map[string]any, own []string,
 func registerNamed(ctx *core.Context, names []string, where string, name string, values ...any) {
 	for _, val := range values {
 		if nil != val && slices.Contains(names, placed(where, name)) {
-			ctx.Utility.CleanAdd(ctx, vs.Stringify(val))
+			ctx.Utility.CleanAdd(ctx, core.WireText(val))
 		}
 	}
 }

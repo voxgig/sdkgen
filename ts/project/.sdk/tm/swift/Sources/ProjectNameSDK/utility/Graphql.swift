@@ -51,7 +51,7 @@ func graphqlErrorCode(_ gqlerr: Value) -> String {
 ///
 /// Variables come from the op's own arguments: a named variable binds to the
 /// like-named argument (`from`), and the input-object variable (empty
-/// `from`) takes the request data as a whole — which is what makes a
+/// `from`) takes the rest of the request data — which is what makes a
 /// generated create/update call look exactly like its REST equivalent.
 func graphqlBodyUtil(_ ctx: Context) -> Value {
   let gql = gp(ctx.point, "graphql")
@@ -72,6 +72,7 @@ func graphqlBodyUtil(_ ctx: Context) -> Value {
   let variables = VMap()
 
   if let varlist = gp(gql, "vars").asList {
+    let taken = Set(["$action"] + varlist.items.map { gp($0, "from").asString ?? "" })
     for spec in varlist.items {
       guard nil != spec.asMap else { continue }
 
@@ -81,12 +82,12 @@ func graphqlBodyUtil(_ ctx: Context) -> Value {
       let from = gp(spec, "from").asString ?? ""
 
       if from.isEmpty {
-        // The input object IS the request body. Strip the action selector,
-        // which is an SDK-side point discriminator, not an API field.
+        // The input object IS the request body, less the action selector, an
+        // SDK-side point discriminator, and each name another variable takes.
         let body = VMap()
         for item in items(.map(reqsrc)) {
           let key = item[0].asString ?? ""
-          if "$action" != key {
+          if !taken.contains(key) {
             body.entries[key] = item[1]
           }
         }

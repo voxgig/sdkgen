@@ -2399,6 +2399,51 @@ defmodule ProjectName.PipelineTest do
     assert {S.getprop(headers, "Cookie"), S.getprop(headers, "x-tags")} == {"a=1; b=2", "a,b"}
   end
 
+  # A double holds 2**53 and the number after it as one.
+  test "values: a number goes out as JavaScript writes it" do
+    for {value, want} <- [
+          {12_345_678.9, "12345678.9"},
+          {0.0005, "0.0005"},
+          {0.00005, "0.00005"},
+          {0.000001, "0.000001"},
+          {0.0000005, "5e-7"},
+          {-0.0000000015, "-1.5e-9"},
+          {1_767_225_600.123456, "1767225600.123456"},
+          {0.1 + 0.2, "0.30000000000000004"},
+          {2.0, "2"},
+          {-0.0, "0"},
+          {1.0e20, "100000000000000000000"},
+          {123_456_789_012_345_683_968.0, "123456789012345680000"},
+          {1.0e21, "1e+21"},
+          {1.5e300, "1.5e+300"},
+          {9_007_199_254_740_993, "9007199254740993"},
+          {1_000_000_000_000_000_000_000_000_000_000, "1000000000000000000000000000000"}
+        ] do
+      sent = S.escurl(want)
+
+      {_method, url, header} =
+        asked(path: "x/{id}", params: %{id: value}, query: %{q: [value, 1]}, headers: %{"x-a" => value})
+
+      assert {want, header, String.ends_with?(url, "x/#{sent}?q=#{sent}&q=1")} == {want, want, true}, url
+
+      ctx = make_ctx(plain("http://h"))
+      S.setprop(ctx, "reqmatch", S.jm(["sid", value]))
+      arg = %{"name" => "sid", "orig" => "sid", "kind" => "cookie"}
+      S.setprop(ctx, "point", H.deep(%{"args" => %{"cookie" => [arg]}}))
+      assert S.getprop(Utility.prepare_headers(ctx), "cookie") == "sid=" <> sent
+      assert ProjectName.Binary.item_text(value) == want
+    end
+  end
+
+  test "values: a number that is a credential is a secret in each of its texts" do
+    ctx = S.jm(["cleancfg", Utility.make_clean_config(S.jm(["keys", S.jt(["apikey"])]))])
+    Utility.clean_add_sensitive(ctx, S.jm(["apikey", 0.00005]))
+
+    for text <- [to_string(0.00005), S.stringify(0.00005), "0.00005"] do
+      assert Utility.clean_impl(ctx, "q=" <> text) == "q=[redacted]"
+    end
+  end
+
   test "values: a direct call refuses an argument that holds no names" do
     for given <- [[headers: "X-A: 1"], [query: 5], [params: ["id"]]] do
       assert {given, asked([path: "x"] ++ given)} == {given, "request_args_invalid"}

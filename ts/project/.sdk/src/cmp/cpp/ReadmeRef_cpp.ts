@@ -1,7 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityCollection, featureDocs, fact, optionDocs, requiredItems, activationNote } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -230,6 +231,30 @@ auto ${acc} = client->${acc}();
       }
 
 
+      const bodyWords = (opname: string) => ({
+        tier: codecTier(target),
+        values: 'a `std::string` holding the bytes',
+        source: 'a source made by `binary::bytes(data, name, type)` beside the data, ' +
+          'through `' + opname + 'With(data, sources, ctrl)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `vmap({
+${args.map((it) => `    {"${cppEscape(it.name)}", ${cppLit(it.type, it.text)}},\n`).join('')}})`
+          return 'list' === op ? `std::vector<SdkEntityPtr> results = client->${acc}()->list(${arg}, Value::undef());
+for (const auto& ${acc} : results) {
+  std::cout << Struct::jsonify(${acc}->data()) << std::endl;
+}` : `SdkEntityPtr result = client->${acc}()->${op}(${arg}, Value::undef());
+std::cout << Struct::jsonify(result->data()) << std::endl;`
+        },
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -310,13 +335,7 @@ ${updateLines}}), Value::undef());
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `std::string` holding the bytes',
-              source: 'a source made by `binary::bytes(data, name, type)` beside the data, ' +
-                'through `' + opname + 'With(data, sources, ctrl)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords(opname))
             if ('' !== note) Content(note)
           }
         })

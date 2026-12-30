@@ -64,11 +64,20 @@ const char* graphql_error_code(voxgig_value* gqlerr) {
   return "request_graphql";
 }
 
+// Whether another variable of the document takes this name of the call.
+static bool taken(voxgig_list* vars, const char* key) {
+  for (size_t i = 0; i < vars->len; i++) {
+    voxgig_value* from = getp(vars->items[i], "from");
+    if (voxgig_is_string(from) && strcmp(voxgig_as_string(from), key) == 0) return true;
+  }
+  return false;
+}
+
 // Build the request body for a GraphQL point.
 //
 // Variables come from the op's own arguments: a named variable binds to the
 // like-named argument (`from`), and the input-object variable (empty
-// `from`) takes the request data as a whole — which is what makes a
+// `from`) takes the rest of the request data — which is what makes a
 // generated create/update call look exactly like its REST equivalent.
 voxgig_value* graphql_body_util(Context* ctx) {
   voxgig_value* gql = getp(ctx->point, "graphql");
@@ -106,12 +115,12 @@ voxgig_value* graphql_body_util(Context* ctx) {
       const char* from = voxgig_is_string(fromval) ? voxgig_as_string(fromval) : "";
 
       if (from[0] == '\0') {
-        // The input object IS the request body. Strip the action selector,
-        // which is an SDK-side point discriminator, not an API field.
+        // The input object IS the request body, less the action selector, an
+        // SDK-side point discriminator, and each name another variable takes.
         voxgig_value* body = voxgig_new_map();
         voxgig_map* rm = voxgig_as_map(reqsrc);
         for (size_t j = 0; j < rm->len; j++) {
-          if (strcmp(rm->entries[j].key, "$action") != 0) {
+          if (strcmp(rm->entries[j].key, "$action") != 0 && !taken(vl, rm->entries[j].key)) {
             setp(body, rm->entries[j].key, v_share(rm->entries[j].value));
           }
         }

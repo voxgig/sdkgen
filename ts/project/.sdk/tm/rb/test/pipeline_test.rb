@@ -16,6 +16,11 @@ require "pathname"
 require "set"
 require "socket"
 require "stringio"
+begin
+  require "bigdecimal"
+rescue LoadError
+  nil
+end
 require_relative "../ProjectName_sdk"
 require_relative "runner"
 
@@ -963,6 +968,27 @@ class PipelineTest < Minitest::Test
     assert_equal({ "id" => "e1", "at" => DAY_TEXT, "cost" => { "amount" => 5 }, "tags" => ["low"] }, res["json"].call)
   end
 
+  def test_passed_a_graphql_argument_is_its_text_and_an_input_object_is_not
+    ctx = make_ctx(opname: "update")
+    ctx.op = ProjectNameOperation.new({ "name" => "update", "entity" => "x", "input" => "data" })
+    ctx.point = { "args" => { "params" => [{ "name" => "id" }] }, "graphql" => { "doc" => "doc", "vars" => [
+      { "name" => "noteId", "from" => "id" }, { "name" => "line", "from" => "line" }, { "name" => "input", "from" => "" }] } }
+    own = Money.new
+    ctx.reqdata = { "id" => own, "line" => own, "n" => own }
+    assert_equal({ "query" => "doc", "variables" => { "noteId" => "5 EUR", "line" => own, "input" => { "n" => own } } },
+      @utility.graphql_body.call(ctx))
+  end
+
+  def test_passed_a_graphql_variable_is_the_calls_else_the_entitys_and_else_left_out
+    ctx = make_ctx(opname: "update")
+    ctx.op = ProjectNameOperation.new({ "name" => "update", "entity" => "x", "input" => "data" })
+    ctx.point = { "args" => { "params" => [{ "name" => "id" }, { "name" => "after" }] }, "graphql" => { "doc" => "doc",
+      "vars" => [["id", "id"], ["after", "after"], ["input", ""]].map { |name, from| { "name" => name, "from" => from } } } }
+    ctx.reqdata, ctx.data = { "title" => "T" }, { "id" => "i1", "title" => "S" }
+    assert_equal({ "query" => "doc", "variables" => { "id" => "i1", "input" => { "title" => "T" } } },
+      @utility.graphql_body.call(ctx))
+  end
+
   def test_passed_test_mode_knows_a_record_by_the_text_its_id_has
     name = an_entity(@client).get_name
     client = ProjectNameSDK.test({ "entity" => { name => {} } })
@@ -982,6 +1008,10 @@ class PipelineTest < Minitest::Test
     assert_equal [200, { "id" => "5 EUR", "n" => 1 }], ran.call("load", { "id" => "5 EUR" })
     assert_equal 200, ran.call("remove", { "id" => Money.new })[0]
     assert_equal 404, ran.call("load", { "id" => "5 EUR" })[0]
+    ran.call("create", { "id" => "caf\u00e9" })
+    ["caf\u00e9".encode("ISO-8859-1"), "caf\u00e9".b].each do |id|
+      assert_equal [200, { "id" => "caf\u00e9" }], ran.call("load", { "id" => id })
+    end
   end
 
   def test_passed_an_entity_in_a_record_goes_out_as_its_data
@@ -1055,6 +1085,14 @@ class PipelineTest < Minitest::Test
     assert_equal asked({}), asked(nil)
   end
 
+  def test_passed_a_text_goes_out_in_a_url_as_its_utf_8_whatever_its_encoding
+    [Encoding::UTF_8, Encoding::ISO_8859_1, Encoding::UTF_16LE].map { |encoding| "caf\u00e9".encode(encoding) }
+      .push("caf\u00e9".b).each do |text|
+      url = asked({ path: "x/{id}", params: { id: text }, query: { q: [text, "\u00e9"] } })[1]
+      assert url.end_with?("x/caf%C3%A9?q=caf%C3%A9&q=%C3%A9"), "#{text.encoding}: #{url}"
+    end
+  end
+
   def test_passed_a_query_given_as_text_follows_the_one_in_the_path
     url = asked({ path: "x?z=0#end", query: "q=1" })[1]
     assert_equal "?z=0&q=1#end", url[url.index("?")..]
@@ -1090,12 +1128,48 @@ class PipelineTest < Minitest::Test
 
   def test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives
     [["a b", "sid=a%20b"], [DAY, "sid=2026-01-02T03%3A04%3A05%2B09%3A00"], [Set[1, nil, :low], "sid=1; sid=null; sid=low"],
-     [Names.new({ b: 2.5, a: true }), "a=true; b=2.5"], [[], nil], [nil, nil]].each do |given, text|
+     [Names.new({ b: 2.5, a: true }), "a=true; b=2.5"], ["\u00e9".encode("ISO-8859-1"), "sid=%C3%A9"], [[], nil],
+     [nil, nil]].each do |given, text|
       ctx = make_ctx
       ctx.reqmatch = { "sid" => given }
       ctx.point = { "args" => { "cookie" => [{ "name" => "sid", "orig" => "sid", "kind" => "cookie" }] } }
       sent = @utility.prepare_headers.call(ctx)["cookie"]
       text.nil? ? assert_nil(sent) : assert_equal(text, sent)
+    end
+  end
+
+  # A double holds 2**53 and the number after it as one.
+  def test_passed_a_number_goes_out_as_javascript_writes_it
+    numbers = [
+      [12345678.9, "12345678.9"], [0.0005, "0.0005"], [0.00005, "0.00005"], [0.000001, "0.000001"],
+      [0.0000005, "5e-7"], [-0.0000000015, "-1.5e-9"], [1767225600.123456, "1767225600.123456"],
+      [0.1 + 0.2, "0.30000000000000004"], [2.0, "2"], [-0.0, "0"], [1e20, "100000000000000000000"],
+      [123456789012345683968.0, "123456789012345680000"], [1e21, "1e+21"], [1.5e300, "1.5e+300"],
+      [9007199254740993, "9007199254740993"], [10**30, "1" + "0" * 30], [Rational(1, 3), "1/3"]
+    ]
+    if defined?(BigDecimal)
+      numbers += [["0.00005", "0.00005"], ["5E-7", "5e-7"], ["1E+3", "1000"], ["1E+30", "1e+30"],
+                  ["12345678901234567890.5", "12345678901234567890.5"]].map { |given, text| [BigDecimal(given), text] }
+    end
+    numbers.each do |given, text|
+      sent = URI.encode_www_form_component(text)
+      _, url, header = asked({ path: "x/{id}", params: { id: given }, query: { q: [given, 1] }, headers: { "x-a" => given } })
+      assert_equal ["x/#{sent}?q=#{sent}&q=1", text], [url[/x\/.*/], header]
+      ctx = make_ctx
+      ctx.reqmatch = { "sid" => given }
+      ctx.point = { "args" => { "cookie" => [{ "name" => "sid", "orig" => "sid", "kind" => "cookie" }] } }
+      assert_equal "sid=#{sent}", @utility.prepare_headers.call(ctx)["cookie"]
+      assert_equal text, ProjectNameUtilities.item_text(given), "a form"
+    end
+  end
+
+  def test_passed_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts
+    support = ProjectNameUtilities::CleanSupport
+    ctx = make_ctx
+    ctx.cleancfg = support.make_config({ "keys" => ["apikey"] })
+    support.add_sensitive(ctx, { "apikey" => 0.00005 })
+    [0.00005.to_s, ProjectNameStruct.stringify(0.00005), "0.00005"].each do |text|
+      assert_equal "q=[redacted]", support.clean(ctx, "q=#{text}"), text
     end
   end
 

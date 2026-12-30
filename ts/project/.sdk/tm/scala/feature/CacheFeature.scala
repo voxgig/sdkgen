@@ -7,7 +7,7 @@ import java.util.function.Supplier
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import SCALAPACKAGE.core.{Context, FetcherFn, Response, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, Json, Media}
+import SCALAPACKAGE.utility.{Fetcher, Json, Media, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Response caching for safe (read) requests, per client: see the features
@@ -164,7 +164,8 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
         while (it.hasNext) {
           val h = it.next()
           if (h.getValue != null && !percall.contains(String.valueOf(h.getKey))) {
-            pairs.add((String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT), String.valueOf(h.getValue)))
+            val name = String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT)
+            pairs.add((name, Plain.headerText(name, h.getValue)))
           }
         }
       case _ =>

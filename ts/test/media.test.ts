@@ -330,16 +330,38 @@ function query(lang: string, pt: any, args: any): Record<string, any> {
   return PIPES[lang].prepareQuery({ point: pt, reqmatch: args, reqdata: {}, utility: { struct } })
 }
 
+test('the config leaves out which fields of a form its body requires', () => {
+  const form = (...fields: any[]) => ({ kind: 'form', media: 'application/x-www-form-urlencoded', fields })
+  const said = form({ name: 'code', required: true }, { name: 'scope', join: ' ' })
+  const kept = form({ name: 'code' }, { name: 'scope', join: ' ' })
+  const json = { kind: 'json', media: 'application/json' }
+  deepStrictEqual(point('create', { rb: said }).body, kept)
+  deepStrictEqual(point('create', { rb: { ...json, alternatives: [said] } }).body, { ...json, alternatives: [kept] })
+  deepStrictEqual(point('create', { rs: json }).response, json)
+  strictEqual('body' in point('create', {}), false)
+})
+
+
 const SEARCH = { m: 'POST', o: '/cat/search', s: [{ lit: 'cat' }, { lit: 'search' }] }
 const PAGE = { k: 'query', n: 'page', or: 'page', r: false, t: '`$STRING`' }
 
 
-describe('media: a list, load or remove routed to POST sends its body fields', () => {
+describe('media: a list, load or remove sends the fields its body declares', () => {
 
   test('the config gives such a point the fields its body declares', () => {
     deepStrictEqual(point('list', { ...SEARCH, bf: ['range', 'limit'] }).fields, ['range', 'limit'])
     deepStrictEqual(point('load', { m: 'POST', bf: ['detail'] }).fields, ['detail'])
     deepStrictEqual(point('remove', { m: 'POST', bf: ['id'] }).fields, ['id'])
+    deepStrictEqual(point('remove', { m: 'DELETE', bf: ['token'] }).fields, ['token'])
+  })
+
+  test('a DELETE sends a body only where the call gives a field of it', () => {
+    const body = (more: any) => point('remove', { m: 'DELETE', ...more }).body
+    deepStrictEqual(body({ bf: ['token'] }), { kind: 'none' })
+    deepStrictEqual(body({ bf: ['token'], rb: { kind: 'json', media: 'application/vnd.x+json' } }),
+      { kind: 'json', media: 'application/vnd.x+json' })
+    strictEqual(body({ bf: false }), undefined)
+    strictEqual(point('remove', { m: 'POST', bf: ['token'] }).body, undefined)
   })
 
   test('a GET, a create and a point that declares no body carry none', () => {
@@ -426,6 +448,25 @@ describe('media: the generator', () => {
     ok(note.includes('pass it as `$body`, bytes.'), note)
     ok(note.includes('Its other endpoints declare `multipart/form-data` bodies, which this SDK sends as JSON.'), note)
     ok(!bodyNote(op(UPLOAD), { values: 'bytes' }).includes('other endpoints'))
+  })
+
+  test('the note names the endpoint it holds for, and leaves an action out', () => {
+    const FORM = { kind: 'form', media: 'application/x-www-form-urlencoded' }
+    const PARTS = { kind: 'multipart', media: 'multipart/form-data' }
+    const JSON_BODY = { kind: 'json', media: 'application/json' }
+    const target = { values: 'text', tier: 'encoded' }
+    const note = (...points: any[]) => bodyNote({ points }, target)
+    const list = { o: '/pet', rb: JSON_BODY }
+
+    strictEqual(note(list, { o: '/pet/{petId}', rb: FORM }),
+      'A call to `/pet/{petId}` sends its data form-encoded, as `' + FORM.media + '`.\n\n')
+    strictEqual(note(list, { o: '/pet/{petId}', rb: FORM }, { o: '/pet/form', rb: FORM }),
+      'A call to `/pet/{petId}` or `/pet/form` sends its data form-encoded, as `' + FORM.media + '`.\n\n')
+    ok(note(list, { o: '/pet/raw', rb: { kind: 'raw', media: 'text/plain' } })
+      .startsWith('A call to `/pet/raw` sends its body unencoded, as `text/plain`: pass it as `$body`, text.'))
+    strictEqual(note({ o: '/pet', rb: FORM }), 'Sends its data form-encoded, as `' + FORM.media + '`.\n\n')
+    strictEqual(note(list, { o: '/pet/import', rb: PARTS, q: { $action: 'import' } }), '')
+    ok(note({ o: '/pet/import', rb: PARTS, q: { $action: 'import' } }).includes('multipart'))
   })
 
   test('the note says a stream is read in full, where a target accepts one', () => {

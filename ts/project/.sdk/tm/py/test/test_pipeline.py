@@ -34,7 +34,7 @@ import socket
 import threading
 from time import monotonic
 from types import MappingProxyType, SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 import zlib
 
@@ -42,13 +42,14 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
-from projectname_sdk.core.binary_source import source_at
+from projectname_sdk.core.binary_source import item_text, source_at
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.operation import ProjectNameOperation
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.clean import clean_add_sensitive
 from projectname_sdk.utility.codec import CODEC
 from projectname_sdk.utility.fetcher import _request_data, _request_headers
 from projectname_sdk.utility.media import request_body
@@ -1049,6 +1050,25 @@ class TestWhatACallPasses:
         assert 200 == ran("remove", {"id": _Own()})[0]
         assert 404 == ran("load", {"id": "own"})[0]
 
+    def test_a_graphql_argument_is_its_text_and_an_input_object_is_not(self):
+        ctx = _ctx(_client(), opname="update")
+        ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
+        ctx.point = {"args": {"params": [{"name": "id"}, {"name": "cost"}]}, "graphql": {"doc": "doc", "vars": [
+            {"name": "noteId", "from": "id"}, {"name": "cost", "from": "cost"},
+            {"name": "line", "from": "line"}, {"name": "input", "from": ""}]}}
+        own = _Own()
+        ctx.reqdata = {"id": own, "cost": Decimal("1.50"), "line": own, "n": own}
+        assert ctx.utility.graphql_body(ctx) == {
+            "query": "doc", "variables": {"noteId": "own", "cost": 1.5, "line": own, "input": {"n": own}}}
+
+    def test_a_graphql_variable_is_the_calls_else_the_entitys_and_else_left_out(self):
+        ctx = _ctx(_client(), opname="update")
+        ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
+        ctx.point = {"args": {"params": [{"name": "id"}, {"name": "after"}]}, "graphql": {"doc": "doc", "vars": [
+            {"name": "id", "from": "id"}, {"name": "after", "from": "after"}, {"name": "input", "from": ""}]}}
+        ctx.reqdata, ctx.data = {"title": "T"}, {"id": "i1", "title": "S"}
+        assert ctx.utility.graphql_body(ctx) == {"query": "doc", "variables": {"id": "i1", "input": {"title": "T"}}}
+
     def test_an_entity_keeps_its_data_and_its_match_so(self):
         ent = TestListedRecords._entity(_client())
         ent.data_set({"at": DAY, "cost": Decimal("1.50")})
@@ -1153,6 +1173,35 @@ class TestWhatACallPasses:
             ctx.reqmatch = {"sid": given}
             ctx.point = {"args": {"cookie": [{"name": "sid", "orig": "sid", "kind": "cookie"}]}}
             assert client._utility.prepare_headers(ctx).get("cookie") == text
+
+    # A double holds 2**53 and the number after it as one.
+    def test_a_number_goes_out_as_javascript_writes_it(self):
+        client = _client()
+        for given, text in (
+            (12345678.9, "12345678.9"), (0.0005, "0.0005"), (0.00005, "0.00005"), (0.000001, "0.000001"),
+            (0.0000005, "5e-7"), (-0.0000000015, "-1.5e-9"), (1767225600.123456, "1767225600.123456"),
+            (0.1 + 0.2, "0.30000000000000004"), (2.0, "2"), (-0.0, "0"), (1e20, "100000000000000000000"),
+            (123456789012345683968.0, "123456789012345680000"), (1e21, "1e+21"), (1.5e300, "1.5e+300"),
+            (9007199254740993, "9007199254740993"), (10 ** 30, "1" + "0" * 30),
+            (Decimal("0.00005"), "0.00005"), (Decimal("5E-7"), "5e-7"), (Decimal("1E+3"), "1000"),
+            (Decimal("2.50"), "2.50"), (Decimal("1E+30"), "1e+30"),
+            (Decimal("12345678901234567890.5"), "12345678901234567890.5")):
+            sent = quote(text, safe="")
+            _, url, header = self._asked({"path": "x/{id}", "params": {"id": given}, "query": {"q": [given, 1]},
+                                          "headers": {"x-a": given}})
+            assert url.endswith("x/" + sent + "?q=" + sent + "&q=1") and header == text, (text, url, header)
+            ctx = _ctx(client)
+            ctx.reqmatch = {"sid": given}
+            ctx.point = {"args": {"cookie": [{"name": "sid", "orig": "sid", "kind": "cookie"}]}}
+            assert client._utility.prepare_headers(ctx).get("cookie") == "sid=" + sent
+            assert item_text(given) == text, "a form"
+
+    def test_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts(self):
+        client = _client()
+        ctx = _ctx(client)
+        clean_add_sensitive(ctx, {"apikey": 0.00005})
+        for text in (str(0.00005), vs.stringify(0.00005), "0.00005"):
+            assert client._utility.clean(ctx, "q=" + text) == "q=[redacted]", text
 
     def test_a_transport_writes_a_header_a_hook_set_as_its_text(self):
         sent = _request_headers({"headers": {"x-a": ["a", 1], "x-b": True, "x-c": None, "x-d": b"d"}})

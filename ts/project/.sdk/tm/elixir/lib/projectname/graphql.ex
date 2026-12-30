@@ -54,7 +54,7 @@ defmodule ProjectName.Graphql do
   #
   # Variables come from the op's own arguments: a named variable binds to the
   # like-named argument (`from`), and the input-object variable (empty
-  # `from`) takes the request data as a whole — which is what makes a
+  # `from`) takes the rest of the request data — which is what makes a
   # generated create/update call look exactly like its REST equivalent.
   @spec graphql_body_impl(Utility.vmap()) :: Utility.vmap() | nil
   def graphql_body_impl(ctx) do
@@ -81,46 +81,42 @@ defmodule ProjectName.Graphql do
       datasrc = if S.ismap(datasrc), do: datasrc, else: S.jm([])
 
       variables = S.jm([])
-      varlist = S.getprop(gql, "vars")
-      n = if S.islist(varlist), do: S.size(varlist), else: 0
+      specs = H.elements(S.getprop(gql, "vars"))
+      taken = ["$action" | Enum.map(specs, &S.getprop(&1, "from"))]
 
-      if n > 0 do
-        Enum.each(0..(n - 1), fn i ->
-          spec = S.getelem(varlist, i)
+      Enum.each(specs, fn spec ->
+        if S.ismap(spec) do
+          name = H.strv(S.getprop(spec, "name"))
+          from = H.strv(S.getprop(spec, "from"))
 
-          if S.ismap(spec) do
-            name = H.strv(S.getprop(spec, "name"))
-            from = H.strv(S.getprop(spec, "from"))
+          cond do
+            name == "" ->
+              nil
 
-            cond do
-              name == "" ->
-                nil
+            from == "" ->
+              # The input object IS the request body, less the action selector,
+              # an SDK-side point discriminator, and each name another variable
+              # takes.
+              body = S.jm([])
 
-              from == "" ->
-                # The input object IS the request body. Strip the action
-                # selector, which is an SDK-side point discriminator, not an
-                # API field.
-                body = S.jm([])
+              Enum.each(H.entries(reqsrc), fn {key, val} ->
+                if key not in taken, do: S.setprop(body, key, val)
+              end)
 
-                Enum.each(H.entries(reqsrc), fn {key, val} ->
-                  if key != "$action", do: S.setprop(body, key, val)
-                end)
+              S.setprop(variables, name, body)
 
-                S.setprop(variables, name, body)
-
-              true ->
-                # Only send variables the caller actually supplied: sending
-                # an explicit null would clear a field on many APIs.
-                # Explicit nil check, not `||`: a caller-supplied `false` is a
-                # value, and `||` would treat it as absent and substitute the
-                # current state — sending the opposite of what was asked.
-                val = S.getprop(reqsrc, from)
-                val = if val == nil, do: S.getprop(datasrc, from), else: val
-                if val != nil, do: S.setprop(variables, name, val)
-            end
+            true ->
+              # Only send variables the caller actually supplied: sending an
+              # explicit null would clear a field on many APIs. Explicit nil
+              # check, not `||`: a caller-supplied `false` is a value, and `||`
+              # would treat it as absent and substitute the current state,
+              # sending the opposite of what was asked.
+              val = S.getprop(reqsrc, from)
+              val = if val == nil, do: S.getprop(datasrc, from), else: val
+              if val != nil, do: S.setprop(variables, name, val)
           end
-        end)
-      end
+        end
+      end)
 
       S.jm(["query", S.getprop(gql, "doc"), "variables", variables])
     end

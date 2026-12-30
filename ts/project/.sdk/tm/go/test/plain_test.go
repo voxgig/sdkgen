@@ -414,20 +414,63 @@ func TestPlainListInAPathOrAHeader(t *testing.T) {
 }
 
 // A float64 holds 2^53 and the number after it as one.
-func TestPlainLargeWholeNumber(t *testing.T) {
-	for _, val := range []any{pnLarge, -pnLarge, uint64(math.MaxUint64), json.Number("9007199254740993")} {
-		text := fmt.Sprint(val)
-		got := pnAsked(t, map[string]any{"path": "x/{id}", "params": map[string]any{"id": val},
-			"query": map[string]any{"q": val}, "headers": map[string]any{"x-a": val}}, nil)
-		if said := fmt.Sprint(got); !strings.HasSuffix(said, "x/"+text+"?q="+text+" "+text+"]") {
-			t.Errorf("got %s, want %s", said, text)
+func TestPlainNumberGoesOutAsJavaScriptWritesIt(t *testing.T) {
+	client, utility := plClient(t, nil)
+	for _, c := range []struct {
+		val  any
+		text string
+	}{
+		{12345678.9, "12345678.9"}, {0.0005, "0.0005"}, {0.00005, "0.00005"}, {0.000001, "0.000001"},
+		{0.0000005, "5e-7"}, {-0.0000000015, "-1.5e-9"}, {1767225600.123456, "1767225600.123456"},
+		{math.Nextafter(0.3, 1), "0.30000000000000004"}, {2.0, "2"}, {math.Copysign(0, -1), "0"},
+		{1e20, "100000000000000000000"}, {123456789012345683968.0, "123456789012345680000"},
+		{1e21, "1e+21"}, {1.5e300, "1.5e+300"}, {float32(0.1), "0.1"}, {float32(0.000001), "0.000001"},
+		{pnLarge, "9007199254740993"}, {-pnLarge, "-9007199254740993"},
+		{uint64(math.MaxUint64), "18446744073709551615"}, {json.Number("9007199254740993"), "9007199254740993"},
+		{new(big.Int).Lsh(big.NewInt(1), 70), "1180591620717411303424"},
+	} {
+		sent := url.QueryEscape(c.text)
+		got := fmt.Sprint(pnAsked(t, map[string]any{"path": "x/{id}", "params": map[string]any{"id": c.val},
+			"query": map[string]any{"q": []any{c.val, 1}}, "headers": map[string]any{"x-a": c.val}}, nil))
+		if !strings.HasSuffix(got, "x/"+sent+"?q="+sent+"&q=1 "+c.text+"]") {
+			t.Errorf("got %s, want %s", got, c.text)
+		}
+		ctx := plCtx(client, utility, nil)
+		ctx.Reqmatch = map[string]any{"sid": c.val}
+		ctx.Point = map[string]any{"args": map[string]any{
+			"cookie": []any{map[string]any{"name": "sid", "orig": "sid", "kind": "cookie"}}}}
+		if cookie := utility.PrepareHeaders(ctx)["cookie"]; "sid="+sent != cookie {
+			t.Errorf("a cookie: got %v, want %s", cookie, c.text)
+		}
+		if text := core.ItemText(c.val); c.text != text {
+			t.Errorf("a form: got %s, want %s", text, c.text)
 		}
 	}
+}
+
+// pnTaken tells whether a request takes one of the names a call gives. A GraphQL request
+// takes what the variables of its document do, one of which may be the whole call.
+func pnTaken(config map[string]any, entity string, op string, names []string, doc string) bool {
+	ops := core.ToMapAny(core.ToMapAny(core.ToMapAny(config["entity"])[entity])["op"])
+	points, _ := core.ToMapAny(ops[op])["points"].([]any)
+	for _, point := range points {
+		graphql := core.ToMapAny(core.ToMapAny(point)["graphql"])
+		if "" == doc || doc != graphql["doc"] {
+			continue
+		}
+		vars, _ := graphql["vars"].([]any)
+		return slices.ContainsFunc(vars, func(v any) bool {
+			from, _ := core.ToMapAny(v)["from"].(string)
+			return "" == from || slices.Contains(names, from)
+		})
+	}
+	return true
 }
 
 func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 	off := map[string]any{"active": false}
 	var sent string
+	var asked struct{ Query string }
 	client := newClient(atPath(map[string]any{"base": "http://h", "auth": off,
 		"feature": map[string]any{"retry": off, "cache": off, "validate": off},
 		"system": map[string]any{"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
@@ -436,6 +479,8 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				body, _ = io.ReadAll(stream)
 			}
 			sent = fmt.Sprintf("%s %v %s", url, fetchdef["headers"], body)
+			asked.Query = ""
+			_ = json.Unmarshal(fmt.Appendf(nil, "%s", body), &asked)
 			return map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
 				"json": func() any { return map[string]any{} }}, nil
 		}}}))
@@ -448,7 +493,7 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				continue
 			}
 			arg := reflect.New(call.Type().In(0)).Elem()
-			numbers := 0
+			numbers := []string{}
 			for i := 0; i < arg.NumField(); i++ {
 				field := arg.Field(i)
 				if reflect.Pointer == field.Kind() {
@@ -458,14 +503,16 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				switch field.Kind() {
 				case reflect.Int:
 					field.SetInt(pnLarge)
-					numbers++
+					name, _, _ := strings.Cut(arg.Type().Field(i).Tag.Get("json"), ",")
+					numbers = append(numbers, name)
 				case reflect.String:
 					field.SetString("s1")
 				}
 			}
 			sent = ""
 			call.Call([]reflect.Value{arg, reflect.ValueOf(map[string]any{})})
-			if 0 == numbers || "" == sent {
+			if 0 == len(numbers) || "" == sent ||
+				!pnTaken(client.GetRootCtx().Config, ent.GetName(), strings.ToLower(op), numbers, asked.Query) {
 				continue
 			}
 			ran++

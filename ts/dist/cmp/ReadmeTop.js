@@ -393,7 +393,7 @@ Then add it to your agent's MCP config (Claude Desktop, Cursor, etc.):
     }
 });
 const ReadmeTopEntities = (0, component_1.cmp)(function ReadmeTopEntities(props) {
-    const { model, activeEntities } = props.s;
+    const { model, activeEntities, sdkTargets } = props.s;
     // Each box of the entity diagram leads to its entity's row.
     const diagram = (0, facts_1.fact)(model.main[types_1.KIT], 'diagram');
     const anchor = (name) => 'none' !== diagram.form && '' !== diagram.href ?
@@ -421,6 +421,13 @@ The operations available across these entities are ${opBold} — see each entity
 own list above for exactly which it supports.
 
 `);
+        if (activeEntities.some((ent) => 0 < (0, opShape_1.actionUses)(ent).length) &&
+            sdkTargets.some((tgt) => (0, facts_1.fact)(tgt, 'docs').readme)) {
+            (0, jostraca_1.Content)(`An entity can also have actions: endpoints that a call uses only when it asks for
+them by name. Each language's \`REFERENCE.md\` lists them.
+
+`);
+        }
     }
 });
 const ReadmeTopOtherLanguages = (0, component_1.cmp)(function ReadmeTopOtherLanguages(props) {

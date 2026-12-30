@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Option.php';
+require_once __DIR__ . '/../utility/Plain.php';
 
 // Pagination support for list operations. On the way out (PreRequest) it
 // stamps page/limit (or a cursor) into the request query; on the way back
@@ -346,7 +347,8 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
     // A whole number, or text of digits alone.
     private static function _whole(mixed $val): ?int
     {
-        return self::_mark($val) !== null && preg_match('/^[0-9]+$/D', self::_text($val)) === 1 ? (int)$val : null;
+        $text = null === self::_mark($val) ? '' : ProjectNamePlain::wireText($val);
+        return preg_match('/^[0-9]+$/D', $text) === 1 ? (int)$val : null;
     }
 
     // Whether a `next` is the number of a page: the route takes one, and no
@@ -438,12 +440,8 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             return $this->_repeats($ctx, $val);
         }
         $asked = $this->_asked($ctx, $part);
-        return $asked !== null && $val !== null && self::_text($asked) === self::_text($val);
-    }
-
-    private static function _text(mixed $val): string
-    {
-        return ProjectNamePlain::wireText($val);
+        return $asked !== null && $val !== null &&
+            ProjectNamePlain::wireText($asked) === ProjectNamePlain::wireText($val);
     }
 
     private function _asked(ProjectNameContext $ctx, string $part): mixed
@@ -511,7 +509,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         $own = function (string $text) use ($ctx, $limit_param, $limit): array {
             [$path, $query] = self::_split($text);
             if ($limit !== null && !in_array($limit_param, array_column($query, 0), true)) {
-                $query[] = [$limit_param, self::_text($limit)];
+                $query[] = [$limit_param, ProjectNamePlain::wireText($limit)];
             }
             $pairs = array_filter($query, fn($pair) => !in_array($pair[0], $ctx->spec->authquery, true));
             $pairs = array_map(fn($pair) => $pair[0] . '=' . $pair[1], $pairs);

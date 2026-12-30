@@ -15,7 +15,7 @@ import { PIPELINE_STAGES, pipelineLength } from './FeatureHook'
 import type { FeatureDoc } from './FeatureDocs'
 
 import {
-  entityPrimaryOp, entityIdField, entityPath, entityActions, entityOps, introOps,
+  actionUses, entityPrimaryOp, entityIdField, entityPath, entityOps, introOps,
 } from '../helpers/opShape'
 import { mcpTools, MCP_WRITE_OPS } from '../helpers/mcpTools'
 import { targetLanguage, targetWording } from '../helpers/targetLanguage'
@@ -469,7 +469,7 @@ Then add it to your agent's MCP config (Claude Desktop, Cursor, etc.):
 
 
 const ReadmeTopEntities = cmp(function ReadmeTopEntities(props: any) {
-  const { model, activeEntities } = props.s
+  const { model, activeEntities, sdkTargets } = props.s
 
   // Each box of the entity diagram leads to its entity's row.
   const diagram: EntityDiagram = fact(model.main[KIT], 'diagram')
@@ -501,6 +501,14 @@ The operations available across these entities are ${opBold} — see each entity
 own list above for exactly which it supports.
 
 `)
+
+    if (activeEntities.some((ent: any) => 0 < actionUses(ent).length) &&
+      sdkTargets.some((tgt: any) => fact(tgt, 'docs').readme)) {
+      Content(`An entity can also have actions: endpoints that a call uses only when it asks for
+them by name. Each language's \`REFERENCE.md\` lists them.
+
+`)
+    }
   }
 })
 

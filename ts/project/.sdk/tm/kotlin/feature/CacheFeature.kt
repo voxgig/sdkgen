@@ -11,6 +11,7 @@ import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Media
+import KOTLINPACKAGE.utility.headerText
 import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -177,7 +178,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     if (headers is Map<*, *>) {
       for ((name, value) in headers) {
         if (value != null && name !in percall) {
-          pairs.add(Pair(name.toString().lowercase(), value.toString()))
+          pairs.add(Pair(name.toString().lowercase(), headerText(name.toString(), value)))
         }
       }
     }

@@ -411,9 +411,8 @@ sub json_body {
   my ($body, @path) = @_;
   my $walk = { body => 1, depth => 0, loops => 0, path => \@path };
   my $val = ref $body ? _plain_in($body, $walk) : $body;
-  return (Voxgig::Struct::jsonify($val, { indent => 0 }), undef) unless $walk->{odd};
-  my $text = _json_in($val, $walk);
-  return defined $walk->{refused} ? (undef, $walk->{refused}) : ($text, undef);
+  my $text = $walk->{odd} ? _json_in($val, $walk) : Voxgig::Struct::jsonify($val, { indent => 0 });
+  return defined $walk->{refused} ? (undef, $walk->{refused}) : (ProjectNameHelpers::as_text($text), undef);
 }
 
 # The struct library writes a value without a form as null, and a big number as

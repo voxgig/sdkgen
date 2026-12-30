@@ -399,6 +399,26 @@ sub linked {
     'a call passes: and so does a request whose body is declared JSON');
 }
 
+subtest 'a GraphQL argument is its text' => sub {
+  my $ctx = make_ctx(opname => 'update');
+  $ctx->{op} = ProjectNameOperation->new({ 'name' => 'update', 'entity' => 'x', 'input' => 'data' });
+  $ctx->{point} = { 'method' => 'POST', 'args' => { 'params' => [{ 'name' => 'id' }] },
+    'transform' => { 'req' => '`reqdata`', 'res' => '`body`' },
+    'graphql' => { 'doc' => 'doc', 'vars' => [{ 'name' => 'noteId', 'from' => 'id' }, { 'name' => 'input', 'from' => '' }] } };
+  $ctx->{reqdata} = ProjectNameUtilities::record({ 'id' => PipelineLabel->new('text' => 'a 1'), 'n' => 1 });
+  is_deeply($utility->{graphql_body}->($ctx), { 'query' => 'doc', 'variables' => { 'noteId' => 'a 1', 'input' => { 'n' => 1 } } });
+};
+
+subtest 'a GraphQL variable is the call\'s, else the entity\'s own, and else it is left out' => sub {
+  my $ctx = make_ctx(opname => 'update');
+  $ctx->{op} = ProjectNameOperation->new({ 'name' => 'update', 'entity' => 'x', 'input' => 'data' });
+  $ctx->{point} = { 'args' => { 'params' => [{ 'name' => 'id' }, { 'name' => 'after' }] }, 'graphql' => { 'doc' => 'doc',
+    'vars' => [map { { 'name' => $_ || 'input', 'from' => $_ } } 'id', 'after', ''] } };
+  ($ctx->{reqdata}, $ctx->{data}) = ({ 'title' => 'T' }, { 'id' => 'i1', 'title' => 'S' });
+  is_deeply($utility->{graphql_body}->($ctx),
+    { 'query' => 'doc', 'variables' => { 'id' => 'i1', 'input' => { 'title' => 'T' } } });
+};
+
 # What an operation sends for a record: the body, or the code and the text of its error.
 sub passed_record {
   my ($data, $kind, $req) = @_;
@@ -494,6 +514,18 @@ sub asked {
   return defined $res->{err} ? $res->{err}{code} : $ASKED;
 }
 
+# A text outside ASCII goes out as the bytes of its UTF-8, however Perl holds it.
+{
+  my $euro = "caf\x{e9}\x{20ac}";
+  utf8::encode(my $bytes = $euro);
+  for my $form (['characters', $euro, 'caf%C3%A9%E2%82%AC'], ['bytes', $bytes, 'caf%C3%A9%E2%82%AC'],
+    ['one byte a character', "caf\xe9", 'caf%C3%A9']) {
+    my ($name, $text, $sent) = @$form;
+    like(asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $text }, 'query' => { $text => $text } }])->[1],
+      qr{/x/\Q$sent?$sent=$sent\E\z}, "a URL holds a text's UTF-8, given as $name");
+  }
+}
+
 {
   my $wanted = asked([{ 'path' => 'x/{id}', 'method' => 'POST', 'headers' => { 'x-a' => 'one' },
     'query' => { 'q' => [1, 2] }, 'params' => { 'id' => 7 } }]);
@@ -526,13 +558,29 @@ sub asked {
     'a call passes: a query given as text follows the one in the path');
 }
 
+# A double holds 2**53 and the number after it as one.
+for ([12345678.9, '12345678.9'], [0.0005, '0.0005'], [0.00005, '0.00005'], [0.000001, '0.000001'],
+  [0.0000005, '5e-7'], [-0.0000000015, '-1.5e-9'], [1767225600.123456, '1767225600.123456'],
+  [0.1 + 0.2, '0.30000000000000004'], [2.0, '2'], [0 * -1.5, '0'], [1e20, '100000000000000000000'],
+  [123456789012345683968.0, '123456789012345680000'], [1e21, '1e+21'], [1.5e300, '1.5e+300'],
+  [9007199254740993, '9007199254740993'], [Math::BigInt->new(10)->bpow(30), '1' . '0' x 30],
+  [Math::BigFloat->new('0.00005'), '0.00005'], [Math::BigFloat->new('1E+3'), '1000']) {
+  my ($given, $text) = @$_;
+  my $sent = $text =~ s/\+/%2B/r;
+  my $out = asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $given }, 'query' => { 'q' => [$given, 1] },
+    'headers' => { 'x-a' => $given } }]);
+  my $ctx = make_ctx();
+  $ctx->{reqmatch} = { 'sid' => $given };
+  $ctx->{point} = { 'args' => { 'cookie' => [{ 'name' => 'sid', 'orig' => 'sid', 'kind' => 'cookie' }] } };
+  is_deeply([$out->[1] =~ s{.*/x/}{}r, $out->[2], $utility->{prepare_headers}->($ctx)->{cookie}, ProjectNameUtilities::item_text($given)],
+    ["$sent?q=$sent&q=1", $text, "sid=$sent", $text], "a call passes: $text goes out as JavaScript writes it");
+}
+
 {
-  my ($sum, $when) = (0.1 + 0.2, 1767225600.123456);
-  my $sent = asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $sum }, 'query' => { 'q' => $when },
-    'headers' => { 'x-a' => $when } }]);
-  is(join(' ', $sent->[1] =~ s{.*/x/}{}r, $sent->[2], ProjectNameUtilities::item_text($when)),
-    '0.30000000000000004?q=1767225600.123456 1767225600.123456 1767225600.123456',
-    'a call passes: a fraction keeps its digits in the URL, a header and a form');
+  my $ctx = { 'cleancfg' => ProjectNameCleanSupport::make_config({ 'keys' => ['apikey'] }) };
+  ProjectNameCleanSupport::add_sensitive($ctx, { 'apikey' => 0.00005 });
+  is($utility->{clean}->($ctx, 'q=0.00005'), 'q=[redacted]',
+    'a call passes: a number that is a credential is a secret in the text it goes out in');
 }
 
 {
@@ -601,6 +649,14 @@ for my $case (
   is(defined $err ? "$err" : undef, undef, 'a call passes: the SDK\'s own transport takes what a hook left');
   is_deeply([$arrived[0]{content}, map { $arrived[0]{headers}{$_} } qw(x-a x-b x-c)], ["a\xe2\x98\xba", 'a,1', 'true', undef],
     'a call passes: it writes a header as text and reads a body in pieces whole');
+
+  utf8::upgrade(my $marked = "caf\xe9");
+  for my $form (['characters', $marked], ['bytes', "caf\xc3\xa9"], ['one byte a character', "caf\xe9"]) {
+    my ($name, $text) = @$form;
+    @arrived = ();
+    askable()->direct({ 'path' => 'x', 'method' => 'POST', 'body' => { 'name' => $text } });
+    is($arrived[0]{content}, qq({"name":"caf\xc3\xa9"}), "a JSON body holds a text's UTF-8, given as $name");
+  }
 }
 
 for my $case (

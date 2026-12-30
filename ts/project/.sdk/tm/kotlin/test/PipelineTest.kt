@@ -11,6 +11,7 @@ import java.io.OutputStream
 import java.io.UncheckedIOException
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
+import java.math.BigDecimal
 import java.math.BigInteger
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -65,6 +66,7 @@ import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.Sources
 import KOTLINPACKAGE.utility.plain
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
@@ -586,6 +588,26 @@ class PipelineTest {
     }
     assertEquals(mapOf("no content" to 1, "a stream" to 1, "held as both" to 1), shapes,
       "the answers were let go $shapes time(s)")
+  }
+
+  // A transport of a program's own may state neither headers nor a status text.
+  @Test
+  fun direct_anAnswerWithoutHeadersOrAStatusText() {
+    val cut = Supplier<Any?> { throw RuntimeException("cut") }
+    val whole = Supplier<Any?> { fhMap("id", "a") }
+    for (status in listOf(200, 503)) {
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+        fhMap("status", status, "json", if (200 == status) whole else cut)
+      }
+      val res = ProjectNameSDK(RunnerSupport.atPath(fhMap("auth", fhMap("active", false),
+        "base", "http://direct.test/api", "allow", fhMap("op", listOf("direct")),
+        "feature", fhMap("retry", fhMap("active", false)),
+        "system", fhMap("fetch", fetch))))
+        .direct(fhMap("path", "/thing"))
+      assertEquals(200 == status, res["ok"], "$status: $res")
+      assertTrue(res.containsKey("headers") && null == res["headers"], "$status: $res")
+      assertFalse(res["err"].toString().contains("java.lang.Object"), "$status: $res")
+    }
   }
 
   // The point is what the generated config holds for an update whose definition
@@ -1949,6 +1971,36 @@ class PipelineTest {
   }
 
   @Test
+  fun passed_aGraphqlArgumentIsThatTextAndAnInputObjectHoldsWhatARecordDoes() {
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.op = Operation(fhMap("name", "update", "input", "data"))
+    ctx.point = fhMap("args", fhMap("params", listOf(fhMap("name", "id"))), "graphql", fhMap("doc", "doc",
+      "vars", listOf(fhMap("name", "noteId", "from", "id"), fhMap("name", "line", "from", "line"),
+        fhMap("name", "input", "from", ""))))
+    val line = Id("n1")
+    for (id in listOf(Id("r2"), Key("r2"))) {
+      ctx.reqdata = fhMap("id", id, "line", line, "n", line)
+      assertEquals(fhMap("query", "doc", "variables", fhMap("noteId", "r2", "line", line, "input", fhMap("n", line))),
+        client.getUtility().graphqlBody(ctx))
+    }
+  }
+
+  @Test
+  fun passed_aGraphqlVariableIsTheCallsElseTheEntitysAndElseLeftOut() {
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.op = Operation(fhMap("name", "update", "input", "data"))
+    val named = listOf("id", "after").map { fhMap("name", it, "from", it) }
+    ctx.point = fhMap("args", fhMap("params", named), "graphql", fhMap("doc", "doc",
+      "vars", named + fhMap("name", "input", "from", "")))
+    ctx.reqdata = fhMap("title", "T")
+    ctx.data = fhMap("id", "i1", "title", "S")
+    assertEquals(fhMap("query", "doc", "variables", fhMap("id", "i1", "input", fhMap("title", "T"))),
+      client.getUtility().graphqlBody(ctx))
+  }
+
+  @Test
   fun passed_testModeFindsTheRecordSuchAnIdNames() {
     val plain = ProjectNameSDK.testSDK(null, null)
     val name = plEntities(plain).map { it.name }.firstOrNull { name ->
@@ -1971,19 +2023,27 @@ class PipelineTest {
 
   // A double holds 2^53 and the number after it as one.
   @Test
-  fun passed_aLargeWholeNumberGoesOutAsItself() {
-    for ((value, wanted) in listOf(9007199254740993L to "9007199254740993", -9007199254740993L to "-9007199254740993",
-      BigInteger("18446744073709551615") to "18446744073709551615", ULong.MAX_VALUE to "18446744073709551615",
-      1e19 to "10000000000000000000")) {
+  fun passed_aNumberGoesOutAsJavaScriptWritesIt() {
+    for ((value, wanted) in listOf(12345678.9 to "12345678.9", 0.0005 to "0.0005", 0.00005 to "0.00005",
+      0.000001 to "0.000001", 0.0000005 to "5e-7", -0.0000000015 to "-1.5e-9",
+      1767225600.123456 to "1767225600.123456", 0.1 + 0.2 to "0.30000000000000004", 2.0 to "2", -0.0 to "0",
+      1e20 to "100000000000000000000", 123456789012345683968.0 to "123456789012345680000", 1e21 to "1e+21",
+      1.5e300 to "1.5e+300", 0.1f to "0.1", 9007199254740993L to "9007199254740993",
+      -9007199254740993L to "-9007199254740993", BigInteger("18446744073709551615") to "18446744073709551615",
+      ULong.MAX_VALUE to "18446744073709551615", BigDecimal("0.00005") to "0.00005", BigDecimal("5E-7") to "5e-7",
+      BigDecimal("1E+3") to "1000", BigDecimal("2.50") to "2.50", BigDecimal("1E+30") to "1e+30",
+      BigDecimal("12345678901234567890.5") to "12345678901234567890.5")) {
+      val text = Struct.escurl(wanted)
       val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", value),
         "query", fhMap("q", listOf(value, 1)), "headers", fhMap("x-a", value))) as List<Any?>
-      assertTrue(sent[1].toString().endsWith("x/$wanted?q=$wanted&q=1"), sent.toString())
+      assertTrue(sent[1].toString().endsWith("x/$text?q=$text&q=1"), "$sent for $wanted")
       assertEquals(wanted, sent[2])
       val client = plClient(null)
       val ctx = plCtx(client, client.getUtility(), null)
       ctx.reqmatch = fhMap("sid", plain(value))
       ctx.point = fhMap("args", fhMap("cookie", listOf(fhMap("name", "sid", "orig", "sid", "kind", "cookie"))))
-      assertTrue("sid=$wanted" in client.getUtility().prepareHeaders(ctx).values, wanted)
+      assertTrue("sid=$text" in client.getUtility().prepareHeaders(ctx).values, wanted)
+      assertEquals(wanted, Sources.itemText(plain(value)), "a form")
     }
   }
 

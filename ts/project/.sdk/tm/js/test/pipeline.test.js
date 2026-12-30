@@ -1509,6 +1509,30 @@ describe('pipeline:what a call passes', () => {
     }
   })
 
+  test('a GraphQL argument is that text, and an input object holds what such an object does', async (t) => {
+    const point = {
+      kind: 'graphql', method: 'POST', parts: [], args: { params: [{ name: 'id', orig: 'id', reqd: true }] },
+      transform: { req: '`reqdata`' },
+      graphql: { doc: 'doc', vars: [{ name: 'noteId', from: 'id' }, { name: 'line', from: 'line' }, { name: 'input', from: '' }] },
+    }
+    const sdk = driven('{"data":{}}', point)
+    if (0 === sdk.ops.length) { return t.skip('this SDK has no such operation') }
+    for (const op of sdk.ops) {
+      await sdk.run(op, { id: new Typed(9), line: new Own(1), n: new Hexed(10) })
+      deepStrictEqual(JSON.parse(sdk.asked[1].body),
+        { query: 'doc', variables: { noteId: '9', line: { low: 1 }, input: { n: 'a' } } }, op)
+    }
+  })
+
+  test('a GraphQL variable is the call\'s, else the entity\'s own, and else it is left out', () => {
+    const vars = ['id', 'after', ''].map((from) => ({ name: from || 'input', from }))
+    const ctx = base({
+      op: { name: 'update', entity: 'x', input: 'data' }, reqdata: { title: 'T' }, data: { id: 'i1', title: 'S' },
+      point: { args: { params: [{ name: 'id' }, { name: 'after' }] }, graphql: { doc: 'doc', vars } },
+    })
+    deepStrictEqual(stdutil.graphqlBody(ctx), { query: 'doc', variables: { id: 'i1', input: { title: 'T' } } })
+  })
+
   test('a header goes out as text, whatever the call gives', async () => {
     /** @type {[any, string][]} */
     const texts = [[5, '5'], [2.5, '2.5'], [false, 'false'], [['a', 1], 'a,1'],

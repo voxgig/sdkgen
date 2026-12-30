@@ -68,7 +68,7 @@ defmodule ProjectName.MakeUrl do
         # A list or a map goes out in the simple style, and an empty one fills nothing.
         given =
           for {key, val} <- H.entries(S.getprop(spec, "params")), is_binary(key),
-              texts = Enum.map(Plain.simple_items(val), &S.stringify/1), texts != [],
+              texts = Enum.map(Plain.simple_items(val), &Plain.wire_text/1), texts != [],
               do: {key, val, texts}
 
         # A whole . or .. is a dot segment, which moves the request to another route.
@@ -145,7 +145,7 @@ defmodule ProjectName.MakeUrl do
   @query_delimiter %{"spaceDelimited" => "%20", "pipeDelimited" => "%7C", "tabDelimited" => "%09"}
 
   defp esc(nil), do: ""
-  defp esc(val), do: S.escurl(if is_binary(val), do: val, else: S.stringify(val))
+  defp esc(val), do: S.escurl(if is_binary(val), do: val, else: Plain.wire_text(val))
 
   # A query value as its parameter's style and explode send it, where OpenAPI's
   # default is form and exploded. An empty list or map sends nothing.

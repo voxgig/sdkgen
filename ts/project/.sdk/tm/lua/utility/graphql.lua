@@ -17,6 +17,7 @@
 
 local vs = require("utility.struct.struct")
 local ascii = require("utility.ascii")
+local plainmod = require("utility.plain")
 
 local M = {}
 
@@ -58,7 +59,7 @@ end
 --
 -- Variables come from the op's own arguments: a named variable binds to the
 -- like-named argument (`from`), and the input-object variable (empty
--- `from`) takes the request data as a whole — which is what makes a
+-- `from`) takes the rest of the request data — which is what makes a
 -- generated create/update call look exactly like its REST equivalent.
 ---@param ctx ProjectNameContext
 ---@return table?
@@ -90,6 +91,14 @@ function M.body(ctx)
 
   local varlist = vs.getprop(gql, "vars")
   if type(varlist) == "table" then
+    local taken = { ["$action"] = true }
+    for _, spec in ipairs(varlist) do
+      taken[vs.getprop(spec, "from") or ""] = true
+    end
+    local args = {}
+    for _, arg in ipairs(vs.getpath(ctx.point, "args.params") or {}) do
+      args[arg.name] = true
+    end
     for _, spec in ipairs(varlist) do
       if type(spec) == "table" then
         local name = vs.getprop(spec, "name")
@@ -97,12 +106,12 @@ function M.body(ctx)
 
         if name ~= nil then
           if from == nil or from == "" then
-            -- The input object IS the request body. Strip the action
-            -- selector, which is an SDK-side point discriminator, not an
-            -- API field.
+            -- The input object IS the request body, less the action
+            -- selector, an SDK-side point discriminator, and each name
+            -- another variable takes.
             local body = {}
             for k, v in pairs(reqsrc) do
-              if k ~= "$action" then
+              if not taken[k] then
                 body[k] = v
               end
             end
@@ -115,7 +124,8 @@ function M.body(ctx)
               val = vs.getprop(datasrc, from)
             end
             if val ~= nil then
-              variables[name] = val
+              -- An argument is its text, as in a URL; an input object keeps its JSON form.
+              variables[name] = args[from] and plainmod.sent_form(val) or val
             end
           end
         end

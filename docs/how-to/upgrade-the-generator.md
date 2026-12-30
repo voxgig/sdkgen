@@ -7773,6 +7773,169 @@ Under HTTP Basic, the feature now writes the header `prepareAuth` writes:
 `secret` option. Earlier releases wrote `Basic` and the bare value, which
 dropped the secret.
 
+## Upgrade to 5.10.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect a `remove` to send the body its `DELETE` declares
+
+Some definitions declare a JSON body for a `DELETE`. GitHub's
+`DELETE /applications/{client_id}/token` requires the token to delete in it. A
+`remove` sent the fields of such a body in the URL's query string, and no body.
+The endpoint could not be called through its entity where it requires one of
+them, and a secret among them stood in the URL. Every SDK now sends them as
+JSON, as it does for a `remove` that is a `POST`. A call that gives none of the
+fields sends no body, as before, and a `DELETE` whose definition declares no
+body stays as it is.
+
+The type of such a `remove` gains the names of the body, each optional. A Rust
+program that lists every field of the type, and a Go program that sets them by
+position, have more to give.
+
+If your server reads one of these fields from the query although its definition
+declares it in the body, declare it as a query parameter in the definition, or
+send the request with `direct()`.
+
+### Expect a form without its path parameter
+
+A `create`, `update`, or `patch` with a form-encoded or multipart body sent a
+path parameter twice where the record has a field of its name: in the URL, and
+as a field of the form. For an endpoint `POST /pet/{petId}` that takes a form,
+`create({ id: 5, name: 'n' })` sent `name=n&id=5` to `/pet/5`. An API that
+refuses a field it does not declare refused the call. The parameter now goes
+out in the URL alone, as it does for a JSON body, unless the form declares a
+field of its name. The same holds for a header, a cookie, or a query argument
+that shares its name with a field of the record. The generated config decides
+this, so it is the same in every language.
+
+### Expect a number as JavaScript writes it in a URL, a header, and a form
+
+A number that a call passes in a path, a query, a header, a cookie, or a form went
+out in the notation of the SDK's own language. Java sent 12345678.9 as
+`1.23456789e7`, and Python sent 0.00005 as `5e-05`. A server that checks such a
+value against a pattern of digits refuses that text. Every SDK now sends the text
+that `String()` gives the number in JavaScript:
+
+- A number from 0.000001 up to, but not including, 10^21 goes out in digits, such
+  as `12345678.9`, `0.00005`, and `100000000000000000000`.
+- A smaller or a larger number has an exponent, such as `5e-7` and `1e+21`.
+- A whole number has no `.0`, and a negative zero goes out as `0`.
+
+These targets sent another text for some numbers:
+
+| Target | What it sent |
+| --- | --- |
+| `java`, `kotlin`, `scala` | `1.23456789e7` for 12345678.9, `5.0e-4` for 0.0005, and `2` for a `BigDecimal` of 2.00 |
+| `clojure` | `1.23456789E7`, `5.0E-4`, and `1.0E20` for 10^20 |
+| `py` | `5e-05` for 0.00005, `1e+16` for 10^16, and `2.0` for a `float` of 2 |
+| `rb` | `5.0e-05`, `1.0e+16`, `2.0`, and `0.25e1` for a `BigDecimal` of 2.5 |
+| `php` | `5.0e-5`, and `1.0e+18` for 10^18 |
+| `csharp` | `5E-05`, and `1E+18` |
+| `elixir` | `5.0e-5`, and `1.0e16` |
+| `ocaml` | `5e-05`, and `1e+16` |
+| `rust`, `zig` | digits alone, however small or large the number |
+| `go` | digits for 0.0000005 in a form |
+
+In a form, `rust` and `scala` sent 9223372036854775807 in place of a larger number,
+and `clojure` threw an exception for a double of that size. Each now sends the
+number.
+
+An integer goes out as its digits, however large it is, as before. A decimal type,
+such as `BigDecimal`, or `Decimal` in Python, keeps all its digits, and has an
+exponent only where any other number has one. In Elixir, a value of the `decimal`
+package goes out in the text the package gives it, as before. A JSON body is as it
+was, since JSON allows the exponent.
+
+The new text reads back as the same number, so most programs need no change. Look
+for code that compares the text:
+
+- A server, a proxy, or a test of your own that expects a URL, a header, or a form
+  in the old notation, and a recorded request that holds one.
+- A signature or a cache key that your program computes from the number itself.
+  Take the text from the request that goes out, as the `hmac` and the `cache`
+  feature do.
+
+### Expect other examples of a `create`
+
+Where a `create` has both an endpoint of the list and one of a single record,
+the documents showed the one of the record. An example such as
+`client.Pet().create({ id: 1 })` sent `POST /pet/1`, which updates a pet by a
+form, and no example showed how to add one. The example now takes the endpoint
+of the list, `POST /pet`. The note under it that says how the data is encoded
+names its endpoint where the others of the operation send theirs another way.
+
+In a Go SDK, the type of the data of such an operation, such as `PetCreateData`,
+holds the path parameter `Id` after the other fields, where it came first. Code
+that sets the fields by name is unaffected.
+
+### Move to apidef 11.4.0 for examples a server accepts
+
+apidef 11.4.0 records which fields the body of each endpoint requires, where
+earlier versions record it for an operation as a whole. With it, an example
+shows each field its endpoint requires, such as the `name` and `photoUrls` of a
+new pet, and the comments of the `c`, `cpp`, and `elixir` types name the
+endpoints that require a field. The types themselves ask for no more than
+before, so a program still compiles.
+
+A model that an earlier apidef wrote generates as before. Regenerate the project
+after the move, since the model is rewritten then.
+
+### Expect a GraphQL input object without the names that other variables take
+
+A GraphQL mutation often takes the record's id beside the input object that
+holds its fields, as `issueUpdate(id:, input:)` does in the Linear API. A call
+such as `client.Issue().update({ id: 'i1', title: 'New' })` sent the id twice:
+as the variable `id`, and inside `input`. A server refuses an input object with
+a field that its type doesn't declare, so the update failed, except on an entity
+that held its id from an earlier call. Each name that another variable takes now
+goes out as that variable alone.
+
+Some input objects do declare a field of such a name. In the Linear API
+`customerNeedUpdate(id:, input:)` has an `id` in its `input` too. There the `id`
+of a call names the record, and `graphql()` sends a request that sets the field.
+
+An id of a type of your own, such as a class with a `toString()`, now goes out
+as its text there too, as it does in a URL.
+
+A Kotlin or Scala SDK can again leave out an argument that its operation doesn't
+require. 5.9.0 refused such a call with `request_body_encode`, a plain `list()`
+among them, and earlier releases sent a `null` for each. An id that the entity
+holds is now used there too, as in every other language.
+
+If your project reads a GraphQL schema, move to apidef 11.5.0 and regenerate it.
+An apidef before 11.4.1 writes documents that a server refuses where a type has
+no `id`, where a field returns a union, and where a mutation takes a list of
+input objects, such as `cartLinesAdd(lines:)` of the Shopify Storefront API. One
+before 11.5.0 gives two fields of an operation the same call, so that the second
+can't be reached: in the Linear API `client.Issue().list({ query: 'x' })` asked
+for a page of all `issues`, and not for `issueSearch`. The second now has an
+action of its own, here `search`, which the `REFERENCE.md` lists.
+
+### Expect text outside ASCII in a Perl or Ruby URL as UTF-8
+
+A Perl SDK wrote the characters of a text into a URL by their code points, so a
+call for the id `日本` asked for `/planet/%65E5%672C`, which a server reads as
+`eE5g2C`. The path, the query, and a cookie argument now hold the bytes of the
+text's UTF-8, as they do in every other language. It makes no difference
+whether the program holds the text as characters or as those bytes. A string of
+other bytes is read as one character a byte, in a JSON body too. If your program
+encoded its ids by itself to get around this, it may stop.
+
+A Ruby SDK sent a string in another encoding, such as one read from a file in
+ISO-8859-1, as the bytes it holds. Its URLs and cookies now hold the text's
+UTF-8, as its JSON bodies always did, and test mode finds a record by such an id.
+
+### Find the custom actions of an entity in every reference
+
+An endpoint that is no plain operation of its entity, such as
+`GET /pet/findByStatus` for a pet, is a custom action. A call selects it with
+`$action`. Only the `REFERENCE.md` of a TypeScript SDK listed the actions, so
+no document of the other languages named them. Each `REFERENCE.md` now lists
+them under their entity: the operation, the endpoint, and the arguments that
+each action requires, with one example. For an action that sends a form, a file,
+or a raw body, it says how a call passes them. There is nothing to do.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

@@ -1,8 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, activationNote, optionLines } from '@voxgig/sdkgen'
 import {
-  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
-  ReadmeRefValues,
+  ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles,
+  ReadmeRefOptions, ReadmeRefServers, ReadmeRefValues,
 } from '@voxgig/sdkgen'
 
 import {
@@ -238,6 +238,31 @@ var ${eVar} = client.${csharpAccessor(ent.Name)}();
       }
 
 
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `byte[]`, a `string` or a `Stream`',
+        once: 'a `Stream`',
+        source: 'a source made by `BinarySource.Bytes(data, name, type)`',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const call = `client.${csharpAccessor(ent.Name)}().${op.charAt(0).toUpperCase() + op.slice(1)}(new Dictionary<string, object?>
+{
+${args.map((it) => `    [${csStringLiteral(it.name)}] = ${csLit(it.type, it.text)},\n`).join('')}})`
+          return 'list' === op ? `var results = (List<object?>)${call}!;
+foreach (var item in results)
+{
+    Console.WriteLine(StructUtils.Jsonify(((IEntity)item!).Data()));
+}` : `var result = ${call};`
+        },
+      })
+
+
       // Operation details
       if (opnames.length > 0) {
         Content(`### Operations
@@ -320,13 +345,7 @@ ${updateLines}});
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `byte[]`, a `string` or a `Stream`',
-              once: 'a `Stream`',
-              source: 'a source made by `BinarySource.Bytes(data, name, type)`',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
