@@ -28,7 +28,9 @@ import java.util.UUID
 import kotlin.time.Duration
 
 import KOTLINPACKAGE.core.BinarySource
+import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Entity
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.utility.struct.Struct
 
 /**
@@ -68,11 +70,13 @@ private class Walk(val own: ((Any) -> Any)?, val root: Any? = null) {
   fun leave(value: Any): Any = value.also { formless = true }
 }
 
-// The toString that Any has says nothing of the value, and the one the compiler
-// gives a Java record, which is final, names its components.
-private fun hasText(value: Any): Boolean = value.javaClass.getMethod("toString").let {
-  it.declaringClass != Any::class.java && !(value is Record && Modifier.isFinal(it.modifiers))
-}
+// The toString that Any has says nothing of the value, that of a function names
+// its type, and the one a Java record gets from the compiler, which is final,
+// names its components.
+private fun hasText(value: Any): Boolean = value !is Function<*> && value !is BinarySourceBase &&
+  !Sources.isBytes(value) && !Sources.isStream(value) && value.javaClass.getMethod("toString").let {
+    it.declaringClass != Any::class.java && !(value is Record && Modifier.isFinal(it.modifiers))
+  }
 
 private fun plainIn(value: Any?, walk: Walk): Any? {
   if (value == null || settled(value)) {
@@ -232,17 +236,28 @@ fun nameMap(value: Any?): MutableMap<String, Any?>? {
 
 /**
  * The names and values of a call's own headers, each value as the text that
- * goes out. A null stays, since it drops the client's header of its name.
+ * goes out. A null stays, since it drops the client's header of its name, and so
+ * does a value without a text, for the call to refuse.
  */
-fun headerMap(value: Any?): MutableMap<String, Any?>? =
-  nameMap(value)?.mapValuesTo(linkedMapOf()) { (name, item) -> item?.let { headerText(name, it) } }
+fun headerMap(value: Any?): MutableMap<String, Any?>? = nameMap(value)?.mapValuesTo(linkedMapOf()) { (name, item) ->
+  if (item == null || textless(item, name) != null) item else headerText(name, item)
+}
 
 fun headerText(name: String, value: Any?): String =
   simpleItems(value).joinToString(if (name.equals("cookie", ignoreCase = true)) "; " else ",") { wireText(it) }
 
-/** The text that goes out. */
-fun wireText(value: Any?): String =
-  if (value is Number && value.toDouble().isFinite()) numberText(value) else Struct.stringify(value)
+/** The text that goes out: a value's own, or the JSON text of a list or a map. */
+fun wireText(value: Any?): String {
+  if (value is Number) {
+    return numberText(value)
+  }
+  if (value !is Map<*, *> && value !is List<*>) {
+    return Struct.stringify(value)
+  }
+  val walk = Walk(null)
+  val form = plainIn(value, walk)
+  return if (walk.formless) "" else Struct.jsonify(form, mapOf("indent" to 0))
+}
 
 /** A number as JavaScript writes it: an exponent only below 0.000001 and from 1e21 on. */
 internal fun numberText(num: Number): String {
@@ -307,19 +322,69 @@ internal fun jsonBody(body: Any?, declared: Boolean): Any {
 }
 
 internal fun formless(value: Any, at: String): String =
-  "request body: the value" + (if (at.isEmpty()) "" else " of \"$at\"") +
-    " has no JSON form (" + (if (value === Loop) "$Loop" else value.javaClass.typeName) + ")"
+  "request body: the value" + (if (at.isEmpty()) "" else " of \"$at\"") + " has no JSON form (${kindOf(value)})"
+
+private fun kindOf(value: Any): String = if (value === Loop) "$Loop" else value.javaClass.typeName
+
+/**
+ * What of an argument a path, a query, a header or a cookie has no text for, in
+ * the words of the call's refusal. Null where it has one for all of it. An item
+ * goes out by its own text, what is deeper as JSON. In a deepObject's map, so
+ * does an item of a flat list.
+ */
+internal fun textless(given: Any?, name: String, deep: Boolean = false): String? {
+  val value = plain(given)
+  val items = namedItems(value) ?: return textlessItem(value, name)
+  return items.firstNotNullOfOrNull { (key, item) ->
+    if (deep && value is Map<*, *> && isFlat(item)) textless(item, "$name.$key") else textlessItem(item, "$name.$key")
+  }
+}
+
+// Whether a value is a list that holds no list or map.
+internal fun isFlat(value: Any?): Boolean = value is List<*> && value.none { it is List<*> || it is Map<*, *> }
+
+private fun textlessItem(value: Any?, at: String): String? {
+  if (value != null && value !== Loop && namedItems(value) == null && hasText(value)) {
+    return null
+  }
+  val (place, found) = firstFormless(bodyForm(value), at) ?: return null
+  return "the value of \"$place\" has no text (${kindOf(found)})"
+}
+
+// The items of a list or a map, by the positions or the names they have in it.
+private fun namedItems(value: Any?): List<Pair<String, Any?>>? = when (value) {
+  is List<*> -> value.withIndex().map { "${it.index}" to it.value }
+  is Map<*, *> -> value.map { "${it.key}" to it.value }
+  else -> null
+}
+
+// The first value that JSON has no form for, by its place.
+private fun firstFormless(value: Any?, at: String): Pair<String, Any>? {
+  if (value == null || isScalar(value)) {
+    return null
+  }
+  val items = namedItems(value) ?: return at to value
+  return items.firstNotNullOfOrNull { (name, item) -> firstFormless(item, if (at.isEmpty()) name else "$at.$name") }
+}
 
 private fun refuseFormless(value: Any?, at: String) {
-  if (value == null || isScalar(value)) {
-    return
+  firstFormless(value, at)?.let { (place, found) -> throw IllegalArgumentException(formless(found, place)) }
+}
+
+/**
+ * The fields of a form or a multipart body, or its files, as the values JSON
+ * has. A file may hold a stream, which is its encoder's to refuse or to send. An
+ * IllegalArgumentException names the first value JSON has no form for.
+ */
+internal fun formFields(given: Any?, files: Boolean): Map<String, Any?> {
+  val fields = Helpers.toMapAny(bodyForm(given)) ?: return linkedMapOf()
+  for ((name, value) in fields) {
+    val items = if (value is List<*>) namedItems(value)!!.map { "$name.${it.first}" to it.second } else listOf(name to value)
+    for ((at, item) in items) {
+      if (!Sources.isBytes(item) && item !is BinarySourceBase && !(files && Sources.isStream(item))) {
+        refuseFormless(item, at)
+      }
+    }
   }
-  val items = when (value) {
-    is List<*> -> value.withIndex().map { it.index to it.value }
-    is Map<*, *> -> value.toList()
-    else -> throw IllegalArgumentException(formless(value, at))
-  }
-  for ((name, item) in items) {
-    refuseFormless(item, if (at.isEmpty()) "$name" else "$at.$name")
-  }
+  return fields
 }

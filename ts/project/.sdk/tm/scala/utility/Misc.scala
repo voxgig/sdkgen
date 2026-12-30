@@ -602,6 +602,13 @@ object Param {
     v
   }
 
+  // The name a call gives an argument: the model's, unless only the other is given.
+  def givenName(ctx: Context, name: String, other: String): String = {
+    def gives(key: String): Boolean = Seq[Object](ctx.reqmatch, ctx.reqdata, ctx.matchData, ctx.data)
+      .exists(held => Struct.getprop(held, key, null) != null)
+    if ("" != other && !gives(name) && gives(other)) other else name
+  }
+
   // The client's params option for a parameter, under the model's name for
   // it, else the API's.
   def paramDefault(ctx: Context, name: String, orig: String = null): Object = {
@@ -697,6 +704,12 @@ object Param {
 
   def declaredArgs(point: Object, kind: String): Seq[Object] =
     if (point == null) Seq.empty else items(Struct.getpath(point, java.util.List.of("args", kind)))
+
+  // The query parameter of a name: the one sent under it, else the one the model calls so.
+  def queryArg(point: Object, name: String): Object = {
+    val args = declaredArgs(point, "query")
+    args.find(arg => name == argText(arg, "orig")).orElse(args.find(arg => name == argText(arg, "name"))).orNull
+  }
 
   private def argText(arg: Object, key: String): String = Struct.getprop(arg, key, null) match {
     case text: String if text.nonEmpty => text

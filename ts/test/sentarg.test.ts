@@ -28,11 +28,11 @@ const open = point('/open/books', [])
 
 
 // The one entity of an API with these points, its facts applied.
-function book(opname: string, points: any[], kit: any = {}): any {
+function book(opname: string, points: any[], kit: any = {}, id: any = { field: 'id' }): any {
   const model = applyFacts({ name: 'shop', const: { Name: 'Shop' }, main: { kit: {
     info: { security: KEY }, config: {}, ...kit,
     entity: { book: {
-      name: 'book', Name: 'Book', id: { field: 'id' }, fields: { title: { n: 'title', t: '`$STRING`', r: true } },
+      name: 'book', Name: 'Book', id, fields: { title: { n: 'title', t: '`$STRING`', r: true } },
       op: { [opname]: { name: opname, points: structuredClone(points) } },
     } },
   } } } as any)
@@ -95,6 +95,67 @@ describe('what a call chooses a point by', () => {
     for (const kit of [{ config: { auth: { active: false } } }, { info: {} }, { info: { auth: false } }]) {
       deepStrictEqual(chosen(book('list', [nested, plain], kit)), asked, JSON.stringify(kit))
     }
+  })
+
+  // The SDK takes the point whose path a call names most, and of equals the first.
+  test('names what a call gives another point, where that one is passed over', () => {
+    const appid = arg('param', 'app_id')
+    const id = arg('param', 'id')
+    const asks = (...names: string[]) => names.map((name) => arg('query', name))
+    const own = point('/apps/{app_id}/books/{id}', ['app_id', 'id'], { params: [appid, id] })
+    const typed = point('/apps/{app_id}/reconcile', ['app_id', 'id', 'type'],
+      { params: [appid], query: asks('id', 'type') })
+    const unless = (opname: string, points: any[]) =>
+      book(opname, points).op[opname].points.map((pt: any) => pointSelect(pt)?.unless)
+
+    for (const opname of ['load', 'list', 'remove']) {
+      deepStrictEqual(unless(opname, [typed, own]), [undefined, [['type']]])
+      deepStrictEqual(unless(opname, [own, typed]), [[['type']], undefined])
+    }
+    deepStrictEqual(book('remove', [typed, own]).op.remove.points.map(pointSelect),
+      [typed.q, { ...own.q, unless: [['type']] }])
+
+    // A field of a write's body may have the name.
+    deepStrictEqual(unless('create', [typed, own]), [undefined, undefined])
+    // Another action is another call, and an inactive point is none.
+    deepStrictEqual(unless('load', [{ ...typed, q: { ...typed.q, $action: 'mine' } }, own]), [undefined, undefined])
+    deepStrictEqual(unless('load', [{ ...typed, a: false }, own]), [undefined, undefined])
+    // The point takes the name itself.
+    const both = { ...own, g: { ...own.g, query: [{ ...asks('type')[0], r: false }] } }
+    deepStrictEqual(unless('load', [typed, both]), [undefined, undefined])
+    // The other names as much of its path.
+    const deeper = point('/apps/{app_id}/{type}/{id}', ['app_id', 'id', 'type'],
+      { params: [appid, id, arg('param', 'type')] })
+    deepStrictEqual(unless('load', [own, deeper]), [undefined, undefined])
+    // A path asks for what it holds, whether the model lists it or not.
+    const byid = point('/books/{id}', [], { params: [id] })
+    const shelf = point('/shelf/{shelf_id}/top', ['shelf_id'], { params: [arg('param', 'shelf_id')] })
+    deepStrictEqual(unless('load', [byid, shelf]), [undefined, undefined])
+    // Of equals the first is taken.
+    const list = point('/books', [])
+    const isbn = point('/books/isbn', ['isbn'], { query: asks('isbn') })
+    deepStrictEqual(unless('list', [list, isbn]), [[['isbn']], undefined])
+    deepStrictEqual(unless('list', [isbn, list]), [undefined, undefined])
+  })
+
+  // The SDK takes a record's identity from the call under its field's name as well.
+  test('names the field of the identity, where another point asks for that', () => {
+    const own = point('/books/{isbn}', ['id'], { params: [arg('param', 'id', { or: 'isbn' })] })
+    const stock = point('/stock', ['isbn'], { query: [arg('query', 'isbn')] })
+    const unless = (opname: string, points: any[], id: any = { field: 'isbn', name: 'id' }) =>
+      book(opname, points, {}, id).op[opname].points.map((pt: any) => pointSelect(pt)?.unless)
+
+    for (const opname of ['load', 'list', 'remove']) {
+      deepStrictEqual(unless(opname, [own, stock]), [[['isbn']], undefined], opname)
+      deepStrictEqual(unless(opname, [stock, own]), [undefined, [['isbn']]], opname)
+    }
+    // An identity under its own name takes no other point's call.
+    deepStrictEqual(unless('load', [own, stock], { field: 'id', name: 'id' }), [undefined, undefined])
+    deepStrictEqual(unless('load', [own, stock], null), [undefined, undefined])
+    // A write may send the name in its body: only a list of the body's fields rules it out.
+    deepStrictEqual(unless('update', [own, stock]), [undefined, undefined])
+    deepStrictEqual(unless('update', [{ ...own, bf: ['title', 'isbn'] }, stock]), [undefined, undefined])
+    deepStrictEqual(unless('update', [{ ...own, bf: ['title'] }, stock]), [[['isbn']], undefined])
   })
 
   test('is not read from a variable of a GraphQL operation', () => {

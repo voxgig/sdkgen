@@ -84,9 +84,11 @@ module ProjectNameUtilities
     end
 
     fields = form_data(data)
-    return ctx.make_error("request_body_encode", fields.message) if fields.is_a?(ArgumentError)
+    files = form_data(ctx.sources || {}, true)
+    refused = [fields, files].find { |held| held.is_a?(ArgumentError) }
+    return ctx.make_error("request_body_encode", refused.message) unless refused.nil?
 
-    encoded = encode.call(ctx, fields, ctx.sources || {})
+    encoded = encode.call(ctx, fields, files)
     return encoded if encoded.is_a?(ProjectNameError)
 
     headers = ctx.spec ? ctx.spec.headers : nil

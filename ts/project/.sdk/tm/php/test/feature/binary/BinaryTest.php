@@ -454,10 +454,8 @@ class BinaryTest extends TestCase
                 $out[$label($s) . ': ' . $n] = ['write', $n, $s];
             }
         }
-        if (self::has('fs') || self::has('stream')) {
-            foreach ($found['multipart'] as $s) {
-                $out[$label($s) . ': multipart'] = ['multipart', 'multipart', $s];
-            }
+        foreach ($found['multipart'] as $s) {
+            $out[$label($s) . ': multipart'] = ['multipart', 'multipart', $s];
         }
         return $out;
     }
@@ -984,8 +982,10 @@ class BinaryTest extends TestCase
             $file = self::tmpdir() . '/part.bin';
             file_put_contents($file, $content);
             $src = $sdk->binary()->path($file, ['type' => 'application/octet-stream']);
-        } else {
+        } elseif (self::has('stream')) {
             $src = $sdk->binary()->stream([$content], ['name' => 'part.bin']);
+        } else {
+            $src = $sdk->binary()->bytes($content, ['name' => 'part.bin']);
         }
         $select = null === $action ? [] : ['$action' => $action];
         $sdk->{$slot['accessor']}()->{$slot['op']}(array_merge(self::params($slot['point']), $select,

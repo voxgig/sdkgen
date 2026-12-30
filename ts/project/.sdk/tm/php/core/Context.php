@@ -119,7 +119,8 @@ class ProjectNameContext implements \JsonSerializable
         $this->data = ProjectNamePlain::heldMap(ProjectNameHelpers::get_ctx_prop($ctxmap, 'data')) ?? [];
         $this->reqdata = ProjectNamePlain::record(ProjectNameHelpers::get_ctx_prop($ctxmap, 'reqdata')) ?? [];
         $this->match = ProjectNamePlain::heldMap(ProjectNameHelpers::get_ctx_prop($ctxmap, 'match')) ?? [];
-        $this->reqmatch = ProjectNamePlain::record(ProjectNameHelpers::get_ctx_prop($ctxmap, 'reqmatch')) ?? [];
+        $this->reqmatch = ProjectNamePlain::plain(
+            ProjectNamePlain::record(ProjectNameHelpers::get_ctx_prop($ctxmap, 'reqmatch'))) ?? [];
 
         $pt = ProjectNameHelpers::get_ctx_prop($ctxmap, 'point');
         $this->point = is_array($pt) ? $pt : ($basectx ? $basectx->point : null);

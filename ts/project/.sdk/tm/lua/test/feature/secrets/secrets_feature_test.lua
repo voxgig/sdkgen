@@ -379,41 +379,24 @@ local function memory(value, name)
 end
 
 
--- The entity accessors this SDK generated, found from the client's own
--- config: this file is a TEMPLATE and no project's entity names are known
--- here. Accessors are PascalCase methods on the SDK class, which is the
--- client's metatable: its __index is a function that hides the options.
-local function entity_accessors(client)
-  local class = getmetatable(client)
-  local out = {}
-  for name, _ in pairs(require("config_shared")().entity or {}) do
-    local flat = ascii.lower((name:gsub("_", "")))
-    for k, v in pairs(class) do
-      if type(v) == "function" and k:match("^%u") and ascii.lower(k) == flat then
-        out[#out + 1] = k
-      end
-    end
-  end
-  table.sort(out, ascii.less)
-  return out
+-- A test that calls an entity's operations, which an SDK with none to call
+-- leaves out by its name.
+local calling = 0 < #runner.askable() and it or function(name)
+  pending(name .. ": " .. runner.UNCALLED)
 end
 
 
 -- Perform real entity operations - which is what runs the request
 -- pipeline - until `stop` reports the observable state a test is waiting
--- for. Each op's own outcome is irrelevant (no seeded data, a scripted
--- response); an op the API does not define fails BEFORE the transport,
--- which is why several may need driving. Returns the last (res, err).
+-- for. The calls are read off the SDK's config: this file is a TEMPLATE and
+-- no project's entity names are known here. Each op's own outcome is
+-- irrelevant (no seeded data, a scripted response); an op may fail BEFORE
+-- the transport, which is why several may need driving. Returns the last
+-- (res, err).
 local function drive_entity_op_until(client, what, stop)
-  local last_res, last_err = nil, nil
-  for _, accessor in ipairs(entity_accessors(client)) do
-    local ent = client[accessor](client)
-    for _, opname in ipairs({ "list", "load" }) do
-      if type(ent[opname]) == "function" then
-        last_res, last_err = ent[opname](ent, { id = "id01" })
-        if stop(last_res, last_err) then return last_res, last_err end
-      end
-    end
+  for _, call in ipairs(runner.calls(client)) do
+    local res, err = call()
+    if stop(res, err) then return res, err end
   end
   error("no entity operation " .. what .. " - nothing to assert on", 0)
 end
@@ -604,7 +587,7 @@ describe("secrets", function()
   -- Active: the provider chain, driven through real entity operations.
   describe("chain", function()
 
-    it("the credential option still wins over the chain", function()
+    calling("the credential option still wins over the chain", function()
       local w = make_wire()
       local client = secrets_client(w, spread(cred("OPTKEY01"), {
         feature = chain({ memory("CHAIN01") }),
@@ -620,7 +603,7 @@ describe("secrets", function()
       assert.are.equal("OPTKEY01", sf:sekreto():getfrom("options", CREDID))
     end)
 
-    it("an omitted credential defers to the chain at the transport seam", function()
+    calling("an omitted credential defers to the chain at the transport seam", function()
       local w = make_wire()
       local client = secrets_client(w, { feature = chain({ memory("CHAIN02") }) })
 
@@ -639,7 +622,7 @@ describe("secrets", function()
         "the options map must stay unwritten: " .. tostring(given))
     end)
 
-    it("a resolved key is placed as prepare_auth places it, the secret kept", function()
+    calling("a resolved key is placed as prepare_auth places it, the secret kept", function()
       local w = make_wire()
       local client = secrets_client(w, spread(cred(nil, "PASS01"), {
         feature = chain({ memory("CHAIN05") }),
@@ -649,7 +632,7 @@ describe("secrets", function()
       assert_credential(w.api()[1].auth, "CHAIN05", "PASS01")
     end)
 
-    it("custom provider objects are accepted verbatim", function()
+    calling("custom provider objects are accepted verbatim", function()
       local asked = {}
       local w = make_wire()
       local client = secrets_client(w, {
@@ -666,7 +649,7 @@ describe("secrets", function()
       assert.are.same(runner.slot_ids(SCHEME), asked)
     end)
 
-    it("a miss everywhere leaves the header off", function()
+    calling("a miss everywhere leaves the header off", function()
       local w = make_wire()
       local client = secrets_client(w, {
         feature = chain({ { kind = "memory", values = {} } }),
@@ -678,7 +661,7 @@ describe("secrets", function()
         tostring(w.api()[1].auth))
     end)
 
-    it("a miss falls through to the next provider", function()
+    calling("a miss falls through to the next provider", function()
       local asked = false
       local w = make_wire()
       local client = secrets_client(w, {
@@ -693,7 +676,7 @@ describe("secrets", function()
       assert_credential(w.api()[1].auth, "CHAIN04")
     end)
 
-    it("a provider ERROR fails the op and nothing reaches the wire", function()
+    calling("a provider ERROR fails the op and nothing reaches the wire", function()
       local asked = false
       local w = make_wire()
       local client = secrets_client(w, {
@@ -764,7 +747,7 @@ describe("secrets", function()
       assert_credential(w.api()[1].auth, "RECOVERED01")
     end)
 
-    it("the file built-in reads a mounted secret directory", function()
+    calling("the file built-in reads a mounted secret directory", function()
       local dir = os.tmpname()
       os.remove(dir)
       local made = os.execute("mkdir -p '" .. dir .. "'")
@@ -876,7 +859,7 @@ describe("secrets", function()
       assert.are.equal(0, #w.api())
     end
 
-    it("a bare kind name in providers is refused, not dropped", function()
+    calling("a bare kind name in providers is refused, not dropped", function()
       -- CONTROL FIRST, so the zero below is known to be observable.
       local control = make_wire()
       local ok_client = secrets_client(control, { feature = chain({ working_provider("INITKEY01") }) })
@@ -887,11 +870,11 @@ describe("secrets", function()
       refused_with({ "hashicorp" }, NOTAPROVIDER)
     end)
 
-    it("a number in providers is refused, not dropped", function()
+    calling("a number in providers is refused, not dropped", function()
       refused_with({ 42 }, NOTAPROVIDER)
     end)
 
-    it("a nil hole in providers does not shorten the chain", function()
+    calling("a nil hole in providers does not shorten the chain", function()
       -- `{ spec, nil, spec }` ends ipairs after the first entry: the second
       -- store would silently vanish. The feature walks to the highest key.
       local providers = { memory("HOLE01") }
@@ -899,7 +882,7 @@ describe("secrets", function()
       refused_with(providers, NOTAPROVIDER)
     end)
 
-    it("a kind this SDK was not generated with is refused with sekreto's message", function()
+    calling("a kind this SDK was not generated with is refused with sekreto's message", function()
       -- `nosuchkind` is not built in and no plugin group provides it.
       refused_with({ { kind = "nosuchkind" } }, "unknown provider kind: nosuchkind")
     end)
@@ -985,7 +968,7 @@ describe("secrets", function()
 
   describe("auth switched off", function()
 
-    it("suppresses the chain credential on the entity path", function()
+    calling("suppresses the chain credential on the entity path", function()
       local w = make_wire()
       local client = secrets_client(w, { auth = { active = false }, feature = chain({ memory("LEAK01") }) })
 
@@ -1861,7 +1844,7 @@ describe("secrets", function()
   -- server sent it.
   describe("refusal reads bare", function()
 
-    it("with the feature active a refusal reads bare", function()
+    calling("with the feature active a refusal reads bare", function()
       local seen = { resolved = 0, refreshed = 0, none = 0 }
 
       local function refused(w, feature)

@@ -145,6 +145,8 @@ function applyFacts(model) {
     kit.fact.field = mapOr(kit.fact.field);
     kit.fact.quick = quickFacts(quick, out);
     kit.fact.quick.top.entity = lead.top;
+    kit.fact.quick.readme.entity = lead.readme;
+    kit.fact.quick.top.actions = kit.fact.quick.readme.actions = (0, quickstart_1.onlyActions)(model);
     kit.fact.quick.data.entity = lead.data;
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);

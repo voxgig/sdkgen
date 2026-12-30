@@ -68,6 +68,22 @@ local function record(ctx)
   return out
 end
 
+-- Puts a call's record into the stored one, where a null clears its field.
+local function take_over(stored, given)
+  local function clear(held, item)
+    for name, val in pairs(item) do
+      if plainmod.is_null(val) then
+        held[name] = nil
+      elseif type(val) == "table" and type(held[name]) == "table" then
+        clear(held[name], val)
+      end
+    end
+  end
+  vs.merge({ stored, plainmod.answered(given) })
+  clear(stored, given)
+  return stored
+end
+
 -- The entity's declared identity field (`entity.id.field`), where it names
 -- one other than the `id` every record already carries.
 local function declared_id_field(config, entity_name)
@@ -521,7 +537,7 @@ function TestFeature:init(ctx, options)
         return respond(404, nil, { statusText = "Not found" })
       end
       if type(ent) == "table" and type(fctx.reqdata) == "table" then
-        vs.merge({ ent, record(fctx) })
+        take_over(ent, record(fctx))
       end
       vs.delprop(ent, "$KEY")
       local out = vs.clone(ent)
@@ -551,10 +567,10 @@ function TestFeature:init(ctx, options)
           math.random(0, 0xFFFF), math.random(0, 0xFFFF))
       end
 
-      local ent = vs.clone(record(fctx))
+      local ent = record(fctx)
       if type(ent) == "table" then
         local stored = action_of(fctx.point) ~= nil and entmap[ascii.text(id)] or nil
-        if type(stored) == "table" then ent = vs.merge({ stored, ent }) end
+        ent = type(stored) == "table" and take_over(stored, ent) or vs.clone(plainmod.answered(ent))
         ent["id"] = id
         for _, id_field in ipairs(own_id_fields(fctx.config, op.entity)) do
           if ent[id_field] == nil then

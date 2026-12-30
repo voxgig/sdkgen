@@ -922,13 +922,12 @@ object SdkBinaryTestMain {
   }
 
   private def multipartCases(slot: Slot): Seq[BinaryCase] = {
-    if (!has("fs") && !has("stream")) return Nil
     val label = slot.entity + "." + slot.op + (if ("" == slot.slot) "" else ":" + slot.slot)
     val rb = Helpers.toMapAny(slot.point.get("body"))
     val field = listOf(rb.get("fields")).find(f => java.lang.Boolean.TRUE == prop(f, "binary"))
       .map(f => prop(f, "name").asInstanceOf[String]).get
     val content = ("part\u0000\u00ff" + label).getBytes(Latin1)
-    Seq(BinaryCase(label + ": a multipart body streams its file part", net => {
+    Seq(BinaryCase(label + ": a multipart body carries its file part", net => {
       val sdk = client(net.base)
       val src =
         if (has("fs")) {
@@ -936,7 +935,8 @@ object SdkBinaryTestMain {
           Files.write(file, content)
           sdk.binary.path(file.toString, null, "application/octet-stream")
         }
-        else sdk.binary.stream(Iterator(content), -1L, "part.bin")
+        else if (has("stream")) sdk.binary.stream(Iterator(content), -1L, "part.bin")
+        else sdk.binary.bytes(content, "part.bin")
       val ent = entity(sdk, slot.entity)
       val args = merge(params(slot.point), select(slot.slot), om(field -> src))
       slot.op match {
@@ -1853,7 +1853,7 @@ object SdkBinaryTestMain {
     }
 
     m.foreach { m =>
-      if (has("fs") || has("stream")) add("H21: a multipart create answered 302 is refused; a 303 is followed") { s =>
+      add("H21: a multipart create answered 302 is refused; a 303 is followed") { s =>
         val field = listOf(prop(m.point, "body").asInstanceOf[JMap[String, Object]].get("fields"))
           .find(f => java.lang.Boolean.TRUE == prop(f, "binary")).map(f => String.valueOf(prop(f, "name"))).getOrElse("")
         def send(): Any = {

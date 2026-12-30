@@ -204,6 +204,7 @@ same parameters as \`Direct()\`.
         ['a map of any type', 'an object, with each key as text'],
         ['a struct', 'an object, as `encoding/json` writes it'],
         ['a type with a `MarshalJSON` or a `MarshalText` method', 'what the method returns'],
+        ['a struct or an array with a `String` method of its own, in a path, a header or a cookie', 'its text'],
         ['a pointer', 'the value it points to, or null'],
       ],
       formless: 'a function, a channel or an `io.Reader`',

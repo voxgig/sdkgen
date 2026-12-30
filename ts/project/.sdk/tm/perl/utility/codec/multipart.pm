@@ -9,6 +9,7 @@ use Cwd ();
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../binary.pm"));
+require(Cwd::abs_path("$__dir/../plain.pm"));
 
 package ProjectNameUtilities;
 
@@ -55,9 +56,9 @@ sub _file_part {
     ($content, $filename, $type) =
       (in_memory($value) ? $value->data : $value, _base_name($value->name), $value->type);
   }
-  if (is_stream_value($content)) {
+  if (read_once($content)) {
     return (undef, $ctx->make_error('binary_feature_inactive', 'The multipart field "' . $name
-      . '" holds a stream, which needs the binary feature: pass bytes, a Blob or a source.'));
+      . '" holds a stream, which needs the binary feature: pass bytes or a source.'));
   }
   my $media = ProjectNameHelpers::gp($field, 'media');
   $type //= defined $media && !ref $media ? $media : $OCTET_MEDIA;

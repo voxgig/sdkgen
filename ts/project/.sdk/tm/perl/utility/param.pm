@@ -45,6 +45,18 @@ sub _param_alias {
   return (defined $ak && !ref $ak) ? $ak : '';
 }
 
+# The name a call gives an argument: the model's, unless only the other is given.
+# (ProjectNameContext $ctx, Str $name, Str $other) -> Str
+sub given_name {
+  my ($ctx, $name, $other) = @_;
+  my $gives = sub {
+    my ($key) = @_;
+    return scalar grep { ProjectNameHelpers::given(ProjectNameHelpers::gp($_, $key)) }
+      @$ctx{qw(reqmatch reqdata match data)};
+  };
+  return '' eq $other || $gives->($name) || !$gives->($other) ? $name : $other;
+}
+
 # The value the call or its entity gives a point's parameter, under its name
 # or the point's alias for it, else the client's default for a declared one.
 # (ProjectNameContext $ctx, HashRef|undef $point, Str $key) -> Any
@@ -180,6 +192,18 @@ sub declared_args {
   my ($point, $kind) = @_;
   my $defs = $point ? ProjectNameHelpers::gpath($point, "args.$kind") : undef;
   return Voxgig::Struct::islist($defs) ? @$defs : ();
+}
+
+# The query parameter of a name: the one sent under it, else the one the model calls so.
+# (HashRef|undef $point, Str $name) -> HashRef|undef
+sub query_arg {
+  my ($point, $name) = @_;
+  my @args = declared_args($point, 'query');
+  for my $field ('orig', 'name') {
+    my ($arg) = grep { $name eq (ProjectNameHelpers::gp($_, $field) // '') } @args;
+    return $arg if defined $arg;
+  }
+  return undef;
 }
 
 # Whether a binary handle, or an upload session, makes the call.

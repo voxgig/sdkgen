@@ -412,8 +412,11 @@ defmodule ProjectName.Feature.Paging do
 
   defp same?(f, ctx, part, val) do
     was = asked(f, ctx, part)
-    was != nil and val != nil and Plain.wire_text(was) == Plain.wire_text(val)
+    was != nil and val != nil and cursor_text(was) == cursor_text(val)
   end
+
+  # A cursor's text, whatever the order of the names in one that is a map.
+  defp cursor_text(val), do: if(S.isnode(val), do: S.stringify(val), else: Plain.wire_text(val))
 
   defp asked(f, ctx, part) do
     spec = S.getprop(ctx, "spec")

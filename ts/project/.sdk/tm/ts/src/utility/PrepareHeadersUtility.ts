@@ -8,8 +8,7 @@ import type { CallArg } from './ParamUtility'
 import { mediaHeaders } from './MediaUtility'
 import { OPTION, declaredSet, option } from './OptionUtility'
 import { cleanAddSensitive } from './CleanUtility'
-import { partUrl } from './MakeUrlUtility'
-import { headerMap, headerText, wireText } from './PlainUtility'
+import { hasText, headerMap, headerText, nameMap, partUrl, wireText } from './PlainUtility'
 
 
 function prepareHeaders(ctx: Context): Record<string, any> {
@@ -42,7 +41,7 @@ function prepareHeaders(ctx: Context): Record<string, any> {
   // percent-encoded, replacing a same-named cookie the caller's headers send.
   const sent = carriedArgs(ctx, 'cookie')
   if (0 < sent.length) {
-    const names = sent.flatMap((arg) => struct.ismap(arg.val) ?
+    const names = sent.flatMap((arg) => struct.ismap(arg.val) && !hasText(arg.val) ?
       struct.keysof(arg.val).map((key: string) => struct.escurl(key)) : [arg.wire])
     const pairs = sent.map((arg) => cookiePair(struct, arg.wire, arg.val)).filter((pair) => '' !== pair)
     setCookies(out, [...sentCookies(out, names), ...pairs])
@@ -71,8 +70,9 @@ function carriedArgs(ctx: Context, kind: string): CallArg[] {
 // its own keys, and every value is percent-encoded.
 function cookiePair(struct: StructUtility, wire: string, val: any): string {
   const esc = (v: any) => struct.escurl(wireText(v))
-  const pairs: string[] = struct.islist(val) ? val.map((item: any) => wire + '=' + esc(item)) :
-    struct.ismap(val) ? struct.keysof(val).map((key: string) => struct.escurl(key) + '=' + esc(val[key])) :
+  const own = hasText(val)
+  const pairs: string[] = !own && struct.islist(val) ? val.map((item: any) => wire + '=' + esc(item)) :
+    !own && struct.ismap(val) ? struct.keysof(val).map((key: string) => struct.escurl(key) + '=' + esc(val[key])) :
       [wire + '=' + esc(val)]
   return pairs.join('; ')
 }
@@ -119,7 +119,7 @@ function directCtrl(fetchargs: any): any {
   if (null == fetchargs?.headers) {
     return ctrl
   }
-  const headers = { ...headerMap(ctrl.headers) }
+  const headers = { ...nameMap(ctrl.headers) }
   dropHeaders(headers, Object.keys(fetchargs.headers).map((name) => name.toLowerCase()))
   return { ...ctrl, headers: { ...headers, ...fetchargs.headers } }
 }
@@ -264,6 +264,7 @@ function registerCaller(ctx: Context): void {
 
 export {
   prepareHeaders,
+  carriedArgs,
   credentialNames,
   directCtrl,
   dropCaller,

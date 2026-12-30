@@ -122,7 +122,7 @@ private func inactive(_ opts: VMap = VMap()) -> VMap {
 // Every operation these tests call, named so that a project narrowing the
 // default set still reaches the raw-path cases.
 private var everyOp: Value {
-  .map(vm(("op", .list(["create", "update", "load", "list", "remove", "command", "direct", "graphql"]
+  .map(vm(("op", .list(["create", "update", "patch", "load", "list", "remove", "command", "direct", "graphql"]
     .map { Value.string($0) }))))
 }
 
@@ -404,25 +404,10 @@ final class SecretsFeatureTest: XCTestCase {
 
   // -------------------------------------------------------------------
   // Driving real entity operations - which is what runs the whole pipeline
-  // and reaches the transport. Entities are discovered from the generated
-  // CONFIG rather than named, because this file is a TEMPLATE and no
-  // project's entity names are known here; each is driven through the
-  // shared ProjectNameEntityBase pipeline exactly as a generated entity's
-  // own `list`/`load` do (src/cmp/swift/fragment/Entity*Op.fragment.swift).
-  // An op the API does not define fails BEFORE the transport, which is why
-  // several may need driving.
-
-  private func entityNames() -> [String] {
-    return gp(SdkConfig.sharedConfig(), "entity").asMap?.entries.keys.sorted() ?? []
-  }
-
-  private func runEntityOp(_ client: ProjectNameSDK, _ entity: String,
-                           _ opname: String) throws -> Value {
-    let ent = ProjectNameEntityBase(client, nil, entity)
-    let ctx = ent.utility.makeContext(
-      ["opname": opname, "match": ent.match, "data": ent.data], ent.entctx)
-    return try ent.runOp(ctx) {}
-  }
+  // and reaches the transport. The calls are read off the generated CONFIG
+  // rather than named, because this file is a TEMPLATE and no project's
+  // entity names are known here. An op may fail BEFORE the transport, which
+  // is why several may need driving.
 
   // Drives ops until `stop` reports the observable state a test waits for,
   // and returns the last error an op raised (the operation's own outcome is
@@ -432,22 +417,24 @@ final class SecretsFeatureTest: XCTestCase {
   // failure it exists to catch; stopping only on the refusal would report
   // "nothing to assert on" for the leak.
   private func driveEntityOpUntil(_ client: ProjectNameSDK, _ what: String,
-                                  _ stop: (Error?) -> Bool) -> Error? {
+                                  _ stop: (Error?) -> Bool) throws -> Error? {
+    let calls = try SdkRunner.calls(client)
+    if calls.isEmpty {
+      throw XCTSkip(SdkRunner.UNCALLED)
+    }
     var last: Error? = nil
 
-    for name in entityNames() {
-      for op in ["list", "load"] {
-        do {
-          let out = try runEntityOp(client, name, op)
-          if let m = out.asMap, let e = m.entries["err"]?.asNative as? Error {
-            last = e
-          }
-        } catch {
-          last = error
+    for call in calls {
+      do {
+        let out = try call()
+        if let m = out.asMap, let e = m.entries["err"]?.asNative as? Error {
+          last = e
         }
-        if stop(last) {
-          return last
-        }
+      } catch {
+        last = error
+      }
+      if stop(last) {
+        return last
       }
     }
 
@@ -456,9 +443,9 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   @discardableResult
-  private func driveEntityOp(_ client: ProjectNameSDK, _ w: SecretsWire) -> Error? {
+  private func driveEntityOp(_ client: ProjectNameSDK, _ w: SecretsWire) throws -> Error? {
     let before = w.api().count
-    return driveEntityOpUntil(client, "reached the transport") { _ in before < w.api().count }
+    return try driveEntityOpUntil(client, "reached the transport") { _ in before < w.api().count }
   }
 
   // Read from the config, never from a probe: an SDK whose config declares no
@@ -504,7 +491,7 @@ final class SecretsFeatureTest: XCTestCase {
       ("feature", chainOpts(working("CHAINKEY01"))),
     ], creds: cred(.string("OPTKEY01")))
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "OPTKEY01")
 
     // The explicit option is a real store, not a special case: a directed
@@ -515,7 +502,7 @@ final class SecretsFeatureTest: XCTestCase {
     XCTAssertEqual("OPTKEY01", try sf.sekreto()!.getfrom("options", secretsKey))
   }
 
-  func testAnOmittedApikeyDefersToTheChainAtTheTransportSeam() {
+  func testAnOmittedApikeyDefersToTheChainAtTheTransportSeam() throws {
     let w = SecretsWire()
     let client = secretsClient(w, [
       ("feature", chainOpts(working("CHAINKEY02"))),
@@ -525,7 +512,7 @@ final class SecretsFeatureTest: XCTestCase {
     XCTAssertEqual("", secretsOf(client)!.credential(),
       "the chain was consulted before any operation")
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
 
     // Resolution happens AT THE TRANSPORT - the one seam every wire path
     // crosses - so the credential is ON THE WIRE, not merely resolved.
@@ -539,30 +526,30 @@ final class SecretsFeatureTest: XCTestCase {
       "the options map must stay unwritten after construction")
   }
 
-  func testAnExplicitlyEmptyApikeyAlsoDefersToTheChain() {
+  func testAnExplicitlyEmptyApikeyAlsoDefersToTheChain() throws {
     let w = SecretsWire()
     let client = secretsClient(w, [
       ("feature", chainOpts(working("CHAINKEY03"))),
     ], creds: cred(.string("")))
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "CHAINKEY03")
   }
 
-  func testAResolvedKeyIsPlacedAsPrepareAuthPlacesItTheSecretKept() {
+  func testAResolvedKeyIsPlacedAsPrepareAuthPlacesItTheSecretKept() throws {
     let w = SecretsWire()
     let client = secretsClient(w, [
       ("feature", chainOpts(working("CHAINKEY05"))),
     ], creds: cred(.noval, .string("PASS01")))
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     XCTAssertFalse(w.api().isEmpty, "no request reached the wire")
     if !w.api().isEmpty {
       credentialIs(w.api()[0].auth, "CHAINKEY05", "PASS01")
     }
   }
 
-  func testCustomProviderObjectsAreAcceptedVerbatim() {
+  func testCustomProviderObjectsAreAcceptedVerbatim() throws {
     let asklock = NSLock()
     var asked: [String] = []
     let w = SecretsWire()
@@ -575,13 +562,13 @@ final class SecretsFeatureTest: XCTestCase {
       }))),
     ])
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "CUSTOM01")
     XCTAssertEqual(SdkRunner.slotIds(secretsScheme), asked,
       "the custom provider was asked for each record of the set, by its id")
   }
 
-  func testTypedProviderSpecsAreAcceptedVerbatim() {
+  func testTypedProviderSpecsAreAcceptedVerbatim() throws {
     // The typed arm of the providers list: a ProviderSpec built in code
     // joins the chain without going through `specof`.
     let w = SecretsWire()
@@ -591,11 +578,11 @@ final class SecretsFeatureTest: XCTestCase {
         values: Ordered<String>([(secretsKeyEnv, "SPECKEY01")]))))),
     ])
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "SPECKEY01")
   }
 
-  func testDeclarativeMemorySpecsAreAcceptedAsMaps() {
+  func testDeclarativeMemorySpecsAreAcceptedAsMaps() throws {
     // A chain given as plain maps (the shape a config file produces) is
     // turned into ProviderSpecs by sekreto's own `specof`.
     let w = SecretsWire()
@@ -603,17 +590,17 @@ final class SecretsFeatureTest: XCTestCase {
       ("feature", chainOpts(memorySpec(secretsKeyEnv, "MAPKEY01"))),
     ])
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "MAPKEY01")
   }
 
-  func testAMissEverywhereLeavesTheHeaderOff() {
+  func testAMissEverywhereLeavesTheHeaderOff() throws {
     let w = SecretsWire()
     let client = secretsClient(w, [
       ("feature", chainOpts(.nat(SecretsProbeProvider("empty:test") { _ in nil }))),
     ])
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
 
     // A MISS falls through to an unauthenticated request - and leaves the
     // header ABSENT rather than empty, which is what prepareAuth does.
@@ -621,14 +608,14 @@ final class SecretsFeatureTest: XCTestCase {
       "a chain MISS must leave the header off, got \"\(w.api()[0].auth)\"")
   }
 
-  func testSwitchingAuthOffSuppressesTheCredentialChainOrNoChain() {
+  func testSwitchingAuthOffSuppressesTheCredentialChainOrNoChain() throws {
     let w = SecretsWire()
     let client = secretsClient(w, [
       ("auth", authOff),
       ("feature", chainOpts(working("CHAINKEY04"))),
     ], creds: cred(.string("OPTKEY01")))
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
 
     // Nothing on the wire, even though the chain would have resolved AND an
     // explicit credential was given.
@@ -640,14 +627,14 @@ final class SecretsFeatureTest: XCTestCase {
       "auth.active must stay false")
   }
 
-  func testSecretNameIsConfigurable() {
+  func testSecretNameIsConfigurable() throws {
     let w = SecretsWire()
     let client = secretsClient(w, [
       ("feature", chainOpts(memorySpec("API_TOKEN", "TOKKEY01"),
         [("name", .string("api.token"))])),
     ])
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "TOKKEY01")
   }
 
@@ -673,7 +660,7 @@ final class SecretsFeatureTest: XCTestCase {
   // using only built-in kinds stayed green.
   //
   // Conditional on this project selecting a group at all.
-  func testASelectedPluginKindIsInTheSdkVocabulary() {
+  func testASelectedPluginKindIsInTheSdkVocabulary() throws {
     let plugins = SdkConfig.featurePlugins("secrets")
     if plugins.isEmpty {
       return
@@ -701,7 +688,7 @@ final class SecretsFeatureTest: XCTestCase {
           + "does not know it - the definitions never reached the chain")
     }
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "VOCAB01", 1 < ids.count ? "VOCAB02" : "")
   }
 
@@ -710,7 +697,7 @@ final class SecretsFeatureTest: XCTestCase {
   // ERROR does not. A broken vault must never degrade into an
   // unauthenticated request.
 
-  func testAProviderErrorFailsTheEntityOpAndNothingReachesTheWire() {
+  func testAProviderErrorFailsTheEntityOpAndNothingReachesTheWire() throws {
     // THE RULE, asserted first so a regression reports the leak itself.
     let w = SecretsWire()
     let client = secretsClient(w, [("feature", chainOpts(broken))])
@@ -718,7 +705,7 @@ final class SecretsFeatureTest: XCTestCase {
     // Stop on EITHER outcome - the refusal, or a request going out. Stopping
     // on the first op driven would report an op the API does not define
     // (which fails BEFORE the transport) as the provider's refusal.
-    let err = driveEntityOpUntil(client, "refused the operation or sent one") { last in
+    let err = try driveEntityOpUntil(client, "refused the operation or sent one") { last in
       0 < w.api().count || messageOf(last).contains("vault unreachable")
     }
 
@@ -734,7 +721,7 @@ final class SecretsFeatureTest: XCTestCase {
     // transport, once, carrying the credential.
     let control = SecretsWire()
     let ok = secretsClient(control, [("feature", chainOpts(working("RAWKEY01")))])
-    driveEntityOp(ok, control)
+    try driveEntityOp(ok, control)
 
     XCTAssertEqual(1, control.api().count,
       "the control operation did not reach system.fetch exactly once, so "
@@ -815,11 +802,11 @@ final class SecretsFeatureTest: XCTestCase {
   private let MALFORMED: Value = .string("hashicorp")
   private let NOTAPROVIDER = "not a provider or a provider spec"
 
-  func testAMalformedProviderEntryFailsTheEntityOpAndNothingReachesTheWire() {
+  func testAMalformedProviderEntryFailsTheEntityOpAndNothingReachesTheWire() throws {
     // CONTROL FIRST, so the zero below is known to be observable at all.
     let control = SecretsWire()
     let ok = secretsClient(control, [("feature", chainOpts(working("INITKEY01")))])
-    driveEntityOp(ok, control)
+    try driveEntityOp(ok, control)
     XCTAssertEqual(1, control.api().count,
       "the control operation did not reach system.fetch exactly once, so "
         + "this test cannot observe a request going out at all: " + control.wire())
@@ -835,7 +822,7 @@ final class SecretsFeatureTest: XCTestCase {
     XCTAssertNotNil(secretsOf(client),
       "the secrets feature must stay installed on a construction failure")
 
-    let err = driveEntityOpUntil(client, "refused the operation or sent one") { last in
+    let err = try driveEntityOpUntil(client, "refused the operation or sent one") { last in
       0 < w.api().count || messageOf(last).contains(NOTAPROVIDER)
     }
 
@@ -928,7 +915,7 @@ final class SecretsFeatureTest: XCTestCase {
       "the refusal must carry sekreto's own message, got: " + messageOf(errOf(out)))
   }
 
-  func testAProviderRecoversAfterATransientFailure() {
+  func testAProviderRecoversAfterATransientFailure() throws {
     let countlock = NSLock()
     var calls = 0
     let w = SecretsWire()
@@ -948,14 +935,14 @@ final class SecretsFeatureTest: XCTestCase {
     // A failed resolution is never cached, so the second op asks the chain
     // again and succeeds. Holding the failure would mean a transient vault
     // outage poisoned the client permanently.
-    _ = driveEntityOpUntil(client, "consulted the chain") { _ in 0 < calls }
+    _ = try driveEntityOpUntil(client, "consulted the chain") { _ in 0 < calls }
     XCTAssertEqual(0, w.api().count, "the first op must not reach the wire")
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "RECOVERED01")
   }
 
-  func testUncachedMissRetractsTheCredential() {
+  func testUncachedMissRetractsTheCredential() throws {
     let havelock = NSLock()
     var have = true
     let w = SecretsWire()
@@ -967,14 +954,14 @@ final class SecretsFeatureTest: XCTestCase {
       }), [("cache", .bool(false))])),
     ])
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "REVOCABLE01")
 
     havelock.lock()
     have = false
     havelock.unlock()
 
-    driveEntityOp(client, w)
+    try driveEntityOp(client, w)
     let last = w.api().last!
     XCTAssertFalse(last.hasAuth && "" != last.auth,
       "after the chain reports a miss the retracted credential must not go "
@@ -2008,9 +1995,9 @@ final class SecretsFeatureTest: XCTestCase {
   // With the feature active the auth step leaves no mark, since the
   // credential is placed later, at the transport: a refusal reads as the
   // server sent it.
-  func testARefusalReadsBareWithTheFeatureActive() {
-    func refused(_ w: SecretsWire, _ feature: Value) -> Bool {
-      let err = driveEntityOp(secretsClient(w, [("feature", feature)]), w)
+  func testARefusalReadsBareWithTheFeatureActive() throws {
+    func refused(_ w: SecretsWire, _ feature: Value) throws -> Bool {
+      let err = try driveEntityOp(secretsClient(w, [("feature", feature)]), w)
       let msg = messageOf(err)
       XCTAssertNotNil(err, "a 401 did not fail the operation")
       let bare = nil != msg.range(of: "request: 401: [^:]*$", options: .regularExpression)
@@ -2021,14 +2008,14 @@ final class SecretsFeatureTest: XCTestCase {
 
     var w = SecretsWire()
     w.apistatus = [401]
-    if refused(w, chainOpts(working("BAREKEY01"))) {
+    if try refused(w, chainOpts(working("BAREKEY01"))) {
       credentialIs(w.api()[0].auth, "BAREKEY01")
       seen[0] += 1
     }
 
     w = SecretsWire()
     w.apistatus = [401, 401]
-    if refused(w, chainOpts(working("BAREREFRESH01"), [exchangeOn()])) {
+    if try refused(w, chainOpts(working("BAREREFRESH01"), [exchangeOn()])) {
       XCTAssertEqual(2, w.token().count, "expected the first refresh and one on the refusal")
       XCTAssertEqual(2, w.api().count, "expected the request to be retried once")
       if 2 <= w.api().count {
@@ -2039,7 +2026,7 @@ final class SecretsFeatureTest: XCTestCase {
 
     w = SecretsWire()
     w.apistatus = [401]
-    if refused(w, chainOpts(.nat(SecretsProbeProvider("empty:test") { _ in nil }))) {
+    if try refused(w, chainOpts(.nat(SecretsProbeProvider("empty:test") { _ in nil }))) {
       XCTAssertFalse(w.api()[0].hasAuth, "nothing resolved, yet a credential went out")
       seen[2] += 1
     }

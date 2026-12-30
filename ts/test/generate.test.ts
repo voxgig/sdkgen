@@ -6253,7 +6253,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'py: active vault group did not emit the hashicorp plugin import')
     ok(/"secrets": \[boru, hashicorp\],/.test(config!),
       'py: FEATURE_PLUGINS is missing the vault definitions:\n' +
-      (config!.match(/FEATURE_PLUGINS = \{[^}]*\}/) || ['(no FEATURE_PLUGINS)'])[0])
+      (config!.match(/FEATURE_PLUGINS: dict\[str, list\] = \{[^}]*\}/) || ['(no FEATURE_PLUGINS)'])[0])
 
     // The trim: an inactive group's vendored file is OUT, the active
     // group's and the group-less shared helper are IN.
@@ -6281,7 +6281,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const plain = findFile(plainout, '_sdk/config.py')
     ok(!/voxgig_sekreto\.plugins/.test(plain!),
       'py: an inactive model still emitted plugin imports')
-    ok(/FEATURE_PLUGINS = \{\n\}/.test(plain!),
+    ok(/FEATURE_PLUGINS: dict\[str, list\] = \{\n\}/.test(plain!),
       'py: an inactive model must emit an EMPTY FEATURE_PLUGINS map')
   })
 

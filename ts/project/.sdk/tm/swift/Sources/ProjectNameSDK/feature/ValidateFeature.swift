@@ -181,7 +181,7 @@ public final class ValidateFeature: BaseFeature {
     let out = VMap()
     for src in [base, req] {
       for (k, v) in src.entries {
-        out.entries[k] = v
+        out.entries[k] = knownNumber(v)
       }
     }
     if throughHandle(ctx) {
@@ -275,7 +275,7 @@ public final class ValidateFeature: BaseFeature {
       return .map(vm(("binary$", .string("bytes")), ("size", .int(Int64(data.count)))))
     case let bytes as [UInt8]:
       return .map(vm(("binary$", .string("bytes")), ("size", .int(Int64(bytes.count)))))
-    case is () throws -> Data?:
+    case is () throws -> Data?, is InputStream:
       return .map(vm(("binary$", .string("stream"))))
     default:
       return nil

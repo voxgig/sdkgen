@@ -28,6 +28,12 @@ public static partial class SdkUtility
         return value is byte[] or ReadOnlyMemory<byte> or Memory<byte> or ArraySegment<byte>;
     }
 
+    // Content read piece by piece. A list of byte arrays is several values.
+    internal static bool IsRead(object? value)
+    {
+        return value is Stream or IEnumerable<byte[]> and not IList;
+    }
+
     internal static byte[] ToBytes(object? value)
     {
         return value switch

@@ -247,7 +247,7 @@ local function describe_content(value)
   if binary.is_source(value) then
     return value:describe()
   end
-  if type(value) == "function" then
+  if require("utility.media").chunk_reader(value) ~= nil then
     return { ["binary$"] = "stream" }
   end
   if type(value) == "string" then

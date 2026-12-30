@@ -116,12 +116,14 @@ const ROUTED_ARGS = `
 const ROUTED_BODY = 'bf: ["lang", "locale", "theme", "title", "version"]'
 
 // Arguments whose declared names are no identifiers, a keyword, or one word
-// spelled in several ways, or open as the runtime's own keys do.
+// spelled in several ways, or open as the runtime's own keys do, and one whose
+// map goes out as a name in brackets for each of its names.
 const NAMED_ARGS = `
         header: [${arg('header', 'X-Request-Id', 'X-Request-Id')}]
         cookie: [${arg('cookie', 'session-id', 'session-id')}]
         query: [${['$top', 'class', 'filter.name', 'pageSize', 'page[size]', 'page_size']
-    .map((name) => arg('query', name, name)).join(' ')}]`
+    .map((name) => arg('query', name, name)).join(' ')}
+          { k: "query", n: "range", or: "range", r: false, t: "\`$OBJECT\`", style: "deepObject", explode: true }]`
 
 
 function cardPoint(method: string, path: string, param: string, segs: string, args: string) {
@@ -179,7 +181,9 @@ const MEDIA_MODEL =
           alternatives: [ { kind: "raw", media: "image/png", binary: true } ] }
         ${JSON_RS}`),
     update: point('PUT', '/cat/{id}', 'rb: { kind: "raw", media: "text/plain" }'),
-    remove: point('DELETE', '/cat/{id}', ''),
+    // By its id, or by its id with a reason, neither of which the second's path holds.
+    remove: point('DELETE', '/cat/{id}', '') + ' ' + point('DELETE', '/stray',
+      'q: { exist: ["id", "reason"] }', undefined, `query: [${arg('query', 'id', 'id')} ${arg('query', 'reason', 'reason')}]`),
   }) +
   entity('picture', {
     // Text, so that a plain load may read it: bytes are read through a slot's handle.
@@ -299,6 +303,18 @@ const MEDIA_CASES: MediaCase[] = [
       cookies: ['session-id=s1'],
       query: { $top: '5', class: 'c', 'filter.name': 'n', pageSize: '4', 'page[size]': '2', page_size: '3' },
       queryAbsent: ['X-Request-Id', 'session-id'],
+    },
+  },
+  {
+    name: 'a list in the map of a deepObject parameter goes out as its items, unless one is a list or a map',
+    entity: 'cat', op: 'list',
+    input: { range: { hp: [500, 1000], name: ['Brand', 'a, b'], at: { b: 1 }, on: [[1], 2] } },
+    expect: {
+      method: 'GET', path: '/cat', accept: 'application/json',
+      query: {
+        'range[hp]': '500,1000', 'range[name]': 'Brand,a, b', 'range[at]': '{"b":1}', 'range[on]': '[[1],2]',
+      },
+      queryAbsent: ['range', 'hp'],
     },
   },
   {
@@ -569,6 +585,26 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
+    name: 'a list or a map inside another goes out as its JSON text',
+    entity: 'finding', op: 'update',
+    input: { id: { a: { b: 1 } }, trace: [{ b: 1 }, 2], session_id: [[1, 2]], verbose: { c: [1, 'x'] } },
+    expect: {
+      method: 'PUT', path: '/finding/a,%7B%22b%22%3A1%7D/seen', accept: null, noBody: true,
+      headers: { 'x-trace': '{"b":1},2' }, cookies: ['SESSIONID=%5B1%2C2%5D'], query: { c: '[1,"x"]' },
+    },
+  },
+  {
+    name: 'a list or a map inside another goes out as its JSON text in a raw request too',
+    entity: 'cat', op: 'direct',
+    input: {
+      path: '/cat/{id}', params: { id: [[1, 2]] }, query: { c: [{ b: 1 }] }, headers: { 'X-Trace': { a: [1, 2] } },
+    },
+    expect: {
+      method: 'GET', path: '/cat/%5B1%2C2%5D', accept: 'application/json',
+      headers: { 'x-trace': 'a,[1,2]' }, query: { c: '{"b":1}' },
+    },
+  },
+  {
     name: 'a write that declares no body and is given nothing sends none',
     entity: 'finding', op: 'create', input: {},
     expect: { method: 'POST', path: '/finding', accept: null, noBody: true },
@@ -587,6 +623,13 @@ const MEDIA_CASES: MediaCase[] = [
     name: 'a DELETE without a body states no content type',
     entity: 'cat', op: 'remove', input: { id: 'c01' },
     expect: { method: 'DELETE', path: '/cat/c01', accept: null, noBody: true },
+  },
+  {
+    name: 'a call that gives what another route asks for beyond its own takes that one',
+    entity: 'cat', op: 'remove', input: { id: 'c01', reason: 'lost' },
+    expect: {
+      method: 'DELETE', path: '/stray', accept: null, noBody: true, query: { id: 'c01', reason: 'lost' },
+    },
   },
   {
     name: 'a direct DELETE without a body states no content type',

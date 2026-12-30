@@ -996,12 +996,13 @@ test data under `.sdk/test/entity/` and the compiled corpus, without which
 the flow and corpus tests fail for the scratch project rather than the SDK.
 The last two need `SDKGEN_WHOLE_SUITES=1` (the nightly sets it), and the
 whole suites a corpus (`SDKGEN_CORPUS`, else a `create-sdkgen` sibling);
-without one they skip, by name. A whole suite runs on four APIs: the
-fixture's, the same with its options moved, a GraphQL one, and one where a
-load answers a file and a create sends one, which a generated test that
-drives any `load` or `create` it finds must pass by. A new SDK target needs a
-row in `WHOLE_SUITE_LANES`, and a new `fullset` declaration one in
-`FULLSET_LANES`: guard tests fail until it has.
+without one they skip, by name. A whole suite runs on five APIs: the
+fixture's, the same with its options moved, a GraphQL one, one whose records
+are keyed by another name than `id`, and one where a load answers a file and
+a create sends one, which a generated test that drives any `load` or `create`
+it finds must pass by. A new SDK target needs a row in `WHOLE_SUITE_LANES`,
+and a new `fullset` declaration one in `FULLSET_LANES`: guard tests fail
+until it has.
 
 ### Pull-request CI runs the suite in shards
 
@@ -1115,10 +1116,11 @@ emitted broken source reached the fleet unchallenged.
 - **Does NOT cover:** whether the generated source COMPILES. That still needs
   a real toolchain, i.e. the fleet regeneration lane.
 - Entity NAMES and ordering in the fixture are load-bearing: each
-  `ReadmeQuick_<lang>` renders the first active entity by key, so the
-  singleton is named to sort first. Guards in the suite fail loudly if that
-  stops holding. A `ReadmeTopQuick_<lang>` renders the entity the
-  `quick.top.entity` fact names, the first with a list where one has one.
+  `ReadmeQuick_<lang>` renders the entity the `quick.readme.entity` fact
+  names, the first by key with an operation, so the singleton is named to
+  sort first. Guards in the suite fail loudly if that stops holding. A
+  `ReadmeTopQuick_<lang>` renders the entity the `quick.top.entity` fact
+  names, the first with a list where one has one.
 - Known-benign placeholder mentions are PINNED in `PLACEHOLDER_PINNED`, not
   ignored — a new leak still fails.
 - The CONSUMER targets are out of the two broad loops (standalone they throw,
@@ -1505,8 +1507,8 @@ emitted broken source reached the fleet unchallenged.
   the blocks as well. `generatedcompile.test.ts` compiles
   every block in those languages from the README, REFERENCE and root README
   against a generated SDK, under models that each lead with a different
-  entity, since a tutorial shows the first and the root README's quick start
-  the one the `quick.top.entity` fact names. A section's numbered steps
+  entity, since a tutorial shows the one the `quick.readme.entity` fact names
+  and the root README's quick start that of `quick.top.entity`. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
   pass. The lanes run where the toolchain is: csharp's on the push runners,

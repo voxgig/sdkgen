@@ -488,6 +488,103 @@ static void test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style
   }
 }
 
+// The one argument a point declares, named q.
+static voxgig_value* pl_point(const char* kind, const char* style, voxgig_value* explode) {
+  voxgig_value* own = cmap(2, "name", v_str("q"), "orig", v_str("q"));
+  if (NULL != style) setp(own, "style", v_str(style));
+  if (NULL != explode) setp(own, "explode", explode);
+  return cmap(1, "args", cmap(1, kind, clist(1, own)));
+}
+
+// The path and the query of a request that sends a value in both, or its query.
+static char* pl_asked(voxgig_value* val, voxgig_value* point, bool query) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  ctx->point = point;
+  ctx->spec = spec_new(cmap(4, "base", v_str("http://h"), "path", v_str("/x/{id}"),
+                            "params", cmap(1, "id", v_share(val)), "query", cmap(1, "q", v_share(val))));
+  ctx->result = result_new(v_map());
+  PNError* err = NULL;
+  char* url = make_url_util(ctx, &err);
+  if (NULL != err) return strdup(err->code);
+  const char* part = query ? strchr(url, '?') : NULL;
+  char* out = strdup(NULL != part ? part + 1 : url + strlen(query ? "" : "http://h/x/"));
+  free(url);
+  return out;
+}
+
+static void check_asked(const char* json, voxgig_value* point, bool query, const char* want) {
+  char* got = pl_asked(json_parse(json), point, query);
+  CHECK_STR_EQ(got, want, want);
+  free(got);
+}
+
+static void test_a_list_or_a_map_inside_another_goes_out_as_its_json_text(void) {
+  const struct { const char* val; const char* header; const char* path; const char* pairs[3]; } cases[] = {
+    {"{\"a\":{\"b\":1}}", "a,{\"b\":1}", "a,%7B%22b%22%3A1%7D", {"a=%7B%22b%22%3A1%7D"}},
+    {"[{\"a\":1},2]", "{\"a\":1},2", "%7B%22a%22%3A1%7D,2", {"q=%7B%22a%22%3A1%7D", "q=2"}},
+    {"[[1,2],[3]]", "[1,2],[3]", "%5B1%2C2%5D,%5B3%5D", {"q=%5B1%2C2%5D", "q=%5B3%5D"}},
+    {"{\"a\":[1,2]}", "a,[1,2]", "a,%5B1%2C2%5D", {"a=%5B1%2C2%5D"}},
+    {"[[],{}]", "[],{}", "%5B%5D,%7B%7D", {"q=%5B%5D", "q=%7B%7D"}},
+    {"[{\"t\":\"a\\\"b\",\"n\":null}]", "{\"t\":\"a\\\"b\",\"n\":null}",
+     "%7B%22t%22%3A%22a%5C%22b%22%2C%22n%22%3Anull%7D", {"q=%7B%22t%22%3A%22a%5C%22b%22%2C%22n%22%3Anull%7D"}},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    char url[256] = "", cookie[256] = "";
+    snprintf(url, sizeof(url), "%s?", cases[i].path);
+    for (size_t j = 0; NULL != cases[i].pairs[j]; j++) {
+      snprintf(url + strlen(url), sizeof(url) - strlen(url), "%s%s", 0 == j ? "" : "&", cases[i].pairs[j]);
+      snprintf(cookie + strlen(cookie), sizeof(cookie) - strlen(cookie), "%s%s", 0 == j ? "" : "; ", cases[i].pairs[j]);
+    }
+    check_asked(cases[i].val, v_undef(), false, url);
+    pl_client(v_undef());
+    Context* ctx = pl_ctx(v_undef());
+    ctx->point = pl_point("cookie", NULL, NULL);
+    ctx->reqmatch = cmap(1, "q", json_parse(cases[i].val));
+    ctx->ctrl->headers = cmap(1, "x-a", json_parse(cases[i].val));
+    voxgig_value* headers = prepare_headers_util(ctx);
+    CHECK_STR_EQ(get_str(headers, "x-a"), cases[i].header, cases[i].header);
+    CHECK_STR_EQ(get_str(headers, "cookie"), cookie, cookie);
+  }
+}
+
+static void test_a_list_or_a_map_inside_another_goes_out_so_under_each_style_of_a_query(void) {
+  const char* names = "{\"a\":{\"b\":1},\"c\":[1,2]}";
+  const char* items = "[{\"b\":1},[1,2],3]";
+  const struct { const char* val; const char* style; bool whole; const char* want; } cases[] = {
+    {names, "form", false, "a=%7B%22b%22%3A1%7D&c=%5B1%2C2%5D"},
+    {names, "form", true, "q=a,%7B%22b%22%3A1%7D,c,%5B1%2C2%5D"},
+    {items, "form", true, "q=%7B%22b%22%3A1%7D,%5B1%2C2%5D,3"},
+    {items, "spaceDelimited", true, "q=%7B%22b%22%3A1%7D%20%5B1%2C2%5D%203"},
+    {items, "pipeDelimited", true, "q=%7B%22b%22%3A1%7D%7C%5B1%2C2%5D%7C3"},
+    {items, "tabDelimited", true, "q=%7B%22b%22%3A1%7D%09%5B1%2C2%5D%093"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    voxgig_value* explode = cases[i].whole ? v_bool(false) : NULL;
+    check_asked(cases[i].val, pl_point("query", cases[i].style, explode), true, cases[i].want);
+  }
+}
+
+static void test_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items(void) {
+  static const char* CASES[][2] = {
+    {"[500,1000]", "q%5Ba%5D=500%2C1000&"},
+    {"[\"Brand\",\"a, b\"]", "q%5Ba%5D=Brand%2Ca%2C%20b&"},
+    {"[1,null,true]", "q%5Ba%5D=1%2Ctrue&"},
+    {"{\"b\":1}", "q%5Ba%5D=%7B%22b%22%3A1%7D&"},
+    {"[5,{\"b\":1}]", "q%5Ba%5D=%5B5%2C%7B%22b%22%3A1%7D%5D&"},
+    {"[[1],2]", "q%5Ba%5D=%5B%5B1%5D%2C2%5D&"},
+    {"null", "q%5Ba%5D=&"},
+    {"[]", ""},
+    {"[null]", ""},
+  };
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+    char val[64], want[96];
+    snprintf(val, sizeof(val), "{\"a\":%s,\"z\":1}", CASES[i][0]);
+    snprintf(want, sizeof(want), "%sq%%5Bz%%5D=1", CASES[i][1]);
+    check_asked(val, pl_point("query", "deepObject", NULL), true, want);
+  }
+}
+
 static voxgig_value* prepared_headers(voxgig_value* call) {
   pl_client(v_undef());
   Context* ctx = pl_ctx(v_undef());
@@ -1701,6 +1798,9 @@ int main(void) {
   RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
   RUN(test_make_url_a_null_in_a_list_or_a_map_of_the_query_goes_out_empty);
   RUN(test_make_url_a_list_or_a_map_in_a_path_goes_out_in_the_simple_style);
+  RUN(test_a_list_or_a_map_inside_another_goes_out_as_its_json_text);
+  RUN(test_a_list_or_a_map_inside_another_goes_out_so_under_each_style_of_a_query);
+  RUN(test_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items);
   RUN(test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives);
   RUN(test_a_number_goes_out_as_javascript_writes_it);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);

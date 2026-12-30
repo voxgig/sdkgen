@@ -1,5 +1,7 @@
 // ProjectName SDK utility: makeFetchDef.
 
+using Voxgig.Struct;
+
 namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
@@ -15,7 +17,8 @@ public static partial class SdkUtility
 
         // A hook may have set these.
         spec.Params = Helpers.ToMapAny(Plain(spec.Params)) ?? new();
-        spec.Query = Helpers.ToMapAny(Plain(spec.Query)) ?? new();
+        spec.Query = QueryForm(spec.Query, ctx.Point);
+        RefuseTextless(ctx, spec);
 
         var url = ctx.Utility!.MakeUrl(ctx);
 
@@ -69,12 +72,48 @@ public static partial class SdkUtility
             catch (ArgumentException err)
             {
                 // The error holds a copy of the body, which one that holds itself would never end.
-                spec.Body = Plain(spec.Body);
+                spec.Body = BodyForm(spec.Body);
                 throw ctx.MakeError("request_body_encode", err.Message);
             }
         }
 
         return fetchdef;
+    }
+
+    // A value that the URL or a header has no text for is refused by the name its
+    // call gives it. A GraphQL operation's parameters travel in its body.
+    private static void RefuseTextless(Context ctx, Spec spec)
+    {
+        void Refuse(string name, object? value)
+        {
+            if (Textless(value, name) is { } refusal)
+            {
+                // The error holds a copy of the headers, which one that holds itself would never end.
+                spec.Headers = Helpers.ToMapAny(Plain(spec.Headers)) ?? new();
+                throw ctx.MakeError("request_param_encode", refusal);
+            }
+        }
+
+        if (!"graphql".Equals(StructUtils.GetProp(ctx.Point, "kind")))
+        {
+            foreach (var (name, value) in spec.Params)
+            {
+                Refuse(GivenName(ctx, name, ParamAlias(ctx.Point, name)), value);
+            }
+        }
+        foreach (var (wire, value) in spec.Query)
+        {
+            var name = StructUtils.GetProp(QueryArg(ctx.Point, wire), "name") as string ?? wire;
+            Refuse(GivenName(ctx, name, wire), value);
+        }
+        foreach (var arg in CarriedArgs(ctx, "header").Concat(CarriedArgs(ctx, "cookie")))
+        {
+            Refuse(arg.Name, arg.Val);
+        }
+        foreach (var (name, value) in (HeaderMap(ctx.Ctrl?.Headers) ?? new()).Concat(spec.Headers))
+        {
+            Refuse(name, value);
+        }
     }
 
     // A server may refuse a content type without a body. None does for a GET or a

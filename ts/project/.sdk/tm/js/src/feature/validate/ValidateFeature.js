@@ -213,7 +213,7 @@ class ValidateFeature extends BaseFeature {
     }
 
     // An object with a text of its own is that text, but in a query what it holds.
-    const sent = queryForm(out)
+    const sent = queryForm(out, ctx.point)
     const args = ctx.point?.args || {}
     for (const { name } of ['params', 'header', 'cookie'].flatMap((kind) => args[kind] || [])) {
       if (undefined !== out[name]) {

@@ -552,6 +552,72 @@ let () =
          (Str "a,b", "http://h/x/a%2Cb");
          (ja [], "url_param_missing")]);
 
+  (* The one argument a point declares, named q. *)
+  let one_point kind more =
+    jo [("args", jo [(kind, ja [jo ([("name", Str "q"); ("orig", Str "q")] @ more)])])] in
+
+  (* The path and the query of a request that sends a value in both. *)
+  let asked_with v point =
+    let cl = client () in
+    let ctx = mk_ctx cl "load" in
+    ctx.c_point <- point;
+    ctx.c_spec <- Some (new_spec (jo [("base", Str "http://h"); ("path", Str "/x/{id}");
+                                      ("params", jo [("id", v)]); ("query", jo [("q", v)])]));
+    ctx.c_result <- Some (new_result (empty_map ()));
+    match cl.cl_utility.u_make_url ctx with
+    | (url, None) -> url
+    | (_, Some e) -> e.err_code in
+
+  let asked_query v style explode =
+    let url = asked_with v (one_point "query" [("style", Str style); ("explode", explode)]) in
+    match String.index_opt url '?' with
+    | Some at -> String.sub url (at + 1) (String.length url - at - 1)
+    | None -> url in
+
+  test "make_url.a_list_or_a_map_inside_another_goes_out_as_its_json_text" (fun () ->
+      let one = {|{"t":"a\"b, c","n":null,"d":[1,2.5]}|} in
+      List.iter (fun (text, texts, names) ->
+          let v = Sdk_json.json_read text in
+          (* The names of a map stand beside its values. *)
+          let lead = List.length texts - List.length names in
+          let pairs = List.map2 (fun name value -> name ^ "=" ^ escurl_s value)
+              names (List.filteri (fun at _ -> lead <= at) texts) in
+          check_str text (asked_with v Noval)
+            ("http://h/x/" ^ String.concat "," (List.map escurl_s texts) ^ "?" ^ String.concat "&" pairs);
+          let cl = client () in
+          let ctx = mk_ctx cl "load" in
+          ctx.c_point <- one_point "cookie" [];
+          ctx.c_reqmatch <- jo [("q", v)];
+          ctx.c_ctrl.ctrl_headers <- jo [("x-a", v)];
+          let out = cl.cl_utility.u_prepare_headers ctx in
+          check_vstr "header" (getp out "x-a") (String.concat "," texts);
+          check_vstr "cookie" (getp out "cookie") (String.concat "; " pairs))
+        [({|{"a":{"b":1}}|}, ["a"; {|{"b":1}|}], ["a"]);
+         ({|[{"a":1},2]|}, [{|{"a":1}|}; "2"], ["q"; "q"]);
+         ({|[[1,2],[3]]|}, ["[1,2]"; "[3]"], ["q"; "q"]);
+         ({|{"a":[1,2]}|}, ["a"; "[1,2]"], ["a"]);
+         ({|[[],{}]|}, ["[]"; "{}"], ["q"; "q"]);
+         ("[" ^ one ^ "]", [one], ["q"])]);
+
+  test "make_url.a_list_or_a_map_inside_another_goes_out_so_under_each_style_of_a_query" (fun () ->
+      let one = "%7B%22b%22%3A1%7D" and two = "%5B1%2C2%5D" in
+      let names = Sdk_json.json_read {|{"a":{"b":1},"c":[1,2]}|} in
+      let items = Sdk_json.json_read {|[{"b":1},[1,2],3]|} in
+      List.iter (fun (v, style, explode, want) -> check_str want (asked_query v style explode) want)
+        [(names, "form", Null, "a=" ^ one ^ "&c=" ^ two);
+         (names, "form", Bool false, "q=a," ^ one ^ ",c," ^ two);
+         (items, "form", Bool false, "q=" ^ one ^ "," ^ two ^ ",3");
+         (items, "spaceDelimited", Bool false, "q=" ^ one ^ "%20" ^ two ^ "%203");
+         (items, "pipeDelimited", Bool false, "q=" ^ one ^ "%7C" ^ two ^ "%7C3");
+         (items, "tabDelimited", Bool false, "q=" ^ one ^ "%09" ^ two ^ "%093")]);
+
+  test "make_url.under_deep_object_a_list_of_plain_values_in_a_map_is_its_items" (fun () ->
+      let sent text = asked_query (Sdk_json.json_read ({|{"a":|} ^ text ^ {|,"z":1}|})) "deepObject" Noval in
+      List.iter (fun (text, want) -> check_str text (sent text) ("q%5Ba%5D=" ^ escurl_s want ^ "&q%5Bz%5D=1"))
+        [("[500,1000]", "500,1000"); ({|["Brand","a, b"]|}, "Brand,a, b"); ("[1,null,true]", "1,true");
+         ({|{"b":1}|}, {|{"b":1}|}); ({|[5,{"b":1}]|}, {|[5,{"b":1}]|}); ("[[1],2]", "[[1],2]"); ("null", "")];
+      List.iter (fun text -> check_str text (sent text) "q%5Bz%5D=1") ["[]"; "[null]"]);
+
   test "prepare_headers.a_header_goes_out_as_text_whatever_the_call_gives" (fun () ->
       let cl = client () in
       let sent call =

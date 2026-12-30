@@ -165,8 +165,8 @@ private func testMatching(_ ctx: Context, _ op: Operation, _ entmap: VMap, _ arg
       let from = gp(idfrom, name).asString
       ents = ents.filter { ent in
         let nested: Value = nil == from ? .noval : getpath(ent, .string(from!))
-        let held = [gp(ent, name), nested].filter { !isNil($0) && !isnode($0) }.map { stringify($0) }
-        return held.isEmpty || held.contains(stringify(want))
+        let held = [gp(ent, name), nested].filter { !isNil($0) && !isnode($0) }.map { wireText($0) }
+        return held.isEmpty || held.contains(wireText(want))
       }
     }
   }
@@ -174,8 +174,9 @@ private func testMatching(_ ctx: Context, _ op: Operation, _ entmap: VMap, _ arg
 }
 
 // An id is compared as text: the call or the record may hold it as a number.
-private func testIdForms(_ val: Value) -> [Value] {
-  let text = stringify(val)
+private func testIdForms(_ given: Value) -> [Value] {
+  let val = knownNumber(given)
+  let text = wireText(given)
   if !text.isEmpty && text.utf8.allSatisfy({ 48 <= $0 && $0 <= 57 }) {
     return [mapv(("`$LIKE`", .string("^" + text + "$")))]
   }
@@ -621,7 +622,7 @@ public final class TestFeature: BaseFeature {
           return nil
         }
         _ = testBuildArgs(ctx2, op, ctx2.reqdata)
-        var id = paramValue(ctx2, ctx2.point, "id")
+        var id = knownNumber(paramValue(ctx2, ctx2.point, "id"))
         if isNil(id) {
           id = .string(String(
             format: "%04x%04x%04x%04x",
@@ -629,14 +630,14 @@ public final class TestFeature: BaseFeature {
             Int.random(in: 0..<0x10000), Int.random(in: 0..<0x10000)))
         }
         let made = clone(.map(testRecord(ctx2.reqdata)))
-        let stored: Value = nil == testActionOf(ctx2.point) ? .noval : gp(entmap, stringify(id))
+        let stored: Value = nil == testActionOf(ctx2.point) ? .noval : gp(entmap, wireText(id))
         let ent = stored.isMap ? merge(.list(VList([stored, made]))) : made
         if let entm = ent.asMap {
           entm.entries["id"] = id
           for idField in testOwnIdFields(ctx2.config, op.entity) where isNil(gp(entm, idField)) {
             entm.entries[idField] = id
           }
-          entmap.entries[stringify(id)] = .map(entm)
+          entmap.entries[wireText(id)] = .map(entm)
           _ = try? delprop(.map(entm), .string("$KEY"))
           if slotkind == "parts" {
             return self.partsAnswer(ctx2, op.entity, id, _fetchdef, body!) {
@@ -761,7 +762,7 @@ public final class TestFeature: BaseFeature {
 
     let slot = testActionOf(ctx.point) ?? ""
     let idv = gp(ent, "id")
-    let key = SlotKey(entity: op.entity, id: idv.asString ?? stringify(idv), slot: slot)
+    let key = SlotKey(entity: op.entity, id: wireText(idv), slot: slot)
     let headers = gp(fetchdef, "headers")
     lock.lock()
     let found = stored[key].map { TestFeature.tagged($0) }
@@ -846,7 +847,7 @@ public final class TestFeature: BaseFeature {
     guard let parts = testMultipartParts(body, testHeader(gp(fetchdef, "headers"), "content-type")) else {
       return testRespond(ctx, 400, .noval, vm(("statusText", .string("Bad Request"))))
     }
-    let idText = id.asString ?? stringify(id)
+    let idText = wireText(id)
     lock.lock()
     for part in parts where binary.contains(part.name) {
       stored[SlotKey(entity: entity, id: idText, slot: part.name)] = TestFeature.tagged(StoredSlot(

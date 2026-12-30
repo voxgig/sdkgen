@@ -38,7 +38,6 @@ package KOTLINPACKAGE.sdktest
 // chains and custom Provider objects here. The rule under test - the chain
 // answers when the option does not - is identical either way.
 
-import java.lang.reflect.Method
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Base64
@@ -63,7 +62,6 @@ import org.junit.jupiter.api.TestInfo
 import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.ProjectNameSDK
-import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.SecretsFeature
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
@@ -424,25 +422,15 @@ class SecretsTest {
 
   // -------------------------------------------------------------------
   // Driving real entity operations - which is what runs the whole pipeline
-  // and reaches the transport. Entity accessors are discovered by SHAPE (one
-  // Map argument, an SdkEntity return) rather than by name, because this
-  // file is a TEMPLATE and no project's entity names are known here. An op
-  // the API does not define fails BEFORE the transport, which is why several
-  // may need driving.
-
-  private fun accessors(client: ProjectNameSDK): List<Method> =
-    client.javaClass.methods
-      .filter {
-        1 == it.parameterCount &&
-          SdkEntity::class.java.isAssignableFrom(it.returnType) &&
-          java.util.Map::class.java.isAssignableFrom(it.parameterTypes[0])
-      }
-      .sortedBy { it.name }
+  // and reaches the transport. The calls are read off the SDK's config,
+  // because this file is a TEMPLATE and no project's entity names are known
+  // here.
 
   // Drives ops until `stop` reports the observable state a test waits for,
   // and returns the last error an op raised (the operation's own outcome is
-  // otherwise irrelevant: no seeded data, a scripted response). `stop` is
-  // handed that last error too, so a fail-closed case can stop on EITHER
+  // otherwise irrelevant: no seeded data, a scripted response). An op may
+  // fail BEFORE the transport, which is why several may need driving. `stop`
+  // is handed that last error too, so a fail-closed case can stop on EITHER
   // outcome - the refusal it wants, or a request going out, which is the
   // failure it exists to catch; stopping only on the refusal would report
   // "nothing to assert on" for the leak.
@@ -451,23 +439,18 @@ class SecretsTest {
     what: String,
     stop: (Throwable?) -> Boolean,
   ): Throwable? {
+    val calls = RunnerSupport.calls(client)
+    Assumptions.assumeFalse(calls.isEmpty(), RunnerSupport.UNCALLED)
     var last: Throwable? = null
 
-    for (m in accessors(client)) {
-      val ent = m.invoke(client, null) as? SdkEntity ?: continue
-
-      for (op in listOf<(SdkEntity) -> Any?>(
-        { it.list(null, null) },
-        { it.load(mutableMapOf<String, Any?>("id" to "x"), null) },
-      )) {
-        try {
-          op(ent)
-        } catch (err: Throwable) {
-          last = err
-        }
-        if (stop(last)) {
-          return last
-        }
+    for (call in calls) {
+      try {
+        call()
+      } catch (err: Throwable) {
+        last = err
+      }
+      if (stop(last)) {
+        return last
       }
     }
 
@@ -822,8 +805,8 @@ class SecretsTest {
     val client = secretsClient(w, map("feature" to chainOpts(BROKEN)))
 
     // Stop on EITHER outcome - the refusal, or a request going out. Stopping
-    // on the first op driven would report an op the API does not define
-    // (which fails BEFORE the transport) as the provider's refusal.
+    // on the first op driven would report one that fails BEFORE the
+    // transport as the provider's refusal.
     val err = driveEntityOpUntil(client, "refused the operation or sent one") {
       last -> 0 < w.api().size || messageOf(last).contains("vault unreachable")
     }
@@ -1114,8 +1097,8 @@ class SecretsTest {
     ))
 
     // 1. The failure closes the gate: nothing reaches the wire. Stop on
-    // EITHER outcome, so an op the API does not define (which fails before
-    // the transport) is not mistaken for the gate's refusal.
+    // EITHER outcome, so an op that fails before the transport is not
+    // mistaken for the gate's refusal.
     driveEntityOpUntil(client, "was refused by the gate or sent one") {
       last -> 0 < w.api().size || messageOf(last).contains("vault unreachable")
     }

@@ -58,7 +58,7 @@ my $encode_body = sub {
   return $ctx->make_error('body_codec_missing',
     "This SDK was generated without a $kind encoder.") unless ref $encode eq 'CODE';
 
-  my $refused = form_refusal($data, $ctx->{sources});
+  my $refused = form_refusal($data) // form_refusal($ctx->{sources}, 1);
   return $ctx->make_error('request_body_encode', $refused) if defined $refused;
 
   my ($encoded, $err) = $encode->($ctx, $data, $ctx->{sources} || {});

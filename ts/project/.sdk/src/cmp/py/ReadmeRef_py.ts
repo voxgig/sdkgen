@@ -187,7 +187,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         ['a tuple, a `set`, a `range` or another iterable', 'a list'],
         ['a mapping of another type, or a dict whose keys are not text', 'an object, with each key as text'],
         ['a dataclass, or a model of `pydantic` or `attrs`', 'an object that holds its fields'],
-        ['an object with a `__str__` method of its own, in a path, a query or a header', 'its text'],
+        ['an object with a `__str__` method of its own, in a path, a query, a header or a cookie', 'its text'],
         ['a `Decimal`, in a body', 'a number, where one holds the same value'],
       ],
       map: 'a dict',

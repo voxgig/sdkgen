@@ -756,13 +756,11 @@ function writeCases(slot) {
 function multipartCases(slot) {
   const label = slot.entity + '.' + slot.op + (null == slot.point.select?.$action ? '' :
     ':' + slot.point.select.$action)
-  const out = []
-  if (!has('fs') && !has('stream')) return out
   const field = slot.point.body.fields.find((f) => true === f.binary)
   const content = Buffer.from('part\u0000\u00ff' + label, 'latin1')
 
-  out.push({
-    name: label + ': a multipart body streams its file part',
+  return [{
+    name: label + ': a multipart body carries its file part',
     run: async (net) => {
       const sdk = client(net.base)
       let src
@@ -771,16 +769,18 @@ function multipartCases(slot) {
         Fs.writeFileSync(file, content)
         src = sdk.binary.path(file, { type: 'application/octet-stream' })
       }
-      else {
+      else if (has('stream')) {
         src = sdk.binary.stream((async function* () { yield content })(), { name: 'part.bin' })
+      }
+      else {
+        src = sdk.binary.bytes(content, { name: 'part.bin' })
       }
       await sdk[slot.accessor]()[slot.op]({ ...needs(slot.point).data, [field.name]: src })
       const body = net.arrivals[0].body.toString('latin1')
       ok(body.includes('filename="part.bin"'), body)
       ok(body.includes(content.toString('latin1')), body)
     },
-  })
-  return out
+  }]
 }
 
 

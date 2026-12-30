@@ -18,7 +18,7 @@
   (let [e (vs/jm)
         m (vs/jm)]
     (when (vs/ismap entarg)
-      (doseq [[k v] (plain/named entarg)]
+      (doseq [[k v] (plain/match-form entarg)]
         (.put ^java.util.Map (if (= "active" k) e m) k v)))
     (when (nil? (vs/getprop e "active")) (.put ^java.util.Map e "active" true))
     [e m]))
@@ -39,7 +39,7 @@
 
 (defn- ent-match-set [ent args]
   (when args
-    (reset! (:_match ent) (or (vs/clone (plain/named args)) (vs/jm)))
+    (reset! (:_match ent) (or (vs/clone (plain/match-form args)) (vs/jm)))
     (core/feature-hook (:_entctx ent) "SetMatch")))
 
 (defn- ent-match-get [ent]
