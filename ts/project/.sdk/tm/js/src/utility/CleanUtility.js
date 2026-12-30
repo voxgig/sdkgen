@@ -6,6 +6,7 @@ const { getpath } = require('./StructUtility')
 
 /** @typedef {{ live: any[], type?: string, sized: boolean }} BinaryBody */
 /** @typedef {{ active: boolean, keys: string[], values: string[], mask: string, hint: number, min: number }} CleanConfig */
+/** @typedef {{ from: number, to: number, clear: string }} Span */
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
 
@@ -23,7 +24,7 @@ const CIRCULAR = '[circular]'
 const BINARY = 'binary$'
 
 // An escape that can hide what a JSON string says from a search of the text.
-const ESCAPED = /\\["/u]/
+const ESCAPED = /\\["/u\\]/
 
 // An escape that the end of a text cuts short.
 const CUT = /\\(u[0-9a-f]{0,3})?$/i
@@ -217,68 +218,95 @@ function maskValue(cfg, value) {
  * @returns {string}
  */
 function cleanString(cfg, text) {
-  let out = text
+  let out = cleanFields(cfg, text)
   for (const value of cfg.values) {
     if (out.includes(value)) {
       out = out.split(value).join(maskValue(cfg, value))
     }
   }
-  return cleanFields(cfg, out)
+  return out
 }
 
 
 // JSON inside a text: a value under a sensitive name is masked where it
 // stands, as the same field of a structure is, and the rest of the text stays
-// as it was written. A text that is cut short is read to where it ends.
+// as it was written. The names are read before a mask can hide one, and a
+// registered value that holds a field, as a key file does, is masked whole.
 /**
  * @param {CleanConfig} cfg
  * @param {string} text
  * @returns {string}
  */
 function cleanFields(cfg, text) {
+  const spans = fieldSpans(cfg, text)
+  if (0 === spans.length) {
+    return text
+  }
+
+  for (const value of cfg.values) {
+    for (let from = text.indexOf(value); -1 < from; from = text.indexOf(value, from + value.length)) {
+      spans.push({ from, to: from + value.length, clear: maskValue(cfg, value) })
+    }
+  }
+
+  let out = ''
+  /** @type {Span} */
+  let last = { from: 0, to: 0, clear: '' }
+  for (const span of spans.sort((a, b) => a.from - b.from || b.to - a.to)) {
+    if (last.to <= span.from) {
+      out += last.clear + text.slice(last.to, span.from)
+      last = span
+    }
+    else if (last.to < span.to) {
+      last = { from: last.from, to: span.to, clear: cfg.mask }
+    }
+  }
+  return out + last.clear + text.slice(last.to)
+}
+
+
+// The values of sensitive names, and the strings that hold one in turn. A text
+// need not begin where a string does, so each quote may open one: every second
+// quote belongs to the same reading, which masks a value within another once.
+/**
+ * @param {CleanConfig} cfg
+ * @param {string} text
+ * @returns {Span[]}
+ */
+function fieldSpans(cfg, text) {
+  /** @type {Span[]} */
+  const spans = []
   /** @type {Map<string, boolean>} */
   const named = new Map()
-  let out = ''
-  let kept = 0
-  let next = 0
-  for (let at; -1 < (at = text.indexOf('"', next));) {
+  const masked = [0, 0]
+  let reading = 0
+  for (let at = text.indexOf('"'), next; -1 < at; at = text.indexOf('"', Math.max(at + 1, next - 1))) {
     next = stringEnd(text, at)
     const token = text.slice(at, next)
     const from = fieldValue(text, next)
-    let secret = -1 === from ? false : named.get(token)
-    if (undefined === secret) {
-      secret = sensitiveKey(cfg, unquote(token))
-      named.set(token, secret)
-    }
-    /** @type {string | undefined} */
-    let clear
-    if (secret) {
-      at = from
-      next = valueEnd(text, from)
-      const value = text.slice(from, next)
-      if ('' !== value && 'null' !== value) {
-        const held = unquote(value)
-        clear = undefined === held ? cfg.mask : maskValue(cfg, held)
+    if (masked[reading] <= from) {
+      let secret = named.get(token)
+      if (undefined === secret) {
+        secret = sensitiveKey(cfg, unquote(token))
+        named.set(token, secret)
+      }
+      if (secret) {
+        const to = masked[reading] = valueEnd(text, from)
+        const value = text.slice(from, to)
+        if ('' !== value && 'null' !== value) {
+          const held = unquote(value)
+          spans.push({ from, to, clear: JSON.stringify(undefined === held ? cfg.mask : maskValue(cfg, held)) })
+        }
       }
     }
-    else if (-1 === from) {
-      const held = ESCAPED.test(token) ? unquoteCut(token) : undefined
-      if (undefined === held) {
-        // Its last quote may be the first of the next string: a text need not
-        // begin where a string does.
-        next = Math.max(at + 1, next - 1)
-      }
-      else {
-        clear = cleanString(cfg, held)
-        if (held === clear) clear = undefined
-      }
+    const held = ESCAPED.test(token) ? unquoteCut(token) : undefined
+    const clear = undefined === held ? held : cleanString(cfg, held)
+    if (held !== clear) {
+      spans.push({ from: at, to: next, clear: JSON.stringify(clear) })
     }
-    if (undefined !== clear) {
-      out += text.slice(kept, at) + JSON.stringify(clear)
-      kept = next
-    }
+    reading = 1 - reading
   }
-  return 0 === kept ? text : out + text.slice(kept)
+  return spans
 }
 
 
@@ -353,10 +381,13 @@ function valueEnd(text, at) {
  * @returns {string | undefined}
  */
 function unquote(token) {
-  if (token.includes('\\')) {
-    try { return JSON.parse(token) } catch (_e) { return undefined }
+  if (token.length < 2 || !token.startsWith('"') || !token.endsWith('"')) {
+    return undefined
   }
-  return 1 < token.length && token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : undefined
+  if (!token.includes('\\')) {
+    return token.slice(1, -1)
+  }
+  try { return JSON.parse(token) } catch (_e) { return undefined }
 }
 
 

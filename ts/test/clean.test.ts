@@ -420,6 +420,10 @@ describe('clean: JSON inside a text', () => {
       want: 'the body is "{"token":"[redacted]","id":"a"}", not text' },
     { name: 'a lone quote before it', text: 'a 5" pipe: {"id":"b","tokens":["t"]}', want: 'a 5" pipe: {"id":"b","tokens":"[redacted]"}' },
     { name: 'a string that begins with a colon', text: '{"a":["x",":y"],"token":"t"}', want: '{"a":["x",":y"],"token":"[redacted]"}' },
+    { name: 'a name that begins with a colon', text: '{"a":"hi",":token":"t",":":"u"}', want: '{"a":"hi",":token":"[redacted]",":":"u"}' },
+    { name: 'JSON as a name', text: '{"{\\"note\\":{\\"cookie\\":\\"c\\"}}":1}',
+      want: '{"{\\"note\\":{\\"cookie\\":\\"[redacted]\\"}}":"[redacted]"}' },
+    { name: 'an odd quote and an escape before it', text: '5" \\u0041 "token":"t"', want: '5" \\u0041 "token":"[redacted]"' },
     { name: 'a text cut inside JSON in a JSON string', text: '{"note":"{\\"password\\":\\"p1', want: '{"note":"{\\"password\\":\\"[redacted]\\""' },
     { name: 'no field at all', text: 'the "token" is said: "x", not "key"', want: 'the "token" is said: "x", not "key"' },
     { name: 'a lone quote', text: 'a " and "token', want: 'a " and "token' },
@@ -453,6 +457,45 @@ describe('clean: JSON inside a text', () => {
       }
     })
 
+    // Any name and any text, a registered value as either: a mask must hide no field from the search.
+    test(lang + ': the text says what the structure says, whatever names and values it holds', () => {
+      const KEYFILE = '{"type":"sa","private_key":"K1K1","id":"p-9"}'
+      const VALUES = ['token', 'pass', 'my"token', 'REG/istered"1', 'one\ntwo"', KEYFILE]
+      const NAMES = ['id', '', ' ', ':', ': ', '"', '\\', 'x:y', 'a"b', ':token', '{token', '[token":', 'my"token', 'bypass',
+        'access_token', 'X-Api-Key', '{"password":"CANARY"}', '{"n":1}', 'REG/istered"1']
+      const TEXTS = ['', 'v', ':', ' : "x"', ',', '","', '":"', '\\', '\\"', 'token', 'null', 'say "token": "t"', 'a/b', 'é\u0001',
+        '[{]}', 'my"token', 'REG/istered"1', 'one\ntwo"', 'one\\ntwo\\"', KEYFILE, JSON.stringify(KEYFILE)]
+      const mod = load()
+      let seed = 7
+      const upto = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, (seed >> 8) % n)
+      const pick = (from: string[]) => from[upto(from.length)]
+      const make = (depth: number, secret: boolean): any => {
+        const kind = upto(3 < depth ? 4 : 8)
+        if (0 === kind) return upto(1000) / 8
+        if (1 === kind) return [true, false, null][upto(3)]
+        if (kind < 4) return (secret ? 'CANARY' : pick(TEXTS)) + pick(TEXTS)
+        if (4 === kind) return Array.from({ length: upto(4) }, () => make(depth + 1, secret))
+        if (5 === kind && !secret) return JSON.stringify(make(depth + 1, false))
+        return Object.fromEntries(Array.from({ length: upto(4) }, () => pick(NAMES))
+          .map((name) => [name, make(depth + 1, secret || /token|key|password/i.test(name))]))
+      }
+      let compared = 0
+      for (let i = 0; i < 600; i++) {
+        const ctx = ctxWith(mod, { hint: [0, 0, 1, 3][upto(4)] }, VALUES.filter(() => 0 === upto(3)))
+        const val = make(0, false)
+        const text = JSON.stringify(val, null, upto(2))
+        const got = mod.clean(ctx, text)
+        ok(!got.includes('CANA'), text + ' reads ' + got)
+        const held = JSON.stringify(mod.clean(ctx, val))
+        // Names that mask alike are one in the text and take a counter in the structure.
+        if (!held.includes('#1"')) {
+          deepStrictEqual(JSON.parse(got), JSON.parse(held), text)
+          compared++
+        }
+      }
+      ok(500 < compared, String(compared))
+    })
+
     test(lang + ': a text cut at any place says no more of a value than the whole text', () => {
       const mod = load()
       const ctx = ctxWith(mod)
@@ -470,9 +513,28 @@ describe('clean: JSON inside a text', () => {
       strictEqual(mod.clean(ctx, '{"echo":"user\\u002fpass+SECRET"}'), '{"echo":"[redacted]"}')
     })
 
+    test(lang + ': a registered value hides no name of a field', () => {
+      const mod = load()
+      const ctx = ctxWith(mod, {}, ['token', 'pass'])
+      strictEqual(mod.clean(ctx, '{"token":"t-1","id":"a token"}'), '{"[redacted]":"[redacted]","id":"a [redacted]"}')
+      strictEqual(mod.clean(ctx, '{"my_password":"p-1'), '{"my_[redacted]word":"[redacted]"')
+      strictEqual(mod.clean(ctx, '{"note":"{\\"token\\":\\"t-1\\"}"}'), '{"note":"{\\"[redacted]\\":\\"[redacted]\\"}"}')
+    })
+
+    test(lang + ': a registered value that holds a field is masked whole', () => {
+      const mod = load()
+      const keyfile = '{"type":"sa","private_key":"K1","id":"p-9"}'
+      const ctx = ctxWith(mod, {}, [keyfile, 'x","token":"ab'])
+      strictEqual(mod.clean(ctx, 'read ' + keyfile + ', and {"key":"k"}'), 'read [redacted], and {"key":"[redacted]"}')
+      strictEqual(mod.clean(ctx, JSON.stringify({ env: 'A=' + keyfile })), '{"env":"A=[redacted]"}')
+      strictEqual(mod.clean(ctx, '{"a":"x","token":"abc"}'), '{"a":"[redacted]}')
+    })
+
     test(lang + ': a hint shows the end of a whole value alone', () => {
       const mod = load()
       const ctx = ctxWith(mod, { hint: 3 })
+      strictEqual(mod.clean(ctx, '{"token":["a\\\\b","c","FULL"]}'), '{"token":"[redacted]"}')
+      strictEqual(mod.clean(ctx, '{"token":{"a":"\\\\","length":9}}'), '{"token":"[redacted]"}')
       strictEqual(mod.clean(ctx, '{"token":"abcdefghij"}'), '{"token":"[redacted]hij"}')
       strictEqual(mod.clean(ctx, '{"token":"abcdefghij'), '{"token":"[redacted]"')
       strictEqual(mod.clean(ctx, '{"token":1234567890}'), '{"token":"[redacted]"}')
