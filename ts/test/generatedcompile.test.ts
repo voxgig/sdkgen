@@ -21871,6 +21871,8 @@ type BinaryLane = {
   feature?: string | RegExp
   // Core files a name scan would mistake for the feature's.
   core?: RegExp
+  // The cases the suite runs for any API, such as those of a transfer's limits.
+  always?: number
 }
 
 // Whether a generated file is the binary feature's own source.
@@ -22612,6 +22614,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'ocaml',
     runner: 'test/feature/binary/binary_test.ml',
     needs: 'ocamlc with its unix library, and make',
+    always: 7,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
       return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
@@ -26621,7 +26624,8 @@ describe('a generated suite finds what to call where every load and list needs a
 
       const out = binarySuiteOut(t, lane, sdkroot)
       if (undefined === out) return
-      strictEqual(binaryCases(out), 1, lane.target + ': the binary suite did not send the form\'s file:\n' + tail(out))
+      strictEqual(binaryCases(out), 1 + (lane.always ?? 0),
+        lane.target + ': the binary suite did not send the form\'s file:\n' + tail(out))
       removeTree(sdkroot)
     })
   }
