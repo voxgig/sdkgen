@@ -1541,9 +1541,9 @@ public class SecretsFeatureTest
     }
 
     // A bare request to another origin carries nothing the feature resolves or
-    // buys, and a refusal from there buys nothing.
+    // refreshes, and a refusal from there refreshes nothing.
     [Fact]
-    public void ARefusalFromAnotherOriginBuysNoTokenAndCarriesNone()
+    public void ARefusalFromAnotherOriginRefreshesNoTokenAndCarriesNone()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -1560,7 +1560,7 @@ public class SecretsFeatureTest
             });
 
             client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
-            Assert.True(2 == w.Token().Count, "the API's own refusal buys a token");
+            Assert.True(2 == w.Token().Count, "the API's own refusal refreshes a token");
             CredentialIs(w.Api()[1].Auth, "ACCESS02");
 
             var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
@@ -1571,7 +1571,7 @@ public class SecretsFeatureTest
             });
 
             Assert.Equal(403, StructUtils.GetProp(res, "status"));
-            Assert.True(2 == w.Token().Count, "another origin's refusal bought a token");
+            Assert.True(2 == w.Token().Count, "another origin's refusal refreshed a token");
             Assert.True(3 == w.Api().Count, "another origin's refusal was sent again");
             var bare = w.Api()[2];
             Assert.False(bare.HasAuth, "a credential went to another origin: " + w.Report());

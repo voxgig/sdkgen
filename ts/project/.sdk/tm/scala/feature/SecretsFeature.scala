@@ -343,7 +343,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     inner: FetcherFn,
   ): Object = {
     // A bare request carries nothing of the client's: no credential is
-    // resolved, placed or bought for it.
+    // resolved, placed or refreshed for it.
     if (Origin.bareOf(ctx, url, fetchdef) != null) return inner(ctx, url, fetchdef)
 
     // Fail-closed, at the ONE seam every wire path crosses. A provider ERROR

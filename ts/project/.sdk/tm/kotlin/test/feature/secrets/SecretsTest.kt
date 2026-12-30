@@ -1415,15 +1415,15 @@ class SecretsTest {
   }
 
   // A bare request to another origin carries nothing the feature resolves or
-  // buys, and a refusal from there buys nothing.
+  // refreshes, and a refusal from there refreshes nothing.
   @Test
-  fun aRefusalFromAnotherOriginBuysNoTokenAndCarriesNone() {
+  fun aRefusalFromAnotherOriginRefreshesNoTokenAndCarriesNone() {
     val w = Wire()
     w.apistatus = listOf(403, 200, 403)
     val client = exchangeClient(w, "REFRESH01", map("statuses" to mutableListOf<Any?>(401, 403)), null)
 
     client.direct(map("path" to "/thing"))
-    assertEquals(2, w.token().size, "the API's own refusal buys a token")
+    assertEquals(2, w.token().size, "the API's own refusal refreshes a token")
     credentialIs(w.api()[1].auth, "ACCESS02")
 
     val ctx = client.getUtility().makeContext(map("opname" to "load"), client.getRootCtx())
@@ -1431,7 +1431,7 @@ class SecretsTest {
       map("headers" to map("Range" to "bytes=0-9")))
 
     assertEquals(403, (res as Map<*, *>)["status"])
-    assertEquals(2, w.token().size, "another origin's refusal bought a token")
+    assertEquals(2, w.token().size, "another origin's refusal refreshed a token")
     assertEquals(3, w.api().size, "another origin's refusal was sent again")
     val bare = w.api()[2]
     assertFalse(bare.hasAuth, "a credential went to another origin: " + w.wire())

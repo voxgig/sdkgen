@@ -1028,7 +1028,7 @@ object SecretsTestMain {
   }
 
   // A bare request to another origin carries nothing the feature resolves or
-  // buys, and a refusal from there buys nothing.
+  // refreshes, and a refusal from there refreshes nothing.
   private def testExchangeRefusalElsewhere(): Unit = {
     val w = new Wire()
     w.apistatus = List(403, 200, 403)
@@ -1045,7 +1045,7 @@ object SecretsTestMain {
       jmap("headers" -> jmap("Range" -> "bytes=0-9")))
     eqs("exchange.elsewhere.status", "403",
       res match { case m: JMap[_, _] => String.valueOf(m.get("status")); case _ => String.valueOf(res) })
-    eqi("exchange.elsewhere.bought", 2, w.token().length)
+    eqi("exchange.elsewhere.refreshed", 2, w.token().length)
     eqi("exchange.elsewhere.sent", 3, w.api().length)
     if (3 <= w.api().length) {
       val bare = w.api()(2)

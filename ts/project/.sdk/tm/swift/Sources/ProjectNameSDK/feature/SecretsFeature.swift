@@ -560,7 +560,7 @@ public final class SecretsFeature: BaseFeature {
   private func transport(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                          _ inner: FetcherFunc) throws -> Value {
     // A bare request carries nothing of the client's: no credential is
-    // resolved, placed or bought for it.
+    // resolved, placed or refreshed for it.
     if nil != bareOf(ctx, url, fetchdef) {
       return try inner(ctx, url, fetchdef)
     }

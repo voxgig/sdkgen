@@ -639,7 +639,7 @@ public class SecretsFeature : BaseFeature
         Dictionary<string, object?> fetchdef, FetcherFunc inner)
     {
         // A bare request carries nothing of the client's: no credential is
-        // resolved, placed or bought for it.
+        // resolved, placed or refreshed for it.
         if (null != SdkUtility.BareOf(ctx, url, fetchdef))
         {
             return inner(ctx, url, fetchdef);

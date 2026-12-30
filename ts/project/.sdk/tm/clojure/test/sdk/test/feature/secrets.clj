@@ -1339,8 +1339,8 @@
                         "the answers were let go"))))
 
       ;; A bare request to another origin carries nothing the feature resolves
-      ;; or buys, and a refusal from there buys nothing.
-      (chk "secrets-exchange-a-refusal-from-another-origin-buys-no-token-and-carries-none"
+      ;; or refreshes, and a refusal from there refreshes nothing.
+      (chk "secrets-exchange-a-refusal-from-another-origin-refreshes-no-token-and-carries-none"
            (fn []
              (let [issued (atom 0)
                    statuses (atom [403 200 403])
@@ -1354,7 +1354,7 @@
                    sdk (live-sdk stub :secrets (doto (xsecrets)
                                                  (vs/setprop "exchange" (doto (xopts) (vs/setprop "statuses" (vs/jt 401 403))))))]
                (client/direct sdk (vs/jm "path" "/thing"))
-               (t/is-eq (count (token-calls stub)) 2 (str "the API's own refusal buys a token: " (wire stub)))
+               (t/is-eq (count (token-calls stub)) 2 (str "the API's own refusal refreshes a token: " (wire stub)))
                (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the retry")
                (let [ctx (core/make-context (vs/jm "opname" "load") (core/client-root-ctx sdk))
                      [res err] (core/bare-request ctx "http://elsewhere.test/denied"
@@ -1362,7 +1362,7 @@
                      bare (nth (api-calls stub) 2 nil)]
                  (t/is-nil err "error")
                  (t/is-eq (vs/getprop res "status") 403 "status")
-                 (t/is-eq (count (token-calls stub)) 2 (str "another origin's refusal bought a token: " (wire stub)))
+                 (t/is-eq (count (token-calls stub)) 2 (str "another origin's refusal refreshed a token: " (wire stub)))
                  (t/is-eq (count (api-calls stub)) 3 (str "another origin's refusal was sent again: " (wire stub)))
                  (t/is-nil (:auth bare) (str "a credential went to another origin: " (wire stub)))
                  (t/is-eq (:values bare) "bytes=0-9" "another origin was sent more than was stated")

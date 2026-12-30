@@ -453,7 +453,7 @@ public class SecretsFeature extends BaseFeature {
       Utility.FetcherFn inner) {
 
     // A bare request carries nothing of the client's: no credential is
-    // resolved, placed or bought for it.
+    // resolved, placed or refreshed for it.
     if (null != Origin.bareOf(ctx, url, fetchdef)) {
       return inner.fetch(ctx, url, fetchdef);
     }

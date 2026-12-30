@@ -600,7 +600,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     inner: FetcherFn,
   ): Any? {
     // A bare request carries nothing of the client's: no credential is
-    // resolved, placed or bought for it.
+    // resolved, placed or refreshed for it.
     if (null != bareOf(ctx, url, fetchdef)) {
       return inner(ctx, url, fetchdef)
     }

@@ -654,7 +654,7 @@
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
   ;; and never an unauthenticated send. A bare request carries nothing of the
-  ;; client's: no credential is resolved, placed or bought for it.
+  ;; client's: no credential is resolved, placed or refreshed for it.
   (let [bare (some? (core/bare-of ctx url fetchdef))
         own (core/own-names ctx)
         owned (owns? fa (st fa :target) own)
