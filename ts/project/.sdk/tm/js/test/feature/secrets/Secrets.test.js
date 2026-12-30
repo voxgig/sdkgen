@@ -1397,6 +1397,42 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
+  // A project's hook can write the credential its own way, here before the
+  // feature sees the request. The API takes the newest token alone.
+  test('a refusal of a credential a hook rewrote refreshes the token', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    const stub = stubfetch()
+    let newest = 'ACCESS01'
+    const fetch = async (url, init) => {
+      const res = await stub.fetch(url, init)
+      const sent = placed(url, init.headers)
+      return url.endsWith('/auth/token') || credentialFor(newest) === sent?.replace('hook.', '') ?
+        res : { status: 401, json: async () => ({}), headers: {} }
+    }
+    const sdk = exchangeSdk({ ...stub, fetch },
+      { exchange: { active: true, url: BASE + '/auth/token' } }, cred('STALE01'))
+
+    const send = sdk._utility.fetcher
+    sdk._utility.fetcher = (ctx, url, fetchdef) => {
+      const held = placed(url, fetchdef.headers)
+      const form = (text) => text.replace(held, 'hook.' + held)
+      const headers = Object.fromEntries(Object.entries(fetchdef.headers)
+        .map(([name, value]) => [name, form(value)]))
+      return send(ctx, form(url), { ...fetchdef, headers })
+    }
+
+    for (newest of ['ACCESS01', 'ACCESS02']) {
+      const res = await sdk.direct({ path: '/planet' })
+      assert.equal(res.ok, true, 'refused although a refresh would do: ' + JSON.stringify(res))
+    }
+
+    assert.equal(stub.api().filter((call) => call.auth?.startsWith('hook.')).length, 2,
+      'no request carried the form the hook wrote')
+    assert.equal(stub.token().length, 2, 'a refusal refreshed no token, or more than one')
+  })
+
+
   // An endpoint that takes each refresh token once, and answers with the next.
   function rotating() {
     const stub = stubfetch({ apiStatus: [401, 200, 401, 200, 401, 200] })

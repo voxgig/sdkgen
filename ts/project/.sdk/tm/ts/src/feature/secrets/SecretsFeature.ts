@@ -131,6 +131,7 @@ class SecretsFeature extends BaseFeature {
   _clientsecret?: string
   _refreshing?: Promise<string>
   _cred?: string
+  _replaced?: string
   _renewat?: number
 
 
@@ -560,6 +561,7 @@ class SecretsFeature extends BaseFeature {
       }
     }
 
+    this._replaced = this._cred
     this._cred = token
     this._renewat = expiry(body.expires_in)
 
@@ -595,9 +597,9 @@ class SecretsFeature extends BaseFeature {
     let attempt = 0
 
     for (; ;) {
-      // The token a refusal is about is the one this attempt carries, which
-      // another request's refresh may have replaced since the auth step.
-      const used = this._carried(url, fetchdef) ?? this._placing(url, fetchdef, this._cred)
+      // The token a refusal is about: another request's refresh may have
+      // replaced the one this attempt carries since the auth step.
+      const used = this._carries(url, fetchdef, this._replaced) ? this._replaced : this._cred
 
       const res = await inner(ctx, url, fetchdef)
 
@@ -608,8 +610,7 @@ class SecretsFeature extends BaseFeature {
       const current = this._cred
       let token: string
 
-      if ('string' === typeof current && '' !== current &&
-        this._placing(url, fetchdef, current) !== used) {
+      if ('string' === typeof current && '' !== current && current !== used) {
         token = current
       }
       else {
@@ -617,9 +618,8 @@ class SecretsFeature extends BaseFeature {
           token = await this._refreshnow()
         }
         catch (err: any) {
-          // The refresh failed: answer with the API's own refusal rather
-          // than this one. The caller asked for data, and the 401 is the
-          // more useful of the two — the exchange error is a symptom.
+          // The API's own refusal is the more useful answer: the exchange
+          // error is a symptom.
           return res
         }
       }
@@ -665,13 +665,15 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  // What the request would carry there with this token.
-  _placing(this: any, url: string, fetchdef: any, token?: string): string | undefined {
+  // Whether it carries this token as _reauth writes one. A project's hook can
+  // write the credential its own way, which no token matches.
+  _carries(this: any, url: string, fetchdef: any, token?: string): boolean {
     if (null == token || '' === token) {
-      return undefined
+      return false
     }
     const copy = { headers: { ...(null == fetchdef ? undefined : fetchdef.headers) } }
-    return this._carried(this._reauth(url, copy, token), copy)
+    const as = this._carried(this._reauth(url, copy, token), copy)
+    return undefined !== as && as === this._carried(url, fetchdef)
   }
 
 
