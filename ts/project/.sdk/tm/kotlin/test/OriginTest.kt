@@ -38,6 +38,7 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.ServerUrl
 import KOTLINPACKAGE.utility.apiOrigin
+import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.bareRequest
 import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.makePoint
@@ -54,6 +55,8 @@ class OriginTest {
   private val COOKIE = "COOKIE-canary-c2m8l6"
   private val STATED = "STATED-canary-l1k5m3"
   private val SECRET = "SECRET-canary-s9p4v1"
+  // Under a name no scheme places its credential in.
+  private val CRUMB = "origin-probe=$COOKIE"
 
   private data class Arrival(val where: String, val host: String?, val method: String, val path: String,
     val headers: Map<String, String>, val body: String)
@@ -142,12 +145,21 @@ class OriginTest {
   private fun sdk(opts: MutableMap<String, Any?>): ProjectNameSDK =
     ProjectNameSDK(RunnerSupport.atPath(RunnerSupport.keyed(opts) ?: RunnerSupport.signed(opts)))
 
+  // Whether this SDK's credential is itself a header named Cookie, which the
+  // API is then sent in place of the options'.
+  private fun replaced(): Boolean {
+    val scheme = RunnerSupport.keyed(RunnerSupport.credential(KEY, SECRET))?.let { RunnerSupport.schemeOf(it) }
+    val auth = scheme?.get("auth") as? Map<*, *>
+    return auth?.get("in") !in listOf("query", "cookie") &&
+      "cookie".equals(auth?.get("name") as? String, ignoreCase = true)
+  }
+
   // A live client of the API listener, its credential placed where this SDK
   // places one, beside a header and a cookie set as options.
   private fun client(extra: Map<String, Any?>?): ProjectNameSDK {
     val opts = RunnerSupport.credential(KEY, SECRET)
     opts["base"] = apibase
-    opts["headers"] = map("x-opt", OPT, "cookie", "sid=$COOKIE")
+    opts["headers"] = map("x-opt", OPT, "cookie", CRUMB)
     if (null != extra) {
       opts.putAll(extra)
     }
@@ -244,7 +256,7 @@ class OriginTest {
     assertEquals(200, status(ctx.utility!!.fetcher(ctx, prepared["url"] as String, prepared)))
     val control = at("api")[0]
     assertEquals(OPT, control.headers["x-opt"])
-    assertTrue(control.headers["cookie"].toString().contains(COOKIE))
+    assertTrue(replaced() || control.headers["cookie"].toString().contains(CRUMB))
     for (canary in canaries.drop(3)) {
       assertTrue(control.headers.containsValue(canary), "the API was not sent $canary")
     }
@@ -424,7 +436,7 @@ class OriginTest {
   // --- the redirect loop ------------------------------------------------------
 
   private fun apiHeaders(): MutableMap<String, Any?> =
-    map("authorization", "Bearer $BEARER", "x-api-key", KEY, "cookie", "sid=$COOKIE", "x-opt", OPT)
+    map("authorization", "Bearer $BEARER", "x-api-key", KEY, "cookie", CRUMB, "x-opt", OPT)
 
   @Test
   fun redirect_aHopToTheServerThePointDeclaresKeepsTheCredential() {
@@ -437,7 +449,7 @@ class OriginTest {
     assertEquals(declared.substring(7), landed[0].host)
     assertEquals("Bearer $BEARER", landed[0].headers["authorization"])
     assertEquals(KEY, landed[0].headers["x-api-key"])
-    assertEquals("sid=$COOKIE", landed[0].headers["cookie"])
+    assertEquals(CRUMB, landed[0].headers["cookie"])
     assertEquals(OPT, landed[0].headers["x-opt"])
   }
 
@@ -480,12 +492,19 @@ class OriginTest {
 
   // --- apiOrigin without a base -------------------------------------------------
 
-  private fun live(opts: MutableMap<String, Any?>?): Context =
-    ctx(ProjectNameSDK(RunnerSupport.atPath(opts ?: map())), null)
+  // A live client of no credential, which a project may require, and of a base
+  // where none is given, since the API's own may name a variable.
+  private fun open(opts: Map<String, Any?>): ProjectNameSDK {
+    val out = map("base", apibase, "auth", map("active", false))
+    out.putAll(opts)
+    return ProjectNameSDK(RunnerSupport.atPath(out))
+  }
+
+  private fun live(opts: Map<String, Any?>?): Context = ctx(open(opts ?: map()), null)
 
   @Test
   fun apiOrigin_withoutABaseNeitherTheBaseNorARelativeServerNamesAnOrigin() {
-    val client = ProjectNameSDK(RunnerSupport.atPath(map("base", "")))
+    val client = open(map("base", ""))
     assertFalse(apiOrigin(ctx(client, null), "$apibase/x"))
     assertFalse(apiOrigin(ctx(client, map("servers", listOf(map("url", "/relative")))), "$apibase/x"))
   }
@@ -570,12 +589,12 @@ class OriginTest {
   fun serverUrl_aServerIsAnOriginOfTheApiAsFilledAndNoneWhileAVariableIsMissing() {
     val opts = variables("region", "us")
     opts["base"] = "https://api.example.test"
-    val given = ProjectNameSDK(RunnerSupport.atPath(opts))
+    val given = open(opts)
     val point = map("servers", listOf(SERVER))
     assertTrue(apiOrigin(ctx(given, point), "https://us.files.example.test/f"))
     assertFalse(apiOrigin(ctx(given, point), "https://eu.files.example.test/f"))
-    val open = ProjectNameSDK(RunnerSupport.atPath(map("base", "https://api.example.test")))
-    assertFalse(apiOrigin(ctx(open, map("servers",
+    val unset = open(map("base", "https://api.example.test"))
+    assertFalse(apiOrigin(ctx(unset, map("servers",
       listOf(map("url", "https://{tenant}.example.test")))), "https://acme.example.test/f"))
   }
 
@@ -638,6 +657,58 @@ class OriginTest {
     assertEquals(listOf<Arrival>(), all(), "a refused request was sent")
   }
 
+  // A signer as the hmac feature is one, which not every SDK carries: it
+  // leaves a bare request alone.
+  private fun signing(inner: FetcherFn, signed: MutableList<String>): FetcherFn = { ctx, url, def ->
+    if (null != bareOf(ctx, url, def)) {
+      inner(ctx, url, def)
+    } else {
+      signed.add(url)
+      inner(ctx, url, plus(def, "x-hmac", "signed"))
+    }
+  }
+
+  @Test
+  fun bareRequest_aWrapperThatRebuildsItAndMovesItFailsIt() {
+    val moves = linkedMapOf<String, (String) -> String>(
+      "adds a query" to { url -> "$url?added=1" },
+      "another host" to { _ -> "$otherhost/moved" },
+    )
+    for ((label, move) in moves) {
+      for (added in listOf(map(), map("authorization", "Bearer $BEARER"))) {
+        clear()
+        val signed = mutableListOf<String>()
+        val ctx = ctx(wrapping { inner ->
+          { c, url, def ->
+            signing(inner, signed)(c, move(url), map("method", def["method"],
+              "headers", LinkedHashMap(def["headers"] as Map<String, Any?>).also { it.putAll(added) }))
+          }
+        }, null)
+        val err = refused { bareRequest(ctx, "$declared/landed", map("method", "GET")) }
+        assertEquals("binary_link_refused", err.code, label)
+        assertTrue(err.message.contains("URL") && !err.message.contains(BEARER), err.message)
+        assertEquals(listOf<String>(), signed, "$label: a request to another origin was signed")
+        assertEquals(listOf<Arrival>(), all(), "$label: a refused request was sent")
+      }
+    }
+  }
+
+  @Test
+  fun bareRequest_aRequestToTheApiBesideOneOfTheSameCallIsTheApis() {
+    clear()
+    val signed = mutableListOf<String>()
+    val ctx = ctx(wrapping { inner ->
+      val signer = signing(inner, signed);
+      { c, url, def ->
+        assertEquals(200, status(signer(c, "$apibase/ok", map("method", "GET", "headers", map()))))
+        signer(c, url, def)
+      }
+    }, null)
+    assertEquals(200, status(bareRequest(ctx, "$declared/landed", map("method", "GET"))))
+    assertEquals(listOf("api /ok signed", "other /landed"),
+      all().map { it.where + " " + it.path + if (it.headers.containsKey("x-hmac")) " signed" else "" })
+  }
+
   // --- what a client sends to another origin, through its operations ----------
 
   private class Op(val accessor: Method, val call: Method)
@@ -663,16 +734,18 @@ class OriginTest {
     }
   }
 
-  private var found: Op? = null
+  private val found = mutableMapOf<Boolean, Op?>()
 
-  // An operation of this SDK that completes with no arguments, found by
-  // driving each in turn, since no case names an entity.
+  // An operation of this SDK that the API answers with no arguments, or one
+  // that also sends no body, found by driving each in turn, since no case
+  // names an entity.
   @Synchronized
-  private fun usable(): Op? {
-    found?.let { return it }
+  private fun usable(bodiless: Boolean): Op? {
+    if (bodiless in found) {
+      return found[bodiless]
+    }
     val ops = mutableListOf<Op>()
-    val answering: FetcherFn = { _, _, _ -> answer() }
-    val probe = sdk(map("base", apibase, "utility", map("fetcher", answering)))
+    val probe = client(null)
     val accessors = TreeMap<String, Method>()
     for (m in probe.javaClass.methods) {
       if (1 == m.parameterCount && Map::class.java.isAssignableFrom(m.parameterTypes[0]) &&
@@ -693,29 +766,42 @@ class OriginTest {
       }
     }
     for (op in ops) {
-      val sent = mutableListOf<String>()
-      val recording: FetcherFn = { _, url, _ ->
-        sent.add(url)
-        answer()
-      }
-      val driven = sdk(map("base", apibase, "utility", map("fetcher", recording)))
+      clear()
       try {
-        call(driven, op)
+        call(client(null), op)
       } catch (e: RuntimeException) {
         continue
       }
-      if (1 == sent.size) {
-        found = op
+      if (1 == all().size && (!bodiless || all()[0].body.isEmpty())) {
+        found[bodiless] = op
         return op
       }
     }
+    found[bodiless] = null
     return null
   }
 
   private fun op(): Op {
-    val op = usable()
+    val op = usable(false)
     Assumptions.assumeTrue(null != op, "no operation of this SDK completes with no arguments")
     return op!!
+  }
+
+  // A redirect to another origin is not followed with a body, which every
+  // operation of a GraphQL API sends.
+  private fun hopping(): Op {
+    val op = usable(true)
+    Assumptions.assumeTrue(null != op, "no operation of this SDK completes with no arguments and sends no body")
+    return op!!
+  }
+
+  // The path an operation adds to its server's own: none for a GraphQL one.
+  private fun route(op: Op): String {
+    clear()
+    call(bearing("$apibase/control", null, null, null), op)
+    val path = at("api")[0].path
+    assertTrue(path.startsWith("/control"), path)
+    return path.substring("/control".length)
   }
 
   // The point each call selects, with the server added, as a model that
@@ -728,16 +814,16 @@ class OriginTest {
   }
 
   private fun headers(route: String?): MutableMap<String, Any?> {
-    val out = map("x-opt", OPT, "cookie", "sid=$COOKIE")
+    val out = map("x-opt", OPT, "cookie", CRUMB)
     if (null != route) {
       out["x-origin-route"] = route
     }
     return out
   }
 
-  // A live client carrying this SDK's first scheme's credential, where it
-  // declares one, beside a header and a cookie set as options. Without a base
-  // it has none, whatever the model's default.
+  // A live client, its credential placed where this SDK places one, beside a
+  // header and a cookie set as options. Without a base it has none, whatever
+  // the model's default.
   private fun bearing(base: String?, route: String?, server: Map<String, Any?>?,
     extra: Map<String, Any?>?): ProjectNameSDK {
     val opts = RunnerSupport.credential(BEARER, SECRET)
@@ -749,20 +835,22 @@ class OriginTest {
     if (null != extra) {
       opts.putAll(extra)
     }
-    return ProjectNameSDK(RunnerSupport.atPath(opts))
+    return sdk(opts)
   }
 
-  // The headers this client sends the API that carry a credential.
+  // The headers this client sends the API that carry a credential, and its
+  // cookie, which a scheme may place one beside.
   private fun credentials(client: ProjectNameSDK): Map<String, Any?> {
     val ctx = ctx(client, null)
     val out = TreeMap<String, Any?>()
     val prepared = client.prepare(map("path", "/ok", "method", "GET"))
     for ((name, value) in prepared["headers"] as Map<String, Any?>) {
-      if (value is String && !"cookie".equals(name, ignoreCase = true) &&
-        ctx.utility!!.cleanSecret(ctx, "x-probe", value)) {
+      if (value is String && ("cookie".equals(name, ignoreCase = true) ||
+          ctx.utility!!.cleanSecret(ctx, "x-probe", value))) {
         out[name.lowercase()] = value
       }
     }
+    assertTrue(replaced() || out["cookie"].toString().contains(CRUMB), out["cookie"].toString())
     return out
   }
 
@@ -770,7 +858,6 @@ class OriginTest {
     for ((name, value) in credentials) {
       assertEquals(value, got.headers[name], name)
     }
-    assertEquals("sid=$COOKIE", got.headers["cookie"])
     assertEquals(OPT, got.headers["x-opt"])
   }
 
@@ -797,7 +884,7 @@ class OriginTest {
 
   @Test
   fun client_anOperationRedirectedToItsPointsDeclaredServerCarriesTheCredential() {
-    val op = op()
+    val op = hopping()
     clear()
     val client = bearing(apibase, "declared", map("url", declared), null)
     call(client, op)
@@ -827,17 +914,18 @@ class OriginTest {
   @Test
   fun client_aServerVariableTakesTheServerOptionAndACallFailsWhereItHasNoValue() {
     val op = op()
+    val route = route(op)
     clear()
     call(bearing(null, null, map("url", "$declared/{ver}"), variables("ver", "v9")), op)
     val got = at("other")
     assertEquals(1, got.size)
-    assertTrue(got[0].path.startsWith("/v9/"), got[0].path)
+    assertEquals("/v9$route", got[0].path)
 
     clear()
     val unset = bearing(null, null, map("url", "$declared/{ver}"), null)
     val err = refused { call(unset, op) }
     assertEquals("server_var_required", err.code)
-    assertTrue(err.message.contains("'ver'") && err.message.contains("server.variable"), err.message)
+    assertTrue(err.message.contains("'ver'") && err.message.contains(Option.path("server.variable")), err.message)
     assertEquals(listOf<Arrival>(), all())
   }
 
@@ -849,16 +937,17 @@ class OriginTest {
     val first = (dflt as Map<String, Any?>).entries.first()
     val server = map("url", "$declared/{" + first.key + "}")
     val op = op()
+    val route = route(op)
 
     clear()
     call(bearing(null, null, server, null), op)
     assertEquals(1, at("other").size)
-    assertTrue(at("other")[0].path.startsWith("/" + first.value + "/"), at("other")[0].path)
+    assertEquals("/" + first.value + route, at("other")[0].path)
 
     clear()
     call(bearing(null, null, server, variables(first.key, "given-value")), op)
     assertEquals(1, at("other").size)
-    assertTrue(at("other")[0].path.startsWith("/given-value/"), at("other")[0].path)
+    assertEquals("/given-value$route", at("other")[0].path)
 
     clear()
     val other = bearing(null, null, server, variables("not-" + first.key, "v9"))
@@ -900,7 +989,7 @@ class OriginTest {
 
   @Test
   fun client_redirectedElsewhereOrFromAPointThatDeclaresNoServerItCarriesNoneButTheHeadersOption() {
-    val op = op()
+    val op = hopping()
     val clients = listOf(
       bearing(apibase, "elsewhere", map("url", declared), null),
       bearing(apibase, "declared", null, null))

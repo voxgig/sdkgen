@@ -146,13 +146,16 @@ fun markBare(url: String, fetchdef: MutableMap<String, Any?>): MutableMap<String
 fun isBare(fetchdef: Any?): Boolean = (fetchdef as? Map<*, *>)?.get("bare") is Map<*, *>
 
 // The record of a bare request: its definition's, else its call's for the URL.
+// While a call has one on its way, a request to neither its URL nor one of the
+// API's origins is that request with its URL changed.
 @Suppress("UNCHECKED_CAST")
 fun bareOf(ctx: Context?, url: String?, fetchdef: Any?): Map<String, Any?>? {
   if (isBare(fetchdef)) {
     return (fetchdef as Map<*, *>)["bare"] as Map<String, Any?>
   }
-  val calls = ctx?.out?.get("bare") as? List<*> ?: return null
-  return calls.firstOrNull { (it as? Map<*, *>)?.get("url") == url } as Map<String, Any?>?
+  // A copy, since another request of the call may leave the list meanwhile.
+  val calls = (ctx?.out?.get("bare") as? List<Map<String, Any?>>)?.toTypedArray() ?: return null
+  return calls.firstOrNull { it["url"] == url } ?: if (apiOrigin(ctx, url)) null else calls.lastOrNull()
 }
 
 private fun methodOf(fetchdef: Map<String, Any?>): String {
