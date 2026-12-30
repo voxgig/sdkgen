@@ -1134,9 +1134,6 @@ end
 local function multipart_cases(slot)
   local action = action_of(slot.point)
   local label = slot.entity .. "." .. slot.op .. (action == nil and "" or ":" .. action)
-  if not has("fs") and not has("stream") then
-    return {}
-  end
   local field
   for _, f in ipairs(slot.point.body.fields) do
     if f.binary == true then
@@ -1146,7 +1143,7 @@ local function multipart_cases(slot)
   end
   local content = "part\0\255" .. label
   return { {
-    name = label .. ": a multipart body streams its file part",
+    name = label .. ": a multipart body carries its file part",
     run = function(base)
       local c = client(base)
       local src
@@ -1154,9 +1151,11 @@ local function multipart_cases(slot)
         local dir = tmpdir()
         spew(dir .. "/part.bin", content)
         src = c.binary.path(dir .. "/part.bin", { type = "application/octet-stream" })
-      else
+      elseif has("stream") then
         local once = content
         src = c.binary.stream(function() local x = once once = nil return x end, { name = "part.bin" })
+      else
+        src = c.binary.bytes(content, { name = "part.bin" })
       end
       local data = params(slot.point)
       if action ~= nil then
