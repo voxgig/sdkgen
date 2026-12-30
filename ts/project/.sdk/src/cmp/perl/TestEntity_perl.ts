@@ -448,12 +448,12 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
         lines.push(`  $at->(${match})->${handle(file)}->put(${source(file)});`)
       }
       else if ('put' === file.dir && 'text' === file.content) {
-        lines.push(`  $at->(${match})->${step.o}({ %{ ${match} },${select(file)} '$body' => ${source(file)} }, undef)
+        lines.push(`  $at->(${match})->${step.o}({ %{ +${match} },${select(file)} '$body' => ${source(file)} }, undef)
     if $setup->{live};`)
       }
       else if ('put' === file.dir) {
         const key = 'field' === file.via ? perlLit(file.field) : "'$body'"
-        lines.push(`  $at->(${match})->${step.o}({ %{ ${match} },${select(file)} ${key} => ${source(file)} }, undef);`)
+        lines.push(`  $at->(${match})->${step.o}({ %{ +${match} },${select(file)} ${key} => ${source(file)} }, undef);`)
       }
       else if ('slot' === file.via) {
         if (null == file.size) {
@@ -467,7 +467,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       else {
         const got = '$got' + sfx
         lines.push(`  if ($setup->{live}) {
-    my ${got} = $at->(${match})->load({ %{ ${match} },${select(file)} }, undef)->data_get->{'$body'};
+    my ${got} = $at->(${match})->load({ %{ +${match} },${select(file)} }, undef)->data_get->{'$body'};
     ${null == file.size ? `ok(defined ${got} && !ref ${got} && 0 < length ${got}, '${label}: text arrives');` :
           `is(${got}, ${content(file)}, '${label}: the text read back');
     my $raw${sfx} = ${got};

@@ -652,7 +652,8 @@ end
 
 
 -- The first entity, by name, whose load the config declares at one point with
--- no path parameter, and that point; nil where none.
+-- no path parameter, and that point; nil where none. A plain load takes no
+-- action and gives no bytes.
 local function load_point(client)
   local entities = client:get_root_ctx().config.entity or {}
   local names = {}
@@ -662,7 +663,8 @@ local function load_point(client)
   table.sort(names, ascii.less)
   for _, name in ipairs(names) do
     local points = runner.walk(entities, name .. ".op.load.points")
-    if type(points) == "table" and #points == 1 then
+    if type(points) == "table" and #points == 1 and (points[1].select or {})["$action"] == nil
+      and not (points[1].response or {}).binary then
       local params = 0
       for _, part in ipairs(points[1].parts or {}) do
         if type(part) == "string" and string.sub(part, 1, 1) == "{" then
@@ -1466,12 +1468,13 @@ describe("origin", function()
         or nil) then return end
       if skipped(next(own_variables()) ~= nil and
         "this API's own base names a server variable, so a client that sets none is refused" or nil) then return end
-      local prior = entry.default
+      local prior, none = entry.default, nil
       entry.default = { zone = "z1" }
       local passed, failure = pcall(function()
         local _, control, why = entity({ base = bases().api })
         if why ~= nil then
-          error(why)
+          none = why
+          return
         end
         local err = control()
         assert.is_nil(err, message(err))
@@ -1502,6 +1505,7 @@ describe("origin", function()
       if not passed then
         error(failure, 0)
       end
+      skipped(none)
     end)
 
     it("checks a bare request in front of every transport the client installs", function()
