@@ -1110,9 +1110,6 @@ fn write_cases(s: &Slot) -> Vec<Case> {
 }
 
 fn multipart_cases(s: &Slot) -> Vec<Case> {
-    if !has("fs") && !has("stream") {
-        return Vec::new();
-    }
     let lab = label(s);
     let field = strs(&getp(&getp(&s.point, "body"), "fields"))
         .into_iter()
@@ -1122,14 +1119,16 @@ fn multipart_cases(s: &Slot) -> Vec<Case> {
     let mut content = b"part\x00\xff".to_vec();
     content.extend_from_slice(lab.as_bytes());
     let sl = s.clone();
-    vec![(format!("{}: a multipart body streams its file part", lab), Box::new(move |net: &Net| {
+    vec![(format!("{}: a multipart body carries its file part", lab), Box::new(move |net: &Net| {
         let cl = client(net, Value::Noval, Value::Noval);
         let src = if has("fs") {
             let path = tmpdir().join("part.bin");
             std::fs::write(&path, &content).unwrap();
             cl.binary().path(&path.to_string_lossy(), None, Some("application/octet-stream")).map_err(|e| e.msg)?
-        } else {
+        } else if has("stream") {
             cl.binary().stream(std::io::Cursor::new(content.clone()), None, Some("part.bin"), None).map_err(|e| e.msg)?
+        } else {
+            cl.binary().bytes(content.clone(), Some("part.bin"), None)
         };
         let e = entity(&cl, &sl.entity).ok_or("no entity")?;
         let args = params(&sl.point);

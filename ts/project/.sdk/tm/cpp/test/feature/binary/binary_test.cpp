@@ -1135,9 +1135,8 @@ void writeCases(const Slot& s) {
 }
 
 void partCase(const Slot& s) {
-  if (!files() && !has("stream")) return;
   std::string content = std::string("part\0\xFF", 6) + s.entity;
-  run(s.entity, "a multipart body streams its file part", [&]() {
+  run(s.entity, "a multipart body carries its file part", [&]() {
     auto sdk = client();
     std::string dir;
     BinarySource src;
@@ -1145,13 +1144,15 @@ void partCase(const Slot& s) {
       dir = tmpdir();
       writeFile(dir + "/part.bin", content);
       src = binary::path(*sdk, dir + "/part.bin", std::nullopt, std::string("application/octet-stream"));
-    } else {
+    } else if (has("stream")) {
       auto done = std::make_shared<bool>(false);
       src = binary::stream(*sdk, [content, done]() -> std::optional<std::string> {
         if (*done) return std::nullopt;
         *done = true;
         return content;
       }, -1, std::string("part.bin"));
+    } else {
+      src = binary::bytes(content, std::string("part.bin"));
     }
     Value data = callData(s);
     SdkEntityPtr e = sdk->entityByName(s.entity);
