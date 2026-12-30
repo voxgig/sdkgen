@@ -17,7 +17,8 @@ const assert = require('node:assert')
 const Http = require('node:http')
 
 const {
-  SDK, atHome, atPath, credential, keyed, pathOf, place, schemeOf, setIds, setOf, slotIds, UNKEYED,
+  SDK, atHome, atPath, calls, credential, keyed, pathOf, place, schemeOf, setIds, setOf, slotIds,
+  UNCALLED, UNKEYED,
 } = require('../../utility/index')
 
 const { config } = require('../../..')
@@ -666,47 +667,29 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   // featureHook('PreSpec') before makeSpec — so that is where the lookup
   // happens and still lands in time.
   //
-  // The entity is discovered from the SDK's own config rather than named,
+  // The calls are discovered from the SDK's own config rather than named,
   // because this file is a TEMPLATE: it ships to every project, and no
   // project's entity names are known here.
-  test('active: entity ops resolve via the PreSpec hook', async () => {
+  test('active: entity ops resolve via the PreSpec hook', { skip: UNCALLED }, async () => {
     process.env[CREDENV] = 'ENVKEY02'
 
     const sdk = keyedTest(envchain())
 
-    // SEARCH for a usable op rather than taking the first entity and
-    // hoping. An API's first entity by name need not have a `list` — and
-    // when it does not, `sdk[Accessor]().list()` throws a TypeError that
-    // the catch below swallows, so the assertion fails with "PreSpec did
-    // not run" while the real cause is that no op was ever called. Not
-    // hypothetical: sdkgen's own generate fixture has seven entities and
-    // the first of them, `ambient`, has no list.
-    let op = null
-    for (const name of Object.keys(config.entity || {})) {
-      const accessor = name.charAt(0).toUpperCase() + name.slice(1)
-      if ('function' !== typeof sdk[accessor]) continue
-      const ent = sdk[accessor]()
-      if (null != ent && 'function' === typeof ent.list) {
-        op = () => ent.list()
-        break
-      }
-    }
-
-    if (null == op) {
-      // An SDK with no listable entity has no PreSpec path to exercise.
-      return
-    }
-
     // Before any op, nothing has been resolved.
     assert.ok([undefined, ''].includes(credOption(sdk)), String(credOption(sdk)))
 
-    // The op itself may fail (no seeded data, no live API) — irrelevant
-    // here. What matters is that the awaited PreSpec hook ran and the
-    // feature held the credential before the spec was built.
-    try {
-      await op()
+    // An op may fail (no seeded data, no live API) — irrelevant here. What
+    // matters is that the awaited PreSpec hook ran and the feature held the
+    // credential before the spec was built, which a refused call never reaches.
+    for (const call of calls(sdk)) {
+      try {
+        await call.run()
+      }
+      catch (_err) { }
+      if (null != sdk._secrets.credential()) {
+        break
+      }
     }
-    catch (_err) { }
 
     assert.equal(sdk._secrets.credential(), 'ENVKEY02',
       'the entity op did not resolve the secret through PreSpec')
@@ -1921,20 +1904,15 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
       system: { fetch: stub.fetch },
       feature: { secrets: { active: true, providers: [{ kind: 'env', prefix: ENVPREFIX }], ...fopts } },
     })
-    for (const accessor of Object.getOwnPropertyNames(Object.getPrototypeOf(sdk))) {
-      if (!/^[A-Z]/.test(accessor) || 'function' !== typeof sdk[accessor]) continue
-      const ent = sdk[accessor]()
-      for (const opname of ['list', 'load']) {
-        if ('function' !== typeof ent?.[opname]) continue
-        const before = stub.api().length
-        try {
-          await ent[opname]({})
-        }
-        catch (err) {
-          if (before < stub.api().length) {
-            assert.match(err.message, BARE)
-            return err.message
-          }
+    for (const call of calls(sdk)) {
+      const before = stub.api().length
+      try {
+        await call.run()
+      }
+      catch (err) {
+        if (before < stub.api().length) {
+          assert.match(err.message, BARE)
+          return err.message
         }
       }
     }
@@ -1942,7 +1920,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
   }
 
 
-  test('a credential the chain resolved', async () => {
+  test('a credential the chain resolved', { skip: UNCALLED }, async () => {
     process.env[CREDENV] = 'BAREKEY01'
     const stub = stubfetch({ apiStatus: [401] })
     await refused(stub, {})
@@ -1951,7 +1929,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a token the exchange refreshed', async () => {
+  test('a token the exchange refreshed', { skip: UNCALLED }, async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'BAREREFRESH01'
     const stub = stubfetch({ apiStatus: [401, 401] })
     await refused(stub, { name: 'refresh_token', exchange: { active: true } })
@@ -1962,7 +1940,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a chain that resolves nothing', async () => {
+  test('a chain that resolves nothing', { skip: UNCALLED }, async () => {
     const stub = stubfetch({ apiStatus: [401] })
     await refused(stub, {})
     assert.equal(stub.api()[0].auth, undefined, 'nothing resolved, yet a credential went out')

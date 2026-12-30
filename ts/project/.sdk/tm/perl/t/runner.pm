@@ -804,6 +804,72 @@ sub signed {
   return { %$opts, 'feature' => { %feature, 'hmac' => \%hmac } };
 }
 
+# Every endpoint of these operations, entity by entity.
+sub endpoints {
+  my (@opnames) = @_;
+  my $entities = ProjectNameConfig::shared_config()->{entity} // {};
+  my @out;
+  for my $entity (sort keys %$entities) {
+    for my $op (@opnames) {
+      my $def = ($entities->{$entity}{op} // {})->{$op} // {};
+      push @out, map { [$entity, $op, $_] } @{ $def->{points} // [] };
+    }
+  }
+  return @out;
+}
+
+# What this SDK can be asked: its lists and loads, or its writes where it
+# declares neither.
+sub askable {
+  my @reads = endpoints(qw(list load));
+  return @reads ? @reads : endpoints(qw(remove update patch create));
+}
+
+# Why a test that calls an operation skips.
+use constant UNCALLED => 'this SDK declares no operation to call';
+
+my %SAMPLE = ('INTEGER' => 1, 'NUMBER' => 1, 'BOOLEAN' => Voxgig::Struct::JTRUE());
+
+# What a call has to give an endpoint: each argument it requires, by its type,
+# any other name that chooses the endpoint but one the client sends, and its
+# action.
+sub needed_args {
+  my ($point) = @_;
+  my $declared = $point->{args} // {};
+  my $select = $point->{select} // {};
+  my @routed = map { @{ $declared->{$_} // [] } } qw(query header cookie);
+  my %routed = map { ($_->{name} => 1) } @routed;
+  my %args = map { ($_ => 'x01') } grep { !$routed{$_} } @{ $select->{exist} // [] };
+  for my $arg (grep { $_->{reqd} } @{ $declared->{params} // [] }, @routed) {
+    $args{ $arg->{name} } = $SAMPLE{ ($arg->{type} // '') =~ s/[^A-Z]//gr } // 'x01';
+  }
+  $args{'$action'} = $select->{'$action'} if defined $select->{'$action'};
+  return \%args;
+}
+
+# The calls of a client that can reach the API, each to be run with what its
+# endpoint needs. An operation the config declares and no accessor answers is
+# an error.
+sub calls {
+  my ($client) = @_;
+  my %found;
+  no strict 'refs';
+  for my $sym (sort keys %{ ref($client) . '::' }) {
+    next unless $sym =~ /^[A-Z]/ && defined &{ ref($client) . "::$sym" };
+    my $ent = eval { $client->$sym() };
+    next unless Scalar::Util::blessed($ent) && $ent->can('get_name');
+    $found{ $ent->get_name // '' } = $sym;
+  }
+  use strict 'refs';
+  return map {
+    my ($entity, $op, $point) = @$_;
+    my $accessor = $found{$entity};
+    die "no accessor of this client answers $entity.$op\n"
+      unless defined $accessor && $client->$accessor()->can($op);
+    sub { return $client->$accessor()->$op(needed_args($point)) };
+  } askable();
+}
+
 # The content a file flow moves, by the rule apidef writes its steps with:
 # bytes as a byte string, text as characters.
 sub file_content {

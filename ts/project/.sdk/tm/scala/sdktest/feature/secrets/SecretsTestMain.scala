@@ -353,41 +353,27 @@ object SecretsTestMain {
 
   // ---- driving real entity operations --------------------------------------
   //
-  // Entity names are unknown to a TEMPLATE, so the accessors are found by
-  // SHAPE: a one-argument method taking a Map and returning an SdkEntity is
-  // what MainEntity emits for every entity. Each op's own outcome is
-  // irrelevant (no seeded data, a scripted response); an op the API does not
-  // define fails before it reaches the transport, which is why several may
-  // need driving.
+  // The calls are read off the SDK's config, because no project's entity
+  // names are known to a TEMPLATE. Each op's own outcome is irrelevant (no
+  // seeded data, a scripted response); an op may fail before it reaches the
+  // transport, which is why several may need driving.
 
-  private def entities(client: ProjectNameSDK): List[SdkEntity] = {
-    val out = ListBuffer.empty[SdkEntity]
-    for (m <- client.getClass.getMethods) {
-      if (1 == m.getParameterCount &&
-        classOf[JMap[_, _]].isAssignableFrom(m.getParameterTypes()(0)) &&
-        classOf[SdkEntity].isAssignableFrom(m.getReturnType)) {
-        try m.invoke(client, Array[Object](null)*) match {
-          case e: SdkEntity => out += e
-          case _ =>
-        }
-        catch { case _: Throwable => }
-      }
-    }
-    out.toList
-  }
+  // Raised by a case that calls an operation where this SDK declares none.
+  private final class Skipped(reason: String) extends RuntimeException(reason)
 
   // Drive entity ops until `stop` reports the state the case is waiting for.
   // Returns the last error thrown by an op, which is where a fail-closed
   // refusal surfaces on the entity path.
   private def driveUntil(client: ProjectNameSDK, stop: () => Boolean): (Boolean, String) = {
+    val calls = SdkTestSupport.calls(client)
+    if (calls.isEmpty) throw new Skipped(SdkTestSupport.UNCALLED)
     var lasterr = ""
     var done = false
     // A plain while, not a for-comprehension: a `return` out of a
     // for-comprehension is a NON-LOCAL return, which scala 3 has deprecated.
-    val ops = entities(client).flatMap(ent => List(() => ent.list(null, null), () => ent.load(jmap("id" -> "x"), null)))
     var index = 0
-    while (!done && index < ops.length) {
-      try ops(index)()
+    while (!done && index < calls.length) {
+      try calls(index)()
       catch { case err: Throwable => lasterr = errtext(err) }
       if (stop()) done = true
       index += 1
@@ -2534,7 +2520,10 @@ object SecretsTestMain {
 
     for ((name, body) <- cases if !keyless || "authOff" == name) {
       try body()
-      catch { case err: Throwable => fail(name, "threw " + errtext(err)) }
+      catch {
+        case skip: Skipped => println("SKIP secrets." + name + ": " + skip.getMessage)
+        case err: Throwable => fail(name, "threw " + errtext(err))
+      }
     }
     // As ts prints them, once the set cases ran, whether or not each skipped.
     if (declared && !keyless) setsSummary()

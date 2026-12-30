@@ -381,53 +381,29 @@ class ProjectNameSecretsTest extends TestCase
         return $spec;
     }
 
-    // The entity accessors this SDK generated ($client->Moon(),
-    // $client->Planet(), ...). Read off the class rather than from a name
-    // convention: this file is a TEMPLATE and no project's entity names are
-    // known here.
-    private function entityAccessors($client): array
-    {
-        $out = [];
-        $rc = new \ReflectionClass($client);
-        foreach ($rc->getMethods(\ReflectionMethod::IS_PUBLIC) as $m) {
-            if ($m->isStatic() || $m->isConstructor()) {
-                continue;
-            }
-            if (1 === preg_match('/^[A-Z]/', $m->getName())) {
-                $out[] = $m->getName();
-            }
-        }
-        return $out;
-    }
-
     // Perform real entity operations until `stop` reports the observable
-    // state the test is waiting for. Each op's own outcome is irrelevant (no
-    // seeded data, a scripted response); an op the API does not define fails
-    // before it reaches the transport, which is why several may need
-    // driving.
+    // state the test is waiting for. The calls are read off the SDK's config:
+    // this file is a TEMPLATE and no project's entity names are known here.
+    // Each op's own outcome is irrelevant (no seeded data, a scripted
+    // response); an op may fail before it reaches the transport, which is why
+    // several may need driving.
     private function driveUntil($client, string $what, callable $stop, ?callable $onError = null): void
     {
-        foreach ($this->entityAccessors($client) as $accessor) {
+        $calls = ProjectNameTestRunner::calls($client);
+        if ([] === $calls) {
+            $this->markTestSkipped(ProjectNameTestRunner::UNCALLED);
+        }
+        foreach ($calls as $call) {
             try {
-                $ent = $client->$accessor();
+                $call();
             } catch (\Throwable $e) {
-                continue;
+                // The op's own failure is not the assertion unless observed.
+                if ($onError !== null) {
+                    $onError($e);
+                }
             }
-            foreach (['list', 'load'] as $opname) {
-                if (!method_exists($ent, $opname)) {
-                    continue;
-                }
-                try {
-                    $ent->$opname();
-                } catch (\Throwable $e) {
-                    // The op's own failure is not the assertion unless observed.
-                    if ($onError !== null) {
-                        $onError($e);
-                    }
-                }
-                if ($stop()) {
-                    return;
-                }
+            if ($stop()) {
+                return;
             }
         }
         $this->fail('no entity operation ' . $what . ' - nothing to assert on');

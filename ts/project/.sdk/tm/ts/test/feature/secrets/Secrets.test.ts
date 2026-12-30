@@ -4,7 +4,8 @@ import assert from 'node:assert'
 import Http from 'node:http'
 
 import {
-  SDK, atHome, atPath, credential, keyed, pathOf, place, schemeOf, setIds, setOf, slotIds, UNKEYED,
+  SDK, atHome, atPath, calls, credential, keyed, pathOf, place, schemeOf, setIds, setOf, slotIds,
+  UNCALLED, UNKEYED,
 } from '../../utility/index'
 
 import { config } from '../../..'
@@ -463,46 +464,24 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('active: entity ops resolve via the PreSpec hook', async () => {
+  test('active: entity ops resolve via the PreSpec hook', { skip: UNCALLED }, async () => {
     process.env[CREDENV] = 'ENVKEY02'
 
     const sdk = keyedTest(envchain())
 
-    const names = Object.keys((config as any).entity || {})
-    if (0 === names.length) {
-      // An SDK with no entities has no PreSpec path to exercise.
-      return
-    }
-
     // Before any op, nothing has been resolved.
     assert.ok([undefined, ''].includes(credOption(sdk)), String(credOption(sdk)))
 
-    let ran = false
-    for (const one of names) {
-      const acc = one.charAt(0).toUpperCase() + one.slice(1)
-      const ent = (sdk as any)[acc]?.()
-      if (null == ent) {
-        continue
-      }
-      const opname = ['list', 'load', 'create']
-        .find((o: string) => 'function' === typeof (ent as any)[o])
-      if (null == opname) {
-        continue
-      }
-      // The op itself may fail (no seeded data, no live API) — irrelevant
-      // here. What matters is that the awaited PreSpec hook ran and the
-      // feature held the credential before the spec was built.
+    // An op may fail (no seeded data, no live API), and one that finds no endpoint
+    // fires no PreSpec: the awaited hook of the first that does resolves the secret.
+    for (const call of calls(sdk)) {
       try {
-        await (ent as any)[opname]({})
+        await call.run()
       }
       catch (_err) { }
-      ran = true
-      break
-    }
-
-    if (!ran) {
-      // Entities, but not one callable op between them: no PreSpec path.
-      return
+      if (null != sdk._secrets.credential()) {
+        break
+      }
     }
 
     assert.equal(sdk._secrets.credential(), 'ENVKEY02',
@@ -1687,20 +1666,15 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
       system: { fetch: stub.fetch },
       feature: { secrets: { active: true, providers: [{ kind: 'env', prefix: ENVPREFIX }], ...fopts } },
     })
-    for (const accessor of Object.getOwnPropertyNames(Object.getPrototypeOf(sdk))) {
-      if (!/^[A-Z]/.test(accessor) || 'function' !== typeof sdk[accessor]) continue
-      const ent = sdk[accessor]()
-      for (const opname of ['list', 'load']) {
-        if ('function' !== typeof ent?.[opname]) continue
-        const before = stub.api().length
-        try {
-          await ent[opname]({})
-        }
-        catch (err: any) {
-          if (before < stub.api().length) {
-            assert.match(err.message, BARE)
-            return err.message
-          }
+    for (const call of calls(sdk)) {
+      const before = stub.api().length
+      try {
+        await call.run()
+      }
+      catch (err: any) {
+        if (before < stub.api().length) {
+          assert.match(err.message, BARE)
+          return err.message
         }
       }
     }
@@ -1708,7 +1682,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
   }
 
 
-  test('a credential the chain resolved', async () => {
+  test('a credential the chain resolved', { skip: UNCALLED }, async () => {
     process.env[CREDENV] = 'BAREKEY01'
     const stub = stubfetch({ apiStatus: [401] })
     await refused(stub, {})
@@ -1717,7 +1691,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a token the exchange refreshed', async () => {
+  test('a token the exchange refreshed', { skip: UNCALLED }, async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'BAREREFRESH01'
     const stub = stubfetch({ apiStatus: [401, 401] })
     await refused(stub, { name: 'refresh_token', exchange: { active: true } })
@@ -1728,7 +1702,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a chain that resolves nothing', async () => {
+  test('a chain that resolves nothing', { skip: UNCALLED }, async () => {
     const stub = stubfetch({ apiStatus: [401] })
     await refused(stub, {})
     assert.equal(stub.api()[0].auth, undefined, 'nothing resolved, yet a credential went out')

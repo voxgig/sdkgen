@@ -81,6 +81,13 @@ let test (name : string) (f : unit -> unit) : unit =
     end
   end
 
+(* A test that calls an operation. The harness has no skip of its own, so
+ * where this SDK declares none it prints why. *)
+let calling (name : string) (f : unit -> unit) : unit =
+  match askable () with
+  | [] when places_credential && not keyless -> Printf.printf "SKIP secrets.%s: %s\n" name uncalled
+  | _ -> test name f
+
 let envprefix = "PROJECTENV_TEST_SECRETS_"
 
 (* The DEFAULT client's options, where the generator sets them. *)
@@ -266,54 +273,28 @@ let contains (hay : string) (needle : string) : bool =
   let rec go i = i + ln <= lh && (String.sub hay i ln = needle || go (i + 1)) in
   ln = 0 || go 0
 
-(* THE ENTITY PIPELINE, through the entities this SDK generated. This file
- * is a template and knows no project's entity names, so they are read from
- * the generated config and reached through Sdk_client.entity (the by-name
- * accessor). Real ops are driven until one reaches the recorder or the
- * chain refuses one; an op the API does not define fails BEFORE the
- * transport, which is why several may need driving. *)
-let entity_names () : string list =
-  match getp (Sdk_config.make_config ()) "entity" with
-  | Map _ as m -> keysof m
-  | _ -> []
-
-(* Drive ops until one request reached the recorder. *)
+(* THE ENTITY PIPELINE, through the operations this SDK declares. This file
+ * is a template and knows no project's entity names, so the calls are read
+ * from the generated config. They are run until one reaches the recorder or
+ * the chain refuses one; a call may fail BEFORE the transport, which is why
+ * several may need driving. *)
 let drive_entity (client : sdk_client) (r : recorder) : (unit, string) Stdlib.result =
   let before = List.length (api_calls r) in
-  let out = ref (Error "") in
-  (* A refused op raises before the recorder sees anything; a working one
-   * reaches it. Either way the first op that consulted the chain settles
-   * it, so ops are driven until the recorder grew or an op reported. *)
-  let rec go names =
-    match names with
-    | [] -> ()
-    | name :: rest ->
-      (match Sdk_client.entity client name Noval with
-       | None -> go rest
-       | Some ent ->
-         let rec ops = function
-           | [] -> go rest
-           | opname :: more ->
-             (match (match opname with
-                  | "list" -> ignore (ent.e_list (empty_map ()) Noval)
-                  | _ -> ignore (ent.e_load (jo [("id", Str "id01")]) Noval)) with
-              | () ->
-                out := Ok ();
-                if before < List.length (api_calls r) then () else ops more
-              | exception Sdk_error_exc e ->
-                (* An op the entity does not define, or a route the call
-                 * cannot fill, fails before the chain is consulted: keep
-                 * going. Anything else is the answer. *)
-                if List.mem e.err_code
-                     ["unsupported_op"; "url_param_missing"; "point_no_match"; "point_action_required"]
-                then ops more
-                else (out := Error e.err_msg)
-              | exception e -> out := Error (Printexc.to_string e))
-         in
-         ops ["list"; "load"])
+  let rec go last = function
+    | [] -> failwith ("no entity operation reached the transport - nothing to assert on: " ^ last)
+    | call :: rest ->
+      (match call () with
+       | () -> if before < List.length (api_calls r) then Ok () else go last rest
+       | exception Sdk_error_exc e ->
+         (* A route the call cannot fill fails before the chain is consulted:
+          * keep going. Anything else is the answer. *)
+         if List.mem e.err_code
+              ["unsupported_op"; "url_param_missing"; "point_no_match"; "point_action_required"]
+         then go e.err_msg rest
+         else Error e.err_msg
+       | exception e -> Error (Printexc.to_string e))
   in
-  go (entity_names ());
-  !out
+  go "" (Testutil.calls client)
 
 (* Custom (Func) providers: asked a record's name, answer a string, a miss
  * (Null) or raise. They answer the credential's own record and miss every
@@ -462,7 +443,7 @@ let () =
       check_int "control: graphql reached the wire once" (List.length (api_calls r2)) 1;
       check "control: graphql carried the credential" (credential_is (auth_of r2 0) "CUSTOM01"));
 
-  test "error.entity_op_is_refused_with_the_providers_message" (fun () ->
+  calling "error.entity_op_is_refused_with_the_providers_message" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch [("providers", ja [broken "vault unreachable"])] in
       (match drive_entity client r with
@@ -613,7 +594,7 @@ let () =
       check "ok" (res_ok (direct client));
       check "nothing placed" (absent (auth_of r 0)));
 
-  test "auth.off_suppresses_on_the_entity_path" (fun () ->
+  calling "auth.off_suppresses_on_the_entity_path" (fun () ->
       let (r, fetch) = recorder () in
       let client = live ~sdkopts:[("auth", auth_off ())] fetch [("providers", ja [working "CUSTOM01"])] in
       (match drive_entity client r with
@@ -622,7 +603,7 @@ let () =
       check_int "reached the transport once" (List.length (api_calls r)) 1;
       check "nothing placed" (absent (auth_of r 0)));
 
-  test "entity.carries_the_chain_resolved_credential" (fun () ->
+  calling "entity.carries_the_chain_resolved_credential" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       (match drive_entity client r with
@@ -1177,7 +1158,7 @@ let () =
       check_str "let go" (Printf.sprintf "a reader %d, data %d, read by its json %d" reader data json)
         "a reader 1, data 1, read by its json 0");
 
-  test "exchange.test_mode_refreshes_nothing" (fun () ->
+  calling "exchange.test_mode_refreshes_nothing" (fun () ->
       (* A non-live client: the credential becomes the deterministic
        * `test-<response>` and no refresh is attempted. Observed through
        * ctrl.explain, which records the live fetchdef whose headers map
@@ -1188,19 +1169,10 @@ let () =
           ("feature", jo [("secrets", jo [("active", Bool true); refresh_chain "R1";
                                           ("name", Str "refresh_token"); xchg []])])]))) in
       let explain = empty_map () in
-      let seen = ref false in
-      List.iter (fun name ->
-          if not !seen then
-            match Sdk_client.entity client name Noval with
-            | None -> ()
-            | Some ent ->
-              (try ignore (ent.e_list (empty_map ()) (jo [("explain", explain)])) with _ -> ());
-              (match getpath_s explain "fetchdef.headers" with
-               | Map _ -> seen := true
-               | _ -> (try ignore (ent.e_load (jo [("id", Str "id01")]) (jo [("explain", explain)])) with _ -> ());
-                 (match getpath_s explain "fetchdef.headers" with Map _ -> seen := true | _ -> ())))
-        (entity_names ());
-      check "an entity op recorded its fetchdef" !seen;
+      let seen () = match getpath_s explain "fetchdef.headers" with Map _ -> true | _ -> false in
+      List.iter (fun call -> if not (seen ()) then (try call () with _ -> ()))
+        (Testutil.calls ~ctrl:(jo [("explain", explain)]) client);
+      check "an entity op recorded its fetchdef" (seen ());
       (* The record keeps a copy of the URL, not the one the wrapper sends,
        * so a credential in the query is read from the feature itself. *)
       let carried =
@@ -1492,7 +1464,7 @@ let () =
  * credential is placed later, at the transport: a refusal reads as the server
  * sent it. *)
 let () =
-  test "active.a_refusal_reads_bare" (fun () ->
+  calling "active.a_refusal_reads_bare" (fun () ->
       let bare (msg : string) : bool =
         let at = "request: 401: " in
         let la = String.length at and lm = String.length msg in

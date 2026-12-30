@@ -1011,10 +1011,9 @@ sub multipart_cases {
   my ($slot) = @_;
   my $action = action_of($slot->{point});
   my $label = $slot->{entity} . '.' . $slot->{op} . (defined $action ? ":$action" : '');
-  return () unless has('fs') || has('stream');
   my ($field) = grep { $_->{binary} } @{ $slot->{point}{body}{fields} };
   my $content = "part\x00\xff$label";
-  return ({ name => "$label: a multipart body streams its file part", run => sub {
+  return ({ name => "$label: a multipart body carries its file part", run => sub {
     my ($base) = @_;
     my $sdk = client($base);
     my $src;
@@ -1023,9 +1022,12 @@ sub multipart_cases {
       spew("$dir/part.bin", $content);
       $src = $sdk->binary->path("$dir/part.bin", { type => 'application/octet-stream' });
     }
-    else {
+    elsif (has('stream')) {
       my @once = ($content);
       $src = $sdk->binary->stream(sub { shift @once }, { name => 'part.bin' });
+    }
+    else {
+      $src = $sdk->binary->bytes($content, { name => 'part.bin' });
     }
     my $accessor = $slot->{accessor};
     my $op = $slot->{op};

@@ -812,20 +812,21 @@ class BinaryTest {
   }
 
   private fun multipartCases(slot: Slot): List<Case> {
-    if (!has("fs") && !has("stream")) return listOf()
     val label = slot.entity + "." + slot.op + (if ("" == slot.slot) "" else ":" + slot.slot)
     val field = (sub(slot.point, "body")["fields"] as List<*>)
       .map { it as Map<String, Any?> }.first { true == it["binary"] }
     val content = ("part\u0000\u00ff$label").toByteArray(Charsets.ISO_8859_1)
 
-    return listOf(Case("$label: a multipart body streams its file part") {
+    return listOf(Case("$label: a multipart body carries its file part") {
       val sdk = client()
       val src = if (has("fs")) {
         val part = tmpdir().resolve("part.bin")
         Files.write(part, content)
         sdk.binary.path(part, linkedMapOf("type" to "application/octet-stream"))
-      } else {
+      } else if (has("stream")) {
         sdk.binary.stream(ByteArrayInputStream(content), linkedMapOf("name" to "part.bin"))
+      } else {
+        sdk.binary.bytes(content, linkedMapOf("name" to "part.bin"))
       }
       val data = params(slot.point)
       if ("" != slot.slot) data["\$action"] = slot.slot

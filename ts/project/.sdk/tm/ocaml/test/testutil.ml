@@ -77,11 +77,13 @@ let slot_ids (scheme : value) : string list =
     |> List.map snd
   | _ -> []
 
-(* The maps a list of the config holds at a key. *)
-let config_list (key : string) : value list =
-  match Sdk_helpers.getp (Sdk_config.make_config ()) key with
+let maps (listed : value) : value list =
+  match listed with
   | List r -> List.filter (function Map _ -> true | _ -> false) !r
   | _ -> []
+
+(* The maps a list of the config holds at a key. *)
+let config_list (key : string) : value list = maps (Sdk_helpers.getp (Sdk_config.make_config ()) key)
 
 (* The API's sets of schemes, none where it declares no auth. *)
 let sets () : value list = config_list "sets"
@@ -646,6 +648,74 @@ let credentialed (opts : value) : bool =
       match Sdk_option.walk opts (String.split_on_char '.' (id_home id)) with
       | Str v -> v <> ""
       | _ -> false) (every_slot ())
+
+(* ---- calling the SDK's own operations ---- *)
+
+(* Why a test that calls an operation skips. *)
+let uncalled = "this SDK declares no operation to call"
+
+(* Every endpoint of these operations, entity by entity. *)
+let endpoints (ops : string list) : (string * string * value) list =
+  let entities = Sdk_helpers.getp (Sdk_config.make_config ()) "entity" in
+  let names = match entities with Map _ -> List.sort compare (keysof entities) | _ -> [] in
+  List.concat_map (fun name ->
+      let declared = Sdk_helpers.getp (Sdk_helpers.getp entities name) "op" in
+      List.concat_map (fun op ->
+          List.map (fun point -> (name, op, point))
+            (maps (Sdk_helpers.getp (Sdk_helpers.getp declared op) "points"))) ops) names
+
+(* What this SDK can be asked: its lists and loads, or its writes where it
+ * declares neither. *)
+let askable () : (string * string * value) list =
+  match endpoints ["list"; "load"] with
+  | [] -> endpoints ["remove"; "update"; "patch"; "create"]
+  | reads -> reads
+
+(* What a call has to give an endpoint: each argument it requires, by its
+ * type, any other name that chooses the endpoint but one the client sends,
+ * and its action. *)
+let needed_args (point : value) : value =
+  let args kind = maps (Sdk_helpers.getp (Sdk_helpers.getp point "args") kind) in
+  let routed = List.concat_map args ["query"; "header"; "cookie"] in
+  let select = Sdk_helpers.getp point "select" in
+  let out = empty_map () in
+  (match Sdk_helpers.getp select "exist" with
+   | List names ->
+     List.iter (function
+         | Str name when not (List.exists (fun arg -> Sdk_helpers.getp arg "name" = Str name) routed) ->
+           Sdk_helpers.setp out name (Str "x01")
+         | _ -> ()) !names
+   | _ -> ());
+  List.iter (fun arg ->
+      match Sdk_helpers.getp arg "name", Sdk_helpers.getp arg "reqd" with
+      | Str name, Bool true ->
+        Sdk_helpers.setp out name (match Sdk_helpers.getp arg "type" with
+            | Str ("`$INTEGER`" | "`$NUMBER`") -> Num 1.
+            | Str "`$BOOLEAN`" -> Bool true
+            | _ -> Str "x01")
+      | _ -> ()) (args "params" @ routed);
+  (match Sdk_helpers.getp select "$action" with
+   | Str _ as action -> Sdk_helpers.setp out "$action" action
+   | _ -> ());
+  out
+
+(* The calls of a client that can reach the API, each to be run with what its
+ * endpoint needs. An operation the config declares and no accessor answers is
+ * an error. *)
+let calls ?(ctrl = Noval) (client : sdk_client) : (unit -> unit) list =
+  List.map (fun (name, op, point) ->
+      match Sdk_client.entity client name Noval with
+      | None -> failwith ("no accessor of this client answers " ^ name ^ "." ^ op)
+      | Some ent ->
+        let args = needed_args point in
+        (fun () ->
+           match op with
+           | "list" -> ignore (ent.e_list args ctrl)
+           | "load" -> ignore (ent.e_load args ctrl)
+           | "remove" -> ignore (ent.e_remove args ctrl)
+           | "update" -> ignore (ent.e_update args ctrl)
+           | "patch" -> ignore (ent.e_patch args ctrl)
+           | _ -> ignore (ent.e_create args ctrl))) (askable ())
 
 let check_vnum (name : string) (v : value) (n : float) : unit =
   match v with Num x when x = n -> () | _ -> failwith (name ^ ": expected Num " ^ string_of_float n ^ ", got " ^ stringify v)

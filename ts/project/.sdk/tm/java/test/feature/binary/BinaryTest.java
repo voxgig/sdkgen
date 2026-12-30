@@ -971,16 +971,13 @@ public class BinaryTest {
 
   private static List<Case> multipartCases(Slot slot) {
     List<Case> out = new ArrayList<>();
-    if (!has("fs") && !has("stream")) {
-      return out;
-    }
     String label = slot.entity() + "." + slot.op() + ("".equals(slot.slot()) ? "" : ":" + slot.slot());
     Map<String, Object> field = ((List<Object>) mapOf(slot.point(), "body").get("fields")).stream()
         .map((f) -> (Map<String, Object>) f)
         .filter((f) -> Boolean.TRUE.equals(f.get("binary"))).findFirst().get();
     byte[] content = ("part\u0000\u00ff" + label).getBytes(StandardCharsets.ISO_8859_1);
 
-    out.add(new Case(label + ": a multipart body streams its file part", () -> {
+    out.add(new Case(label + ": a multipart body carries its file part", () -> {
       ProjectNameSDK sdk = client();
       Object src;
       if (has("fs")) {
@@ -988,8 +985,11 @@ public class BinaryTest {
         Files.write(part, content);
         src = sdk.binary.path(part, ctrl("type", "application/octet-stream"));
       }
-      else {
+      else if (has("stream")) {
         src = sdk.binary.stream(new ByteArrayInputStream(content), ctrl("name", "part.bin"));
+      }
+      else {
+        src = sdk.binary.bytes(content, ctrl("name", "part.bin"));
       }
       Map<String, Object> data = new LinkedHashMap<>(params(slot.point()));
       if (!"".equals(slot.slot())) {
