@@ -2757,7 +2757,7 @@ tm/zig/feature/idempotency.zig 73f7630ca257
 tm/zig/feature/log.zig 1e2d393af738
 tm/zig/feature/metrics.zig be55d5c30f48
 tm/zig/feature/netsim.zig b4c630e78356
-tm/zig/feature/paging.zig aa63e8302787
+tm/zig/feature/paging.zig e193fc487710
 tm/zig/feature/proxy.zig 595456e67fcb
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
@@ -2831,7 +2831,7 @@ tm/zig/test/codec_test.zig 492e5e48c87c
 tm/zig/test/feature/binary/test_binary.zig 9ec1377d283a
 tm/zig/test/feature/hmac/hmac_test.zig 914725c1fe7a
 tm/zig/test/feature/secrets/secrets_test.zig de1fd3956624
-tm/zig/test/feature_test.zig 0566b4e0dbb0
+tm/zig/test/feature_test.zig aab3497244d1
 tm/zig/test/fh.zig 344725a19231
 tm/zig/test/gotcha_test.zig 63d42eee59ae
 tm/zig/test/omniresolver.zig d7def53f0590

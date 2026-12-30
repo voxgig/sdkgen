@@ -2472,8 +2472,9 @@ fn pagingPoint(c: Value) !Value {
         const parts = h.omap();
         var it = page.object.iterator();
         while (it.next()) |kv| {
-            const path = try std.mem.concat(h.A(), u8, &.{ "`", kv.value_ptr.*.string, "`" });
-            h.setp(parts, kv.key_ptr.*, h.vstr(path));
+            const held = kv.value_ptr.*;
+            const part = if (held == .string) h.vstr(try std.mem.concat(h.A(), u8, &.{ "`", held.string, "`" })) else held;
+            h.setp(parts, kv.key_ptr.*, part);
         }
         h.setp(transform, "page", parts);
     }
@@ -2496,6 +2497,10 @@ fn pagingPoint(c: Value) !Value {
         h.setp(point, "fields", fields);
     }
     return point;
+}
+
+fn numberedPoint() !Value {
+    return pagingPoint(h.jo(&.{.{ "query", h.ja(&.{h.vstr("page")}) }}));
 }
 
 test "feature paging: follows what the config says" {
@@ -2545,7 +2550,7 @@ test "feature paging: stamps page limit and reads headers" {
     const rec = fh.Recorder.new(replyPaging);
     const f = sdk.PagingFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "limit", h.vnum(2) }}) }});
-    const res = hh.op(.{ .op = "list", .path = "/w" });
+    const res = hh.op(.{ .op = "list", .path = "/w", .point = try numberedPoint() });
     const url = fh.rec_url(rec, 0);
     try testing.expect(std.mem.indexOf(u8, url, "page=1") != null);
     try testing.expect(std.mem.indexOf(u8, url, "limit=2") != null);
@@ -2582,9 +2587,10 @@ fn pagingWalkWith(reply: fh.ReplyFn, options: Value, want: []const []const u8) !
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = options }});
     const paging = h.omap();
     const ctrl = h.jo(&.{.{ "paging", paging }});
-    _ = hh.op(.{ .op = "list", .path = "/w", .ctrl = ctrl });
+    const point = try numberedPoint();
+    _ = hh.op(.{ .op = "list", .path = "/w", .point = point, .ctrl = ctrl });
     while (h.veq(h.getp(paging, "hasMore"), h.vbool(true)) and rec.calls.items.len < 4) {
-        _ = hh.op(.{ .op = "list", .path = "/w", .ctrl = ctrl });
+        _ = hh.op(.{ .op = "list", .path = "/w", .point = point, .ctrl = ctrl });
     }
     try testing.expectEqual(want.len, rec.calls.items.len);
     for (want, 0..) |url, i| try testing.expectEqualStrings(url, fh.rec_url(rec, i));
@@ -2633,7 +2639,7 @@ test "feature paging: non-list not paged" {
     const rec = fh.Recorder.new(null);
     const f = sdk.PagingFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = vnull() }});
-    _ = hh.op(.{ .op = "load", .path = "/w/1" });
+    _ = hh.op(.{ .op = "load", .path = "/w/1", .point = try numberedPoint() });
     try testing.expect(std.mem.indexOf(u8, fh.rec_url(rec, 0), "page=") == null);
 }
 
@@ -2642,7 +2648,7 @@ test "feature paging: inactive stamps nothing" {
     const rec = fh.Recorder.new(null);
     const f = sdk.PagingFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "active", h.vbool(false) }}) }});
-    _ = hh.op(.{ .op = "list", .path = "/w" });
+    _ = hh.op(.{ .op = "list", .path = "/w", .point = try numberedPoint() });
     try testing.expect(std.mem.indexOf(u8, fh.rec_url(rec, 0), "page=") == null);
 }
 

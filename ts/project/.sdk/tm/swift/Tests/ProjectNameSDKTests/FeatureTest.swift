@@ -2506,7 +2506,13 @@ final class FeaturePagingTest: XCTestCase {
     let transform = vm(("res", .string("`body.items`")))
     if let page = gp(c, "page").asMap {
       let parts = VMap()
-      for (part, path) in page.entries { parts.entries[part] = .string("`\(path.asString!)`") }
+      for (part, held) in page.entries {
+        if let path = held.asString {
+          parts.entries[part] = .string("`\(path)`")
+        } else {
+          parts.entries[part] = held
+        }
+      }
       transform.entries["page"] = .map(parts)
     }
     let query: [Value] = (gp(c, "query").asList?.items ?? []).map {
@@ -2521,6 +2527,8 @@ final class FeaturePagingTest: XCTestCase {
     }
     return point
   }
+
+  private func numbered() -> VMap { pagingPoint(mapv(("query", listv(.string("page"))))) }
 
   func testFollowsWhatTheConfigSays() throws {
     if Fh.skipWithout("paging") { return }
@@ -2564,7 +2572,7 @@ final class FeaturePagingTest: XCTestCase {
     }
     let f = PagingFeature()
     let h = Fh.make(rec.fetch, (f, vm(("limit", .int(2)))))
-    let res = h.op(FhOpSpec(op: "list", path: "/w"))
+    let res = h.op(FhOpSpec(op: "list", path: "/w", point: numbered()))
     XCTAssertTrue(rec.url(0).contains("page=1"))
     XCTAssertTrue(rec.url(0).contains("limit=2"))
     let paging = res.result!.paging!
@@ -2594,9 +2602,10 @@ final class FeaturePagingTest: XCTestCase {
     let h = Fh.make(rec.fetch, (PagingFeature(), options))
     let paging = VMap()
     let ctrl = vm(("paging", .map(paging)))
-    _ = h.op(FhOpSpec(op: "list", path: "/w", ctrl: ctrl))
+    let page = FhOpSpec(op: "list", path: "/w", point: numbered(), ctrl: ctrl)
+    _ = h.op(page)
     while paging.entries["hasMore"] == .bool(true) && rec.calls.count < 4 {
-      _ = h.op(FhOpSpec(op: "list", path: "/w", ctrl: ctrl))
+      _ = h.op(page)
     }
     return ((0..<rec.calls.count).map { rec.url($0) }, paging)
   }
@@ -2681,7 +2690,7 @@ final class FeaturePagingTest: XCTestCase {
     if Fh.skipWithout("paging") { return }
     let rec = FhRecorder()
     let h = Fh.make(rec.fetch, (PagingFeature(), nil))
-    _ = h.op(FhOpSpec(op: "load", path: "/w/1"))
+    _ = h.op(FhOpSpec(op: "load", path: "/w/1", point: numbered()))
     XCTAssertFalse(rec.url(0).contains("page="))
   }
 
@@ -2689,7 +2698,7 @@ final class FeaturePagingTest: XCTestCase {
     if Fh.skipWithout("paging") { return }
     let rec = FhRecorder()
     let h = Fh.make(rec.fetch, (PagingFeature(), vm(("active", .bool(false)))))
-    _ = h.op(FhOpSpec(op: "list", path: "/w"))
+    _ = h.op(FhOpSpec(op: "list", path: "/w", point: numbered()))
     XCTAssertFalse(rec.url(0).contains("page="))
   }
 }
