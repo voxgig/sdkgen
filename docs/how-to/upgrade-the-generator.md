@@ -8252,6 +8252,18 @@ the pipeline, and what `direct()` returns are not masked. If a program of yours
 reads such a field out of `err.result.text` or `explain.result.text`, read it
 from one of those instead.
 
+### Expect a `ts` or `js` client to mask the links to a file that an answer hands out
+
+An API can answer with a signed link: the URL to send a file to, or to read one
+from. apidef records where such a link stands, as `bn.link`, from the release
+after 11.8.0. Once a project builds its model with it, these clients mask the
+links in their errors, explain records, and logs. The data of the entity holds
+them as before, so read them there.
+
+The [`cache` feature](../reference/features.md#cache) no longer stores such an
+answer: the client asks the API each time, and counts a `bypass`. A stored link
+may have run out by the time it is used.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests
