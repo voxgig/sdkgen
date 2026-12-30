@@ -640,13 +640,16 @@ public class FeatureCorpusTest {
   }
 
   /**
-   * #ACTION and #ACTNAME: an operation with an action every endpoint carrying
-   * it needs a field for, read from the config rather than driven.
+   * #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+   * needs a field for. An operation's only endpoint is taken without that check.
    */
   private static Object[] usableAction() {
     ProjectNameSDK probe = buildClient(Map.of());
     for (Op cand : candidates(probe)) {
       List<Object> points = pointsOf(probe, cand);
+      if (points.size() < 2) {
+        continue;
+      }
       for (Object point : points) {
         Object name = actionOf(point)[0];
         if (!(name instanceof String) || ((String) name).isEmpty()) {

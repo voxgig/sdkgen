@@ -552,11 +552,12 @@ Rules:
   client's default request headers for that call alone) and `wait`
   (milliseconds slept before it); a scripted response may carry `delay`
   (milliseconds before it answers, cut short by the signal where the target
-  cancels a request in flight). `#ACTION` is an operation with an action whose
-  endpoints each need a field, and `#ACTNAME` that action's name; `#ALT` is an
-  operation whose one endpoint declares a response type beside its first, and
-  `#ACCEPT` that type. Both are read from the client's config, and the two
-  names are values, not operations. A callback option is written `#SINK`, or
+  cancels a request in flight). `#ACTION` is an operation of several endpoints
+  with an action whose endpoints each need a field, and `#ACTNAME` that
+  action's name; an operation's only endpoint is taken without a look at its
+  fields. `#ALT` is an operation whose one endpoint declares a response type
+  beside its first, and `#ACCEPT` that type. Both are read from the client's
+  config, and the two names are values, not operations. A callback option is written `#SINK`, or
   `#FAILSINK` for one that fails on every call: the runner passes a function
   that keeps what it is called with, and the case's `sink` lists those values.
   A case with `refused` builds no client: construction must fail with an error

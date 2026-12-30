@@ -393,11 +393,12 @@ sub action_of {
 
 
 # #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
-# needs a field for, read from the config rather than driven.
+# needs a field for. An operation's only endpoint is taken without that check.
 sub usable_action {
   my $probe = build_client({});
   for my $cand (candidates($probe)) {
     my @points = points_of($probe, $cand);
+    next if 2 > @points;
     for my $point (@points) {
       my ($name) = action_of($point);
       next unless defined $name && !ref $name && length $name;

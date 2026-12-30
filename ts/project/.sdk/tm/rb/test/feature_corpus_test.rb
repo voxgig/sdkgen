@@ -290,12 +290,13 @@ class FeatureCorpusTest < Minitest::Test
     [select["$action"], select["exist"] || []]
   end
 
-  # #ACTION and #ACTNAME: an operation with an action every endpoint carrying
-  # it needs a field for, read from the config rather than driven.
+  # #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+  # needs a field for. An operation's only endpoint is taken without that check.
   def usable_action
     probe = build_client({})
     candidates(probe).each do |cand|
       points = points_of(probe, cand)
+      next if points.length < 2
       points.each do |point|
         name = action_of(point)[0]
         next unless name.is_a?(String) && !name.empty?

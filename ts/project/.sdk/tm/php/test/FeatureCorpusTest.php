@@ -435,14 +435,17 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * #ACTION and #ACTNAME: an operation with an action every endpoint
-     * carrying it needs a field for, read from the config rather than driven.
+     * #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+     * needs a field for. An operation's only endpoint is taken without that check.
      */
     private static function usableAction(): ?array
     {
         $probe = self::buildClient([]);
         foreach (self::candidates($probe) as $cand) {
             $points = self::pointsOf($probe, $cand);
+            if (2 > count($points)) {
+                continue;
+            }
             foreach ($points as $point) {
                 $name = self::actionOf($point)[0];
                 if (!is_string($name) || '' === $name) {

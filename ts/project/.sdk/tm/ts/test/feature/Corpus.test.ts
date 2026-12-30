@@ -307,12 +307,13 @@ function pointsOf(client: any, ref: OpRef): any[] {
 }
 
 
-// #ACTION and #ACTNAME: an operation with an action every endpoint carrying
-// it needs a field for, read from the config rather than driven.
+// #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+// needs a field for. An operation's only endpoint is taken without that check.
 function usableAction(): { op: OpRef, name: string } | undefined {
   const probe = makeClient({})
   for (const cand of candidates(probe)) {
     const points = pointsOf(probe, cand)
+    if (2 > points.length) { continue }
     const name = points.map((pt: any) => pt?.select?.$action).find((act: any) =>
       'string' === typeof act && '' !== act && points.every((pt: any) =>
         act !== pt?.select?.$action || 0 < (pt?.select?.exist?.length || 0)))

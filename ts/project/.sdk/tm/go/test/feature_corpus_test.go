@@ -678,12 +678,15 @@ func fcAction(point any) (string, []any) {
 }
 
 // fcUsableAction finds #ACTION and #ACTNAME: an operation with an action
-// every endpoint carrying it needs a field for, read from the config rather
-// than driven.
+// every endpoint carrying it needs a field for. An operation's only endpoint
+// is taken without that check.
 func fcUsableAction() (fcOp, string, bool) {
 	probe := fcClient(map[string]any{})
 	for _, cand := range fcCandidates(probe) {
 		points := fcPoints(probe, cand)
+		if len(points) < 2 {
+			continue
+		}
 		for _, pt := range points {
 			name, _ := fcAction(pt)
 			every := name != ""

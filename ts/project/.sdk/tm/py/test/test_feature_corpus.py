@@ -345,10 +345,13 @@ def _action(point):
 
 def _usable_action():
     """#ACTION and #ACTNAME: an operation with an action every endpoint
-    carrying it needs a field for, read from the config rather than driven."""
+    carrying it needs a field for. An operation's only endpoint is taken
+    without that check."""
     probe = _client({})
     for cand in _candidates(probe):
         points = _points(probe, cand)
+        if len(points) < 2:
+            continue
         for point in points:
             name = _action(point)[0]
             if isinstance(name, str) and name != "" and all(
