@@ -13901,7 +13901,7 @@ const OCAML_CONCURRENCY_LANE: ConcurrencyLane = {
     /^cache: max 0 answered 2 of 2 requests$/m,
     /^signing: ([1-9]\d*) signing clients signed ([1-9]\d*) and resolved \2 of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
     ...REFRESH_LINES,
-    /concurrency_test: 8 passed, 0 failed/,
+    /concurrency_test: 11 passed, 0 failed/,
   ],
   unsupported: /Cannot find file .*threads\.cma/,
 }
@@ -14202,7 +14202,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^cache: skipped, this SDK lacks the cache feature$/m,
       /^signing: skipped, this SDK lacks the hmac or the secrets feature$/m,
       /^refresh: skipped, this SDK lacks the secrets feature$/m,
-      /concurrency_test: 8 passed, 0 failed/,
+      /^refusal: skipped, this SDK lacks the secrets feature$/m,
+      /^placement: skipped, this SDK lacks the secrets feature$/m,
+      /^renewal: skipped, this SDK lacks the secrets feature$/m,
+      /concurrency_test: 11 passed, 0 failed/,
     ],
   },
 ]
