@@ -183,6 +183,14 @@ describe('feature:hmac', () => {
     assert.ok(res.ok, String(res.err))
     assert.equal(sent[0].body, POSTED.body)
     assert.equal(sent[0].headers.authorization, POSTED.header)
+
+    for (const body of [42, 2.5, true, false]) {
+      const { sdk, sent } = client()
+      const res = await sdk.direct({ method: 'POST', path: VENDOR.path, body })
+      assert.ok(res.ok, String(res.err))
+      assert.strictEqual(sent[0].body, String(body))
+      verify(sent[0])
+    }
   })
 
 

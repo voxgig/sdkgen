@@ -19,6 +19,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/origin.pm"));
 
 package ProjectNameRatelimitFeature;
 
@@ -56,10 +57,12 @@ sub init {
   my $utility = $ctx->{utility};
   my $inner = $utility->{fetcher};
 
+  # A request to another origin is not the API's to pace.
   $utility->{fetcher} = sub {
     my ($fctx, $fullurl, $fetchdef) = @_;
     return (undef, $fctx->make_error('request_aborted', 'request aborted'))
-      if $feature->acquire($fctx, $fetchdef);
+      if !defined ProjectNameUtilities::bare_of($fctx, $fullurl, $fetchdef)
+        && $feature->acquire($fctx, $fetchdef);
     return $inner->($fctx, $fullurl, $fetchdef);
   };
   return;

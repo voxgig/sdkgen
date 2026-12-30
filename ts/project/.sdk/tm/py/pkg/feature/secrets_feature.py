@@ -14,6 +14,7 @@ from projectname_sdk.utility.make_url import part_url
 from projectname_sdk.utility.media import json_text
 from projectname_sdk.utility.option import (
     OPTION, config_option, declared_set, feature_path, held_option, option, slot_id)
+from projectname_sdk.utility.origin import bare_of
 from projectname_sdk.utility.prepare_headers import (
     drop_headers, own_names, scheme_names, sent_cookies, set_cookies)
 from projectname_sdk.utility.transfer import cancel_body
@@ -595,7 +596,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         # A refusal of an unauthenticated request is not an expired token,
         # and retrying would transmit the credential that auth off withholds.
-        if not self._authon() or self._owns(ctx):
+        if bare_of(ctx, url, fetchdef) is not None or not self._authon() or self._owns(ctx):
             return inner(ctx, url, fetchdef)
 
         attempt = 0

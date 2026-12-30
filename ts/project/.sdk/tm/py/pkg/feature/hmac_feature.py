@@ -17,6 +17,7 @@ from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.utility.media import header_value
 from projectname_sdk.utility.option import (
     DERIVED, OPTION, auth_set, held_option, option, slot_id)
+from projectname_sdk.utility.origin import bare_of
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
@@ -71,6 +72,8 @@ class ProjectNameHmacFeature(ProjectNameBaseFeature):
         client._signer = self._sign
 
     def _sign(self, ctx, url, fetchdef):
+        if bare_of(ctx, url, fetchdef) is not None:
+            return fetchdef, None
         fmt = self._format
         testmode = option(ctx, DERIVED["testmode"]) is True
         scheme = _signing_scheme(ctx)

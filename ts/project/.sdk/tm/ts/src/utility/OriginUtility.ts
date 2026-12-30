@@ -110,12 +110,18 @@ function isBare(fetchdef: any): boolean {
 
 
 // The record of a bare request: its definition's, else its call's for the URL.
+// While a call has one on its way, a request to neither its URL nor one of the
+// API's origins is that request with its URL changed.
 function bareOf(ctx: Context, url: string, fetchdef: any): BareRecord | undefined {
   if (isBare(fetchdef)) {
     return fetchdef.bare
   }
   const calls = (ctx as any)?.out?.bare
-  return Array.isArray(calls) ? calls.find((record: BareRecord) => url === record.url) : undefined
+  if (!Array.isArray(calls) || 0 === calls.length) {
+    return undefined
+  }
+  return calls.find((record: BareRecord) => url === record.url) ??
+    (apiOrigin(ctx, url) ? undefined : calls[calls.length - 1])
 }
 
 

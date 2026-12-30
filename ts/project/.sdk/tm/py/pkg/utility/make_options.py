@@ -412,6 +412,8 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
         "set": None if authset is None or authoff else vs.clone(authset),
         "allowmethod": allow_set(_read(opts, "allow.method")),
         "allowop": allow_set(_read(opts, "allow.op")),
+        "server": {"base": isinstance(givenbase, str) and "" != givenbase,
+                   "variable": vs.clone(_own_variables(given))},
     })
     if xentry is not None and xentry["active"] is True:
         table[xentry["slot"]] = extend
@@ -442,6 +444,13 @@ def _scheme_auth(cfgopts: dict[str, Any], auth: dict[str, Any]) -> dict[str, Any
         else:
             _drop(out, path)
     return out
+
+
+# The caller's own variables, else the option's own default; never the base URL's.
+def _own_variables(given: Any) -> Any:
+    own = _read(given, "server.variable")
+    entry = OPTION.get("server.variable") or {}
+    return entry.get("default") if own is None and entry.get("active") is True else own
 
 
 # An option's value at its path in a map, by its id.

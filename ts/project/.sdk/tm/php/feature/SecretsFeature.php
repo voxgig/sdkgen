@@ -7,6 +7,7 @@ require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Fetcher.php';
 require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/Option.php';
+require_once __DIR__ . '/../utility/Origin.php';
 require_once __DIR__ . '/../utility/PrepareHeaders.php';
 require_once __DIR__ . '/../utility/PrepareAuth.php';
 require_once __DIR__ . '/secrets/sekreto/src/Sekreto.php';
@@ -403,6 +404,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // transport wraps whatever transport was current at init.
     public function transport(ProjectNameContext $ctx, string $url, array $fetchdef, mixed $inner): array
     {
+        if (null !== ProjectNameOrigin::bareOf($ctx, $url, $fetchdef)) {
+            return $inner($ctx, $url, $fetchdef);
+        }
+
         // A call that passes the client's one credential itself needs nothing
         // resolved or refreshed for it.
         $own = ProjectNamePrepareHeaders::ownNames($ctx);

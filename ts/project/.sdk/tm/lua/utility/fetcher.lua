@@ -6,11 +6,15 @@ local transfer = require("utility.transfer")
 local media = require("utility.media")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local originmod = require("utility.origin")
 local response_body = require("utility.response_body")
 local plainmod = require("utility.plain")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
+local origin_of = originmod.origin_of
+local api_origin = originmod.api_origin
+local is_bare = originmod.is_bare
 
 local getonly_refusal = require("utility.getonly")
 
@@ -565,7 +569,7 @@ local function send_once(fullurl, fetchdef, trust, most)
       break
     end
   end
-  if not has_ua then
+  if not has_ua and not is_bare(fetchdef) then
     headers["User-Agent"] = "PROJECTUSERAGENT"
   end
 
@@ -674,13 +678,6 @@ local REDIRECT_STATUS = { [301] = true, [302] = true, [303] = true, [307] = true
 local REDIRECT_MAX = 5
 local CREDENTIAL_HEADERS = { authorization = true, cookie = true, ["proxy-authorization"] = true }
 
-local function origin(u)
-  local parsed = require("socket.url").parse(u) or {}
-  local scheme = ascii.lower(parsed.scheme or "")
-  return scheme .. "://" .. ascii.lower(parsed.host or "") .. ":" ..
-    tostring(parsed.port or (scheme == "https" and 443 or 80))
-end
-
 -- What another origin is not sent: the names every client drops, and
 -- whatever the SDK holds as a secret, by its name or by its value.
 local function is_credential(ctx, name, value)
@@ -718,8 +715,9 @@ end
 -- GET or HEAD follows a redirect here, unless the fetch definition says
 -- "manual", each hop passing the GET-only guard first; past REDIRECT_MAX hops,
 -- or where a body would go to another origin, the 3xx is the answer. Another
--- origin is not sent the credentials. A governed request always says
--- "manual": follow_redirects decides its hops, around whatever fetch is used.
+-- origin is not sent the credentials unless both are the API's own. A
+-- governed request always says "manual": follow_redirects decides its hops,
+-- around whatever fetch is used.
 local function default_http_fetch(ctx, fullurl, fetchdef)
   local trust, untrusted = tls.trust(option(ctx, OPTION["tls.fingerprint"]),
     option(ctx, OPTION["tls.ca"]))
@@ -735,7 +733,8 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
   end
   local method = ascii.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
-  local signer = type(ctx) == "table" and type(ctx.client) == "table" and ctx.client._signer or nil
+  local signer = not is_bare(fetchdef) and type(ctx) == "table" and type(ctx.client) == "table"
+    and ctx.client._signer or nil
   local resign = false
   local left = false
   local url = fullurl
@@ -746,7 +745,8 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       return nil, refused
     end
     -- A signature covers one request, so a hop is signed afresh while the
-    -- chain is on its first origin; once it has left, no hop is signed.
+    -- chain stays on the API's origins; once it has left them, no hop is
+    -- signed, and a bare request never is.
     if resign then
       local signed, serr = signer(ctx, url, fetchdef)
       if serr ~= nil then
@@ -757,6 +757,11 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     local res, err = send_once(url, fetchdef, trust, type(ctx) == "table" and function(status, headers)
       return response_body.text_bound(ctx, status, headers)
     end or nil)
+    -- Each answer names the URL that gave it, which the cost feature checks
+    -- before it reads a price.
+    if type(res) == "table" then
+      res.url = url
+    end
     local location = res ~= nil and res.headers ~= nil and res.headers["location"] or nil
     if not follow or type(location) ~= "string" or hops >= REDIRECT_MAX
         or not REDIRECT_STATUS[res.status] then
@@ -766,13 +771,15 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     if nexturl == nil then
       return res, err
     end
-    local crosses = origin(nexturl) ~= origin(url)
-    left = left or crosses
+    local crosses = origin_of(nexturl) ~= origin_of(url)
+    -- A credential crosses origins only between two of the API's own.
+    local leaves = crosses and not (api_origin(ctx, url) and api_origin(ctx, nexturl))
+    left = left or leaves
     resign = not left and type(signer) == "function"
-    if crosses then
-      if fetchdef["body"] ~= nil then
-        return res, err
-      end
+    if crosses and fetchdef["body"] ~= nil then
+      return res, err
+    end
+    if leaves then
       local headers = {}
       for k, v in pairs(fetchdef["headers"] or {}) do
         if not is_credential(ctx, k, v) then
@@ -824,7 +831,7 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
     end
 
     if res.redirected == true or (type(res.url) == "string" and res.url ~= ""
-        and origin(res.url) ~= origin(url)) then
+        and origin_of(res.url) ~= origin_of(url)) then
       return unfollowed("the transport followed a redirect itself")
     end
 
@@ -849,7 +856,9 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
     local method = ascii.upper(tostring(def["method"] or "GET"))
     local toget = (status == 303 and method ~= "GET" and method ~= "HEAD")
       or (status ~= 303 and method == "POST" and status ~= 307 and status ~= 308)
-    local cross = origin(nexturl) ~= origin(url)
+    local cross = origin_of(nexturl) ~= origin_of(url)
+    -- A credential crosses origins only between two of the API's own.
+    local leaves = cross and not (api_origin(ctx, url) and api_origin(ctx, nexturl))
     local body = not toget and def["body"] or nil
 
     if toget and status ~= 303 and carries_file(ctx) then
@@ -880,7 +889,7 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
     local headers = {}
     for k, v in pairs(def["headers"] or {}) do
       local lk = ascii.lower(tostring(k))
-      if not (toget and string.find(lk, "^content%-")) and not (cross and is_credential(ctx, k, v)) then
+      if not (toget and string.find(lk, "^content%-")) and not (leaves and is_credential(ctx, k, v)) then
         headers[k] = v
       end
     end
@@ -898,9 +907,11 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
       return nil, refused
     end
 
-    -- As in default_http_fetch: a hop is signed afresh while the chain is on its first origin.
-    left = left or cross
-    local signer = type(ctx) == "table" and type(ctx.client) == "table" and ctx.client._signer or nil
+    -- As in default_http_fetch: a hop is signed afresh while the chain stays
+    -- on the API's origins, and a bare request never is.
+    left = left or leaves
+    local signer = not is_bare(def) and type(ctx) == "table" and type(ctx.client) == "table"
+      and ctx.client._signer or nil
     if not left and type(signer) == "function" then
       local signed, serr = signer(ctx, nexturl, nextdef)
       if serr ~= nil then
@@ -925,6 +936,12 @@ end
 ---@return table?
 ---@return ProjectNameError?
 local function fetcher_util(ctx, fullurl, fetchdef)
+  local checked, changed = originmod.bare_checked(ctx, fullurl, fetchdef)
+  if checked == nil then
+    return nil, changed
+  end
+  fetchdef = checked
+
   if ctx.client.mode ~= "live" then
     return nil, ctx:make_error("fetch_mode_block",
       'Request blocked by mode: "' .. ctx.client.mode ..
@@ -965,4 +982,72 @@ local function fetcher_util(ctx, fullurl, fetchdef)
   return send(fetchdef)
 end
 
-return fetcher_util
+
+-- The whole value, and the token after a scheme word.
+---@param ctx ProjectNameContext
+---@param value string
+local function stated(ctx, value)
+  local add = type(ctx.utility) == "table" and ctx.utility.clean_add or nil
+  if type(add) ~= "function" then
+    return
+  end
+  add(ctx, value)
+  local trimmed = string.match(value, "^[ \t\r\n\f\v]*(.-)[ \t\r\n\f\v]*$")
+  local token = string.match(trimmed, "^[A-Za-z][A-Za-z0-9_.+-]*[ \t\r\n\f\v]+([^ \t\r\n\f\v]+)$")
+  if token ~= nil then
+    add(ctx, token)
+  end
+end
+
+
+-- The one way to send a request to another origin: bare, with the headers
+-- given and nothing of the client's. A credential among them is the link's
+-- own, sent as stated and masked from then on.
+---@param ctx ProjectNameContext
+---@param fullurl string
+---@param spec table?
+---@return table?
+---@return ProjectNameError?
+local function bare_request(ctx, fullurl, spec)
+  spec = spec or {}
+  local headers = {}
+  for name, value in pairs(spec["headers"] or {}) do
+    value = ascii.text(value)
+    headers[ascii.lower(ascii.text(name))] = value
+    if is_credential(ctx, ascii.text(name), value) then
+      stated(ctx, value)
+    end
+  end
+  local method = spec["method"]
+  local fetchdef = {
+    method = (method == nil or method == "") and "GET" or ascii.upper(ascii.text(method)),
+    headers = headers,
+    credentials = "omit",
+  }
+  for _, key in ipairs({ "body", "signal", "transfer" }) do
+    if spec[key] ~= nil then
+      fetchdef[key] = spec[key]
+    end
+  end
+  local record = originmod.mark_bare(fullurl, fetchdef)["bare"]
+  local calls = type(ctx.out["bare"]) == "table" and ctx.out["bare"] or {}
+  ctx.out["bare"] = calls
+  calls[#calls + 1] = record
+  local ok, res, err = pcall(ctx.utility.fetcher, ctx, fullurl, fetchdef)
+  for i = #calls, 1, -1 do
+    if calls[i] == record then
+      table.remove(calls, i)
+      break
+    end
+  end
+  if not ok then
+    error(res, 0)
+  end
+  return res, err
+end
+
+
+return {
+  bare_request = bare_request,
+  fetcher = fetcher_util,
+}

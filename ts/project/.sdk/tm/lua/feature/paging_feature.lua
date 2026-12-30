@@ -16,8 +16,10 @@
 local json = require("dkjson")
 local BaseFeature = require("feature.base_feature")
 local vs = require("utility.struct.struct")
-local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local originmod = require("utility.origin")
+local api_origin = originmod.api_origin
+local url_origin = originmod.url_origin
 
 local PagingFeature = {}
 PagingFeature.__index = PagingFeature
@@ -77,9 +79,8 @@ local function origin_of(text)
 end
 
 
-local function foreign(link, base)
-  local origin = ascii.lower(origin_of(link))
-  return origin ~= "" and origin ~= ascii.lower(origin_of(base))
+local function foreign(ctx, link)
+  return origin_of(link) ~= "" and not api_origin(ctx, link)
 end
 
 
@@ -115,9 +116,10 @@ end
 
 
 -- RFC 3986 reference resolution against the URL of the request that returned
--- the link, by hand: Lua has no resolver. A link on that URL's origin comes
--- back as its path and query; an absolute link is left as it is.
-local function resolve(link, url)
+-- the link, by hand: Lua has no resolver. A link on the operation's own
+-- origin, which a followed request passes as own, comes back as its path and
+-- query, any other whole; an absolute link is left as it is.
+local function resolve(link, url, own)
   if type(url) ~= "string" or url == "" or string.match(link, "^%a[%w+.-]*:") then
     return link
   end
@@ -146,7 +148,11 @@ local function resolve(link, url)
   if string.sub(path, 1, 1) ~= "/" then
     path = "/" .. path
   end
-  return query == nil and path or (path .. "?" .. query)
+  local out = query == nil and path or (path .. "?" .. query)
+  if type(own) == "string" and own ~= "" and origin ~= "" and ascii.lower(origin) ~= own then
+    return origin .. out
+  end
+  return out
 end
 
 
@@ -174,7 +180,9 @@ local function follow(spec, nxt)
     query[key] = spec.query[key]
   end
 
-  spec.base = origin_of(spec.base)
+  local other = origin_of(nxt)
+  local base = origin_of(spec.base)
+  spec.base = (other ~= "" and ascii.lower(other) ~= ascii.lower(base)) and other or base
   spec.prefix = ""
   spec.path = path
   spec.suffix = ""
@@ -388,7 +396,7 @@ function PagingFeature:PreRequest(ctx)
     return
   end
 
-  local linked = type(paging["next"]) == "string" and not foreign(paging["next"], spec.base)
+  local linked = type(paging["next"]) == "string" and not foreign(ctx, paging["next"])
   local part = nil
   for _, one in ipairs(self:_order(ctx.point)) do
     if part == nil and paging[one] ~= nil and (one ~= "next" or linked) then
@@ -399,6 +407,7 @@ function PagingFeature:PreRequest(ctx)
   if part == "cursor" then
     place(ctx, cursor_param)[cursor_param] = paging["cursor"]
   elseif part == "next" then
+    ctx.out["paging"] = { origin = ascii.lower(origin_of(spec.base)) }
     follow(spec, paging["next"])
   else
     -- A record written back by PreResult holds the page just fetched as
@@ -576,12 +585,13 @@ function PagingFeature:_read(ctx, empty)
     explicit_more = flag(fields["hasMore"], flag(fields["has_more"], explicit_more))
   end
 
-  -- A link to another origin is recorded, never followed, and ends the walk.
-  local base = ctx.spec ~= nil and ctx.spec.base or optionmod.option(ctx, optionmod.OPTION.base)
+  -- A link to an origin that is not the API's is recorded, never followed,
+  -- and ends the walk.
   if type(paging.next) == "string" and ctx.spec ~= nil then
-    paging.next = resolve(paging.next, ctx.spec.url)
+    local followed = type(ctx.out["paging"]) == "table" and ctx.out["paging"].origin or nil
+    paging.next = resolve(paging.next, ctx.spec.url, followed)
   end
-  if paging.next ~= nil and foreign(paging.next, base) then
+  if paging.next ~= nil and foreign(ctx, paging.next) then
     paging.foreign = paging.next
     paging.next = nil
   end
@@ -795,13 +805,15 @@ function PagingFeature:_repeats(ctx, link)
   if spec == nil or type(spec.url) ~= "string" or spec.url == "" then
     return false
   end
-  return self:_own(spec, spec.url) == self:_own(spec, link)
+  local paging = ctx.out["paging"]
+  local home = url_origin(type(paging) == "table" and paging.origin or nil) or url_origin(spec.url) or ""
+  return self:_own(spec, spec.url, home) == self:_own(spec, link, home)
 end
 
 
--- A URL's path and its query in order, without the credential and with the page
--- size a followed link is given.
-function PagingFeature:_own(spec, text)
+-- A URL's origin, or home where it has none, its path and its query in order,
+-- without the credential and with the page size a followed link is given.
+function PagingFeature:_own(spec, text, home)
   local path, query = split(text)
   local limit_param = self.options["limitParam"] or "limit"
   local own, sized = {}, self.options["limit"] == nil
@@ -819,7 +831,7 @@ function PagingFeature:_own(spec, text)
     table.insert(own, limit_param .. "=" .. text_of(self.options["limit"]))
   end
   table.sort(own, ascii.less)
-  return string.gsub(path, "^/+", "") .. "?" .. table.concat(own, "&")
+  return (url_origin(text) or home) .. "/" .. string.gsub(path, "^/+", "") .. "?" .. table.concat(own, "&")
 end
 
 

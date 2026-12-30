@@ -4240,6 +4240,34 @@ describe("binary: session", function()
     same(session_content(6), stored(token.match.id))
   end, true)
 
+  add("a token on the server its operations declare resumes there", function(ref)
+    local points, held = {}, {}
+    for _, op in pairs(CONFIG.entity[ref.entity].op) do
+      for _, point in ipairs(op.points) do
+        points[#points + 1], held[#points + 1] = point, point.servers
+        point.servers = { { url = base } }
+      end
+    end
+    local ok, err = pcall(function()
+      local function own()
+        local c = client("", { session = { chunk = 2000, attempts = 1 } })
+        return c[ref.accessor](c)
+      end
+      local ent = own()
+      assert(ent:create({ size = SESSION_SIZE }))
+      set_fault("drop")
+      assert.is_not_nil(refused(function() return ent:send(session_content(10)) end))
+      local token = json.decode(json.encode((ent:token())))
+      assert.are.equal(base, token.url:sub(1, #base), token.url)
+      assert(assert(own():resume(token)):send(session_content(10)))
+      same(session_content(10), stored(token.match.id))
+      token.url = "http://localhost:" .. port .. "/x"
+      refuses("binary_resume_invalid", function() return own():resume(token) end)
+    end)
+    for i, point in ipairs(points) do point.servers = held[i] end
+    if not ok then error(err, 0) end
+  end, true)
+
   add("a token for another entity, or none, is refused", function(ref)
     local c = client(base)
     local ent = c[ref.accessor](c)

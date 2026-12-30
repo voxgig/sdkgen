@@ -26,7 +26,10 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 	point := ctx.Point
 	utility := ctx.Utility
 
-	base, _ := core.Option(ctx, core.OPTION["base"]).(string)
+	base, err := specBase(ctx)
+	if nil != err {
+		return nil, err
+	}
 	prefix, _ := core.Option(ctx, core.OPTION["path.prefix"]).(string)
 	suffix, _ := core.Option(ctx, core.OPTION["path.suffix"]).(string)
 
@@ -128,4 +131,32 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 
 	ctx.Spec = spec
 	return spec, nil
+}
+
+// An operation goes to the first server its point declares, unless the
+// caller gave a base.
+func specBase(ctx *core.Context) (string, error) {
+	base, _ := core.Option(ctx, core.OPTION["base"]).(string)
+	servers, _ := ctx.Point["servers"].([]any)
+	given, set := core.ToMapAny(core.Option(ctx, core.DERIVED.Server))["base"].(bool)
+	if 0 == len(servers) || !set || given {
+		return base, nil
+	}
+	server := core.ToMapAny(servers[0])
+	filled, missing := ServerUrl(ctx, server)
+	if 0 < len(missing) {
+		declared, _ := server["template"].(string)
+		if "" == declared {
+			declared, _ = server["url"].(string)
+		}
+		opname := ""
+		if nil != ctx.Op {
+			opname = ctx.Op.Name
+		}
+		return "", ctx.MakeError("server_var_required", "The server variable '"+missing[0]+
+			"' is required: operation \""+opname+"\" is sent to "+declared+
+			", which has no default for it. Pass it in the SDK option "+
+			core.OptionPath("server.variable")+".")
+	}
+	return filled, nil
 }

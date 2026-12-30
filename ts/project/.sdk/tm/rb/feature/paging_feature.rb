@@ -12,6 +12,7 @@
 require 'uri'
 require_relative 'base_feature'
 require_relative '../utility/option'
+require_relative '../utility/origin'
 
 class ProjectNamePagingFeature < ProjectNameBaseFeature
   # What the next page can be asked for with, best first.
@@ -67,13 +68,14 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
       return
     end
 
-    linked = paging["next"].is_a?(String) && !_foreign?(paging["next"], spec.base)
+    linked = paging["next"].is_a?(String) && !_foreign?(ctx, paging["next"])
     part = _order(ctx.point).find { |name| "next" == name ? linked : !paging[name].nil? }
 
     case part
     when "cursor"
       _place(ctx, cursor_param)[cursor_param] = paging["cursor"]
     when "next"
+      ctx.out["paging"] = { "origin" => ProjectNameUtilities.origin_of(spec.base.to_s) }
       _follow(spec, paging["next"])
     else
       # A record written back by PreResult holds the page just fetched as
@@ -225,10 +227,13 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     end
     ["has_more", "hasMore"].each { |name| flag.(keyed[name]) } if form["more"].nil?
 
-    # A link to another origin is recorded, never followed, and ends the walk.
-    base = ctx.spec ? ctx.spec.base : ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"])
-    paging["next"] = _resolve(paging["next"], ctx.spec.url) if paging["next"].is_a?(String) && ctx.spec
-    if !paging["next"].nil? && _foreign?(paging["next"], base)
+    # A link to an origin that is not the API's is recorded, never followed,
+    # and ends the walk.
+    if paging["next"].is_a?(String) && ctx.spec
+      own = ctx.out["paging"].is_a?(Hash) ? ctx.out["paging"]["origin"] : nil
+      paging["next"] = _resolve(paging["next"], ctx.spec.url, own)
+    end
+    if !paging["next"].nil? && _foreign?(ctx, paging["next"])
       paging["foreign"] = paging["next"]
       paging["next"] = nil
     end
@@ -407,13 +412,16 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     url = spec&.url
     return false unless url.is_a?(String) && !url.empty?
     limit_param = @options["limitParam"] || "limit"
+    home = ctx.out["paging"].is_a?(Hash) ? ctx.out["paging"]["origin"].to_s : ""
+    home = ProjectNameUtilities.origin_of(url) if home.empty?
     sent, nxt = [url, link].map do |text|
       path, query = _split(text)
       if !@options["limit"].nil? && query.none? { |key, _| limit_param == key }
         query += [[limit_param, ProjectNameUtilities.wire_text(@options["limit"])]]
       end
       own = query.reject { |key, _| (spec.authquery || []).include?(key) }
-      [path.sub(%r{\A/+}, ""), own.sort]
+      origin = ProjectNameUtilities.origin_of(text)
+      [origin.empty? ? home : origin, path.sub(%r{\A/+}, ""), own.sort]
     end
     sent == nxt
   end
@@ -470,22 +478,24 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     m ? m[0].downcase : ""
   end
 
-  def _foreign?(link, base)
-    origin = _origin(link)
-    origin != "" && origin != _origin(base)
+  def _foreign?(ctx, link)
+    _origin(link) != "" && !ProjectNameUtilities.api_origin?(ctx, link)
   end
 
   PAGING_SCHEME = /\A[a-z][a-z0-9+.-]*:/i
   PAGING_HOLDER = "http://placeholder.invalid"
 
   # RFC 3986 reference resolution against the URL of the request that
-  # returned the link. A link on that URL's origin comes back as its path and
-  # query; an absolute link is left as the server wrote it.
-  def _resolve(link, url)
+  # returned the link. A link on the operation's own origin, which a followed
+  # request passes as own, comes back as its path and query, any other whole;
+  # an absolute link is left as the server wrote it.
+  def _resolve(link, url, own = nil)
     return link if !url.is_a?(String) || url.empty? || PAGING_SCHEME.match?(link)
-    from = URI(PAGING_ORIGIN.match?(url) ? url : PAGING_HOLDER + (url.start_with?("/") ? "" : "/") + url)
+    bare = !PAGING_ORIGIN.match?(url)
+    from = URI(bare ? PAGING_HOLDER + (url.start_with?("/") ? "" : "/") + url : url)
     out = from.merge(link)
-    return out.to_s.sub(/#.*\z/, "") if out.scheme != from.scheme || out.authority != from.authority
+    home = bare || !own.is_a?(String) || own.empty? ? ProjectNameUtilities.origin_of(from.to_s) : own
+    return out.to_s.sub(/#.*\z/, "") if ProjectNameUtilities.origin_of(out.to_s) != home
     out.path + (out.query.nil? ? "" : "?" + out.query)
   rescue URI::Error
     link
@@ -502,14 +512,17 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     [path || "", pairs]
   end
 
-  # The request goes to the link's path and query, on the SDK's own origin.
+  # The request goes to the link's path and query, on its base's origin
+  # unless the link names another of the API's.
   def _follow(spec, nxt)
     path, pairs = _split(nxt)
     query = pairs.to_h
     (spec.authquery || []).each { |key| query[key] = spec.query[key] }
 
     origin = PAGING_ORIGIN.match(spec.base.to_s)
-    spec.base = origin ? origin[0] : ""
+    other = ProjectNameUtilities.origin_of(nxt)
+    spec.base = !other.empty? && other != ProjectNameUtilities.origin_of(spec.base.to_s) ? other :
+      (origin ? origin[0] : "")
     spec.prefix = ""
     spec.path = path
     spec.suffix = ""

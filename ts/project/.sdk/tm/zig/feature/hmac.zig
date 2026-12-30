@@ -254,7 +254,11 @@ pub fn body_bytes(ctx: *Context, fetchdef: Value) Body {
     }
     const body = h.getp(fetchdef, "body");
     if (h.isfunc(body)) return .{ .refused = "stream" };
-    return .{ .bytes = if (h.is_noval(body)) "" else h.scalar_str(body) };
+    return .{ .bytes = switch (body) {
+        .null => "",
+        .string => |text| text,
+        else => h.jsonify_compact(body),
+    } };
 }
 
 pub fn key_bytes(secret: []const u8, decode: []const u8) ?[]const u8 {

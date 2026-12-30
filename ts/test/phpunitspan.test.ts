@@ -35,6 +35,36 @@ const REMOVED_SINCE = [
   'assertArraySubset', 'setExpectedException',
 ]
 
+// The methods of `TestCase` that only PHPUnit 8.5 or only 11.5 has. A test
+// class that declares one stops the run on the release that has it.
+const TESTCASE_ONE_END = `
+  addWarning at attribute attributeEqualTo classHasAttribute classHasStaticAttribute contains
+  createResult dataDescription doubledTypes expectDeprecation expectDeprecationMessage
+  expectDeprecationMessageMatches expectError expectErrorMessage expectErrorMessageMatches
+  expectExceptionMessageRegExp expectNotice expectNoticeMessage expectNoticeMessageMatches
+  expectWarning expectWarningMessage expectWarningMessageMatches getActualOutput getAnnotations
+  getDataSetAsString getDependencies getDependencyInput getExpectedException
+  getExpectedExceptionCode getExpectedExceptionMessage getExpectedExceptionMessageRegExp
+  getGroups getMockClass getName getNumAssertions getObjectAttribute getProvidedData getResult
+  getSize getStaticAttribute getStatus getStatusMessage getTestResultObject hasDependencies
+  hasExpectationOnOutput hasFailed hasOutput hasSize isInIsolation isLarge isMedium isSmall
+  markAsRisky objectHasAttribute prophesize readAttribute runTest setBackupStaticAttributes
+  setBeStrictAboutChangesToGlobalState setName setOutputCallback
+  setRegisterMockObjectsFromTestArgumentsRecursively setTestResultObject setUseErrorHandler
+  containsOnlyArray containsOnlyBool containsOnlyCallable containsOnlyClosedResource
+  containsOnlyFloat containsOnlyInt containsOnlyIterable containsOnlyNull containsOnlyNumeric
+  containsOnlyObject containsOnlyResource containsOnlyScalar containsOnlyString
+  createConfiguredStub createMockForIntersectionOfInterfaces
+  createStubForIntersectionOfInterfaces dataSetAsString dataSetAsStringWithData dependencyInput
+  equalToCanonicalizing equalToIgnoringCase equalToWithDelta expectUserDeprecationMessage
+  expectUserDeprecationMessageMatches expectsOutput groups hasDependencyInput hasUnexpectedOutput
+  isArray isBool isCallable isClosedResource isFloat isInt isIterable isList isNumeric isObject
+  isResource isScalar isString name nameWithDataSet numberOfAssertionsPerformed objectEquals
+  output providedData provides registerFailureType requires result setBackupGlobalsExcludeList
+  setBackupStaticProperties setBackupStaticPropertiesExcludeList setData size sortId status
+  stringEqualsStringIgnoringLineEndings transformException valueObjectForEvents wasPrepared
+`.trim().split(/\s+/)
+
 
 function walk(dir: string): string[] {
   const out: string[] = []
@@ -71,6 +101,24 @@ describe('php suites keep to what every PHPUnit they meet has', () => {
       lines.forEach((line, i) => {
         const m = word.exec(line)
         if (null != m) {
+          found.push(Path.relative(SDK, file) + ':' + (i + 1) + ' ' + m[1])
+        }
+      })
+    }
+    deepStrictEqual(found, [])
+  })
+
+  test('no test class declares a method that `TestCase` has at one end of the span', () => {
+    const names = new Set(TESTCASE_ONE_END)
+    const found: string[] = []
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8')
+      if (!/\bextends\s+[\w\\]*TestCase\b/.test(text)) {
+        continue
+      }
+      text.split('\n').forEach((line, i) => {
+        const m = /\bfunction\s+&?(\w+)\s*\(/.exec(line)
+        if (null != m && names.has(m[1])) {
           found.push(Path.relative(SDK, file) + ':' + (i + 1) + ' ' + m[1])
         }
       })

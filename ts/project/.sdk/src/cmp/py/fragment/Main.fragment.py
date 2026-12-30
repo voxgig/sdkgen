@@ -13,6 +13,7 @@ from projectname_sdk.utility.plain import direct_args, json_number, plain
 from projectname_sdk.utility.result_body import body_error, unreadable_body
 from projectname_sdk.utility.transfer import cancel_body
 from projectname_sdk.utility.media import has_body, header_value, is_binary_response, is_event_stream
+from projectname_sdk.utility.origin import bare_guard
 from projectname_sdk.utility.prepare_headers import direct_ctrl
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
@@ -108,8 +109,8 @@ class ProjectNameSDK:
             if isinstance(f, dict) or (hasattr(f, "get_name") and callable(f.get_name)):
                 utility.feature_add(self._rootctx, f)
 
-        # A signer wraps the base transport wherever it sits in the order: it
-        # inits after the last base feature and before every wrapping one.
+        # Base features init first, then the check of a bare request wraps their
+        # transport, then signers, wherever they sit in the order, then the rest.
         def role(f):
             name = f.get("name") if isinstance(f, dict) else getattr(f, "name", None)
             return None if name is None else vs.getpath(config, ["feature", name, "transport"])
@@ -117,7 +118,10 @@ class ProjectNameSDK:
         roles = [role(f) for f in rest]
         at = len(roles) - roles[::-1].index("base") if "base" in roles else 0
         signers = [f for f in self.features if "sign" == role(f)]
-        for f in rest[:at] + signers + rest[at:]:
+        for f in rest[:at]:
+            utility.feature_init(self._rootctx, f)
+        utility.fetcher = bare_guard(utility.fetcher)
+        for f in signers + rest[at:]:
             utility.feature_init(self._rootctx, f)
 
         utility.feature_hook(self._rootctx, "PostConstruct")

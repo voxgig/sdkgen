@@ -22,6 +22,7 @@ type OptionDerived struct {
 	Set          any
 	AllowMethod  map[string]bool
 	AllowOp      map[string]bool
+	Server       map[string]any
 }
 
 var DERIVED = struct {
@@ -30,6 +31,7 @@ var DERIVED = struct {
 	Set          *OptionEntry
 	AllowMethod  *OptionEntry
 	AllowOp      *OptionEntry
+	Server       *OptionEntry
 }{
 	FeatureOrder: &OptionEntry{Slot: optionSize},
 	TestMode:     &OptionEntry{Slot: optionSize + 1},
@@ -39,6 +41,10 @@ var DERIVED = struct {
 	}},
 	AllowOp: &OptionEntry{Slot: optionSize + 4, derive: func(options map[string]any) any {
 		return AllowSet(given(options, OPTION["allow.op"]))
+	}},
+	// A base the caller gave wins over a point's servers; its variables fill theirs.
+	Server: &OptionEntry{Slot: optionSize + 5, derive: func(options map[string]any) any {
+		return map[string]any{"base": true, "variable": given(options, OPTION["server.variable"])}
 	}},
 }
 
@@ -204,7 +210,7 @@ func optionWithin(m map[string]any, keys []string, val any) map[string]any {
 // MakeOptionTable reads each option once at its path, or takes its default
 // where it is off, then the derived values.
 func MakeOptionTable(opts map[string]any, derived OptionDerived) []any {
-	table := make([]any, 0, optionSize+5)
+	table := make([]any, 0, optionSize+6)
 	for _, entry := range optionEntries {
 		if entry.Active {
 			table = append(table, OptionWalk(opts, entry.Path))
@@ -213,7 +219,7 @@ func MakeOptionTable(opts map[string]any, derived OptionDerived) []any {
 		}
 	}
 	return append(table, derived.FeatureOrder, derived.TestMode, derived.Set,
-		derived.AllowMethod, derived.AllowOp)
+		derived.AllowMethod, derived.AllowOp, derived.Server)
 }
 
 // OptionRefusal is the refusal's code, the path, and the words that follow it.

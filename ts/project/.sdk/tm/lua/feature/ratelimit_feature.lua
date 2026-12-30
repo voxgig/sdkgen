@@ -9,6 +9,7 @@
 -- deterministically without wall-clock timing.
 
 local BaseFeature = require("feature.base_feature")
+local bare_of = require("utility.origin").bare_of
 local helpers = require("core.helpers")
 
 local RatelimitFeature = {}
@@ -52,8 +53,9 @@ function RatelimitFeature:init(ctx, options)
   local utility = ctx.utility
   local inner = utility.fetcher
 
+  -- A request to another origin is not the API's to pace.
   utility.fetcher = function(fctx, fullurl, fetchdef)
-    if limit_self:_acquire(fctx, fetchdef) then
+    if bare_of(fctx, fullurl, fetchdef) == nil and limit_self:_acquire(fctx, fetchdef) then
       return nil, limit_self:_aborted(fctx)
     end
     return inner(fctx, fullurl, fetchdef)

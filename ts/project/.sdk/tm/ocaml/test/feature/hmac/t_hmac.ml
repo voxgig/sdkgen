@@ -196,11 +196,11 @@ let field_of (value : string) (name : string) : string =
 
 let hex_mac key data = Hmac_crypto.hex (Hmac_feature.hmac key data)
 
-(* Whether the vendor's format, keyed by the secret given, signs a bodiless
-   request as the value says. *)
-let verify (meth : string) (p : string) (value : string) (key : string) : bool =
+(* Whether the vendor's format, keyed by the secret given, signs a request of
+   that body as the value says. *)
+let verify ?(body = "") (meth : string) (p : string) (value : string) (key : string) : bool =
   let signing = meth ^ " " ^ p ^ "\n" ^ field_of value "nonce" ^ "\n" ^ field_of value "timestamp"
-                ^ "\n\n" ^ Hmac_crypto.sha256hex "" in
+                ^ "\n\n" ^ Hmac_crypto.sha256hex body in
   field_of value "nonce" <> "" && field_of value "response" = hex_mac key signing
 
 let () =
@@ -215,7 +215,17 @@ let () =
       let c, w = client (over ()) in
       check "post: the request completes" (res_ok (direct ~body:posted_body c "POST"));
       check_vstr "post: the body as sent" (getp (List.hd !(w.sent)) "body") posted_body;
-      check_vstr "post: the body's signature" (sent_header w 0 "authorization") posted_header);
+      check_vstr "post: the body's signature" (sent_header w 0 "authorization") posted_header;
+      List.iter (fun (body, text) ->
+          let c, w = client (over ()) in
+          check ("post: " ^ text ^ " completes")
+            (res_ok (Sdk_client.direct c (jo [("method", Str "POST"); ("path", Str path); ("body", body)])));
+          check_vstr ("post: " ^ text ^ " as sent") (getp (List.hd !(w.sent)) "body") text;
+          check ("post: the signature of " ^ text)
+            (match sent_header w 0 "authorization" with
+             | Str s -> verify ~body:text "POST" path s secret
+             | _ -> false))
+        [(Num 42., "42"); (Num 2.5, "2.5"); (Bool true, "true"); (Bool false, "false")]);
 
   case "an untyped body is signed with the type it is sent with" no_scheme (fun () ->
       let c, w = client (over ()) in

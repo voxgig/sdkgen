@@ -38,6 +38,7 @@ require(Cwd::abs_path("$DIR/../core/error.pm"));
 # Load utility registration
 require(Cwd::abs_path("$DIR/../utility/register.pm"));
 require(Cwd::abs_path("$DIR/../utility/option.pm"));
+require(Cwd::abs_path("$DIR/../utility/origin.pm"));
 
 # Load config and features
 require(Cwd::abs_path("$DIR/../config.pm"));
@@ -130,8 +131,8 @@ sub new {
     $utility->{feature_add}->($self->{_rootctx}, $f);
   }
 
-  # A signer wraps the base transport wherever it sits in the order: it
-  # inits after the last base feature and before every wrapping one.
+  # Base features init first, then the check of a bare request wraps their
+  # transport, then signers, wherever they sit in the order, then the rest.
   my $role = sub {
     my ($f) = @_;
     return '' unless Scalar::Util::blessed($f) && $f->can('get_name');
@@ -139,11 +140,11 @@ sub new {
   };
   my @rest = grep { 'sign' ne $role->($_) } @{ $self->{features} };
   my ($last) = reverse grep { 'base' eq $role->($rest[$_]) } 0 .. $#rest;
-  splice @rest, (defined $last ? $last + 1 : 0), 0,
-    grep { 'sign' eq $role->($_) } @{ $self->{features} };
-  for my $f (@rest) {
-    $utility->{feature_init}->($self->{_rootctx}, $f);
-  }
+  my $at = defined $last ? $last + 1 : 0;
+  $utility->{feature_init}->($self->{_rootctx}, $_) for @rest[0 .. $at - 1];
+  $utility->{fetcher} = ProjectNameUtilities::bare_guard($utility->{fetcher});
+  $utility->{feature_init}->($self->{_rootctx}, $_)
+    for (grep { 'sign' eq $role->($_) } @{ $self->{features} }), @rest[$at .. $#rest];
 
   $utility->{feature_hook}->($self->{_rootctx}, 'PostConstruct');
 

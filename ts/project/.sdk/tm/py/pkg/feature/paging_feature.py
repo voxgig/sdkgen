@@ -5,7 +5,7 @@ import re
 from urllib.parse import unquote_plus, urljoin, urlsplit, urlunsplit
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.origin import api_origin, origin_of
 from projectname_sdk.utility.plain import wire_text
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -28,18 +28,18 @@ def _origin(text):
     return m.group(0).lower() if m else ""
 
 
-def _foreign(link, base):
-    origin = _origin(link)
-    return "" != origin and origin != _origin(base)
+def _foreign(ctx, link):
+    return "" != _origin(link) and not api_origin(ctx, link)
 
 
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 
 
 # RFC 3986 reference resolution against the URL of the request that
-# returned the link. A link on that URL's origin comes back as its path and
-# query; an absolute link is left as the server wrote it.
-def _resolve(link, url):
+# returned the link. A link on the operation's own origin, which a followed
+# request passes as own, comes back as its path and query, any other whole;
+# an absolute link is left as the server wrote it.
+def _resolve(link, url, own=None):
     if not isinstance(url, str) or "" == url or _SCHEME.match(link):
         return link
     try:
@@ -50,9 +50,13 @@ def _resolve(link, url):
         out = urlsplit(urljoin(url, whole))
     except ValueError:
         return link
-    if (out.scheme, out.netloc) == (frm.scheme, frm.netloc):
+    whole = urlunsplit((out.scheme, out.netloc, out.path, out.query, ""))
+    home = (out.scheme, out.netloc) == (frm.scheme, frm.netloc)
+    if "" != frm.netloc and own:
+        home = origin_of(whole) == own
+    if home:
         return out.path + ("?" + out.query if out.query else "")
-    return urlunsplit((out.scheme, out.netloc, out.path, out.query, ""))
+    return whole
 
 
 # A URL's path as it is written, and the pairs of its query decoded.
@@ -78,7 +82,9 @@ def _follow(spec, nxt):
         query[key] = spec.query.get(key)
 
     origin = _ORIGIN.match(str(spec.base or ""))
-    spec.base = origin.group(0) if origin else ""
+    other = origin_of(nxt)
+    spec.base = other if "" != other and other != origin_of(str(spec.base or "")) else \
+        origin.group(0) if origin else ""
     spec.prefix = ""
     spec.path = path
     spec.suffix = ""
@@ -227,13 +233,14 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             self._graphql_pre_request(ctx, paging)
             return
 
-        linked = isinstance(paging.get("next"), str) and not _foreign(paging["next"], spec.base)
+        linked = isinstance(paging.get("next"), str) and not _foreign(ctx, paging["next"])
         part = next((part for part in self._order(ctx.point) if (
             linked if "next" == part else paging.get(part) is not None)), None)
 
         if "cursor" == part:
             _place(ctx, cursor_param)[cursor_param] = paging["cursor"]
         elif "next" == part:
+            ctx.out["paging"] = {"origin": origin_of(str(spec.base or ""))}
             _follow(spec, paging["next"])
         else:
             # A record written back by PreResult holds the page just fetched
@@ -390,12 +397,13 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             if form.get("more") is None:
                 explicit_more += [body.get("has_more"), body.get("hasMore")]
 
-        # A link to another origin is recorded, never followed, and ends the walk.
+        # A link to an origin that is not the API's is recorded, never
+        # followed, and ends the walk.
         spec = ctx.spec
-        base = spec.base if spec is not None else option(ctx, OPTION["base"])
         if paging["next"] is not None and spec is not None:
-            paging["next"] = _resolve(paging["next"], getattr(spec, "url", None))
-        if paging["next"] is not None and _foreign(paging["next"], base):
+            paging["next"] = _resolve(paging["next"], getattr(spec, "url", None),
+                                      vs.getpath(ctx.out, "paging.origin"))
+        if paging["next"] is not None and _foreign(ctx, paging["next"]):
             paging["foreign"] = paging["next"]
             paging["next"] = None
 
@@ -531,12 +539,13 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             return False
         limit = self.options.get("limit")
         limit_param = self.options.get("limitParam") or "limit"
+        home = vs.getpath(ctx.out, "paging.origin") or origin_of(url)
 
         def own(text):
             path, query = _split(text)
             if limit is not None and all(key != limit_param for key, _ in query):
                 query.append((limit_param, wire_text(limit)))
-            return path.lstrip("/"), sorted(
+            return origin_of(text) or home, path.lstrip("/"), sorted(
                 pair for pair in query if pair[0] not in (spec.authquery or []))
 
         return own(link) == own(url)

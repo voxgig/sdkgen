@@ -193,7 +193,12 @@ func fhMake(server sdk.FetcherFunc, features ...fhFeature) *fhHarness {
 
 // fhMakeWith is fhMake over a client built with the given SDK options.
 func fhMakeWith(sdkopts map[string]any, server sdk.FetcherFunc, features ...fhFeature) *fhHarness {
-	client := sdk.TestSDK(nil, atPath(sdkopts))
+	// The client's base is the origin its requests go to, as ts's harness has it.
+	opts := map[string]any{"base": "http://api.test"}
+	for k, v := range sdkopts {
+		opts[k] = v
+	}
+	client := sdk.TestSDK(nil, atPath(opts))
 	client.Features = []sdk.Feature{}
 
 	utility := client.GetUtility()

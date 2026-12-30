@@ -6733,10 +6733,11 @@ variable, and a client in test mode puts `test-` and the variable's name in
 its place.
 
 The `paging` feature follows a link to one of those servers, where the walk
-used to end with the link recorded as `foreign`. A model that an apidef
-older than 11.0.0 built declares no such servers, and the client generated
-from it behaves as before. The other targets still send every operation to
-the client's base.
+used to end with the link recorded as `foreign`. A model that an apidef older
+than 11.0.0 built declares no such servers, and the client generated from it
+behaves as before. The other targets still send every operation to the
+client's base; the clients of six of them go to the declared server from
+[5.12.0](#upgrade-to-5120).
 
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
@@ -8100,6 +8101,67 @@ feature's `track()` in C++, and the key of its record in C and OCaml.
 The private names in the code changed with it, such as `_refreshnow` in
 TypeScript. An SDK that keeps an edited copy of the feature takes them in the
 merge that `package update` makes.
+
+### Expect a number or a boolean to go out as its text
+
+A body can be a number or a boolean where its endpoint declares a type other than
+JSON, and in a call of `direct()`. Every SDK now sends its text, such as `42` or
+`true`. What happened before depended on the language:
+
+| Target | Before |
+| --- | --- |
+| `rust` | The request went out without a body. |
+| `swift` | The request went out without a body, and the `hmac` feature signed the text. |
+| `c`, `cpp`, `js`, `ocaml`, `ts`, `zig` | A `system.fetch` of yours, or a hook, found the value itself in the fetch definition's `body`. It now finds the text. |
+
+If an API of yours refused such a call for want of a body, the call now arrives
+whole. In `rust` and `swift`, a map or a list that a hook leaves in the fetch
+definition was dropped too, and now goes out as JSON.
+
+### Expect a `go`, `py`, `php`, `rb`, `lua`, or `perl` operation to go to the server it declares
+
+These clients now follow the rule that `ts` and `js` have followed since
+[5.7.0](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares). An
+operation whose definition declares servers of its own goes to the first of
+them, where it used to go to the client's base. A client that sets `base` still
+sends every operation there, and a model that an apidef older than 11.0.0 built
+declares no such servers.
+
+The `server.variable` option fills the variables of that server's URL by name,
+as it fills those of the base URL. A call that leaves one without a value fails
+with `server_var_required`, naming the variable, and a client in test mode puts
+`test-` and the variable's name in its place.
+
+The `paging` feature follows a link to one of those servers, where the walk used
+to end with the link recorded as `foreign`. An upload session that was opened on
+one of them resumes there from its token.
+
+### Expect a `go`, `py`, `php`, `rb`, `lua`, or `perl` client to keep its credential on a redirect to an operation's server
+
+The servers an operation declares are now origins of the API for its requests in
+these clients too, as in `ts` and `js` since
+[5.7.0](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server).
+A hop from the client's base to one of them, from one of them to the base, or
+between two of them keeps the credential, and the `hmac` feature signs it again.
+A hop to any other origin goes without the credential as before. A `direct()`
+call counts the client's base, or, on a client without one, the origin of the
+URL it was given.
+
+### Expect `cost` to read a price only from the API's answer in six more targets
+
+The `cost` feature of a `go`, `py`, `php`, `rb`, `lua`, or `perl` SDK no longer
+reads the response header that `header` names from an answer on another origin
+than the API's. An attempt that a redirect took to another origin is priced by
+the rate table, else by `unit`, as `ts` and `js` have priced it since 5.7.0.
+
+### Expect a `py` client on the `requests` transport to send its own `Authorization`
+
+With the
+[optional `requests` transport](../reference/features.md#connections-are-reused),
+an entry for the API's host in the machine's `netrc` file used to replace the
+`Authorization` the SDK sends, so the API received the file's credential. The
+SDK's own now goes out. The entry still supplies one to a request that has
+none.
 
 ## The Python SDK sends with the standard library
 
