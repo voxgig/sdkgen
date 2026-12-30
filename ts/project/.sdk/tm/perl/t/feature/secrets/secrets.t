@@ -1063,6 +1063,86 @@ sub exchange_sdk {
   clear_env();
 }
 
+# An endpoint that takes each refresh token once, and answers with the next.
+sub rotating {
+  my $stub = counting_fetch('apistatus' => [401, 200, 401, 200, 401, 200]);
+  my $out = { 'sent' => [], 'takes' => 'REFRESH01' };
+  $out->{fetch} = sub {
+    my ($url, $fetchdef) = @_;
+    my ($res, $err) = $stub->{fetch}->($url, $fetchdef);
+    return ($res, $err) unless $stub->{istoken}->($url);
+    my $token = Voxgig::Struct::parse_json($fetchdef->{body})->{refresh_token};
+    push @{ $out->{sent} }, $token;
+    return ({ 'status' => 401, 'statusText' => 'ERR', 'headers' => {},
+      'json' => sub { {} }, 'body' => '{}' }, undef) if $token ne $out->{takes};
+    $out->{takes} = 'ROTATED0' . @{ $out->{sent} };
+    my $body = { %{ $res->{json}->() }, 'refresh_token' => $out->{takes} };
+    return ({ %$res, 'json' => sub { $body } }, undef);
+  };
+  return $out;
+}
+
+# A new refresh token an answer gives is the one sent next, until the store
+# changes its own.
+{
+  clear_env();
+
+  my %seen = ('held' => 0, 'uncached' => 0, 'changed' => 0, 'kept' => 0);
+  for my $cache (1, 0) {
+    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+    my $stub = rotating();
+    my $sdk = secrets_sdk($stub, envchain('name' => 'refresh_token', 'cache' => $cache,
+      'exchange' => { 'active' => 1 }), { 'base' => $XBASE });
+    for my $path ('/one', '/two') {
+      ok($sdk->direct({ 'path' => $path })->{ok}, "exchange: $path is answered, cache $cache")
+        or diag("sent @{ $stub->{sent} }");
+    }
+    $seen{$cache ? 'held' : 'uncached'} += 2 if is_deeply($stub->{sent},
+      ['REFRESH01', 'ROTATED01', 'ROTATED02'],
+      "exchange: each new refresh token is the one sent next, cache $cache");
+    ok(registered($sdk, $_), "exchange: the clean registry holds $_") for qw(ROTATED01 ROTATED02);
+
+    if (!$cache) {
+      $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = $stub->{takes} = 'REFRESH02';
+      ok($sdk->direct({ 'path' => '/three' })->{ok}, 'exchange: a changed store is answered')
+        or diag("sent @{ $stub->{sent} }");
+      $seen{changed}++ if is($stub->{sent}[3], 'REFRESH02',
+        'exchange: a refresh token the store changed is the one sent next');
+    }
+  }
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  # What each kind of request sends next, by what the answer holds.
+  for my $kind (
+    ['refresh', { 'refresh' => 'NEXT01' }, 'NEXT01'],
+    ['refreshToken', { 'refreshToken' => 'NEXT01', 'refresh_token' => 'OTHER01' }, 'NEXT01'],
+    ['refreshToken', { 'refresh_token' => 'NEXT01' }, 'NEXT01'],
+    ['refresh_token', { 'refresh_token' => '' }, 'REFRESH01'],
+    ['api_key', { 'api_key' => 'OTHER01', 'refresh_token' => 'OTHER01' }, 'REFRESH01'],
+  ) {
+    my ($request, $answer, $next) = @$kind;
+    my $stub = counting_fetch('apistatus' => [401, 200]);
+    my $fetch = $stub->{fetch};
+    $stub->{fetch} = sub {
+      my ($res, $err) = $fetch->(@_);
+      return ($res, $err) unless $stub->{istoken}->($_[0]);
+      my $body = { %{ $res->{json}->() }, %$answer };
+      return ({ %$res, 'json' => sub { $body } }, $err);
+    };
+    exchange_sdk($stub, { 'request' => $request })->direct({ 'path' => '/thing' });
+    my $right = is_deeply(
+      [map { Voxgig::Struct::parse_json($_->{body}) } @{ token_calls($stub) }],
+      [{ $request => 'REFRESH01' }, { $request => $next }],
+      "exchange: $request answered " . shown($answer) . " sends $next next");
+    $seen{kept}++ if $right && 'REFRESH01' eq $next;
+  }
+
+  print STDERR "secrets: rotated refresh tokens: sent next $seen{held} of 2, with cache off "
+    . "$seen{uncached} of 2, a changed store's $seen{changed} of 1, another kind's kept "
+    . "$seen{kept} of 2\n";
+  clear_env();
+}
+
 # exchange.url is the token endpoint and path is not read, and a client cannot
 # be built with a url that is not absolute http(s).
 {

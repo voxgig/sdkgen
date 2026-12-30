@@ -140,11 +140,12 @@ sub new {
   $self->{cred} = '';
   $self->{resolved} = 0;
 
-  # Exchange state: undef config when off, the refresh credential the
-  # chain resolved, and the access token refreshed with it. The client grant
-  # holds the client's pair instead; `renewat` is when a token that stated
-  # its life is refreshed again, in epoch seconds.
+  # Exchange state: undef config when off, the refresh token the chain gave
+  # last, and the one the next refresh sends. The client grant holds the
+  # client's pair instead; `renewat` is when a token that stated its life is
+  # refreshed again, in epoch seconds.
   $self->{exchange} = undef;
+  $self->{stored} = '';
   $self->{refresh} = '';
   $self->{clientid} = '';
   $self->{clientsecret} = '';
@@ -595,11 +596,11 @@ sub _resolve_once {
     return ($err, 0) if defined $err;
   }
 
-  # Exchanging: what the chain resolved is the REFRESH token, kept for
-  # every later refresh. A miss is not fatal here - the credential the
-  # caller set may already be a usable access token, and the API is what
-  # gets to say whether it does.
-  $self->{refresh} = defined $found ? "$found" : '';
+  # Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
+  # the credential the caller set may be a usable access token. A chain that
+  # answers as before leaves the token an exchange gave in place of it.
+  my $stored = defined $found ? "$found" : '';
+  $self->{stored} = $self->{refresh} = $stored if $stored ne $self->{stored};
 
   my ($holderr, $held) = $self->_hold();
   return ($holderr, $held && $hit);
@@ -839,6 +840,7 @@ sub _refresh_once {
   my ($self) = @_;
   my $x = $self->{exchange};
   my $client = $GRANT_CLIENT eq $x->{grant};
+  my $refresh = $self->{refresh};
 
   # Each named by the option the caller sets it with.
   my $target = $self->{target};
@@ -857,7 +859,7 @@ sub _refresh_once {
         if '' eq $held->[0];
     }
   }
-  elsif ('' eq $self->{refresh}) {
+  elsif ('' eq $refresh) {
     return (undef,
       "secrets: no refresh token: the provider chain has no '" . $self->{refreshname}
         . ('' ne $self->{secretname} && $self->{secretname} ne $self->{refreshname}
@@ -885,7 +887,7 @@ sub _refresh_once {
   # configured request-field name) carrying a quote, backslash or newline
   # must arrive as that literal value, not as malformed JSON.
   my $body = $client ? $self->_grantbody()
-    : Voxgig::Struct::jsonify({ $x->{request} => $self->{refresh} }, { indent => 0 });
+    : Voxgig::Struct::jsonify({ $x->{request} => $refresh }, { indent => 0 });
 
   my $fetchdef = {
     'method' => $x->{method},
@@ -952,6 +954,13 @@ sub _refresh_once {
   return (undef,
     "secrets: token exchange returned no '" . $x->{response} . "' field from $url")
     if !(defined $token && !ref $token && '' ne "$token");
+
+  # The endpoint may refuse the token sent from now on, or revoke both.
+  my $next = $client ? undef : _reissued($x, $data);
+  if (defined $next) {
+    $self->_register($next);
+    $self->{refresh} = $next if $refresh eq $self->{refresh};
+  }
 
   $self->{renewat} = _expiry($data->{expires_in});
 
@@ -1059,6 +1068,21 @@ sub _moved {
   my $here = $origin->($url);
   my $there = $origin->($next);
   return defined $here && defined $there && $here eq $there ? $next : undef;
+}
+
+
+# The refresh token an answer gives in place of the one sent, by the name that
+# one had, else `refresh_token`. An exchange can also send a key or a password,
+# which it is asked with again whatever the answer holds.
+sub _reissued {
+  my ($x, $data) = @_;
+  return undef if index(lc $x->{request}, 'refresh') < 0;
+  for my $name (grep { $x->{response} ne $_ } $x->{request}, 'refresh_token') {
+    my $value = $data->{$name};
+    return $value
+      if Voxgig::Struct::T_string() & Voxgig::Struct::typify($value) && '' ne $value;
+  }
+  return undef;
 }
 
 
