@@ -26,7 +26,7 @@ const CC_EXCHANGE = {
   url: 'https://vault.example.com/oauth/token',
 }
 
-// A key, then an OAuth scheme that buys its token with the client's credentials.
+// A key, then an OAuth scheme that refreshes its token with the client's credentials.
 const CLIENT = {
   scheme: {
     key: { type: 'apiKey', in: 'query', name: 'key' },

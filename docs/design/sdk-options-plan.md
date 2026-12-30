@@ -250,7 +250,7 @@ a client built with no options at 0.65 ms in ts, down from 9.7 ms.
 apidef publishes one primary scheme in `main.kit.info.security`, as
 `{scheme, type, in, name, prefix}`; the other requirement sets the
 operations accept under `alternatives`, each a list of schemes sent
-together; and under `exchange`, how a client buys an access token
+together; and under `exchange`, how a client refreshes an access token
 (`resolveSecurity` and `declaredExchange` in apidef's
 `ts/src/transform/top.ts`). Since apidef 8.37.0 a project's guide can
 declare a scheme the definition omits, an `hmac` scheme among them, and can

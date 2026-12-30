@@ -52,12 +52,12 @@
 // misconfigured chain sent ordinary unauthenticated requests.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which buys a short-lived
+// the chain resolves is then a REFRESH token, which refreshes a short-lived
 // ACCESS token from a token endpoint (`exchange.path`, relative to
 // options.base); the access token is what every request carries, and when a
 // response status in `exchange.statuses` (401) says it is spent the wrapper
-// buys another and retries the same request once. Concurrent purchases
-// share the one in-flight exchange; test mode buys nothing and answers with
+// refreshes it and retries the same request once. Concurrent refreshes
+// share the one in-flight exchange; test mode refreshes nothing and answers with
 // a deterministic fake token.
 //
 // FetcherFunc is synchronous `throws`, so go's channel-based shared
@@ -95,7 +95,7 @@ public final class SecretsFeature: BaseFeature {
 
   // Exchange state: nil config when off; the refresh credential, or the
   // client's own id and secret, the chain resolved; the single in-flight
-  // purchase.
+  // refresh.
   private var exchange: SecretsExchange?
   private var refresh = ""
   private var clientid = ""
@@ -108,15 +108,15 @@ public final class SecretsFeature: BaseFeature {
   private var initerr: Error?
 
   // `mu` guards `cred`; `cond` coordinates the shared in-flight resolution
-  // and purchase (waiters block on it until the one caller doing the work
+  // and refresh (waiters block on it until the one caller doing the work
   // publishes the outcome).
   private let mu = NSLock()
   private let cond = NSCondition()
   private var resolving: SecretsCall?
-  private var buying: SecretsBuy?
+  private var refreshing: SecretsRefresh?
 
   // The RESOLVED credential, injected into each request at the transport
-  // seam, and when a token bought is to be renewed. Guarded by `mu`; see the
+  // seam, and when a token refreshed is to be renewed. Guarded by `mu`; see the
   // note at the head of this file.
   private var cred = ""
   private var renewat: Double?
@@ -152,7 +152,7 @@ public final class SecretsFeature: BaseFeature {
     var err: Error?
   }
 
-  private final class SecretsBuy {
+  private final class SecretsRefresh {
     var done = false
     var token = ""
     var err: Error?
@@ -188,7 +188,7 @@ public final class SecretsFeature: BaseFeature {
     return heldValue(id)
   }
 
-  // Every value this feature resolves or buys is a secret the SDK handles,
+  // Every value this feature resolves or refreshes is a secret the SDK handles,
   // and none arrives under an option key the intake registration saw.
   private func register(_ value: String?) {
     guard let v = value, let ctx = client?.getRootCtx(), let add = ctx.utility?.cleanAdd else {
@@ -204,7 +204,7 @@ public final class SecretsFeature: BaseFeature {
     fopts = options
     active = foptBool(options, "active", false)
 
-    // A bought token goes to the scheme that buys one, else to the set's
+    // A refreshed token goes to the scheme that refreshes its token, else to the set's
     // first that sends a credential, with auth on or off.
     let schemes = setSchemes(declaredSet(ctx))
     target = schemes.first(where: { name == gp($0, "feature").asString })
@@ -238,7 +238,7 @@ public final class SecretsFeature: BaseFeature {
     }
     cache = foptBool(options, "cache", true)
 
-    // A set with no scheme to place a bought token buys none.
+    // A set with no scheme to place a refreshed token refreshes none.
     let xopts = foptMap(options, "exchange")
     if nil != target && foptBool(xopts, "active", false) {
       var statuses: [Int] = []
@@ -281,8 +281,8 @@ public final class SecretsFeature: BaseFeature {
 
     // The explicit credentials, where set, are the first store in the chain.
     //
-    // A scheme that buys its token is asked for that token alone, and with
-    // the exchange on, the chain holds what buys it instead: a REFRESH token,
+    // A scheme that refreshes its token is asked for that token alone, and with
+    // the exchange on, the chain holds what refreshes it instead: a REFRESH token,
     // or the client's own id and secret. The credential option then means the
     // opposite thing - an access token the caller already holds - and is left
     // alone to serve as the starting access token (see hold).
@@ -325,7 +325,7 @@ public final class SecretsFeature: BaseFeature {
       }
     }
 
-    // The exchange reads the records of the scheme it buys for, where the
+    // The exchange reads the records of the scheme it refreshes for, where the
     // set has one, else the feature's own options.
     let slot = name == gp(target, "feature").asString ? gp(target, "slot").asMap : nil
     func slotOf(_ key: String) -> String? {
@@ -517,7 +517,7 @@ public final class SecretsFeature: BaseFeature {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase, asked for by its record's id and then by the
+    // every later refresh, asked for by its record's id and then by the
     // credential's name. A miss is not fatal here - the credential the caller
     // set may already be a usable access token, and the API is what gets to
     // say whether it does.
@@ -548,12 +548,12 @@ public final class SecretsFeature: BaseFeature {
     }
     if "" != apikey {
       // A starting access token was supplied. Spend it: if it is stale the
-      // API answers with an expiry status and the transport wrapper buys
-      // another, which is the same path expiry takes anyway.
+      // API answers with an expiry status and the transport wrapper refreshes
+      // it, which is the same path expiry takes anyway.
       return
     }
 
-    _ = try buy()
+    _ = try refreshNow()
   }
 
   // transport wraps whatever transport was current at init.
@@ -577,7 +577,7 @@ public final class SecretsFeature: BaseFeature {
     }
 
     // A call that passes the client's one credential itself needs nothing
-    // resolved or bought for it.
+    // resolved or refreshed for it.
     let own = ownNames(ctx)
     let owned = owns(own, target)
     if lone && owned {
@@ -603,19 +603,19 @@ public final class SecretsFeature: BaseFeature {
     return try withrefresh(ctx, sendurl, fetchdef, inner)
   }
 
-  // renew replaces a token past the life its purchase stated. A failed
-  // purchase leaves the token held for the API to judge, as a failed purchase
+  // renew replaces a token past the life its refresh stated. A failed
+  // refresh leaves the token held for the API to judge, as a failed refresh
   // on a refusal does.
   private func renew() {
     mu.lock()
     let expired = nil != renewat && Date().timeIntervalSince1970 >= renewat!
     mu.unlock()
     if expired {
-      _ = try? buy()
+      _ = try? refreshNow()
     }
   }
 
-  // withrefresh buys a token and tries the request again when the API says
+  // withrefresh refreshes the token and tries the request again when the API says
   // the current one is spent.
   //
   // The retry rewrites the credential where the synchronous prepareAuth
@@ -645,9 +645,9 @@ public final class SecretsFeature: BaseFeature {
         return res
       }
 
-      // Another request may have bought a token while this one was in
-      // flight. Concurrent expiries share the in-flight purchase, but
-      // STAGGERED ones do not - so spend what is current before buying: a
+      // Another request may have refreshed a token while this one was in
+      // flight. Concurrent expiries share the in-flight refresh, but
+      // STAGGERED ones do not - so use what is current before refreshing: a
       // second exchange for a token that is already fresh is wasted, and on
       // a provider that invalidates the previous credential on issuance it
       // breaks the first request's own retry.
@@ -658,9 +658,9 @@ public final class SecretsFeature: BaseFeature {
         token = current
       } else {
         do {
-          token = try buy()
+          token = try refreshNow()
         } catch {
-          // The purchase failed: answer with the API's own refusal rather
+          // The refresh failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the refusal is
           // the more useful of the two - the exchange error is a symptom.
           return res
@@ -703,7 +703,7 @@ public final class SecretsFeature: BaseFeature {
     return held[id] ?? ""
   }
 
-  // Puts what the chain resolved, and the exchange bought, where prepareAuth
+  // Puts what the chain resolved, and the exchange refreshed, where prepareAuth
   // placed each scheme's credential, over what the caller set under a scheme's
   // name and beside what the call passes: the token held for the scheme it goes
   // to, each other scheme's record. The hmac feature reads a signing scheme's
@@ -717,8 +717,8 @@ public final class SecretsFeature: BaseFeature {
       if (signs && signing) || owns(own, scheme) {
         continue
       }
-      let buys = gp(scheme, "name") == gp(target, "name")
-      let token = buys ? getcred() : signs ? "" : heldValue(slotId(scheme))
+      let refreshes = gp(scheme, "name") == gp(target, "name")
+      let token = refreshes ? getcred() : signs ? "" : heldValue(slotId(scheme))
       if token.isEmpty {
         lacking.append(scheme)
       } else {
@@ -787,11 +787,11 @@ public final class SecretsFeature: BaseFeature {
     return pair
   }
 
-  // buy an access token with the refresh token. Concurrent callers share the
-  // ONE in-flight purchase; the slot is cleared once settled, so the next
-  // expiry buys a fresh token rather than replaying this result.
-  private func buy() throws -> String {
-    // TEST MODE BUYS NOTHING. The test feature replaces the transport so no
+  // refresh an access token with the refresh token. Concurrent callers share the
+  // ONE in-flight refresh; the slot is cleared once settled, so the next
+  // expiry refreshes the token rather than replaying this result.
+  private func refreshNow() throws -> String {
+    // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
     // request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
     // suite whose whole point is not needing one. A deterministic,
@@ -807,7 +807,7 @@ public final class SecretsFeature: BaseFeature {
     }
 
     cond.lock()
-    if let b = buying {
+    if let b = refreshing {
       while !b.done {
         cond.wait()
       }
@@ -819,14 +819,14 @@ public final class SecretsFeature: BaseFeature {
       }
       return token
     }
-    let b = SecretsBuy()
-    buying = b
+    let b = SecretsRefresh()
+    refreshing = b
     cond.unlock()
 
     var token = ""
     var err: Error? = nil
     do {
-      token = try buyonce()
+      token = try refreshonce()
     } catch {
       err = error
     }
@@ -835,7 +835,7 @@ public final class SecretsFeature: BaseFeature {
     b.token = token
     b.err = err
     b.done = true
-    buying = nil
+    refreshing = nil
     if nil == err {
       // Publish HERE, before the waiters wake: one writer, under the lock
       // - waiters consume the returned value.
@@ -850,7 +850,7 @@ public final class SecretsFeature: BaseFeature {
     return token
   }
 
-  private func buyonce() throws -> String {
+  private func refreshonce() throws -> String {
     let x = exchange!
 
     // Each named by the option the caller sets it with.
@@ -1013,7 +1013,7 @@ public final class SecretsFeature: BaseFeature {
   }
 
   // Renewed a minute early, as sekreto renews its own tokens, and never within
-  // a second of the purchase. A response without expires_in sets no expiry.
+  // a second of the refresh. A response without expires_in sets no expiry.
   private static func expiry(_ expires: Value) -> Double? {
     var seconds = 0.0
     switch expires {

@@ -47,7 +47,7 @@ class ProjectNameSDK {
 
     this._options = this._utility.makeOptions(this._rootctx)
 
-    // Each can hold a credential; feature state a resolved or bought one.
+    // Each can hold a credential; feature state a resolved or refreshed one.
     // toJSON and inspect already leave them out; a spread or a structured
     // logger walking own properties must too.
     for (const key of ['_options', '_rootctx', '_features']) {

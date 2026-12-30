@@ -46,11 +46,11 @@
 ;; degrades into an unauthenticated request.
 ;;
 ;; EXCHANGE: some APIs will not take a long-lived credential at all. What
-;; the chain resolves is then a REFRESH token, which buys a short-lived
+;; the chain resolves is then a REFRESH token, which refreshes a short-lived
 ;; ACCESS token from a token endpoint (`exchange.path`, relative to the
 ;; base option); the access token is what every request carries, and when
 ;; a response status in `exchange.statuses` (401) says it is spent the
-;; wrapper buys another and retries the same request once.
+;; wrapper refreshes it and retries the same request once.
 
 (ns sdk.feature.secrets
   (:require [clojure.string :as str]
@@ -180,7 +180,7 @@
     (core/sdk-ex refused)))
 
 
-;; Every value the chain resolves and every token bought can leave through
+;; Every value the chain resolves and every token refreshed can leave through
 ;; the SDK's diagnostics, so each is registered with the clean utility the
 ;; moment this feature sees it.
 (defn- register! [fa v]
@@ -265,7 +265,7 @@
 
 
 ;; Renewed a minute early, as sekreto renews its own tokens, and never within
-;; a second of the purchase. A response without expires_in sets no expiry.
+;; a second of the refresh. A response without expires_in sets no expiry.
 (defn- expiry [expires]
   (let [seconds (cond
                   (number? expires) expires
@@ -295,7 +295,7 @@
        (when (seq (:scope x)) (str "&scope=" (form-part (:scope x))))))
 
 
-(defn- buy-once [fa]
+(defn- refresh-once [fa]
   (let [x (st fa :exchange)
         refresh (st fa :refresh)]
 
@@ -390,11 +390,11 @@
           token)))))
 
 
-;; Buy an access token with the refresh token. Concurrent callers share the
-;; ONE in-flight purchase (the buy monitor), so four operations expiring at
+;; Refresh an access token with the refresh token. Concurrent callers share the
+;; ONE in-flight refresh (the refresh monitor), so four operations expiring at
 ;; once open one token request rather than four.
-(defn- buy [fa]
-  ;; TEST MODE BUYS NOTHING. The test feature replaces the transport so no
+(defn- refresh-now [fa]
+  ;; TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
   ;; request leaves the process; an exchange here would be the one HTTP
   ;; call it could not stop, and it would need a live token endpoint for a
   ;; suite whose whole point is not needing one. A deterministic,
@@ -404,9 +404,9 @@
     (let [token (str "test-" (:response (st fa :exchange)))]
       (swap! fa assoc :cred token)
       token)
-    (locking (st fa :buylock)
-      (let [token (buy-once fa)]
-        ;; Published under the monitor: the purchasing thread is the only
+    (locking (st fa :refreshlock)
+      (let [token (refresh-once fa)]
+        ;; Published under the monitor: the refreshing thread is the only
         ;; writer, so a burst of expired requests cannot race it.
         (swap! fa assoc :cred token)
         token))))
@@ -436,9 +436,9 @@
       (seq cred) true
 
       :else
-      ;; No starting access token: buy one now. A failure here is a
+      ;; No starting access token: refresh now. A failure here is a
       ;; failure of the operation - fail closed.
-      (do (buy fa) true))))
+      (do (refresh-now fa) true))))
 
 
 ;; Resolve once, answering whether a credential came out of it. That
@@ -470,7 +470,7 @@
           hit)
 
         ;; Exchanging: what the chain resolved is the REFRESH token, kept
-        ;; for every later purchase, asked by its record's id and else by the
+        ;; for every later refresh, asked by its record's id and else by the
         ;; credential's name. A miss is not fatal - the credential the caller
         ;; set may already be a usable access token, and the API is what gets
         ;; to say whether it does.
@@ -572,7 +572,7 @@
                              (:statuses (st fa :exchange))))))))
 
 
-;; Buy a token and try the request again when the API says the current one
+;; Refresh the token and try the request again when the API says the current one
 ;; is spent.
 (defn- with-refresh [fa ctx url fetchdef inner]
   ;; A refusal of an unauthenticated request is not an expired token, and
@@ -588,34 +588,34 @@
               [res err] (inner ctx url fetchdef)]
           (if (or (some? err) (>= attempt max) (not (spent? fa res)))
             [res err]
-            ;; Another request may have bought a token while this one was
-            ;; in flight. Concurrent expiries share the in-flight purchase,
-            ;; but STAGGERED ones do not - so spend what is current before
-            ;; buying: a second exchange for a token that is already fresh
+            ;; Another request may have refreshed a token while this one was
+            ;; in flight. Concurrent expiries share the in-flight refresh,
+            ;; but STAGGERED ones do not - so use what is current before
+            ;; refreshing: a second exchange for a token that is already fresh
             ;; is wasted, and on a provider that invalidates the previous
             ;; credential on issuance it breaks the first request's own
             ;; retry.
             (let [current (credential fa)
                   token (if (and (seq current) (not= current used))
                           current
-                          ;; The purchase failed: answer with the API's own
+                          ;; The refresh failed: answer with the API's own
                           ;; refusal rather than this one. The caller asked
                           ;; for data, and the refusal is the more useful of
                           ;; the two - the exchange error is a symptom.
-                          (try (buy fa) (catch Throwable _ nil)))]
+                          (try (refresh-now fa) (catch Throwable _ nil)))]
               (if (nil? token)
                 [res err]
                 (do (core/cancel-body res)
                     (recur (inc attempt) (reauth! fa url fetchdef token)))))))))))
 
 
-;; Replaces a token past the life its purchase stated. A failed purchase
-;; leaves the token held for the API to judge, as a failed purchase on a
+;; Replaces a token past the life its refresh stated. A failed refresh
+;; leaves the token held for the API to judge, as a failed refresh on a
 ;; refusal does.
 (defn- renew! [fa]
   (let [at (st fa :renewat)]
     (when (and at (>= (System/currentTimeMillis) at))
-      (try (buy fa) (catch Throwable _ nil)))))
+      (try (refresh-now fa) (catch Throwable _ nil)))))
 
 
 ;; Whether a call passes a scheme's credential itself.
@@ -659,7 +659,7 @@
         own (core/own-names ctx)
         owned (owns? fa (st fa :target) own)
         ;; A call that passes the client's one credential itself needs nothing
-        ;; resolved or bought for it.
+        ;; resolved or refreshed for it.
         alone (and owned (st fa :lone) (nil? (st fa :initerr)))
         failed (when-not (or bare alone) (resolve! fa))]
     (cond
@@ -712,8 +712,8 @@
 
     ;; What u-prepare-auth places: the config declares auth only where it
     ;; places a credential, and the client's set gives each scheme's kind and
-    ;; placement, with auth on or off. A bought token goes to the scheme that
-    ;; buys one, else to the set's first that sends a credential.
+    ;; placement, with auth on or off. A refreshed token goes to the scheme that
+    ;; refreshes its token, else to the set's first that sends a credential.
     (let [schemes (core/set-schemes (core/declared-set ctx))
           target (or (first (filter #(= "secrets" (vs/getprop % "feature")) schemes))
                      (first (remove #(= "hmac" (vs/getprop % "kind")) schemes)))
@@ -740,7 +740,7 @@
                               (and lone (some? named)) named
                               :else refreshid)
             cache (not= false (vs/getprop options "cache"))
-            ;; A set with no scheme to place a bought token buys none.
+            ;; A set with no scheme to place a refreshed token refreshes none.
             exchange (when (some? target) (read-exchange options))
             xopts (core/to-map (vs/getprop options "exchange"))
             value (fn [id] (when id (text (core/option ctx (core/OPTION id)))))
@@ -754,8 +754,8 @@
             ;; secret is a REFRESH token, or the client's own id and secret,
             ;; and the token option means the opposite thing - an access token
             ;; the caller already holds - so the explicit seats belong to the
-            ;; records that buy it, and the token is left alone to serve as
-            ;; the starting access token (see hold!). A scheme that buys its
+            ;; records that refresh it, and the token is left alone to serve as
+            ;; the starting access token (see hold!). A scheme that refreshes its
             ;; token is asked for that token alone.
             asked (reduce (fn [acc scheme]
                             (if (and (some? exchange) (identical? scheme target))
@@ -775,7 +775,7 @@
                                         acc ids))))
                           {:seen #{} :names [] :seats [] :sends #{}}
                           schemes)
-            ;; The exchange reads the records of the scheme it buys for,
+            ;; The exchange reads the records of the scheme it refreshes for,
             ;; where the set has one, else the feature's own options.
             seat (fn [slot key] (let [id (when own (slot-of own slot))]
                                   (if id (value id) (sopt xopts key nil))))
@@ -855,7 +855,7 @@
                    :cache true :sek nil
                    :exchange nil :refresh "" :clientid "" :clientsecret "" :renewat nil
                    :cred "" :initerr nil :resolved false
-                   :lock (Object.) :buylock (Object.)}
+                   :lock (Object.) :refreshlock (Object.)}
                   :meta {:type ::secrets})]
      (swap! fa assoc
             "init" (fn [ctx options] (init! fa ctx options))

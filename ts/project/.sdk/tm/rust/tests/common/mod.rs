@@ -569,7 +569,7 @@ pub fn slot_ids(scheme: &Value) -> Vec<String> {
     ids.into_iter().map(|(_, id)| id).collect()
 }
 
-/// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+/// A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
 pub fn set_ids(set: &Value) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     if let Value::List(schemes) = getp(set, "scheme") {

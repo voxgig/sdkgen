@@ -218,7 +218,7 @@ ${symnames.map((sym) => `    std::static_pointer_cast<void>(sekreto::${sym}()),
 // THE EXCHANGE TRANSPORT OF LAST RESORT, when no plugin group is active:
 // there is none. The cpp core ships no HTTP client, and the vendored HTTPS
 // client (plugins/Httpjson.cpp, OpenSSL) is compiled with the plugin
-// groups only (see kinds.mk beside this file), so a token purchase needs
+// groups only (see kinds.mk beside this file), so a token refresh needs
 // options.system.fetch - the seam every live cpp request already uses.
 // Reached only by an exchange whose caller supplied no transport; a chain
 // that resolves a static credential never comes here.
@@ -247,7 +247,7 @@ SecretsRawResponse secrets_rawfetch(
 // feature turns into the transport-shaped map the system.fetch seam
 // promises. It exists so an exchange works with ordinary SDK options -
 // requiring a custom transport for the COMMON case would refuse every
-// live token purchase before a request was made. Deliberately NOT the SDK
+// live token refresh before a request was made. Deliberately NOT the SDK
 // transport: that is what the secrets feature wraps, and sending the
 // token request back through it would recurse on the first expiry.
 //

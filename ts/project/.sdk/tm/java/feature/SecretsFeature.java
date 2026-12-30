@@ -75,12 +75,12 @@ import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 // feature is active and refuses to send while resolution stands failed.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which buys a short-lived
+// the chain resolves is then a REFRESH token, which refreshes a short-lived
 // ACCESS token from a token endpoint (`exchange.path`, relative to
 // options.base); the access token is what every request carries, and when
 // a response status in `exchange.statuses` (401) says it is spent the
-// wrapper buys another and retries the same request once. Concurrent
-// purchases share the one in-flight exchange; test mode buys nothing and
+// wrapper refreshes it and retries the same request once. Concurrent
+// refreshes share the one in-flight exchange; test mode refreshes nothing and
 // answers with a deterministic fake token.
 @SuppressWarnings({"unchecked"})
 public class SecretsFeature extends BaseFeature {
@@ -91,7 +91,7 @@ public class SecretsFeature extends BaseFeature {
   // where it places a credential.
   private boolean declared;
 
-  // The set's schemes; the one a bought or resolved token goes to, by its
+  // The set's schemes; the one a refreshed or resolved token goes to, by its
   // place among them, -1 for none; whether it is the set's only scheme.
   private List<Map<String, Object>> schemes = List.of();
   private int targetat = -1;
@@ -117,13 +117,13 @@ public class SecretsFeature extends BaseFeature {
   private Context rootctx;
 
   // Exchange state: null config when off; the refresh credential the chain
-  // resolved, or the client grant's pair; the single in-flight purchase.
+  // resolved, or the client grant's pair; the single in-flight refresh.
   private SecretsExchange exchange;
   private String refresh = "";
   private String clientid = "";
   private String clientsecret = "";
 
-  // Epoch milliseconds at which a token that stated its life is bought
+  // Epoch milliseconds at which a token that stated its life is refreshed
   // again; zero when it stated none. Guarded by `lock`.
   private long renewat = 0;
 
@@ -139,7 +139,7 @@ public class SecretsFeature extends BaseFeature {
 
   private final Object lock = new Object();
   private SecretsCall resolving;
-  private SecretsBuy buying;
+  private SecretsRefresh refreshing;
 
   // The RESOLVED credential, injected into each request at the transport
   // seam. Guarded by `lock`; see WHERE THE CREDENTIAL LIVES above.
@@ -179,7 +179,7 @@ public class SecretsFeature extends BaseFeature {
     RuntimeException err;
   }
 
-  private static final class SecretsBuy {
+  private static final class SecretsRefresh {
     final CountDownLatch done = new CountDownLatch(1);
     String token;
     RuntimeException err;
@@ -196,8 +196,8 @@ public class SecretsFeature extends BaseFeature {
 
     // What PrepareAuth places: the config declares auth only where it places
     // a credential, and the client's set gives each scheme's kind and
-    // placement, with auth on or off. A bought token goes to the scheme that
-    // buys one, else to the set's first that sends a credential.
+    // placement, with auth on or off. A refreshed token goes to the scheme that
+    // refreshes its token, else to the set's first that sends a credential.
     this.schemes = Option.setSchemes(Option.declaredSet(ctx));
     for (int i = 0; i < this.schemes.size() && this.targetat < 0; i++) {
       this.targetat = this.name.equals(this.schemes.get(i).get("feature")) ? i : -1;
@@ -223,7 +223,7 @@ public class SecretsFeature extends BaseFeature {
         : this.lone && !named.isEmpty() ? named : refreshid;
     this.cache = FeatureOptions.foptBool(options, "cache", true);
 
-    // A set with no scheme to place a bought token buys none.
+    // A set with no scheme to place a refreshed token refreshes none.
     Map<String, Object> xopts = FeatureOptions.foptMap(options, "exchange");
     if (null != target && FeatureOptions.foptBool(xopts, "active", false)) {
       SecretsExchange x = new SecretsExchange();
@@ -257,7 +257,7 @@ public class SecretsFeature extends BaseFeature {
     //
     // WHICH options those are depends on the exchange. Without one, each
     // record being resolved IS a credential the transport sends. With one,
-    // the scheme that buys its token is asked for what buys it - a REFRESH
+    // the scheme that refreshes its token is asked for what refreshes it - a REFRESH
     // token, or the client grant's id and secret - and its token option
     // means the opposite thing: an access token the caller already holds,
     // left alone to serve as the starting access token (see hold).
@@ -276,8 +276,8 @@ public class SecretsFeature extends BaseFeature {
       return raw instanceof String text ? text : "";
     };
 
-    // A scheme that buys its token is asked for that token alone, and with
-    // the exchange on, the chain holds what buys it instead.
+    // A scheme that refreshes its token is asked for that token alone, and with
+    // the exchange on, the chain holds what refreshes it instead.
     for (int i = 0; i < this.schemes.size(); i++) {
       Map<String, Object> scheme = this.schemes.get(i);
       if (null != this.exchange && i == this.targetat) {
@@ -301,7 +301,7 @@ public class SecretsFeature extends BaseFeature {
       }
     }
 
-    // The exchange reads the records of the scheme it buys for, where the
+    // The exchange reads the records of the scheme it refreshes for, where the
     // set has one, else the feature's own options.
     if (null != this.exchange && GRANT_CLIENT.equals(this.exchange.grant)) {
       String[][] seats = {{"id", "clientid"}, {"secret", "clientsecret"}};
@@ -430,14 +430,14 @@ public class SecretsFeature extends BaseFeature {
     }
   }
 
-  // The scheme a bought or resolved token goes to; null in a set without one.
+  // The scheme a refreshed or resolved token goes to; null in a set without one.
   private Map<String, Object> target() {
     return 0 <= this.targetat && this.targetat < this.schemes.size()
         ? this.schemes.get(this.targetat) : null;
   }
 
-  // The record a slot of the scheme this feature buys for reads; null where
-  // the target buys no token.
+  // The record a slot of the scheme this feature refreshes for reads; null where
+  // the target refreshes no token.
   private String slotid(String key) {
     return this.slot.get(key) instanceof String id ? id : null;
   }
@@ -472,7 +472,7 @@ public class SecretsFeature extends BaseFeature {
     }
 
     // A call that passes the client's one credential itself needs nothing
-    // resolved or bought for it.
+    // resolved or refreshed for it.
     List<String> own = PrepareHeaders.ownNames(ctx);
     boolean owned = owns(own, target());
     if (this.lone && owned) {
@@ -612,7 +612,7 @@ public class SecretsFeature extends BaseFeature {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - the credential the
+    // every later refresh. A miss is not fatal here - the credential the
     // caller set may already be a usable access token, and the API is what
     // gets to say whether it does.
     this.refresh = found == null ? "" : found;
@@ -641,19 +641,19 @@ public class SecretsFeature extends BaseFeature {
 
     if (!"".equals(given)) {
       // A starting access token was supplied. Spend it: if it is stale the
-      // API answers with an expiry status and the transport wrapper buys
-      // another, which is the same path expiry takes anyway.
+      // API answers with an expiry status and the transport wrapper refreshes
+      // it, which is the same path expiry takes anyway.
       return true;
     }
 
-    buy();
+    refreshNow();
 
     return true;
   }
 
-  // A token past the life its purchase stated is replaced before it is
-  // sent. A failed purchase leaves it held for the API to judge, as a failed
-  // purchase on a refusal does.
+  // A token past the life its refresh stated is replaced before it is
+  // sent. A failed refresh leaves it held for the API to judge, as a failed
+  // refresh on a refusal does.
   private void renew() {
     long at;
     synchronized (this.lock) {
@@ -663,14 +663,14 @@ public class SecretsFeature extends BaseFeature {
       return;
     }
     try {
-      buy();
+      refreshNow();
     }
     catch (RuntimeException err) {
       return;
     }
   }
 
-  // withrefresh buys a token and tries the request again when the API says
+  // withrefresh refreshes the token and tries the request again when the API says
   // the current one is spent.
   //
   // The retry rewrites the credential where the synchronous prepareAuth
@@ -701,9 +701,9 @@ public class SecretsFeature extends BaseFeature {
         return res;
       }
 
-      // Another request may have bought a token while this one was in
-      // flight. Concurrent expiries share the in-flight purchase, but
-      // STAGGERED ones do not - so spend what is current before buying: a
+      // Another request may have refreshed a token while this one was in
+      // flight. Concurrent expiries share the in-flight refresh, but
+      // STAGGERED ones do not - so use what is current before refreshing: a
       // second exchange for a token that is already fresh is wasted, and
       // on a provider that invalidates the previous credential on issuance
       // it breaks the first request's own retry.
@@ -715,10 +715,10 @@ public class SecretsFeature extends BaseFeature {
       }
       else {
         try {
-          token = buy();
+          token = refreshNow();
         }
         catch (RuntimeException err) {
-          // The purchase failed: answer with the API's own refusal rather
+          // The refresh failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the refusal is
           // the more useful of the two - the exchange error is a symptom.
           return res;
@@ -798,7 +798,7 @@ public class SecretsFeature extends BaseFeature {
         PrepareHeaders.schemeNames(this.rootctx, List.of(scheme), this.lone), own);
   }
 
-  // Places a bought token where prepareAuth placed the credential the API refused.
+  // Places a refreshed token where prepareAuth placed the credential the API refused.
   private String reauth(String url, Map<String, Object> fetchdef, String token) {
     return reauthAt(url, fetchdef, target(), token);
   }
@@ -890,11 +890,11 @@ public class SecretsFeature extends BaseFeature {
     return pair;
   }
 
-  // buy an access token by the exchange's grant. Concurrent callers share
-  // the ONE in-flight purchase; the slot is cleared once settled, so the
-  // next expiry buys a fresh token rather than replaying this result.
-  private String buy() {
-    // TEST MODE BUYS NOTHING. The test feature replaces the transport so
+  // refresh an access token by the exchange's grant. Concurrent callers share
+  // the ONE in-flight refresh; the slot is cleared once settled, so the
+  // next expiry refreshes the token rather than replaying this result.
+  private String refreshNow() {
+    // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so
     // no request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
     // suite whose whole point is not needing one. A deterministic,
@@ -909,16 +909,16 @@ public class SecretsFeature extends BaseFeature {
       return token;
     }
 
-    SecretsBuy b;
+    SecretsRefresh b;
     boolean mine = false;
 
     synchronized (this.lock) {
-      if (this.buying != null) {
-        b = this.buying;
+      if (this.refreshing != null) {
+        b = this.refreshing;
       }
       else {
-        b = new SecretsBuy();
-        this.buying = b;
+        b = new SecretsRefresh();
+        this.refreshing = b;
         mine = true;
       }
     }
@@ -934,7 +934,7 @@ public class SecretsFeature extends BaseFeature {
     String token = null;
     RuntimeException err = null;
     try {
-      token = buyonce();
+      token = refreshonce();
       register(token);
     }
     catch (RuntimeException e) {
@@ -944,7 +944,7 @@ public class SecretsFeature extends BaseFeature {
     synchronized (this.lock) {
       b.token = token;
       b.err = err;
-      this.buying = null;
+      this.refreshing = null;
       if (err == null) {
         // Publish HERE, before the waiters wake: one writer, under the
         // lock - waiters consume the returned value.
@@ -959,7 +959,7 @@ public class SecretsFeature extends BaseFeature {
     return token;
   }
 
-  // Every value this feature resolves or buys is a secret the SDK handles,
+  // Every value this feature resolves or refreshes is a secret the SDK handles,
   // and none arrives under an option key the intake registration saw.
   private void register(String value) {
     Context ctx = this.rootctx;
@@ -968,7 +968,7 @@ public class SecretsFeature extends BaseFeature {
     }
   }
 
-  private String buyonce() {
+  private String refreshonce() {
     SecretsExchange x = this.exchange;
     boolean client = GRANT_CLIENT.equals(x.grant);
 
@@ -1091,7 +1091,7 @@ public class SecretsFeature extends BaseFeature {
     return token;
   }
 
-  // Where a caller sets what buys a token: the option a slot of the scheme
+  // Where a caller sets what refreshes a token: the option a slot of the scheme
   // reads, else the feature's own.
   private String seatPath(String key, String at) {
     String id = slotid(key);
@@ -1114,7 +1114,7 @@ public class SecretsFeature extends BaseFeature {
   }
 
   // Renewed a minute early, as sekreto renews its own tokens, and never
-  // within a second of the purchase. No expires_in sets no expiry.
+  // within a second of the refresh. No expires_in sets no expiry.
   private static long expiry(Object expires) {
     double seconds = 0;
     if (expires instanceof Number) {

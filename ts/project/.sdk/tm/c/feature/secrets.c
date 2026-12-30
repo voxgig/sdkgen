@@ -37,11 +37,11 @@
 // reason even though c is single threaded.)
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which buys a short-lived
+// the chain resolves is then a REFRESH token, which refreshes a short-lived
 // ACCESS token from a token endpoint (`exchange.path`, relative to
 // options.base); the access token is what every request carries, and when
 // a response status in `exchange.statuses` (401) says it is spent the
-// wrapper buys another and retries the same request once. Test mode buys
+// wrapper refreshes it and retries the same request once. Test mode refreshes
 // nothing and answers with a deterministic fake token.
 //
 // THE c-SPECIFIC SEAMS, stated because the parity table cannot check them:
@@ -68,7 +68,7 @@
 //     which is single threaded by core/context.c's own declaration; the
 //     same declaration is what lets this port drop go's mutex / in-flight
 //     promise apparatus. The pool a chain is built from goes with the
-//     client, and a purchase has one of its own that goes with the call;
+//     client, and a refresh has one of its own that goes with the call;
 //     plugin's C port holds its declarations in a process arena regardless.
 
 #include "scope.h"
@@ -106,7 +106,7 @@ typedef struct {
 
 typedef struct {
   int64_t resolves; // chain resolutions that completed (hit or miss)
-  int64_t buys;     // token purchases (test mode included)
+  int64_t refreshes;     // token refreshes (test mode included)
   int64_t refused;  // requests the fail-closed gate refused to send
 } SecretsTrack;
 
@@ -128,7 +128,7 @@ typedef struct {
 
   // What prepare_auth places: the config declares auth only where it places
   // a credential, and the client's set gives each scheme's kind and
-  // placement. A bought token goes to the scheme at target, -1 for none.
+  // placement. A refreshed token goes to the scheme at target, -1 for none.
   bool declared;
   voxgig_value* schemes;
   long target;
@@ -166,10 +166,10 @@ typedef struct {
   char* refresh;
   char* clientid;
   char* clientsecret;
-  // When a token that stated its life is bought again, in now_ms() time;
+  // When a token that stated its life is refreshed again, in now_ms() time;
   // zero when it stated none.
   int64_t renewat;
-  // The transport's refusal of the last purchase, which the gate answers
+  // The transport's refusal of the last refresh, which the gate answers
   // in place of a resolution error.
   PNError* refused;
 
@@ -343,13 +343,13 @@ static voxgig_value* secrets_item(voxgig_value* list, size_t i) {
   return voxgig_as_list(list)->items[i];
 }
 
-// The scheme a bought token goes to; NULL where the set has none.
+// The scheme a refreshed token goes to; NULL where the set has none.
 static voxgig_value* secrets_target(SecretsFeature* f) {
   return 0 <= f->target ? secrets_item(f->schemes, (size_t)f->target) : NULL;
 }
 
-// Whether the target is a scheme this feature buys a token for.
-static bool secrets_buys(SecretsFeature* f, voxgig_value* scheme) {
+// Whether the target is a scheme this feature refreshes a token for.
+static bool secrets_refreshes(SecretsFeature* f, voxgig_value* scheme) {
   return NULL != scheme && v_str_eq(getp(scheme, "feature"), f->name);
 }
 
@@ -551,7 +551,7 @@ static const char* secrets_reauth(SecretsFeature* f, const char* url, voxgig_val
   return NULL == target ? url : secrets_replace(f, url, fetchdef, target, f->cred, owned);
 }
 
-// Every value this feature resolves or buys is a secret the SDK handles,
+// Every value this feature resolves or refreshes is a secret the SDK handles,
 // and none arrives under an option key the intake registration saw. The
 // live options map is the client's own, so the registry it carries is the
 // one every context reads.
@@ -679,7 +679,7 @@ static char* secrets_form_part(sek_pool* pool, const char* in) {
 }
 
 // Renewed a minute early, as sekreto renews its own tokens, and never within
-// a second of the purchase. No expires_in sets no expiry.
+// a second of the refresh. No expires_in sets no expiry.
 static int64_t secrets_expiry(voxgig_value* expires) {
   double seconds = 0;
   if (voxgig_is_number(expires)) {
@@ -715,20 +715,20 @@ static voxgig_value* secrets_grantdef(SecretsFeature* f, sek_pool* pool) {
     "redirect", v_str("manual"));
 }
 
-// Where a caller sets what buys a token: the record's option where the scheme
+// Where a caller sets what refreshes a token: the record's option where the scheme
 // names one, else the feature's own. Malloc'd.
 static char* secrets_at(voxgig_value* slot, const char* key, const char* fkey) {
   const char* id = NULL == slot ? NULL : get_str(slot, key);
   return NULL != id && NULL != option_entry(id) ? strdup(option_path(id)) : feature_path("secrets", fkey);
 }
 
-// Buy an access token by the exchange's grant. Answers sekreto-style: a
+// Refresh an access token by the exchange's grant. Answers sekreto-style: a
 // pool-owned message, or NULL for success with the token in f->cred.
-static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
+static const char* secrets_refresh_now(SecretsFeature* f, Context* ctx) {
   SecretsExchange* x = f->exchange;
   secrets_refusal(f, NULL);
 
-  // TEST MODE BUYS NOTHING. The test feature replaces the transport so no
+  // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
   // request leaves the process; an exchange here would be the one HTTP
   // call it could not stop, and it would need a live token endpoint for a
   // suite whose whole point is not needing one. A deterministic,
@@ -740,7 +740,7 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     snprintf(fake, n, "test-%s", x->response);
     secrets_setcred(f, fake);
     free(fake);
-    f->track.buys++;
+    f->track.refreshes++;
     return NULL;
   }
 
@@ -748,7 +748,7 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
 
   // Each named by the option the caller sets it with.
   voxgig_value* target = secrets_target(f);
-  voxgig_value* slot = secrets_buys(f, target) ? getp(target, "slot") : NULL;
+  voxgig_value* slot = secrets_refreshes(f, target) ? getp(target, "slot") : NULL;
   const char* missing = NULL;
   if (x->client) {
     const char* held[2][4] = {
@@ -848,7 +848,7 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
 
   f->renewat = secrets_expiry(getp(parsed, "expires_in"));
   secrets_setcred(f, token);
-  f->track.buys++;
+  f->track.refreshes++;
   return NULL;
 }
 
@@ -952,7 +952,7 @@ static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   f->track.resolves++;
 
   // Exchanging: what the chain resolved is the REFRESH token, kept for
-  // every later purchase. A miss is not fatal here - the credential the
+  // every later refresh. A miss is not fatal here - the credential the
   // caller set may already be a usable access token, and the API is what
   // gets to say whether it does.
   free(f->refresh);
@@ -971,23 +971,23 @@ static const char* secrets_hold(SecretsFeature* f, Context* ctx, bool hit) {
   }
   if ('\0' != f->cred[0]) {
     // Spend it: if it is stale the API answers with an expiry status and
-    // the wrapper buys another, which is the same path expiry takes anyway.
+    // the wrapper refreshes it, which is the same path expiry takes anyway.
     f->resolved = hit;
     return NULL;
   }
 
-  const char* berr = secrets_buy(f, ctx);
+  const char* berr = secrets_refresh_now(f, ctx);
   if (NULL != berr) return berr;
   f->resolved = hit;
   return NULL;
 }
 
-// A token past the life its purchase stated is replaced before it is sent.
-// A failed purchase leaves it held for the API to judge, as a failed
-// purchase on a refusal does.
+// A token past the life its refresh stated is replaced before it is sent.
+// A failed refresh leaves it held for the API to judge, as a failed
+// refresh on a refusal does.
 static void secrets_renew(SecretsFeature* f, Context* ctx) {
   if (0 == f->renewat || now_ms() < f->renewat) return;
-  if (NULL != secrets_buy(f, ctx)) secrets_refusal(f, NULL);
+  if (NULL != secrets_refresh_now(f, ctx)) secrets_refusal(f, NULL);
 }
 
 // ---- the transport wrapper --------------------------------------------------
@@ -1010,7 +1010,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     return NULL;
   }
   // A call that passes the client's one credential itself needs nothing
-  // resolved or bought for it.
+  // resolved or refreshed for it.
   voxgig_strvec own = own_names(ctx);
   voxgig_value* target = secrets_target(f);
   bool mine = NULL != target && scheme_carried(f->rootctx, target, f->lone, &own);
@@ -1065,15 +1065,15 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
       return out;
     }
 
-    // A token bought since this attempt left (single threaded, so only by
-    // a nested request from a callback) is spent before another is bought:
+    // A token refreshed since this attempt left (single threaded, so only by
+    // a nested request from a callback) is used before another is refreshed:
     // a second exchange for a token that is already fresh is wasted, and
     // on a provider that invalidates the previous credential on issuance
     // it breaks this request's own retry.
     if ('\0' == f->cred[0] || 0 == strcmp(f->cred, used)) {
-      const char* berr = secrets_buy(f, ctx);
+      const char* berr = secrets_refresh_now(f, ctx);
       if (NULL != berr) {
-        // The purchase failed: answer with the API's own refusal rather
+        // The refresh failed: answer with the API's own refusal rather
         // than this one. The caller asked for data, and the refusal is
         // the more useful of the two - the exchange error is a symptom.
         secrets_refusal(f, NULL);
@@ -1153,13 +1153,13 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
 
   // What prepare_auth places: the config declares auth only where it places a
   // credential, and the client's set gives each scheme's kind and placement,
-  // with auth on or off. A bought token goes to the scheme that buys one,
+  // with auth on or off. A refreshed token goes to the scheme that refreshes its token,
   // else to the set's first that sends a credential.
   voxgig_value* schemes = getp(option_declared_set(ctx), "scheme");
   f->schemes = v_is_list(schemes) ? schemes : v_list();
   size_t nschemes = secrets_count(f->schemes);
   for (size_t i = 0; i < nschemes && 0 > f->target; i++) {
-    if (secrets_buys(f, secrets_item(f->schemes, i))) f->target = (long)i;
+    if (secrets_refreshes(f, secrets_item(f->schemes, i))) f->target = (long)i;
   }
   for (size_t i = 0; i < nschemes && 0 > f->target; i++) {
     if (!v_str_eq(getp(secrets_item(f->schemes, i), "kind"), "hmac")) f->target = (long)i;
@@ -1186,15 +1186,15 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   const char* named = fopt_str(options, "name", "");
   f->secretname = NULL == f->tokenid ? named : secrets_name_of(f, named, tscheme, f->tokenid);
   // A refresh token is asked for by its record's id, else the credential's name.
-  const char* refreshid = secrets_buys(f, tscheme) ? get_str(getp(tscheme, "slot"), "refresh") : NULL;
+  const char* refreshid = secrets_refreshes(f, tscheme) ? get_str(getp(tscheme, "slot"), "refresh") : NULL;
   f->refreshname = NULL == refreshid ? f->secretname : f->lone && '\0' != named[0] ? named : refreshid;
   f->cache = fopt_bool(options, "cache", true);
   secrets_unchain(f);
   f->pool = sek_pool_new();
 
   // Exchange config, normalised once. NULL when off, so every later
-  // decision is a NULL check. A set with no scheme to place a bought token
-  // buys none.
+  // decision is a NULL check. A set with no scheme to place a refreshed token
+  // refreshes none.
   voxgig_value* xopts = fopt_map(options, "exchange");
   if (0 <= f->target && fopt_bool(xopts, "active", false)) {
     SecretsExchange* x = (SecretsExchange*)v_defer(calloc(1, sizeof(SecretsExchange)), free);
@@ -1237,8 +1237,8 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   // explicitly EMPTY value means "defer to the chain".
   sek_map* given = NULL;
 
-  // A scheme that buys its token is asked for that token alone, and with the
-  // exchange on, the chain holds what buys it instead.
+  // A scheme that refreshes its token is asked for that token alone, and with the
+  // exchange on, the chain holds what refreshes it instead.
   size_t records = 0;
   for (size_t i = 0; i < nschemes; i++) {
     voxgig_value* slot = getp(secrets_item(f->schemes, i), "slot");
@@ -1250,14 +1250,14 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   for (size_t i = 0; i < nschemes; i++) {
     voxgig_value* scheme = secrets_item(f->schemes, i);
     if (NULL != f->exchange && (long)i == f->target) continue;
-    bool buys = secrets_buys(f, scheme);
+    bool refreshes = secrets_refreshes(f, scheme);
     const char* sends = option_slot_id(scheme, NULL);
     voxgig_value* slot = getp(scheme, "slot");
     voxgig_map* sm = v_is_map(slot) ? voxgig_as_map(slot) : NULL;
-    size_t nids = buys ? (NULL == sends ? 0 : 1) : NULL == sm ? 0 : sm->len;
+    size_t nids = refreshes ? (NULL == sends ? 0 : 1) : NULL == sm ? 0 : sm->len;
     for (size_t j = 0; j < nids; j++) {
-      voxgig_value* entry = buys ? NULL : sm->entries[j].value;
-      const char* id = buys ? sends : voxgig_is_string(entry) ? voxgig_as_string(entry) : NULL;
+      voxgig_value* entry = refreshes ? NULL : sm->entries[j].value;
+      const char* id = refreshes ? sends : voxgig_is_string(entry) ? voxgig_as_string(entry) : NULL;
       bool known = false;
       for (size_t k = 0; NULL != id && k < f->nnames && !known; k++) known = 0 == strcmp(f->ids[k], id);
       if (NULL == id || known) continue;
@@ -1269,9 +1269,9 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     }
   }
 
-  // The exchange reads the records of the scheme it buys for, where the set
+  // The exchange reads the records of the scheme it refreshes for, where the set
   // has one, else the feature's own options.
-  voxgig_value* xslot = secrets_buys(f, tscheme) ? getp(tscheme, "slot") : v_map();
+  voxgig_value* xslot = secrets_refreshes(f, tscheme) ? getp(tscheme, "slot") : v_map();
   if (NULL != f->exchange && f->exchange->client) {
     const char* id = get_str(xslot, "id");
     const char* secret = get_str(xslot, "secret");
@@ -1379,7 +1379,7 @@ static voxgig_value* secrets_track(Feature* fb) {
   SecretsFeature* f = (SecretsFeature*)fb;
   return v_handed(cmap(3,
     "resolves", v_num((double)f->track.resolves),
-    "buys", v_num((double)f->track.buys),
+    "refreshes", v_num((double)f->track.refreshes),
     "refused", v_num((double)f->track.refused)));
 }
 

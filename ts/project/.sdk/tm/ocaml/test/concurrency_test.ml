@@ -374,20 +374,20 @@ let hmac_scheme () : string option =
 (* Answers a token request with a new access token, after the moment a token
  * endpoint takes, and an API request with a list of one record. While failing
  * is set, a token request takes longer and is answered 503. *)
-let signing_fetch ?(failing = Atomic.make false) (bought : int Atomic.t) : value =
+let signing_fetch ?(failing = Atomic.make false) (refreshed : int Atomic.t) : value =
   Func (fun _ args _ _ ->
       let url = match args with List l -> (match !l with Str u :: _ -> u | _ -> "") | _ -> "" in
       let (status, body) =
         if not (String.ends_with ~suffix:"/auth/token" url) then
           (200., Sdk_helpers.ja [Sdk_helpers.jo [("id", Str "c1")]])
         else if Atomic.get failing then begin
-          Atomic.incr bought;
+          Atomic.incr refreshed;
           Thread.delay 0.3;
           (503., Noval)
         end
         else begin
           Thread.delay 0.001;
-          (200., Sdk_helpers.jo [("access_token", Str ("ACCESS" ^ string_of_int (Atomic.fetch_and_add bought 1)))])
+          (200., Sdk_helpers.jo [("access_token", Str ("ACCESS" ^ string_of_int (Atomic.fetch_and_add refreshed 1)))])
         end in
       Sdk_helpers.jo [
         ("status", Num status); ("statusText", Str (if status = 200. then "OK" else "Service Unavailable"));
@@ -395,8 +395,8 @@ let signing_fetch ?(failing = Atomic.make false) (bought : int Atomic.t) : value
         ("json", Sdk_helpers.json_thunk body)])
 
 (* The name of the first set without a signing scheme, which the secrets
- * feature can buy a token for, if the SDK declares one. *)
-let buying_set () : string option =
+ * feature can refresh a token for, if the SDK declares one. *)
+let refreshing_set () : string option =
   match Sdk_helpers.getp (Sdk_config.shared_config ()) "sets" with
   | List r ->
     List.find_map (fun set ->
@@ -409,7 +409,7 @@ let buying_set () : string option =
 
 (* A live client that signs each request with the key and the secret its
  * secrets feature resolves from its options. Its exchange is on, and its set
- * has no scheme to place a bought token, so it buys none. *)
+ * has no scheme to place a refreshed token, so it refreshes none. *)
 let signing_client (scheme : string) (fetch : value) : sdk_client =
   let exchange = Sdk_helpers.jo [("active", Bool true)] in
   let given = Sdk_helpers.jo [
@@ -423,9 +423,9 @@ let signing_client (scheme : string) (fetch : value) : sdk_client =
   Sdk_client.make (Testutil.at_path
                      (Testutil.bound ~key:"concurrency-signing-id" ~pass:"concurrency-signing-key" given))
 
-(* A live client whose secrets feature buys the credential its set sends, with
+(* A live client whose secrets feature refreshes the credential its set sends, with
  * the refresh token it is given. The set of a lone scheme can have no name. *)
-let buying_client (set : string) (fetch : value) : sdk_client =
+let refreshing_client (set : string) (fetch : value) : sdk_client =
   let exchange = Sdk_helpers.jo [("active", Bool true)] in
   let named = if set = "" then [] else [("auth", Sdk_helpers.jo [("scheme", Str set)])] in
   Sdk_client.make (Testutil.at_path (Sdk_helpers.jo (named @ [
@@ -435,49 +435,49 @@ let buying_client (set : string) (fetch : value) : sdk_client =
       bare [("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])]])))
 
 (* Rounds of first requests at once, each round on two new clients: the
- * requests of one are each resolved and signed once and buy nothing, and those
- * of the other buy one token between them. A bought token goes to a scheme
+ * requests of one are each resolved and signed once and refresh nothing, and those
+ * of the other refresh one token between them. A refreshed token goes to a scheme
  * that sends a credential and never to one that signs, so no one client does
  * both. *)
-let () = test "concurrent first requests buy one token and are each signed once" (fun () ->
-    match first_lister (), hmac_scheme (), buying_set () with
+let () = test "concurrent first requests refresh one token and are each signed once" (fun () ->
+    match first_lister (), hmac_scheme (), refreshing_set () with
     | _ when not (generates "hmac" && generates "secrets") ->
       print_endline "signing: skipped, this SDK lacks the hmac or the secrets feature"
     | _, None, _ -> print_endline "signing: skipped, this SDK declares no hmac scheme"
-    | _, _, None -> print_endline "signing: skipped, this SDK declares no set a bought token goes to"
+    | _, _, None -> print_endline "signing: skipped, this SDK declares no set a refreshed token goes to"
     | None, _, _ -> print_endline "signing: skipped, no entity of this SDK lists"
     | Some entname, Some scheme, Some set ->
-      let bought = Atomic.make 0 and unbought = Atomic.make 0 in
+      let refreshed = Atomic.make 0 and unrefreshed = Atomic.make 0 in
       let total = signing_clients * width * signing_each in
-      let signed = ref 0 and resolved = ref 0 and buyer_resolved = ref 0 and buys = ref 0 in
-      let signer_buys = ref 0 in
+      let signed = ref 0 and resolved = ref 0 and refresher_resolved = ref 0 and refreshes = ref 0 in
+      let signer_refreshes = ref 0 in
       let raised = ref [] in
       let add sum cl path = sum := !sum + max 0 (recorded cl path) in
       let lists cl = at_once (fun _ -> for _ = 1 to signing_each do ignore (list_on cl entname) done) in
       preempting (fun () ->
           for _ = 1 to signing_clients do
-            let signer = signing_client scheme (signing_fetch unbought) in
-            let buyer = buying_client set (signing_fetch bought) in
+            let signer = signing_client scheme (signing_fetch unrefreshed) in
+            let refresher = refreshing_client set (signing_fetch refreshed) in
             let signing = lists signer in
-            let buying = lists buyer in
-            raised := !raised @ signing @ buying;
+            let refreshing = lists refresher in
+            raised := !raised @ signing @ refreshing;
             add signed signer "hmac.signed";
             add resolved signer "secrets.resolves";
-            add signer_buys signer "secrets.buys";
-            add buyer_resolved buyer "secrets.resolves";
-            add buys buyer "secrets.buys"
+            add signer_refreshes signer "secrets.refreshes";
+            add refresher_resolved refresher "secrets.resolves";
+            add refreshes refresher "secrets.refreshes"
           done);
-      Printf.printf "signing: %d signing clients signed %d and resolved %d of %d requests and bought %d token(s); %d buying clients bought %d token(s)\n%!"
-        signing_clients !signed !resolved total (Atomic.get unbought) signing_clients (Atomic.get bought);
+      Printf.printf "signing: %d signing clients signed %d and resolved %d of %d requests and refreshed %d token(s); %d refreshing clients refreshed %d token(s)\n%!"
+        signing_clients !signed !resolved total (Atomic.get unrefreshed) signing_clients (Atomic.get refreshed);
       check (Printf.sprintf "%d requests failed: %s" (List.length !raised)
                (match !raised with m :: _ -> m | [] -> "")) (!raised = []);
       check_int "hmac.signed" !signed total;
       check_int "secrets.resolves" !resolved total;
-      check_int "secrets.buys of the signing clients" !signer_buys 0;
-      check_int "tokens the signing clients bought" (Atomic.get unbought) 0;
-      check_int "secrets.resolves of the buying clients" !buyer_resolved total;
-      check_int "secrets.buys" !buys signing_clients;
-      check_int "tokens bought" (Atomic.get bought) signing_clients)
+      check_int "secrets.refreshes of the signing clients" !signer_refreshes 0;
+      check_int "tokens the signing clients refreshed" (Atomic.get unrefreshed) 0;
+      check_int "secrets.resolves of the refreshing clients" !refresher_resolved total;
+      check_int "secrets.refreshes" !refreshes signing_clients;
+      check_int "tokens refreshed" (Atomic.get refreshed) signing_clients)
 
 let contains (text : string) (part : string) : bool =
   let n = String.length part in
@@ -485,27 +485,27 @@ let contains (text : string) (part : string) : bool =
   at 0
 
 (* First requests at once on one client while its token endpoint fails: they
- * make one purchase between them and each fails with its error, and the first
- * request after it buys again. *)
-let () = test "concurrent first requests share one failed purchase" (fun () ->
-    match first_lister (), buying_set () with
+ * make one refresh between them and each fails with its error, and the first
+ * request after it refreshes again. *)
+let () = test "concurrent first requests share one failed refresh" (fun () ->
+    match first_lister (), refreshing_set () with
     | _ when not (generates "secrets") ->
-      print_endline "purchase: skipped, this SDK lacks the secrets feature"
-    | _, None -> print_endline "purchase: skipped, this SDK declares no set a bought token goes to"
-    | None, _ -> print_endline "purchase: skipped, no entity of this SDK lists"
+      print_endline "refresh: skipped, this SDK lacks the secrets feature"
+    | _, None -> print_endline "refresh: skipped, this SDK declares no set a refreshed token goes to"
+    | None, _ -> print_endline "refresh: skipped, no entity of this SDK lists"
     | Some entname, Some set ->
       let made = Atomic.make 0 and failing = Atomic.make true in
-      let cl = buying_client set (signing_fetch ~failing made) in
+      let cl = refreshing_client set (signing_fetch ~failing made) in
       let raised = at_once (fun _ -> ignore (list_on cl entname)) in
       let shared = List.length (List.filter (fun m -> contains m "token exchange failed: 503") raised) in
       let first = Atomic.get made in
       Atomic.set failing false;
       let next = match list_on cl entname with _ -> "" | exception e -> fail_msg e in
-      Printf.printf "purchase: %d of %d first requests shared %d failed purchase(s)\n%!" shared width first;
-      check_int "purchases by the first requests" first 1;
-      check_int "first requests failed with the purchase's error" shared width;
+      Printf.printf "refresh: %d of %d first requests shared %d failed refresh(s)\n%!" shared width first;
+      check_int "refreshes by the first requests" first 1;
+      check_int "first requests failed with the refresh's error" shared width;
       check ("the request after the failure failed: " ^ next) (next = "");
-      check_int "purchases" (Atomic.get made) 2)
+      check_int "refreshes" (Atomic.get made) 2)
 
 let () =
   List.iter (fun m -> print_endline ("FAIL " ^ m)) (List.rev !failures);

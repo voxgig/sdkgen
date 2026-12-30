@@ -44,22 +44,22 @@
 // shared, and "this port ... does not claim to support" two threads building
 // chains at once), and its read cache is a mutated std::vector. So EVERY
 // touch of the chain, the credential and the exchange state happens under
-// ONE mutex (`mu_`): a resolution or a token purchase runs to completion
+// ONE mutex (`mu_`): a resolution or a token refresh runs to completion
 // before another thread reads the credential, which is go's "share the one
-// in-flight resolution/purchase" with the mutex doing the sharing - a thread
-// that arrives during a purchase blocks, then finds a fresh token and does
-// not buy again (the `current != used` check below). The inner transport is
+// in-flight resolution/refresh" with the mutex doing the sharing - a thread
+// that arrives during a refresh blocks, then finds a fresh token and does
+// not refresh again (the `current != used` check below). The inner transport is
 // ALWAYS called outside the lock, so a slow request never serialises the
-// others. The mutex is recursive because a token purchase may run a
+// others. The mutex is recursive because a token refresh may run a
 // caller-supplied options.system.fetch, and a callback that re-enters this
 // client (a nested direct(), say) must not deadlock on its own thread.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which buys a short-lived
+// the chain resolves is then a REFRESH token, which refreshes a short-lived
 // ACCESS token from a token endpoint (`exchange.path`, relative to
 // options.base); the access token is what every request carries, and when
 // a response status in `exchange.statuses` (401) says it is spent the
-// wrapper buys another and retries the same request once. Test mode buys
+// wrapper refreshes it and retries the same request once. Test mode refreshes
 // nothing and answers with a deterministic fake token.
 //
 // THE cpp-SPECIFIC SEAMS:
@@ -220,7 +220,7 @@ public:
 
   struct Track {
     long long resolves = 0; // chain resolutions that completed (hit or miss)
-    long long buys = 0;     // token purchases (test mode included)
+    long long refreshes = 0;     // token refreshes (test mode included)
     long long refused = 0;  // requests the fail-closed gate refused to send
   };
 
@@ -242,8 +242,8 @@ public:
 
     // What prepareAuth places: the config declares auth only where it places
     // a credential, and the client's set gives each scheme's kind and
-    // placement, with auth on or off. A bought token goes to the scheme that
-    // buys one, else to the set's first that sends a credential.
+    // placement, with auth on or off. A refreshed token goes to the scheme that
+    // refreshes its token, else to the set's first that sends a credential.
     Value listed = getp(util::declaredSet(ctx), "scheme");
     schemes_ = listed.is_list() ? *listed.as_list() : std::vector<Value>{};
     for (size_t i = 0; i < schemes_.size() && 0 > target_; i++) {
@@ -284,8 +284,8 @@ public:
     cache_ = fopt::foptBool(options, "cache", true);
 
     // Exchange config, normalised once. Null when off, so every later
-    // decision is a null check. A set with no scheme to place a bought token
-    // buys none.
+    // decision is a null check. A set with no scheme to place a refreshed token
+    // refreshes none.
     Value xopts = fopt::foptMap(options, "exchange");
     if (0 <= target_ && fopt::foptBool(xopts, "active", false)) {
       auto x = std::make_shared<Exchange>();
@@ -326,8 +326,8 @@ public:
       return id.empty() ? Value::undef() : util::option(ctx, util::OPTION(id));
     };
 
-    // A scheme that buys its token is asked for that token alone, and with
-    // the exchange on, the chain holds what buys it instead.
+    // A scheme that refreshes its token is asked for that token alone, and with
+    // the exchange on, the chain holds what refreshes it instead.
     for (size_t i = 0; i < schemes_.size(); i++) {
       const Value& scheme = schemes_[i];
       if (exchange_ && static_cast<int>(i) == target_) continue;
@@ -348,7 +348,7 @@ public:
       }
     }
 
-    // The exchange reads the records of the scheme it buys for, where the
+    // The exchange reads the records of the scheme it refreshes for, where the
     // set has one, else the feature's own options.
     Value slot = getName() == as_str(getp(tscheme, "feature")) ? getp(tscheme, "slot") : Value::undef();
     auto slotOf = [&slot](const char* key) { return as_str(getp(slot, key)); };
@@ -520,7 +520,7 @@ public:
 private:
   CtxPtr initctx_;
   // What prepareAuth places: the config declares auth only where it places a
-  // credential, and the client's set gives each scheme. A bought token goes to
+  // credential, and the client's set gives each scheme. A refreshed token goes to
   // the scheme at target_, its index in the set; -1 where none sends one.
   bool declared_ = false;
   std::vector<Value> schemes_;
@@ -551,10 +551,10 @@ private:
   std::string refresh_;
   std::string clientid_;
   std::string clientsecret_;
-  // When a token that stated its life is bought again, in steady-clock
+  // When a token that stated its life is refreshed again, in steady-clock
   // milliseconds; zero when it stated none.
   long long renewat_ = 0;
-  // The transport's refusal of the last purchase, which the gate throws in
+  // The transport's refusal of the last refresh, which the gate throws in
   // place of a resolution error.
   SdkErrorPtr refused_;
 
@@ -577,7 +577,7 @@ private:
     return false;
   }
 
-  // Every value this feature resolves or buys is a secret the SDK handles,
+  // Every value this feature resolves or refreshes is a secret the SDK handles,
   // and none arrives under an option key the intake registration saw.
   void registerSecret(const std::string& value) {
     CtxPtr ctx = nullptr == client ? nullptr : client->rootctx;
@@ -783,7 +783,7 @@ private:
   }
 
   // Renewed a minute early, as sekreto renews its own tokens, and never
-  // within a second of the purchase. No expires_in sets no expiry.
+  // within a second of the refresh. No expires_in sets no expiry.
   static long long expiry(const Value& expires) {
     double seconds = 0;
     if (expires.is_number()) {
@@ -832,21 +832,21 @@ private:
     return out;
   }
 
-  // A token past the life its purchase stated is replaced before it is
-  // sent. A failed purchase leaves it held for the API to judge, as a failed
-  // purchase on a refusal does. Called under mu_.
+  // A token past the life its refresh stated is replaced before it is
+  // sent. A failed refresh leaves it held for the API to judge, as a failed
+  // refresh on a refusal does. Called under mu_.
   void renew() {
     if (0 == renewat_ || nowMs() < renewat_) return;
-    if (!buy().empty()) refused_ = nullptr;
+    if (!refreshnow().empty()) refused_ = nullptr;
   }
 
-  // Buy an access token by the exchange's grant. Answers sekreto-style: a
+  // Refresh an access token by the exchange's grant. Answers sekreto-style: a
   // message, or "" for success with the token in cred_. Called under mu_.
-  std::string buy() {
+  std::string refreshnow() {
     const Exchange& x = *exchange_;
     refused_ = nullptr;
 
-    // TEST MODE BUYS NOTHING. The test feature replaces the transport so no
+    // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
     // request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
     // suite whose whole point is not needing one. A deterministic,
@@ -855,7 +855,7 @@ private:
     if (nullptr == client || "live" != client->mode) {
       cred_ = "test-" + x.response;
       registerSecret(cred_);
-      track_.buys++;
+      track_.refreshes++;
       return "";
     }
 
@@ -994,7 +994,7 @@ private:
     renewat_ = expiry(getp(parsed, "expires_in"));
     cred_ = token.as_string();
     registerSecret(cred_);
-    track_.buys++;
+    track_.refreshes++;
     return "";
   }
 
@@ -1121,7 +1121,7 @@ private:
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase, asked for by its record's id, else by the
+    // every later refresh, asked for by its record's id, else by the
     // credential's name. A miss is not fatal here - the credential the
     // caller set may already be a usable access token, and the API is what
     // gets to say whether it does.
@@ -1159,12 +1159,12 @@ private:
     }
     if (!cred_.empty()) {
       // Spend it: if it is stale the API answers with an expiry status and
-      // the wrapper buys another, which is the same path expiry takes anyway.
+      // the wrapper refreshes it, which is the same path expiry takes anyway.
       resolved_ = hit;
       return "";
     }
 
-    std::string berr = buy();
+    std::string berr = refreshnow();
     if (!berr.empty()) return berr;
     resolved_ = hit;
     return "";
@@ -1175,7 +1175,7 @@ private:
   Value transport(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                   const Fetcher& inner) {
     // A call that passes the client's one credential itself needs nothing
-    // resolved or bought for it.
+    // resolved or refreshed for it.
     std::vector<std::string> own = util::ownNames(ctx);
     bool owned = 0 <= target_ && owns(own, schemes_[target_]);
     if (lone_ && owned && initerr_.empty()) {
@@ -1237,16 +1237,16 @@ private:
 
       {
         std::lock_guard<std::recursive_mutex> lk(mu_);
-        // Another request may have bought a token while this one was in
-        // flight (the mutex made it wait for that purchase to finish).
-        // Spend what is current before buying: a second exchange for a
+        // Another request may have refreshed a token while this one was in
+        // flight (the mutex made it wait for that refresh to finish).
+        // Use what is current before refreshing: a second exchange for a
         // token that is already fresh is wasted, and on a provider that
         // invalidates the previous credential on issuance it breaks this
         // request's own retry.
         if (cred_.empty() || cred_ == used) {
-          std::string berr = buy();
+          std::string berr = refreshnow();
           if (!berr.empty()) {
-            // The purchase failed: answer with the API's own refusal rather
+            // The refresh failed: answer with the API's own refusal rather
             // than this one. The caller asked for data, and the refusal is
             // the more useful of the two - the exchange error is a symptom.
             refused_ = nullptr;

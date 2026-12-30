@@ -2064,7 +2064,7 @@ func TestConstructionWhatACallerSetsBesideASet(t *testing.T) {
 }
 
 // A set whose scheme needs a feature that is off, the signer or the secrets
-// feature that buys a token the caller does not hold, constructs where the
+// feature that refreshes a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
 // What the caller sets under the scheme's name goes out in its place.
 func TestConstructionA401NamesTheFeatureASetNeedsThatIsOff(t *testing.T) {

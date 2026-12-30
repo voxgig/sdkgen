@@ -226,7 +226,7 @@ object PrepareAuth {
         val cred = schemeCredential(ctx, scheme)
         if (cred == null || "" == cred) {
           lacking += scheme
-          // A token is bought by the secrets feature where the caller holds none.
+          // A token is refreshed by the secrets feature where the caller holds none.
           if (feature == null && "secrets" == scheme.get("feature")) feature = "secrets"
         }
         else {

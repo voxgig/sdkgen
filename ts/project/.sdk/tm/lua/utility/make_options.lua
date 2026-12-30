@@ -373,7 +373,7 @@ end
 
 
 -- A scheme has what it sends with: every slot's credential, or for a kind
--- that buys its token, the token or what buys one.
+-- that refreshes its token, the token or what refreshes it.
 local function scheme_met(scheme, value)
   local slot = type(scheme.slot) == "table" and scheme.slot or {}
   if scheme.kind == "client" then

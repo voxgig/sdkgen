@@ -415,7 +415,7 @@ internal fun authSet(ctx: Context, cleancfg: CleanConfig, config: Map<String, An
 
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 private fun schemeMet(scheme: Map<String, Any?>, value: (Any?) -> Boolean): Boolean {
   val slot = Helpers.toMapAny(scheme["slot"]) ?: linkedMapOf()
   return when (scheme["kind"]) {

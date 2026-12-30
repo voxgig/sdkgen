@@ -130,7 +130,7 @@ final class MakeOptions {
   }
 
   // A scheme has what it sends with: every slot's credential, or for a kind
-  // that buys its token, the token or what buys one.
+  // that refreshes its token, the token or what refreshes it.
   private static boolean schemeMet(Map<String, Object> scheme, Predicate<Object> value) {
     Map<String, Object> slot = Helpers.toMapAny(scheme.get("slot"));
     if (null == slot) {

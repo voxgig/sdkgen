@@ -31,7 +31,7 @@ const CLIENT_SECRET = 'client.secret'
 
 
 // Renewed a minute early, as sekreto renews its own tokens, and never within
-// a second of the purchase. A response without expires_in sets no expiry.
+// a second of the refresh. A response without expires_in sets no expiry.
 function expiry(expires: any): number | undefined {
   const seconds = Number(expires)
   return 0 < seconds ? Date.now() + Math.max(seconds - 60, 1) * 1000 : undefined
@@ -117,7 +117,7 @@ class SecretsFeature extends BaseFeature {
   _refresh?: string
   _clientid?: string
   _clientsecret?: string
-  _buying?: Promise<string>
+  _refreshing?: Promise<string>
   _cred?: string
   _renewat?: number
 
@@ -129,8 +129,8 @@ class SecretsFeature extends BaseFeature {
 
     // What PrepareAuth places: the config declares auth only where it places
     // a credential, and the client's set gives each scheme's kind and
-    // placement, with auth on or off. A bought token goes to the scheme that
-    // buys one, else to the set's first that sends a credential.
+    // placement, with auth on or off. A refreshed token goes to the scheme that
+    // refreshes its token, else to the set's first that sends a credential.
     const set = declaredSet(ctx)
     const schemes: any[] = Array.isArray(set?.scheme) ? set.scheme : []
     const target = schemes.find((s: any) => this.name === s.feature) ??
@@ -186,8 +186,8 @@ class SecretsFeature extends BaseFeature {
     }
     const value = (id: string | undefined) => null == id ? undefined : option(ctx, OPTION[id])
 
-    // A scheme that buys its token is asked for that token alone, and with
-    // the exchange on, the chain holds what buys it instead.
+    // A scheme that refreshes its token is asked for that token alone, and with
+    // the exchange on, the chain holds what refreshes it instead.
     for (const scheme of schemes) {
       if (null != this._exchange && scheme === target) {
         continue
@@ -204,7 +204,7 @@ class SecretsFeature extends BaseFeature {
       }
     }
 
-    // The exchange reads the records of the scheme it buys for, where the
+    // The exchange reads the records of the scheme it refreshes for, where the
     // set has one, else the feature's own options.
     const slot = this.name === target?.feature ? target.slot ?? {} : {}
     if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
@@ -351,7 +351,7 @@ class SecretsFeature extends BaseFeature {
     this._register(found)
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here — the credential the
+    // every later refresh. A miss is not fatal here — the credential the
     // caller set may already be a usable access token, and the API is
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
@@ -375,9 +375,9 @@ class SecretsFeature extends BaseFeature {
     const rootctx = this._client._rootctx
     const given = null == this._tokenid ? undefined : option(rootctx, OPTION[this._tokenid])
 
-    // A starting access token is spent before one is bought: if it is stale
-    // the API answers 401 and the transport wrapper buys another.
-    this._cred = 'string' === typeof given && '' !== given ? given : await this._buy()
+    // A starting access token is used before one is refreshed: if it is stale
+    // the API answers 401 and the transport wrapper refreshes it.
+    this._cred = 'string' === typeof given && '' !== given ? given : await this._refreshnow()
 
     return true
   }
@@ -389,46 +389,46 @@ class SecretsFeature extends BaseFeature {
 
 
   // A failed renewal leaves the token held for the API to judge, as a failed
-  // purchase on a refusal does.
+  // refresh on a refusal does.
   private async _renew(): Promise<void> {
     if (!this._expired()) {
       return
     }
 
     try {
-      this._cred = await this._buy()
+      this._cred = await this._refreshnow()
     }
     catch (_err) { }
   }
 
 
-  private _buy(): Promise<string> {
+  private _refreshnow(): Promise<string> {
     if ('live' !== this._client._mode) {
       return Promise.resolve('test-' + this._exchange.response)
     }
 
-    if (null != this._buying) {
-      return this._buying
+    if (null != this._refreshing) {
+      return this._refreshing
     }
 
-    const buying = this._buyonce()
+    const refreshing = this._refreshonce()
       .then(
         (token: string) => {
-          this._buying = undefined
+          this._refreshing = undefined
           return token
         },
         (err: any) => {
-          this._buying = undefined
+          this._refreshing = undefined
           throw err
         })
 
-    this._buying = buying
+    this._refreshing = refreshing
 
-    return buying
+    return refreshing
   }
 
 
-  private async _buyonce(): Promise<string> {
+  private async _refreshonce(): Promise<string> {
     const x = this._exchange
     const client = GRANT_CLIENT === x.grant
 
@@ -576,10 +576,10 @@ class SecretsFeature extends BaseFeature {
       }
       else {
         try {
-          token = await this._buy()
+          token = await this._refreshnow()
         }
         catch (err: any) {
-          // The purchase failed: answer with the API's own refusal rather
+          // The refresh failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the 401 is the
           // more useful of the two — the exchange error is a symptom.
           return res

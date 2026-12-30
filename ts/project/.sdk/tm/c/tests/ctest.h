@@ -378,7 +378,7 @@ static inline voxgig_list* ct_set_schemes(voxgig_value* set) {
 
 #define CT_SET_IDS 16
 
-// A set's options, scheme by scheme; of a scheme that buys its token, the
+// A set's options, scheme by scheme; of a scheme that refreshes its token, the
 // token. NULL-terminated.
 static inline size_t set_ids(voxgig_value* set, const char* ids[CT_SET_IDS + 1]) {
   size_t n = 0;

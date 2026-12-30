@@ -76,7 +76,7 @@ let err_to_value = err_to_value
  * `u_prepare_auth` to this name, make_spec_util calls it through the utility
  * record, and test/primary_utility_test.ml reaches `prepare_auth_util` by
  * `open Sdk_runtime` to drive the shared corpus section. All of that is
- * unchanged. The secrets feature does not call it: it re-places a bought
+ * unchanged. The secrets feature does not call it: it re-places a refreshed
  * token by the same gate. *)
 let prepare_auth_util = Sdk_prepare_auth.prepare_auth_util
 

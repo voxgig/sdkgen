@@ -79,12 +79,12 @@ import KOTLINPACKAGE.utility.partUrl
 // A broken vault never degrades into an unauthenticated request.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which buys a short-lived
+// the chain resolves is then a REFRESH token, which refreshes a short-lived
 // ACCESS token from a token endpoint (`exchange.path`, relative to
 // options.base); the access token is what every request carries, and when a
 // response status in `exchange.statuses` (401) says it is spent the wrapper
-// buys another and retries the same request once. Concurrent purchases
-// share the one in-flight exchange; test mode buys nothing and answers with
+// refreshes it and retries the same request once. Concurrent refreshes
+// share the one in-flight exchange; test mode refreshes nothing and answers with
 // a deterministic fake token.
 private const val REDIRECT_MAX = 5
 
@@ -95,7 +95,7 @@ private const val CLIENT_ID = "client.id"
 private const val CLIENT_SECRET = "client.secret"
 
 // Renewed a minute early, as sekreto renews its own tokens, and never within
-// a second of the purchase. A response without expires_in sets no expiry.
+// a second of the refresh. A response without expires_in sets no expiry.
 private fun expiry(expires: Any?): Long? {
   val seconds = when (expires) {
     is Number -> expires.toDouble()
@@ -138,7 +138,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private var client: SdkClient? = null
   private var rootctx: Context? = null
 
-  // Every value this feature resolves or buys is a secret the SDK handles,
+  // Every value this feature resolves or refreshes is a secret the SDK handles,
   // and none arrives under an option key the intake registration saw.
   private fun register(value: Any?) {
     val ctx = this.client?.getRootCtx() ?: return
@@ -167,7 +167,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
   // Exchange state: null config when off; the refresh credential, or the
   // client's own id and secret, the chain resolved; the single in-flight
-  // purchase.
+  // refresh.
   private var exchange: SecretsExchange? = null
   private var refresh: String = ""
   private var clientid: String = ""
@@ -182,12 +182,12 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
   private val lock = ReentrantLock()
   private val settled = lock.newCondition()
-  private val purchased = lock.newCondition()
+  private val refreshed = lock.newCondition()
   private var resolving: SecretsCall? = null
-  private var buying: SecretsBuy? = null
+  private var refreshing: SecretsRefresh? = null
 
   // The RESOLVED credential, injected into each request at the transport
-  // seam, and when a token bought is to be renewed. Guarded by `lock`; see
+  // seam, and when a token refreshed is to be renewed. Guarded by `lock`; see
   // the note at the head of this file.
   private var cred: String = ""
   private var renewat: Long? = null
@@ -214,7 +214,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     var err: RuntimeException? = null
   }
 
-  private class SecretsBuy {
+  private class SecretsRefresh {
     var done: Boolean = false
     var token: String = ""
     var err: RuntimeException? = null
@@ -243,8 +243,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.fopts = options
     this.active = FeatureOptions.foptBool(options, "active", false)
 
-    // What prepareAuth places, with auth on or off. A bought token goes to
-    // the scheme that buys one, else to the set's first that sends a credential.
+    // What prepareAuth places, with auth on or off. A refreshed token goes to
+    // the scheme that refreshes its token, else to the set's first that sends a credential.
     val schemes = Option.setSchemes(Option.declaredSet(ctx))
     val target = schemes.firstOrNull { this.name == it["feature"] } ?: schemes.firstOrNull { "hmac" != it["kind"] }
     this.target = target
@@ -270,7 +270,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.refreshname = if (refreshid == null) this.secretname else if (this.lone && "" != named) named else refreshid
     this.cache = FeatureOptions.foptBool(options, "cache", true)
 
-    // A set with no scheme to place a bought token buys none.
+    // A set with no scheme to place a refreshed token refreshes none.
     val xopts = FeatureOptions.foptMap(options, "exchange")
     if (null != target && FeatureOptions.foptBool(xopts, "active", false)) {
       val statuses = mutableListOf<Int>()
@@ -299,8 +299,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     // The explicit credentials, where set, are the first store in the chain.
     //
-    // A scheme that buys its token is asked for that token alone, and with
-    // the exchange on, the chain holds what buys it instead: a REFRESH token,
+    // A scheme that refreshes its token is asked for that token alone, and with
+    // the exchange on, the chain holds what refreshes it instead: a REFRESH token,
     // or the client's own id and secret. The credential option then means the
     // opposite thing - an access token the caller already holds - and is left
     // alone to serve as the starting access token (see hold).
@@ -342,7 +342,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       }
     }
 
-    // The exchange reads the records of the scheme it buys for, where the
+    // The exchange reads the records of the scheme it refreshes for, where the
     // set has one, else the feature's own options.
     val slot = if (this.name == target?.get("feature")) target["slot"] as? Map<*, *> else null
     fun slotOf(key: String): String? = slot?.get(key) as? String
@@ -550,7 +550,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase, asked for by its record's id and then by the
+    // every later refresh, asked for by its record's id and then by the
     // credential's name. A miss is not fatal here - the credential the caller
     // set may already be a usable access token, and the API is what gets to
     // say whether it does.
@@ -582,12 +582,12 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
     if ("" != apikey) {
       // A starting access token was supplied. Spend it: if it is stale the
-      // API answers with an expiry status and the transport wrapper buys
-      // another, which is the same path expiry takes anyway.
+      // API answers with an expiry status and the transport wrapper refreshes
+      // it, which is the same path expiry takes anyway.
       return true
     }
 
-    buy()
+    refreshNow()
 
     return true
   }
@@ -618,7 +618,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     // A call that passes the client's one credential itself needs nothing
-    // resolved or bought for it.
+    // resolved or refreshed for it.
     val own = ownNames(ctx)
     val owned = owns(own, this.target)
     if (this.lone && owned) {
@@ -644,20 +644,20 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return withrefresh(ctx, sendurl, fetchdef, inner)
   }
 
-  // renew replaces a token past the life its purchase stated. A failed
-  // purchase leaves the token held for the API to judge, as a failed purchase
+  // renew replaces a token past the life its refresh stated. A failed
+  // refresh leaves the token held for the API to judge, as a failed refresh
   // on a refusal does.
   private fun renew() {
     val at = this.lock.withLock { this.renewat } ?: return
     if (System.currentTimeMillis() >= at) {
       try {
-        buy()
+        refreshNow()
       } catch (_: RuntimeException) {
       }
     }
   }
 
-  // withrefresh buys a token and tries the request again when the API says
+  // withrefresh refreshes the token and tries the request again when the API says
   // the current one is spent.
   //
   // The retry rewrites the credential where the synchronous prepareAuth
@@ -691,9 +691,9 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         return res
       }
 
-      // Another request may have bought a token while this one was in
-      // flight. Concurrent expiries share the in-flight purchase, but
-      // STAGGERED ones do not - so spend what is current before buying: a
+      // Another request may have refreshed a token while this one was in
+      // flight. Concurrent expiries share the in-flight refresh, but
+      // STAGGERED ones do not - so use what is current before refreshing: a
       // second exchange for a token that is already fresh is wasted, and on
       // a provider that invalidates the previous credential on issuance it
       // breaks the first request's own retry.
@@ -704,9 +704,9 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         token = current
       } else {
         try {
-          token = buy()
+          token = refreshNow()
         } catch (err: RuntimeException) {
-          // The purchase failed: answer with the API's own refusal rather
+          // The refresh failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the refusal is
           // the more useful of the two - the exchange error is a symptom.
           return res
@@ -732,7 +732,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return this.lock.withLock { this.cred }
   }
 
-  // Puts what the chain resolved, and the exchange bought, where prepareAuth
+  // Puts what the chain resolved, and the exchange refreshed, where prepareAuth
   // placed each scheme's credential, over what the caller set under a scheme's
   // name and beside what the call passes: the token held for the scheme it
   // goes to, each other scheme's record. The hmac feature reads a signing
@@ -804,11 +804,11 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return pair
   }
 
-  // buy an access token with the refresh token. Concurrent callers share the
-  // ONE in-flight purchase; the slot is cleared once settled, so the next
-  // expiry buys a fresh token rather than replaying this result.
-  private fun buy(): String {
-    // TEST MODE BUYS NOTHING. The test feature replaces the transport so no
+  // refresh an access token with the refresh token. Concurrent callers share the
+  // ONE in-flight refresh; the slot is cleared once settled, so the next
+  // expiry refreshes the token rather than replaying this result.
+  private fun refreshNow(): String {
+    // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
     // request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
     // suite whose whole point is not needing one. A deterministic,
@@ -821,16 +821,16 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       return token
     }
 
-    var mine: SecretsBuy? = null
-    var waited: SecretsBuy? = null
+    var mine: SecretsRefresh? = null
+    var waited: SecretsRefresh? = null
 
     this.lock.withLock {
-      val cur = this.buying
+      val cur = this.refreshing
       if (null != cur) {
         waited = cur
       } else {
-        val b = SecretsBuy()
-        this.buying = b
+        val b = SecretsRefresh()
+        this.refreshing = b
         mine = b
       }
     }
@@ -839,7 +839,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     if (null != join) {
       this.lock.withLock {
         while (!join.done) {
-          this.purchased.await()
+          this.refreshed.await()
         }
       }
       val jerr = join.err
@@ -853,7 +853,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     var token = ""
     var err: RuntimeException? = null
     try {
-      token = buyonce()
+      token = refreshonce()
       register(token)
     } catch (e: RuntimeException) {
       err = e
@@ -865,13 +865,13 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       b.token = token
       b.err = err
       b.done = true
-      this.buying = null
+      this.refreshing = null
       if (null == err) {
         // Publish HERE, before the waiters wake: one writer, under the lock
         // - waiters consume the returned value.
         this.cred = token
       }
-      this.purchased.signalAll()
+      this.refreshed.signalAll()
     }
 
     if (null != err) {
@@ -907,7 +907,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return scheme + "://" + host + ":" + port
   }
 
-  private fun buyonce(): String {
+  private fun refreshonce(): String {
     val x = this.exchange!!
     val (clientid, clientsecret) = this.lock.withLock { this.clientid to this.clientsecret }
 

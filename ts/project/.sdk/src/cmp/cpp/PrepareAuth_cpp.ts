@@ -297,7 +297,7 @@ SpecPtr prepareAuth(CtxPtr ctx) {
     std::string cred = signs ? "" : credential(ctx, scheme);
     if (cred.empty()) {
       lacking.push_back(scheme);
-      // A token is bought by the secrets feature where the caller holds none.
+      // A token is refreshed by the secrets feature where the caller holds none.
       if (feature.empty()) feature = signs ? "hmac" : "secrets" == text(scheme, "feature") ? "secrets" : "";
       continue;
     }

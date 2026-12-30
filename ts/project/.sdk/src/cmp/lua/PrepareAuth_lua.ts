@@ -267,7 +267,7 @@ local function prepare_auth_util(ctx)
       local cred = credential(ctx, scheme)
       if cred == nil or cred == false or cred == "" then
         lacking[#lacking + 1] = scheme
-        -- A token is bought by the secrets feature where the caller holds none.
+        -- A token is refreshed by the secrets feature where the caller holds none.
         if feature == nil and scheme.feature == "secrets" then
           feature = "secrets"
         end
