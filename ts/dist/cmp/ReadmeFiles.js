@@ -16,17 +16,27 @@ const PLUGIN_METHODS = {
     stream: ['stream', 'open', 'pipe'],
     fs: ['save', 'saveInto'],
     resume: ['token'],
+    indirect: ['link'],
 };
+// The ways in which a handle moves a slot's bytes by a link.
+const LINK_WAYS = ['read'];
 // The plugin that speaks each session dialect, and how prose names it.
 const SESSION_DIALECT = {
     tus: { plugin: 'session-tus', name: '`tus` 1.0.0' },
     ietf: { plugin: 'session-rufh', name: 'the IETF draft "Resumable Uploads for HTTP"' },
 };
+// Whether a target's SDK ships a plugin, which names its source there by target.
+function shipsPlugin(plugin, target) {
+    const def = plugin?.def ?? {};
+    return 0 === Object.keys(def).length || null != def[target?.origname || target?.name];
+}
 // The handle methods a target's SDK carries: the two of core, then what the
-// binary feature and the plugins the project turned on add.
+// binary feature and the plugins the project turned on add. `links` holds the
+// ways in which its handles move bytes by a link, where they do.
 function fileMethods(model, target) {
     const feature = (0, FeatureDocs_1.featureDocs)(model, target).some((f) => 'binary' === f.name);
-    const plugins = !feature ? [] : Object.keys((0, types_1.getModelPath)(model, `main.${types_1.KIT}.feature.binary.plugin`, { required: false }) || {}).sort();
+    const active = !feature ? {} : (0, types_1.getModelPath)(model, `main.${types_1.KIT}.feature.binary.plugin`, { required: false }) || {};
+    const plugins = Object.keys(active).filter((name) => shipsPlugin(active[name], target)).sort();
     const methods = [...CORE_METHODS];
     if (feature) {
         methods.push('info');
@@ -34,7 +44,16 @@ function fileMethods(model, target) {
             methods.push(...(PLUGIN_METHODS[plugin] || []));
         }
     }
-    return { feature, plugins, methods };
+    return { feature, plugins, methods, ...(plugins.includes('indirect') ? { links: LINK_WAYS } : {}) };
+}
+function movesBy(slot, way) {
+    const link = slot.link?.[way];
+    return null != slot[way] ? '`' + slot[way] + '`' : null == link ? '' : (0, doctext_1.codeCell)(link.op) +
+        ('' === link.action ? '' : ' (action ' + (0, doctext_1.codeCell)(link.action) + ')') + ', by a link';
+}
+// The slots a handle moves one way, by an operation that takes the bytes or by a link.
+function slotsMoved(slots, way) {
+    return slots.filter((slot) => '' !== movesBy(slot, way));
 }
 // Names already in code spans, listed as prose.
 function codeListOf(names) {
@@ -53,14 +72,15 @@ function slotMediaCell(media) {
 }
 // What the handle does while the binary feature is inactive, or, in an SDK
 // without it, all it does.
-function coreSentence(lang, feature, token, buffer) {
+function coreSentence(lang, feature, token, linked, buffer) {
     const m = lang.methods;
     const quiet = [m.info.name, ...(token && null != m.token ? [m.token.name] : [])];
     return feature ?
         'While the `binary` feature is inactive, ' + m.bytes.name + ' reads the whole content ' +
             'and refuses a range, ' + m.put.name + ' sends its source without conditions, ' +
             codeListOf(quiet) + (1 === quiet.length ? ' answers' : ' answer') + ' nothing, and every ' +
-            'other method fails with `binary_feature_inactive`.' :
+            'other method fails with `binary_feature_inactive`' +
+            (linked ? ', as every method does for a slot moved by a link' : '') + '.' :
         m.bytes.name + ' reads the whole content into memory' + (null == buffer ? '' :
             ', within the client\'s `' + buffer + '` option') + ', and ' + m.put.name +
             ' sends content held in memory.';
@@ -78,8 +98,39 @@ already; with that file's ETag, only while the file is unchanged.
 }
 // The same for the slot an example takes, the first that is read or written.
 function slotNote(entity, slots, way) {
-    const slot = slots.find((s) => null != s[way]);
+    const slot = slotsMoved(slots, way)[0];
     return null == slot ? '' : tagNote((0, opExample_1.slotMatchItems)(entity, slot, way));
+}
+// Whether a slot's link can be asked for again. One that a create, an update or a list
+// answered with is only in that record.
+function askable(link) {
+    return '' !== link.action || 'load' === link.op;
+}
+function slotsAre(slots) {
+    return 1 === slots.length ? 'The slot ' + slotName(slots[0].name) + ' is' :
+        'The slots ' + codeListOf(slots.map((slot) => slotName(slot.name))) + ' are';
+}
+// What a handle does where an operation answers with a link to the bytes.
+function linkNote(slots, far) {
+    const linked = slotsMoved(slots, 'read').filter((slot) => null == slot.read);
+    if (0 === linked.length) {
+        return '';
+    }
+    const held = linked.filter((slot) => !askable(slot.link.read));
+    return `${slotsAre(linked)} read by a link: an operation answers with the URL of
+the file, often at another host, and the handle downloads the file from there
+in the same call. A host that is not one of the API's gets neither the
+client's headers nor its credential, and nothing it answers becomes a record.
+${held.length === linked.length ? '' : `The handle asks for another link where the one it has is about to expire or is
+refused. The entity's match gives the operation its path, query and header
+arguments; what else the operation takes goes in the call's \`args\` option, a
+plain object.
+`}${0 === held.length ? '' : `The link of ${codeListOf(held.map((slot) => slotName(slot.name)))} is only in the record that its operation answered with,
+so the handle asks for no other.
+`}${null == far ? '' : `For a file at a URL that you hold, ${far} has these methods
+too, except \`link()\`.
+`}
+`;
 }
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
@@ -95,10 +146,11 @@ const ReadmeRefCarried = (0, component_1.cmp)(function ReadmeRefCarried(props) {
     if (0 === carried.length) {
         return;
     }
+    const { links } = fileMethods(props.ctx$.model, props.target);
     (0, jostraca_1.Content)(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
-the first column. The request sends it as the header or cookie named.${0 === (0, opShape_1.carriedItems)((0, opShape_1.handlePoints)(props.entity)).length ? '' : `
+the first column. The request sends it as the header or cookie named.${0 === (0, opShape_1.carriedItems)((0, opShape_1.handlePoints)(props.entity, { links })).length ? '' : `
 A slot's handle, or an upload session, takes it from the entity's match.`}
 
 | Argument | Sent as | Operations | Required |
@@ -119,11 +171,11 @@ A slot's handle, or an upload session, takes it from the entity's match.`}
 const ReadmeRefSlots = (0, component_1.cmp)(function ReadmeRefSlots(props) {
     const { target, entity, ctx$ } = props;
     const lang = props.lang;
-    const slots = (0, opShape_1.entitySlots)(entity);
+    const { feature, plugins, methods, links } = fileMethods(ctx$.model, target);
+    const slots = (0, opShape_1.entitySlots)(entity, { links });
     if (0 === slots.length || !(0, codec_1.atTier)(target, 'encoded')) {
         return;
     }
-    const { feature, plugins, methods } = fileMethods(ctx$.model, target);
     const rows = slots.map((slot) => ({ slot, media: (0, opShape_1.slotMedia)(entity, slot) }));
     const bounded = rows.some((r) => null != r.media.max);
     (0, jostraca_1.Content)(`### Files
@@ -138,20 +190,21 @@ hook and every active feature applies to it. ${HANDLE_ARGS}
 | --- | --- | --- | --- |${bounded ? ' --- |' : ''}
 `);
     for (const r of rows) {
-        (0, jostraca_1.Content)(`| ${slotName(r.slot.name)} | ${null == r.slot.read ? '' : '`' + r.slot.read + '`'} | ${null == r.slot.write ? '' : '`' + r.slot.write + '`'} | ${slotMediaCell(r.media)} |${bounded ? ' ' + (r.media.max ?? '') + ' |' : ''}
+        (0, jostraca_1.Content)(`| ${slotName(r.slot.name)} | ${movesBy(r.slot, 'read')} | ${movesBy(r.slot, 'write')} | ${slotMediaCell(r.media)} |${bounded ? ' ' + (r.media.max ?? '') + ' |' : ''}
 `);
     }
+    const note = linkNote(slots, lang.far);
     (0, jostraca_1.Content)(`
-#### Handle methods
+${note}#### Handle methods
 
 | Method | Resolves to | Description |
 | --- | --- | --- |
 `);
-    const shown = methods.filter((key) => null != lang.methods[key]);
+    const shown = methods.filter((key) => null != lang.methods[key] && ('link' !== key || '' !== note));
     for (const key of shown) {
         methodRow(lang.methods[key]);
     }
-    const core = coreSentence(lang, feature, shown.includes('token'), (0, optionkey_1.optionPath)(ctx$.model, 'limit.buffer'));
+    const core = coreSentence(lang, feature, shown.includes('token'), '' !== note, (0, optionkey_1.optionPath)(ctx$.model, 'limit.buffer'));
     (0, jostraca_1.Content)(`
 ${core}${feature && 0 < plugins.length ? ' This SDK carries the ' +
         (0, FeatureDocs_1.codeList)(plugins) + ' plugin' + (1 === plugins.length ? '' : 's') + ' of the feature.' : ''}${null == lang.control ? '' : '\n' + lang.control}
@@ -159,7 +212,8 @@ A slot the entity does not have fails with \`binary_slot_unknown\`, and a
 read or a write the slot does not offer with \`binary_slot_direction\`.
 
 `);
-    if (null != lang.read && slots.some((s) => null != s.read)) {
+    const reads = 0 < slotsMoved(slots, 'read').length;
+    if (null != lang.read && reads) {
         (0, jostraca_1.Content)(`Read a slot:
 
 \`\`\`${lang.fence}
@@ -168,7 +222,7 @@ ${lang.read}
 
 ${slotNote(entity, slots, 'read')}`);
     }
-    if (null != lang.write && slots.some((s) => null != s.write)) {
+    if (null != lang.write && 0 < slotsMoved(slots, 'write').length) {
         (0, jostraca_1.Content)(`Write a slot:
 
 \`\`\`${lang.fence}
@@ -177,8 +231,7 @@ ${lang.write}
 
 ${slotNote(entity, slots, 'write')}`);
     }
-    if (shown.includes('save') && shown.includes('token') && null != lang.resumeOption &&
-        slots.some((s) => null != s.read)) {
+    if (shown.includes('save') && shown.includes('token') && null != lang.resumeOption && reads) {
         ReadmeRefResume({ lang });
     }
 });
@@ -264,9 +317,9 @@ ${tagNote([...(0, opExample_1.fileCallItems)(entity, 'create'), ...(0, opExample
 exports.ReadmeRefSession = ReadmeRefSession;
 // The README's look at one entity's files: what its slots are, and one call.
 const ReadmeEntityFiles = (0, component_1.cmp)(function ReadmeEntityFiles(props) {
-    const { target, entity } = props;
+    const { target, entity, ctx$ } = props;
     const lang = props.lang;
-    const slots = (0, opShape_1.entitySlots)(entity);
+    const slots = (0, opShape_1.entitySlots)(entity, { links: fileMethods(ctx$.model, target).links });
     if (0 === slots.length || !(0, codec_1.atTier)(target, 'encoded')) {
         return;
     }
@@ -275,13 +328,16 @@ const ReadmeEntityFiles = (0, component_1.cmp)(function ReadmeEntityFiles(props)
     const where = 0 === named.length ? 'its unnamed binary slot' :
         'its binary slot' + (1 === named.length && !unnamed ? ' ' + named[0] :
             's ' + (unnamed ? named.join(', ') + ' and its unnamed one' : codeListOf(named)));
-    const reads = null != lang.read && slots.some((s) => null != s.read);
+    const reads = null != lang.read && 0 < slotsMoved(slots, 'read').length;
     const example = reads ? lang.read : lang.write;
+    const linked = slots.some((slot) => null != slot.link);
+    const does = !linked ? ['reads', 'writes'] : [['reads', 'read'], ['writes', 'write']]
+        .filter(([, way]) => 0 < slotsMoved(slots, way).length).map(([verb]) => verb);
     (0, jostraca_1.Content)(`#### Files
 
 \`${entity.Name}\` keeps file content beside its record, in ${where}.
 The bytes never enter ${lang.data}; the slot's handle,
-\`${lang.handle(slots[0].name)}\`, reads and writes them.
+\`${lang.handle(slots[0].name)}\`, ${does.join(' and ')} them.
 `);
     if (null != example) {
         (0, jostraca_1.Content)(`
@@ -301,11 +357,12 @@ ${note}[REFERENCE.md](REFERENCE.md) lists every method of the handle.
 exports.ReadmeEntityFiles = ReadmeEntityFiles;
 // One line in the features section: which entities the binary feature serves.
 const ReadmeFeatureFiles = (0, component_1.cmp)(function ReadmeFeatureFiles(props) {
-    const { ctx$ } = props;
+    const { ctx$, target } = props;
     const entities = (0, types_1.getModelPath)(ctx$.model, `main.${types_1.KIT}.entity`, { required: false }) || {};
+    const { links } = fileMethods(ctx$.model, target);
     const holders = Object.keys(entities).sort()
         .map((key) => entities[key])
-        .filter((e) => null != e && false !== e.active && 0 < (0, opShape_1.entitySlots)(e).length)
+        .filter((e) => null != e && false !== e.active && 0 < (0, opShape_1.entitySlots)(e, { links }).length)
         .map((e) => e.Name || (0, jostraca_1.camelify)(e.name));
     if (0 === holders.length) {
         return;

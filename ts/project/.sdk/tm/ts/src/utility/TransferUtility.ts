@@ -11,6 +11,7 @@ const LOOPBACK = ['127.0.0.1', '[::1]', 'localhost']
 
 // The shortest text in a URL's query that is taken for a secret by its length.
 const SECRET_LENGTH = 16
+const STATED_LENGTH = 8
 
 const MEDIA_TYPE = /^(application|audio|font|image|message|model|multipart|text|video)\//
 
@@ -119,18 +120,20 @@ function declaredType(point: any, answered: string): boolean {
 
 
 // What a file answer must be before a byte of it is taken: uncoded where
-// `identity` holds, and of a type the operation declares. Its essence.
-function answeredFile(ctx: any, headers: any, identity: boolean): string {
+// `identity` holds, and of a type the operation, or its link, declares. Its essence.
+function answeredFile(ctx: any, headers: any, identity: boolean, linked?: string): string {
   const coding = contentCoding(headers)
   if ('' !== coding && identity) {
     throw ctx.error('binary_type_unexpected', 'The server answered a file compressed (' +
       'content-encoding ' + coding + '), which a file transfer never decodes.')
   }
   const type = essence(headerValue(headers, 'content-type'))
-  if (!declaredType(ctx.point, type)) {
+  const point = null == linked ? ctx.point : { response: { media: linked } }
+  if (!declaredType(point, type)) {
     throw ctx.error('binary_type_unexpected', 'The server answered ' +
-      ('' === type ? 'no media type' : type) + ' where the operation declares ' +
-      essence(ctx.point?.response?.media) + '.')
+      ('' === type ? 'no media type' : type) + ' where the ' +
+      (null == linked ? 'operation' : 'link') + ' declares ' +
+      essence(point?.response?.media) + '.')
   }
   return type
 }
@@ -227,11 +230,24 @@ function registerCapability(ctx: any, url: URL): void {
 }
 
 
+// What a link states as a header is a secret of its call too, but for a media
+// type or a short word.
+function registerStated(ctx: any, headers: Record<string, string>): void {
+  const add = ctx?.utility?.cleanAddCall
+  for (const [name, value] of 'function' === typeof add ? Object.entries(headers) : []) {
+    const held = value.split(/\s+/).filter((part) => secretValue(ctx, name, part, STATED_LENGTH))
+    if (0 < held.length) {
+      [value, ...held].forEach((form) => add(ctx, form))
+    }
+  }
+}
+
+
 // By its name, or as text too long for a word. A signed URL states plain values
 // too, such as `host` and `3600`, which a mask would hide wherever they occur.
-function secretValue(ctx: any, name: string, value: string): boolean {
+function secretValue(ctx: any, name: string, value: string, length = SECRET_LENGTH): boolean {
   return true === ctx.utility.cleanSecret?.(ctx, name, '') ||
-    (SECRET_LENGTH <= value.length && !/\s/.test(value) && !MEDIA_TYPE.test(value))
+    (length <= value.length && !/\s/.test(value) && !MEDIA_TYPE.test(value))
 }
 
 
@@ -719,6 +735,7 @@ export {
   capabilityForms,
   registerCapability,
   registerLocation,
+  registerStated,
   replayed,
   resendBody,
   timedTransfer,

@@ -886,6 +886,9 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   entity's match before it calls the slot's handle, where `way` is `read` or
   `write`: the id, then each argument the slot's endpoint requires, in the
   path, the query, a header or a cookie.
+  **`slotArgsItems(ent, slot, way)`** — what the same example gives in the
+  call's `args` option: where a link moves the slot's bytes, each field that
+  the operation which answers with the link requires in its body.
   **`sessionMatchItems(ent)`** — the same for the `send` of an upload
   session, without the path parameters, which the record that its `create`
   answered gives.

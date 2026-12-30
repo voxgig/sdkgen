@@ -204,23 +204,27 @@ function selectPoint(ctx) {
       'Operation "' + op.name + '" has no endpoint definitions.')
   }
 
+  const linking = ctx.transfer?.linking
+  /** @type {Point[]} */
+  const points = null == linking ? op.points : op.points.filter(linking)
+
   // Operation argument has priority, but also look in current data or match.
   const reqselector = getprop(ctx, 'req' + op.input)
   const selector = getprop(ctx, op.input)
 
   // A lone point still needs the call's action to agree with its own; the
   // selection below refuses a mismatch either way.
-  if (1 === op.points.length &&
-    sameAction(getprop(reqselector, '$action'), getprop(op.points[0].select, '$action'))) {
-    ctx.point = op.points[0]
+  if (1 === points.length &&
+    sameAction(getprop(reqselector, '$action'), getprop(points[0].select, '$action'))) {
+    ctx.point = points[0]
   }
   else {
     // Of the points the call satisfies, the one whose path it names most
     // closely; the first of equals.
     let point
     let best = -1
-    for (let i = 0; i < op.points.length; i++) {
-      const cand = op.points[i]
+    for (let i = 0; i < points.length; i++) {
+      const cand = points[i]
       const select = cand.select
       let found = true
 
@@ -262,7 +266,7 @@ function selectPoint(ctx) {
       // canonical route is longer). An unbuildable action request is an
       // error, never a silent request to some other endpoint.
       if (null != reqselector.$action) {
-        const acting = op.points.filter((/** @type {any} */ cand) =>
+        const acting = points.filter((/** @type {any} */ cand) =>
           reqselector.$action === (cand.select && cand.select.$action))
         if (0 === acting.length) {
           return ctx.error('point_action_invalid', 'Operation "' + op.name +
@@ -275,14 +279,16 @@ function selectPoint(ctx) {
 
       // A call without an action falls back to a point without one, as
       // generation does, and only to a route the call can fill.
-      const plain = op.points.filter((/** @type {any} */ cand) => null == (cand.select && cand.select.$action))
+      const plain = points.filter((/** @type {any} */ cand) => null == (cand.select && cand.select.$action))
 
       if (0 === plain.length) {
         return ctx.error('point_action_required', 'Operation "' + op.name +
           '" has only action endpoints; pass $action to choose one.')
       }
 
-      const fillable = plain.filter((/** @type {any} */ cand) => 0 === unfilled(ctx, cand).length)
+      // A link that the entity's record holds needs no request, so no route.
+      const fillable = plain.filter((/** @type {any} */ cand) =>
+        ctx.transfer?.held || 0 === unfilled(ctx, cand).length)
 
       if (0 === fillable.length) {
         return ctx.error('point_no_match', 'Operation "' + op.name +

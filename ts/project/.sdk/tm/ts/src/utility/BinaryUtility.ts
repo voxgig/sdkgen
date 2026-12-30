@@ -152,15 +152,42 @@ function inMemory(value: any): boolean {
 }
 
 
+type MoveOptions = Record<string, any>
+
+
+// A file at a URL the caller holds, moved as a slot handle moves an entity's.
+type BinaryFar = {
+  bytes(opts?: MoveOptions, ctrl?: MoveOptions): Promise<Uint8Array>
+  stream(opts?: MoveOptions, ctrl?: MoveOptions): Promise<any>
+  open(opts?: MoveOptions, ctrl?: MoveOptions): Promise<any>
+  pipe(sink: any, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
+  save(path: string, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
+  saveInto(dir: string, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
+  info(): Record<string, any> | undefined
+  token(): Record<string, any> | undefined
+}
+
+
+type FarOptions = {
+  method?: string
+  headers?: Record<string, string>
+  type?: string
+  digest?: string
+  expires?: string | number
+}
+
+
 type BinarySources = {
   bytes: typeof binary.bytes
   stream: (stream: any, opts?: SourceOptions & { size?: number }) => BinarySourceBase
   path: (path: string, opts?: SourceOptions) => BinarySourceBase
+  link: (url: string, opts?: FarOptions) => BinaryFar
 }
 
 
-// A client's source constructors. Those beyond bytes belong to a plugin of
-// the binary feature, reached through the client while it is active.
+// A client's source constructors, and the file at a link. Those beyond bytes
+// belong to a plugin of the binary feature, reached through the client while
+// it is active.
 function makeBinary(client: any): BinarySources {
   const make = (plugin: string, kind: string, args: any[]) => {
     const source = client._binary?.source?.(kind)
@@ -174,6 +201,7 @@ function makeBinary(client: any): BinarySources {
     bytes: binary.bytes,
     stream: (stream: any, opts?: any) => make('stream plugin', 'stream', [stream, opts]),
     path: (path: string, opts?: any) => make('fs plugin', 'path', [path, opts]),
+    link: (url: string, opts?: any) => make('indirect plugin', 'link', [url, opts]),
   }
 }
 
@@ -481,6 +509,7 @@ export {
 }
 
 export type {
+  BinaryFar,
   BinarySources,
   BodyItem,
   SourceOptions,

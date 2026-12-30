@@ -1,4 +1,5 @@
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {{ op: string, action?: string }} Filed */
 
 // The custom action a call names: `$action` in its own request argument,
 // never in a response.
@@ -14,20 +15,37 @@ function opAction(ctx) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @returns {Filed}
+ */
+function opCalled(ctx) {
+  return { op: ctx?.op?.name || '_', action: opAction(ctx) }
+}
+
+
+// A file that a link moves is filed as its slot's own operation.
+/**
+ * @param {Context} ctx
+ * @returns {Filed}
+ */
+function opFiled(ctx) {
+  const filed = ctx?.transfer?.filed
+  return null == filed?.op ? opCalled(ctx) : { op: filed.op, action: filed.action || undefined }
+}
+
+
 // The keys an operation is looked up and filed by, most specific first:
 // `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
 /**
  * @param {Context} ctx
+ * @param {Filed} [filed]
  * @returns {string[]}
  */
-function opKeys(ctx) {
-  const op = ctx?.op || {}
-  const name = op.name || '_'
-  const base = (op.entity || ctx?.entity?.name || '_') + '.' + name
-  const action = opAction(ctx)
-  return null == action ? [base, name, '*'] : [base + ':' + action, base, name, '*']
+function opKeys(ctx, { op, action } = opCalled(ctx)) {
+  const base = (ctx?.op?.entity || ctx?.entity?.name || '_') + '.' + op
+  return null == action ? [base, op, '*'] : [base + ':' + action, base, op, '*']
 }
-
 
 
 // The name a call is filed under for a consumer to read: its first key, with
@@ -38,8 +56,9 @@ function opKeys(ctx) {
  * @returns {string}
  */
 function opFileKey(ctx) {
-  const action = opAction(ctx)
-  const keys = opKeys(ctx)
+  const filed = opFiled(ctx)
+  const { action } = filed
+  const keys = opKeys(ctx, filed)
   if (null == action) {
     return keys[0]
   }
@@ -50,6 +69,7 @@ function opFileKey(ctx) {
 
 module.exports = {
   opAction,
+  opFiled,
   opFileKey,
   opKeys,
 }

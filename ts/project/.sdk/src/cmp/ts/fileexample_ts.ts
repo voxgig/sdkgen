@@ -1,6 +1,6 @@
 
 import {
-  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, slotArgsItems, sessionMatchItems,
   fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession, fact,
   optionPath,
 } from '@voxgig/sdkgen'
@@ -39,8 +39,8 @@ function objectLiteral(items: Item[]): string {
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins } = fileMethods(model, target)
-  const slots = entitySlots(ent)
+  const { feature, plugins, links } = fileMethods(model, target)
+  const slots = entitySlots(ent, { links })
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : '\'' + slot + '\'') + ')'
@@ -57,14 +57,19 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const matched = (slot: any, way: 'read' | 'write') =>
     'const ' + eVar + ' = client.' + ent.Name + '()\n' +
     eVar + '.match(' + objectLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
+  // What the operation that answers with a slot's link takes besides the match.
+  const args = (slot: any, way: 'read' | 'write') => {
+    const items = exampleItems(ent, slotArgsItems(ent, slot, way))
+    return 0 === items.length ? '' : ', args: ' + objectLiteral(items)
+  }
 
-  const reader = slots.find((s: any) => null != s.read)
-  const writer = slots.find((s: any) => null != s.write)
+  const reader = slots.find((s: any) => shows(s, 'read'))
+  const writer = slots.find((s: any) => shows(s, 'write'))
 
   const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       'const handle = ' + handle(reader.name) + '\n' +
-      'const head = await handle.bytes({ range: { start: 0, length: 4 } })\n' +
+      'const head = await handle.bytes({ range: { start: 0, length: 4 }' + args(reader, 'read') + ' })\n' +
       'const info = handle.info()' :
       'const content = await ' + handle(reader.name) + '.bytes()')
 
@@ -77,11 +82,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'const handle = ' + handle(reader.name) + '\n' +
     'try {\n' +
-    '  await handle.save(\'' + ent.name + '.bin\', { keepPartial: true })\n' +
+    '  await handle.save(\'' + ent.name + '.bin\', { keepPartial: true' + args(reader, 'read') + ' })\n' +
     '}\n' +
     'catch (err: any) {\n' +
     '  if (null == err.resume) throw err\n' +
-    '  await handle.save(\'' + ent.name + '.bin\', { resume: err.resume })\n' +
+    '  await handle.save(\'' + ent.name + '.bin\', { resume: err.resume' + args(reader, 'read') + ' })\n' +
     '}'
 
   const returns = 'Promise<' + cls + '>'
@@ -95,6 +100,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'restarted }` at most every 100 ms and once at the end.' : '.'),
     read,
     write,
+    far: '`client.binary.link(url)`',
     resumeOption: { keep: '`keepPartial: true`', resume: '`resume`', error: '`err.resume`' },
     resume,
     session: sessionMethods(cls),
@@ -165,8 +171,24 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         desc: 'The resume token of this slot\'s last download kept partial, as plain data, ' +
           'if any.',
       },
+      link: {
+        name: '`link()`',
+        sig: 'link(way: \'read\', opts?: object, ctrl?: object)',
+        returns: 'Promise<{ url, method, headers, expires? }>',
+        desc: 'The link to a slot that is moved by one, for a program that moves the bytes ' +
+          'itself: `expires` is an ISO time, where the API states one. No byte moves, and the ' +
+          'link is a secret. Option: `args`.',
+      },
     },
   }
+}
+
+
+// Whether an example can move a slot's bytes: not where only a record that an operation
+// answered with before holds the link.
+function shows(slot: any, way: 'read' | 'write'): boolean {
+  const link = slot.link?.[way]
+  return null != slot[way] || (null != link && ('' !== link.action || 'load' === link.op))
 }
 
 
@@ -239,22 +261,22 @@ function fileSeed(model: any, entities: any[], target: any): {
 } {
   const entity: Record<string, any> = {}
   const binary: Record<string, any> = {}
-  const { plugins } = fileMethods(model, target)
+  const { plugins, links } = fileMethods(model, target)
   const resumes = plugins.includes('fs') && plugins.includes('resume')
   const content = resumes ? 'Example file content, long enough to break and resume a download.' :
     'Example file content.'
   for (const ent of entities) {
-    const slots = entitySlots(ent)
+    const slots = entitySlots(ent, { links })
     if (0 === slots.length) {
       continue
     }
     const record: Record<string, any> = {}
     const held: Record<string, any> = {}
     for (const s of slots) {
-      if (null != s.write) {
+      if (shows(s, 'write')) {
         exampleItems(ent, slotMatchItems(ent, s, 'write')).forEach((it) => { record[it.name] = it.value })
       }
-      if (null != s.read) {
+      if (shows(s, 'read')) {
         exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
       }
       held['' === s.name ? '$body' : s.name] = {

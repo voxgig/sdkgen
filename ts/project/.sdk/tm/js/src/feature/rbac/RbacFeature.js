@@ -1,7 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { opAction, opKeys } = require('../../utility/OpKeyUtility')
+const { opAction, opFiled, opKeys } = require('../../utility/OpKeyUtility')
 
 
 // Client-side role/permission enforcement. Before an operation resolves its
@@ -42,7 +42,7 @@ class RbacFeature extends BaseFeature {
     }
 
     const required = this._required(ctx)
-    if (null == required) {
+    if (0 === required.length) {
       // No rule: honour the default policy.
       if (true === this._options.deny) {
         return this._reject(ctx, '<default-deny>')
@@ -50,23 +50,24 @@ class RbacFeature extends BaseFeature {
       return
     }
 
-    if (this._granted.has('*') || this._granted.has(required)) {
-      this._track(ctx, required, true)
+    const missing = this._granted.has('*') ? undefined :
+      required.find((permission) => !this._granted.has(permission))
+    if (null == missing) {
+      this._track(ctx, required[0], true)
       return
     }
 
-    return this._reject(ctx, required)
+    return this._reject(ctx, missing)
   }
 
 
+  // What the rules ask of the call's own operation and, for a file that a link
+  // moves, of the slot's.
   _required(ctx) {
     const rules = this._options.rules || {}
-    for (const key of opKeys(ctx)) {
-      if (null != rules[key]) {
-        return rules[key]
-      }
-    }
-    return null
+    const asked = [opKeys(ctx), opKeys(ctx, opFiled(ctx))]
+      .map((keys) => keys.map((key) => rules[key]).find((rule) => null != rule))
+    return asked.filter((rule, i) => null != rule && i === asked.indexOf(rule))
   }
 
 

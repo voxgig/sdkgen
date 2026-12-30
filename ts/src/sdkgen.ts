@@ -136,7 +136,7 @@ import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
 import {
   idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems,
-  slotMatchItems, sessionMatchItems, fileExampleText,
+  slotMatchItems, slotArgsItems, sessionMatchItems, fileExampleText,
 } from './helpers/opExample'
 import type { PrimaryCall, ArgItem, MockExample, MockItem } from './helpers/opExample'
 import type { ExampleInput, ExampleParts, Grammar, OwnFetchLoad } from './helpers/exampleCall'
@@ -1447,6 +1447,7 @@ export {
   fileCallItems,
   fileExampleText,
   slotMatchItems,
+  slotArgsItems,
   sessionMatchItems,
   featureOf,
   availableFeatures,

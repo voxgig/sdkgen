@@ -79,6 +79,7 @@ async function makeRequest(ctx) {
       response = new Response({ err: abortError(ctx, fetched) })
     }
     else {
+      ctx.out.answerUrl = fetched.url || fetchdef.url
       registerLocation(ctx, fetchdef.url, fetched)
       response = new Response(fetched)
     }

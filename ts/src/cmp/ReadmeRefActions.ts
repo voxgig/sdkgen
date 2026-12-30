@@ -7,6 +7,7 @@ import { codeCell } from '../helpers/doctext'
 import { bodyNote } from '../helpers/media'
 import { actionUses, entitySlots } from '../helpers/opShape'
 import { targetLanguage } from '../helpers/targetLanguage'
+import { fileMethods } from './ReadmeFiles'
 
 
 // An entity's actions, inside its REFERENCE entry, with a call of one. `call` writes that
@@ -66,11 +67,19 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
 `)
   }
 
-  const slots = atTier(target, 'encoded') ?
-    entitySlots(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``) : []
+  const files = atTier(target, 'encoded')
+  const slots = !files ? [] :
+    entitySlots(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``)
+  const { links = [] } = fileMethods(ctx$.model, target)
+  const linking = (!files ? [] : entitySlots(entity, { links })).flatMap((slot) =>
+    links.filter((way) => null == slot[way] && '' !== (slot.link?.[way]?.action ?? ''))
+      .map((way) => ({ way, slot: slot.name, action: slot.link![way]!.action })))
   Content(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
-`}
+`}${linking.map(({ way, slot, action }) => `
+${codeCell(action)} answers with a link to a file. To ${way} the file, use the entity's ${
+    '' === slot ? 'unnamed slot' : `slot ${codeCell(slot)}`}: see Files below.
+`).join('')}
 ${notes.join('')}The API definition gives the type of each argument and says what else an action
 takes. An action's answer need not be a record of this entity.
 

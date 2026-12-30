@@ -369,6 +369,7 @@
     "serverVariableOption",
     "serverVariables",
     "sessionMatchItems",
+    "slotArgsItems",
     "slotMatchItems",
     "slotMedia",
     "snakify",

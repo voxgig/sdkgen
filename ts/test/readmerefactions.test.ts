@@ -4,6 +4,7 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import {
   actionEntities, bundledLanguage, bundledTargets, docsRoot, entityOnly, generateFiles, makeModel, matchSlotModel,
 } from './generateharness'
+import { INDIRECT_MODEL } from './codeccases'
 
 
 const KIT = 'kit'
@@ -111,6 +112,16 @@ describe('the actions section of each REFERENCE', () => {
     const { Scan, Crew } = (await written(actionEntities())).ts
     ok(Scan.text.includes('To move the file of `image`,'), Scan.text)
     ok(!Crew.text.includes('To move the file'), Crew.text)
+  })
+
+
+  test('says which slot takes the file that an action answers with a link to, where the target has the plugin', async () => {
+    const files = await generateFiles(makeModel(targets, undefined, INDIRECT_MODEL +
+      '\nmain: kit: feature: binary: plugin: indirect: active: true', ['test', 'log', 'binary']), docsRoot({ nodes: [] }))
+    const says = targets.filter((target) => files[target + '/REFERENCE.md'].includes('`poster_link` answers with a link ' +
+      'to a file. To read the file, use the entity\'s slot `poster`: see Files below.'))
+    const word = targets.filter((target) => /link to a file/.test(files[target + '/REFERENCE.md']))
+    deepStrictEqual([says, word], [['js', 'ts'], ['js', 'ts']])
   })
 
 

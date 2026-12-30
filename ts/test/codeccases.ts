@@ -769,11 +769,183 @@ main: kit: flow: FileLogoFlow: {
 `
 
 
+const CLIP_ID = 'g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "c01" } ] }'
+
+// A link in a plain load's record, in the answers of actions, one of them among
+// the headers, and in what a create answers; each part of one stated somewhere.
+// The reel's file moves directly too, up to a size.
+const INDIRECT_MODEL = `
+main: kit: entity: clip: {
+  alias: field: {}
+  name: "clip"
+  id: { field: "id", name: "id" }
+  field: {
+    id:        { name: "id",        kind: "field", type: "\`$STRING\`" }
+    title:     { name: "title",     kind: "field", type: "\`$STRING\`" }
+    cover_url: { name: "cover_url", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id":        { h: 'Id',        n: "id",        r: false, t: "\`$STRING\`" }
+    "title":     { h: 'Title',     n: "title",     r: false, t: "\`$STRING\`" }
+    "cover_url": { h: 'Cover url', n: "cover_url", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [
+        {
+          ${CLIP_ID}
+          m: "GET", o: "/clip/{id}", s: [{ lit: "clip" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [
+            { url: "cover_url", slot: "cover", dir: "read", expires: "cover_until", media: "image/*" }
+            { url: "cover_upload_url", slot: "cover", dir: "write" }
+          ] }
+        }
+        {
+          ${CLIP_ID}
+          m: "GET", o: "/clip/{id}/audio-link", s: [{ lit: "clip" }, { var: "id" }, { lit: "audio-link" }]
+          q: { "$action": "audio_link", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [ {
+            url: "link.href", slot: "audio", dir: "read", expires: "link.until", method: "link.method"
+            headers: "link.headers", digest: "link.sha256", media: "audio/wav", origins: ["https://files.example.net"]
+          } ] }
+        }
+        {
+          ${CLIP_ID}
+          m: "GET", o: "/clip/{id}/poster-link", s: [{ lit: "clip" }, { var: "id" }, { lit: "poster-link" }]
+          q: { "$action": "poster_link", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [ { url: "header:location", slot: "poster", dir: "read" } ] }
+        }
+      ]
+    }
+    create: {
+      name: "create"
+      points: [
+        {
+          g: { params: [ { k: "param", n: "shelf_id", or: "shelf_id", r: true, t: "\`$STRING\`", ex: "h01" } ] }
+          m: "POST", o: "/shelf/{shelf_id}/clip", s: [{ lit: "shelf" }, { var: "shelf_id" }, { lit: "clip" }]
+          q: { exist: ["shelf_id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [
+            { url: "preview.url", slot: "preview", dir: "read", expires: "preview.expires_in" }
+            { url: "upload.url", slot: "preview", dir: "write", fields: "upload.fields" }
+          ] }
+        }
+        {
+          ${CLIP_ID}
+          m: "POST", o: "/clip/{id}/audio-upload-link", s: [{ lit: "clip" }, { var: "id" }, { lit: "audio-upload-link" }]
+          q: { "$action": "audio_upload_link", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [ {
+            url: "url", slot: "audio", dir: "write", expires: "expires_in", method: "method"
+            headers: { "x-ref": "ref" }
+            complete: { op: "update", action: "audio_done", fields: { upload_id: "upload_id" } }
+          } ] }
+        }
+      ]
+    }
+    update: {
+      name: "update"
+      points: [
+        {
+          ${CLIP_ID}
+          m: "POST", o: "/clip/{id}/export-link", s: [{ lit: "clip" }, { var: "id" }, { lit: "export-link" }]
+          q: { "$action": "export_link", exist: ["id"] }
+          bf: ["title"], br: ["title"]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [ { url: "url", slot: "export", dir: "read", headers: { "x-ref": "ref" } } ] }
+        }
+        {
+          ${CLIP_ID}
+          m: "POST", o: "/clip/{id}/audio-done", s: [{ lit: "clip" }, { var: "id" }, { lit: "audio-done" }]
+          q: { "$action": "audio_done", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+  }
+}
+
+main: kit: entity: reel: {
+  alias: field: {}
+  name: "reel"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`" }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id":    { h: 'Id',    n: "id",    r: false, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [
+        {
+          ${CLIP_ID}
+          m: "GET", o: "/reel/{id}", s: [{ lit: "reel" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          ${CLIP_ID}
+          m: "GET", o: "/reel/{id}/master", s: [{ lit: "reel" }, { var: "id" }, { lit: "master" }]
+          q: { "$action": "master", exist: ["id"] }
+          rs: { kind: "raw", media: "application/octet-stream", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+    update: {
+      name: "update"
+      points: [
+        {
+          ${CLIP_ID}
+          m: "PUT", o: "/reel/{id}/master", s: [{ lit: "reel" }, { var: "id" }, { lit: "master" }]
+          q: { "$action": "master", exist: ["id"] }
+          rb: { kind: "raw", media: "application/octet-stream", binary: true }
+          bn: { max: 2097152 }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          ${CLIP_ID}
+          m: "POST", o: "/reel/{id}/master-upload-link", s: [{ lit: "reel" }, { var: "id" }, { lit: "master-upload-link" }]
+          q: { "$action": "master_upload_link", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [ {
+            url: "url", slot: "master", dir: "write", send: { method: "POST", headers: { "x-kind": "master" }, file: "content" }
+          } ] }
+        }
+      ]
+    }
+  }
+}
+
+main: kit: flow: BasicClipFlow: {
+  entity: "clip", kind: "basic", name: "BasicClipFlow"
+  step: [
+    { o: "load", i: { ref: "clip_ref01", srcdatavar: "clip_ref01_data", suffix: "_dt0" } }
+  ]
+}
+
+main: kit: flow: BasicReelFlow: {
+  entity: "reel", kind: "basic", name: "BasicReelFlow"
+  step: [
+    { o: "load", i: { ref: "reel_ref01", srcdatavar: "reel_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`
+
+
 export {
   APP_SESSION_MODEL,
   CODEC_CASES,
   CODEC_MODEL,
   FILE_ALONE_MODEL,
+  INDIRECT_MODEL,
   KEPT_MODEL,
   LEDGER_MODEL,
   SESSION_MODEL,
