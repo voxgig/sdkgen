@@ -243,12 +243,13 @@ local function named_options(options)
   local seeds = feature_path("test", "entity")
   local held = walk(out, seeds)
   if type(held) == "table" then
-    out = replaced(out, seeds, plainmod.plain(held))
+    out = replaced(out, seeds, plainmod.answered(plainmod.plain(held)))
   end
   local list = walk(out, OPTION.feature.path)
   for i, block in ipairs(vs.islist(list) and list or {}) do
     if type(block) == "table" and block.name == "test" and type(block.entity) == "table" then
-      list = plainmod.copied(list, { [i] = replaced(block, "entity", plainmod.plain(block.entity)) }, false)
+      local seeded = replaced(block, "entity", plainmod.answered(plainmod.plain(block.entity)))
+      list = plainmod.copied(list, { [i] = seeded }, false)
       out = replaced(out, OPTION.feature.path, list)
     end
   end

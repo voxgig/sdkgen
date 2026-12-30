@@ -1849,7 +1849,8 @@ describe("pipeline", function()
       local first = an_entity(sdk.test({}))
       if first == nil then return pending("this SDK has no entity") end
       local name = first:get_name()
-      local seeds = { [name] = { e1 = { at = day(), home = locked({ tags = { labelled("t") } }) } } }
+      local seeds = { [name] = { e1 = { at = day(), home = locked({ tags = { labelled("t") }, none = json.null }),
+        none = json.null } } }
       local want = { id = "e1", at = DAY, home = { tags = { "t" } } }
       for form, client in pairs({
         test = sdk.test({ entity = seeds }),
@@ -1858,7 +1859,12 @@ describe("pipeline", function()
       }) do
         local ent = an_entity(client)
         assert.are.same(want, mocked(ent, "load", { reqmatch = { id = "e1" } }), form)
-        assert.are.same({ id = "e2", at = DAY }, mocked(ent, "create", { reqdata = { id = "e2", at = day() } }), form)
+        assert.are.same({ id = "e2", at = DAY },
+          mocked(ent, "create", { reqdata = { id = "e2", at = day(), none = json.null } }), form)
+        assert.are.same({ id = "e1", home = { tags = { "t" }, v = 1 } }, mocked(ent, "update", {
+          reqdata = { id = "e1", at = json.null, home = { v = 1, none = json.null } } }), form)
+        assert.are.same({ id = "e1", home = {} }, mocked(ent, "update", {
+          reqdata = { id = "e1", home = { v = json.null, tags = json.null } } }), form)
       end
       assert.are.equal("table", type(seeds[name].e1.at), "the caller's own seeds changed")
     end)
