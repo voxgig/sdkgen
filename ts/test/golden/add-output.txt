@@ -1612,7 +1612,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/origin.t 326147d970d6
+tm/perl/t/origin.t 942041afeca3
 tm/perl/t/pipeline.t 4dda1fc5ab98
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm 0c697244c381
@@ -1649,7 +1649,7 @@ tm/perl/utility/make_url.pm c1f01d21b626
 tm/perl/utility/media.pm cd238fe1a7d9
 tm/perl/utility/op_key.pm 3f511ddd2ebe
 tm/perl/utility/option.pm f3fddac210fa
-tm/perl/utility/origin.pm c18346972883
+tm/perl/utility/origin.pm 3a75e15b7edb
 tm/perl/utility/param.pm fcd0dd870796
 tm/perl/utility/plain.pm 9cfb063a5547
 tm/perl/utility/prepare_body.pm 49250314425e
@@ -1736,7 +1736,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/OriginTest.php c468ecaec00e
+tm/php/test/OriginTest.php 3df3b2c396ab
 tm/php/test/PipelineTest.php a013ad5bbd0d
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php ab02723110bb
@@ -1766,7 +1766,7 @@ tm/php/utility/MakeUrl.php f5b3781ef566
 tm/php/utility/Media.php 0e63fa4566ac
 tm/php/utility/OpKey.php d635980d9ee9
 tm/php/utility/Option.php 7d153d67285b
-tm/php/utility/Origin.php a6b62e6f325b
+tm/php/utility/Origin.php 4eac3a638897
 tm/php/utility/Param.php 970ca85a2e6d
 tm/php/utility/Plain.php c65046362d94
 tm/php/utility/PrepareBody.php d0f560795db2
@@ -2019,7 +2019,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/origin_test.rb 56ba207a7b7a
+tm/rb/test/origin_test.rb dfb8c8d299e4
 tm/rb/test/pipeline_test.rb 1214a0eb85ec
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb 656c1d5f0604
@@ -2054,7 +2054,7 @@ tm/rb/utility/make_url.rb cdbd81837ec7
 tm/rb/utility/media.rb 77f5f71d2d77
 tm/rb/utility/op_key.rb 7e33c0851930
 tm/rb/utility/option.rb 552e3245f306
-tm/rb/utility/origin.rb 39a12b849d8f
+tm/rb/utility/origin.rb 6076029fafdf
 tm/rb/utility/param.rb 747c224d2fc3
 tm/rb/utility/plain.rb 8a386536d822
 tm/rb/utility/prepare_body.rb d03525ef99f4
