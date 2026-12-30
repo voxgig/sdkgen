@@ -228,7 +228,8 @@ before(async () => {
       return file(req)
     }
     asked.push(req)
-    return plan.api?.(req, asked.length) ?? handed(current.point, link(++links))
+    return plan.api?.(req, asked.length) ?? (null != current ? handed(current.point, link(++links)) :
+      { headers: { 'content-type': 'application/json' }, body: '{}' })
   })
   elsewhere = await listen('localhost', (req) => {
     gets.push(req)
