@@ -25,6 +25,7 @@ import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.MakeUrl;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
@@ -462,6 +463,12 @@ public class SecretsFeature extends BaseFeature {
   // transport wraps whatever transport was current at init.
   private Object transport(Context ctx, String url, Map<String, Object> fetchdef,
       Utility.FetcherFn inner) {
+
+    // A bare request carries nothing of the client's: no credential is
+    // resolved, placed or refreshed for it.
+    if (null != Origin.bareOf(ctx, url, fetchdef)) {
+      return inner.fetch(ctx, url, fetchdef);
+    }
 
     // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     // direct(), graphql() and the exchange retries all come through this

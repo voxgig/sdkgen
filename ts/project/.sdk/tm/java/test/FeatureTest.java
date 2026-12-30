@@ -87,8 +87,10 @@ import JAVAPACKAGE.feature.StreamingFeature;
 import JAVAPACKAGE.feature.TelemetryFeature;
 import JAVAPACKAGE.feature.TimeoutFeature;
 import JAVAPACKAGE.feature.ValidateFeature;
+import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -2609,6 +2611,210 @@ public class FeatureTest {
     h.op(fhOp("list").path("/w"));
     assertFalse(rec.url(0).contains("page="),
         "inactive paging must not stamp: " + rec.url(0));
+  }
+
+  @Test
+  public void paging_aLinkToAServerTheOperationDeclaresIsFollowedThere() {
+    assumeFeatures("paging");
+    Map<String, Object> point = fhMap("servers", List.of(fhMap("url", "https://files.api.test/v1")));
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> 1 == n
+        ? fhResponse(200, List.of(1),
+            fhMap("link", "<https://files.api.test/v1/widget?after=b3>; rel=\"next\""))
+        : fhResponse(200, List.of(2), null);
+    FhHarness h = fhMake(rec::fetch, fhF(new PagingFeature(), null));
+    Map<String, Object> pg = new LinkedHashMap<>();
+    Map<String, Object> ctrl = fhMap("paging", pg);
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    assertNull(pg.get("foreign"), "a declared server's link was not followed");
+    assertEquals(true, pg.get("hasMore"));
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    assertEquals(List.of("http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3"),
+        List.of(rec.url(0), rec.url(1)));
+    assertEquals(false, pg.get("hasMore"));
+
+    FhRecorder other = new FhRecorder();
+    other.reply = (n, fetchdef) -> fhResponse(200, List.of(1),
+        fhMap("link", "<https://files.api.test/v1/widget?after=b3>; rel=\"next\""));
+    FhHarness without = fhMake(other::fetch, fhF(new PagingFeature(), null));
+    Map<String, Object> alone = new LinkedHashMap<>();
+    without.op(fhOp("list").path("/widget").ctrl(fhMap("paging", alone)));
+    assertEquals("https://files.api.test/v1/widget?after=b3", alone.get("foreign"));
+    assertEquals(false, alone.get("hasMore"));
+  }
+
+  @Test
+  public void paging_aPathInALinkFromADeclaredServerItFollowedStaysOnThatServer() {
+    assumeFeatures("paging");
+    Map<String, Object> point = fhMap("servers", List.of(fhMap("url", "https://files.api.test/v1")));
+    List<String> links = List.of("<https://files.api.test/v1/widget?after=b3>; rel=\"next\"",
+        "</v1/widget?after=c4>; rel=\"next\"");
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> fhResponse(200, List.of(n),
+        n <= links.size() ? fhMap("link", links.get(n - 1)) : null);
+    FhHarness h = fhMake(rec::fetch, fhF(new PagingFeature(), null));
+    Map<String, Object> pg = new LinkedHashMap<>();
+    Map<String, Object> ctrl = fhMap("paging", pg);
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    assertEquals("https://files.api.test/v1/widget?after=c4", pg.get("next"));
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    assertEquals(List.of("http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+        "https://files.api.test/v1/widget?after=c4"), List.of(rec.url(0), rec.url(1), rec.url(2)));
+    assertEquals(false, pg.get("hasMore"));
+  }
+
+  // --- requests to other origins -----------------------------------------------
+
+  static Context call(FhHarness h, Map<String, Object> point) {
+    Context ctx = h.utility.makeContext.apply(fhMap("opname", "load"), h.rootctx);
+    ctx.point = point;
+    return ctx;
+  }
+
+  // As a transport that followed a redirect reports the answer: with the URL
+  // it came from.
+  static Map<String, Object> landed(String url, Object cost) {
+    Map<String, Object> res = fhResponse(200, fhMap("ok", true), fhMap("x-cost", String.valueOf(cost)));
+    if (null != url) {
+      res.put("url", url);
+    }
+    return res;
+  }
+
+  @Test
+  public void origin_costRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount() {
+    assumeFeatures("cost", "ratelimit", "cache");
+    List<String> sent = Collections.synchronizedList(new ArrayList<>());
+    FhClock clock = new FhClock();
+    CostFeature cost = new CostFeature();
+    RatelimitFeature ratelimit = new RatelimitFeature();
+    CacheFeature cache = new CacheFeature();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> {
+      sent.add((Origin.isBare(fetchdef) ? "bare " : "api ") + url);
+      return landed(null, 5);
+    },
+        fhF(cost, fhMap("header", "x-cost")),
+        fhF(ratelimit, fhMap("rate", 1, "burst", 3,
+            "now", (LongSupplier) clock::now, "sleep", (IntConsumer) clock::sleep)),
+        fhF(cache, fhMap("ttl", 10000)));
+
+    for (int i = 0; i < 4; i++) {
+      Object res = Fetcher.bareRequest(call(h, null), "http://files.elsewhere.test/file",
+          fhMap("method", "GET"));
+      assertEquals(200, ((Map<String, Object>) res).get("status"));
+    }
+    assertEquals(Collections.nCopies(4, "bare http://files.elsewhere.test/file"), List.copyOf(sent));
+    assertEquals(0, cost.total.attempts);
+    assertNull(cost.last);
+    assertEquals(0, ratelimit.throttled);
+    assertEquals(0, cache.hit + cache.miss);
+
+    for (int i = 0; i < 4; i++) {
+      h.utility.fetcher.fetch(call(h, null), "http://api.test/ok",
+          fhMap("method", "GET", "headers", fhMap()));
+    }
+    assertEquals(List.of("api http://api.test/ok"), List.copyOf(sent).subList(4, sent.size()));
+    assertEquals(1, cost.total.attempts);
+    assertEquals("header", cost.last.get("source"));
+    assertEquals(3, cache.hit);
+    assertEquals(1, cache.miss);
+  }
+
+  @Test
+  public void origin_ratelimitPacesTheApisRequestsAlone() {
+    assumeFeatures("ratelimit");
+    FhClock clock = new FhClock();
+    RatelimitFeature ratelimit = new RatelimitFeature();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> landed(null, 0),
+        fhF(ratelimit, fhMap("rate", 1, "burst", 3,
+            "now", (LongSupplier) clock::now, "sleep", (IntConsumer) clock::sleep)));
+    for (int i = 0; i < 4; i++) {
+      Fetcher.bareRequest(call(h, null), "http://files.elsewhere.test/file", fhMap("method", "GET"));
+    }
+    assertEquals(0, ratelimit.throttled);
+    for (int i = 0; i < 4; i++) {
+      h.utility.fetcher.fetch(call(h, null), "http://api.test/ok",
+          fhMap("method", "GET", "headers", fhMap()));
+    }
+    assertEquals(1, ratelimit.throttled);
+  }
+
+  @Test
+  public void origin_everyFeatureThatWrapsTheTransportPassesABareRequestOnUntouched() {
+    Map<String, Supplier<FhFeature>> features = new LinkedHashMap<>();
+    features.put("cache", () -> fhF(new CacheFeature(), null));
+    features.put("cost", () -> fhF(new CostFeature(), fhMap("header", "x-cost")));
+    features.put("netsim", () -> fhF(new NetsimFeature(), null));
+    features.put("proxy", () -> fhF(new ProxyFeature(), fhMap("url", "http://proxy.example.test:3128")));
+    features.put("ratelimit", () -> fhF(new RatelimitFeature(), fhMap("rate", 100)));
+    features.put("retry", () -> fhF(new RetryFeature(), null));
+    features.put("timeout", () -> fhF(new TimeoutFeature(), fhMap("ms", 5000)));
+    for (Map.Entry<String, Supplier<FhFeature>> feature : features.entrySet()) {
+      assumeFeatures(feature.getKey());
+      List<Map<String, Object>> sent = Collections.synchronizedList(new ArrayList<>());
+      FhHarness h = fhMake((ctx, url, fetchdef) -> {
+        sent.add(fhMap("url", url, "def", fetchdef));
+        return fhResponse(403, fhMap(), null);
+      }, feature.getValue().get());
+      Map<String, Object> stated = fhMap("content-type", "application/octet-stream", "range", "bytes=0-9");
+      Object res = Fetcher.bareRequest(call(h, null), "http://files.elsewhere.test/denied",
+          fhMap("method", "GET", "headers", new LinkedHashMap<>(stated)));
+      assertEquals(403, ((Map<String, Object>) res).get("status"), feature.getKey());
+      assertEquals(1, sent.size(), feature.getKey() + ": sent " + sent.size() + " times");
+      Map<String, Object> def = (Map<String, Object>) sent.get(0).get("def");
+      assertEquals(stated, def.get("headers"), feature.getKey());
+      assertTrue(Origin.isBare(def), feature.getKey());
+    }
+  }
+
+  @Test
+  public void origin_costReadsAPriceOnlyFromAnAnswerOnTheApisOrigins() {
+    assumeFeatures("cost");
+    Map<String, Object> point = fhMap("servers", List.of(fhMap("url", "https://files.api.test/v1")));
+    List<Object[]> cases = List.of(
+        new Object[] {"http://api.test/landed", point, "header"},
+        new Object[] {"https://files.api.test/landed", point, "header"},
+        new Object[] {"https://elsewhere.test/landed", point, "unit"},
+        new Object[] {"https://files.api.test/landed", fhMap(), "unit"});
+    for (Object[] c : cases) {
+      CostFeature cost = new CostFeature();
+      FhHarness h = fhMake((ctx, url, fetchdef) -> landed((String) c[0], 5),
+          fhF(cost, fhMap("header", "x-cost", "unit", 1)));
+      h.utility.fetcher.fetch(call(h, (Map<String, Object>) c[1]), "http://api.test/up",
+          fhMap("method", "GET", "headers", fhMap()));
+      assertEquals(c[2], cost.last.get("source"), c[0] + " " + c[1]);
+    }
+  }
+
+  @Test
+  public void origin_costReadsAPriceFromAnAnswerThatNamesNoOrigin() {
+    assumeFeatures("cost");
+    for (String base : List.of("", "http://api.test")) {
+      CostFeature cost = new CostFeature();
+      FhHarness h = fhMakeWith(fhMap("base", base), (ctx, url, fetchdef) -> landed(null, 5),
+          fhF(cost, fhMap("header", "x-cost", "unit", 1)));
+      h.utility.fetcher.fetch(call(h, null), "/widget/w1", fhMap("method", "GET", "headers", fhMap()));
+      assertEquals("header", cost.last.get("source"), base);
+    }
+  }
+
+  @Test
+  public void origin_behindTheCacheCostStillReadsNoPriceFromAnAnswerAnotherOriginGave() {
+    assumeFeatures("cost", "cache");
+    CostFeature cost = new CostFeature();
+    CacheFeature cache = new CacheFeature();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> landed("https://elsewhere.test/landed", 5),
+        fhF(cache, fhMap("ttl", 10000)),
+        fhF(cost, fhMap("header", "x-cost", "unit", 1)));
+    for (String round : List.of("stored", "replayed")) {
+      Object res = h.utility.fetcher.fetch(call(h, null), "http://api.test/up-other",
+          fhMap("method", "GET", "headers", fhMap()));
+      assertEquals(200, ((Map<String, Object>) res).get("status"), round);
+      assertEquals("https://elsewhere.test/landed", ((Map<String, Object>) res).get("url"), round);
+      assertEquals("unit", cost.last.get("source"), round);
+    }
+    assertEquals(1, cache.hit);
   }
 
   // --- streaming ------------------------------------------------------------------

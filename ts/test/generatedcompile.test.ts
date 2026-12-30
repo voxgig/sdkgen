@@ -7527,7 +7527,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'java',
     needs: 'java and maven',
-    tests: 15,
+    tests: 18,
     command: () => maven(['-Dtest=HmacFeatureTest']),
     tally: (out) => {
       const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
@@ -7610,7 +7610,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
-    tests: 15,
+    tests: 18,
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     command: () => gradleTest('*.HmacTest'),
     passed: (out) => counted(out,
@@ -7620,7 +7620,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'csharp',
     runner: 'test/feature/hmac/HmacFeatureTest.cs',
-    tests: 15,
+    tests: 18,
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
     command: () => {
@@ -7639,7 +7639,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'scala',
     runner: 'sdktest/feature/hmac/HmacTestMain.scala',
-    tests: 15,
+    tests: 18,
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     command: () => {
       const scalacli = toolchain('scala-cli')
@@ -7651,7 +7651,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
-    tests: 15,
+    tests: 18,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
@@ -7768,7 +7768,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
     needs: 'swift',
-    tests: 15,
+    tests: 18,
     command: () => {
       const swift = toolchain('swift')
       return null == swift ? null
@@ -14205,7 +14205,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       ...REFRESH_LINES,
       /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
       ...STOPPED_LINES,
-      /^13 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      /^15 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {
@@ -14220,7 +14220,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 14 check\(s\), 0 failed$/m,
+      /^concurrency: 16 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
@@ -14265,7 +14265,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\block: the server outlived its starter's application$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      exunitPassed('14'),
+      exunitPassed('15'),
     ],
   },
   {
@@ -26822,6 +26822,126 @@ describe('a route that needs escaping compiles in every target\'s generated test
       }
     })
   }
+})
+
+
+// Here only a file loads without an argument, so the origin suite skips, by
+// name, each case that needs a plain load without one.
+describe('the generated tests of an API whose one load without an argument answers a file', () => {
+
+  const NO_PLAIN_LOAD = /this SDK has no entity whose load takes no path parameter/
+
+  type FileLoadLane = {
+    target: string,
+    needs: string,
+    command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+    passed: RegExp,
+    skipped: RegExp,
+  }
+
+  const lanes: FileLoadLane[] = [
+    {
+      target: 'go',
+      needs: 'go',
+      command: () => {
+        const go = toolchain('go')
+        return null == go ? null : { bin: go, args: ['test', './test/', '-count=1', '-v', '-run', '^TestOrigin'] }
+      },
+      passed: /^--- PASS: TestOrigin/m,
+      skipped: NO_PLAIN_LOAD,
+    },
+    {
+      target: 'py',
+      needs: 'python3 with pytest',
+      command: () => pytest(['-rs', Path.join('test', 'test_origin.py')]),
+      passed: /[1-9]\d* passed/,
+      skipped: NO_PLAIN_LOAD,
+    },
+    {
+      target: 'php',
+      needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+      command: () => phpunitViaComposer([Path.join('test', 'OriginTest.php')]),
+      passed: /^Tests: [1-9]\d*, Assertions: [1-9]/m,
+      // PHPUnit's options for the reasons differ by version.
+      skipped: /Skipped: [1-9]/,
+    },
+    {
+      target: 'rb',
+      needs: 'ruby with minitest',
+      command: () => minitest([Path.join('test', 'origin_test.rb'), '-v']),
+      passed: /[1-9]\d* runs, [1-9]\d* assertions, 0 failures, 0 errors/,
+      skipped: NO_PLAIN_LOAD,
+    },
+    {
+      target: 'lua',
+      needs: 'busted',
+      command: () => busted([Path.join('test', 'origin_test.lua')]),
+      passed: /[1-9]\d* successes/,
+      skipped: NO_PLAIN_LOAD,
+    },
+    {
+      target: 'perl',
+      needs: 'perl with Test::More',
+      command: () => {
+        const perl = toolchain('perl')
+        return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1'])
+          ? null
+          : { bin: perl, args: ['-Ilib', Path.join('t', 'origin.t')] }
+      },
+      passed: /origin: ran [1-9]\d* case/,
+      skipped: NO_PLAIN_LOAD,
+    },
+  ]
+
+  let tmp = ''
+  let api: Promise<string> | undefined
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileload-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  // The target's SDK, in a project that holds what its entity tests read.
+  const archive = async (target: string): Promise<string> => {
+    api = api ?? apiSource(Path.join(tmp, 'def'), { dir: 'fileload', file: 'archive.json', slug: 'archive' })
+    const source = await api
+    const project = Path.join(tmp, target)
+    const root = Path.join(project, target)
+    await generateTo(target, root, undefined, undefined, { api: source })
+    materialise(projectTestFiles(
+      makeModel([target], undefined, undefined, undefined, undefined, source), null), project)
+    return root
+  }
+
+  for (const lane of lanes) {
+    test(lane.target + ': the origin suite passes where no plain load goes without an argument', async (t) => {
+      const cmd = lane.command()
+      if (null == cmd) return t.skip(lane.target + ': needs ' + lane.needs)
+      const root = await archive(lane.target)
+      const res = run(cmd.bin, cmd.args, root, cmd.env)
+      if (res.timedOut) return t.skip(lane.target + ': ' + res.out)
+      ok(res.ok, lane.target + ': the origin suite failed:\n' + failedTail(res.out))
+      ok(lane.passed.test(res.out), lane.target + ': the origin suite ran no case:\n' + tail(res.out))
+      ok(lane.skipped.test(res.out), lane.target + ': no case was skipped for want of a plain load:\n' + tail(res.out))
+      removeTree(root)
+    })
+  }
+
+  test('perl: the tests of a file sent or loaded without an argument, and of one below parents, pass', async (t) => {
+    const perl = toolchain('perl')
+    if (null == perl || !probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl: needs perl with Test::More')
+    const root = await archive('perl')
+    for (const file of ['t/asset_entity.t', 't/report_entity.t', 't/paper_entity.t', 't/codec_test.t']) {
+      const res = run(perl, ['-Ilib', file], root)
+      if (res.timedOut) return t.skip('perl: ' + res.out)
+      ok(res.ok && !/^not ok/m.test(res.out) && /^ok \d+/m.test(res.out),
+        'perl: ' + file + ' failed:\n' + failedTail(res.out))
+    }
+    removeTree(root)
+  })
 })
 
 

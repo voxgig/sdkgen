@@ -6,6 +6,7 @@ import kotlin.math.min
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.bareOf
 
 // Client-side rate limiting via a token bucket. Each request consumes a
 // token; when the bucket is empty the request waits until the bucket refills
@@ -38,8 +39,9 @@ class RatelimitFeature : BaseFeature("ratelimit", "0.0.1", true) {
 
     val inner: FetcherFn = ctx.utility!!.fetcher
 
+    // A request to another origin is not the API's to pace.
     ctx.utility!!.fetcher = { ctx2, url, fetchdef ->
-      if (FeatureOptions.fwait(this.options, fetchdef, reserve())) {
+      if (null == bareOf(ctx2, url, fetchdef) && FeatureOptions.fwait(this.options, fetchdef, reserve())) {
         throw ctx2.makeError("request_aborted", "request aborted")
       }
       inner(ctx2, url, fetchdef)

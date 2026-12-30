@@ -6737,7 +6737,7 @@ used to end with the link recorded as `foreign`. A model that an apidef older
 than 11.0.0 built declares no such servers, and the client generated from it
 behaves as before. The other targets still send every operation to the
 client's base; the clients of six of them go to the declared server from
-[5.12.0](#upgrade-to-5120).
+[5.12.0](#upgrade-to-5120), and of six more from [5.13.0](#upgrade-to-5130).
 
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
@@ -8124,13 +8124,14 @@ cases:
 In Clojure, Elixir, Perl and Ruby, the `timeout` feature also stopped a refresh
 with the call that was making it, so the new refresh token was lost and every
 later call failed. The refresh now goes on, as in the other languages, and the
-calls after it use what it brings. Two things follow:
+calls after it use what it brings. It ends after 30 seconds at the latest, or
+after the limit you set where that is longer. Two things follow:
 
 - **Ruby:** with `timeout` active, a refresh runs on a thread of its own. A
   `system.fetch` that reads a value local to the calling thread does not find it
   there.
 - **Perl:** the call fails once the refresh has ended, so it can last longer than
-  the limit you set. A refresh has 30 seconds of its own.
+  the limit you set.
 
 An exchange that sends another kind of credential, such as an API key in the
 field `api_key`, sends the same value each time, as before. The
@@ -8160,6 +8161,15 @@ The feature gives a refresh 30 seconds. In `c`, `cpp`, `ocaml`, and `zig`, it di
 not tell a `system.fetch` of yours. The fetch definition of a refresh now holds
 `timeout` there too, in milliseconds, and in OCaml in seconds. A `system.fetch`
 that does not read it works as before.
+
+### Expect your own alarm to ring during a Perl call
+
+A Perl process has one alarm. A call with the `timeout` feature active, and any
+file transfer, used to cancel the alarm that your program had set, so it never
+rang. It now rings at its time, during the call or after it, and the call keeps
+its own limit. If your program guards a call with `alarm`, it now gets the stop
+it asked for. An alarm that has no handler ends the program, as it does anywhere
+else in Perl.
 
 ### Expect a number or a boolean to go out as its text
 
@@ -8256,6 +8266,43 @@ from one of those instead.
 
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
 part that names your project:
+
+### Expect a `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` operation to go to the server it declares
+
+These clients now follow the rule that `ts` and `js` have followed since
+[5.7.0](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares), and
+`go`, `py`, `php`, `rb`, `lua`, and `perl` since [5.12.0](#upgrade-to-5120).
+An operation whose definition declares servers of its own goes to the first of
+them, where it used to go to the client's base. A client that sets `base`
+still sends every operation there, and a model that an apidef older than
+11.0.0 built declares no such servers.
+
+The `server.variable` option fills the variables of that server's URL by name,
+as it fills those of the base URL. A call that leaves one without a value
+fails with `server_var_required`, naming the variable, and a client in test
+mode puts `test-` and the variable's name in its place.
+
+The `paging` feature follows a link to one of those servers, where the walk
+used to end with the link recorded as `foreign`. An upload session that was
+opened on one of them resumes there from its token.
+
+### Expect a `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` client to keep its credential on a redirect to an operation's server
+
+The servers an operation declares are now origins of the API for its requests
+in these clients too, as in `ts` and `js` since
+[5.7.0](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server).
+A hop from the client's base to one of them, from one of them to the base, or
+between two of them keeps the credential, and the `hmac` feature signs it
+again. A hop to any other origin goes without the credential as before. A
+`direct()` call counts the client's base, or, on a client without one, the
+origin of the URL it was given.
+
+### Expect `cost` to read a price only from the API's answer in a `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` SDK
+
+The `cost` feature no longer reads the response header that `header` names
+from an answer on another origin than the API's. An attempt that a redirect
+took to another origin is priced by the rate table, else by `unit`, as `ts`
+and `js` have priced it since 5.7.0.
 
 ### Expect a `ts` or `js` client to mask the links to a file that an answer hands out
 

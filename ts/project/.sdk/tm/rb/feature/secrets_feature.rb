@@ -62,7 +62,7 @@ require_relative 'secrets/voxgig_sekreto'
 class ProjectNameSecretsFeature < ProjectNameBaseFeature
   REDIRECT_MAX = 5
 
-  # The seconds a refresh has where no call's own limit ends it.
+  # The fewest seconds a refresh has where the timeout feature limits a call.
   REFRESH_LIMIT = 30
 
   GRANT_CLIENT = "client_credentials"
@@ -96,6 +96,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     def initialize
       @running = Mutex.new
+      @starting = Mutex.new
+      @thread = nil
       @ended = false
     end
 
@@ -113,6 +115,21 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
           @ended = true
         end
       end
+    end
+
+    # As run, on one thread that every call waits for and none interrupts.
+    def run_apart(work, &publish)
+      thread = @starting.synchronize do
+        next if @ended
+        next @thread if @thread&.alive?
+        @thread = Thread.new do
+          Thread.current.report_on_exception = false
+          # A thread starts with the interrupts its maker holds back.
+          Thread.handle_interrupt(Object => :immediate) { run(work, &publish) }
+        end
+      end
+      thread&.join
+      raise VoxgigSekreto::SekretoError, "secrets: token exchange failed: its thread was killed" unless @ended
     end
   end
 
@@ -239,6 +256,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @refreshed = 0
     @last = nil
 
+    # The seconds a refresh has, nil where the timeout feature limits no call.
+    @refreshlimit = nil
+
     # The root context, for registering what this feature resolves.
     @ctx = nil
 
@@ -281,6 +301,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       ProjectNameStruct.getpath(@target, "slot.refresh") : nil
     @refreshname = !refreshid.is_a?(String) ? @secretname : (@lone && !named.nil? ? named : refreshid)
     @cache = @options["cache"] != false
+
+    if ProjectNameUtilities.feature_option(ctx, "timeout", "active") == true
+      ms = ProjectNameUtilities.feature_option(ctx, "timeout", "ms") || 30000
+      @refreshlimit = [REFRESH_LIMIT, ms / 1000.0].max if 0 < ms
+    end
 
     xopts = @options["exchange"]
     xopts = {} unless xopts.is_a?(Hash)
@@ -655,43 +680,33 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       next @last if @refreshing.nil? && seen != @refreshed
       @refreshing ||= Shared.new
     end
-    if ProjectNameUtilities.feature_option(@ctx, "timeout", "active") == true
-      _apart { _share(refreshing, method(:_refresh_limited)) }
+    # The timeout feature interrupts a call's thread, and an endpoint that has
+    # taken a refresh token gives the next one only in the answer that call
+    # would not read: there the refresh has a thread of its own.
+    if @refreshlimit.nil?
+      refreshing.run(method(:_refresh_once)) { |fresh| _refreshed(refreshing, fresh) }
     else
-      _share(refreshing, method(:_refresh_once))
+      refreshing.run_apart(method(:_refresh_limited)) { |fresh| _refreshed(refreshing, fresh) }
     end
 
     raise refreshing.err unless refreshing.err.nil?
     refreshing.value[0]
   end
 
-  def _share(refreshing, work)
-    refreshing.run(work) do |fresh|
-      @statelock.synchronize do
-        @refreshing, @last = nil, refreshing
-        @refreshed += 1
-        unless fresh.nil?
-          @cred, @renewat, sent, reissued = fresh
-          @refresh = reissued if !reissued.nil? && sent == @refresh
-        end
+  def _refreshed(refreshing, fresh)
+    @statelock.synchronize do
+      @refreshing, @last = nil, refreshing
+      @refreshed += 1
+      unless fresh.nil?
+        @cred, @renewat, sent, reissued = fresh
+        @refresh = reissued if !reissued.nil? && sent == @refresh
       end
     end
   end
 
-  # Runs the block on a thread of its own. The timeout feature interrupts a
-  # call's, and an endpoint that has taken a refresh token gives the next one
-  # only in the answer that call would not read.
-  def _apart(&work)
-    Thread.new do
-      Thread.current.report_on_exception = false
-      # A thread starts with the interrupts its maker holds back.
-      Thread.handle_interrupt(Object => :immediate, &work)
-    end.join
-  end
-
   # A supplied fetch may never answer, and every later call waits for this one.
   def _refresh_limited
-    Timeout.timeout(REFRESH_LIMIT, nil, "no answer in #{REFRESH_LIMIT} seconds") { _refresh_once }
+    Timeout.timeout(@refreshlimit, nil, format("no answer in %g seconds", @refreshlimit)) { _refresh_once }
   rescue Timeout::Error => e
     raise VoxgigSekreto::SekretoError, "secrets: token exchange failed: #{e.message}"
   end

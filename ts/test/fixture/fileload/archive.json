@@ -1,0 +1,352 @@
+{
+ "openapi": "3.0.3",
+ "info": {
+  "title": "Archive",
+  "version": "1.0.0",
+  "description": "What public APIs do and a small example leaves out: the one plain load that takes no argument answers a file, a file goes up and a text comes back without an argument, and another file is kept below two parents."
+ },
+ "servers": [
+  {
+   "url": "https://archive.example.com"
+  }
+ ],
+ "security": [
+  {
+   "key": []
+  }
+ ],
+ "paths": {
+  "/assets": {
+   "get": {
+    "operationId": "listAssets",
+    "tags": [
+     "assets"
+    ],
+    "responses": {
+     "200": {
+      "description": "The assets",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Asset"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "operationId": "createAsset",
+    "tags": [
+     "assets"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Asset"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The new asset",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Asset"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/assets/{assetId}": {
+   "get": {
+    "operationId": "getAsset",
+    "tags": [
+     "assets"
+    ],
+    "parameters": [
+     {
+      "name": "assetId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The asset",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Asset"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/assets/summary": {
+   "get": {
+    "operationId": "summarizeAssets",
+    "tags": [
+     "assets"
+    ],
+    "responses": {
+     "200": {
+      "description": "A line on the assets",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/report": {
+   "get": {
+    "operationId": "getReport",
+    "tags": [
+     "reports"
+    ],
+    "responses": {
+     "200": {
+      "description": "The report",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "operationId": "createReport",
+    "tags": [
+     "reports"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Kept"
+     }
+    }
+   },
+   "put": {
+    "operationId": "updateReport",
+    "tags": [
+     "reports"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "text/plain": {
+       "schema": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Replaced"
+     }
+    }
+   }
+  },
+  "/rooms/{roomId}/boxes/{boxId}/papers": {
+   "get": {
+    "operationId": "listPapers",
+    "tags": [
+     "papers"
+    ],
+    "parameters": [
+     {
+      "name": "roomId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "boxId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The box's papers",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Paper"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/rooms/{roomId}/boxes/{boxId}/papers/{paperId}": {
+   "get": {
+    "operationId": "getPaper",
+    "tags": [
+     "papers"
+    ],
+    "parameters": [
+     {
+      "name": "roomId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "boxId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "paperId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The paper",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Paper"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/rooms/{roomId}/boxes/{boxId}/papers/{paperId}/content": {
+   "get": {
+    "operationId": "getPaperContent",
+    "tags": [
+     "papers"
+    ],
+    "parameters": [
+     {
+      "name": "roomId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "boxId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "paperId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The paper's bytes",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "key": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-Key"
+   }
+  },
+  "schemas": {
+   "Asset": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    }
+   },
+   "Paper": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ }
+}
