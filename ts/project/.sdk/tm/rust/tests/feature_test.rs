@@ -3242,8 +3242,9 @@ fn paging_point(c: &Value) -> Value {
     let transform = jo(vec![("res", Value::str("`body.items`"))]);
     if let Value::Map(page) = getp(c, "page") {
         let parts = jo(vec![]);
-        for (part, path) in page.borrow().iter() {
-            setp(&parts, part, Value::str(format!("`{}`", path.as_str().unwrap())));
+        for (part, held) in page.borrow().iter() {
+            let path = held.as_str().map(|path| Value::str(format!("`{}`", path)));
+            setp(&parts, part, path.unwrap_or(held.clone()));
         }
         setp(&transform, "page", parts);
     }
@@ -3263,6 +3264,10 @@ fn paging_point(c: &Value) -> Value {
         setp(&point, "fields", fields);
     }
     point
+}
+
+fn numbered() -> Value {
+    paging_point(&jo(vec![("query", ja(vec![Value::str("page")]))]))
 }
 
 #[test]
@@ -3339,6 +3344,7 @@ fn feature_paging_stamps_page_limit_and_reads_headers() {
     let res = h.op(FhOpSpec {
         op: "list".to_string(),
         path: "/w".to_string(),
+        point: numbered(),
         ..Default::default()
     });
     assert!(
@@ -3407,6 +3413,7 @@ fn paging_walk_with(reply: FhReply, options: Value) -> (Vec<String>, Value) {
     let list = || FhOpSpec {
         op: "list".to_string(),
         path: "/w".to_string(),
+        point: numbered(),
         ctrl: ctrl.clone(),
         ..Default::default()
     };
@@ -3535,6 +3542,7 @@ fn feature_paging_non_list_not_paged() {
     h.op(FhOpSpec {
         op: "load".to_string(),
         path: "/w/1".to_string(),
+        point: numbered(),
         ..Default::default()
     });
     assert!(
@@ -3558,6 +3566,7 @@ fn feature_paging_inactive_stamps_nothing() {
     h.op(FhOpSpec {
         op: "list".to_string(),
         path: "/w".to_string(),
+        point: numbered(),
         ..Default::default()
     });
     assert!(

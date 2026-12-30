@@ -2051,7 +2051,8 @@ static Value pagingPoint(const Value& c) {
   if (page.is_map()) {
     Value parts = vmap();
     for (const auto& kv : *page.as_map()) {
-      map_put(parts, kv.first, Value("`" + kv.second.as_string() + "`"));
+      const Value& held = kv.second;
+      map_put(parts, kv.first, held.is_string() ? Value("`" + held.as_string() + "`") : held);
     }
     map_put(transform, "page", parts);
   }
@@ -2069,6 +2070,8 @@ static Value pagingPoint(const Value& c) {
   }
   return point;
 }
+
+static Value numbered() { return pagingPoint(fhMap({{"query", vlist({Value("page")})}})); }
 
 static void paging_followsWhatTheConfigSays() {
   if (!have({"paging"})) return;
@@ -2120,7 +2123,7 @@ static void paging_stampsPageLimitAndReadsHeaders() {
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
   auto f = std::make_shared<PagingFeature>();
   auto h = fhMake(server, {FF(f, fhMap({{"limit", Value(2)}}))});
-  FhOpResult res = h->op(fhOp("list").setPath("/w"));
+  FhOpResult res = h->op(fhOp("list").setPath("/w").setPoint(numbered()));
   ASSERT_TRUE(rec->url(0).find("page=1") != std::string::npos, "expected page=1 stamped");
   ASSERT_TRUE(rec->url(0).find("limit=2") != std::string::npos, "expected limit=2 stamped");
   Value paging = res.result->paging;
@@ -2150,9 +2153,9 @@ static std::vector<std::string> pagingWalk(std::function<Value(int)> reply, Valu
   auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), options)});
   paging = vmap();
   Value ctrl = fhMap({{"paging", paging}});
-  h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
+  h->op(fhOp("list").setPath("/w").setPoint(numbered()).setCtrl(ctrl));
   while (getp(paging, "hasMore").is_bool() && getp(paging, "hasMore").as_bool() && rec->calls.size() < 4) {
-    h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
+    h->op(fhOp("list").setPath("/w").setPoint(numbered()).setCtrl(ctrl));
   }
   std::vector<std::string> urls;
   for (size_t i = 0; i < rec->calls.size(); i++) urls.push_back(rec->url((int)i));
@@ -2249,7 +2252,7 @@ static void paging_nonListNotPaged() {
   auto rec = std::make_shared<FhRecorder>();
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
   auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), Value::undef())});
-  h->op(fhOp("load").setPath("/w/1"));
+  h->op(fhOp("load").setPath("/w/1").setPoint(numbered()));
   ASSERT_TRUE(rec->url(0).find("page=") == std::string::npos, "expected no page param");
 }
 
@@ -2258,7 +2261,7 @@ static void paging_inactiveStampsNothing() {
   auto rec = std::make_shared<FhRecorder>();
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
   auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), fhMap({{"active", Value(false)}}))});
-  h->op(fhOp("list").setPath("/w"));
+  h->op(fhOp("list").setPath("/w").setPoint(numbered()));
   ASSERT_TRUE(rec->url(0).find("page=") == std::string::npos, "inactive paging must not stamp");
 }
 

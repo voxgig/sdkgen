@@ -2549,9 +2549,13 @@ static voxgig_value* paging_point(voxgig_value* c) {
     voxgig_value* parts = v_map();
     voxgig_map* m = voxgig_as_map(page);
     for (size_t i = 0; i < m->len; i++) {
-      char path[64];
-      snprintf(path, sizeof(path), "`%s`", voxgig_as_string(m->entries[i].value));
-      setp(parts, m->entries[i].key, v_str(path));
+      voxgig_value* held = m->entries[i].value;
+      if (voxgig_is_string(held)) {
+        char path[64];
+        snprintf(path, sizeof(path), "`%s`", voxgig_as_string(held));
+        held = v_str(path);
+      }
+      setp(parts, m->entries[i].key, held);
     }
     setp(transform, "page", parts);
   }
@@ -2623,6 +2627,11 @@ static void test_paging_follows_what_the_config_says(void) {
   }
 }
 
+static FhOpSpec op_numbered(FhOpSpec o) {
+  o.point = paging_point(cmap(1, "query", clist(1, v_str("page"))));
+  return o;
+}
+
 static void test_paging_stamps_page_limit_and_reads_headers(void) {
   if (!fh_present("paging")) return;
   voxgig_value* calls;
@@ -2630,7 +2639,7 @@ static void test_paging_stamps_page_limit_and_reads_headers(void) {
   Feature* f = feature_paging_new();
   FhFeat feats[] = {{f, cmap(1, "limit", v_num(2))}};
   FhHarness h = fh_make(srv, feats, 1);
-  FhOpResult res = fh_op(&h, op_list_path("/w"));
+  FhOpResult res = fh_op(&h, op_numbered(op_list_path("/w")));
   CHECK(strstr(rec_url(calls, 0), "page=1") != NULL, "paging: page=1 stamped");
   CHECK(strstr(rec_url(calls, 0), "limit=2") != NULL, "paging: limit=2 stamped");
   voxgig_value* paging = res.result->paging;
@@ -2701,7 +2710,7 @@ static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, vo
   FhFeat feats[] = {{f, options}};
   FhHarness h = fh_make(srv, feats, 1);
   *paging = v_map();
-  FhOpSpec o = op_list_path("/w");
+  FhOpSpec o = op_numbered(op_list_path("/w"));
   o.ctrl = cmap(1, "paging", *paging);
   fh_op(&h, o);
   bool more = false;
@@ -2806,7 +2815,7 @@ static void test_paging_non_list_not_paged(void) {
   Feature* f = feature_paging_new();
   FhFeat feats[] = {{f, v_undef()}};
   FhHarness h = fh_make(srv, feats, 1);
-  fh_op(&h, op_load_path("/w/1"));
+  fh_op(&h, op_numbered(op_load_path("/w/1")));
   CHECK(strstr(rec_url(calls, 0), "page=") == NULL, "paging: no page param on load");
 }
 
@@ -2817,7 +2826,7 @@ static void test_paging_inactive_stamps_nothing(void) {
   Feature* f = feature_paging_new();
   FhFeat feats[] = {{f, cmap(1, "active", v_bool(false))}};
   FhHarness h = fh_make(srv, feats, 1);
-  fh_op(&h, op_list_path("/w"));
+  fh_op(&h, op_numbered(op_list_path("/w")));
   CHECK(strstr(rec_url(calls, 0), "page=") == NULL, "paging inactive: no stamp");
 }
 
