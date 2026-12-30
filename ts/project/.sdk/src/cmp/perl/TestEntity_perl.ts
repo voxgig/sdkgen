@@ -1,5 +1,6 @@
 import {
-  flowSteps, opReachable, invalidRequest, validateSeeds, fact, fileContentDigest, hasLiveScenarios, routeParams,
+  flowSteps, leftWrites, opReachable, invalidRequest, validateSeeds, fact, fileContentDigest, hasLiveScenarios,
+  routeCall, routeParams,
   routeDirectPath,
 } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
@@ -385,7 +386,7 @@ done_testing();
 
 // The file flow as its own block beside the basic flow's, in the same file:
 // perl's entity test is one script per entity, so the flow is a labelled
-// block rather than a test function.
+// block rather than a test function. A write that is switched off is named.
 function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
   const N = model.const.Name
   const Name = entity.Name
@@ -433,6 +434,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       }
       lines.push(`  $record = $client->${Name}(undef)->create($create${sfx}, undef)->data_get;
   ok(defined ${recid}, '${label}: create: id');
+  push @own, $record->{id};
   $moved += ${files.length};`)
       continue
     }
@@ -457,7 +459,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       }
       else if ('slot' === file.via) {
         if (null == file.size) {
-          lines.push(`  $seed->(${match}, ${perlLit(file.action ?? '')}) unless $setup->{live};`)
+          lines.push(`  $seed->(${true === file.first ? '{}' : match}, ${perlLit(file.action ?? '')}) unless $setup->{live};`)
         }
         lines.push(`  my $got${sfx} = $at->(${match})->${handle(file)}->bytes;`)
         lines.push(null == file.size ? `  ok(0 < length $got${sfx}, '${label}: content arrives');` :
@@ -504,6 +506,7 @@ ${writes ? `  if ($_live && ($ENV{${LIVE_GETONLY_ENV}} // '') eq 'TRUE') {
 ` : ''}  require Digest::SHA;
   my $client = $setup->{client};
   my $record = {};
+  my @own;
   my ($moved, $offline) = (0, 0);
 
   # Each step addresses its record afresh: a read of text replaces an entity's data.
@@ -515,20 +518,20 @@ ${writes ? `  if ($_live && ($ENV{${LIVE_GETONLY_ENV}} // '') eq 'TRUE') {
     return $ent;
   };
 
-  # Offline, a read of content the flow did not write reads what the mock is
-  # seeded with, under the record it names, or with no id the first by key.
+  # Offline, a read of content the flow did not write reads what the mock is seeded
+  # with: under the record it names, or the first by key, and under each the flow made.
   my $seed = sub {
     my ($match, $slot) = @_;
     my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} || [] };
     my $existing = ${N}Helpers::gpath($setup->{data}, 'existing.${entity.name}');
     my ($first) = sort keys %{ ref $existing eq 'HASH' ? $existing : {} };
-    my $sid = defined $match->{id} ? $match->{id} : ($first // '');
-    $test->_seed_slots({ ${perlLit(entity.name)} => { $sid => {
-      ('' eq $slot ? '$body' : $slot) => ${N}TestRunner::file_content('bytes', 64, 0) } } }) if $test;
+    my %content = (('' eq $slot ? '$body' : $slot) => ${N}TestRunner::file_content('bytes', 64, 0));
+    my %held = map { ($_ => { %content }) } grep { defined } $match->{id} // $first, @own;
+    $test->_seed_slots({ ${perlLit(entity.name)} => \\%held }) if $test;
   };
 ${lines.join('\n')}
 
-  note("file: ${flow.name} moved $moved transfer(s), $offline left to a live run");
+${leftWrites(flow).map((text) => `  note(${perlLit('file: ' + flow.name + ' ' + text)});\n`).join('')}  note("file: ${flow.name} moved $moved transfer(s), $offline left to a live run");
 }
 
 `
@@ -1075,27 +1078,38 @@ SKIP: {
 }
 
 
-// A create's path parameters are given on the entity, in the data, or by the
-// client's params option.
+// A create's path parameters are given on the entity, in the data or by the client's
+// params option; in the data alone where the rest of the call names another route's. A
+// parameter may have a secret's name, so the URL is read with cleaning off.
 function routeTest(N: string, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const given = '{ ' + params.map((p) => perlStringLiteral(p.name) + ' => ' +
-    ('string' === typeof p.value ? perlStringLiteral(p.value) : String(p.value))).join(', ') + ' }'
+  const { rest, rivals } = routeCall((entity.op as any)?.create)
+  const literal = (args: { name: string, value: string | number }[]) => 0 === args.length ? '{}' :
+    '{ ' + args.map((p) => perlStringLiteral(p.name) + ' => ' +
+      ('string' === typeof p.value ? perlStringLiteral(p.value) : String(p.value))).join(', ') + ' }'
+  const E = entity.Name
+  const open = 0 === rivals.length
+  const alone = `create-route: ${entity.name}.create takes its route parameters from the data alone, ` +
+    `as another route takes ${rivals.join(' and ')}`
   return `
 {
-  my $client = ${N}SDK->test(undef, undef);
-  my $dflt = ${N}SDK->test(undef, ${N}TestRunner::at_path({ 'params' => ${given} }));
-  for my $call ([$client->${entity.Name}(${given}), {}], [$client->${entity.Name}(undef), ${given}],
-    [$dflt->${entity.Name}(undef), {}]) {
+  my $given = ${literal(params)};
+  my $rest = ${literal(rest)};
+  my $clean = { 'active' => 0 };
+  my $client = ${N}SDK->test(undef, ${N}TestRunner::at_path({ 'clean' => $clean }));
+${open ? `  my $dflt = ${N}SDK->test(undef, ${N}TestRunner::at_path({ 'clean' => $clean, 'params' => $given }));` :
+      `  note(${perlStringLiteral(alone)});`}
+  for my $call ([$client->${E}(undef), { %$given, %$rest }]${
+      open ? `, [$client->${E}($given), $rest],\n    [$dflt->${E}(undef), $rest]` : ''}) {
     my ($ent, $data) = @$call;
     my $explain = {};
-    is($ent->create($data, { explain => $explain }), $ent,
-      '${entity.name}: create takes its route parameters from the entity, the data or the params option');
+    is($ent->create({ %$data }, { explain => $explain }), $ent,
+      '${entity.name}: create takes its route parameters from ${open ? 'the entity, the data or the params option' : 'the data'}');
     my $url = $explain->{fetchdef}{url} // '';
-    my @missing = grep { index($url, "$_") < 0 } values %{${given}};
+    my @missing = grep { index($url, "$_") < 0 } values %$given;
     ok(!@missing, '${entity.name}: create reaches the route its parameters fill') or diag($url);
   }
 }

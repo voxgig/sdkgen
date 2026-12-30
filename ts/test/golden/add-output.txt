@@ -1335,7 +1335,7 @@ src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
 src/cmp/lua/Schema_lua.ts 72a977412e6f
 src/cmp/lua/TestClean_lua.ts 9dad6eac5588
 src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
-src/cmp/lua/TestEntity_lua.ts a8b13883c422
+src/cmp/lua/TestEntity_lua.ts 64a9d857efdb
 src/cmp/lua/Test_lua.ts c206f43dff79
 src/cmp/lua/Wording_lua.ts 40fcfb123961
 src/cmp/lua/fileexample_lua.ts 6c2ba2a1ca21
@@ -1573,7 +1573,7 @@ src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
 src/cmp/perl/TestClean_perl.ts a519138773e2
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
-src/cmp/perl/TestEntity_perl.ts 0299c1721337
+src/cmp/perl/TestEntity_perl.ts ce663e623ec3
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts c4b47feda0be
 src/cmp/perl/fileexample_perl.ts 29c034f74efa
@@ -1698,7 +1698,7 @@ src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
 src/cmp/php/Schema_php.ts b3a838d0fe7f
 src/cmp/php/TestClean_php.ts 21646cf45ea0
 src/cmp/php/TestDirect_php.ts 4981e9037bd5
-src/cmp/php/TestEntity_php.ts 233541ec9c52
+src/cmp/php/TestEntity_php.ts bf8e24a89b28
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts 31d6f7828547
 src/cmp/php/fileexample_php.ts 0d5baaf875ce
@@ -1820,7 +1820,7 @@ src/cmp/py/ReadmeTopTest_py.ts 2a9a1dfdf195
 src/cmp/py/Schema_py.ts 63e0d9cba053
 src/cmp/py/TestClean_py.ts 81a6d72f7014
 src/cmp/py/TestDirect_py.ts e6ce3249c86a
-src/cmp/py/TestEntity_py.ts 218aa18f8c9c
+src/cmp/py/TestEntity_py.ts ea3f3d365948
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/Wording_py.ts fc819f96ca36
 src/cmp/py/fileexample_py.ts 35527b727ed7
@@ -1979,7 +1979,7 @@ src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
 src/cmp/rb/Schema_rb.ts 50f99635beef
 src/cmp/rb/TestClean_rb.ts 4d615d3b48cb
 src/cmp/rb/TestDirect_rb.ts 18b8894aec62
-src/cmp/rb/TestEntity_rb.ts 0a61626c7b15
+src/cmp/rb/TestEntity_rb.ts ba6df2c819fa
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
 src/cmp/rb/Wording_rb.ts c848591ee0ce
 src/cmp/rb/fileexample_rb.ts a6c4129bfcbb

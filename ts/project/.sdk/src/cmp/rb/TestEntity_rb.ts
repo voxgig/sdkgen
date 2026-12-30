@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, leftWrites, opReachable, validateSeeds, fact, fileContentDigest, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -421,7 +421,8 @@ end
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote. Steps switched off are left
-// out, as in a basic flow. See TestEntity_ts.ts for the reference.
+// out, as in a basic flow, and a write among them is named. See
+// TestEntity_ts.ts for the reference.
 function fileFlowTest(model: any, entity: any, flow: any): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
   const writes = steps.some((step: any) => 'create' === step.o ||
@@ -465,6 +466,7 @@ function fileFlowTest(model: any, entity: any, flow: any): string {
       }
       lines.push(`    record = Helpers.to_map(client.${entity.Name}(nil).create(${data}, nil).data_get)
     assert !${recid}.nil?
+    own << record["id"]
     moved += ${files.length}`)
       continue
     }
@@ -490,7 +492,7 @@ function fileFlowTest(model: any, entity: any, flow: any): string {
       }
       else if ('slot' === file.via) {
         if (null == file.size) {
-          lines.push(`    seed.call(${match}, ${JSON.stringify(file.action ?? '')}) unless setup[:live]`)
+          lines.push(`    seed.call(${true === file.first ? '{}' : match}, ${JSON.stringify(file.action ?? '')}) unless setup[:live]`)
         }
         lines.push(`    ${got} = at.call(${match}).${handle(file)}.bytes`)
         lines.push(null == file.size ? `    assert ${got}.bytesize > 0` :
@@ -530,6 +532,7 @@ ${writes ? `    if _live && ENV[${JSON.stringify(LIVE_GETONLY_ENV)}] == "TRUE"
     end
 ` : ''}    client = setup[:client]
     record = {}
+    own = []
     moved = 0
     offline = 0
 
@@ -544,17 +547,18 @@ ${writes ? `    if _live && ENV[${JSON.stringify(LIVE_GETONLY_ENV)}] == "TRUE"
     # The model's digest of what a read must return, independent of file_content.
     sha256 = ->(data) { Digest::SHA256.hexdigest(data) }
 
-    # Offline, a read of content the flow did not write reads what the mock is
-    # seeded with, under the record it names, or with no id the first by key.
+    # Offline, a read of content the flow did not write reads what the mock is seeded
+    # with: under the record it names, or the first by key, and under each the flow made.
     seed = lambda do |match, slot|
       mock = client.features.find { |f| f.get_name == "test" }
-      sid = match["id"].nil? ? Vs.keysof(Vs.getpath(setup[:data], "existing.${entity.name}")).first.to_s : match["id"].to_s
-      mock.seed_slots({ ${JSON.stringify(entity.name)} => { sid =>
-        { (slot == "" ? "$body" : slot) => Runner.file_content("bytes", 64, 0) } } })
+      first = Vs.keysof(Vs.getpath(setup[:data], "existing.${entity.name}")).first
+      content = { (slot == "" ? "$body" : slot) => Runner.file_content("bytes", 64, 0) }
+      ids = [match["id"].nil? ? first : match["id"], *own].compact
+      mock.seed_slots({ ${JSON.stringify(entity.name)} => ids.to_h { |id| [id.to_s, content] } })
     end
 ${lines.join('\n')}
 
-    puts "file: ${flow.name} moved #{moved} transfer(s), #{offline} left to a live run"
+${leftWrites(flow).map((text) => `    puts ${JSON.stringify('file: ' + flow.name + ' ' + text)}\n`).join('')}    puts "file: ${flow.name} moved #{moved} transfer(s), #{offline} left to a live run"
   end
 `
 }
@@ -1063,24 +1067,36 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity, in the data, or by the
-// client's params option.
+// A create's path parameters are given on the entity, in the data or by the client's
+// params option; in the data alone where the rest of the call names another route's. A
+// parameter may have a secret's name, so the URL is read with cleaning off.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const given = '{ ' + params.map((p) => JSON.stringify(p.name) + ' => ' + formatRubyValue(p.value)).join(', ') + ' }'
+  const { rest, rivals } = routeCall((entity.op as any)?.create)
+  const literal = (args: { name: string, value: string | number }[]) => 0 === args.length ? '{}' :
+    '{ ' + args.map((p) => JSON.stringify(p.name) + ' => ' + formatRubyValue(p.value)).join(', ') + ' }'
+  const SDK = model.const.Name + 'SDK'
+  const E = entity.Name
+  const open = 0 === rivals.length
+  const alone = `create-route: ${entity.name}.create takes its route parameters from the data alone, ` +
+    `as another route takes ${rivals.join(' and ')}`
   return `
   def test_create_route
-    client = ${model.const.Name}SDK.test(nil, nil)
-    dflt = ${model.const.Name}SDK.test(nil, Runner.at_path({ "params" => ${given} }))
-    [[client.${entity.Name}(${given}), {}], [client.${entity.Name}(nil), ${given}],
-     [dflt.${entity.Name}(nil), {}]].each do |ent, data|
+    clean = { "active" => false }
+    given = ${literal(params)}
+    rest = ${literal(rest)}
+    client = ${SDK}.test(nil, Runner.at_path({ "clean" => clean }))
+${open ? `    dflt = ${SDK}.test(nil, Runner.at_path({ "clean" => clean, "params" => given }))` :
+      `    puts ${formatRubyValue(alone)}`}
+    [[client.${E}(nil), given.merge(rest)]${
+      open ? `, [client.${E}(given), rest],\n     [dflt.${E}(nil), rest]` : ''}].each do |ent, data|
       explain = {}
-      assert_same ent, ent.create(data, { "explain" => explain })
+      assert_same ent, ent.create(data.dup, { "explain" => explain })
       url = explain["fetchdef"]["url"].to_s
-      ${given}.each_value { |val| assert_includes url, val.to_s }
+      given.each_value { |val| assert_includes url, val.to_s }
     end
   end
 ${directRouteTest(model, entity)}`
