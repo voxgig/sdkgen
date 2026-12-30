@@ -3,6 +3,7 @@ package JAVAPACKAGE.sdktest;
 // Requests in flight at once on one client. Each resolves its operation
 // through the cache the client's root context shares with every request, and
 // registers and cleans secrets through the one registry the client holds.
+// Those that need an access token share one refresh of it.
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -10,8 +11,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
@@ -30,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Operation;
 import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.ProjectNameSDK;
@@ -682,5 +687,249 @@ public class ConcurrencyTest {
         " attempt(s) to their operation, " + direct + " to _.direct");
     assertEquals(ABANDONED_ROUNDS, charged, "attempt(s) charged to their operation");
     assertEquals(0, direct, "attempt(s) filed under _.direct");
+  }
+
+  static void pause(long ms) {
+    try {
+      Thread.sleep(ms);
+    }
+    catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  // Whether a request carries the token: in its URL, in a header, or as the
+  // key half of a Basic pair.
+  static boolean carries(String url, Map<String, Object> fetchdef, String token) {
+    List<Object> places = new ArrayList<>(List.of(url));
+    if (fetchdef.get("headers") instanceof Map<?, ?> headers) {
+      places.addAll(headers.values());
+    }
+    for (Object place : places) {
+      String text = String.valueOf(place);
+      if (text.contains(token)) {
+        return true;
+      }
+      if (text.regionMatches(true, 0, "Basic ", 0, 6)) {
+        try {
+          String pair = new String(Base64.getDecoder().decode(text.substring(6).trim()),
+              StandardCharsets.UTF_8);
+          if (pair.startsWith(token + ":")) {
+            return true;
+          }
+        }
+        catch (IllegalArgumentException e) {
+          // Not a pair.
+        }
+      }
+    }
+    return false;
+  }
+
+  static final String STALE = "STALE-TOKEN";
+
+  // A token endpoint, and an API that refuses STALE. A refresh takes 10 ms and
+  // answers the next token, or 300 ms and a 503 while failing is set. A request
+  // carrying STALE is refused once `held` such requests have come, the nth of
+  // them n times gapms later.
+  static final class TokenApi implements BiFunction<String, Map<String, Object>, Map<String, Object>> {
+    final AtomicInteger refreshed = new AtomicInteger();
+    final AtomicInteger refused = new AtomicInteger();
+    final CountDownLatch held;
+    final long gapms;
+    volatile boolean failing;
+    volatile int expires = 3600;
+
+    TokenApi(int held, long gapms) {
+      this.held = new CountDownLatch(held);
+      this.gapms = gapms;
+    }
+
+    @Override
+    public Map<String, Object> apply(String url, Map<String, Object> fetchdef) {
+      if (url.endsWith("/auth/token")) {
+        int n = refreshed.getAndIncrement();
+        if (failing) {
+          pause(300);
+          return answer(503, map());
+        }
+        pause(10);
+        return answer(200, map("access_token", "ACCESS" + n, "expires_in", expires));
+      }
+      if (carries(url, fetchdef, STALE)) {
+        int n = refused.getAndIncrement();
+        held.countDown();
+        try {
+          held.await(10, TimeUnit.SECONDS);
+        }
+        catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        pause(n * gapms);
+        return answer(401, map());
+      }
+      return answer(200, list(map("id", "c1")));
+    }
+
+    static Map<String, Object> answer(int status, Object body) {
+      return map(
+          "status", status,
+          "statusText", 200 == status ? "OK" : "Refused",
+          "headers", map("content-type", "application/json"),
+          "json", (Supplier<Object>) () -> body);
+    }
+  }
+
+  // The accessor the secrets tests list with, or null where they cannot run
+  // on this SDK, having said why after label.
+  @SuppressWarnings("unchecked")
+  static String secretsAccessor(String label) {
+    Map<String, Object> features = (Map<String, Object>) Config.sharedConfig().get("feature");
+    Map<String, Object> options =
+        RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
+    String skip = !features.containsKey("secrets") ? "this SDK lacks the secrets feature"
+        : null == options || !options.containsKey("auth")
+        ? "this SDK's config declares no auth, so it places no credential"
+        : null == RunnerSupport.keyed(null) ? RunnerSupport.UNKEYED
+        : null;
+    String accessor = null == skip ? concurrentLister(concurrentFeatureClient(null, PLAIN)) : null;
+    if (null == skip && null == accessor) {
+      skip = "no entity of this SDK lists";
+    }
+    if (null != skip) {
+      System.out.println(label + ": skipped, " + skip);
+    }
+    return accessor;
+  }
+
+  // A live client whose secrets feature refreshes its tokens from api, holding
+  // `token` to start with where one is given.
+  static ProjectNameSDK secretsClient(TokenApi api, String token) {
+    Map<String, Object> features = bare();
+    features.put("secrets", map(
+        "active", true,
+        "name", "refresh_token",
+        "providers", list(map("kind", "memory", "values", map("REFRESH_TOKEN", "REFRESH01"))),
+        "exchange", map(
+            "active", true, "grant", "refresh_token",
+            "url", "http://concurrency.test/api/auth/token",
+            "request", "refresh_token", "response", "access_token",
+            "statuses", list(401), "retries", 1)));
+    Map<String, Object> opts = RunnerSupport.schemeCredential(
+        RunnerSupport.schemeOf(RunnerSupport.keyed(null)), token);
+    opts.putAll(map(
+        "base", "http://concurrency.test/api",
+        "system", map("fetch", api),
+        "feature", features));
+    return new ProjectNameSDK(RunnerSupport.keyed(RunnerSupport.atPath(opts)));
+  }
+
+  // Lists on WIDTH threads released together, thread n after n times
+  // staggerms, and returns what each list threw.
+  static RuntimeException[] secretsLists(ProjectNameSDK client, String accessor,
+      long staggerms) throws InterruptedException {
+    RuntimeException[] failed = new RuntimeException[WIDTH];
+    List<Throwable> thrown = atOnce(n -> {
+      pause(n * staggerms);
+      failed[n] = concurrentList(client, accessor);
+    });
+    assertTrue(thrown.isEmpty(), "threw: " + thrown);
+    return failed;
+  }
+
+  static long succeeded(RuntimeException[] failed) {
+    return Arrays.stream(failed).filter(err -> null == err).count();
+  }
+
+  // First requests at once on one client while its token endpoint fails:
+  // they make one refresh between them and each fails with its error, and
+  // the first request after it refreshes again.
+  @Test
+  public void concurrentFirstRequestsShareOneFailedRefresh() throws InterruptedException {
+    String accessor = secretsAccessor("refresh");
+    if (null == accessor) {
+      return;
+    }
+
+    TokenApi api = new TokenApi(0, 0);
+    api.failing = true;
+    ProjectNameSDK client = secretsClient(api, null);
+    RuntimeException[] failed = secretsLists(client, accessor, 0);
+    int first = api.refreshed.get();
+    long shared = Arrays.stream(failed).filter(err -> null != err
+        && String.valueOf(err.getMessage()).contains("token exchange failed: 503")).count();
+    api.failing = false;
+    RuntimeException next = concurrentList(client, accessor);
+
+    System.out.println("refresh: " + shared + " of " + WIDTH + " first requests shared " + first
+        + " failed refresh(s)");
+    assertEquals(1, first, "refreshes by the first requests");
+    assertEquals(WIDTH, shared, "first requests failed with the refresh's error: "
+        + Arrays.toString(failed));
+    assertEquals(null, next, "the request after the failure failed");
+    assertEquals(2, api.refreshed.get(), "refreshes");
+  }
+
+  // Requests at once whose token the API refuses, each refusal answered later
+  // than the last: they make one refresh between them.
+  @Test
+  public void concurrentRefusedRequestsShareOneRefresh() throws InterruptedException {
+    String accessor = secretsAccessor("refusal");
+    if (null == accessor) {
+      return;
+    }
+
+    TokenApi api = new TokenApi(WIDTH, 5);
+    RuntimeException[] failed = secretsLists(secretsClient(api, STALE), accessor, 0);
+
+    System.out.println("refusal: " + succeeded(failed) + " of " + api.refused.get()
+        + " refused requests shared " + api.refreshed.get() + " refresh(s)");
+    assertEquals(WIDTH, api.refused.get(), "requests refused");
+    assertEquals(WIDTH, succeeded(failed), "requests succeeded: " + Arrays.toString(failed));
+    assertEquals(1, api.refreshed.get(), "refreshes");
+  }
+
+  // Requests begun one after another while a token is refreshed, each carrying
+  // the token held when it began: a request refused for its token takes the
+  // token refreshed since, rather than refreshing again.
+  @Test
+  public void concurrentRequestsCompareTheTokenTheySent() throws InterruptedException {
+    String accessor = secretsAccessor("placement");
+    if (null == accessor) {
+      return;
+    }
+
+    TokenApi api = new TokenApi(0, 0);
+    RuntimeException[] failed = secretsLists(secretsClient(api, STALE), accessor, 5);
+
+    System.out.println("placement: " + succeeded(failed) + " of " + WIDTH
+        + " requests made while a token was refreshed shared " + api.refreshed.get() + " refresh(s)");
+    assertEquals(WIDTH, succeeded(failed), "requests succeeded: " + Arrays.toString(failed));
+    assertEquals(1, api.refreshed.get(), "refreshes");
+  }
+
+  // Requests begun one after another once the token is past its life: they
+  // make one renewal between them.
+  @Test
+  public void concurrentRenewalsShareOneRefresh() throws InterruptedException {
+    String accessor = secretsAccessor("renewal");
+    if (null == accessor) {
+      return;
+    }
+
+    TokenApi api = new TokenApi(0, 0);
+    api.expires = 1;
+    ProjectNameSDK client = secretsClient(api, null);
+    assertEquals(null, concurrentList(client, accessor), "the first request failed");
+    int before = api.refreshed.get();
+    api.expires = 3600;
+    pause(1100);
+    RuntimeException[] failed = secretsLists(client, accessor, 5);
+    int renewed = api.refreshed.get() - before;
+
+    System.out.println("renewal: " + succeeded(failed) + " of " + WIDTH
+        + " requests past their token's life shared " + renewed + " refresh(s)");
+    assertEquals(WIDTH, succeeded(failed), "requests succeeded: " + Arrays.toString(failed));
+    assertEquals(1, renewed, "renewals");
   }
 }

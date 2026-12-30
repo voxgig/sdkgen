@@ -1347,6 +1347,91 @@ class SecretsTest {
     println("secrets: refresh grant renewed " + renewed + " token(s) on expiry")
   }
 
+  // The wire's transport, its token answers holding what `more` gives for the
+  // body of the request too, or refusing it where that is null.
+  private fun answering(w: Wire, more: (String) -> Map<String, Any?>?) =
+    BiFunction<String, MutableMap<String, Any?>, Any?> { url, fetchdef ->
+      val res = w.fetch.apply(url, fetchdef) as MutableMap<String, Any?>
+      if (url.endsWith("/auth/token")) {
+        val extra = more(fetchdef["body"] as String)
+        val body = (res["json"] as Supplier<Any?>).get() as Map<String, Any?>
+        if (null == extra) res["status"] = 401 else res["json"] = Supplier<Any?> { body + extra }
+      }
+      res
+    }
+
+  @Test
+  fun aNewRefreshTokenAnAnswerGivesIsTheOneSentNextUntilTheStoreChangesItsOwn() {
+    var held = 0
+    var uncached = 0
+    var changed = 0
+    var kept = 0
+
+    for (cache in listOf(true, false)) {
+      // An endpoint that takes each refresh token once, and answers with the next.
+      var store = "REFRESH01"
+      var takes = store
+      val sent = mutableListOf<String?>()
+      val w = Wire()
+      w.apistatus = listOf(401, 200, 401, 200, 401, 200)
+      val fetch = answering(w) { body ->
+        val token = bodyField(body, "refresh_token")
+        sent.add(token)
+        if (takes != token) null
+        else {
+          takes = "ROTATED0" + sent.size
+          map("refresh_token" to takes)
+        }
+      }
+      val client = secretsClient(w, map(
+        "allow" to map("op" to listOf("direct")),
+        "system" to map("fetch" to fetch),
+        "feature" to chainOpts(
+          TestProvider({ name -> if ("refresh_token" == name) store else null }),
+          map("name" to "refresh_token", "cache" to cache, "exchange" to map("active" to true))),
+      ))
+
+      for (path in listOf("/one", "/two")) {
+        assertEquals(true, client.direct(map("path" to path))["ok"], "$path, cache $cache: sent $sent")
+      }
+      assertEquals(listOf<String?>("REFRESH01", "ROTATED01", "ROTATED02"), sent, "cache $cache")
+      if (cache) held += 2 else uncached += 2
+
+      val said = client.getUtility().clean(client.getRootCtx(), "sent ROTATED01, then ROTATED02")
+      assertFalse(said.toString().contains("ROTATED0"),
+        "the clean registry lacks a new refresh token: $said")
+
+      if (!cache) {
+        store = "REFRESH02"
+        takes = store
+        assertEquals(true, client.direct(map("path" to "/three"))["ok"], "a changed store: sent $sent")
+        assertEquals("REFRESH02", sent[3])
+        changed++
+      }
+    }
+
+    // What each kind of request sends next, by what the answer holds.
+    val kinds = listOf(
+      Triple("refresh", map("refresh" to "NEXT01"), "NEXT01"),
+      Triple("refreshToken", map("refreshToken" to "NEXT01", "refresh_token" to "OTHER01"), "NEXT01"),
+      Triple("refreshToken", map("refresh_token" to "NEXT01"), "NEXT01"),
+      Triple("refresh_token", map("refresh_token" to ""), "REFRESH01"),
+      Triple("api_key", map("api_key" to "OTHER01", "refresh_token" to "OTHER01"), "REFRESH01"),
+    )
+    for ((request, answer, next) in kinds) {
+      val w = Wire()
+      w.apistatus = listOf(401, 200)
+      exchangeClient(w, "REFRESH01", map("request" to request),
+        map("system" to map("fetch" to answering(w) { answer }))).direct(map("path" to "/thing"))
+      assertEquals(listOf("""{"$request":"REFRESH01"}""", """{"$request":"$next"}"""),
+        w.token().map { it.body }, "$request answered $answer")
+      kept += if ("REFRESH01" == next) 1 else 0
+    }
+
+    println("secrets: rotated refresh tokens: sent next $held of 2, with cache off $uncached of 2, " +
+      "a changed store's $changed of 1, another kind's kept $kept of 2")
+  }
+
   // exchange.url is the token endpoint and path is not read, and a client
   // cannot be built with a url that is not absolute http(s).
   @Test

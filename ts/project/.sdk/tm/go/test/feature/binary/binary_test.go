@@ -1210,19 +1210,24 @@ func writeCases(s slot) []kase {
 	return out
 }
 
+// The first binary field of a multipart endpoint.
+func binaryField(s slot) string {
+	rb, _ := s.point["body"].(map[string]any)
+	fields, _ := rb["fields"].([]any)
+	for _, f := range fields {
+		if fm, _ := f.(map[string]any); true == fm["binary"] {
+			name, _ := fm["name"].(string)
+			return name
+		}
+	}
+	return ""
+}
+
 func multipartCases(s slot) []kase {
 	if !has["fs"] && !has["stream"] {
 		return nil
 	}
-	rb, _ := s.point["body"].(map[string]any)
-	fields, _ := rb["fields"].([]any)
-	field := ""
-	for _, f := range fields {
-		if fm, _ := f.(map[string]any); true == fm["binary"] {
-			field, _ = fm["name"].(string)
-			break
-		}
-	}
+	field := binaryField(s)
 	content := []byte("part\x00\xff" + label(s))
 	return []kase{{label(s) + ": a multipart body streams its file part", func(t *testing.T, net *listener) {
 		client := newClient(t, net.base, nil, nil)
@@ -1502,12 +1507,45 @@ func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
 	}, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 }
 
+// A source that asks for its content as it is first read.
+type askedSource struct {
+	ask  func() ([]byte, error)
+	from io.Reader
+}
+
+func (a *askedSource) Read(p []byte) (int, error) {
+	if nil == a.from {
+		content, err := a.ask()
+		if nil != err {
+			return 0, err
+		}
+		a.from = bytes.NewReader(content)
+	}
+	return a.from.Read(p)
+}
+
+// Runs a call on a goroutine of its own, so one that never returns fails its
+// case.
+func inTime(t *testing.T, call func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	select {
+	case err := <-done:
+		if nil != err {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the call did not return")
+	}
+}
+
 // The same handle in test mode, against the test feature's byte store: no
 // listener, every slot seeded or written through the feature itself.
 func TestBinaryStore(t *testing.T) {
 	skipWithoutSlot(t)
 	lacking(t, "store", noRead())
-	reads, writes, _ := slots()
+	reads, writes, parts := slots()
 	type storeCase struct {
 		name string
 		run  func(t *testing.T)
@@ -1690,7 +1728,69 @@ func TestBinaryStore(t *testing.T) {
 					t.Fatalf("read back %q %v", got, err)
 				}
 			})
+
+			add(s, "Put() of a source that reads from the same client stores it whole", func(t *testing.T) {
+				client := storeClient(read, nil)
+				h, other := stored(t, client), stored(t, client)
+				src, err := client.Binary.Stream(io.MultiReader(&askedSource{ask: func() ([]byte, error) {
+					return other.Bytes(bg(), nil, nil)
+				}}, bytes.NewReader(content)), nil)
+				if nil != err {
+					t.Fatal(err)
+				}
+				inTime(t, func() error {
+					_, err := h.Put(bg(), src, nil, nil)
+					return err
+				})
+				got, err := h.Bytes(bg(), nil, nil)
+				if nil != err || !bytes.Equal(got, append(storeSeed(read), content...)) {
+					t.Fatalf("read back %q %v", got, err)
+				}
+			})
 		}
+	}
+
+	for _, s := range parts {
+		if !has["stream"] {
+			break
+		}
+		s := s
+		add(s, "a file part whose source writes with the same client is stored whole", func(t *testing.T) {
+			client := sdk.TestSDK(map[string]any{
+				"entity": map[string]any{s.entity: map[string]any{"p1": params(s.point)}},
+			}, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
+			write := func(from io.Reader) (any, error) {
+				src, err := client.Binary.Stream(from, map[string]any{"name": "part.bin"})
+				if nil != err {
+					return nil, err
+				}
+				args := callArgs(s)
+				args[binaryField(s)] = src
+				return core.RunBinaryOp(entityOf(client, s.accessor), s.op, args, nil)
+			}
+			var made any
+			inTime(t, func() error {
+				var err error
+				made, err = write(io.MultiReader(strings.NewReader("whole "), &askedSource{ask: func() ([]byte, error) {
+					_, err := write(strings.NewReader("other"))
+					return []byte("part"), err
+				}}))
+				return err
+			})
+			at := func(node any, key any) any {
+				held, _ := node.(map[string]any)
+				return held[fmt.Sprint(key)]
+			}
+			for _, f := range client.Features {
+				if store, ok := f.(interface{ Slots() map[string]any }); ok {
+					id := at(made.(sdk.ProjectNameEntityBase).Data(), "id")
+					kept := at(at(at(store.Slots(), s.entity), id), binaryField(s))
+					if "10" != fmt.Sprint(at(kept, "size")) {
+						t.Fatalf("stored %v, not the 10 bytes", kept)
+					}
+				}
+			}
+		})
 	}
 
 	ran, failed := 0, 0

@@ -42,11 +42,12 @@
 # refreshes it and retries the same request once. Test mode refreshes nothing
 # and answers with a deterministic fake token.
 #
-# THREADS: ruby has real ones. The resolved credential, the in-flight
-# resolution and the in-flight refresh are each guarded, and the state
-# mutex is always the innermost lock so the three can never deadlock.
+# THREADS: ruby has real ones. Requests at once share one resolution and one
+# refresh, with what each gives or the error it ends in. The state mutex
+# guards what they publish, and is never held across a lookup or an exchange.
 
 require 'json'
+require 'timeout'
 require 'uri'
 
 require_relative 'base_feature'
@@ -60,6 +61,9 @@ require_relative 'secrets/voxgig_sekreto'
 
 class ProjectNameSecretsFeature < ProjectNameBaseFeature
   REDIRECT_MAX = 5
+
+  # The seconds a refresh has where no call's own limit ends it.
+  REFRESH_LIMIT = 30
 
   GRANT_CLIENT = "client_credentials"
 
@@ -79,6 +83,36 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     def describe
       "options"
+    end
+  end
+
+  # A lookup or a refresh that requests at once share. The first thread to
+  # hold its mutex does the work, and each later one finds what that gave or
+  # the error it ended in. Where the first was interrupted, as the timeout
+  # feature does to a lookup, ruby frees the mutex and the next does the work
+  # afresh.
+  class Shared
+    attr_reader :value, :err
+
+    def initialize
+      @running = Mutex.new
+      @ended = false
+    end
+
+    # The block publishes the end, which an interrupt waits for.
+    def run(work)
+      @running.synchronize do
+        next if @ended
+        begin
+          @value = work.call
+        rescue StandardError => e
+          @err = e
+        end
+        Thread.handle_interrupt(Object => :never) do
+          yield @value
+          @ended = true
+        end
+      end
     end
   end
 
@@ -103,6 +137,18 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         format("%%%02X", byte)
       end
     end.join
+  end
+
+  # The refresh token an answer gives in place of the one sent, by the name
+  # that one had, else `refresh_token`. An exchange can also send a key or a
+  # password, which it is asked with again whatever the answer holds.
+  def self.reissued(x, body)
+    return nil unless x["request"].downcase.include?("refresh")
+    [x["request"], "refresh_token"].each do |name|
+      value = body[name]
+      return value if x["response"] != name && value.is_a?(String) && !value.empty?
+    end
+    nil
   end
 
   # Where a method-keeping redirect points, when that is on the exchange's
@@ -168,10 +214,12 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @initerr = nil
 
     # Exchange state: nil config when off, so every later decision is a nil
-    # check; `@refresh` is the credential the chain resolved, and the client
-    # grant holds the client's pair instead. `@renewat` is when a token that
-    # stated its life is refreshed again, in epoch seconds.
+    # check; `@stored` is the credential the chain last gave and `@refresh`
+    # the one held, which an answer can replace, and the client grant holds
+    # the client's pair instead. `@renewat` is when a token that stated its
+    # life is refreshed again, in epoch seconds.
     @exchange = nil
+    @stored = nil
     @refresh = nil
     @clientid = nil
     @clientsecret = nil
@@ -183,14 +231,18 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # and it is never written into the options: `options` returns what
     # the caller set.
     @cred = ""
-    @resolved = false
+
+    # The resolution and the refresh in flight, how many refreshes have
+    # ended, and the last of them. A cached resolution stays in its slot.
+    @resolving = nil
+    @refreshing = nil
+    @refreshed = 0
+    @last = nil
 
     # The root context, for registering what this feature resolves.
     @ctx = nil
 
     @statelock = Mutex.new
-    @resolvelock = Mutex.new
-    @refreshlock = Mutex.new
   end
 
   # Sync by feature contract: build the chain, never look anything up here.
@@ -386,13 +438,13 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # With the feature active the chain is the authority: an uncached miss
     # after an earlier hit (a revoked secret) must stop transmitting the value
     # prepare_auth placed from this feature's own earlier credential.
-    url = _place_all(ctx, own, before, url, fetchdef)
+    url, token = _place_all(ctx, own, before, url, fetchdef)
     ProjectNameUtilities.register_query(@ctx, url)
 
     # A refusal of the call's own credential is not one of an expired token.
     return inner.call(ctx, url, fetchdef) if @exchange.nil? || owned
 
-    _with_refresh(ctx, url, fetchdef, inner)
+    _with_refresh(ctx, url, fetchdef, token, inner)
   end
 
   # One resolution, shared by every concurrent caller. A settled HIT is
@@ -413,18 +465,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   def resolve
     return @initerr unless @initerr.nil?
 
-    @resolvelock.synchronize do
-      return nil if @resolved
-
-      begin
-        hit = _resolve_once
-      rescue StandardError => e
-        return e
-      end
-
-      @resolved = true if @cache && hit
-      nil
+    resolving = @statelock.synchronize { @resolving ||= Shared.new }
+    resolving.run(method(:_resolve_once)) do |hit|
+      @statelock.synchronize { @resolving = nil unless @cache && hit }
     end
+    resolving.err
   end
 
   private
@@ -466,8 +511,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     # The client-credentials grant asks the chain for the client's pair.
     if !@exchange.nil? && GRANT_CLIENT == @exchange["grant"]
-      @clientid = _secret(@clientnames[0])
-      @clientsecret = _secret(@clientnames[1])
+      clientid = _secret(@clientnames[0])
+      clientsecret = _secret(@clientnames[1])
+      @statelock.synchronize { @clientid, @clientsecret = clientid, clientsecret }
       return _hold && hit
     end
 
@@ -484,11 +530,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     found = _secret(@refreshname)
     found = _secret(@secretname) if found.nil? && !@secretname.empty? && @secretname != @refreshname
 
-    # Exchanging: what the chain resolved is the REFRESH token, kept for
-    # every later refresh. A miss is not fatal here - the credential the
-    # caller set may already be a usable access token, and the API is what
-    # gets to say whether it does.
-    @refresh = found
+    # Exchanging: what the chain resolved is the REFRESH token. A miss is not
+    # fatal here - the credential the caller set may already be a usable
+    # access token, and the API is what gets to say whether it does. A chain
+    # that answers as before leaves the token an exchange gave in place of it.
+    @statelock.synchronize { @stored = @refresh = found if found != @stored }
 
     _hold && hit
   end
@@ -501,19 +547,16 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   end
 
   def _hold
-    cred = credential
-    if cred.nil? || cred.empty?
-      starting = @tokenid.nil? ? nil : _option(@tokenid)
-      cred = starting.is_a?(String) ? starting : ""
-      _setcred(cred) unless cred.empty?
+    # A starting access token the caller supplied is spent first: if it is
+    # stale the API answers with an expiry status and the wrapper refreshes
+    # it, which is the same path expiry takes anyway.
+    starting = @tokenid.nil? ? nil : _option(@tokenid)
+    held, seen = @statelock.synchronize do
+      @cred = starting if @cred.empty? && starting.is_a?(String)
+      [!@cred.empty?, @refreshed]
     end
 
-    # A starting access token was supplied. Spend it: if it is stale the
-    # API answers with an expiry status and the wrapper refreshes it, which
-    # is the same path expiry takes anyway.
-    return true unless cred.nil? || cred.empty?
-
-    _refresh_now
+    _refresh_now(seen) unless held
 
     true
   end
@@ -522,11 +565,13 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   # sent. A failed refresh leaves it held for the API to judge, as a failed
   # refresh on a refusal does.
   def _renew
-    renewat = @statelock.synchronize { @renewat }
-    return if renewat.nil? || Time.now.to_f < renewat
+    expired, seen = @statelock.synchronize do
+      [!@renewat.nil? && Time.now.to_f >= @renewat, @refreshed]
+    end
+    return unless expired
 
     begin
-      _refresh_now
+      _refresh_now(seen)
     rescue StandardError
       nil
     end
@@ -535,10 +580,10 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   # Refresh the token and try the request again when the API says the current one
   # is spent.
   #
-  # The retry places the credential again, because the synchronous
-  # prepare_auth placed it before this request left, and it carries the
-  # token that just failed.
-  def _with_refresh(ctx, url, fetchdef, inner)
+  # The retry places the credential again, because the request carries the
+  # token that just failed: `used`, which another request's refresh may have
+  # replaced since it was placed.
+  def _with_refresh(ctx, url, fetchdef, used, inner)
     # A refusal of an unauthenticated request is not an expired token, and
     # retrying would transmit the credential that auth off withholds.
     return inner.call(ctx, url, fetchdef) unless _authon
@@ -547,10 +592,6 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     attempt = 0
 
     loop do
-      # The credential THIS attempt goes out with, captured before it
-      # leaves: it is what tells a stale refusal apart from a fresh one.
-      used = credential
-
       res, err = inner.call(ctx, url, fetchdef)
 
       return res, err if !err.nil? || attempt >= max || !_spent(res)
@@ -561,13 +602,13 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       # second exchange for a token that is already fresh is wasted, and on
       # a provider that invalidates the previous credential on issuance it
       # breaks the first request's own retry.
-      current = credential
+      current, seen = @statelock.synchronize { [@cred, @refreshed] }
 
-      if !current.nil? && !current.empty? && current != used
+      if !current.empty? && current != used
         token = current
       else
         begin
-          token = _refresh_now
+          token = _refresh_now(seen)
         rescue StandardError
           # The refresh failed: answer with the API's own refusal rather
           # than this one. The caller asked for data, and the 401 is the
@@ -578,6 +619,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
       ProjectNameUtilities.cancel_body(res)
       url = _inject(url, fetchdef, token)
+      used = token
 
       attempt += 1
     end
@@ -590,10 +632,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @exchange["statuses"].include?(status.to_i)
   end
 
-  # Refresh an access token by the exchange's grant. Concurrent callers
-  # serialise on @refreshlock, and a caller that finds the credential already
-  # replaced while it waited takes that one rather than refreshing again.
-  def _refresh_now
+  # Refresh an access token by the exchange's grant, one refresh at a time.
+  # `seen` is how many had ended when the caller found that it needed a token:
+  # it takes the result of the refresh in flight, or of the last where one has
+  # ended since.
+  def _refresh_now(seen)
     # TEST MODE REFRESHES NOTHING.
     #
     # The test feature replaces the transport so that no request leaves the
@@ -608,24 +651,57 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       return token
     end
 
-    before = credential
+    refreshing = @statelock.synchronize do
+      next @last if @refreshing.nil? && seen != @refreshed
+      @refreshing ||= Shared.new
+    end
+    if ProjectNameUtilities.feature_option(@ctx, "timeout", "active") == true
+      _apart { _share(refreshing, method(:_refresh_limited)) }
+    else
+      _share(refreshing, method(:_refresh_once))
+    end
 
-    @refreshlock.synchronize do
-      current = credential
-      if !current.nil? && !current.empty? && current != before
-        # Someone else refreshed while we waited.
-        return current
+    raise refreshing.err unless refreshing.err.nil?
+    refreshing.value[0]
+  end
+
+  def _share(refreshing, work)
+    refreshing.run(work) do |fresh|
+      @statelock.synchronize do
+        @refreshing, @last = nil, refreshing
+        @refreshed += 1
+        unless fresh.nil?
+          @cred, @renewat, sent, reissued = fresh
+          @refresh = reissued if !reissued.nil? && sent == @refresh
+        end
       end
-
-      token = _refresh_once
-      _setcred(token)
-      token
     end
   end
 
+  # Runs the block on a thread of its own. The timeout feature interrupts a
+  # call's, and an endpoint that has taken a refresh token gives the next one
+  # only in the answer that call would not read.
+  def _apart(&work)
+    Thread.new do
+      Thread.current.report_on_exception = false
+      # A thread starts with the interrupts its maker holds back.
+      Thread.handle_interrupt(Object => :immediate, &work)
+    end.join
+  end
+
+  # A supplied fetch may never answer, and every later call waits for this one.
+  def _refresh_limited
+    Timeout.timeout(REFRESH_LIMIT, nil, "no answer in #{REFRESH_LIMIT} seconds") { _refresh_once }
+  rescue Timeout::Error => e
+    raise VoxgigSekreto::SekretoError, "secrets: token exchange failed: #{e.message}"
+  end
+
+  # The exchange: the token, when to renew it, the refresh token sent, and the
+  # one the answer gives in its place.
   def _refresh_once
     x = @exchange
     client = GRANT_CLIENT == x["grant"]
+    refresh, clientid, clientsecret = @statelock.synchronize { [@refresh, @clientid, @clientsecret] }
 
     # Each named by the option the caller sets it with.
     slot = _slot
@@ -634,14 +710,14 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       entry.nil? ? ProjectNameUtilities.feature_path("secrets", key) : entry["path"]
     }
     if client
-      [[@clientid, @clientnames[0], path.(slot["id"], "exchange.clientid")],
-       [@clientsecret, @clientnames[1], path.(slot["secret"], "exchange.clientsecret")]]
+      [[clientid, @clientnames[0], path.(slot["id"], "exchange.clientid")],
+       [clientsecret, @clientnames[1], path.(slot["secret"], "exchange.clientsecret")]]
         .each do |value, name, at|
           next unless value.nil? || value.empty?
           raise VoxgigSekreto::SekretoError,
             "secrets: no client credentials: the provider chain has no '#{name}', and #{at} is unset"
         end
-    elsif @refresh.nil? || @refresh.empty?
+    elsif refresh.nil? || refresh.empty?
       raise VoxgigSekreto::SekretoError,
         "secrets: no refresh token: the provider chain has no '#{@refreshname}" +
         (!@secretname.empty? && @secretname != @refreshname ? "' or '#{@secretname}" : "") +
@@ -666,9 +742,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       "method" => x["method"],
       "headers" => client ? {
         "content-type" => "application/x-www-form-urlencoded",
-        "authorization" => "Basic " + _clientpair,
+        "authorization" => "Basic " + _clientpair(clientid, clientsecret),
       } : { "content-type" => "application/json" },
-      "body" => client ? _grantbody : JSON.generate({ x["request"] => @refresh }),
+      "body" => client ? _grantbody : JSON.generate({ x["request"] => refresh }),
       # Never followed by the client: a redirect would carry the refresh token on.
       "redirect" => "manual",
       # Its own bound, in milliseconds: the timeout feature's wrapper is above.
@@ -725,16 +801,17 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     _register(token)
 
-    renewat = ProjectNameSecretsFeature.expiry(body["expires_in"])
-    @statelock.synchronize { @renewat = renewat }
+    # The endpoint may refuse the token sent from now on, or revoke both.
+    reissued = client ? nil : ProjectNameSecretsFeature.reissued(x, body)
+    _register(reissued)
 
-    token
+    [token, ProjectNameSecretsFeature.expiry(body["expires_in"]), refresh, reissued]
   end
 
   # RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
-  def _clientpair
-    pair = [ProjectNameSecretsFeature.form_part(@clientid) + ":" +
-      ProjectNameSecretsFeature.form_part(@clientsecret)].pack("m0")
+  def _clientpair(clientid, clientsecret)
+    pair = [ProjectNameSecretsFeature.form_part(clientid) + ":" +
+      ProjectNameSecretsFeature.form_part(clientsecret)].pack("m0")
     _register(pair)
     pair
   end
@@ -775,11 +852,13 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
   # Each credential of the set where prepare_auth places it, over what the
   # caller set under a scheme's name and beside what the call passes. The hmac
-  # feature writes a signature after this.
+  # feature writes a signature after this. Answers the URL and the target's
+  # token: each value is read once, as a refresh can replace it meanwhile.
   def _place_all(ctx, own, before, url, fetchdef)
     signing = ProjectNameUtilities.feature_option(@ctx, "hmac", "active") == true
     schemes = @schemes.reject { |scheme| ("hmac" == scheme["kind"] && signing) || _owns(own, scheme) }
-    lacking = schemes.select { |scheme| _value(scheme).nil? }
+    values = schemes.to_h { |scheme| [scheme, _value(scheme)] }
+    lacking = schemes.select { |scheme| values[scheme].nil? }
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
 
     url = _retract(ctx, url, headers, lacking & before)
@@ -789,9 +868,10 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       end
     end
     (schemes - lacking).each do |scheme|
-      url = scheme.equal?(@target) ? _inject(url, fetchdef, credential) : _inject_scheme(url, fetchdef, scheme)
+      value = values[scheme]
+      url = scheme.equal?(@target) ? _inject(url, fetchdef, value) : _inject_scheme(url, fetchdef, scheme, value)
     end
-    url
+    [url, values[@target]]
   end
 
   # Takes back what prepare_auth placed from a value the chain no longer has,
@@ -824,10 +904,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   end
 
   # Another scheme of a set of several, from its own records.
-  def _inject_scheme(url, fetchdef, scheme)
+  def _inject_scheme(url, fetchdef, scheme, value)
     auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : {}
     where = ["query", "cookie"].include?(auth["in"]) ? auth["in"] : "header"
-    value = _value(scheme)
     if "basic" == scheme["kind"]
       value = _basic_pair(value, ProjectNameUtilities.held_option(@ctx, ProjectNameStruct.getpath(scheme, "slot.pass")))
     end

@@ -20,14 +20,14 @@ import java.nio.file.{Files, Path}
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.{ArrayList, Base64, LinkedHashMap, List => JList, Map => JMap}
-import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
+import java.util.concurrent.{CountDownLatch, Executors, FutureTask, TimeUnit}
 import java.util.function.{BiFunction, Supplier}
 import java.util.zip.GZIPOutputStream
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
 import SCALAPACKAGE.core.{Config, Helpers, ProjectNameSDK, SdkEntity, SdkError}
-import SCALAPACKAGE.feature.BinaryPlugin
+import SCALAPACKAGE.feature.{BinaryPlugin, TestFeature}
 
 object SdkBinaryTestMain {
 
@@ -956,6 +956,20 @@ object SdkBinaryTestMain {
 
   private def seedOf(slot: String): Array[Byte] = Array.tabulate[Byte](1000)(i => ((i * 13 + slot.length) & 255).toByte)
 
+  // What a call answers on a thread of its own, within 20 seconds.
+  private def apart[T](run: => T): T = {
+    val made = new FutureTask[T](() => run)
+    val maker = new Thread(made)
+    maker.setDaemon(true)
+    maker.start()
+    made.get(20, TimeUnit.SECONDS)
+  }
+
+  // A chunk another thread makes when it is asked for, as a pipe's are: the
+  // lock a request holds admits its own thread again.
+  private def asked(chunk: => Array[Byte]): Iterator[Array[Byte]] =
+    Iterator.single(()).map(_ => apart(chunk))
+
   // The binary feature against the test feature's byte store, offline.
   private def storeCases(read: Seq[Slot]): Seq[(String, () => Unit)] = read.flatMap { slot =>
     val label = "store " + slot.entity + "." + slot.op + (if ("" == slot.slot) "" else ":" + slot.slot)
@@ -1054,8 +1068,42 @@ object SdkBinaryTestMain {
         call(handle(sdk, w)._2, "put", sdk.binary.stream(Iterator("two ".getBytes, "chunks".getBytes)), null, null)
         same("read back", "two chunks".getBytes, bytes(handle(sdk, slot)._2))
       }
+      if (has("stream")) add("S11 a put whose source reads from the same client, read back whole") {
+        val sdk = mock()
+        val copied = asked(bytes(handle(sdk, slot)._2)) ++ Iterator(" more".getBytes)
+        apart(call(handle(sdk, w)._2, "put", sdk.binary.stream(copied), null, null))
+        same("read back", seed ++ " more".getBytes, bytes(handle(sdk, slot)._2))
+      }
     }
     out.toSeq
+  }
+
+  private def storePartCases(slot: Slot): Seq[(String, () => Unit)] = {
+    if (!has("stream")) return Nil
+    val field = listOf(Helpers.toMapAny(slot.point.get("body")).get("fields"))
+      .find(f => java.lang.Boolean.TRUE == prop(f, "binary")).map(f => prop(f, "name").asInstanceOf[String]).get
+    Seq(("store " + slot.entity + "." + slot.op +
+      ": S12 a file part whose source writes with the same client is stored whole", () => {
+      val sdk = ProjectNameSDK.testSDK(om("entity" -> om(slot.entity -> om("p1" -> params(slot.point)))),
+        SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
+      def write(chunks: Iterator[Array[Byte]]): SdkEntity = {
+        val src = sdk.binary.stream(chunks, -1L, "part.bin")
+        val args = merge(params(slot.point), select(slot.slot), om(field -> src))
+        val ent = entity(sdk, slot.entity)
+        (slot.op match {
+          case "create" => ent.create(args, null)
+          case "patch" => ent.patch(args, null)
+          case _ => ent.update(args, null)
+        }).asInstanceOf[SdkEntity]
+      }
+      val copied = Iterator("whole ".getBytes) ++ asked {
+        write(Iterator("other".getBytes))
+        "part".getBytes
+      }
+      val id = String.valueOf(prop(apart(write(copied)).data(), "id"))
+      val store = sdk.features.toArray.collectFirst { case t: TestFeature => t.slots() }.get
+      same("size", I(10), prop(prop(prop(store.get(slot.entity), id), field), "size"))
+    }))
   }
 
   // ---- the hardening and transport blocks ----
@@ -4143,7 +4191,7 @@ object SdkBinaryTestMain {
     writers = write
     readers = read
 
-    val store = storeCases(read)
+    val store = storeCases(read) ++ (if (read.isEmpty) Nil else multipart.flatMap(storePartCases))
     val storeFailures = new ArrayList[String]()
     for ((name, run) <- store) {
       try { run(); println("ok " + name) }

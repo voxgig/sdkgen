@@ -891,7 +891,7 @@ ${candidates(Name, entity, model)}
       "name", "not-a-secret"
     ]))
 
-    values = Enum.map(H.entries(S.getprop(cfg, "values")), &elem(&1, 1))
+    values = S.getprop(cfg, "values")
     assert "NESTED-SECRET-1" in values
     assert "LISTED-SECRET-2" in values
     assert "123456789" in values

@@ -74,6 +74,7 @@ import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
 import JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import JAVAPACKAGE.sdktest.RunnerSupport;
+import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Option;
 
 @SuppressWarnings({"unchecked"})
@@ -1281,6 +1282,107 @@ public class SecretsFeatureTest {
     assertEquals(2, wire.api().size(), "the renewal waited for a refusal");
     credentialIs(wire.api().get(1).auth, "ACCESS0" + wire.token().size());
     System.out.println("secrets: refresh grant renewed " + renewed + " token(s) on expiry");
+  }
+
+  // An answer of the token endpoint's holding these fields too.
+  static Object answering(Object res, Map<String, Object> more) {
+    Map<String, Object> body = ((Supplier<Map<String, Object>>) ((Map<String, Object>) res).get("json")).get();
+    return Wire.response(200, with(body, more));
+  }
+
+  // An endpoint that takes each refresh token once, and answers with the next.
+  static final class Rotating implements BiFunction<String, Map<String, Object>, Object> {
+    final Wire wire = new Wire();
+    final List<String> sent = new ArrayList<>();
+    String takes = "REFRESH01";
+
+    Rotating() {
+      wire.apistatus = List.of(401, 200, 401, 200, 401, 200);
+    }
+
+    @Override
+    public Object apply(String url, Map<String, Object> fetchdef) {
+      Object res = wire.apply(url, fetchdef);
+      if (!url.endsWith("/auth/token")) {
+        return res;
+      }
+      Object token = ((Map<String, Object>) Json.parse((String) fetchdef.get("body"))).get("refresh_token");
+      sent.add((String) token);
+      if (!takes.equals(token)) {
+        return Wire.response(401, map());
+      }
+      takes = "ROTATED0" + sent.size();
+      return answering(res, map("refresh_token", takes));
+    }
+  }
+
+  @Test
+  public void exchange_aNewRefreshTokenAnAnswerGivesIsTheOneSentNextUntilTheStoreChangesItsOwn() {
+    int held = 0;
+    int uncached = 0;
+    int changed = 0;
+    int kept = 0;
+
+    for (boolean cache : new boolean[] {true, false}) {
+      String[] store = {"REFRESH01"};
+      Rotating endpoint = new Rotating();
+      ProjectNameSDK client = liveClient(endpoint.wire, with(secretsOpts(
+          List.of(new TestProvider((name) -> "refresh_token".equals(name) ? store[0] : null)),
+          "name", "refresh_token", "cache", cache, "exchange", map("active", true)),
+          map("system", map("fetch", endpoint))));
+
+      for (String path : List.of("/one", "/two")) {
+        assertEquals(true, client.direct(map("path", path)).get("ok"),
+            path + ", cache " + cache + ": sent " + endpoint.sent);
+      }
+      assertEquals(List.of("REFRESH01", "ROTATED01", "ROTATED02"), endpoint.sent, "cache " + cache);
+      if (cache) {
+        held += 2;
+      }
+      else {
+        uncached += 2;
+      }
+
+      Object said = client.getUtility().clean.apply(client.getRootCtx(), "sent ROTATED01, then ROTATED02");
+      assertFalse(String.valueOf(said).contains("ROTATED0"),
+          "the clean registry lacks a new refresh token: " + said);
+
+      if (!cache) {
+        endpoint.takes = store[0] = "REFRESH02";
+        assertEquals(true, client.direct(map("path", "/three")).get("ok"),
+            "a changed store: sent " + endpoint.sent);
+        assertEquals("REFRESH02", endpoint.sent.get(3));
+        changed++;
+      }
+    }
+
+    // What each kind of request sends next, by what the answer holds.
+    Object[][] kinds = {
+      {"refresh", map("refresh", "NEXT01"), "NEXT01"},
+      {"refreshToken", map("refreshToken", "NEXT01", "refresh_token", "OTHER01"), "NEXT01"},
+      {"refreshToken", map("refresh_token", "NEXT01"), "NEXT01"},
+      {"refresh_token", map("refresh_token", ""), "REFRESH01"},
+      {"api_key", map("api_key", "OTHER01", "refresh_token", "OTHER01"), "REFRESH01"},
+    };
+    for (Object[] kind : kinds) {
+      String request = (String) kind[0];
+      Wire wire = new Wire();
+      wire.apistatus = List.of(401, 200);
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        Object res = wire.apply(url, fetchdef);
+        return url.endsWith("/auth/token") ? answering(res, (Map<String, Object>) kind[1]) : res;
+      };
+      liveClient(wire, with(exchangeOpts("request", request), map("system", map("fetch", fetch))))
+          .direct(map("path", "/thing"));
+      assertEquals(List.of(map(request, "REFRESH01"), map(request, kind[2])),
+          wire.token().stream().map((call) -> Json.parse(call.body)).toList(),
+          request + " answered " + kind[1]);
+      kept += "REFRESH01".equals(kind[2]) ? 1 : 0;
+    }
+
+    System.out.println("secrets: rotated refresh tokens: sent next " + held + " of 2, with cache off "
+        + uncached + " of 2, a changed store's " + changed + " of 1, another kind's kept " + kept
+        + " of 2");
   }
 
   // exchange.url is the token endpoint and path is not read, and a client
