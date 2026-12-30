@@ -22,6 +22,9 @@ const ESCAPED = /\\["/u\\]/
 // An escape that the end of a text cuts short.
 const CUT = /\\(u[0-9a-f]{0,3})?$/i
 
+// Where a URL begins in a text, its scheme in any case: as it stands, percent-encoded or in base64.
+const URL_START = /https?(?::\/\/|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)/gi
+
 
 type CleanConfig = {
   active: boolean
@@ -30,6 +33,17 @@ type CleanConfig = {
   mask: string
   hint: number
   min: number
+  links?: Links
+}
+
+
+// The links that a call holds, in every form each travels in: the URLs sorted,
+// each with the place of the longest other that it begins with, and the ones
+// that name no host, which are told by standing alone.
+type Links = {
+  urls: string[]
+  inner: number[]
+  alone: Set<string>
 }
 
 
@@ -96,7 +110,86 @@ function cleanConfig(ctx?: Partial<Context>): CleanConfig {
 function callConfig(ctx?: Partial<Context>): CleanConfig {
   const cfg = cleanConfig(ctx)
   const own = ctx?.out?.clean
-  return null == own ? cfg : { ...cfg, values: longestFirst([...cfg.values, ...own]) }
+  const links = callLinks(ctx, cfg.min)
+  return null == own && null == links ? cfg :
+    { ...cfg, values: longestFirst([...cfg.values, ...own || []]), links }
+}
+
+
+// The model says where a link may stand: its name need not tell a capability.
+// None is registered, for a list holds many, and an entity keeps its own.
+function callLinks(ctx: Partial<Context> | undefined, min: number): Links | undefined {
+  const paths: any = ctx?.config?.entity?.[ctx.entity?.name]?.links
+  if (!Array.isArray(paths)) {
+    return undefined
+  }
+
+  const held = new Set<string>()
+  const alone = new Set<string>()
+  const add = (link: any) => {
+    if ('string' === typeof link && min <= link.length && /[/?]/.test(link)) {
+      forms(link).forEach((form) => (0 === form.search(URL_START) ? held : alone).add(form))
+    }
+  }
+
+  const fields: string[][] = []
+  for (const path of paths) {
+    if (path.startsWith('header:')) add(headerValue(ctx!.response?.headers, path.slice(7).toLowerCase()))
+    else fields.push(path.split('.'))
+  }
+
+  // The set grows as it is walked, and takes each value once.
+  const { body, resdata, text }: any = ctx!.result || {}
+  const nodes = new Set<any>([ctx!.entity._data, ctx!.reqdata, body,
+    ...(Array.isArray(resdata) ? resdata : [resdata]).map((record: any) => record?._data ?? record)])
+  for (const node of nodes) {
+    if (isMap(node)) fields.forEach((path) => add(path.reduce((at: any, name) => at?.[name], node)))
+    else if (!Array.isArray(node)) continue
+    for (const sub of Object.values(node)) {
+      if (null != sub && 'object' === typeof sub) nodes.add(sub)
+    }
+  }
+
+  // An event stream, or an answer that did not parse, has its fields there alone.
+  if ('string' === typeof text && (null == body || null != body[RAW_BODY])) {
+    fields.forEach((path) => fieldTexts(text, path[path.length - 1]).forEach(add))
+  }
+
+  return 0 === held.size + alone.size ? undefined : { ...sortLinks([...held]), alone }
+}
+
+
+function sortLinks(urls: string[]): { urls: string[], inner: number[] } {
+  const inner: number[] = []
+  for (const [i, url] of urls.sort().entries()) {
+    let at = i - 1
+    while (-1 < at && !url.startsWith(urls[at])) at = inner[at]
+    inner.push(at)
+  }
+  return { urls, inner }
+}
+
+
+// The longest URL held that a text begins with. Each one that it does begins
+// the last of them sorted before the text as well.
+function linkAt({ urls, inner }: Links, text: string): string | undefined {
+  let at = -1
+  for (let end = urls.length; at + 1 < end;) {
+    const mid = (at + 1 + end) >> 1
+    if (urls[mid] <= text) at = mid
+    else end = mid
+  }
+  const last = urls[at] ?? ''
+  let same = 0
+  while (same < last.length && last[same] === text[same]) same++
+  while (-1 < at && same < urls[at].length) at = inner[at]
+  return urls[at]
+}
+
+
+function isMap(val: any): boolean {
+  const proto = null == val || 'object' !== typeof val ? undefined : Object.getPrototypeOf(val)
+  return null === proto || 'Object' === proto?.constructor?.name
 }
 
 
@@ -169,7 +262,11 @@ function maskValue(cfg: CleanConfig, value: string): string {
 
 
 function cleanString(cfg: CleanConfig, text: string): string {
-  let out = cleanFields(cfg, text)
+  if (true === cfg.links?.alone.has(text)) {
+    return maskValue(cfg, text)
+  }
+  const fields = fieldSpans(cfg, text)
+  let out = maskSpans(cfg, text, null == cfg.links ? fields : fields.concat(linkSpans(cfg, cfg.links, text)))
   for (const value of cfg.values) {
     if (out.includes(value)) {
       out = out.split(value).join(maskValue(cfg, value))
@@ -179,12 +276,10 @@ function cleanString(cfg: CleanConfig, text: string): string {
 }
 
 
-// JSON inside a text: a value under a sensitive name is masked where it
-// stands, as the same field of a structure is, and the rest of the text stays
-// as it was written. The names are read before a mask can hide one, and a
-// registered value that holds a field, as a key file does, is masked whole.
-function cleanFields(cfg: CleanConfig, text: string): string {
-  const spans = fieldSpans(cfg, text)
+// The secrets of a text are masked at once: a mask could hide a name or a link
+// from the next search. A registered value that holds a field, as a key file
+// does, is masked whole.
+function maskSpans(cfg: CleanConfig, text: string, spans: Span[]): string {
   if (0 === spans.length) {
     return text
   }
@@ -210,12 +305,26 @@ function cleanFields(cfg: CleanConfig, text: string): string {
 }
 
 
-// The values of sensitive names, and the strings that hold one in turn. A text
-// need not begin where a string does, so each quote may open one: every second
-// quote belongs to the same reading, which masks a value within another once.
+function linkSpans(cfg: CleanConfig, links: Links, text: string): Span[] {
+  const spans: Span[] = []
+  for (let found; null != (found = URL_START.exec(text));) {
+    const link = linkAt(links, text.slice(found.index))
+    if (undefined !== link) {
+      spans.push({ from: found.index, to: found.index + link.length, clear: maskValue(cfg, link) })
+    }
+  }
+  return spans
+}
+
+
+// JSON inside a text: what stands under a sensitive name, and each string that
+// holds JSON or a link in turn. A text need not begin where a string does, so
+// each quote may open one: every second quote belongs to the same reading,
+// which masks a value within another once.
 function fieldSpans(cfg: CleanConfig, text: string): Span[] {
   const spans: Span[] = []
   const named = new Map<string, boolean>()
+  const alone = cfg.links?.alone
   const masked = [0, 0]
   let reading = 0
   for (let at = text.indexOf('"'), next; -1 < at; at = text.indexOf('"', Math.max(at + 1, next - 1))) {
@@ -242,6 +351,10 @@ function fieldSpans(cfg: CleanConfig, text: string): Span[] {
     if (held !== clear) {
       spans.push({ from: at, to: next, clear: JSON.stringify(clear) })
     }
+    const link = null == alone ? '' : between(token)
+    if (true === alone?.has(link)) {
+      spans.push({ from: at + 1, to: at + 1 + link.length, clear: maskValue(cfg, link) })
+    }
     reading = 1 - reading
   }
   return spans
@@ -253,6 +366,20 @@ function fieldSpans(cfg: CleanConfig, text: string): Span[] {
 function fieldValue(text: string, end: number): number {
   const colon = pastSpace(text, end)
   return ':' === text[colon] ? pastSpace(text, colon + 1) : -1
+}
+
+
+// What a text states, as JSON does, for each field of a name.
+function fieldTexts(text: string, name: string): (string | undefined)[] {
+  const token = JSON.stringify(name)
+  const out: (string | undefined)[] = []
+  for (let at = -1; -1 < (at = text.indexOf(token, at + 1));) {
+    const from = fieldValue(text, at + token.length)
+    if (-1 < from && '"' === text[from]) {
+      out.push(unquoteCut(text.slice(from, stringEnd(text, from))))
+    }
+  }
+  return out
 }
 
 
@@ -302,6 +429,12 @@ function unquote(token: string): string | undefined {
     return token.slice(1, -1)
   }
   try { return JSON.parse(token) } catch (_e) { return undefined }
+}
+
+
+// What stands between a string's quotes, the last of which a cut text lacks.
+function between(token: string): string {
+  return token.slice(1, 1 < token.length && token.endsWith('"') ? -1 : undefined)
 }
 
 
@@ -504,11 +637,11 @@ function cleanName(cfg: CleanConfig, out: any, key: string): string {
 
 // An Error is cleaned in place, since it is about to be thrown.
 function clean(ctx: Partial<Context>, val: any): any {
-  const cfg = callConfig(ctx)
-
-  if (false === cfg.active) {
+  if (false === cleanConfig(ctx).active) {
     return val
   }
+
+  const cfg = callConfig(ctx)
 
   if ('string' === typeof val) {
     return cleanString(cfg, val)
@@ -570,12 +703,11 @@ function cleanKey(ctx: Partial<Context>, key: any): boolean {
 }
 
 
-// Whether a named value is a secret: by its name, or by a registered value
-// it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+// Whether a named value is a secret: by its name, or since clean would mask
+// what it holds. Answered with clean off too: a redirect asks, not a diagnostic.
 function cleanSecret(ctx: Partial<Context>, key: any, value: any): boolean {
   const cfg = callConfig(ctx)
-  return sensitiveKey(cfg, key) ||
-    ('string' === typeof value && cfg.values.some((v: string) => value.includes(v)))
+  return sensitiveKey(cfg, key) || ('string' === typeof value && value !== cleanString(cfg, value))
 }
 
 

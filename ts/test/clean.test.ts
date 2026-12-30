@@ -385,6 +385,168 @@ describe('clean: what one call masks beside the client', () => {
 })
 
 
+// A signed link to a file is a capability under an ordinary name, so the
+// config says where an entity's answers may hold one.
+describe('clean: a link to a file that an answer hands out', () => {
+  const LINK = 'https://files.example.test/e1/audio.mp3?sig=aB3%2Fx+9&exp=60'
+  const PAGE = 'https://www.example.test/episodes/e1?from=feed'
+  const escaped = (text: string) => text.split('/').join('\\/').split('&').join('\\u0026')
+  const CONFIG = { entity: { episode: { links: ['header:location', 'upload.url', 'url'] }, note: {} } }
+
+  // A call of an operation of that entity, with what it holds so far.
+  const callOf = (mod: any, parts: any, over?: any, values?: string[]): any =>
+    ({ ...ctxWith(mod, over, values), out: {}, config: CONFIG, entity: { name: 'episode', _data: {} }, ...parts })
+  const answered = (body: any) => ({ result: { body, resdata: body, text: JSON.stringify(body) } })
+
+  const HOLDERS: { name: string, parts: any }[] = [
+    { name: 'the record of an answer', parts: answered({ id: 'e1', url: LINK }) },
+    { name: 'a record in an envelope', parts: answered({ data: { id: 'e1', url: LINK }, ok: true }) },
+    { name: 'a record of a list', parts: answered([{ id: 'e0' }, { id: 'e1', url: LINK }]) },
+    { name: 'the entities of a list', parts: { result: { resdata: [{ _data: { url: LINK } }] } } },
+    { name: 'a map in the record', parts: answered({ id: 'e1', upload: { url: LINK, method: 'PUT' } }) },
+    { name: 'the entity, from an earlier call', parts: { entity: { name: 'episode', _data: { url: LINK } } } },
+    { name: 'the data of the request', parts: { reqdata: { url: LINK } } },
+    { name: 'a header of the answer', parts: { response: { headers: new Headers({ Location: LINK }) } } },
+    { name: 'a header map of the answer', parts: { response: { headers: { Location: LINK } } } },
+    { name: 'an event stream', parts: { result: { body: { $body: 'data: ' + JSON.stringify({ url: LINK }) + '\n\n' },
+      text: 'data: ' + JSON.stringify({ url: LINK }) + '\n\n' } } },
+    { name: 'an answer that is no JSON', parts: { result: { text: JSON.stringify({ url: LINK, id: 1 }).slice(0, -1) } } },
+  ]
+
+  const TEXTS: { name: string, text: string, want: string }[] = [
+    { name: 'by itself', text: LINK, want: MASK },
+    { name: 'in a sentence', text: 'GET ' + LINK + ', then ' + LINK + '.', want: 'GET ' + MASK + ', then ' + MASK + '.' },
+    { name: 'in brackets and quotes', text: '<' + LINK + '> "' + LINK + '" (' + LINK + ')', want: '<' + MASK + '> "' + MASK + '" (' + MASK + ')' },
+    { name: 'with more behind it', text: LINK + '&part=2', want: MASK + '&part=2' },
+    { name: 'percent-encoded in another URL', text: 'https://proxy.test/?to=' + encodeURIComponent(LINK) + '&n=1',
+      want: 'https://proxy.test/?to=' + MASK + '&n=1' },
+    { name: 'in base64', text: 'Basic ' + Buffer.from(LINK).toString('base64') + ',', want: 'Basic ' + MASK + ',' },
+    { name: 'in JSON', text: JSON.stringify({ link: LINK, id: 'e1' }), want: JSON.stringify({ link: MASK, id: 'e1' }) },
+    { name: 'in JSON whose slashes and ampersands are escaped',
+      text: '{"url":"' + escaped(LINK) + '","id":"e1"}', want: '{"url":"' + MASK + '","id":"e1"}' },
+    { name: 'beside another URL', text: PAGE + ' ' + LINK, want: PAGE + ' ' + MASK },
+    { name: 'the URL of its file without what signs it', text: LINK.split('?')[0], want: LINK.split('?')[0] },
+  ]
+
+  for (const [lang, load] of Object.entries({ ts: loadClean, js: loadCleanJs })) {
+    for (const { name, parts } of HOLDERS) {
+      test(lang + ': held by ' + name + ', it leaves in no form', () => {
+        const mod = load()
+        const ctx = callOf(mod, parts)
+        for (const { text, want } of TEXTS) strictEqual(mod.clean(ctx, text), want)
+
+        const shown = JSON.stringify(mod.clean(ctx, { ...parts, note: PAGE }))
+        ok(!shown.includes('sig='), shown)
+        ok(shown.includes(PAGE), shown)
+      })
+    }
+
+    for (const { name, text } of TEXTS) {
+      test(lang + ': ' + name + ', it stays readable where clean is off, and in a call of another entity', () => {
+        const mod = load()
+        const parts = answered({ url: LINK })
+        strictEqual(mod.clean(callOf(mod, parts, { active: false }), text), text)
+        strictEqual(mod.clean(callOf(mod, { ...parts, entity: { name: 'note', _data: {} } }), text), text)
+      })
+    }
+
+    test(lang + ': the client and the call register none, and a later call without it shows the text', () => {
+      const mod = load()
+      const ctx = callOf(mod, answered({ url: LINK }))
+      strictEqual(mod.clean(ctx, LINK), MASK)
+      deepStrictEqual([ctx.cleancfg.values, ctx.out], [[], {}])
+      strictEqual(mod.clean({ ...ctx, result: undefined }, LINK), LINK)
+    })
+
+    test(lang + ': a link that begins as another does is masked whole', () => {
+      const mod = load()
+      const ctx = callOf(mod, answered([{ url: LINK }, { url: LINK + '&v=2' }, { url: 'https://files.example.test/e2' }]))
+      strictEqual(mod.clean(ctx, LINK + '&v=2 ' + LINK + ' https://files.example.test/e2, https://files.example.test/e3'),
+        MASK + ' ' + MASK + ' ' + MASK + ', https://files.example.test/e3')
+    })
+
+    test(lang + ': a secret in a link, or a part of its host, hides neither the link nor what follows it', () => {
+      const mod = load()
+      for (const value of ['aB3%2Fx+9', 'https://', 'example', LINK.slice(0, -1), LINK + '&n=1', '"url":"' + LINK]) {
+        const ctx = callOf(mod, answered({ url: LINK }), {}, [value])
+        const { text } = mod.clean(ctx, { text: 'at ' + LINK + ' and ' + LINK + ', {"url":"' + LINK + '"}' })
+        strictEqual(text.replace(/"url":"\[redacted\]/, MASK), 'at ' + MASK + ' and ' + MASK + ', {' + MASK + '"}', value)
+      }
+    })
+
+    test(lang + ': a field with the name of a link, at a place the model does not name, stays readable', () => {
+      const mod = load()
+      const body = { id: 'e1', upload: { url: LINK }, size: 3 }
+      const config = { entity: { episode: { links: ['upload.url'] } } }
+      const ctx = callOf(mod, { ...answered({ ...body, url: PAGE }), config })
+      const text = JSON.stringify({ ...body, url: PAGE })
+      strictEqual(mod.clean(ctx, text), text.replace(LINK, MASK))
+      strictEqual(mod.clean(ctx, 'GET ' + PAGE), 'GET ' + PAGE)
+    })
+
+    test(lang + ': a link without a host is masked where it stands alone', () => {
+      const mod = load()
+      const ctx = callOf(mod, answered({ url: '/files/e1?sig=aB3' }))
+      strictEqual(mod.clean(ctx, '/files/e1?sig=aB3'), MASK)
+      strictEqual(mod.clean(ctx, '{"url":"/files/e1?sig=aB3","path":"/files/e1"}'), '{"url":"' + MASK + '","path":"/files/e1"}')
+      strictEqual(mod.clean(ctx, '{"url":"\\/files\\/e1?sig=aB3"}'), '{"url":"' + MASK + '"}')
+      const cut = '{"id":"e1","url":"/files/e1?sig=a'
+      strictEqual(mod.clean(callOf(mod, { result: { text: cut } }), cut), '{"id":"e1","url":"' + MASK)
+    })
+
+    test(lang + ': the letters of a scheme may each be a capital', () => {
+      const mod = load()
+      for (const scheme of ['http', 'https']) {
+        for (let capital = 0; capital < 1 << scheme.length; capital++) {
+          const link = [...scheme].map((c, i) => capital >> i & 1 ? c.toUpperCase() : c).join('') + LINK.slice(5)
+          const ctx = callOf(mod, answered({ url: link }))
+          for (const form of [link, encodeURIComponent(link), Buffer.from(link).toString('base64')]) {
+            strictEqual(mod.clean(ctx, 'GET ' + form + ' failed'), 'GET ' + MASK + ' failed', link)
+          }
+        }
+      }
+    })
+
+    test(lang + ': an answer cut at any place says no more of a link than the whole one', () => {
+      const mod = load()
+      const text = '{"id":"e1","url":"' + escaped(LINK) + '","n":1}'
+      for (let end = 0; end <= text.length; end++) {
+        const cut = text.slice(0, end)
+        const got = mod.clean(callOf(mod, { result: { text: cut } }), { text: cut }).text
+        ok(!got.includes('sig='), cut + ' reads ' + got)
+      }
+    })
+
+    test(lang + ': what is no link under that name hides no word', () => {
+      const mod = load()
+      for (const url of ['none', 'pending', '', null, 7, true, ['x'], { of: 'none' }]) {
+        const ctx = callOf(mod, answered({ url, id: 'e1' }))
+        strictEqual(mod.clean(ctx, 'none pending 7 x'), 'none pending 7 x', JSON.stringify(url))
+      }
+    })
+
+    test(lang + ': a header that holds a link, or JSON with a sensitive name, is a secret', () => {
+      const mod = load()
+      const ctx = callOf(mod, answered({ url: LINK }))
+      strictEqual(mod.cleanSecret(ctx, 'x-source', LINK), true)
+      strictEqual(mod.cleanSecret(ctx, 'x-source', PAGE), false)
+      strictEqual(mod.cleanSecret(ctx, 'x-note', '{"password":"p1"}'), true)
+      strictEqual(mod.cleanSecret(ctx, 'x-note', '{"title":"p1"}'), false)
+      strictEqual(mod.cleanSecret(callOf(mod, answered({ url: LINK }), { active: false }), 'x-source', LINK), true)
+    })
+
+    test(lang + ': records that hold each other are walked once', () => {
+      const mod = load()
+      const one: any = { id: 'e1', url: LINK }
+      const two: any = { id: 'e2', of: one }
+      one.next = two
+      const ctx = callOf(mod, { result: { body: two, resdata: two } })
+      deepStrictEqual(mod.clean(ctx, { text: LINK, one }), { text: MASK, one: { id: 'e1', url: MASK, next: { id: 'e2', of: '[circular]' } } })
+    })
+  }
+})
+
+
 // An answer's text is kept beside the body parsed from it, so a field that
 // is masked in the one by its name is masked in the other, where it stands.
 describe('clean: JSON inside a text', () => {
