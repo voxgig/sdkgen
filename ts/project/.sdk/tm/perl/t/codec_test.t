@@ -450,12 +450,12 @@ sub mock_store_case {
       $sdk->{mode} = 'test';
       return $sdk;
     };
-    my $client = $mock->({ entity => { $ename => { d1 => { id => 'd1', %{ params($read) } } } },
+    my %id = map { ($_ => 'd1') } map { keys %{ params($_) } } $read, $write // ();
+    my $client = $mock->({ entity => { $ename => { d1 => { id => 'd1', %id } } },
       binary => { $ename => { d1 => { ('' eq $slot ? '$body' : $slot) =>
         { data => '0123456789', type => $read->{response}{media} } } } } });
     my $handle = sub {
       my $ent = $client->$accessor();
-      my %id = map { ($_ => 'd1') } map { keys %{ params($_) } } $read, $write // ();
       $ent->data_set({ id => 'd1', %id });
       $ent->match_set({ id => 'd1', %id });
       return $ent->binary('' eq $slot ? undef : $slot);

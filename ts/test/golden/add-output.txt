@@ -796,7 +796,7 @@ tm/go/test/omni/omni.go e352bc323de5
 tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
-tm/go/test/origin_test.go bd3f5b1f3bb9
+tm/go/test/origin_test.go f276e6f40d6e
 tm/go/test/pipeline_test.go d15f906926fc
 tm/go/test/plain_test.go bf60fa44bb68
 tm/go/test/primary_utility_test.go b0fd7521f168
@@ -1372,7 +1372,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/origin_test.lua c3790ea75d68
+tm/lua/test/origin_test.lua 84f49d841778
 tm/lua/test/pipeline_test.lua 87391effb891
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 5ede06840a81
@@ -1573,7 +1573,7 @@ src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
 src/cmp/perl/TestClean_perl.ts 1fc8abea02b0
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
-src/cmp/perl/TestEntity_perl.ts 0299c1721337
+src/cmp/perl/TestEntity_perl.ts 168d9dce636e
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts c4b47feda0be
 src/cmp/perl/fileexample_perl.ts 29c034f74efa
@@ -1604,7 +1604,7 @@ tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
-tm/perl/t/codec_test.t 37cc8514c64c
+tm/perl/t/codec_test.t 3b501fb24e54
 tm/perl/t/construction.t 82b9ca4acc26
 tm/perl/t/feature.t 6e2cb8b73caa
 tm/perl/t/feature_corpus.t b0341e851f2f
@@ -1612,7 +1612,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/origin.t 9ff056f0e5e3
+tm/perl/t/origin.t 626cce317f95
 tm/perl/t/pipeline.t 4dda1fc5ab98
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm a5a8b4fa2f44
@@ -1736,7 +1736,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/OriginTest.php 57f3c062e3e1
+tm/php/test/OriginTest.php a72ca7948bea
 tm/php/test/PipelineTest.php a013ad5bbd0d
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php 3be9c5eebfc1
@@ -1914,7 +1914,7 @@ tm/py/test/test_feature_corpus.py 9f84dd6fe74e
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_origin.py f1f2591d5088
+tm/py/test/test_origin.py dd34dcf998fd
 tm/py/test/test_pipeline.py b498b3ff1de1
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620
@@ -2019,7 +2019,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/origin_test.rb bb2a62122bfe
+tm/rb/test/origin_test.rb 10a78d2e6442
 tm/rb/test/pipeline_test.rb 1214a0eb85ec
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb b3028c02a101
