@@ -2074,7 +2074,7 @@ class PipelineTest extends TestCase
         $none = new \stdClass();
         return [
             ['x y', 'q=x y'], [['b' => 1, 'c d' => 'x y'], 'q[b]=1&q[c d]=x y'],
-            [['b' => ['c' => ['d' => true]]], 'q[b][c][d]=true'], [['x y', 2, true], 'q[]=x y&q[]=2&q[]=true'],
+            [['b' => ['d' => ['e' => true], 'c' => 2]], 'q[b][d][e]=true&q[b][c]=2'], [['x y', 2, true], 'q[]=x y&q[]=2&q[]=true'],
             [[['b' => 'p', 'c' => 2], ['b' => 'r']], 'q[0][b]=p&q[0][c]=2&q[1][b]=r'],
             [[1, ['b' => 2], 'c'], 'q[0]=1&q[1][b]=2&q[2]=c'], [[[1, 2], [3]], 'q[0][]=1&q[0][]=2&q[1][]=3'],
             [['b' => [1, 'x y']], 'q[b][]=1&q[b][]=x y', 'q[b]=1,x y'],

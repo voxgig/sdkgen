@@ -2254,7 +2254,7 @@ describe("pipeline", function()
       local null, form = json.null, codec.form and require("utility.codec.form")
       -- A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
       for _, case in ipairs({
-        { "x y", "q=x y" }, { { b = 1, ["c d"] = "x y" }, "q[b]=1&q[c d]=x y" }, { { b = { c = { d = true } } }, "q[b][c][d]=true" },
+        { "x y", "q=x y" }, { { b = 1, ["c d"] = "x y" }, "q[b]=1&q[c d]=x y" }, { { b = { d = { e = true }, c = 2 } }, "q[b][c]=2&q[b][d][e]=true" },
         { { "x y", 2, false }, "q[]=x y&q[]=2&q[]=false" }, { { { b = "p", c = 2 }, { b = "r" } }, "q[0][b]=p&q[0][c]=2&q[1][b]=r" },
         { { 1, { b = 2 }, "c" }, "q[0]=1&q[1][b]=2&q[2]=c" }, { { { 1, 2 }, array(3) }, "q[0][]=1&q[0][]=2&q[1][]=3" },
         { { b = { 1, "x y" }, c = false }, "q[b][]=1&q[b][]=x y&q[c]=false", "q[b]=1,x y&q[c]=false" },

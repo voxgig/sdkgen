@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -958,9 +959,7 @@ func TestPlainUnderDeepObjectAListOfPlainValuesInAMapIsItsItems(t *testing.T) {
 	}{
 		{[]int{500, 1000}, "500,1000"}, {[]string{"Brand", "a, b"}, "Brand,a, b"}, {[]any{1, nil, true}, "1,true"},
 		{[]any{pnOwn{5}, pnDay}, "own 5,2026-01-02T03:04:05Z"}, {[]pnOwn{{5}, {6}}, "own 5,own 6"},
-		{pnPair{1, 2}, "1.2"}, {[]*pnKey{{3}}, "key 3"}, {[]float64{1e21, 2.50}, "1e+21,2.5"},
-		{map[string]int{"b": 1}, `{"b":1}`},
-		{[]any{pnOwn{5}, map[string]any{"b": 1}}, `[{"low":5},{"b":1}]`}, {[]any{[]int{1}, 2}, "[[1],2]"}, {nil, ""},
+		{pnPair{1, 2}, "1.2"}, {[]*pnKey{{3}}, "key 3"}, {[]float64{1e21, 2.50}, "1e+21,2.5"}, {nil, ""},
 	} {
 		want := "q%5Ba%5D=" + vs.EscUrl(c.text) + "&q%5Bz%5D=1"
 		if query := pnQuery(t, map[string]any{"a": c.val, "z": 1}, "deepObject", nil); want != query {
@@ -982,13 +981,17 @@ func TestPlainUnderDeepObjectAListOfPlainValuesInAMapIsItsItems(t *testing.T) {
 
 // The record of a form or a multipart body that holds one field, or the error's
 // code and message. The field named file is one the definition declares binary.
-func pnRecord(t *testing.T, kind string, name string, val any) string {
+func pnRecord(t *testing.T, kind string, name string, val any, style ...string) string {
 	t.Helper()
 	client, utility := plClient(t, nil)
 	ctx := plCtx(client, utility, nil)
 	ctx.Op = sdk.NewOperation(map[string]any{"name": "create", "input": "data"})
-	ctx.Point = map[string]any{"transform": map[string]any{"req": "`reqdata`"}, "body": map[string]any{"kind": kind,
-		"fields": []any{map[string]any{"name": "file", "binary": true}, map[string]any{"name": "v"}}}}
+	field := map[string]any{"name": name, "binary": "file" == name}
+	if 0 < len(style) {
+		field["style"] = style[0]
+	}
+	ctx.Point = map[string]any{"transform": map[string]any{"req": "`reqdata`"},
+		"body": map[string]any{"kind": kind, "fields": []any{field}}}
 	ctx.Reqdata = map[string]any{name: val}
 	ctx.Spec = sdk.NewSpec(map[string]any{"headers": map[string]any{}})
 	body := utility.PrepareBody(ctx)
@@ -1016,6 +1019,86 @@ func TestPlainAFormFieldWithoutAJSONFormIsRefused(t *testing.T) {
 		wanted := `request body: the value of "v` + c.at + `" has no JSON form (` + c.kind + ")"
 		if got := pnRecord(t, "form", "v", c.val); !strings.HasPrefix(got, "request_body_encode ") || !strings.HasSuffix(got, wanted) {
 			t.Errorf("got %s, want %s", got, wanted)
+		}
+	}
+}
+
+func TestPlainUnderDeepObjectAListOrAMapGoesOutInBrackets(t *testing.T) {
+	client, utility := plClient(t, nil)
+	type names = map[string]any
+	type list = []any
+	kinds := []string{}
+	if nil != utility.Codec.Form {
+		kinds = append(kinds, "form")
+	}
+	if nil != utility.Codec.Multipart {
+		kinds = append(kinds, "multipart")
+	}
+	each := regexp.MustCompile(`[^=&]+`)
+	// A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+	for _, c := range []struct {
+		val   any
+		pairs []string
+	}{
+		{"x y", []string{"q=x y"}}, {names{"b": 1, "c d": "x y"}, []string{"q[b]=1&q[c d]=x y"}},
+		{names{"b": names{"d": names{"e": true}, "c": 2}}, []string{"q[b][c]=2&q[b][d][e]=true"}},
+		{list{"x y", 2, false}, []string{"q[]=x y&q[]=2&q[]=false"}}, {[]string{"a", "b"}, []string{"q[]=a&q[]=b"}},
+		{list{names{"b": "p", "c": 2}, names{"b": "r"}}, []string{"q[0][b]=p&q[0][c]=2&q[1][b]=r"}},
+		{[]map[string]int{{"b": 1}, {"b": 2}}, []string{"q[0][b]=1&q[1][b]=2"}},
+		{list{1, names{"b": 2}, "c"}, []string{"q[0]=1&q[1][b]=2&q[2]=c"}},
+		{[][]int{{1, 2}, {3}}, []string{"q[0][]=1&q[0][]=2&q[1][]=3"}},
+		{names{"b": list{1, "x y"}}, []string{"q[b][]=1&q[b][]=x y", "q[b]=1,x y"}},
+		{names{"b": names{"c": []int{1, 2}}}, []string{"q[b][c][]=1&q[b][c][]=2"}},
+		{names{"b": list{names{"c": 1, "d": []int{2, 3}}, 4}},
+			[]string{"q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4"}},
+		{names{"b": list{list{1}, 2}}, []string{"q[b][0][]=1&q[b][1]=2"}}, {list{nil, 1}, []string{"q[]=1"}},
+		{list{nil, names{"b": 1, "c": nil}}, []string{"q[1][b]=1"}},
+		{names{"b": nil, "c": names{"d": nil}, "e": list{nil}}, []string{"", "q[b]="}},
+		{names{}, []string{""}}, {list{}, []string{""}}, {names{"b": names{}, "c": list{}, "d": list{names{}}}, []string{""}},
+		{names{"b": "", "c": list{""}}, []string{"q[b]=&q[c][]=", "q[b]=&q[c]="}},
+		{names{"b": pnDay, "c": list{names{"d": float64(1 << 53)}}},
+			[]string{"q[b]=2026-01-02T03:04:05Z&q[c][0][d]=9007199254740992"}},
+		{names{"b": pnOwn{5}, "c": list{pnOwn{6}, names{"d": pnPair{7, 8}}}},
+			[]string{"q[b][low]=5&q[c][0][low]=6&q[c][1][d][]=7&q[c][1][d][]=8", "q[b]=own 5&q[c][0]=own 6&q[c][1][d]=7.8"}},
+	} {
+		for _, explode := range []any{nil, false} {
+			want := each.ReplaceAllStringFunc(c.pairs[len(c.pairs)-1], func(text string) string { return vs.EscUrl(text) })
+			if query := pnQuery(t, c.val, "deepObject", explode); want != query {
+				t.Errorf("%v: got %s, want %s", c.val, query, want)
+			}
+		}
+		for _, kind := range kinds {
+			got, want := pnRecord(t, kind, "q", c.val, "deepObject"), each.ReplaceAllStringFunc(c.pairs[0], url.QueryEscape)
+			if "multipart" == kind {
+				edge, _, _ := strings.Cut(got, "\r\n")
+				edge, want = strings.TrimSuffix(edge, "--"), ""
+				for _, pair := range strings.Split(c.pairs[0], "&") {
+					if name, text, holds := strings.Cut(pair, "="); holds {
+						want += edge + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + text + "\r\n"
+					}
+				}
+				want += edge + "--\r\n"
+			}
+			if got != want {
+				t.Errorf("%v: got %s, want %s", c.val, got, want)
+			}
+		}
+	}
+
+	deep := list{names{"b": func() {}}}
+	if said, want := pnQuery(t, names{"a": deep}, "deepObject", nil), pnNoText("q.a.0.b", "func()"); want != said {
+		t.Errorf("got %s, want %s", said, want)
+	}
+	for _, kind := range kinds {
+		source := names{"b": client.Binary.Bytes([]byte("x"), nil)}
+		for _, c := range []struct {
+			name, at, kind string
+			val            any
+		}{{"q", "q.0.b", "func()", deep}, {"file", "file.b", "*core.BinarySource", source}} {
+			wanted := `request body: the value of "` + c.at + `" has no JSON form (` + c.kind + ")"
+			if got := pnRecord(t, kind, c.name, c.val, "deepObject"); !strings.HasPrefix(got, "request_body_encode ") || !strings.HasSuffix(got, wanted) {
+				t.Errorf("got %s, want %s", got, wanted)
+			}
 		}
 	}
 }

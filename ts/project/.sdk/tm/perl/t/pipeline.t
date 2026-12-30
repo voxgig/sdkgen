@@ -818,7 +818,7 @@ for my $case (without_text()) {
 
   # A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
   for my $case (['x y', 'q=x y'], [{ 'b' => 1, 'c d' => 'x y' }, 'q[b]=1&q[c d]=x y'],
-    [{ 'b' => { 'c' => { 'd' => JSON::PP::true() } } }, 'q[b][c][d]=true'],
+    [{ 'b' => { 'd' => { 'e' => JSON::PP::true() }, 'c' => 2 } }, 'q[b][c]=2&q[b][d][e]=true'],
     [['x y', 2, JSON::PP::true()], 'q[]=x y&q[]=2&q[]=true'],
     [[{ 'b' => 'p', 'c' => 2 }, { 'b' => 'r' }], 'q[0][b]=p&q[0][c]=2&q[1][b]=r'],
     [[1, { 'b' => 2 }, 'c'], 'q[0]=1&q[1][b]=2&q[2]=c'],

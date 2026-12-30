@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use codec_entities::{entity, new_client, CodecEntity};
-use RUSTCRATE::core::helpers::{get_str, getp, jo, setp};
+use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp};
 use RUSTCRATE::{bytes_value, make_config, BinarySource, OpWith, Value};
 
 #[derive(Clone, Default)]
@@ -260,6 +260,17 @@ fn plan(body: &Value) -> (Value, OpWith, Vec<Part>) {
             } else {
                 Part::File(name.clone(), content(&name), Some(format!("{}.bin", name)), ty)
             });
+        } else if get_str(&field, "style").as_deref() == Some("deepObject") {
+            let list = getp(&field, "list") == Value::Bool(true);
+            setp(&data, &name, match list {
+                true => ja(vec![Value::str("a"), Value::str("b c")]),
+                false => jo(vec![
+                    ("a", Value::str("b c")),
+                    ("d", ja(vec![jo(vec![("e", ja(vec![Value::str("f")]))])])),
+                ]),
+            });
+            let pairs = if list { [("[]", "a"), ("[]", "b c")] } else { [("[a]", "b c"), ("[d][0][e][]", "f")] };
+            expect.extend(pairs.map(|(at, text)| Part::Text(format!("{name}{at}"), text.as_bytes().to_vec())));
         } else if getp(&field, "list") == Value::Bool(true) {
             setp(&data, &name, Value::list(vec![Value::str("a"), Value::str("b c")]));
             expect.push(Part::Text(name.clone(), b"a".to_vec()));

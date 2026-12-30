@@ -143,6 +143,15 @@ object Sources {
     return (a.length - i).compareTo(b.length - j)
   }
 
+  // A value as the pairs that brackets send: a map's under each name, a list's
+  // under [] where every item is plain, else under its position. A null sends nothing.
+  internal fun deepPairs(name: String, value: Any?): List<Pair<String, Any>> {
+    if (value == null || value === Struct.UNDEF) return listOf()
+    val items = namedItems(value) ?: return listOf(name to value)
+    val flat = isFlat(value)
+    return items.flatMap { (at, item) -> deepPairs(name + (if (flat) "[]" else "[$at]"), item) }
+  }
+
   // The fields the model declares, in its order, then any other key of the
   // data, in code point order. An array repeats its field per item, or is one
   // value joined by the field's `join`; an absent or null value sends nothing.
@@ -163,7 +172,9 @@ object Sources {
       val value = if (sources.containsKey(name)) sources[name] else plain[name]
       val file = true == field["binary"]
       if (value == null || value === Struct.UNDEF) continue
-      if (value is List<*>) {
+      if ("deepObject" == field["style"]) {
+        deepPairs(name, value).forEach { (at, item) -> items.add(Item(at, field, item, file)) }
+      } else if (value is List<*>) {
         val present = value.filter { it != null && it !== Struct.UNDEF }.map { it!! }
         val join = field["join"]
         if (!file && join is String) {

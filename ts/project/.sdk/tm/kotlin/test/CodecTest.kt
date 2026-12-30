@@ -211,6 +211,12 @@ class CodecTest {
         data[name] = client.binary.bytes(content(name), "/local/dir/$name.bin", type)
         expect.add(if (form) Expect(name, value = latin1(content(name)))
         else Expect(name, file = latin1(content(name)), filename = "$name.bin", type = type))
+      } else if ("deepObject" == field["style"]) {
+        val list = true == field["list"]
+        data[name] = if (list) listOf("a", "b c")
+          else linkedMapOf("a" to "b c", "d" to listOf(linkedMapOf("e" to listOf("f"))))
+        expect.add(Expect(name + (if (list) "[]" else "[a]"), value = if (list) "a" else "b c"))
+        expect.add(Expect(name + (if (list) "[]" else "[d][0][e][]"), value = if (list) "b c" else "f"))
       } else if (true == field["list"]) {
         data[name] = listOf("a", "b c")
         expect.add(Expect(name, value = "a"))

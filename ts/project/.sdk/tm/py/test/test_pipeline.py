@@ -1402,7 +1402,7 @@ class TestWhatACallPasses:
     # A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
     @pytest.mark.parametrize("val, sent, query", [
         ("x y", "q=x y", None), ({"b": 1, "c d": "x y"}, "q[b]=1&q[c d]=x y", None),
-        ({"b": {"c": {"d": True}}}, "q[b][c][d]=true", None), (["x y", 2, True], "q[]=x y&q[]=2&q[]=true", None),
+        ({"b": {"d": {"e": True}, "c": 2}}, "q[b][d][e]=true&q[b][c]=2", None), (["x y", 2, True], "q[]=x y&q[]=2&q[]=true", None),
         ([{"b": "p", "c": 2}, {"b": "r"}], "q[0][b]=p&q[0][c]=2&q[1][b]=r", None),
         ([1, {"b": 2}, "c"], "q[0]=1&q[1][b]=2&q[2]=c", None), (([1, 2], (3,)), "q[0][]=1&q[0][]=2&q[1][]=3", None),
         ({"b": [1, "x y"]}, "q[b][]=1&q[b][]=x y", "q[b]=1,x y"), ({"b": {"c": [1, 2]}}, "q[b][c][]=1&q[b][c][]=2", None),
