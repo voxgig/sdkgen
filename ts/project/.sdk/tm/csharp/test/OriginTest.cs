@@ -209,6 +209,8 @@ public class OriginTest : IClassFixture<OriginListeners>
     private const string Cookie = "COOKIE-canary-c2m8l6";
     private const string Stated = "STATED-canary-l1k5m3";
     private const string Secret = "SECRET-canary-s9p4v1";
+    // Under a name no scheme places its credential in.
+    private const string Crumb = "origin-probe=" + Cookie;
 
     private readonly OriginListeners _at;
 
@@ -232,13 +234,23 @@ public class OriginTest : IClassFixture<OriginListeners>
     private static ProjectNameSDK Sdk(Dictionary<string, object?> opts) =>
         new(TestRunner.AtPath(TestRunner.Keyed(opts) ?? TestRunner.Signed(opts)));
 
+    // Whether this SDK's credential is itself a header named Cookie, which the
+    // API is then sent in place of the options'.
+    private static bool Replaced()
+    {
+        var keyed = TestRunner.Keyed(TestRunner.Credential(Key, Secret));
+        var auth = null == keyed ? null : StructUtils.GetProp(TestRunner.SchemeOf(keyed), "auth");
+        return StructUtils.GetProp(auth, "in") is not ("query" or "cookie")
+            && string.Equals("cookie", StructUtils.GetProp(auth, "name") as string, StringComparison.OrdinalIgnoreCase);
+    }
+
     // A live client of the API listener, its credential placed where this SDK
     // places one, beside a header and a cookie set as options.
     private ProjectNameSDK Client(Dictionary<string, object?>? extra)
     {
         var opts = TestRunner.Credential(Key, Secret);
         opts["base"] = _at.ApiBase;
-        opts["headers"] = Map("x-opt", Opt, "cookie", "sid=" + Cookie);
+        opts["headers"] = Map("x-opt", Opt, "cookie", Crumb);
         foreach (var kv in extra ?? new Dictionary<string, object?>())
         {
             opts[kv.Key] = kv.Value;
@@ -338,7 +350,7 @@ public class OriginTest : IClassFixture<OriginListeners>
         Assert.Equal(200, Status(ctx.Utility!.Fetcher(ctx, (string)prepared["url"]!, prepared)));
         var control = _at.At("api")[0];
         Assert.Equal(Opt, control.Headers.GetValueOrDefault("x-opt"));
-        Assert.Contains(Cookie, control.Headers.GetValueOrDefault("cookie") ?? "");
+        Assert.Contains(Replaced() ? "" : Crumb, control.Headers.GetValueOrDefault("cookie") ?? "");
         foreach (var canary in canaries.Skip(3))
         {
             Assert.True(control.Headers.ContainsValue(canary), "the API was not sent " + canary);
@@ -541,7 +553,7 @@ public class OriginTest : IClassFixture<OriginListeners>
     // --- the redirect loop ------------------------------------------------------
 
     private static Dictionary<string, object?> ApiHeaders() =>
-        Map("authorization", "Bearer " + Bearer, "x-api-key", Key, "cookie", "sid=" + Cookie, "x-opt", Opt);
+        Map("authorization", "Bearer " + Bearer, "x-api-key", Key, "cookie", Crumb, "x-opt", Opt);
 
     [Fact]
     public void AHopToTheServerThePointDeclaresKeepsTheCredential()
@@ -554,7 +566,7 @@ public class OriginTest : IClassFixture<OriginListeners>
         Assert.Equal(_at.Declared.Substring(7), landed.Host);
         Assert.Equal("Bearer " + Bearer, landed.Headers.GetValueOrDefault("authorization"));
         Assert.Equal(Key, landed.Headers.GetValueOrDefault("x-api-key"));
-        Assert.Equal("sid=" + Cookie, landed.Headers.GetValueOrDefault("cookie"));
+        Assert.Equal(Crumb, landed.Headers.GetValueOrDefault("cookie"));
         Assert.Equal(Opt, landed.Headers.GetValueOrDefault("x-opt"));
     }
 
@@ -608,13 +620,24 @@ public class OriginTest : IClassFixture<OriginListeners>
 
     // --- apiOrigin without a base -------------------------------------------------
 
-    private static Context Live(Dictionary<string, object?>? opts) =>
-        Ctx(new ProjectNameSDK(TestRunner.AtPath(opts ?? Map())), null);
+    // A live client of no credential, which a project may require, and of a base
+    // where none is given, since the API's own may name a variable.
+    private ProjectNameSDK Open(Dictionary<string, object?> opts)
+    {
+        var out_ = Map("base", _at.ApiBase, "auth", Off());
+        foreach (var kv in opts)
+        {
+            out_[kv.Key] = kv.Value;
+        }
+        return new ProjectNameSDK(TestRunner.AtPath(out_));
+    }
+
+    private Context Live(Dictionary<string, object?>? opts) => Ctx(Open(opts ?? Map()), null);
 
     [Fact]
     public void WithoutABaseNeitherTheBaseNorARelativeServerNamesAnOrigin()
     {
-        var client = new ProjectNameSDK(TestRunner.AtPath(Map("base", "")));
+        var client = Open(Map("base", ""));
         Assert.False(SdkUtility.ApiOrigin(Ctx(client, null), _at.ApiBase + "/x"));
         Assert.False(SdkUtility.ApiOrigin(Ctx(client, Servers("/relative")), _at.ApiBase + "/x"));
     }
@@ -717,12 +740,12 @@ public class OriginTest : IClassFixture<OriginListeners>
     {
         var opts = Variables("region", "us");
         opts["base"] = "https://api.example.test";
-        var given = new ProjectNameSDK(TestRunner.AtPath(opts));
+        var given = Open(opts);
         var point = Map("servers", new List<object?> { ServerDef });
         Assert.True(SdkUtility.ApiOrigin(Ctx(given, point), "https://us.files.example.test/f"));
         Assert.False(SdkUtility.ApiOrigin(Ctx(given, point), "https://eu.files.example.test/f"));
-        var open = new ProjectNameSDK(TestRunner.AtPath(Map("base", "https://api.example.test")));
-        Assert.False(SdkUtility.ApiOrigin(Ctx(open, Servers("https://{tenant}.example.test")),
+        var unset = Open(Map("base", "https://api.example.test"));
+        Assert.False(SdkUtility.ApiOrigin(Ctx(unset, Servers("https://{tenant}.example.test")),
             "https://acme.example.test/f"));
     }
 
@@ -793,6 +816,66 @@ public class OriginTest : IClassFixture<OriginListeners>
         Assert.Empty(_at.All());
     }
 
+    // A signer as the hmac feature is one, which not every SDK carries: it
+    // leaves a bare request alone.
+    private static FetcherFunc Signing(FetcherFunc inner, List<string> signed) => (ctx, url, def) =>
+    {
+        if (null != SdkUtility.BareOf(ctx, url, def))
+        {
+            return inner(ctx, url, def);
+        }
+        signed.Add(url);
+        return inner(ctx, url, Plus(def, "x-hmac", "signed"));
+    };
+
+    [Fact]
+    public void AWrapperThatRebuildsABareRequestAndMovesItFailsIt()
+    {
+        var moves = new List<Func<string, string>> { url => url + "?added=1", url => _at.OtherHost + "/moved" };
+        foreach (var move in moves)
+        {
+            foreach (var added in new[] { Map(), Map("authorization", "Bearer " + Bearer) })
+            {
+                _at.Clear();
+                var signed = new List<string>();
+                var ctx = Ctx(Wrapping(inner => (c, url, def) =>
+                {
+                    var headers = new Dictionary<string, object?>((Dictionary<string, object?>)def["headers"]!);
+                    foreach (var kv in added)
+                    {
+                        headers[kv.Key] = kv.Value;
+                    }
+                    return Signing(inner, signed)(c, move(url), Map("method", def["method"], "headers", headers));
+                }), null);
+                var err = Assert.Throws<ProjectNameError>(() =>
+                    SdkUtility.BareRequest(ctx, _at.Declared + "/landed", Map("method", "GET")));
+                Assert.Equal("binary_link_refused", err.Code);
+                Assert.True(err.Message.Contains("URL") && !err.Message.Contains(Bearer), err.Message);
+                Assert.Empty(signed);
+                Assert.Empty(_at.All());
+            }
+        }
+    }
+
+    [Fact]
+    public void ARequestToTheApiBesideABareOneOfTheSameCallIsTheApis()
+    {
+        _at.Clear();
+        var signed = new List<string>();
+        var ctx = Ctx(Wrapping(inner =>
+        {
+            var signer = Signing(inner, signed);
+            return (c, url, def) =>
+            {
+                Assert.Equal(200, Status(signer(c, _at.ApiBase + "/ok", Map("method", "GET", "headers", Map()))));
+                return signer(c, url, def);
+            };
+        }), null);
+        Assert.Equal(200, Status(SdkUtility.BareRequest(ctx, _at.Declared + "/landed", Map("method", "GET"))));
+        Assert.Equal(new List<string> { "api /ok signed", "other /landed" }, _at.All().Select(a =>
+            a.Where + " " + a.Path + (a.Headers.ContainsKey("x-hmac") ? " signed" : "")).ToList());
+    }
+
     // --- what a client sends to another origin, through its operations ----------
 
     private sealed record Op(MethodInfo Accessor, MethodInfo Call);
@@ -817,23 +900,20 @@ public class OriginTest : IClassFixture<OriginListeners>
         }
     }
 
-    private static readonly object FoundLock = new();
-    private static Op? _found;
-    private static bool _sought;
+    private static readonly Dictionary<bool, Op?> Found = new();
 
-    // An operation of this SDK that completes with no arguments, found by
-    // driving each in turn, since no case names an entity.
-    private Op? Usable()
+    // An operation of this SDK that the API answers with no arguments, or one
+    // that also sends no body, found by driving each in turn, since no case
+    // names an entity.
+    private Op? Usable(bool bodiless)
     {
-        lock (FoundLock)
+        lock (Found)
         {
-            if (_sought)
+            if (Found.TryGetValue(bodiless, out var found))
             {
-                return _found;
+                return found;
             }
-            _sought = true;
-            FetcherFunc answering = (c, url, def) => Answer();
-            var probe = Sdk(Map("base", _at.ApiBase, "utility", Map("fetcher", answering)));
+            var probe = Client(null);
             var accessors = probe.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance)
                 .Where(m => 1 == m.GetParameters().Length && typeof(ProjectNameEntityBase).IsAssignableFrom(m.ReturnType))
                 .OrderBy(m => m.Name, StringComparer.Ordinal).ToList();
@@ -851,40 +931,49 @@ public class OriginTest : IClassFixture<OriginListeners>
             }
             foreach (var op in ops)
             {
-                var sent = new List<string>();
-                FetcherFunc counting = (c, url, def) =>
-                {
-                    sent.Add(url);
-                    return Answer();
-                };
-                var driven = Sdk(Map("base", _at.ApiBase, "utility", Map("fetcher", counting)));
+                _at.Clear();
                 try
                 {
-                    Call(driven, op);
+                    Call(Client(null), op);
                 }
                 catch (Exception)
                 {
                     continue;
                 }
-                if (1 == sent.Count)
+                var got = _at.All();
+                if (1 == got.Count && (!bodiless || 0 == got[0].Body.Length))
                 {
-                    _found = op;
+                    found = op;
                     break;
                 }
             }
-            return _found;
+            Found[bodiless] = found;
+            return found;
         }
     }
 
     // xunit 2 has no runtime skip: a skipped case passes, having printed why.
-    private Op? OpOrSkip(string name)
+    // A redirect to another origin is not followed with a body, which every
+    // operation of a GraphQL API sends, so a hop needs a bodiless one.
+    private Op? OpOrSkip(string name, bool bodiless = false)
     {
-        var op = Usable();
+        var op = Usable(bodiless);
         if (null == op)
         {
-            Console.WriteLine("SKIP " + name + ": no operation of this SDK completes with no arguments");
+            Console.WriteLine("SKIP " + name + ": no operation of this SDK completes with no arguments" +
+                (bodiless ? " and sends no body" : ""));
         }
         return op;
+    }
+
+    // The path an operation adds to its server's own: none for a GraphQL one.
+    private string Route(Op op)
+    {
+        _at.Clear();
+        Call(Bearing(_at.ApiBase + "/control", null, null, null), op);
+        var path = Assert.Single(_at.At("api")).Path;
+        Assert.StartsWith("/control", path);
+        return path.Substring("/control".Length);
     }
 
     // The point each call selects, with the server added, as a model that
@@ -905,7 +994,7 @@ public class OriginTest : IClassFixture<OriginListeners>
 
     private static Dictionary<string, object?> Headers(string? route)
     {
-        var out_ = Map("x-opt", Opt, "cookie", "sid=" + Cookie);
+        var out_ = Map("x-opt", Opt, "cookie", Crumb);
         if (null != route)
         {
             out_["x-origin-route"] = route;
@@ -913,9 +1002,9 @@ public class OriginTest : IClassFixture<OriginListeners>
         return out_;
     }
 
-    // A live client carrying this SDK's first scheme's credential, where it
-    // declares one, beside a header and a cookie set as options. Without a base
-    // it has none, whatever the model's default.
+    // A live client, its credential placed where this SDK places one, beside a
+    // header and a cookie set as options. Without a base it has none, whatever
+    // the model's default.
     private static ProjectNameSDK Bearing(string? baseUrl, string? route, Dictionary<string, object?>? server,
         Dictionary<string, object?>? extra)
     {
@@ -930,10 +1019,11 @@ public class OriginTest : IClassFixture<OriginListeners>
         {
             opts[kv.Key] = kv.Value;
         }
-        return new ProjectNameSDK(TestRunner.AtPath(opts));
+        return Sdk(opts);
     }
 
-    // The headers this client sends the API that carry a credential.
+    // The headers this client sends the API that carry a credential, and its
+    // cookie, which a scheme may place one beside.
     private static Dictionary<string, object?> Credentials(ProjectNameSDK client)
     {
         var ctx = Ctx(client, null);
@@ -941,12 +1031,13 @@ public class OriginTest : IClassFixture<OriginListeners>
         var prepared = client.Prepare(Map("path", "/ok", "method", "GET"));
         foreach (var kv in (Dictionary<string, object?>)prepared["headers"]!)
         {
-            if (kv.Value is string value && !string.Equals("cookie", kv.Key, StringComparison.OrdinalIgnoreCase)
-                && ctx.Utility!.CleanSecret(ctx, "x-probe", value))
+            if (kv.Value is string value && (string.Equals("cookie", kv.Key, StringComparison.OrdinalIgnoreCase)
+                || ctx.Utility!.CleanSecret(ctx, "x-probe", value)))
             {
                 out_[kv.Key.ToLowerInvariant()] = value;
             }
         }
+        Assert.Contains(Replaced() ? "" : Crumb, out_.GetValueOrDefault("cookie")?.ToString() ?? "");
         return out_;
     }
 
@@ -956,7 +1047,6 @@ public class OriginTest : IClassFixture<OriginListeners>
         {
             Assert.Equal(kv.Value, got.Headers.GetValueOrDefault(kv.Key));
         }
-        Assert.Equal("sid=" + Cookie, got.Headers.GetValueOrDefault("cookie"));
         Assert.Equal(Opt, got.Headers.GetValueOrDefault("x-opt"));
     }
 
@@ -986,7 +1076,7 @@ public class OriginTest : IClassFixture<OriginListeners>
     [Fact]
     public void AnOperationRedirectedToItsPointsDeclaredServerCarriesTheCredential()
     {
-        if (OpOrSkip(nameof(AnOperationRedirectedToItsPointsDeclaredServerCarriesTheCredential)) is not { } op) return;
+        if (OpOrSkip(nameof(AnOperationRedirectedToItsPointsDeclaredServerCarriesTheCredential), true) is not { } op) return;
         _at.Clear();
         var client = Bearing(_at.ApiBase, "declared", Map("url", _at.Declared), null);
         Call(client, op);
@@ -1018,10 +1108,11 @@ public class OriginTest : IClassFixture<OriginListeners>
     public void AServerVariableTakesTheServerOptionAndACallFailsWhereItHasNoValue()
     {
         if (OpOrSkip(nameof(AServerVariableTakesTheServerOptionAndACallFailsWhereItHasNoValue)) is not { } op) return;
+        var route = Route(op);
         _at.Clear();
         Call(Bearing(null, null, Map("url", _at.Declared + "/{ver}"), Variables("ver", "v9")), op);
         var got = Assert.Single(_at.At("other"));
-        Assert.StartsWith("/v9/", got.Path);
+        Assert.Equal("/v9" + route, got.Path);
 
         _at.Clear();
         var unset = Bearing(null, null, Map("url", _at.Declared + "/{ver}"), null);
@@ -1044,14 +1135,15 @@ public class OriginTest : IClassFixture<OriginListeners>
         var first = dflt.First();
         var server = Map("url", _at.Declared + "/{" + first.Key + "}");
         if (OpOrSkip(nameof(TheServerVariableOptionsOwnDefaultFillsAServerUnlessTheCallerSetsTheOption)) is not { } op) return;
+        var route = Route(op);
 
         _at.Clear();
         Call(Bearing(null, null, server, null), op);
-        Assert.StartsWith("/" + first.Value + "/", Assert.Single(_at.At("other")).Path);
+        Assert.Equal("/" + first.Value + route, Assert.Single(_at.At("other")).Path);
 
         _at.Clear();
         Call(Bearing(null, null, server, Variables(first.Key, "given-value")), op);
-        Assert.StartsWith("/given-value/", Assert.Single(_at.At("other")).Path);
+        Assert.Equal("/given-value" + route, Assert.Single(_at.At("other")).Path);
 
         _at.Clear();
         var other = Bearing(null, null, server, Variables("not-" + first.Key, "v9"));
@@ -1107,8 +1199,8 @@ public class OriginTest : IClassFixture<OriginListeners>
     [Fact]
     public void RedirectedElsewhereOrFromAPointThatDeclaresNoServerAnOperationCarriesNoneButTheHeadersOption()
     {
-        if (OpOrSkip(nameof(RedirectedElsewhereOrFromAPointThatDeclaresNoServerAnOperationCarriesNoneButTheHeadersOption))
-            is not { } op) return;
+        if (OpOrSkip(nameof(RedirectedElsewhereOrFromAPointThatDeclaresNoServerAnOperationCarriesNoneButTheHeadersOption),
+            true) is not { } op) return;
         var clients = new List<ProjectNameSDK>
         {
             Bearing(_at.ApiBase, "elsewhere", Map("url", _at.Declared), null),

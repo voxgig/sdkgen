@@ -143,6 +143,8 @@ public static partial class SdkUtility
         fetchdef?.GetValueOrDefault("bare") is IReadOnlyDictionary<string, object?>;
 
     // The record of a bare request: its definition's, else its call's for the URL.
+    // While a call has one on its way, a request to neither its URL nor one of
+    // the API's origins is that request with its URL changed.
     public static IReadOnlyDictionary<string, object?>? BareOf(Context? ctx, string? url,
         Dictionary<string, object?>? fetchdef)
     {
@@ -150,15 +152,17 @@ public static partial class SdkUtility
         {
             return own;
         }
-        if (ctx?.Out.GetValueOrDefault("bare") is List<object?> calls)
+        var calls = new List<IReadOnlyDictionary<string, object?>>();
+        if (ctx?.Out.GetValueOrDefault("bare") is List<object?> held)
         {
-            lock (calls)
+            lock (held)
             {
-                return calls.OfType<IReadOnlyDictionary<string, object?>>()
-                    .FirstOrDefault(record => Equals(url, record.GetValueOrDefault("url")));
+                calls.AddRange(held.OfType<IReadOnlyDictionary<string, object?>>());
             }
         }
-        return null;
+        return 0 == calls.Count ? null
+            : calls.Find(record => Equals(url, record.GetValueOrDefault("url"))) ??
+                (ApiOrigin(ctx, url) ? null : calls[^1]);
     }
 
     private static string MethodOf(Dictionary<string, object?> fetchdef) =>
