@@ -92,6 +92,10 @@ public static partial class SdkUtility
         @"\G(?:https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    // The search of a text for held links stays linear while no link holds more
+    // URLs than this.
+    private const int CleanMostUrls = 8;
+
     // The letters that escape a character in a JSON string, and what each says.
     private const string CleanEscapes = "\"\\/bfnrt";
     private const string CleanControls = "\"\\/\b\f\n\r\t";
@@ -220,7 +224,8 @@ public static partial class SdkUtility
             {
                 foreach (var form in CleanForms(link))
                 {
-                    (CleanUrlStart.IsMatch(form) ? held : alone).Add(form);
+                    var starts = CleanUrlStarts(form);
+                    (starts.Contains(0) && starts.Count <= CleanMostUrls ? held : alone).Add(form);
                 }
             }
         }
@@ -447,22 +452,31 @@ public static partial class SdkUtility
         return out_.Append(last.Clear).Append(text, last.To, text.Length - last.To).ToString();
     }
 
-    private static List<CleanSpan> CleanLinkSpans(CleanConfig cfg, string text)
+    private static List<int> CleanUrlStarts(string text)
     {
-        var spans = new List<CleanSpan>();
+        var starts = new List<int>();
         for (var at = 0; at < text.Length; at++)
         {
             var start = CleanMayStart(text, at) ? CleanUrlStart.Match(text, at) : Match.Empty;
-            if (!start.Success)
+            if (start.Success)
             {
-                continue;
+                starts.Add(at);
+                at += start.Length - 1;
             }
+        }
+        return starts;
+    }
+
+    private static List<CleanSpan> CleanLinkSpans(CleanConfig cfg, string text)
+    {
+        var spans = new List<CleanSpan>();
+        foreach (var at in CleanUrlStarts(text))
+        {
             var link = CleanLinkAt(cfg.Links, text, at);
             if (link != null)
             {
                 spans.Add(new CleanSpan(at, at + link.Length, CleanMaskValue(cfg, link)));
             }
-            at += start.Length - 1;
         }
         return spans;
     }

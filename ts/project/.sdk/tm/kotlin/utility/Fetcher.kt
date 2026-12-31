@@ -705,7 +705,7 @@ private fun send(ctx: Context, system: BiFunction<String, MutableMap<String, Any
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
+// own, sent as stated and masked for its call.
 fun bareRequest(ctx: Context, url: String, spec: Map<String, Any?>?): Any? {
   val given = spec ?: mapOf()
   val headers = linkedMapOf<String, Any?>()

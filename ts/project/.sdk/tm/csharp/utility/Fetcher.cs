@@ -772,7 +772,7 @@ public static partial class SdkUtility
 
     // The one way to send a request to another origin: bare, with the headers
     // given and nothing of the client's. A credential among them is the link's
-    // own, sent as stated and masked from then on.
+    // own, sent as stated and masked for its call.
     public static object? BareRequest(Context ctx, string url, Dictionary<string, object?>? spec)
     {
         var given = spec ?? new Dictionary<string, object?>();

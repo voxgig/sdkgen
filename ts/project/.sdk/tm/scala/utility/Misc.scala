@@ -61,6 +61,10 @@ object Clean {
   private val URL_START = Pattern.compile(
     "https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)", Pattern.CASE_INSENSITIVE)
 
+  // The search of a text for held links stays linear while no link holds more
+  // URLs than this.
+  private val MOST_URLS = 8
+
   // The letters that escape a character in a JSON string, and what each says.
   private val ESCAPES = "\"\\/bfnrt"
   private val CONTROLS = "\"\\/\b\f\n\r\t"
@@ -168,7 +172,10 @@ object Clean {
     val alone = new HashSet[String]()
     def add(v: Object): Unit = v match {
       case link: String if min <= link.length && (0 <= link.indexOf('/') || 0 <= link.indexOf('?')) && met.add(link) =>
-        for (form <- forms(link)) (if (URL_START.matcher(form).lookingAt()) held else alone).add(form)
+        for (form <- forms(link)) {
+          val starts = urlStarts(form)
+          (if (starts.headOption.contains(0) && starts.size <= MOST_URLS) held else alone).add(form)
+        }
       case _ =>
     }
 
@@ -355,18 +362,25 @@ object Clean {
     out.append(last.clear).append(text, last.to, text.length).toString
   }
 
-  private def linkSpans(cfg: CleanConfig, text: String, spans: ArrayList[Span]): Unit = {
-    val starts = URL_START.matcher(text)
+  private def urlStarts(text: String): Vector[Int] = {
+    val starts = Vector.newBuilder[Int]
+    val start = URL_START.matcher(text)
     var at = 0
     while (at < text.length) {
-      if (mayStart(text, at) && starts.region(at, text.length).lookingAt()) {
-        val link = linkAt(cfg.links, text, at)
-        if (link != null) spans.add(new Span(at, at + link.length, maskValue(cfg, link)))
-        at = starts.end
+      if (mayStart(text, at) && start.region(at, text.length).lookingAt()) {
+        starts += at
+        at = start.end
       }
       else at += 1
     }
+    starts.result()
   }
+
+  private def linkSpans(cfg: CleanConfig, text: String, spans: ArrayList[Span]): Unit =
+    for (at <- urlStarts(text)) {
+      val link = linkAt(cfg.links, text, at)
+      if (link != null) spans.add(new Span(at, at + link.length, maskValue(cfg, link)))
+    }
 
   // Whether the letters at a place can begin a URL: to try the pattern at every
   // place would take half the time of a clean.

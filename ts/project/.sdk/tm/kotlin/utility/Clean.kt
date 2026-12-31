@@ -45,6 +45,10 @@ private val CUT = Regex("""(?i)\\(u[0-9a-f]{0,3})?\z""")
 private val URL_START =
   Regex("(?i)https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)")
 
+// The search of a text for held links stays linear while no link holds more
+// URLs than this.
+private const val MOST_URLS = 8
+
 // The letters that escape a character in a JSON string, and what each says.
 private const val ESCAPES = "\"\\/bfnrt"
 private const val CONTROLS = "\"\\/\b\u000C\n\r\t"
@@ -168,7 +172,8 @@ private fun callLinks(ctx: Context?, min: Int): Links {
   val add = { link: Any? ->
     if (link is String && min <= link.length && ('/' in link || '?' in link) && met.add(link)) {
       for (form in forms(link)) {
-        (if (URL_START.matchesAt(form, 0)) held else alone).add(form)
+        val starts = urlStarts(form)
+        (if (0 == starts.firstOrNull() && starts.size <= MOST_URLS) held else alone).add(form)
       }
     }
   }
@@ -443,20 +448,21 @@ private fun maskSpans(cfg: CleanConfig, text: String, spans: MutableList<Span>):
   return out.append(last.clear).append(text, last.to, text.length).toString()
 }
 
-private fun linkSpans(cfg: CleanConfig, text: String): List<Span> {
-  val spans = mutableListOf<Span>()
+private fun urlStarts(text: String): List<Int> {
+  val starts = mutableListOf<Int>()
   var at = 0
   while (at < text.length) {
     val start = if (mayStart(text, at)) URL_START.matchAt(text, at) else null
-    if (start == null) {
-      at++
-      continue
-    }
-    linkAt(cfg.links, text, at)?.let { spans.add(Span(at, at + it.length, maskValue(cfg, it))) }
-    at = start.range.last + 1
+    if (start != null) starts.add(at)
+    at = if (start == null) at + 1 else start.range.last + 1
   }
-  return spans
+  return starts
 }
+
+private fun linkSpans(cfg: CleanConfig, text: String): List<Span> =
+  urlStarts(text).mapNotNull { at ->
+    linkAt(cfg.links, text, at)?.let { Span(at, at + it.length, maskValue(cfg, it)) }
+  }
 
 // Whether the letters at a place can begin a URL: to try the pattern at every
 // place would take half the time of a clean.

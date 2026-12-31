@@ -637,7 +637,7 @@ object Fetcher {
 
   // The one way to send a request to another origin: bare, with the headers
   // given and nothing of the client's. A credential among them is the link's
-  // own, sent as stated and masked from then on.
+  // own, sent as stated and masked for its call.
   def bareRequest(ctx: Context, url: String, spec: JMap[String, Object]): Object = {
     val asked = if (spec == null) new LinkedHashMap[String, Object]() else spec
     val headers = new LinkedHashMap[String, Object]()

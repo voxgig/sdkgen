@@ -80,6 +80,10 @@ public final class Clean {
   private static final Pattern URL_START = Pattern.compile(
       "https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)", Pattern.CASE_INSENSITIVE);
 
+  // The search of a text for held links stays linear while no link holds more
+  // URLs than this.
+  private static final int MOST_URLS = 8;
+
   // The letters that escape a character in a JSON string, and what each says.
   private static final String ESCAPES = "\"\\/bfnrt";
   private static final String CONTROLS = "\"\\/\b\f\n\r\t";
@@ -181,7 +185,8 @@ public final class Clean {
       if (val instanceof String link && min <= link.length()
           && (0 <= link.indexOf('/') || 0 <= link.indexOf('?')) && met.add(link)) {
         for (String form : forms(link)) {
-          (URL_START.matcher(form).lookingAt() ? held : alone).add(form);
+          List<Integer> starts = urlStarts(form);
+          (starts.contains(0) && starts.size() <= MOST_URLS ? held : alone).add(form);
         }
       }
     };
@@ -583,18 +588,25 @@ public final class Clean {
     return out.append(last.clear()).append(text, last.to(), text.length()).toString();
   }
 
-  private static List<Span> linkSpans(Map<String, Object> cfg, Links links, String text) {
-    List<Span> spans = new ArrayList<>();
+  private static List<Integer> urlStarts(String text) {
+    List<Integer> starts = new ArrayList<>();
     Matcher start = URL_START.matcher(text);
     for (int at = 0; at < text.length(); at++) {
-      if (!mayStart(text, at) || !start.region(at, text.length()).lookingAt()) {
-        continue;
+      if (mayStart(text, at) && start.region(at, text.length()).lookingAt()) {
+        starts.add(at);
+        at = start.end() - 1;
       }
+    }
+    return starts;
+  }
+
+  private static List<Span> linkSpans(Map<String, Object> cfg, Links links, String text) {
+    List<Span> spans = new ArrayList<>();
+    for (int at : urlStarts(text)) {
       String link = linkAt(links, text, at);
       if (link != null) {
         spans.add(new Span(at, at + link.length(), maskValue(cfg, link)));
       }
-      at = start.end() - 1;
     }
     return spans;
   }

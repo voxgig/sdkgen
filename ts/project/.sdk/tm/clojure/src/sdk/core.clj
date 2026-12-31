@@ -601,6 +601,10 @@
 (def ^:private URL-START
   #"(?i)https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)")
 
+;; The search of a text for held links stays linear while no link holds more
+;; URLs than this.
+(def ^:private ^:const MOST-URLS 8)
+
 ;; The letters that follow a backslash in a JSON string, and what each stands
 ;; for. The last is read, and never written.
 (def ^:private ^:const ESCAPES "\"\\bfnrt/")
@@ -920,19 +924,20 @@
            (and (or (= \a c) (= \A c) (= \s c) (= \S c))
                 (or (= \h after) (= \H after) (= \f after) (= \F after)))))))
 
-(defn- link-spans [cfg ^Links links ^String text]
-  (let [spans (java.util.ArrayList.)
-        found (re-matcher URL-START text)
+(defn- url-starts [^String text]
+  (let [found (re-matcher URL-START text)
         end (long (.length text))]
-    (loop [at 0]
-      (when (< at end)
-        (if-not (and (may-start? text at) (.lookingAt (.region found at end)))
-          (recur (inc at))
-          (do
-            (when-let [link (link-at links text at)]
-              (.add spans (Span. at (+ at (count link)) (mask-value cfg link))))
-            (recur (.end found))))))
-    spans))
+    (loop [at 0 starts []]
+      (cond
+        (<= end at) starts
+        (and (may-start? text at) (.lookingAt (.region found at end))) (recur (.end found) (conj starts at))
+        :else (recur (inc at) starts)))))
+
+(defn- link-spans [cfg links text]
+  (keep (fn [at]
+          (when-let [link (link-at links text at)]
+            (Span. at (+ (long at) (count link)) (mask-value cfg link))))
+        (url-starts text)))
 
 ;; The secrets of a text are masked at once: a mask could hide a name or a link
 ;; from the next search. A registered value that holds a field, as a key file
@@ -1080,8 +1085,9 @@
         alone (java.util.HashSet.)
         add (fn [link]
               (when (and (string? link) (<= minlen (count link)) (re-find #"[/?]" link) (.add met link))
-                (doseq [form (clean-forms link)]
-                  (.add ^java.util.Set (if (.lookingAt (re-matcher URL-START form)) held alone) form))))
+                (doseq [form (clean-forms link)
+                        :let [starts (url-starts form)]]
+                  (.add ^java.util.Set (if (and (= 0 (first starts)) (<= (count starts) MOST-URLS)) held alone) form))))
         {headers true fields false} (group-by #(str/starts-with? % "header:") (map str paths))
         fields (mapv #(str/split % #"\.") fields)
         ;; The list grows as it is walked, and takes each map and list once.
@@ -4372,7 +4378,7 @@
 
 ;; The one way to send a request to another origin: bare, with the headers
 ;; given and nothing of the client's. A credential among them is the link's
-;; own, sent as stated and masked from then on.
+;; own, sent as stated and masked for its call.
 (defn bare-request
   "ctx: the context atom; url: a string; spec: a map of method, headers,
   body, signal and transfer, each optional. Returns [response err]."

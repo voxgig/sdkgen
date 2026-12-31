@@ -584,7 +584,7 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
+// own, sent as stated and masked for its call.
 func bareRequest(_ ctx: Context, _ url: String, _ spec: VMap? = nil) throws -> Value {
   let headers = VMap()
   for (name, value) in gp(spec, "headers").asMap?.entries ?? [:] {

@@ -718,10 +718,14 @@ private let cleanControls = Array("\"\\/\u{8}\u{c}\n\r\t".utf8)
 
 // Where a URL begins in a text, as it stands, percent-encoded or in base64:
 // each group lists the small letters one place takes, in either case.
-private let cleanURLStarts: [[[UInt8]]] = [
+private let cleanSchemes: [[[UInt8]]] = [
   "h t t p : / /", "h t t p s : / /", "h t t p % 3 a % 2 f % 2 f", "h t t p s % 3 a % 2 f % 2 f",
   "as hf r 0u cu hf m 6 l y", "as hf r 0u cu d o v l",
 ].map { $0.split(separator: " ").map { Array($0.utf8) } }
+
+// The search of a text for held links stays linear while no link holds more
+// URLs than this.
+private let cleanMostURLs = 8
 
 // encodeURIComponent's unreserved set, by byte.
 private let cleanUnreserved: [Bool] = {
@@ -829,7 +833,8 @@ private func cleanCallLinks(_ ctx: Context, _ min: Int) -> Utility.CleanLinks {
       return
     }
     for form in cleanForms(link) {
-      if nil == cleanURLStart(form, 0) { alone.insert(form[...]) } else { held.insert(form) }
+      let starts = cleanURLStarts(form)
+      if 0 == starts.first && starts.count <= cleanMostURLs { held.insert(form) } else { alone.insert(form[...]) }
     }
   }
 
@@ -1103,19 +1108,22 @@ private func cleanLinkSpans(_ cfg: Utility.CleanConfig, _ text: [UInt8]) -> [Uti
   if cfg.links.urls.isEmpty {
     return []
   }
-  var spans: [Utility.CleanSpan] = []
+  return cleanURLStarts(text).compactMap { at in
+    cleanLinkAt(cfg.links, text, at).map {
+      Utility.CleanSpan(from: at, to: at + $0.count, clear: cleanMaskText(cfg, $0))
+    }
+  }
+}
+
+private func cleanURLStarts(_ text: [UInt8]) -> [Int] {
+  var starts: [Int] = []
   var at = 0
   while at < text.count {
-    guard let past = cleanURLStart(text, at) else {
-      at += 1
-      continue
-    }
-    if let link = cleanLinkAt(cfg.links, text, at) {
-      spans.append(Utility.CleanSpan(from: at, to: at + link.count, clear: cleanMaskText(cfg, link)))
-    }
-    at = past
+    let past = cleanURLStart(text, at)
+    if nil != past { starts.append(at) }
+    at = past ?? at + 1
   }
-  return spans
+  return starts
 }
 
 // Past the letters that begin a URL at a place; nil where none begins there.
@@ -1124,7 +1132,7 @@ private func cleanURLStart(_ text: [UInt8], _ at: Int) -> Int? {
   guard UInt8(ascii: "h") == first || UInt8(ascii: "a") == first || UInt8(ascii: "s") == first else {
     return nil
   }
-  return cleanURLStarts.first { start in
+  return cleanSchemes.first { start in
     at + start.count <= text.count && start.indices.allSatisfy { start[$0].contains(cleanSmall(text[at + $0])) }
   }.map { at + $0.count }
 }
