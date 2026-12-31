@@ -161,14 +161,16 @@ function answerOver(platform, res, body) {
 }
 
 
-// A platform's answer that runs `done` once its body is read, let go or failed.
-// Any other answer runs it at once.
+// A platform's answer that lets its request's sources go once it is read, dropped
+// or failed: until then the transport may still send them. Any other answer lets
+// them go at once. A source that failed meanwhile says why the answer ended.
 /**
  * @param {any} res
- * @param {() => void} done
+ * @param {import('./BinaryUtility').BodyPlan} plan
  * @returns {any}
  */
-function onceRead(res, done) {
+function onceRead(res, plan) {
+  const done = () => { plan.release().catch(() => undefined) }
   const platform = globalThis.Response
   if ('function' !== typeof platform || !(res instanceof platform) || null == res.body ||
     res.body.locked) {
@@ -190,7 +192,7 @@ function onceRead(res, done) {
       }
       catch (err) {
         done()
-        throw err
+        throw plan.failure ?? err
       }
     },
     cancel(reason) {

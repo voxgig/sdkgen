@@ -1628,8 +1628,8 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 
 	// A server may start its answer before it has read the request.
 	if (has["fs"] || has["stream"]) && 0 < len(writes)+len(multiparts) {
-		add("an answer that starts before its request has ended cuts neither", func(t *testing.T) {
-			var got atomic.Int64
+		answered := func(t *testing.T) (*sdk.ProjectNameSDK, *atomic.Int64) {
+			got := &atomic.Int64{}
 			early := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				wire := http.NewResponseController(w)
 				wire.EnableFullDuplex()
@@ -1640,12 +1640,37 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				got.Store(n)
 				io.WriteString(w, `"p1"}`)
 			}))
-			defer early.Close()
-			client := newClient(t, early.URL, nil, nil)
+			t.Cleanup(early.Close)
+			return newClient(t, early.URL, nil, nil), got
+		}
+		type sender func(t *testing.T, client *sdk.ProjectNameSDK, source any) error
+		plain := func(s slot, name string) sender {
+			return func(t *testing.T, client *sdk.ProjectNameSDK, source any) error {
+				args := callArgs(s)
+				args[name] = source
+				_, err := core.RunBinaryOp(entityOf(client, s.accessor), s.op, args, nil)
+				return err
+			}
+		}
+		sends := map[string]sender{}
+		if 0 < len(writes) {
+			sends["put"] = func(t *testing.T, client *sdk.ProjectNameSDK, source any) error {
+				_, h := handleOf(t, client, writes[0])
+				_, err := h.Put(bg(), source, nil, nil)
+				return err
+			}
+			sends["a file as $body"] = plain(writes[0], "$body")
+		}
+		if 0 < len(multiparts) {
+			sends["a multipart create"] = plain(multiparts[0], multipartField(multiparts[0]))
+		}
+
+		add("an answer that starts before its request has ended cuts neither", func(t *testing.T) {
+			client, got := answered(t)
 			content := bytes.Repeat(whole(), 6)
 			path := filepath.Join(tmpdir(t), "up.bin")
 			os.WriteFile(path, content, 0o600)
-			sent := func(name string, send func(source any) error) {
+			for name, send := range sends {
 				for _, plugin := range []string{"fs", "stream"} {
 					if !has[plugin] {
 						continue
@@ -1657,31 +1682,27 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 					if nil != err {
 						t.Fatal(err)
 					}
-					if err := send(source); nil != err || got.Load() < int64(len(content)) {
+					if err := send(t, client, source); nil != err || got.Load() < int64(len(content)) {
 						t.Fatalf("%s, %s: %v, and %d bytes came", name, plugin, err, got.Load())
 					}
 				}
 			}
-			plain := func(s slot, name string) func(source any) error {
-				return func(source any) error {
-					args := callArgs(s)
-					args[name] = source
-					_, err := core.RunBinaryOp(entityOf(client, s.accessor), s.op, args, nil)
-					return err
-				}
-			}
-			if 0 < len(writes) {
-				sent("put", func(source any) error {
-					_, h := handleOf(t, client, writes[0])
-					_, err := h.Put(bg(), source, nil, nil)
-					return err
-				})
-				sent("a file as $body", plain(writes[0], "$body"))
-			}
-			if 0 < len(multiparts) {
-				sent("a multipart create", plain(multiparts[0], multipartField(multiparts[0])))
-			}
 		})
+
+		if has["stream"] {
+			add("a source that fails once the answer has started says why", func(t *testing.T) {
+				client, _ := answered(t)
+				for name, send := range sends {
+					source, err := client.Binary.Stream(io.MultiReader(bytes.NewReader(whole()),
+						&brokenReader{wait: 50 * time.Millisecond}), map[string]any{"size": 6 * len(whole())})
+					if nil != err {
+						t.Fatal(err)
+					}
+					t.Log(name)
+					refused(t, send(t, client, source), "binary_source_refused")
+				}
+			})
+		}
 	}
 
 	return out

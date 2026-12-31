@@ -1525,6 +1525,42 @@ describe('binary: indirect', {
     }
   })
 
+  put('an answer that starts before the file has come whole cuts neither', async () => {
+    const whole = Buffer.concat(Array(75).fill(FILE))
+    let got = 0
+    const early = createServer((req, res) => {
+      got = 0
+      res.writeHead(200, { etag: ETAG })
+      res.write('kept: ')
+      req.on('data', (chunk) => { got += chunk.byteLength })
+      req.on('end', () => res.end('all'))
+    })
+    await new Promise((resolve) => early.listen(0, 'localhost', resolve))
+    plan = { link: (n) => ({ url: 'http://localhost:' + early.address().port + '/files/take?sig=' + signature(n) }) }
+    try {
+      const sdk = client(base)
+      const { h } = await holding(sdk)
+      const path = onDisk()
+      Fs.writeFileSync(path, whole)
+      for (const source of [whole, ...(has('fs') ? [sdk.binary.path(path)] : [])]) {
+        await h.put(source)
+        ok(whole.byteLength <= got, got + ' bytes came')
+        deepStrictEqual(h.info(), { status: 200, size: whole.byteLength, etag: ETAG })
+      }
+    }
+    finally {
+      early.closeAllConnections?.()
+      await new Promise((resolve) => early.close(resolve))
+    }
+  })
+
+  put('an answer that breaks off fails the call', async () => {
+    plan = { far: () => ({ body: 'kept: all', cut: 4 }) }
+    const { h } = await holding(client(base, {}, {}, unretried()))
+    const err = await refused(h.put(FILE))
+    deepStrictEqual([err.code, h.info()], ['response_body_read', undefined], err.message)
+  })
+
   put('an answer with no link in it fails, and says where one was looked for', async () => {
     plan = { link: () => ({ url: undefined }) }
     const { h } = await holding(client(base))

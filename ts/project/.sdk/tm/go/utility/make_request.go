@@ -93,7 +93,7 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		if failure := plan.Failure(); nil != failure && nil != response.Err && !aborted(ctx) {
 			response.Err = failure
 		}
-		response.OnceRead(plan.Release)
+		response.OnceRead(plan)
 	}
 
 	spec.Step = "postrequest"

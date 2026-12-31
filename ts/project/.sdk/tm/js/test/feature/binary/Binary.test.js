@@ -765,7 +765,7 @@ function madeCases(slot) {
   })
 
   if (['multipart', 'raw'].includes(point.body?.kind)) {
-    add('an answer that starts before its request has ended cuts neither', async () => {
+    add('an answer that starts before its request has ended cuts neither, and a source that fails then says why', async () => {
       const content = MARK.repeat(500000)
       let got = 0
       const early = createServer((req, res) => {
@@ -781,6 +781,17 @@ function madeCases(slot) {
         ent.match({ ...held(slot), ...marked(sdk, slot, content) })
         strictEqual(Buffer.from(await h.bytes()).toString(), 'first last')
         ok(content.length <= got, got + ' bytes came')
+        const [[name, given]] = Object.entries(marked(sdk, slot, content))
+        if (has('stream') && 'string' !== typeof given) {
+          const broken = sdk.binary.stream((async function* () {
+            yield Buffer.from(content.slice(0, 9))
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            throw new Error('the tape broke')
+          })(), { size: content.length })
+          ent.match({ ...ent.match(), [name]: Array.isArray(given) ? [broken] : broken })
+          const err = await refused(h.bytes())
+          deepStrictEqual([err.code, err.cause?.message], ['binary_source_refused', 'the tape broke'])
+        }
       }
       finally {
         early.closeAllConnections?.()
@@ -4183,16 +4194,18 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
 
   // A server may start its answer before it has read the request.
   if ((has('fs') || has('stream')) && null != (write ?? multi)) {
-    add('an answer that starts before its request has ended cuts neither', async () => {
-      const field = multi?.point.body.fields.find((f) => true === f.binary)
-      const plain = (sdk, slot, given) => sdk[slot.accessor]()[slot.op]({ ...needs(slot.point).data, ...given })
-      const sends = [
-        ...(null == write ? [] : [
-          (sdk, source) => handle(sdk, write).h.put(source),
-          (sdk, source) => plain(sdk, write, { $body: source }),
-        ]),
-        ...(null == multi ? [] : [(sdk, source) => plain(sdk, multi, { [field.name]: source })]),
-      ]
+    const field = multi?.point.body.fields.find((f) => true === f.binary)
+    const plain = (sdk, slot, given) => sdk[slot.accessor]()[slot.op]({ ...needs(slot.point).data, ...given })
+    // A slot's link may take a file as large as these in its place.
+    const direct = found.write.find((slot) => !Object.values(CONFIG.entity[slot.entity].op)
+      .some((op) => op.points.some((point) => (point.links || []).some((link) =>
+        'write' === link.dir && link.slot === slot.slot))))
+    const sends = [
+      ...(null == direct ? [] : [(sdk, source) => handle(sdk, direct).h.put(source)]),
+      ...(null == write ? [] : [(sdk, source) => plain(sdk, write, { $body: source })]),
+      ...(null == multi ? [] : [(sdk, source) => plain(sdk, multi, { [field.name]: source })]),
+    ]
+    const answered = async (run) => {
       let got = 0
       const server = createServer((req, res) => {
         got = 0
@@ -4203,27 +4216,44 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       })
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
       try {
-        const sdk = client('http://127.0.0.1:' + server.address().port)
-        const file = Path.join(tmpdir(), 'up.bin')
-        Fs.writeFileSync(file, Buffer.concat(Array(6).fill(WHOLE)))
-        const sources = [
-          ...(has('fs') ? [() => sdk.binary.path(file)] : []),
-          ...(has('stream') ? [() => sdk.binary.stream((async function* () {
-            for (let i = 0; i < 6; i++) yield WHOLE
-          })(), { size: 6 * BIG })] : []),
-        ]
-        for (const send of sends) {
-          for (const source of sources) {
-            await send(sdk, source())
-            ok(6 * BIG <= got, got + ' bytes came')
-          }
-        }
+        await run(client('http://127.0.0.1:' + server.address().port), () => got)
       }
       finally {
         server.closeAllConnections?.()
         await new Promise((resolve) => server.close(resolve))
       }
-    })
+    }
+
+    add('an answer that starts before its request has ended cuts neither', () => answered(async (sdk, got) => {
+      const file = Path.join(tmpdir(), 'up.bin')
+      Fs.writeFileSync(file, Buffer.concat(Array(6).fill(WHOLE)))
+      const sources = [
+        ...(has('fs') ? [() => sdk.binary.path(file)] : []),
+        ...(has('stream') ? [() => sdk.binary.stream((async function* () {
+          for (let i = 0; i < 6; i++) yield WHOLE
+        })(), { size: 6 * BIG })] : []),
+      ]
+      for (const send of sends) {
+        for (const source of sources) {
+          await send(sdk, source())
+          ok(6 * BIG <= got(), got() + ' bytes came')
+        }
+      }
+    }))
+
+    if (has('stream')) {
+      add('a source that fails once the answer has started says why', () => answered(async (sdk) => {
+        const failing = async function* () {
+          yield WHOLE
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          throw new Error('the tape broke')
+        }
+        for (const send of sends) {
+          const err = await refused(send(sdk, sdk.binary.stream(failing(), { size: 6 * BIG })))
+          deepStrictEqual([err.code, err.cause?.message], ['binary_source_refused', 'the tape broke'])
+        }
+      }))
+    }
   }
 
   before(async () => {

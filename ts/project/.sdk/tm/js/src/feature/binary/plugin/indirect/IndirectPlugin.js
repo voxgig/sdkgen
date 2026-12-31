@@ -16,7 +16,7 @@ const { apiOrigin } = require('../../../../utility/OriginUtility')
 const { nameMap } = require('../../../../utility/PlainUtility')
 const { dropHeaders } = require('../../../../utility/PrepareHeadersUtility')
 const { randomHex } = require('../../../../utility/RandomUtility')
-const { answerDetail } = require('../../../../utility/ResultBodyUtility')
+const { answerDetail, onceRead } = require('../../../../utility/ResultBodyUtility')
 const {
   cancelBody, linkRefusal, numericOption, registerCapability, registerLocation, registerStated,
 } = require('../../../../utility/TransferUtility')
@@ -363,7 +363,7 @@ class LinkCall {
     try {
       const response = await this.#fetch(ctx, this.#asking())
       if (this.#writes()) {
-        await cancelBody(response)
+        await this.#feature._drain(ctx, response)
         this.#feature._stored(transfer, response)
         return
       }
@@ -565,13 +565,14 @@ class LinkCall {
       if (response instanceof Error) {
         throw response
       }
+      if (null != plan) {
+        response = onceRead(response, plan)
+      }
     }
     catch (err) {
+      plan?.release().catch(() => undefined)
       // A source that failed as it was read says why; the transport names itself.
       throw plan?.failure ?? err
-    }
-    finally {
-      plan?.release().catch(() => undefined)
     }
     if (writes && null == plan) {
       transfer.count = transfer.total

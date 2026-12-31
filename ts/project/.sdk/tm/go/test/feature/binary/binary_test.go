@@ -1485,7 +1485,7 @@ func madeCases(s slot) []kase {
 	})
 
 	if "multipart" == body["kind"] || "raw" == body["kind"] {
-		add("an answer that starts before its request has ended cuts neither", func(t *testing.T, _ *listener) {
+		add("an answer that starts before its request has ended cuts neither, and a source that fails then says why", func(t *testing.T, _ *listener) {
 			content := strings.Repeat(mark, 500000)
 			var got atomic.Int64
 			early := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1505,6 +1505,23 @@ func madeCases(s slot) []kase {
 			read, err := h.Bytes(bg(), nil, nil)
 			if nil != err || "first last" != string(read) || got.Load() < int64(len(content)) {
 				t.Fatalf("%q, %v, and %d bytes came", read, err, got.Load())
+			}
+			for name, given := range marked(t, client, s) {
+				if _, text := given.(string); text || !has["stream"] {
+					continue
+				}
+				var broken any
+				broken, err = client.Binary.Stream(io.MultiReader(strings.NewReader(mark),
+					&brokenReader{wait: 50 * time.Millisecond}), map[string]any{"size": len(content)})
+				if nil != err {
+					t.Fatal(err)
+				}
+				if _, list := given.([]any); list {
+					broken = []any{broken}
+				}
+				ent.Match(merged(heldBy(s), map[string]any{name: broken}))
+				_, err = h.Bytes(bg(), nil, nil)
+				refused(t, err, "binary_source_refused")
 			}
 		})
 	}
@@ -1811,9 +1828,10 @@ func (r *recording) fetch(fullurl string, def map[string]any) (map[string]any, e
 		"json": func() any { return parsed }, "body": string(all)}, nil
 }
 
-type brokenReader struct{}
+type brokenReader struct{ wait time.Duration }
 
-func (brokenReader) Read([]byte) (int, error) {
+func (b brokenReader) Read([]byte) (int, error) {
+	time.Sleep(b.wait)
 	return 0, fmt.Errorf("the source broke mid-send")
 }
 

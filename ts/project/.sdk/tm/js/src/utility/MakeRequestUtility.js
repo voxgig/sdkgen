@@ -73,10 +73,7 @@ async function makeRequest(ctx) {
     else {
       ctx.out.answerUrl = fetched.url || fetchdef.url
       registerLocation(ctx, fetchdef.url, fetched)
-      // The transport may send a request's sources until its answer is read.
-      const plan = spec.body
-      response = new Response(plan instanceof BodyPlan ?
-        onceRead(fetched, () => { plan.release().catch(() => undefined) }) : fetched)
+      response = new Response(spec.body instanceof BodyPlan ? onceRead(fetched, spec.body) : fetched)
     }
   }
   catch (err) {

@@ -17,7 +17,7 @@ import { apiOrigin } from '../../../../utility/OriginUtility'
 import { nameMap } from '../../../../utility/PlainUtility'
 import { dropHeaders } from '../../../../utility/PrepareHeadersUtility'
 import { randomHex } from '../../../../utility/RandomUtility'
-import { answerDetail } from '../../../../utility/ResultBodyUtility'
+import { answerDetail, onceRead } from '../../../../utility/ResultBodyUtility'
 import {
   cancelBody, linkRefusal, numericOption, registerCapability, registerLocation, registerStated,
 } from '../../../../utility/TransferUtility'
@@ -408,7 +408,7 @@ class LinkCall {
     try {
       const response = await this.#fetch(ctx, this.#asking())
       if (this.#writes()) {
-        await cancelBody(response)
+        await this.#feature._drain(ctx, response)
         this.#feature._stored(transfer, response)
         return
       }
@@ -610,13 +610,14 @@ class LinkCall {
       if (response instanceof Error) {
         throw response
       }
+      if (null != plan) {
+        response = onceRead(response, plan)
+      }
     }
     catch (err) {
+      plan?.release().catch(() => undefined)
       // A source that failed as it was read says why; the transport names itself.
       throw plan?.failure ?? err
-    }
-    finally {
-      plan?.release().catch(() => undefined)
     }
     if (writes && null == plan) {
       transfer.count = transfer.total

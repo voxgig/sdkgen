@@ -7,6 +7,7 @@ import {
 } from '../../utility/BinaryUtility'
 import { RAW_BODY, headerInteger, headerValue, isStream } from '../../utility/MediaUtility'
 import { OPTION, featurePath, option } from '../../utility/OptionUtility'
+import { bodyError } from '../../utility/ResultBodyUtility'
 import {
   answeredFile, bodyFailure, cancelBody, contentCoding, contentRange, lengthFailure,
   numericOption, rangeAnswered,
@@ -393,6 +394,18 @@ class BinaryFeature extends BaseFeature {
     }
     sent(transfer)
     this._stored(transfer, ctx.result)
+  }
+
+
+  // The answer to a file that a link took, read to its end and not kept: the far
+  // end may start it before it has the whole file.
+  async _drain(ctx: Context, response: any): Promise<void> {
+    try {
+      for await (const _chunk of bodyChunks(response)) { }
+    }
+    catch (err) {
+      throw bodyError(ctx, { status: response.status, headers: response.headers }, err)
+    }
   }
 
 

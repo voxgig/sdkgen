@@ -79,16 +79,16 @@ func NewResponse(resmap map[string]any) *Response {
 	}
 }
 
-// OnceRead runs done once the answer's reader has ended, failed or been
-// closed: at once where it has none, or a json of its own beside it. Until
-// then a transport may still be sending the request.
-func (r *Response) OnceRead(done func()) {
+// OnceRead lets a request's sources go once the answer's reader has ended,
+// failed or been closed: until then a transport may still send them. An answer
+// without a reader, or with a json of its own, lets them go at once.
+func (r *Response) OnceRead(plan *BodyPlan) {
 	if nil == r.Stream || nil != r.JsonFunc {
-		done()
+		plan.Release()
 		return
 	}
 	body, _ := r.Body.(io.Reader)
-	ended := &endedReader{inner: r.Stream, done: done}
+	ended := &endedReader{inner: r.Stream, plan: plan}
 	if nil != body {
 		r.Body = ended
 	}
@@ -97,20 +97,24 @@ func (r *Response) OnceRead(done func()) {
 
 type endedReader struct {
 	inner io.Reader
-	done  func()
+	plan  *BodyPlan
 	once  sync.Once
 }
 
+// A source that failed meanwhile says why the answer ended.
 func (r *endedReader) Read(buf []byte) (int, error) {
 	n, err := r.inner.Read(buf)
 	if nil != err {
-		r.once.Do(r.done)
+		r.once.Do(r.plan.Release)
+	}
+	if failure := r.plan.Failure(); nil != failure && nil != err && io.EOF != err {
+		return n, failure
 	}
 	return n, err
 }
 
 func (r *endedReader) Close() error {
-	defer r.once.Do(r.done)
+	defer r.once.Do(r.plan.Release)
 	if closer, ok := r.inner.(io.Closer); ok {
 		return closer.Close()
 	}
