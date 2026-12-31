@@ -25598,10 +25598,16 @@ const NESTED_CASES = [8, 9, 16].map((depth) => {
 const CLEAN_CASES: Record<string, any[]> = { text: NESTED_CASES, link: [...MANY_URLS_CASES, ...SPELLED_NAME_CASES, ...READ_ANSWER_CASES] }
 
 
+// Rust's suite refuses a corpus with a map out of key order, which is the order that aontu writes.
+const inKeyOrder = (_key: string, value: any) => null != value && 'object' === typeof value && !Array.isArray(value)
+  ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+  : value
+
+
 function withCleanCases(corpus: string, sets: string[]): string {
   const { primary, ...others } = JSON.parse(corpus)
   const added = Object.fromEntries(sets.map((name) => [name, { set: [...primary.clean[name]?.set ?? [], ...CLEAN_CASES[name]] }]))
-  return JSON.stringify({ ...others, primary: { ...primary, clean: { ...primary.clean, ...added } } }, null, 2)
+  return JSON.stringify({ ...others, primary: { ...primary, clean: { ...primary.clean, ...added } } }, inKeyOrder, 2)
 }
 
 
