@@ -24260,7 +24260,7 @@ const tryit = async (fn) => {
   const audio = clip.binary('audio')
   for (const call of [() => audio.bytes(), () => audio.save('x'), () => audio.put(new Uint8Array(1)),
     () => audio.link('read'), () => audio.link('write'), () => client.binary.link(url)]) await tryit(call)
-  const answered = await client.Clip().load({ id: 'c01', $action: 'audio_link' })
+  const answered = await client.Clip().load({ id: 'c01', $action: 'audio' })
   console.log('LINK-OFF ' + codes.join(',') + ' ' + (url === answered.data().link.href))
 })()
 `

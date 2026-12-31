@@ -232,13 +232,33 @@ function overBound(written: BinarySlot[]): string {
 }
 
 
+// The links that no call of a handle takes by itself, since the slot moves directly.
+function besideNote(entity: any, slots: BinarySlot[], lang: FileLang): string {
+  const beside = (way: SlotWay) => slots.filter((slot) => null != slot.link?.[way] && !byLink(slot, way))
+  const links = LINK_WAYS.filter((way) => 0 < beside(way).length)
+    .map((way) => `a link to ${way} ${slotNames(beside(way))}`)
+  if (0 === links.length || null == lang.methods.link) {
+    return ''
+  }
+  const ends = endCalls(entity, beside('write'))
+    .map(({ slot, call }) => `Once ${slotName(slot.name)} is uploaded by its link, call ${callCell(call)} with what
+the \`complete\` of the link holds, which ends the upload.
+`)
+  return `Operations also answer with ${codeListOf(links)}. The handle moves
+those bytes directly, and ${lang.methods.link.name} resolves to the link, for a program that hands the
+transfer to a browser or to another process.
+${ends.join('')}`
+}
+
+
 // What a handle does where an operation answers with a link to the bytes.
 function linkNote(entity: any, slots: BinarySlot[], lang: FileLang, sessions: string[] = []): string {
   const read = slots.filter((slot) => byLink(slot, 'read'))
   const written = slots.filter((slot) => byLink(slot, 'write'))
   const ways = [...read.map((slot) => ({ slot, way: 'read' as SlotWay })),
     ...written.map((slot) => ({ slot, way: 'write' as SlotWay }))]
-  if (0 === ways.length) {
+  const beside = besideNote(entity, slots, lang)
+  if (0 === ways.length && '' === beside) {
     return ''
   }
   const whole = written.filter((slot) => toFile(entity, slot, 'write'))
@@ -258,15 +278,16 @@ in the same call.
 answers with a URL that takes the file, and the handle uploads the file there in the
 same call, with the method, the headers and the form fields that the link states.
 ${endNote(entity, whole)}
-`}${sessionNote(entity, opened, lang)}${'' === ended ? '' : ended + '\n'}A host that is not one of the API's gets neither the client's headers nor its
+`}${sessionNote(entity, opened, lang)}${'' === ended ? '' : ended + '\n'}${0 === ways.length ? '' :
+    `A host that is not one of the API's gets neither the client's headers nor its
 credential, and nothing it answers becomes a record.
-${0 === asked.length ? '' : `${0 === renewed.length ? '' : `The handle asks for another link${renewed.length === asked.length ? '' : ' to a file'} where one is refused, or where one from an earlier
+`}${0 === asked.length ? '' : `${0 === renewed.length ? '' : `The handle asks for another link${renewed.length === asked.length ? '' : ' to a file'} where one is refused, or where one from an earlier
 answer is about to expire. `}The entity's match gives the operation its path, query and
 header arguments; what else the operation takes goes in the call's \`args\` option, a
 plain object.
 `}${0 === held.length ? '' : `The link of ${codeListOf([...new Set(held.map(({ slot }) => slotName(slot.name)))])} is only in the record that its operation answered with,
 so the handle asks for no other.
-`}${null == lang.far ? '' : `For a file at a URL that you hold, ${lang.far} has these methods
+`}${beside}${null == lang.far ? '' : `For a file at a URL that you hold, ${lang.far} has these methods
 too, except \`link()\`.${null == lang.farOptions ? '' : ' ' + lang.farOptions}${
     0 === spoken.length ? '' : ` Where the URL is an upload session's, ${lang.upload!.far}
 names the protocol: ${orListOf(spoken)}.`}
@@ -281,13 +302,19 @@ function slotsInSession(slots: BinarySlot[]): BinarySlot[] {
 }
 
 
-// The operation that the handle calls once a slot's file is uploaded.
-function endNote(entity: any, written: BinarySlot[]): string {
+// The operation that ends the upload of each slot by its link, where the model names one.
+function endCalls(entity: any, written: BinarySlot[]): { slot: BinarySlot, call: any }[] {
   return written.map((slot) => ({ slot, call: linkFact(entity, slot, 'write')?.complete }))
     .filter(({ call }) => null != call?.op)
+}
+
+
+// The operation that the handle calls once a slot's file is uploaded.
+function endNote(entity: any, written: BinarySlot[]): string {
+  return endCalls(entity, written)
     .map(({ slot, call }) => `After it uploads ${slotName(slot.name)}, the handle calls ${callCell(call)},
-which ends the upload. A program that uploads the file itself makes both calls itself:
-the one that answers with the link, and this one.
+which ends the upload. A program that uploads the file itself makes that call, with
+what the \`complete\` of the link holds.
 `).join('')
 }
 

@@ -905,8 +905,8 @@ main: kit: entity: clip: {
         }
         {
           ${CLIP_ID}
-          m: "GET", o: "/clip/{id}/audio-link", s: [{ lit: "clip" }, { var: "id" }, { lit: "audio-link" }]
-          q: { "$action": "audio_link", exist: ["id"] }
+          m: "GET", o: "/clip/{id}/audio", s: [{ lit: "clip" }, { var: "id" }, { lit: "audio" }]
+          q: { "$action": "audio", exist: ["id"] }
           t: { req: "\`reqdata\`", res: "\`body\`" }
           bn: { link: [ {
             url: "link.href", slot: "audio", dir: "read", expires: "link.until", method: "link.method"
@@ -995,7 +995,7 @@ main: kit: entity: reel: {
           ${CLIP_ID}
           m: "GET", o: "/reel/{id}/master", s: [{ lit: "reel" }, { var: "id" }, { lit: "master" }]
           q: { "$action": "master", exist: ["id"] }
-          rs: { kind: "raw", media: "application/octet-stream", binary: true }
+          rs: { kind: "raw", media: "video/mp4", binary: true }
           t: { req: "\`reqdata\`", res: "\`body\`" }
         }
       ]
@@ -1007,7 +1007,7 @@ main: kit: entity: reel: {
           ${CLIP_ID}
           m: "PUT", o: "/reel/{id}/master", s: [{ lit: "reel" }, { var: "id" }, { lit: "master" }]
           q: { "$action": "master", exist: ["id"] }
-          rb: { kind: "raw", media: "application/octet-stream", binary: true }
+          rb: { kind: "raw", media: "video/mp4", binary: true }
           bn: { max: 2097152 }
           t: { req: "\`reqdata\`", res: "\`body\`" }
         }
