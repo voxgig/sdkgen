@@ -219,9 +219,7 @@ private fun callLinks(ctx: Context?, min: Int): Links {
   // An event stream, or an answer that did not parse, has its fields there alone.
   val text = result?.text
   if (text != null && (result.body == null || Struct.getprop(result.body, Media.RAW_BODY, null) != null)) {
-    for (path in fields) {
-      fieldTexts(text, path.last()).forEach(add)
-    }
+    fieldTexts(text, fields.map { it.last() }).forEach(add)
   }
 
   return if (held.isEmpty() && alone.isEmpty()) NO_LINKS else sortLinks(held, alone)
@@ -521,17 +519,18 @@ private fun fieldValue(text: String, end: Int): Int {
   return if (':' == text.getOrNull(colon)) pastSpace(text, colon + 1) else -1
 }
 
-// What a text states, as JSON does, for each field of a name.
-private fun fieldTexts(text: String, name: String): List<String?> {
-  val token = quote(name)
+// What a text states, as JSON does, for each field of these names, however it
+// spells them.
+private fun fieldTexts(text: String, names: List<String>): List<String?> {
   val out = mutableListOf<String?>()
-  var at = text.indexOf(token)
+  var at = text.indexOf('"')
   while (-1 < at) {
-    val from = fieldValue(text, at + token.length)
-    if ('"' == text.getOrNull(from)) {
+    val next = stringEnd(text, at)
+    val from = fieldValue(text, next)
+    if ('"' == text.getOrNull(from) && unquote(text.substring(at, next)) in names) {
       out.add(unquoteCut(text.substring(from, stringEnd(text, from))))
     }
-    at = text.indexOf(token, at + 1)
+    at = text.indexOf('"', maxOf(at + 1, next - 1))
   }
   return out
 }

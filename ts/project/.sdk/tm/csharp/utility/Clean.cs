@@ -287,10 +287,7 @@ public static partial class SdkUtility
         if (result?.Text != null &&
             (result.Body == null || StructUtils.GetProp(result.Body, RawBody) != null))
         {
-            foreach (var path in fields)
-            {
-                CleanFieldTexts(result.Text, path[^1]).ForEach(Add);
-            }
+            CleanFieldTexts(result.Text, fields.Select(path => path[^1]).ToHashSet()).ForEach(Add);
         }
 
         return 0 == held.Count && 0 == alone.Count ? CleanLinks.None : new CleanLinks(held.ToList(), alone);
@@ -553,16 +550,18 @@ public static partial class SdkUtility
         return colon < text.Length && ':' == text[colon] ? CleanPastSpace(text, colon + 1) : -1;
     }
 
-    // What a text states, as JSON does, for each field of a name.
-    private static List<string?> CleanFieldTexts(string text, string name)
+    // What a text states, as JSON does, for each field of these names, however
+    // it spells them.
+    private static List<string?> CleanFieldTexts(string text, HashSet<string> names)
     {
-        var token = CleanQuote(name);
         var out_ = new List<string?>();
-        for (var at = text.IndexOf(token, StringComparison.Ordinal); -1 < at;
-            at = text.IndexOf(token, at + 1, StringComparison.Ordinal))
+        int next;
+        for (var at = text.IndexOf('"'); -1 < at; at = text.IndexOf('"', Math.Max(at + 1, next - 1)))
         {
-            var from = CleanFieldValue(text, at + token.Length);
-            if (-1 < from && from < text.Length && '"' == text[from])
+            next = CleanStringEnd(text, at);
+            var from = CleanFieldValue(text, next);
+            if (-1 < from && from < text.Length && '"' == text[from] &&
+                CleanUnquote(text.Substring(at, next - at)) is { } name && names.Contains(name))
             {
                 out_.Add(CleanUnquoteCut(text.Substring(from, CleanStringEnd(text, from) - from)));
             }

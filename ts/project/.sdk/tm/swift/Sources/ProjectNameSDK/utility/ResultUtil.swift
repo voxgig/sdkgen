@@ -880,10 +880,8 @@ private func cleanCallLinks(_ ctx: Context, _ min: Int) -> Utility.CleanLinks {
 
   // An event stream, or an answer that did not parse, has its fields there alone.
   if let text = result?.text, isNil(body) || !isNil(gp(body, rawBodyKey)) {
-    let text = Array(text.utf8)
-    for path in fields {
-      cleanFieldTexts(text, path[path.count - 1]).forEach(add)
-    }
+    let names = Set(fields.map { Array($0[$0.count - 1].utf8) })
+    cleanFieldTexts(Array(text.utf8), names).forEach(add)
   }
 
   return cleanSortLinks(held, alone)
@@ -1221,18 +1219,20 @@ private func cleanFieldValue(_ text: [UInt8], _ end: Int) -> Int? {
   return colon < text.count && UInt8(ascii: ":") == text[colon] ? cleanPastSpace(text, colon + 1) : nil
 }
 
-// What a text states, as JSON does, for each field of a name.
-private func cleanFieldTexts(_ text: [UInt8], _ name: String) -> [[UInt8]] {
-  let token = cleanQuote(Array(name.utf8))
+// What a text states, as JSON does, for each field of these names, however it
+// spells them.
+private func cleanFieldTexts(_ text: [UInt8], _ names: Set<[UInt8]>) -> [[UInt8]] {
   var out: [[UInt8]] = []
-  var found = cleanFind(text, token, 0)
+  var found = text.firstIndex(of: cleanQuoteMark)
   while let at = found {
-    if let from = cleanFieldValue(text, at + token.count), from < text.count, cleanQuoteMark == text[from],
+    let next = cleanStringEnd(text, at)
+    if let from = cleanFieldValue(text, next), from < text.count, cleanQuoteMark == text[from],
+      let name = cleanUnquote(text[at..<next]), names.contains(name),
       let held = cleanUnquoteCut(text[from..<cleanStringEnd(text, from)])
     {
       out.append(held)
     }
-    found = cleanFind(text, token, at + 1)
+    found = text[max(at + 1, next - 1)...].firstIndex(of: cleanQuoteMark)
   }
   return out
 }

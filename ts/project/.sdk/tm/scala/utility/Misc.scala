@@ -229,7 +229,9 @@ object Clean {
     // An event stream, or an answer that did not parse, has its fields there alone.
     if (result != null && result.text != null &&
         (result.body == null || Struct.getprop(result.body, Media.RawBody, null) != null)) {
-      fields.forEach(path => fieldTexts(result.text, path.last).foreach(add))
+      val names = new HashSet[String]()
+      fields.forEach(path => names.add(path.last))
+      fieldTexts(result.text, names).foreach(add)
     }
 
     if (held.isEmpty && alone.isEmpty) NoLinks else sortLinks(held, alone)
@@ -439,17 +441,19 @@ object Clean {
     if (colon < text.length && ':' == text.charAt(colon)) pastSpace(text, colon + 1) else -1
   }
 
-  // What a text states, as JSON does, for each field of a name.
-  private def fieldTexts(text: String, name: String): List[String] = {
-    val token = quote(name)
+  // What a text states, as JSON does, for each field of these names, however it
+  // spells them.
+  private def fieldTexts(text: String, names: HashSet[String]): List[String] = {
     var out = List[String]()
-    var at = text.indexOf(token)
+    var at = text.indexOf('"')
     while (-1 < at) {
-      val from = fieldValue(text, at + token.length)
-      if (-1 < from && from < text.length && '"' == text.charAt(from)) {
+      val next = stringEnd(text, at)
+      val from = fieldValue(text, next)
+      if (-1 < from && from < text.length && '"' == text.charAt(from) &&
+          names.contains(unquote(text.substring(at, next)))) {
         out = unquoteCut(text.substring(from, stringEnd(text, from))) :: out
       }
-      at = text.indexOf(token, at + 1)
+      at = text.indexOf('"', Math.max(at + 1, next - 1))
     }
     out
   }

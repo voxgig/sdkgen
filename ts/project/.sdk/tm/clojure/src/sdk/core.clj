@@ -834,17 +834,19 @@
       (past-space text (inc colon))
       -1)))
 
-;; What a text states, as JSON does, for each field of a name.
-(defn- field-texts [^String text name]
-  (let [^String token (quoted name)]
-    (loop [at (.indexOf text token) out []]
-      (if (neg? at)
-        out
-        (let [from (field-value text (+ at (.length token)))]
-          (recur (.indexOf text token (inc at))
-                 (if (and (<= 0 from) (< from (.length text)) (= \" (.charAt text from)))
-                   (conj out (unquoted-cut (subs text from (string-end text from))))
-                   out)))))))
+;; What a text states, as JSON does, for each field of these names, however it
+;; spells them.
+(defn- field-texts [^String text names]
+  (loop [at (.indexOf text "\"") out []]
+    (if (neg? at)
+      out
+      (let [next (string-end text at)
+            from (field-value text next)]
+        (recur (.indexOf text "\"" (max (inc at) (dec next)))
+               (if (and (<= 0 from) (< from (.length text)) (= \" (.charAt text from))
+                        (contains? names (unquoted (subs text at next))))
+                 (conj out (unquoted-cut (subs text from (string-end text from))))
+                 out))))))
 
 (declare clean-string)
 
@@ -1115,7 +1117,7 @@
         (recur (inc i))))
     ;; An event stream, or an answer that did not parse, has its fields there alone.
     (when (and (string? text) (or (nil? body) (some? (vs/getprop body RAW-BODY))))
-      (doseq [path fields] (run! add (field-texts text (peek path)))))
+      (run! add (field-texts text (set (map peek fields)))))
     (when-not (and (.isEmpty held) (.isEmpty alone)) (sort-links held alone))))
 
 ;; The links a call holds, or nil. A copy of it for work that may outlive it

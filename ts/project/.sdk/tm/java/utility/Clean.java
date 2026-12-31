@@ -244,9 +244,9 @@ public final class Clean {
     // An event stream, or an answer that did not parse, has its fields there alone.
     if (result != null && result.text != null && (result.body == null
         || Struct.getprop(result.body, Media.RAW_BODY, null) != null)) {
-      for (String[] path : fields) {
-        fieldTexts(result.text, path[path.length - 1]).forEach(add);
-      }
+      Set<String> names = new HashSet<>();
+      fields.forEach((path) -> names.add(path[path.length - 1]));
+      fieldTexts(result.text, names).forEach(add);
     }
 
     return held.isEmpty() && alone.isEmpty() ? NO_LINKS : sortLinks(held, alone);
@@ -670,13 +670,17 @@ public final class Clean {
     return colon < text.length() && ':' == text.charAt(colon) ? pastSpace(text, colon + 1) : -1;
   }
 
-  // What a text states, as JSON does, for each field of a name.
-  private static List<String> fieldTexts(String text, String name) {
-    String token = quote(name);
+  // What a text states, as JSON does, for each field of these names, however it
+  // spells them.
+  private static List<String> fieldTexts(String text, Set<String> names) {
     List<String> out = new ArrayList<>();
-    for (int at = text.indexOf(token); -1 < at; at = text.indexOf(token, at + 1)) {
-      int from = fieldValue(text, at + token.length());
-      if (-1 < from && from < text.length() && '"' == text.charAt(from)) {
+    int next;
+    for (int at = text.indexOf('"'); -1 < at;
+        at = text.indexOf('"', Math.max(at + 1, next - 1))) {
+      next = stringEnd(text, at);
+      int from = fieldValue(text, next);
+      if (-1 < from && from < text.length() && '"' == text.charAt(from)
+          && names.contains(unquote(text.substring(at, next)))) {
         out.add(unquoteCut(text.substring(from, stringEnd(text, from))));
       }
     }
