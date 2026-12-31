@@ -37,6 +37,15 @@ static char* placeholders(const char* text) {
   return out;
 }
 
+// Whether a URL holds the {name} placeholder of a parameter.
+static bool holds_param(const char* url, const char* key) {
+  size_t n = strlen(key);
+  for (const char* at = strchr(url, '{'); NULL != at; at = strchr(at + 1, '{')) {
+    if (0 == strncmp(at + 1, key, n) && '}' == at[1 + n]) return true;
+  }
+  return false;
+}
+
 // A text escaped for a URL, malloc'd.
 static char* url_esc_text(const char* text) {
   char* out = voxgig_escurl(v_str(text));
@@ -240,8 +249,8 @@ char* make_url_util(Context* ctx, PNError** err) {
         char pat[512];
         snprintf(pat, sizeof(pat), "\\{%s\\}", esc_key ? esc_key : key);
         free(esc_key);
-        // A whole . or .. is a dot segment, which moves the request to another route.
-        if (0 == strcmp(fill, ".") || 0 == strcmp(fill, "..")) {
+        // A whole . or .. in the route is a dot segment, which moves the request to another one.
+        if (holds_param(url, key) && (0 == strcmp(fill, ".") || 0 == strcmp(fill, ".."))) {
           char buf[512];
           snprintf(buf, sizeof(buf), "URL path parameter %s cannot be \"%s\".", key, fill);
           free(fill);
@@ -290,7 +299,8 @@ char* make_url_util(Context* ctx, PNError** err) {
       const char* key = qm->entries[i].key;
       voxgig_value* val = qm->entries[i].value;
       if (!v_is_noval(val) && !v_is_null(val)) {
-        url = url_append_query(url, &qsep, ctx->point, key, val);
+        // A name that a followed link repeats goes out as the link has it.
+        url = url_append_query(url, &qsep, spec->followed ? NULL : ctx->point, key, val);
         // Sent with the request, never recorded as the entity's match.
         if (!handled && !spec_authquery_has(spec, key)) setp(resmatch, key, v_share(val));
       }

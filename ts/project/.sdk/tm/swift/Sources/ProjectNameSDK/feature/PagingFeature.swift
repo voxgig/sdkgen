@@ -593,12 +593,20 @@ public final class PagingFeature: BaseFeature {
   }
 
   // The request goes to the link's path and query, on its base's origin
-  // unless the link names another of the API's.
+  // unless the link names another of the API's. A name that the link repeats
+  // holds a list.
   static func follow(_ spec: Spec, _ next: String) {
     let (path, pairs) = split(next)
     let query = VMap()
     for (key, val) in pairs {
-      query.entries[key] = .string(val)
+      switch query.entries[key] {
+      case .list(let named)?:
+        named.items.append(.string(val))
+      case let held?:
+        query.entries[key] = .list(VList([held, .string(val)]))
+      case nil:
+        query.entries[key] = .string(val)
+      }
     }
     for key in spec.authquery {
       query.entries[key] = gp(spec.query, key)

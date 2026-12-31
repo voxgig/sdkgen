@@ -61,10 +61,10 @@ $REGISTRY{make_url} = sub {
       if (@sent && defined $key && !ref $key) {
         my $placeholder = '{' . $key . '}';
         my $text = join(',', @sent);
-        # A whole . or .. is a dot segment, which moves the request to another route.
+        # A whole . or .. in the route is a dot segment, which moves the request to another one.
         return ('', $ctx->make_error('url_param_invalid',
           'URL path parameter ' . $key . ' cannot be "' . $text . '".'))
-          if '.' eq $text || '..' eq $text;
+          if -1 != index($url, $placeholder) && ('.' eq $text || '..' eq $text);
         my $encoded = join(',', map { ProjectNameHelpers::escurl($_) } @sent);
         s/\Q$placeholder\E/$encoded/g for $url, $tail;
         $resmatch->{$key} = $val;
@@ -117,7 +117,8 @@ sub _make_url_query_pairs {
   my ($ctx, $key, $val) = @_;
   my $islist = Voxgig::Struct::islist($val);
   return (_make_url_esc($key) . '=' . _make_url_esc($val)) unless is_plain_node($val);
-  my $arg = query_arg($ctx->{point}, $key);
+  # A name that a followed link repeats goes out as the link has it.
+  my $arg = $ctx->{spec}{followed} ? undef : query_arg($ctx->{point}, $key);
   my $style = defined $arg ? ProjectNameHelpers::gp($arg, 'style') : undef;
   $style = 'form' unless defined $style && !ref $style;
   my $explode = defined $arg ? ProjectNameHelpers::gp($arg, 'explode') : undef;

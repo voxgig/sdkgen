@@ -55,9 +55,9 @@ function makeUrl(ctx) {
   for (let [key, val] of items(params)) {
     const sent = simpleItems(val)
     if (0 < sent.length) {
-      // A whole . or .. is a dot segment, which moves the request to another route.
+      // A whole . or .. in the route is a dot segment, which moves the request to another one.
       const text = sent.map((item) => escurl(wireText(item))).join(',')
-      if ('.' === text || '..' === text) {
+      if (url.includes('{' + key + '}') && ('.' === text || '..' === text)) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
       url = url.replaceAll('{' + key + '}', text)
@@ -116,7 +116,8 @@ function queryPairs(ctx, key, val) {
   if (!islist(val) && !ismap(val)) {
     return [escurl(key) + '=' + esc(val)]
   }
-  const arg = queryArg(ctx.point, key)
+  // A name that a followed link repeats goes out as the link has it.
+  const arg = ctx.spec?.followed ? undefined : queryArg(ctx.point, key)
   const style = 'string' === typeof arg?.style ? arg.style : 'form'
   const explode = 'boolean' === typeof arg?.explode ? arg.explode : 'form' === style
   /** @type {[string, any][]} */

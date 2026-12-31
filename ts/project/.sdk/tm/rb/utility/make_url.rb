@@ -44,8 +44,8 @@ module ProjectNameUtilities
         if !sent.empty? && key.is_a?(String)
           placeholder = "{#{key}}"
           val_str = sent.join(",")
-          # A whole . or .. is a dot segment, which moves the request to another route.
-          if [".", ".."].include?(val_str)
+          # A whole . or .. in the route is a dot segment, which moves the request to another one.
+          if [".", ".."].include?(val_str) && url.include?(placeholder)
             return "", ctx.make_error("url_param_invalid", "URL path parameter #{key} cannot be \"#{val_str}\".")
           end
           encoded = sent.map { |text| ProjectNameStruct.escurl(text) }.join(",")
@@ -114,7 +114,9 @@ module ProjectNameUtilities
     islist = ProjectNameStruct.islist(val)
     ismap = ProjectNameStruct.ismap(val)
     return [esc.(key) + "=" + esc.(val)] unless islist || ismap
-    arg = ProjectNameUtilities.query_arg(ctx.point, key)
+    # A name that a followed link repeats goes out as the link has it.
+    followed = ctx.spec.respond_to?(:followed) && ctx.spec.followed
+    arg = followed ? nil : ProjectNameUtilities.query_arg(ctx.point, key)
     style = ProjectNameStruct.getprop(arg, "style")
     style = "form" unless style.is_a?(String)
     explode = ProjectNameStruct.getprop(arg, "explode")

@@ -107,9 +107,9 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
         for (key, val) in entries {
             let sent = simple_items(&val);
             if !sent.is_empty() {
-                // A whole . or .. is a dot segment, which moves the request to another route.
+                // A whole . or .. in the route is a dot segment, which moves the request to another one.
                 let text = sent.join(",");
-                if text == "." || text == ".." {
+                if url.contains(&format!("{{{}}}", key)) && (text == "." || text == "..") {
                     return Err(ctx.make_error(
                         "url_param_invalid",
                         &format!("URL path parameter {} cannot be \"{}\".", key, text),
@@ -154,7 +154,9 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
             .collect();
         for (key, val) in entries {
             if !val.is_noval() && !val.is_null() {
-                for pair in query_pairs(&point, &key, &val) {
+                // A name that a followed link repeats goes out as the link has it.
+                let declared = if followed { &Value::Noval } else { &point };
+                for pair in query_pairs(declared, &key, &val) {
                     url.push_str(qsep);
                     url.push_str(&pair);
                     qsep = "&";

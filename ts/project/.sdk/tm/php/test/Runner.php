@@ -338,6 +338,16 @@ class ProjectNameTestRunner
         return $out;
     }
 
+    // A name that a provider's rows do not hold yet: they are keyed by name, and two
+    // endpoints of one operation give one.
+    public static function rowName(array $rows, string $name): string
+    {
+        for ($n = 2, $free = $name; isset($rows[$free]); $n++) {
+            $free = "{$name} ({$n})";
+        }
+        return $free;
+    }
+
     /**
      * Options a test writes at the generator's paths, at this SDK's model
      * paths, with each one this SDK requires that the test leaves out.

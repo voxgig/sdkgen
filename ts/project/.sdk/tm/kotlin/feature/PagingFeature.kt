@@ -616,13 +616,14 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     }
 
     // The request goes to the link's path and query, on its base's origin
-    // unless the link names another of the API's.
+    // unless the link names another of the API's. A name that the link repeats
+    // holds a list.
     fun follow(spec: Spec, next: String) {
       val (path, pairs) = split(next)
 
       val query: MutableMap<String, Any?> = linkedMapOf()
-      for ((key, value) in pairs) {
-        query[key] = value
+      for ((key, named) in pairs.groupBy({ it.first }, { it.second })) {
+        query[key] = named.singleOrNull() ?: named
       }
       for (key in spec.authquery) {
         query[key] = spec.query[key]

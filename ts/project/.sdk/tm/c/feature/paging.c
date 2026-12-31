@@ -467,7 +467,8 @@ static voxgig_value* paging_split(const char* text, const char** path, size_t* p
   return query;
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on the SDK's own origin. A
+// name that the link repeats holds a list.
 static void paging_follow(Spec* spec, const char* next) {
   const char* path;
   size_t pathlen;
@@ -475,7 +476,10 @@ static void paging_follow(Spec* spec, const char* next) {
   voxgig_value* query = voxgig_new_map();
   for (size_t i = 0; i < pairs->len; i++) {
     voxgig_list* pair = voxgig_as_list(pairs->items[i]);
-    setp(query, voxgig_as_string(pair->items[0]), pair->items[1]);
+    const char* key = voxgig_as_string(pair->items[0]);
+    voxgig_value* held = getp(query, key);
+    if (v_is_list(held)) voxgig_list_push(voxgig_as_list(held), pair->items[1]);
+    else setp(query, key, v_is_noval(held) ? pair->items[1] : clist(2, held, pair->items[1]));
   }
   if (v_is_list(spec->authquery)) {
     voxgig_list* names = voxgig_as_list(spec->authquery);

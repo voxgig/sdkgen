@@ -64,9 +64,9 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 			sent = append(sent, vs.EscUrl(core.WireText(part)))
 		}
 		if 0 < len(sent) {
-			// A whole . or .. is a dot segment, which moves the request to another route.
+			// A whole . or .. in the route is a dot segment, which moves the request to another one.
 			text := strings.Join(sent, ",")
-			if text == "." || text == ".." {
+			if strings.Contains(url, "{"+key+"}") && (text == "." || text == "..") {
 				return "", ctx.MakeError("url_param_invalid",
 					"URL path parameter "+key+" cannot be \""+text+"\".")
 			}
@@ -147,7 +147,12 @@ func queryPairs(ctx *core.Context, key string, val any) []string {
 	if !isList && !isMap {
 		return []string{escQuery(key) + "=" + escQuery(val)}
 	}
-	arg := core.QueryArg(ctx.Point, key)
+	// A name that a followed link repeats goes out as the link has it.
+	point := ctx.Point
+	if ctx.Spec.Followed {
+		point = nil
+	}
+	arg := core.QueryArg(point, key)
 	style, ok := vs.GetProp(arg, "style").(string)
 	if !ok {
 		style = "form"

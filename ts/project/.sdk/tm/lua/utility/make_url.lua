@@ -39,7 +39,8 @@ local function query_pairs(ctx, key, val)
     return { esc(key) .. "=" .. esc(val) }
   end
   local entries, islist = plainmod.entries(val)
-  local arg = helpers.query_arg(ctx.point, key)
+  -- A name that a followed link repeats goes out as the link has it.
+  local arg = helpers.query_arg(not ctx.spec.followed and ctx.point or nil, key)
   local style = arg ~= nil and vs.getprop(arg, "style") or nil
   style = type(style) == "string" and style or "form"
   local explode = nil
@@ -153,8 +154,8 @@ local function make_url_util(ctx)
       if 0 < #texts and type(key) == "string" then
         local placeholder = "{" .. key .. "}"
         local val_str = table.concat(texts, ",")
-        -- A whole . or .. is a dot segment, which moves the request to another route.
-        if val_str == "." or val_str == ".." then
+        -- A whole . or .. in the route is a dot segment, which moves the request to another one.
+        if string.find(url, placeholder, 1, true) and (val_str == "." or val_str == "..") then
           return "", ctx:make_error("url_param_invalid",
             "URL path parameter " .. key .. " cannot be \"" .. val_str .. "\".")
         end

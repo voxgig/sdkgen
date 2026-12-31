@@ -708,12 +708,18 @@ fn split(text: &str) -> (&str, Vec<(String, String)>) {
     (path, query.collect())
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on the SDK's own origin. A
+// name that the link repeats holds a list.
 fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
     let (path, pairs) = split(next);
     let query = Value::empty_map();
     for (key, val) in pairs {
-        setp(&query, &key, Value::str(val));
+        let text = Value::str(val);
+        match getp(&query, &key) {
+            Value::List(named) => named.borrow_mut().push(text),
+            Value::Noval => setp(&query, &key, text),
+            held => setp(&query, &key, Value::list(vec![held, text])),
+        }
     }
 
     let mut sp = spec.borrow_mut();

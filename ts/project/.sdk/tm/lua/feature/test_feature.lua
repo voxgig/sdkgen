@@ -68,7 +68,8 @@ local function record(ctx)
   return out
 end
 
--- Puts a call's record into the stored one, where a null clears its field.
+-- Puts a call's record into the stored one, where a null clears its field. A
+-- list takes the stored one's place, where struct's merge joins the two.
 local function take_over(stored, given)
   local function clear(held, item)
     for name, val in pairs(item) do
@@ -79,6 +80,16 @@ local function take_over(stored, given)
       end
     end
   end
+  local function empty_lists(held, item)
+    for name, val in pairs(item) do
+      if vs.islist(val) and vs.islist(held[name]) then
+        held[name] = setmetatable({}, { __jsontype = "array" })
+      elseif vs.ismap(val) and vs.ismap(held[name]) then
+        empty_lists(held[name], val)
+      end
+    end
+  end
+  empty_lists(stored, given)
   vs.merge({ stored, plainmod.answered(given) })
   clear(stored, given)
   return stored

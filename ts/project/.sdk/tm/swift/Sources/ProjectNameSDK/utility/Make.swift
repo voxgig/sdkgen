@@ -401,9 +401,9 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
     let val = item[1]
     let sent = simpleItems(val)
     if !sent.isEmpty {
-      // A whole . or .. is a dot segment, which moves the request to another route.
+      // A whole . or .. in the route is a dot segment, which moves the request to another one.
       let text = sent.map(escKey).joined(separator: ",")
-      if text == "." || text == ".." {
+      if nil != url.range(of: "{" + key + "}") && (text == "." || text == "..") {
         throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
       }
       let pattern = "\\{" + escre(.string(key)) + "\\}"
@@ -491,7 +491,9 @@ private func queryPairs(_ ctx: Context, _ key: String, _ val: Value) -> [String]
   if !isList && !isMap {
     return [escKey(key) + "=" + escVal(val)]
   }
-  let args = gpath(ctx.point, "args", "query").asList?.items ?? []
+  // A name that a followed link repeats goes out as the link has it.
+  let followed = ctx.spec?.followed ?? false
+  let args = followed ? [] : gpath(ctx.point, "args", "query").asList?.items ?? []
   let arg = args.first { gp($0, "orig").asString == key }
     ?? args.first { gp($0, "name").asString == key }
     ?? .noval

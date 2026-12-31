@@ -1793,11 +1793,16 @@ let paging_split (url : string) : string * (string * string) list =
   let pairs = String.split_on_char '&' (Option.value query ~default:"") in
   (path, List.map decoded (List.filter (fun pair -> pair <> "") pairs))
 
-(* The request goes to the link's path and query, on the SDK's own origin. *)
+(* The request goes to the link's path and query, on the SDK's own origin. A
+ * name that the link repeats holds a list. *)
 let paging_follow (spec : spec) (next : string) : unit =
   let (path, pairs) = paging_split next in
   let query = empty_map () in
-  List.iter (fun (k, v) -> setp query k (Str v)) pairs;
+  List.iter (fun (k, v) ->
+      match getp query k with
+      | List named -> named := !named @ [Str v]
+      | Noval | Null -> setp query k (Str v)
+      | held -> setp query k (ja [held; Str v])) pairs;
   List.iter (fun k -> setp query k (getp spec.sp_query k)) spec.sp_authquery;
   spec.sp_base <- String.sub spec.sp_base 0 (paging_origin_len spec.sp_base);
   spec.sp_prefix <- "";
@@ -2741,6 +2746,17 @@ let test_feature () : feature =
      | Map _ -> List.iter (fun name -> ignore (delprop out (Str name))) ["$body"; "$action"]
      | _ -> ());
     out in
+  let rec clear_lists held given =
+    List.iter (fun key ->
+        match getp held key, getp given key with
+        | List _, List _ -> setp held key (empty_list ())
+        | (Map _ as old), (Map _ as v) -> clear_lists old v
+        | _ -> ()) (keysof given) in
+  (* Merges what a call gives into a stored record. A list takes the stored one's
+     place, where struct's merge joins the two item by item. *)
+  let take_over held given =
+    clear_lists held given;
+    merge (ja [held; given]) in
   (* The entity's declared identity field (`entity.id.field`), where it names
      one other than the `id` every record already carries. *)
   let declared_id_field config entname =
@@ -2992,7 +3008,7 @@ let test_feature () : feature =
          else begin
            if slotkind = Some "parts" then ignore (body_given data);
            (match ent, fctx.c_reqdata with
-            | Map _, Map _ -> ignore (merge (ja [ent; rest]))
+            | Map _, Map _ -> ignore (take_over ent rest)
             | _ -> ());
            ignore (delprop ent (Str "$KEY"));
            parts ent (fun () -> respond fctx 200 (clone ent) None)
@@ -3010,7 +3026,7 @@ let test_feature () : feature =
          let eid = let v = param_value fctx fctx.c_point "id" in if is_nullish v then Str (random_id16 ()) else v in
          let made = kept_record fctx in
          let ent = match (if is_nullish (action_of fctx.c_point) then Noval else getp entmap (vstr_of eid)) with
-           | Map _ as held -> merge (ja [held; made])
+           | Map _ as held -> take_over held made
            | _ -> made in
          (match ent with
           | Map _ ->

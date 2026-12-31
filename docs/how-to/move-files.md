@@ -71,7 +71,8 @@ else is refused with `binary_source_refused`, and so is a source passed to
 `data()`. A string in a binary field is sent as its UTF-8 content: it is
 never read as a path, whatever it looks like. An object that names a file, such as
 a Java `Path` or a Python `pathlib.Path`, holds none of its content, so the call
-fails with `request_body_encode`.
+fails with `request_body_encode`. In `js` and `ts`, so does one given a `Response` of
+`fetch` or an open `FileHandle`. Pass what its `blob()` or its `readFile()` gives.
 
 A source is built in your own code:
 

@@ -71,11 +71,11 @@ defmodule ProjectName.MakeUrl do
               texts = Enum.map(Plain.simple_items(val), &Plain.wire_text/1), texts != [],
               do: {key, val, texts}
 
-        # A whole . or .. is a dot segment, which moves the request to another route.
+        # A whole . or .. in the route is a dot segment, which moves the request to another one.
         dot =
           Enum.find_value(given, fn {key, _val, texts} ->
             text = Enum.join(texts, ",")
-            if text in [".", ".."], do: {key, text}
+            if text in [".", ".."] and String.contains?(url0, "{" <> key <> "}"), do: {key, text}
           end)
 
         {url1, tail} =
@@ -109,7 +109,10 @@ defmodule ProjectName.MakeUrl do
             if val != nil and is_binary(key) do
               if not handled and key not in authquery, do: S.setprop(resmatch, key, val)
 
-              Enum.reduce(query_pairs(point, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
+              # A name that a followed link repeats goes out as the link has it.
+              declared = if followed, do: nil, else: point
+
+              Enum.reduce(query_pairs(declared, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
                 {sofar <> sep <> pair, "&"}
               end)
             else

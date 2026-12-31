@@ -60,9 +60,9 @@ public static partial class SdkUtility
             var sent = SimpleItems(val);
             if (0 < sent.Count)
             {
-                // A whole . or .. is a dot segment, which moves the request to another route.
+                // A whole . or .. in the route is a dot segment, which moves the request to another one.
                 var text = string.Join(",", sent.Select(EscText));
-                if (text == "." || text == "..")
+                if (url.Contains("{" + key + "}") && (text == "." || text == ".."))
                 {
                     throw ctx.MakeError("url_param_invalid",
                         "URL path parameter " + key + " cannot be \"" + text + "\".");
@@ -164,7 +164,8 @@ public static partial class SdkUtility
         {
             return new List<string> { EscText(key) + "=" + EscText(val) };
         }
-        var arg = QueryArg(ctx.Point, key);
+        // A name that a followed link repeats goes out as the link has it.
+        var arg = true == ctx.Spec?.Followed ? null : QueryArg(ctx.Point, key);
         var style = StructUtils.GetProp(arg, "style") as string ?? "form";
         var explode = StructUtils.GetProp(arg, "explode") is bool flag ? flag : "form" == style;
         if ("deepObject" == style)

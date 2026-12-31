@@ -615,11 +615,16 @@ defmodule ProjectName.Feature.Paging do
     {path, pairs}
   end
 
-  # The request goes to the link's path and query, on the SDK's own origin.
+  # The request goes to the link's path and query, on the SDK's own origin. A
+  # name that the link repeats holds a list.
   defp follow(spec, next) do
     {path, pairs} = split(next)
     query = S.jm([])
-    for {key, val} <- pairs, do: S.setprop(query, key, val)
+
+    for {key, named} <- Enum.group_by(pairs, &elem(&1, 0), &elem(&1, 1)) do
+      S.setprop(query, key, if(match?([_], named), do: hd(named), else: S.jt(named)))
+    end
+
     old = S.getprop(spec, "query")
 
     for {_, key} <- H.entries(S.getprop(spec, "authquery")) do

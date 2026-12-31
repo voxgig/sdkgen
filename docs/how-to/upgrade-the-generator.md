@@ -8528,6 +8528,10 @@ page or two. It now goes on to the last page, so a program that walks such a lis
 send more requests and read more records than before. The same holds for a list whose
 answer gives the next link under a name with a dot, such as `@odata.nextLink`.
 
+A next link that repeats a name in its query, such as `?type=a&type=b`, is now followed
+with each value. Before, the request for the next page carried the last one alone, so the
+server filtered the later pages by that value.
+
 The options `param.cursor`, `param.page`, `param.limit`, and `start` have no default
 any more. One that your project or your program sets still wins over the model, for
 every endpoint. If you set one only because your API uses another name, you can leave
@@ -8586,6 +8590,43 @@ Look for these in your project:
   as before, so the program works on. It can now pass the map or the list.
 - A server of your own that reads the JSON text of such a field, or such a list under
   its bare name. Let it read the brackets, or take the style out of its definition.
+
+### Pass what a promise, a response, or an open file gives in `js` and `ts`
+
+JavaScript shows some objects as empty: a promise, a `Response` of `fetch`, or the
+`FileHandle` that `fs.promises.open()` gives. A call sent such a value as if it held
+nothing, and no error said so:
+
+- In place of a file, a `Response` uploaded the text `{}`, and a `FileHandle` a few
+  fields of its own.
+- A promise given without `await` went out as `{}` in a JSON body. As the match of a
+  `list`, it asked for every record. As the arguments of `direct()`, it asked for the
+  root of the server.
+
+The call now fails before it sends anything. The code is `request_body_encode` for a
+value in a body or in place of a file, `request_args_invalid` for an argument of
+`direct()`, and `request_param_encode` elsewhere. The error names the value and its
+type, such as `the value of "file" has no JSON form (Response)`. A stream or an
+`ArrayBuffer` inside a JSON body fails in the same way. In place of a file, so does an
+object of a class that shows no field.
+
+Pass the content itself: `await response.blob()`, or `await handle.readFile()`. Look at
+the files that your program uploaded before, too.
+
+An object of a class that shows no field but has a `toString()` of its own was left out
+of a query. It now goes out as its text there, as it does in a path.
+
+### Expect a list to replace the stored one in test mode
+
+This part is for tests that run a client in test mode, where the `test` feature answers.
+
+An `update` or `patch` that gives a list now replaces the list of the stored record. The
+mock joined the two item by item before: with `['a', 'b', 'c']` stored,
+`update({ id: 'p1', tags: ['x'] })` left `['x', 'b', 'c']`, and `tags: []` changed
+nothing. The same holds for a list inside a map, and for a `create` whose action names a
+stored record. Maps are still merged name by name.
+
+A test that expects the joined list now fails. Let it expect the list that the call gives.
 
 ## The Python SDK sends with the standard library
 

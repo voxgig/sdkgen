@@ -108,13 +108,21 @@ func pagingSplit(text string) (string, [][2]string) {
 	return path, query
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on the SDK's own origin. A
+// name that the link repeats holds a list.
 func pagingFollow(spec *core.Spec, next string) {
 	path, pairs := pagingSplit(next)
 
 	query := map[string]any{}
 	for _, pair := range pairs {
-		query[pair[0]] = pair[1]
+		switch held := query[pair[0]].(type) {
+		case nil:
+			query[pair[0]] = pair[1]
+		case []any:
+			query[pair[0]] = append(held, pair[1])
+		default:
+			query[pair[0]] = []any{held, pair[1]}
+		}
 	}
 	for _, key := range spec.AuthQuery {
 		query[key] = spec.Query[key]

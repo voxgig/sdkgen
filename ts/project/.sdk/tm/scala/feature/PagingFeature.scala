@@ -710,12 +710,17 @@ object PagingFeature {
   }
 
   // The request goes to the link's path and query, on its base's origin
-  // unless the link names another of the API's.
+  // unless the link names another of the API's. A name that the link repeats
+  // holds a list.
   def follow(spec: Spec, next: String): Unit = {
     val (path, pairs) = split(next)
 
+    val named = new LinkedHashMap[String, JList[Object]]()
+    pairs.foreach { case (key, value) =>
+      named.computeIfAbsent(key, _ => new java.util.ArrayList[Object]()).add(value)
+    }
     val query = new LinkedHashMap[String, Object]()
-    pairs.foreach { case (key, value) => query.put(key, value) }
+    named.forEach((key, vals) => query.put(key, if (vals.size == 1) vals.get(0) else vals))
     if (spec.authquery != null) {
       spec.authquery.forEach(key => query.put(key, spec.query.get(key)))
     }

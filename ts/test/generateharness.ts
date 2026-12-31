@@ -2348,11 +2348,11 @@ main: kit: flow: BasicBoxFlow: {
 })()
 
 
-// Shapes that real definitions declare, one to an entity: a record that is made and then read
-// as a page, a text body beside a read, creates that the rest of a call chooses between, a file
-// read at a route of no record, writes and a plain load that answer text, a path parameter named
-// as a secret, a load at the API's root, and an upload whose calls each need a header or a query
-// argument, one of them a field of the record, and whose second file has a slash in its name.
+// Shapes that real definitions declare, one to an entity: a record made and then read as a page,
+// a text body beside a read, creates that the rest of a call chooses between, forms among them, a
+// file read at a route of no record, writes and a plain load that answer text, a path parameter
+// named as a secret, a load at the API's root, and an upload whose calls each need a header or a
+// query argument, one of them a field of the record, and whose second file has a slash in its name.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2403,6 +2403,7 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
   const scan = '{ name: "scan", binary: true, media: "image/png" }'
   const form = (...fields: string[]) =>
     `rb: { kind: "multipart", media: "multipart/form-data", fields: [ { name: "title" } ${fields.join(' ')} ] }`
+  const post = `rb: { kind: "form", media: "application/x-www-form-urlencoded", fields: [ { name: "title" } ] }`
   return entity('about_page', {}, {
     create: [
       point('POST /about_page/import', { action: 'import', sides: form('{ name: "page", binary: true }') }),
@@ -2438,6 +2439,8 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
     load: [point('GET /project/{project_key}/flag/{id}')],
   }) + entity('health', {}, {
     load: [point('GET /')],
+  }) + entity('letter', { sender_id: 'STRING' }, {
+    create: [point('POST /sender/{sender_id}/letter', { sides: post }), point('POST /letter', { sides: post })],
   }) + entity('member', { project_id: 'STRING', user_id: 'STRING' }, {
     create: [point('POST /project/{project_id}/member', { asks: ['user_id'] }), point('POST /user/{user_id}/member')],
   }) + entity('receipt', { folder: 'STRING' }, {

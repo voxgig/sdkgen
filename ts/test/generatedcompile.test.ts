@@ -20358,9 +20358,8 @@ describe('probes driven through a generated SDK', () => {
         name + ' probe output:\n' + tail(ran.out))
     })
 
-    // The corpus asks this of the targets it runs in.
-    if (null == lane.label && !CORPUS_LANES.some((l) => lane.target === l.target)) {
-      test(name + ': a followed next URL keeps its own ending where the route ends in a slash', async (t) => {
+    if (null == lane.label) {
+      test(name + ': a followed next URL goes out as the server wrote it', async (t) => {
         const missing = lane.ready()
         if (null != missing) return t.skip(missing)
 

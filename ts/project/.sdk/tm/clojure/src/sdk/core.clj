@@ -2309,12 +2309,12 @@
   (when-let [sent (seq (plain/simple-items v))]
     (str/join "," (map #(vs/escurl (plain/wire-text %)) sent))))
 
-;; A whole . or .. is a dot segment, which moves the request to another
-;; route: the first such [key value], or nil.
-(defn- dot-param [params]
+;; A whole . or .. in the route is a dot segment, which moves the request to
+;; another one: the first such [key value], or nil.
+(defn- dot-param [url params]
   (some (fn [item]
           (let [k (vs/getprop item 0) s (param-text (vs/getprop item 1))]
-            (when (and (string? k) (contains? #{"." ".."} s)) [k s])))
+            (when (and (string? k) (contains? #{"." ".."} s) (str/includes? url (str "{" k "}"))) [k s])))
         (or (vs/items params) [])))
 
 (def ^:private query-delimiter
@@ -2381,7 +2381,8 @@
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
             point (oget ctx :point)
-            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))]
+            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))
+            dotted (atom nil)]
         ;; A route ending in a slash keeps it, as defined or as passed to direct(), for
         ;; Django, and a host with no path takes /, or luasocket reads a query as the host.
         ;; A followed link keeps its own ending, whatever the route's.
@@ -2393,6 +2394,7 @@
         (let [authority (str/index-of @url "://")]
           (when (and authority (pos? authority) (not (re-find #"[/?#]" (subs @url (+ authority 3)))))
             (swap! url str "/")))
+        (reset! dotted (dot-param @url (oget spec :params)))
         (doseq [item (or (vs/items (oget spec :params)) [])]
           (let [k (vs/getprop item 0) v (vs/getprop item 1) encoded (param-text v)]
             (when (and (some? encoded) (string? k))
@@ -2403,7 +2405,7 @@
         ;; A placeholder left in the route would send the request to the wrong
         ;; route. The base's own placeholders are server variables, resolved
         ;; with the options.
-        (if-let [[dk dv] (dot-param (oget spec :params))]
+        (if-let [[dk dv] @dotted]
           ["" (ctx-error ctx "url_param_invalid" (str "URL path parameter " dk " cannot be \"" dv "\"."))]
           (if-let [unfilled (let [base (str/replace (str (or (oget spec :base) "")) #"/+$" "")]
                               (seq (re-seq #"\{[^{}/]+\}"
@@ -2418,7 +2420,8 @@
                 (doseq [item (or (vs/items (oget spec :query)) [])]
                   (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                     (when (and (some? v) (string? k))
-                      (doseq [pair (query-pairs point k v)]
+                      ;; A name that a followed link repeats goes out as the link has it.
+                      (doseq [pair (query-pairs (when-not (oget spec :followed) point) k v)]
                         (reset! url (str @url @qsep pair))
                         (reset! qsep "&"))
                       (when-not (or handled (contains? authquery k))

@@ -60,8 +60,8 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
             sent = simple_items(val)
             if 0 < len(sent) and isinstance(key, str):
                 text = ",".join(map(escaped, sent))
-                # A whole . or .. is a dot segment, which moves the request to another route.
-                if text in (".", ".."):
+                # A whole . or .. in the route is a dot segment, which moves the request to another one.
+                if text in (".", "..") and "{" + key + "}" in url:
                     return "", ctx.make_error("url_param_invalid",
                         "URL path parameter " + key + " cannot be \"" + text + "\".")
                 url = url.replace("{" + key + "}", text)
@@ -119,7 +119,8 @@ def escaped(val: Any) -> str:
 def _query_pairs(ctx: ProjectNameContext, key: str, val: Any) -> list[str]:
     if not vs.islist(val) and not vs.ismap(val):
         return [escaped(key) + "=" + escaped(val)]
-    arg = query_arg(ctx.point, key)
+    # A name that a followed link repeats goes out as the link has it.
+    arg = {} if getattr(ctx.spec, "followed", False) else query_arg(ctx.point, key)
     style_val = arg.get("style")
     style = style_val if isinstance(style_val, str) else "form"
     explode = arg.get("explode") if isinstance(arg.get("explode"), bool) else "form" == style

@@ -380,7 +380,7 @@ sub init {
       return $respond->($fctx, 404, undef, { 'statusText' => 'Not found' })
         unless ProjectNameHelpers::rb_truthy($ent);
       if (Voxgig::Struct::ismap($ent) && Voxgig::Struct::ismap($fctx->{reqdata})) {
-        Voxgig::Struct::merge([$ent, _record($fctx->{reqdata})]);
+        _take_over($ent, _record($fctx->{reqdata}));
       }
       Voxgig::Struct::delprop($ent, '$KEY');
       my $out = Voxgig::Struct::clone($ent);
@@ -409,7 +409,7 @@ sub init {
       my $ent = Voxgig::Struct::clone(_record($fctx->{reqdata}));
       if (Voxgig::Struct::ismap($ent)) {
         my $held = defined _action_of($fctx->{point}) ? ProjectNameHelpers::gp($entmap, $id) : undef;
-        $ent = Voxgig::Struct::merge([$held, $ent]) if Voxgig::Struct::ismap($held);
+        $ent = _take_over($held, $ent) if Voxgig::Struct::ismap($held);
         $ent->{id} = $id;
         for my $id_field (own_id_fields($fctx->{config}, $op->{entity})) {
           $ent->{$id_field} = $id unless defined $ent->{$id_field};
@@ -454,6 +454,28 @@ sub _record {
   my %out = %$reqdata;
   delete @out{'$body', '$action'};
   return \%out;
+}
+
+# Merges what a call gives into a stored record. A list takes the stored one's
+# place, where struct's merge joins the two item by item.
+sub _take_over {
+  my ($held, $given) = @_;
+  _clear_lists($held, $given);
+  return Voxgig::Struct::merge([$held, $given]);
+}
+
+sub _clear_lists {
+  my ($held, $given) = @_;
+  for my $key (keys %$given) {
+    my ($had, $val) = ($held->{$key}, $given->{$key});
+    if (Voxgig::Struct::islist($val) && Voxgig::Struct::islist($had)) {
+      $held->{$key} = [];
+    }
+    elsif (Voxgig::Struct::ismap($val) && Voxgig::Struct::ismap($had)) {
+      _clear_lists($had, $val);
+    }
+  }
+  return;
 }
 
 sub make_netsim {

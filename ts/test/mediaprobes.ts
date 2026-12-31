@@ -794,6 +794,13 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
+    name: 'a GraphQL argument that is a dot goes out, since no path holds it',
+    entity: 'ticket', op: 'list', input: { after: '.' },
+    expect: {
+      method: 'POST', path: '', accept: null, contentType: 'application/json', json: { variables: { after: '.' } },
+    },
+  },
+  {
     name: 'a body with no declared type is JSON, as before',
     entity: 'planet', op: 'create', input: { title: 'Mars' },
     expect: {
