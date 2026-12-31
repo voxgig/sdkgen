@@ -6281,6 +6281,17 @@ main: kit: info: requirement: [ [ 'oauth' ] ]
 main: kit: config: auth: active: true
 `
 
+// A login, a key in a header of its own, and both together: a client given the key
+// alone sends another set than the first.
+const SET_LOGIN = `
+main: kit: info: scheme: {
+  login: { type: 'http', http: 'basic', in: 'header', name: 'Authorization', prefix: 'Basic' }
+  token: { type: 'apiKey', in: 'header', name: 'X-Token', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'login' ], [ 'token' ], [ 'login', 'token' ] ]
+main: kit: config: auth: active: true
+`
+
 // Each model, and the lines its construction suite and, where it runs, its
 // secrets suite print once every case of the sets has run.
 const SET_MODELS: {
@@ -6439,6 +6450,21 @@ const SET_MODELS: {
     ],
   },
   {
+    name: 'a login beside a key',
+    dir: 'login',
+    extra: SET_LOGIN,
+    features: ['test'],
+    construction: [
+      /sets: named 3 set\(s\), 2 by kind, refused 1 name\(s\)/,
+      /sets: chose 2 of 3 set\(s\) by their values, 0 by the server/,
+      /sets: placed 2 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's credential went out beside 4 credential\(s\), gave way to 2 other set\(s\), and went out for 2 that sent none/,
+      /keyless: 401 names username and password$/m,
+      /keyless: 401 with password set names username$/m,
+    ],
+    secrets: [],
+  },
+  {
     name: 'a client credentials scheme alone',
     dir: 'grant',
     extra: SET_GRANT,
@@ -6552,11 +6578,14 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
             tail(out))
         }
 
-        if (null != model.secrets) {
+        // A target whose feature source cannot be trimmed ships this suite in an SDK without the feature too.
+        const carried = model.features.includes('secrets')
+        if (null != model.secrets && (carried ||
+          false === makeModel([target]).main.kit.target[target].feature.trim)) {
           const sout = secretsSuiteOut(t, secrets, sdkroot, model.name)
           if (null == sout) return
           const skipped = otherSkips(target, sout, sdkroot)
-          if (null != skipped) {
+          if (carried && null != skipped) {
             deepStrictEqual(skipped, [], target + ': secrets cases skipped with auth on, ' + model.name +
               ':\n' + tail(sout))
           }
