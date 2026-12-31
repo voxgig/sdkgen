@@ -448,6 +448,55 @@ private func containsStr(_ list: [Value], _ s: String) -> Bool {
   return list.contains { $0.asString == s }
 }
 
+// The name a call gives an argument: the model's, unless only the other is given.
+private func givenName(_ ctx: Context, _ name: String, _ other: String) -> String {
+  return [name, other].first { key in
+    !key.isEmpty && [ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data].contains { !isNil(gp($0, key)) }
+  } ?? name
+}
+
+// The model's name for the query argument that travels under this one.
+private func queryName(_ point: VMap?, _ wire: String) -> String {
+  for arg in declaredArgs(point, "query") {
+    let name = gp(arg, "name").asString ?? ""
+    let orig = gp(arg, "orig").asString ?? ""
+    if !name.isEmpty && wire == (orig.isEmpty ? name : orig) { return name }
+  }
+  return wire
+}
+
+// An argument that holds itself has no text: it is refused by name.
+func refuseCircularArg(_ ctx: Context) throws {
+  func check(_ val: Value, _ name: () -> String) throws {
+    guard let at = ringAt(val) else { return }
+    let place = at.isEmpty ? name() : name() + "." + at
+    throw ctx.makeError("request_param_encode", "the value of \"\(place)\" has no text (a circular reference)")
+  }
+
+  if "graphql" != gp(ctx.point, "kind").asString {
+    for (key, val) in ctx.spec?.params.entries ?? [:] {
+      try check(val) { givenName(ctx, key, paramAlias(ctx.point, key)) }
+    }
+    for (key, val) in ctx.spec?.query.entries ?? [:] {
+      try check(val) { givenName(ctx, queryName(ctx.point, key), key) }
+    }
+  }
+  for kind in ctx.circular ? ["header", "cookie"] : [] {
+    for arg in callArgs(ctx, kind) { try check(arg.val) { arg.name } }
+  }
+  for headers in [ctx.ctrl.headers, ctx.spec?.headers] {
+    for (name, val) in headers?.entries ?? [:] { try check(val) { name } }
+  }
+}
+
+// A body that holds itself has no JSON form: it is refused by name.
+func refuseCircularBody(_ ctx: Context, _ body: Value) throws {
+  guard let at = ringAt(body) else { return }
+  let place = at.isEmpty ? "" : " of \"\(at)\""
+  throw ctx.makeError("request_body_encode",
+    "request body: the value\(place) has no JSON form (a circular reference)")
+}
+
 func prepareBodyUtil(_ ctx: Context) throws -> Value {
   let op = ctx.op!
   let kind = gpath(ctx.point, "body", "kind").asString ?? ""
@@ -457,6 +506,8 @@ func prepareBodyUtil(_ ctx: Context) throws -> Value {
     if isRawRequest(ctx.point) { return try rawBodyOf(ctx, ctx.sources ?? VMap()) }
     body = ctx.utility!.transformRequest(ctx)
     if kind == "form" || kind == "multipart" {
+      try refuseCircularBody(ctx, body)
+      try refuseCircularBody(ctx, .map(ctx.sources ?? VMap()))
       return try encodeBody(ctx, kind, body)
     }
   } else if let fields = gp(ctx.point, "fields").asList, !fields.items.isEmpty {
@@ -658,7 +709,7 @@ private func withQuery(_ path: String, _ given: String) -> String {
 // A raw request's arguments as the pipeline reads them: its path takes a query
 // given as text. One that holds no names is refused.
 func directArgs(_ ctx: Context, _ given: VMap?) throws -> VMap {
-  let args = VMap(given?.entries ?? [:])
+  let args = VMap(given.flatMap { ringCut(.map($0)).asMap }?.entries ?? [:])
   if let text = gp(args, "query").asString {
     args.entries["path"] = .string(withQuery(gp(args, "path").asString ?? "", text))
     args.entries["query"] = .null

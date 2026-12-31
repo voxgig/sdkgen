@@ -29,23 +29,14 @@ open class ProjectNameEntityBase: Entity {
   // `active` is the one entity option; any other member of the accessor's
   // argument starts the match, so `client.Moon(VMap([("planet_id", ...)]))` names the parent.
   public init(_ client: ProjectNameSDK, _ entoptsIn: VMap?, _ name: String) {
-    let entopts = VMap()
-    let start = VMap()
-    for (k, v) in entoptsIn?.entries ?? [:] {
-      if "active" == k { entopts.entries[k] = v } else { start.entries[k] = v }
-    }
-    self.match = clone(.map(start)).asMap ?? start
-    if entopts.entries["active"] == nil {
-      entopts.entries["active"] = .bool(true)
-    } else if entopts.entries["active"] != .bool(false) {
-      entopts.entries["active"] = .bool(true)
-    }
-
+    let start = ringCopy(.map(entoptsIn ?? VMap())).asMap ?? VMap()
+    let active = start.entries.removeValue(forKey: "active")
+    self.match = start
     self.name = name
     self.client = client
     // The client's own utility, as every context of the client holds it.
     self.utility = client.getRootCtx().utility!
-    self.entopts = entopts
+    self.entopts = vm(("active", .bool(active != .bool(false))))
 
     self.entctx = utility.makeContext(["entity": self, "entopts": entopts], client.getRootCtx())
 
@@ -75,25 +66,25 @@ open class ProjectNameEntityBase: Entity {
       dataRefusal = entctx.makeError("binary_source_refused", "A binary source was passed to " +
         "data() in \"" + stray + "\": a record never holds one. Send it with the operation that " +
         "declares the field, or with entity.binary(slot).put().")
-      return clone(data)
+      return ringCopy(data)
     }
     if let nd = newdata, !isNil(nd) {
       dataRefusal = nil
-      data = clone(nd)
+      data = ringCopy(nd)
       utility.featureHook(entctx, "SetData")
     }
     utility.featureHook(entctx, "GetData")
-    return clone(data)
+    return ringCopy(data)
   }
 
   @discardableResult
   public func matchv(_ newmatch: Value?) -> Value {
     if let nm = newmatch, !isNil(nm) {
-      match = clone(nm).asMap ?? VMap()
+      match = ringCopy(nm).asMap ?? VMap()
       utility.featureHook(entctx, "SetMatch")
     }
     utility.featureHook(entctx, "GetMatch")
-    return clone(.map(match))
+    return ringCopy(.map(match))
   }
 
   open func load(_ reqmatch: VMap?, _ ctrl: VMap?) throws -> Value {

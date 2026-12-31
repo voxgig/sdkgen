@@ -51,6 +51,8 @@ func makeErrorUtil(_ ctx: Context, _ err: Error?) throws -> Value {
     em.entries["message"] = .string(sdkErr.message)
     em.entries["status"] = .int(Int64(sdkErr.status))
     explain.entries["err"] = .map(em)
+    // A call that failed before done has a raw record otherwise.
+    cleanExplain(ctx)
   }
 
   sdkErr.resultVal = cleanUtil(ctx, .nat(result))

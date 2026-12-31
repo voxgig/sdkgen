@@ -1292,7 +1292,7 @@ final class PipelineTest: XCTestCase {
 
     static let methods = ["load": "GET", "create": "POST", "update": "PUT", "patch": "PATCH", "remove": "DELETE"]
     let seen = Seen()
-    private let client: ProjectNameSDK
+    let client: ProjectNameSDK
 
     init(_ res: Value, clean: Bool = true) throws {
       let seen = self.seen
@@ -1324,13 +1324,7 @@ final class PipelineTest: XCTestCase {
         seen.ctx = nil
         guard let ent = CodecEntities.entities[name]?(client) else { continue }
         do {
-          switch op {
-          case "load": _ = try ent.load(arg, ctrl)
-          case "create": _ = try ent.create(arg, ctrl)
-          case "update": _ = try ent.update(arg, ctrl)
-          case "patch": _ = try ent.patch(arg, ctrl)
-          default: _ = try ent.remove(arg, ctrl)
-          }
+          try Driven.call(ent, op, arg, ctrl)
         } catch _ where nil == seen.ctx {
           continue
         }
@@ -1338,6 +1332,16 @@ final class PipelineTest: XCTestCase {
       }
       print("skip: this SDK has no entity with a \(op)")
       return nil
+    }
+
+    static func call(_ ent: ProjectNameEntityBase, _ op: String, _ arg: VMap?, _ ctrl: VMap? = nil) throws {
+      switch op {
+      case "load": _ = try ent.load(arg, ctrl)
+      case "create": _ = try ent.create(arg, ctrl)
+      case "update": _ = try ent.update(arg, ctrl)
+      case "patch": _ = try ent.patch(arg, ctrl)
+      default: _ = try ent.remove(arg, ctrl)
+      }
     }
   }
 
@@ -1415,6 +1419,226 @@ final class PipelineTest: XCTestCase {
       XCTAssertEqual(json(), try readJson(text))
       XCTAssertFalse(Response.TextJson.unread(answer), "a value that was taken may have changed")
     }
+  }
+
+  // --- a value that holds itself --------------------------------------------
+
+  // Nothing frees it, as its references go round.
+  private func plRing() -> Value {
+    let one = vm(("list", .list([.int(1)])))
+    one.entries["self"] = .map(one)
+    return .map(one)
+  }
+
+  // Maps that all hold one another, along more ways than a walk could take.
+  private func plLinked() -> Value {
+    let maps = (0..<40).map { _ in VMap() }
+    for map in maps {
+      map.entries["all"] = .list(maps.map { Value.map($0) })
+    }
+    return .map(maps[0])
+  }
+
+  // A value a number of levels deep, and how deep one is.
+  private func plNested(_ levels: Int) -> Value {
+    var out = Value.string("end")
+    for _ in 0..<levels {
+      out = .map(vm(("in", out)))
+    }
+    return out
+  }
+
+  private func plLevels(_ val: Value) -> Int {
+    var levels = 0
+    var at = val
+    while let map = at.asMap {
+      levels += 1
+      at = map.entries["in"] ?? .noval
+    }
+    return levels
+  }
+
+  // A copy the SDK made has a mark where the value meets itself.
+  private func plEnds(_ val: Value) -> Bool {
+    return "circular" == val.asMap?.entries["self"]?.asSentinel?.tag
+  }
+
+  private func plNoForm(_ at: String) -> String {
+    return "request body: the value of \"" + at + "\" has no JSON form (a circular reference)"
+  }
+
+  private func plNoText(_ at: String) -> String {
+    return "the value of \"" + at + "\" has no text (a circular reference)"
+  }
+
+  private func plRefused(_ code: String, _ text: String, _ what: String, _ call: () throws -> Void) {
+    do {
+      try call()
+      XCTFail(what + ": not refused")
+    } catch {
+      XCTAssertEqual(SdkRunner.errCode(error), code, what + ": " + errMessage(error))
+      XCTAssertTrue(errMessage(error).hasSuffix(text), what + ": " + errMessage(error))
+    }
+  }
+
+  // For each operation this SDK has, the entity that has it, on a client whose
+  // endpoints take an id in the path and an argument in each other place.
+  private func plEachOperation(_ act: (Driven, ProjectNameEntityBase, String) throws -> Void) throws {
+    func arg(_ name: String, _ orig: String) -> Value {
+      return .list([Value.map(vm(("name", .string(name)), ("orig", .string(orig))))])
+    }
+    for op in Driven.methods.keys.sorted() {
+      let run = try Driven(.string("`body.items`"))
+      run.seen.hook = { ctx, name in
+        guard "PrePoint" == name, let point = ctx.out["point"] as? VMap else { return }
+        point.entries["parts"] = .list([.string("a"), .string("{id}")])
+        point.entries["args"] = .map(vm(("params", arg("id", "id")), ("query", arg("page", "Page")),
+          ("header", arg("trace", "X-Trace")), ("cookie", arg("seen", "Seen"))))
+      }
+      guard let ent = try run.run(op, vm(("id", .string("i1")))) else { continue }
+      run.seen.sent.removeAll()
+      try act(run, ent, op)
+    }
+  }
+
+  func testAValueThatHoldsItselfAnEntityKeepsIt() throws {
+    let client = try ProjectNameSDK.testSDK(nil, nil)
+    let ent = try plAnEntity(client)
+    let given = plRing()
+    let map = try XCTUnwrap(given.asMap)
+    XCTAssertTrue(plEnds(ProjectNameEntityBase(client, map, ent.getName()).matchv(nil)), "the accessor's argument")
+    let holds: [(name: String, hold: (Value?) -> Value)] = [
+      (name: "data", hold: { ent.data($0) }), (name: "match", hold: { ent.matchv($0) }),
+    ]
+    for (name, hold) in holds {
+      let handed = hold(given)
+      map.entries["late"] = .bool(true)
+      handed.asMap?.entries["mine"] = .bool(true)
+      let again = hold(nil)
+      map.entries.removeValue(forKey: "late")
+      XCTAssertTrue(plEnds(handed) && plEnds(again), name)
+      XCTAssertEqual(again.asMap?.entries.count, 2, name + ": a later change reached the entity")
+    }
+    XCTAssertTrue(map.entries["self"]?.asMap === map && 2 == map.entries.count, "the given value was changed")
+    XCTAssertTrue(String(describing: ent).contains("[circular]"), String(describing: ent))
+  }
+
+  func testAValueThatHoldsItselfACallThatWouldSendItIsRefusedByName() throws {
+    let id = Value.string("i1")
+    try plEachOperation { run, ent, op in
+      let ring = plRing()
+      func refused(_ at: String, _ given: VMap, _ data: VMap? = nil, _ match: VMap? = nil, _ headers: VMap? = nil) throws {
+        let one = try XCTUnwrap(ent.make() as? ProjectNameEntityBase)
+        if let data = data { one.data(.map(data)) }
+        if let match = match { one.matchv(.map(match)) }
+        let ctrl = vm(("headers", .map(headers ?? VMap())))
+        let body = "more" == at && !["load", "remove"].contains(op)
+        plRefused(body ? "request_body_encode" : "request_param_encode",
+          body ? plNoForm("more.self") : plNoText(at + ".self"), op + ", " + at) {
+          try Driven.call(one, op, given, ctrl)
+        }
+      }
+      for name in ["more", "page", "trace", "seen"] {
+        try refused(name, vm(("id", id), (name, ring)))
+      }
+      try refused("id", vm(("id", ring)))
+      try refused("id", VMap(), vm(("id", ring)))
+      try refused("id", VMap(), nil, vm(("id", ring)))
+      try refused("x-a", vm(("id", id)), nil, nil, vm(("x-a", ring)))
+      XCTAssertEqual(run.seen.sent, [], op + ": a refused call went out")
+    }
+  }
+
+  func testAValueThatHoldsItselfACallThatDoesNotSendItSucceeds() throws {
+    try plEachOperation { run, ent, op in
+      ent.data(plRing())
+      ent.matchv(plRing())
+      try Driven.call(ent, op, vm(("id", .string("i1"))))
+      XCTAssertEqual(run.seen.sent.count, 1, op)
+    }
+  }
+
+  func testAValueThatHoldsItselfWhatIsWrittenOfItEnds() throws {
+    try plEachOperation { run, ent, op in
+      let explain = vm(("mine", plRing()), ("all", plLinked()))
+      do {
+        try Driven.call(ent, op, vm(("id", .string("i1")), ("more", plLinked())), vm(("explain", .map(explain))))
+        XCTFail(op + ": sent")
+      } catch let err as ProjectNameError {
+        let ctx = try XCTUnwrap(run.seen.ctx)
+        for text in [jsonify(.map(err.record()), indent: 0), String(reflecting: err),
+          jsonify(.map(explain), indent: 0), String(describing: ctx)] {
+          XCTAssertTrue(text.contains("circular"), op + ": " + String(text.prefix(300)))
+        }
+      }
+    }
+  }
+
+  func testAValueThatHoldsItselfARawRequestThatWouldSendItIsRefusedByName() throws {
+    let run = try Driven(.string("`body.items`"))
+    let path = Value.string("x")
+    let held = Value.map(vm(("h", plRing())))
+    let cases: [(code: String, text: String, args: VMap)] = [
+      ("request_body_encode", plNoForm("self"), vm(("path", path), ("method", .string("POST")), ("body", plRing()))),
+      ("request_param_encode", plNoText("h.self"), vm(("path", path), ("query", held))),
+      ("request_param_encode", plNoText("h.self"), vm(("path", .string("x/{h}")), ("params", held))),
+      ("request_param_encode", plNoText("h.self"), vm(("path", path), ("headers", held))),
+      ("request_param_encode", plNoText("h.self"), vm(("path", path), ("ctrl", .map(vm(("headers", held)))))),
+    ]
+    func answered(_ res: VMap) throws {
+      if let err = res.entries["err"]?.asNative as? Error { throw err }
+    }
+    for (code, text, args) in cases {
+      plRefused(code, text, "prepare") { _ = try run.client.prepare(args) }
+      plRefused(code, text, "direct") { try answered(run.client.direct(args)) }
+    }
+    plRefused("request_body_encode", plNoForm("variables.v.self"), "graphql") {
+      try answered(run.client.graphql("query($v: V) { a(v: $v) }", vm(("v", plRing()))))
+    }
+    XCTAssertEqual(run.seen.sent, [], "a refused request went out")
+  }
+
+  func testAValueThatHoldsItselfAnOptionIsRefusedByName() {
+    func refused(_ at: String, _ path: String, _ held: Value) {
+      let given = VMap()
+      SdkRunner.place(given, path, held)
+      plRefused("options_invalid", ": the " + at + " option is a circular reference", at) {
+        _ = try ProjectNameSDK(given)
+      }
+    }
+    for entry in OPTION_ENTRIES {
+      refused(entry.path + ".self", entry.path, plRing())
+    }
+    let feature = optionPath("feature")
+    refused(feature + ".mine.held.self", feature, .map(vm(("mine", .map(vm(("held", plRing())))))))
+    let mine = vm(("name", .string("mine")), ("held", plRing()))
+    refused(feature + ".0.held.self", feature, .list([Value.map(mine)]))
+  }
+
+  private func plSeeded(_ record: Value) throws -> ProjectNameSDK {
+    let seed = vm(("thing", .map(vm(("a", record)))))
+    return try ProjectNameSDK.testSDK(vm(("entity", .map(seed))), SdkRunner.atPath(nil))
+  }
+
+  func testAValueThatHoldsItselfASeedIsRefusedByName() {
+    let at = featurePath("test", "entity") + ".thing.a.self"
+    plRefused("options_invalid", ": the " + at + " option is a circular reference", "a seed") {
+      _ = try plSeeded(plRing())
+    }
+  }
+
+  func testAValueThatHoldsItself200LevelsWorkEverywhere() throws {
+    let deep = vm(("id", .string("i1")), ("deep", plNested(200)))
+    let client = try plSeeded(.map(deep))
+    for name in CodecEntities.entities.keys.sorted() {
+      let ent = ProjectNameEntityBase(client, deep, name)
+      for held in [ent.matchv(nil), ent.matchv(.map(deep)), ent.data(.map(deep))] {
+        XCTAssertEqual(plLevels(gp(held, "deep")), 200, name)
+      }
+    }
+    let run = try Driven(.string("`body.items`"))
+    guard nil != (try run.run("create", deep)) else { return }
+    XCTAssertEqual(run.seen.sent[0].components(separatedBy: "{\"in\":").count, 201, "the body")
   }
 
   // --- event stream ---------------------------------------------------------

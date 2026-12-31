@@ -47,6 +47,8 @@ public final class Context {
   public var reqdata: VMap
   public var match: VMap
   public var reqmatch: VMap
+  // One of these four maps held itself, and is a copy that ends there.
+  var circular = false
   // The values of the point's binary fields, lifted out of reqdata.
   public var sources: VMap? = nil
   // A binary handle's transfer: the control's own record, counted in place.
@@ -84,11 +86,11 @@ public final class Context {
       if let e = cm.entries["explain"]?.asMap { ctrl.explain = e }
       if let a = cm.entries["actor"]?.asString { ctrl.actor = a }
       if let s = cm.entries["signal"]?.asNative as? () -> Bool { ctrl.signal = s }
-      if let p = cm.entries["paging"]?.asMap { ctrl.paging = p }
+      if let p = cm.entries["paging"]?.asMap { ctrl.paging = ringCut(.map(p)).asMap }
       if let tr = cm.entries["transfer"]?.asMap { ctrl.transfer = tr }
       if let pg = cm.entries["progress"]?.asNative as? ((VMap) -> Void) { ctrl.progress = pg }
       if let a = cm.entries["accept"]?.asString { ctrl.accept = a }
-      if let h = cm.entries["headers"]?.asMap { ctrl.headers = h }
+      if let h = cm.entries["headers"]?.asMap { ctrl.headers = ringCut(.map(h)).asMap }
     } else if let b = basectx, ctxProp(ctxmap, "opname") == nil {
       ctrl = b.ctrl
     } else {
@@ -114,7 +116,7 @@ public final class Context {
     if entopts == nil, let b = basectx { entopts = b.entopts }
 
     // Options
-    if let om = ctxProp(ctxmap, "options") as? VMap { options = om }
+    if let om = ctxProp(ctxmap, "options") as? VMap { options = ringCut(.map(om)).asMap }
     if options == nil, let b = basectx { options = b.options }
     optable = (ctxProp(ctxmap, "optable") as? [Value]) ?? basectx?.optable
     cleancfg = (ctxProp(ctxmap, "cleancfg") as? Utility.CleanConfig) ?? basectx?.cleancfg
@@ -135,10 +137,13 @@ public final class Context {
     }
 
     // Data maps
-    data = (ctxProp(ctxmap, "data") as? VMap) ?? VMap()
-    reqdata = (ctxProp(ctxmap, "reqdata") as? VMap) ?? VMap()
-    match = (ctxProp(ctxmap, "match") as? VMap) ?? VMap()
-    reqmatch = (ctxProp(ctxmap, "reqmatch") as? VMap) ?? VMap()
+    let given = ["data", "reqdata", "match", "reqmatch"].map { (ctxProp(ctxmap, $0) as? VMap) ?? VMap() }
+    let held = given.map { ringCut(.map($0)).asMap ?? $0 }
+    data = held[0]
+    reqdata = held[1]
+    match = held[2]
+    reqmatch = held[3]
+    circular = zip(given, held).contains { $0 !== $1 }
 
     // Point
     if let tm = ctxProp(ctxmap, "point") as? VMap { point = tm }
@@ -185,6 +190,7 @@ public final class Context {
     reqdata = live.reqdata
     match = live.match
     reqmatch = live.reqmatch
+    circular = live.circular
     sources = live.sources
     transfer = live.transfer
     entity = live.entity

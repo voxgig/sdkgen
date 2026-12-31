@@ -22,12 +22,14 @@ private let CLEAN_PATHS = ["clean"] + CLEAN_DEFAULTS.entries.keys.map { optionPa
 func makeOptionsUtil(_ ctx: Context) throws -> VMap {
   let options = ctx.options ?? VMap()
 
-  var opts = clone(.map(options)).asMap ?? VMap()
-
   var config = ctx.config ?? VMap()
   var cfgopts = gp(config, "options").asMap ?? VMap()
   var sdkname = gpath(config, "main", "name").asString ?? ""
   if sdkname.isEmpty { sdkname = "SDK" }
+  if let at = ringAt(.map(options)) {
+    throw ctx.makeError("options_invalid", sdkname + ": the " + at + " option is a circular reference")
+  }
+  var opts = clone(.map(options)).asMap ?? VMap()
   let given = options
 
   // Registered BEFORE validation, so refusing a mistyped credential is clean too.

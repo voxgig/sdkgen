@@ -906,8 +906,10 @@ private func cleanSnapshot(
   _ depth: Int, _ seen: inout [ObjectIdentifier]
 ) -> Value {
   switch val {
-  case .noval, .null, .sentinel:
+  case .noval, .null:
     return val
+  case .sentinel:
+    return ringMark(val) ? .string(cleanCircular) : val
   case .string(let s):
     if cleanSensitiveKey(cfg, key) {
       return .string(cleanMaskValue(cfg, s))
@@ -1120,7 +1122,7 @@ func cleanUtil(_ ctx: Context, _ val: Value) -> Value {
   }
 
   var seen: [ObjectIdentifier] = []
-  return cleanSnapshot(cfg, bin, val, nil, 0, &seen)
+  return cleanSnapshot(cfg, bin, ringCut(val), nil, 0, &seen)
 }
 
 func cleanKeyUtil(_ ctx: Context, _ key: String) -> Bool {
@@ -1128,30 +1130,32 @@ func cleanKeyUtil(_ ctx: Context, _ key: String) -> Bool {
 }
 
 func doneUtil(_ ctx: Context) throws -> Value {
-  if let explain = ctx.ctrl.explain {
-    // Refilled in place: the caller holds this very map (the Context took it
-    // out of the ctrl map), so a replacement would leave them reading the
-    // raw one.
-    if let cleaned = cleanUtil(ctx, .map(explain)).asMap, cleaned !== explain {
-      if let live = explain.entries["fetchdef"]?.asMap, let copied = cleaned.entries["fetchdef"]?.asMap {
-        cleaned.entries["fetchdef"] = .map(sentFetchdef(copied, live))
-      }
-      explain.entries = cleaned.entries
-    }
-    if let rm = explain.entries["result"]?.asMap {
-      rm.entries.removeValue(forKey: "err")
-    }
-    // With clean off it is the live result, whose data the entity holds.
-    if let live = explain.entries["result"]?.asNative as? Result {
-      explain.entries["result"] = .nat(Result(copying: live))
-    }
-  }
+  cleanExplain(ctx)
 
   if let result = ctx.result, result.ok {
     return result.resdata
   }
 
   return try makeErrorUtil(ctx, nil)
+}
+
+// Refilled in place: the caller holds this very map (the Context took it out of
+// the ctrl map), so a replacement would leave them reading the raw one.
+func cleanExplain(_ ctx: Context) {
+  guard let explain = ctx.ctrl.explain else { return }
+  if let cleaned = cleanUtil(ctx, .map(explain)).asMap, cleaned !== explain {
+    if let live = explain.entries["fetchdef"]?.asMap, let copied = cleaned.entries["fetchdef"]?.asMap {
+      cleaned.entries["fetchdef"] = .map(sentFetchdef(copied, live))
+    }
+    explain.entries = cleaned.entries
+  }
+  if let rm = explain.entries["result"]?.asMap {
+    rm.entries.removeValue(forKey: "err")
+  }
+  // With clean off it is the live result, whose data the entity holds.
+  if let live = explain.entries["result"]?.asNative as? Result {
+    explain.entries["result"] = .nat(Result(copying: live))
+  }
 }
 
 // The body is serialised here, where clean cannot mask a field by its name,

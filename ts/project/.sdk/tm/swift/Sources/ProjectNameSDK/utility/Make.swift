@@ -290,6 +290,7 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
 
   ctx.spec!.params = utility.prepareParams(ctx)
   ctx.spec!.query = utility.prepareQuery(ctx)
+  try refuseCircularArg(ctx)
   ctx.spec!.headers = utility.prepareHeaders(ctx)
 
   // A call's accept names one declared response type, and wins over the client's.
@@ -531,6 +532,8 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
   if ctx.result == nil { ctx.result = Result(nil) }
 
   spec.step = "prepare"
+  try refuseCircularArg(ctx)
+  try refuseCircularBody(ctx, spec.body)
 
   let url = try ctx.utility!.makeUrl(ctx)
   spec.url = url
