@@ -424,6 +424,29 @@ describe('readme files', () => {
   })
 
 
+  test('a link that no call of the handle takes is said to be there, and what ends its upload', async () => {
+    const free = INDIRECT_MODEL.replace('bn: { max: 2097152 }', '')
+    const ended = 'url: "url", slot: "master", dir: "write", '
+    const reference = async (text: string) => {
+      const model = makeModel(['ts'], undefined, withPlugins(['fs', 'indirect'], text), ['test', 'log', 'binary'])
+      const out = await render(model, () => ReadmeRefFiles({
+        target: model.main.kit.target.ts, entity: entity(model, 'reel'), lang: LINKING }))
+      return out.replace(/\s+/g, ' ')
+    }
+    const aside = 'Operations also answer with a link to write `master`. The handle moves those bytes directly, and LINK ' +
+      'resolves to the link, for a program that hands the transfer to a browser or to another process. '
+    const far = 'For a file at a URL that you hold, FAR(url) has these methods too, except `link()`.'
+
+    const one = await reference(free)
+    ok(one.includes('| `master` | `load` | `update` | `video/mp4` | ' + aside + far), one)
+    ok(one.includes('| `link-sig` | `R\\|link` | link-desc |') && !/by a link|A host that is not|args/.test(one), one)
+    const both = await reference(free.replace(ended, ended + 'complete: { op: "update", action: "master_done" }, '))
+    ok(both.includes('another process. Once `master` is uploaded by its link, call `update` (action `master_done`), ' +
+      'which ends the upload. ' + far), both)
+    ok(!(await reference(INDIRECT_MODEL)).includes('Operations also answer'))
+  })
+
+
   test('without the plugin, or in a target that has none, nothing is said of links', async () => {
     const files = async (model: any, target: any, name: string) =>
       await render(model, () => ReadmeRefFiles({ target, entity: entity(model, name), lang: LINKING })) +
