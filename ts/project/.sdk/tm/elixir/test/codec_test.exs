@@ -177,8 +177,8 @@ defmodule ProjectName.CodecTest do
                        do: {ename <> ".create: multipart field \"" <> S.getprop(field, "name") <> "\" fills its slot offline",
                          :store_parts, ename, "create", {S.getprop(field, "name"), at}}
 
-                 # A raw binary body that is no slot is the operation's own: in
-                 # test mode the operation answers its record, and no bytes are kept.
+                 # A raw binary body that is no slot is the operation's own: in test
+                 # mode it answers as declared, a record or text, and no bytes are kept.
                  plain =
                    for opname <- ["create", "update", "patch"], not ProjectName.CodecSlots.session?(ename),
                        {p, at} <- placed.(ent, opname), bin?.(S.getprop(p, "body"), "raw"),
@@ -187,7 +187,8 @@ defmodule ProjectName.CodecTest do
                          :store_plain, ename, opname, {slot.(p), at}}
 
                  # A record created where nothing was seeded is read back by
-                 # the entity's plain load, where it has one.
+                 # the entity's plain load, where it has one and the create
+                 # answers a record.
                  plain_load? =
                    Enum.any?(points.(ent, "load"), &(slot.(&1) == nil and S.getprop(&1, "active") != false and
                      S.getprop(S.getprop(&1, "response"), "kind") != "raw"))
@@ -195,6 +196,7 @@ defmodule ProjectName.CodecTest do
                  kept =
                    for p <- points.(ent, "create"), plain_load?,
                        S.getprop(S.getprop(p, "body"), "kind") == "multipart",
+                       S.getprop(S.getprop(p, "response"), "kind") != "raw",
                        uniq: true,
                        do: {ename <> ".create" <> if(slot.(p) == nil, do: "", else: ":" <> slot.(p)) <>
                          ": a record created where nothing was seeded is kept", :store_kept, ename, "create", slot.(p)}
@@ -475,7 +477,11 @@ defmodule ProjectName.CodecTest do
     assert apply(mod, String.to_atom(opname), [ent, jmap(match ++ select(action) ++ [{"$body", source}])]) == ent
     made = mod.data_get(ent)
     assert S.ismap(made), "no record was answered"
-    assert S.getprop(made, "id") != nil, "the record has no id: " <> S.jsonify(made)
+
+    if S.getprop(S.getprop(point, "response"), "kind") != "raw" do
+      assert S.getprop(made, "id") != nil, "the record has no id: " <> S.jsonify(made)
+    end
+
     refute S.jsonify(made) =~ "plain ", "the bytes reached the record"
     kept = S.getprop(S.getprop(test_feature(client), "slots").(), ename)
     assert kept == nil or S.size(kept) == 0, "the bytes were kept"

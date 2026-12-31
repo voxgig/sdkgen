@@ -757,8 +757,8 @@ static Entity* offline_entity(ProjectNameSDK* client, const char* ename, voxgig_
   return e;
 }
 
-// A raw binary body that is no slot is the operation's own: in test mode the
-// operation answers its record, and no bytes are kept.
+// A raw binary body that is no slot is the operation's own: in test mode it
+// answers as declared, a record or text, and no bytes are kept.
 static void plain_cases(const char* ename, voxgig_value* ops) {
   Entity* probe = sdk_entity(CLIENT, ename, NULL);
   if (NULL == probe || NULL != probe->vt->session) return;
@@ -789,7 +789,8 @@ static void plain_cases(const char* ename, voxgig_value* ops) {
       voxgig_value* made = e->vt->data(e, NULL);
       char* record = voxgig_jsonify(made, NULL);
       voxgig_value* kept = getp(test_slots(client), ename);
-      bool ok = NULL == err && got == e && voxgig_is_string(getp(made, "id")) &&
+      bool text = v_str_eq(getp(getp(point, "response"), "kind"), "raw");
+      bool ok = NULL == err && got == e && (text || voxgig_is_string(getp(made, "id"))) &&
         NULL == strstr(record, "file:") && (!voxgig_is_map(kept) || 0 == voxgig_size(kept));
       report(ok, label, err);
       free(record);

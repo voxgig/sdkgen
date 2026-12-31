@@ -2335,6 +2335,7 @@ class PipelineTest {
       val args = Struct.getprop(point, "args", null)
       1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
         "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null) &&
+        null == Struct.getprop(Struct.getprop(point, "select", null), "\$action", null) &&
         "raw" != Struct.getpath(point, "response.kind")
     }
     Assumptions.assumeTrue(name != null, "this SDK has no record loaded by its id alone")

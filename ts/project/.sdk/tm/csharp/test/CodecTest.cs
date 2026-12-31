@@ -724,7 +724,8 @@ public class CodecTest
                 (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
 
             var plainCreate = PointsOf(ops, "create").OfType<Dictionary<string, object?>>()
-                .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null);
+                .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null &&
+                    "raw" != ((p.GetValueOrDefault("response") as Dictionary<string, object?>)?.GetValueOrDefault("kind") as string));
             var plainLoad = PointsOf(ops, "load").FirstOrDefault(p => ActionOf(p) == null &&
                 "raw" != ((p.GetValueOrDefault("response") as Dictionary<string, object?>)?.GetValueOrDefault("kind") as string) &&
                 p.GetValueOrDefault("active") is not false &&
@@ -776,11 +777,13 @@ public class CodecTest
                                     type: (point["body"] as Dictionary<string, object?>)!["media"] as string),
                             }))!;
                         var data = (Dictionary<string, object?>)got.Data()!;
-                        if ("create" == opname)
+                        var response = point.GetValueOrDefault("response") as Dictionary<string, object?>;
+                        var text = "raw" == response?.GetValueOrDefault("kind") as string;
+                        if (!text && "create" == opname)
                         {
                             Assert.NotNull(data.GetValueOrDefault("id"));
                         }
-                        else
+                        else if (!text)
                         {
                             Assert.All(id, kv => Assert.Equal(kv.Value, data.GetValueOrDefault(kv.Key)));
                         }

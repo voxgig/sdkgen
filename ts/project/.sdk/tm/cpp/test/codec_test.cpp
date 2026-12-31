@@ -484,8 +484,8 @@ void bareStreamCase(const std::string& ename, const std::string& op, const Value
     err ? err->code + ": " + err->msg : "it was not refused");
 }
 
-// A raw binary body that is no slot is the operation's own: in test mode the
-// operation answers its record, and no bytes are kept.
+// A raw binary body that is no slot is the operation's own: in test mode it
+// answers as declared, a record or text, and no bytes are kept.
 std::vector<std::shared_ptr<ProjectNameSDK>> PLAIN_CLIENTS;
 
 void plainCase(const std::string& ename, const std::string& op, const Value& point,
@@ -506,7 +506,8 @@ void plainCase(const std::string& ename, const std::string& op, const Value& poi
   for (const auto& f : sdk->features) {
     if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) kept = getp(t->slots(), ename);
   }
-  report(got == e && !as_str(getp(e->data(), "id")).empty() && std::string::npos == record.find(bytes) &&
+  bool text = "raw" == as_str(getp(getp(point, "response"), "kind"));
+  report(got == e && (text || !as_str(getp(e->data(), "id")).empty()) && std::string::npos == record.find(bytes) &&
     (!kept.is_map() || kept.as_map()->empty()), label + ": a plain raw binary body answers a record offline",
     record);
 }

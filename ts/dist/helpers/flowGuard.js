@@ -140,7 +140,7 @@ function fillFileSteps(kit) {
             const moved = (0 < files.length ? files : [{}]).map((file) => {
                 const slot = String(file.field ?? file.action ?? '');
                 const given = [...Object.keys(step.m ?? {}), ...own];
-                const point = (0, opShape_1.opPointAt)(op, given, String(file.action ?? ''));
+                const point = (0, opShape_1.filePointAt)(op, given, file);
                 const asks = (0, sentArg_1.pointSelect)(point)?.exist ?? [];
                 const lacking = asks.filter((name) => !given.includes(name));
                 const value = (name) => values[name] ?? ('id' === name ? flow.entity : name) + '01';

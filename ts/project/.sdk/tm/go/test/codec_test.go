@@ -935,7 +935,7 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 					})
 				}
 				// A raw binary body that is no slot is the operation's own: in test
-				// mode the operation answers its record, and no bytes are kept.
+				// mode it answers as declared, a record or text, and no bytes are kept.
 				if _, held := writes[slot]; codecRawBinary(rb) && !held && !codecSession(probe, accessor) {
 					point, opname := point, opname
 					out = append(out, codecCase{
@@ -955,7 +955,8 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 								t.Fatalf("%v %v", got, err)
 							}
 							record, _ := ent.Data().(map[string]any)
-							if nil == record || nil == record["id"] || strings.Contains(fmt.Sprint(record), "plain ") {
+							noid := nil == record["id"] && "raw" != vsPath(point, "response", "kind")
+							if nil == record || noid || strings.Contains(fmt.Sprint(record), "plain ") {
 								t.Fatalf("the record answered %v", record)
 							}
 							if held, _ := codecSlots(client)[ename].(map[string]any); 0 < len(held) {
@@ -978,7 +979,7 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 							}
 						},
 					})
-					if load := codecPlainLoad(entcfg); nil != load {
+					if load := codecPlainLoad(entcfg); nil != load && "raw" != vsPath(point, "response", "kind") {
 						out = append(out, codecCase{
 							name: ename + ".create: a record created where nothing was seeded is kept",
 							run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
