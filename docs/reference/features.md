@@ -3314,7 +3314,9 @@ The binary suite each generated `ts` and `js` SDK ships,
 `test/feature/binary/Binary.test.ts`, drives most of these refusals case by
 case. Beside it, `Link.test.ts` drives those of a link and
 `LinkSession.test.ts` those of an upload session at one, in an SDK with the
-`indirect` plugin. The guide
+`indirect` plugin. `LinkCorpus.test.ts` runs the cases that the project's
+shared corpus, `.sdk/test/test.json`, holds for both, and skips a section
+that the corpus lacks. The guide
 [Move files with a generated SDK](../how-to/move-files.md) shows each method
 in use, and
 [Files in the entity model](../explanation/files-in-the-entity-model.md)

@@ -7181,7 +7181,8 @@ describe('the link sections of the corpus run from a generated SDK', () => {
     const { target } = lane
     test(target + ': every case of a link runs against the generated client', async (t) => {
       const sdkroot = Path.join(tmp, target)
-      const files = await generateTo(target, sdkroot, SECRETS_MODEL + '\n' + laneModel(target), EVERY_FEATURE)
+      const files = await generateTo(target, sdkroot,
+        SECRETS_MODEL + '\n' + SIGNING_ASIDE + '\n' + laneModel(target), EVERY_FEATURE)
       ok(null != files[lane.runner], target + ': no runner of the link cases')
       const cmd = lane.command()
       if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
