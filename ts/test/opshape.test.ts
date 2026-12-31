@@ -13,7 +13,7 @@ import {
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
   entityMatchItems, applyFacts, seededList, fileCallItems, slotArgsItems, slotMatchItems, sessionMatchItems, slotMedia,
-  fileExampleText, entityPath, routeParams, routeCall, cleanSkips,
+  fileExampleText, entityPath, routeParams, routeCall, cleanSkips, mockExample,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, leftWrites, warnLeftWrites } from '../dist/helpers/flowGuard.js'
 import {
@@ -2388,6 +2388,78 @@ describe('an upload in parts, for a target that ships its plugin', () => {
       deepStrictEqual(off((own) => { own.folder.active = false; delete own.folder.op }), { ...WHOLE, folder: '' })
       deepStrictEqual(off((own) => { own.batch.session.active = false }), { ...WHOLE, batch: '' })
       strictEqual(off((own) => { own.chunk.active = false }, { yy: { name: 'yy', active: true } }).said, undefined)
+    })
+  })
+
+  // The endpoint that completes a batch requires no more of a path than another of a film's.
+  describe('an example of the operation that completes an upload', () => {
+    const at = (o: string, br: string[]) => {
+      const s = o.slice(1).split('/').map((part) => part.startsWith('{') ? { var: part.slice(1, -1) } : { lit: part })
+      return pt({ params: s.flatMap((part) => null == part.var ? [] : [arg('param', part.var)]) }, { o, s, bf: br, br })
+    }
+    const ENDS = at('/batch/{batch_id}/complete', ['parts'])
+    const MAKES = at('/show/{show_id}/film', ['kind', 'title'])
+    const PLAIN = at('/film', ['kind', 'title', 'tone', 'year'])
+    const COPIES = at('/show/{show_id}/film/{id}/copy', ['kind', 'title'])
+
+    const filmed = (points: any[], adjust: (own: any) => void = () => { }) => {
+      const own = entities()
+      own.film.fields = Object.fromEntries(['id', 'kind', 'title', 'tone', 'year'].map((n) => [n, field(n)]))
+      own.film.op.create = { name: 'create', points: points.map((point) => ({ ...point })) }
+      adjust(own)
+      return applyFacts(model(own))
+    }
+    const film = (of: any) => of.main.kit.entity.film
+    const shown = (of: any) => [exampleReach(film(of), 'create').pt.o, requiredItems(film(of), 'create').map((it: any) => it.name)]
+    const off = (own: any) => { own.batch.session.active = false }
+
+    test('shows another endpoint of it, wherever the model lists that', () => {
+      for (const points of [[ENDS, MAKES], [MAKES, ENDS]]) {
+        deepStrictEqual(shown(filmed(points)), ['/show/{show_id}/film', ['show_id', 'kind', 'title']])
+        strictEqual(dataArg(TS, film(filmed(points)), 'create', null), "{ show_id: \"example\", kind: \"example\", title: \"example\" }")
+        deepStrictEqual(requestExampleItems(film(filmed(points)), 'create').map((it: any) => it.name + (it.optional ? '?' : '')),
+          ['show_id', 'kind', 'title'])
+        deepStrictEqual(mockExample(film(filmed(points)), 'create', (it: any) => it.text).call!.map(([name]) => name),
+          ['show_id', 'kind', 'title'])
+        strictEqual(shown(filmed(points, off))[0], points[0].o, 'without a session, the first of the two')
+      }
+    })
+
+    test('chooses among several others as if the operation had those alone', () => {
+      for (const [others, o] of [[[MAKES, COPIES], MAKES.o], [[COPIES, MAKES], MAKES.o], [[COPIES, PLAIN], PLAIN.o]] as const) {
+        for (const points of [[ENDS, ...others], [...others, ENDS]]) {
+          deepStrictEqual(shown(filmed(points)), shown(filmed([...others])))
+          strictEqual(shown(filmed(points))[0], o)
+        }
+      }
+    })
+
+    test('shows its endpoint where the operation has no other', () => {
+      deepStrictEqual(shown(filmed([ENDS])), ['/batch/{batch_id}/complete', ['batch_id', 'parts']])
+      deepStrictEqual(shown(filmed([ENDS])), shown(filmed([ENDS], off)))
+      deepStrictEqual(shown(filmed([ENDS, { ...COPIES, q: { $action: 'copy' } }])),
+        ['/batch/{batch_id}/complete', ['batch_id', 'parts']])
+    })
+
+    test('is no page\'s first where a plain call reaches that endpoint alone', () => {
+      const page = (adjust: (own: any) => void) => {
+        const of = filmed([ENDS, { ...MAKES, rs: { kind: 'raw', media: 'video/mp4', binary: true } }], (own) => {
+          own.gate = { ...own.film, name: 'gate', op: { create: { name: 'create', points: [PLAIN] } } }
+          adjust(own)
+        })
+        return pickExampleEntity({ film: film(of), gate: of.main.kit.entity.gate }).entity.name
+      }
+      deepStrictEqual([page(() => { }), page(off)], ['gate', 'film'])
+    })
+
+    test('leaves the types as they are, and no mark outlives the session', () => {
+      const [on, without] = [filmed([ENDS, MAKES]), filmed([ENDS, MAKES], off)]
+      deepStrictEqual(opTypeShape(film(on), 'create'), opTypeShape(film(without), 'create'))
+      deepStrictEqual(opRequestShape(film(on), 'create'), opRequestShape(film(without), 'create'))
+      const marks = (of: any) => film(of).op.create.points.map((point: any) => point.fact?.completes)
+      deepStrictEqual([marks(on), marks(without)], [[true, undefined], [undefined, undefined]])
+      off(on.main.kit.entity)
+      deepStrictEqual(marks(applyFacts(on)), [undefined, undefined])
     })
   })
 })

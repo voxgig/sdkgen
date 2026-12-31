@@ -10,6 +10,7 @@ import { numericOption } from '../../../../utility/TransferUtility'
 import {
   ATTEMPTS, HEARD, REFUSAL, conflict, copyOf, innerCtrl, keyHeader, valueAt, whole,
 } from '../../BinarySession'
+import { far } from './PartsFar'
 
 
 const MAX_BUFFER = 16777216
@@ -64,8 +65,15 @@ type Values = {
   sums: Record<string, Sum>
 }
 
-// What a call was answered, and whether its request went out.
-type Heard = { sent?: boolean, status?: number, record?: any, headers?: Record<string, string> }
+// What a call is to the upload, which the mock of test mode reads, whether its request
+// went out, and what it was answered.
+type Heard = {
+  of?: { entity: string, key: any, role: string, index?: number, count: number }
+  sent?: boolean
+  status?: number
+  record?: any
+  headers?: Record<string, string>
+}
 
 type Sending = {
   feature: any
@@ -380,7 +388,7 @@ class PartsWay implements SessionWay {
     const names = points.filter((point: any) => null == point.select?.$action)
       .flatMap((point: any) => ARGUMENTS.flatMap((kind) => point.args?.[kind] || []))
       .map((arg: any) => arg.name)
-    this.#record = (await this.#ask(load, present(names.map((name: string) =>
+    this.#record = (await this.#ask('load', present(names.map((name: string) =>
       [name, argOf(entity, state, load, name)]))))._data
   }
 
@@ -451,7 +459,7 @@ class PartsWay implements SessionWay {
       attempt: 1 + this.#failures })
     transfer.tick(true)
 
-    const told = await this.#ask(part, this.#args(part, values), bytes)
+    const told = await this.#ask('part', this.#args(part, values), { bytes, index })
     const entry = null == complete?.list ? undefined : this.#entry(values)
     if ((state.offset ?? 0) < end) {
       const sha256 = await cursor.settled(this.ctx, end)
@@ -508,16 +516,21 @@ class PartsWay implements SessionWay {
 
   // Runs an operation of the upload on an instance of its own, which the caller's
   // entity learns nothing from, and hears what it was answered.
-  async #ask(op: SessionOp, args: Record<string, any>, bytes?: BinarySourceBase,
+  async #ask(role: string, args: Record<string, any>, sent?: { bytes: BinarySourceBase, index: number },
     control = this.#control()): Promise<any> {
     const { feature, entity } = this.#to
+    const op: SessionOp = this.#session[role] ?? { op: role }
     const told = null == op.entity ? copyOf(entity) : entity._client[op.accessor!]()
     const select = null == op.action ? {} : { $action: op.action }
     this.#heard = control[HEARD]
-    if (null == bytes) {
+    this.#heard.of = {
+      entity: entity.name, key: recordKey(entity), role, index: sent?.index, count: this.#count(),
+    }
+    if (null == sent) {
       const answer = await told[op.op]({ ...args, ...select }, control)
       return Array.isArray(answer) ? answer : told
     }
+    const { bytes } = sent
     const to = this.#session.part.bytes
     const transfer = feature._transfer({ slot: '', direction: 'write' }, {}, undefined)
     transfer.total = bytes.size
@@ -532,6 +545,12 @@ class PartsWay implements SessionWay {
         { ...control, transfer })
     }
     return told
+  }
+
+
+  // How many parts the file has. An empty one is a part.
+  #count(): number {
+    return Math.max(1, Math.ceil(this.#size / this.#to.state.part!))
   }
 
 
@@ -583,7 +602,7 @@ class PartsWay implements SessionWay {
       ...(null == complete.list ? {} : { [complete.list]: state.parts ?? [] }),
     }
     for (let asked = 1; ; asked++) {
-      const told = await this.#ask(complete, args)
+      const told = await this.#ask('complete', args)
       const { status, headers } = this.#heard
       const wait = 202 !== status ? null : retryAfterMs(headers?.['retry-after'] ?? '', Date.now())
       if (null == wait) {
@@ -627,8 +646,7 @@ class PartsWay implements SessionWay {
       throw refusal
     }
     const first = part.first ?? 1
-    const count = Math.max(1, Math.ceil(this.#size / state.part!))
-    const lacked = [...Array(count).keys()].filter((index) => !records.some((record) =>
+    const lacked = [...Array(this.#count()).keys()].filter((index) => !records.some((record) =>
       lists(record, null == complete.list ? first + index : state.parts![index])))
     this.#heard = heard
     if (0 === lacked.length) {
@@ -650,7 +668,7 @@ class PartsWay implements SessionWay {
     const args = this.#args(held)
     const records: any[] = []
     for (let left = Math.ceil(this.#size / state.part!); 0 <= left; left--) {
-      const page = [await this.#ask(held, args, undefined, control)].flat()
+      const page = [await this.#ask('held', args, undefined, control)].flat()
       records.push(...page.map((one) => one.data()))
       if (0 === page.length || true !== control.paging?.hasMore) {
         break
@@ -786,6 +804,7 @@ const binarySessionParts = {
   counted: stateOf,
   token,
   resume,
+  far,
 }
 
 

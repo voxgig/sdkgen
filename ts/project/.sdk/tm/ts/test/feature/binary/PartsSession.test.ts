@@ -7,6 +7,8 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
+import { ProjectNameSDK } from '../../..'
+import { atPath } from '../../utility/index'
 import {
   accessors, carries, client, CONFIG, counting, credentialed, featured, has, inFuture, kept, lacking, listen, needs,
   place, PROBE, probing, quoted, refused, signature, strange, tmpdir, turnedOn, unretried,
@@ -48,6 +50,10 @@ const FILE = Buffer.concat(Array.from({ length: 90 }, (_v, i) =>
   createHash('sha256').update('block ' + i).digest())).subarray(0, SIZE)
 
 const HASHES = ['md5', 'sha1', 'sha256', 'sha512']
+// Whether the API's own signature holds a hash of the body. A form is sent as a
+// stream, which such a signer refuses.
+const SIGNER: any = CONFIG.schemes?.[0]?.hmac ?? {}
+const SIGNS = [SIGNER.sign, SIGNER.value].some((part) => String(part).includes('bodyhash'))
 const VALUES = ['number', 'offset', 'size', 'range', ...HASHES, ...HASHES.map((name) => name + ':hex')]
 
 // What the operation that completes an upload answers, where it is another entity's.
@@ -95,6 +101,7 @@ const completes = () => null != facts().complete
 const lists = () => null != facts().complete?.list
 const holds = () => null != facts().held
 const linked = () => 'link' === facts().part.bytes.kind
+const formed = () => 'form' === facts().part.bytes.kind
 const stated = () => [facts().part.fields, facts().complete?.item, facts().complete?.fields].flatMap(textsOf)
 const hashed = () => stated().some((text) => HASHES.some((name) => text.includes('{' + name)))
 const ranged = () => stated().some((text) => text.includes('{range}'))
@@ -375,6 +382,8 @@ const opened = async (sdk: any): Promise<any> => {
 // A client that sends nothing again by itself, beside what an upload does.
 const plainly = (opts: any = {}, more: any = {}): any => client(base, opts, more, unretried())
 const once = (more: any = {}): any => plainly({ session: { attempts: 1 } }, more)
+// The client's credential, but where a signer would refuse the parts.
+const authed = (over: any = {}): any => SIGNS && formed() ? { headers: credentialed().headers, ...over } : credentialed(over)
 
 // What answers the bytes of a part, the storage or the API, and what a completion.
 const atPart = (say: (n: number, usual: () => Said, req: Arrived) => Said | undefined): Plan => linked() ?
@@ -476,7 +485,7 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
 
 
   add('a file goes in parts, and send() answers what completes it', async () => {
-    const ent = await opened(client(base, {}, credentialed()))
+    const ent = await opened(client(base, {}, authed()))
     const data = ent.data()
     resolved(ent, await ent.send(FILE), data)
     deepStrictEqual([roles(), sizes(), gets.length], [flow(), [PART, PART, 600], linked() ? 3 : 0])
@@ -491,6 +500,12 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
     // The storage is told nothing of the API's.
     gets.forEach((req) => deepStrictEqual([strange(req, ['content-length', 'content-type']), carries(req)], [[], []]))
   })
+
+  add('a signature that holds a hash of the body refuses a part in a form before any request', async () => {
+    const ent = await opened(client(base, {}, credentialed(), turnedOn({ hmac: {} })))
+    strictEqual((await refused(ent.send(FILE))).code, 'hmac_body')
+    deepStrictEqual([roles(), ent.token().offset], [[], 0])
+  }, () => SIGNS && formed())
 
   add('a file of one part, and one without a byte', async () => {
     for (const size of [700, PART, 0]) {
@@ -777,7 +792,7 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
       await (await opened(sdk)).send(source)
       deepStrictEqual(sizes(), [PART, PART, 600])
       ok(FILE.equals(arrived()))
-      if ('form' === facts().part.bytes.kind && 'take.wav' === source.name) {
+      if (formed() && 'take.wav' === source.name) {
         ok(asked.slice(0, 3).every(({ req }) => req.body.includes('filename="take.wav"')))
       }
     }
@@ -1158,7 +1173,8 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
       [filed(writes(part)), filed(writes(part), 'error'), filed(writes(part)), filed(writes(part)),
         ...(completes() ? [filed(complete)] : [])])
     const { count, err, bytes } = sdk._metrics.ops[keyed(writes(part))]
-    deepStrictEqual([count, err, bytes.written], [4, 1, SIZE])
+    // A part that the API refused was sent as well.
+    deepStrictEqual([count, err, bytes.written], [4, 1, SIZE + PART])
   }, () => featured('metrics') && featured('audit'))
 
   // Clients that name some operations, and refuse any other.
@@ -1218,7 +1234,7 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
   add('an upload goes beside the features that hold or shape a request', async () => {
     const all = ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'idempotency', 'metrics', 'paging', 'ratelimit',
       'retry', 'streaming', 'telemetry', 'timeout', 'validate']
-    const ent = await opened(client(base, {}, credentialed(), turnedOn({ validate: { response: true } }, all)))
+    const ent = await opened(client(base, {}, authed(), turnedOn({ validate: { response: true } }, all)))
     const data = ent.data()
     resolved(ent, await ent.send(FILE), data)
     deepStrictEqual([roles(), sizes()], [flow(), [PART, PART, 600]])
@@ -1238,7 +1254,7 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
       await stating({ size: { part: cut } }, async () => {
         const outs: any[] = []
         const extend = [probing((step, ctx) => { if ('PreDone' === step) outs.push(ctx.out) })]
-        const sdk = client(base, {}, credentialed({ extend }))
+        const sdk = client(base, {}, authed({ extend }))
         const ent = await opened(sdk)
         outs.length = 0
         file = FILE.subarray(0, count * cut)
@@ -1270,6 +1286,280 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
     }
   })
 
+
+  // Test mode: no listener. The mock takes the parts, and puts them together.
+  const mock = (sdk: any) => sdk._features.find((one: any) => 'test' === one.name)
+  const beside = () => [facts().complete?.entity, facts().slot?.entity].filter((name) => null != name)
+  const offline = (opts: any = {}, entity: any = Object.fromEntries(beside().map((name) => [name, { p1: {} }]))) =>
+    (ProjectNameSDK as any).test({ entity }, atPath({ feature: { binary: { active: true, ...opts }, ...unretried() } }))
+  const naming = (id: string) => Object.fromEntries(beside().map((name) => [name + '_id', id]))
+  const oneTry = { session: { attempts: 1 } }
+  const began = async (sdk: any, more: any = {}): Promise<any> => {
+    const ent = sdk[current.accessor]()
+    const data = { ...opening(), ...more }
+    if ('string' === typeof facts().size.part) place(data, facts().size.part, cut)
+    await ent.create(data)
+    return ent
+  }
+
+  // What the mock is asked. The nth of it is lost, on its way there or its answer on the way back.
+  const watched = (sdk: any, nth = 0, late = false): string[] => {
+    const seen: string[] = []
+    const inner = sdk._utility.fetcher
+    sdk._utility.fetcher = async (ctx: any, url: string, def: any) => {
+      const [role = ctx.op.name] = ['part', 'complete', 'held'].filter((one) => {
+        const { entity = current.entity, op, action } = facts()[one] ?? {}
+        return entity === ctx.op.entity && op === ctx.op.name && action === ctx.point?.select?.$action
+      })
+      if (nth !== seen.push(true === def.transfer?.leg ? 'link' : role)) return inner(ctx, url, def)
+      if (late) await inner(ctx, url, def)
+      return ctx.error('lost', 'The connection was lost')
+    }
+    return seen
+  }
+  const legs = (names: string[]) => names.flatMap((name) => 'part' === name && linked() ? [name, 'link'] : [name])
+  // Which request has the bytes of a part, by its index.
+  const bytesOf = (index: number) => (linked() ? 2 : 1) * (1 + index)
+
+  // Runs with a slot for the file, where the API names none, and reads what the mock has there.
+  const slotted = (run: (inSlot: (sdk: any, ent: any, beside?: string) => any[]) => Promise<void>) => {
+    const slot = { action: 'whole', ...facts().slot }
+    return stating({ slot }, () => run((sdk, ent, beside = 'p1') => {
+      const { entity = current.entity, action } = slot
+      const id = entity === current.entity ? ent.data()[keyOf().field] : beside
+      const { size, etag } = mock(sdk).slots()[entity]?.[id]?.[action] ?? {}
+      return [size, etag]
+    }))
+  }
+  const whole = (bytes: Buffer) =>
+    [bytes.byteLength, '"' + createHash('sha256').update(bytes).digest('hex').slice(0, 32) + '"']
+
+  // A token that counts a part which the mock never had.
+  const claiming = (token: any, bytes: Buffer) => {
+    const { item } = facts().complete ?? {}
+    const entry = null == item ? { id: 'none' } : 'string' === typeof item ? 'none' :
+      Object.fromEntries(Object.keys(item).map((name) => [name, 'none']))
+    return { ...token, offset: 2 * PART, size: bytes.byteLength,
+      sha256: createHash('sha256').update(bytes.subarray(0, 2 * PART)).digest('base64'),
+      ...(lists() ? { parts: [...token.parts, entry] } : {}) }
+  }
+
+  add('in test mode a file goes in parts to the mock, and the slot that the upload is for has it', () =>
+    slotted(async (inSlot) => {
+      const item = { tag: 'header:x-tag', name: 'part.name', number: '{number}' }
+      for (const complete of new Set([facts().complete, undefined, ...(lists() ? [{ ...facts().complete, item }] : [])])) {
+        await stating({ complete }, async () => {
+          for (const size of [SIZE, PART, 700, ...(ranged() ? [] : [0])]) {
+            file = FILE.subarray(0, size)
+            const sdk = offline()
+            const ent = await began(sdk)
+            const data = ent.data()
+            const seen = watched(sdk)
+            const answer = await ent.send(file)
+            deepStrictEqual([seen, inSlot(sdk, ent), ent.data()], [legs(flow()), whole(file), data])
+            const { entity } = complete ?? {}
+            if (null == entity) strictEqual(answer, ent)
+            else deepStrictEqual([answer.name, answer.data()[keyOf(entity).field]], [entity, 'p1'])
+          }
+        })
+      }
+      strictEqual(asked.length + gets.length, 0)
+    }))
+
+  add('in test mode a file goes nowhere where the model names no slot for it', () => stating({ slot: undefined }, async () => {
+    const sdk = offline()
+    await (await began(sdk)).send(FILE)
+    deepStrictEqual(mock(sdk).slots(), {})
+  }))
+
+  add('in test mode an upload that failed goes on by its token, at the mock that holds it', () => slotted(async (inSlot) => {
+    const sdk = offline(oneTry)
+    const ent = await began(sdk)
+    watched(sdk, bytesOf(1))
+    strictEqual((await refused(ent.send(FILE))).code, 'lost')
+    const token = ent.token()
+    deepStrictEqual([token.offset, inSlot(sdk, ent)], [PART, [undefined, undefined]])
+    const strangers = offline()[current.accessor]().resume(token)
+    strictEqual((await refused(strangers.send(FILE))).code, 'binary_session_expired')
+    const next = sdk[current.accessor]().resume(token)
+    await next.send(FILE)
+    deepStrictEqual(inSlot(sdk, next), whole(FILE))
+  }))
+
+  add('in test mode a part that is sent again takes the place of the one before', () => slotted(async (inSlot) => {
+    const sdk = offline()
+    const ent = await began(sdk)
+    const seen = watched(sdk, bytesOf(1), true)
+    await ent.send(FILE)
+    deepStrictEqual([seen, inSlot(sdk, ent)], [legs(flow(-1)), whole(FILE)])
+  }))
+
+  add('in test mode the last part ends an upload that no operation completes, and another file can come', () =>
+    slotted((inSlot) => stating({ complete: undefined }, async () => {
+      const sdk = offline(oneTry)
+      const ent = await began(sdk)
+      const sends = (bytes: Buffer) => {
+        const next = sdk[current.accessor]()
+        next.data(ent.data())
+        return next.send(bytes)
+      }
+      await sends(FILE)
+      deepStrictEqual(inSlot(sdk, ent), whole(FILE))
+      // Its last part alone is no file.
+      const other = Buffer.from(FILE).reverse()
+      await sdk[current.accessor]().resume(claiming(ent.token(), other)).send(other)
+      deepStrictEqual(inSlot(sdk, ent), whole(FILE))
+      // One that fails leaves parts there, as many as the next has, or more.
+      let there = FILE
+      for (const next of [other.subarray(0, PART + 1), other.subarray(0, 10)]) {
+        watched(sdk, bytesOf(2))
+        await refused(sends(FILE))
+        deepStrictEqual(inSlot(sdk, ent), whole(there))
+        await sends(next)
+        there = next
+        deepStrictEqual(inSlot(sdk, ent), whole(there))
+      }
+    })))
+
+  add('in test mode uploads that run beside each other do not mix', () => slotted(async (inSlot) => {
+    const other = Buffer.from(FILE).reverse()
+    const sdk = offline(oneTry, Object.fromEntries(beside().map((name) => [name, { p1: {}, p2: {} }])))
+    const stopped = async (id: string, bytes: Buffer) => {
+      const ent = await began(sdk, naming(id))
+      watched(sdk, bytesOf(2))
+      await refused(ent.send(bytes))
+      return ent
+    }
+    const one = await stopped('p1', other)
+    const two = await stopped('p2', FILE)
+    // An upload of another entity can have the key of this one.
+    const own = current
+    current = UPLOADS.find(({ entity }) => entity !== own.entity) ?? own
+    if (own !== current) await began(sdk, { [keyOf().field]: one.data()[keyOf(own.entity).field] })
+    current = own
+    await sdk[current.accessor]().resume(one.token()).send(other)
+    deepStrictEqual([inSlot(sdk, one), inSlot(sdk, two, 'p2')], [whole(other), [undefined, undefined]])
+    await sdk[current.accessor]().resume(two.token()).send(FILE)
+    deepStrictEqual([inSlot(sdk, one), inSlot(sdk, two, 'p2')], [whole(other), whole(FILE)])
+  }))
+
+  add('in test mode a completion before every part is there is refused, and those that the list lacks go again', () =>
+    slotted(async (inSlot) => {
+      const { part, complete } = facts()
+      const { list: _list, item: _item, ...unlisted } = complete
+      for (const more of [{}, { part: { ...part, first: 0 }, complete: unlisted }]) {
+        await stating(more, async () => {
+          const sdk = offline(oneTry)
+          const ent = await began(sdk)
+          watched(sdk, bytesOf(1))
+          await refused(ent.send(FILE))
+          const next = sdk[current.accessor]().resume(claiming(ent.token(), FILE))
+          const seen = watched(sdk)
+          if (holds()) {
+            await next.send(FILE)
+            deepStrictEqual([seen, inSlot(sdk, next)], [[...legs(flow(2)), 'held', ...legs(flow(2))], whole(FILE)])
+            return
+          }
+          const err = await refused(next.send(FILE))
+          deepStrictEqual([err.status, err.message.includes('has 2 of its 3 parts')], [400, true], err.message)
+          deepStrictEqual([seen, inSlot(sdk, next)], [legs(flow(2)), [undefined, undefined]])
+        })
+      }
+    }), completes)
+
+  add('in test mode a completion whose answer is lost finds the upload gone, and the file is there', () => slotted(async (inSlot) => {
+    const sdk = offline()
+    const ent = await began(sdk)
+    watched(sdk, legs(flow()).length, true)
+    const err = await refused(ent.send(FILE))
+    deepStrictEqual([err.code, err.message.includes('may have arrived')], ['binary_session_expired', true])
+    deepStrictEqual(inSlot(sdk, ent), whole(FILE))
+  }), completes)
+
+  add('in test mode an upload that was given up is gone', async () => {
+    const { op, action } = facts().abort
+    const gives = null == action ? {} : { $action: action }
+    const sdk = offline(oneTry)
+    const ent = await began(sdk)
+    watched(sdk, bytesOf(1))
+    await refused(ent.send(FILE))
+    const token = ent.token()
+    await ent[op](gives)
+    strictEqual((await refused(sdk[current.accessor]().resume(token).send(FILE))).code, 'binary_session_expired')
+    // Another can have the key of one that is gone.
+    const key = { [keyOf().field]: 'again' }
+    await (await began(sdk, key))[op](gives)
+    await (await began(sdk, key)).send(FILE)
+    // One can go while the bytes of a part are on their way, which are then no file.
+    const late = offline(oneTry)
+    const one = await began(late)
+    const inner = late._utility.fetcher
+    let count = 0
+    late._utility.fetcher = async (ctx: any, url: string, def: any) => {
+      if (bytesOf(1) === ++count) {
+        const other = late[current.accessor]()
+        other.data(one.data())
+        await other[op](gives)
+      }
+      return inner(ctx, url, def)
+    }
+    strictEqual((await refused(one.send(FILE))).code, 'binary_session_expired')
+    deepStrictEqual(mock(late).slots(), {})
+  }, () => null != facts().abort)
+
+  add('in test mode a create says the size of the parts where the API does, and no other record is changed', async () => {
+    const { size } = facts()
+    for (const [limits, part] of [[{}, 8388608], [{ max: 5000 }, 5000]] as [any, number][]) {
+      await stating({ size: { part: size.part, ...limits } }, async () => {
+        const ent = offline()[current.accessor]()
+        await ent.create(opening())
+        strictEqual(valueAt(ent.data(), size.part), part)
+        await ent.send(FILE)
+      })
+    }
+    strictEqual(valueAt((await began(offline())).data(), size.part), PART)
+    if (true !== facts().loads) return
+    const seed = opening()
+    place(seed, size.part, 700)
+    const ent = offline({}, { [current.entity]: { p1: seed, p2: opening() } })[current.accessor]()
+    await ent.load({ ...opening(), [keyOf().name]: 'p1' })
+    strictEqual(valueAt(ent.data(), size.part), 700)
+    await ent.load({ ...opening(), [keyOf().name]: 'p2' })
+    strictEqual(valueAt(ent.data(), size.part), undefined)
+  }, () => 'string' === typeof facts().size?.part)
+
+  add('in test mode a completion answers a record that is there: the one that the upload names, else the first', async () => {
+    const { entity } = facts().complete
+    const kept = { p1: {}, p2: {} }
+    const sdk = offline({}, { [entity]: kept })
+    for (const [name, id] of [['p2', 'p2'], ['p9', 'p1'], [undefined, 'p1']]) {
+      const answer = await (await began(sdk, { [entity + '_id']: name })).send(FILE)
+      deepStrictEqual([answer.data()[keyOf(entity).field], Object.keys(kept)], [id, ['p1', 'p2']])
+    }
+    const err = await refused((await began(offline({}, {}))).send(FILE))
+    deepStrictEqual([err.status, err.message.includes('no ' + entity)], [400, true], err.message)
+  }, () => null != facts().complete?.entity)
+
+  add('in test mode a call of the same operations that the caller makes is answered as any, and changes no upload', () =>
+    slotted(async (inSlot) => {
+      const { part, complete } = facts()
+      const sdk = offline()
+      const ent = await began(sdk, naming('p1'))
+      for (const { entity = current.entity, op, action, fields = {} } of [part, ...(completes() ? [complete] : [])]) {
+        if ('create' !== op) continue
+        const { data } = needs(pointsOf({ entity, op, action })[0])
+        const named = Object.entries<string>(fields).filter(([, path]) => !path.includes('{'))
+          .map(([name, path]) => [name, valueAt(ent.data(), path)])
+        const listed = null == complete?.list ? {} : { [complete.list]: [] }
+        const other = sdk[accessors(sdk)[entity]]()
+        const own = entity === current.entity ? ent.data() : {}
+        strictEqual(await other.create({ ...data, ...own, ...listed, ...Object.fromEntries(named),
+          ...(null == action ? {} : { $action: action }) }), other)
+      }
+      deepStrictEqual(inSlot(sdk, ent), [undefined, undefined])
+      await ent.send(FILE)
+      deepStrictEqual(inSlot(sdk, ent), whole(FILE))
+    }))
 
   for (const { entity, accessor } of UPLOADS) {
     current = { entity, accessor }

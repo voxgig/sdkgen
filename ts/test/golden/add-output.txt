@@ -1105,7 +1105,7 @@ tm/js/src/Result.js 0cd509cec67d
 tm/js/src/Spec.js f07b6acf9d62
 tm/js/src/feature/README.md 630422c5567f
 tm/js/src/feature/base/BaseFeature.js 264e0b98075b
-tm/js/src/feature/test/TestFeature.js a410b5eaf20d
+tm/js/src/feature/test/TestFeature.js d69ea5d653bb
 tm/js/src/types.js f9c28fc58859
 tm/js/src/utility/BinaryUtility.js 19f87e49df5a
 tm/js/src/utility/CleanUtility.js e0cfc775b988
@@ -2624,7 +2624,7 @@ tm/ts/src/Result.ts 4f983fb0bf12
 tm/ts/src/Spec.ts 348c1844cce5
 tm/ts/src/feature/README.md 630422c5567f
 tm/ts/src/feature/base/BaseFeature.ts f42ad986da12
-tm/ts/src/feature/test/TestFeature.ts 51fda1f0275d
+tm/ts/src/feature/test/TestFeature.ts 4a60de5c02ed
 tm/ts/src/tsconfig.json 8276b533f6e4
 tm/ts/src/types.ts 63d745ef2a50
 tm/ts/src/utility/BinaryUtility.ts c74f1acb7e71
