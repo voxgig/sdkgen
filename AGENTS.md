@@ -1482,11 +1482,11 @@ emitted broken source reached the fleet unchallenged.
 - **A file is not the cache's to read, and `stream()` sends no body.** The
   `cache` feature decides from the declared media type before it touches a
   body: one that declares a type other than JSON is passed on as the
-  transport returned it, the same value, unread and unstored. In ts and js it
-  asks each time where the answer hands out a link to a file, too. Each target's
-  `stream()` once attached a caller's `body` to the request under `body$`
-  with a marker, and documented an upload that nothing sent;
-  `ts/test/streamclaim.test.ts` fails on any line that names either again.
+  transport returned it, the same value, unread and unstored. In ts, js, go, py,
+  php, rb, lua and perl it asks each time where the answer hands out a link to a
+  file, too. Each target's `stream()` once attached a caller's `body` to the
+  request under `body$` with a marker, and documented an upload that nothing
+  sent; `ts/test/streamclaim.test.ts` fails on any line that names either again.
 - **An operation that declares no body sends none, and a write without a body
   states its length.** `withPointParts` gives a point with `nb` the body kind
   `none`, and each target's body step then drops a body that holds nothing
