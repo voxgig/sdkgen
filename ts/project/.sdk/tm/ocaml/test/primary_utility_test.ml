@@ -119,6 +119,38 @@ let result_value (r : result option) : value =
 let arg (args : value array) (index : int) : value =
   if index < Array.length args then args.(index) else Noval
 
+(* The clean settings a case is written for, whatever this project sets. *)
+let cleaning (given : value) : value =
+  let keys = ["key"; "secret"; "token"; "refresh"; "password"; "passwd"; "authorization"; "cookie";
+              "credential"; "signature"] in
+  let settings = jo [("active", Bool true); ("hint", Num 0.); ("keys", ja (List.map (fun key -> Str key) keys));
+                     ("mask", Str "[redacted]"); ("min", Num 4.)] in
+  (match given with Map m -> List.iter (fun (k, v) -> setp settings k v) m.entries | _ -> ());
+  settings
+
+(* The entity of a call, which holds a record as its own does. *)
+let holding (cl : sdk_client) (entctx : ctx) (record : value) : entity_obj =
+  let unused _ = failwith "clean runs nothing of an entity's" in
+  let unmade ?sources:_ _ _ = unused () in
+  { e_name = "file"; e_client = cl; e_utility = cl.cl_utility; e_entopts = empty_map ();
+    e_data = record; e_match = empty_map (); e_entctx = entctx; e_make = unused;
+    e_data_set = unused; e_data_get = unused; e_match_set = unused; e_match_get = unused;
+    e_load = (fun _ -> unused); e_list = (fun _ -> unused);
+    e_create = unmade; e_update = unmade; e_patch = unmade; e_remove = (fun _ -> unused);
+    e_deleted = false; e_mark_deleted = unused; e_stream = (fun _ _ -> unused); e_binary = unused;
+    e_info = []; e_tokens = []; e_session = None; e_sstate = None }
+
+(* What clean makes of a value in a call that holds what a case says it does:
+ * its client's clean settings, the places of its entity's links, the entity's
+ * data, and the answer. *)
+let clean_held (args : value array) : value =
+  let held = arg args 0 in
+  let cl = Sdk_client.test_with Noval (Testutil.at_path (jo [("clean", cleaning (getp held "clean"))])) in
+  let c = ctx_from cl held in
+  c.c_config <- jo [("entity", jo [("file", jo [("links", getp held "links")])])];
+  c.c_entity <- Some (holding cl c (getp held "data"));
+  cl.cl_utility.u_clean c (getp held "value")
+
 (* omni reports a subject failure by its exception MESSAGE, and understands
  * `Failure` (and its own `Omni_error`) directly; anything else renders
  * through Printexc, which turns a branded SDK error into
@@ -486,6 +518,8 @@ let () =
                                 | None -> Noval)
           | v -> described v in
         u.u_clean c v);
+  List.iter (fun kind -> R.runset_args r ("clean." ^ kind) (R.getset r ["clean"; kind]) clean_held)
+    ["text"; "link"];
 
   (* Sections that take a bare map or explicit args rather than a ctx. *)
   let primary_args name f =

@@ -489,14 +489,11 @@ let send (env : env) (ent : entity_obj) (src : binary_source) (opts : value) (ct
       loop env ent def dialect st c opts ctrl;
       ent)
 
-let capability (ent : entity_obj) (url : string option) (mtch : value) : unit =
-  let ctx = ent.e_entctx in
-  let add v = if v <> "" then (cu ctx).u_clean_add ctx v in
-  (match url with
-   | Some u ->
-     add u;
-     (match parse_url u with Some p -> Sdk_runtime.register_capability ctx u p | None -> ())
-   | None -> ());
+let capability (ctx : ctx) (url : string option) (mtch : value) : unit =
+  let add = (cu ctx).u_clean_add ctx in
+  (match url, Option.bind url parse_url with
+   | Some u, Some p -> List.iter add (Sdk_runtime.capability_forms ctx u p)
+   | _ -> ());
   List.iter (fun k -> match getp mtch k with Str s -> add s | _ -> ()) (keysof mtch)
 
 let token (ent : entity_obj) : session_token =
@@ -513,7 +510,7 @@ let token (ent : entity_obj) : session_token =
             sk_size = (match st.ss_size with Some n -> Some n | None -> whole_of (getp record "size"));
             sk_url = st.ss_location;
             sk_sha256 = (match st.ss_offset with Some _ -> st.ss_sha256 | None -> None) } in
-  capability ent t.sk_url mtch;
+  capability ent.e_entctx t.sk_url mtch;
   t
 
 let sha256_form (s : string) : bool =
@@ -544,7 +541,7 @@ let resume (ent : entity_obj) (t : session_token) : entity_obj =
          raise (invalid "holds a session URL on an origin this client does not reach")
      | _ -> raise (invalid "holds a session URL that is not http or https"));
   let mtch = jo (List.map (fun (k, v) -> (k, Str v)) t.sk_match) in
-  capability ent t.sk_url mtch;
+  capability ent.e_entctx t.sk_url mtch;
   let next = ent.e_make () in
   next.e_match_set (clone mtch);
   next.e_data_set (clone mtch);
@@ -570,6 +567,11 @@ let created (ctx : ctx) : unit =
         | "" -> ()
         | loc ->
           let url = resolve_url from loc in
-          if parse_url url <> None then st.ss_location <- Some url)
+          match parse_url url with
+          | Some at ->
+            st.ss_location <- Some url;
+            (* The session keeps this URL, so its mask outlives the call that met it. *)
+            if Sdk_runtime.cross_origin from at then capability ctx (Some url) (empty_map ())
+          | None -> ())
      | None -> ())
   | _ -> ()

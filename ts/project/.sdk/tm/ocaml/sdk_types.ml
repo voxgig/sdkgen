@@ -192,6 +192,7 @@ type out_entry =
   | OResponse of response
   | OResult of result
   | OBare of bare_record list
+  | OClean of string list
 
 (* Per-call control state (throw policy, error, explain trace, actor, paging). *)
 and control = {
@@ -310,6 +311,7 @@ and utility = {
   mutable u_fetcher : ctx -> string -> value -> (value * sdk_error option);
   mutable u_clean : ctx -> value -> value;
   mutable u_clean_add : ctx -> string -> unit;
+  mutable u_clean_add_call : ctx -> string -> unit;
   mutable u_done : ctx -> value;
   mutable u_make_error : ctx -> sdk_error option -> value;
   mutable u_feature_add : ctx -> feature -> unit;

@@ -653,7 +653,14 @@ let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
     if not (List.mem meth methods) then begin
       if meth = "GET" || meth = "HEAD" then inner ctx url fetchdef
       else Fun.protect ~finally:(fun () -> invalidate url) (fun () -> inner ctx url fetchdef)
-    end else begin
+    end
+    (* A link to a file is good for a while, and may be good once: a stored one
+       would answer the call that asks for a fresh one. *)
+    else if given (getp ctx.c_point "links") then begin
+      track ctx "bypass";
+      inner ctx url fetchdef
+    end
+    else begin
       let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret ctx (getp fetchdef "headers") in
       let now = now_of !options in
       let hit = locked lock (fun () ->

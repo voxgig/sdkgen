@@ -113,6 +113,7 @@ let new_utility () : utility =
     u_fetcher = fetcher_util;
     u_clean = clean_util;
     u_clean_add = clean_add_util;
+    u_clean_add_call = clean_add_call_util;
     u_done = done_util;
     u_make_error = make_error_util;
     u_feature_add = feature_add_util;
@@ -152,6 +153,7 @@ let register (u : utility) : unit =
   u.u_fetcher <- fetcher_util;
   u.u_clean <- clean_util;
   u.u_clean_add <- clean_add_util;
+  u.u_clean_add_call <- clean_add_call_util;
   u.u_done <- done_util;
   u.u_make_error <- make_error_util;
   u.u_feature_add <- feature_add_util;

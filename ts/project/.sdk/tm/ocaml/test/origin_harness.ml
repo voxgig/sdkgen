@@ -16,6 +16,17 @@ let opt = "OPTION-canary-o5h3j7"
 let session = "COOKIE-canary-c2m8l6"
 let hsecret = "HMAC-secret-s6v4p9"
 let cookie = "origin-probe=" ^ session
+let capsig = "CAPSIG-p9o8i7u6y5"
+let capkey = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+let captoken = "captok-7"
+
+(* As a store signs a download, plain values beside the secret ones. *)
+let signed =
+  "/file?X-Amz-Algorithm=HMAC-SHA256"
+  ^ "&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600"
+  ^ "&X-Amz-SignedHeaders=host&X-Amz-Security-Token=captok-7&X-Amz-Signature=CAPSIG-p9o8i7u6y5"
+  ^ "&response-content-type=application%2Foctet-stream"
+  ^ "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 
 let credential_names = ["authorization"; "cookie"; "x-api-key"; "x-hmac"]
 
@@ -165,6 +176,9 @@ let api_reply (world : world) (sent : arrival) (path : string) : value =
   | "/up" -> moved_to 307 landed
   | "/up-other" -> moved_to 307 (otherhost ^ "/landed")
   | "/away-back" -> moved_to 307 (otherhost ^ "/back")
+  | "/signed" -> moved_to 302 (otherhost ^ signed)
+  | "/created" ->
+    Harness.make_response ~headers:[typed; ("location", Str (otherhost ^ signed))] 201 (jo [("id", Str "c1")])
   | "/home" | "/ok" -> ok_reply ()
   | _ -> if world.moved = "" then ok_reply () else moved_to 307 world.moved
 
@@ -250,6 +264,10 @@ let stack ?(features = []) ?(transport : transport = Sdk_runtime.fetcher_util)
       out) client.cl_signer;
   u.u_fetcher <- wrap u.u_fetcher;
   { client; rootctx; made }
+
+(* What the client masks in every call. *)
+let kept (stack : stack) : string =
+  String.concat " " (Sdk_runtime.str_values (getp stack.rootctx.c_cleancfg "values"))
 
 (* A call of a client, on a point where one is given. *)
 let called ?(point = Noval) ?ctrl (rootctx : ctx) : ctx =

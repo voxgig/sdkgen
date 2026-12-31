@@ -226,7 +226,8 @@ let () = test "origin.another_origin_gets_nothing_of_the_clients" (fun () ->
 
 let () = test "origin.a_stated_credential_is_sent_as_stated_and_masked" (fun () ->
     let world = new_world () in
-    let ctx = called (stack ~features:(signing []) world).rootctx in
+    let stack = stack ~features:(signing []) world in
+    let ctx = called stack.rootctx in
     let secret () = Sdk_runtime.clean_secret_util ctx "x-note" stated_token in
     check "no secret before" (not (secret ()));
     let given = texts [("authorization", stated_token); ("x-amz-meta-note", "kept")] in
@@ -237,7 +238,38 @@ let () = test "origin.a_stated_credential_is_sent_as_stated_and_masked" (fun () 
     check "a secret from then on" (secret ());
     let note = jo [("note", Str ("the token is " ^ stated_key))] in
     let cleaned = get_str_d ((cu ctx).u_clean ctx note) "note" "" in
-    check ("masked: " ^ cleaned) (cleaned <> "" && not (substr_contains cleaned stated_key)))
+    check ("masked: " ^ cleaned) (cleaned <> "" && not (substr_contains cleaned stated_key));
+    check "a later call masks it" (not (Sdk_runtime.clean_secret_util (called stack.rootctx) "x-note" stated_token));
+    check ("the client keeps it: " ^ kept stack) (not (substr_contains (kept stack) stated_key)))
+
+let shows (ctx : ctx) (given : string) (expected : string) : unit =
+  check_vstr given ((cu ctx).u_clean ctx (Str given)) expected
+
+let () = test "origin.a_redirect_names_a_capability_of_its_call_alone" (fun () ->
+    let world = new_world () in
+    let stack = stack ~features:(signing []) world in
+    let before = kept stack in
+    let seen = String.concat " " ["CAPSIG"; capsig; capkey; captoken; otherhost ^ signed] in
+    let hidden = "CAPSIG [redacted] [redacted] [redacted] [redacted]" in
+    let plain = "host 3600 application/octet-stream attachment; filename=talk.wav" in
+
+    let download = filed stack in
+    check_int "the download" (status (get download (api ^ "/signed"))) 200;
+    count "the other" (arrived world Other) 1;
+    shows download seen hidden;
+    shows download plain plain;
+
+    (* An answer that names a resource there, as the create of an upload session does. *)
+    let create = called ~point:(empty_map ()) stack.rootctx in
+    create.c_spec <- Some (new_spec (texts [("base", api); ("path", "created"); ("method", "POST")]));
+    (match (cu create).u_make_request create with
+     | (Some made, None) -> check_int "the create" made.rs_status 201
+     | _ -> failwith "the create got no answer");
+    shows create seen hidden;
+    shows create plain plain;
+
+    check_str "what the client keeps" (kept stack) before;
+    shows (called stack.rootctx) seen seen)
 
 let () = test "origin.a_hop_of_a_bare_request_is_never_signed" (fun () ->
     if not (lacking ["hmac"]) then begin

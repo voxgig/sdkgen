@@ -286,28 +286,29 @@ let cookie_keep (header : string) (names : string list) : string list =
 
 (* ----- strings ----- *)
 
-let substr_contains (hay : string) (needle : string) : bool =
-  let hl = String.length hay and nl = String.length needle in
-  if nl = 0 then true
-  else
-    let rec go i =
-      if i + nl > hl then false
-      else if String.sub hay i nl = needle then true
-      else go (i + 1)
-    in
-    go 0
+(* Where a text holds another, at a place or past it; -1 where it does not. *)
+let str_index (text : string) (part : string) (from : int) : int =
+  let size = String.length part in
+  let last = String.length text - size in
+  let rec same at i =
+    i = size || (String.unsafe_get text (at + i) = String.unsafe_get part i && same at (i + 1)) in
+  let rec find at = if last < at then -1 else if same at 0 then at else find (at + 1) in
+  find from
+
+let substr_contains (hay : string) (needle : string) : bool = 0 <= str_index hay needle 0
 
 let str_replace_all (s : string) (find : string) (repl : string) : string =
   if find = "" then s
   else begin
-    let flen = String.length find and n = String.length s in
-    let buf = Buffer.create n in
-    let i = ref 0 in
-    while !i < n do
-      if !i + flen <= n && String.sub s !i flen = find then
-        (Buffer.add_string buf repl; i := !i + flen)
-      else (Buffer.add_char buf s.[!i]; incr i)
-    done;
+    let buf = Buffer.create (String.length s) in
+    let rec go from =
+      match str_index s find from with
+      | -1 -> Buffer.add_substring buf s from (String.length s - from)
+      | at ->
+        Buffer.add_substring buf s from (at - from);
+        Buffer.add_string buf repl;
+        go (at + String.length find) in
+    go 0;
     Buffer.contents buf
   end
 
