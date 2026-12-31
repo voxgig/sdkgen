@@ -406,18 +406,18 @@ every target.
 
 #### A file transfer and other origins
 
-In `ts` and `js` a request that moves a binary slot's bytes is a file
-transfer, and a redirect that answers it follows a stricter rule. An upload
-never follows a redirect to another origin, whatever its status: the call
-fails with `binary_redirect_refused` and the other origin receives nothing.
-On its own origin an upload follows a redirect that keeps its body only
-when the body can be sent again: bytes are sent as they are, and a stream
-only from a fresh copy the body plan supplies. A stream is never buffered
-to make it re-sendable. A download may follow a redirect to another origin
-over `https`, without any credential, as any request does. No hop of a file
-transfer goes from `https` to `http`, and a hop to another origin over
-`http` is followed only between two loopback hosts, such as `127.0.0.1` and
-`localhost`, which is what a local test server needs.
+A request that moves a binary slot's bytes is a file transfer, and a redirect
+that answers it follows a stricter rule. An upload never follows a redirect to
+another origin, whatever its status: the call fails with
+`binary_redirect_refused` and the other origin receives nothing. On its own
+origin an upload follows a redirect that keeps its body only when the body can
+be sent again: bytes are sent as they are, and a stream only from a fresh copy
+the body plan supplies. A stream is never buffered to make it re-sendable. A
+download may follow a redirect to another origin over `https`, without any
+credential, as any request does. No hop of a file transfer goes from `https`
+to `http`, and a hop to another origin over `http` is followed only between
+two loopback hosts, such as `127.0.0.1` and `localhost`, which is what a local
+test server needs.
 
 The `hosts` option of the `binary` feature, a list of host names, narrows
 this: when it names any, a download follows a redirect to another origin
@@ -713,18 +713,17 @@ before retrying writes. A request whose signal has cancelled is not
 retried, and a cancel ends the backoff at once, in every target: see
 [Cancelling a request](#cancelling-a-request).
 
-In `ts` and `js` a request whose body is a stream is sent again only from
-a fresh copy its body plan supplies, and only on a method that may be
-repeated: `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` or `TRACE`, or any
-method whose request carries the idempotency key. Without a fresh copy the
-first failure is final, and the call fails with `binary_source_spent`, its
-cause the failure itself. Where that failure is an answer, its status and
-headers stay readable and its body is let go unread. Nothing buffers a
-stream to make it re-sendable.
-`retry` owns an attempt that failed before the response body; a download that
-fails inside its body is not requested again. A file sent to
-[a link](#files-behind-a-link) by a `POST` or a `PATCH` is not sent again
-either, since it could then be there twice. Nor is an append to an
+A request whose body is a stream is sent again only from a fresh copy its body
+plan supplies, and only on a method that may be repeated: `GET`, `HEAD`,
+`OPTIONS`, `PUT`, `DELETE` or `TRACE`, or any method whose request carries the
+idempotency key. Without a fresh copy the first failure is final, and the call
+fails with `binary_source_spent`, its cause the failure itself. Where that
+failure is an answer, its status and headers stay readable and its body is let
+go unread. Nothing buffers a stream to make it re-sendable. `retry` owns an
+attempt that failed before the response body; a download that fails inside its
+body is not requested again. A file sent to [a link](#files-behind-a-link) by
+a `POST` or a `PATCH` is not sent again either, since it could then be there
+twice. Nor is an append to an
 [upload session at a link](#an-upload-session-at-a-link), which goes on from
 the offset that the session states.
 
@@ -819,19 +818,33 @@ alarm that the application has set rings at its time, during a call or after it,
 and what its handler throws ends the request as it would without the feature. A
 file transfer, which has the limits below, leaves it alone in the same way.
 
-**A file transfer has no deadline.** In `ts` and `js` a request that moves
-a binary slot's bytes is bounded instead by two limits, whether `timeout`
-is active or not: `connect`, from the start of the request to the first
-byte moved either way, which is the request body starting to send or the
-response headers arriving; and `idle`, the longest time between two bytes
-moved. While a download is read, `idle` runs only when a read waits on the
-network: a reader that has not asked for more, such as a slow `pipe()` sink
-or a `stream()` not yet read, is not an idle network, and a server that has
-sent everything is never timed out for it. Each limit fails the call with the
-`timeout` code, and the error's `timeout` field names which one,
-`{ kind: 'connect' | 'idle', ms }`. The limits are options of the `binary`
-feature, `connect` and `idle`, 10 and 30 seconds by default, `0` to switch
-one off. A transfer that keeps moving runs as long as it needs.
+**A file transfer has no deadline.** A request that moves a binary slot's
+bytes is bounded instead by two limits, whether `timeout` is active or not:
+`connect`, from the start of the request to the first byte moved either way,
+which is the request body starting to send or the response headers arriving;
+and `idle`, the longest time between two bytes moved. While a download is
+read, `idle` runs only when a read waits on the network: a reader that has not
+asked for more, such as a slow `pipe()` sink or a `stream()` not yet read, is
+not an idle network, and a server that has sent everything is never timed out
+for it. Each limit fails the call with the `timeout` code, and the error's
+`timeout` field names which one, `{ kind: 'connect' | 'idle', ms }`; in
+`ocaml` its message does. The limits are options of the `binary` feature,
+`connect` and `idle`, 10 and 30 seconds by default, `0` to switch one off. A
+transfer that keeps moving runs as long as it needs.
+
+The limits hold the SDK's own transport in every target that has one. Whether
+they hold a `system.fetch` that the caller supplies depends on the target.
+That goes for the wait for its answer and for each chunk of a body that it
+streams:
+
+| Target | A file transfer whose `system.fetch` is late |
+| --- | --- |
+| `ts`, `js`, `go`, `py`, `rb`, `perl`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `clojure`, `elixir` | The call fails at the limit. |
+| `c`, `cpp`, `zig`, `ocaml` | The call fails once the function has returned, since nothing can interrupt it. |
+| `php`, `lua`, `rust` | Neither limit applies: the function has to end a late request itself. |
+
+In `perl` on Windows, which has no alarm, the fetch definition carries both
+limits as `limits`, and a function that does not read them is held to neither.
 
 In `ts` and `js` under Node.js, a file transfer through the SDK's own
 transport is sent by `node:http` or `node:https` rather than the platform's

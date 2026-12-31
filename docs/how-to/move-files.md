@@ -460,7 +460,9 @@ const client = new MyapiSDK({
 transfer that keeps moving runs as long as it needs; `0` switches either
 off. `idle` measures the network, not the reader: it runs only while a
 read of the download waits for bytes, so a slow sink or a stream read later
-does not time out. Both hold whether the `timeout` feature is active or not
+does not time out. Both hold whether the `timeout` feature is active or not.
+In a `php`, `lua`, or `rust` SDK they do not hold a `system.fetch` of your
+own, which has to end a late request itself
 ([`timeout`](../reference/features.md#timeout)).
 
 ## Move a file behind a link

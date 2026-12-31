@@ -313,8 +313,8 @@ async function called(world: World, step: any, ctrl: any): Promise<any> {
   if ('put' !== step.do) {
     return 'link' === step.do ? handle.link(ref.way, opts, ctrl) : handle.bytes(opts, ctrl)
   }
-  const bytes = bytesOf(world, source ?? {})
-  return handle.put(null == source?.type ? bytes : client.binary.bytes(bytes, { type: source.type }),
+  const given = 'string' === typeof source ? source : bytesOf(world, source ?? {})
+  return handle.put(null == source?.type ? given : client.binary.bytes(given, { type: source.type }),
     undefined === step.token ? opts : { ...opts, resume: tokenOf(world, step.token) }, ctrl)
 }
 

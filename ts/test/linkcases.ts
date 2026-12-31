@@ -309,7 +309,7 @@ const QUICK = { name: 'retry', active: true, delay: { min: 1, max: 2 } }
 // A price of 1 for each request that a call pays for, and what may be spent.
 const budget = (most: number): any => ({ name: 'cost', active: true, unit: 1, budget: most, overrun: 'deny' })
 
-const VALIDATE = { name: 'validate', active: true }
+const VALIDATE = { name: 'validate', active: true, strict: true }
 
 // Limits that an answer which comes `late` is past, of a file and of an operation: long
 // enough for what a slow machine does of its own in a call that is to stay within one.
@@ -656,7 +656,7 @@ const shared = (way: Way): Case[] => {
     ]),
 
     one('validate checks no field of a call that uses the link of a record, since it asks nothing', [
-      { do: 'call', wire: [ask()] },
+      { do: 'call', wire: [{ ...ask(), res: { link: {}, record: { unlisted: 1 } } }] },
       go([at_()]),
     ], { slot: { kind: 'record' }, feature: [binary(), VALIDATE] }),
 
