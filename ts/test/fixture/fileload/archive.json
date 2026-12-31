@@ -3,7 +3,7 @@
  "info": {
   "title": "Archive",
   "version": "1.0.0",
-  "description": "What public APIs do and a small example leaves out: the one plain load that takes no argument answers a file, a file goes up and a text comes back without an argument, another file is kept below two parents, a record's file is all that can be loaded of it, an export names none of the records that the API makes, and a file that one operation makes is replaced by another."
+  "description": "What public APIs do and a small example leaves out: the one plain load that takes no argument answers a file, a file goes up and a text comes back without an argument, another file is kept below two parents, a record's file is all that can be loaded of it, an export names none of the records that the API makes, a file that one operation makes is replaced by another, and an operation that takes a record, or a form with a file in it, answers a file."
  },
  "servers": [
   {
@@ -161,6 +161,168 @@
       "description": "The crate's label",
       "content": {
        "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/invoices": {
+   "post": {
+    "operationId": "createInvoice",
+    "tags": [
+     "invoices"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Invoice"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The new invoice",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Invoice"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/invoices/{invoiceId}": {
+   "get": {
+    "operationId": "getInvoice",
+    "tags": [
+     "invoices"
+    ],
+    "parameters": [
+     {
+      "name": "invoiceId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The invoice",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Invoice"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/invoices/{invoiceId}/render": {
+   "post": {
+    "operationId": "renderInvoice",
+    "tags": [
+     "invoices"
+    ],
+    "parameters": [
+     {
+      "name": "invoiceId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "locale"
+        ],
+        "properties": {
+         "locale": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The invoice as a page",
+      "content": {
+       "application/pdf": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/invoices/{invoiceId}/stamp": {
+   "post": {
+    "operationId": "stampInvoice",
+    "tags": [
+     "invoices"
+    ],
+    "parameters": [
+     {
+      "name": "invoiceId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "image"
+        ],
+        "properties": {
+         "image": {
+          "type": "string",
+          "format": "binary"
+         },
+         "note": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The invoice, stamped",
+      "content": {
+       "application/pdf": {
         "schema": {
          "type": "string",
          "format": "binary"
@@ -441,6 +603,48 @@
     }
    }
   },
+  "/speech": {
+   "post": {
+    "operationId": "createSpeech",
+    "tags": [
+     "speech"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "input"
+        ],
+        "properties": {
+         "input": {
+          "type": "string"
+         },
+         "voice": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The words, spoken",
+      "content": {
+       "audio/mpeg": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/stamps": {
    "post": {
     "operationId": "createStamp",
@@ -564,6 +768,17 @@
     }
    },
    "Crate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    }
+   },
+   "Invoice": {
     "type": "object",
     "properties": {
      "id": {
