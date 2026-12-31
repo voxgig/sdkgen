@@ -1273,6 +1273,19 @@ answer to the last append is the entity's record. A session that ran out or
 was given up, and a URL that the mock did not hand out, answer `404`, so the
 call fails with `binary_session_expired`.
 
+**Uploads in parts.** With the plugin `session-parts` active, the mock takes
+each part that `send()` gives it and puts the file together. Once the upload
+is complete, the file is read from the slot that the model names for it. A
+model that names none leaves the file nowhere. Where a `create` opens an
+upload, its record holds what the operations that follow take from it, with
+parts of 8388608 bytes, or of the model's `max` where that is less.
+
+A completion of another entity answers the record that the upload names, as an
+`episode_id` does, or else the first of that entity. Seed one: with none there,
+the completion is refused with `400`. The operation that gives an upload up
+ends it, and later calls of it get `404`. A program that calls an operation of
+an upload by itself, without `send()`, gets the answer of any other call.
+
 **Notes.** `feature add test` runs automatically as part of `target add`,
 because every target's generated test suite depends on it. The inline
 `net` block covers the common simulation cases; reach for
