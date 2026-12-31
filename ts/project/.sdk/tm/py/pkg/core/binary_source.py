@@ -204,6 +204,9 @@ class BodyPlan:
 
     def open(self, ctx: Any) -> PlanBody:
         transfer = getattr(ctx, "transfer", None)
+        # A read counts the file that comes, never the body it sends.
+        if isinstance(transfer, dict) and "read" == transfer.get("direction"):
+            transfer = None
         if isinstance(transfer, dict):
             transfer["attempt"] = transfer.get("attempt", 0) + 1
             transfer["count"] = 0

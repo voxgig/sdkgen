@@ -927,7 +927,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
             spent = False
             if body is not None:
                 body, spent = _resend_body(fdef)
-            why = hop_refusal(ctx, transfer, fdef, url, nxt)
+            why = hop_refusal(ctx, transfer, dict(fdef, body=body), url, nxt)
             if why is None and spent:
                 why = "its body, a stream, cannot be sent again"
             if why is not None:

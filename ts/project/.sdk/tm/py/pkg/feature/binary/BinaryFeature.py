@@ -298,8 +298,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
     # A plain operation that moves bytes is held to the switches too; a
     # transfer of this feature's also gets its headers.
     def PreRequest(self, ctx):
-        way = self._moves(ctx)
-        if way is not None and self._options.get(way) is False:
+        way = next((way for way in self._moves(ctx) if self._options.get(way) is False), None)
+        if way is not None:
             ctx.out["request"] = self._denied(ctx, way)
             return
 
@@ -444,17 +444,19 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         self._finish(call, transfer)
         return call["entity"]
 
+    # The ways a call moves bytes: a read may send a file too.
     def _moves(self, ctx):
         point = ctx.point or {}
-        res = point.get("response") or {}
-        if "raw" == res.get("kind") and res.get("binary") is True and \
-                getattr(ctx, "transfer", None) is not None:
-            return "read"
-        body = point.get("body") or {}
-        if ("raw" == body.get("kind") and body.get("binary") is True) or \
-                0 < len(getattr(ctx, "sources", None) or {}):
-            return "write"
-        return None
+
+        def raw_bytes(side):
+            return "raw" == (side or {}).get("kind") and side.get("binary") is True
+        ways = []
+        if raw_bytes(point.get("response")) and \
+                "read" == (getattr(ctx, "transfer", None) or {}).get("direction"):
+            ways.append("read")
+        if raw_bytes(point.get("body")) or 0 < len(getattr(ctx, "sources", None) or {}):
+            ways.append("write")
+        return ways
 
     def _denied(self, ctx, way):
         return ctx.make_error("binary_denied", "This SDK's binary feature is set not to " +
@@ -557,8 +559,9 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             _cancel_body(response)
             raise
 
-        # A sink that can be kept is resumed through, where the plugin is.
-        resume = self._plugins.get("resume")
+        # A sink that can be kept is resumed through, where the plugin is. The
+        # rest of a file is asked for by a load alone.
+        resume = self._plugins.get("resume") if ctx.op is not None and "load" == ctx.op.name else None
         if resume is not None and callable(getattr(out, "keep", None)):
             chunks.close()
             return resume.receive(self, RESUME_ENV, ctx, response, transfer, expect, out)

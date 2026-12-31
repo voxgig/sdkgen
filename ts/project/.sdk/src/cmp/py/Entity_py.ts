@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, opTypeName, entitySlots, entitySession,
+  entityClassName, entityCollection, opTypeName, entitySlots, entitySession, sendsData,
 } from '@voxgig/sdkgen'
 
 import {
@@ -56,7 +56,14 @@ const Entity = cmp(function Entity(props: any) {
     action: slot.action,
     ...(null == slot.read ? {} : { read: slot.read }),
     ...(null == slot.write ? {} : { write: slot.write }),
+    ...(null == slot.omit ? {} : { omit: slot.omit }),
   }]))
+  // A match that goes out as a call's data holds each value, a file too, as given.
+  const matchrep = !slots.some(sendsData) ? {} : {
+    'json_number, match_form, plain, record, wire_text': 'json_number, kept_match, plain, record, shown_match',
+    'match_form(': 'kept_match(',
+    'plain(self._match, wire_text, True)': 'shown_match(self._match)',
+  }
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotType = 'Literal[' + named.map((name: string) => JSON.stringify(name)).join(', ') + ']'
   const slotParam = 0 === named.length ? '' : named.length < slots.length ?
@@ -83,6 +90,7 @@ const Entity = cmp(function Entity(props: any) {
         from: ff + 'Entity.fragment.py',
         replace: {
           ...entrep,
+          ...matchrep,
           ProjectName: model.const.Name,
           EntityName: entity.Name,
           entityname: entity.name,

@@ -212,7 +212,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 entmap = {}
                 entity[op.entity] = entmap
 
-            slotkind = _slot_kind(fctx.config, op.entity, getattr(fctx, "point", None), op.name)
+            slotkind = _slot_kind(fctx.config, op.entity, getattr(fctx, "point", None), op.name,
+                                  (getattr(fctx, "transfer", None) or {}).get("direction"))
             if slotkind in ("read", "write"):
                 return test_self._slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond, data)
 
@@ -650,14 +651,15 @@ _RANGE = re.compile(r"^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$", re.I)
 # What a point moves: bytes out of a slot, bytes into one, or a multipart
 # body whose binary fields each fill a slot. An unnamed raw binary body is a
 # slot's only where the entity also reads an unnamed slot; elsewhere it is
-# the operation's own body, and the operation answers as any other.
-def _slot_kind(config, entity, point, opname):
+# the operation's own body, and the operation answers as any other. A point
+# that takes and answers bytes moves them the way its handle asks.
+def _slot_kind(config, entity, point, opname, way=None):
     if not isinstance(point, dict):
         return None
     writes = opname in ("create", "update", "patch")
     response = point.get("response") if isinstance(point.get("response"), dict) else {}
     body = point.get("body") if isinstance(point.get("body"), dict) else {}
-    if opname == "load" and response.get("kind") == "raw" and response.get("binary") is True:
+    if way != "write" and response.get("kind") == "raw" and response.get("binary") is True:
         return "read"
     if writes and body.get("kind") == "raw" and body.get("binary") is True:
         named = isinstance(point.get("select"), dict) and point["select"].get("$action")

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 import re
 
 from projectname_sdk.core.binary_source import deep_pairs
-from projectname_sdk.utility.param import query_arg, through_handle
+from projectname_sdk.utility.param import query_arg, sends_match, through_handle
 from projectname_sdk.utility.plain import is_flat, own_text, plain, simple_items, wire_text
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -92,7 +92,9 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
                 if not handled and key not in authquery:
                     resmatch[key] = plain(val, wire_text)
 
-    result.resmatch = resmatch
+    # A read that sends the match leaves it as it was.
+    if not sends_match(ctx):
+        result.resmatch = resmatch
 
     return url + fragment, None
 

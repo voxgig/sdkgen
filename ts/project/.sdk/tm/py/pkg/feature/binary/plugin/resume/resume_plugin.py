@@ -146,7 +146,7 @@ class _Receive:
             out.keep()
             token = {
                 "binary$": "resume", "entity": ctx.entity.get_name(),
-                "match": copy.deepcopy(ctx.match or {}),
+                "match": ctx.entity.match_get(),
                 "slot": transfer["slot"], "part": out.part, "offset": self.offset,
                 "size": self.total, "etag": self.etag, "sha256": out.sha256(),
             }

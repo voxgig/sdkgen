@@ -185,6 +185,12 @@ def through_handle(ctx: ProjectNameContext) -> bool:
     return getattr(getattr(ctx, "ctrl", None), "transfer", None) is not None
 
 
+# Whether a handle's read sends the entity's match as its data: any but a load.
+def sends_match(ctx: ProjectNameContext) -> bool:
+    transfer = getattr(getattr(ctx, "ctrl", None), "transfer", None) or {}
+    return "read" == transfer.get("direction") and "load" != ctx.op.name
+
+
 # What the entity's match holds for an argument of a call through a handle, by
 # its name or the name it is sent by, unless that is another argument's name.
 def _held_arg(ctx: ProjectNameContext, point: dict[str, Any] | None, arg: Any) -> Any:

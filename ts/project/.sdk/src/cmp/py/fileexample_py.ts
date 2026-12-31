@@ -32,11 +32,17 @@ function pyValue(type: any, placeholder: string): { code: string, value: any } {
 }
 
 
+const FOUR_BYTES = 'b"\\x01\\x02\\x03\\x04"'
+
+const FILE = 'client.binary.bytes(' + FOUR_BYTES + ', {"name": "example.bin"})'
+
+
 // What a file example passes, each with its value.
 function exampleItems(ent: any, items: any[]): Item[] {
   return items.map((it: any) => ({
     name: it.name,
-    ...pyValue(it.type, fileExampleText(ent, it)),
+    ...(null == it.file ? pyValue(it.type, fileExampleText(ent, it)) :
+      { code: 'list' === it.file ? '[' + FILE + ']' : FILE, value: undefined }),
   }))
 }
 
@@ -44,9 +50,6 @@ function exampleItems(ent: any, items: any[]): Item[] {
 function dictLiteral(items: Item[]): string {
   return '{' + items.map((it) => litString(LANG, it.name) + ': ' + it.code).join(', ') + '}'
 }
-
-
-const FOUR_BYTES = 'b"\\x01\\x02\\x03\\x04"'
 
 
 // The entity's files as this target's reference and README show them.
@@ -70,7 +73,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     eVar + ' = client.' + pyAccessor(ent.Name) + '()\n' +
     eVar + '.match_set(' + dictLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
-  const reader = slots.find((s: any) => null != s.read)
+  const reader = slots.find((s: any) => null != s.read && !sendsData(s))
+  const maker = slots.find(sendsData)
   const writer = slots.find((s: any) => null != s.write)
 
   const read = null == reader ? undefined : opened + matched(reader, 'read') +
@@ -79,6 +83,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'head = handle.bytes({"range": {"start": 0, "length": 4}})\n' +
       'info = handle.info()' :
       'content = ' + handle(reader.name) + '.bytes()')
+
+  const made = null == maker ? undefined : opened + matched(maker, 'read') +
+    'content = ' + handle(maker.name) + '.bytes()'
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
   const write = null == writer ? undefined : opened + matched(writer, 'write') +
@@ -105,6 +112,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         '; and a `"progress"` callable, called with `{"slot", "direction", "count", "total", ' +
         '"attempt", "restarted"}` at most every 100 ms and once at the end.' : '.'),
     read,
+    made,
     write,
     resumeOption: { keep: '`{"keepPartial": True}`', resume: '`"resume"`', error: '`err.resume`' },
     resume,
@@ -115,10 +123,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`bytes()`',
         sig: 'bytes(opts=None, ctrl=None)',
         returns: 'bytes',
-        desc: feature ?
+        desc: feature && (null != reader || null == maker) ?
           'The content, whole or one `"range"` (`{"start", "length"}` or `{"last"}`)' + within +
           '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content' + within + '.',
+          'The whole content' + within + '.' + (feature ? ' Option: `"ifMatch"`.' : ''),
       },
       put: {
         name: '`put()`',

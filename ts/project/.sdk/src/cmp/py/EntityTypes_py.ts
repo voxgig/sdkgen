@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection, entityMatchItems } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection, entityMatchItems, entityMatchOpen } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -42,9 +42,19 @@ function pyType(it: any): string {
 }
 
 
-function inRequestTypes(ent: any, type: string): boolean {
-  return ['create', 'update', 'patch'].some((opname: string) =>
-    opTypeShape(ent, opname).items.some((it: any) => pyType(it).includes(type)))
+// What match_get returns: a record field, a path parameter or what else a binary
+// handle's endpoint takes, each optional. A name of differing types is Any.
+function matchItems(ent: any): any[] {
+  return entityMatchItems(ent).map((it: any) => {
+    const types = [...new Set(it.types.map((type: any) => pyType({ name: it.name, type })))]
+    return { name: it.name, optional: true, pytype: 1 === types.length ? types[0] : 'Any' }
+  })
+}
+
+
+function inTypes(ent: any, type: string): boolean {
+  return [...matchItems(ent), ...['create', 'update', 'patch'].flatMap((opname: string) =>
+    opTypeShape(ent, opname).items)].some((it: any) => pyType(it).includes(type))
 }
 
 
@@ -117,6 +127,13 @@ class ${typeName}(${typeName}Required, total=False):
 }
 
 
+function openType(typeName: string, body: string): string {
+  return `# The API's definition names no field of ${body}, so a call may give any.
+${typeName} = dict[str, Any]
+`
+}
+
+
 const EntityTypes = cmp(function EntityTypes(props: any) {
   const { model, log } = props.ctx$
   const target = props.target || {}
@@ -151,8 +168,8 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
 from __future__ import annotations
 
-from typing import TypedDict, Any${entityList.some((ent: any) => inRequestTypes(ent, FILE)) ? ', IO' : ''}
-${entityList.some((ent: any) => inRequestTypes(ent, SOURCE)) ? `
+from typing import TypedDict, Any${entityList.some((ent: any) => inTypes(ent, FILE)) ? ', IO' : ''}
+${entityList.some((ent: any) => inTypes(ent, SOURCE)) ? `
 from ${model.const.Name.toLowerCase()}_sdk.core.binary_source import ${SOURCE}
 ` : ''}`)
 
@@ -181,23 +198,21 @@ from ${model.const.Name.toLowerCase()}_sdk.core.binary_source import ${SOURCE}
 
 `)
         if (open) {
-          Content(`# The API's definition names no field of the body, so a call may give any.
-${typeName} = dict[str, Any]
-`)
+          Content(openType(typeName, 'the body'))
           return
         }
         emitTypedDict(typeName, items, log)
       })
 
-      // What match_get returns: a record field, a path parameter or an argument of
-      // a binary handle's route, each optional. A name of differing types is Any.
       Content(`
 
 `)
-      emitTypedDict(pyMatchTypeName(ent, entityCollection(model)), entityMatchItems(ent).map((it: any) => {
-        const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
-        return { name: it.name, optional: true, pytype: 1 === types.length ? types[0] : 'Any' }
-      }), log)
+      const matchName = pyMatchTypeName(ent, entityCollection(model))
+      if (entityMatchOpen(ent)) {
+        Content(openType(matchName, 'a body that a binary handle sends'))
+        return
+      }
+      emitTypedDict(matchName, matchItems(ent), log)
     })
   })
 })

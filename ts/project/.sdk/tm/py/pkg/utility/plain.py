@@ -262,6 +262,37 @@ def match_form(match: Any) -> Any:
     return json.loads(text) if isinstance(text, str) else form
 
 
+# A copy of a match that goes out as a call's data: each value in it as it was
+# given, a file among them.
+def kept_match(match: Any) -> Any:
+    try:
+        return _copied(match)
+    except RecursionError:
+        return match
+
+
+def _copied(val: Any) -> Any:
+    if isinstance(val, dict):
+        return {name: _copied(item) for name, item in val.items()}
+    return [_copied(item) for item in val] if isinstance(val, list) else val
+
+
+# What a reader gets of such a match: each value as its text, and what a file or
+# a whole body is, never its content.
+def shown_match(match: Any) -> Any:
+    kept = {id(item): (item, described(item)) for item in iterators(match)}
+    form = plain(match, lambda val: described(val) if _is_content(val) else wire_text(val), True, kept)
+    body = form.get("$body")
+    return {**form, "$body": described(body)} if isinstance(body, str) else form
+
+
+def described(val: Any) -> dict[str, Any]:
+    if is_source(val):
+        return val.to_json()
+    data = val.encode("utf-8", "surrogatepass") if isinstance(val, str) else val
+    return {"binary$": "bytes", "size": memoryview(data).nbytes} if is_bytes(data) else {"binary$": "stream"}
+
+
 # The attributes of a program's own object, which a record sends; None for a value of any other kind.
 def attributes(val: Any) -> dict[str, Any] | None:
     if callable(val) or _is_file(val) or isinstance(val, (Number, BaseException)):
