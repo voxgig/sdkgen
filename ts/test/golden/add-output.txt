@@ -276,7 +276,7 @@ tm/clojure/src/sdk/codec/form.clj a4a9119f9088
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj 00fcf3faf5ab
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj 676083c9e131
+tm/clojure/src/sdk/core.clj 4c407a0fa833
 tm/clojure/src/sdk/features.clj 0fd64c976922
 tm/clojure/src/sdk/make_options.clj a039d4c68d1d
 tm/clojure/src/sdk/option.clj e60610624518
@@ -558,7 +558,7 @@ tm/csharp/test/sdk-test-control.json 1368770ffc61
 tm/csharp/test/vendor/omni/Runner.cs f714423c8709
 tm/csharp/test/vendor/omni/Util.cs 46bfcde18c79
 tm/csharp/utility/Binary.cs 97abddb5b7be
-tm/csharp/utility/Clean.cs fb3208732813
+tm/csharp/utility/Clean.cs b8499cf8a677
 tm/csharp/utility/Done.cs 9e6178a19e59
 tm/csharp/utility/FeatureAdd.cs 5a5f0fd34beb
 tm/csharp/utility/FeatureHook.cs 923e6654ee06
@@ -994,7 +994,7 @@ tm/java/test/vendor/omni/Util.java 82ec6daef445
 tm/java/utility/Binary.java 57bacd904f33
 tm/java/utility/BodyPlan.java 74e77fea2424
 tm/java/utility/CallerFetchError.java 6cc3d93ba93f
-tm/java/utility/Clean.java c4416e582ecb
+tm/java/utility/Clean.java c8d5d184466f
 tm/java/utility/Done.java 539e95bb155a
 tm/java/utility/FeatureAdd.java 77fd1ce39d5a
 tm/java/utility/FeatureHook.java 8cb7ddb1fd87

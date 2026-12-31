@@ -20,18 +20,14 @@ type Registry = {
   monitor: RegExp
   // An edit that loses the guarantee, which the check must report.
   unguard: [string, string]
-} & ({
-  // A map whose every read is volatile, each later write of its slot
-  // publishing an immutable list under the monitor.
+  // A holder whose every read is volatile, each later write of its slot
+  // publishing a list that nothing changes, under the monitor.
   builder: RegExp
   holder: RegExp
   holds: string
   write: RegExp
   published: RegExp
-} | {
-  // Every read and write of the slot under the monitor.
-  touch: RegExp
-})
+}
 
 
 const REGISTRIES: Registry[] = [
@@ -61,16 +57,24 @@ const REGISTRIES: Registry[] = [
   {
     target: 'kotlin',
     file: 'kotlin/utility/Clean.kt',
-    touch: /\bcfg\.values\b/,
+    builder: /\bclass CleanConfig\(/,
+    holder: /@Volatile\s+var values: List<String> =/,
+    holds: 'a volatile, read-only list',
+    write: /\bcfg\.values\s*=(?!=)/,
+    published: /^cfg\.values\s*=\s*register\(/,
     monitor: /\bsynchronized\s*\(\s*cfg\s*\)\s*$/,
-    unguard: ['synchronized(cfg) { cfg.values.toList() }', 'cfg.values.toList()'],
+    unguard: ['  @Volatile\n  var values', '  var values'],
   },
   {
     target: 'scala',
     file: 'scala/utility/Misc.scala',
-    touch: /\bcfg\.values\b/,
+    builder: /\bclass CleanConfig\(/,
+    holder: /@volatile var values: List\[String\]/,
+    holds: 'a volatile, immutable list',
+    write: /\bcfg\.values\s*=(?!=)/,
+    published: /^cfg\.values\s*=\s*register\(/,
     monitor: /\bcfg\.synchronized\s*$/,
-    unguard: ['cfg.synchronized { new ArrayList[String](cfg.values) }', 'new ArrayList[String](cfg.values)'],
+    unguard: ['@volatile var values', 'var values'],
   },
 ]
 
@@ -154,13 +158,6 @@ function problems(row: Registry, text: string): string[] {
   const held = (i: number) => enclosing(masked, i, open, close)
     .some((o) => row.monitor.test(lisp ? masked.slice(o) : masked.slice(0, o)))
 
-  if ('touch' in row) {
-    const touches = at(row.touch)
-    if (0 === touches.length) found.push(row.file + ': the registry is never read')
-    for (const i of touches.filter((i) => !held(i))) found.push(where(i) + ': read outside the monitor')
-    return found
-  }
-
   const start = at(row.builder)[0]
   if (null == start) return [row.file + ': nothing builds the registry']
   const end = extent(masked, start, open, close)
@@ -189,9 +186,8 @@ describe('the secret registry on the JVM ports', () => {
     test(row.target + ': a registry read without that guarantee is reported', () => {
       const [from, to] = row.unguard
       ok(text.includes(from), row.file + ' does not hold ' + from)
-      const lost = 'touch' in row ? 'read outside the monitor' : 'is not built as'
       const found = problems(row, text.replace(from, to))
-      ok(found.some((line) => line.includes(lost)),
+      ok(found.some((line) => line.includes('is not built as')),
         row.target + ': ' + to + ' in place of ' + from + ' was not reported: ' + found.join('; '))
     })
   }

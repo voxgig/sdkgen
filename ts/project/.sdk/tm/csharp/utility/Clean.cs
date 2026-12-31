@@ -428,7 +428,7 @@ public static partial class SdkUtility
             return text;
         }
 
-        foreach (var value in cfg.Values)
+        foreach (var value in Volatile.Read(ref cfg.Values))
         {
             for (var from = text.IndexOf(value, StringComparison.Ordinal); -1 < from;
                 from = text.IndexOf(value, from + value.Length, StringComparison.Ordinal))

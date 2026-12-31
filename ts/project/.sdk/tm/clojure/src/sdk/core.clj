@@ -728,7 +728,7 @@
     ;; Every request copies the options, the registry among them, so a
     ;; registration publishes a new vector and never changes a published one.
     (locking cfg
-      (.put ^java.util.Map cfg "values" (register (registered cfg) (min-length cfg) value)))
+      (.put ^java.util.Map cfg "values" (vec (register (registered cfg) (min-length cfg) value))))
     nil))
 
 ;; A client that kept each would hold and search more with every download. The

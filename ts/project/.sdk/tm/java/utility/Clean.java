@@ -432,12 +432,12 @@ public final class Clean {
         values.add(form);
       }
     }
-    return held.size() < values.size() ? List.copyOf(longestFirst(values)) : held;
+    return held.size() < values.size() ? longestFirst(values) : held;
   }
 
   static void add(Map<String, Object> cfg, Object value) {
     synchronized (cfg) {
-      cfg.put("values", register(values(cfg), min(cfg), value));
+      cfg.put("values", List.copyOf(register(values(cfg), min(cfg), value)));
     }
   }
 
