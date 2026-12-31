@@ -30,6 +30,16 @@ my $OPT = 'OPTION-canary-o5h3j7';
 my $COOKIE = 'COOKIE-canary-c2m8l6';
 my $HSECRET = 'HMAC-secret-s6v4p9';
 my $STATED = 'STATED-canary-l1k5m3';
+my $CAPSIG = 'CAPSIG-p9o8i7u6y5';
+my $CAPKEY = 'CAPKEY-q1w2e3/20261230/eu-west-1/s3/request';
+my $CAPTOKEN = 'captok-7';
+
+# As a store signs a download, plain values beside the secret ones.
+my $SIGNED_LINK = '/file?X-Amz-Algorithm=HMAC-SHA256'
+  . '&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600'
+  . "&X-Amz-SignedHeaders=host&X-Amz-Security-Token=$CAPTOKEN&X-Amz-Signature=$CAPSIG"
+  . '&response-content-type=application%2Foctet-stream'
+  . '&response-content-disposition=attachment%3B%20filename%3Dtalk.wav';
 
 my @CREDENTIAL_NAMES = qw(authorization cookie x-api-key x-hmac);
 my $CHANGED = 'a request to another origin had its headers changed after it was built: ';
@@ -130,6 +140,9 @@ sub route {
     return (307, { location => "$BASES{declared}/landed" }, '') if '/up' eq $path;
     return (307, { location => "$BASES{otherhost}/landed" }, '') if '/up-other' eq $path;
     return (307, { location => "$BASES{otherhost}/back" }, '') if '/away-back' eq $path;
+    return (302, { location => $BASES{otherhost} . $SIGNED_LINK }, '') if '/signed' eq $path;
+    return (201, { %json, location => $BASES{otherhost} . $SIGNED_LINK }, '{"id":"c1"}')
+      if '/created' eq $path;
     return (200, \%json, '{"ok":true}') if '/home' eq $path || '/ok' eq $path;
     return '' eq $STATE{move} ? (200, \%json, '{"ok":true}') : (307, { location => $STATE{move} }, '');
   }
@@ -659,7 +672,7 @@ case('another origin is sent no credential, and its 403 refreshes nothing', sub 
   }
 });
 
-case('a credential the link states is sent as stated, and masked from then on', sub {
+case('a credential the link states is sent as stated, and masked for that call', sub {
   my $s = stack(features => [['hmac']]);
   my $c = ctx($s);
   ok(!$s->{utility}{clean_secret}->($c, 'x-note', "Token $STATED"),
@@ -674,6 +687,38 @@ case('a credential the link states is sent as stated, and masked from then on', 
   ok($s->{utility}{clean_secret}->($c, 'x-note', "Token $STATED"), 'the stated credential is masked');
   ok(-1 == index($JSON->encode($s->{utility}{clean}->($c, { note => "the token is $STATED" })), $STATED),
     'cleaned');
+  ok(!$s->{utility}{clean_secret}->(ctx($s), 'x-note', "Token $STATED"),
+    'a later call does not mask what this one stated');
+  is(scalar(grep { 0 <= index($_, $STATED) } @{ $s->{rootctx}{cleancfg}{values} }), 0,
+    'the client did not keep the stated credential');
+});
+
+case('the URL an answer names elsewhere is masked for that call, and no plain word of it', sub {
+  my $s = stack();
+  my $clean = $s->{utility}{clean};
+  my @kept = @{ $s->{rootctx}{cleancfg}{values} };
+  my $seen = join ' ', 'CAPSIG', $CAPSIG, $CAPKEY, $CAPTOKEN, bases()->{otherhost} . $SIGNED_LINK;
+  my $hidden = 'CAPSIG' . ' [redacted]' x 4;
+  my $plain = 'host 3600 application/octet-stream attachment; filename=talk.wav';
+
+  my $download = ctx($s);
+  answered('signed', $s->{utility}{fetcher}->($download, bases()->{api} . '/signed', {
+    method => 'GET', headers => api_headers(), transfer => { slot => 'file', direction => 'read' } }));
+  is(scalar(at('other')), 1, 'the redirect was followed');
+  is($clean->($download, $seen), $hidden, 'a download masks the URL it was sent to');
+  is($clean->($download, $plain), $plain, 'and no plain word of it');
+
+  # An answer that names a resource there, as the create of an upload session does.
+  my $create = ctx($s, {});
+  $create->{spec} = ProjectNameSpec->new({ base => bases()->{api}, path => 'created', method => 'POST' });
+  my ($response, $err) = $s->{utility}{make_request}->($create);
+  ok(!defined $err, 'created: answered') or diag("$err");
+  is($response->{status}, 201, 'created: status');
+  is($clean->($create, $seen), $hidden, 'a create masks the URL it was given');
+  is($clean->($create, $plain), $plain, 'and no plain word of it');
+
+  is_deeply($s->{rootctx}{cleancfg}{values}, \@kept, 'the client kept nothing of either');
+  is($clean->(ctx($s), $seen), $seen, 'a later call shows all of it');
 });
 
 case('a bare request that is redirected is never signed, and its credential stays on its origin', sub {

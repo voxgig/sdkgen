@@ -3361,6 +3361,7 @@ sub resume_cases {
 # token() and resume() against a listener that serves both dialects by path,
 # and against a scripted system.fetch for what a server may not do.
 my $SESSION_SIZE = 5000;
+my $SESSION_SIGNED = 'q8Zt4LmW2xYb';
 my $SCTL = File::Temp::tempdir(CLEANUP => 1);
 my $SJSON = JSON::PP->new->canonical;
 
@@ -3492,7 +3493,7 @@ sub sanswer {
     if ('POST' eq $method) {
       my $spec = eval { $SJSON->decode('' eq $body ? '{}' : $body) } || {};
       my $id = 's' . $state->{n}++;
-      my $location = ('elsewhere' eq $fault ? $other : '') . "$url/$id";
+      my $location = 'elsewhere' eq $fault ? "$other$url/$id?signature=$SESSION_SIGNED" : "$url/$id";
       $state->{kept}{$id} = { size => 0 + ($spec->{size} // 0), dialect => $dialect,
         location => $location };
       spew("$SCTL/$id.bin", '');
@@ -3860,10 +3861,21 @@ sub session_cases {
     my $root = $sdk->get_root_ctx;
     my $clean = sub { $JSONX->encode($root->{utility}{clean}->($root, $_[0])) };
     ok(0 > index($clean->({ told => $told }), $told), 'the Location is a secret before token()');
+    my $masked = sub {
+      my ($own, $when) = @_;
+      my $forms = [$told, $told =~ s{\Ahttp://}{}r, "signature=$SESSION_SIGNED", $SESSION_SIGNED];
+      is_deeply($own->get_utility->{clean}->($own->get_root_ctx, $forms), [('[redacted]') x 4], $when);
+    };
+    $masked->($sdk, 'the client masks each form of the Location');
     is(code_of(refused(sub { $ent->send(session_content(7)) })), 'binary_redirect_refused', 'refused');
     my $url = $ent->token->{url};
     ok(0 == index($url, $other), $url);
     ok(0 > index($clean->({ url => $url }), $url), 'the token URL is a secret');
+    is($url, $told, 'the token holds the URL as it was told');
+    my $later = client($base, { hosts => ['localhost'] });
+    my $accessor = $ref->{accessor};
+    $later->$accessor()->resume($ent->token);
+    $masked->($later, 'a later client that resumes the session masks each form of its URL');
   });
 
   $add->('write: false refuses before any request', sub {

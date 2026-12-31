@@ -20,8 +20,9 @@ require(Cwd::abs_path("$__dir/binary.pm"));
 # explain record, the serialised context, and whatever a feature emits.
 # Two layers: every registered secret VALUE (and its encoded forms) is
 # replaced wherever it appears in a string, and every value under a
-# sensitive KEY name is masked whatever it holds. Inside the pipeline data
-# stays raw, so a hook can still read the header it must add to.
+# sensitive KEY name is masked whatever it holds, in the JSON a string holds
+# as well. Inside the pipeline data stays raw, so a hook can still read the
+# header it must add to.
 package ProjectNameCleanSupport;
 
 my $MAXDEPTH = 32;
@@ -32,6 +33,32 @@ my $DROP = \'drop';
 
 # The key of what stands in for a body of bytes; its value is the kind.
 my $BINARY = 'binary$';
+
+# The escapes that a JSON string may hide a name, a value or a link behind.
+my $ESCAPED = qr{\\["/u\\]};
+
+# An escape that the end of a text cuts short.
+my $CUT = qr/\\(?:u[0-9a-f]{0,3})?\z/i;
+
+# Where a URL begins in a text, its scheme in any case: as it stands,
+# percent-encoded or in base64.
+my $URL_START = qr{https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)}i;
+
+# An escape in a JSON string, both halves of a surrogate pair in one; and what
+# no such string holds between its quotes.
+my $ESCAPE = qr{\\(?:(["\\/bfnrt])|u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})
+  |u([0-9a-fA-F]{4}))|[\\"\x00-\x1f]}x;
+
+# What a JSON string escapes, half of a surrogate pair among it.
+my $UNSAFE = qr/[\x00-\x1f"\\]|\xED[\xA0-\xBF][\x80-\xBF]/;
+
+my %SAID = ('"' => '"', '\\' => '\\', '/' => '/', 'b' => "\x08", 'f' => "\f", 'n' => "\n",
+  'r' => "\r", 't' => "\t");
+my %ESCAPES = map { ($SAID{$_} => "\\$_") } grep { '/' ne $_ } keys %SAID;
+
+# What ends a value that is no list or map, and what matters in one that is.
+my $VALUE = qr/[\x00-\x20",\[\]{}]/;
+my $NESTED = qr/"|[\[{]+|[\]}]+/;
 
 sub _dropped {
   my ($v) = @_;
@@ -87,6 +114,119 @@ sub config {
   return make_config(clean_defaults());
 }
 
+# What one clean masks: beside the client's, the values that are secret to its
+# call alone, and the links that the call's records hold.
+# (ProjectNameContext|undef $ctx) -> HashRef
+sub call_config {
+  my ($ctx) = @_;
+  my $cfg = config($ctx);
+  my $own = Voxgig::Struct::ismap($ctx) && Voxgig::Struct::ismap($ctx->{out}) ? $ctx->{out}{clean} : undef;
+  my $links = call_links($ctx, $cfg->{min});
+  return $cfg unless $own || $links;
+  return { %$cfg, 'values' => [ longest_first(@{ $cfg->{values} }, @{ $own || [] }) ], 'links' => $links };
+}
+
+# The model says where a link may stand: its name need not tell a capability.
+# None is registered, for a list holds many, and an entity keeps its own. The
+# URLs come sorted, each with the place of the longest other that it begins
+# with; the forms that name no host are told by standing alone.
+# (ProjectNameContext|undef $ctx, Int $min) -> HashRef|undef
+sub call_links {
+  my ($ctx, $min) = @_;
+  my $entity = Voxgig::Struct::ismap($ctx) ? $ctx->{entity} : undef;
+  return undef unless Scalar::Util::blessed($entity) && $entity->can('get_name');
+  my $entities = ProjectNameHelpers::gp($ctx->{config}, 'entity');
+  my $paths = ProjectNameHelpers::gp(ProjectNameHelpers::gp($entities, $entity->get_name), 'links');
+  return undef unless Voxgig::Struct::islist($paths);
+
+  my (%met, %held, %alone);
+  my $add = sub {
+    my ($link) = @_;
+    return unless defined $link && !ref $link && $min <= length $link && $link =~ m{[/?]} && !$met{$link}++;
+    (/\A$URL_START/ ? \%held : \%alone)->{$_} = 1 for forms($link);
+  };
+
+  my @fields;
+  for my $path (@$paths) {
+    if (begins($path, 'header:')) {
+      my $headers = ref $ctx->{response} ? $ctx->{response}{headers} : undef;
+      $add->(ProjectNameUtilities::header_value($headers, lc substr($path, length 'header:')));
+    }
+    else {
+      push @fields, [ split /\./, $path ];
+    }
+  }
+
+  # Each value is read once, by identity: a record may hold itself.
+  my ($body, $resdata, $text) = @{ $ctx->{result} || {} }{qw(body resdata text)};
+  my @nodes = ($entity, $ctx->{reqdata}, $body, 'ARRAY' eq ref $resdata ? @$resdata : $resdata);
+  my %read;
+  while (@nodes) {
+    my $node = pop @nodes;
+    $node = $node->{_data} if Scalar::Util::blessed($node) && $node->can('get_name');
+    my $type = ref $node;
+    next unless ('HASH' eq $type || 'ARRAY' eq $type) && !$read{ Scalar::Util::refaddr($node) }++;
+    for my $names ('HASH' eq $type ? @fields : ()) {
+      my $at = $node;
+      $at = 'HASH' eq ref $at ? $at->{$_} : undef for @$names;
+      $add->($at);
+    }
+    push @nodes, grep { ref $_ } 'HASH' eq $type ? values %$node : @$node;
+  }
+
+  # An event stream, or an answer that did not parse, has its fields there alone.
+  if (defined $text && !ref $text && (!defined $body
+    || defined ProjectNameHelpers::gp($body, $ProjectNameUtilities::RAW_BODY))) {
+    my $bytes = bytes_of($text);
+    $add->($_) for map { field_texts(\$bytes, $_->[-1]) } @fields;
+  }
+
+  return undef unless %held || %alone;
+  return { %{ sort_links(keys %held) }, 'alone' => \%alone };
+}
+
+# (Str @urls) -> HashRef
+sub sort_links {
+  my @urls = sort @_;
+  my @inner;
+  for my $i (0 .. $#urls) {
+    my $at = $i - 1;
+    $at = $inner[$at] while -1 < $at && !begins($urls[$i], $urls[$at]);
+    push @inner, $at;
+  }
+  return { 'urls' => \@urls, 'inner' => \@inner };
+}
+
+# The longest URL held that a text begins with at a place. Each one that it
+# does begins the last of them sorted before the text as well. A slice copies,
+# so the text is read only as far as a URL held still follows it.
+# (HashRef $links, ScalarRef $text, Int $from) -> Str|undef
+sub link_at {
+  my ($links, $text, $from) = @_;
+  my ($urls, $inner) = @{$links}{qw(urls inner)};
+  my ($at, $size, $head) = (0, 64);
+  while (1) {
+    $head = substr($$text, $from, $size);
+    my $end = @$urls;
+    while ($at < $end) {
+      my $mid = ($at + $end) >> 1;
+      if ($urls->[$mid] le $head) { $at = $mid + 1 }
+      else { $end = $mid }
+    }
+    last if length $head < $size || @$urls <= $at || !begins($urls->[$at], $head);
+    $size *= 2;
+  }
+  $at--;
+  $at = $inner->[$at] while -1 < $at && !begins($head, $urls->[$at]);
+  return -1 < $at ? $urls->[$at] : undef;
+}
+
+# A search from the first place backwards tries that place alone.
+# (Str $text, Str $start) -> Bool
+sub begins {
+  return 0 == rindex($_[0], $_[1], 0) ? 1 : 0;
+}
+
 # (HashRef|undef $cleanopts) -> HashRef
 sub make_config {
   my ($cleanopts) = @_;
@@ -102,51 +242,77 @@ sub make_config {
   };
 }
 
-# The JSON string escape, as a JSON dump would write the value.
-sub jsonesc {
-  my ($value) = @_;
-  my $s = "$value";
-  $s =~ s/\\/\\\\/g;
-  $s =~ s/"/\\"/g;
-  $s =~ s/\n/\\n/g;
-  $s =~ s/\r/\\r/g;
-  $s =~ s/\t/\\t/g;
-  $s =~ s/([\x00-\x1f])/sprintf('\\u%04x', ord($1))/ge;
-  return $s;
+# A text as bytes, its characters as UTF-8.
+# (Any $text) -> Str
+sub bytes_of {
+  my $text = "$_[0]";
+  utf8::encode($text) if utf8::is_utf8($text);
+  return $text;
+}
+
+# Bytes out of a text, as the characters they stand for.
+# (Str|undef $bytes) -> Str|undef
+sub characters {
+  my ($bytes) = @_;
+  utf8::decode($bytes) if defined $bytes;
+  return $bytes;
+}
+
+# The bytes that stand for a value in a text: its characters as UTF-8, and as
+# they are where each is one byte, since either may be joined to the other.
+# (Any $value) -> List of Str
+sub byte_forms {
+  my ($bytes, $raw) = ("$_[0]", "$_[0]");
+  utf8::encode($bytes);
+  return utf8::downgrade($raw, 1) && $raw ne $bytes ? ($bytes, $raw) : ($bytes);
 }
 
 # The encoded forms a value travels in: Basic and Bearer both carry base64,
 # a query credential is percent-encoded, and a JSON dump escapes it.
+# (Any $value) -> List of Str
 sub forms {
   my ($value) = @_;
-  my @out = ("$value");
-  my $add = sub {
-    my ($s) = @_;
-    push @out, $s if defined $s && '' ne $s && !grep { $_ eq $s } @out;
-  };
-  my $b = "$value";
-  utf8::encode($b) if utf8::is_utf8($b);
-  $add->(MIME::Base64::encode_base64($b, ''));
-  $add->(ProjectNameHelpers::escurl($value));
-  $add->(jsonesc($value));
-  return @out;
+  my @own = byte_forms($value);
+  my %met;
+  return grep { !$met{$_}++ } @own, MIME::Base64::encode_base64(bytes_of($value), ''),
+    ProjectNameHelpers::escurl($value), map { between(quote($_)) } @own;
 }
 
-# Register a secret value. Idempotent; shorter than `min` is not a secret
-# the SDK can mask without blanking ordinary text.
+# Longest first, so a prefix of one value cannot break another.
+# (Str @values) -> List of Str
+sub longest_first {
+  my @values = sort { length($b) <=> length($a) } @_;
+  return @values;
+}
+
+# Idempotent; shorter than `min` is not a secret the SDK can mask without
+# blanking ordinary text.
+# (ArrayRef $values, Int $min, Any $value) -> undef
+sub register {
+  my ($values, $min, $value) = @_;
+  return unless defined $value && !ref $value && length("$value") >= $min;
+  my %held = map { ($_ => 1) } @$values;
+  my @added = grep { length($_) >= $min && !$held{$_} } forms($value);
+  @$values = longest_first(@$values, @added) if @added;
+  return;
+}
+
 # (ProjectNameContext|undef $ctx, Any $value) -> undef
 sub add {
   my ($ctx, $value) = @_;
   my $cfg = config($ctx);
-  return unless defined $value && !ref $value && length("$value") >= $cfg->{min};
-  my $values = $cfg->{values};
-  my $changed = 0;
-  for my $form (forms($value)) {
-    next if length($form) < $cfg->{min} || grep { $_ eq $form } @$values;
-    push @$values, $form;
-    $changed = 1;
-  }
-  @$values = sort { length($b) <=> length($a) } @$values if $changed;
+  register($cfg->{values}, $cfg->{min}, $value);
+  return;
+}
+
+# For a value that is a secret of this call alone, which ends with it: a client
+# that kept each would hold and search more with every download.
+# (ProjectNameContext|undef $ctx, Any $value) -> undef
+sub add_call {
+  my ($ctx, $value) = @_;
+  my $cfg = config($ctx);
+  my $out = Voxgig::Struct::ismap($ctx) ? $ctx->{out} : undef;
+  register(Voxgig::Struct::ismap($out) ? $out->{clean} //= [] : $cfg->{values}, $cfg->{min}, $value);
   return;
 }
 
@@ -157,21 +323,239 @@ sub mask_value {
   return $cfg->{mask};
 }
 
-# The scalar comes back untouched when no value matches, so a number stays
-# a number.
+# As mask_value, for bytes out of a text.
+# (HashRef $cfg, Str $bytes) -> Str
+sub mask_bytes {
+  my ($cfg, $bytes) = @_;
+  return bytes_of(ProjectNameHelpers::as_text(mask_value($cfg, characters($bytes))));
+}
+
+# A text is read as bytes, so that a place in it is found without counting its
+# characters, and given back in what it came in. The scalar comes back
+# untouched when nothing matches, so a number stays a number.
+# (HashRef $cfg, Any $text) -> Any
 sub clean_string {
   my ($cfg, $text) = @_;
-  my $out = $text;
-  my $hit = 0;
+  my $bytes = bytes_of($text);
+  my $out = clean_bytes($cfg, $bytes);
+  return $text if $out eq $bytes;
+  utf8::decode($out) if utf8::is_utf8($text) || $bytes !~ /[^\x00-\x7f]/;
+  return $out;
+}
+
+# (HashRef $cfg, Str $text) -> Str
+sub clean_bytes {
+  my ($cfg, $text) = @_;
+  my $links = $cfg->{links};
+  return mask_bytes($cfg, $text) if $links && $links->{alone}{$text};
+  my @spans = index($text, '"') < 0 ? () : field_spans($cfg, \$text);
+  push @spans, link_spans($cfg, $links, \$text) if $links;
+  my $out = mask_spans($cfg, \$text, \@spans);
   for my $value (@{ $cfg->{values} }) {
-    next if index("$out", $value) < 0;
-    my $masked = mask_value($cfg, $value);
-    my $q = quotemeta $value;
-    $out = "$out";
-    $out =~ s/$q/$masked/g;
-    $hit = 1;
+    next if index($out, $value) < 0;
+    my $masked = mask_bytes($cfg, $value);
+    $out =~ s/\Q$value\E/$masked/g;
   }
-  return $hit ? $out : $text;
+  return $out;
+}
+
+# The secrets of a text are masked at once: a mask could hide a name or a link
+# from the next search. A registered value that holds a field, as a key file
+# does, is masked whole. A span is where it stands, from one place to another,
+# and what to write there.
+# (HashRef $cfg, ScalarRef $text, ArrayRef $spans) -> Str
+sub mask_spans {
+  my ($cfg, $text, $spans) = @_;
+  return $$text unless @$spans;
+
+  for my $value (@{ $cfg->{values} }) {
+    my $size = length $value;
+    for (my $at = index($$text, $value); -1 < $at; $at = index($$text, $value, $at + $size)) {
+      push @$spans, [$at, $at + $size, mask_bytes($cfg, $value)];
+    }
+  }
+
+  # Of two that stand in one place, the first found is written.
+  my @order = sort {
+    $spans->[$a][0] <=> $spans->[$b][0] || $spans->[$b][1] <=> $spans->[$a][1] || $a <=> $b
+  } 0 .. $#$spans;
+  my ($out, $last) = ('', [0, 0, '']);
+  for my $span (@{$spans}[@order]) {
+    if ($last->[1] <= $span->[0]) {
+      $out .= $last->[2] . substr($$text, $last->[1], $span->[0] - $last->[1]);
+      $last = $span;
+    }
+    elsif ($last->[1] < $span->[1]) {
+      $last = [$last->[0], $span->[1], mask_bytes($cfg, '')];
+    }
+  }
+  return $out . $last->[2] . substr($$text, $last->[1]);
+}
+
+# (HashRef $cfg, HashRef $links, ScalarRef $text) -> List of ArrayRef
+sub link_spans {
+  my ($cfg, $links, $text) = @_;
+  my @spans;
+  pos($$text) = 0;
+  while ($$text =~ /$URL_START/g) {
+    my $at = $-[0];
+    my $link = link_at($links, $text, $at);
+    push @spans, [$at, $at + length $link, mask_bytes($cfg, $link)] if defined $link;
+  }
+  return @spans;
+}
+
+# JSON inside a text: what stands under a sensitive name, and each string that
+# holds JSON or a link in turn. A text need not begin where a string does, so
+# each quote may open one: every second quote belongs to the same reading,
+# which masks a value within another once.
+# (HashRef $cfg, ScalarRef $text) -> List of ArrayRef
+sub field_spans {
+  my ($cfg, $text) = @_;
+  my $alone = $cfg->{links} ? $cfg->{links}{alone} : {};
+  my (@spans, %named);
+  my @masked = (0, 0);
+  my $reading = 0;
+  my $at = index($$text, '"');
+  while (-1 < $at) {
+    my $next = string_end($text, $at);
+    my $token = substr($$text, $at, $next - $at);
+    my $from = field_value($text, $next);
+    if ($masked[$reading] <= $from) {
+      $named{$token} = sensitive_key($cfg, characters(unquote($token))) unless exists $named{$token};
+      if ($named{$token}) {
+        my $to = $masked[$reading] = value_end($text, $from);
+        my $value = substr($$text, $from, $to - $from);
+        push @spans, [$from, $to, quote(mask_bytes($cfg, unquote($value) // ''))]
+          if '' ne $value && 'null' ne $value;
+      }
+    }
+    my $held = $token =~ $ESCAPED ? unquote_cut($token) : undef;
+    my $clear = defined $held ? clean_bytes($cfg, $held) : undef;
+    push @spans, [$at, $next, quote($clear)] if defined $held && $held ne $clear;
+    my $link = %$alone ? between($token) : '';
+    push @spans, [$at + 1, $at + 1 + length $link, mask_bytes($cfg, $link)] if $alone->{$link};
+    $reading = 1 - $reading;
+    $at = index($$text, '"', $at + 1 < $next - 1 ? $next - 1 : $at + 1);
+  }
+  return @spans;
+}
+
+# Where the value of a JSON field begins, for a name that ends at a place; -1
+# where no value follows it.
+# (ScalarRef $text, Int $at) -> Int
+sub field_value {
+  my ($text, $at) = @_;
+  my $colon = past_space($text, $at);
+  return $colon < length $$text && ':' eq substr($$text, $colon, 1) ? past_space($text, $colon + 1) : -1;
+}
+
+# (ScalarRef $text, Int $at) -> Int
+sub past_space {
+  my ($text, $at) = @_;
+  return $at if length $$text <= $at || ' ' lt substr($$text, $at, 1);
+  pos($$text) = $at;
+  return $$text =~ /[^\x00-\x20]/g ? $-[0] : length $$text;
+}
+
+# What a text states, as JSON does, for each field of a name.
+# (ScalarRef $text, Str $name) -> List of Str
+sub field_texts {
+  my ($text, $name) = @_;
+  my $token = quote(bytes_of($name));
+  my @out;
+  for (my $at = index($$text, $token); -1 < $at; $at = index($$text, $token, $at + 1)) {
+    my $from = field_value($text, $at + length $token);
+    push @out, unquote_cut(substr($$text, $from, string_end($text, $from) - $from))
+      if -1 < $from && '"' eq substr($$text, $from, 1);
+  }
+  return grep { defined $_ } @out;
+}
+
+# Past the JSON string that begins at a place: a quote ends it unless an odd
+# run of backslashes stands before that quote.
+# (ScalarRef $text, Int $at) -> Int
+sub string_end {
+  my ($text, $at) = @_;
+  while (1) {
+    my $quote = index($$text, '"', $at + 1);
+    return length $$text if $quote < 0;
+    return $quote + 1 if '\\' ne substr($$text, $quote - 1, 1);
+    my $held = substr($$text, $at, $quote - $at);
+    $held =~ /.*[^\\]/s;
+    return $quote + 1 unless (length($held) - $+[0]) % 2;
+    $at = $quote;
+  }
+}
+
+# Past the JSON value that begins at a place, a list or a map whole.
+# (ScalarRef $text, Int $at) -> Int
+sub value_end {
+  my ($text, $at) = @_;
+  my $depth = 0;
+  while (1) {
+    my $sought = $depth ? $NESTED : $VALUE;
+    pos($$text) = $at;
+    return length $$text unless $$text =~ /$sought/g;
+    my ($from, $size) = ($-[0], $+[0] - $-[0]);
+    my $found = substr($$text, $from, 1);
+    if ('"' eq $found) {
+      $at = string_end($text, $from);
+      return $at unless $depth;
+    }
+    elsif ('[' eq $found || '{' eq $found) {
+      $depth += $size;
+      $at = $from + $size;
+    }
+    elsif ($depth <= $size) {
+      return $from + $depth;
+    }
+    else {
+      $depth -= $size;
+      $at = $from + $size;
+    }
+  }
+}
+
+# What a JSON string says; undef where the text is no whole one. By hand, as
+# JSON::PP refuses half of a surrogate pair.
+# (Str $token) -> Str|undef
+sub unquote {
+  my ($token) = @_;
+  return undef unless 1 < length $token && '"' eq substr($token, 0, 1) && '"' eq substr($token, -1);
+  my $inside = substr($token, 1, -1);
+  return $inside if index($inside, '\\') < 0;
+  my $whole = 1;
+  $inside =~ s{$ESCAPE}{
+    my $said = defined $1 ? $SAID{$1} : defined $4 ? chr hex $4
+      : defined $2 ? chr(0x10000 + ((hex($2) - 0xD800) << 10) + hex($3) - 0xDC00) : undef;
+    $whole = 0 unless defined $said;
+    utf8::encode($said //= '');
+    $said;
+  }ge;
+  return $whole ? $inside : undef;
+}
+
+# A JSON string as JSON.stringify writes it.
+# (Str $text) -> Str
+sub quote {
+  my ($text) = @_;
+  $text =~ s/($UNSAFE)/$ESCAPES{$1} || sprintf('\\u%04x', ord characters($1))/ge;
+  return qq("$text");
+}
+
+# What stands between a string's quotes, the last of which a cut text lacks.
+# (Str $token) -> Str
+sub between {
+  my ($token) = @_;
+  return 1 < length $token && '"' eq substr($token, -1) ? substr($token, 1, -1) : substr($token, 1);
+}
+
+# As unquote, for a string that may run past the end of its text.
+# (Str $token) -> Str|undef
+sub unquote_cut {
+  my ($token) = @_;
+  return unquote($token) // unquote($token . '"') // unquote($token =~ s/$CUT//r . '"');
 }
 
 sub sensitive_key {
@@ -370,10 +754,9 @@ sub clean_name {
 # (ProjectNameContext|undef $ctx, Any $val) -> Any
 sub clean {
   my ($ctx, $val) = @_;
-  my $cfg = config($ctx);
+  return $val unless defined $val && config($ctx)->{active};
 
-  return $val unless $cfg->{active};
-  return $val unless defined $val;
+  my $cfg = call_config($ctx);
   return clean_string($cfg, $val) unless ref $val;
 
   my $bin = binary_bodies($ctx);
@@ -460,18 +843,14 @@ sub key {
   return sensitive_key(config($ctx), $key);
 }
 
-# Whether a named value is a secret: by its name, or by a registered value
+# Whether a named value is a secret: by its name, or since clean would mask what
 # it holds. Answered with clean off too: a redirect asks, not a diagnostic.
 # (ProjectNameContext|undef $ctx, Any $key, Any $value) -> Bool
 sub secret {
   my ($ctx, $key, $value) = @_;
-  my $cfg = config($ctx);
+  my $cfg = call_config($ctx);
   return 1 if sensitive_key($cfg, $key);
-  return 0 unless defined $value && !ref $value;
-  for my $v (@{ $cfg->{values} }) {
-    return 1 if index("$value", $v) >= 0;
-  }
-  return 0;
+  return defined $value && !ref $value && "$value" ne clean_string($cfg, $value) ? 1 : 0;
 }
 
 package ProjectNameUtilities;
@@ -488,6 +867,12 @@ $REGISTRY{clean} = sub {
 $REGISTRY{clean_add} = sub {
   my ($ctx, $value) = @_;
   return ProjectNameCleanSupport::add($ctx, $value);
+};
+
+# (ProjectNameContext|undef $ctx, Any $value) -> undef
+$REGISTRY{clean_add_call} = sub {
+  my ($ctx, $value) = @_;
+  return ProjectNameCleanSupport::add_call($ctx, $value);
 };
 
 # (ProjectNameContext|undef $ctx, Any $key, Any $value) -> Bool

@@ -334,7 +334,11 @@ sub done {
   $state->{origin} = $origin;
   my $location = ProjectNameUtilities::header_value($result->{headers}, 'location');
   my $at = '' eq $location ? undef : ProjectNameUtilities::resolve_location("$url", $location);
-  $state->{location} = $at if defined $at && ProjectNameUtilities::parse_url($at);
+  return unless defined $at && ProjectNameUtilities::parse_url($at);
+  $state->{location} = $at;
+  # The session keeps this URL, so its mask outlives the call that met it.
+  $self->_capability($ctx, { url => $at })
+    if $origin ne (ProjectNameBinarySession::origin_of($at) // '');
   return;
 }
 
@@ -628,7 +632,9 @@ sub _capability {
   my ($self, $ctx, $token) = @_;
   my $add = ref $ctx && $ctx->{utility} ? $ctx->{utility}{clean_add} : undef;
   return unless ref $add eq 'CODE';
-  $add->($ctx, $token->{url}) if defined $token->{url} && !ref $token->{url};
+  if (defined $token->{url} && !ref $token->{url}) {
+    $add->($ctx, $_) for ProjectNameUtilities::capability_forms($ctx, $token->{url});
+  }
   for my $value (values %{ ref $token->{match} eq 'HASH' ? $token->{match} : {} }) {
     $add->($ctx, $value) if defined $value && !ref $value;
   }
