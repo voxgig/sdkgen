@@ -1207,6 +1207,7 @@ sub drain {
     # Wider than the trickle's gap by more than a loaded machine's stall.
     ($res, $err) = $fetch->({ idle => 1500 }, '/trickle', $read);
     same(drain($res), 'xxxxxxxx', 'L5: a trickle within idle');
+    ok(eval { $res->{cancel}->(); 1 }, "L5: an answer read to its end can be let go: $@");
 
     ($res, $err) = $fetch->({ connect => 1, idle => 1 }, '/trickle', {});
     same(drain($res), 'xxxxxxxx', 'L6: a record request is not a transfer');

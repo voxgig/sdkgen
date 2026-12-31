@@ -1625,7 +1625,7 @@ tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
-tm/perl/t/codec_test.t 5c65d9c7487c
+tm/perl/t/codec_test.t af2c85ee16aa
 tm/perl/t/construction.t ad8c85310bfb
 tm/perl/t/feature.t f4fd2e7f55d5
 tm/perl/t/feature_corpus.t 6d50a8a72a63
@@ -1655,7 +1655,7 @@ tm/perl/utility/done.pm 39805a50b510
 tm/perl/utility/feature_add.pm 92734ba5a343
 tm/perl/utility/feature_hook.pm 1aa1d34b7656
 tm/perl/utility/feature_init.pm ce60d84069c4
-tm/perl/utility/fetcher.pm 3ac816d40a8e
+tm/perl/utility/fetcher.pm 3463cadbc27b
 tm/perl/utility/graphql.pm 89e2330e48a5
 tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm 8c42cee541e7

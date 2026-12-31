@@ -666,14 +666,16 @@ sub _stream_once {
 
   my $headers = _joined_headers($res->{headers});
   my $done = 'HEAD' eq $method || $res->{status} =~ /^[23]04$/ ? 1 : 0;
-  my $next = _body_chunks($handle, $headers, $signal, sub { $handle->close });
+  # HTTP::Tiny dies where it closes a connection a second time.
+  my $close = _once(sub { $handle->close });
+  my $next = _body_chunks($handle, $headers, $signal, $close);
 
   return ({
     'status' => int($res->{status} || 0),
     'statusText' => (defined $res->{reason} ? "$res->{reason}" : ''),
     'headers' => $headers,
     'stream' => sub { $done ? undef : $next->() },
-    'cancel' => sub { $done = 1; $handle->close if $handle },
+    'cancel' => sub { $done = 1; $close->() },
     'json' => sub { undef },
   }, undef);
 }
