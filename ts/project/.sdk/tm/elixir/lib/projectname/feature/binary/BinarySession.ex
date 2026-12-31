@@ -83,7 +83,13 @@ defmodule ProjectName.BinarySession do
 
         if is_binary(from.host) do
           put_state(ent, origin: Origin.origin_of(url))
-          if location != "", do: put_state(ent, location: to_string(URI.merge(from, location)))
+
+          if location != "" do
+            at = to_string(URI.merge(from, location))
+            put_state(ent, location: at)
+            # The session keeps this URL, so its mask outlives the call that met it.
+            if not Transfer.same_origin?(url, at), do: capability(ctx, %{"url" => at})
+          end
         end
       rescue
         _ -> :ok
@@ -211,7 +217,8 @@ defmodule ProjectName.BinarySession do
   end
 
   defp capability(ctx, token) do
-    if token["url"] != nil, do: ProjectName.Utility.clean_add(ctx, token["url"])
+    if token["url"] != nil,
+      do: Enum.each(Transfer.capability_forms(ctx, token["url"]), &ProjectName.Utility.clean_add(ctx, &1))
 
     Enum.each(Map.values(token["match"] || %{}), fn v ->
       if is_binary(v), do: ProjectName.Utility.clean_add(ctx, v)

@@ -31,6 +31,7 @@ defmodule ProjectName.PrimaryUtilityTest do
   use ExUnit.Case
 
   alias Voxgig.Struct, as: S
+  alias ProjectName.Helpers, as: H
   alias ProjectName.Omni, as: O
   alias ProjectName.Utility, as: U
 
@@ -56,6 +57,22 @@ defmodule ProjectName.PrimaryUtilityTest do
              "cases, or mark the fixture PENDING in .sdk/test/primary/"
 
     node
+  end
+
+  # One further set of a corpus section, which an older test.json does not hold.
+  defp runcodec(run, name, kind, subject) do
+    label = "primary.#{name}.#{kind}"
+
+    case run.spec[name][kind] do
+      %{"set" => set} = node when is_list(set) ->
+        assert [] != set, "corpus section '#{label}' is EMPTY - zero cases would run"
+        O.reset_cases()
+        run.runsetflags.(node, %{name: label}, subject)
+        IO.puts("\nPRIMARY #{name}.#{kind}: CASES #{O.cases()} (vendored omni)")
+
+      _ ->
+        IO.puts("SKIP [#{label}]: this project's test.json has no such section")
+    end
   end
 
   # DEF.setup.a: a section's own client options (the base URL makeSpec
@@ -299,6 +316,31 @@ defmodule ProjectName.PrimaryUtilityTest do
     if S.ismap(out) and S.getprop(out, "status_text") != nil, do: neutral_result(out), else: out
   end
 
+  # The clean settings a case is written for, whatever this project sets.
+  defp cleaning(given) do
+    keys = ["key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie", "credential", "signature"]
+    settings = S.jm(["active", true, "hint", 0, "keys", S.jt(keys), "mask", "[redacted]", "min", 4])
+    Enum.each(H.entries(given), fn {key, value} -> S.setprop(settings, key, value) end)
+    settings
+  end
+
+  # What clean makes of a value in a call that holds what a case says it does:
+  # its client's clean settings, the places of its entity's links, the entity's
+  # data, and the answer.
+  defp clean_held(args) do
+    held = argnode(args, 0)
+
+    S.scope(fn ->
+      sdk = ProjectName.test(nil, O.at_path(S.jm(["clean", cleaning(S.getprop(held, "clean"))])))
+      ctx = livectx(held, sdk: sdk)
+      file = S.jm(["links", S.getprop(held, "links")])
+      S.setprop(ctx, "config", S.jm(["entity", S.jm(["file", file])]))
+      S.setprop(ctx, "entity", S.jm(["_name", "file", "_data", S.getprop(held, "data")]))
+      S.setprop(ctx, "cleancfg", S.getprop(ProjectName.get_root_ctx(sdk), "cleancfg"))
+      U.clean(ctx, S.getprop(held, "value"))
+    end)
+  end
+
   # --- the corpus ----------------------------------------------------------
 
   test "the primary corpus runs through the vendored omni engine", %{run: run, sdk: sdk} do
@@ -443,6 +485,12 @@ defmodule ProjectName.PrimaryUtilityTest do
     # grow without editing this line, and a section that stopped running
     # trips it.
     assert ran >= 66, "the primary corpus executed only #{ran} cases"
+  end
+
+  for kind <- ["text", "link"] do
+    test "the clean.#{kind} corpus section, each case in a call of its own", %{run: run} do
+      runcodec(run, "clean", unquote(kind), &clean_held/1)
+    end
   end
 
   # prepare_auth reads its options off the CLIENT (as the reference does, via

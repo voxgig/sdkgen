@@ -1837,7 +1837,8 @@ defmodule ProjectName.BinaryHardeningTest do
                        "H45: a save whose final sync or close fails places nothing",
                        "every answer the loop leaves is let go once, a broken one before the rest is asked for",
                        "H46: an answer returned beside an error is let go",
-                       "H46: an answer returned beside an error to a save's first request is let go"],
+                       "H46: an answer returned beside an error to a save's first request is let go",
+                       "a link that a token's match holds is masked on the error, and the token still resumes"],
                     else: []),
                 else: []),
             else: []) ++
@@ -3003,6 +3004,24 @@ defmodule ProjectName.BinaryHardeningTest do
     assert released.() == 1, "the answer returned beside the error was let go #{released.()} time(s)"
   end
 
+  defp run("a link that a token's match holds is masked on the error, and the token still resumes", _base) do
+    file = Path.join(tmpdir(), "a.bin")
+    {f, _} = scripted(fn _, _, n -> if n == 1, do: cut(7000), else: rest(7000) end)
+    sdk = via(f, [{"attempts", 1}])
+    root = S.getprop(sdk, "_rootctx")
+    links = fn _ -> S.jt(["at"]) end
+    config = ProjectName.OriginHarness.changed(S.getprop(root, "config"), ["entity", @r.entity, "links"], links)
+    S.setprop(root, "config", config)
+    {ent, mod, hh} = handle(sdk, @r)
+    match = S.setprop(mod.match_get(ent), "at", "https://files.test/a?sig=1")
+    mod.data_set(ent, match)
+    mod.match_set(ent, match)
+    err = refused(fn -> BinaryHandle.save(hh, file, keepPartial: true) end)
+    assert err.resume["match"]["at"] == "[redacted]"
+    BinaryHandle.save(hh, file, resume: err.resume)
+    assert File.read!(file) == @full
+  end
+
   defp run("H22 B10: a progress callback that raises never changes a put; info() has the bytes sent", _base) do
     for p <- [fn _ -> raise "CALLER-CALLBACK" end, fn _ -> throw(:caller) end] do
       {f, _} = scripted(&ok_json/3)
@@ -4025,6 +4044,7 @@ defmodule ProjectName.BinarySessionTest do
   alias ProjectName.{Binary, BinaryHandle, BinaryTestSlots}
 
   @size 5000
+  @signed "q8Zt4LmW2xYb"
 
   @found (fn ->
             alias ProjectName.Helpers, as: H
@@ -4220,6 +4240,12 @@ defmodule ProjectName.BinarySessionTest do
   defp chunks(bytes, n), do: for(i <- 0..(div(byte_size(bytes) - 1, n))//1, do: binary_part(bytes, i * n, min(n, byte_size(bytes) - i * n)))
 
   defp clean(sdk, v), do: ProjectName.Utility.clean(S.getprop(sdk, "_rootctx"), v)
+
+  # A client of a session masks its URL in every form that says where it is.
+  defp masks_session(sdk, url) do
+    for form <- [url, String.replace_prefix(url, "http://", ""), "signature=" <> @signed, @signed],
+        do: assert(clean(sdk, form) == "[redacted]", "a client shows " <> form)
+  end
 
   # A token through JSON, as another process would hold it.
   defp through_json(token), do: ProjectName.Json.parse(S.jsonify(ProjectName.Helpers.deep(token), S.jm(["indent", 0])))
@@ -4481,10 +4507,17 @@ defmodule ProjectName.BinarySessionTest do
     fault(nil)
     told = kept(id(ent, mod)).location
     refute clean(sdk, told) =~ told
+    masks_session(sdk, told)
     assert refused(fn -> mod.send(ent, content(7)) end).code == "binary_redirect_refused"
-    url = mod.token(ent)["url"]
+    token = mod.token(ent)
+    url = token["url"]
     assert String.starts_with?(url, other), url
     refute clean(sdk, url) =~ url
+    assert url == told
+    later = client(base, [{"hosts", S.jt(["localhost"])}])
+    {again, _} = entity(later, ref)
+    mod.resume(again, token)
+    masks_session(later, told)
   end
 
   defp run("write: false refuses before any request", ref, %{base: base}) do
@@ -4911,7 +4944,8 @@ defmodule ProjectName.BinarySessionTest do
     cond do
       method == "POST" ->
         sid = "s#{map_size(s.kept)}"
-        location = if(fault == :elsewhere, do: elsewhere, else: "") <> url <> "/" <> sid
+        at = url <> "/" <> sid
+        location = if fault == :elsewhere, do: elsewhere <> at <> "?signature=" <> @signed, else: at
         size = ProjectName.Transfer.plain(ProjectName.Json.parse(body))["size"]
         k = %{size: size, bytes: "", dialect: dialect, location: location}
         {{201, json() ++ [{"location", location} | own], %{"id" => sid, "size" => size, "offset" => 0}}, put_in(s.kept[sid], k)}

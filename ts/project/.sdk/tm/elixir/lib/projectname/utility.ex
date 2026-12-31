@@ -51,6 +51,7 @@ defmodule ProjectName.Utility do
     reg = [
       {"clean", &Clean.clean_impl/2},
       {"clean_add", &Clean.clean_add_impl/2},
+      {"clean_add_call", &Clean.clean_add_call_impl/2},
       {"clean_secret", &Clean.clean_secret_impl/3},
       {"done", &Done.done_impl/1},
       {"make_error", &MakeError.make_error_impl/2},
@@ -131,6 +132,8 @@ defmodule ProjectName.Utility do
   def clean(ctx, v), do: u(ctx, "clean").(ctx, v)
   @spec clean_add(vmap() | nil, term()) :: term()
   def clean_add(ctx, v), do: u(ctx, "clean_add").(ctx, v)
+  @spec clean_add_call(vmap() | nil, term()) :: term()
+  def clean_add_call(ctx, v), do: u(ctx, "clean_add_call").(ctx, v)
 
   # The shipped predicate where a caller-built utility carries none.
   @spec clean_secret(vmap() | nil, term(), term()) :: boolean()
@@ -173,6 +176,7 @@ defmodule ProjectName.Utility do
   defdelegate splitvalues(values), to: Clean
   defdelegate make_clean_config(cleanopts), to: Clean
   defdelegate clean_add_impl(ctx, value), to: Clean
+  defdelegate clean_add_call_impl(ctx, value), to: Clean
   defdelegate clean_add_sensitive(ctx, val), to: Clean
   defdelegate clean_impl(ctx, val), to: Clean
   defdelegate clean_exception(ctx, e), to: Clean

@@ -479,7 +479,7 @@ defmodule ProjectName.Fetcher do
 
   # The one way to send a request to another origin: bare, with the headers
   # given and nothing of the client's. A credential among them is the link's
-  # own, sent as stated and masked from then on.
+  # own, sent as stated and masked for its call.
   @spec bare_request(Utility.vmap(), binary(), Utility.vmap() | nil) :: Utility.pair(term())
   def bare_request(ctx, url, given \\ nil) do
     headers = S.jm([])
@@ -510,10 +510,10 @@ defmodule ProjectName.Fetcher do
 
   # The whole value, and the token after a scheme word.
   defp add_stated(ctx, value) do
-    Utility.clean_add(ctx, value)
+    Utility.clean_add_call(ctx, value)
 
     case Regex.run(~r/\A[A-Za-z][\w.+-]*\s+(\S+)\z/, String.trim(value)) do
-      [_, token] -> Utility.clean_add(ctx, token)
+      [_, token] -> Utility.clean_add_call(ctx, token)
       nil -> :ok
     end
   end
