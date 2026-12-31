@@ -7,7 +7,11 @@ export interface Slot {
   info: FileInfo
 }
 
-export function slotKey(kind: 'show' | 'episode', id: string, slot: string): string {
+// `incoming` holds files that arrived at a link and `multipart` the parts of
+// one, each by its upload, until the API takes them.
+type SlotKind = 'show' | 'episode' | 'incoming' | 'multipart'
+
+export function slotKey(kind: SlotKind, id: string, slot: string): string {
   return `${kind}/${id}/${slot}`
 }
 
@@ -34,6 +38,10 @@ export class SlotStore {
 
   info(key: string): FileInfo | undefined {
     return this.slots.get(key)?.info
+  }
+
+  delete(key: string): boolean {
+    return this.slots.delete(key)
   }
 
   deletePrefix(prefix: string): number {

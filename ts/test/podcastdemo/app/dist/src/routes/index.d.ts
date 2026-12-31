@@ -1,3 +1,4 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppContext } from '../context.js';
-export default function routes(ctx: AppContext): (fastify: FastifyInstance) => Promise<void>;
+import type { Storage } from '../storage.js';
+export default function routes(ctx: AppContext, storage?: Storage): (fastify: FastifyInstance) => Promise<void>;

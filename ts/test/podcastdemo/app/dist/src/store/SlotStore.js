@@ -23,6 +23,9 @@ export class SlotStore {
     info(key) {
         return this.slots.get(key)?.info;
     }
+    delete(key) {
+        return this.slots.delete(key);
+    }
     deletePrefix(prefix) {
         let count = 0;
         for (const key of [...this.slots.keys()]) {

@@ -16,7 +16,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const def = parse(readFileSync(resolve(here, 'def/podcastdemo-1.0.0-openapi-3.0.0.yaml'), 'utf-8'))
 
 const METHODS = ['get', 'put', 'post', 'delete', 'patch', 'head']
-const SERVE_LIMITS = { audio: 4096, artwork: 4096, transcript: 1024, sessions: 3 }
+const SERVE_LIMITS = { audio: 4096, artwork: 4096, transcript: 1024, sessions: 3, partSize: 40 }
 
 function deref(node: any): any {
   if (node && 'string' === typeof node.$ref) {
@@ -255,29 +255,91 @@ async function scenarios() {
   await call(patch(40, Buffer.alloc(file.length)), 413)
   await call(patch(40, file.subarray(40), { 'upload-offset': 'x' }), 400)
   await call(patch(40, file.subarray(40)), 204)
-  const extra: string[] = []
-  for (;;) {
-    const res = await fetch(`${base}/api/upload`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ show_id: made.id, episode_id: ep.id, size: 1 }),
-    })
-    if (201 !== res.status) break
-    extra.push((await res.json()).id)
+  // Opens as many as the server allows, unchecked: how many depends on it.
+  const fill = async (path: string, body?: unknown): Promise<Response[]> => {
+    const opened: Response[] = []
+    for (;;) {
+      const res = await fetch(base + path, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      if (!res.ok) return opened
+      opened.push(res)
+    }
   }
+  const spec = { show_id: made.id, episode_id: ep.id, size: 1 }
+  const extra = await fill('/api/upload', spec)
   await call(up({ size: 1 }), 429)
-  for (const id of [...extra, session.id]) await call({ op: item('DELETE'), params: { upload_id: id } }, 204)
+  for (const { id } of [session, ...(await Promise.all(extra.map((r) => r.json())))]) {
+    await call({ op: item('DELETE'), params: { upload_id: id } }, 204)
+  }
+
+  console.log('\nlinks to the storage')
+  const store = (url: string, bytes: Buffer, type: string) =>
+    fetch(url, { method: 'PUT', headers: { 'content-type': type }, body: new Uint8Array(bytes) })
+  await call({ op: epOp('GET', '/audio-download-link'), params: epIds }, 200)
+  const link = await (await call({ op: epOp('POST', '/audio-upload-link'), params: epIds }, 201)).json()
+  const complete = { op: epOp('POST', '/audio-upload-complete'), params: epIds, ...json({ upload_id: link.upload_id }) }
+  await call(complete, 400)
+  await store(link.url, wav, link.headers['content-type'])
+  await call(complete, 200)
+  await fill(`/api/show/${made.id}/episode/${ep.id}/audio-upload-link`)
+  await call({ op: epOp('POST', '/audio-upload-link'), params: epIds }, 429)
+
+  const graph = await (await call({ op: epOp('POST', '/audio-session'), params: epIds }, 200)).json()
+  const google = await call({ op: epOp('POST', '/audio-resumable'), params: epIds }, 200)
+  const open = await fill(`/api/show/${made.id}/episode/${ep.id}/audio-session`)
+  await call({ op: epOp('POST', '/audio-session'), params: epIds }, 429)
+  await call({ op: epOp('POST', '/audio-resumable'), params: epIds }, 429)
+  const more = await Promise.all(open.map(async (r) => (await r.json()).uploadUrl))
+  for (const url of [graph.uploadUrl, google.headers.get('location')!, ...more]) {
+    await fetch(url, { method: 'DELETE' })
+  }
+
+  console.log('\nuploads in parts')
+  const many = (body: Record<string, unknown>) => ({ op: 'POST /api/multipart', ...json({ ...spec, ...body }) })
+  const multipart = await (await call(many({ size: file.length, digest: await reprOf(file) }), 201)).json()
+  await call(many({ size: 0 }), 400)
+  await call(many({ size: limits.audio + 1 }), 413)
+  await call(many({ episode_id: 'missing' }), 404)
+  const mid = { multipart_id: multipart.id }
+  const parts = (m: string, rest = '') => `${m} /api/multipart/{multipart_id}${rest}`
+  const partLink = parts('POST', '/part/{part_number}')
+  await call({ op: parts('GET'), params: mid }, 200)
+  await call({ op: parts('POST', '/complete'), params: mid, ...json({ parts: [] }) }, 400)
+  const count = Math.ceil(file.length / multipart.part_size)
+  for (let n = 1; n <= count; n++) {
+    const { upload_url } = await (
+      await call({ op: partLink, params: { ...mid, part_number: String(n) } }, 201)
+    ).json()
+    const from = (n - 1) * multipart.part_size
+    await store(upload_url, file.subarray(from, from + multipart.part_size), 'application/octet-stream')
+  }
+  await call({ op: partLink, params: { ...mid, part_number: String(count + 1) } }, 400)
+  const held = await (await call({ op: parts('GET', '/part'), params: mid }, 200)).json()
+  const stated = held.map(({ part_number, etag }: any) => ({ part_number, etag }))
+  await call({ op: parts('POST', '/complete'), params: mid, ...json({ parts: stated }) }, 200)
+  const filled = await fill('/api/multipart', spec)
+  await call(many({}), 429)
+  for (const { id } of await Promise.all(filled.map((r) => r.json()))) {
+    await call({ op: parts('DELETE'), params: { multipart_id: id } }, 204)
+  }
 
   console.log('\nnot found and unauthorized, every operation')
   for (const op of declared.keys()) {
     const [method] = op.split(' ')
-    const known = { ...ids, upload_id: 'missing' }
+    const none = { upload_id: 'missing', multipart_id: 'missing', part_number: '1' }
+    const known = { ...ids, ...none }
     const headers = op.endsWith('{upload_id}') && ['HEAD', 'PATCH'].includes(method) ? TUS : {}
     await call({ op, params: known, auth: false }, 401)
     if (declared.get(op)!.has('404')) {
       const missing: Record<string, string> = op.includes('{episode_id}')
         ? { ...ids, episode_id: 'missing' }
-        : { show_id: 'missing', upload_id: 'missing' }
+        : { show_id: 'missing', ...none }
       const body =
         'PATCH' === method ? typed(OFFSET, Buffer.alloc(1), { 'upload-offset': '0', ...TUS })
         : op.endsWith('/artwork') && 'PUT' === method ? typed('image/png', png)
@@ -285,7 +347,10 @@ async function scenarios() {
         : op.endsWith('/transcript') && 'PUT' === method ? typed('text/vtt', vtt)
         : op.endsWith('/episode') && 'POST' === method ? { body: form({ title: 'E', audio: wav }) }
         : op.endsWith('/publish') ? json({ publish: true })
-        : 'POST /api/upload' === op ? json({ show_id: 'missing', episode_id: 'missing', size: 1 })
+        : ['POST /api/upload', 'POST /api/multipart'].includes(op)
+          ? json({ show_id: 'missing', episode_id: 'missing', size: 1 })
+        : op.endsWith('/audio-upload-complete') ? json({ upload_id: 'missing' })
+        : op.endsWith('/complete') ? json({ parts: [] })
         : ['PUT'].includes(method) ? json({ name: 'x', title: 'x' })
         : { headers }
       await call({ op, params: missing, ...body, headers: { ...headers, ...body.headers } }, 404)
@@ -303,11 +368,14 @@ async function main() {
   token = config.token
   let close = async () => {}
   if (serve) {
-    const app = await buildApp({ config: { limits: SERVE_LIMITS } })
-    await app.fastify.listen({ host: '127.0.0.1', port: 0 })
+    const app = await buildApp({ config: { limits: SERVE_LIMITS }, second: true })
+    const servers = [app.fastify, app.second!.fastify, app.third!.fastify]
+    for (const server of servers) await server.listen({ host: '127.0.0.1', port: 0 })
     base = `http://127.0.0.1:${(app.fastify.server.address() as AddressInfo).port}`
     limits = app.ctx.config.limits
-    close = () => app.fastify.close()
+    close = async () => {
+      for (const server of servers) await server.close()
+    }
   } else {
     base = process.env.PODCASTDEMO_URL || `http://${config.host}:${config.port}`
     limits = config.limits

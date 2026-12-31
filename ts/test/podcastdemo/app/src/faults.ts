@@ -9,9 +9,13 @@ import type { AppContext } from './context.js'
 import { badRequest } from './errors.js'
 import { newId } from './store/RecordStore.js'
 import type { SecondOrigin } from './second.js'
-import { type DownloadEvent, type Intercept, planDownload } from './transfer.js'
+import type { StorageIntercept } from './storage.js'
+import { type DownloadEvent, planDownload } from './transfer.js'
 
-export type Phase = 'request' | 'answer' | 'download'
+export type Phase = 'request' | 'answer' | 'download' | 'store'
+
+const ORIGINS = ['api', 'second'] as const
+export type Origin = (typeof ORIGINS)[number]
 
 interface ParamSpec {
   kind: 'int' | 'string'
@@ -26,6 +30,8 @@ interface FaultSpec {
   params: Record<string, ParamSpec>
   // A body fault does nothing to a download that sends no body.
   body?: boolean
+  // The one origin where the fault can fire.
+  only?: Origin
 }
 
 const BYTES: ParamSpec = { kind: 'int', min: 0 }
@@ -69,7 +75,7 @@ export const FAULTS: Record<string, FaultSpec> = {
     phase: (method) => (['GET', 'HEAD'].includes(method) ? 'download' : 'request'),
     params: {
       status: { kind: 'int', default: 307, oneOf: [302, 307, 308] },
-      to: { kind: 'string', default: 'same', oneOf: ['same', 'second'] },
+      to: { kind: 'string', default: 'same', oneOf: ['same', 'second', 'third'] },
     },
   },
   status: {
@@ -78,6 +84,10 @@ export const FAULTS: Record<string, FaultSpec> = {
       status: { kind: 'int', default: 503, min: 400, max: 599 },
       retryAfter: { kind: 'int', min: 0 },
     },
+  },
+  notready: {
+    phase: fixed('answer'),
+    params: { retryAfter: { kind: 'int', default: 1, min: 0 } },
   },
   wrongtype: {
     phase: fixed('answer'),
@@ -89,11 +99,13 @@ export const FAULTS: Record<string, FaultSpec> = {
   },
   early: { phase: fixed('request'), params: { status: { kind: 'int', default: 413, min: 400, max: 599 } } },
   stallread: { phase: fixed('request'), params: { ms: HOLD_MS } },
+  partlost: { phase: fixed('store'), only: 'second', params: {} },
 }
 
 export interface Match {
   method?: string
   path?: string
+  origin?: Origin
 }
 
 export interface ArmedFault {
@@ -109,6 +121,7 @@ export interface FiredFault {
   fault: string
   method: string
   path: string
+  origin?: Origin
 }
 
 function readParams(name: string, body: Record<string, unknown>) {
@@ -139,23 +152,24 @@ function readParams(name: string, body: Record<string, unknown>) {
 function readMatch(value: unknown): Match {
   if (undefined === value) return {}
   if (null == value || 'object' !== typeof value) throw badRequest('match must be an object')
-  const { method, path, ...rest } = value as Record<string, unknown>
-  if (0 < Object.keys(rest).length) throw badRequest('match takes only method and path')
+  const { method, path, origin, ...rest } = value as Record<string, unknown>
+  if (0 < Object.keys(rest).length) throw badRequest('match takes only method, path, and origin')
   if (undefined !== method && 'string' !== typeof method) throw badRequest('match.method must be a string')
   if (undefined !== path && ('string' !== typeof path || !path.startsWith('/'))) {
     throw badRequest('match.path must start with /')
   }
+  if (undefined !== origin && !ORIGINS.includes(origin as Origin)) {
+    throw badRequest(`match.origin must be one of ${ORIGINS.join(', ')}`)
+  }
   return {
     ...(undefined === method ? {} : { method: method.toUpperCase() }),
     ...(undefined === path ? {} : { path }),
+    ...(undefined === origin ? {} : { origin: origin as Origin }),
   }
 }
 
-function pathOf(request: FastifyRequest): string {
-  return request.url.split('?')[0]
-}
-
-function matches(match: Match, method: string, path: string): boolean {
+function matches(match: Match, origin: Origin, method: string, path: string): boolean {
+  if ((match.origin ?? 'api') !== origin) return false
   if (match.method && match.method !== method) return false
   if (!match.path) return true
   return match.path.endsWith('*') ? path.startsWith(match.path.slice(0, -1)) : match.path === path
@@ -216,7 +230,7 @@ export class FaultStore {
 
   constructor(
     private readonly ctx: AppContext,
-    private readonly second?: SecondOrigin,
+    private readonly others: Record<string, SecondOrigin> = {},
   ) {}
 
   arm(body: unknown): ArmedFault {
@@ -230,10 +244,15 @@ export class FaultStore {
     if (!Number.isSafeInteger(count) || (count as number) < 1) throw badRequest('count must be a positive integer')
     const params = readParams(name, input)
     if ('shortlength' === name && 0 === params.by) throw badRequest('by must not be zero')
-    if ('redirect' === name && 'second' === params.to && !this.second) {
-      throw badRequest('No second origin is running')
+    const match = readMatch(input.match)
+    const { only } = FAULTS[name]
+    if (only && only !== match.origin) throw badRequest(`Fault ${name} needs match.origin ${only}`)
+    for (const origin of [match.origin ?? 'api', params.to ?? 'same'] as string[]) {
+      if (!['api', 'same'].includes(origin) && !this.others[origin]) {
+        throw badRequest(`No ${origin} origin is running`)
+      }
     }
-    const fault: ArmedFault = { id: newId(), fault: name, match: readMatch(input.match), count: count as number, params }
+    const fault: ArmedFault = { id: newId(), fault: name, match, count: count as number, params }
     this.armed.push(fault)
     return fault
   }
@@ -252,17 +271,29 @@ export class FaultStore {
     this.held.clear()
   }
 
-  private take(phase: Phase, method: string, path: string, hasBody = true): ArmedFault | undefined {
+  private take(
+    origin: Origin,
+    phase: Phase,
+    { method, url }: FastifyRequest,
+    hasBody = true,
+  ): ArmedFault | undefined {
+    const path = url.split('?')[0]
     const at = this.armed.findIndex(
       (f) =>
         FAULTS[f.fault].phase(method) === phase &&
         (hasBody || !FAULTS[f.fault].body) &&
-        matches(f.match, method, path),
+        matches(f.match, origin, method, path),
     )
     if (at < 0) return undefined
     const fault = this.armed[at]
     if (0 === --fault.count) this.armed.splice(at, 1)
-    this.fired.push({ id: fault.id, fault: fault.fault, method, path })
+    this.fired.push({
+      id: fault.id,
+      fault: fault.fault,
+      method,
+      path,
+      ...('api' === origin ? {} : { origin }),
+    })
     return fault
   }
 
@@ -275,15 +306,19 @@ export class FaultStore {
     })
   }
 
-  private location(request: FastifyRequest, to: string | number): string {
-    if ('second' === to) return this.second!.url(`/files/${newId()}`)
-    return `${request.protocol}://${request.host}${request.url}`
+  // The storage's URLs hold at each other origin; a request to the API is
+  // sent to a new file there.
+  private location(from: Origin, request: FastifyRequest, to: string, content?: Content): string {
+    const target = this.others[to]
+    if (!target) return `${request.protocol}://${request.host}${request.url}`
+    if ('api' !== from) return target.url(request.url)
+    return target.url(`/files/${content ? target.put(content) : newId()}`)
   }
 
-  intercept(): Intercept {
+  intercept(origin: Origin = 'api'): StorageIntercept {
     return {
       request: async (request, reply) => {
-        const fault = this.take('request', request.method, pathOf(request))
+        const fault = this.take(origin, 'request', request)
         if (!fault) return false
         const p = fault.params
         if ('early' === fault.fault) {
@@ -300,19 +335,23 @@ export class FaultStore {
         }
         reply
           .code(p.status as number)
-          .header('location', this.location(request, p.to))
+          .header('location', this.location(origin, request, p.to as string))
           .header('connection', 'close')
           .send()
         return true
       },
 
       answer: async (request, reply) => {
-        const fault = this.take('answer', request.method, pathOf(request))
+        const fault = this.take(origin, 'answer', request)
         if (!fault) return false
         const p = fault.params
         if ('status' === fault.fault) {
           if (undefined !== p.retryAfter) reply.header('retry-after', String(p.retryAfter))
           reply.code(p.status as number).send({ error: 'Fault', message: `Injected status ${p.status}` })
+          return true
+        }
+        if ('notready' === fault.fault) {
+          reply.code(202).header('retry-after', String(p.retryAfter)).send({ state: 'pending' })
           return true
         }
         reply
@@ -322,13 +361,15 @@ export class FaultStore {
         return true
       },
 
-      download: (event) => this.download(event),
+      download: (event) => this.download(origin, event),
+
+      forgets: (request) => undefined !== this.take(origin, 'store', request),
     }
   }
 
-  private async download(event: DownloadEvent): Promise<DownloadEvent | null> {
+  private async download(origin: Origin, event: DownloadEvent): Promise<DownloadEvent | null> {
     const { request, reply } = event
-    const fault = this.take('download', request.method, pathOf(request), event.download.body)
+    const fault = this.take(origin, 'download', request, event.download.body)
     if (!fault) return event
     const p = fault.params
     const replan = (headers = request.headers) =>
@@ -354,11 +395,7 @@ export class FaultStore {
         return event
       }
       case 'redirect': {
-        let location = this.location(request, p.to)
-        if ('second' === p.to) {
-          const id = this.second!.put(event.slot.content)
-          location = this.second!.url(`/files/${id}`)
-        }
+        const location = this.location(origin, request, p.to as string, event.slot.content)
         reply.code(p.status as number).header('location', location).send()
         return null
       }

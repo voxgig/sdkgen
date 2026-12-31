@@ -13,6 +13,11 @@
 # tus 1.0.0 core protocol. tus core takes the session's URL as given, so
 # opening one with a JSON create stays within it.
 #
+# The audio also moves by links to a storage of its own, at another origin: a
+# signed URL to download it or to upload it, an upload session, and an upload
+# in parts. A definition says nothing of the requests such a URL takes, so the
+# app's README does.
+#
 # It declares no vendor extension: apidef reads none, and the example must
 # generate the way a definition nobody here wrote would.
 
@@ -522,6 +527,121 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/show/{show_id}/episode/{episode_id}/audio-download-link:
+    get:
+      summary: Get a link that downloads the episode audio from the storage
+      parameters:
+        - $ref: '#/components/parameters/ShowId'
+        - $ref: '#/components/parameters/EpisodeId'
+      responses:
+        '200':
+          description: A link that needs no credential, until it expires
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadLink'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/show/{show_id}/episode/{episode_id}/audio-upload-link:
+    post:
+      summary: Get a link that uploads the episode audio to the storage
+      parameters:
+        - $ref: '#/components/parameters/ShowId'
+        - $ref: '#/components/parameters/EpisodeId'
+      responses:
+        '201':
+          description: A link for one upload, with the method and the headers it takes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadLink'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/show/{show_id}/episode/{episode_id}/audio-upload-complete:
+    post:
+      summary: Take the file that arrived at an upload link as the episode audio
+      parameters:
+        - $ref: '#/components/parameters/ShowId'
+        - $ref: '#/components/parameters/EpisodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - upload_id
+              properties:
+                upload_id:
+                  type: string
+      responses:
+        '200':
+          description: The episode, with its audio metadata updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Episode'
+        '400':
+          description: Bad Request, or no file has arrived at the link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/show/{show_id}/episode/{episode_id}/audio-session:
+    post:
+      summary: Open an upload session at the storage for the episode audio
+      parameters:
+        - $ref: '#/components/parameters/ShowId'
+        - $ref: '#/components/parameters/EpisodeId'
+      responses:
+        '200':
+          description: The session, whose URL takes the audio in ranges
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadSession'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/show/{show_id}/episode/{episode_id}/audio-resumable:
+    post:
+      summary: Open a resumable upload of the episode audio at the storage
+      parameters:
+        - $ref: '#/components/parameters/ShowId'
+        - $ref: '#/components/parameters/EpisodeId'
+      responses:
+        '200':
+          description: No body; the session's URL is in the header
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /api/upload:
     post:
       summary: Open a resumable upload of one file of one record
@@ -663,6 +783,149 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/multipart:
+    post:
+      summary: Open an upload of one file in parts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Multipart'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Multipart'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/ContentTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/multipart/{multipart_id}:
+    get:
+      summary: Get an upload in parts
+      parameters:
+        - $ref: '#/components/parameters/MultipartId'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Multipart'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      summary: Abandon the upload, with the parts it holds
+      parameters:
+        - $ref: '#/components/parameters/MultipartId'
+      responses:
+        '204':
+          description: No Content
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/multipart/{multipart_id}/part:
+    get:
+      summary: List the parts the storage holds
+      parameters:
+        - $ref: '#/components/parameters/MultipartId'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Part'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/multipart/{multipart_id}/part/{part_number}:
+    post:
+      summary: Get a link that uploads one part to the storage
+      parameters:
+        - $ref: '#/components/parameters/MultipartId'
+        - name: part_number
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '201':
+          description: A link for the part; the storage answers its ETag
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartLink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/multipart/{multipart_id}/complete:
+    post:
+      summary: Join the parts into the episode's file
+      parameters:
+        - $ref: '#/components/parameters/MultipartId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - parts
+              properties:
+                parts:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - part_number
+                      - etag
+                    properties:
+                      part_number:
+                        type: integer
+                      etag:
+                        type: string
+      responses:
+        '200':
+          description: The episode, with the file's metadata updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Episode'
+        '400':
+          description: Bad Request, or parts are missing, which the message names
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
     bearer:
@@ -684,6 +947,12 @@ components:
         type: string
     UploadId:
       name: upload_id
+      in: path
+      required: true
+      schema:
+        type: string
+    MultipartId:
+      name: multipart_id
       in: path
       required: true
       schema:
@@ -907,6 +1176,126 @@ components:
           type: string
           format: date-time
           readOnly: true
+    DownloadLink:
+      type: object
+      required:
+        - url
+        - expires_at
+      properties:
+        url:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time
+        size:
+          type: integer
+          format: int64
+        type:
+          type: string
+        sha256:
+          type: string
+          description: The SHA-256 of the file, in hexadecimal
+    UploadLink:
+      type: object
+      required:
+        - url
+        - method
+        - headers
+        - expires_at
+        - upload_id
+      properties:
+        url:
+          type: string
+          format: uri
+        method:
+          type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+        upload_id:
+          type: string
+    UploadSession:
+      type: object
+      required:
+        - uploadUrl
+        - expirationDateTime
+      properties:
+        uploadUrl:
+          type: string
+          format: uri
+        expirationDateTime:
+          type: string
+          format: date-time
+        nextExpectedRanges:
+          type: array
+          items:
+            type: string
+    Multipart:
+      type: object
+      required:
+        - show_id
+        - episode_id
+        - size
+      properties:
+        id:
+          type: string
+          readOnly: true
+        show_id:
+          type: string
+        episode_id:
+          type: string
+        slot:
+          type: string
+          enum:
+            - audio
+            - transcript
+        size:
+          type: integer
+          format: int64
+          minimum: 1
+        type:
+          type: string
+        digest:
+          type: string
+        part_size:
+          type: integer
+          format: int64
+          readOnly: true
+        expires_at:
+          type: string
+          format: date-time
+          readOnly: true
+    PartLink:
+      type: object
+      required:
+        - upload_url
+        - expires_at
+      properties:
+        upload_url:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time
+    Part:
+      type: object
+      required:
+        - part_number
+        - etag
+        - size
+      properties:
+        part_number:
+          type: integer
+        etag:
+          type: string
+        size:
+          type: integer
+          format: int64
     FileInfo:
       type: object
       properties:

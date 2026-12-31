@@ -1,5 +1,6 @@
 import type { AddressInfo } from 'node:net'
 import Fastify, { type FastifyInstance } from 'fastify'
+import type { Config } from './config.js'
 import { BufferContent, type Content } from './content/content.js'
 import { mediaEssence } from './errors.js'
 import { newId } from './store/RecordStore.js'
@@ -25,8 +26,8 @@ const MAX_RECORDED = 1000
 // Another origin, as a redirect or a presigned URL would name: it takes no
 // credential and records what reaches it. Request headers appear only in that
 // record, never in any other answer.
-export function buildSecond(options: { logLevel: string; maxBody: number }): SecondOrigin {
-  const fastify = Fastify({ logger: { level: options.logLevel }, exposeHeadRoutes: false })
+export function buildSecond({ logLevel, limits }: Config): SecondOrigin {
+  const fastify = Fastify({ logger: { level: logLevel }, exposeHeadRoutes: false })
   const requests: RecordedRequest[] = []
   const files = new Map<string, Content>()
 
@@ -43,7 +44,7 @@ export function buildSecond(options: { logLevel: string; maxBody: number }): Sec
   })
 
   fastify.removeAllContentTypeParsers()
-  fastify.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: options.maxBody }, (_r, body, done) =>
+  fastify.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: limits.audio }, (_r, body, done) =>
     done(null, body),
   )
 
@@ -93,7 +94,7 @@ export function buildSecond(options: { logLevel: string; maxBody: number }): Sec
     },
     url(path) {
       const address = fastify.server.address() as AddressInfo | null
-      if (!address) throw new Error('The second origin is not listening')
+      if (!address) throw new Error('The origin is not listening')
       const host = address.family === 'IPv6' ? `[${address.address}]` : address.address
       return `http://${host}:${address.port}${path}`
     },

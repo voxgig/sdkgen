@@ -15,7 +15,8 @@ import { OFFSET_TYPE } from './routes/upload.routes.js'
 import { VTT_TYPE } from './routes/episode.routes.js'
 import { FaultStore, registerFaultRoutes } from './faults.js'
 import { buildSecond, type SecondOrigin } from './second.js'
-import { composeIntercepts, type Intercept } from './transfer.js'
+import { Storage } from './storage.js'
+import { addIntercept, composeIntercepts, type Intercept } from './transfer.js'
 import type { SeedData } from './types.js'
 
 function appRoot(): string {
@@ -38,7 +39,8 @@ const STATUS_NAMES: Record<number, string> = {
 export interface BuildOptions {
   config?: Partial<Omit<Config, 'limits'>> & { limits?: Partial<Limits> }
   intercept?: Intercept
-  // Also build the second origin; listening on it is the caller's.
+  // Also build the second and the third origin, which the storage and its
+  // links need; listening on them is the caller's.
   second?: boolean
 }
 
@@ -46,6 +48,7 @@ export interface PodcastApp {
   fastify: FastifyInstance
   ctx: AppContext
   second?: SecondOrigin
+  third?: SecondOrigin
   faults?: FaultStore
 }
 
@@ -81,10 +84,11 @@ export async function buildApp(options: BuildOptions = {}): Promise<PodcastApp> 
   }
   const ctx = makeContext(config, options.intercept)
   await loadSeed(ctx, config.dataPath ?? DEFAULT_DATA_PATH)
-  const second = options.second
-    ? buildSecond({ logLevel: config.logLevel, maxBody: config.limits.audio })
+  const others = options.second
+    ? { second: buildSecond(config), third: buildSecond(config) }
     : undefined
-  const faults = config.faults ? new FaultStore(ctx, second) : undefined
+  const storage = others && new Storage(ctx, others.second)
+  const faults = config.faults ? new FaultStore(ctx, others) : undefined
   if (faults) ctx.intercept = composeIntercepts(faults.intercept(), options.intercept)
 
   const fastify = Fastify({
@@ -112,17 +116,7 @@ export async function buildApp(options: BuildOptions = {}): Promise<PodcastApp> 
 
   registerBearer(fastify, config.token)
 
-  const { request: early, answer } = ctx.intercept
-  if (early) {
-    fastify.addHook('onRequest', async (request, reply) => {
-      if (onApi(request) && (await early(request, reply))) return reply
-    })
-  }
-  if (answer) {
-    fastify.addHook('preHandler', async (request, reply) => {
-      if (onApi(request) && (await answer(request, reply))) return reply
-    })
-  }
+  addIntercept(fastify, ctx.intercept, onApi)
   if (faults) registerFaultRoutes(fastify, faults)
 
   fastify.addContentTypeParser(RAW_TYPES, { parseAs: 'buffer' }, (_request, body, done) =>
@@ -157,8 +151,12 @@ export async function buildApp(options: BuildOptions = {}): Promise<PodcastApp> 
     },
   })
 
-  await fastify.register(routes(ctx))
-  return { fastify, ctx, second, faults }
+  await fastify.register(routes(ctx, storage))
+  if (others && storage) {
+    await others.second.fastify.register(storage.routes(faults?.intercept('second')))
+    await others.third.fastify.register(storage.routes())
+  }
+  return { fastify, ctx, ...others, faults }
 }
 
 export async function build(options: BuildOptions = {}): Promise<FastifyInstance> {
@@ -170,11 +168,13 @@ export async function main() {
   if (!LOOPBACK_HOSTS.has(config.host)) {
     throw new Error(`Refusing to listen on ${config.host}: only a loopback host is allowed`)
   }
-  const { fastify, second } = await buildApp({ config, second: true })
+  const { fastify, second, third } = await buildApp({ config, second: true })
   await second!.fastify.listen({ host: config.host, port: config.secondPort })
+  await third!.fastify.listen({ host: config.host, port: config.thirdPort })
   await fastify.listen({ host: config.host, port: config.port })
   console.log(`Base URL: http://${config.host}:${config.port}`)
   console.log(`Second origin: http://${config.host}:${config.secondPort}`)
+  console.log(`Third origin: http://${config.host}:${config.thirdPort}`)
   if (config.faults) console.log('Fault arming is on: POST /debug/fault')
 }
 

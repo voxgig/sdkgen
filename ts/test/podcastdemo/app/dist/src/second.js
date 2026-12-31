@@ -7,8 +7,8 @@ const MAX_RECORDED = 1000;
 // Another origin, as a redirect or a presigned URL would name: it takes no
 // credential and records what reaches it. Request headers appear only in that
 // record, never in any other answer.
-export function buildSecond(options) {
-    const fastify = Fastify({ logger: { level: options.logLevel }, exposeHeadRoutes: false });
+export function buildSecond({ logLevel, limits }) {
+    const fastify = Fastify({ logger: { level: logLevel }, exposeHeadRoutes: false });
     const requests = [];
     const files = new Map();
     fastify.addHook('onRequest', async (request) => {
@@ -25,7 +25,7 @@ export function buildSecond(options) {
             requests.shift();
     });
     fastify.removeAllContentTypeParsers();
-    fastify.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: options.maxBody }, (_r, body, done) => done(null, body));
+    fastify.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: limits.audio }, (_r, body, done) => done(null, body));
     fastify.setErrorHandler((error, _request, reply) => {
         const status = error.statusCode;
         const code = 'number' === typeof status && status < 500 ? status : 500;
@@ -69,7 +69,7 @@ export function buildSecond(options) {
         url(path) {
             const address = fastify.server.address();
             if (!address)
-                throw new Error('The second origin is not listening');
+                throw new Error('The origin is not listening');
             const host = address.family === 'IPv6' ? `[${address.address}]` : address.address;
             return `http://${host}:${address.port}${path}`;
         },

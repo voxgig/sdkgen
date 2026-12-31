@@ -1,7 +1,7 @@
 
 import { before, after, beforeEach } from 'node:test'
 import type { TestContext } from 'node:test'
-import { ok, strictEqual, deepStrictEqual, throws } from 'node:assert'
+import { ok, strictEqual, deepStrictEqual, rejects, throws } from 'node:assert'
 
 import { X509Certificate } from 'node:crypto'
 import Fs from 'node:fs'
@@ -23413,42 +23413,62 @@ main: kit: feature: binary: plugin: { fs: active: true, digest: active: true, re
 `
 
 
+const PODCASTDEMO = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
+
+// The example app's own test helpers, or a skip where its packages are not installed.
+async function exampleApp(t: any): Promise<any> {
+  if (!Fs.existsSync(Path.join(PODCASTDEMO, 'node_modules', 'fastify'))) {
+    t.skip('the example app\'s dependencies are not installed (npm ci in ts/test/podcastdemo/app)')
+    return undefined
+  }
+  const load = new Function('url', 'return import(url)') as (url: string) => Promise<any>
+  return load(require('node:url').pathToFileURL(Path.join(PODCASTDEMO, 'dist', 'test', 'helpers.js')).href)
+}
+
+const PILOT_AUDIO = '/api/show/studio/episode/pilot/audio'
+
+const pilotAudio = async (app: any) => Buffer.from(await (await app.call(PILOT_AUDIO)).arrayBuffer())
+
+async function armFault(app: any, fault: any): Promise<void> {
+  const res = await fetch(app.base + '/debug/fault', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(fault) })
+  strictEqual(res.status, 201, await res.text())
+}
+
+const firedFaults = async (app: any) =>
+  (await (await fetch(app.base + '/debug/fault')).json()).fired.map((f: any) => f.fault)
+
+// A generated ts or js SDK's class, loaded into this process.
+async function sdkClass(target: string, root: string, model: string): Promise<any> {
+  await generateTo(target, root, model, ['test', 'log', 'binary'])
+  if ('ts' === target) {
+    linkDeps(root)
+    const built = tsc(root, 'src')
+    ok(built.ok, 'the generated SDK does not compile:\n' + tail(built.out))
+  }
+  const main = JSON.parse(Fs.readFileSync(Path.join(root, 'package.json'), 'utf8')).main
+  return Object.values(require(Path.join(root, main)))
+    .find((v: any) => 'function' === typeof v && /SDK$/.test(v.name))
+}
+
+
 // A generated SDK's save() against the example app's own faults: a cut body
 // resumed, and a file replaced between attempts restarted rather than joined.
 describe('a resumed download against the example app', () => {
-  const APP = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
-  const esm = new Function('url', 'return import(url)') as (url: string) => Promise<any>
 
   test('ts: resume against the example app: a cut and a changed file', async (t) => {
-    if (!Fs.existsSync(Path.join(APP, 'node_modules', 'fastify'))) {
-      return t.skip('the example app\'s dependencies are not installed (npm ci in ' + APP + ')')
-    }
+    const helpers = await exampleApp(t)
+    if (null == helpers) return
     if (!Fs.existsSync(TSC)) {
       return t.skip('no usable ts toolchain here (the local typescript)')
     }
     const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-podcast-'))
-    const helpers = await esm(require('node:url').pathToFileURL(Path.join(APP, 'dist', 'test', 'helpers.js')).href)
     const app = await helpers.start({ config: { faults: true } })
     try {
-      const sdkroot = Path.join(tmp, 'ts')
-      await generateTo('ts', sdkroot, PODCAST_MODEL, ['test', 'log', 'binary'])
-      linkDeps(sdkroot)
-      const built = tsc(sdkroot, 'src')
-      ok(built.ok, 'the generated SDK does not compile:\n' + tail(built.out))
-      const main = JSON.parse(Fs.readFileSync(Path.join(sdkroot, 'package.json'), 'utf8')).main
-      const SDK: any = Object.values(require(Path.join(sdkroot, main)))
-        .find((v: any) => 'function' === typeof v && /SDK$/.test(v.name))
-
-      const path = '/api/show/studio/episode/pilot/audio'
-      const audio = async () => Buffer.from(await (await app.call(path)).arrayBuffer())
-      const arm = async (fault: any) => {
-        const res = await fetch(app.base + '/debug/fault', { method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ match: { method: 'GET', path }, ...fault }) })
-        strictEqual(res.status, 201, await res.text())
-      }
-      const fired = async () => (await (await fetch(app.base + '/debug/fault')).json()).fired
-        .map((f: any) => f.fault)
+      const SDK = await sdkClass('ts', Path.join(tmp, 'ts'), PODCAST_MODEL)
+      const audio = () => pilotAudio(app)
+      const arm = (fault: any) => armFault(app, { match: { method: 'GET', path: PILOT_AUDIO }, ...fault })
+      const fired = () => firedFaults(app)
       const save = async (file: string) => {
         const client = new SDK({ base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
           feature: { binary: { active: true } } })
@@ -23485,12 +23505,179 @@ describe('a resumed download against the example app', () => {
 
 
 
+const APP_EPISODE = 'g: { params: [' +
+  ' { k: "param", n: "show_id", or: "show_id", r: true, t: "`$STRING`", ex: "studio" }' +
+  ' { k: "param", n: "id", or: "episode_id", r: true, t: "`$STRING`", ex: "pilot" } ] }'
+
+const APP_EPISODE_PATH = '{ lit: "api" }, { lit: "show" }, { var: "show_id" }, { lit: "episode" }, { var: "id" }'
+
+// The audio behind the example app's links, as apidef models its definition,
+// but for the direct routes, which would go before a link. What ends the upload
+// is for a project's guide to state.
+const APP_LINK_MODEL = `
+main: kit: entity: episode: {
+  alias: field: {}
+  name: "episode"
+  id: { field: "id", name: "id" }
+  field: {
+    id:      { name: "id",      kind: "field", type: "\`$STRING\`" }
+    show_id: { name: "show_id", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id":      { h: 'Id',      n: "id",      r: false, t: "\`$STRING\`" }
+    "show_id": { h: 'Show id', n: "show_id", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: { name: "load", points: [
+      {
+        ${APP_EPISODE}
+        m: "GET", o: "/api/show/{show_id}/episode/{episode_id}", s: [${APP_EPISODE_PATH}]
+        q: { exist: ["id", "show_id"] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+      {
+        ${APP_EPISODE}
+        m: "GET", o: "/api/show/{show_id}/episode/{episode_id}/audio-download-link"
+        s: [${APP_EPISODE_PATH}, { lit: "audio-download-link" }]
+        q: { "$action": "audio_download_link", exist: ["id", "show_id"] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+        bn: { link: [ { url: "url", slot: "audio", dir: "read", expires: "expires_at", digest: "sha256" } ] }
+      }
+    ] }
+    create: { name: "create", points: [
+      {
+        ${APP_EPISODE}
+        m: "POST", o: "/api/show/{show_id}/episode/{episode_id}/audio-upload-link"
+        s: [${APP_EPISODE_PATH}, { lit: "audio-upload-link" }]
+        q: { "$action": "audio_upload_link", exist: ["id", "show_id"] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+        bn: { link: [ {
+          url: "url", slot: "audio", dir: "write", expires: "expires_at", method: "method", headers: "headers"
+          complete: { op: "create", action: "audio_upload_complete", fields: { upload_id: "upload_id" } }
+        } ] }
+      }
+      {
+        ${APP_EPISODE}
+        m: "POST", o: "/api/show/{show_id}/episode/{episode_id}/audio-upload-complete"
+        s: [${APP_EPISODE_PATH}, { lit: "audio-upload-complete" }]
+        q: { "$action": "audio_upload_complete", exist: ["id", "show_id"] }
+        bf: ["upload_id"], br: ["upload_id"]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+    ] }
+  }
+}
+main: kit: flow: BasicEpisodeFlow: { entity: "episode", kind: "basic", name: "BasicEpisodeFlow", step: [] }
+main: kit: feature: binary: plugin: { fs: active: true, digest: active: true, resume: active: true, indirect: active: true }
+`
+
+
+// A storage with rules of its own: it signs its URLs, refuses an Authorization
+// header, and takes an upload only under the type it signed.
+describe('a file moves by a link to the example app\'s storage', () => {
+
+  for (const target of INDIRECT_TARGETS) {
+    test(target + ': links to the example app\'s storage move a file past its faults', async (t) => {
+      const helpers = await exampleApp(t)
+      if (null == helpers) return
+      if ('ts' === target && !Fs.existsSync(TSC)) {
+        return t.skip('no usable ts toolchain here (the local typescript)')
+      }
+      const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-applink-'))
+      const app = await helpers.start({ config: { faults: true }, second: true })
+      try {
+        const SDK = await sdkClass(target, Path.join(tmp, target), APP_LINK_MODEL)
+        const audio = (options?: any) => {
+          const ent = new SDK({ base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
+            feature: { binary: { active: true, ...options } } }).Episode()
+          ent.data({ show_id: 'studio', id: 'pilot' })
+          return ent.binary('audio')
+        }
+        const arm = (fault: any) => armFault(app, { ...fault, match: { ...fault.match, origin: 'second' } })
+        const { requests } = app.second
+        const crossed: any[] = []
+        // The requests that each other origin got since this was asked last.
+        const got = () => [app.second, app.third].map((origin: any) => {
+          const some = origin.requests.splice(0)
+          crossed.push(...some)
+          return some
+        })
+        const before = await pilotAudio(app)
+
+        const plain = audio()
+        ok(Buffer.from(await plain.bytes()).equals(before), 'the file that the link serves differs')
+        deepStrictEqual(plain.info().digest, { algorithm: 'sha-256', verified: true })
+        deepStrictEqual(got().map((some) => some.length), [1, 0])
+
+        for (const status of [403, 410]) {
+          await arm({ fault: 'status', status })
+          ok(Buffer.from(await audio().bytes()).equals(before), status + ': no new link was asked for')
+          deepStrictEqual(got().map((some) => some.length), [2, 0])
+        }
+
+        await arm({ fault: 'status', status: 403, count: 2 })
+        await rejects(audio().bytes(), (err: any) => {
+          strictEqual(err.code, 'binary_link_expired')
+          strictEqual(err.status, 403)
+          const { signature } = requests.at(-1).query
+          ok(!(String(err.stack) + JSON.stringify(err)).includes(signature), 'the error shows the signed URL')
+          return true
+        })
+        got()
+
+        await armFault(app, { fault: 'notready', retryAfter: 0, match: { path: PILOT_AUDIO + '-download-link' } })
+        await arm({ fault: 'notready', retryAfter: 0 })
+        ok(Buffer.from(await audio().bytes()).equals(before), 'a file that was not ready did not arrive')
+        deepStrictEqual(got().map((some) => some.length), [2, 0])
+
+        await arm({ fault: 'cut', after: 200000 })
+        const file = Path.join(tmp, target + '.wav')
+        await audio().save(file)
+        ok(Fs.readFileSync(file).equals(before), 'the resumed file differs')
+        const [[first, rest]] = got()
+        deepStrictEqual([first.headers.range, /^bytes=\d+-/.test(rest.headers.range)], [undefined, true])
+
+        await arm({ fault: 'corrupt' })
+        await rejects(audio().bytes(), { code: 'binary_digest_mismatch' })
+        got()
+
+        await arm({ fault: 'redirect', to: 'third', status: 302 })
+        ok(Buffer.from(await audio().bytes()).equals(before), 'the file behind the redirect differs')
+        deepStrictEqual(got().map((some) => some.length), [1, 1])
+
+        const wav = (seed: number) => helpers.wavFile(60000, seed)
+        await audio().put(wav(1))
+        ok((await pilotAudio(app)).equals(wav(1)), 'the file sent by the link did not arrive')
+        const [[sent]] = got()
+        deepStrictEqual([sent.method, sent.headers['content-type']], ['PUT', 'audio/wav'])
+
+        // An upload goes on to another origin only where the caller names its host.
+        await arm({ fault: 'redirect', to: 'third', match: { method: 'PUT' }, count: 2 })
+        await rejects(audio().put(wav(2)), { code: 'binary_redirect_refused' })
+        deepStrictEqual(got().map((some) => some.length), [1, 0])
+        ok((await pilotAudio(app)).equals(wav(1)), 'a refused upload changed the file')
+        await audio({ hosts: [new URL(app.thirdBase).hostname] }).put(wav(2))
+        ok((await pilotAudio(app)).equals(wav(2)), 'the file sent past the redirect did not arrive')
+        deepStrictEqual(got().map((some) => some.map((r: any) => r.method)), [['PUT'], ['PUT']])
+
+        deepStrictEqual(await firedFaults(app), ['status', 'status', 'status', 'status', 'notready', 'notready',
+          'cut', 'corrupt', 'redirect', 'redirect', 'redirect'])
+        ok(12 < crossed.length)
+        deepStrictEqual(crossed.filter((r: any) => 'authorization' in r.headers), [])
+      }
+      finally {
+        await app.close()
+        Fs.rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+
 // The real example app, in process, when its dependencies are installed: a
 // generated ts SDK opens an upload session there and sends a file through
 // it, past a failed append the app is armed to answer, and the file the app
 // stores is the one sent.
-const PODCASTDEMO = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
-
 const APP_SESSION_PROBE = `
 const sdk = require('.')
 const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
@@ -23520,13 +23707,8 @@ for (let i = 0; i < size; i++) bytes[i] = (i * 31 + 7) & 255
 describe('an upload session runs against the example app', () => {
 
   test('ts: a session sends a file to the example app, past a failed append', async (t) => {
-    if (!Fs.existsSync(Path.join(PODCASTDEMO, 'node_modules', 'fastify'))) {
-      return t.skip('the example app\'s dependencies are not installed (npm ci in ' +
-        'ts/test/podcastdemo/app)')
-    }
-    const load = new Function('p', 'return import(p)')
-    const helpers = await load(require('node:url').pathToFileURL(
-      Path.join(PODCASTDEMO, 'dist', 'test', 'helpers.js')).href)
+    const helpers = await exampleApp(t)
+    if (null == helpers) return
     const app = await helpers.start({ config: { faults: true } })
     const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-appsession-'))
     try {
