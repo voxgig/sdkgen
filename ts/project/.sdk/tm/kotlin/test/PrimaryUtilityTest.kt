@@ -989,12 +989,14 @@ class PrimaryUtilityTest {
   // would be "" and every lookup would miss, reporting point_no_points for
   // all seven cases. TS reads the same field with getprop and accepts the
   // plain map. (The java peer is PlEntity; the go peer is plEntity.)
-  private class PuEntity(override val name: String) : Entity {
+  private class PuEntity(override val name: String, private val held: Any? = null) : Entity {
     override fun make(): Entity = PuEntity(name)
 
     override fun data(vararg args: Any?): Any? = null
 
     override fun match(vararg args: Any?): Any? = null
+
+    override fun heldData(): Any? = held
   }
 
   // Corpus-driven, like go/java: TS returns the error AS the value; kotlin
@@ -1280,6 +1282,41 @@ class PrimaryUtilityTest {
       utility().clean(ctx, if ("spec\$" == args[1]) cmap!!["spec"] else sourced(args[1]))
     }
   }
+
+  // The clean settings a case is written for, whatever this project sets.
+  private val cleaning = mapOf<String, Any?>(
+    "active" to true,
+    "hint" to 0,
+    "keys" to listOf("key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+      "credential", "signature"),
+    "mask" to "[redacted]",
+    "min" to 4,
+  )
+
+  // A call that holds what a case says it does: its client's clean settings,
+  // the places of its entity's links, the entity's data, and the answer.
+  private fun holding(held: Map<String, Any?>): Context {
+    val clean = cleaning + (Helpers.toMapAny(held["clean"]) ?: mapOf())
+    val ctxmap = LinkedHashMap(held)
+    ctxmap["cleancfg"] = ProjectNameSDK.testSDK(null,
+      RunnerSupport.translated(mapOf("clean" to clean))).getRootCtx().cleancfg
+    ctxmap["config"] = fhMap("entity", fhMap("file", fhMap("links", held["links"])))
+    ctxmap["entity"] = PuEntity("file", held["data"])
+    return OmniResolver.omniCtx(ctxmap, client(), utility())
+  }
+
+  private fun runclean(kind: String) {
+    runcodec("clean", kind, null) { args ->
+      val held = Helpers.toMapAny(args[0])!!
+      utility().clean(holding(held), held["value"])
+    }
+  }
+
+  @Test
+  fun cleanText() = runclean("text")
+
+  @Test
+  fun cleanLink() = runclean("link")
 
   @Test
   fun resultHeadersBasic() {

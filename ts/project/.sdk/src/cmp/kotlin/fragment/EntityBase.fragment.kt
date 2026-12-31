@@ -72,6 +72,8 @@ abstract class EntityBase(nm: String, clientIn: SdkClient, entoptsIn: MutableMap
     return Struct.clone(this.data)
   }
 
+  override fun heldData(): Any? = this.data
+
   override fun match(vararg args: Any?): Any? {
     if (args.isNotEmpty() && args[0] != null) {
       val m = Helpers.toMapAny(Struct.clone(args[0]))

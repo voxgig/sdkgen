@@ -1190,6 +1190,27 @@ class FeatureTest {
     assertEquals(2, f.bypass, "expected 2 bypasses")
   }
 
+  @Test
+  fun cache_theAnswerOfAPointThatHandsOutALinkToAFileIsAskedForEachTime() {
+    assumeFeatures("cache")
+    val rec = FhRecorder()
+    rec.reply = { n, _ -> fhTexted("""{"url":"https://files.example.test/e1?sig=$n"}""") }
+    val f = CacheFeature()
+    val h = fhMake(rec::fetch, fhF(f, null))
+    val linked = fhMap("links", listOf(fhMap("url", "url", "slot", "audio", "dir", "read")))
+    for (n in 1..2) {
+      assertEquals(fhMap("url", "https://files.example.test/e1?sig=$n"),
+        h.op(fhOp("load").path("/episode/e1/audio-link").point(linked)).data)
+    }
+    assertEquals(mapOf<String, Any?>(), held(f, "store"), "a link was stored")
+    assertEquals(2, f.bypass)
+
+    // Another point's answer is stored as before.
+    h.op(fhOp("load").path("/episode/e1/audio-link").point(fhMap()))
+    h.op(fhOp("load").path("/episode/e1/audio-link").point(fhMap()))
+    assertEquals(3, rec.calls.size)
+  }
+
   // The answer a replay stands in for, its body unread, is let go once; one
   // read by its json, or passed by unread for another type, is not.
   @Test

@@ -85,6 +85,7 @@ import java.util.logging.LogRecord
 import java.util.logging.Logger
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -106,6 +107,8 @@ import ${kotlinpackage}.core.Spec
 import ${kotlinpackage}.core.Utility
 import ${kotlinpackage}.feature.BaseFeature
 import ${kotlinpackage}.sdktest.FeatureHarness.fhHasFeature
+import ${kotlinpackage}.utility.CleanConfig
+import ${kotlinpackage}.utility.Json
 import ${kotlinpackage}.utility.Option
 import ${kotlinpackage}.utility.struct.Struct
 
@@ -139,6 +142,8 @@ class CleanTest {
 
   private val noBinaryOp = "no operation of this SDK sends a binary body; nothing to sweep"
 
+  private val noLink = "no answer of this SDK hands out a link to a file; nothing to sweep"
+
   private fun b64(s: String): String =
     Base64.getEncoder().encodeToString(s.toByteArray(StandardCharsets.UTF_8))
 
@@ -171,6 +176,9 @@ class CleanTest {
   // The marker a response of bytes carries, as the default transport hands
   // on a body it read into text.
   private val answered = "CANARY-RESPONSE-k2m8q4w6z0"
+
+  // A secret that the SDK is never told of, which only its field's name gives away.
+  private val field = "CANARY-FIELD-h4g7j2k9l1"
 
   // Every value this SDK accepts as a raw body.
   private val carriers = linkedMapOf<String, () -> Any>(
@@ -370,17 +378,22 @@ class CleanTest {
     },
   )
 
-  // A response of bytes under the type it declares, as the default transport
-  // hands on a body it read into text and could not parse.
-  private fun bytesScenario(status: Int, type: String) = Scenario("bytes") { _, _ ->
-    linkedMapOf<String, Any?>(
-      "status" to status,
-      "statusText" to (if (status < 400) "OK" else "ERR"),
-      "headers" to linkedMapOf<String, Any?>("content-type" to type),
-      "json" to Supplier<Any?> { null },
-      "body" to answered,
-      "unreadable" to true)
+  // A response under the type it declares, as the default transport hands one
+  // on: read into text, and marked where that did not parse.
+  private fun textScenario(name: String, status: Int, type: String, text: String): Scenario {
+    val parsed = Json.parseOrNull(text)
+    return Scenario(name) { _, _ ->
+      linkedMapOf<String, Any?>(
+        "status" to status,
+        "statusText" to (if (status < 400) "OK" else "ERR"),
+        "headers" to linkedMapOf<String, Any?>("content-type" to type),
+        "json" to Supplier<Any?> { parsed },
+        "body" to text,
+        "unreadable" to (parsed == null))
+    }
   }
+
+  private fun bytesScenario(status: Int, type: String) = textScenario("bytes", status, type, answered)
 
   // Offline, as every generated suite is: test mode resolves a required
   // server variable to test-<name>, and with the test feature off the
@@ -478,11 +491,13 @@ class CleanTest {
     return construct(opts)
   }
 
-  // media: the type its point declares for a raw body, when it sends one.
   class Target(val accessor: Method, val op: String, val match: Map<String, Any?>,
-    val media: Any? = null) {
+    val point: Any? = null) {
+    // The type the point it was found by declares for a raw body.
+    val media: Any? = Struct.getpath(point, listOf("body", "media"))
+
     // The same operation passing more data, as an upload passes its body.
-    fun with(data: Map<String, Any?>): Target = Target(accessor, op, match + data, media)
+    fun with(data: Map<String, Any?>): Target = Target(accessor, op, match + data, point)
   }
 
   private fun accessors(): List<Method> =
@@ -570,9 +585,9 @@ class CleanTest {
     return target!!
   }
 
-  // The first operation with a point that sends a raw body the model marks
-  // binary, with every path parameter of that point filled in.
-  private fun binaryOp(): Target? {
+  // The first operation with a point that is wanted, with every path
+  // parameter of that point filled in.
+  private fun pointOp(wanted: (Any?) -> Boolean): Target? {
     val plain = construct(RunnerSupport.credential(canaryCredential))
     val entities = Helpers.toMapAny(Config.sharedConfig()["entity"]) ?: linkedMapOf()
     for (m in accessors()) {
@@ -582,9 +597,7 @@ class CleanTest {
       for (op in opdefs.keys.sorted()) {
         val points = Struct.getprop(opdefs[op], "points", null) as? List<*> ?: continue
         for (point in points) {
-          val body = Struct.getprop(point, "body", null)
-          if ("raw" != Struct.getprop(body, "kind", null) ||
-            true != Struct.getprop(body, "binary", null)) {
+          if (!wanted(point)) {
             continue
           }
           val match = linkedMapOf<String, Any?>()
@@ -607,19 +620,27 @@ class CleanTest {
           if (action != null) {
             match["\\$action"] = action
           }
-          return Target(m, op, match, Struct.getprop(body, "media", null))
+          return Target(m, op, match, point)
         }
       }
     }
     return null
   }
 
-  // No such operation is a visible skip, which prints no content line.
+  // One that sends a raw body the model marks binary. No such operation is a
+  // visible skip, which prints no content line.
   private fun binaryOrSkip(): Target {
-    val target = binaryOp()
+    val target = pointOp { "raw" == Struct.getpath(it, listOf("body", "kind")) &&
+      true == Struct.getpath(it, listOf("body", "binary")) }
     assumeTrue(target != null, noBinaryOp)
     return target!!
   }
+
+  // One whose answer hands out a link to a file.
+  private fun linkOp(): Target? = pointOp { Struct.getprop(it, "links", null) is List<*> }
+
+  // The entity that a call resolves to is the caller's data, not a diagnostic.
+  private fun withoutResult(sinks: List<Sink>): List<Sink> = sinks.filter { !it.name.startsWith("result:") }
 
   // What the transport was handed, as text.
   private fun sentText(body: Any?): String = when (body) {
@@ -664,7 +685,13 @@ class CleanTest {
   private val capHost = "files.example.net"
   private val capPath = "CANARY-CAPPATH-r6t1y8u3i5"
   private val capSig = "CANARY-CAPSIG-o2p7a4s9d3"
-  private val capability = "https://" + capHost + "/" + capPath + "/object.bin?sig=" + capSig + "&x=1"
+  // What a signed URL states beside its signature, which no mask may hide.
+  private val plainWords =
+    listOf("host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin")
+  private val capability = "https://" + capHost + "/" + capPath + "/object.bin?sig=" + capSig +
+    plainWords.withIndex().joinToString("") { (i, word) ->
+      "&x" + i + "=" + URLEncoder.encode(word, StandardCharsets.UTF_8).replace("+", "%20")
+    }
 
   private val noSlot = "this SDK declares no binary slot"
 
@@ -673,6 +700,35 @@ class CleanTest {
   }
 
   private fun capabilityLeaks(text: String): List<String> = capForms.filter { text.contains(it) }
+
+  // The texts a client masks that are ones the capability URL holds.
+  private fun kept(sdk: ${SDK}): List<String> =
+    (sdk.getRootCtx().cleancfg as CleanConfig).values.filter { text ->
+      capability.contains(text) || plainWords.any { it.contains(text) }
+    }
+
+  // A response transform that takes a part of the body.
+  private val bodyPart = Regex("\`body\\\\.(.+)\`")
+
+  // An answer that holds the link wherever the point says one stands, in the
+  // record its response transform takes.
+  private fun linkScenario(target: Target, status: Int): Scenario {
+    val record = linkedMapOf<String, Any?>("id" to "i1")
+    val headers = linkedMapOf<String, String>()
+    for (link in Struct.getprop(target.point, "links", null) as List<*>) {
+      val at = Struct.getprop(link, "url", null).toString()
+      if (at.startsWith("header:")) {
+        headers[at.substring(7).lowercase()] = capability
+      } else {
+        RunnerSupport.place(record, at, capability)
+      }
+    }
+    val answer: Any = if ("list" == target.op) listOf(record) else record
+    val part = bodyPart.matchEntire(Struct.getpath(target.point, listOf("transform", "res")).toString())
+    val whole = linkedMapOf<String, Any?>()
+    part?.let { RunnerSupport.place(whole, it.groupValues[1], answer) }
+    return Scenario("link") { _, _ -> response(status, if (part == null) answer else whole, headers) }
+  }
 
   // One transfer this SDK can make: a slot's read or a slot's write.
   class Slot(val accessor: Method, val slot: String, val way: String,
@@ -848,10 +904,18 @@ class CleanTest {
     }
   }
 
+  // Asks each call, once it has its answer, whether it hides the plain words.
+  inner class PlainFeature(private val seen: MutableList<String>) :
+    BaseFeature("plain", "0.0.1", true) {
+    override fun preResponse(ctx: Context) {
+      seen.add(ctx.utility!!.clean(ctx, plainWords.joinToString(" ")).toString())
+    }
+  }
+
   // A live client, as a transfer's redirect is followed only live; the other
   // origin is one a write may follow to when listed.
   private fun capabilitySdk(sinks: MutableList<Sink>, listed: Boolean,
-    cleanopts: Map<String, Any?>?): ${SDK} {
+    cleanopts: Map<String, Any?>?, vararg extra: BaseFeature): ${SDK} {
     val feature = diagnostics(sinks)
     feature["binary"] = linkedMapOf<String, Any?>("active" to false,
       "hosts" to (if (listed) mutableListOf<Any?>(capHost) else mutableListOf<Any?>()))
@@ -864,7 +928,7 @@ class CleanTest {
     return RunnerSupport.extendedClient(RunnerSupport.credential(canaryCredential, canarySecret).apply {
       put("base", "https://api.example.test")
       put("feature", feature)
-      put("extend", mutableListOf<Any?>(CaptureFeature(sinks)))
+      put("extend", mutableListOf<Any?>(CaptureFeature(sinks), *extra))
       put("clean", clean)
     })
   }
@@ -1285,6 +1349,123 @@ class CleanTest {
     assertTrue(leaked.isNotEmpty(), "with clean off, nothing showed the response: the sweep is blind")
   }
 
+  // Each text states the canary in a field that a cleaned structure masks by name.
+  private val answers = linkedMapOf(
+    "json" to ("application/json" to
+      """{ "id":"i1", "access_token" : "$field", "size": 12345678901234567890 }"""),
+    "nested" to ("application/json" to
+      Struct.jsonify(mapOf("id" to "i1", "note" to Struct.jsonify(mapOf("password" to field))))),
+    "events" to ("text/event-stream" to
+      "data: {\\"token\\":\\"$field\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n"),
+    "lines" to ("application/json" to "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"$field\\"}\\n"),
+    "cut" to ("application/json" to """{"id":"i1","access_token":"$field"""),
+  )
+
+  @Test
+  fun noFieldOfAnAnswerLeavesTheSdkInItsText() {
+    val target = usableOrSkip()
+
+    val sinks = mutableListOf<Sink>()
+    val texts = linkedMapOf<String, Any?>()
+
+    for ((name, answer) in answers) {
+      for (status in listOf(200, 404)) {
+        for (variant in listOf("throw", "explain", "nothrow")) {
+          val ctrl = linkedMapOf<String, Any?>()
+          if ("throw" != variant) {
+            ctrl["explain"] = linkedMapOf<String, Any?>()
+          }
+          if ("nothrow" == variant) {
+            ctrl["throw"] = false
+          }
+          val sdk = makeSdk(textScenario(name, status, answer.first, answer.second), sinks, null)
+          drive(sdk, target, ctrl, sinks)
+          Struct.getpath(ctrl, listOf("explain", "result", "text"))?.let { texts[name + "/" + status] = it }
+        }
+      }
+    }
+
+    val left = withoutResult(sinks)
+    val leaked = left
+      .map { Pair(it.name, contentLeaks(it.text, field)) }
+      .filter { it.second.isNotEmpty() }
+
+    println("clean: answer swept " + left.size + " surface(s), " + leaked.size + " leak(s)")
+
+    assertEquals(0, leaked.size, "a field of an answer leaked through: " +
+      leaked.joinToString("; ") { it.first + " [" + it.second.joinToString(", ") + "]" })
+
+    // The rest of the text is kept as the server wrote it.
+    for (status in listOf(200, 404)) {
+      assertEquals(answers.getValue("json").second.replace(field, mask), texts["json/" + status])
+    }
+  }
+
+  @Test
+  fun theSweepCanSeeAFieldCleanSwitchedOffShowsIt() {
+    val target = usableOrSkip()
+
+    for ((name, answer) in answers) {
+      val sinks = mutableListOf<Sink>()
+      val sdk = makeSdk(textScenario(name, 404, answer.first, answer.second), sinks, mapOf("active" to false))
+      drive(sdk, target, linkedMapOf<String, Any?>("explain" to linkedMapOf<String, Any?>()), sinks)
+      assertTrue(sinks.any { contentLeaks(it.text, field).isNotEmpty() },
+        name + ": with clean off, nothing showed the field: the sweep is blind")
+    }
+  }
+
+  @Test
+  fun noLinkToAFileLeavesTheSdkInAnyForm() {
+    val target = linkOp()
+    if (target == null) {
+      println("clean: link skipped, no answer of this SDK hands out a link to a file")
+      println("clean: link swept 0 surface(s), 0 leak(s)")
+    }
+    assumeTrue(target != null, noLink)
+
+    val sinks = mutableListOf<Sink>()
+    val kept = mutableListOf<String>()
+
+    for (status in listOf(200, 404)) {
+      for (variant in listOf("throw", "explain", "nothrow")) {
+        val ctrl = linkedMapOf<String, Any?>()
+        if ("throw" != variant) {
+          ctrl["explain"] = linkedMapOf<String, Any?>()
+        }
+        if ("nothrow" == variant) {
+          ctrl["throw"] = false
+        }
+        val sdk = makeSdk(linkScenario(target!!, status), sinks, null)
+        drive(sdk, target, ctrl, sinks)
+        sinks.addAll(surfaces("sdk", sdk))
+        kept.addAll(kept(sdk))
+      }
+    }
+
+    val left = withoutResult(sinks)
+    val leaked = left
+      .map { Pair(it.name, capabilityLeaks(it.text)) }
+      .filter { it.second.isNotEmpty() }
+
+    println("clean: link swept " + left.size + " surface(s), " + leaked.size + " leak(s)")
+
+    assertEquals(0, leaked.size, "a link to a file leaked through: " +
+      leaked.joinToString("; ") { it.first + " [" + it.second.joinToString(", ") + "]" })
+    assertEquals(listOf<String>(), kept, "a client kept what a link holds after its call")
+  }
+
+  @Test
+  fun theSweepCanSeeALinkCleanSwitchedOffShowsIt() {
+    val target = linkOp()
+    assumeTrue(target != null, noLink)
+
+    val sinks = mutableListOf<Sink>()
+    drive(makeSdk(linkScenario(target!!, 200), sinks, mapOf("active" to false)), target,
+      linkedMapOf<String, Any?>("explain" to linkedMapOf<String, Any?>()), sinks)
+    assertTrue(withoutResult(sinks).any { capabilityLeaks(it.text).isNotEmpty() },
+      "with clean off, nothing showed the link: the sweep is blind")
+  }
+
   // The test feature's entity block, of seeded records keyed by entity name
   // and id, is not read at all, and nor are rbac's rules, keyed by entity and
   // operation names.
@@ -1352,6 +1533,8 @@ class CleanTest {
     val sinks = mutableListOf<Sink>()
     val hops = mutableListOf<String>()
     val errors = linkedMapOf<String, Throwable>()
+    val seen = mutableListOf<String>()
+    val kept = mutableListOf<String>()
 
     for (slot in slots) {
       // A write follows to another origin only where its host is listed.
@@ -1367,9 +1550,9 @@ class CleanTest {
             }
             val key = slot.way + "/" + slot.slot + "/" + (if (listed) "listed" else "unlisted") +
               "/" + answer.name + "/" + variant
-            val err = withClient(StubClient(answer, slot, hops)) {
-              transfer(capabilitySdk(sinks, listed, null), slot, ctrl, sinks)
-            }
+            val sdk = capabilitySdk(sinks, listed, null, PlainFeature(seen))
+            val err = withClient(StubClient(answer, slot, hops)) { transfer(sdk, slot, ctrl, sinks) }
+            kept.addAll(kept(sdk))
             if (err != null) {
               errors[key] = err
             }
@@ -1386,6 +1569,15 @@ class CleanTest {
 
     assertEquals(0, leaked.size, "a capability URL leaked through: " +
       leaked.joinToString("; ") { it.first + " [" + it.second.joinToString(", ") + "]" })
+
+    // The URL is a secret of its call: the client keeps none of it, and the
+    // plain words beside its signature stay readable.
+    val hid = seen.filter { plainWords.joinToString(" ") != it }
+    println("clean: capability left " + kept.size + " value(s) with the client, hid plain words in " +
+      hid.size + " call(s)")
+    assertEquals(listOf<String>(), kept, "a client kept what a capability URL holds after its call")
+    assertFalse(seen.isEmpty(), "no call was asked what it hides")
+    assertEquals(listOf<String>(), hid, "a call hides plain words")
 
     // The positive half: the redirect was followed, and what was refused says so.
     assertTrue(hops.contains(capability),

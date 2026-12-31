@@ -9,6 +9,7 @@ import java.io.ByteArrayInputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.net.InetSocketAddress
+import java.net.URLEncoder
 import java.util.Collections
 import java.util.TreeMap
 import java.util.concurrent.Executors
@@ -35,6 +36,8 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Point
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.core.Spec
+import KOTLINPACKAGE.utility.CleanConfig
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.ServerUrl
 import KOTLINPACKAGE.utility.apiOrigin
@@ -55,6 +58,15 @@ class OriginTest {
   private val COOKIE = "COOKIE-canary-c2m8l6"
   private val STATED = "STATED-canary-l1k5m3"
   private val SECRET = "SECRET-canary-s9p4v1"
+  private val CAPSIG = "CAPSIG-p9o8i7u6y5"
+  private val CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+  private val CAPTOKEN = "captok-7"
+  // As a store signs a download, plain values beside the secret ones.
+  private val SIGNED = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=" +
+    URLEncoder.encode(CAPKEY, Charsets.UTF_8) +
+    "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" + CAPTOKEN +
+    "&X-Amz-Signature=" + CAPSIG + "&response-content-type=application%2Foctet-stream" +
+    "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
   // Under a name no scheme places its credential in.
   private val CRUMB = "origin-probe=$COOKIE"
 
@@ -96,6 +108,7 @@ class OriginTest {
       val location = if ("api" == where) {
         if ("/up" == path || "declared" == route) "$declared/landed"
         else if ("/up-other" == path || "elsewhere" == route) "$otherhost/landed"
+        else if ("/signed" == path) otherhost + SIGNED
         else null
       } else {
         when (path) { "/hop" -> "$otherhost/landed"; "/hop-same" -> "/landed"; else -> null }
@@ -109,7 +122,12 @@ class OriginTest {
       val out = "{}".toByteArray(Charsets.UTF_8)
       ex.responseHeaders.set("content-type", "application/json")
       val head = "HEAD" == ex.requestMethod
-      ex.sendResponseHeaders(if ("/denied" == path) 403 else 200, if (head) -1L else out.size.toLong())
+      val created = "/created" == path
+      if (created) {
+        ex.responseHeaders.set("location", otherhost + SIGNED)
+      }
+      ex.sendResponseHeaders(if ("/denied" == path) 403 else if (created) 201 else 200,
+        if (head) -1L else out.size.toLong())
       if (!head) {
         ex.responseBody.use { it.write(out) }
       }
@@ -173,6 +191,10 @@ class OriginTest {
     }
     return client.getUtility().makeContext(ctxmap, client.getRootCtx())
   }
+
+  // What the client masks in every call.
+  private fun kept(client: ProjectNameSDK): List<String> =
+    (client.getRootCtx().cleancfg as CleanConfig).values
 
   private fun status(res: Any?): Int = (Struct.getprop(res, "status", null) as? Number)?.toInt() ?: -1
 
@@ -300,6 +322,18 @@ class OriginTest {
 
     assertTrue(utility.cleanSecret(ctx, "x-note", "Token $STATED"))
     assertFalse(utility.clean(ctx, map("note", "the token is $STATED")).toString().contains(STATED))
+  }
+
+  @Test
+  fun bareRequest_aCredentialTheLinkStatesEndsWithItsCall() {
+    val client = client(map("auth", map("active", false)))
+    val kept = kept(client)
+    val ctx = ctx(client, null)
+    assertEquals(200, status(bareRequest(ctx, "$declared/landed",
+      map("method", "GET", "headers", map("authorization", "Token $STATED")))))
+    assertTrue(ctx.utility!!.cleanSecret(ctx, "x-note", "Token $STATED"))
+    assertFalse(ctx.utility!!.cleanSecret(ctx(client, null), "x-note", "Token $STATED"), "a later call masks it")
+    assertEquals(kept, kept(client), "the client keeps it")
   }
 
   @Test
@@ -468,6 +502,33 @@ class OriginTest {
       }
       assertEquals(OPT, landed[0].headers["x-opt"], path)
     }
+  }
+
+  @Test
+  fun redirect_whatOneNamesIsMaskedForItsCallAndTheClientKeepsNone() {
+    clear()
+    val client = client(null)
+    val kept = kept(client)
+    val seen = listOf("CAPSIG", CAPSIG, CAPKEY, CAPTOKEN, otherhost + SIGNED).joinToString(" ")
+    val plain = "host 3600 application/octet-stream attachment; filename=talk.wav"
+
+    val download = ctx(client, null)
+    assertEquals(200, status(download.utility!!.fetcher(download, "$apibase/signed",
+      map("method", "GET", "headers", apiHeaders(), "transfer", map("slot", "file", "direction", "read")))))
+    assertEquals(1, at("other").size)
+
+    // An answer that names a resource there, as the create of an upload session does.
+    val create = ctx(client, map())
+    create.spec = Spec(map("base", apibase, "path", "created", "method", "POST"))
+    assertEquals(201, create.utility!!.makeRequest(create).status)
+
+    for (call in listOf(download, create)) {
+      assertEquals("CAPSIG" + " [redacted]".repeat(4), call.utility!!.clean(call, seen))
+      assertEquals(plain, call.utility!!.clean(call, plain))
+    }
+    val later = ctx(client, null)
+    assertEquals(seen, later.utility!!.clean(later, seen), "a later call masks it")
+    assertEquals(kept, kept(client), "the client keeps it")
   }
 
   @Test

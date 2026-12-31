@@ -741,6 +741,6 @@ private val SCHEME_TOKEN = Regex("^[A-Za-z][\\w.+-]*\\s+(\\S+)$")
 // The whole value, and the token after a scheme word.
 private fun stated(ctx: Context, value: String) {
   val utility = ctx.utility ?: return
-  utility.cleanAdd(ctx, value)
-  SCHEME_TOKEN.matchEntire(value.trim())?.let { utility.cleanAdd(ctx, it.groupValues[1]) }
+  utility.cleanAddCall(ctx, value)
+  SCHEME_TOKEN.matchEntire(value.trim())?.let { utility.cleanAddCall(ctx, it.groupValues[1]) }
 }
