@@ -762,6 +762,12 @@ local function sent()
   return out
 end
 
+-- Whether a redirect to another origin is followed: only a GET or a HEAD is,
+-- without a body.
+local function hops(arrival)
+  return arrival.body == "" and (arrival.method == "GET" or arrival.method == "HEAD")
+end
+
 -- The method a load goes out by, and the path it adds to its server's own:
 -- none for a GraphQL one. Third, why where this SDK has no such load.
 local function own_route()
@@ -1420,8 +1426,7 @@ describe("origin", function()
         skipped("this SDK places its credential outside the headers, where a redirect's Location replaces it")
         return
       end
-      -- A redirect to another origin carries no body, and so ends there.
-      if api[1].body ~= "" then
+      if not hops(api[1]) then
         assert.are.equal(0, #got, json.encode(all()))
         return
       end
@@ -1560,8 +1565,7 @@ describe("origin", function()
         local err = load()
         assert.is_nil(err, message(err))
         local got = at("other")
-        -- A redirect to another origin carries no body, and so ends there.
-        if at("api")[1].body ~= "" then
+        if not hops(at("api")[1]) then
           assert.are.equal(0, #got, json.encode(all()))
           return
         end

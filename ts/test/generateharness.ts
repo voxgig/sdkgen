@@ -2348,11 +2348,11 @@ main: kit: flow: BasicBoxFlow: {
 })()
 
 
-// Shapes that real definitions declare, one to an entity: a record made and then read as a page,
-// a text body beside a read, creates that the rest of a call chooses between, forms among them, a
-// file read at a route of no record, writes and a plain load that answer text, a path parameter
-// named as a secret, a load at the API's root, and an upload whose calls each need a header or a
-// query argument, one of them a field of the record, and whose second file has a slash in its name.
+// Shapes that real definitions declare, one to an entity: a record made and then read as a page, a
+// create that only an action reaches, a text body beside a read, creates that a call's fields choose
+// between, forms among them, a file read at a route of no record, writes and a plain load that answer
+// text, a path parameter named as a secret beside fields that differ in case alone, a load at the
+// API's root, and an upload whose calls each need a header or a query argument.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2414,7 +2414,13 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
   { o: "create", i: { ref: "about_page_ref01" } }
   { o: "load", i: { ref: "about_page_ref01", suffix: "_tf0" }, m: { id: "about_page01" }
     f: [ { via: "body", action: "", dir: "get", content: "text" } ] }
-`) + entity('access_note', {}, {
+`) + entity('absence', {}, {
+    create: [point('POST /absence/{id}/approve', { action: 'approve' })],
+    list: [point('GET /absence')],
+    load: [point('GET /absence/{id}')],
+    patch: [point('PATCH /absence/{id}')],
+    remove: [point('DELETE /absence/{id}')],
+  }) + entity('access_note', {}, {
     create: [point('POST /access_note')],
     list: [point('GET /access_note')],
     load: [point('GET /access_note/{id}', { sides: text })],
@@ -2434,7 +2440,7 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
     load: [point('GET /cipher/key', said)],
     update: [point('PUT /cipher/{id}', said)],
     remove: [point('DELETE /cipher/{id}', said)],
-  }) + entity('flag', { project_key: 'STRING' }, {
+  }) + entity('flag', { project_key: 'STRING', Label: 'STRING', label: 'STRING' }, {
     create: [point('POST /project/{project_key}/flag')],
     load: [point('GET /project/{project_key}/flag/{id}')],
   }) + entity('health', {}, {

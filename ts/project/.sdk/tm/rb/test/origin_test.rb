@@ -1065,6 +1065,11 @@ class ProjectNameOriginTest < Minitest::Test
     assert_equal 1, at("api").length
   end
 
+  # Whether a redirect to another origin is followed: only a GET or a HEAD is, without a body.
+  def self.hops(arrival)
+    arrival["body"].empty? && %w[GET HEAD].include?(arrival["method"])
+  end
+
   # Where the SDK places its credential in a header, a redirect carries it.
   def self.header_held(arrival)
     arrival["headers"].values.any? { |v| v.include?(BEARER) }
@@ -1082,8 +1087,7 @@ class ProjectNameOriginTest < Minitest::Test
     if 1 != api.length || !self.class.header_held(api[0])
       skip "this SDK places its credential outside the headers, where a redirect's Location replaces it"
     end
-    # A redirect to another origin carries no body, and so ends there.
-    unless api[0]["body"].empty?
+    unless self.class.hops(api[0])
       assert_equal 0, got.length, JSON.generate(all)
       return
     end
@@ -1252,8 +1256,7 @@ class ProjectNameOriginTest < Minitest::Test
       err = load.call
       assert_nil err, self.class.failed(err)
       got = at("other")
-      # A redirect to another origin carries no body, and so ends there.
-      unless at("api")[0]["body"].empty?
+      unless self.class.hops(at("api")[0])
         assert_equal 0, got.length, JSON.generate(all)
         next
       end

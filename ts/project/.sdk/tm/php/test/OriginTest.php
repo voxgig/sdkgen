@@ -1316,6 +1316,12 @@ class OriginTest extends TestCase
         $this->assertCount(1, $this->arrived('api'));
     }
 
+    // Whether a redirect to another origin is followed: only a GET or a HEAD is, without a body.
+    private static function hops(array $arrival): bool
+    {
+        return '' === $arrival['body'] && in_array($arrival['method'], ['GET', 'HEAD'], true);
+    }
+
     // Where the SDK places its credential in a header, a redirect carries it.
     private static function headerHeld(array $arrival): bool
     {
@@ -1335,8 +1341,7 @@ class OriginTest extends TestCase
             $this->markTestSkipped("this SDK places its credential outside the headers, where a redirect's " .
                 'Location replaces it');
         }
-        // A redirect to another origin carries no body, and so ends there.
-        if ('' !== $api[0]['body']) {
+        if (!self::hops($api[0])) {
             $this->assertCount(0, $got, json_encode($this->all()));
             return;
         }
@@ -1530,8 +1535,7 @@ class OriginTest extends TestCase
         $err = $load();
         $this->assertNull($err, self::failed($err));
         $got = $this->arrived('other');
-        // A redirect to another origin carries no body, and so ends there.
-        if ('' !== $this->arrived('api')[0]['body']) {
+        if (!self::hops($this->arrived('api')[0])) {
             $this->assertCount(0, $got, json_encode($this->all()));
             return;
         }
