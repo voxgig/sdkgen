@@ -161,6 +161,11 @@ function indirectLaneTargets(): string[] {
 }
 
 
+// The dialects of an upload session that no entity's own operations speak, only
+// a URL that an answer hands out: for the targets that move a file by a link.
+const LINK_SESSION_PLUGINS = ['session-google', 'session-graph']
+
+
 const MULTIPART_OP = {
   points: [{ rb: { kind: 'multipart', media: 'multipart/form-data',
     fields: [{ name: 'file', binary: true }] } }],
@@ -268,6 +273,25 @@ describe('codec tier', () => {
         lane: indirectLaneTargets().includes(t),
       }, named ? { source: 1, suites: 1, lane: true } : { source: 0, suites: 0, lane: false })
       ok(!named || atTier(TARGETS[t], 'resumable'), t + ': links below the resumable tier')
+    })
+  }
+
+  test('the targets that write a file in an upload session at a link, in a vendor\'s own dialect', () => {
+    for (const name of LINK_SESSION_PLUGINS) {
+      const { def, path } = BINARY_FEATURE.plugin[name]
+      deepStrictEqual(Object.keys(def).sort(), Object.keys(BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def).sort(), name)
+      ok(0 < path.length, name + ': no path to leave out where it is off')
+    }
+  })
+
+  for (const t of SDK_TARGETS) {
+    test(t + ': ships each vendor\'s dialect exactly where the model names its plugin, with one suite', () => {
+      const files = walk(Path.join(TM, t))
+      const named = LINK_SESSION_PLUGINS.filter((name) => null != BINARY_FEATURE.plugin[name].def[t])
+      deepStrictEqual(shippedPlugins(files, LINK_SESSION_PLUGINS), named)
+      const lines = files.filter((f) => f.split('/').includes('binary') && f.startsWith('test/'))
+        .map((f) => readFileSync(Path.join(TM, t, f), 'utf8')).filter((text) => text.includes('linked sessions'))
+      strictEqual(lines.length, 0 < named.length ? 1 : 0, t + ': the suite of sessions at a link')
     })
   }
 

@@ -3,6 +3,7 @@ import { after, before, beforeEach, describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { collect } from '../../src/content/content.js'
 import { GeneratedWav } from '../../src/content/wav.js'
+import { incomingSlot } from '../../src/context.js'
 import { bytesOf, reprOf, type Running, sha256, start, TOKEN, wavFile } from '../helpers.js'
 
 const PILOT = '/api/show/studio/episode/pilot'
@@ -142,17 +143,48 @@ describe('a link to a file', () => {
     ok((await bytesOf(res)).equals(pilot))
   })
 
+  test('an upload ends by its time, and its file with it', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const own = await start({ config: { limits: { sessions: 2, linkTtlMs: 1e9 } }, second: true })
+    const open = () => post(own, `${PILOT}/audio-upload-link`)
+    try {
+      const seeded = own.ctx.slots.count
+      const { url, upload_id } = await (await open()).json()
+      strictEqual((await put(url, wavFile(10))).status, 200)
+      strictEqual((await open()).status, 201)
+      strictEqual((await open()).status, 429)
+      strictEqual(own.ctx.slots.count, seeded + 1)
+
+      t.mock.timers.tick(own.ctx.config.limits.sessionTtlMs)
+      strictEqual((await put(url, wavFile(10))).status, 404)
+      strictEqual(own.ctx.slots.count, seeded)
+      strictEqual((await post(own, `${PILOT}/audio-upload-complete`, { upload_id })).status, 400)
+      strictEqual((await open()).status, 201)
+    } finally {
+      await own.close()
+    }
+  })
+
   test('an upload ends with its episode', async () => {
     const own = await start({ second: true })
     try {
       const { url, upload_id } = await (await post(own, `${PILOT}/audio-upload-link`)).json()
       strictEqual((await put(url, wavFile(10))).status, 200)
-      ok(own.ctx.slots.info(`incoming/pilot/${upload_id}`))
+      ok(own.ctx.slots.info(incomingSlot(upload_id)))
       strictEqual((await own.call(PILOT, { method: 'DELETE' })).status, 204)
-      strictEqual(own.ctx.slots.info(`incoming/pilot/${upload_id}`), undefined)
+      strictEqual(own.ctx.slots.info(incomingSlot(upload_id)), undefined)
+      strictEqual((await put(url, wavFile(10))).status, 404)
     } finally {
       await own.close()
     }
+  })
+
+  test('an upload completes for the episode it was opened for', async () => {
+    const { url, upload_id } = await (await post(app, `${LONGFORM}/audio-upload-link`)).json()
+    strictEqual((await put(url, wavFile(10))).status, 200)
+    const complete = (path: string) => post(app, `${path}/audio-upload-complete`, { upload_id })
+    strictEqual((await complete(PILOT)).status, 400)
+    strictEqual((await complete(LONGFORM)).status, 200)
   })
 
   test('without a second origin there are no links', async () => {
@@ -304,16 +336,13 @@ describe('an upload session at a URL', () => {
     })
   })
 
-  test('a session ends, by its time and with its episode', async () => {
-    const brief = await start({ config: { limits: { sessionTtlMs: 20 } }, second: true })
-    try {
-      const { uploadUrl } = await (await post(brief, `${LONGFORM}/audio-session`)).json()
-      strictEqual((await fetch(uploadUrl)).status, 200)
-      await sleep(40)
-      strictEqual((await fetch(uploadUrl)).status, 404)
-    } finally {
-      await brief.close()
-    }
+  test('a session ends, by its time and with its episode', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const old = await (await post(app, `${LONGFORM}/audio-session`)).json()
+    strictEqual((await fetch(old.uploadUrl)).status, 200)
+    t.mock.timers.tick(app.ctx.config.limits.sessionTtlMs)
+    strictEqual((await fetch(old.uploadUrl)).status, 404)
+
     const { uploadUrl } = await (await post(app, `${PILOT}/audio-session`)).json()
     strictEqual((await app.call(PILOT, { method: 'DELETE' })).status, 204)
     strictEqual((await fetch(uploadUrl)).status, 404)

@@ -2,7 +2,8 @@ import { asSource } from '../BinaryUtility'
 import { RAW_BODY } from '../MediaUtility'
 
 
-type BinaryLinkDef = { op: string, action: string }
+// `session` names the kinds of upload session that the link to a write can open.
+type BinaryLinkDef = { op: string, action: string, session?: string[] }
 
 
 // The action whose points move a slot's bytes ('' for the entity's own), the
@@ -21,7 +22,8 @@ type BinarySlotDef = {
 // a form where it has `file`: after its fields, as the part of that name.
 type BinaryLinkInfo = {
   url: string
-  method: string
+  method?: string
+  session?: string
   headers: Record<string, string>
   fields?: Record<string, any>
   file?: string
@@ -79,9 +81,10 @@ class BinaryHandle<E = any> {
     return transfer.bytes ?? new Uint8Array(0)
   }
 
-  // Sends a source as the slot's body; resolves to the entity.
+  // Sends a source as the slot's body, or the rest of it to the upload session
+  // of the token given as `resume`; resolves to the entity.
   async put(source: any, opts?: HandleOptions, ctrl?: HandleControl): Promise<E> {
-    const call = this.#call('write', source)
+    const call = null == opts?.resume ? this.#call('write', source, opts) : this.#resumed()
     const feature = this.#feature()
     if (null != feature) {
       return feature.put(call, source, opts, ctrl)
@@ -130,7 +133,7 @@ class BinaryHandle<E = any> {
     return this.#entity._client?._binary?.info(this.#entity, this.#slot)
   }
 
-  // The resume token of this slot's last download kept partial, if any.
+  // What resumes this slot's last partial download or session upload: a secret.
   token(): Record<string, any> | undefined {
     this.#known()
     return this.#entity._client?._binary?.token?.(this.#entity, this.#slot)
@@ -146,17 +149,29 @@ class BinaryHandle<E = any> {
     return feature
   }
 
-  #call(way: 'read' | 'write', source?: any): HandleCall {
+  #call(way: 'read' | 'write', source?: any, opts?: HandleOptions): HandleCall {
     const def = this.#known()
-    if (null != def.link?.[way] && (null == def[way] || this.#over(def, source))) {
+    if (null != def.link?.[way] && (null == def[way] || this.#over(def, source, opts))) {
       return this.#linked(way)
     }
     return this.#of(way, this.#direction(way)[way] as string, def.action)
   }
 
+  #resumed(): HandleCall {
+    const def = this.#known()
+    if (null == def.link?.write?.session && null != (def.write ?? def.link?.write)) {
+      throw this.#error('binary_resume_invalid', 'The binary slot "' + this.#slot +
+        '" of entity "' + this.#entity.name + '" is not written in an upload session, so no ' +
+        'token resumes a write of it.')
+    }
+    return this.#linked('write')
+  }
+
   // More than the direct write takes, which goes by the link where this SDK can.
-  #over(def: BinarySlotDef, source: any): boolean {
-    return null != def.max && def.max < (asSource(source)?.size ?? 0) && this.#links()
+  #over(def: BinarySlotDef, source: any, opts?: HandleOptions): boolean {
+    const size = asSource(source)?.size ??
+      (null == def.link?.write?.session ? undefined : opts?.size)
+    return null != def.max && def.max < (size ?? 0) && this.#links()
   }
 
   #links(): boolean {

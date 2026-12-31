@@ -514,8 +514,13 @@ final class OriginTest: XCTestCase {
       XCTAssertEqual(401, status(try bareRequest(ctx, OriginTest.declared + path,
         vm(("method", .string("GET"))))), path)
     }
-    XCTAssertEqual(["/locked -", "/hop-locked -", "/locked -"],
-      OriginTest.other.seen.map { $0.path + " " + ($0.headers["authorization"] ?? "-") })
+    var seen: [String] = []
+    for a in OriginTest.other.seen {
+      let line = a.path + " " + (a.headers["authorization"] ?? "-")
+      // Apple's URLSession sends a refused request once more.
+      if line != seen.last { seen.append(line) }
+    }
+    XCTAssertEqual(["/locked -", "/hop-locked -", "/locked -"], seen)
   }
 
   func testAStreamBodyReachesAnotherOriginWithItsBytes() throws {

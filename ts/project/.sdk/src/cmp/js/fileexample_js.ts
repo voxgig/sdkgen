@@ -2,7 +2,7 @@
 import {
   fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, slotArgsItems, sessionMatchItems,
   fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession, fact,
-  optionPath,
+  optionPath, slotsInSession,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -38,8 +38,8 @@ function objectLiteral(items: Item[]): string {
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins, links } = fileMethods(model, target)
-  const slots = entitySlots(ent, { links })
+  const { feature, plugins, links, sessions } = fileMethods(model, target)
+  const slots = entitySlots(ent, { links, sessions })
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : '\'' + slot + '\'') + ')'
@@ -81,6 +81,30 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     (null == writeType || writeType.includes('*') ? '' : ', { type: \'' + writeType + '\' }') + ')' +
     (0 === putOptions.length ? '' : ', { ' + putOptions.join(', ') + ' }') + ')'
 
+  // An upload in a session goes on by its token where it fails, but never after the
+  // bytes of another. A slot with no other write shows it best.
+  const opens = slotsInSession(slots)
+  const uploads = opens.filter((s: any) => shows(s, 'write'))
+  const uploader = uploads.find((s: any) => null == s.write) ?? uploads[0]
+  const given = null == uploader ? [] : args(uploader, 'write')
+  const upload = null == uploader ? undefined : opened + matched(uploader, 'write') +
+    (null == uploader.write ? '' : '// Content above ' + uploader.max + ' bytes goes in an upload session.\n') +
+    'const content = client.binary.bytes(new Uint8Array([1, 2, 3, 4]))\n' +
+    'const handle = ' + handle(uploader.name) + '\n' +
+    'try {\n' +
+    '  await handle.put(content' + (0 === given.length ? '' : ', { ' + given.join(', ') + ' }') + ')\n' +
+    '}\n' +
+    'catch (err) {\n' +
+    '  const token = handle.token()\n' +
+    '  if (null == token) throw err\n' +
+    '  // Bytes of an earlier upload are in the session.\n' +
+    '  if (\'binary_session_conflict\' === err.code) {\n' +
+    '    await client.binary.abort(token)\n' +
+    '    throw err\n' +
+    '  }\n' +
+    '  await handle.put(content, { resume: token })\n' +
+    '}'
+
   const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'const handle = ' + handle(reader.name) + '\n' +
     'try {\n' +
@@ -103,11 +127,17 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       ', and a `progress` callback called with `{ slot, direction, count, total, attempt, ' +
       'restarted }` at most every 100 ms and once at the end.' : '.'),
     read,
-    write,
+    write: null == uploader?.write && uploader === writer ? upload : write,
     far: '`client.binary.link(url)`',
     farOptions: 'A second argument takes `method`, an upload\'s own (`PUT` when absent), `headers`, ' +
       'the file\'s media `type`, its `digest`, which a download verifies, and `expires`, the time ' +
       'when the link ends.',
+    upload: !sessions?.length ? undefined : {
+      resume: '`resume`',
+      abort: '`client.binary.abort(token)`',
+      far: '`session`',
+      example: upload,
+    },
     resumeOption: { keep: '`keepPartial: true`', resume: '`resume`', error: '`err.resume`' },
     resume,
     session: sessionMethods(cls),
@@ -129,14 +159,18 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         desc: 'Sends a source as the content, and resolves to the entity.' + (feature ?
           ' Options: `ifMatch`, `ifNoneMatch`' + (digest ?
             ', and `digest` (`\'sha-256\'` or `\'sha-512\'`)' + (slots.some((s: any) => null != s.link?.write) ?
-              ', which an upload by a link refuses.' : '.') : '.') : ''),
+              ', which an upload by a link refuses.' : '.') : '.') : '') + (0 === opens.length ? '' :
+          ' An upload session also takes `resume` (a token of `token()`), `chunk` (the most bytes of ' +
+          'one append) and `size` (for a source that does not know its own).'),
       },
       info: {
         name: '`info()`',
         sig: 'info()',
         returns: 'object | undefined',
         desc: 'What the server said of this slot\'s last completed transfer: `status`, ' +
-          '`name`, `size`, `type`, `etag`, `digest` and `range`, each where it said it.',
+          '`name`, `size`, `type`, `etag`, `digest` and `range`, each where it said it.' +
+          (0 === opens.length ? '' : ' Where the last answer of an upload session was JSON, `answer` ' +
+            'holds it as it came.'),
       },
       stream: {
         name: '`stream()`',
@@ -176,17 +210,21 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`token()`',
         sig: 'token()',
         returns: 'object | undefined',
-        desc: 'The resume token of this slot\'s last download kept partial, as plain data, ' +
-          'if any.',
+        desc: 0 === opens.length ? 'The resume token of this slot\'s last download kept partial, ' +
+          'as plain data, if any.' : 'The resume token that this slot kept last, as plain data: of an ' +
+          'upload session, while an upload runs and after one that failed' +
+          (plugins.includes('resume') ? ', or of a download kept partial.' : '.'),
       },
       link: {
         name: '`link()`',
         sig: 'link(way: \'read\' | \'write\', opts?: object, ctrl?: object)',
-        returns: 'Promise<{ url, method, headers, fields?, file?, expires? }>',
+        returns: 'Promise<{ url, method' + (0 === opens.length ? '' : '?, session?') +
+          ', headers, fields?, file?, expires? }>',
         desc: 'The link to a slot that is moved by one, for a program that moves the bytes ' +
           'itself: `expires` is an ISO time, where the API states one. A form that takes the ' +
-          'file has `fields`, and in `file` the name of the part that holds it. No byte moves, ' +
-          'and the link is a secret. Option: `args`.',
+          'file has `fields`, and in `file` the name of the part that holds it. ' +
+          (0 === opens.length ? '' : 'Where the link opens an upload session, `session` names its ' +
+            'protocol and there is no `method`. ') + 'No byte moves, and the link is a secret. Option: `args`.',
       },
     },
   }

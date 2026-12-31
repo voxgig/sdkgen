@@ -16,6 +16,8 @@ const LEFT_OUT_LINES = [
   'binary: indirect skipped, this SDK declares no slot that a link moves',
   'binary: indirect skipped, this SDK does not have the indirect plugin active',
   'binary: link skipped, this SDK does not have the indirect plugin active',
+  'binary: linked sessions skipped, this SDK declares no slot that such a session writes',
+  'binary: linked sessions skipped, this SDK does not have the indirect plugin active',
   'binary: origins skipped, this SDK declares no binary slot',
   'binary: origins has no read slot to follow',
   'binary: origins has no write slot to refuse',

@@ -483,9 +483,9 @@ async function bareRequest(ctx: Context, url: string, spec: {
   const record = markBare(url, fetchdef).bare
   const calls: any[] = ctx.out.bare = Array.isArray(ctx.out.bare) ? ctx.out.bare : []
   calls.push(record)
-  // What bareOf asks once this has returned.
-  const sent: any[] = ctx.out.bared = Array.isArray(ctx.out.bared) ? ctx.out.bared : []
-  sent.push(record)
+  // What bareOf asks once this has returned: the last request to each URL.
+  const sent: any[] = Array.isArray(ctx.out.bared) ? ctx.out.bared : []
+  ctx.out.bared = [...sent.filter((it) => url !== it.url), record]
   try {
     return await ctx.utility.fetcher(ctx, url, fetchdef)
   }

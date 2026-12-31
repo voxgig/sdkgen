@@ -42,8 +42,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 `)
 
   // The README shows one entity's files: the first that has a slot.
-  const { links } = fileMethods(model, target)
-  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e, { links }).length)
+  const { links, sessions } = fileMethods(model, target)
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e, { links, sessions }).length)
 
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)

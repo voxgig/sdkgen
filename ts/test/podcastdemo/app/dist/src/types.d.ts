@@ -41,6 +41,10 @@ export interface Multipart {
     digest?: string;
     expires: number;
 }
+export interface Incoming {
+    episode_id: string;
+    expires: number;
+}
 export interface StorageSession {
     way: 'graph' | 'google';
     key: string;

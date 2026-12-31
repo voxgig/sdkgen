@@ -331,6 +331,16 @@ function linkRefusal(ctx: any, from: URL | undefined, to: URL): string | undefin
 }
 
 
+// Whether a token's match is the call's. The token that an error carries is a
+// cleaned copy, its match too.
+function sameMatch(ctx: any, held: any, match: any): boolean {
+  const sorted = (value: any) => JSON.stringify(value || {}, (_key, part) =>
+    null != part && 'object' === typeof part && !Array.isArray(part) ?
+      Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : 1)) : part)
+  return [match, ctx.utility.clean(ctx, match || {})].map(sorted).includes(sorted(held))
+}
+
+
 function redirectRefused(ctx: any, status: number, why: string): Error {
   return ctx.error('binary_redirect_refused', 'The file transfer was answered by a redirect (' +
     status + ') that it does not follow: ' + why + '.')
@@ -742,6 +752,7 @@ export {
   registerStated,
   replayed,
   resendBody,
+  sameMatch,
   timedTransfer,
   transferHosts,
   transferLimits,

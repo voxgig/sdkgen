@@ -5,7 +5,15 @@ import { EpisodeStore, ShowStore } from './store/RecordStore.js'
 import { SlotStore, slotKey } from './store/SlotStore.js'
 import { UploadStore } from './store/UploadStore.js'
 import type { Intercept } from './transfer.js'
-import type { Episode, EpisodeView, Multipart, Show, ShowView, StorageSession } from './types.js'
+import type {
+  Episode,
+  EpisodeView,
+  Incoming,
+  Multipart,
+  Show,
+  ShowView,
+  StorageSession,
+} from './types.js'
 
 export interface AppContext {
   config: Config
@@ -13,6 +21,7 @@ export interface AppContext {
   episodes: EpisodeStore
   slots: SlotStore
   uploads: UploadStore
+  incoming: ExpiringStore<Incoming>
   multiparts: ExpiringStore<Multipart>
   sessions: ExpiringStore<StorageSession>
   intercept: Intercept
@@ -26,6 +35,7 @@ export function makeContext(config: Config, intercept: Intercept = {}): AppConte
     episodes: new EpisodeStore(),
     slots,
     uploads: new UploadStore(config.limits.sessionTtlMs),
+    incoming: new ExpiringStore((id) => slots.delete(incomingSlot(id))),
     multiparts: new ExpiringStore((id) => slots.deletePrefix(slotKey('multipart', id, ''))),
     sessions: new ExpiringStore(),
     intercept,
@@ -35,6 +45,7 @@ export function makeContext(config: Config, intercept: Intercept = {}): AppConte
 export const showSlot = (id: string, slot: 'artwork') => slotKey('show', id, slot)
 export const episodeSlot = (id: string, slot: 'audio' | 'transcript') =>
   slotKey('episode', id, slot)
+export const incomingSlot = (id: string) => slotKey('incoming', id, 'audio')
 
 export function showView(ctx: AppContext, show: Show): ShowView {
   return { ...show, artwork: ctx.slots.info(showSlot(show.id, 'artwork')) }
@@ -64,8 +75,8 @@ export function findEpisode(ctx: AppContext, showId: string, id: string): Episod
 export function removeEpisode(ctx: AppContext, episode: Episode): void {
   ctx.episodes.delete(episode.show_id, episode.id)
   ctx.slots.deletePrefix(slotKey('episode', episode.id, ''))
-  ctx.slots.deletePrefix(slotKey('incoming', episode.id, ''))
   ctx.uploads.deleteWhere((u) => u.episode_id === episode.id)
+  ctx.incoming.deleteWhere((u) => u.episode_id === episode.id)
   ctx.multiparts.deleteWhere((m) => m.episode_id === episode.id)
   ctx.sessions.deleteWhere((s) => s.episode_id === episode.id)
 }

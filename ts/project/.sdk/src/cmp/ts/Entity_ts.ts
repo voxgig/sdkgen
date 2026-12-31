@@ -5,7 +5,7 @@ import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
   entityClassName, entityCollection, entitySlots,
-  entitySession,
+  entitySession, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 import {
@@ -56,7 +56,7 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/ts/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity, { links: ['read', 'write'] })
+  const slots = entitySlots(entity, linkedSlotOptions(model, target))
   const session = entitySession(entity)
   const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)

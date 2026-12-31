@@ -83,11 +83,11 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 //      an expected domain error (a 404 / "Not found" for an unseeded id) is
 //      tolerated, and none in a block that makes its own mock client, which
 //      must seed what it loads, or in a file example, whose record and
-//      content are seeded. A block
-//      that drives an upload session is type-checked only: the mock answers
-//      no session. Each \`new ${Name}SDK(...)\` the block runs is also built
-//      as written, outside test mode, and a client the SDK refuses with its
-//      own error fails the block: a reader running it would get that error.
+//      content are seeded. A block that drives an entity which is an upload
+//      session is type-checked only: the mock answers no such session. Each
+//      \`new ${Name}SDK(...)\` the block runs is also built as written, outside
+//      test mode, and a client the SDK refuses with its own error fails the
+//      block: a reader running it would get that error.
 //      An environment variable the block reads, unset here, and a credential
 //      option it passes empty, hold a placeholder for that build. A
 //      construction whose arguments are all names the block never assigns is
@@ -143,7 +143,8 @@ const ENV_READ = /\\bprocess\\.env(?:\\.([A-Za-z_$][\\w$]*)|\\[\\s*(['"\`])([^'"
 const CLIENT = /(?<![\\w$.\\-\\/'"\`])client(?![\\w$\\-\\/'"\`])/
 const CLIENT_CALL = new RegExp(CLIENT.source + '\\\\s*\\\\.')
 
-// A block that drives an upload session, which the mock does not answer.
+// A block that drives an entity which is an upload session, which the mock does
+// not answer.
 const SESSION_CALL: RegExp | null = ${0 === sessions.length ? 'null' :
     "/\\bclient\\.(?:" + sessions.join('|') + ")\\(\\)[\\s\\S]*\\.(?:send|resume)\\(/"}
 
@@ -644,7 +645,8 @@ describe('README examples', () => {
         ' illustration=' + illustration)
       console.log('README examples [' + doc.label + ']: executed blocks ' +
         (0 === ran.length ? 'none' : ran.join(', ')) + (0 === sessionOnly.length ? '' :
-          '; type-checked only, as the mock answers no upload session: ' + sessionOnly.join(', ')))
+          '; type-checked only, as the mock answers no entity that is an upload session: ' +
+          sessionOnly.join(', ')))
 
       assert.strictEqual(unrecognized.length, 0,
         'These ' + doc.label + ' \`\`\`ts blocks neither type-check nor match the ' +

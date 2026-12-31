@@ -1041,6 +1041,122 @@ main: kit: flow: BasicReelFlow: {
 `
 
 
+const HAUL_ID = 'g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "u01" } ] }'
+
+// A link that opens an upload session, in each dialect and in each kind of answer:
+// one to a slot that a plain link reads, one beside a plain link to a slot that has
+// a direct write too. The slots annex and peek have no link that an SDK uses.
+const LINK_SESSION_MODEL = `
+main: kit: entity: haul: {
+  alias: field: {}
+  name: "haul"
+  id: { field: "id", name: "id" }
+  field: {
+    id:       { name: "id",       kind: "field", type: "\`$STRING\`" }
+    title:    { name: "title",    kind: "field", type: "\`$STRING\`" }
+    film_url: { name: "film_url", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id":       { h: 'Id',       n: "id",       r: false, t: "\`$STRING\`" }
+    "title":    { h: 'Title',    n: "title",    r: false, t: "\`$STRING\`" }
+    "film_url": { h: 'Film url', n: "film_url", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [
+        {
+          ${HAUL_ID}
+          m: "GET", o: "/haul/{id}", s: [{ lit: "haul" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [
+            { url: "draft_url", slot: "draft", dir: "write", session: "ietf", expires: "draft_until" }
+            { url: "film_url", slot: "film", dir: "read", media: "video/mp4" }
+          ] }
+        }
+        {
+          ${HAUL_ID}
+          m: "GET", o: "/haul/{id}/content", s: [{ lit: "haul" }, { var: "id" }, { lit: "content" }]
+          q: { "$action": "content", exist: ["id"] }
+          rs: { kind: "raw", media: "application/octet-stream", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+    create: {
+      name: "create"
+      points: [
+        {
+          g: {}
+          m: "POST", o: "/haul", s: [{ lit: "haul" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [ { url: "intake.href", slot: "intake", dir: "write", session: "tus", expires: "intake.ends" } ] }
+        }
+        {
+          ${HAUL_ID}
+          m: "POST", o: "/haul/{id}/film-session", s: [{ lit: "haul" }, { var: "id" }, { lit: "film-session" }]
+          q: { "$action": "film_session", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [ {
+            url: "uploadUrl", slot: "film", dir: "write", session: "graph", expires: "expirationDateTime"
+            complete: { op: "update", action: "film_done", fields: { upload_id: "upload_id" } }
+          } ] }
+        }
+        {
+          ${HAUL_ID}
+          m: "POST", o: "/haul/{id}/sound-session", s: [{ lit: "haul" }, { var: "id" }, { lit: "sound-session" }]
+          q: { "$action": "sound_session", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [ {
+            url: "header:location", slot: "sound", dir: "write", session: "google"
+            send: { headers: { "x-kind": "sound" } }
+          } ] }
+        }
+      ]
+    }
+    update: {
+      name: "update"
+      points: [
+        {
+          ${HAUL_ID}
+          m: "PUT", o: "/haul/{id}/content", s: [{ lit: "haul" }, { var: "id" }, { lit: "content" }]
+          q: { "$action": "content", exist: ["id"] }
+          rb: { kind: "raw", media: "application/octet-stream", binary: true }
+          bn: { max: 2097152 }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          ${HAUL_ID}
+          m: "POST", o: "/haul/{id}/content-session", s: [{ lit: "haul" }, { var: "id" }, { lit: "content-session" }]
+          q: { "$action": "content_session", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          bn: { link: [
+            { url: "session_url", slot: "content", dir: "write", session: "graph", headers: { "x-ref": "ref" } }
+            { url: "single_url", slot: "content", dir: "write" }
+            { url: "parts_url", slot: "annex", dir: "write", session: "parts" }
+            { url: "peek_url", slot: "peek", dir: "read", session: "tus" }
+          ] }
+        }
+        {
+          ${HAUL_ID}
+          m: "POST", o: "/haul/{id}/film-done", s: [{ lit: "haul" }, { var: "id" }, { lit: "film-done" }]
+          q: { "$action": "film_done", exist: ["id"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+  }
+}
+
+main: kit: flow: BasicHaulFlow: {
+  entity: "haul", kind: "basic", name: "BasicHaulFlow"
+  step: [
+    { o: "load", i: { ref: "haul_ref01", srcdatavar: "haul_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`
+
+
 export {
   APP_SESSION_MODEL,
   CODEC_CASES,
@@ -1050,5 +1166,6 @@ export {
   INDIRECT_MODEL,
   KEPT_MODEL,
   LEDGER_MODEL,
+  LINK_SESSION_MODEL,
   SESSION_MODEL,
 }

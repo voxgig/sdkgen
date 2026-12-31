@@ -38,7 +38,7 @@ other. These environment variables configure it:
 | `PODCASTDEMO_MAX_AUDIO` | 64 MiB | Largest audio upload, in bytes |
 | `PODCASTDEMO_MAX_ARTWORK` | 1 MiB | Largest artwork upload |
 | `PODCASTDEMO_MAX_TRANSCRIPT` | 1 MiB | Largest transcript upload |
-| `PODCASTDEMO_MAX_SESSIONS` | 32 | Open uploads at once, for each of the three kinds: sessions of the API, sessions at a link, and uploads in parts |
+| `PODCASTDEMO_MAX_SESSIONS` | 32 | Open uploads at once, for each of the four kinds: sessions of the API, uploads at a link, sessions at a link, and uploads in parts |
 | `PODCASTDEMO_SESSION_TTL_MS` | one day | Lifetime of an open upload |
 | `PODCASTDEMO_LINK_TTL_MS` | 15 minutes | Lifetime of a link to one file or part |
 | `PODCASTDEMO_PART_SIZE` | 1 MiB | Size of each part of an upload, but for the last |
@@ -155,6 +155,10 @@ credential, takes one method, and works until its time is up:
 | `audio-download-link` | 200 `{"url", "expires_at", "size", "type", "sha256"}`, with `Cache-Control: no-store`; the digest is hexadecimal |
 | `audio-upload-link` | 201 `{"url", "method", "headers", "expires_at", "upload_id"}`; the `PUT` has to carry those headers |
 | `audio-upload-complete` | takes `{"upload_id"}` and answers with the episode; 400 while no file has arrived |
+
+A file that has arrived stays with its upload until `audio-upload-complete`
+takes it. The upload, and its file with it, ends after
+`PODCASTDEMO_SESSION_TTL_MS`, or with its episode.
 
 ```bash
 curl -H "$T" http://localhost:8903/api/show/studio/episode/pilot/audio-download-link

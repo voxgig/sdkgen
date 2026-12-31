@@ -62,13 +62,16 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
     const files = (0, codec_1.atTier)(target, 'encoded');
     const slots = !files ? [] :
         (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``);
-    const { links = [] } = (0, ReadmeFiles_1.fileMethods)(ctx$.model, target);
-    const linking = (!files ? [] : (0, opShape_1.entitySlots)(entity, { links })).flatMap((slot) => links.filter((way) => (0, ReadmeFiles_1.byLink)(slot, way) && '' !== slot.link[way].action)
-        .map((way) => ({ way, slot: slot.name, action: slot.link[way].action })));
+    const { links = [], sessions } = (0, ReadmeFiles_1.fileMethods)(ctx$.model, target);
+    const linking = (!files ? [] : (0, opShape_1.entitySlots)(entity, { links, sessions })).flatMap((slot) => links.filter((way) => (0, ReadmeFiles_1.byLink)(slot, way) && '' !== slot.link[way].action)
+        .map((way) => ({
+        way, slot: slot.name, action: slot.link[way].action,
+        to: (0, ReadmeFiles_1.toFile)(entity, slot, way) ? 'a file' : 'an upload session',
+    })));
     (0, jostraca_1.Content)(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
-`}${linking.map(({ way, slot, action }) => `
-${(0, doctext_1.codeCell)(action)} answers with a link to a file. To ${way} the file, use the entity's ${'' === slot ? 'unnamed slot' : `slot ${(0, doctext_1.codeCell)(slot)}`}: see Files below.
+`}${linking.map(({ way, slot, action, to }) => `
+${(0, doctext_1.codeCell)(action)} answers with a link to ${to}. To ${way} the file, use the entity's ${'' === slot ? 'unnamed slot' : `slot ${(0, doctext_1.codeCell)(slot)}`}: see Files below.
 `).join('')}
 ${notes.join('')}The API definition gives the type of each argument and says what else an action
 takes. An action's answer need not be a record of this entity.

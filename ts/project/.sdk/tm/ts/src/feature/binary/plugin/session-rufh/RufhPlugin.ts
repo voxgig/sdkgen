@@ -42,21 +42,57 @@ function limitOf(headers: Record<string, string>): number | undefined {
 }
 
 
+const offsetOf = (headers: Record<string, string>) => integerOf(headers, 'upload-offset')
+
+const sizeOf = (headers: Record<string, string>) => integerOf(headers, 'upload-length')
+
+const offsetHeaders = () => ({ 'upload-draft-interop-version': INTEROP_VERSION })
+
+
+const appendHeaders = (offset: number, _length: number, last: boolean) => ({
+  'upload-draft-interop-version': INTEROP_VERSION,
+  'upload-offset': String(offset),
+  'upload-complete': last ? '?1' : '?0',
+  'content-type': APPEND_TYPE,
+})
+
+
 const binarySessionRufh = {
   name: 'session-rufh',
   dialect: 'ietf',
   revision: REVISION,
-  offsetHeaders: () => ({ 'upload-draft-interop-version': INTEROP_VERSION }),
-  appendHeaders: (offset: number, _length: number, last: boolean) => ({
-    'upload-draft-interop-version': INTEROP_VERSION,
-    'upload-offset': String(offset),
-    'upload-complete': last ? '?1' : '?0',
-    'content-type': APPEND_TYPE,
-  }),
-  offsetOf: (headers: Record<string, string>) => integerOf(headers, 'upload-offset'),
-  sizeOf: (headers: Record<string, string>) => integerOf(headers, 'upload-length'),
+  offsetHeaders,
+  appendHeaders,
+  offsetOf,
+  sizeOf,
   limitOf,
   completeOf,
+  link: {
+    signals: true,
+    offset: () => ({ method: 'HEAD', headers: offsetHeaders() }),
+    append: (offset: number, length: number, _size: number, last: boolean) =>
+      ({ method: 'PATCH', headers: appendHeaders(offset, length, last) }),
+    abandon: () => ({ method: 'DELETE', headers: offsetHeaders() }),
+    told: ({ headers }: any) => ({
+      offset: offsetOf(headers), size: sizeOf(headers), limit: limitOf(headers),
+      complete: completeOf(headers),
+    }),
+    far: {
+      asked: (method: string, headers: Record<string, string>) =>
+        'PATCH' === method ? { phase: 'append', offset: offsetOf(headers) } :
+          { phase: 'HEAD' === method ? 'offset' : 'abandon' },
+      answer: ({ phase, offset, size, complete }: any) => ({
+        status: 'append' === phase && complete ? 200 : 204,
+        headers: {
+          ...offsetHeaders(),
+          ...('abandon' === phase ? {} : {
+            'upload-offset': String(offset), 'upload-complete': complete ? '?1' : '?0',
+          }),
+          ...('offset' !== phase || null == size ? {} : { 'upload-length': String(size) }),
+        },
+      }),
+    },
+  },
 }
 
 

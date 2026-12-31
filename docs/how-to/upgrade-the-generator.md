@@ -8811,6 +8811,37 @@ In `java`, `kotlin`, and `scala`, the token of a session whose `Location` is a
 query alone, such as `?upload_id=s1`, now holds the URL with its whole path.
 Before, the path had lost its last segment.
 
+### Send a large file to an upload session that your API hands out, in a `ts` or `js` SDK
+
+A link that an answer hands out can open an upload session, as Microsoft Graph
+and Google's APIs do for a large file. A `ts` or `js` handle now sends the
+file there, in one `put()`. It takes the `indirect` plugin and that of the
+session's dialect, all of them off until the project turns them on:
+
+```aontu
+main: kit: feature: binary: plugin: { indirect: active: true, 'session-graph': active: true }
+```
+
+A slot whose link opens such a session joins the entity's Files table in
+`REFERENCE.md` with the next generation, where the project has both plugins
+on.
+[Send a large file to an upload session at a link](./move-files.md#send-a-large-file-to-an-upload-session-at-a-link)
+shows the calls.
+
+Without those plugins, two things differ in a `ts` or `js` SDK with the
+`binary` feature:
+
+- A `put()` with a `resume` option fails with `binary_resume_invalid` where no
+  upload session writes the slot. The option used to have no effect.
+- `send()` on an upload session waits as long as a `Retry-After` header on a
+  `429` or a `503` says, `idle` at most, which is 30 seconds by default. It
+  used to go on at once, and could spend its attempts before the server was
+  ready.
+
+A link that opens a session has no `method`, since no single request sends the
+file. So `method` is now optional in the TypeScript type of what `link()`
+resolves to, and code that needs a string has to check it.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

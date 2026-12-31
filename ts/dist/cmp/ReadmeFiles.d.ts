@@ -18,6 +18,12 @@ type FileLang = {
     control?: string;
     far?: string;
     farOptions?: string;
+    upload?: {
+        resume: string;
+        abort: string;
+        far: string;
+        example?: string;
+    };
     read?: string;
     write?: string;
     resumeOption?: {
@@ -35,11 +41,14 @@ declare function fileMethods(model: any, target: any): {
     plugins: string[];
     methods: (FileMethod | PluginMethod)[];
     links?: SlotWay[];
+    sessions?: string[];
 };
 declare function byLink(slot: BinarySlot, way: SlotWay): boolean;
+declare function toFile(entity: any, slot: BinarySlot, way: SlotWay): boolean;
+declare function slotsInSession(slots: BinarySlot[]): BinarySlot[];
 declare const ReadmeRefFiles: import("jostraca").Component<any, never, never>;
 declare const ReadmeRefSession: import("jostraca").Component<any, never, never>;
 declare const ReadmeEntityFiles: import("jostraca").Component<any, never, never>;
 declare const ReadmeFeatureFiles: import("jostraca").Component<any, never, never>;
 export type { FileLang, FileMethod, FileMethodDoc, LinkMethod, ResumeMethod, SessionMethod, };
-export { ReadmeRefFiles, ReadmeRefSession, ReadmeEntityFiles, ReadmeFeatureFiles, byLink, fileMethods, };
+export { ReadmeRefFiles, ReadmeRefSession, ReadmeEntityFiles, ReadmeFeatureFiles, byLink, fileMethods, slotsInSession, toFile, };

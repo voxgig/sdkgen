@@ -1,18 +1,19 @@
 import type { Context } from '../../types'
 
 import { BinarySourceBase, asSource, toBytes } from '../../utility/BinaryUtility'
-import { RAW_BODY, headerValue } from '../../utility/MediaUtility'
+import { RAW_BODY, headerValue, retryAfterMs } from '../../utility/MediaUtility'
 import { capabilityForms, numericOption, transferHosts } from '../../utility/TransferUtility'
 import { apiOrigin, serverUrl } from '../../utility/OriginUtility'
 
 
-const PLUGIN: Map<string, string> = new Map([['tus', 'session-tus'], ['ietf', 'session-rufh']])
+const PLUGIN: Map<string, string> = new Map([
+  ['tus', 'session-tus'], ['ietf', 'session-rufh'],
+  ['graph', 'session-graph'], ['google', 'session-google'],
+])
 
 const CHUNK = 8388608
 
 const ATTEMPTS = 5
-
-const PROGRESS_INTERVAL = 100
 
 const TOKEN = 'session'
 
@@ -20,6 +21,9 @@ const TOKEN = 'session'
 const APPEND_FLOOR = 1024
 
 const DIGEST = /^[A-Za-z0-9+/]{43}=$/
+
+// The refusals that say how long to wait before another request.
+const WAITED = [429, 503]
 
 
 type SessionDef = { dialect: string, append: string, offset: string }
@@ -34,6 +38,37 @@ type SessionState = {
   sha256?: string
   resumed?: boolean
   refused?: number
+}
+
+type SessionRead = { offset: number, size?: number, limit?: number, complete?: boolean }
+
+// What an append's answer says of the session: its refusal as `err`, and as
+// `after` the time that the refusal asks to wait.
+type SessionSaid = { offset?: number | null, complete?: boolean, err?: any, after?: string }
+
+// How the loop reaches a session.
+type SessionWay = {
+  ctx: any
+  // The call that the loop runs for, as its messages name it.
+  call: string
+  // Whether the dialect says when an upload is complete.
+  signals: boolean
+  // Each append but the last is a multiple of `grain`, and none is over `most`.
+  grain?: number
+  most?: number
+  // False where the dialect has no empty append.
+  empty?: boolean
+  offset: () => Promise<SessionRead>
+  append: (cursor: SourceCursor, offset: number, length: number, final: boolean) =>
+    Promise<SessionSaid>
+  // Told of each offset that the loop goes on from.
+  keep?: (state: SessionState) => void
+}
+
+
+// The plugin that speaks a dialect, undefined for one that this SDK does not know.
+function sessionPlugin(dialect: any): string | undefined {
+  return PLUGIN.get(dialect)
 }
 
 
@@ -212,15 +247,18 @@ class SliceSource extends BinarySourceBase {
 }
 
 
-function gone(ctx: any, status: number): Error {
+// `sent` says that the file's last bytes went to the session before.
+function gone(ctx: any, status: number, sent: boolean): Error {
   return Object.assign(ctx.error('binary_session_expired', 'The upload session is gone (HTTP ' +
-    status + '): it expired or was abandoned; open a new one.'), { status })
+    status + '): it expired or was abandoned; open a new one.' + (!sent ? '' : ' The last bytes ' +
+    'of the file had been sent to it, so the file may have arrived.')), { status })
 }
 
 
 function unfit(ctx: any): Error {
-  return Object.assign(ctx.error('binary_session_conflict', 'The session answered an offset ' +
-    'or a length that does not fit a safe integer.'), { status: 409 })
+  return Object.assign(ctx.error('binary_session_conflict', 'The session answered no offset ' +
+    'that can be read, or an offset or a length that does not fit a safe integer.'),
+    { status: 409 })
 }
 
 
@@ -268,9 +306,81 @@ function headerMap(headers: any): Record<string, string> {
 }
 
 
-// An upload session's driver: send() is a loop over the entity's own
-// operations, reading the offset and appending from it in chunks, each one
-// run of the pipeline; the dialect's plugin says what goes on the wire.
+// A session reached by its entity's own operations, each request one run of the
+// pipeline; the dialect's plugin says what goes on the wire.
+class EntityWay implements SessionWay {
+  readonly call = 'send()'
+  readonly signals: boolean
+  #feature: any
+  #entity: any
+  #def: SessionDef
+  #dialect: any
+  #ctrl: any
+
+  constructor(feature: any, entity: any, def: SessionDef, dialect: any, ctrl?: any) {
+    this.#feature = feature
+    this.#entity = entity
+    this.#def = def
+    this.#dialect = dialect
+    this.#ctrl = ctrl
+    this.signals = 'function' === typeof dialect.completeOf
+  }
+
+  get ctx(): any {
+    return this.#entity._entctx
+  }
+
+  async offset(): Promise<SessionRead> {
+    const entity = this.#entity
+    const dialect = this.#dialect
+    const transfer = this.#transfer('offset', dialect.offsetHeaders())
+    await entity[this.#def.offset]({}, this.#passed(transfer))
+    const answer = transfer.session.answer || {}
+    const record = entity.data() || {}
+    const told = dialect.offsetOf(answer)
+    const stated = dialect.sizeOf?.(answer)
+    if (null === told || null === stated) {
+      throw unfit(entity._entctx)
+    }
+    const offset = told ?? (whole(record.offset) ? record.offset : 0)
+    const size = stated ?? (whole(record.size) ? record.size : undefined)
+    return { offset, size, limit: dialect.limitOf?.(answer), complete: dialect.completeOf?.(answer) }
+  }
+
+  async append(cursor: SourceCursor, offset: number, length: number, final: boolean):
+    Promise<SessionSaid> {
+    const dialect = this.#dialect
+    const transfer = this.#transfer('append', dialect.appendHeaders(offset, length, final))
+    transfer.total = length
+    let err: any
+    try {
+      await this.#entity[this.#def.append](
+        { [RAW_BODY]: cursor.slice(this.ctx, offset, length) }, this.#passed(transfer))
+    }
+    catch (thrown) {
+      err = thrown
+    }
+    const answer = transfer.session.answer || {}
+    return {
+      offset: dialect.offsetOf(answer), complete: dialect.completeOf?.(answer), err,
+      after: answer['retry-after'],
+    }
+  }
+
+  #passed(transfer: Record<string, any>): Record<string, any> {
+    return { ...(this.#ctrl || {}), progress: undefined, transfer }
+  }
+
+  #transfer(phase: string, headers: Record<string, string>): Record<string, any> {
+    const transfer = this.#feature._transfer({ slot: '', direction: 'write' }, {}, undefined)
+    transfer.session = { dialect: this.#dialect.dialect, phase, headers }
+    return transfer
+  }
+}
+
+
+// An upload session's driver: send() is a loop that reads the offset and
+// appends from it in chunks, whichever way the session is reached.
 class BinarySessions {
   #feature: any
   #state: WeakMap<object, SessionState> = new WeakMap()
@@ -347,6 +457,9 @@ class BinarySessions {
     if (null == token || 'object' !== typeof token || TOKEN !== token.binary$) {
       throw invalid('is not an upload session\'s')
     }
+    if (undefined !== token.slot) {
+      throw invalid('is a binary slot\'s: give it to the slot\'s put() as its resume option')
+    }
     if (entity.name !== token.entity || def.dialect !== token.dialect) {
       throw invalid('is for another entity or dialect')
     }
@@ -416,18 +529,29 @@ class BinarySessions {
       throw ctx.error('binary_source_refused', 'send() takes bytes, a Blob, a string or a ' +
         'source built by client.binary.')
     }
-    const cursor = new SourceCursor(src)
+    const transfer = feature._transfer({ slot: '', direction: 'write' }, {}, ctrl)
+    await this.drive(new EntityWay(feature, entity, def, dialect, ctrl), state, src, transfer,
+      opts, ctrl)
+    transfer.tick(true)
+    return entity
+  }
+
+  // Sends a source to a session, however it is reached, and lets the source go.
+  async drive(way: SessionWay, state: SessionState, source: any, transfer: Record<string, any>,
+    opts?: any, ctrl?: any): Promise<void> {
+    const cursor = new SourceCursor(source)
     try {
-      return await this.#send(entity, def, dialect, state, cursor, opts, ctrl)
+      await this.#send(way, state, cursor, transfer, opts, ctrl)
     }
     finally {
       await cursor.release()
     }
   }
 
-  async #send(entity: any, def: SessionDef, dialect: any, state: SessionState,
-    cursor: SourceCursor, opts?: any, ctrl?: any): Promise<any> {
-    const ctx = entity._entctx
+  // The transfer is the whole upload's: what it has moved is what was acknowledged.
+  async #send(way: SessionWay, state: SessionState, cursor: SourceCursor,
+    transfer: Record<string, any>, opts?: any, ctrl?: any): Promise<void> {
+    const { ctx, signals } = way
     if (null != state.refused) {
       throw conflict(ctx, 'ended with HTTP ' + state.refused + ' and takes no more bytes: ' +
         'open a new one')
@@ -435,29 +559,24 @@ class BinarySessions {
     const options = this.#feature._options.session || {}
     const attempts = numericOption(options.attempts, ATTEMPTS, 1)
     let chunk = numericOption(opts?.chunk, numericOption(options.chunk, CHUNK, 1), 1)
-    const signals = 'function' === typeof dialect.completeOf
 
-    const progress = ctrl?.progress
-    let last = 0
-    let attempt = 1
-    const report = (offset: number, size: number, final = false) => {
-      const now = Date.now()
-      if ('function' === typeof progress && (final || PROGRESS_INTERVAL <= now - last)) {
-        last = now
-        try {
-          const told = progress({ slot: '', direction: 'write', count: offset, total: size,
-            attempt, restarted: 1 < attempt })
-          if ('function' === typeof told?.then) told.then(undefined, () => undefined)
-        }
-        catch (_e) { }
+    // Whether the session may hold the file's last bytes: they were sent to it.
+    let tail = whole(state.size, 1) && state.size === state.offset
+    const read = async (): Promise<SessionRead> => {
+      try {
+        return await way.offset()
+      }
+      catch (err: any) {
+        const status = Number(err?.status)
+        throw 404 === status || 410 === status ? gone(ctx, status, tail) : err
       }
     }
 
-    const first = await this.#offset(entity, def, dialect, ctrl)
+    const first = await read()
     const known = [opts?.size, cursor.source.size, state.size, first.size].filter((n) => whole(n))
     if (0 === known.length) {
-      throw ctx.error('binary_source_refused', 'send() needs the size of what it sends: give ' +
-        'a source that knows it, or the size option.')
+      throw ctx.error('binary_source_refused', way.call + ' needs the size of what it sends: ' +
+        'give a source that knows it, or the size option.')
     }
     const size: number = known[0]
     if (known.some((n) => n !== size)) {
@@ -477,16 +596,23 @@ class BinarySessions {
       }
       chunk = Math.min(chunk, first.limit)
     }
+    const grain = way.grain ?? 1
+    chunk = Math.min(chunk, way.most ?? chunk)
+    chunk = Math.max(grain, chunk - chunk % grain)
     state.size = size
 
     await this.#verify(ctx, state, cursor, first.offset)
+    way.keep?.(state)
 
     let offset = first.offset
     let acked = offset
     let sent = offset
+    let attempt = 1
     let failures = 0
     let rewinds = 0
     let complete = false
+    let refusal: any
+    const counted = () => Object.assign(transfer, { count: offset, total: size, attempt })
 
     // An offset the server states: whole, within what was sent and the
     // size; one behind what it acknowledged is a rewind, which no later
@@ -518,33 +644,38 @@ class BinarySessions {
       state.offset = at
       state.sha256 = await cursor.prefix?.settle(ctx, cursor, at) ? cursor.prefix!.digest() : undefined
       if (null == state.sha256) cursor.prefix = undefined
+      way.keep?.(state)
     }
     const reread = async () => {
-      const read = await this.#offset(entity, def, dialect, ctrl)
-      await settle(stated(read.offset))
-      judge(read.complete)
+      const again = await read()
+      await settle(stated(again.offset))
+      judge(again.complete)
+      tail = offset === size
     }
     judge(first.complete)
 
     while (!complete) {
       const length = Math.min(chunk, size - offset)
+      if (0 === length && false === way.empty) {
+        throw refusal ?? conflict(ctx, 'holds the whole file and has not completed it')
+      }
       const end = offset + length
       const final = end === size
+      const before = tail
+      tail = tail || final
       sent = Math.max(sent, end)
-      const transfer = this.#transfer(dialect, 'append', dialect.appendHeaders(offset, length, final))
-      try {
-        await this.#append(entity, def, transfer, cursor, offset, length, ctrl)
-      }
-      catch (err: any) {
+      const said = await way.append(cursor, offset, length, final)
+      const { err, complete: confirms } = said
+      if (null != err) {
         if ('request_aborted' === err?.code || true === ctrl?.signal?.aborted) throw err
         const status = Number(err?.status)
         // The upload is whole, and what it was for refused it: no append changes that.
-        if (400 <= status && signals && true === dialect.completeOf(transfer.session.answer || {})) {
+        if (400 <= status && true === confirms) {
           state.refused = status
           throw err
         }
         if (404 === status || 410 === status) {
-          throw gone(ctx, status)
+          throw gone(ctx, status, before)
         }
         if (!cursor.replayable) {
           cursor.failed = true
@@ -554,13 +685,13 @@ class BinarySessions {
         failures++
         attempt++
         if (attempts <= failures) throw err
+        refusal = 400 <= status ? err : undefined
+        await this.#wait(ctx, status, said.after, ctrl)
         await reread()
         continue
       }
 
-      const answer = transfer.session.answer || {}
-      let moved = dialect.offsetOf(answer)
-      const confirms = signals ? dialect.completeOf(answer) : undefined
+      let moved = said.offset
       // An answer that says only whether the upload is complete took the whole append.
       if (undefined === moved && !final && undefined !== confirms) {
         moved = end
@@ -600,11 +731,17 @@ class BinarySessions {
       else {
         failures = 0
       }
-      report(offset, size)
+      counted().tick()
     }
+    counted()
+  }
 
-    report(offset, size, true)
-    return entity
+  // The time that a refusal names passes before the session is asked again, by a
+  // request that fails at once where the call was given up on.
+  async #wait(ctx: any, status: number, after: string | undefined, ctrl?: any): Promise<void> {
+    const ms = WAITED.includes(status) ? retryAfterMs(String(after ?? ''), Date.now()) : null
+    if (null == ms) return
+    await this.#feature._pause(ctx, ms, ctrl?.signal).catch(() => undefined)
   }
 
   // A source that can be read from its start must begin with the bytes the
@@ -648,41 +785,6 @@ class BinarySessions {
       if ('string' === typeof value) add(ctx, value)
     }
   }
-
-  #transfer(dialect: any, phase: string, headers: Record<string, string>): Record<string, any> {
-    const transfer = this.#feature._transfer({ slot: '', direction: 'write' }, {}, undefined)
-    transfer.session = { dialect: dialect.dialect, phase, headers }
-    return transfer
-  }
-
-  async #offset(entity: any, def: SessionDef, dialect: any, ctrl?: any):
-    Promise<{ offset: number, size?: number, limit?: number, complete?: boolean }> {
-    const transfer = this.#transfer(dialect, 'offset', dialect.offsetHeaders())
-    try {
-      await entity[def.offset]({}, { ...(ctrl || {}), progress: undefined, transfer })
-    }
-    catch (err: any) {
-      const status = Number(err?.status)
-      throw 404 === status || 410 === status ? gone(entity._entctx, status) : err
-    }
-    const answer = transfer.session.answer || {}
-    const record = entity.data() || {}
-    const told = dialect.offsetOf(answer)
-    const stated = dialect.sizeOf?.(answer)
-    if (null === told || null === stated) {
-      throw unfit(entity._entctx)
-    }
-    const offset = told ?? (whole(record.offset) ? record.offset : 0)
-    const size = stated ?? (whole(record.size) ? record.size : undefined)
-    return { offset, size, limit: dialect.limitOf?.(answer), complete: dialect.completeOf?.(answer) }
-  }
-
-  async #append(entity: any, def: SessionDef, transfer: Record<string, any>, cursor: SourceCursor,
-    offset: number, length: number, ctrl?: any): Promise<void> {
-    const body = cursor.slice(entity._entctx, offset, length)
-    transfer.total = length
-    await entity[def.append]({ [RAW_BODY]: body }, { ...(ctrl || {}), progress: undefined, transfer })
-  }
 }
 
 
@@ -694,7 +796,16 @@ function sessionAnswer(transfer: any, headers: any): void {
 }
 
 
+export type { SessionRead, SessionSaid, SessionState, SessionWay, SourceCursor }
+
 export {
   BinarySessions,
+  DIGEST,
+  TOKEN,
+  conflict,
+  headerMap,
   sessionAnswer,
+  sessionPlugin,
+  unfit,
+  whole,
 }

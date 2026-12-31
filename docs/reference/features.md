@@ -724,7 +724,9 @@ stream to make it re-sendable.
 `retry` owns an attempt that failed before the response body; a download that
 fails inside its body is not requested again. A file sent to
 [a link](#files-behind-a-link) by a `POST` or a `PATCH` is not sent again
-either, since it could then be there twice.
+either, since it could then be there twice. Nor is an append to an
+[upload session at a link](#an-upload-session-at-a-link), which goes on from
+the offset that the session states.
 
 ## `timeout`
 
@@ -1263,6 +1265,14 @@ names `files.test.invalid` as well, or the call fails with
 `client.binary.link(url)`, is read back from that URL, and `slots()` does not
 list it.
 
+A link that opens an upload session is put into an answer where the plugin of
+its dialect is active. The mock takes the file at that URL as such a session
+does, append by append, and the slot holds it once the last byte has arrived:
+until then, a read finds what was there before. For `graph` and `google`, the
+answer to the last append is the entity's record. A session that ran out or
+was given up, and a URL that the mock did not hand out, answer `404`, so the
+call fails with `binary_session_expired`.
+
 **Notes.** `feature add test` runs automatically as part of `target add`,
 because every target's generated test suite depends on it. The inline
 `net` block covers the common simulation cases; reach for
@@ -1306,9 +1316,10 @@ Every record carries its `source`, and the totals keep `reported` and
 `estimated` apart: "the server reported it" and "it was guessed from a price list"
 are different claims and should not be silently summed.
 
-In `ts` and `js`, the request for a file at [a link](#files-behind-a-link) on
-another origin is no attempt, since the API does not bill it. The request for
-the link is one, and `rates` looks up the operation that it runs.
+In `ts` and `js`, a request for a file at [a link](#files-behind-a-link) on
+another origin is no attempt, since the API does not bill it. Nor is any to an
+[upload session](#an-upload-session-at-a-link) there. The request for the link
+is one, and `rates` looks up the operation that it runs.
 
 **Seam:** transport wrapper **and** `PrePoint`, `PreDone`, `PreUnexpected`.
 
@@ -2603,10 +2614,11 @@ each trimmed from an SDK that does not turn it on:
 | `stream` | `client.binary.stream(...)` sources, `stream()`, `pipe()` | nothing more |
 | `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | a file system |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | a hash function |
-| `indirect` | [files behind a link](#files-behind-a-link) that an answer hands out, `link()`, and `client.binary.link(...)`, in `ts` and `js` | nothing more |
+| `indirect` | [files behind a link](#files-behind-a-link) that an answer hands out, `link()`, `client.binary.link(...)`, and `client.binary.abort(...)`, in `ts` and `js` | nothing more |
 | `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
-| `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0 | nothing more |
-| `session-rufh` | `send()` on an upload session that speaks the IETF draft "Resumable Uploads for HTTP", revision 16 | nothing more |
+| `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0, and in `ts` and `js` a `put()` to [one at a link](#an-upload-session-at-a-link) | nothing more |
+| `session-rufh` | the same for the IETF draft "Resumable Uploads for HTTP", revision 16 | nothing more |
+| `session-graph`, `session-google` | a `put()` to an [upload session at a link](#an-upload-session-at-a-link) of Microsoft Graph or of Google's APIs, in `ts` and `js` | the `indirect` plugin |
 
 A method or source constructor whose plugin the SDK lacks fails with
 `binary_feature_inactive`, and the message names the plugin. A project turns
@@ -2633,11 +2645,11 @@ completes. A file behind a link moves inside that step as well.
 | `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
 | `hosts` | `[]` | Hosts a file transfer may reach on another origin. When it names any, a download follows a redirect only to those, an upload may follow one to them, and a [link](#files-behind-a-link) may name no other. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
 | `connect` | `10000` | Milliseconds from the start of a file transfer to its first byte moved, in either direction. `0` is no limit. |
-| `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). Also the longest wait for [a file that is not ready](#a-file-that-is-not-ready). |
+| `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). Also the longest wait for [a file that is not ready](#a-file-that-is-not-ready), and in `ts` and `js` for an [upload session](#upload-sessions) that names a time to wait. |
 | `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. Also bounds the [links](#files-behind-a-link) of one call, and its waits for [a file that is not ready](#a-file-that-is-not-ready). |
 | `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
-| `session.chunk` | `8388608` | Bytes an upload session sends per append. A server's declared maximum lowers it. |
-| `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()` gives up, and times the server may move its offset back in one `send()`. |
+| `session.chunk` | `8388608` | Bytes an upload session sends per append. A server's declared maximum lowers it, and some [dialects](#an-upload-session-at-a-link) take a multiple of their own. |
+| `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()`, or a `put()` to [one at a link](#an-upload-session-at-a-link), gives up, and times the server may move its offset back in one call. |
 
 ```ts
 const client = new ProjectNameSDK({ feature: { binary: { active: true } } })
@@ -2660,10 +2672,10 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | `pipe(sink, opts, ctrl)` | the entity; `sink` is a `WritableStream` or a function | as `bytes` |
 | `save(path, opts, ctrl)` | the entity | as `bytes`, and `overwrite`; with the `resume` plugin, `keepPartial` and `resume` |
 | `saveInto(dir, opts, ctrl)` | the entity | as `save`, and `name` |
-| `put(source, opts, ctrl)` | the entity | `ifMatch`, `ifNoneMatch`, `digest` |
+| `put(source, opts, ctrl)` | the entity | `ifMatch`, `ifNoneMatch`, `digest`; `args` for a file [behind a link](#files-behind-a-link), and `size`, `chunk`, and `resume` for an [upload session](#an-upload-session-at-a-link) there |
 | `link(way, opts, ctrl)` | the link that moves the slot's file, `way` being `read` or `write`; in `ts` and `js`, with the `indirect` plugin | `args` |
 | `info()` | what the server said of the last transfer of this slot | |
-| `token()` | the resume token of this slot's last kept partial, if any | |
+| `token()` | the resume token of this slot's last kept partial, or of its unfinished [upload session](#an-upload-session-at-a-link), if any | |
 
 No method takes a record, but for the `args` of a file
 [behind a link](#files-behind-a-link): a call through a handle takes the
@@ -2741,10 +2753,13 @@ the link's URL, all in one run: each hook fires once, and `PreResult` and
 `PreDone` come after the file has moved. The option `args` is a plain object
 with the fields that the operation takes beside the arguments it gets from the
 match. Where several operations hand out a link to one slot, an action comes
-first, then the `load`, then the `create`. A slot whose bytes the API also
-answers or takes itself is moved directly, and `args` then has no effect. One
-call is the exception: a `put()` goes by the link where the size of its source
-is known and larger than the `bn.max` of the direct write.
+first, then the `load`, then the `create`, and every link that takes the file
+itself comes before one that opens an
+[upload session](#an-upload-session-at-a-link). A slot whose bytes the API
+also answers or takes itself is moved directly, and `args` then has no effect.
+There are two exceptions. A `put()` goes by the link where the size of its
+source is known and larger than the `bn.max` of the direct write, and where it
+is given a token to `resume`.
 
 **Reading.** A `range` goes to the link's URL, and `ifMatch` and `ifNoneMatch`
 go to the API with the request for the link. The file may be of any media
@@ -2799,7 +2814,8 @@ although the file has moved.
 leave the entity's record as it was. They resolve to
 `{ url, method, headers, fields, file, expires }`, for a program that hands
 the transfer to a browser or to another process. `fields` and `file` are there
-only for a form, and `expires` only where the link states its end. Where an
+only for a form, and `expires` only where the link states its end. A link that
+opens an upload session has a `session` in place of the `method`. Where an
 operation ends the upload, that program calls it as well. Whoever holds the
 URL can use it, so keep it as you keep a password.
 
@@ -2817,6 +2833,7 @@ await client.binary.link(url, { type: 'image/png' }).save('./cover.png')
 | `type` | The media type that a read must have, and the type of a write whose source states none. |
 | `digest` | The SHA-256 or SHA-512 digest that a read must have. |
 | `expires` | When the link ends, as a time or as a number of seconds from now. A later call fails at once with `binary_link_expired`. |
+| `session` | The dialect of the [upload session](#an-upload-session-at-a-link) that the URL opens. `method` then has no effect. |
 
 No operation stands behind such a link, so no hook fires and the first refusal
 is final. The client's `allow` options hold its calls as they hold `direct()`.
@@ -2824,14 +2841,15 @@ is final. The client's `allow` options hold its calls as they hold `direct()`.
 
 **Other features.** [Operation keys](#operation-keys) says how `rbac`,
 `allow.op`, `metrics`, `audit`, and `cost` name the call. `allow.method` holds
-the method of the request at the link as well as the operation's. The deadline
-of `timeout` holds the request for the link, while `connect` and `idle` hold
-the file. The idempotency key goes with the request for the link alone, and a
-link asked for again goes under a new key. A `401` at another origin buys no
-new token from `secrets`, nor does one to a link that states a credential of
-its own. A fetch wrapper of your own that adds a header to every request makes
-a request to another origin fail with `binary_link_refused`: that request goes
-as it was built, or not at all.
+the method of the request at the link as well as the operation's; a `HEAD`
+that reads the offset of an upload session passes where `GET` is allowed. The
+deadline of `timeout` holds the request for the link, while `connect` and
+`idle` hold the file. The idempotency key goes with the request for the link
+alone, and a link asked for again goes under a new key. A `401` at another
+origin buys no new token from `secrets`, nor does one to a link that states a
+credential of its own. A fetch wrapper of your own that adds a header to every
+request makes a request to another origin fail with `binary_link_refused`:
+that request goes as it was built, or not at all.
 
 ### Upload sessions
 
@@ -2855,19 +2873,21 @@ every hook and feature applies, and each sends the query, header, and cookie
 arguments its endpoint declares from the entity's match, as
 [a handle](#the-handle) does. The dialect's own headers are the plugin's
 to send: a caller never supplies them. A `409` answer is a failed append:
-the next append starts from the offset an offset read then states, never
-from the `409`'s own header. Every offset the server states is checked: a
-whole number, no larger than the size and no larger than what this call has
-sent, else `send()` fails with `binary_session_conflict` (`err.status` is
-`409`) and never takes the claim. An append answer must state the offset it
-reached. With the IETF dialect, an answer that carries `Upload-Complete` and
-no offset took the whole append, and the answer to the final append may carry
-neither. An offset short of what was sent is taken as stated: the next append
-starts from it, and an append the server takes no bytes of counts as a
-failure. An answer of `404` or `410` ends the call with
-`binary_session_expired`. Bytes, a `Blob`, a string, and a file source are
-sent again from any offset; a stream source is read once, so an append that
-fails after its bytes left ends the call with `binary_source_spent`.
+the next append starts from the offset an offset read then states, never from
+the `409`'s own header. In `ts` and `js`, `send()` first waits as long as a
+`Retry-After` header on a `429` or a `503` says, `idle` at most. Every offset
+the server states is checked: it has to be a whole number within the size and
+within what this call has sent. Else `send()` fails with
+`binary_session_conflict` (`err.status` is `409`) and never takes the claim.
+An append answer must state the offset it reached. With the IETF dialect, an
+answer that carries `Upload-Complete` and no offset took the whole append, and
+the answer to the final append may carry neither. An offset short of what was
+sent is taken as stated: the next append starts from it, and an append the
+server takes no bytes of counts as a failure. An answer of `404` or `410` ends
+the call with `binary_session_expired`. Bytes, a `Blob`, a string, and a file
+source are sent again from any offset; a stream source is read once, so an
+append that fails after its bytes left ends the call with
+`binary_source_spent`.
 
 `send()` resolves only when the server confirms the upload complete: with
 `tus`, an answered `Upload-Offset` equal to the size; with the IETF dialect,
@@ -2912,14 +2932,140 @@ that can be read from its start is hashed up to the token's offset and
 compared with its `sha256`. A stream source cannot be read again, so a stream
 resumed at an offset is taken on the caller's word. On a session that was not
 resumed, a size disagreement fails with `binary_source_refused`. Every request
-of a session goes to the route the API's definition gives for it, and none
-goes to the session URL: that URL is checked and kept in the token, and never
-followed. A session whose URL is on an origin other than the
+of such a session goes to the route the API's definition gives for it, and
+none goes to the session URL: that URL is checked and kept in the token, and
+never followed. A session whose URL is on an origin other than the
 [API's](#redirects-are-followed) is refused before any append unless its host
 is in `hosts` (`binary_redirect_refused`), and a `Location` an answer gives on
 another origin is registered as a secret as the answer arrives. Without the
 dialect's plugin, `send()` fails with `binary_feature_inactive`, naming the
 plugin.
+
+### An upload session at a link
+
+Some APIs take a large file in parts: an answer hands out the URL of an upload
+session, and the file goes there in one append after another. In `ts` and
+`js`, `put()` sends a file this way where the model names the dialect of that
+session, as the `session` of the slot's
+[`bn.link`](./model.md#files-what-a-project-declares-and-reads):
+
+```ts
+const content = item.binary('content')
+const file = client.binary.path('./big.pdf')                    // fs plugin
+try {
+  await content.put(file)
+}
+catch (err) {
+  const token = content.token()
+  if (null == token) throw err
+  await content.put(file, { resume: token })
+}
+```
+
+It needs the `indirect` plugin and the plugin of the session's dialect:
+
+| `session` | Plugin | Where the file goes |
+| --- | --- | --- |
+| `graph` | `session-graph` | Microsoft Graph |
+| `google` | `session-google` | Google's APIs |
+| `tus` | `session-tus` | a server that speaks `tus` 1.0.0 |
+| `ietf` | `session-rufh` | a server that speaks the IETF draft "Resumable Uploads for HTTP", revision 16 |
+
+`session-graph` and `session-google` follow what each vendor documents. Their
+tests run against a local server that answers so, and neither has been run
+against the vendor's own service. `session-google` does not run in a browser,
+which hides the answer that states the offset: `put()` fails there with
+`binary_feature_inactive`.
+
+The URL is held to the rules of [any link](#files-behind-a-link): the hosts it
+may name, the headers and the credential that a request there carries, and
+what the other features do with it.
+
+**One call.** A `put()` runs the operation that hands out the link once, with
+every request at the URL inside that run. Each hook fires once, and `metrics`
+and `audit` record one transfer with all its bytes. The SDK reads the offset
+before its first append and again after a failed one, with the checks, the
+waits, and the `session.attempts` of [`send()`](#upload-sessions). `retry` may
+repeat an offset read, but never an append. Where the API also takes the
+slot's file directly, the size decides between the two ways, as for any link.
+
+| `put()` option | Meaning |
+| --- | --- |
+| `args` | The fields that the operation which hands out the link takes. |
+| `ifMatch`, `ifNoneMatch` | A condition on the request for the link. |
+| `size` | The size in bytes of a source that does not state its own. |
+| `chunk` | Bytes for each append, in place of `session.chunk`. |
+| `resume` | The token of an unfinished upload, to go on from. |
+
+`graph` and `google` need the size before the first request, and `graph` takes
+no empty file: the call fails with `binary_source_refused` otherwise. Every
+append but the last is a multiple of 327,680 bytes for `graph`, 62,586,880 at
+most, and of 262,144 bytes for `google`. The SDK rounds the chunk down to such
+a multiple, or up to the first where the chunk is smaller.
+
+**A session that holds bytes already.** An API can hand out a session that
+another call began, and its bytes may be those of another file. So `put()`
+fails with `binary_session_conflict` before it sends any. Where the session
+holds a part of a file, `token()` then answers. Given as `resume`, that token
+makes the file follow those bytes, on the caller's word that they are its
+beginning. Given to `client.binary.abort()`, it ends the session.
+
+**The answer.** `info()` holds the status, the size, and the `ETag` of the
+last answer, and as `answer` the JSON that it held, where that is no more than
+64 KiB. The `id` of a new file may stand nowhere else, since the entity takes
+nothing from that answer. It is as the server sent it, so it can hold a signed
+link of its own.
+
+**The token.** `token()` answers from the first offset read until the file has
+arrived, inside `progress` as well. The token is plain data that survives
+JSON. It holds the session's URL, so whoever has it can write there: keep it
+as you keep a password. It names the entity, the `slot`, and the `match` that
+the call used, and it states the `size` and the `offset`. Its `sha256` is the
+base64 SHA-256 of the bytes that the session holds, where the source could be
+hashed from its start, and its `expires` the end that an answer stated. In a
+later run of the program:
+
+```ts
+const later = client.Item()
+later.match(token.match)
+await later.binary(token.slot).put(file, { resume: token })
+```
+
+A resumed `put()` asks the API for no link, and takes no `ifMatch` or
+`ifNoneMatch`. It reads the offset at the token's URL and goes on from there.
+A token of another entity, slot, record, or dialect fails with
+`binary_resume_invalid`, and one past its end with `binary_session_expired`,
+both before any request. A source that does not begin with the bytes that
+`sha256` names fails with `binary_resume_invalid` before any append. A header
+that an answer stated for the link is not in the token, so a session that
+needs one on each request cannot be resumed.
+
+**An upload that fails.** An answer of `404` or `410` fails the call with
+`binary_session_expired` and leaves no token. Where the last bytes had been
+sent before it, the file may have arrived, and the message says so. Any other
+refusal that outlasts the attempts fails with `binary_link_failed`, and
+`err.status` holds the status. The token then stays, as it does where the
+operation that ends the upload fails: a resumed `put()` calls that operation
+again. The SDK opens no second session by itself.
+
+**Ending a session.** `client.binary.abort(token, ctrl)` sends a `DELETE` to
+the session's URL, and the slot then forgets the token. An answer of `404`,
+`410`, or `499` counts as ended, and any other refusal fails with
+`binary_link_failed`. No hook fires. `write: false` refuses the call, and
+`allow.op` holds it as it holds the operation that hands out the link. Google
+asks for a `Content-Length` of `0` on that request, which the SDK's own
+transport sends; Node's `fetch` leaves it out, so a client whose
+`system.fetch` wraps that sends none. The token of an
+[entity that is itself a session](#upload-sessions) fails with
+`binary_resume_invalid`: that session ends by its `remove()`.
+
+**The link itself.** `link('write')` resolves to
+`{ url, session, headers, expires }`, without a `method`, since no single
+request sends the file.
+
+**A session of your own.** `client.binary.link(url, { session: 'tus' })` gives
+a session's URL that the program already holds the same `put()`, `token()`,
+and `info()`. Such a link cannot be read.
 
 ### What a download must be
 
@@ -3017,7 +3163,9 @@ an `err.status` of `202`, with `binary_link_missing` where a link was asked
 for, and with `binary_link_failed` at the link's URL. A `202` without a time
 to wait fails at once, and so does one to a method other than `GET`, since a
 second `POST` could start the work a second time. An upload answered `202` is
-complete.
+complete, but for an append to an
+[upload session](#an-upload-session-at-a-link), whose dialect says when the
+file is whole.
 
 ### Resuming a download
 
@@ -3094,11 +3242,12 @@ and without the plugin a `resume` option fails with `binary_feature_inactive`.
 **Recorded state.** `handle.info()` returns `{ status, name, size, type,
 etag, digest: { algorithm, verified, reason }, range }`, each where the
 answer stated it, for the slot's last completed transfer: a convenience, as
-the token is. After a `put()` from memory, `size` is the bytes sent.
-`info()` and `token()` on a slot the entity does not have fail with
-`binary_slot_unknown`. During the call the context carries `ctx.transfer`,
-with the slot, the direction and the counts, and with `via: 'link'` for a file
-behind a link, for any hook to read.
+the token is. After a `put()` from memory, `size` is the bytes sent. After one
+to an [upload session at a link](#an-upload-session-at-a-link) there can be an
+`answer` too. `info()` and `token()` on a slot the entity does not have fail
+with `binary_slot_unknown`. During the call the context carries
+`ctx.transfer`, with the slot, the direction and the counts, and with
+`via: 'link'` for a file behind a link, for any hook to read.
 
 **Ordering.** The feature has no transport role: it runs inside the
 pipeline, so `retry`, `timeout` and the other transport wrappers wrap the
@@ -3114,7 +3263,7 @@ the feature; the HTTP status of an answer the server refused stays on
 
 | `err.code` | Raised when |
 | --- | --- |
-| `binary_feature_inactive` | A method or source constructor needs the feature, inactive, or a plugin the SDK lacks; the message names the plugin. Also an offered digest under `digest.required` without the `digest` plugin. |
+| `binary_feature_inactive` | A method or source constructor needs the feature, inactive, or a plugin the SDK lacks; the message names the plugin. Also an offered digest under `digest.required` without the `digest` plugin, and `session-google` in a browser. |
 | `binary_denied` | `read: false` or `write: false` refuses a download or an upload of bytes, by the handle or by a plain operation, before any request. |
 | `binary_range_invalid` | A `range` that is neither `{ start, length }` nor `{ last }` in whole bytes, before any request. |
 | `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
@@ -3126,23 +3275,24 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`, or `saveInto` under a name the server gave. |
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
 | `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
-| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, or a size that disagrees with an upload session's. |
-| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, dialect or origin, or of an upload that was refused, or a source that is not the file the session holds. |
+| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, a size that disagrees with an upload session's, or a source that the session's dialect does not take. |
+| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, slot, record, dialect or origin, or of an upload that was refused, or a source that is not the file the session holds. Also a `resume` option for a slot that no session writes. |
 | `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |
-| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved its offset back more often than `session.attempts` allows, or limits appends below 1024 bytes. Also a `send()` on an upload that was refused. `err.status` is `409`. |
-| `binary_session_expired` | The upload session answered `404` or `410`. |
+| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved its offset back more often than `session.attempts` allows, or limits appends below 1024 bytes. Also a `send()` on an upload that was refused, and a session at a link that held bytes before the call sent any. `err.status` is `409`. |
+| `binary_session_expired` | The upload session answered `404` or `410`, or its token is past the end that it states. |
 | `binary_sink_required` | `pipe()` given neither a `WritableStream` nor a function. |
 | `binary_redirect_refused` | A redirect the transfer may not follow; see [A file transfer and other origins](#a-file-transfer-and-other-origins). |
 | `binary_slot_direction` | The slot is not read or not written in the way asked, by its own endpoints or by a link. |
 | `binary_link_missing` | The answer that should hand out the link to a file, or the record that the entity holds, has none where the model says that it stands. |
 | `binary_link_expired` | The link's URL answered `401`, `403`, or `410`, for a new link as well, or the link is past the end that `client.binary.link()` was given. |
-| `binary_link_failed` | The link's URL answered with another status than the file's; `err.status` holds it. |
-| `binary_link_refused` | A link that the transfer does not use, for its URL, its host, or its method, or a call with an option that no request at a link can carry. |
+| `binary_link_failed` | The link's URL answered with another status than the file's, or an upload session there kept refusing what was sent or could not be ended; `err.status` holds the status. |
+| `binary_link_refused` | A link that the transfer does not use, for its URL, its host, its method, or its `session`, or a call with an option that no request at a link can carry. |
 | `request_aborted` | The caller's signal cancelled the transfer; a `save` removes its partial file. |
 
 The binary suite each generated `ts` and `js` SDK ships,
 `test/feature/binary/Binary.test.ts`, drives most of these refusals case by
-case, and `Link.test.ts` beside it those of a link, in an SDK with the
+case. Beside it, `Link.test.ts` drives those of a link and
+`LinkSession.test.ts` those of an upload session at one, in an SDK with the
 `indirect` plugin. The guide
 [Move files with a generated SDK](../how-to/move-files.md) shows each method
 in use, and
@@ -3226,7 +3376,8 @@ buffering it; the request is not sent. A file is no exception: one given as
 bytes is hashed as it is sent, and one the SDK reads while it sends, from a
 stream or a path source of the [`binary`](#binary) feature, is a stream body
 and is refused. So is every part of an upload session, whatever the part is
-cut from.
+cut from, but for one that goes to another origin by
+[a link](#an-upload-session-at-a-link), which is not signed.
 
 **The body's type.** Where a template names `{contenttype}` and the
 request sets no `Content-Type`, the signer sets the type the target's HTTP

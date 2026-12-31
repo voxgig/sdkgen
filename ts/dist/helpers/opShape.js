@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
+exports.SESSION_DIALECT = exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
 exports.answersBytes = answersBytes;
 exports.bodyFieldNames = bodyFieldNames;
 exports.bodyIfGiven = bodyIfGiven;
@@ -34,6 +34,8 @@ exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
 exports.linkFact = linkFact;
+exports.linkedSlotOptions = linkedSlotOptions;
+exports.shipsPlugin = shipsPlugin;
 exports.slotCall = slotCall;
 exports.slotLinks = slotLinks;
 exports.slotPoints = slotPoints;
@@ -137,23 +139,28 @@ function binaryPoints(entity, opname, side) {
 function pointAction(pt) {
     return null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
 }
-// An endpoint's links to files, but for one that takes a file in appends.
-function slotLinks(pt) {
-    return (Array.isArray(pt?.bn?.link) ? pt.bn.link : []).filter((link) => 'string' === typeof link?.url && '' !== link.url && 'string' === typeof link.slot &&
-        SLOT_WAYS.includes(link.dir) && null == link.session);
+// An endpoint's links to files, then those that open an upload session in a dialect given.
+function slotLinks(pt, sessions = []) {
+    const links = (Array.isArray(pt?.bn?.link) ? pt.bn.link : []).filter((link) => 'string' === typeof link?.url && '' !== link.url && 'string' === typeof link.slot &&
+        SLOT_WAYS.includes(link.dir) &&
+        (null == link.session || ('write' === link.dir && sessions.includes(link.session))));
+    return sessionsLast(links, (link) => link);
+}
+function sessionsLast(all, link) {
+    return [...all.filter((one) => null == link(one).session), ...all.filter((one) => null != link(one).session)];
 }
 // In the order a slot takes them: an action can always be asked for another link.
-function linkingPoints(entity) {
+function linkingPoints(entity, sessions) {
     const rank = (at) => '' !== at.action ? 0 : 'load' === at.op ? 1 : 'create' === at.op ? 2 : 3;
     return CANON_OP_ORDER.filter((op) => false !== entity?.op?.[op]?.active)
         .flatMap((op) => (0, jostraca_1.each)(entity?.op?.[op]?.points || [])
-        .filter((pt) => false !== pt?.a && 0 < slotLinks(pt).length)
+        .filter((pt) => false !== pt?.a && 0 < slotLinks(pt, sessions).length)
         .map((pt) => ({ op, action: pointAction(pt), pt })))
         .sort((a, b) => rank(a) - rank(b));
 }
 // A slot is an action whose active points answer or take bytes; the entity's
 // own bytes, by its plain load, are the unnamed slot ''. In the ways `links`
-// names, it is also what an answer hands out a link to.
+// names, it is also what an answer links to: the file, else an upload session.
 function entitySlots(entity, opts = {}) {
     const slots = {};
     for (const pt of binaryPoints(entity, 'load', 'rs')) {
@@ -172,11 +179,15 @@ function entitySlots(entity, opts = {}) {
         }
     }
     const ways = opts.links ?? [];
-    for (const { op, action, pt } of 0 === ways.length ? [] : linkingPoints(entity)) {
-        for (const { slot, dir } of slotLinks(pt).filter((link) => ways.includes(link.dir))) {
-            const held = slots[slot] = slots[slot] || { name: slot, action: slot };
-            const max = 'write' === dir ? slotBound(entity, held, ['write']) : undefined;
-            Object.assign(held, null == max ? {} : { max }, { link: { [dir]: { op, action }, ...held.link } });
+    const linking = 0 === ways.length ? [] : linkingPoints(entity, opts.sessions).flatMap(({ op, action, pt }) => slotLinks(pt, opts.sessions).filter((link) => ways.includes(link.dir)).map((link) => ({ op, action, link })));
+    for (const { op, action, link } of sessionsLast(linking, (one) => one.link)) {
+        const { slot, dir, session } = link;
+        const held = slots[slot] = slots[slot] || { name: slot, action: slot };
+        const max = 'write' === dir ? slotBound(entity, held, ['write']) : undefined;
+        Object.assign(held, null == max ? {} : { max }, { link: { [dir]: { op, action }, ...held.link } });
+        const taken = held.link[dir];
+        if (null != session && op === taken.op && action === taken.action) {
+            taken.session = [...new Set([...(taken.session ?? []), session])];
         }
     }
     return Object.keys(slots).sort().map((key) => slots[key]);
@@ -188,16 +199,16 @@ function slotPoints(entity, slot, way) {
 }
 function slotLinkPoints(entity, slot, way) {
     const link = slot.link?.[way];
-    return null == link ? [] : linkingPoints(entity)
+    return null == link ? [] : linkingPoints(entity, link.session)
         .filter((at) => link.op === at.op && link.action === at.action && 0 < linksTo(at.pt, slot, way).length)
         .map((at) => at.pt);
 }
 function linksTo(pt, slot, way) {
-    return slotLinks(pt).filter((one) => slot.name === one.slot && way === one.dir);
+    return slotLinks(pt, slot.link?.[way]?.session).filter((one) => slot.name === one.slot && way === one.dir);
 }
 // What the model says of the link that a slot's bytes move by, one way.
 function linkFact(entity, slot, way) {
-    return slotLinkPoints(entity, slot, way).flatMap((pt) => linksTo(pt, slot, way))[0];
+    return sessionsLast(slotLinkPoints(entity, slot, way).flatMap((pt) => linksTo(pt, slot, way)), (link) => link)[0];
 }
 // The operation that moves a slot's bytes one way, else the one that hands out its link.
 function slotCall(entity, slot, way) {
@@ -480,14 +491,34 @@ function selectablePoints(op) {
     const canonical = points.filter((pt) => null == (pt && pt.q && pt.q['$action']));
     return 0 < canonical.length ? canonical : points;
 }
-const SESSION_DIALECTS = ['tus', 'ietf'];
+// The plugin that speaks each session dialect, its name in prose, and whether an entity can be one.
+const SESSION_DIALECT = new Map([
+    ['tus', { plugin: 'session-tus', name: '`tus` 1.0.0', entity: true }],
+    ['ietf', { plugin: 'session-rufh', name: 'the IETF draft "Resumable Uploads for HTTP"', entity: true }],
+    ['graph', { plugin: 'session-graph', name: 'Microsoft Graph' }],
+    ['google', { plugin: 'session-google', name: 'Google' }],
+]);
+exports.SESSION_DIALECT = SESSION_DIALECT;
+// Whether a target's SDK ships a plugin, which names its source there by target.
+function shipsPlugin(plugin, target) {
+    const def = plugin?.def ?? {};
+    return 0 === Object.keys(def).length || null != def[target?.origname || target?.name];
+}
+// For a target whose handles move bytes by a link: a session counts where its plugin has a source.
+function linkedSlotOptions(model, target) {
+    const plugins = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.feature.binary.plugin`, { required: false, only_active: false }) || {};
+    return {
+        links: SLOT_WAYS,
+        sessions: [...SESSION_DIALECT].filter(([, { plugin }]) => null != plugins[plugin] && shipsPlugin(plugins[plugin], target)).map(([dialect]) => dialect),
+    };
+}
 // The upload session an entity is, by its model fact; undefined when it is
 // switched off, in a dialect no plugin speaks, or lacks its append.
 function entitySession(entity) {
     const session = entity?.session;
     const ops = entity?.op || {};
-    if (null == session || false === session.active || !SESSION_DIALECTS.includes(session.dialect) ||
-        null == ops[session.append]) {
+    if (null == session || false === session.active ||
+        true !== SESSION_DIALECT.get(session.dialect)?.entity || null == ops[session.append]) {
         return undefined;
     }
     const offset = 'string' === typeof session.offset && null != ops[session.offset] ?

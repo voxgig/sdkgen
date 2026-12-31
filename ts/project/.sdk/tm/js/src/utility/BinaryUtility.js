@@ -253,15 +253,16 @@ function inMemory(value) {
 }
 
 
-// A client's source constructors, and the file at a link. Those beyond bytes
-// belong to a plugin of the binary feature, reached through the client while
-// it is active.
+// A client's source constructors, the file at a link, and the end of an upload
+// session. Those beyond bytes belong to a plugin of the binary feature,
+// reached through the client while it is active.
 /**
  * @param {any} client
  * @returns {{ bytes: (data: any, opts?: SourceOptions) => BinarySource,
  *   stream: (stream: any, opts?: SourceOptions) => BinarySourceBase,
  *   path: (path: string, opts?: SourceOptions) => BinarySourceBase,
- *   link: (url: string, opts?: FarOptions) => BinaryFar }}
+ *   link: (url: string, opts?: FarOptions) => BinaryFar,
+ *   abort: (token: Record<string, any>, ctrl?: any) => Promise<void> }}
  */
 function makeBinary(client) {
   /**
@@ -283,6 +284,7 @@ function makeBinary(client) {
     stream: (stream, opts) => make('stream plugin', 'stream', [stream, opts]),
     path: (path, opts) => make('fs plugin', 'path', [path, opts]),
     link: (url, opts) => make('indirect plugin', 'link', [url, opts]),
+    abort: async (token, ctrl) => make('indirect plugin', 'abort', [token, ctrl]),
   }
 }
 

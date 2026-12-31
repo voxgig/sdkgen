@@ -11,6 +11,7 @@ export function makeContext(config, intercept = {}) {
         episodes: new EpisodeStore(),
         slots,
         uploads: new UploadStore(config.limits.sessionTtlMs),
+        incoming: new ExpiringStore((id) => slots.delete(incomingSlot(id))),
         multiparts: new ExpiringStore((id) => slots.deletePrefix(slotKey('multipart', id, ''))),
         sessions: new ExpiringStore(),
         intercept,
@@ -18,6 +19,7 @@ export function makeContext(config, intercept = {}) {
 }
 export const showSlot = (id, slot) => slotKey('show', id, slot);
 export const episodeSlot = (id, slot) => slotKey('episode', id, slot);
+export const incomingSlot = (id) => slotKey('incoming', id, 'audio');
 export function showView(ctx, show) {
     return { ...show, artwork: ctx.slots.info(showSlot(show.id, 'artwork')) };
 }
@@ -44,8 +46,8 @@ export function findEpisode(ctx, showId, id) {
 export function removeEpisode(ctx, episode) {
     ctx.episodes.delete(episode.show_id, episode.id);
     ctx.slots.deletePrefix(slotKey('episode', episode.id, ''));
-    ctx.slots.deletePrefix(slotKey('incoming', episode.id, ''));
     ctx.uploads.deleteWhere((u) => u.episode_id === episode.id);
+    ctx.incoming.deleteWhere((u) => u.episode_id === episode.id);
     ctx.multiparts.deleteWhere((m) => m.episode_id === episode.id);
     ctx.sessions.deleteWhere((s) => s.episode_id === episode.id);
 }

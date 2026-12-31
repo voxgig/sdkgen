@@ -5,7 +5,7 @@ import {
   cmp, each, names, cmap,
   File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
-  codecExcludes,
+  codecExcludes, linkedSlotOptions,
   srcFeatureExcludes, pluginExcludes,
   fact,
   stationLibrary,
@@ -67,7 +67,7 @@ const Main = cmp(async function Main(props: any) {
       ...srcFeatureExcludes(model),
       ...inactiveFeatureExcludes(props.ctx$, target),
       ...pluginExcludes(model),
-      ...codecExcludes(model, { links: ['read', 'write'] }),
+      ...codecExcludes(model, linkedSlotOptions(model, target)),
       TEST_CONTROL_EXCLUDE,
     ],
     replace: {

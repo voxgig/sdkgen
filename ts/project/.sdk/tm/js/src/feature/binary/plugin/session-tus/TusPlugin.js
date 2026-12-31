@@ -20,18 +20,45 @@ function sizeOf(headers) {
 }
 
 
+const offsetHeaders = () => ({ 'tus-resumable': TUS_VERSION })
+
+
+const appendHeaders = (offset, _length, _last) => ({
+  'tus-resumable': TUS_VERSION,
+  'upload-offset': String(offset),
+  'content-type': APPEND_TYPE,
+})
+
+
 const binarySessionTus = {
   name: 'session-tus',
   dialect: 'tus',
   revision: 'tus 1.0.0',
-  offsetHeaders: () => ({ 'tus-resumable': TUS_VERSION }),
-  appendHeaders: (offset, _length, _last) => ({
-    'tus-resumable': TUS_VERSION,
-    'upload-offset': String(offset),
-    'content-type': APPEND_TYPE,
-  }),
+  offsetHeaders,
+  appendHeaders,
   offsetOf,
   sizeOf,
+  link: {
+    signals: false,
+    offset: () => ({ method: 'HEAD', headers: offsetHeaders() }),
+    append: (offset, length, _size, last) =>
+      ({ method: 'PATCH', headers: appendHeaders(offset, length, last) }),
+    abandon: () => ({ method: 'DELETE', headers: offsetHeaders() }),
+    told: ({ headers }) => ({ offset: offsetOf(headers), size: sizeOf(headers) }),
+    far: {
+      asked: (method, headers) =>
+        'PATCH' === method ? { phase: 'append', offset: offsetOf(headers) } :
+          { phase: 'HEAD' === method ? 'offset' : 'abandon' },
+      answer: ({ phase, offset, size }) => ({
+        status: 'offset' === phase ? 200 : 204,
+        headers: {
+          ...offsetHeaders(),
+          ...('abandon' === phase ? {} : { 'upload-offset': String(offset) }),
+          ...('offset' !== phase || null == size ? {} : { 'upload-length': String(size) }),
+        },
+      }),
+    },
+  },
 }
 
 

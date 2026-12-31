@@ -601,6 +601,7 @@ function copyValue(val) {
 module.exports = {
   answerDetail,
   bodyError,
+  boundedText,
   cancel,
   copyValue,
   eventRecord,
