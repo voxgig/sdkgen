@@ -272,6 +272,67 @@ describe('canonSpec: entity specs', () => {
     deepStrictEqual(Object.keys(specs.op).sort(), ['create', 'load'])
   })
 
+  describe('an op with actions beside its plain route', () => {
+
+    const param = (n: string, t = 'STRING') => ({ k: 'param', n, t: S(t), r: true })
+    const CLIP = {
+      name: 'clip',
+      fields: {
+        id: { n: 'id', t: S('STRING') },
+        title: { n: 'title', t: S('STRING'), op: { create: { req: true } } },
+        size: { n: 'size', t: S('INTEGER'), r: false },
+      },
+      op: {
+        create: {
+          points: {
+            1: { bf: ['title', 'size'], g: { params: [param('shelf_id')] } },
+            2: { bf: ['reason', 'title'], g: { params: [param('id')] }, q: { $action: 'publish' } },
+          },
+        },
+        load: {
+          points: {
+            1: { g: { params: [param('id')] } },
+            2: { g: { params: [param('id')], header: [{ k: 'header', n: 'accept_as', or: 'Accept-As', t: S('STRING') }] },
+              q: { $action: 'audio' } },
+            3: { g: { params: [param('id')] }, q: { $action: 'raw' } },
+          },
+        },
+      },
+    }
+    const held = (specs: any, opname: string, action?: string): any =>
+      ({ ...specs.op[opname], ...(null == action ? {} : specs.action?.[opname]?.[action]) })
+
+    test('each action states only where it differs from the plain call', () => {
+      const { action } = entitySpecs(CLIP)
+      deepStrictEqual(Object.keys(action!), ['create', 'load'])
+      deepStrictEqual(Object.keys(action!.create.publish).sort(), ['id', 'reason', 'shelf_id', 'title'])
+      deepStrictEqual(action!.load, { audio: { accept_as: S('ANY') } }, 'raw takes what the plain load does')
+    })
+
+    test('an action needs what its own route needs', () => {
+      const specs = entitySpecs(CLIP)
+      ok(!accepts({ id: 'c1' }, held(specs, 'create')), 'the plain create needs its shelf and a title')
+      ok(accepts({ shelf_id: 's1', title: 'a' }, held(specs, 'create')))
+      ok(accepts({ id: 'c1' }, held(specs, 'create', 'publish')))
+      ok(!accepts({ shelf_id: 's1', title: 'a' }, held(specs, 'create', 'publish')), 'the action needs an id')
+    })
+
+    test('a field of the record keeps its type, and the action\'s own field takes any', () => {
+      const publish = held(entitySpecs(CLIP), 'create', 'publish')
+      ok(!accepts({ id: 'c1', title: 1 }, publish))
+      ok(!accepts({ id: 'c1', size: 'two' }, publish))
+      ok(accepts({ id: 'c1', reason: 1 }, publish))
+      ok(accepts({ id: 'c1', reason: { why: 'ready' } }, publish))
+    })
+
+    test('an op made of actions alone has the one spec', () => {
+      const { 1: _plain, ...points } = CLIP.op.create.points
+      const specs = entitySpecs({ ...CLIP, op: { create: { points } } })
+      strictEqual(specs.action, undefined)
+      ok(accepts({ id: 'c1' }, specs.op.create))
+    })
+  })
+
   test('an entity with nothing declared validates everything', () => {
     const specs = entitySpecs({ name: 'empty' })
     ok(accepts({ anything: 1 }, specs.data))
