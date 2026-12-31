@@ -26,6 +26,11 @@ function opFiled(ctx: Context): Filed {
 }
 
 
+function opsHeld(ctx: Context): Filed[] {
+  return [opCalled(ctx), opFiled(ctx)]
+}
+
+
 // The keys an operation is looked up and filed by, most specific first:
 // `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
 function opKeys(ctx: Context, { op, action }: Filed = opCalled(ctx)): string[] {
@@ -54,4 +59,5 @@ export {
   opFiled,
   opFileKey,
   opKeys,
+  opsHeld,
 }

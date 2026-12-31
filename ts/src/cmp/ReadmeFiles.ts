@@ -228,15 +228,15 @@ in the same call.
       ` (${slotNames(over)} where the file is above the size bound)`}: an operation
 answers with a URL that takes the file, and the handle uploads the file there in the
 same call, with the method, the headers and the form fields that the link states.
-${told.map(({ slot, call }) => `After it uploads ${slotName(slot.name)}, the handle calls ${callCell(call)} to
-tell the API that the file is there. A program that uploads the file itself makes both
-calls itself: the one that answers with the link, and this one.
+${told.map(({ slot, call }) => `After it uploads ${slotName(slot.name)}, the handle calls ${callCell(call)},
+which ends the upload. A program that uploads the file itself makes both calls itself:
+the one that answers with the link, and this one.
 `).join('')}
 `}A host that is not one of the API's gets neither the client's headers nor its
 credential, and nothing it answers becomes a record.
-${held.length === ways.length ? '' : `The handle asks for another link where the one it has is about to expire or is
-refused. The entity's match gives the operation its path, query and header
-arguments; what else the operation takes goes in the call's \`args\` option, a
+${held.length === ways.length ? '' : `The handle asks for another link where one is refused, or where one from an earlier
+answer is about to expire. The entity's match gives the operation its path, query and
+header arguments; what else the operation takes goes in the call's \`args\` option, a
 plain object.
 `}${0 === held.length ? '' : `The link of ${codeListOf([...new Set(held.map(({ slot }) => slotName(slot.name)))])} is only in the record that its operation answered with,
 so the handle asks for no other.

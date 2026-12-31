@@ -25,7 +25,8 @@ import {
 
 const ATTEMPTS = 5
 
-// A link this near its end is asked for again before it is used.
+// This near its end, a link that has been used, or that a record held, is
+// asked for again.
 const MARGIN = 60000
 
 // A number this large is a time, in milliseconds or seconds: a smaller one is
@@ -42,6 +43,9 @@ const GONE = [401, 403, 410]
 const METHODS: Record<string, string[]> = { read: ['GET'], write: ['PUT', 'POST', 'PATCH'] }
 
 const FORM_FILE = 'file'
+
+// Begins the path of a part that stands in a header of the answer.
+const HEADER = 'header:'
 
 const OCTET_MEDIA = 'application/octet-stream'
 
@@ -98,8 +102,8 @@ function valueAt(path: any, record: any, headers: any): any {
   if ('string' !== typeof path || '' === path) {
     return undefined
   }
-  return path.startsWith('header:') ?
-    headerValue(headers, path.slice(7).toLowerCase()) || undefined :
+  return path.startsWith(HEADER) ?
+    headerValue(headers, path.slice(HEADER.length).toLowerCase()) || undefined :
     path.split('.').reduce((at: any, name: string) => at?.[name], record)
 }
 
@@ -125,16 +129,17 @@ function formOf(stated: any, named?: string): LinkForm | undefined {
 
 
 // When a link ends: at a time, one without an offset taken as UTC, or after
-// a number of seconds from now. Undefined where the text is neither.
+// a number of seconds from now. Undefined where the text is neither, or is a
+// time that no Date holds.
 function endOf(stated: any): { at: number, lasting: boolean } | undefined {
   const text = String(stated ?? '').trim()
-  if (/^\d+(\.\d+)?$/.test(text)) {
-    const count = Number(text)
-    return EPOCH_S <= count ? { at: EPOCH_MS <= count ? count : 1000 * count, lasting: false } :
-      { at: Date.now() + 1000 * count, lasting: true }
+  const count = /^\d+(\.\d+)?$/.test(text) ? Number(text) : undefined
+  if (null != count && count < EPOCH_S) {
+    return { at: Date.now() + 1000 * count, lasting: true }
   }
   const local = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)$/.exec(text)
-  const at = Date.parse(null == local ? text : local[1] + 'T' + local[2] + 'Z')
+  const at = new Date(null != count ? (EPOCH_MS <= count ? count : 1000 * count) :
+    null == local ? text : local[1] + 'T' + local[2] + 'Z').getTime()
   return Number.isNaN(at) ? undefined : { at, lasting: false }
 }
 
@@ -527,11 +532,11 @@ class LinkCall {
   }
 
 
-  // The answer that carries the file, or takes it, by a new link where the one
-  // in hand is about to end or the far end refuses it: once each.
+  // The answer that carries the file, or takes it, by a new link where one used
+  // before is about to end or the far end refuses the one in hand: once each.
   async #fetch(ctx: any, headers: Record<string, string>): Promise<any> {
     const writes = this.#writes()
-    if (due(this.#link!) && this.#renewable()) {
+    if (this.#link!.used && due(this.#link!) && this.#renewable()) {
       await this.#renew(ctx)
     }
     for (let renewed = false; ; renewed = true) {
@@ -741,16 +746,17 @@ function urlOf(ctx: any, given: any, base?: URL): URL {
 
 
 // Whether a link the entity's record held can still be used: it states no end,
-// or a time that is not near. A lifetime counts from an answer long past.
+// or a time that is not near. A lifetime counts from an answer long past, and an
+// end in a header went with that answer.
 function fresh(link: Link, record: any): boolean {
-  return null == valueAt(link.fact.expires, record, undefined) ||
-    (null != link.ends && !link.ends.lasting && !due(link))
+  const { fact: { expires }, ends } = link
+  return null != ends ? !ends.lasting && !due(link) :
+    !String(expires).startsWith(HEADER) && null == valueAt(expires, record, undefined)
 }
 
 
-// A link just given with its lifetime has all of it left.
 function due(link: Link): boolean {
-  return null != link.ends && link.ends.at - Date.now() < MARGIN && (link.used || !link.ends.lasting)
+  return null != link.ends && link.ends.at - Date.now() < MARGIN
 }
 
 

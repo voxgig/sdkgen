@@ -407,7 +407,7 @@ describe('readme files', () => {
     ok(flat.includes('The slots `audio`, `cover` and `preview` are written by a link: an operation answers with a ' +
       'URL that takes the file'), clip)
     strictEqual(flat.split('After it uploads').length, 2, clip)
-    ok(flat.includes('After it uploads `audio`, the handle calls `update` (action `audio_done`) to tell the API'), clip)
+    ok(flat.includes('After it uploads `audio`, the handle calls `update` (action `audio_done`), which ends the upload.'), clip)
     ok(flat.includes('The link of `preview` is only in'), clip)
     ok(flat.includes('too, except `link()`. FAR-OPTIONS '), clip)
 

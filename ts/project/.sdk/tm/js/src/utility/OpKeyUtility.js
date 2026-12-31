@@ -35,6 +35,15 @@ function opFiled(ctx) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @returns {Filed[]}
+ */
+function opsHeld(ctx) {
+  return [opCalled(ctx), opFiled(ctx)]
+}
+
+
 // The keys an operation is looked up and filed by, most specific first:
 // `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
 /**
@@ -72,4 +81,5 @@ module.exports = {
   opFiled,
   opFileKey,
   opKeys,
+  opsHeld,
 }

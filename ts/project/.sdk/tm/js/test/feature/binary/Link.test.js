@@ -292,6 +292,9 @@ const quoted = (err) => [String(err.message), String(err.stack), JSON.stringify(
 
 const inFuture = (ms) => new Date(Date.now() + ms).toISOString()
 
+// A time in nanoseconds, which no Date holds.
+const BEYOND = 1767139200000000000
+
 const asks = () => 'record' === current.kind ? 0 : 1
 
 
@@ -400,16 +403,24 @@ describe('binary: indirect', {
 
   add('the record\'s link serves while it is fresh', async () => {
     const until = { none: undefined, later: inFuture(3600000),
-      epoch: Math.round(Date.now() / 1000) + 3600, near: inFuture(30000), lasting: 3600 }
+      epoch: Math.round(Date.now() / 1000) + 3600, near: inFuture(30000), lasting: 3600, beyond: BEYOND }
     for (const [name, value] of Object.entries(until)) {
       plan = { link: () => ({ until: value }) }
       const { ent, h } = handle(client(base), current)
       await ent.load(ent.match())
       asked.length = 0
       ok(FILE.equals(Buffer.from(await h.bytes())), name)
-      const again = ['near', 'lasting'].includes(name)
+      const again = ['near', 'lasting', 'beyond'].includes(name)
       ok(again === 0 < asked.length, name + ': asked ' + asked.length)
     }
+    // The end that an answer's header stated went with that answer.
+    current.point.links[0].expires = 'header:x-until'
+    plan = { link: () => ({ until: inFuture(3600000) }) }
+    const { ent, h } = handle(client(base), current)
+    await ent.load(ent.match())
+    asked.length = 0
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    strictEqual(asked.length, 1)
   }, { kinds: ['load'] })
 
   add('a load that answers a new link gives the entity its record', async () => {
@@ -432,13 +443,15 @@ describe('binary: indirect', {
     strictEqual(sigs(), '1,2')
   }, { kinds: ['action'] })
 
-  add('a link about to end is asked for again before it is used', async () => {
-    plan = { link: (n) => ({ until: inFuture(1 === n ? 30000 : 3600000) }) }
-    const { h } = await holding(client(base))
-    ok(FILE.equals(Buffer.from(await h.bytes())))
-    strictEqual(asked.length, 2)
-    strictEqual(sigs(), '2')
-  }, { kinds: ASKING })
+  add('a link just given is used, whatever end it states', async () => {
+    for (const until of [inFuture(30000), inFuture(-30000), 1, BEYOND]) {
+      asked.length = gets.length = 0
+      plan = { link: () => ({ until }) }
+      const { h } = await holding(client(base))
+      ok(FILE.equals(Buffer.from(await h.bytes())))
+      deepStrictEqual([asked.length, gets.length], [asks(), 1], String(until))
+    }
+  })
 
   add('a link refused once is asked for again, and the file is read by the next', async () => {
     plan = { far: (_req, n) => 1 === n ? { status: 403, body: 'expired' } : undefined }
@@ -575,12 +588,15 @@ describe('binary: indirect', {
     })
 
     add('a save that breaks past the end of its link goes on by another', async () => {
-      // A lifetime counts from the answer: this one is over once it is used.
-      plan = { link: () => ({ until: 1 }), far: (req, n) => 1 === n ? { ...file(req), cut: 1000 } : undefined }
-      const { path } = await saved((await holding(client(base))).h)
-      ok(FILE.equals(Fs.readFileSync(path)))
-      deepStrictEqual([asked.length, sigs()], [2, '1,2'])
-      strictEqual(gets[1].headers.range, 'bytes=1000-' + (SIZE - 1))
+      // A lifetime counts from the answer: the first is over once it is used.
+      for (const until of [1, inFuture(30000)]) {
+        asked.length = gets.length = links = 0
+        plan = { link: () => ({ until }), far: (req, n) => 1 === n ? { ...file(req), cut: 1000 } : undefined }
+        const { path } = await saved((await holding(client(base))).h)
+        ok(FILE.equals(Fs.readFileSync(path)))
+        deepStrictEqual([asked.length, sigs()], [2, '1,2'], String(until))
+        strictEqual(gets[1].headers.range, 'bytes=1000-' + (SIZE - 1))
+      }
       // Refused only when it is used again.
       asked.length = gets.length = links = 0
       plan = { far: (req, n) => 1 === n ? { ...file(req), cut: 1000 } : 2 === n ? { status: 403 } : undefined }
@@ -631,9 +647,12 @@ describe('binary: indirect', {
       headers: { 'x-ref': 'r1' }, expires: until })
     strictEqual(JSON.stringify(ent.data()), held)
     deepStrictEqual([asked.length, gets.length], [asks(), 0])
-    plan = {}
-    deepStrictEqual(Object.keys(await (await holding(client(base))).h.link('read')),
-      ['url', 'method', 'headers'])
+    // No end, and one that no Date holds.
+    for (const none of [undefined, BEYOND]) {
+      plan = { link: () => ({ until: none }) }
+      deepStrictEqual(Object.keys(await (await holding(client(base))).h.link('read')),
+        ['url', 'method', 'headers'])
+    }
   })
 
   add('read: false refuses the link and the file before any request', async () => {
@@ -773,6 +792,16 @@ describe('binary: indirect', {
       ok(!text.includes('/files/take?sig'), text)
       ok(!text.includes(ref), text)
     }
+  })
+
+  add('a number that a link states is hidden only under a name that says it is a secret', async () => {
+    const numbers = ['10485760', '1767139200.25', '4815162342']
+    const [size, time, token] = numbers
+    plan = { link: () => ({ headers: { 'x-size': size, 'x-time': time, 'x-token': token } }),
+      far: () => ({ status: 500, headers: { 'content-type': 'text/plain' }, body: 'over ' + numbers.join(' ') }) }
+    const { h } = await holding(client(base, {}, {}, unretried()))
+    const { message } = await refused(h.bytes())
+    deepStrictEqual(numbers.map((number) => message.includes(number)), [true, true, false], message)
   })
 
   add('a request that no answer comes to has no status of the link\'s', async () => {
@@ -972,7 +1001,13 @@ describe('binary: indirect', {
       await sdk[current.accessor]()[current.op](needs(current.point).data)
       deepStrictEqual([sdk._rbac.allowed, sdk._rbac.denied, sdk._rbac.last.required], [1, 0, 'link.read'])
     })
+
+    add('under deny, the slot\'s own operation and the link\'s each need a rule', () =>
+      policed([filed(), linking()], ruled, 'rbac_denied', (h) => h.bytes()))
   }
+
+  add('allow.op names the slot\'s own operation and the link\'s, or refuses', () =>
+    policed([filed(), linking()], allowing, 'point_op_allow', (h) => h.bytes()))
 
   // The API answers a key it has seen as it did before.
   add('a link asked for again goes under a key of its own', async () => {
@@ -1319,15 +1354,29 @@ describe('binary: indirect', {
     deepStrictEqual([last(gets).method, FILE.equals(last(gets).body)], ['PUT', true])
   }, { form: true })
 
-  put('a link about to end is asked for again before it is used', async () => {
-    plan = { link: (n) => ({ until: inFuture(1 === n ? 30000 : 3600000) }) }
-    const sdk = client(base)
-    const { h } = await holding(sdk)
-    // A stream too, which nothing has read yet.
-    await h.put(has('stream') ? sdk.binary.stream(flowing()) : FILE)
-    ok(FILE.equals(gets[0].body))
-    deepStrictEqual([asked.length, sigs()], [2, '2'])
-  }, { kinds: ASKING })
+  put('a link just given takes the file, whatever end it states', async () => {
+    for (const until of [inFuture(30000), inFuture(-30000), 1]) {
+      cleared()
+      plan = { link: () => ({ until }) }
+      await (await holding(client(base))).h.put(FILE)
+      ok(FILE.equals(gets[0].body))
+      deepStrictEqual([asked.length, gets.length], [asks(), 1], String(until))
+    }
+  })
+
+  put('a record\'s link that is not known to be fresh is asked for again before a stream is read', async () => {
+    for (const [expires, first] of [['link.until', 30000], ['header:x-until', 3600000]]) {
+      cleared()
+      current.point.links[0].expires = expires
+      plan = { link: (n) => ({ until: inFuture(1 === n ? first : 3600000) }) }
+      const sdk = client(base)
+      const { ent, h } = handle(sdk, current)
+      await ent.load(ent.match())
+      await h.put(has('stream') ? sdk.binary.stream(flowing()) : FILE)
+      ok(FILE.equals(gets[0].body))
+      deepStrictEqual([asked.length, sigs()], [2, '2'], expires)
+    }
+  }, { kinds: ['load'] })
 
   put('a link refused once is asked for again, and the file sent by the next', async () => {
     const sdk = client(base)
@@ -1586,6 +1635,15 @@ describe('binary: indirect', {
     }
   })
 
+  put('a number in a link\'s form is hidden only under a name that says it is a secret', async () => {
+    const [size, token] = ['10485760', '4815162342']
+    plan = { link: () => ({ fields: { size, token } }), far: () => ({ status: 500,
+      headers: { 'content-type': 'text/plain' }, body: 'over ' + size + ' ' + token }) }
+    const { h } = await holding(client(base, {}, {}, unretried()))
+    const { message } = await refused(h.put(FILE))
+    deepStrictEqual([message.includes(size), message.includes(token)], [true, false], message)
+  }, { form: true })
+
   put('a call given up on sends no more of the file', async () => {
     const stop = new AbortController()
     plan = { far: () => { stop.abort(new Error('changed my mind')); return { wait: 200 } } }
@@ -1716,7 +1774,13 @@ describe('binary: indirect', {
         strictEqual(asked.length + gets.length, 0)
       }
     })
+
+    put('under deny, the slot\'s own operation and the link\'s each need a rule', () =>
+      policed([keyOf(writing(), current.slot), linking()], ruled, 'rbac_denied', (h) => h.put(FILE)))
   }
+
+  put('allow.op names the slot\'s own operation and the link\'s, or refuses', () =>
+    policed([keyOf(writing(), current.slot), linking()], allowing, 'point_op_allow', (h) => h.put(FILE)))
 
   if (featured('validate')) {
     put('a call that passes args is checked as its operation is', async () => {
@@ -2026,6 +2090,39 @@ describe('binary: indirect', {
           strictEqual(asked.length + gets.length, 0)
         }))
     }
+  }
+
+
+  // Clients that name some operations, and refuse any other.
+  function ruled(keys) {
+    return client(base, {}, {}, turnedOn({ rbac: { deny: true, permissions: ['any'],
+      rules: Object.fromEntries(keys.map((key) => [key, 'any'])) } }))
+  }
+
+  function allowing(keys) {
+    return client(base, {}, { allow: { op: keys } })
+  }
+
+  // A call by a link is let through where both of its operations are named:
+  // `asset.load` names `asset.load:preview` too.
+  async function policed(both, sdk, code,
+    move) {
+    let refusals = 0
+    for (const keys of [[both[0]], [both[1]], both]) {
+      // What a record comes from is the link's operation itself.
+      if ('record' === current.kind && !keys.includes(both[1])) continue
+      const { h } = await holding(sdk(keys))
+      asked.length = gets.length = 0
+      if (both.every((one) => keys.some((key) => [one, one.split(':')[0]].includes(key)))) {
+        await move(h)
+        strictEqual(gets.length, 1)
+        continue
+      }
+      strictEqual((await refused(move(h))).code, code)
+      strictEqual(asked.length + gets.length, 0)
+      refusals++
+    }
+    ok(0 < refusals || 'record' === current.kind)
   }
 
 

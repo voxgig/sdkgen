@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { opAction, opFiled, opKeys } from '../../utility/OpKeyUtility'
+import { opAction, opKeys, opsHeld } from '../../utility/OpKeyUtility'
 
 
 class RbacFeature extends BaseFeature {
@@ -34,11 +34,12 @@ class RbacFeature extends BaseFeature {
       return
     }
 
-    const required = this._required(ctx)
+    const asked = this._required(ctx)
+    if (true === this._options.deny && asked.includes(undefined)) {
+      return this._reject(ctx, '<default-deny>')
+    }
+    const required = asked.filter((permission: any) => null != permission)
     if (0 === required.length) {
-      if (true === this._options.deny) {
-        return this._reject(ctx, '<default-deny>')
-      }
       return
     }
 
@@ -53,13 +54,11 @@ class RbacFeature extends BaseFeature {
   }
 
 
-  // What the rules ask of the call's own operation and, for a file that a link
-  // moves, of the slot's.
-  _required(this: any, ctx: any): string[] {
+  // What the rules ask of each operation, undefined for one that has no rule.
+  _required(this: any, ctx: any): (string | undefined)[] {
     const rules = this._options.rules || {}
-    const asked = [opKeys(ctx), opKeys(ctx, opFiled(ctx))]
-      .map((keys) => keys.map((key) => rules[key]).find((rule) => null != rule))
-    return asked.filter((rule, i) => null != rule && i === asked.indexOf(rule))
+    return opsHeld(ctx).map((held) =>
+      opKeys(ctx, held).map((key) => rules[key]).find((rule) => null != rule))
   }
 
 

@@ -15,6 +15,7 @@ const LOOPBACK = ['127.0.0.1', '[::1]', 'localhost']
 // The shortest text in a URL's query that is taken for a secret by its length.
 const SECRET_LENGTH = 16
 const STATED_LENGTH = 8
+const NUMBER = /^\d+(\.\d+)?$/
 
 const MEDIA_TYPE = /^(application|audio|font|image|message|model|multipart|text|video)\//
 
@@ -320,7 +321,7 @@ function registerCapability(ctx, url) {
 
 
 // What a link states as a header or a form field is a secret of its call too,
-// but for a media type or a short word.
+// but for a media type, a short word, or a number whose name does not say so.
 /**
  * @param {Context} ctx
  * @param {Record<string, any>} [stated]
@@ -330,7 +331,8 @@ function registerStated(ctx, stated = {}) {
   const add = ctx?.utility?.cleanAddCall
   for (const [name, given] of 'function' === typeof add ? Object.entries(stated) : []) {
     const value = String(given)
-    const held = value.split(/\s+/).filter((part) => secretValue(ctx, name, part, STATED_LENGTH))
+    const held = value.split(/\s+/).filter((part) =>
+      secretValue(ctx, name, part, NUMBER.test(part) ? Infinity : STATED_LENGTH))
     if (0 < held.length) {
       [value, ...held].forEach((form) => add(ctx, form))
     }

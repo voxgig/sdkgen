@@ -1,7 +1,7 @@
 const { bytesRefused, liftSources } = require('./BinaryUtility')
 const { handleArg, paramValue } = require('./ParamUtility')
 const { DERIVED, OPTION, allows, option } = require('./OptionUtility')
-const { opAction, opKeys } = require('./OpKeyUtility')
+const { opKeys, opsHeld } = require('./OpKeyUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Point>} Point */
@@ -191,10 +191,11 @@ function selectPoint(ctx) {
   const op = ctx.op
 
   const allowop = option(ctx, DERIVED.allowop)
-  if (!opKeys(ctx).some((key) => allows(allowop, key))) {
-    const action = opAction(ctx)
-    return ctx.error('point_op_allow', 'Operation "' + op.name +
-      (null == action ? '' : ':' + action) +
+  const barred = opsHeld(ctx).find((held) =>
+    !opKeys(ctx, held).some((key) => allows(allowop, key)))
+  if (null != barred) {
+    return ctx.error('point_op_allow', 'Operation "' + barred.op +
+      (null == barred.action ? '' : ':' + barred.action) +
       '" not allowed by SDK option ' + OPTION['allow.op'].path + ' value: "' +
       option(ctx, OPTION['allow.op']) + '"')
   }
