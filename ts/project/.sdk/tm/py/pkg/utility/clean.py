@@ -49,6 +49,10 @@ _URL_START = re.compile(r"https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|d
 # URLs than this.
 _MOST_URLS = 8
 
+# How many JSON strings deep a text is searched: each doubles the backslashes
+# of what it holds.
+_MAXNEST = 8
+
 # What stands between a name and its value.
 _COLON = re.compile(r"[\x00-\x20]*:[\x00-\x20]*")
 
@@ -310,11 +314,11 @@ def _mask_value(cfg: dict[str, Any], value: str) -> str:
     return str(cfg["mask"])
 
 
-def _clean_string(cfg: dict[str, Any], text: str) -> str:
+def _clean_string(cfg: dict[str, Any], text: str, nest: int = 0) -> str:
     links = cfg.get("links")
     if links is not None and text in links["alone"]:
         return _mask_value(cfg, text)
-    spans = _field_spans(cfg, text)
+    spans = _field_spans(cfg, text, nest)
     if links is not None:
         spans += _link_spans(cfg, links, text)
     out = _mask_spans(cfg, text, spans)
@@ -365,7 +369,7 @@ def _link_spans(cfg: dict[str, Any], links: dict[str, Any], text: str) -> list[_
 # holds JSON or a link in turn. A text need not begin where a string does, so
 # each quote may open one: every second quote belongs to the same reading,
 # which masks a value within another once.
-def _field_spans(cfg: dict[str, Any], text: str) -> list[_Span]:
+def _field_spans(cfg: dict[str, Any], text: str, nest: int) -> list[_Span]:
     spans: list[_Span] = []
     named: dict[str, bool] = {}
     links = cfg.get("links")
@@ -389,7 +393,7 @@ def _field_spans(cfg: dict[str, Any], text: str) -> list[_Span]:
                         cfg["mask"] if held is None else _mask_value(cfg, held))))
         held = _unquote_cut(token) if _ESCAPED.search(token) else None
         if held is not None:
-            clear = _clean_string(cfg, held)
+            clear = _clean_string(cfg, held, nest + 1) if nest < _MAXNEST else cfg["mask"]
             if held != clear:
                 spans.append((at, end, _quote(clear)))
         link = _between(token) if alone else ""

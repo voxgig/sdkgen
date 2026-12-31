@@ -1413,8 +1413,11 @@ emitted broken source reached the fleet unchallenged.
   still register them with the client. A string that holds JSON is masked by
   field name as well, by `fieldSpans` in the same targets: the text of an
   answer is kept beside the body parsed from it, and a field that is masked in
-  the one must not show in the other. The other targets still mask a text by
-  registered values alone. A link to a file that an answer hands out
+  the one must not show in the other. It follows JSON inside JSON strings
+  through eight of them (`MAXNEST`) and masks a string with an escape inside
+  the eighth whole: each string written back doubles the backslashes inside
+  it, so an answer of 4 KB once became 400 MB. The other targets still mask a
+  text by registered values alone. A link to a file that an answer hands out
   (`bn.link`; `links` in the generated config) is a secret whose name need not
   say so. The same targets look the links up in the call's own records
   whenever they clean (`callLinks`) and register none, since a list holds

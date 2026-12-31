@@ -25583,14 +25583,26 @@ const SPELLED_NAME_CASES = [['url', '\\u0075rl'], ['lien/privé', 'lien\\/priv\\
 })
 
 
-// The shared set takes these cases once create-sdkgen pins a generator that passes them.
-const LINK_CASES = [...MANY_URLS_CASES, ...SPELLED_NAME_CASES]
+// A sensitive field in JSON strings, one in the other, as deep as a text is searched and deeper.
+const NESTED_CASES = [8, 9, 16].map((depth) => {
+  const escaped = (text: string) => '"' + text.replace(/\\/g, '\\u005c').replace(/"/g, '\\u0022') + '"'
+  const times = (n: number, step: (text: string) => string, text: string): string => 0 === n ? text : times(n - 1, step, step(text))
+  return {
+    name: 'text: a field ' + depth + ' JSON strings deep',
+    in: { value: times(depth, escaped, '{"token":"t-1","id":"a"}') },
+    out: 8 < depth ? times(9, JSON.stringify, '[redacted]') : times(depth, JSON.stringify, '{"token":"[redacted]","id":"a"}'),
+  }
+})
 
 
-function withLinkCases(corpus: string, cases: any[]): string {
+// The shared sets take these cases once create-sdkgen pins a generator that passes them.
+const CLEAN_CASES: Record<string, any[]> = { text: NESTED_CASES, link: [...MANY_URLS_CASES, ...SPELLED_NAME_CASES] }
+
+
+function withCleanCases(corpus: string, sets: string[]): string {
   const { primary, ...others } = JSON.parse(corpus)
-  const set = [...primary.clean.link?.set ?? [], ...cases]
-  return JSON.stringify({ ...others, primary: { ...primary, clean: { ...primary.clean, link: { set } } } }, null, 2)
+  const added = Object.fromEntries(sets.map((name) => [name, { set: [...primary.clean[name]?.set ?? [], ...CLEAN_CASES[name]] }]))
+  return JSON.stringify({ ...others, primary: { ...primary, clean: { ...primary.clean, ...added } } }, null, 2)
 }
 
 
@@ -25844,7 +25856,7 @@ async function wholeSuite(
     await generateTo(lane.target, sdkroot, model, features, { top: true, api })
     const files = projectTestFiles(makeModel([lane.target], undefined, model, features, undefined, api), corpus)
     if (LINK_TARGETS.includes(lane.target)) {
-      files['.sdk/test/test.json'] = withLinkCases(files['.sdk/test/test.json'], LINK_CASES)
+      files['.sdk/test/test.json'] = withCleanCases(files['.sdk/test/test.json'], ['text', 'link'])
     }
     materialise(files, project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)

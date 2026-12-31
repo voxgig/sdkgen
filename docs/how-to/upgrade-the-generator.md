@@ -8752,6 +8752,12 @@ JSON, under a field name that the text writes with JSON escapes, as Python's
 `json.dumps` writes every letter outside ASCII. Earlier `ts` and `js` clients
 showed such a link.
 
+They follow JSON inside JSON strings eight strings deep, and mask a string
+with an escape inside the eighth whole. Earlier `ts` and `js` clients had no
+such limit, and each string doubled what they wrote: an answer of 3.8 KB that
+held a token 26 strings deep became 400 MB, and one of 4.4 KB made the masking
+fail.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

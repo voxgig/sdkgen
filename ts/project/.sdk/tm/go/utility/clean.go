@@ -55,6 +55,10 @@ const cleanLongestStart = len("https%3A%2F%2F")
 // more URLs than this.
 const cleanMostURLs = 8
 
+// How many JSON strings deep a text is searched: each doubles the backslashes
+// of what it holds.
+const cleanMaxNest = 8
+
 // The derived clean block makeOptions builds, shared by every context of a
 // client. Unlike the ts reference it is appended to from any goroutine
 // (prepareAuth registers per request), so the registry is locked.
@@ -693,10 +697,14 @@ func (c *cleaner) maskValue(value string) string {
 }
 
 func (c *cleaner) cleanString(text string) string {
+	return c.cleanNested(text, 0)
+}
+
+func (c *cleaner) cleanNested(text string, nest int) string {
 	if nil != c.links && c.links.alone[text] {
 		return c.maskValue(text)
 	}
-	spans := c.fieldSpans(text)
+	spans := c.fieldSpans(text, nest)
 	if nil != c.links {
 		spans = append(spans, c.linkSpans(text)...)
 	}
@@ -780,7 +788,7 @@ func startsURL(text string) bool {
 // holds JSON or a link in turn. A text need not begin where a string does, so
 // each quote may open one: every second quote belongs to the same reading,
 // which masks a value within another once.
-func (c *cleaner) fieldSpans(text string) []cleanSpan {
+func (c *cleaner) fieldSpans(text string, nest int) []cleanSpan {
 	spans := []cleanSpan{}
 	named := map[string]bool{}
 	masked := [2]int{}
@@ -809,7 +817,11 @@ func (c *cleaner) fieldSpans(text string) []cleanSpan {
 		}
 		if cleanEscaped.MatchString(token) {
 			if held, whole := unquoteCut(token); whole {
-				if clear := c.cleanString(held); held != clear {
+				clear := c.cfg.mask
+				if nest < cleanMaxNest {
+					clear = c.cleanNested(held, nest+1)
+				}
+				if held != clear {
 					spans = append(spans, cleanSpan{at, next, quote(clear)})
 				}
 			}

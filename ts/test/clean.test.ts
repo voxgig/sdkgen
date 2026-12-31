@@ -571,6 +571,13 @@ describe('clean: a link to a file that an answer hands out', () => {
 
 // An answer's text is kept beside the body parsed from it, so a field that
 // is masked in the one by its name is masked in the other, where it stands.
+// JSON strings around a text, one in the other, their escapes as short as a hostile writer makes them.
+function nested(text: string, depth: number): string {
+  return 0 === depth ? text
+    : nested('"' + text.replace(/\\/g, '\\u005c').replace(/"/g, '\\u0022') + '"', depth - 1)
+}
+
+
 describe('clean: JSON inside a text', () => {
 
   const CASES: { name: string, text: string, want: string }[] = [
@@ -722,6 +729,18 @@ describe('clean: JSON inside a text', () => {
       strictEqual(mod.clean(ctx, '{"token":"abcdefghij"}'), '{"token":"[redacted]hij"}')
       strictEqual(mod.clean(ctx, '{"token":"abcdefghij'), '{"token":"[redacted]"')
       strictEqual(mod.clean(ctx, '{"token":1234567890}'), '{"token":"[redacted]"}')
+    })
+
+    test(lang + ': JSON nested in strings is searched eight strings deep, and masked whole below', () => {
+      const mod = load()
+      const ctx = ctxWith(mod, { hint: 2 })
+      const quoted = (text: string, times: number): string => 0 === times ? text : quoted(JSON.stringify(text), times - 1)
+      for (const depth of [1, 7, 8]) {
+        strictEqual(mod.clean(ctx, nested('{"token":"t","id":"a"}', depth)), quoted('{"token":"' + MASK + '","id":"a"}', depth))
+      }
+      for (const depth of [9, 10, 200]) {
+        strictEqual(mod.clean(ctx, nested('{"id":"a"}', depth)), quoted(MASK, 9), 'at depth ' + depth)
+      }
     })
 
     test(lang + ': an error that quotes an answer is masked in place', () => {
