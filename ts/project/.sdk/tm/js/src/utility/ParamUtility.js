@@ -230,6 +230,16 @@ function callArgs(ctx, kind) {
 }
 
 
+// Whether a handle's read sends the entity's match as its data: any but a load.
+/**
+ * @param {Context} ctx
+ * @returns {boolean}
+ */
+function sendsMatch(ctx) {
+  return 'read' === ctx.ctrl?.transfer?.direction && 'load' !== ctx.op?.name
+}
+
+
 // What the entity's match holds for an argument of a call through a handle, by
 // its name or the name it is sent by, unless that is another argument's name.
 /**
@@ -278,4 +288,5 @@ module.exports = {
   callArgs,
   givenName,
   handleArg,
+  sendsMatch,
 }

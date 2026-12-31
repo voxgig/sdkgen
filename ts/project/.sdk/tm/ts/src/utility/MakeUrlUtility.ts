@@ -1,6 +1,7 @@
 
 import { Context } from '../types'
 import { deepPairs } from './BinaryUtility'
+import { sendsMatch } from './ParamUtility'
 import { isFlat, partUrl, queryArg, simpleItems, wireText } from './PlainUtility'
 
 
@@ -90,7 +91,10 @@ function makeUrl(ctx: Context): Error | string {
     }
   }
 
-  result.resmatch = resmatch
+  // A read that sends the match leaves it as it was.
+  if (!sendsMatch(ctx)) {
+    result.resmatch = resmatch
+  }
 
   return url + fragment
 }

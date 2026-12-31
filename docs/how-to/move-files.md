@@ -164,6 +164,15 @@ body, or raw content under `$body`. One name can stay behind: an entity that
 you loaded holds its id in its match, and a body whose declared fields do not
 have the id goes out without it.
 
+What only one call needs goes in its `args` option, over the match and
+without a change to it:
+
+```ts
+const speech = client.Speech({ model: 'tts', voice: 'alloy' })
+const hello = await speech.binary().bytes({ args: { input: 'Hello' } })
+const bye = await speech.binary().bytes({ args: { input: 'Goodbye' } })
+```
+
 Where the body takes a file, give it as a source, as you do in a `create`:
 
 ```ts

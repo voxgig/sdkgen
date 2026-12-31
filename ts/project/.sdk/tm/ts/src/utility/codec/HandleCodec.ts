@@ -1,4 +1,5 @@
 import { RAW_BODY } from '../MediaUtility'
+import { isMap } from '../OptionUtility'
 
 
 // A slot the entity component derived from the model: the action whose
@@ -130,17 +131,24 @@ class BinaryHandle<E = any> {
       slot: this.#slot,
       op,
       select: {
-        ...(sends ? this.#held(def.omit) : {}),
+        ...(sends ? this.#data(op, def.omit, opts?.args) : {}),
         ...('' === def.action ? {} : { $action: def.action }),
       },
       direction: way,
     }
   }
 
-  // The entity's match as it holds it, its files among them.
-  #held(omit: string[] = []): Record<string, any> {
-    return Object.fromEntries(Object.entries(this.#entity._match || {})
-      .filter(([name]) => '$action' !== name && !omit.includes(name)))
+  // The data of a read that sends some: the entity's match as it holds it, its
+  // files among them, and over it what this one call adds.
+  #data(op: string, omit: string[] = [], args?: any): Record<string, any> {
+    if (null != args && !isMap(args)) {
+      throw this.#error('request_args_invalid', 'The args option is a plain object: the fields ' +
+        'that the operation "' + op + '" takes.')
+    }
+    const held = Object.entries(this.#entity._match || {}).filter(([name]) => !omit.includes(name))
+    const { $action: _action, ...data }: Record<string, any> =
+      { ...Object.fromEntries(held), ...args }
+    return data
   }
 
   // Only a GET answers part of a file: any other read is asked for all of it.

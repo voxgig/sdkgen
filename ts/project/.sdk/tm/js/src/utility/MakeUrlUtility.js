@@ -1,4 +1,5 @@
 const { deepPairs } = require('./BinaryUtility')
+const { sendsMatch } = require('./ParamUtility')
 const { isFlat, partUrl, queryArg, simpleItems, wireText } = require('./PlainUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -89,7 +90,10 @@ function makeUrl(ctx) {
     }
   }
 
-  result.resmatch = resmatch
+  // A read that sends the match leaves it as it was.
+  if (!sendsMatch(ctx)) {
+    result.resmatch = resmatch
+  }
 
   return url + fragment
 }

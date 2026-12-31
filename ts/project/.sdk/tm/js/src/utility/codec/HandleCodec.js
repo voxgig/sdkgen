@@ -1,4 +1,5 @@
 const { RAW_BODY } = require('../MediaUtility')
+const { isMap } = require('../OptionUtility')
 
 /** @typedef {{ action: string, read?: string, write?: string, omit?: string[] }} BinarySlotDef */
 /** @typedef {Record<string, any>} HandleControl */
@@ -173,21 +174,29 @@ class BinaryHandle {
       slot: this.#slot,
       op,
       select: {
-        ...(sends ? this.#held(def.omit) : {}),
+        ...(sends ? this.#data(op, def.omit, opts?.args) : {}),
         ...('' === def.action ? {} : { $action: def.action }),
       },
       direction: way,
     }
   }
 
-  // The entity's match as it holds it, its files among them.
+  // The data of a read that sends some: the entity's match as it holds it, its
+  // files among them, and over it what this one call adds.
   /**
+   * @param {string} op
    * @param {string[]} [omit]
+   * @param {any} [args]
    * @returns {Record<string, any>}
    */
-  #held(omit = []) {
-    return Object.fromEntries(Object.entries(this.#entity._match || {})
-      .filter(([name]) => '$action' !== name && !omit.includes(name)))
+  #data(op, omit = [], args) {
+    if (null != args && !isMap(args)) {
+      throw this.#error('request_args_invalid', 'The args option is a plain object: the fields ' +
+        'that the operation "' + op + '" takes.')
+    }
+    const held = Object.entries(this.#entity._match || {}).filter(([name]) => !omit.includes(name))
+    const { $action: _action, ...data } = { ...Object.fromEntries(held), ...args }
+    return data
   }
 
   // Only a GET answers part of a file: any other read is asked for all of it.

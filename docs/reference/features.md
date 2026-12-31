@@ -2611,7 +2611,7 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 
 | Method | Resolves to | Options |
 | --- | --- | --- |
-| `bytes(opts, ctrl)` | the bytes, within `limit.buffer` | `range`, `acceptWhole`, `ifMatch` |
+| `bytes(opts, ctrl)` | the bytes, within `limit.buffer` | `range`, `acceptWhole`, `ifMatch`; `args`, where the read is no `load` |
 | `stream(opts, ctrl)` | a stream of chunks for `for await`, with `info` and `cancel()` | as `bytes` |
 | `open(opts, ctrl)` | the same stream as `stream()` | as `bytes` |
 | `pipe(sink, opts, ctrl)` | the entity; `sink` is a `WritableStream` or a function | as `bytes` |
@@ -2621,11 +2621,11 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | `info()` | what the server said of the last transfer of this slot | |
 | `token()` | the resume token of this slot's last kept partial, if any | |
 
-No method takes a record: a call through a handle takes the arguments its
-endpoint declares from the entity's match. Each is found under the name the
-model gives it, or else under the name it is sent by, and is sent once, under
-the latter. For each place an argument travels in, the first of these that
-has a value gives it:
+No method takes a record, but for the `args` of a read that is no `load`: a
+call through a handle takes the arguments its endpoint declares from the
+entity's match. Each is found under the name the model gives it, or else
+under the name it is sent by, and is sent once, under the latter. For each
+place an argument travels in, the first of these that has a value gives it:
 
 | Argument | Given by |
 | --- | --- |
@@ -2657,6 +2657,13 @@ is held as it was given and sent as its content, and `match()` returns its
 description, `{ binary$, size, type }`. Such a read resolves to what every
 read does, and leaves the entity's data and match as they were, but that a
 `remove` marks the entity as removed.
+
+The option `args` is a plain object with what one such call sends beside the
+match. It goes over the match, name by name, and may hold the id that is
+otherwise left out; the match itself stays as it was. An argument of the path
+is the exception: as in the operation itself, the match gives it first. Any
+other value than a plain object fails with `request_args_invalid` before any
+request. On a slot that a `load` reads, `args` has no effect.
 
 A read that is no `load` is one request for the whole file. It takes no
 `range` (`binary_range_invalid`), and neither a `resume` token nor

@@ -188,6 +188,12 @@ function callArgs(ctx: Context, kind: string): CallArg[] {
 }
 
 
+// Whether a handle's read sends the entity's match as its data: any but a load.
+function sendsMatch(ctx: Context): boolean {
+  return 'read' === ctx.ctrl?.transfer?.direction && 'load' !== ctx.op?.name
+}
+
+
 // What the entity's match holds for an argument of a call through a handle, by
 // its name or the name it is sent by, unless that is another argument's name.
 function heldArg(ctx: Context, point: Point | undefined, arg: any): any {
@@ -223,6 +229,7 @@ export {
   callArgs,
   givenName,
   handleArg,
+  sendsMatch,
 }
 
 

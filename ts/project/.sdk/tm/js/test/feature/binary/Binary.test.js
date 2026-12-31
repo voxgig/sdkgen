@@ -831,6 +831,26 @@ function madeCases(slot) {
     }
   })
 
+  add('args go out with one call, over what the match holds', async (net, base) => {
+    const sdk = client(base)
+    const { ent, h } = handle(sdk, slot)
+    const args = marked(sdk, slot)
+    const names = Object.keys(args)
+    ent.match({ ...held(slot), ...Object.fromEntries(names.map((name) => [name, 'held-u3'])) })
+    for (const opts of [{ args }, undefined]) {
+      await h.bytes(opts)
+      strictEqual(net.arrivals[net.arrivals.length - 1].body.toString('latin1').includes(MARK),
+        null != opts && 0 < names.length)
+    }
+    ent.match({})
+    await h.bytes({ args: held(slot) })
+    deepStrictEqual(ent.match(), {})
+    for (const args of ['held-u3', [1], new Map()]) {
+      strictEqual((await refused(h.bytes({ args }))).code, 'request_args_invalid')
+    }
+    strictEqual(net.arrivals.length, 3)
+  })
+
   add('what it sends goes to the server its operation declares', async (net, base) => {
     const servers = point.servers
     point.servers = [{ url: base }]
