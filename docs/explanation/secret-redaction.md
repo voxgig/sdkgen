@@ -183,9 +183,10 @@ The `debug` feature's `redact` option adds header names on top of
   registered values alone. The SDK does not search it for field names.
 - A link in an answer is found by the name the model gives it. An ordinary URL
   under the same name, anywhere in the records of the same call, is masked as
-  well. A link that names no host, or a scheme other than `http` and `https`, is
-  masked as a whole string and not inside a sentence. A `direct()` call and a
-  call of another entity do not look for the link.
+  well. A link that names no host, names a scheme other than `http` and
+  `https`, or holds more than eight URLs, is masked as a whole string and not
+  inside a sentence. A `direct()` call and a call of another entity do not
+  look for the link.
 - `client.options()` returns the raw credential. It is the documented way
   to read it back, and it is neither a log nor an error. It returns only
   what the caller set: the registry is held beside the options, so a

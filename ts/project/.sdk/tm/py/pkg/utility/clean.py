@@ -45,6 +45,10 @@ _CUT = re.compile(r"\\(u[0-9a-f]{0,3})?\Z", re.IGNORECASE | re.ASCII)
 _URL_START = re.compile(r"https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)",
                         re.IGNORECASE | re.ASCII)
 
+# The search of a text for held links stays linear while no link holds more
+# URLs than this.
+_MOST_URLS = 8
+
 # What stands between a name and its value.
 _COLON = re.compile(r"[\x00-\x20]*:[\x00-\x20]*")
 
@@ -131,7 +135,8 @@ def _call_links(ctx: Any, least: int) -> dict[str, Any] | None:
                 ("/" in link or "?" in link):
             met.add(link)
             for form in _forms(link):
-                (held if _URL_START.match(form) else alone).add(form)
+                (held if _URL_START.match(form) and len(_URL_START.findall(form)) <= _MOST_URLS
+                 else alone).add(form)
 
     fields = []
     for path in paths:

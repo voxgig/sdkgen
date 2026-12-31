@@ -34,6 +34,10 @@ module ProjectNameUtilities
     # percent-encoded or in base64.
     URL_START = %r{https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)}i.freeze
 
+    # The search of a text for held links stays linear while no link holds more
+    # URLs than this.
+    MOST_URLS = 8
+
     # An escape in a JSON string, both halves of a surrogate pair in one; and
     # what no such string holds between its quotes.
     ESCAPE = /\\(?:u(?:[dD][89abAB]\h\h\\u[dD][c-fC-F]\h\h|\h{4})|["\\\/bfnrt])?|[\x00-\x1f"]/.freeze
@@ -133,7 +137,8 @@ module ProjectNameUtilities
         return unless link.is_a?(String) && min <= link.length && link.b.match?(%r{[/?]}) && !met.key?(link.b)
         met[link.b] = true
         forms(link.dup.force_encoding(Encoding::UTF_8)).each do |form|
-          (form.b.start_with?(URL_START) ? held : alone)[form.b] = true
+          searched = form.b.start_with?(URL_START) && form.b.scan(URL_START).length <= MOST_URLS
+          (searched ? held : alone)[form.b] = true
         end
       end
 

@@ -25,6 +25,10 @@ local URL_START = {
   "https?://", "https?%%3a%%2f%%2f", "[as][hf]r[0u][cu][hf]m6ly", "[as][hf]r[0u][cu]dovl",
 }
 
+-- The search of a text for held links stays linear while no link holds more
+-- URLs than this.
+local MOST_URLS = 8
+
 local BACKSLASH, COLON, QUOTE = string.byte('\\:"', 1, 3)
 
 -- What a JSON string escapes, and by its letter what an escape says.
@@ -463,14 +467,15 @@ local function link_at(links, text, start)
 end
 
 
-local function begins_url(form)
-  local head = ascii.lower(string.sub(form, 1, 14))
+-- Whether a text is searched for this form of a link: it begins as a URL does,
+-- and holds no more than MOST_URLS.
+local function searched(form)
+  local lower, begins, count = ascii.lower(form), false, 0
   for _, start in ipairs(URL_START) do
-    if string.find(head, start) == 1 then
-      return true
-    end
+    begins = begins or string.find(string.sub(lower, 1, 14), start) == 1
+    count = count + select(2, string.gsub(lower, start, ""))
   end
-  return false
+  return begins and count <= MOST_URLS
 end
 
 
@@ -495,7 +500,7 @@ local function call_links(ctx, min)
     end
     met[link] = true
     for _, form in ipairs(forms(link)) do
-      if not begins_url(form) then
+      if not searched(form) then
         alone[form] = true
       elseif not urls[form] then
         urls[form] = true

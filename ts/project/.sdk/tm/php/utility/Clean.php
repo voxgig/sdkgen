@@ -30,6 +30,9 @@ class ProjectNameClean
     // Where a URL begins in a text, its scheme in any case: as it stands, percent-encoded or in base64.
     private const URL_START = '~https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)~i';
 
+    // The search of a text for held links stays linear while no link holds more URLs than this.
+    private const MOST_URLS = 8;
+
     // What no JSON string holds between its quotes.
     private const NO_JSON = '~\\\\(?:["\\\\/bfnrt]|u[0-9a-fA-F]{4})(*SKIP)(*FAIL)|[\x00-\x1f"\\\\]~';
 
@@ -313,7 +316,8 @@ class ProjectNameClean
             }
             $met[$link] = true;
             foreach (self::forms($link) as $form) {
-                if (1 === preg_match(self::URL_START . 'A', $form)) {
+                if (1 === preg_match(self::URL_START . 'A', $form) &&
+                    preg_match_all(self::URL_START, $form) <= self::MOST_URLS) {
                     $held[$form] = true;
                 } else {
                     $alone[$form] = true;

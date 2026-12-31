@@ -861,7 +861,7 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
+// own, sent as stated and masked for its call.
 func BareRequest(ctx *core.Context, fullurl string, spec map[string]any) (any, error) {
 	if nil == ctx.Out {
 		ctx.Out = map[string]any{}

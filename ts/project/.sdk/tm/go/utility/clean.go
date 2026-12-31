@@ -51,6 +51,10 @@ var cleanURLStart = regexp.MustCompile(
 
 const cleanLongestStart = len("https%3A%2F%2F")
 
+// The search of a text for held links stays linear while no link holds
+// more URLs than this.
+const cleanMostURLs = 8
+
 // The derived clean block makeOptions builds, shared by every context of a
 // client. Unlike the ts reference it is appended to from any goroutine
 // (prepareAuth registers per request), so the registry is locked.
@@ -524,7 +528,7 @@ func callLinks(ctx *core.Context, min int) *cleanLinks {
 		}
 		met[link] = true
 		for _, form := range cleanForms(link) {
-			if startsURL(form) {
+			if startsURL(form) && len(urlStarts(form)) <= cleanMostURLs {
 				held[form] = true
 			} else {
 				alone[form] = true
@@ -743,17 +747,24 @@ func (c *cleaner) maskSpans(text string, spans []cleanSpan) string {
 
 // The letters a URL can begin with are compared here, since regexp takes far
 // longer to search a text for a pattern in any case.
-func (c *cleaner) linkSpans(text string) []cleanSpan {
-	spans := []cleanSpan{}
+func urlStarts(text string) []int {
+	starts := []int{}
 	for at := 0; at+1 < len(text); at++ {
 		switch string([]byte{text[at] | ' ', text[at+1] | ' '}) {
 		case "ht", "ah", "af", "sh", "sf":
-			if !startsURL(text[at:]) {
-				continue
+			if startsURL(text[at:]) {
+				starts = append(starts, at)
 			}
-			if link := c.links.linkAt(text[at:]); "" != link {
-				spans = append(spans, cleanSpan{at, at + len(link), c.maskValue(link)})
-			}
+		}
+	}
+	return starts
+}
+
+func (c *cleaner) linkSpans(text string) []cleanSpan {
+	spans := []cleanSpan{}
+	for _, at := range urlStarts(text) {
+		if link := c.links.linkAt(text[at:]); "" != link {
+			spans = append(spans, cleanSpan{at, at + len(link), c.maskValue(link)})
 		}
 	}
 	return spans

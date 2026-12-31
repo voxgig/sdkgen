@@ -25253,6 +25253,23 @@ function projectTestFiles(model: any, corpus: string | null): Record<string, str
 }
 
 
+// Links that hold as many URLs as a text is searched for, and one more, which is masked where it stands
+// alone. The shared set takes these cases once create-sdkgen pins a generator with the limit.
+const MANY_URLS_CASES = [[8, 'GET [redacted] failed'], [9, null]].flatMap(([urls, sentence]: any[]) => {
+  const url = 'https://a.test/?next='.repeat(urls) + 'x'
+  const held = { links: ['url'], data: {}, result: { body: [{ url }], text: JSON.stringify([{ url }]) } }
+  return [['GET ' + url + ' failed', sentence], [url, '[redacted]'], [{ note: url }, { note: '[redacted]' }]]
+    .map(([value, out]) => ({ name: urls + ' URLs in a link: ' + JSON.stringify(value).slice(0, 9), in: { ...held, value }, out: out ?? value }))
+})
+
+
+function withLinkCases(corpus: string, cases: any[]): string {
+  const { primary, ...others } = JSON.parse(corpus)
+  const set = [...primary.clean.link?.set ?? [], ...cases]
+  return JSON.stringify({ ...others, primary: { ...primary, clean: { ...primary.clean, link: { set } } } }, null, 2)
+}
+
+
 // Every project file a generated test reads by a path into `.sdk/test/`.
 function projectReads(files: Record<string, string>): string[] {
   const reads = new Set<string>()
@@ -25501,8 +25518,11 @@ async function wholeSuite(
   const sdkroot = Path.join(project, lane.target)
   try {
     await generateTo(lane.target, sdkroot, model, features, { top: true, api })
-    materialise(projectTestFiles(
-      makeModel([lane.target], undefined, model, features, undefined, api), corpus), project)
+    const files = projectTestFiles(makeModel([lane.target], undefined, model, features, undefined, api), corpus)
+    if (LINK_TARGETS.includes(lane.target)) {
+      files['.sdk/test/test.json'] = withLinkCases(files['.sdk/test/test.json'], MANY_URLS_CASES)
+    }
+    materialise(files, project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
     ok(null == notready, lane.target + ': ' + notready)
 

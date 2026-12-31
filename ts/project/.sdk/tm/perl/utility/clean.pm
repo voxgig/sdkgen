@@ -44,6 +44,10 @@ my $CUT = qr/\\(?:u[0-9a-f]{0,3})?\z/i;
 # percent-encoded or in base64.
 my $URL_START = qr{https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)}i;
 
+# The search of a text for held links stays linear while no link holds more URLs
+# than this.
+my $MOST_URLS = 8;
+
 # An escape in a JSON string, both halves of a surrogate pair in one; and what
 # no such string holds between its quotes.
 my $ESCAPE = qr{\\(?:(["\\/bfnrt])|u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})
@@ -143,7 +147,10 @@ sub call_links {
   my $add = sub {
     my ($link) = @_;
     return unless defined $link && !ref $link && $min <= length $link && $link =~ m{[/?]} && !$met{$link}++;
-    (/\A$URL_START/ ? \%held : \%alone)->{$_} = 1 for forms($link);
+    for my $form (forms($link)) {
+      my $urls = () = $form =~ /$URL_START/g;
+      ($form =~ /\A$URL_START/ && $urls <= $MOST_URLS ? \%held : \%alone)->{$form} = 1;
+    }
   };
 
   my @fields;

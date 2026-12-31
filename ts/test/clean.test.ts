@@ -494,6 +494,26 @@ describe('clean: a link to a file that an answer hands out', () => {
       strictEqual(mod.clean(callOf(mod, { result: { text: cut } }), cut), '{"id":"e1","url":"' + MASK)
     })
 
+    test(lang + ': a link that holds many URLs is masked where it stands alone', () => {
+      const mod = load()
+      const many = (urls: number) => 'https://a.test/?next='.repeat(urls) + 'x'
+      for (const [urls, sentence] of [[8, 'GET ' + MASK], [9, 'GET ' + many(9)]] as [number, string][]) {
+        const ctx = callOf(mod, answered({ url: many(urls) }))
+        strictEqual(mod.clean(ctx, 'GET ' + many(urls)), sentence)
+        strictEqual(mod.clean(ctx, many(urls)), MASK)
+        strictEqual(mod.clean(ctx, JSON.stringify({ note: many(urls) })), '{"note":"' + MASK + '"}')
+      }
+    })
+
+    test(lang + ': a link made of URL starts costs no more than its length', () => {
+      const mod = load()
+      const run = 'https://'.repeat(16000)
+      const ctx = callOf(mod, answered([{ url: run + 'z' }, { note: run }]))
+      const start = performance.now()
+      mod.clean(ctx, ctx.result)
+      ok(performance.now() - start < 3000, 'took ' + (performance.now() - start) + ' ms')
+    })
+
     test(lang + ': the letters of a scheme may each be a capital', () => {
       const mod = load()
       for (const scheme of ['http', 'https']) {
