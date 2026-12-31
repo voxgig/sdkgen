@@ -161,6 +161,46 @@ function answerOver(platform, res, body) {
 }
 
 
+// A platform's answer that runs `done` once its body is read, let go or failed.
+// Any other answer runs it at once.
+/**
+ * @param {any} res
+ * @param {() => void} done
+ * @returns {any}
+ */
+function onceRead(res, done) {
+  const platform = globalThis.Response
+  if ('function' !== typeof platform || !(res instanceof platform) || null == res.body ||
+    res.body.locked) {
+    done()
+    return res
+  }
+  const reader = res.body.getReader()
+  return answerOver(platform, res, new ReadableStream({
+    async pull(controller) {
+      try {
+        const { done: ended, value } = await reader.read()
+        if (ended) {
+          done()
+          controller.close()
+        }
+        else {
+          controller.enqueue(value)
+        }
+      }
+      catch (err) {
+        done()
+        throw err
+      }
+    },
+    cancel(reason) {
+      done()
+      return reader.cancel(reason)
+    },
+  }, { highWaterMark: 0 }))
+}
+
+
 // An event stream where the model gives JSON. A list keeps its error: a
 // stream is no list of records.
 /**
@@ -607,6 +647,7 @@ module.exports = {
   hasBody,
   maxBuffer,
   noBody,
+  onceRead,
   readAhead,
   readBounded,
   readText,

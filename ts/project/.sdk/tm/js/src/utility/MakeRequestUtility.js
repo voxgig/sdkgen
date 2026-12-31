@@ -3,6 +3,7 @@ const { Response } = require('../Response')
 const { Result } = require('../Result')
 const { BodyPlan } = require('./BinaryUtility')
 const { isStream, readStreamWithin } = require('./MediaUtility')
+const { onceRead } = require('./ResultBodyUtility')
 const { numericOption, registerLocation } = require('./TransferUtility')
 const { OPTION, option } = require('./OptionUtility')
 
@@ -72,7 +73,10 @@ async function makeRequest(ctx) {
     else {
       ctx.out.answerUrl = fetched.url || fetchdef.url
       registerLocation(ctx, fetchdef.url, fetched)
-      response = new Response(fetched)
+      // The transport may send a request's sources until its answer is read.
+      const plan = spec.body
+      response = new Response(plan instanceof BodyPlan ?
+        onceRead(fetched, () => { plan.release().catch(() => undefined) }) : fetched)
     }
   }
   catch (err) {
@@ -86,8 +90,7 @@ async function makeRequest(ctx) {
     response.err = failure
   }
 
-  // A request answered before its body was read whole lets its sources go.
-  if (spec.body instanceof BodyPlan) {
+  if (null != response.err && spec.body instanceof BodyPlan) {
     spec.body.release().catch(() => undefined)
   }
 

@@ -660,26 +660,26 @@ const MARK = 'MADE-BODY-q7w8'
 // What a read that sends data is given for its body: a value for its file or its first
 // part, its bytes or text, or a name of JSON, each holding MARK. Nothing where the suite
 // has no value.
-function marked(sdk: any, { op, point }: Slot): Record<string, any> {
+function marked(sdk: any, { op, point }: Slot, content = MARK): Record<string, any> {
   const { body, transform } = point
   if ('multipart' === body?.kind || 'form' === body?.kind) {
     const fields: any[] = body.fields || []
     const field = fields.find((f) => true === f.binary) ?? fields[0]
     if (null == field) return {}
-    let value: any = MARK
+    let value: any = content
     if (true === field.binary && has('fs')) {
       const file = Path.join(tmpdir(), 'part.bin')
-      Fs.writeFileSync(file, MARK)
+      Fs.writeFileSync(file, content)
       value = sdk.binary.path(file)
     }
     else if (true === field.binary) {
-      value = sdk.binary.bytes(MARK, { name: 'part.bin' })
+      value = sdk.binary.bytes(content, { name: 'part.bin' })
     }
     return { [field.name]: true === field.list ? [value] : value }
   }
-  if ('raw' === body?.kind) return { $body: true === body.binary ? sdk.binary.bytes(MARK) : MARK }
+  if ('raw' === body?.kind) return { $body: true === body.binary ? sdk.binary.bytes(content) : content }
   return 'none' === body?.kind || 'remove' === op || '`reqdata`' !== transform?.req ? {} :
-    { binary_note: MARK }
+    { binary_note: content }
 }
 
 
@@ -786,6 +786,31 @@ function madeCases(slot: Slot): BinaryCase[] {
     await h.bytes({ ifMatch: ETAG })
     strictEqual(net.arrivals[2].headers['if-match'], ETAG)
   })
+
+  if (['multipart', 'raw'].includes(point.body?.kind)) {
+    add('an answer that starts before its request has ended cuts neither', async () => {
+      const content = MARK.repeat(500000)
+      let got = 0
+      const early = createServer((req, res) => {
+        res.writeHead(200, { 'content-type': String(point.response.media || 'application/octet-stream') })
+        res.write('first ')
+        req.on('data', (chunk) => { got += chunk.byteLength })
+        req.on('end', () => res.end('last'))
+      })
+      await new Promise<void>((resolve) => early.listen(0, '127.0.0.1', resolve))
+      try {
+        const sdk = client('http://127.0.0.1:' + (early.address() as any).port)
+        const { ent, h } = handle(sdk, slot)
+        ent.match({ ...held(slot), ...marked(sdk, slot, content) })
+        strictEqual(Buffer.from(await h.bytes()).toString(), 'first last')
+        ok(content.length <= got, got + ' bytes came')
+      }
+      finally {
+        early.closeAllConnections?.()
+        await new Promise<void>((resolve) => early.close(() => resolve()))
+      }
+    })
+  }
 
   add('read: false refuses before any request', async (net, base) => {
     const { h } = handle(client(base, { read: false }), slot)
@@ -4198,6 +4223,51 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     add('H34: a plain operation sending a file as data in $body follows a 307 or 308 by the upload rule, or fails', async () => {
       await asData((sdk, file) => sdk[write.accessor]()[write.op]({ ...needs(write.point).data,
         $body: file }))
+    })
+  }
+
+  // A server may start its answer before it has read the request.
+  if ((has('fs') || has('stream')) && null != (write ?? multi)) {
+    add('an answer that starts before its request has ended cuts neither', async () => {
+      const field = multi?.point.body.fields.find((f: any) => true === f.binary)
+      const plain = (sdk: any, slot: any, given: any) => sdk[slot.accessor]()[slot.op]({ ...needs(slot.point).data, ...given })
+      const sends = [
+        ...(null == write ? [] : [
+          (sdk: any, source: any) => handle(sdk, write).h.put(source),
+          (sdk: any, source: any) => plain(sdk, write, { $body: source }),
+        ]),
+        ...(null == multi ? [] : [(sdk: any, source: any) => plain(sdk, multi, { [field.name]: source })]),
+      ]
+      let got = 0
+      const server = createServer((req, res) => {
+        got = 0
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.write('{"id":')
+        req.on('data', (chunk) => { got += chunk.byteLength })
+        req.on('end', () => res.end('"p1"}'))
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const sdk = client('http://127.0.0.1:' + (server.address() as AddressInfo).port)
+        const file = Path.join(tmpdir(), 'up.bin')
+        Fs.writeFileSync(file, Buffer.concat(Array(6).fill(WHOLE)))
+        const sources = [
+          ...(has('fs') ? [() => sdk.binary.path(file)] : []),
+          ...(has('stream') ? [() => sdk.binary.stream((async function* () {
+            for (let i = 0; i < 6; i++) yield WHOLE
+          })(), { size: 6 * BIG })] : []),
+        ]
+        for (const send of sends) {
+          for (const source of sources) {
+            await send(sdk, source())
+            ok(6 * BIG <= got, got + ' bytes came')
+          }
+        }
+      }
+      finally {
+        server.closeAllConnections?.()
+        await new Promise((resolve) => server.close(resolve))
+      }
     })
   }
 

@@ -3,6 +3,7 @@ import { Context, Response, Result } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
 import { isStream, readStreamWithin } from './MediaUtility'
+import { onceRead } from './ResultBodyUtility'
 import { numericOption, registerLocation } from './TransferUtility'
 import { OPTION, option } from './OptionUtility'
 
@@ -67,7 +68,10 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
     else {
       ctx.out.answerUrl = (fetched as any).url || fetchdef.url
       registerLocation(ctx, fetchdef.url, fetched)
-      response = new Response(fetched)
+      // The transport may send a request's sources until its answer is read.
+      const plan = spec.body
+      response = new Response(plan instanceof BodyPlan ?
+        onceRead(fetched, () => { plan.release().catch(() => undefined) }) : fetched)
     }
   }
   catch (err) {
@@ -81,8 +85,7 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
     response.err = failure
   }
 
-  // A request answered before its body was read whole lets its sources go.
-  if (spec.body instanceof BodyPlan) {
+  if (null != response.err && spec.body instanceof BodyPlan) {
     spec.body.release().catch(() => undefined)
   }
 
