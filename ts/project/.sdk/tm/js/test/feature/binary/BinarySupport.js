@@ -178,15 +178,16 @@ function linkSlots(sessions = []) {
 }
 
 
-// The operations that move the slot's bytes themselves.
-function directOps(entity, slot, way) {
-  return ('read' === way ? ['load'] : ['create', 'update', 'patch']).filter((op) =>
-    (CONFIG.entity[entity].op?.[op]?.points || []).some((point) => {
-      const moved = 'read' === way ? point.response : point.body
-      return 'raw' === moved?.kind && true === moved.binary && slot === (point.select?.$action ?? '')
-    }))
+// The operations that move the slot's bytes themselves, each with the type it declares.
+function directWays(entity, slot, way) {
+  const side = 'read' === way ? 'response' : 'body'
+  return ('read' === way ? ['load'] : ['create', 'update', 'patch']).flatMap((op) =>
+    (CONFIG.entity[entity].op?.[op]?.points || []).filter((point) => 'raw' === point[side]?.kind &&
+      true === point[side].binary && slot === (point.select?.$action ?? '')).slice(0, 1)
+      .map((point) => ({ op, media: point[side].media })))
 }
 
+const directOps = (entity, slot, way) => directWays(entity, slot, way).map(({ op }) => op)
 const directly = (entity, slot, way) => 0 < directOps(entity, slot, way).length
 
 const label = (slot) => slot.entity + '.' + slot.op + ('' === slot.slot ? '' : ':' + slot.slot)
@@ -400,6 +401,7 @@ module.exports = {
   credentialed,
   directly,
   directOps,
+  directWays,
   featured,
   handed,
   handle,

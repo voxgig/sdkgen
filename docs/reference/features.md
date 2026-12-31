@@ -2815,12 +2815,20 @@ although the file has moved.
 
 **The link itself.** `link('read')` and `link('write')` move no byte, and
 leave the entity's record as it was. They resolve to
-`{ url, method, headers, fields, file, expires }`, for a program that hands
-the transfer to a browser or to another process. `fields` and `file` are there
-only for a form, and `expires` only where the link states its end. A link that
-opens an upload session has a `session` in place of the `method`. Where an
-operation ends the upload, that program calls it as well. Whoever holds the
-URL can use it, so keep it as you keep a password.
+`{ url, method, headers, fields, file, expires, complete }`, for a program
+that hands the transfer to a browser or to another process. `fields` and
+`file` are there only for a form, and `expires` only where the link states its
+end. A link that opens an upload session has a `session` in place of the
+`method`. Where an operation ends the upload, `complete` holds what that
+operation takes, and the program calls it once the file is there:
+
+```ts
+const { url, method, headers, complete } = await episode.binary('audio').link('write')
+// A browser sends the file to the URL.
+await episode.create(complete)
+```
+
+Whoever holds the URL can use it, so keep it as you keep a password.
 
 **A link of your own.** `client.binary.link(url, opts)` gives a file at a URL
 that the program already holds the methods of a handle, except `link()`:

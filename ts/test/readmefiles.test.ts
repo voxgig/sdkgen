@@ -373,7 +373,7 @@ describe('readme files', () => {
 
     const out = await render(model, () => ReadmeRefFiles({ target, entity: entity(model, 'clip'), lang: LINKING }))
     const flat = out.replace(/\s+/g, ' ')
-    for (const row of ['| `audio` | `load` (action `audio_link`), by a link |', '| `cover` | `load`, by a link |',
+    for (const row of ['| `audio` | `load` (action `audio`), by a link |', '| `cover` | `load`, by a link |',
       '| `export` | `update` (action `export_link`), by a link |', '| `preview` | `create`, by a link |']) {
       ok(out.includes(row), row + '\n' + out)
     }
@@ -403,7 +403,7 @@ describe('readme files', () => {
 
     const clip = await files('clip')
     const flat = clip.replace(/\s+/g, ' ')
-    for (const row of ['(action `audio_link`), by a link | `create` (action `audio_upload_link`), by a link |',
+    for (const row of ['(action `audio`), by a link | `create` (action `audio_upload_link`), by a link |',
       '| `cover` | `load`, by a link | `load`, by a link |', '(action `export_link`), by a link |  |',
       '| `preview` | `create`, by a link | `create`, by a link |']) {
       ok(clip.includes(row), row + '\n' + clip)
@@ -411,16 +411,40 @@ describe('readme files', () => {
     ok(flat.includes('The slots `audio`, `cover` and `preview` are written by a link: an operation answers with a ' +
       'URL that takes the file'), clip)
     strictEqual(flat.split('After it uploads').length, 2, clip)
-    ok(flat.includes('After it uploads `audio`, the handle calls `update` (action `audio_done`), which ends the upload.'), clip)
+    ok(flat.includes('After it uploads `audio`, the handle calls `update` (action `audio_done`), which ends the upload. ' +
+      'A program that uploads the file itself makes that call, with what the `complete` of the link holds.'), clip)
     ok(flat.includes('The link of `preview` is only in'), clip)
     ok(flat.includes('too, except `link()`. FAR-OPTIONS '), clip)
 
     const reel = (await files('reel')).replace(/\s+/g, ' ')
     ok(reel.includes('| `master` | `load` | `update`; above the size bound, `update` (action `master_upload_link`), ' +
-      'by a link | `application/octet-stream` | 2097152 |'), reel)
+      'by a link | `video/mp4` | 2097152 |'), reel)
     ok(reel.includes('The slot `master` is written by a link where the file is above the size bound: an operation'), reel)
     ok(!/read by a link|After it uploads|moved by a link|only in the record/.test(reel), reel)
     ok(reel.includes('| `link-sig` |'), reel)
+  })
+
+
+  test('a link that no call of the handle takes is said to be there, and what ends its upload', async () => {
+    const free = INDIRECT_MODEL.replace('bn: { max: 2097152 }', '')
+    const ended = 'url: "url", slot: "master", dir: "write", '
+    const reference = async (text: string) => {
+      const model = makeModel(['ts'], undefined, withPlugins(['fs', 'indirect'], text), ['test', 'log', 'binary'])
+      const out = await render(model, () => ReadmeRefFiles({
+        target: model.main.kit.target.ts, entity: entity(model, 'reel'), lang: LINKING }))
+      return out.replace(/\s+/g, ' ')
+    }
+    const aside = 'Operations also answer with a link to write `master`. The handle moves those bytes directly, and LINK ' +
+      'resolves to the link, for a program that hands the transfer to a browser or to another process. '
+    const far = 'For a file at a URL that you hold, FAR(url) has these methods too, except `link()`.'
+
+    const one = await reference(free)
+    ok(one.includes('| `master` | `load` | `update` | `video/mp4` | ' + aside + far), one)
+    ok(one.includes('| `link-sig` | `R\\|link` | link-desc |') && !/by a link|A host that is not|args/.test(one), one)
+    const both = await reference(free.replace(ended, ended + 'complete: { op: "update", action: "master_done" }, '))
+    ok(both.includes('another process. Once `master` is uploaded by its link, call `update` (action `master_done`) ' +
+      'with what the `complete` of the link holds, which ends the upload. ' + far), both)
+    ok(!(await reference(INDIRECT_MODEL)).includes('Operations also answer'))
   })
 
 

@@ -841,12 +841,12 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
   }
 
   // A test client whose slot holds `content`, served as the point declares.
-  function offline(slot, extra = {}) {
+  function offline(slot, extra = {}, whole) {
     const media = String(slot.point.response?.media || slot.point.body?.media ||
       'application/octet-stream')
     return ProjectNameSDK.test({
       entity: { [slot.entity]: { p1: needs(slot.point).match } },
-      binary: { [slot.entity]: { p1: { [slot.slot || '$body']: {
+      binary: { [slot.entity]: { p1: { [slot.slot || '$body']: whole ?? {
         data: new Uint8Array(seeded(slot)), type: media, ...extra } } } },
     }, atPath({ feature: { binary: { active: true } } }))
   }
@@ -863,6 +863,12 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
       strictEqual(info.size, STORE)
       ok(/^"[0-9a-f]{32}"$/.test(info.etag), info.etag)
       strictEqual(info.digest?.verified, has('digest'))
+    })
+
+    add(slot, 'a slot seeded with a Buffer reads back its bytes', async () => {
+      for (const client of [offline(slot, { data: seeded(slot) }), offline(slot, {}, seeded(slot))]) {
+        deepStrictEqual(Buffer.from(await handle(client, slot).h.bytes()), seeded(slot))
+      }
     })
 
     add(slot, 'bytes() reads a range of each form', async () => {

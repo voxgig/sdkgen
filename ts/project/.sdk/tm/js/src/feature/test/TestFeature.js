@@ -186,12 +186,21 @@ function pathParams(point) {
 }
 
 
+// A Node Buffer as the client's copy of its options holds it: they are copied as JSON.
+function isBufferJson(value) {
+  return 'Buffer' === value?.type && Array.isArray(value.data)
+}
+
+
 function seedBytes(value) {
   if ('string' === typeof value) {
     return new TextEncoder().encode(value)
   }
   if (Array.isArray(value)) {
     return Uint8Array.from(value)
+  }
+  if (isBufferJson(value)) {
+    return Uint8Array.from(value.data)
   }
   if (value instanceof ArrayBuffer) {
     return new Uint8Array(value.slice(0))
@@ -745,7 +754,7 @@ class TestFeature extends BaseFeature {
         for (const slot of Object.keys(seeds[entity][id] || {})) {
           const seed = seeds[entity][id][slot]
           const plain = null != seed && 'object' === typeof seed && !Array.isArray(seed) &&
-            !ArrayBuffer.isView(seed) && !(seed instanceof ArrayBuffer)
+            !ArrayBuffer.isView(seed) && !(seed instanceof ArrayBuffer) && !isBufferJson(seed)
           this._bytes.set(this._slotKey(entity, id, RAW_BODY === slot ? '' : slot), {
             data: seedBytes(plain ? seed.data : seed),
             type: plain && 'string' === typeof seed.type ? seed.type : 'application/octet-stream',
