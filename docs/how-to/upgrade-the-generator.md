@@ -8469,6 +8469,10 @@ as it was: a list of plain values under a name of a query parameter's map goes o
 commas, as in `range[hp]=500,1000`. [Values in
 brackets](../reference/model.md#values-in-brackets) gives the whole rule.
 
+A null or an empty map inside such a value sends nothing now. The JSON text held both
+before, and a query list sent `q=` for a null. An empty text goes out: `{ plan: '' }`
+for `metadata` is `metadata[plan]=`, which is how a call to Stripe clears a value.
+
 To see whether your API declares the style, search `.sdk/model/entity` for
 `deepObject`. A model that an apidef before 11.8.0 wrote has it for query parameters
 alone. Move to 11.8.0 or later and regenerate the project to have it for the fields of
