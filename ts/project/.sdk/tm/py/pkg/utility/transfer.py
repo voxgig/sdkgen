@@ -1,6 +1,7 @@
 # ProjectName SDK utility: transfer
 
 from __future__ import annotations
+import copy
 import errno as errnos
 import math
 import re
@@ -22,6 +23,11 @@ TRANSFER_CONNECT = 10000
 TRANSFER_IDLE = 30000
 
 _LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+# The shortest text in a URL's query that is taken for a secret by its length.
+_SECRET_LENGTH = 16
+
+_MEDIA_TYPE = re.compile(r"(application|audio|font|image|message|model|multipart|text|video)/")
 
 
 # The transfer record a request carries: the fetch definition's mark, else
@@ -211,18 +217,36 @@ def transfer_origin(parts: SplitResult) -> tuple[str, str, int | None]:
             parts.port or {"http": 80, "https": 443}.get(parts.scheme))
 
 
-# A capability URL on another origin is a secret from the moment it is seen:
-# the whole of it, and what its query carries.
+# What a capability URL holds that is a secret: the whole of it, its query, and
+# each value there that may be one.
+def capability_forms(ctx: Any, url: str) -> list[str]:
+    parts = urlsplit(url)
+    if "" == parts.query:
+        return [url, parts.netloc + parts.path]
+    forms = [url, parts.netloc + parts.path + "?" + parts.query, parts.query]
+    for name, value in parse_qsl(parts.query, keep_blank_values=True):
+        if _secret_value(ctx, name, value):
+            forms.append(value)
+    return forms
+
+
+# A capability URL on another origin is a secret of this call from the moment
+# it is seen.
 def register_capability(ctx: Any, url: str) -> None:
-    add = getattr(getattr(ctx, "utility", None), "clean_add", None)
+    add = getattr(getattr(ctx, "utility", None), "clean_add_call", None)
     if not callable(add):
         return
-    parts = urlsplit(url)
-    search = "?" + parts.query if parts.query else ""
-    for value in [url, parts.netloc + parts.path + search, parts.query] + \
-            [v for _, v in parse_qsl(parts.query, keep_blank_values=True)]:
-        if value:
-            add(ctx, value)
+    for form in capability_forms(ctx, url):
+        add(ctx, form)
+
+
+# By its name, or as text too long for a word. A signed URL states plain values
+# too, such as `host` and `3600`, which a mask would hide wherever they occur.
+def _secret_value(ctx: Any, name: str, value: str) -> bool:
+    secret = getattr(ctx.utility, "clean_secret", None)
+    return (callable(secret) and secret(ctx, name, "") is True) or \
+        (_SECRET_LENGTH <= len(value) and re.search(r"\s", value) is None and
+         _MEDIA_TYPE.match(value) is None)
 
 
 # A Location an answer gives on another origin than the request's names a
@@ -404,10 +428,10 @@ def _ticking(body: Any, timer: _Timer) -> _TickingBody:
 # pulled, or the response headers), as every target can, so the limits read
 # the same everywhere. Each expiry fails the exchange with `timeout`.
 def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
-                   send: Callable[[dict[str, Any]], Any]) -> tuple[Any, Any]:
+                   send: Callable[[Any, dict[str, Any]], Any]) -> tuple[Any, Any]:
     connect, idle = transfer_limits(ctx)
     if fetchdef.get("timed") is True or (connect <= 0 and idle <= 0):
-        out: tuple[Any, Any] = send(fetchdef)
+        out: tuple[Any, Any] = send(ctx, fetchdef)
         return out
 
     timer = _Timer(ctx, connect, idle)
@@ -422,13 +446,18 @@ def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
     if callable(reopen):
         fdef["reopen"] = lambda: _ticking(reopen(), timer)
 
+    # Past a limit the exchange can go on beside its call, so what it writes
+    # there is its own until the call takes its answer.
+    own = copy.copy(ctx)
+    own.out = dict(ctx.out)
+
     landed: dict[str, Any] = {}
     done = threading.Event()
     lock = threading.Lock()
 
     def run() -> None:
         try:
-            out = send(fdef)
+            out = send(own, fdef)
         except BaseException as err:
             out = (None, err)
         # An answer that lands once the limit has lapsed is let go.
@@ -454,6 +483,7 @@ def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
     if timer.expired is not None:
         cancel_body(res)
         return None, timer.expired
+    ctx.out.update(own.out)
     if err is not None:
         failed = _timeout_kind(err)
         if failed is not None and not getattr(err, "is_sdk_error", False):

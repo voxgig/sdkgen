@@ -16,7 +16,7 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.utility.media import RAW_BODY, header_value
 from projectname_sdk.utility.origin import api_origin, server_url
 from projectname_sdk.utility.transfer import (
-    MAX_SAFE_INTEGER, numeric_option, transfer_hosts, transfer_origin)
+    MAX_SAFE_INTEGER, capability_forms, numeric_option, transfer_hosts, transfer_origin)
 
 
 PLUGIN = {"tus": "session-tus", "ietf": "session-rufh"}
@@ -315,6 +315,9 @@ class BinarySessions:
         location = header_value(result.headers, "location")
         if "" != location:
             state["location"] = urljoin(url, location)
+            # The session keeps this URL, so its mask outlives the call that met it.
+            if _origin(state["location"]) != origin:
+                self._capability(ctx, {"url": state["location"]})
 
     def token(self, entity, sdef):
         state = self.state(entity)
@@ -584,7 +587,8 @@ class BinarySessions:
         if not callable(add):
             return
         if token.get("url") is not None:
-            add(ctx, token["url"])
+            for form in capability_forms(ctx, token["url"]):
+                add(ctx, form)
         for value in (token.get("match") or {}).values():
             if isinstance(value, str):
                 add(ctx, value)

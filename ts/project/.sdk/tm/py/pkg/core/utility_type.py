@@ -13,6 +13,7 @@ class ProjectNameUtility:
         # All utility functions are set by the register module
         self.clean: Any = None
         self.clean_add: Any = None
+        self.clean_add_call: Any = None
         self.clean_secret: Any = None
         self.clean_explain: Any = None
         self.done: Any = None

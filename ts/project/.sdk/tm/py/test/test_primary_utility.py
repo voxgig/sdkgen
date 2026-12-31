@@ -1232,6 +1232,45 @@ class TestPrimaryUtility:
 
         self._runcodec("clean", "binary", None, subject)
 
+    @pytest.mark.parametrize("kind", ["text", "link"])
+    def test_clean(self, kind):
+        self._runcodec("clean", kind, None,
+                       lambda held: utility.clean(_holding(held), held.get("value")))
+
+
+# The clean settings a case is written for, whatever this project sets.
+CLEANING = {
+    "active": True,
+    "hint": 0,
+    "keys": ["key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+             "credential", "signature"],
+    "mask": "[redacted]",
+    "min": 4,
+}
+
+
+# A call that holds what a case says it does: its client's clean settings,
+# the places of its entity's links, the entity's data, and the answer.
+def _holding(held):
+    settings = translated({"clean": dict(CLEANING, **(held.get("clean") or {}))})
+    return {
+        "cleancfg": ProjectNameSDK.test(None, settings).get_root_ctx().cleancfg,
+        "reqdata": held.get("reqdata"),
+        "result": held.get("result"),
+        "response": held.get("response"),
+        "out": {},
+        "config": {"entity": {"file": {"links": held.get("links")}}},
+        "entity": _HeldEntity(held.get("data")),
+    }
+
+
+class _HeldEntity:
+    def __init__(self, data):
+        self._data = data
+
+    def get_name(self):
+        return "file"
+
 
 # `source$` is a source built by binary.bytes, `bytes$` bytes; both latin1.
 # A blob source is a plain one here: the language has no blob.
