@@ -1134,6 +1134,11 @@ class ProjectNameOriginTest < Minitest::Test
     assert_equal 1, at("api").length
   end
 
+  # Whether a redirect to another origin is followed: only a GET or a HEAD is, without a body.
+  def self.hops(arrival)
+    arrival["body"].empty? && %w[GET HEAD].include?(arrival["method"])
+  end
+
   # Where the SDK places its credential in a header, a redirect carries it.
   def self.header_held(arrival)
     arrival["headers"].values.any? { |v| v.include?(BEARER) }
@@ -1151,8 +1156,7 @@ class ProjectNameOriginTest < Minitest::Test
     if 1 != api.length || !self.class.header_held(api[0])
       skip "this SDK places its credential outside the headers, where a redirect's Location replaces it"
     end
-    # A redirect to another origin carries no body, and so ends there.
-    unless api[0]["body"].empty?
+    unless self.class.hops(api[0])
       assert_equal 0, got.length, JSON.generate(all)
       return
     end
@@ -1205,10 +1209,16 @@ class ProjectNameOriginTest < Minitest::Test
     own.empty? ? {} : variables(own)
   end
 
-  # An operation with no route of its own, as a GraphQL one has none, arrives at
-  # "/", and at a server's own path without that slash.
-  def self.own_route(arrival)
-    "/" == arrival["url"] ? "" : arrival["url"]
+  # The method a load goes out by, and the path it adds to its server's own:
+  # none for a GraphQL one.
+  def own_route
+    _, control = entity({ "base" => "#{bases["api"]}/control" })
+    err = control.call
+    assert_nil err, self.class.failed(err)
+    arrival = at("api")[0]
+    assert arrival["url"].start_with?("/control"), "sent to #{arrival["url"]}"
+    reset
+    [arrival["method"], arrival["url"]["/control".length..]]
   end
 
   def sent
@@ -1223,17 +1233,13 @@ class ProjectNameOriginTest < Minitest::Test
   end
 
   def test_client_server_variable
-    _, control = entity({ "base" => bases["api"] })
-    err = control.call
-    assert_nil err, self.class.failed(err)
-    arrival = at("api")[0]
-    reset
+    method, route = own_route
 
     servers = [{ "url" => "#{bases["declared"]}/{ver}", "variables" => { "ver" => "" } }]
     _, load = entity(self.class.baseless({ "ver" => "v9" }), servers)
     err = load.call
     assert_nil err, self.class.failed(err)
-    assert_equal ["#{arrival["method"]} #{bases["declared"]}/v9#{self.class.own_route(arrival)}"], sent
+    assert_equal ["#{method} #{bases["declared"]}/v9#{route}"], sent
 
     reset
     _, load = entity(self.class.baseless, servers)
@@ -1251,14 +1257,10 @@ class ProjectNameOriginTest < Minitest::Test
     prior = entry["default"]
     entry["default"] = { "zone" => "z1" }
     begin
-      _, control = entity({ "base" => bases["api"] })
-      err = control.call
-      assert_nil err, self.class.failed(err)
-      arrival = at("api")[0]
-      at_zone = ->(zone) { ["#{arrival["method"]} #{bases["declared"]}/#{zone}#{self.class.own_route(arrival)}"] }
+      method, route = own_route
+      at_zone = ->(zone) { ["#{method} #{bases["declared"]}/#{zone}#{route}"] }
       servers = [{ "url" => "#{bases["declared"]}/{zone}", "variables" => { "zone" => "" } }]
 
-      reset
       _, load = entity({}, servers)
       err = load.call
       assert_nil err, self.class.failed(err)
@@ -1323,8 +1325,7 @@ class ProjectNameOriginTest < Minitest::Test
       err = load.call
       assert_nil err, self.class.failed(err)
       got = at("other")
-      # A redirect to another origin carries no body, and so ends there.
-      unless at("api")[0]["body"].empty?
+      unless self.class.hops(at("api")[0])
         assert_equal 0, got.length, JSON.generate(all)
         next
       end

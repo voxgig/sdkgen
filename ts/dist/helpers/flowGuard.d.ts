@@ -5,6 +5,7 @@ type Unreachable = {
 };
 declare function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachable[];
 declare function fillFileSteps(kit: any): void;
-declare function warnUntaggedWrites(model: any, log: any): string[];
+declare function leftWrites(flow: any): string[];
+declare function warnLeftWrites(model: any, log: any): string[];
 export type { Unreachable, };
-export { fillFileSteps, guardFlowSteps, warnUntaggedWrites, };
+export { fillFileSteps, guardFlowSteps, leftWrites, warnLeftWrites, };

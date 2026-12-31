@@ -209,6 +209,24 @@ fn record(ctx: &Rc<Context>) -> Value {
     out
 }
 
+// Merges what a call gives into a stored record. A list takes the stored one's
+// place, where struct's merge joins the two item by item.
+fn take_over(held: &Value, given: &Value) -> Value {
+    clear_lists(held, given);
+    vs::merge(&Value::list(vec![held.clone(), given.clone()]), None)
+}
+
+fn clear_lists(held: &Value, given: &Value) {
+    let Value::Map(sent) = given else { return };
+    for (key, val) in sent.borrow().iter() {
+        match (getp(held, key), val) {
+            (Value::List(_), Value::List(_)) => setp(held, key, Value::empty_list()),
+            (old @ Value::Map(_), Value::Map(_)) => clear_lists(&old, val),
+            _ => {}
+        }
+    }
+}
+
 // The stored records a call means. The route it took may ask for more than
 // the one build_args reads, or take it from the entity. Most seeds name no
 // parent, so that rules out only a record that holds another value.
@@ -470,7 +488,7 @@ fn test_fetch(
                 ));
             }
             if let (Value::Map(_), Value::Map(_)) = (&ent, &rec) {
-                vs::merge(&Value::list(vec![ent.clone(), rec]), None);
+                take_over(&ent, &rec);
             }
             vs::del_prop(ent.clone(), &Value::str("$KEY"));
             let id = getp(&ent, "id");
@@ -509,7 +527,7 @@ fn test_fetch(
                 _ => vs::get_prop(&entmap, &id, Value::Noval),
             };
             if let (Value::Map(_), Value::Map(_)) = (&stored, &ent) {
-                ent = vs::merge(&Value::list(vec![stored.clone(), ent.clone()]), None);
+                ent = take_over(&stored, &ent);
             }
             if let Value::Map(_) = &ent {
                 setp(&ent, "id", id.clone());

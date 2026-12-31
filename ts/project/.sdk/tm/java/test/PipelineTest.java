@@ -40,6 +40,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URLEncoder;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.nio.ByteBuffer;
@@ -1733,8 +1734,7 @@ public class PipelineTest {
   public void passed_underDeepObjectAListOfPlainValuesInAMapIsItsItems() {
     Object[][] cases = {{new int[] {500, 1000}, "500,1000"}, {Arrays.asList("Brand", "a, b"), "Brand,a, b"},
         {Arrays.asList(1, null, true), "1,true"}, {List.of(new Id("r 2"), DAY), "r 2,2026-01-02T03:04:05Z"},
-        {fhMap("b", 1), "{\"b\":1}"}, {List.of(new Id("r"), fhMap("b", 2)), "[{\"value\":\"r\"},{\"b\":2}]"},
-        {List.of(List.of(1), 2), "[[1],2]"}, {null, ""}};
+        {null, ""}};
     for (Object[] each : cases) {
       assertEquals("q%5Ba%5D=" + Struct.escurl(each[1].toString()) + "&q%5Bz%5D=1",
           queryOf(fhMap("a", each[0], "z", 1), "deepObject", null));
@@ -1864,11 +1864,15 @@ public class PipelineTest {
   // The record of a form or a multipart body that holds one field, or the
   // error's code and message. The definition declares the field named file binary.
   static String record(String kind, String name, Object val) {
+    return record(kind, name, val, null);
+  }
+
+  static String record(String kind, String name, Object val, String style) {
     ProjectNameSDK client = plClient(null);
     Context ctx = plCtx(client, client.getUtility(), null);
     ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "create", "input", "data"));
     ctx.point = fhMap("transform", fhMap("req", "`reqdata`"), "body", fhMap("kind", kind,
-        "fields", List.of(fhMap("name", "file", "binary", true), fhMap("name", "v"))));
+        "fields", List.of(fhMap("name", name, "binary", "file".equals(name), "style", style))));
     ctx.reqdata = fhMap(name, val);
     ctx.spec = new Spec(fhMap("headers", fhMap()));
     try {
@@ -1895,6 +1899,67 @@ public class PipelineTest {
       String said = record("form", "v", each[0]);
       assertTrue(said.startsWith("request_body_encode ") && said.endsWith("request body: the value of \"v" + each[1]
           + "\" has no JSON form (" + each[2] + ")"), said);
+    }
+  }
+
+  // Pairs with each name and value escaped.
+  static String escaped(String pairs, Function<String, String> escape) {
+    return Pattern.compile("[^=&]+").matcher(pairs).replaceAll((part) -> escape.apply(part.group()));
+  }
+
+  @Test
+  public void passed_underDeepObjectAListOrAMapGoesOutInBrackets() {
+    ProjectNameSDK client = plClient(null);
+    List<String> kinds = List.of("form", "multipart").stream().filter(client.getUtility().codec::containsKey).toList();
+    // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+    Object[][] cases = {{"x y", "q=x y"}, {fhMap("b", 1, "c d", "x y"), "q[b]=1&q[c d]=x y"},
+        {fhMap("b", fhMap("d", fhMap("e", true), "c", 2)), "q[b][d][e]=true&q[b][c]=2"},
+        {List.of("x y", 2, false), "q[]=x y&q[]=2&q[]=false"}, {new int[] {1, 2}, "q[]=1&q[]=2"},
+        {List.of(fhMap("b", "p", "c", 2), fhMap("b", "r")), "q[0][b]=p&q[0][c]=2&q[1][b]=r"},
+        {List.of(1, fhMap("b", 2), "c"), "q[0]=1&q[1][b]=2&q[2]=c"},
+        {List.of(List.of(1, 2), List.of(3)), "q[0][]=1&q[0][]=2&q[1][]=3"},
+        {fhMap("b", List.of(1, "x y")), "q[b][]=1&q[b][]=x y", "q[b]=1,x y"},
+        {fhMap("b", fhMap("c", List.of(1, 2))), "q[b][c][]=1&q[b][c][]=2"},
+        {fhMap("b", List.of(fhMap("c", 1, "d", List.of(2, 3)), 4)),
+            "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4"},
+        {fhMap("b", List.of(List.of(1), 2)), "q[b][0][]=1&q[b][1]=2"}, {Arrays.asList(null, 1), "q[]=1"},
+        {Arrays.asList(null, fhMap("b", 1, "c", null)), "q[1][b]=1"},
+        {fhMap("b", null, "c", fhMap("d", null), "e", Arrays.asList((Object) null)), "", "q[b]="},
+        {fhMap(), ""}, {List.of(), ""}, {fhMap("b", fhMap(), "c", List.of(), "d", List.of(fhMap())), ""},
+        {fhMap("b", "", "c", List.of("")), "q[b]=&q[c][]=", "q[b]=&q[c]="},
+        {fhMap("b", DAY, "c", List.of(fhMap("d", 9007199254740993L))), "q[b]=" + DAY + "&q[c][0][d]=9007199254740993"},
+        {fhMap("b", new Id("5"), "c", List.of(new Id("6"), fhMap("d", new Id("7")))),
+            "q[b][value]=5&q[c][0][value]=6&q[c][1][d][value]=7", "q[b]=5&q[c][0]=6&q[c][1][d]=7"}};
+    for (Object[] each : cases) {
+      String query = each[each.length - 1].toString();
+      String about = query + " from " + each[0];
+      for (Object explode : new Object[] {null, false}) {
+        String want = escaped(query, Struct::escurl);
+        assertEquals(want.isEmpty() ? "http://h/a" : want, queryOf(each[0], "deepObject", explode), about);
+      }
+      for (String kind : kinds) {
+        String want = escaped(each[1].toString(), (text) -> URLEncoder.encode(text, StandardCharsets.UTF_8));
+        String said = record(kind, "q", each[0], "deepObject");
+        if ("multipart".equals(kind)) {
+          String edge = said.split("\r\n", 2)[0].replaceFirst("--$", "");
+          want = Pattern.compile("([^=&]+)=([^&]*)&?").matcher(each[1].toString()).replaceAll((pair) -> edge
+              + "\r\nContent-Disposition: form-data; name=\"" + pair.group(1) + "\"\r\n\r\n" + pair.group(2) + "\r\n")
+              + edge + "--\r\n";
+        }
+        assertEquals(want, said, about);
+      }
+    }
+
+    Object deep = List.of(fhMap("b", new Object()));
+    assertEquals(noText("q.a.0.b", "java.lang.Object"), queryOf(fhMap("a", deep), "deepObject", null));
+    Object source = client.binary.bytes(new byte[] {1}, null);
+    for (String kind : kinds) {
+      for (Object[] each : new Object[][] {{"q", "q.0.b", "java.lang.Object", deep},
+          {"file", "file.b", source.getClass().getTypeName(), fhMap("b", source)}}) {
+        String said = record(kind, each[0].toString(), each[3], "deepObject");
+        assertTrue(said.startsWith("request_body_encode ") && said.endsWith("request body: the value of \"" + each[1]
+            + "\" has no JSON form (" + each[2] + ")"), said);
+      }
     }
   }
 
@@ -1968,7 +2033,8 @@ public class PipelineTest {
       Object args = Struct.getprop(point, "args", null);
       if (1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null))
           && "id".equals(Struct.getpath(args, "params.0.name")) && null == Struct.getprop(args, "query", null)
-          && !Boolean.TRUE.equals(Struct.getpath(point, "response.binary"))) {
+          && null == Struct.getprop(Struct.getprop(point, "select", null), "$action", null)
+          && !"raw".equals(Struct.getpath(point, "response.kind"))) {
         ProjectNameSDK client = ProjectNameSDK.testSDK(
             fhMap("entity", fhMap(ent.getName(), fhMap("r1", fhMap("id", "r1"), "r2", fhMap("id", "r2")))), null);
         Entity held = plEntities(client).stream().filter((one) -> ent.getName().equals(one.getName())).findFirst().get();

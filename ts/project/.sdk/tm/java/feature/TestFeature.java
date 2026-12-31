@@ -106,6 +106,25 @@ public class TestFeature extends BaseFeature {
     return names;
   }
 
+  // Merges what a call gives into a stored record. A list takes the stored one's
+  // place, where struct's merge joins the two item by item.
+  private static Object takeOver(Object held, Object given) {
+    clearLists(held, given);
+    return Struct.merge(Struct.jt(held, given));
+  }
+
+  private static void clearLists(Object held, Object given) {
+    for (Map.Entry<String, Object> item : ((Map<String, Object>) given).entrySet()) {
+      Object old = Struct.getprop(held, item.getKey(), null);
+      if (item.getValue() instanceof List && old instanceof List) {
+        Struct.setprop(held, item.getKey(), new ArrayList<>());
+      }
+      else if (item.getValue() instanceof Map && old instanceof Map) {
+        clearLists(old, item.getValue());
+      }
+    }
+  }
+
   private static Object actionOf(Object point) {
     return Struct.getprop(Struct.getprop(point, "select", null), "$action", null);
   }
@@ -382,7 +401,7 @@ public class TestFeature extends BaseFeature {
         return null;
       }
       if (ent instanceof Map && ctx.reqdata != null) {
-        Struct.merge(Struct.jt(ent, record(ctx)));
+        takeOver(ent, record(ctx));
       }
       Struct.delprop(ent, "$KEY");
       Object out = Struct.clone(ent);
@@ -419,8 +438,8 @@ public class TestFeature extends BaseFeature {
 
       Object ent = Struct.clone(record(ctx));
       Object held = null == actionOf(ctx.point) ? null : Struct.getprop(entmap, id, null);
-      if (held instanceof Map) {
-        ent = Struct.merge(Struct.jt(held, ent));
+      if (held instanceof Map && ent != null) {
+        ent = takeOver(held, ent);
       }
       if (ent instanceof Map) {
         Map<String, Object> entm = (Map<String, Object>) ent;

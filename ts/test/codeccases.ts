@@ -34,6 +34,19 @@ const FORM = {
   ],
 }
 
+// Fields that send a list or a map in brackets, beside one that sends JSON text.
+const DEEP_FIELDS = [
+  { name: 'address', style: 'deepObject' },
+  { name: 'expand', style: 'deepObject', list: true },
+  { name: 'items', style: 'deepObject', media: 'text/plain' },
+  { name: 'files', style: 'deepObject', binary: true, list: true },
+  { name: 'note' },
+]
+
+const DEEP_FORM = { kind: 'form', media: 'application/x-www-form-urlencoded', fields: DEEP_FIELDS }
+
+const DEEP_MULTIPART = { kind: 'multipart', media: 'multipart/form-data', fields: DEEP_FIELDS }
+
 const MP_TYPE = 'multipart/form-data; boundary=BOUNDARY'
 
 const RIFF = 'RIFF\u0000\u00ff\r\n'
@@ -79,6 +92,53 @@ const CODEC_CASES: CodecCase[] = [
     side: 'request', body: FORM,
     data: { name: { $source: 'x' } },
     error: 'binary_source_refused',
+  },
+  {
+    name: 'form: a deepObject field goes out in brackets, and any other as before',
+    side: 'request', body: DEEP_FORM,
+    data: {
+      note: { k: 1 }, items: [{ price: 'p1', quantity: 2 }, 'x'], expand: ['a', 'b c'],
+      address: { city: 'Cork', geo: { at: [1, 2] } },
+    },
+    type: 'application/x-www-form-urlencoded',
+    wire: 'address%5Bcity%5D=Cork&address%5Bgeo%5D%5Bat%5D%5B%5D=1&address%5Bgeo%5D%5Bat%5D%5B%5D=2' +
+      '&expand%5B%5D=a&expand%5B%5D=b+c&items%5B0%5D%5Bprice%5D=p1&items%5B0%5D%5Bquantity%5D=2' +
+      '&items%5B1%5D=x&note=%7B%22k%22%3A1%7D',
+  },
+  {
+    name: 'form: under deepObject a plain value keeps its name, a null and an empty list or map send nothing',
+    side: 'request', body: DEEP_FORM,
+    data: { address: { a: null, b: '', c: {}, d: [] }, expand: [], items: 'one' },
+    type: 'application/x-www-form-urlencoded',
+    wire: 'address%5Bb%5D=&items=one',
+  },
+  {
+    name: 'form: a source in a deepObject field is refused',
+    side: 'request', body: DEEP_FORM,
+    data: { address: { a: { $source: 'x' } } },
+    error: 'binary_source_refused',
+  },
+  {
+    name: 'multipart: a deepObject field is a part for each pair, with the type its field declares',
+    side: 'request', body: DEEP_MULTIPART,
+    data: {
+      address: { city: 'Cork' }, expand: ['a'], items: [{ price: 'p1' }],
+      files: [{ $source: 'one', name: 'a.txt', type: 'text/plain' }, { $bytes: 'two' }],
+    },
+    type: MP_TYPE,
+    wire: part('Content-Disposition: form-data; name="address[city]"', 'Cork') +
+      part('Content-Disposition: form-data; name="expand[]"', 'a') +
+      part('Content-Disposition: form-data; name="items[0][price]"\r\nContent-Type: text/plain', 'p1') +
+      part('Content-Disposition: form-data; name="files[]"; filename="a.txt"\r\n' +
+        'Content-Type: text/plain', 'one') +
+      part('Content-Disposition: form-data; name="files[]"\r\nContent-Type: application/octet-stream',
+        'two') + END,
+  },
+  {
+    name: 'multipart: a file inside the map of a deepObject field is refused',
+    side: 'request', body: DEEP_MULTIPART,
+    data: { files: { a: { $source: 'x' } } },
+    error: 'request_body_encode',
   },
   {
     name: 'multipart: a file part, a list and a text field',
@@ -397,6 +457,47 @@ main: kit: flow: FileArtworkFlow: {
       f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
   ]
 }
+`
+
+
+// A form and a multipart body whose fields send a list or a map in brackets.
+const DEEP_MODEL = `
+main: kit: entity: parcel: {
+  alias: field: {}
+  name: "parcel"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    create: { name: "create", points: [ {
+      g: {}, m: "POST", o: "/parcel", s: [{ lit: "parcel" }]
+      rb: { kind: "form", media: "application/x-www-form-urlencoded", fields: [
+        { name: "address", style: "deepObject" }
+        { name: "expand", style: "deepObject", list: true }
+        { name: "title" }
+      ] }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    update: { name: "update", points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "p01" } ] }
+      m: "PUT", o: "/parcel/{id}", s: [{ lit: "parcel" }, { var: "id" }]
+      rb: { kind: "multipart", media: "multipart/form-data", fields: [
+        { name: "address", style: "deepObject" }
+        { name: "expand", style: "deepObject", list: true }
+        { name: "label", binary: true, media: "image/png" }
+      ] }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+
+main: kit: flow: BasicParcelFlow: { entity: "parcel", kind: "basic", name: "BasicParcelFlow", step: [] }
 `
 
 
@@ -944,6 +1045,7 @@ export {
   APP_SESSION_MODEL,
   CODEC_CASES,
   CODEC_MODEL,
+  DEEP_MODEL,
   FILE_ALONE_MODEL,
   INDIRECT_MODEL,
   KEPT_MODEL,

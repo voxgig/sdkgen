@@ -1727,13 +1727,20 @@ func ooBaseless(variable map[string]any) map[string]any {
 	return map[string]any{}
 }
 
-// An operation with no route of its own, as a GraphQL one has none, arrives at
-// "/", and at a server's own path without that slash.
-func ooOwnRoute(arrival ooArrival) string {
-	if "/" == arrival.url {
-		return ""
+// The method a load goes out by, and the path it adds to its server's own:
+// none for a GraphQL one.
+func ooOwnRoute(t *testing.T, w *ooWorld) (string, string) {
+	t.Helper()
+	_, control := ooEntity(t, map[string]any{"base": w.api + "/control"}, nil)
+	if err := control(); nil != err {
+		t.Fatal(err)
 	}
-	return arrival.url
+	arrival := w.at("api")[0]
+	if !strings.HasPrefix(arrival.url, "/control") {
+		t.Fatalf("sent to %s", arrival.url)
+	}
+	w.reset()
+	return arrival.method, strings.TrimPrefix(arrival.url, "/control")
 }
 
 func ooSent(w *ooWorld) []string {
@@ -1754,19 +1761,14 @@ func ooRequired(t *testing.T, err error, name string) {
 
 func TestOriginClientServerVariable(t *testing.T) {
 	w := ooListen(t)
-	_, control := ooEntity(t, map[string]any{"base": w.api}, nil)
-	if err := control(); nil != err {
-		t.Fatal(err)
-	}
-	arrival := w.at("api")[0]
-	w.reset()
+	method, route := ooOwnRoute(t, w)
 
 	servers := []any{map[string]any{"url": w.declared + "/{ver}", "variables": map[string]any{"ver": ""}}}
 	_, load := ooEntity(t, ooBaseless(map[string]any{"ver": "v9"}), servers)
 	if err := load(); nil != err {
 		t.Fatal(err)
 	}
-	if want := []string{arrival.method + " " + w.declared + "/v9" + ooOwnRoute(arrival)}; !reflect.DeepEqual(want, ooSent(w)) {
+	if want := []string{method + " " + w.declared + "/v9" + route}; !reflect.DeepEqual(want, ooSent(w)) {
 		t.Errorf("sent %v, want %v", ooSent(w), want)
 	}
 
@@ -1791,17 +1793,12 @@ func TestOriginClientServerVariableDefault(t *testing.T) {
 	t.Cleanup(func() { entry.Default = prior })
 
 	w := ooListen(t)
-	_, control := ooEntity(t, map[string]any{"base": w.api}, nil)
-	if err := control(); nil != err {
-		t.Fatal(err)
-	}
-	arrival := w.at("api")[0]
+	method, route := ooOwnRoute(t, w)
 	at := func(zone string) []string {
-		return []string{arrival.method + " " + w.declared + "/" + zone + ooOwnRoute(arrival)}
+		return []string{method + " " + w.declared + "/" + zone + route}
 	}
 	servers := []any{map[string]any{"url": w.declared + "/{zone}", "variables": map[string]any{"zone": ""}}}
 
-	w.reset()
 	_, load := ooEntity(t, map[string]any{}, servers)
 	if err := load(); nil != err {
 		t.Fatal(err)

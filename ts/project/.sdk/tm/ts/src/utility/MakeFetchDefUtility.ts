@@ -2,10 +2,12 @@
 import { Context, Result, Spec } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
-import { isForm, isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
+import {
+  headerValue, isForm, isJsonMedia, isJsonRequest, isRawValue, isStream, defineHeader,
+} from './MediaUtility'
 import { givenName } from './ParamUtility'
 import {
-  bodyForm, headerText, jsonBody, nameMap, plainRecord, queryArg, queryForm, textless,
+  bodyForm, headerText, isOpaque, jsonBody, nameMap, plainRecord, queryArg, queryForm, textless,
 } from './PlainUtility'
 import { carriedArgs, dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
 import { transferOf } from './TransferUtility'
@@ -88,8 +90,11 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   else if (null != spec.body) {
     const body = spec.body
     // A JSON point's body is JSON whatever its value; a scalar elsewhere goes as its text.
+    const json = isJsonRequest(ctx.point)
+    const type = headerValue(spec.headers, 'content-type')
     fetchdef.body = isRawValue(body) || isForm(body) ? body :
-      ['object', 'function', 'symbol'].includes(typeof body) || isJsonRequest(ctx.point) ? jsonBody(body) :
+      ['object', 'function', 'symbol'].includes(typeof body) || json ?
+        jsonBody(body, [], !json && '' !== type && !isJsonMedia(type)) :
         ['number', 'boolean', 'bigint'].includes(typeof body) ? String(body) : body
     if (fetchdef.body instanceof Error) {
       // The error holds a copy of the body, which one that holds itself would never end.
@@ -113,6 +118,9 @@ function refusedText(ctx: Context, spec: Spec, headers: [string, any][]): Error 
   const point: any = ctx.point
   const carried = (kind: string) => carriedArgs(ctx, kind).map((arg) => [arg.name, arg.val])
   const given = [
+    // One given without its await would pass as an argument that holds nothing.
+    ...[['match', ctx.reqmatch], ['data', ctx.reqdata], ['headers', ctx.ctrl?.headers]]
+      .filter(([, val]) => isOpaque(val)),
     ...Object.entries('graphql' === point?.kind ? {} : spec.params ?? {})
       .map(([name, val]) => [givenName(ctx, name, point?.alias?.[name]), val]),
     ...Object.entries(spec.query ?? {})

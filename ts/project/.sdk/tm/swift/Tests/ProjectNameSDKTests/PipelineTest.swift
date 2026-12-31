@@ -597,17 +597,17 @@ final class PipelineTest: XCTestCase {
       .map(spec.headers), .map(vm(("content-type", .string("application/json"))))))
   }
 
-  // The body of a point whose field named file is a file, or the error's code
-  // and message.
-  private func plBody(_ kind: String, _ name: String, _ val: Value) -> String {
+  // The body of a point that declares one field, a file where it is named so, or
+  // the error's code and message.
+  private func plBody(_ kind: String, _ name: String, _ val: Value, _ style: Value = .noval) -> String {
     let (client, utility) = plClient(nil)
     utility.multipartBoundary = { _ in "B" }
     let ctx = plCtx(client, utility, nil)
     ctx.op = Operation(vm(("name", .string("create")), ("input", .string("data"))))
-    let file = vm(("name", .string("file")), ("binary", .bool(true)))
+    let field = vm(("name", .string(name)), ("binary", .bool("file" == name)), ("style", style))
     ctx.point = vm(
       ("transform", .map(vm(("req", .string("`reqdata`"))))),
-      ("body", .map(vm(("kind", .string(kind)), ("fields", .list([.map(file)]))))))
+      ("body", .map(vm(("kind", .string(kind)), ("fields", .list([.map(field)]))))))
     ctx.reqdata = vm((name, val))
     ctx.spec = reqSpec()
     do {
@@ -782,12 +782,12 @@ final class PipelineTest: XCTestCase {
   }
 
   // The path and the query of a request that sends a value in both.
-  private func plAsked(_ val: Value, _ point: VMap? = nil) -> String {
+  private func plAsked(_ val: Value, _ point: VMap? = nil, _ id: Value? = nil) -> String {
     let (client, utility) = plClient(nil)
     let ctx = plCtx(client, utility, nil)
     ctx.point = point
     ctx.spec = Spec(vm(("base", .string("http://h")), ("path", .string("/x/{id}")),
-      ("params", .map(vm(("id", val)))), ("query", .map(vm(("q", val))))))
+      ("params", .map(vm(("id", id ?? val)))), ("query", .map(vm(("q", val))))))
     ctx.result = Result(nil)
     var url = ""
     let code = errCode { url = try utility.makeUrl(ctx) }
@@ -795,7 +795,9 @@ final class PipelineTest: XCTestCase {
   }
 
   private func plQuery(_ given: String, _ style: String, _ explode: Value) throws -> String {
-    let sent = plAsked(try JSON.parse(given), plPoint("query", ("style", .string(style)), ("explode", explode)))
+    let point = plPoint("query", ("style", .string(style)), ("explode", explode))
+    let sent = plAsked(try JSON.parse(given), point, Value.int(1))
+    XCTAssertTrue(sent.hasPrefix("1"), sent)
     return String(sent.drop(while: { "?" != $0 }).dropFirst())
   }
 
@@ -848,7 +850,7 @@ final class PipelineTest: XCTestCase {
   func testUnderDeepObjectAListOfPlainValuesInAMapIsItsItems() throws {
     let rows: [(String, String)] = [
       ("[500,1000]", "500,1000"), ("[\"Brand\",\"a, b\"]", "Brand,a, b"), ("[1,null,true]", "1,true"),
-      ("{\"b\":1}", "{\"b\":1}"), ("[5,{\"b\":1}]", "[5,{\"b\":1}]"), ("[[1],2]", "[[1],2]"), ("null", ""),
+      ("null", ""),
     ]
     for (given, want) in rows {
       let sent = try plQuery("{\"a\":\(given),\"z\":1}", "deepObject", .noval)
@@ -856,6 +858,64 @@ final class PipelineTest: XCTestCase {
     }
     for none in ["[]", "[null]"] {
       XCTAssertEqual(try plQuery("{\"a\":\(none),\"z\":1}", "deepObject", .noval), "q%5Bz%5D=1")
+    }
+  }
+
+  // Each pair as a kind of body or a query writes its name and its value.
+  private func plPairs(_ pairs: String, _ write: (String, String) -> String) -> [String] {
+    return pairs.split(separator: "&").map { pair -> String in
+      let sides = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+      return write(sides[0], sides[1])
+    }
+  }
+
+  func testUnderDeepObjectAListOrAMapGoesOutInBrackets() throws {
+    let codec = plClient(nil).1.codec
+    let kinds = ["form", "multipart"].filter { nil != codec[$0] }
+    // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+    let rows: [(String, String, String?)] = [
+      (#""x y""#, "q=x y", nil), (#"{"b":1,"c d":"x y"}"#, "q[b]=1&q[c d]=x y", nil),
+      (#"{"b":{"d":{"e":true},"c":2}}"#, "q[b][d][e]=true&q[b][c]=2", nil),
+      (#"["x y",2,false]"#, "q[]=x y&q[]=2&q[]=false", nil),
+      (#"[{"b":"p","c":2},{"b":"r"}]"#, "q[0][b]=p&q[0][c]=2&q[1][b]=r", nil),
+      (#"[1,{"b":2},"c"]"#, "q[0]=1&q[1][b]=2&q[2]=c", nil),
+      ("[[1,2],[3]]", "q[0][]=1&q[0][]=2&q[1][]=3", nil),
+      (#"{"b":[1,"x y"]}"#, "q[b][]=1&q[b][]=x y", "q[b]=1,x y"),
+      (#"{"b":{"c":[1,2]}}"#, "q[b][c][]=1&q[b][c][]=2", nil),
+      (#"{"b":[{"c":1,"d":[2,3]},4]}"#, "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", nil),
+      (#"{"b":[[1],2]}"#, "q[b][0][]=1&q[b][1]=2", nil), ("[null,1]", "q[]=1", nil),
+      (#"[null,{"b":1,"c":null}]"#, "q[1][b]=1", nil), (#"{"b":null,"c":{"d":null},"e":[null]}"#, "", "q[b]="),
+      ("{}", "", nil), ("[]", "", nil), (#"{"b":{},"c":[],"d":[{}]}"#, "", nil),
+      (#"{"b":"","c":[""]}"#, "q[b]=&q[c][]=", "q[b]=&q[c]="),
+      (#"{"b":2.50,"c":[{"d":9007199254740993}]}"#, "q[b]=2.5&q[c][0][d]=9007199254740993", nil),
+    ]
+    for (given, body, asked) in rows {
+      let query = plPairs(asked ?? body) { escurl(.string($0)) + "=" + escurl(.string($1)) }
+      for explode in [Value.noval, .bool(false)] {
+        XCTAssertEqual(try plQuery(given, "deepObject", explode), query.joined(separator: "&"), given)
+      }
+      for kind in kinds {
+        let said = plBody(kind, "q", try JSON.parse(given), .string("deepObject"))
+        let form = plPairs(body) { escurl(.string($0)) + "=" + escurl(.string($1)) }
+          .joined(separator: "&").replacingOccurrences(of: "%20", with: "+")
+        let parts = plPairs(body) { "--B\r\nContent-Disposition: form-data; name=\"\($0)\"\r\n\r\n\($1)\r\n" }
+        XCTAssertEqual(said, "form" == kind ? form : parts.joined() + "--B--\r\n", given)
+      }
+    }
+
+    let file = Value.nat(BinarySource.bytes("hi"))
+    let call = Value.function({ _, val, _, _ in val })
+    for kind in kinds {
+      let held = Value.map(vm(("b", .list([.nat(Decimal(5)), call]))))
+      let sent = plBody(kind, "q", held, .string("deepObject"))
+      XCTAssertTrue(sent.contains("form" == kind ? "q%5Bb%5D%5B%5D=5" : "name=\"q[b][]\"\r\n\r\n5\r\n--B--"), sent)
+      for (val, place) in [(Value.map(vm(("b", file))), "file.b"), (Value.list([.list([file])]), "file.0.0")] {
+        let said = plBody(kind, "file", val, .string("deepObject"))
+        XCTAssertTrue(said.hasPrefix("request_body_encode ") && said.hasSuffix(
+          "request body: the value of \"\(place)\" has no JSON form (BinarySource)"), said)
+      }
+      let files = plBody(kind, "file", .list([file, file]), .string("deepObject"))
+      XCTAssertEqual(files.components(separatedBy: "form" == kind ? "file%5B%5D=hi" : "name=\"file[]\"").count, 3, files)
     }
   }
 

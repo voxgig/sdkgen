@@ -439,7 +439,7 @@ class BinaryTest extends TestCase
                 $names[] = 'no-fs';
             }
             foreach ($names as $n) {
-                $out[$label($s) . ': ' . $n] = ['read', $n, $s];
+                $out[ProjectNameTestRunner::rowName($out, $label($s) . ': ' . $n)] = ['read', $n, $s];
             }
         }
         foreach ($found['write'] as $s) {
@@ -451,11 +451,11 @@ class BinaryTest extends TestCase
             $names = array_merge($names, self::has('stream') ?
                 ['stream', 'stream-noreopen', 'stream-maxbuffer', 'stream-broken'] : ['no-stream']);
             foreach ($names as $n) {
-                $out[$label($s) . ': ' . $n] = ['write', $n, $s];
+                $out[ProjectNameTestRunner::rowName($out, $label($s) . ': ' . $n)] = ['write', $n, $s];
             }
         }
         foreach ($found['multipart'] as $s) {
-            $out[$label($s) . ': multipart'] = ['multipart', 'multipart', $s];
+            $out[ProjectNameTestRunner::rowName($out, $label($s) . ': multipart')] = ['multipart', 'multipart', $s];
         }
         return $out;
     }
@@ -1046,7 +1046,7 @@ class BinaryTest extends TestCase
                 $names[] = 'save';
             }
             foreach ($names as $n) {
-                $out[$label($s, $n)] = [$n, $s, $s];
+                $out[ProjectNameTestRunner::rowName($out, $label($s, $n))] = [$n, $s, $s];
             }
         }
         foreach ($found['write'] as $s) {
@@ -1063,7 +1063,7 @@ class BinaryTest extends TestCase
                 $names[] = 'put-stream';
             }
             foreach ($names as $n) {
-                $out[$label($s, $n)] = [$n, $s, $read];
+                $out[ProjectNameTestRunner::rowName($out, $label($s, $n))] = [$n, $s, $read];
             }
         }
         return $out;

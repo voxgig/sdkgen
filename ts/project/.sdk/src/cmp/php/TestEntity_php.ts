@@ -1,4 +1,4 @@
-import { stringLiteral, flowSteps, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { stringLiteral, flowSteps, leftWrites, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -435,7 +435,8 @@ ${fixtureIdentity(entity)}
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote. Steps switched off are left
-// out, as in a basic flow. See TestEntity_ts.ts for the reference.
+// out, as in a basic flow, and a write among them is named. See
+// TestEntity_ts.ts for the reference.
 function fileFlowTest(model: any, entity: any, flow: any, accessor: string): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
   const writes = steps.some((step: any) => 'create' === step.o ||
@@ -480,6 +481,7 @@ function fileFlowTest(model: any, entity: any, flow: any, accessor: string): str
       }
       lines.push(`        $record = Helpers::to_map($client->${accessor}(null)->create(${data}, null)->data_get()) ?? [];
         $this->assertNotNull(${recid} ?? null);
+        $own[] = $record["id"] ?? null;
         $moved += ${files.length};`)
       continue
     }
@@ -506,7 +508,7 @@ function fileFlowTest(model: any, entity: any, flow: any, accessor: string): str
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`        if (empty($setup["live"])) {
-            $seed(${match}, ${lit(file.action ?? '')});
+            $seed(${true === file.first ? '[]' : match}, ${lit(file.action ?? '')});
         }`)
         }
         lines.push(`        ${got} = $at(${match})->${handle(file)}->bytes();`)
@@ -549,6 +551,7 @@ ${writes ? `        if ($_live && getenv(${lit(LIVE_GETONLY_ENV)}) === "TRUE") {
         }
 ` : ''}        $client = $setup["client"];
         $record = [];
+        $own = [];
         $moved = 0;
         $offline = 0;
 
@@ -562,9 +565,9 @@ ${writes ? `        if ($_live && getenv(${lit(LIVE_GETONLY_ENV)}) === "TRUE") {
 
         // Offline, a read of content the flow did not write reads what the mock is
         // seeded with, under the record it names, or with no id under each there is.
-        $seed = function (array $match, string $slot) use ($client, $setup, &$record): void {
+        $seed = function (array $match, string $slot) use ($client, $setup, &$own): void {
             $ids = isset($match["id"]) ? [$match["id"]] : [...array_keys(Helpers::to_map(
-                Vs::getpath($setup["data"], "existing.${entity.name}")) ?? [])${created ? ', $record["id"]' : ''}];
+                Vs::getpath($setup["data"], "existing.${entity.name}")) ?? []), ...$own];
             $seeds = [];
             foreach ($ids as $id) {
                 $seeds[(string)$id] = ["" === $slot ? '$body' : $slot => Runner::file_content("bytes", 64, 0)];
@@ -577,7 +580,7 @@ ${writes ? `        if ($_live && getenv(${lit(LIVE_GETONLY_ENV)}) === "TRUE") {
         };
 ${lines.join('\n')}
 
-        fwrite(STDOUT, "file: ${flow.name} moved {$moved} transfer(s), {$offline} left to a live run\\n");
+${leftWrites(flow).map((text) => `        fwrite(STDOUT, ${lit('file: ' + flow.name + ' ' + text)} . "\\n");\n`).join('')}        fwrite(STDOUT, "file: ${flow.name} moved {$moved} transfer(s), {$offline} left to a live run\\n");
     }
 `
 }
@@ -1131,17 +1134,25 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
 }
 
 
-// A create's path parameters are given on the entity, in the data, or by the
-// client's params option.
+// A create's path parameters are given on the entity, in the data or by the client's
+// params option; in the data alone where the rest of the call names another route's. A
+// parameter may have a secret's name, so the URL is read with cleaning off.
 function routeTest(model: Model, entity: ModelEntity, accessor: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const given = '[' + params.map((p) => lit(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
+  const { rest, rivals } = routeCall((entity.op as any)?.create)
+  const literal = (args: { name: string, value: string | number }[]) =>
+    '[' + args.map((p) => lit(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
+  const open = 0 === rivals.length
+  const alone = `create-route: ${entity.name}.create takes its route parameters from the data alone, ` +
+    `as another route takes ${rivals.join(' and ')}`
   return `
     public function test_create_route(): void
     {
+        $given = ${literal(params)};
+        $rest = ${literal(rest)};
         // explain is copied into the call, so the record is read off its context.
         $watcher = new class () extends ${model.const.Name}BaseFeature {
             public ?${model.const.Name}Context $last = null;
@@ -1157,14 +1168,15 @@ function routeTest(model: Model, entity: ModelEntity, accessor: string): string 
                 $this->last = $ctx;
             }
         };
-        $opts = ["feature" => ["test" => ["active" => true]], "extend" => [$watcher]];
+        $opts = ["feature" => ["test" => ["active" => true]], "extend" => [$watcher], "clean" => ["active" => false]];
         $client = Runner::extendedClient($opts);
-        $dflt = Runner::extendedClient(array_merge($opts, ["params" => ${given}]));
-        foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}],
-            [$dflt->${accessor}(null), []]] as [$ent, $data]) {
+${open ? `        $dflt = Runner::extendedClient(array_merge($opts, ["params" => $given]));` :
+      `        fwrite(STDOUT, ${lit(alone)} . "\\n");`}
+        foreach ([[$client->${accessor}(null), $given + $rest]${
+      open ? `, [$client->${accessor}($given), $rest],\n            [$dflt->${accessor}(null), $rest]` : ''}] as [$ent, $data]) {
             $this->assertSame($ent, $ent->create($data, ["explain" => ["on" => true]]));
             $url = (string) ($watcher->last?->ctrl->explain["fetchdef"]["url"] ?? "");
-            foreach (${given} as $val) {
+            foreach ($given as $val) {
                 $this->assertStringContainsString((string) $val, $url);
             }
         }

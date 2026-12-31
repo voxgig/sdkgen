@@ -74,10 +74,17 @@ def _split(url):
     return path, query
 
 
-# The request goes to the link's path and query, on the SDK's own origin.
+# The request goes to the link's path and query, on the SDK's own origin. A
+# name that the link repeats holds a list.
 def _follow(spec, nxt):
     path, pairs = _split(nxt)
-    query = dict(pairs)
+    query: dict = {}
+    for key, val in pairs:
+        held = query.get(key)
+        if isinstance(held, list):
+            held.append(val)
+        else:
+            query[key] = val if held is None else [held, val]
     for key in (spec.authquery or []):
         query[key] = spec.query.get(key)
 
@@ -98,11 +105,17 @@ def _form(point):
     return form if isinstance(form, dict) else {}
 
 
-# What the answer holds at a path the model writes between backticks.
+# What the answer holds at a path the model writes between backticks. The last
+# name can hold dots, as `@odata.nextLink` does.
 def _at(result, path):
     if not isinstance(path, str):
         return None
-    return vs.getpath({"headers": result.headers, "body": result.body}, path.replace("`", ""))
+    held = {"headers": result.headers, "body": result.body}
+    rest = path.replace("`", "")
+    while vs.getprop(held, rest, None) is None and "." in rest:
+        name, _, rest = rest.partition(".")
+        held = vs.getprop(held, name, None)
+    return vs.getprop(held, rest, None)
 
 
 # A last page often holds blank text where the others hold a cursor.
@@ -163,13 +176,6 @@ def _declares(point, name):
         name in (vs.getprop(arg, "name"), vs.getprop(arg, "orig")) for arg in args)
 
 
-# A route that takes or answers a cursor and declares no page number starts
-# without one, since its server may refuse a parameter it does not declare.
-def _by_cursor(point, cursor_param, page_param):
-    return not _declares(point, page_param) and (
-        _form(point).get("cursor") is not None or _declares(point, cursor_param))
-
-
 # What the next page can be asked for with, best first.
 _PARTS = ("cursor", "next", "nextPage")
 
@@ -216,10 +222,6 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         if spec.query is None:
             spec.query = {}
 
-        page_param = self.options.get("pageParam") or "page"
-        limit_param = self.options.get("limitParam") or "limit"
-        cursor_param = self.options.get("cursorParam") or "cursor"
-
         # A per-call cursor/page from ctrl takes priority (auto-iteration).
         paging = getattr(ctx.ctrl, "paging", None) if ctx.ctrl is not None else None
         if not isinstance(paging, dict):
@@ -238,25 +240,23 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             linked if "next" == part else paging.get(part) is not None)), None)
 
         if "cursor" == part:
-            _place(ctx, cursor_param)[cursor_param] = paging["cursor"]
+            name = self._name(ctx.point, part)
+            _place(ctx, name)[name] = paging["cursor"]
         elif "next" == part:
             ctx.out["paging"] = {"origin": origin_of(str(spec.base or ""))}
             _follow(spec, paging["next"])
         else:
             # A record written back by PreResult holds the page just fetched
             # as "page" and the one to fetch as "nextPage", so nextPage wins.
+            page_param = self._name(ctx.point, "nextPage")
             page = paging.get("nextPage")
             if page is None:
                 page = paging.get("page")
-            if page is None and not _by_cursor(ctx.point, cursor_param, page_param):
-                page = self._start_page()
+            if page is None:
+                page = self._first(ctx.point)
             _fill(ctx, page_param, page)
 
-        _fill(ctx, limit_param, self.options.get("limit"))
-
-    def _start_page(self):
-        start = self.options.get("startPage")
-        return 1 if start is None else start
+        _fill(ctx, self._name(ctx.point, "limit"), self.options.get("limit"))
 
     # Relay pagination: the cursor is the `after` variable (or whatever the
     # model named it), and the page size is `first`.
@@ -473,13 +473,26 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             return [] if loose("cursor") else ["cursor"]
         return sorted(_PARTS, key=loose)
 
-    # The name a cursor or a page number travels under.
+    # What a route calls a part: an option's name for it, else the model's.
     def _name(self, point, part):
-        if "nextPage" == part:
-            return self.options.get("pageParam") or "page"
-        if "graphql" == vs.getprop(point, "kind"):
+        if "cursor" == part and "graphql" == vs.getprop(point, "kind"):
             return self.options.get("afterVar") or "after"
-        return self.options.get("cursorParam") or "cursor"
+        kind = "page" if "nextPage" == part else part
+        param = _form(point).get("param") or {}
+        return self.options.get(kind + "Param") or param.get(kind) or kind
+
+    def _start(self, point):
+        starts = (self.options.get("startPage"), _form(point).get("start"), 1)
+        return next(start for start in starts if start is not None)
+
+    # The number that asks for the first page, where the route declares one or
+    # an option does. Else none, as a server may refuse what it does not declare.
+    def _first(self, point):
+        def declares(part):
+            return _declares(point, self._name(point, part))
+        cursor = _form(point).get("cursor") is not None or declares("cursor")
+        chosen = any(self.options.get(name) is not None for name in ("pageParam", "startPage"))
+        return self._start(point) if declares("nextPage") or (chosen and not cursor) else None
 
     # Whether a part holds what the request just answered was asked for with.
     def _same(self, ctx, part, val):
@@ -525,7 +538,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             vals = [held.get(name) for name in names] if place is None else [_at(result, place)]
             return next((int(wire_text(val)) for val in vals if _whole(val)), None)
 
-        asked = after - self._start_page()
+        asked = after - self._start(ctx.point)
         pages = count("pages", _PAGES)
         size = count("size", _SIZES) or 0
         return (0 < size and asked * size < (paging["totalCount"] or 0)) if pages is None else asked < pages
@@ -538,7 +551,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         if not isinstance(url, str) or "" == url:
             return False
         limit = self.options.get("limit")
-        limit_param = self.options.get("limitParam") or "limit"
+        limit_param = self._name(ctx.point, "limit")
         home = vs.getpath(ctx.out, "paging.origin") or origin_of(url)
 
         def own(text):

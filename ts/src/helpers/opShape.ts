@@ -294,6 +294,35 @@ function modelRawBody(model: any): boolean {
 }
 
 
+// Why a clean suite sweeps no body of bytes, '' where a write sends one, and why it sweeps no
+// answer; `raw` names the operations whose answer to a plain call is text or bytes.
+function cleanSkips(model: any): { body: string, raw: string[], answer: string } {
+  const named = (takes: (opname: string, pt: any) => boolean): string[] =>
+    activeEntities(model).flatMap((entity: any) => Object.keys(entity.op || {}).sort()
+      .filter((opname) => each(entity.op[opname]?.points || [])
+        .some((pt: any) => false !== pt?.a && takes(opname, pt)))
+      .map((opname) => entity.name + '.' + opname))
+  const listed = (names: string[]) => 1 < names.length ?
+    names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('')
+  const sends = (pt: any) => 'raw' === pt.rb?.kind && true === pt.rb.binary
+
+  const writes = named((opname, pt) => SLOT_WRITERS.includes(opname) && sends(pt))
+  const declares = named((opname, pt) => !SLOT_WRITERS.includes(opname) && sends(pt))
+  const raw = named((_, pt) => '' === pointAction(pt) && 'raw' === pt.rs?.kind)
+  return {
+    body: 0 < writes.length ? '' : 0 === declares.length ?
+      'no operation of this SDK sends a binary body; nothing to sweep' :
+      'no write of this SDK sends a binary body, which ' + listed(declares) + ' declare' +
+      (1 < declares.length ? '' : 's') + '; nothing to sweep',
+    raw,
+    answer: 'no operation of this SDK that answers JSON completes against a plain 200' +
+      (0 === raw.length ? '' :
+        ', and ' + listed(raw) + ' answer' + (1 < raw.length ? '' : 's') + ' text or bytes') +
+      '; nothing to sweep',
+  }
+}
+
+
 // An operation's plain endpoint that is the entity's own, else its first action's.
 function ownRoute(op: any, opname: string): any {
   const points = each(op?.points || [])
@@ -399,8 +428,26 @@ function opPointAt(op: any, given: string[], action: string): any {
 }
 
 
+// The point of a step's action that moves its file, even where the step gives less than its path.
+function filePointAt(op: any, given: string[], file: any): any {
+  const action = String(file.action ?? '')
+  const moves = (pt: any) => 'field' === file.via ?
+    (pt?.rb?.fields ?? []).some((field: any) => file.field === field?.name && true === field.binary) :
+    'raw' === ('get' === file.dir ? pt?.rs : pt?.rb)?.kind
+  const points = null == file.dir ? [] : (op?.points ? each(op.points) : [])
+    .filter((pt: any) => false !== pt?.a && action === pointAction(pt) && moves(pt))
+  return opPointAt({ points }, given, action) ?? points[0] ?? opPointAt(op, given, action)
+}
+
+
 function opReachableAt(op: any, given: string[], action: string): boolean {
   return null != opPointAt(op, given, action)
+}
+
+
+// Whether that plain call answers a record, and not a page of text or a file.
+function opReadsRecord(op: any, given: string[]): boolean {
+  return opReachable(op, given) && 'raw' !== opPointAt(op, given, '')?.rs?.kind
 }
 
 
@@ -429,6 +476,29 @@ function routeParams(op: any): { name: string, type: any, value: string | number
       value: 'INTEGER' === key || 'NUMBER' === key ? 101 + i : 'route' + (101 + i),
     }
   })
+}
+
+
+// What a call gives beside those path parameters to reach that route, and which of it names
+// another route's parameter: the SDK takes that one, unless the data names this one's too.
+function routeCall(op: any): { rest: { name: string, value: string | number }[], rivals: string[] } {
+  const pt = routePoint(op)
+  const others = selectablePoints(op).filter((other) => pt !== other)
+  const path = null == pt ? [] : pointPlaceholders(pt)
+  const names: string[] = 0 === others.length ? [] :
+    (pointSelect(pt)?.exist ?? []).filter((name: string) => !path.includes(name))
+  return {
+    rest: names.map((name) => ({ name, value: sampleValue(pt, name) })),
+    rivals: names.filter((name) => others.some((other) => pointPlaceholders(other).includes(name))),
+  }
+}
+
+
+// A value a test gives an argument, by the type its endpoint declares, or a body's field.
+function sampleValue(pt: any, name: string): string | number {
+  const arg = Object.values(activeArgs(pt?.g)).flat().find((a: any) => name === a.n)
+  const key = canonScalarKey(arg?.t)
+  return 'INTEGER' === key || 'NUMBER' === key ? 1 : 'BOOLEAN' === key ? 'true' : 'x01'
 }
 
 
@@ -677,8 +747,7 @@ function namedActions(ent: any): ActionUse[] {
 }
 
 
-// The names that the endpoint's own body requires (`br`, or a form's flags), where the model
-// says it.
+// The names that the endpoint's body requires (`br`, or a form's flags), where stated.
 function bodyRequires(pt: any): string[] | undefined {
   const parts: string[] = (pt.rb?.fields || []).filter((part: any) => true === part.required)
     .map((part: any) => part.name)
@@ -1648,9 +1717,11 @@ export {
   activeArgs,
   entitySession,
   opReachable,
-  opPointAt,
+  filePointAt,
   opReachableAt,
+  opReadsRecord,
   routeParams,
+  routeCall,
   routeDirectPath,
   opNeedsHandle,
   opNeedsAction,
@@ -1668,6 +1739,7 @@ export {
   slotMedia,
   modelCodecs,
   modelRawBody,
+  cleanSkips,
   entityPath,
   directRoute,
   opRequestShape,

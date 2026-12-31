@@ -916,6 +916,36 @@ static voxgig_value* first_keys(const char* value) {
   return opts;
 }
 
+static bool holds(const char* const* names, size_t n, const char* name) {
+  for (size_t i = 0; i < n; i++) {
+    if (0 == strcmp(names[i], name)) return true;
+  }
+  return false;
+}
+
+// What an unauthorized answer says where the first set lacks these options, and
+// the feature that would place a credential for one of its schemes.
+static void unset_said(char* out, size_t size, const char* const* names, size_t n) {
+  snprintf(out, size, "request: 401: Unauthorized: the ");
+  for (size_t i = 0; i < n; i++) {
+    strncat(out, 0 == i ? "" : i + 1 < n ? ", " : " and ", size - strlen(out) - 1);
+    strncat(out, names[i], size - strlen(out) - 1);
+  }
+  strncat(out, 1 < n ? " options are not set" : " option is not set", size - strlen(out) - 1);
+  voxgig_list* held = first_schemes();
+  for (size_t i = 0; NULL != held && i < held->len; i++) {
+    const char* feature = get_str(held->items[i], "feature");
+    const char* ids[7];
+    size_t count = slot_ids(held->items[i], ids);
+    for (size_t k = 0; NULL != feature && k < count; k++) {
+      if (!holds(names, n, option_path(ids[k]))) continue;
+      size_t len = strlen(out);
+      snprintf(out + len, size - len, "%s the %s feature is not active", 1 < n ? ", and" : " and", feature);
+      return;
+    }
+  }
+}
+
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -947,11 +977,8 @@ static void keyless_401(void) {
   char want[1024];
 
   if (0 == ncred) {
-    if (0 == nn) {
-      snprintf(want, sizeof(want), "%s", bare);
-    } else {
-      snprintf(want, sizeof(want), "%s: the %s %s not set", bare, named, 1 < nn ? "options are" : "option is");
-    }
+    if (0 == nn) snprintf(want, sizeof(want), "%s", bare);
+    else unset_said(want, sizeof(want), nl, nn);
     char* got = answer_401(v_map(), NULL, NULL);
     CHECK_STR_EQ(got, want, "keyless 401: the keyless client's error");
     free(got);
@@ -967,13 +994,12 @@ static void keyless_401(void) {
         strncat(others, other, sizeof(others) - strlen(others) - 1);
         option_place(only, home_of(other), v_str("k1"));
       }
-      const char* first = nl[0];
-      snprintf(want, sizeof(want), "%s: the %s option is not set", bare, first);
+      unset_said(want, sizeof(want), nl, 1);
       char* one = answer_401(only, NULL, NULL);
       CHECK_STR_EQ(one, want, "keyless 401: the error names only the options not set");
       free(one);
       if (fails != CT_FAILS) return;
-      printf("keyless: 401 with %s set names %s\n", others, first);
+      printf("keyless: 401 with %s set names %s\n", others, nl[0]);
     }
   }
   if (0 < nn) {
@@ -1215,13 +1241,6 @@ static void option_refusals(void) {
 }
 
 #define CT_FEATURES 64
-
-static bool holds(const char* const* names, size_t n, const char* name) {
-  for (size_t i = 0; i < n; i++) {
-    if (0 == strcmp(names[i], name)) return true;
-  }
-  return false;
-}
 
 static void switch_feature(voxgig_value* opts, const char* name, bool on) {
   char id[256];
@@ -2054,7 +2073,7 @@ static char* formed(voxgig_value* scheme, const char* value) {
 
 // With no feature placing it, each scheme of a set of several sends its own
 // options where the API declares it, whether the set is named or chosen by
-// its values.
+// its values. Of schemes that share a place the last one's credential is there.
 static void a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it(void) {
   int fails = CT_FAILS;
   voxgig_list* all = ct_sets();
@@ -2081,6 +2100,7 @@ static void a_set_of_several_schemes_places_each_credential_where_its_scheme_dec
       char* wire = sent_with(quietly(ways[w]), NULL, name_of(set));
       if (NULL == wire) continue;
       for (size_t k = 0; k < held->len; k++) {
+        if (ct_shared(held, k, k + 1)) continue;
         voxgig_value* scheme = held->items[k];
         char value[32], pair[80];
         snprintf(value, sizeof(value), "ZZSET%zuA", k);
@@ -2206,7 +2226,7 @@ static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case(void
   if (fails == CT_FAILS) printf("call: what a call passed went out %d time(s)\n", sent);
 }
 
-// In a set of several, what the caller sets stands in for the scheme it names
+// In a set of several, what the caller sets stands in for the one scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
 static void what_a_caller_sets_beside_a_set(void) {
@@ -2222,8 +2242,9 @@ static void what_a_caller_sets_beside_a_set(void) {
     bool placing = NULL != held && 0 == set_count(set, "credential");
     for (size_t k = 0; placing && k < held->len; k++) placing = ct_kinded(held->items[k], PLACING);
     if (!placing) continue;
-    leaves = leaves || 1 < held->len;
     for (size_t k = 0; 1 < held->len && k < held->len; k++) {
+      if (ct_shared(held, k, 0)) continue;
+      leaves = true;
       voxgig_value* scheme = held->items[k];
       for (int w = 0; w < way_count(scheme); w++) {
         voxgig_value* keys = v_map();

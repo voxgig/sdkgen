@@ -2,6 +2,7 @@ import {
   cmp,
   File,
   Content,
+  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -28,13 +29,14 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean_test.' + target.ext }, () => Content(render(gomodule, model.const.Name, auth)))
+  File({ name: 'clean_test.' + target.ext }, () =>
+    Content(render(gomodule, model.const.Name, auth, cleanSkips(model))))
 })
 
 
 function render(gomodule: string, Name: string, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, skips: { body: string, raw: string[], answer: string }): string {
   return `package sdktest
 
 import (
@@ -653,7 +655,8 @@ func cleanAccessors(probe *sdk.${Name}SDK) []string {
 
 // The first operation that completes against a plain 200: with no
 // arguments, else with every path parameter its points declare filled in.
-func cleanUsableOp() (cleanOp, bool) {
+// With data asked for, the first whose answer the SDK reads.
+func cleanUsableOp(data bool) (cleanOp, bool) {
 	plain := func() *sdk.${Name}SDK {
 		opts := credential(cleanCanary["credential"])
 		opts["utility"] = map[string]any{
@@ -674,6 +677,9 @@ func cleanUsableOp() (cleanOp, bool) {
 			}
 			name := cleanEntity(probe, accessor).MethodByName("GetName").
 				Call(nil)[0].String()
+			if data && cleanRawAnswers[name+"."+strings.ToLower(method)] {
+				continue
+			}
 			for _, match := range []map[string]any{{}, cleanFilled(probe, name, method)} {
 				op := cleanOp{accessor: accessor, method: method, match: match}
 				if _, err := cleanInvoke(cleanEntity(plain(), accessor), op, map[string]any{}); err == nil {
@@ -687,7 +693,7 @@ func cleanUsableOp() (cleanOp, bool) {
 
 // The first operation with a point that is wanted, with all that a call on
 // that point needs filled in and its action named; and that point.
-func cleanPointOp(wanted func(point map[string]any) bool) (cleanOp, map[string]any, bool) {
+func cleanPointOp(wanted func(point map[string]any, opname string) bool) (cleanOp, map[string]any, bool) {
 	probe := cleanNew(credential(cleanCanary["credential"]))
 	entities := core.ToMapAny(probe.GetRootCtx().Config["entity"])
 
@@ -712,7 +718,7 @@ func cleanPointOp(wanted func(point map[string]any) bool) (cleanOp, map[string]a
 			points, _ := core.ToMapAny(opdefs[opname])["points"].([]any)
 			for _, p := range points {
 				point := core.ToMapAny(p)
-				if !wanted(point) {
+				if !wanted(point, opname) {
 					continue
 				}
 				match := cleanCallArgs(point)
@@ -726,12 +732,13 @@ func cleanPointOp(wanted func(point map[string]any) bool) (cleanOp, map[string]a
 	return cleanOp{}, nil, false
 }
 
-// One that sends a raw body the model marks binary; and the media type the
+// A write that sends a raw body the model marks binary; and the media type the
 // point declares.
 func cleanBinaryOp() (cleanOp, string, bool) {
-	op, point, found := cleanPointOp(func(point map[string]any) bool {
+	writes := map[string]bool{"create": true, "patch": true, "update": true}
+	op, point, found := cleanPointOp(func(point map[string]any, opname string) bool {
 		body := core.ToMapAny(point["body"])
-		return "raw" == body["kind"] && true == body["binary"]
+		return writes[opname] && "raw" == body["kind"] && true == body["binary"]
 	})
 	media, _ := core.ToMapAny(point["body"])["media"].(string)
 	return op, media, found
@@ -739,7 +746,7 @@ func cleanBinaryOp() (cleanOp, string, bool) {
 
 // One whose answer hands out a link to a file.
 func cleanLinkOp() (cleanOp, map[string]any, bool) {
-	return cleanPointOp(func(point map[string]any) bool {
+	return cleanPointOp(func(point map[string]any, _ string) bool {
 		_, hands := point["links"].([]any)
 		return hands
 	})
@@ -861,7 +868,21 @@ func cleanCatch(name string, sinks *[]cleanSink, fn func() error) (err error) {
 
 const cleanNoOp = "no operation of this SDK completes against a plain 200; nothing to sweep"
 
-const cleanNoBinary = "no operation of this SDK sends a binary body; nothing to sweep"
+// Generated: why no body of bytes is swept, "" where a write sends one, and why
+// no answer is.
+const cleanNoBody = ${JSON.stringify(skips.body)}
+const cleanNoAnswer = ${JSON.stringify(skips.answer)}
+
+// Generated: the operations that answer a plain call with text or bytes.
+var cleanRawAnswers = map[string]bool{${skips.raw.map((name) => JSON.stringify(name) + ': true').join(', ')}}
+
+// Skips a sweep of a body of bytes, where no write sends one.
+func cleanSkipBody(t *testing.T) {
+	if "" == cleanNoBody {
+		t.Fatal("a write of this SDK sends a binary body, and no accessor reaches it")
+	}
+	t.Skip(cleanNoBody)
+}
 
 const cleanNoLink = "no answer of this SDK hands out a link to a file; nothing to sweep"
 
@@ -878,7 +899,7 @@ var cleanVariants = []struct {
 
 func TestCleanSweep(t *testing.T) {
 	defer cleanHarness(t)
-	op, found := cleanUsableOp()
+	op, found := cleanUsableOp(false)
 	if !found {
 		t.Skip(cleanNoOp)
 	}
@@ -1176,7 +1197,7 @@ func TestCleanSweep(t *testing.T) {
 
 func TestCleanSensitivity(t *testing.T) {
 	defer cleanHarness(t)
-	op, found := cleanUsableOp()
+	op, found := cleanUsableOp(false)
 	if !found {
 		t.Skip(cleanNoOp)
 	}
@@ -1217,11 +1238,15 @@ func TestCleanSensitivity(t *testing.T) {
 		}
 		raw, _ := json.Marshal(sdkerr.Spec)
 		text := string(raw)
-		composite := base64.StdEncoding.EncodeToString(
-			[]byte(cleanCanary["credential"] + ":" + cleanCanary["secret"]))
-		carries := strings.Contains(text, cleanCanary["credential"]) || strings.Contains(text, composite)
+		// Of two schemes that share a name, only the later one's value goes out.
+		given := []string{cleanCanary["credential"], cleanCanary["secret"],
+			base64.StdEncoding.EncodeToString([]byte(cleanCanary["credential"] + ":" + cleanCanary["secret"]))}
 		for _, record := range cleanRecords {
-			carries = carries || strings.Contains(text, record[1])
+			given = append(given, record[1])
+		}
+		carries := false
+		for _, value := range given {
+			carries = carries || strings.Contains(text, value)
 		}
 		if !carries {
 			t.Errorf("the raw spec should carry the credential when clean is off, got %s", text)
@@ -1233,7 +1258,7 @@ func TestCleanContentSweep(t *testing.T) {
 	defer cleanHarness(t)
 	op, media, found := cleanBinaryOp()
 	if !found {
-		t.Skip(cleanNoBinary)
+		cleanSkipBody(t)
 	}
 
 	sinks := []cleanSink{}
@@ -1378,7 +1403,7 @@ func TestCleanContentSensitivity(t *testing.T) {
 	defer cleanHarness(t)
 	op, _, found := cleanBinaryOp()
 	if !found {
-		t.Skip(cleanNoBinary)
+		cleanSkipBody(t)
 	}
 
 	for _, carrier := range cleanCarriers {
@@ -1401,9 +1426,9 @@ func TestCleanContentSensitivity(t *testing.T) {
 
 func TestCleanResponseSweep(t *testing.T) {
 	defer cleanHarness(t)
-	op, found := cleanUsableOp()
+	op, found := cleanUsableOp(true)
 	if !found {
-		t.Skip(cleanNoOp)
+		t.Skip(cleanNoAnswer)
 	}
 
 	sinks := []cleanSink{}
@@ -1447,9 +1472,9 @@ func TestCleanResponseSweep(t *testing.T) {
 
 func TestCleanResponseSensitivity(t *testing.T) {
 	defer cleanHarness(t)
-	op, found := cleanUsableOp()
+	op, found := cleanUsableOp(true)
 	if !found {
-		t.Skip(cleanNoOp)
+		t.Skip(cleanNoAnswer)
 	}
 
 	// Clean off leaves a context encoding/json refuses (a func field), so the
@@ -1493,9 +1518,9 @@ func cleanDiagnostics(sinks []cleanSink) []cleanSink {
 
 func TestCleanAnswerSweep(t *testing.T) {
 	defer cleanHarness(t)
-	op, found := cleanUsableOp()
+	op, found := cleanUsableOp(true)
 	if !found {
-		t.Skip(cleanNoOp)
+		t.Skip(cleanNoAnswer)
 	}
 
 	sinks := []cleanSink{}
@@ -1539,9 +1564,9 @@ func TestCleanAnswerSweep(t *testing.T) {
 
 func TestCleanAnswerSensitivity(t *testing.T) {
 	defer cleanHarness(t)
-	op, found := cleanUsableOp()
+	op, found := cleanUsableOp(true)
 	if !found {
-		t.Skip(cleanNoOp)
+		t.Skip(cleanNoAnswer)
 	}
 
 	for _, answer := range cleanAnswers {

@@ -370,9 +370,18 @@ final class CodecTest: XCTestCase {
         let type: String? = form ? nil : (gp(field, "media").asString ?? "application/octet-stream")
         data.entries[name] = .nat(BinarySource.bytes(content(name),
           name: "/local/dir/" + name + ".bin", type: type))
+        let parts = name.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "/" || $0 == "\\" })
         expect.append(form ? Expect(name: name, value: latin1(content(name))) :
-          Expect(name: name, value: latin1(content(name)), filename: name + ".bin", type: type,
+          Expect(name: name, value: latin1(content(name)), filename: String(parts.last ?? "") + ".bin", type: type,
             file: true))
+      } else if gp(field, "style").asString == "deepObject" {
+        let list = gp(field, "list").asBool == true
+        let inner = Value.list([.map(vm(("e", .list([.string("f")]))))])
+        let held: Value = list ? .list([.string("a"), .string("b c")])
+          : .map(vm(("a", .string("b c")), ("d", inner)))
+        data.entries[name] = held
+        expect.append(Expect(name: name + (list ? "[]" : "[a]"), value: list ? "a" : "b c"))
+        expect.append(Expect(name: name + (list ? "[]" : "[d][0][e][]"), value: list ? "b c" : "f"))
       } else if gp(field, "list").asBool == true {
         data.entries[name] = .list([.string("a"), .string("b c")])
         expect.append(Expect(name: name, value: "a"))
@@ -466,10 +475,42 @@ final class CodecTest: XCTestCase {
     return latin1(Data(bytes))
   }
 
-  // The cases, and a line for each endpoint left out.
-  static func cases() -> (cases: [Case], left: [String]) {
+  static let writes = ["create", "update", "patch"]
+
+  static func labelOf(_ ename: String, _ opname: String, _ point: VMap) -> String {
+    return ename + "." + opname + (action(point).map { ":" + $0 } ?? "")
+  }
+
+  static func isCoded(_ side: Value) -> Bool {
+    return ["form", "multipart", "raw"].contains(gp(side, "kind").asString ?? "")
+  }
+
+  // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+  // sends the body of a write and reads the answer of a load.
+  static func coded() -> [(label: String, driven: Bool)] {
+    var out: [(label: String, driven: Bool)] = []
+    let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
+    for ename in sorted(entities.entries.keys) {
+      let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
+      for opname in sorted(ops.entries.keys) {
+        for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
+          guard let point = pointv.asMap else { continue }
+          let sends = isCoded(gp(point, "body"))
+          let answers = isCoded(gp(point, "response"))
+          if sends || answers {
+            let driven = (sends && writes.contains(opname)) || (answers && opname == "load")
+            out.append((label: labelOf(ename, opname, point), driven: driven))
+          }
+        }
+      }
+    }
+    return out
+  }
+
+  // The cases, and the label of each endpoint left out with a line that names it.
+  static func cases() -> (cases: [Case], left: [(label: String, line: String)]) {
     var out: [Case] = []
-    var left: [String] = []
+    var left: [(label: String, line: String)] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
 
     for ename in sorted(entities.entries.keys) {
@@ -480,20 +521,20 @@ final class CodecTest: XCTestCase {
         for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
           guard let point = pointv.asMap else { continue }
           let act = action(point)
-          let label = ename + "." + opname + (act.map { ":" + $0 } ?? "")
+          let label = labelOf(ename, opname, point)
           let rb = gp(point, "body").asMap ?? VMap()
           let rs = gp(point, "response").asMap ?? VMap()
           let rbkind = gp(rb, "kind").asString ?? ""
-          let writes = ["create", "update", "patch"].contains(opname)
+          let sends = writes.contains(opname)
 
           if let header = transferHeader(ops, opname, point) {
-            if ["form", "multipart", "raw"].contains(rbkind) || gp(rs, "kind").asString == "raw" {
-              left.append("codec: \(label) left out, its endpoint requires \(header)")
+            if isCoded(gp(point, "body")) || isCoded(gp(point, "response")) {
+              left.append((label: label, line: "codec: \(label) left out, its endpoint requires \(header)"))
             }
             continue
           }
 
-          if (rbkind == "form" || rbkind == "multipart") && writes {
+          if (rbkind == "form" || rbkind == "multipart") && sends {
             out.append(Case(name: label + " sends a " + rbkind + " body") { net in
               let planned = plan(rb)
               net.answer("application/json", Data("{\"id\":\"p1\"}".utf8))
@@ -517,7 +558,7 @@ final class CodecTest: XCTestCase {
 
           // An upload session's append is its driver's, not a slot. A raw
           // binary body that is no slot is the operation's own, sent as `$body`.
-          if rbkind == "raw" && writes && !session(make) {
+          if rbkind == "raw" && sends && !session(make) {
             let binary = gp(rb, "binary").asBool == true
             let slot = binary && handleSends(ops, opname, point)
             let kind = binary ? "binary" : "text"
@@ -550,7 +591,7 @@ final class CodecTest: XCTestCase {
             })
           }
 
-          if rbkind == "raw" && writes {
+          if rbkind == "raw" && sends {
             out.append(Case(name: label + " refuses a bare stream past limit.buffer, read no further") { net in
               let small = try ProjectNameSDK(SdkRunner.atPath(vm(
                 ("base", .string(net.base)), ("auth", .map(vm(("active", .bool(false))))), ("limit", .map(vm(("buffer", .int(1024))))))))
@@ -660,9 +701,11 @@ final class CodecTest: XCTestCase {
         return (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
           .filter { transferHeader(ops, opname, $0) == nil }
       }
-      if let plainCreate = points("create").first(where: { action($0) == nil && isNil(gp($0, "body")) }),
+      if let plainCreate = points("create").first(where: {
+          action($0) == nil && isNil(gp($0, "body")) && gpath($0, "response", "kind").asString != "raw"
+        }),
         let plainLoad = points("load").first(where: {
-          action($0) == nil && !rawBinary(gp($0, "response")) && gp($0, "active").asBool != false
+          action($0) == nil && gpath($0, "response", "kind").asString != "raw" && gp($0, "active").asBool != false
         })
       {
         out.append(Case(name: ename + ": a record created where nothing was seeded is kept") { _ in
@@ -844,7 +887,7 @@ final class CodecTest: XCTestCase {
             })
           }
           // A raw binary body that is no slot is the operation's own: in test
-          // mode the operation answers its record, and no bytes are kept.
+          // mode it answers as declared, a record or text, and no bytes are kept.
           if rawBinary(gp(point, "body")) && !isSlotWrite(ops, point) && !session(make) {
             out.append(Case(name: ename + "." + opname + ": a plain raw binary body answers a record offline") { _ in
               let client = try ProjectNameSDK.testSDK(
@@ -858,7 +901,8 @@ final class CodecTest: XCTestCase {
               let got = try op(ent, opname, merge(needsData(point), vm(("$body", .nat(source)))))
               try check((got.asNative as? ProjectNameEntityBase) === ent, opname + " did not resolve to the entity")
               let record = ent.data(nil)
-              try check(!isNil(gp(record, "id")), "the record has no id: " + jsonify(record, indent: 0))
+              try check(gpath(point, "response", "kind").asString == "raw" || !isNil(gp(record, "id")),
+                "the record has no id: " + jsonify(record, indent: 0))
               try check(!jsonify(record, indent: 0).contains("plain "), "the bytes reached the record")
               let store = client.features.compactMap { $0 as? TestFeature }.first?.slots()
               try check(gp(store, ename).asMap?.entries.isEmpty ?? true,
@@ -920,15 +964,24 @@ final class CodecTest: XCTestCase {
       }
     }
 
-    for line in left {
-      print(line)
+    for one in left {
+      print(one.line)
+    }
+    let coded = CodecTest.coded()
+    if !coded.isEmpty && !coded.contains(where: { $0.driven }) {
+      print("codec: skipped, the suite sends what a write sends and reads what a load reads, " +
+        "so it drives none of " + coded.map { $0.label }.joined(separator: ", "))
     }
     print("codec: ran \(ran) case(s), \(failures.count) failed")
     for failure in failures {
       print("FAILED " + failure)
     }
 
-    XCTAssertTrue(0 < cases.count + left.count, "no form, multipart or raw point was found")
+    XCTAssertFalse(coded.isEmpty, "no form, multipart or raw point was found")
+    let missed = coded.filter { one in
+      one.driven && !left.contains { $0.label == one.label } && !cases.contains { $0.name.hasPrefix(one.label + " ") }
+    }
+    XCTAssertEqual(missed.map { $0.label }, [], "no case drives these")
     XCTAssertEqual(failures, [])
   }
   // A loopback origin that hands each request, read whole, to its handler,

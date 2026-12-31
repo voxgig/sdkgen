@@ -390,6 +390,24 @@ defmodule ProjectName.Binary do
     end)
   end
 
+  # A plain value as the pairs that brackets send: a map's under each name, a
+  # list's under [] where every item is plain, else under its position. A nil
+  # sends nothing.
+  @spec deep_pairs(binary(), term()) :: [{binary(), term()}]
+  def deep_pairs(_name, nil), do: []
+
+  def deep_pairs(name, value) do
+    if S.isnode(value) do
+      flat = Plain.flat?(value)
+
+      Enum.flat_map(H.entries(value), fn {at, item} ->
+        deep_pairs(name <> "[" <> if(flat, do: "", else: at) <> "]", item)
+      end)
+    else
+      [{name, value}]
+    end
+  end
+
   # The values a form or multipart body carries, in wire order: the fields
   # the model declares, in its order, then any other key of the data, in code
   # point order. A list repeats its field per item, or is one value joined by
@@ -408,21 +426,25 @@ defmodule ProjectName.Binary do
       value = if Map.has_key?(lifted, name), do: Map.get(lifted, name), else: Map.get(plain, name)
       file = S.getprop(field, "binary") == true
       join = S.getprop(field, "join")
-      item = fn v -> %{name: name, field: field, value: v, binary: file} end
+      deep = S.getprop(field, "style") == "deepObject"
+      item = fn at, v -> %{name: at, field: field, value: v, binary: file} end
 
       case list_of(value) do
         _ when value == nil ->
           []
 
+        _ when deep ->
+          for {at, held} <- deep_pairs(name, Plain.plain(value)), do: item.(at, held)
+
         nil ->
-          [item.(value)]
+          [item.(name, value)]
 
         list ->
           present = Enum.reject(list, &is_nil/1)
 
           if not file and is_binary(join),
-            do: [item.(Enum.map_join(present, join, &item_text/1))],
-            else: Enum.map(present, item)
+            do: [item.(name, Enum.map_join(present, join, &item_text/1))],
+            else: Enum.map(present, &item.(name, &1))
       end
     end)
   end

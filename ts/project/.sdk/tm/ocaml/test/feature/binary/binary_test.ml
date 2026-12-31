@@ -2853,13 +2853,15 @@ let resume_transport_cases (r : slot) =
          check "whole" (Sdk_sha2.digest "sha-256" (read_file file) = Sdk_sha2.digest "sha-256" whole))]
 
 (* H38, through the test feature's net: this SDK's netsim is not a model
-   feature, so the store's simulated network stands for it. A record load of
-   an entity whose load answers JSON carries no transfer. *)
+   feature, so the store's simulated network stands for it. A plain load that
+   answers JSON carries no transfer. *)
 let fault_transport_cases (r : slot) =
   let entities = getp (Sdk_config.make_config ()) "entity" in
+  let answers_json p =
+    is_nullish (getp (getp p "select") "$action") && getp (getp p "response") "kind" <> Str "raw" in
   let record = List.find_map (fun en ->
       match getp (getp (getp (getp entities en) "op") "load") "points" with
-      | List { contents = p :: _ } when getp (getp p "response") "kind" <> Str "raw" -> Some (en, p)
+      | List { contents = p :: _ } when answers_json p -> Some (en, p)
       | _ -> None) (List.sort compare (keysof entities)) in
   [("H38: a simulated body fault touches a transfer and nothing else", fun () ->
        let key = if r.s_slot = "" then "$body" else r.s_slot in

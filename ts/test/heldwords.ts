@@ -27,6 +27,10 @@ const LEFT_OUT_LINES = [
 const LEFT_OUT_ENDPOINT = new RegExp('^(binary|codec): \\w+\\.\\w+(:\\S+)? left out, its endpoint requires ' +
   '(accept-encoding|content-length|if-match|if-none-match|if-range|range)$', 'i')
 
+// The line for coded points of which the codec suite drives none.
+const LEFT_OUT_UNDRIVEN = new RegExp('^codec: skipped, the suite sends what a write sends and reads what a ' +
+  'load reads, so it drives none of \\w+\\.\\w+(:[^\\s,]+)?(, \\w+\\.\\w+(:[^\\s,]+)?)*$')
+
 // The lines a suite prints that say how much it ran, and one per case.
 const TALLY_LINES = [
   /^(binary|codec|clean): ([a-z]+ ){0,2}ran \d+ case\(s\), \d+ failed$/,
@@ -155,7 +159,7 @@ function heldLines(target: string, out: string): { lines: string[], strange: str
     if (named || !/^(binary|codec|clean): /.test(line)) continue
     lines.push(line)
     if (TALLY_LINES.some((re) => re.test(line)) || LEFT_OUT_LINES.includes(line) ||
-      LEFT_OUT_ENDPOINT.test(line) || platformLine(target, line)) continue
+      LEFT_OUT_ENDPOINT.test(line) || LEFT_OUT_UNDRIVEN.test(line) || platformLine(target, line)) continue
     strange.push(line)
   }
   return { lines, strange }
@@ -167,6 +171,7 @@ export type { PlatformLine }
 export {
   LEFT_OUT_LINES,
   LEFT_OUT_ENDPOINT,
+  LEFT_OUT_UNDRIVEN,
   TALLY_LINES,
   PLATFORM_LINES,
   platformLine,

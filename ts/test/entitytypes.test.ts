@@ -472,6 +472,30 @@ describe('EntityTypes emitters — a field named with a keyword', () => {
 })
 
 
+// Kotlin reads a property through a getter, whose name `Data` and `data` would share.
+describe('EntityTypes emitters — kotlin names that share a getter', () => {
+  async function sharing(names: string[], more = 0): Promise<string[]> {
+    const model: any = makeModel()
+    const all = names.concat(Array.from({ length: more }, (_, f) => 'f' + f))
+    model.main[KIT].entity.sun.fields = Object.fromEntries(all.map((n) => [n, { n, t: '`$STRING`' }]))
+    const { files } = await render('kotlin', { name: 'kotlin', ext: 'kt' }, model)
+    const out = findFile(files, /DemoTypes\.kt$/)
+    const body = section(out, /^ {2}(data )?class Sun\b/m, /^ {2}[})]$|\)$/m)
+    return names.map((n) => (body.match(new RegExp('(@JvmField )?va[lr] ' + n + ': ')) ?? [])[0] ?? 'no ' + n)
+  }
+
+  test('a data class keeps one getter and makes the other name a field', async () => {
+    deepStrictEqual(await sharing(['Data', 'data', 'is_on', 'Is_on', 'on', 'isolated']),
+      ['val Data: ', '@JvmField val data: ', 'val is_on: ', 'val Is_on: ', 'val on: ', 'val isolated: '])
+  })
+
+  test('a class of properties has setters to share as well', async () => {
+    deepStrictEqual(await sharing(['Data', 'data', '_on', 'is_on'], 245),
+      ['var Data: ', '@JvmField var data: ', 'var _on: ', '@JvmField var is_on: '])
+  })
+})
+
+
 // The JVM caps a method's parameter slots at 255, so a record, data class or
 // case class past its target's limit becomes a class of properties.
 describe('EntityTypes emitters — a type past the JVM parameter limit', () => {

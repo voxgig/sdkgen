@@ -757,6 +757,24 @@ describe("construction", function()
   end)
 
 
+  -- What an unauthorized answer says where the first set lacks these options, and
+  -- the feature that would place a credential for one of its schemes.
+  local function unset(names)
+    local many = 1 < #names
+    local listed_names = many and table.concat(names, ", ", 1, #names - 1) .. " and " .. names[#names] or names[1]
+    local said = ": the " .. listed_names .. (many and " options are" or " option is") .. " not set"
+    local lacks = {}
+    for _, name in ipairs(names) do lacks[name] = true end
+    for _, scheme in ipairs(schemes_of(FIRST)) do
+      for _, path in ipairs(scheme.feature ~= nil and paths(runner.slot_ids(scheme)) or {}) do
+        if lacks[path] then
+          return said .. (many and ", and" or " and") .. " the " .. scheme.feature .. " feature is not active"
+        end
+      end
+    end
+    return said
+  end
+
   -- The keyless client's request answered 401, through the steps an operation
   -- takes from its point to its response: the error names the options the
   -- scheme takes that the client has not set, and only those. With auth
@@ -785,9 +803,6 @@ describe("construction", function()
 
     local bare = "request: 401: Unauthorized"
     local named = table.concat(needs, " and ")
-    local function unset(names)
-      return ": the " .. table.concat(names, " and ") .. (1 < #names and " options are" or " option is") .. " not set"
-    end
     if #credential == 0 then
       assert.are.equal(#needs == 0 and bare or bare .. unset(needs), answer({}))
       print("keyless: 401 names " .. (#needs == 0 and "no option" or named))
@@ -1294,9 +1309,34 @@ describe("construction", function()
     return prefix .. " " .. value
   end
 
+  -- Whether both schemes send under one name in one place.
+  local function alike(one, two)
+    local where, name = place_of(one)
+    local there, named = place_of(two)
+    if where == "header" then name, named = ascii.lower(name), ascii.lower(named) end
+    return where == there and name == named
+  end
+
+  -- Whether one of these schemes is alike to the i-th, which is not counted.
+  local function shared(schemes, i, from)
+    for j = from, #schemes do
+      if j ~= i and alike(schemes[i], schemes[j]) then return true end
+    end
+    return false
+  end
+
+  -- The schemes of a set that no other scheme of it is alike to.
+  local function unshared(set)
+    local out, schemes = {}, schemes_of(set)
+    for i, scheme in ipairs(schemes) do
+      if not shared(schemes, i, 1) then out[#out + 1] = scheme end
+    end
+    return out
+  end
+
   -- With no feature placing it, each scheme of a set of several sends its own
   -- options where the API declares it, whether the set is named or chosen by
-  -- its values.
+  -- its values. Of schemes that share a place the last one's credential is there.
   it("a set of several schemes places each credential where its scheme declares it", function()
     local placing = { apikey = true, bearer = true, basic = true }
     local several = {}
@@ -1326,10 +1366,12 @@ describe("construction", function()
       for _, options in ipairs(ways) do
         local _, wire = directly(quietly(options))
         for i, scheme in ipairs(schemes) do
-          local value = scheme.kind == "basic" and sha.base64(own[i][1] .. ":" .. own[i][2]) or own[i][1]
-          assert.are.equal(formed(scheme, value), carried(wire, scheme),
-            set.name .. ": " .. tostring(scheme.name) .. ": " .. vs.jsonify(wire))
-          count = count + 1
+          if not shared(schemes, i, i + 1) then
+            local value = scheme.kind == "basic" and sha.base64(own[i][1] .. ":" .. own[i][2]) or own[i][1]
+            assert.are.equal(formed(scheme, value), carried(wire, scheme),
+              set.name .. ": " .. tostring(scheme.name) .. ": " .. vs.jsonify(wire))
+            count = count + 1
+          end
         end
       end
     end
@@ -1345,14 +1387,6 @@ describe("construction", function()
       if scheme.kind ~= "hmac" then out[#out + 1] = scheme end
     end
     return out
-  end
-
-  -- Whether both schemes send under one name in one place.
-  local function alike(one, two)
-    local where, name = place_of(one)
-    local there, named = place_of(two)
-    if where == "header" then name, named = ascii.lower(name), ascii.lower(named) end
-    return where == there and name == named
   end
 
   -- Whether a value that went out as a credential is one the cleaned copies mask.
@@ -1465,7 +1499,7 @@ describe("construction", function()
   end)
 
 
-  -- In a set of several, what the caller sets stands in for the scheme it names
+  -- In a set of several, what the caller sets stands in for the one scheme it names
   -- and goes out beside the credentials of the others. Under the first set's
   -- name it gives way to another set, and goes out where that one sends nothing.
   it("what a caller sets beside a set of schemes", function()
@@ -1481,7 +1515,7 @@ describe("construction", function()
           if alike(scheme, named) then shares = true end
         end
       end
-      if raw and #schemes > 1 then several[#several + 1] = set end
+      if raw and #schemes > 1 and #unshared(set) > 0 then several[#several + 1] = set end
       if raw and #first > 0 and set ~= FIRST and not shares then others[#others + 1] = set end
     end
     if #several + #others == 0 then
@@ -1500,7 +1534,7 @@ describe("construction", function()
 
     local beside, dropped, kept = 0, 0, 0
     for _, set in ipairs(several) do
-      for _, scheme in ipairs(schemes_of(set)) do
+      for _, scheme in ipairs(unshared(set)) do
         local rest, keys = {}, {}
         for _, other in ipairs(schemes_of(set)) do
           if other ~= scheme then

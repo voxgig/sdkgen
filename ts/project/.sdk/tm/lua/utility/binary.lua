@@ -411,6 +411,35 @@ function M.item_text(value)
 end
 
 
+-- A plain value as the pairs that brackets send: a map's under each name, a list's
+-- under [] where every item is plain, else under its position. A null sends
+-- nothing, and a list or a map that `whole` names stays one value.
+---@param name string
+---@param value any
+---@param whole (fun(val: table): boolean)?
+---@return table[]
+function M.deep_pairs(name, value, whole)
+  local function holds(val)
+    return type(val) == "table" and not absent(val) and not M.is_source(val) and not (whole ~= nil and whole(val))
+  end
+  if not holds(value) then
+    return absent(value) and {} or { { name, value } }
+  end
+  local entries, listed = require("utility.plain").entries(value)
+  local nested = not listed
+  for _, entry in ipairs(entries) do
+    nested = nested or holds(entry[2])
+  end
+  local out = {}
+  for _, entry in ipairs(entries) do
+    for _, pair in ipairs(M.deep_pairs(name .. "[" .. (nested and entry[1] or "") .. "]", entry[2], whole)) do
+      out[#out + 1] = pair
+    end
+  end
+  return out
+end
+
+
 -- The values a form or multipart body carries, in wire order: the fields the
 -- model declares, in its order, then any other key of the data, in code point
 -- order. An array repeats its field per item, or is one value joined by the
@@ -457,7 +486,11 @@ function M.body_items(body, data, lifted)
       value = plain[name]
     end
     local file = field.binary == true
-    if not absent(value) then
+    if field.style == "deepObject" then
+      for _, pair in ipairs(M.deep_pairs(name, require("utility.plain").plain(value))) do
+        items[#items + 1] = { name = pair[1], field = field, binary = file, value = pair[2] }
+      end
+    elseif not absent(value) then
       if type(value) == "table" and not M.is_source(value) and vs.islist(value) then
         local present = {}
         for _, item in ipairs(value) do

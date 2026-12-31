@@ -1175,10 +1175,15 @@ def baseless(variable=None):
     return variables(own) if own else {}
 
 
-# An operation with no route of its own, as a GraphQL one has none, arrives at
-# "/", and at a server's own path without that slash.
-def own_route(arrival):
-    return "" if "/" == arrival["url"] else arrival["url"]
+# The method a load goes out by, and the path it adds to its server's own:
+# none for a GraphQL one.
+def own_route(world):
+    _client, control = entity({"base": world.api + "/control"})
+    assert control() is None
+    arrival = world.at("api")[0]
+    assert arrival["url"].startswith("/control"), "sent to " + arrival["url"]
+    world.reset()
+    return arrival["method"], arrival["url"][len("/control"):]
 
 
 def sent_elsewhere(world):
@@ -1192,15 +1197,12 @@ def required(err, name):
 
 
 def test_client_server_variable(world):
-    _client, control = entity({"base": world.api})
-    assert control() is None
-    arrival = world.at("api")[0]
-    world.reset()
+    method, route = own_route(world)
 
     servers = [{"url": world.declared + "/{ver}", "variables": {"ver": ""}}]
     _client, load = entity(baseless({"ver": "v9"}), servers)
     assert load() is None
-    assert [arrival["method"] + " " + world.declared + "/v9" + own_route(arrival)] == sent_elsewhere(world)
+    assert [method + " " + world.declared + "/v9" + route] == sent_elsewhere(world)
 
     world.reset()
     _client, load = entity(baseless(), servers)
@@ -1216,16 +1218,13 @@ def test_client_server_variable_default(world, monkeypatch):
         pytest.skip(OWN_BASE)
     monkeypatch.setitem(entry, "default", {"zone": "z1"})
 
-    _client, control = entity({"base": world.api})
-    assert control() is None
-    arrival = world.at("api")[0]
+    method, route = own_route(world)
 
     def at(zone):
-        return [arrival["method"] + " " + world.declared + "/" + zone + own_route(arrival)]
+        return [method + " " + world.declared + "/" + zone + route]
 
     servers = [{"url": world.declared + "/{zone}", "variables": {"zone": ""}}]
 
-    world.reset()
     _client, load = entity({}, servers)
     assert load() is None
     assert at("z1") == sent_elsewhere(world)

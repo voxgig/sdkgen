@@ -235,7 +235,7 @@ defmodule ProjectName.Feature.Test do
 
           true ->
             if S.ismap(ent) and S.ismap(reqdata) do
-              S.merge(S.jt([ent, rec]))
+              take_over(ent, rec)
             end
 
             S.delprop(ent, "$KEY")
@@ -262,7 +262,7 @@ defmodule ProjectName.Feature.Test do
         eid = if eid == nil, do: gen_id(), else: eid
         made = kept_record(fctx)
         held = if action_of(S.getprop(fctx, "point")) != nil, do: S.getprop(entmap, S.stringify(eid))
-        ent = if S.ismap(held), do: S.merge(S.jt([held, made])), else: made
+        ent = if S.ismap(held), do: take_over(held, made), else: made
 
         if S.ismap(ent) do
           S.setprop(ent, "id", eid)
@@ -653,6 +653,25 @@ defmodule ProjectName.Feature.Test do
     rec = S.clone(S.getprop(fctx, "reqdata"))
     if S.ismap(rec), do: Enum.each(["$body", "$action"], &S.delprop(rec, &1))
     rec
+  end
+
+  # Merges what a call gives into a stored record. A list takes the stored one's
+  # place, where struct's merge joins the two item by item.
+  defp take_over(held, given) do
+    clear_lists(held, given)
+    S.merge(S.jt([held, given]))
+  end
+
+  defp clear_lists(held, given) do
+    Enum.each(S.keysof(given), fn key ->
+      {old, val} = {S.getprop(held, key), S.getprop(given, key)}
+
+      cond do
+        S.islist(old) and S.islist(val) -> S.setprop(held, key, S.jt([]))
+        S.ismap(old) and S.ismap(val) -> clear_lists(old, val)
+        true -> nil
+      end
+    end)
   end
 
   # The entity's declared identity field (`entity.id.field`), where it names

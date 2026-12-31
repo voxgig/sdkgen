@@ -878,6 +878,11 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
 - **`codecExcludes(model) → RegExp[]`** — the patterns a target's `Copy`
   excludes: the source of each codec the model does not use, and the codec
   suite when `codecSuite` says no.
+- **`cleanSkips(model) → { body, raw, answer }`** — what a target's clean
+  suite leaves out. `body` says why no write sends a body of bytes, and is
+  empty where one does; `raw` lists the operations that answer a plain call
+  with text or bytes, by `entity.op`; and `answer` says why no other operation
+  answers. Each text names the operations the suite cannot use.
 - **`entitySlots(entity)`** — the entity's binary slots, sorted by name. A
   slot is an action whose points answer or take bytes, and the entity's own
   bytes are the slot with the empty name. Each holds its `name`, the
@@ -1053,13 +1058,25 @@ The typed-model subsystem (full picture:
   parameters in the `params` option under the model's names, because no other
   of them stands for the same placeholder on any route of the model; else an
   empty string.
+  **`routeCall(op) → { rest: { name, value }[], rivals }`** — what a call
+  gives beside those parameters to reach that route, each with a test value,
+  and the names among them that are a path parameter of another route. Where
+  there are any, a call reaches the first route only when it names that
+  route's own parameters too: on the entity, or in the `params` option, they
+  give way to a route the call names. Only a route among several needs
+  anything beside its path parameters.
 - **`opReachableAt(op, given, action) → boolean`** — whether a call that
   gives these parameter names and names this action reaches a route of the
   op; `''` is the plain route. A file flow's step is reached this way, since
   its content travels through a slot or an action.
+  **`opReadsRecord(op, given) → boolean`** — whether the plain route that such a
+  call reaches answers a record, and not a text or a file, which leaves the
+  entity without data. A generated test reads the record only then.
   **`fileContentDigest(content, size, seed) → string`** — the SHA-256, as
   hex, of the content a file flow step describes (`bytes` or `text`), by the
   rule the model states. A generated test compares what it read with this.
+  **`leftWrites(flow) → string[]`** — each write that the test of a file flow
+  leaves out, with the reason, as the test prints it.
 - **`activeArgs(g) → object`** — a point's arguments by kind, without those
   the model switches off (`a: false`), such as the headers an upload
   session's dialect sends itself. **`liveArgs(point) → object`** — the ones a

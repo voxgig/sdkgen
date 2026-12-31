@@ -586,10 +586,10 @@ object SdkTestSupport {
   val PLACING: List[String] = List("apikey", "bearer", "basic")
   val RAW: List[String] = List("apikey", "bearer")
 
-  // Why a test of where the credential goes skips: no scheme places one where
-  // the client signs, or each that does encodes the key a raw case sends as given.
-  val UNKEYED: String = "a client of these options signs, and this SDK declares" +
-    " no scheme placing a credential where its primary does"
+  // Why a test of where the credential goes skips: no scheme places one alone where
+  // the client signs or sends several, or each encodes the key a raw case sends as given.
+  val UNKEYED: String = "a client of these options signs or sends several credentials, and this SDK declares" +
+    " no scheme placing one alone where its primary does"
   val UNRAW: String = "this SDK declares no scheme sending a key as given where its primary" +
     " places one"
 

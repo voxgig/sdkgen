@@ -239,6 +239,11 @@ since a name that is its own form keeps it.
 [`memberNames`](./api.md) decides this for `c`, `rust`, `swift`, `cpp` and
 `java`, and `go` numbers its fields in the order of the type.
 
+Kotlin gives each property a method that reads it, and `Data` and `data` would
+share one, `getData`. So the later of the pair has no such method: it is a
+field of the class, marked `@JvmField`. Kotlin code reads both by name, and
+Java code reads the later one as a field.
+
 ## File content
 
 What a request type gives a part that takes a file, and the `$body` of a body

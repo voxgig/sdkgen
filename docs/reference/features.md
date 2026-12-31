@@ -1150,6 +1150,11 @@ well as one that keeps it flat. An id is compared as text, so
 `8`, and one that a `create` made with the number `8`, which its answer keeps
 as a number. Every target applies the same rule.
 
+An `update` or `patch` changes the fields that its data gives. A map in the data
+is merged with the stored one, name by name. A list takes the place of the
+stored one, so `{ tags: ['x'] }` leaves one tag, and `{ tags: [] }` none. The
+same holds for a `create` whose action names a stored record.
+
 Where an operation has several endpoints, as `GET /books` and
 `GET /authors/{author_id}/books`, the mock also compares what the endpoint that
 the call takes requires. It does so for a path parameter that the entity holds
@@ -1473,9 +1478,12 @@ the way back, reads whatever pagination signal the server actually sent
 and normalises it onto `result.paging`, so calling code does not have to
 know which convention this API picked.
 
-Each name goes into the request body where the operation's endpoint declares
-a body field of that name, as a search sent as a `POST` can, and into the
-query otherwise.
+The cursor, the page number, and the page size go out under the names that the
+model records for the endpoint, and as `cursor`, `page`, and `limit` where it
+records none. The options `param.cursor`, `param.page`, and `param.limit` each
+set a name in place of the model's. A name goes into the request body where the
+operation's endpoint declares a body field of that name, as a search sent as a
+`POST` can, and into the query otherwise.
 
 Signals understood:
 
@@ -1524,6 +1532,27 @@ body. Each other part is read under the usual names. So where `cursor` is that
 of the page at hand, and the last answer leaves `next_cursor` out, the guide
 names the place of the next one, as ``cursor: "`body.next_cursor`"``.
 
+A name in a place can hold dots, as in ``next: "`body.@odata.nextLink`"``. The
+feature reads the whole rest of a place as one name first. Where the answer holds
+nothing under it, the name ends at the first dot, and the rest is read beneath it.
+
+The same `page` record says how the endpoint is asked for a page. apidef writes
+that from 11.10.0 on, where the definition gives a parameter another name than
+`cursor`, `page`, or `limit`, or counts its pages from zero:
+
+| Key | Holds |
+| --- | --- |
+| `param.cursor` | The name of the parameter that takes the cursor. |
+| `param.page` | The name of the parameter that takes the page number. |
+| `param.limit` | The name of the parameter that takes the page size. |
+| `start` | The number of the first page, where it is not 1. |
+
+The project's guide sets each of these as well:
+
+```
+guide: entity: file: path: "/files": op: list: transform: page: param: cursor: 'pageToken'
+```
+
 Normalised result:
 `{ page, totalCount, nextPage, next, cursor, foreign, hasMore, unreachable }`.
 
@@ -1557,7 +1586,8 @@ can see where the server pointed. A link to one of the servers the operation
 declares for itself is followed on that server.
 
 The request keeps the link's path as the server wrote it, with any double
-slash in it. Where `base` names no host, as `/api` does in a web page, the URL
+slash in it, and each value of a name that its query repeats, as in
+`?tag=a&tag=b`. Where `base` names no host, as `/api` does in a web page, the URL
 starts with one slash however many the path starts with, because a browser
 reads `//other.example/items` as a URL on another host.
 
@@ -1568,9 +1598,10 @@ next call continues from where the last one stopped, by the first of these
 that the record holds and the endpoint can be asked with:
 
 1. A `cursor` is sent under the cursor's name.
-2. A `next` link, relative or on the origin of the SDK's `base`, becomes
-   the next request: its path and its query replace the operation's own,
-   and a credential sent in the query is kept.
+2. A `next` link, relative or on one of the [API's
+   origins](#redirects-are-followed), becomes the next request: its path and
+   its query replace the operation's own, and a credential sent in the query
+   is kept.
 3. A `nextPage` is sent as the page number.
 
 A cursor or a page number whose name the endpoint does not declare comes last,
@@ -1589,9 +1620,9 @@ one asked for, if the endpoint declares a page number.
 Some answers state how many pages or records there are and name no next page.
 Where the endpoint declares a page number and the request asked with one, the
 feature counts. `nextPage` is then the page after the one asked for, as long as
-the pages asked for so far, from `start` on, are fewer than the page count. In an
-answer without a page count, they must hold fewer records than the total, at the
-page size that the answer states. The page size that the request asked for is
+the pages asked for so far, from the first one on, are fewer than the page count.
+In an answer without a page count, they must hold fewer records than the total, at
+the page size that the answer states. The page size that the request asked for is
 not used, because a server can send fewer records than that. A page without
 records ends the walk, whatever the count says.
 
@@ -1608,20 +1639,26 @@ Where the answer says that another page exists and nothing new can ask for it,
 the caller can tell that the server holds more. A walk that ends at a `foreign`
 link sets it as well. No other record holds the key.
 
-A call with no such record asks for the `start` page, unless its endpoint
-pages by a cursor. That is an endpoint that declares no page number, and
-either declares the cursor's name in its query or its body, or has its cursor
-recorded by the model. Such a call sends no page number.
+A call with no such record asks for the first page. It sends that page's number
+where the endpoint declares a page number, in its query or its body: the `start`
+option, else the `start` that the model records, else 1. Where the endpoint
+declares none, the call sends none, because a server can refuse a parameter that
+its API does not declare.
+
+A definition can leave out a page number that its server needs. Set `start` or
+`param.page`, and the first call sends the number there too, unless the endpoint
+takes a cursor: it declares the cursor's name, or the model records the place of
+its cursor.
 
 **Seam:** `PreRequest`, `PreResult`, `PreDone`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `param.page` | `'page'` | Query parameter or body field for the page number. |
-| `param.limit` | `'limit'` | Query parameter or body field for the page size. |
-| `param.cursor` | `'cursor'` | Query parameter or body field for a cursor. |
-| `start` | `1` | First page number. Set `0` where the API counts its pages from zero. |
+| `param.page` | unset | Query parameter or body field for the page number. Unset, the name that the model records, else `page`. |
+| `param.limit` | unset | Query parameter or body field for the page size. Unset, the name that the model records, else `limit`. |
+| `param.cursor` | unset | Query parameter or body field for a cursor. Unset, the name that the model records, else `cursor`. |
+| `start` | unset | First page number. Unset, the one that the model records, else `1`. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
 | `ops` | `['list']` | Operation names treated as list operations. An empty list names none, so nothing is paged. |
