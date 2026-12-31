@@ -452,6 +452,32 @@ func TestBinaryResume(t *testing.T) {
 			}
 		})
 
+		add("a token leaves out what of the match holds itself", func(t *testing.T) {
+			server.set(func(p *resumePlan) { p.cuts = []int{5000} })
+			file := filepath.Join(tmpdir(t), "r.bin")
+			ringed := func(opts map[string]any) handle {
+				ent, h := handleOf(t, newClient(t, base, opts, nil), read)
+				match, _ := ent.Match().(map[string]any)
+				ring := map[string]any{}
+				ring["self"] = ring
+				match["ring"] = ring
+				ent.Match(match)
+				return h
+			}
+			first := ringed(map[string]any{"attempts": 1})
+			if _, err := first.Save(bg(), file, map[string]any{"keepPartial": true}, nil); nil == err {
+				t.Fatal("the cut save succeeded")
+			}
+			token := tokenOf(t, first)
+			if held, is := token["match"].(map[string]any); !is || nil != held["ring"] {
+				t.Fatalf("token %v", token)
+			}
+			if _, err := ringed(nil).Save(bg(), file, map[string]any{"resume": token}, nil); nil != err {
+				t.Fatal(err)
+			}
+			mustEqualFile(t, file, resumeVersion(1))
+		})
+
 		if has["stream"] {
 			add("Stream() is not resumed: a cut stream fails once", func(t *testing.T) {
 				server.set(func(p *resumePlan) { p.cuts = []int{1000} })

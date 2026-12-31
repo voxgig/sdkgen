@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"hash"
 	"io"
+	"maps"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -617,11 +618,16 @@ func (f *BinaryFeature) resumeFrom(call *core.BinaryCall, opts map[string]any) (
 	return token, nil
 }
 
+// The match a token binds, less what holds itself, which no call can send.
 func matchOf(entity core.ProjectNameEntityBase) map[string]any {
 	match, _ := entity.Match().(map[string]any)
 	if nil == match {
 		match = map[string]any{}
 	}
+	maps.DeleteFunc(match, func(_ string, val any) bool {
+		_, circular := core.RingAt(val)
+		return circular
+	})
 	return match
 }
 
