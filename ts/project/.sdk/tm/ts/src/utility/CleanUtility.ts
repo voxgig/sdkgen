@@ -145,8 +145,12 @@ function callLinks(ctx: Partial<Context> | undefined, min: number): Links | unde
     else fields.push(path.split('.'))
   }
 
+  // An answer already read has its text on the response before a result is made.
+  const { point, response } = ctx!
+  const read = isBinaryResponse(point, headerValue(response?.headers, 'content-type')) ? undefined : response?.body
+  const { body, resdata, text = read }: any = ctx!.result || {}
+
   // The set grows as it is walked, and takes each value once.
-  const { body, resdata, text }: any = ctx!.result || {}
   const nodes = new Set<any>([ctx!.entity._data, ctx!.reqdata, body,
     ...(Array.isArray(resdata) ? resdata : [resdata]).map((record: any) => record?._data ?? record)])
   for (const node of nodes) {

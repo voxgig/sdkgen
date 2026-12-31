@@ -273,8 +273,9 @@
 
 ;; A feature that sits between timeout and cost, and holds an attempt until the
 ;; test lets it go: before it is sent where early, else, by the transport, once
-;; it is. The attempt then writes on its call, as a wrapper does.
-(defn- held-feature [early]
+;; it is. The attempt then writes on its call, as a wrapper does. The call does
+;; `start` first, and the attempt `late` last.
+(defn- held-feature [early & {:keys [start late] :or {start (fn [_ctx] nil) late (fn [_ctx] nil)}}]
   (let [[begun sent released ended] (repeatedly 4 #(CountDownLatch. 1))
         call (atom nil)
         attempt (fn [inner ctx url fetchdef]
@@ -284,6 +285,7 @@
                        (finally
                          (doseq [live (written ctx (vs/getprop fetchdef "headers"))]
                            (.put ^java.util.Map live held-mark true))
+                         (late ctx)
                          (.countDown ^CountDownLatch ended))))]
     {:early early :begun begun :sent sent :released released :ended ended :call call
      :feature
@@ -291,6 +293,7 @@
             "init" (fn [ctx _options]
                      (let [utility (core/oget ctx :utility)]
                        (core/oset! utility :fetcher (partial attempt (core/oget utility :fetcher)))))
+            "PrePoint" (fn [ctx] (start ctx))
             ;; The caller comes here with its own call once it has an answer or
             ;; has given up, and goes on once the attempt is sent, unless that
             ;; is held.
@@ -373,6 +376,37 @@
       (.countDown ^CountDownLatch (:released held))
       (held-list held entname 60000)
       (t/is-eq (marks held) 3 "of the 3 writes of an attempt taken in time"))))
+
+;; Has a call's entity hand out a link to a file as its url, as a model says it.
+(defn- linked! [ctx]
+  (let [config (vs/clone (core/oget ctx :config))]
+    (vs/setpath config (vs/jt "entity" (core/entity-get-name (core/oget ctx :entity)) "links") (vs/jt "url"))
+    (core/oset! ctx :config config)))
+
+;; An attempt the deadline gave up on masks the links its call held when it
+;; started, whatever the caller does with its entity since. What the attempt is
+;; told for itself stays with it.
+(defn- abandoned-attempt-keeps-its-secrets-to-itself []
+  (when-let [entname (held-lister "secrets of a call" "feature.timeout.ms" "feature.timeout.now")]
+    (dotimes [round abandoned-rounds]
+      (let [link (str "https://files.example.test/e1?sig=" (added-secret round 0 0))
+            known (added-secret round 1 0)
+            told (added-secret round 2 0)
+            shown (atom [])
+            held (held-feature (odd? round)
+                               :start (fn [ctx]
+                                        (linked! ctx)
+                                        ((:data-set (core/oget ctx :entity)) (vs/jm "url" link))
+                                        (core/ucall ctx :clean-add-call known))
+                               :late (fn [ctx]
+                                       (core/ucall ctx :clean-add-call told)
+                                       (swap! shown conj (core/ucall ctx :clean (str/join " " [known told link])))))
+            _ (held-list held entname 5)
+            call @(:call held)]
+        ((:data-set (core/oget call :entity)) (vs/jm "id" "e2"))
+        (land! held)
+        (t/is-eq @shown ["[redacted] [redacted] [redacted]"] "the attempt shows")
+        (t/is-false (core/ucall call :clean-secret "x-note" told) "the caller masks what the attempt was told")))))
 
 ;; The attempts the client's cost feature charged, at a price of 1 each: those
 ;; filed under an operation, then those under _.direct.
@@ -676,6 +710,8 @@
                  features-count-every-request)
     (t/run-check counting "concurrency-abandoned-attempt-leaves-its-call-alone"
                  abandoned-attempt-leaves-its-call-alone)
+    (t/run-check counting "concurrency-abandoned-attempt-keeps-its-secrets-to-itself"
+                 abandoned-attempt-keeps-its-secrets-to-itself)
     (t/run-check counting "concurrency-abandoned-attempt-is-charged-to-its-operation"
                  abandoned-attempt-is-charged-to-its-operation)
     (t/run-check counting "concurrency-first-requests-share-one-failed-refresh"

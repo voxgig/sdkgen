@@ -30,6 +30,7 @@ public class Point {
   // unless the caller gave a base: origins of the API for this point alone.
   // Each is a map of url, template and variables.
   public List<Object> servers;
+  public List<Object> links;
 
   public Point(Map<String, Object> pointmap) {
     Object v = Struct.getprop(pointmap, "args");
@@ -103,6 +104,11 @@ public class Point {
     v = Struct.getprop(pointmap, "servers");
     if (v instanceof List) {
       this.servers = (List<Object>) v;
+    }
+
+    v = Struct.getprop(pointmap, "links");
+    if (v instanceof List) {
+      this.links = (List<Object>) v;
     }
   }
 }

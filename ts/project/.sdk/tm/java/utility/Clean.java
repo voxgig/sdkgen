@@ -10,18 +10,26 @@ import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.BinarySource;
 import JAVAPACKAGE.core.BinarySourceBase;
@@ -37,20 +45,25 @@ import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Everything that leaves the pipeline passes through clean: the error, the
-// explain record, the serialised context, and whatever a feature emits.
-// Two layers: every registered secret VALUE (and its encoded forms) is
-// replaced wherever it appears in a string, and every value under a
-// sensitive KEY name is masked whatever it holds. Inside the pipeline data
-// stays raw, so a hook can still read the header it must add to.
+// explain record, the serialised context, and whatever a feature emits. A
+// registered secret VALUE (and its encoded forms) is replaced wherever it
+// appears in a string; a value under a sensitive KEY name is masked whatever
+// it holds. Inside the pipeline data stays raw, so a hook can still read the
+// header it must add to.
 //
 // The configuration is the registry MakeOptions builds beside the options
 // (`ctx.cleancfg`): active, keys, values, mask, hint, min. It
 // is a map so the registry can grow after construction - the auth step and
 // the features register what they handle later.
 @SuppressWarnings({"unchecked"})
-final class Clean {
+public final class Clean {
 
   private static final int MAXDEPTH = 32;
+
+  // How deep JSON inside JSON strings is read: each level that is written back
+  // doubles the backslashes inside it.
+  private static final int MAXNEST = 8;
+
   private static final String CIRCULAR = "[circular]";
   private static final String DEFAULT_MASK = "[redacted]";
 
@@ -59,6 +72,36 @@ final class Clean {
 
   // The key of what stands in for a body of bytes; its value is the kind.
   private static final String BINARY = "binary$";
+
+  // An escape that can hide what a JSON string says from a search of the text.
+  private static final Pattern ESCAPED = Pattern.compile("\\\\[\"/u\\\\]");
+
+  // An escape that the end of a text cuts short.
+  private static final Pattern CUT =
+      Pattern.compile("\\\\(u[0-9a-f]{0,3})?\\z", Pattern.CASE_INSENSITIVE);
+
+  // Where a URL begins in a text, its scheme in any case: as it stands,
+  // percent-encoded or in base64.
+  private static final Pattern URL_START = Pattern.compile(
+      "https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)", Pattern.CASE_INSENSITIVE);
+
+  // The search of a text for held links stays linear while no link holds more
+  // URLs than this.
+  private static final int MOST_URLS = 8;
+
+  // The letters that escape a character in a JSON string, and what each says.
+  private static final String ESCAPES = "\"\\/bfnrt";
+  private static final String CONTROLS = "\"\\/\b\f\n\r\t";
+
+  // The links that a call holds, in every form each travels in: the URLs
+  // sorted, each with the place of the longest other that it begins with, and
+  // the ones that name no host, which are told by standing alone.
+  private record Links(List<String> urls, int[] inner, Set<String> alone) {}
+
+  private static final Links NO_LINKS = new Links(List.of(), new int[0], Set.of());
+
+  // What stands in a text from one place to another, and what to write there.
+  private record Span(int from, int to, String clear) {}
 
   // A live body of this call that is bytes, and its type. A response read as
   // text does not say how many bytes it was, so it is not sized.
@@ -97,6 +140,176 @@ final class Clean {
       return ctx.cleancfg;
     }
     return makeCleanConfig(cleanDefaults());
+  }
+
+  // The client's registry, and what this call alone masks beside it.
+  private static Map<String, Object> callConfig(Context ctx) {
+    Map<String, Object> cfg = cleanConfig(ctx);
+    List<String> own = own(ctx);
+    Links links = callLinks(ctx, min(cfg));
+    if (own.isEmpty() && links == NO_LINKS) {
+      return cfg;
+    }
+    Map<String, Object> call = new LinkedHashMap<>(cfg);
+    List<String> values = new ArrayList<>(values(cfg));
+    values.addAll(own);
+    call.put("values", longestFirst(values));
+    call.put("links", links);
+    return call;
+  }
+
+  private static List<String> own(Context ctx) {
+    Object own = ctx == null || ctx.out == null ? null : ctx.out.get("clean");
+    return own instanceof List ? (List<String>) own : List.of();
+  }
+
+  // The links a call holds, for a copy of it: an attempt that outlives its
+  // deadline must not walk records its caller may change.
+  public static Object callLinks(Context ctx) {
+    return callLinks(ctx, min(cleanConfig(ctx)));
+  }
+
+  // The model says where a link may stand: its name need not tell a capability.
+  // None is registered, for a list holds many, and an entity keeps its own.
+  private static Links callLinks(Context ctx, int min) {
+    if (ctx == null || ctx.entity == null) {
+      return NO_LINKS;
+    }
+    if (ctx.links instanceof Links) {
+      return (Links) ctx.links;
+    }
+    Object entity = Struct.getprop(Struct.getprop(ctx.config, "entity"), ctx.entity.getName());
+    if (!(Struct.getprop(entity, "links") instanceof List<?> paths)) {
+      return NO_LINKS;
+    }
+
+    Set<String> met = new HashSet<>();
+    Set<String> held = new HashSet<>();
+    Set<String> alone = new HashSet<>();
+    Consumer<Object> add = (val) -> {
+      if (val instanceof String link && min <= link.length()
+          && (0 <= link.indexOf('/') || 0 <= link.indexOf('?')) && met.add(link)) {
+        for (String form : forms(link)) {
+          List<Integer> starts = urlStarts(form);
+          (starts.contains(0) && starts.size() <= MOST_URLS ? held : alone).add(form);
+        }
+      }
+    };
+
+    List<String[]> fields = new ArrayList<>();
+    for (Object item : paths) {
+      String path = String.valueOf(item);
+      if (path.startsWith("header:")) {
+        add.accept(Response.headerValue(ctx.response == null ? null : ctx.response.headers,
+            path.substring(7)));
+      }
+      else {
+        fields.add(path.split("\\.", -1));
+      }
+    }
+
+    // The list grows as it is walked, and takes each map and list once.
+    List<Object> nodes = new ArrayList<>();
+    Set<Object> walked = Collections.newSetFromMap(new IdentityHashMap<>());
+    Consumer<Object> walk = (val) -> {
+      if ((val instanceof Map || val instanceof Collection || val instanceof Object[])
+          && walked.add(val)) {
+        nodes.add(val);
+      }
+    };
+    walk.accept(ctx.entity.heldData());
+    walk.accept(ctx.reqdata);
+    Result result = ctx.result;
+    if (result != null) {
+      walk.accept(result.body);
+      List<?> records = result.resdata instanceof List ? (List<?>) result.resdata
+          : Collections.singletonList(result.resdata);
+      for (Object record : records) {
+        walk.accept(record instanceof Entity ? ((Entity) record).heldData() : record);
+      }
+    }
+    for (int i = 0; i < nodes.size(); i++) {
+      Object node = nodes.get(i);
+      if (node instanceof Map) {
+        for (String[] path : fields) {
+          Object at = node;
+          for (String name : path) {
+            at = Struct.getprop(at, name, null);
+          }
+          add.accept(at);
+        }
+        ((Map<?, ?>) node).values().forEach(walk);
+      }
+      else {
+        (node instanceof Collection ? (Collection<?>) node : Arrays.asList((Object[]) node))
+            .forEach(walk);
+      }
+    }
+
+    // An answer already read has its text on the response before a result is made.
+    Response response = ctx.response;
+    String type = Response.headerValue(response == null ? null : response.headers, "content-type");
+    Object read = response == null || Response.isBinaryResponse(ctx.point, type) ? null
+        : response.body;
+    Object body = result == null ? null : result.body;
+    // An event stream, or an answer that did not parse, has its fields there alone.
+    if ((result == null || result.text == null ? read : result.text) instanceof String text
+        && (body == null || Struct.getprop(body, Media.RAW_BODY, null) != null)) {
+      Set<String> names = new HashSet<>();
+      fields.forEach((path) -> names.add(path[path.length - 1]));
+      fieldTexts(text, names).forEach(add);
+    }
+
+    return held.isEmpty() && alone.isEmpty() ? NO_LINKS : sortLinks(held, alone);
+  }
+
+  private static Links sortLinks(Set<String> held, Set<String> alone) {
+    List<String> urls = new ArrayList<>(held);
+    Collections.sort(urls);
+    int[] inner = new int[urls.size()];
+    for (int i = 0; i < inner.length; i++) {
+      int at = i - 1;
+      while (-1 < at && !urls.get(i).startsWith(urls.get(at))) {
+        at = inner[at];
+      }
+      inner[i] = at;
+    }
+    return new Links(urls, inner, alone);
+  }
+
+  // The longest URL held that a text goes on with from a place, or null. Each
+  // one that it does begins the last of them sorted before the text as well.
+  private static String linkAt(Links links, String text, int from) {
+    List<String> urls = links.urls();
+    int at = -1;
+    for (int end = urls.size(); at + 1 < end;) {
+      int mid = (at + 1 + end) >>> 1;
+      String url = urls.get(mid);
+      int same = same(url, text, from);
+      if (same == url.length() || (from + same < text.length()
+          && url.charAt(same) < text.charAt(from + same))) {
+        at = mid;
+      }
+      else {
+        end = mid;
+      }
+    }
+    int same = at < 0 ? 0 : same(urls.get(at), text, from);
+    while (-1 < at && same < urls.get(at).length()) {
+      at = links.inner()[at];
+    }
+    return at < 0 ? null : urls.get(at);
+  }
+
+  // How much of a URL a text goes on with, compared where it stands: the rest
+  // of the text would be a copy.
+  private static int same(String url, String text, int from) {
+    int end = Math.min(url.length(), text.length() - from);
+    int at = 0;
+    while (at < end && url.charAt(at) == text.charAt(from + at)) {
+      at++;
+    }
+    return at;
   }
 
   static Map<String, Object> makeCleanConfig(Map<String, Object> cleanopts) {
@@ -178,6 +391,10 @@ final class Clean {
     return Math.max(1, count(cfg.get("min"), 4));
   }
 
+  private static Links links(Map<String, Object> cfg) {
+    return cfg.get("links") instanceof Links ? (Links) cfg.get("links") : NO_LINKS;
+  }
+
   // The encoded forms a value travels in: Basic and Bearer both carry base64,
   // a query credential is percent-encoded (both the wire form Struct.escurl
   // sends and the JavaScript form a peer SDK sends), and a JSON dump escapes
@@ -191,10 +408,7 @@ final class Clean {
     addForm(out, enc.replace("+", "%20"));
     addForm(out, enc.replace("+", "%20").replace("%21", "!").replace("%27", "'")
         .replace("%28", "(").replace("%29", ")").replace("%7E", "~"));
-    String json = Struct.jsonify(value);
-    if (json.length() >= 2) {
-      addForm(out, json.substring(1, json.length() - 1));
-    }
+    addForm(out, between(quote(value)));
     return out;
   }
 
@@ -204,31 +418,49 @@ final class Clean {
     }
   }
 
-  // Register a secret value. Idempotent; shorter than `min` is not a secret
-  // the SDK can mask without blanking ordinary text. Requests on other
-  // threads clean while one registers, so a registration publishes a new
-  // list and never changes a published one.
-  static void add(Map<String, Object> cfg, Object value) {
-    if (!(value instanceof String) || ((String) value).length() < min(cfg)) {
-      return;
+  // Longest first, so a prefix of one value cannot break another.
+  private static List<String> longestFirst(List<String> values) {
+    values.sort((a, b) -> b.length() - a.length());
+    return values;
+  }
+
+  // The values with a secret's forms among them. Idempotent; shorter than
+  // `min` is not a secret the SDK can mask without blanking ordinary text.
+  // Requests on other threads clean while one registers, so a registration
+  // gives a new list and never changes a published one.
+  private static List<String> register(List<String> held, int min, Object value) {
+    if (!(value instanceof String) || ((String) value).length() < min) {
+      return held;
     }
+    List<String> values = new ArrayList<>(held);
+    for (String form : forms((String) value)) {
+      if (form.length() >= min && !values.contains(form)) {
+        values.add(form);
+      }
+    }
+    return held.size() < values.size() ? longestFirst(values) : held;
+  }
+
+  static void add(Map<String, Object> cfg, Object value) {
     synchronized (cfg) {
-      List<String> values = new ArrayList<>(values(cfg));
-      int had = values.size();
-      for (String form : forms((String) value)) {
-        if (form.length() >= min(cfg) && !values.contains(form)) {
-          values.add(form);
-        }
-      }
-      if (had < values.size()) {
-        values.sort((a, b) -> b.length() - a.length());
-        cfg.put("values", List.copyOf(values));
-      }
+      cfg.put("values", List.copyOf(register(values(cfg), min(cfg), value)));
     }
   }
 
   static void cleanAdd(Context ctx, Object value) {
     add(cleanConfig(ctx), value);
+  }
+
+  // For a value that is a secret of this call alone, which ends with it: a
+  // client that kept each would hold and search more with every download. The
+  // list is made anew, since an attempt under a timeout has a copy of `out`.
+  static void cleanAddCall(Context ctx, Object value) {
+    Map<String, Object> cfg = cleanConfig(ctx);
+    if (ctx == null || ctx.out == null) {
+      add(cfg, value);
+      return;
+    }
+    ctx.out.put("clean", register(own(ctx), min(cfg), value));
   }
 
   // Every scalar under a sensitive name in the options, at any depth and of
@@ -320,13 +552,284 @@ final class Clean {
   }
 
   static String cleanString(Map<String, Object> cfg, String text) {
-    String out = text;
+    return cleanString(cfg, text, 0);
+  }
+
+  private static String cleanString(Map<String, Object> cfg, String text, int nest) {
+    Links links = links(cfg);
+    if (links.alone().contains(text)) {
+      return maskValue(cfg, text);
+    }
+    List<Span> spans = fieldSpans(cfg, links, text, nest);
+    if (!links.urls().isEmpty()) {
+      spans.addAll(linkSpans(cfg, links, text));
+    }
+    String out = maskSpans(cfg, text, spans);
     for (String value : values(cfg)) {
       if (out.contains(value)) {
         out = out.replace(value, maskValue(cfg, value));
       }
     }
     return out;
+  }
+
+  // The secrets of a text are masked at once: a mask could hide a name or a
+  // link from the next search. A registered value that holds a field, as a key
+  // file does, is masked whole.
+  private static String maskSpans(Map<String, Object> cfg, String text, List<Span> spans) {
+    if (spans.isEmpty()) {
+      return text;
+    }
+
+    for (String value : values(cfg)) {
+      for (int from = text.indexOf(value); -1 < from;
+          from = text.indexOf(value, from + value.length())) {
+        spans.add(new Span(from, from + value.length(), maskValue(cfg, value)));
+      }
+    }
+
+    spans.sort((a, b) -> a.from() == b.from() ? b.to() - a.to() : a.from() - b.from());
+    StringBuilder out = new StringBuilder();
+    Span last = new Span(0, 0, "");
+    for (Span span : spans) {
+      if (last.to() <= span.from()) {
+        out.append(last.clear()).append(text, last.to(), span.from());
+        last = span;
+      }
+      else if (last.to() < span.to()) {
+        last = new Span(last.from(), span.to(), mask(cfg));
+      }
+    }
+    return out.append(last.clear()).append(text, last.to(), text.length()).toString();
+  }
+
+  private static List<Integer> urlStarts(String text) {
+    List<Integer> starts = new ArrayList<>();
+    Matcher start = URL_START.matcher(text);
+    for (int at = 0; at < text.length(); at++) {
+      if (mayStart(text, at) && start.region(at, text.length()).lookingAt()) {
+        starts.add(at);
+        at = start.end() - 1;
+      }
+    }
+    return starts;
+  }
+
+  private static List<Span> linkSpans(Map<String, Object> cfg, Links links, String text) {
+    List<Span> spans = new ArrayList<>();
+    for (int at : urlStarts(text)) {
+      String link = linkAt(links, text, at);
+      if (link != null) {
+        spans.add(new Span(at, at + link.length(), maskValue(cfg, link)));
+      }
+    }
+    return spans;
+  }
+
+  // Whether the letters at a place can begin a URL: to try the pattern at every
+  // place would take half the time of a clean.
+  private static boolean mayStart(String text, int at) {
+    char next = at + 1 < text.length() ? text.charAt(at + 1) : ' ';
+    return switch (text.charAt(at)) {
+      case 'h', 'H' -> 't' == next || 'T' == next;
+      case 'a', 'A', 's', 'S' -> 'h' == next || 'H' == next || 'f' == next || 'F' == next;
+      default -> false;
+    };
+  }
+
+  // JSON inside a text: what stands under a sensitive name, and each string
+  // that holds JSON or a link in turn. A text need not begin where a string
+  // does, so each quote may open one: every second quote belongs to the same
+  // reading, which masks a value within another once.
+  private static List<Span> fieldSpans(Map<String, Object> cfg, Links links, String text,
+      int nest) {
+    List<Span> spans = new ArrayList<>();
+    Map<String, Boolean> named = new HashMap<>();
+    int[] masked = {0, 0};
+    int reading = 0;
+    int next;
+    for (int at = text.indexOf('"'); -1 < at;
+        at = text.indexOf('"', Math.max(at + 1, next - 1))) {
+      next = stringEnd(text, at);
+      String token = text.substring(at, next);
+      int from = fieldValue(text, next);
+      if (masked[reading] <= from
+          && named.computeIfAbsent(token, (name) -> sensitive(cfg, unquote(name)))) {
+        int to = valueEnd(text, from);
+        masked[reading] = to;
+        String value = text.substring(from, to);
+        if (!value.isEmpty() && !"null".equals(value)) {
+          String held = unquote(value);
+          spans.add(new Span(from, to, quote(held == null ? mask(cfg) : maskValue(cfg, held))));
+        }
+      }
+      String held = ESCAPED.matcher(token).find() ? unquoteCut(token) : null;
+      if (held != null) {
+        String clear = nest < MAXNEST ? cleanString(cfg, held, nest + 1) : mask(cfg);
+        if (!held.equals(clear)) {
+          spans.add(new Span(at, next, quote(clear)));
+        }
+      }
+      String link = links.alone().isEmpty() ? "" : between(token);
+      if (links.alone().contains(link)) {
+        spans.add(new Span(at + 1, at + 1 + link.length(), maskValue(cfg, link)));
+      }
+      reading = 1 - reading;
+    }
+    return spans;
+  }
+
+  // Where the value of a JSON field begins, for a name that ends at `end`; -1
+  // where no value follows it.
+  private static int fieldValue(String text, int end) {
+    int colon = pastSpace(text, end);
+    return colon < text.length() && ':' == text.charAt(colon) ? pastSpace(text, colon + 1) : -1;
+  }
+
+  // What a text states, as JSON does, for each field of these names, however it
+  // spells them.
+  private static List<String> fieldTexts(String text, Set<String> names) {
+    List<String> out = new ArrayList<>();
+    int next;
+    for (int at = text.indexOf('"'); -1 < at;
+        at = text.indexOf('"', Math.max(at + 1, next - 1))) {
+      next = stringEnd(text, at);
+      int from = fieldValue(text, next);
+      if (-1 < from && from < text.length() && '"' == text.charAt(from)
+          && names.contains(unquote(text.substring(at, next)))) {
+        out.add(unquoteCut(text.substring(from, stringEnd(text, from))));
+      }
+    }
+    return out;
+  }
+
+  private static int pastSpace(String text, int at) {
+    int past = at;
+    while (past < text.length() && text.charAt(past) <= ' ') {
+      past++;
+    }
+    return past;
+  }
+
+  // Past the JSON string that begins at `at`.
+  private static int stringEnd(String text, int at) {
+    for (int i = at + 1; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if ('\\' == c) {
+        i++;
+      }
+      else if ('"' == c) {
+        return i + 1;
+      }
+    }
+    return text.length();
+  }
+
+  // Past the JSON value that begins at `at`, a list or a map whole.
+  private static int valueEnd(String text, int at) {
+    int depth = 0;
+    for (int i = at; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if ('"' == c) {
+        i = stringEnd(text, i) - 1;
+        if (0 == depth) {
+          return i + 1;
+        }
+      }
+      else if ('{' == c || '[' == c) {
+        depth++;
+      }
+      else if ('}' == c || ']' == c) {
+        if (0 == depth) {
+          return i;
+        }
+        if (0 == --depth) {
+          return i + 1;
+        }
+      }
+      else if (0 == depth && (',' == c || c <= ' ')) {
+        return i;
+      }
+    }
+    return text.length();
+  }
+
+  // What a JSON string says; null where the text is no whole one. The SDK's
+  // own reader takes escapes that JSON has not.
+  private static String unquote(String token) {
+    int end = token.length() - 1;
+    if (end < 1 || '"' != token.charAt(0) || '"' != token.charAt(end)) {
+      return null;
+    }
+    if (token.indexOf('\\') < 0) {
+      return token.substring(1, end);
+    }
+    StringBuilder out = new StringBuilder(end);
+    for (int i = 1; i < end; i++) {
+      char c = token.charAt(i);
+      if (c < ' ' || '"' == c) {
+        return null;
+      }
+      if ('\\' != c) {
+        out.append(c);
+        continue;
+      }
+      c = token.charAt(++i);
+      int at = i < end ? ESCAPES.indexOf(c) : -1;
+      if (-1 < at) {
+        out.append(CONTROLS.charAt(at));
+        continue;
+      }
+      int code = 'u' == c ? escapedCode(token, i + 1) : -1;
+      if (code < 0) {
+        return null;
+      }
+      out.append((char) code);
+      i += 4;
+    }
+    return out.toString();
+  }
+
+  // The code that the hex digits at `at` stand for; -1 where the string ends,
+  // or another character stands, before the fourth.
+  private static int escapedCode(String token, int at) {
+    int code = 0;
+    for (int i = at; i < at + 4; i++) {
+      if (!HexFormat.isHexDigit(token.charAt(i))) {
+        return -1;
+      }
+      code = 16 * code + HexFormat.fromHexDigit(token.charAt(i));
+    }
+    return code;
+  }
+
+  // As JSON.stringify writes a string, which Struct.jsonify does but for half
+  // of a surrogate pair.
+  private static String quote(String text) {
+    StringBuilder out = new StringBuilder();
+    Struct.jsonify(text).codePoints().forEach((c) -> {
+      if (Character.MIN_SURROGATE <= c && c <= Character.MAX_SURROGATE) {
+        out.append("\\u").append(Integer.toHexString(c));
+      }
+      else {
+        out.appendCodePoint(c);
+      }
+    });
+    return out.toString();
+  }
+
+  // What stands between a string's quotes, the last of which a cut text lacks.
+  private static String between(String token) {
+    return token.substring(1, token.length() - (1 < token.length() && token.endsWith("\"") ? 1 : 0));
+  }
+
+  // As unquote, for a string that may run past the end of its text.
+  private static String unquoteCut(String token) {
+    String held = unquote(token);
+    if (held == null) {
+      held = unquote(token + '"');
+    }
+    return held == null ? unquote(CUT.matcher(token).replaceFirst("") + '"') : held;
   }
 
   static boolean sensitive(Map<String, Object> cfg, Object key) {
@@ -698,7 +1201,7 @@ final class Clean {
   }
 
   static Object clean(Context ctx, Object val) {
-    return cleanWith(cleanConfig(ctx), ctx, val);
+    return active(cleanConfig(ctx)) ? cleanWith(callConfig(ctx), ctx, val) : val;
   }
 
   // Is this key name sensitive under the context's clean configuration?
@@ -754,20 +1257,11 @@ final class Clean {
     return fetchdef;
   }
 
-  // Whether a named value is a secret: by its name, or by a registered value
-  // it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+  // Whether a named value is a secret: by its name, or by what it holds.
+  // Answered with clean off too: a redirect asks, not a diagnostic.
   static boolean cleanSecret(Context ctx, Object key, Object value) {
-    Map<String, Object> cfg = cleanConfig(ctx);
-    if (sensitive(cfg, key)) {
-      return true;
-    }
-    if (value instanceof String) {
-      for (String registered : values(cfg)) {
-        if (((String) value).contains(registered)) {
-          return true;
-        }
-      }
-    }
-    return false;
+    Map<String, Object> cfg = callConfig(ctx);
+    return sensitive(cfg, key)
+        || (value instanceof String && !value.equals(cleanString(cfg, (String) value)));
   }
 }

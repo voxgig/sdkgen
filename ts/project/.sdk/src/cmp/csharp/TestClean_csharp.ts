@@ -159,6 +159,9 @@ public class CleanTest
     // body into text hands it on.
     private const string Answer = "CANARY-RESPONSE-k2m8q4w6z0";
 
+    // A secret that the SDK is never told of, which only its field's name gives away.
+    private const string Field = "CANARY-FIELD-h4g7j2k9l1";
+
     // Every value this SDK accepts as a raw body.
     private static readonly (string Name, Func<object> Make)[] Carriers =
     {
@@ -173,7 +176,7 @@ public class CleanTest
 
     private sealed record Target(Candidate Candidate, string Op, Dictionary<string, object?> Match);
 
-    private sealed record BinaryTarget(Target Target, string? Media);
+    private sealed record PointTarget(Target Target, object? Point);
 
     // Header maps keep the caller's spelling; the assertion should not care.
     private static object? Header(object? map, string name)
@@ -431,17 +434,20 @@ public class CleanTest
         };
     }
 
-    // A response of bytes under the type it declares, as the default
-    // transport hands it on: read into text, and marked as not JSON.
-    private static Dictionary<string, object?> BytesResponse(int status, string type)
+    // A response under the type it declares, as the default transport hands it
+    // on: read into text, and marked where that is not JSON. Bytes unless the
+    // caller says what it holds.
+    private static Dictionary<string, object?> TextResponse(int status, string type, string text = Answer)
     {
+        object? data = null;
+        try { data = SdkUtility.ReadJson(text); } catch (JsonException) { }
         return new Dictionary<string, object?>
         {
             ["status"] = status,
             ["statusText"] = status < 400 ? "OK" : "ERR",
-            ["json"] = (Func<object?>)(() => null),
-            ["body"] = Answer,
-            ["unreadable"] = true,
+            ["json"] = (Func<object?>)(() => data),
+            ["body"] = text,
+            ["unreadable"] = null == data,
             ["headers"] = new Dictionary<string, object?> { ["content-type"] = type },
         };
     }
@@ -694,22 +700,20 @@ ${candidateLines}
 
     private const string NoOp = "no operation of this SDK completes against a plain 200; nothing to sweep";
 
-    // The first write with a point that sends a raw body the model marks
-    // binary, with all that a call on that point needs filled in.
-    private static BinaryTarget? BinaryOp()
+    // The first operation with a point that is wanted, with all that a call on
+    // that point needs filled in.
+    private static PointTarget? PointOp(Func<object?, string, bool> wanted)
     {
         var plain = Construct(TestRunner.Credential(CanaryCredential));
         foreach (var candidate in Candidates)
         {
-            foreach (var op in new[] { "create", "patch", "update" }.Where(o => candidate.Ops.Contains(o)))
+            foreach (var op in candidate.Ops.OrderBy(o => o, StringComparer.Ordinal))
             {
                 var points = StructUtils.GetPath(plain.GetRootCtx().Config,
                     StructUtils.Jt("entity", candidate.Name, "op", op, "points")) as List<object?>;
                 foreach (var point in points ?? new List<object?>())
                 {
-                    var body = StructUtils.GetProp(point, "body");
-                    if (!"raw".Equals(StructUtils.GetProp(body, "kind")) ||
-                        StructUtils.GetProp(body, "binary") is not true)
+                    if (!wanted(point, op))
                     {
                         continue;
                     }
@@ -719,13 +723,21 @@ ${candidateLines}
                     {
                         match["$action"] = action;
                     }
-                    return new BinaryTarget(new Target(candidate, op, match),
-                        StructUtils.GetProp(body, "media") as string);
+                    return new PointTarget(new Target(candidate, op, match), point);
                 }
             }
         }
         return null;
     }
+
+    // A write that sends a raw body the model marks binary.
+    private static PointTarget? BinaryOp() => PointOp((point, op) =>
+        op is "create" or "patch" or "update" &&
+        "raw".Equals(StructUtils.GetPath(point, StructUtils.Jt("body", "kind"))) &&
+        StructUtils.GetPath(point, StructUtils.Jt("body", "binary")) is true);
+
+    // One whose answer hands out a link to a file.
+    private static PointTarget? LinkOp() => PointOp((point, _) => StructUtils.GetProp(point, "links") is IList);
 
     // Generated: why no body of bytes is swept, "" where a write sends one, and
     // why no answer is.
@@ -742,6 +754,8 @@ ${candidateLines}
         Assert.False("" == NoBody, "a write of this SDK sends a binary body, and no accessor reaches it");
         _out.WriteLine("skipped: " + NoBody);
     }
+
+    private const string NoLink = "no answer of this SDK hands out a link to a file; nothing to sweep";
 
     private static Target WithBody(Target target, object body)
     {
@@ -1238,7 +1252,8 @@ ${candidateLines}
 
         // The positive half: where the body was, what describes it now is. A
         // stream is read before the first attempt, so its spec holds bytes.
-        var desc = Described("bytes", ContentBytes.Length, upload.Media);
+        var desc = Described("bytes", ContentBytes.Length,
+            StructUtils.GetPath(upload.Point, StructUtils.Jt("body", "media")) as string);
         foreach (var carrier in Carriers)
         {
             Assert.True(errors.TryGetValue(carrier.Name + "/notfound/throw", out var failed),
@@ -1298,7 +1313,7 @@ ${candidateLines}
         {
             foreach (var variant in Variants)
             {
-                var scenario = new Scenario("bytes", (_url, _def) => BytesResponse(status, "audio/wav"));
+                var scenario = new Scenario("bytes", (_url, _def) => TextResponse(status, "audio/wav"));
                 var sdk = MakeSdk(scenario, sinks);
                 var err = Drive(sdk, target, variant.Ctrl(), sinks);
                 if (null != err) errors[status + "/" + variant.Name] = err;
@@ -1335,7 +1350,7 @@ ${candidateLines}
         }
 
         var sinks = new List<Sink>();
-        var scenario = new Scenario("bytes", (_url, _def) => BytesResponse(200, "audio/wav"));
+        var scenario = new Scenario("bytes", (_url, _def) => TextResponse(200, "audio/wav"));
         var sdk = MakeSdk(scenario, sinks, new Dictionary<string, object?> { ["active"] = false });
         var err = Drive(sdk, target, new Dictionary<string, object?>(), sinks);
         Assert.True(null != err, "a response of bytes must fail the operation");
@@ -1343,13 +1358,198 @@ ${candidateLines}
         Assert.True(0 < leaked.Count, "with clean off, nothing showed the response: the sweep is blind");
     }
 
+    // Each text states the canary in a field that a cleaned structure masks by name.
+    private static readonly (string Name, string Type, string Text)[] Answers =
+    {
+        ("json", "application/json",
+            "{ \\"id\\":\\"i1\\", \\"access_token\\" : \\"" + Field + "\\", \\"size\\": 12345678901234567890 }"),
+        ("nested", "application/json", Nested()),
+        ("events", "text/event-stream",
+            "data: {\\"token\\":\\"" + Field + "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n"),
+        ("lines", "application/json", "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" + Field + "\\"}\\n"),
+        ("cut", "application/json", "{\\"id\\":\\"i1\\",\\"access_token\\":\\"" + Field),
+    };
+
+    private static string Nested()
+    {
+        var note = StructUtils.Jsonify(new Dictionary<string, object?> { ["password"] = Field }, 0);
+        return StructUtils.Jsonify(new Dictionary<string, object?> { ["id"] = "i1", ["note"] = note }, 0);
+    }
+
+    // The entity that a call resolves to is the caller's data, not a diagnostic.
+    private static List<Sink> WithoutResult(List<Sink> sinks) =>
+        sinks.Where(s => !s.Name.StartsWith("result:", StringComparison.Ordinal)).ToList();
+
+    [Fact]
+    public void NoFieldOfAnAnswerLeavesTheSdkInItsText()
+    {
+        var target = UsableOp(true);
+        if (null == target)
+        {
+            _out.WriteLine("skipped: " + NoAnswer);
+            return;
+        }
+
+        var sinks = new List<Sink>();
+        var texts = new Dictionary<string, object?>();
+
+        foreach (var (name, type, text) in Answers)
+        {
+            foreach (var status in new[] { 200, 404 })
+            {
+                foreach (var variant in Variants)
+                {
+                    var ctrl = variant.Ctrl();
+                    var scenario = new Scenario(name, (_url, _def) => TextResponse(status, type, text));
+                    Drive(MakeSdk(scenario, sinks), target, ctrl, sinks);
+                    if (StructUtils.GetPath(ctrl, StructUtils.Jt("explain", "result")) is { } result)
+                    {
+                        texts[name + "/" + status] = StructUtils.GetProp(result, "text");
+                    }
+                }
+            }
+        }
+
+        var left = WithoutResult(sinks);
+        var leaked = left
+            .Select(s => (s.Name, Found: ContentLeaks(s.Text, Field)))
+            .Where(s => 0 < s.Found.Count)
+            .ToList();
+
+        Report("clean: answer swept " + left.Count + " surface(s), " + leaked.Count + " leak(s)");
+
+        Assert.True(0 == leaked.Count, "a field of an answer leaked through: " + string.Join("; ",
+            leaked.Select(l => l.Name + " [" + string.Join(", ", l.Found) + "]").Distinct()));
+
+        // The rest of the text is kept as the server wrote it.
+        foreach (var status in new[] { 200, 404 })
+        {
+            Assert.Equal(Answers[0].Text.Replace(Field, Mask), texts.GetValueOrDefault("json/" + status));
+        }
+    }
+
+    [Fact]
+    public void TheSweepCanSeeAFieldCleanSwitchedOffShowsIt()
+    {
+        var target = UsableOp(true);
+        if (null == target)
+        {
+            _out.WriteLine("skipped: " + NoAnswer);
+            return;
+        }
+
+        foreach (var (name, type, text) in Answers)
+        {
+            var sinks = new List<Sink>();
+            var scenario = new Scenario(name, (_url, _def) => TextResponse(404, type, text));
+            Drive(MakeSdk(scenario, sinks, new Dictionary<string, object?> { ["active"] = false }), target,
+                new Dictionary<string, object?> { ["explain"] = new Dictionary<string, object?>() }, sinks);
+            Assert.True(sinks.Any(s => 0 < ContentLeaks(s.Text, Field).Count),
+                name + ": with clean off, nothing showed the field: the sweep is blind");
+        }
+    }
+
+    // A response transform that takes a part of the body.
+    private static readonly Regex BodyPart = new(@"^\`body\\.(.+)\`$");
+
+    // An answer that holds the link wherever the point says one stands, in the
+    // record its response transform takes.
+    private static Dictionary<string, object?> Handed(PointTarget target, int status)
+    {
+        var record = new Dictionary<string, object?> { ["id"] = "i1" };
+        var headers = new Dictionary<string, object?>();
+        foreach (var link in (IList)StructUtils.GetProp(target.Point, "links")!)
+        {
+            var at = (string)StructUtils.GetProp(link, "url")!;
+            if (at.StartsWith("header:", StringComparison.Ordinal))
+            {
+                // Another URL than the record's, which its mask would hide.
+                headers[at.Substring(7)] = Capability.Replace(CapHost, "other.example.net");
+            }
+            else
+            {
+                TestRunner.Place(record, at, Capability);
+            }
+        }
+        object answer = "list" == target.Target.Op ? new List<object?> { record } : record;
+        var part = BodyPart.Match(
+            StructUtils.GetPath(target.Point, StructUtils.Jt("transform", "res")) as string ?? "");
+        if (!part.Success)
+        {
+            return Response(status, answer, headers);
+        }
+        var body = new Dictionary<string, object?>();
+        TestRunner.Place(body, part.Groups[1].Value, answer);
+        return Response(status, body, headers);
+    }
+
+    [Fact]
+    public void NoLinkToAFileLeavesTheSdkInAnyForm()
+    {
+        var target = LinkOp();
+        if (null == target)
+        {
+            Report("clean: link skipped, no answer of this SDK hands out a link to a file");
+            Report("clean: link swept 0 surface(s), 0 leak(s)");
+            return;
+        }
+
+        var sinks = new List<Sink>();
+        var kept = new List<string>();
+
+        foreach (var status in new[] { 200, 404 })
+        {
+            foreach (var variant in Variants)
+            {
+                var sdk = MakeSdk(new Scenario("link", (_url, _def) => Handed(target, status)), sinks);
+                Drive(sdk, target.Target, variant.Ctrl(), sinks);
+                sinks.AddRange(FormsOf("sdk", sdk));
+                kept.AddRange(Kept(sdk));
+            }
+        }
+
+        var left = WithoutResult(sinks);
+        var leaked = left
+            .Select(s => (s.Name, Found: CapabilityLeaks(s.Text)))
+            .Where(s => 0 < s.Found.Count)
+            .ToList();
+
+        Report("clean: link swept " + left.Count + " surface(s), " + leaked.Count + " leak(s)");
+
+        Assert.True(0 == leaked.Count, "a link to a file leaked through: " + string.Join("; ",
+            leaked.Select(l => l.Name + " [" + string.Join(", ", l.Found) + "]").Distinct()));
+        Assert.True(0 == kept.Count, "a client kept what a link holds after its call: " + string.Join(", ", kept));
+    }
+
+    [Fact]
+    public void TheSweepCanSeeALinkCleanSwitchedOffShowsIt()
+    {
+        var target = LinkOp();
+        if (null == target)
+        {
+            _out.WriteLine("skipped: " + NoLink);
+            return;
+        }
+
+        var sinks = new List<Sink>();
+        var scenario = new Scenario("link", (_url, _def) => Handed(target, 200));
+        Drive(MakeSdk(scenario, sinks, new Dictionary<string, object?> { ["active"] = false }), target.Target,
+            new Dictionary<string, object?> { ["explain"] = new Dictionary<string, object?>() }, sinks);
+        Assert.True(WithoutResult(sinks).Any(s => 0 < CapabilityLeaks(s.Text).Count),
+            "with clean off, nothing showed the link: the sweep is blind");
+    }
+
     // A capability URL: another origin's presigned address, with a marker in
     // its path and in a query value.
     private const string CapHost = "files.example.net";
     private const string CapPath = "CANARY-CAPPATH-r6t1y8u3i5";
     private const string CapSig = "CANARY-CAPSIG-o2p7a4s9d3";
-    private const string Capability =
-        "https://" + CapHost + "/" + CapPath + "/object.bin?sig=" + CapSig + "&x=1";
+    // What a signed URL states beside its signature, which no mask may hide.
+    private static readonly string[] Plain =
+        { "host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin" };
+    private static readonly string Capability =
+        "https://" + CapHost + "/" + CapPath + "/object.bin?sig=" + CapSig +
+        string.Concat(Plain.Select((word, i) => "&x" + i + "=" + Uri.EscapeDataString(word)));
 
     private const string NoSlot = "no slot of this SDK moves bytes; nothing to sweep";
 
@@ -1361,6 +1561,11 @@ ${candidateLines}
     {
         return CapForms.Where(f => text.Contains(f)).ToList();
     }
+
+    // The texts a client masks that are ones the capability URL holds.
+    private static List<string> Kept(${Name}SDK sdk) => sdk.GetRootCtx().CleanCfg!.Values
+        .Where(text => Plain.Append(Capability).Any(held => held.Contains(text)))
+        .ToList();
 
     // One transfer this SDK can make: a slot's read or a slot's write.
     private sealed record Slot(Candidate Candidate, string Name, string Way,
@@ -1514,10 +1719,27 @@ ${candidateLines}
         }
     }
 
+    // Asks each call, once it has its answer, whether it hides the plain words.
+    private sealed class PlainFeature : BaseFeature
+    {
+        private readonly List<string> _seen;
+
+        public PlainFeature(List<string> seen)
+        {
+            Name = "plain";
+            Version = "0.0.1";
+            Active = true;
+            _seen = seen;
+        }
+
+        public override void PreResponse(Context ctx) =>
+            _seen.Add(ctx.Utility!.Clean(ctx, string.Join(" ", Plain)) as string ?? "");
+    }
+
     // A live client, as a transfer's redirect is followed only live; the other
     // origin is one a write may follow to when listed.
     private static ${Name}SDK CapabilitySdk(List<Sink> sinks, bool listed,
-        Dictionary<string, object?>? cleanopts = null)
+        Dictionary<string, object?>? cleanopts = null, List<string>? seen = null)
     {
         var feature = Diagnostics(sinks);
         feature["binary"] = new Dictionary<string, object?>
@@ -1538,7 +1760,7 @@ ${candidateLines}
         var opts = TestRunner.Credential(CanaryCredential, CanarySecret);
         opts["base"] = "https://api.example.test";
         opts["feature"] = feature;
-        opts["extend"] = new List<object?> { new CaptureFeature(sinks) };
+        opts["extend"] = new List<object?> { new CaptureFeature(sinks), new PlainFeature(seen ?? new List<string>()) };
         opts["clean"] = clean;
         return TestRunner.ExtendedClient(opts);
     }
@@ -1599,6 +1821,8 @@ ${candidateLines}
         var sinks = new List<Sink>();
         var hops = new List<string>();
         var errors = new Dictionary<string, Exception>();
+        var seen = new List<string>();
+        var kept = new List<string>();
 
         foreach (var slot in slots)
         {
@@ -1611,8 +1835,10 @@ ${candidateLines}
                     {
                         var key = slot.Way + "/" + slot.Name + "/" + (listed ? "listed" : "unlisted") + "/" +
                             far.Name + "/" + variant.Name;
+                        var sdk = CapabilitySdk(sinks, listed, null, seen);
                         var err = WithHandler(new FarHandler(far, slot, hops),
-                            () => Transfer(CapabilitySdk(sinks, listed), slot, variant.Ctrl(), sinks));
+                            () => Transfer(sdk, slot, variant.Ctrl(), sinks));
+                        kept.AddRange(Kept(sdk));
                         if (null != err) errors[key] = err;
                     }
                 }
@@ -1628,6 +1854,16 @@ ${candidateLines}
 
         Assert.True(0 == leaked.Count, "a capability URL leaked through: " + string.Join("; ",
             leaked.Select(l => l.Name + " [" + string.Join(", ", l.Found) + "]").Distinct()));
+
+        // The URL is a secret of its call: the client keeps none of it, and the
+        // plain words beside its signature stay readable.
+        var hid = seen.Where(text => string.Join(" ", Plain) != text).ToList();
+        Report("clean: capability left " + kept.Count + " value(s) with the client, hid plain words in " +
+            hid.Count + " call(s)");
+        Assert.True(0 == kept.Count,
+            "a client kept what a capability URL holds after its call: " + string.Join(", ", kept));
+        Assert.True(0 < seen.Count, "no call was asked what it hides");
+        Assert.True(0 == hid.Count, "a call hides plain words: " + hid.FirstOrDefault());
 
         // The positive half: the redirect was followed, and what was refused says so.
         Assert.True(hops.Contains(Capability), "no transfer reached the other origin: the sweep followed nothing");

@@ -81,10 +81,12 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -92,6 +94,8 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -109,6 +113,7 @@ import ${jp}.core.SdkEntity;
 import ${jp}.core.SdkError;
 import ${jp}.core.Utility;
 import ${jp}.feature.BaseFeature;
+import ${jp}.utility.Json;
 import ${jp}.utility.Option;
 import ${jp}.utility.struct.Struct;
 
@@ -150,6 +155,9 @@ public class CleanTest {
 
   // Generated: the operations that answer a plain call with text or bytes.
   static final List<String> RAW_ANSWERS = List.of(${skips.raw.map((name) => JSON.stringify(name)).join(', ')});
+
+  static final String NO_LINK =
+      "no answer of this SDK hands out a link to a file; nothing to sweep";
 
   // The logger the log feature builds when handed none.
   static final String LOGGER_NAME = "${sdk}.log";
@@ -222,6 +230,9 @@ public class CleanTest {
   // The marker a response of bytes carries, as the default transport hands
   // on a body it read into text.
   static final String RESPONSE = "CANARY-RESPONSE-k2m8q4w6z0";
+
+  // A secret that the SDK is never told of, which only its field's name gives away.
+  static final String FIELD = "CANARY-FIELD-h4g7j2k9l1";
 
   // Every value this SDK accepts as a raw body.
   static final Map<String, Supplier<Object>> CARRIERS = new LinkedHashMap<>();
@@ -571,16 +582,21 @@ public class CleanTest {
     }
   }
 
-  // A response of bytes under the type it declares, as the default transport
-  // hands on a body it read into text and could not parse.
-  static Scenario bytesScenario(int status, String type) {
-    return new Scenario("bytes", (ctx, url, fetchdef) -> jm(
+  // A response under the type it declares, as the default transport hands one
+  // on: read into text, and marked where that did not parse.
+  static Scenario textScenario(String name, int status, String type, String text) {
+    Object parsed = Json.parseOrNull(text);
+    return new Scenario(name, (ctx, url, fetchdef) -> jm(
         "status", status,
         "statusText", status < 400 ? "OK" : "ERR",
         "headers", jm("content-type", type),
-        "json", (Supplier<Object>) () -> null,
-        "body", RESPONSE,
-        "unreadable", true));
+        "json", (Supplier<Object>) () -> parsed,
+        "body", text,
+        "unreadable", parsed == null));
+  }
+
+  static Scenario bytesScenario(int status, String type) {
+    return textScenario("bytes", status, type, RESPONSE);
   }
 
   static final List<Scenario> SCENARIOS = List.of(
@@ -722,25 +738,27 @@ public class CleanTest {
     final Method accessor;
     final Method call;
     final Map<String, Object> match;
-    // The media type its point declares for a raw body, when it sends one.
+    // The point it was found by, and the media type that declares for a raw body.
+    final Object point;
     final Object media;
 
     Op(Method accessor, Method call, Map<String, Object> match) {
       this(accessor, call, match, null);
     }
 
-    Op(Method accessor, Method call, Map<String, Object> match, Object media) {
+    Op(Method accessor, Method call, Map<String, Object> match, Object point) {
       this.accessor = accessor;
       this.call = call;
       this.match = match;
-      this.media = media;
+      this.point = point;
+      this.media = Struct.getprop(Struct.getprop(point, "body"), "media", null);
     }
 
     // The same operation passing more data, as an upload passes its body.
     Op with(Map<String, Object> data) {
       Map<String, Object> more = new LinkedHashMap<>(this.match);
       more.putAll(data);
-      return new Op(this.accessor, this.call, more, this.media);
+      return new Op(this.accessor, this.call, more, this.point);
     }
   }
 
@@ -866,9 +884,9 @@ public class CleanTest {
     return op;
   }
 
-  // The first write with a point that sends a raw body the model marks binary,
-  // with every path parameter of that point filled in.
-  static Op binaryOp() {
+  // The first operation with a point that is wanted, with every path
+  // parameter of that point filled in.
+  static Op pointOp(BiPredicate<Object, String> wanted) {
     ${sdk} probe = construct(RunnerSupport.credential(CANARY_CREDENTIAL));
     for (Map.Entry<String, Method> e : accessors(probe).entrySet()) {
       Map<String, Object> opdefs = Helpers.toMapAny(Struct.getpath(Config.sharedConfig(),
@@ -876,15 +894,13 @@ public class CleanTest {
       if (opdefs == null) {
         continue;
       }
-      for (String opname : List.of("create", "patch", "update")) {
+      for (String opname : new TreeSet<>(opdefs.keySet())) {
         Object points = Struct.getprop(opdefs.get(opname), "points");
         if (!(points instanceof List)) {
           continue;
         }
         for (Object point : (List<Object>) points) {
-          Object body = Struct.getprop(point, "body");
-          if (!"raw".equals(Struct.getprop(body, "kind"))
-              || !Boolean.TRUE.equals(Struct.getprop(body, "binary"))) {
+          if (!wanted.test(point, opname)) {
             continue;
           }
           Map<String, Object> match = new LinkedHashMap<>();
@@ -910,7 +926,7 @@ public class CleanTest {
           try {
             Object ent = e.getValue().invoke(probe, new Object[] {null});
             return new Op(e.getValue(), ent.getClass().getMethod(opname, Map.class, Map.class),
-                match, Struct.getprop(body, "media", null));
+                match, point);
           }
           catch (Exception ex) {
             // an operation the entity does not expose cannot be driven
@@ -919,6 +935,13 @@ public class CleanTest {
       }
     }
     return null;
+  }
+
+  // A write that sends a raw body the model marks binary.
+  static Op binaryOp() {
+    return pointOp((point, op) -> List.of("create", "patch", "update").contains(op)
+        && "raw".equals(Struct.getpath(point, List.of("body", "kind")))
+        && Boolean.TRUE.equals(Struct.getpath(point, List.of("body", "binary"))));
   }
 
   // An SDK without such a write is a visible skip, which prints no content line.
@@ -930,6 +953,18 @@ public class CleanTest {
       assumeTrue(false, NO_BODY);
     }
     return op;
+  }
+
+  // One whose answer hands out a link to a file.
+  static Op linkOp() {
+    return pointOp((point, op) -> Struct.getprop(point, "links") instanceof List);
+  }
+
+  // The entity that a call resolves to is the caller's data, not a diagnostic.
+  static List<Sink> withoutResult(List<Sink> sinks) {
+    List<Sink> left = new ArrayList<>(sinks);
+    left.removeIf((s) -> s.name.startsWith("result:"));
+    return left;
   }
 
   // What the transport was handed, as text.
@@ -983,8 +1018,20 @@ public class CleanTest {
   static final String CAP_HOST = "files.example.net";
   static final String CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5";
   static final String CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3";
-  static final String CAPABILITY =
-      "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1";
+  // What a signed URL states beside its signature, which no mask may hide.
+  static final List<String> PLAIN =
+      List.of("host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin");
+  static final String CAPABILITY = capability();
+
+  static String capability() {
+    StringBuilder href = new StringBuilder(
+        "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG);
+    for (String word : PLAIN) {
+      href.append("&x").append(PLAIN.indexOf(word)).append("=")
+          .append(URLEncoder.encode(word, StandardCharsets.UTF_8).replace("+", "%20"));
+    }
+    return href.toString();
+  }
 
   static final String NO_SLOT = "this SDK declares no binary slot";
 
@@ -1008,6 +1055,44 @@ public class CleanTest {
       }
     }
     return out;
+  }
+
+  // The texts a client masks that are ones the capability URL holds.
+  static List<String> kept(${sdk} sdk) {
+    List<String> out = new ArrayList<>((List<String>) sdk.getRootCtx().cleancfg.get("values"));
+    out.removeIf((text) -> !CAPABILITY.contains(text)
+        && PLAIN.stream().noneMatch((held) -> held.contains(text)));
+    return out;
+  }
+
+  // A response transform that takes a part of the body.
+  static final Pattern BODY_PART = Pattern.compile("\`body\\\\.(.+)\`");
+
+  // An answer that holds the link wherever the point says one stands, in the
+  // record its response transform takes.
+  static Scenario linkScenario(Op op, int status) {
+    Map<String, Object> record = jm("id", "i1");
+    Map<String, Object> headers = new LinkedHashMap<>();
+    for (Object link : (List<Object>) Struct.getprop(op.point, "links")) {
+      String at = String.valueOf(Struct.getprop(link, "url"));
+      if (at.startsWith("header:")) {
+        // Another URL than the record's, which its mask would hide.
+        headers.put(at.substring(7).toLowerCase(Locale.ROOT),
+            CAPABILITY.replace(CAP_HOST, "other.example.net"));
+      }
+      else {
+        RunnerSupport.place(record, at, CAPABILITY);
+      }
+    }
+    Object answer = "list".equals(op.call.getName()) ? new ArrayList<>(List.of(record)) : record;
+    Matcher part = BODY_PART.matcher(
+        String.valueOf(Struct.getpath(op.point, List.of("transform", "res"))));
+    Map<String, Object> whole = new LinkedHashMap<>();
+    if (part.matches()) {
+      RunnerSupport.place(whole, part.group(1), answer);
+    }
+    return new Scenario("link", (ctx, url, fetchdef) ->
+        response(status, whole.isEmpty() ? answer : whole, headers));
   }
 
   /** One transfer this SDK can make: a slot's read or a slot's write. */
@@ -1296,9 +1381,25 @@ public class CleanTest {
     }
   }
 
+  // Asks each call, once it has its answer, whether it hides the plain words.
+  public static final class PlainFeature extends BaseFeature {
+    final List<String> seen;
+
+    PlainFeature(List<String> seen) {
+      super("plain", "0.0.1", true);
+      this.seen = seen;
+    }
+
+    @Override
+    public void preResponse(Context ctx) {
+      this.seen.add(String.valueOf(ctx.utility.clean.apply(ctx, String.join(" ", PLAIN))));
+    }
+  }
+
   // A live client, as a transfer's redirect is followed only live; the other
   // origin is one a write may follow to when listed.
-  static ${sdk} capabilitySdk(List<Sink> sinks, boolean listed, Map<String, Object> cleanopts) {
+  static ${sdk} capabilitySdk(List<Sink> sinks, boolean listed, Map<String, Object> cleanopts,
+      BaseFeature... extra) {
     Map<String, Object> feature = diagnostics(sinks);
     feature.put("binary", jm("active", false,
         "hosts", new ArrayList<Object>(listed ? List.of(CAP_HOST) : List.of())));
@@ -1312,6 +1413,7 @@ public class CleanTest {
     }
     List<Object> extend = new ArrayList<>();
     extend.add(new CaptureFeature(sinks));
+    extend.addAll(Arrays.asList(extra));
     Map<String, Object> opts = RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET);
     opts.put("base", "https://api.example.test");
     opts.put("feature", feature);
@@ -1812,6 +1914,149 @@ public class CleanTest {
     assertTrue(0 < leaked, "with clean off, nothing showed the response: the sweep is blind");
   }
 
+  // Each text states the canary in a field that a cleaned structure masks by name.
+  static final Map<String, String[]> ANSWERS = new LinkedHashMap<>();
+
+  static {
+    ANSWERS.put("json", new String[] {"application/json",
+        "{ \\"id\\":\\"i1\\", \\"access_token\\" : \\"" + FIELD + "\\", \\"size\\": 12345678901234567890 }"});
+    ANSWERS.put("nested", new String[] {"application/json",
+        Struct.jsonify(jm("id", "i1", "note", Struct.jsonify(jm("password", FIELD))))});
+    ANSWERS.put("events", new String[] {"text/event-stream",
+        "data: {\\"token\\":\\"" + FIELD + "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n"});
+    ANSWERS.put("lines", new String[] {"application/json",
+        "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" + FIELD + "\\"}\\n"});
+    ANSWERS.put("cut", new String[] {"application/json",
+        "{\\"id\\":\\"i1\\",\\"access_token\\":\\"" + FIELD});
+  }
+
+  @Test
+  public void noFieldOfAnAnswerLeavesTheSdkInItsText() {
+    Op op = answeringOrSkip();
+
+    List<Sink> sinks = new ArrayList<>();
+    Map<String, Object> texts = new LinkedHashMap<>();
+
+    Handler handler = capture(sinks);
+    try {
+      ANSWERS.forEach((name, answer) -> {
+        for (int status : new int[] {200, 404}) {
+          for (String variant : List.of("throw", "explain", "nothrow")) {
+            Map<String, Object> ctrl = new LinkedHashMap<>();
+            if (!"throw".equals(variant)) {
+              ctrl.put("explain", new LinkedHashMap<String, Object>());
+            }
+            if ("nothrow".equals(variant)) {
+              ctrl.put("throw", false);
+            }
+            drive(makeSdk(textScenario(name, status, answer[0], answer[1]), sinks, null), op, ctrl, sinks);
+            Object result = Struct.getprop(ctrl.get("explain"), "result", null);
+            if (result != null) {
+              texts.put(name + "/" + status, Struct.getprop(result, "text"));
+            }
+          }
+        }
+      });
+    }
+    finally {
+      release(handler);
+    }
+
+    List<Sink> left = withoutResult(sinks);
+    List<String> leaked = new ArrayList<>();
+    for (Sink s : left) {
+      List<String> found = contentLeaks(s.text, FIELD);
+      if (!found.isEmpty()) {
+        leaked.add(s.name + " [" + String.join(", ", found) + "]");
+      }
+    }
+
+    System.out.println("clean: answer swept " + left.size() + " surface(s), "
+        + leaked.size() + " leak(s)");
+
+    assertEquals(0, leaked.size(), "a field of an answer leaked through: " + String.join("; ", leaked));
+
+    // The rest of the text is kept as the server wrote it.
+    for (int status : new int[] {200, 404}) {
+      assertEquals(ANSWERS.get("json")[1].replace(FIELD, MASK), texts.get("json/" + status));
+    }
+  }
+
+  @Test
+  public void theSweepCanSeeAFieldCleanSwitchedOffShowsIt() {
+    Op op = answeringOrSkip();
+
+    ANSWERS.forEach((name, answer) -> {
+      List<Sink> sinks = new ArrayList<>();
+      drive(makeSdk(textScenario(name, 404, answer[0], answer[1]), sinks, jm("active", false)), op,
+          jm("explain", new LinkedHashMap<String, Object>()), sinks);
+      assertTrue(sinks.stream().anyMatch((s) -> !contentLeaks(s.text, FIELD).isEmpty()),
+          name + ": with clean off, nothing showed the field: the sweep is blind");
+    });
+  }
+
+  @Test
+  public void noLinkToAFileLeavesTheSdkInAnyForm() {
+    Op op = linkOp();
+    if (op == null) {
+      System.out.println("clean: link skipped, no answer of this SDK hands out a link to a file");
+      System.out.println("clean: link swept 0 surface(s), 0 leak(s)");
+    }
+    assumeTrue(op != null, NO_LINK);
+
+    List<Sink> sinks = new ArrayList<>();
+    List<String> kept = new ArrayList<>();
+
+    Handler handler = capture(sinks);
+    try {
+      for (int status : new int[] {200, 404}) {
+        for (String variant : List.of("throw", "explain", "nothrow")) {
+          Map<String, Object> ctrl = new LinkedHashMap<>();
+          if (!"throw".equals(variant)) {
+            ctrl.put("explain", new LinkedHashMap<String, Object>());
+          }
+          if ("nothrow".equals(variant)) {
+            ctrl.put("throw", false);
+          }
+          ${sdk} sdk = makeSdk(linkScenario(op, status), sinks, null);
+          drive(sdk, op, ctrl, sinks);
+          forms(sinks, "sdk", sdk);
+          kept.addAll(kept(sdk));
+        }
+      }
+    }
+    finally {
+      release(handler);
+    }
+
+    List<Sink> left = withoutResult(sinks);
+    List<String> leaked = new ArrayList<>();
+    for (Sink s : left) {
+      List<String> found = capabilityLeaks(s.text);
+      if (!found.isEmpty()) {
+        leaked.add(s.name + " [" + String.join(", ", found) + "]");
+      }
+    }
+
+    System.out.println("clean: link swept " + left.size() + " surface(s), "
+        + leaked.size() + " leak(s)");
+
+    assertEquals(0, leaked.size(), "a link to a file leaked through: " + String.join("; ", leaked));
+    assertEquals(List.of(), kept, "a client kept what a link holds after its call");
+  }
+
+  @Test
+  public void theSweepCanSeeALinkCleanSwitchedOffShowsIt() {
+    Op op = linkOp();
+    assumeTrue(op != null, NO_LINK);
+
+    List<Sink> sinks = new ArrayList<>();
+    drive(makeSdk(linkScenario(op, 200), sinks, jm("active", false)), op,
+        jm("explain", new LinkedHashMap<String, Object>()), sinks);
+    assertTrue(withoutResult(sinks).stream().anyMatch((s) -> !capabilityLeaks(s.text).isEmpty()),
+        "with clean off, nothing showed the link: the sweep is blind");
+  }
+
   // A feature's name is not a field name: only the sensitive names inside its
   // settings register. Seeded records keyed by entity name and id are not read
   // at all, and nor are rbac's rules, keyed by entity and operation names.
@@ -1874,6 +2119,8 @@ public class CleanTest {
     List<Sink> sinks = new ArrayList<>();
     List<String> hops = new ArrayList<>();
     Map<String, Exception> errors = new LinkedHashMap<>();
+    List<String> seen = new ArrayList<>();
+    List<String> kept = new ArrayList<>();
 
     Handler handler = capture(sinks);
     try {
@@ -1891,8 +2138,10 @@ public class CleanTest {
               }
               String key = slot.way + "/" + slot.slot + "/" + (listed ? "listed" : "unlisted")
                   + "/" + far.name + "/" + variant;
+              ${sdk} sdk = capabilitySdk(sinks, listed, null, new PlainFeature(seen));
               Exception err = withClient(new StubClient(far, slot, hops),
-                  () -> transfer(capabilitySdk(sinks, listed, null), slot, ctrl, sinks));
+                  () -> transfer(sdk, slot, ctrl, sinks));
+              kept.addAll(kept(sdk));
               if (err != null) {
                 errors.put(key, err);
               }
@@ -1917,6 +2166,16 @@ public class CleanTest {
         + leaked.size() + " leak(s)");
 
     assertEquals(0, leaked.size(), "a capability URL leaked through: " + String.join("; ", leaked));
+
+    // The URL is a secret of its call: the client keeps none of it, and the
+    // plain words beside its signature stay readable.
+    List<String> hid = new ArrayList<>(seen);
+    hid.removeIf(String.join(" ", PLAIN)::equals);
+    System.out.println("clean: capability left " + kept.size()
+        + " value(s) with the client, hid plain words in " + hid.size() + " call(s)");
+    assertEquals(List.of(), kept, "a client kept what a capability URL holds after its call");
+    assertFalse(seen.isEmpty(), "no call was asked what it hides");
+    assertEquals(List.of(), hid, "a call hides plain words");
 
     // The positive half: the redirect was followed, and what was refused says so.
     assertTrue(hops.contains(CAPABILITY),

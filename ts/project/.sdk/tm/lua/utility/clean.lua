@@ -557,15 +557,21 @@ local function call_links(ctx, min)
     end
   end
 
+  -- An answer already read has its text on the response before a result is made.
+  local body, text = result.body, result.text
+  local response = type(ctx.response) == "table" and ctx.response or {}
+  local ctype = media.header_value(response.headers, "content-type")
+  if text == nil and not media.is_binary_response(ctx.point, ctype) then
+    text = response.body
+  end
   -- An event stream, or an answer that did not parse, has its fields there alone.
-  local body = result.body
-  if type(result.text) == "string"
+  if type(text) == "string"
     and (body == nil or (type(body) == "table" and body[media.RAW_BODY] ~= nil)) then
     local last = {}
     for _, names in ipairs(fields) do
       last[names[#names]] = true
     end
-    for _, link in ipairs(field_texts(result.text, last)) do
+    for _, link in ipairs(field_texts(text, last)) do
       add(link)
     end
   end

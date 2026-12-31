@@ -12,6 +12,7 @@ public final class Register {
   public static void registerAll(Utility u) {
     u.clean = Clean::clean;
     u.cleanAdd = Clean::cleanAdd;
+    u.cleanAddCall = Clean::cleanAddCall;
     u.cleanSecret = Clean::cleanSecret;
     u.done = Done::done;
     u.makeError = MakeError::makeError;
@@ -83,6 +84,9 @@ public final class Register {
         return false;
       case "cleanAdd":
         if (val instanceof Utility.CleanAddFn) { u.cleanAdd = (Utility.CleanAddFn) val; return true; }
+        return false;
+      case "cleanAddCall":
+        if (val instanceof Utility.CleanAddFn) { u.cleanAddCall = (Utility.CleanAddFn) val; return true; }
         return false;
       case "cleanSecret":
         if (val instanceof Utility.CleanSecretFn) { u.cleanSecret = (Utility.CleanSecretFn) val; return true; }

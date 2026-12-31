@@ -1248,6 +1248,20 @@
                     (t/is-true (handed a 0) "the cache handed on a copy it had read")
                     (t/is-true (handed b 1) "the second read was handed on as returned")
                     (t/is-eq (mget (h-track h "_cache") "bypass") 2 "bypass"))))
+    (check "cache-asks-each-time-for-the-answer-of-a-point-that-hands-out-a-link-to-a-file" "cache"
+           (fn [] (let [[server calls] (recording-server
+                                        (fn [n _fd]
+                                          [(make-texted (str "{\"url\":\"https://files.example.test/e1?sig=" n "\"}")) nil]))
+                        h (make-harness [(fspec "cache" "ttl" 10000)] :server server)
+                        linked (vs/jm "links" (vs/jt (vs/jm "url" "url" "slot" "audio" "dir" "read")))]
+                    (doseq [n [1 2]]
+                      (t/is-deep (get (h-op h :path "/episode/e1/audio-link" :point linked) "data")
+                                 (vs/jm "url" (str "https://files.example.test/e1?sig=" n)) (str "answer " n)))
+                    (t/is-eq (:size @(h-feature h "cache")) 0 "a link was stored")
+                    (t/is-eq (mget (h-track h "_cache") "bypass") 2 "bypass")
+                    ;; Another point's answer is stored as before.
+                    (dotimes [_ 2] (h-op h :path "/episode/e1/audio-link" :point (vs/jm)))
+                    (t/is-eq (count @calls) 3 "the answers of another point"))))
     ;; The answer a replay stands in for, its body unread, is let go once; one
     ;; read by its json or its text, or passed by unread for another type, is not.
     (check "cache-lets-go-once-an-answer-the-replay-stands-in-for-its-body-unread" "cache"

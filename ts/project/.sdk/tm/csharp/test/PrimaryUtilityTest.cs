@@ -11,6 +11,8 @@
 
 using Xunit;
 
+using Voxgig.Struct;
+
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
 using ProjectNameSdk.Util;
@@ -180,6 +182,23 @@ public class PrimaryUtilityTest
         run.RunSet(basic, subject);
     }
 
+    // Run one named set of a section. A set a project's corpus has not pulled
+    // yet is skipped.
+    private static void runset(string name, string kind, OmniResolver.Subject subject)
+    {
+        var run = Run();
+        var held = (run.Spec.GetValueOrDefault(name) as Dictionary<string, object?>)?.GetValueOrDefault(kind)
+            as Dictionary<string, object?>;
+        if (null == held)
+        {
+            Console.WriteLine("SKIP " + name + "." + kind + ": this project's test.json has no such set");
+            return;
+        }
+        Assert.True(held.GetValueOrDefault("set") is List<object?> { Count: > 0 },
+            "test corpus section \"" + name + "." + kind + "\" is EMPTY");
+        run.RunSet(held, subject);
+    }
+
     // Helper: create basic test context.
     private static Context MakeTestCtx(ProjectNameSDK client, Utility utility,
         Dictionary<string, object?>? overrides)
@@ -234,6 +253,7 @@ public class PrimaryUtilityTest
     {
         var utility = GetUtil();
         Assert.NotNull(utility.Clean);
+        Assert.NotNull(utility.CleanAddCall);
         Assert.NotNull(utility.Done);
         Assert.NotNull(utility.MakeError);
         Assert.NotNull(utility.FeatureAdd);
@@ -290,6 +310,70 @@ public class PrimaryUtilityTest
             var ctx = OmniResolver.OmniCtx(args[0], GetClient(), GetUtil());
             return GetUtil().Clean(ctx, args[1]);
         });
+    }
+
+    // The clean settings a case is written for, whatever this project sets.
+    private static readonly Dictionary<string, object?> Cleaning = new()
+    {
+        ["active"] = true,
+        ["hint"] = 0,
+        ["keys"] = new List<object?>
+        {
+            "key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+            "credential", "signature",
+        },
+        ["mask"] = "[redacted]",
+        ["min"] = 4,
+    };
+
+    // A call that holds what a case says it does: its client's clean settings,
+    // the places of its entity's links, the entity's data, and the answer.
+    private static Context Holding(Dictionary<string, object?> held)
+    {
+        var clean = new Dictionary<string, object?>(Cleaning);
+        foreach (var (name, value) in held.GetValueOrDefault("clean") as Dictionary<string, object?> ?? new())
+        {
+            clean[name] = value;
+        }
+        return OmniResolver.OmniCtx(new Dictionary<string, object?>(held)
+        {
+            ["cleancfg"] = ProjectNameSDK.TestSDK(null, TestRunner.Translated(new() { ["clean"] = clean }))
+                .GetRootCtx().CleanCfg,
+            ["config"] = new Dictionary<string, object?>
+            {
+                ["entity"] = new Dictionary<string, object?>
+                {
+                    ["file"] = new Dictionary<string, object?> { ["links"] = held.GetValueOrDefault("links") },
+                },
+            },
+            ["entity"] = new PlEntity("file", held.GetValueOrDefault("data")),
+        }, GetClient(), GetUtil());
+    }
+
+    [Theory]
+    [InlineData("text")]
+    [InlineData("link")]
+    public void CleanSets(string kind)
+    {
+        runset("clean", kind, args =>
+        {
+            var held = (Dictionary<string, object?>)args[0]!;
+            return GetUtil().Clean(Holding(held), held.GetValueOrDefault("value"));
+        });
+    }
+
+    // As the SDK writes a link into a URL's query: what encodeURIComponent keeps
+    // stands there as it is.
+    [Fact]
+    public void CleanMasksALinkThatAUrlCarries()
+    {
+        const string link = "https://files.example.test/talk(1).mp3?sig=q8Zt4LmW2xYb";
+        var ctx = Holding(new()
+        {
+            ["links"] = new List<object?> { "url" },
+            ["data"] = new Dictionary<string, object?> { ["url"] = link },
+        });
+        Assert.Equal("?next=[redacted]", GetUtil().Clean(ctx, "?next=" + StructUtils.EscUrl(link)));
     }
 
     [Fact]
@@ -1128,11 +1212,15 @@ public class PrimaryUtilityTest
     private sealed class PlEntity : IEntity
     {
         private readonly string name;
+        private readonly object? held;
 
-        public PlEntity(string name)
+        public PlEntity(string name, object? held = null)
         {
             this.name = name;
+            this.held = held;
         }
+
+        object? IEntity.HeldData() => held;
 
         public string GetName() => name;
 

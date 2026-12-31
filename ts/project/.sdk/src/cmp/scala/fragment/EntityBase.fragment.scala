@@ -68,6 +68,8 @@ abstract class EntityBase(name0: String, client0: SdkClient, entopts0: JMap[Stri
     Struct.clone(this.dataState)
   }
 
+  override def heldData(): Object = this.dataState
+
   override def matchArgs(args: Object*): Object = {
     if (args.length > 0 && args(0) != null) {
       val m = Helpers.toMapAny(Struct.clone(args(0)))

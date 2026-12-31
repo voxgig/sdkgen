@@ -694,6 +694,20 @@ object SdkTestMain {
         (sent.get(1).get("headers") eq b.ctx.response.headers),
         "the cache handed on a copy it had read")
       eqI("cache.notJson.bypass", 2, f.bypass) }
+    // The answer of a point that hands out a link to a file is asked for each
+    // time; another point's is stored as before.
+    { val rec = new FhRecorder(); val f = new CacheFeature()
+      rec.reply = (n, fd) => fhTexted("{\"url\":\"https://files.example.test/e1?sig=" + n + "\"}", null)
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, null))
+      val linked = om("links" -> jl(om("url" -> "url", "slot" -> "audio", "dir" -> "read")))
+      for (n <- Seq(1, 2)) {
+        eq("cache.link.answer" + n, om("url" -> ("https://files.example.test/e1?sig=" + n)),
+          h.op(fhOp("load").withPath("/episode/e1/audio-link").withPoint(linked)).data)
+      }
+      eqL("cache.link.size", 0, f.size); eqI("cache.link.bypass", 2, f.bypass)
+      h.op(fhOp("load").withPath("/episode/e1/audio-link").withPoint(om()))
+      h.op(fhOp("load").withPath("/episode/e1/audio-link").withPoint(om()))
+      eqI("cache.link.otherPoint", 3, rec.calls.size()) }
     { val rec = new FhRecorder()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
       h.op(fhOp("load").withPath("/w/1").withHeaders(om("x-tenant" -> "tenant-a")))

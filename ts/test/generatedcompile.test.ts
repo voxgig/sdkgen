@@ -12847,13 +12847,13 @@ const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) lea
 const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The targets that mask it.
-const ANSWER_TARGETS = ['c', 'cpp', 'elixir', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
+const ANSWER_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 // An answer that hands out a signed link to a file.
 const CLEAN_LINK_LINE = /clean: link swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The targets that mask it.
-const LINK_TARGETS = ['c', 'cpp', 'elixir', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
+const LINK_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
@@ -12869,7 +12869,7 @@ const CLEAN_CAPABILITY_LEFT_LINE =
   /clean: capability left (\d+) value\(s\) with the client, hid plain words in (\d+) call\(s\)/
 
 // The targets whose client keeps nothing of a capability URL.
-const CAPABILITY_CALL_TARGETS = ['c', 'cpp', 'elixir', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
+const CAPABILITY_CALL_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
@@ -14291,7 +14291,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptLeavesItsCallAlone\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
-      /^\s*Total tests: 12\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptKeepsItsSecretsToItself\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedTransferKeepsItsSecretsToItself\b/m,
+      /^\s*Total tests: 14\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
       ...REFRESH_LINES,
       ABANDONED_WRITES,
@@ -14342,7 +14344,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       ABANDONED_WRITES,
@@ -14363,7 +14365,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /<testsuite name="[^"]*ConcurrencyTest" tests="12" skipped="0" failures="0" errors="0"/,
+      /<testsuite name="[^"]*ConcurrencyTest" tests="13" skipped="0" failures="0" errors="0"/,
       /^\s*features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       ABANDONED_WRITES,
@@ -14391,7 +14393,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     // The concurrency checks, and the shared config check that ends every
     // report.
     ran: [
-      /CONCURRENCY PASS 15 {2}FAIL 0/,
+      /CONCURRENCY PASS 17 {2}FAIL 0/,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
@@ -14469,7 +14471,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 16 check\(s\), 0 failed$/m,
+      /^concurrency: 17 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
@@ -14541,7 +14543,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      /Executed 11 tests, with 0 failures/,
+      /Executed 12 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,
@@ -25586,6 +25588,18 @@ const SPELLED_NAME_CASES = [['url', '\\u0075rl'], ['lien/privé', 'lien\\/priv\\
 })
 
 
+// An answer that is read before a result is made of it: its text is searched for a link, and a file's bytes are not.
+const READ_ANSWER_CASES = [['application/json', '[redacted]'], ['image/png', null]].map(([type, masked]) => {
+  const link = 'https://files.test/e1?sig=aB3xYz'
+  const response = { status: 200, headers: { 'content-type': type }, body: JSON.stringify({ id: 'e1', url: link }) }
+  return {
+    name: 'a link in an answer of type ' + type + ' that no result is made of yet',
+    in: { links: ['url'], response, value: 'GET ' + link + ' failed' },
+    out: 'GET ' + (masked ?? link) + ' failed',
+  }
+})
+
+
 // A sensitive field in JSON strings, one in the other, as deep as a text is searched and deeper.
 const NESTED_CASES = [8, 9, 16].map((depth) => {
   const escaped = (text: string) => '"' + text.replace(/\\/g, '\\u005c').replace(/"/g, '\\u0022') + '"'
@@ -25599,7 +25613,7 @@ const NESTED_CASES = [8, 9, 16].map((depth) => {
 
 
 // The shared sets take these cases once create-sdkgen pins a generator that passes them.
-const CLEAN_CASES: Record<string, any[]> = { text: NESTED_CASES, link: [...MANY_URLS_CASES, ...SPELLED_NAME_CASES] }
+const CLEAN_CASES: Record<string, any[]> = { text: NESTED_CASES, link: [...MANY_URLS_CASES, ...SPELLED_NAME_CASES, ...READ_ANSWER_CASES] }
 
 
 function withCleanCases(corpus: string, sets: string[]): string {

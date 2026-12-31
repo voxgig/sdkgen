@@ -111,6 +111,17 @@ public class CacheFeature : BaseFeature
             }
         }
 
+        // A link to a file is good for a while, and may be good once: a stored one
+        // would answer the call that asks for a fresh one.
+        if (ctx.Point?.GetValueOrDefault("links") != null)
+        {
+            lock (_lock)
+            {
+                Bypass++;
+            }
+            return inner(ctx, url, fetchdef);
+        }
+
         fetchdef.TryGetValue("headers", out var headers);
         var key = method + " " + url + " " + Digest(ctx, headers);
         var now = FoptNow(_options)();

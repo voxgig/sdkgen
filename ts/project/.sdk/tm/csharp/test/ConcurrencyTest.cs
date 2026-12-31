@@ -457,7 +457,10 @@ public class ConcurrencyTest
         public readonly ManualResetEventSlim Sent = new();
         public readonly ManualResetEventSlim Released = new();
         private readonly ManualResetEventSlim _ended = new();
-        private Context? _call;
+        // What the call does first, and what the attempt does last.
+        public Action<Context> Start = _ => { };
+        public Action<Context> Late = _ => { };
+        public Context? Call;
 
         public HeldFeature(bool early)
         {
@@ -484,16 +487,19 @@ public class ConcurrencyTest
                     {
                         written![Mark] = "1";
                     }
+                    Late(own);
                     _ended.Set();
                 }
             };
         }
 
+        public override void PrePoint(Context ctx) => Start(ctx);
+
         // The caller comes here with its own call once it has an answer or has
         // given up, and goes on once the attempt is sent, unless that is held.
         public override void PreResponse(Context ctx)
         {
-            _call = ctx;
+            Call = ctx;
             if (!Early)
             {
                 Sent.Wait();
@@ -504,23 +510,26 @@ public class ConcurrencyTest
             new[] { ctx.Out, ctx.Ctrl.Explain, headers as Dictionary<string, object?> };
 
         // How much of what the attempt wrote the caller's call holds.
-        public int Marks() => Written(_call!, _call!.Spec!.Headers).Count(live => live!.ContainsKey(Mark));
+        public int Marks() => Written(Call!, Call!.Spec!.Headers).Count(live => live!.ContainsKey(Mark));
 
         // Lets an attempt the deadline gave up on finish.
         public void Land()
         {
             Released.Set();
             _ended.Wait();
-            Assert.Equal("timeout", (_call!.Ctrl.Err as ProjectNameError)?.Code);
+            Assert.Equal("timeout", (Call!.Ctrl.Err as ProjectNameError)?.Code);
         }
     }
+
+    // The first of these options that this SDK does not take, or null.
+    private static string? Lacking(IEnumerable<string> options) =>
+        options.FirstOrDefault(id => SdkOption.OPTION[id] is null or { Retired: not null });
 
     // An entity accessor that lists, on an SDK that takes a feature of the
     // test's own and these options; null, saying why, where there is none.
     private static MethodInfo? HeldLister(string name, params string[] options)
     {
-        var lacking = options.Prepend("extend")
-            .FirstOrDefault(id => SdkOption.OPTION[id] is null or { Retired: not null });
+        var lacking = Lacking(options.Prepend("extend"));
         var lister = Lister(FeatureClient("", new(), ""));
         if (null != lacking || null == lister)
         {
@@ -600,6 +609,119 @@ public class ConcurrencyTest
         intime.Released.Set();
         HeldList(intime, accessor, 60000);
         Assert.Equal(3, intime.Marks());
+    }
+
+    // Has a call's entity hand out a link to a file as its url, as a model says it.
+    private static void Linked(Context ctx)
+    {
+        var name = ctx.Entity!.GetName();
+        var entities = new Dictionary<string, object?>((Dictionary<string, object?>)ctx.Config!["entity"]!);
+        entities[name] = new Dictionary<string, object?>((Dictionary<string, object?>)entities[name]!)
+        {
+            ["links"] = new List<object?> { "url" },
+        };
+        ctx.Config = new Dictionary<string, object?>(ctx.Config) { ["entity"] = entities };
+    }
+
+    // An attempt the deadline gave up on masks the links its call held when it
+    // started, whatever the caller does with its entity since. What the attempt
+    // is told for itself stays with it.
+    [Fact]
+    public void ConcurrentAbandonedAttemptKeepsItsSecretsToItself()
+    {
+        var accessor = HeldLister("secrets of an attempt", "feature.timeout.ms");
+        if (null == accessor)
+        {
+            return;
+        }
+        for (var round = 0; round < AbandonedRounds; round++)
+        {
+            var link = "https://files.example.test/e1?sig=" + AddedSecret(round, 0, 0);
+            var known = AddedSecret(round, 1, 0);
+            var told = AddedSecret(round, 2, 0);
+            object? shown = null;
+            var held = new HeldFeature(1 == round % 2)
+            {
+                Start = ctx =>
+                {
+                    Linked(ctx);
+                    ctx.Entity!.Data(new Dictionary<string, object?> { ["url"] = link });
+                    ctx.Utility!.CleanAddCall(ctx, known);
+                },
+                Late = ctx =>
+                {
+                    ctx.Utility!.CleanAddCall(ctx, told);
+                    shown = ctx.Utility.Clean(ctx, link + " " + known + " " + told);
+                },
+            };
+            HeldList(held, accessor, 5);
+            var call = held.Call!;
+            call.Entity!.Data(new Dictionary<string, object?> { ["id"] = "e2" });
+            held.Land();
+            Assert.Equal("[redacted] [redacted] [redacted]", shown);
+            Assert.False(call.Utility!.CleanSecret(call, "x-note", told), "the caller masks what the attempt was told");
+        }
+    }
+
+    // A file transfer given up at its limit can still be sent on, to a link
+    // that its call, ended by then, is not told.
+    [Fact]
+    public void ConcurrentAbandonedTransferKeepsItsSecretsToItself()
+    {
+        if (Lacking(new[] { "feature.binary.connect", "system.fetch" }) is { } lacking)
+        {
+            Console.WriteLine("transfer: skipped, this SDK takes no " + lacking + " option");
+            return;
+        }
+        for (var round = 0; round < AbandonedRounds; round++)
+        {
+            var link = "https://files.example.test/e1?sig=" + AddedSecret(round, 0, 0);
+            var released = new ManualResetEventSlim();
+            var followed = new ManualResetEventSlim();
+            Dictionary<string, object?> Fetch(string url, Dictionary<string, object?> fetchdef)
+            {
+                if (link == url)
+                {
+                    followed.Set();
+                    return Answer(url, fetchdef);
+                }
+                released.Wait();
+                return new()
+                {
+                    ["status"] = 302,
+                    ["headers"] = new Dictionary<string, object?> { ["location"] = link },
+                };
+            }
+            var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+            {
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+                ["base"] = "https://api.example.test",
+                // A project may start retry, which would send another.
+                ["feature"] = new Dictionary<string, object?>
+                {
+                    ["binary"] = new Dictionary<string, object?> { ["connect"] = 5 },
+                    ["retry"] = new Dictionary<string, object?> { ["active"] = false },
+                },
+                ["system"] = new Dictionary<string, object?>
+                {
+                    ["fetch"] = (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)Fetch,
+                },
+            }));
+            var utility = client.GetUtility();
+            var call = utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+                client.GetRootCtx());
+            var err = Assert.Throws<ProjectNameError>(() => utility.Fetcher(call, "https://api.example.test/e1",
+                new Dictionary<string, object?>
+                {
+                    ["method"] = "GET",
+                    ["headers"] = new Dictionary<string, object?>(),
+                    ["transfer"] = new Dictionary<string, object?> { ["slot"] = "file", ["direction"] = "read" },
+                }));
+            Assert.Equal("timeout", err.Code);
+            released.Set();
+            Assert.True(followed.Wait(10000), "the transfer was not sent on");
+            Assert.False(utility.CleanSecret(call, "x-note", link), "the caller masks the link it was sent on to");
+        }
     }
 
     // The attempts the client's cost feature charged, at a price of 1 each:

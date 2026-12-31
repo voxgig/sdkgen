@@ -268,7 +268,7 @@ sub response {
     'statusText' => ($status < 400 ? 'OK' : 'ERR'),
     'headers' => \\%h,
     'json' => sub { $data },
-    'body' => Voxgig::Struct::stringify($data),
+    'body' => $JSON->encode($data),
   };
 }
 
@@ -738,7 +738,8 @@ sub handed {
   my ($body, %headers) = ({ 'id' => 'i1' });
   for my $link (@{ $op->{point}{links} }) {
     my ($header) = $link->{url} =~ /\\Aheader:(.*)\\z/s;
-    if (defined $header) { $headers{$header} = $CAPABILITY }
+    # Another URL than the record's, which its mask would hide.
+    if (defined $header) { ($headers{$header} = $CAPABILITY) =~ s/\\Q$CAP_HOST\\E/other.example.net/ }
     else { ${Name}TestRunner::place($body, $link->{url}, $CAPABILITY) }
   }
   $body = [$body] if 'list' eq $op->{op};

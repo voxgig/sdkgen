@@ -6,6 +6,7 @@ package JAVAPACKAGE.sdktest;
 // Those that need an access token share one refresh of it.
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -26,6 +27,7 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
@@ -518,6 +520,9 @@ public class ConcurrencyTest {
     final CountDownLatch sent = new CountDownLatch(1);
     final CountDownLatch released = new CountDownLatch(1);
     final CountDownLatch ended = new CountDownLatch(1);
+    // What the call does first, and what the attempt does last.
+    Consumer<Context> start = (ctx) -> {};
+    Consumer<Context> late = (ctx) -> {};
     Context call;
 
     HeldFeature(boolean early) {
@@ -539,9 +544,15 @@ public class ConcurrencyTest {
           for (Map<String, Object> written : written(own, fetchdef.get("headers"))) {
             written.put(HELD_MARK, "1");
           }
+          this.late.accept(own);
           this.ended.countDown();
         }
       };
+    }
+
+    @Override
+    public void prePoint(Context ctx) {
+      this.start.accept(ctx);
     }
 
     // The caller comes here with its own call once it has an answer or has
@@ -646,6 +657,47 @@ public class ConcurrencyTest {
     held.released.countDown();
     heldList(held, accessor, 60000, null);
     assertEquals(3, held.marks(), "of the 3 writes of an attempt taken in time");
+  }
+
+  // Has a call's entity hand out a link to a file as its url, as a model says it.
+  static void linked(Context ctx) {
+    String name = ctx.entity.getName();
+    Map<String, Object> entities = new LinkedHashMap<>(Helpers.toMapAny(ctx.config.get("entity")));
+    Map<String, Object> entity = new LinkedHashMap<>(Helpers.toMapAny(entities.get(name)));
+    entity.put("links", List.of("url"));
+    entities.put(name, entity);
+    ctx.config = new LinkedHashMap<>(ctx.config);
+    ctx.config.put("entity", entities);
+  }
+
+  // An attempt the deadline gave up on masks the links its call held when it
+  // started, whatever the caller does with its entity since. What the attempt
+  // is told for itself stays with it.
+  @Test
+  void concurrentAbandonedAttemptKeepsItsSecretsToItself() {
+    String accessor = heldLister("feature.timeout.ms");
+    for (int round = 0; round < ABANDONED_ROUNDS; round++) {
+      String link = "https://files.example.test/e1?sig=" + addedSecret(round, 0, 0);
+      String known = addedSecret(round, 1, 0);
+      String told = addedSecret(round, 2, 0);
+      List<Object> shown = new ArrayList<>();
+      HeldFeature held = new HeldFeature(1 == round % 2);
+      held.start = (ctx) -> {
+        linked(ctx);
+        ctx.entity.data(map("url", link));
+        ctx.utility.cleanAddCall.apply(ctx, known);
+      };
+      held.late = (ctx) -> {
+        ctx.utility.cleanAddCall.apply(ctx, told);
+        shown.add(ctx.utility.clean.apply(ctx, String.join(" ", known, told, link)));
+      };
+      heldList(held, accessor, 5, null);
+      held.call.entity.data(map("id", "e2"));
+      held.land();
+      assertEquals(List.of("[redacted] [redacted] [redacted]"), shown, "the attempt shows");
+      assertFalse(held.call.utility.cleanSecret.apply(held.call, "x-note", told),
+          "the caller masks what the attempt was told");
+    }
   }
 
   // The attempts the client's cost feature charged, at a price of 1 each: those

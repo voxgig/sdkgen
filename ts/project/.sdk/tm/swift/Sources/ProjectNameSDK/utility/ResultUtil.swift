@@ -631,9 +631,19 @@ extension Utility {
     // Requests on other threads clean while one registers, so the registry
     // is read and written under its own lock.
     private let lock = NSLock()
-    private var registry: [String] = []
+    private var registry: [[UInt8]] = []
+
+    // What one call holds beside the registry; see cleanCallConfig.
+    fileprivate let links: CleanLinks
 
     public var values: [String] {
+      get { secrets.map { String(decoding: $0, as: UTF8.self) } }
+      set { secrets = newValue.map { Array($0.utf8) } }
+    }
+
+    // The values in the bytes they are searched for in: an index into a String
+    // is a walk, and none holds half of a surrogate pair.
+    fileprivate var secrets: [[UInt8]] {
       get {
         lock.lock()
         defer { lock.unlock() }
@@ -646,21 +656,42 @@ extension Utility {
       }
     }
 
-    public init() {}
+    public init() {
+      links = CleanLinks()
+    }
+
+    fileprivate init(_ client: CleanConfig, _ secrets: [[UInt8]], _ links: CleanLinks) {
+      active = client.active
+      keys = client.keys
+      mask = client.mask
+      hint = client.hint
+      min = client.min
+      registry = secrets
+      self.links = links
+    }
 
     // The forms not yet registered are added, longest first, in one step.
-    func register(_ forms: [String]) {
+    fileprivate func register(_ value: Value) {
       lock.lock()
       defer { lock.unlock() }
-      var changed = false
-      for form in forms where form.count >= min && !registry.contains(form) {
-        registry.append(form)
-        changed = true
-      }
-      if changed {
-        registry.sort { $0.count > $1.count }
-      }
+      registry = cleanRegister(registry, min, value)
     }
+  }
+
+  // The links that a call holds, in every form each travels in: the URLs
+  // sorted, each with the place of the longest other that it begins with, and
+  // the ones that name no host, which are told by standing alone.
+  struct CleanLinks {
+    var urls: [[UInt8]] = []
+    var inner: [Int] = []
+    var alone: Set<ArraySlice<UInt8>> = []
+  }
+
+  // What stands in a text from one place to another, and what to write there.
+  struct CleanSpan {
+    let from: Int
+    let to: Int
+    let clear: [UInt8]
   }
 
   // A live body of this call that is bytes, and its type. A response read
@@ -673,14 +704,39 @@ extension Utility {
 }
 
 private let cleanMaxDepth = 32
+
+// How deep JSON inside JSON strings is read: each level that is written back
+// doubles the backslashes inside it.
+private let cleanMaxNest = 8
+
 private let cleanCircular = "[circular]"
 
 // The key of what stands in for a body of bytes; its value is the kind.
 private let cleanBinary = "binary$"
 
-// encodeURIComponent's unreserved set.
-private let cleanUnreserved = CharacterSet(
-  charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+private let cleanQuoteMark = UInt8(ascii: "\"")
+private let cleanBackslash = UInt8(ascii: "\\")
+
+// The letters that escape a character in a JSON string, and what each says.
+private let cleanEscapes = Array("\"\\/bfnrt".utf8)
+private let cleanControls = Array("\"\\/\u{8}\u{c}\n\r\t".utf8)
+
+// Where a URL begins in a text, as it stands, percent-encoded or in base64:
+// each group lists the small letters one place takes, in either case.
+private let cleanSchemes: [[[UInt8]]] = [
+  "h t t p : / /", "h t t p s : / /", "h t t p % 3 a % 2 f % 2 f", "h t t p s % 3 a % 2 f % 2 f",
+  "as hf r 0u cu hf m 6 l y", "as hf r 0u cu d o v l",
+].map { $0.split(separator: " ").map { Array($0.utf8) } }
+
+// The search of a text for held links stays linear while no link holds more
+// URLs than this.
+private let cleanMostURLs = 8
+
+// encodeURIComponent's unreserved set, by byte.
+private let cleanUnreserved: [Bool] = {
+  let kept = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()".utf8)
+  return (0...255).map { kept.contains($0) }
+}()
 
 private func cleanNormKey(_ key: String) -> String {
   return key.lowercased()
@@ -741,22 +797,203 @@ func cleanConfigOf(_ ctx: Context) -> Utility.CleanConfig {
   return makeCleanConfig(.map(cleanDefaults()))
 }
 
-// The encoded forms a value travels in.
-private func cleanForms(_ value: String) -> [String] {
-  var out = [value]
-  func add(_ s: String) {
-    if s != "" && !out.contains(s) { out.append(s) }
+// The client's registry, and what this call alone masks beside it.
+private func cleanCallConfig(_ ctx: Context) -> Utility.CleanConfig {
+  let cfg = cleanConfigOf(ctx)
+  let own = cleanOwn(ctx)
+  let links = cleanCallLinks(ctx, cfg.min)
+  return own.isEmpty && links.urls.isEmpty && links.alone.isEmpty ? cfg :
+    Utility.CleanConfig(cfg, cleanLongestFirst(cfg.secrets + own), links)
+}
+
+private func cleanOwn(_ ctx: Context) -> [[UInt8]] {
+  return ctx.out["clean"] as? [[UInt8]] ?? []
+}
+
+// The links a call holds, for a copy of it: an attempt that outlives its
+// deadline must not walk records its caller may change.
+func cleanCallLinks(_ ctx: Context) -> Utility.CleanLinks {
+  return cleanCallLinks(ctx, cleanConfigOf(ctx).min)
+}
+
+// The model says where a link may stand: its name need not tell a capability.
+// None is registered, for a list holds many, and an entity keeps its own.
+private func cleanCallLinks(_ ctx: Context, _ min: Int) -> Utility.CleanLinks {
+  if let links = ctx.links {
+    return links
   }
-  add(Data(value.utf8).base64EncodedString())
-  add(value.addingPercentEncoding(withAllowedCharacters: cleanUnreserved) ?? "")
-  add(String(JSON.quoted(value).dropFirst().dropLast()))
+  guard let entity = ctx.entity,
+    let paths = gpath(ctx.config, "entity", entity.getName(), "links").asList
+  else {
+    return Utility.CleanLinks()
+  }
+
+  var met: Set<[UInt8]> = []
+  var held: Set<[UInt8]> = []
+  var alone: Set<ArraySlice<UInt8>> = []
+  func add(_ link: [UInt8]) {
+    guard min <= cleanLength(link), link.contains(where: { UInt8(ascii: "/") == $0 || UInt8(ascii: "?") == $0 }),
+      met.insert(link).inserted
+    else {
+      return
+    }
+    for form in cleanForms(link) {
+      let starts = cleanURLStarts(form)
+      if 0 == starts.first && starts.count <= cleanMostURLs { held.insert(form) } else { alone.insert(form[...]) }
+    }
+  }
+
+  var fields: [[String]] = []
+  for path in cleanValues(.list(paths)) {
+    if path.hasPrefix("header:") {
+      let name = path.dropFirst("header:".count).lowercased()
+      add(Array(Response.headerValue(ctx.response?.headers ?? .noval, name).utf8))
+    } else {
+      fields.append(path.components(separatedBy: "."))
+    }
+  }
+
+  // The list grows as it is walked, and takes each map and list once.
+  var nodes: [Value] = []
+  var walked: Set<ObjectIdentifier> = []
+  func walk(_ val: Value) {
+    if let node: AnyObject = val.asMap ?? val.asList, walked.insert(ObjectIdentifier(node)).inserted {
+      nodes.append(val)
+    }
+  }
+  walk(cleanHeld(entity) ?? .noval)
+  walk(.map(ctx.reqdata))
+  let result = ctx.result
+  let body = result?.body ?? .noval
+  let resdata = result?.resdata ?? .noval
+  walk(body)
+  for record in resdata.asList?.items ?? [resdata] {
+    walk(record.asNative.flatMap(cleanHeld) ?? record)
+  }
+  var i = 0
+  while i < nodes.count {
+    let node = nodes[i]
+    i += 1
+    if let map = node.asMap {
+      for path in fields {
+        if let link = path.reduce(node, { gp($0, $1) }).asString { add(Array(link.utf8)) }
+      }
+      map.entries.values.forEach(walk)
+    }
+    node.asList?.items.forEach(walk)
+  }
+
+  // An answer already read has its text on the response before a result is made.
+  let type = Response.headerValue(ctx.response?.headers ?? .noval, "content-type")
+  let read = Response.isBinary(ctx.point, type) ? nil : ctx.response?.body.asString
+  // An event stream, or an answer that did not parse, has its fields there alone.
+  if let text = result?.text ?? read, isNil(body) || !isNil(gp(body, rawBodyKey)) {
+    let names = Set(fields.map { Array($0[$0.count - 1].utf8) })
+    cleanFieldTexts(Array(text.utf8), names).forEach(add)
+  }
+
+  return cleanSortLinks(held, alone)
+}
+
+// The record an entity holds: data() would copy it, and fire a hook that can
+// clean in its turn.
+private func cleanHeld(_ any: Any) -> Value? {
+  return (any as? ProjectNameEntityBase)?.data
+}
+
+private func cleanSortLinks(
+  _ held: Set<[UInt8]>, _ alone: Set<ArraySlice<UInt8>>
+) -> Utility.CleanLinks {
+  let urls = held.sorted { $0.lexicographicallyPrecedes($1) }
+  var inner: [Int] = []
+  for (i, url) in urls.enumerated() {
+    var at = i - 1
+    while -1 < at && cleanSame(urls[at], url, 0) < urls[at].count { at = inner[at] }
+    inner.append(at)
+  }
+  return Utility.CleanLinks(urls: urls, inner: inner, alone: alone)
+}
+
+// The longest URL held that a text goes on with from a place. Each one that it
+// does begins the last of them sorted before the text as well.
+private func cleanLinkAt(_ links: Utility.CleanLinks, _ text: [UInt8], _ from: Int) -> [UInt8]? {
+  var at = -1
+  var end = links.urls.count
+  while at + 1 < end {
+    let mid = (at + 1 + end) / 2
+    let url = links.urls[mid]
+    let same = cleanSame(url, text, from)
+    if same == url.count || (from + same < text.count && url[same] < text[from + same]) {
+      at = mid
+    } else {
+      end = mid
+    }
+  }
+  let same = at < 0 ? 0 : cleanSame(links.urls[at], text, from)
+  while -1 < at && same < links.urls[at].count { at = links.inner[at] }
+  return at < 0 ? nil : links.urls[at]
+}
+
+// How much of a URL a text goes on with, compared where it stands: the rest of
+// the text would be a copy.
+private func cleanSame(_ url: [UInt8], _ text: [UInt8], _ from: Int) -> Int {
+  let end = min(url.count, text.count - from)
+  var at = 0
+  while at < end && url[at] == text[from + at] { at += 1 }
+  return at
+}
+
+// The encoded forms a value travels in.
+private func cleanForms(_ value: [UInt8]) -> [[UInt8]] {
+  var out = [value]
+  func add(_ form: [UInt8]) {
+    if !form.isEmpty && !out.contains(form) { out.append(form) }
+  }
+  add(Array(Data(value).base64EncodedData()))
+  add(cleanPercent(value))
+  add(Array(cleanQuote(value).dropFirst().dropLast()))
   return out
 }
 
+private func cleanPercent(_ value: [UInt8]) -> [UInt8] {
+  let digits = Array("0123456789ABCDEF".utf8)
+  var out: [UInt8] = []
+  for byte in value {
+    if cleanUnreserved[Int(byte)] {
+      out.append(byte)
+    } else {
+      out += [UInt8(ascii: "%"), digits[Int(byte >> 4)], digits[Int(byte & 15)]]
+    }
+  }
+  return out
+}
+
+// Longest first, so a prefix of one value cannot break another.
+private func cleanLongestFirst(_ values: [[UInt8]]) -> [[UInt8]] {
+  return values.map { (cleanLength($0), $0) }.sorted { $1.0 < $0.0 }.map { $0.1 }
+}
+
+// The settings count a text as every target does, by its UTF-16 units.
+private func cleanLength(_ text: [UInt8]) -> Int {
+  return text.reduce(0) { 0x80 == $1 & 0xC0 ? $0 : $0 + ($1 < 0xF0 ? 1 : 2) }
+}
+
+private func cleanRegister(_ held: [[UInt8]], _ min: Int, _ value: Value) -> [[UInt8]] {
+  guard let text = value.asString, min <= text.utf16.count else {
+    return held
+  }
+  let met = cleanForms(Array(text.utf8)).filter { min <= cleanLength($0) && !held.contains($0) }
+  return met.isEmpty ? held : cleanLongestFirst(held + met)
+}
+
 func cleanAddUtil(_ ctx: Context, _ value: Value) {
-  let cfg = cleanConfigOf(ctx)
-  guard let s = value.asString, s.count >= cfg.min else { return }
-  cfg.register(cleanForms(s))
+  cleanConfigOf(ctx).register(value)
+}
+
+// For a value that is a secret of this call alone, which ends with it: a client
+// that kept each would hold and search more with every download.
+func cleanAddCallUtil(_ ctx: Context, _ value: Value) {
+  ctx.out["clean"] = cleanRegister(cleanOwn(ctx), cleanConfigOf(ctx).min, value)
 }
 
 // Every scalar under a sensitive name, at any depth and of any shape: a
@@ -799,18 +1036,373 @@ private func cleanAddSensitiveAt(
 }
 
 private func cleanMaskValue(_ cfg: Utility.CleanConfig, _ value: String) -> String {
-  if 0 < cfg.hint && value.count > 2 * cfg.hint {
-    return cfg.mask + String(value.suffix(cfg.hint))
+  if 0 < cfg.hint && value.utf16.count > 2 * cfg.hint {
+    return cfg.mask + String(decoding: value.utf16.suffix(cfg.hint), as: UTF16.self)
   }
   return cfg.mask
 }
 
+private func cleanMaskText(_ cfg: Utility.CleanConfig, _ value: [UInt8]) -> [UInt8] {
+  return Array(cleanMaskValue(cfg, String(decoding: value, as: UTF8.self)).utf8)
+}
+
 private func cleanString(_ cfg: Utility.CleanConfig, _ text: String) -> String {
-  var out = text
-  for value in cfg.values where out.contains(value) {
-    out = out.replacingOccurrences(of: value, with: cleanMaskValue(cfg, value))
+  let bytes = Array(text.utf8)
+  let clear = cleanText(cfg, bytes)
+  return clear == bytes ? text : String(decoding: clear, as: UTF8.self)
+}
+
+private func cleanText(_ cfg: Utility.CleanConfig, _ text: [UInt8], _ nest: Int = 0) -> [UInt8] {
+  if cfg.links.alone.contains(text[...]) {
+    return cleanMaskText(cfg, text)
+  }
+  var out = cleanMaskSpans(cfg, text, cleanFieldSpans(cfg, text, nest) + cleanLinkSpans(cfg, text))
+  for value in cfg.secrets {
+    let spans = cleanValueSpans(cfg, out, value)
+    out = cleanWithSpans(cfg, out, spans)
   }
   return out
+}
+
+private func cleanValueSpans(
+  _ cfg: Utility.CleanConfig, _ text: [UInt8], _ value: [UInt8]
+) -> [Utility.CleanSpan] {
+  var spans: [Utility.CleanSpan] = []
+  var found = cleanFind(text, value, 0)
+  while let from = found {
+    let to = from + value.count
+    spans.append(Utility.CleanSpan(from: from, to: to, clear: spans.first?.clear ?? cleanMaskText(cfg, value)))
+    found = cleanFind(text, value, to)
+  }
+  return spans
+}
+
+// The secrets of a text are masked at once: a mask could hide a name or a link
+// from the next search. A registered value that holds a field, as a key file
+// does, is masked whole.
+private func cleanMaskSpans(
+  _ cfg: Utility.CleanConfig, _ text: [UInt8], _ spans: [Utility.CleanSpan]
+) -> [UInt8] {
+  if spans.isEmpty {
+    return text
+  }
+  let all = cfg.secrets.reduce(into: spans) { $0 += cleanValueSpans(cfg, text, $1) }
+  return cleanWithSpans(cfg, text, all.sorted { $0.from != $1.from ? $0.from < $1.from : $1.to < $0.to })
+}
+
+private func cleanWithSpans(
+  _ cfg: Utility.CleanConfig, _ text: [UInt8], _ spans: [Utility.CleanSpan]
+) -> [UInt8] {
+  if spans.isEmpty {
+    return text
+  }
+  var out: [UInt8] = []
+  var last = Utility.CleanSpan(from: 0, to: 0, clear: [])
+  for span in spans {
+    if last.to <= span.from {
+      out += last.clear
+      out += text[last.to..<span.from]
+      last = span
+    } else if last.to < span.to {
+      last = Utility.CleanSpan(from: last.from, to: span.to, clear: Array(cfg.mask.utf8))
+    }
+  }
+  return out + last.clear + text[last.to...]
+}
+
+private func cleanLinkSpans(_ cfg: Utility.CleanConfig, _ text: [UInt8]) -> [Utility.CleanSpan] {
+  if cfg.links.urls.isEmpty {
+    return []
+  }
+  return cleanURLStarts(text).compactMap { at in
+    cleanLinkAt(cfg.links, text, at).map {
+      Utility.CleanSpan(from: at, to: at + $0.count, clear: cleanMaskText(cfg, $0))
+    }
+  }
+}
+
+private func cleanURLStarts(_ text: [UInt8]) -> [Int] {
+  var starts: [Int] = []
+  var at = 0
+  while at < text.count {
+    let past = cleanURLStart(text, at)
+    if nil != past { starts.append(at) }
+    at = past ?? at + 1
+  }
+  return starts
+}
+
+// Past the letters that begin a URL at a place; nil where none begins there.
+private func cleanURLStart(_ text: [UInt8], _ at: Int) -> Int? {
+  let first = cleanSmall(text[at])
+  guard UInt8(ascii: "h") == first || UInt8(ascii: "a") == first || UInt8(ascii: "s") == first else {
+    return nil
+  }
+  return cleanSchemes.first { start in
+    at + start.count <= text.count && start.indices.allSatisfy { start[$0].contains(cleanSmall(text[at + $0])) }
+  }.map { at + $0.count }
+}
+
+private func cleanSmall(_ byte: UInt8) -> UInt8 {
+  return UInt8(ascii: "A") <= byte && byte <= UInt8(ascii: "Z") ? byte | 0x20 : byte
+}
+
+// JSON inside a text: what stands under a sensitive name, and each string that
+// holds JSON or a link in turn. A text need not begin where a string does, so
+// each quote may open one: every second quote belongs to the same reading,
+// which masks a value within another once.
+private func cleanFieldSpans(
+  _ cfg: Utility.CleanConfig, _ text: [UInt8], _ nest: Int
+) -> [Utility.CleanSpan] {
+  var spans: [Utility.CleanSpan] = []
+  var named: [ArraySlice<UInt8>: Bool] = [:]
+  let alone = cfg.links.alone
+  var masked = [0, 0]
+  var reading = 0
+  var found = text.firstIndex(of: cleanQuoteMark)
+  while let at = found {
+    let next = cleanStringEnd(text, at)
+    let token = text[at..<next]
+    if let from = cleanFieldValue(text, next), masked[reading] <= from {
+      let secret = named[token] ?? cleanSensitiveKey(cfg, cleanUnquote(token).map { String(decoding: $0, as: UTF8.self) })
+      named[token] = secret
+      if secret {
+        let to = cleanValueEnd(text, from)
+        masked[reading] = to
+        let value = text[from..<to]
+        if !value.isEmpty && !value.elementsEqual("null".utf8) {
+          let clear = cleanUnquote(value).map { cleanMaskText(cfg, $0) } ?? Array(cfg.mask.utf8)
+          spans.append(Utility.CleanSpan(from: from, to: to, clear: cleanQuote(clear)))
+        }
+      }
+    }
+    if cleanEscaped(token), let held = cleanUnquoteCut(token) {
+      let clear = nest < cleanMaxNest ? cleanText(cfg, held, nest + 1) : Array(cfg.mask.utf8)
+      if held != clear {
+        spans.append(Utility.CleanSpan(from: at, to: next, clear: cleanQuote(clear)))
+      }
+    }
+    let link = cleanBetween(token)
+    if alone.contains(link) {
+      spans.append(Utility.CleanSpan(from: at + 1, to: at + 1 + link.count, clear: cleanMaskText(cfg, Array(link))))
+    }
+    reading = 1 - reading
+    found = text[max(at + 1, next - 1)...].firstIndex(of: cleanQuoteMark)
+  }
+  return spans
+}
+
+// Where bytes stand in a text, from a place on.
+private func cleanFind(_ text: [UInt8], _ part: [UInt8], _ from: Int) -> Int? {
+  return text.withUnsafeBytes { text in
+    part.withUnsafeBytes { part in
+      guard let start = text.baseAddress, let first = part.first else {
+        return nil
+      }
+      var at = from
+      while at + part.count <= text.count,
+        let found = memchr(start + at, Int32(first), text.count - part.count - at + 1)
+      {
+        at = start.distance(to: UnsafeRawPointer(found))
+        if 0 == memcmp(found, part.baseAddress!, part.count) {
+          return at
+        }
+        at += 1
+      }
+      return nil
+    }
+  }
+}
+
+// Whether an escape can hide what a JSON string says from a search of the text.
+private func cleanEscaped(_ token: ArraySlice<UInt8>) -> Bool {
+  return token.indices.dropLast().contains { at in
+    cleanBackslash == token[at] && (cleanQuoteMark == token[at + 1] || cleanBackslash == token[at + 1]
+      || UInt8(ascii: "/") == token[at + 1] || UInt8(ascii: "u") == token[at + 1])
+  }
+}
+
+// Where the value of a JSON field begins, for a name that ends at `end`; nil
+// where no value follows it.
+private func cleanFieldValue(_ text: [UInt8], _ end: Int) -> Int? {
+  let colon = cleanPastSpace(text, end)
+  return colon < text.count && UInt8(ascii: ":") == text[colon] ? cleanPastSpace(text, colon + 1) : nil
+}
+
+// What a text states, as JSON does, for each field of these names, however it
+// spells them.
+private func cleanFieldTexts(_ text: [UInt8], _ names: Set<[UInt8]>) -> [[UInt8]] {
+  var out: [[UInt8]] = []
+  var found = text.firstIndex(of: cleanQuoteMark)
+  while let at = found {
+    let next = cleanStringEnd(text, at)
+    if let from = cleanFieldValue(text, next), from < text.count, cleanQuoteMark == text[from],
+      let name = cleanUnquote(text[at..<next]), names.contains(name),
+      let held = cleanUnquoteCut(text[from..<cleanStringEnd(text, from)])
+    {
+      out.append(held)
+    }
+    found = text[max(at + 1, next - 1)...].firstIndex(of: cleanQuoteMark)
+  }
+  return out
+}
+
+private func cleanPastSpace(_ text: [UInt8], _ at: Int) -> Int {
+  var past = at
+  while past < text.count && text[past] <= UInt8(ascii: " ") { past += 1 }
+  return past
+}
+
+// Past the JSON string that begins at `at`.
+private func cleanStringEnd(_ text: [UInt8], _ at: Int) -> Int {
+  var i = at + 1
+  while i < text.count {
+    let c = text[i]
+    i += 1
+    if cleanQuoteMark == c { return i }
+    if cleanBackslash == c { i += 1 }
+  }
+  return text.count
+}
+
+// Past the JSON value that begins at `at`, a list or a map whole.
+private func cleanValueEnd(_ text: [UInt8], _ at: Int) -> Int {
+  var depth = 0
+  var i = at
+  while i < text.count {
+    let c = text[i]
+    if cleanQuoteMark == c {
+      i = cleanStringEnd(text, i)
+      if 0 == depth { return i }
+      continue
+    }
+    if UInt8(ascii: "{") == c || UInt8(ascii: "[") == c {
+      depth += 1
+    } else if UInt8(ascii: "}") == c || UInt8(ascii: "]") == c {
+      if 0 == depth { return i }
+      depth -= 1
+      if 0 == depth { return i + 1 }
+    } else if 0 == depth && (UInt8(ascii: ",") == c || c <= UInt8(ascii: " ")) {
+      return i
+    }
+    i += 1
+  }
+  return text.count
+}
+
+// What a JSON string says; nil where the text is no whole one. The SDK's own
+// reader takes a String, which would lose half of a surrogate pair: here it
+// stays, as the bytes UTF-8 would give it, so that cleanQuote can write it back.
+private func cleanUnquote(_ token: ArraySlice<UInt8>) -> [UInt8]? {
+  guard 2 <= token.count, cleanQuoteMark == token.first, cleanQuoteMark == token.last else {
+    return nil
+  }
+  let body = token.dropFirst().dropLast()
+  if !body.contains(cleanBackslash) {
+    return Array(body)
+  }
+  var out: [UInt8] = []
+  var i = body.startIndex
+  while i < body.endIndex {
+    let c = body[i]
+    i += 1
+    if c < UInt8(ascii: " ") || cleanQuoteMark == c {
+      return nil
+    }
+    if cleanBackslash != c {
+      out.append(c)
+      continue
+    }
+    guard i < body.endIndex else {
+      return nil
+    }
+    if let at = cleanEscapes.firstIndex(of: body[i]) {
+      out.append(cleanControls[at])
+      i += 1
+      continue
+    }
+    guard var code = cleanEscapedCode(body, i) else {
+      return nil
+    }
+    i += 5
+    if 0xD800 == code & 0xFC00, i < body.endIndex, cleanBackslash == body[i],
+      let low = cleanEscapedCode(body, i + 1), 0xDC00 == low & 0xFC00
+    {
+      code = 0x10000 + ((code & 0x3FF) << 10) + (low & 0x3FF)
+      i += 6
+    }
+    cleanEncode(code, &out)
+  }
+  return out
+}
+
+// The code that `u` and its digits stand for, where they stand at a place.
+private func cleanEscapedCode(_ text: ArraySlice<UInt8>, _ at: Int) -> UInt32? {
+  guard at + 5 <= text.endIndex, UInt8(ascii: "u") == text[at] else {
+    return nil
+  }
+  var code: UInt32 = 0
+  for byte in text[(at + 1)..<(at + 5)] {
+    guard let digit = Character(UnicodeScalar(byte)).hexDigitValue else {
+      return nil
+    }
+    code = code << 4 | UInt32(digit)
+  }
+  return code
+}
+
+private func cleanEncode(_ code: UInt32, _ out: inout [UInt8]) {
+  if code < 0x80 {
+    out.append(UInt8(code))
+    return
+  }
+  let past = code < 0x800 ? 1 : code < 0x10000 ? 2 : 3
+  let lead: [UInt32] = [0, 0xC0, 0xE0, 0xF0]
+  out.append(UInt8(lead[past] | code >> (6 * past)))
+  for left in (0..<past).reversed() {
+    out.append(UInt8(0x80 | (code >> (6 * left)) & 0x3F))
+  }
+}
+
+// A JSON string as JSON.stringify writes it, half of a surrogate pair too.
+private func cleanQuote(_ text: [UInt8]) -> [UInt8] {
+  var out = [cleanQuoteMark]
+  var i = 0
+  while i < text.count {
+    let c = text[i]
+    i += 1
+    if UInt8(ascii: "/") != c, let at = cleanControls.firstIndex(of: c) {
+      out += [cleanBackslash, cleanEscapes[at]]
+    } else if c < UInt8(ascii: " ") {
+      out += String(format: "\\u%04x", UInt32(c)).utf8
+    } else if 0xED == c, i + 1 < text.count, 0xA0 == text[i] & 0xE0 {
+      out += String(format: "\\u%04x", 0xD000 | UInt32(text[i] & 0x3F) << 6 | UInt32(text[i + 1] & 0x3F)).utf8
+      i += 2
+    } else {
+      out.append(c)
+    }
+  }
+  return out + [cleanQuoteMark]
+}
+
+// What stands between a string's quotes, the last of which a cut text lacks.
+private func cleanBetween(_ token: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+  let body = token.dropFirst()
+  return cleanQuoteMark == body.last ? body.dropLast() : body
+}
+
+// As cleanUnquote, for a string that may run past the end of its text.
+private func cleanUnquoteCut(_ token: ArraySlice<UInt8>) -> [UInt8]? {
+  return cleanUnquote(token) ?? cleanUnquote(token + [cleanQuoteMark])
+    ?? cleanUnquote(cleanUncut(token) + [cleanQuoteMark])
+}
+
+// The text without an escape that its end cuts short.
+private func cleanUncut(_ token: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+  let digits = token.suffix(3).reversed().prefix { nil != Character(UnicodeScalar($0)).hexDigitValue }.count
+  let coded = token.dropLast(digits)
+  let start = UInt8(ascii: "u") == coded.last.map(cleanSmall) ? coded.dropLast() : token
+  return cleanBackslash == start.last ? start.dropLast() : token
 }
 
 private func cleanSensitiveKey(_ cfg: Utility.CleanConfig, _ key: String?) -> Bool {
@@ -827,7 +1419,7 @@ private func cleanBinaryBodiesOf(
 ) -> [Utility.CleanBinaryBody] {
   func known(_ held: [Value]) -> [Value] {
     held.filter { v in
-      if let text = v.asString, text.count < cfg.min { return false }
+      if let text = v.asString, text.utf16.count < cfg.min { return false }
       return !isNil(v)
     }
   }
@@ -1090,11 +1682,11 @@ private func cleanNative(
 
 // The SDK's own error is cleaned in place, since it is about to be thrown.
 func cleanUtil(_ ctx: Context, _ val: Value) -> Value {
-  let cfg = cleanConfigOf(ctx)
-
-  if !cfg.active {
+  if !cleanConfigOf(ctx).active {
     return val
   }
+
+  let cfg = cleanCallConfig(ctx)
 
   if let s = val.asString {
     return .string(cleanString(cfg, s))
@@ -1181,13 +1773,13 @@ private func sentFetchdef(_ cleaned: VMap, _ live: VMap) -> VMap {
   return fetchdef
 }
 
-// Whether a named value is a secret: by its name, or by a registered value
-// it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+// Whether a named value is a secret: by its name, or by what it holds.
+// Answered with clean off too: a redirect asks, not a diagnostic.
 func cleanSecretUtil(_ ctx: Context, _ key: String, _ value: Value) -> Bool {
-  let cfg = cleanConfigOf(ctx)
+  let cfg = cleanCallConfig(ctx)
   if cleanSensitiveKey(cfg, key) {
     return true
   }
-  guard let text = value.asString else { return false }
-  return cfg.values.contains { text.contains($0) }
+  guard let text = value.asString.map({ Array($0.utf8) }) else { return false }
+  return text != cleanText(cfg, text)
 }

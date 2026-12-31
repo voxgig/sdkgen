@@ -149,9 +149,14 @@ def _call_links(ctx: Any, least: int) -> dict[str, Any] | None:
         else:
             fields.append(path.split("."))
 
-    # The list grows as it is walked, and each value in it is read once.
-    result = _prop(ctx, "result")
+    # An answer already read has its text on the response before a result is made.
+    result, response = _prop(ctx, "result"), _prop(ctx, "response")
     body, resdata, text = [_prop(result, name) for name in ("body", "resdata", "text")]
+    ctype = header_value(_prop(response, "headers"), "content-type")
+    if text is None and not is_binary_response(_prop(ctx, "point"), ctype):
+        text = _prop(response, "body")
+
+    # The list grows as it is walked, and each value in it is read once.
     nodes = [_prop(entity, "_data"), _prop(ctx, "reqdata"), body]
     nodes += [getattr(record, "_data", record)
               for record in (resdata if isinstance(resdata, list) else [resdata])]

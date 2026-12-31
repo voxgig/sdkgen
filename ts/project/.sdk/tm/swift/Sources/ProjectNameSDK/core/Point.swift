@@ -22,6 +22,7 @@ public final class Point {
   // unless the caller gave a base: origins of the API for this point alone.
   // Each is a map of url, template and variables.
   public var servers: VList? = nil
+  public var links: VList? = nil
 
   public init(_ pointmap: VMap?) {
     args = VMap()
@@ -43,5 +44,6 @@ public final class Point {
     if let tf = getprop(pm, .string("transform")).asMap { transform = tf }
     if let fl = getprop(pm, .string("fields")).asList { fields = fl }
     if let sv = getprop(pm, .string("servers")).asList { servers = sv }
+    if let lk = getprop(pm, .string("links")).asList { links = lk }
   }
 }

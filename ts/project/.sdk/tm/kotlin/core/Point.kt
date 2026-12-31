@@ -25,6 +25,7 @@ class Point(pointmap: Map<String, Any?>?) {
   // unless the caller gave a base: origins of the API for this point alone.
   // Each is a map of url, template and variables.
   var servers: MutableList<Any?>? = null
+  var links: MutableList<Any?>? = null
 
   init {
     var v = Struct.getprop(pointmap, "args")
@@ -96,6 +97,11 @@ class Point(pointmap: Map<String, Any?>?) {
     v = Struct.getprop(pointmap, "servers")
     if (v is MutableList<*>) {
       this.servers = v as MutableList<Any?>
+    }
+
+    v = Struct.getprop(pointmap, "links")
+    if (v is MutableList<*>) {
+      this.links = v as MutableList<Any?>
     }
   }
 }

@@ -587,8 +587,42 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private CLEAN-MAXDEPTH 32)
+
+;; How deep JSON inside JSON strings is read: each level that is written back
+;; doubles the backslashes inside it.
+(def ^:private CLEAN-MAXNEST 8)
+
 (def ^:private CLEAN-CIRCULAR "[circular]")
 (def ^:private DROP (Object.))
+
+;; An escape that can hide what a JSON string says from a search of the text.
+(def ^:private ESCAPED #"\\[\"/u\\]")
+
+;; An escape that the end of a text cuts short.
+(def ^:private CUT #"(?i)\\(u[0-9a-f]{0,3})?\z")
+
+;; Where a URL begins in a text, its scheme in any case: as it stands,
+;; percent-encoded or in base64.
+(def ^:private URL-START
+  #"(?i)https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)")
+
+;; The search of a text for held links stays linear while no link holds more
+;; URLs than this.
+(def ^:private ^:const MOST-URLS 8)
+
+;; The letters that follow a backslash in a JSON string, and what each stands
+;; for. The last is read, and never written.
+(def ^:private ^:const ESCAPES "\"\\bfnrt/")
+(def ^:private ^:const CONTROLS "\"\\\b\f\n\r\t/")
+
+;; The links that a call holds, in every form each travels in: the URLs sorted,
+;; each with the place of the longest other that it begins with, and the ones
+;; that name no host, which are told by standing alone.
+(deftype Links [urls inner alone])
+(def ^:private NO-LINKS (Links. (object-array 0) (int-array 0) #{}))
+
+;; What stands in a text from one place to another, and what to write there.
+(deftype Span [^long from ^long to clear])
 
 (defn- keyname [k] (cond (nil? k) "" (keyword? k) (name k) :else (str k)))
 
@@ -638,6 +672,25 @@
       cfg
       (make-clean-config (clean-defaults)))))
 
+;; As JSON.stringify writes a string, half of a surrogate pair included. The
+;; struct library writes a backspace and a form feed by their codes.
+(defn- quoted [^String text]
+  (let [out (StringBuilder. "\"")]
+    (loop [i 0]
+      (when (< i (.length text))
+        (let [c (.codePointAt text i)
+              at (.indexOf CONTROLS c)]
+          (cond
+            (and (<= 0 at) (< at 7)) (doto out (.append \\) (.append (.charAt ESCAPES at)))
+            (or (< c 32) (and (<= 0xD800 c) (<= c 0xDFFF))) (.append out (format "\\u%04x" c))
+            :else (.appendCodePoint out c))
+          (recur (+ i (Character/charCount c))))))
+    (.toString (.append out \"))))
+
+;; What stands between a string's quotes, the last of which a cut text lacks.
+(defn- between [^String token]
+  (subs token 1 (max 1 (cond-> (count token) (.endsWith token "\"") dec))))
+
 ;; The encoded forms a value travels in.
 (defn- clean-forms [^String value]
   (let [out (java.util.ArrayList.)
@@ -645,32 +698,49 @@
     (add value)
     (try (add (.encodeToString (java.util.Base64/getEncoder) (.getBytes value "UTF-8"))) (catch Throwable _ nil))
     (try (add (vs/escurl value)) (catch Throwable _ nil))
-    (try (let [j (vs/jsonify value)] (add (subs j 1 (dec (count j))))) (catch Throwable _ nil))
+    (add (between (quoted value)))
     (vec out)))
+
+;; Longest first, so a value is never masked by a substring of itself.
+(defn- longest-first [values]
+  (vec (sort-by (fn [^String s] (- (count s))) values)))
+
+;; The values held, and a value's forms beside them.
+(defn- register [held minlen value]
+  (if-not (and (string? value) (<= (long minlen) (count value)))
+    held
+    (let [values (vec held)
+          added (filterv #(and (<= (long minlen) (count %)) (not (.contains ^java.util.List values %)))
+                         (clean-forms value))]
+      (if (empty? added) held (longest-first (into values added))))))
+
+(defn- min-length [cfg] (long (or (mget cfg "min") 4)))
+
+(defn- registered [cfg]
+  (let [values (mget cfg "values")]
+    (if (instance? java.util.List values) values [])))
 
 (defn u-clean-add
   "Registers a secret value so clean masks it. ctx: the context atom, or a
   map holding :cleancfg; value: a string, else ignored. Returns nil."
   [ctx value]
-  (let [cfg (clean-config ctx)
-        minlen (long (or (mget cfg "min") 4))]
-    (when (and (string? value) (>= (count value) minlen)
-               (instance? java.util.List (mget cfg "values")))
-      (let [forms (filterv #(>= (count %) minlen) (clean-forms value))]
-        ;; Every request copies the options, the registry among them, so a
-        ;; registration publishes a new vector and never changes a published one.
-        (locking cfg
-          (let [values (vec (mget cfg "values"))
-                added (remove #(.contains ^java.util.List values %) forms)]
-            ;; Longest first, so a value is never masked by a substring of itself.
-            (when (seq added)
-              (.put ^java.util.Map cfg "values"
-                    (vec (sort-by (fn [^String s] (- (count s))) (into values added)))))))))
+  (let [cfg (clean-config ctx)]
+    ;; Every request copies the options, the registry among them, so a
+    ;; registration publishes a new vector and never changes a published one.
+    (locking cfg
+      (.put ^java.util.Map cfg "values" (vec (register (registered cfg) (min-length cfg) value))))
     nil))
 
-(defn- registered [cfg]
-  (let [values (mget cfg "values")]
-    (if (instance? java.util.List values) values [])))
+;; A client that kept each would hold and search more with every download. The
+;; list is made anew, since an attempt under a timeout has a copy of `out`.
+(defn u-clean-add-call
+  "Registers a secret value of this call alone, masked until the call ends.
+  ctx: the context atom; value: a string, else ignored. Returns nil."
+  [ctx value]
+  (if-not (and (instance? clojure.lang.IDeref ctx) (oget ctx :out))
+    (u-clean-add ctx value)
+    (out-set! ctx "clean" (register (or (out-get ctx "clean") []) (min-length (clean-config ctx)) value)))
+  nil)
 
 (defn- mask-value [cfg ^String value]
   (let [hint (long (or (mget cfg "hint") 0))
@@ -679,17 +749,248 @@
       (str mask (subs value (- (count value) hint)))
       mask)))
 
-(defn- clean-string [cfg ^String text]
-  (reduce (fn [^String out ^String value]
-            (if (.contains out value) (str/replace out value (mask-value cfg value)) out))
-          text
-          (registered cfg)))
-
 (defn- sensitive-key? [cfg key]
   (if (or (nil? key) (number? key))
     false
     (let [^String nk (normkey key)]
       (boolean (some (fn [^String k] (.contains nk k)) (vec (or (mget cfg "keys") [])))))))
+
+(defn- past-space ^long [^String text ^long at]
+  (loop [at at]
+    (if (and (< at (.length text)) (<= (int (.charAt text at)) 32)) (recur (inc at)) at)))
+
+;; Past the JSON string that begins at a place.
+(defn- string-end ^long [^String text ^long at]
+  (let [end (long (.length text))]
+    (loop [i (inc at)]
+      (if (<= end i)
+        end
+        (let [c (.charAt text i)]
+          (cond
+            (= \" c) (inc i)
+            (= \\ c) (recur (+ 2 i))
+            :else (recur (inc i))))))))
+
+;; Past the JSON value that begins at a place, a list or a map whole.
+(defn- value-end ^long [^String text ^long at]
+  (let [end (long (.length text))]
+    (loop [i at depth 0]
+      (if (<= end i)
+        end
+        (let [c (.charAt text i)]
+          (cond
+            (= \" c) (let [past (string-end text i)]
+                       (if (zero? depth) past (recur past depth)))
+            (or (= \{ c) (= \[ c)) (recur (inc i) (inc depth))
+            (or (= \} c) (= \] c)) (cond
+                                     (zero? depth) i
+                                     (== 1 depth) (inc i)
+                                     :else (recur (inc i) (dec depth)))
+            (and (zero? depth) (or (= \, c) (<= (int c) 32))) i
+            :else (recur (inc i) depth)))))))
+
+;; The code that four hex digits stand for; -1 where another character stands
+;; before the fourth.
+(defn- escaped-code ^long [^String token ^long at]
+  (loop [i at code 0]
+    (if (== i (+ 4 at))
+      code
+      (let [digit (.indexOf "0123456789abcdef" (int (Character/toLowerCase (.charAt token i))))]
+        (if (neg? digit) -1 (recur (inc i) (+ (* 16 code) digit)))))))
+
+;; What a JSON string says; nil where the text is no whole one. json-parse
+;; takes escapes that JSON has not.
+(defn- unquoted [^String token]
+  (let [end (long (dec (.length token)))]
+    (when (and (< 0 end) (.startsWith token "\"") (.endsWith token "\""))
+      (if (neg? (.indexOf token "\\"))
+        (subs token 1 end)
+        (let [out (StringBuilder.)]
+          (loop [i 1]
+            (if (<= end i)
+              (when (== end i) (.toString out))
+              (let [c (.charAt token i)]
+                (cond
+                  (or (= \" c) (< (int c) 32)) nil
+                  (not (= \\ c)) (do (.append out c) (recur (inc i)))
+                  :else
+                  (let [escape (.charAt token (inc i))
+                        at (.indexOf ESCAPES (int escape))]
+                    (cond
+                      (= \u escape)
+                      (let [code (escaped-code token (+ 2 i))]
+                        (when (<= 0 code)
+                          (.append out (char code))
+                          (recur (+ 6 i))))
+                      (<= 0 at) (do (.append out (.charAt CONTROLS at)) (recur (+ 2 i)))
+                      :else nil)))))))))))
+
+;; As unquoted, for a string that may run past the end of its text.
+(defn- unquoted-cut [^String token]
+  (or (unquoted token)
+      (unquoted (str token "\""))
+      (unquoted (str (str/replace-first token CUT "") "\""))))
+
+;; Where the value of a JSON field begins, for a name that ends at `end`; -1
+;; where no value follows it.
+(defn- field-value ^long [^String text ^long end]
+  (let [colon (past-space text end)]
+    (if (and (< colon (.length text)) (= \: (.charAt text colon)))
+      (past-space text (inc colon))
+      -1)))
+
+;; What a text states, as JSON does, for each field of these names, however it
+;; spells them.
+(defn- field-texts [^String text names]
+  (loop [at (.indexOf text "\"") out []]
+    (if (neg? at)
+      out
+      (let [next (string-end text at)
+            from (field-value text next)]
+        (recur (.indexOf text "\"" (max (inc at) (dec next)))
+               (if (and (<= 0 from) (< from (.length text)) (= \" (.charAt text from))
+                        (contains? names (unquoted (subs text at next))))
+                 (conj out (unquoted-cut (subs text from (string-end text from))))
+                 out))))))
+
+(declare clean-string)
+
+;; JSON inside a text: what stands under a sensitive name, and each string that
+;; holds JSON or a link in turn. A text need not begin where a string does, so
+;; each quote may open one: every second quote belongs to the same reading,
+;; which masks a value within another once.
+(defn- field-spans [cfg ^java.util.Set alone ^String text nest]
+  (let [spans (java.util.ArrayList.)
+        named (java.util.HashMap.)
+        secret? (fn [token]
+                  (when-not (.containsKey named token)
+                    (.put named token (sensitive-key? cfg (unquoted token))))
+                  (.get named token))
+        masked (long-array 2)]
+    (loop [at (.indexOf text "\"") reading 0]
+      (when (<= 0 at)
+        (let [next (string-end text at)
+              ^String token (subs text at next)
+              from (field-value text next)]
+          (when (and (<= (aget masked reading) from) (secret? token))
+            (let [to (value-end text from)
+                  value (subs text from to)]
+              (aset masked reading to)
+              (when-not (contains? #{"" "null"} value)
+                (let [held (unquoted value)]
+                  (.add spans (Span. from to (quoted (if held (mask-value cfg held) (str (mget cfg "mask"))))))))))
+          (when-let [held (when (re-find ESCAPED token) (unquoted-cut token))]
+            (let [clear (if (< nest CLEAN-MAXNEST)
+                          (clean-string cfg held (inc nest))
+                          (str (mget cfg "mask")))]
+              (when-not (= held clear) (.add spans (Span. at next (quoted clear))))))
+          (when-not (.isEmpty alone)
+            (let [link (between token)]
+              (when (.contains alone link)
+                (.add spans (Span. (inc at) (+ 1 at (count link)) (mask-value cfg link))))))
+          (recur (.indexOf text "\"" (max (inc at) (dec next))) (- 1 reading)))))
+    spans))
+
+;; How much of a URL a text goes on with, compared where it stands: the rest of
+;; the text would be a copy.
+(defn- same ^long [^String url ^String text ^long from]
+  (let [end (min (.length url) (- (.length text) from))]
+    (loop [at 0]
+      (if (and (< at end) (= (.charAt url at) (.charAt text (+ from at)))) (recur (inc at)) at))))
+
+;; The longest URL held that a text goes on with from a place, or nil. Each one
+;; that it does begins the last of them sorted before the text as well.
+(defn- link-at [^Links links ^String text ^long from]
+  (let [^objects urls (.-urls links)
+        ^ints inner (.-inner links)
+        last (long (loop [at -1 end (alength urls)]
+                     (if (== end (inc at))
+                       at
+                       (let [mid (quot (+ at 1 end) 2)
+                             ^String url (aget urls mid)
+                             held (same url text from)
+                             past (+ from held)]
+                         (if (or (== held (.length url))
+                                 (and (< past (.length text))
+                                      (< (int (.charAt url held)) (int (.charAt text past)))))
+                           (recur mid end)
+                           (recur at mid))))))
+        held (if (neg? last) 0 (same (aget urls last) text from))]
+    (loop [at last]
+      (cond
+        (neg? at) nil
+        (<= (.length ^String (aget urls at)) held) (aget urls at)
+        :else (recur (aget inner at))))))
+
+;; Whether the letters at a place can begin a URL: to try the pattern at every
+;; place would take half the time of a clean.
+(defn- may-start? [^String text ^long at]
+  (and (< (inc at) (.length text))
+       (let [c (.charAt text at)
+             after (.charAt text (inc at))]
+         (if (or (= \h c) (= \H c))
+           (or (= \t after) (= \T after))
+           (and (or (= \a c) (= \A c) (= \s c) (= \S c))
+                (or (= \h after) (= \H after) (= \f after) (= \F after)))))))
+
+(defn- url-starts [^String text]
+  (let [found (re-matcher URL-START text)
+        end (long (.length text))]
+    (loop [at 0 starts []]
+      (cond
+        (<= end at) starts
+        (and (may-start? text at) (.lookingAt (.region found at end))) (recur (.end found) (conj starts at))
+        :else (recur (inc at) starts)))))
+
+(defn- link-spans [cfg links text]
+  (keep (fn [at]
+          (when-let [link (link-at links text at)]
+            (Span. at (+ (long at) (count link)) (mask-value cfg link))))
+        (url-starts text)))
+
+;; The secrets of a text are masked at once: a mask could hide a name or a link
+;; from the next search. A registered value that holds a field, as a key file
+;; does, is masked whole.
+(defn- mask-spans [cfg ^String text ^java.util.List spans]
+  (if (.isEmpty spans)
+    text
+    (let [out (StringBuilder.)
+          write (fn [^Span span ^long to]
+                  (doto out (.append (.-clear span)) (.append text (.-to span) to)))]
+      (doseq [^String value (registered cfg)]
+        (loop [from (.indexOf text value)]
+          (when (<= 0 from)
+            (let [to (+ from (.length value))]
+              (.add spans (Span. from to (mask-value cfg value)))
+              (recur (.indexOf text value to))))))
+      (.sort spans (fn [^Span a ^Span b]
+                     (if (== (.-from a) (.-from b))
+                       (Long/compare (.-to b) (.-to a))
+                       (Long/compare (.-from a) (.-from b)))))
+      (write (reduce (fn [^Span last ^Span span]
+                       (cond
+                         (<= (.-to last) (.-from span)) (do (write last (.-from span)) span)
+                         (< (.-to last) (.-to span)) (Span. (.-from last) (.-to span) (mget cfg "mask"))
+                         :else last))
+                     (Span. 0 0 "")
+                     spans)
+             (.length text))
+      (.toString out))))
+
+(defn- clean-string
+  ([cfg text] (clean-string cfg text 0))
+  ([cfg ^String text nest]
+   (let [^Links links (or (mget cfg "links") NO-LINKS)
+         ^java.util.Set alone (.-alone links)]
+     (if (.contains alone text)
+       (mask-value cfg text)
+       (let [^java.util.List spans (field-spans cfg alone text nest)]
+         (when (pos? (alength ^objects (.-urls links)))
+           (.addAll spans (link-spans cfg links text)))
+         (reduce (fn [^String out ^String value]
+                   (if (.contains out value) (str/replace out value (mask-value cfg value)) out))
+                 (mask-spans cfg text spans)
+                 (registered cfg)))))))
 
 ;; Every scalar under a sensitive name, at any depth and of any shape: a
 ;; credential mistyped as a map or a number is still a credential, and the
@@ -772,6 +1073,86 @@
                                   (when (instance? clojure.lang.IDeref result) (:text (deref result))))])
                    :type (when-not (= "" rtype) rtype)
                    :sized false})]))))
+
+;; The held URLs sorted by code unit, as link-at compares them.
+(defn- sort-links [held alone]
+  (let [^objects urls (doto (object-array held) java.util.Arrays/sort)
+        inner (int-array (alength urls))]
+    (dotimes [i (alength urls)]
+      (let [^String url (aget urls i)]
+        (loop [at (dec i)]
+          (if (and (<= 0 at) (not (.startsWith url (aget urls at))))
+            (recur (aget inner at))
+            (aset inner i (int at))))))
+    (Links. urls inner alone)))
+
+(defn- held-data [record] (if (entity-instance? record) (deref (:_data record)) record))
+
+;; The model says where a link may stand: its name need not tell a capability.
+;; None is registered, for a list holds many, and an entity keeps its own.
+(defn- find-links [ctx paths minlen]
+  (let [met (java.util.HashSet.)
+        held (java.util.HashSet.)
+        alone (java.util.HashSet.)
+        add (fn [link]
+              (when (and (string? link) (<= minlen (count link)) (re-find #"[/?]" link) (.add met link))
+                (doseq [form (clean-forms link)
+                        :let [starts (url-starts form)]]
+                  (.add ^java.util.Set (if (and (= 0 (first starts)) (<= (count starts) MOST-URLS)) held alone) form))))
+        {headers true fields false} (group-by #(str/starts-with? % "header:") (map str paths))
+        fields (mapv #(str/split % #"\.") fields)
+        ;; The list grows as it is walked, and takes each map and list once.
+        nodes (java.util.ArrayList.)
+        walked (java.util.Collections/newSetFromMap (java.util.IdentityHashMap.))
+        walk (fn [v]
+               (when (and (or (instance? java.util.Map v) (instance? java.util.Collection v))
+                          (not (entity-instance? v)) (.add ^java.util.Set walked v))
+                 (.add nodes v)))
+        state (fn [a] (when (instance? clojure.lang.IDeref a) (deref a)))
+        response (state (oget ctx :response))
+        {:keys [body resdata text]} (state (oget ctx :result))
+        ;; An answer already read has its text on the response before a result is made.
+        ctype (header-value (:headers response) "content-type")
+        text (cond (some? text) text
+                   (not (binary-response? (oget ctx :point) ctype)) (:body response))]
+    (doseq [path headers] (add (header-value (:headers response) (lower (subs path 7)))))
+    (walk (held-data (oget ctx :entity)))
+    (walk (oget ctx :reqdata))
+    (walk body)
+    (doseq [record (if (vs/islist resdata) resdata [resdata])] (walk (held-data record)))
+    (loop [i 0]
+      (when (< i (.size nodes))
+        (let [node (.get nodes i)]
+          (if (instance? java.util.Map node)
+            (do (doseq [path fields] (add (reduce vs/getprop node path)))
+                (run! walk (.values ^java.util.Map node)))
+            (run! walk node)))
+        (recur (inc i))))
+    ;; An event stream, or an answer that did not parse, has its fields there alone.
+    (when (and (string? text) (or (nil? body) (some? (vs/getprop body RAW-BODY))))
+      (run! add (field-texts text (set (map peek fields)))))
+    (when-not (and (.isEmpty held) (.isEmpty alone)) (sort-links held alone))))
+
+;; The links a call holds, or nil. A copy of it for work that may outlive it
+;; carries them, since that work must not walk records its caller may change.
+(defn call-links [ctx]
+  (if (contains? @ctx :links)
+    (oget ctx :links)
+    (when-let [name (entity-get-name (oget ctx :entity))]
+      (let [paths (vs/getpath (oget ctx :config) (vs/jt "entity" name "links"))]
+        (when (vs/islist paths) (find-links ctx paths (min-length (clean-config ctx))))))))
+
+;; The client's registry, and what this call alone masks beside it.
+(defn- call-config [ctx]
+  (let [cfg (clean-config ctx)
+        call? (instance? clojure.lang.IDeref ctx)
+        own (when (and call? (oget ctx :out)) (out-get ctx "clean"))
+        links (when call? (call-links ctx))]
+    (if (and (empty? own) (nil? links))
+      cfg
+      (doto (java.util.HashMap. ^java.util.Map cfg)
+        (.put "values" (longest-first (into (vec (registered cfg)) own)))
+        (.put "links" links)))))
 
 ;; Bytes are described, never copied (ADR-006): the kind, and the size and
 ;; media type where they are known. A string is bytes only as a live body.
@@ -888,19 +1269,20 @@
   under a sensitive key masked; an exception is cleaned in place. ctx: the
   context atom; val: any value."
   [ctx val]
-  (let [cfg (clean-config ctx)]
-    (cond
-      (= false (mget cfg "active")) val
-      (string? val) (clean-string cfg val)
-      (sdk-error? val) (clean-error cfg (binary-bodies ctx cfg) val)
-      :else (let [out (clean-snapshot cfg (binary-bodies ctx cfg) val nil 0 [])]
-              (if (identical? DROP out) nil out)))))
+  (if (= false (mget (clean-config ctx) "active"))
+    val
+    (let [cfg (call-config ctx)]
+      (cond
+        (string? val) (clean-string cfg val)
+        (sdk-error? val) (clean-error cfg (binary-bodies ctx cfg) val)
+        :else (let [out (clean-snapshot cfg (binary-bodies ctx cfg) val nil 0 [])]
+                (if (identical? DROP out) nil out))))))
 
 ;; A Throwable is immutable, so one that never passed through make-error (a
 ;; hook's, a fetcher's) leaves as a cleaned copy with the original's trace.
 ;; One carrying the SDK error keeps it, cleaned, under the same key.
 (defn clean-throwable [ctx ^Throwable t]
-  (let [cfg (clean-config ctx)]
+  (let [cfg (call-config ctx)]
     (if (= false (mget cfg "active"))
       t
       (let [sdkerr (ex->sdk t)
@@ -978,17 +1360,17 @@
         (cond (vs/ismap er) (vs/delprop er "err")
               (instance? clojure.lang.IAtom er) (.put ^java.util.Map ex "result" (detached er)))))))
 
-;; Whether a named value is a secret: by its name, or by a registered value
-;; it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+;; Whether a named value is a secret: by its name, or since clean would mask
+;; what it holds. Answered with clean off too: a redirect asks, not a
+;; diagnostic.
 (defn u-clean-secret
-  "Whether a named value is a secret, by its name or a registered value it
-  holds. ctx: the context atom; key: a string; value: any value. Returns a
+  "Whether a named value is a secret, by its name or by what clean would mask
+  in it. ctx: the context atom; key: a string; value: any value. Returns a
   boolean."
   [ctx key value]
-  (let [cfg (clean-config ctx)]
-    (boolean (or (sensitive-key? cfg key)
-                 (and (string? value)
-                      (some (fn [v] (and (string? v) (str/includes? value v))) (registered cfg)))))))
+  (let [cfg (call-config ctx)]
+    (or (sensitive-key? cfg key)
+        (and (string? value) (not= value (clean-string cfg value))))))
 
 ;; The API definition is authoritative: a POST-only or PATCH-based API
 ;; exposes `update` as POST or PATCH, not the PUT the op name implies.
@@ -2979,6 +3361,12 @@
 (def ^:private TRANSFER-CONNECT 10000)
 (def ^:private TRANSFER-IDLE 30000)
 (def ^:private LOOPBACK #{"127.0.0.1" "[::1]" "localhost"})
+
+;; The shortest text in a URL's query that is taken for a secret by its length.
+(def ^:private SECRET-LENGTH 16)
+
+(def ^:private MEDIA-TYPE #"^(application|audio|font|image|message|model|multipart|text|video)/")
+
 (def ^:private IDEMPOTENT #{"GET" "HEAD" "OPTIONS" "PUT" "DELETE" "TRACE"})
 
 (defn- deref-of [x] (if (instance? clojure.lang.IDeref x) @x x))
@@ -3313,21 +3701,36 @@
   (let [port (.getPort uri) scheme (lower (str (.getScheme uri)))]
     (if (or (neg? port) (= port (get {"http" 80 "https" 443} scheme))) "" (str ":" port))))
 
-(declare u-clean-add)
+(defn- decoded [^String text]
+  (try (java.net.URLDecoder/decode text "UTF-8") (catch IllegalArgumentException _ text)))
 
-;; A capability URL on another origin is a secret from the moment it is
-;; seen: the whole of it, and what its query carries.
-(defn transfer-register-capability [ctx ^String url]
+;; By its name, or as text too long for a word. A signed URL states plain values
+;; too, such as `host` and `3600`, which a mask would hide wherever they occur.
+(defn- secret-value? [ctx name value]
+  (or (ucall ctx :clean-secret name "")
+      (and (<= SECRET-LENGTH (count value))
+           (not (re-find #"(?U)\s" value))
+           (not (re-find MEDIA-TYPE value)))))
+
+;; What a capability URL holds that is a secret: the whole of it, its query, and
+;; each value there that may be one.
+(defn capability-forms [ctx ^String url]
   (let [uri (URI/create url)
-        q (or (.getRawQuery uri) "")
-        add (fn [v] (when (and (string? v) (not= "" v))
-                      (if (some? (oget ctx :utility)) (ucall ctx :clean-add v) (u-clean-add ctx v))))]
-    (add url)
-    (add (str (.getHost uri) (port-part uri) (.getRawPath uri) (if (= "" q) "" (str "?" q))))
-    (add q)
-    (doseq [pair (str/split q #"&") :let [[_ v] (str/split pair #"=" 2)] :when (some? v)]
-      (add v)
-      (add (try (java.net.URLDecoder/decode ^String v "UTF-8") (catch Exception _ v))))))
+        query (.getRawQuery uri)
+        place (str (.getHost uri) (port-part uri) (.getRawPath uri))]
+    (if (contains? #{nil ""} query)
+      [url place]
+      (into [url (str place "?" query) query]
+            (for [pair (str/split query #"&")
+                  :let [[name value] (map decoded (str/split pair #"=" 2))]
+                  :when (and value (secret-value? ctx name value))]
+              value)))))
+
+;; A capability URL on another origin is a secret of this call from the moment
+;; it is seen.
+(defn transfer-register-capability [ctx url]
+  (when (oget ctx :utility)
+    (doseq [form (capability-forms ctx url)] (ucall ctx :clean-add-call form))))
 
 ;; A Location an answer gives on another origin than the request's names a
 ;; resource there, such as an upload session: a capability from the moment
@@ -4001,7 +4404,7 @@
 
 ;; The one way to send a request to another origin: bare, with the headers
 ;; given and nothing of the client's. A credential among them is the link's
-;; own, sent as stated and masked from then on.
+;; own, sent as stated and masked for its call.
 (defn bare-request
   "ctx: the context atom; url: a string; spec: a map of method, headers,
   body, signal and transfer, each optional. Returns [response err]."
@@ -4031,7 +4434,7 @@
 
 ;; The whole value, and the token after a scheme word.
 (defn- stated [ctx ^String value]
-  (let [add (uget ctx :clean-add)]
+  (let [add (uget ctx :clean-add-call)]
     (when (fn? add)
       (add ctx value)
       (when-let [[_ token] (re-matches SCHEME-TOKEN (str/trim value))]
@@ -4042,7 +4445,8 @@
 ;; ---------------------------------------------------------------------------
 
 (defn base-utility-map []
-  {:clean u-clean :clean-add u-clean-add :clean-secret u-clean-secret :done u-done :make-error u-make-error
+  {:clean u-clean :clean-add u-clean-add :clean-add-call u-clean-add-call :clean-secret u-clean-secret
+   :done u-done :make-error u-make-error
    :feature-add feature-add :feature-hook feature-hook :feature-init feature-init
    :fetcher u-fetcher :make-fetch-def u-make-fetch-def :make-context (fn [cm bc] (make-context cm bc))
    :make-options u-make-options :make-request u-make-request :make-response u-make-response

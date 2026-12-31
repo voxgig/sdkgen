@@ -96,6 +96,11 @@ internal sealed class BinarySessions
             if ("" != location && Uri.TryCreate(from, location, out var to))
             {
                 state.Location = to.AbsoluteUri;
+                // The session keeps this URL, so its mask outlives the call that met it.
+                if (OriginOf(to) != state.Origin)
+                {
+                    Capability(ctx, new() { ["url"] = state.Location });
+                }
             }
         }
     }
@@ -588,7 +593,7 @@ internal sealed class BinarySessions
         }
         if (token.GetValueOrDefault("url") is string url)
         {
-            add(ctx, url);
+            SdkUtility.CapabilityForms(ctx, new Uri(url)).ForEach(form => add(ctx, form));
         }
         if (token.GetValueOrDefault("match") is IDictionary<string, object?> match)
         {

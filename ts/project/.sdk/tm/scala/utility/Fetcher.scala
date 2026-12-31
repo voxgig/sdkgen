@@ -629,21 +629,21 @@ object Fetcher {
 
     // A transfer, or a request carrying a file, is held to the hop rule
     // whatever fetch sends it.
-    val send: JMap[String, Object] => Object = sysFetch match {
-      case null => (d) => followRedirects(ctx, fullurl, d)
+    val send: (Context, JMap[String, Object]) => Object = sysFetch match {
+      case null => (own, d) => followRedirects(own, fullurl, d)
       case bf: BiFunction[_, _, _] =>
         val supplied: (String, JMap[String, Object]) => Object =
           (u, d) => bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(u, d)
-        (d) => if (governed(ctx, d)) followRedirects(ctx, fullurl, d, 0, supplied) else supplied(fullurl, d)
+        (own, d) => if (governed(own, d)) followRedirects(own, fullurl, d, 0, supplied) else supplied(fullurl, d)
       case _ =>
         throw ctx.makeError("fetch_invalid", OptionUtility.path("system.fetch") + " is not a valid function")
     }
-    if (transfer == null) send(fetchdef) else Transfer.timed(ctx, fetchdef, send)
+    if (transfer == null) send(ctx, fetchdef) else Transfer.timed(ctx, fetchdef, send)
   }
 
   // The one way to send a request to another origin: bare, with the headers
   // given and nothing of the client's. A credential among them is the link's
-  // own, sent as stated and masked from then on.
+  // own, sent as stated and masked for its call.
   def bareRequest(ctx: Context, url: String, spec: JMap[String, Object]): Object = {
     val asked = if (spec == null) new LinkedHashMap[String, Object]() else spec
     val headers = new LinkedHashMap[String, Object]()
@@ -678,10 +678,10 @@ object Fetcher {
 
   // The whole value, and the token after a scheme word.
   private def stated(ctx: Context, value: String): Unit = {
-    if (ctx.utility == null || ctx.utility.cleanAdd == null) return
-    ctx.utility.cleanAdd(ctx, value)
+    if (ctx.utility == null || ctx.utility.cleanAddCall == null) return
+    ctx.utility.cleanAddCall(ctx, value)
     value.trim match {
-      case SCHEME_TOKEN(token) => ctx.utility.cleanAdd(ctx, token)
+      case SCHEME_TOKEN(token) => ctx.utility.cleanAddCall(ctx, token)
       case _ =>
     }
   }

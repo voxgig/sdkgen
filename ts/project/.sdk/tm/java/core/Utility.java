@@ -77,6 +77,7 @@ public class Utility {
 
   public CleanFn clean;
   public CleanAddFn cleanAdd;
+  public CleanAddFn cleanAddCall;
   public CleanSecretFn cleanSecret;
   public CtxFn<Object> done;
   public MakeErrorFn makeError;
@@ -127,6 +128,7 @@ public class Utility {
 
     u.clean = this.clean;
     u.cleanAdd = this.cleanAdd;
+    u.cleanAddCall = this.cleanAddCall;
     u.cleanSecret = this.cleanSecret;
     u.done = this.done;
     u.makeError = this.makeError;

@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, CyclicBarrier, ForkJoinPool, TimeUnit}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import java.util.function.{BiFunction, Supplier}
-import java.util.{Base64, Map => JMap}
+import java.util.{Base64, LinkedHashMap, Map => JMap}
 
 import scala.jdk.CollectionConverters.*
 
@@ -217,7 +217,10 @@ object SdkConcurrencyTestMain {
     val sent = new CountDownLatch(1)
     val released = new CountDownLatch(1)
     private val ended = new CountDownLatch(1)
-    private var call: Context = null
+    // What the call does first, and what the attempt does last.
+    var start: Context => Unit = _ => ()
+    var late: Context => Unit = _ => ()
+    var call: Context = null
     private val mark = "x-held"
 
     override def init(ctx: Context, options: JMap[String, Object]): Unit = {
@@ -227,10 +230,13 @@ object SdkConcurrencyTestMain {
         try inner(own, url, fetchdef)
         finally {
           written(own, fetchdef.get("headers")).foreach(_.put(mark, "1"))
+          late(own)
           ended.countDown()
         }
       }
     }
+
+    override def prePoint(ctx: Context): Unit = start(ctx)
 
     // The caller comes here with its own call once it has an answer or has
     // given up, and goes on once the attempt is sent, unless that is held.
@@ -257,15 +263,99 @@ object SdkConcurrencyTestMain {
     }
   }
 
+  // Why this SDK cannot be given these options, where it takes no such one.
+  private def lacking(options: String*): Option[String] = options.find { id =>
+    val entry = OptionUtility.OPTION.get(id)
+    entry == null || entry.retired != null
+  }.map("this SDK takes no " + _ + " option")
+
   // An entity accessor that lists, on an SDK that takes a feature of the test's
   // own and these options, or why there is none.
-  private def heldLister(options: String*): Either[String, String] = {
-    val lacking = ("extend" +: options).find { id =>
-      val entry = OptionUtility.OPTION.get(id)
-      entry == null || entry.retired != null
-    }
-    lacking.map("this SDK takes no " + _ + " option").toLeft(())
+  private def heldLister(options: String*): Either[String, String] =
+    lacking("extend" +: options*).toLeft(())
       .flatMap(_ => concurrentLister(concurrentFeatureClient(null, Plain)).toRight("no entity of this SDK lists"))
+
+  // Has a call's entity hand out a link to a file as its url, as a model says it.
+  private def linked(ctx: Context): Unit = {
+    val name = ctx.entity.getName()
+    val entities = new LinkedHashMap[String, Object](Helpers.toMapAny(ctx.config.get("entity")))
+    val one = new LinkedHashMap[String, Object](Helpers.toMapAny(entities.get(name)))
+    one.put("links", SdkTestSupport.jl("url"))
+    entities.put(name, one)
+    ctx.config = new LinkedHashMap[String, Object](ctx.config)
+    ctx.config.put("entity", entities)
+  }
+
+  // What an attempt the deadline gave up on shows of a link its call held when
+  // it started, of a value its call was told then, and of one it is told itself;
+  // and whether its call masks the last.
+  private def abandonedSecrets(round: Int, accessor: String): (Object, Boolean) = {
+    val link = "https://files.example.test/e1?sig=" + addedSecret(round, 0, 0)
+    val known = addedSecret(round, 1, 0)
+    val told = addedSecret(round, 2, 0)
+    val shown = new AtomicReference[Object]()
+    val held = new HeldFeature(1 == round % 2)
+    held.start = ctx => {
+      linked(ctx)
+      ctx.entity.data(om("url" -> link))
+      ctx.utility.cleanAddCall(ctx, known)
+    }
+    held.late = ctx => {
+      ctx.utility.cleanAddCall(ctx, told)
+      shown.set(ctx.utility.clean(ctx, link + " " + known + " " + told))
+    }
+    heldList(held, accessor, 5)
+    held.call.entity.data(om("id" -> "e2"))
+    held.land()
+    (shown.get, held.call.utility.cleanSecret(held.call, "x-note", told))
+  }
+
+  // How a file transfer ended for its call at its limit, and whether the call
+  // then masks the link that the transfer was sent on to after it.
+  private def abandonedTransfer(round: Int): (String, Boolean) = {
+    val link = "https://files.example.test/e1?sig=" + addedSecret(round, 0, 0)
+    val sent = new CountDownLatch(1)
+    val released = new CountDownLatch(1)
+    val followed = new CountDownLatch(1)
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (url, _) =>
+      if (link == url) {
+        followed.countDown()
+        om("status" -> SdkTestSupport.I(200), "headers" -> om())
+      }
+      else {
+        sent.countDown()
+        // As a transport that does not end when its thread is interrupted.
+        var waiting = true
+        while (waiting) {
+          try {
+            released.await()
+            waiting = false
+          }
+          catch { case _: InterruptedException => }
+        }
+        om("status" -> SdkTestSupport.I(302), "headers" -> om("location" -> link))
+      }
+    val client = new ProjectNameSDK(SdkTestSupport.atPath(om(
+      "auth" -> om("active" -> SdkTestSupport.B(false)),
+      "base" -> "https://api.example.test",
+      // A project may start retry, which would send another.
+      "feature" -> om("binary" -> om("connect" -> SdkTestSupport.I(20)),
+        "retry" -> om("active" -> SdkTestSupport.B(false))),
+      "system" -> om("fetch" -> fetch))))
+    val utility = client.getUtility()
+    val call = utility.makeContext(om("opname" -> "load", "ctrl" -> om()), client.getRootCtx())
+    val ended =
+      try {
+        utility.fetcher(call, "https://api.example.test/e1", om("method" -> "GET", "headers" -> om(),
+          "transfer" -> om("slot" -> "file", "direction" -> "read")))
+        "answered"
+      }
+      catch { case err: SdkError => err.code }
+    released.countDown()
+    // Given up before its thread started, a transfer is never sent.
+    if (!sent.await(1, TimeUnit.SECONDS)) abandonedTransfer(round)
+    else if (!followed.await(10, TimeUnit.SECONDS)) ("not sent on", false)
+    else (ended, utility.cleanSecret(call, "x-note", link))
   }
 
   // Lists once on a new client whose attempt held holds, and returns the client.
@@ -614,6 +704,32 @@ object SdkConcurrencyTestMain {
           heldList(held, accessor, 60000)
           rep.check("concurrency.abandoned.intime", 3 == held.marks(),
             "the caller sees " + held.marks() + " of the 3 writes of an attempt taken in time")
+      }
+    }
+
+    // An attempt the deadline gave up on masks the links its call held when it
+    // started, whatever the caller does with its entity since. What the attempt
+    // is told for itself stays with it.
+    rep.scope("concurrency.abandoned.secrets") {
+      heldLister("feature.timeout.ms") match {
+        case Left(why) => println("secrets of an attempt: skipped, " + why)
+        case Right(accessor) =>
+          val wrong = (0 until AbandonedRounds).map(abandonedSecrets(_, accessor))
+            .filter(_ != ("[redacted] [redacted] [redacted]", false))
+          rep.check("concurrency.abandoned.secrets", wrong.isEmpty,
+            "the attempt shows, and its caller masks what it was told: " + wrong.mkString(", "))
+      }
+    }
+
+    // A file transfer given up at its limit can still be sent on, to a link
+    // that its call, ended by then, is not told.
+    rep.scope("concurrency.abandoned.transfer") {
+      lacking("feature.binary.connect", "system.fetch") match {
+        case Some(why) => println("transfer: skipped, " + why)
+        case None =>
+          val wrong = (0 until AbandonedRounds).map(abandonedTransfer).filter(_ != ("timeout", false))
+          rep.check("concurrency.abandoned.transfer", wrong.isEmpty,
+            "the transfer ended, and its caller masks the link it was sent on to: " + wrong.mkString(", "))
       }
     }
 

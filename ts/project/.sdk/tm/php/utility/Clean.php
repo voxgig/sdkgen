@@ -373,8 +373,11 @@ class ProjectNameClean
             }
         }
 
+        // An answer already read has its text on the response before a result is made.
+        $type = ProjectNameMedia::headerValue($ctx->response?->headers, 'content-type');
+        $read = ProjectNameMedia::isBinaryResponse($ctx->point, $type) ? null : $ctx->response?->body;
+        $text = $ctx->result?->text ?? $read;
         // An event stream, or an answer that did not parse, has its fields there alone.
-        $text = $ctx->result?->text;
         if (is_string($text) && (null === $body || (is_array($body) && isset($body[ProjectNameMedia::RAW_BODY])))) {
             $names = array_map(fn (string $path): string => array_slice(explode('.', $path), -1)[0], $fields);
             foreach (self::field_texts($text, $names) as $link) {

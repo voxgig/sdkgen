@@ -996,9 +996,20 @@ public class PrimaryUtilityTest {
   // getprop and accepts the plain map. (The go peer is plEntity.)
   static final class PlEntity implements Entity {
     private final String name;
+    private final Object data;
 
     PlEntity(String name) {
+      this(name, null);
+    }
+
+    PlEntity(String name, Object data) {
       this.name = name;
+      this.data = data;
+    }
+
+    @Override
+    public Object heldData() {
+      return data;
     }
 
     @Override
@@ -1367,6 +1378,47 @@ public class PrimaryUtilityTest {
       return utility().clean.apply(ctx,
           "spec$".equals(args[1]) ? cmap.get("spec") : sourced(args[1]));
     });
+  }
+
+  // The clean settings a case is written for, whatever this project sets.
+  static final Map<String, Object> CLEANING = Map.of(
+      "active", true,
+      "hint", 0,
+      "keys", List.of("key", "secret", "token", "refresh", "password", "passwd",
+          "authorization", "cookie", "credential", "signature"),
+      "mask", "[redacted]",
+      "min", 4);
+
+  // A call that holds what a case says it does: its client's clean settings,
+  // the places of its entity's links, the entity's data, and the answer.
+  static Context holding(Map<String, Object> held) {
+    Map<String, Object> clean = new LinkedHashMap<>(CLEANING);
+    if (held.get("clean") instanceof Map) {
+      clean.putAll((Map<String, Object>) held.get("clean"));
+    }
+    Map<String, Object> ctxmap = new LinkedHashMap<>(held);
+    ctxmap.put("cleancfg", ProjectNameSDK.testSDK(null,
+        RunnerSupport.translated(fhMap("clean", clean))).getRootCtx().cleancfg);
+    ctxmap.put("config", fhMap("entity", fhMap("file", fhMap("links", held.get("links")))));
+    ctxmap.put("entity", new PlEntity("file", held.get("data")));
+    return OmniResolver.omniCtx(ctxmap, client(), utility());
+  }
+
+  private void runclean(String kind) {
+    runcodec("clean", kind, null, (args) -> {
+      Map<String, Object> held = Helpers.toMapAny(args[0]);
+      return utility().clean.apply(holding(held), held.get("value"));
+    });
+  }
+
+  @Test
+  public void cleanText() {
+    runclean("text");
+  }
+
+  @Test
+  public void cleanLink() {
+    runclean("link");
   }
 
   @Test

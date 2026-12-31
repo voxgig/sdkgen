@@ -192,6 +192,9 @@ private let canaryContentBytes: [UInt8] = Array(canaryContent.utf8)
 // into text hands it on.
 private let canaryResponse = "CANARY-RESPONSE-k2m8q4w6z0"
 
+// A secret that the SDK is never told of, which only its field's name gives away.
+private let canaryField = "CANARY-FIELD-h4g7j2k9l1"
+
 // The forms bytes travel in once copied: text, a list of byte values
 // however it is separated, hex, base64.
 private func contentLeaks(_ text: String, _ marker: String = canaryContent) -> [String] {
@@ -231,15 +234,17 @@ private func response(_ status: Int, _ data: Value, _ headers: [(String, String)
   return .map(m)
 }
 
-// A response of bytes under the type it declares, as the default transport
-// hands it on: decoded into text, and marked as not JSON.
-private func bytesResponse(_ status: Int, _ type: String) -> Value {
+// A response under the type it declares, as the default transport hands it
+// on: decoded into text, and marked where that is not JSON. Bytes unless the
+// caller says what it holds.
+private func textResponse(_ status: Int, _ type: String, _ text: String = canaryResponse) -> Value {
+  let data = try? readJson(text)
   let m = VMap()
   m.entries["status"] = .int(Int64(status))
   m.entries["statusText"] = .string(status < 400 ? "OK" : "ERR")
-  m.entries["json"] = .nat({ () -> Value in .noval } as NativeCall0)
-  m.entries["body"] = .string(canaryResponse)
-  m.entries["unreadable"] = .bool(true)
+  m.entries["json"] = .nat({ () -> Value in data ?? .noval } as NativeCall0)
+  m.entries["body"] = .string(text)
+  m.entries["unreadable"] = .bool(nil == data)
   m.entries["headers"] = .map(vm(("content-type", .string(type))))
   return .map(m)
 }
@@ -311,10 +316,9 @@ final class ${Name}CleanTest: XCTestCase {
     let params: [String]
   }
 
-  struct BinaryTarget {
+  struct PointTarget {
     let target: Target
-    let action: Value
-    let media: String?
+    let point: Value
   }
 
   // What the transport was handed, by run.
@@ -600,33 +604,39 @@ ${candidateLines}
     return nil
   }
 
-  // The first write with a point that sends a raw body the model marks binary,
-  // with all that a call on that point needs filled in.
-  static func binaryOp() -> BinaryTarget? {
+  // The first operation with a point that is wanted, with all that a call on
+  // that point needs filled in.
+  static func pointOp(_ wanted: (Value, String) -> Bool) -> PointTarget? {
     let config = SdkConfig.makeConfig()
     for candidate in candidates {
-      for op in ["create", "patch", "update"] where candidate.ops.contains(op) {
+      for op in candidate.ops.sorted() {
         let points = gpath(config, "entity", candidate.name, "op", op, "points").asList?.items ?? []
-        for point in points {
-          let body = gp(point, "body")
-          guard gp(body, "kind").asString == "raw", gp(body, "binary").asBool == true else {
-            continue
-          }
-          return BinaryTarget(
+        for point in points where wanted(point, op) {
+          return PointTarget(
             target: Target(candidate: candidate, op: op, params: pointMatch(point).entries.keys),
-            action: gp(gp(point, "select"), "$action"),
-            media: gp(body, "media").asString)
+            point: point)
         }
       }
     }
     return nil
   }
 
-  // The request data beside the path parameters: the action and the body.
-  static func uploadData(_ upload: BinaryTarget, _ body: Value) -> VMap {
+  // A write that sends a raw body the model marks binary.
+  static func binaryOp() -> PointTarget? {
+    return pointOp { ["create", "patch", "update"].contains($1) && rawBinary(gp($0, "body")) }
+  }
+
+  // One whose answer hands out a link to a file.
+  static func linkOp() -> PointTarget? {
+    return pointOp { point, _ in gp(point, "links").asList != nil }
+  }
+
+  // The request data beside the path parameters: the action, and a body.
+  static func pointData(_ target: PointTarget, _ body: Value = .noval) -> VMap {
     let data = VMap()
-    if !isNil(upload.action) { data.entries["$action"] = upload.action }
-    data.entries["$body"] = body
+    let action = gpath(target.point, "select", "$action")
+    if !isNil(action) { data.entries["$action"] = action }
+    if !isNil(body) { data.entries["$body"] = body }
     return data
   }
 
@@ -673,7 +683,10 @@ ${candidateLines}
   static let capHost = "files.example.net"
   static let capPath = "CANARY-CAPPATH-r6t1y8u3i5"
   static let capSig = "CANARY-CAPSIG-o2p7a4s9d3"
-  static let capability = "https://" + capHost + "/" + capPath + "/object.bin?sig=" + capSig + "&x=1"
+  // What a signed URL states beside its signature, which no mask may hide.
+  static let plain = ["host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin"]
+  static let capability = "https://" + capHost + "/" + capPath + "/object.bin?sig=" + capSig
+    + plain.enumerated().map { "&x\\($0.offset)=" + percent($0.element) }.joined()
 
   static func capabilityLeaks(_ text: String) -> [String] {
     var found: [String] = []
@@ -683,6 +696,13 @@ ${candidateLines}
       }
     }
     return found
+  }
+
+  // The texts a client masks that are ones the capability URL holds.
+  static func kept(_ sdk: ${Name}SDK) -> [String] {
+    return sdk.getRootCtx().cleancfg!.values.filter { text in
+      (plain + [capability]).contains { $0.contains(text) }
+    }
   }
 
   // A slot's read or write, as the config declares its point.
@@ -697,6 +717,27 @@ ${candidateLines}
   // The URLs the transport was asked for, in order.
   final class HopBox {
     var urls: [String] = []
+  }
+
+  // What each call makes of the plain words.
+  final class SeenBox {
+    var texts: [String] = []
+  }
+
+  // Asks each call, once it has its answer, whether it hides the plain words.
+  final class PlainFeature: BaseFeature {
+    let seen: SeenBox
+    init(_ seen: SeenBox) {
+      self.seen = seen
+      super.init()
+      name = "plain"
+      version = "0.0.1"
+      active = true
+    }
+    override func preResponse(_ ctx: Context) {
+      let words = Value.string(${Name}CleanTest.plain.joined(separator: " "))
+      seen.texts.append(ctx.utility!.clean(ctx, words).asString ?? "")
+    }
   }
 
   // What a call on a point needs: a value for each path parameter and each
@@ -813,7 +854,8 @@ ${candidateLines}
   // A live client, as a transfer's redirect is followed only live; the other
   // origin is one a write may follow to when listed.
   static func capabilitySdk(
-    _ fetch: @escaping SystemFetch, _ box: SinkBox, _ listed: Bool, _ cleanopts: VMap? = nil
+    _ fetch: @escaping SystemFetch, _ box: SinkBox, _ listed: Bool, _ cleanopts: VMap? = nil,
+    _ seen: SeenBox = SeenBox()
   ) throws -> ${Name}SDK {
     let feature = diagnostics(box)
     let hosts: [Value] = listed ? [.string(capHost)] : []
@@ -828,7 +870,7 @@ ${candidateLines}
     opts.entries["base"] = .string("https://api.example.test")
     opts.entries["clean"] = .map(clean)
     opts.entries["feature"] = .map(feature)
-    opts.entries["extend"] = .list(VList([.nat(CaptureFeature(box))]))
+    opts.entries["extend"] = .list(VList([.nat(CaptureFeature(box)), .nat(PlainFeature(seen))]))
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
     return try SdkRunner.extendedClient(opts)
   }
@@ -1141,7 +1183,7 @@ ${candidateLines}
           let sdk = try ${Name}CleanTest.makeSdk(seen, box)
           let ctrl = makeCtrl()
           let err = ${Name}CleanTest.drive(
-            sdk, upload.target, ctrl, box, ${Name}CleanTest.uploadData(upload, make()))
+            sdk, upload.target, ctrl, box, ${Name}CleanTest.pointData(upload, make()))
           if let e = err { errors[key] = e }
           if let ex = ctrl.entries["explain"]?.asMap { explains[key] = ex }
           box.sinks += ${Name}CleanTest.formsOf("sdk", sdk)
@@ -1166,7 +1208,8 @@ ${candidateLines}
     }
 
     // The positive half: where the body was, what describes it now is.
-    let desc = ${Name}CleanTest.described(canaryContentBytes.count, upload.media)
+    let desc = ${Name}CleanTest.described(
+      canaryContentBytes.count, gpath(upload.point, "body", "media").asString)
     for (carrier, _) in ${Name}CleanTest.carriers {
       guard let failed = errors[carrier + "/notfound/throw"] as? ${Name}Error else {
         XCTFail(carrier + ": the 404 scenario must throw")
@@ -1194,7 +1237,7 @@ ${candidateLines}
     let sdk = try ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[1], box, vm(("active", .bool(false))))
     let err = ${Name}CleanTest.drive(
       sdk, upload.target, vm(("explain", .map(VMap()))), box,
-      ${Name}CleanTest.uploadData(upload, .string(canaryContent)))
+      ${Name}CleanTest.pointData(upload, .string(canaryContent)))
     XCTAssertNotNil(err, "the 404 scenario must throw")
 
     let leaked = box.sinks.filter { !contentLeaks($0.text).isEmpty }
@@ -1283,7 +1326,7 @@ ${candidateLines}
 
     for status in [200, 404, 500] {
       for (vname, makeCtrl) in ${Name}CleanTest.variants {
-        let scenario = Scenario(name: "bytes", respond: { _, _ in bytesResponse(status, "audio/wav") })
+        let scenario = Scenario(name: "bytes", respond: { _, _ in textResponse(status, "audio/wav") })
         let sdk = try ${Name}CleanTest.makeSdk(scenario, box)
         let err = ${Name}CleanTest.drive(sdk, target, makeCtrl(), box)
         if let e = err { errors[String(status) + "/" + vname] = e }
@@ -1315,12 +1358,154 @@ ${candidateLines}
     }
 
     let box = SinkBox()
-    let scenario = Scenario(name: "bytes", respond: { _, _ in bytesResponse(200, "audio/wav") })
+    let scenario = Scenario(name: "bytes", respond: { _, _ in textResponse(200, "audio/wav") })
     let sdk = try ${Name}CleanTest.makeSdk(scenario, box, vm(("active", .bool(false))))
     let err = ${Name}CleanTest.drive(sdk, target, VMap(), box)
     XCTAssertNotNil(err, "a response of bytes must fail the operation")
     let leaked = box.sinks.filter { !contentLeaks($0.text, canaryResponse).isEmpty }
     XCTAssertTrue(!leaked.isEmpty, "with clean off, nothing showed the response: the sweep is blind")
+  }
+
+  // Each text states the canary in a field that a cleaned structure masks by name.
+  static let answers: [(name: String, type: String, text: String)] = [
+    ("json", "application/json",
+      #"{ "id":"i1", "access_token" : "\\#(canaryField)", "size": 12345678901234567890 }"#),
+    ("nested", "application/json",
+      #"{"id":"i1","note":"{\\"password\\":\\"\\#(canaryField)\\"}"}"#),
+    ("events", "text/event-stream",
+      #"data: {"token":"\\#(canaryField)"}\\#n\\#ndata: {"id":"i1"}\\#n"#),
+    ("lines", "application/json", #"{"id":"i1"}\\#n{"apikey":"\\#(canaryField)"}\\#n"#),
+    ("cut", "application/json", #"{"id":"i1","access_token":"\\#(canaryField)"#),
+  ]
+
+  // The entity that a call resolves to is the caller's data, not a diagnostic.
+  static func withoutResult(_ sinks: [Sink]) -> [Sink] {
+    return sinks.filter { !$0.name.hasPrefix("result:") }
+  }
+
+  func testNoFieldOfAnAnswerLeavesTheSdkInItsText() throws {
+    guard let target = try ${Name}CleanTest.usableOp(data: true) else {
+      throw XCTSkip(noAnswer)
+    }
+
+    let box = SinkBox()
+    var texts: [String: String] = [:]
+
+    for (name, type, text) in ${Name}CleanTest.answers {
+      for status in [200, 404] {
+        for (_, makeCtrl) in ${Name}CleanTest.variants {
+          let ctrl = makeCtrl()
+          let scenario = Scenario(name: name, respond: { _, _ in textResponse(status, type, text) })
+          let sdk = try ${Name}CleanTest.makeSdk(scenario, box)
+          _ = ${Name}CleanTest.drive(sdk, target, ctrl, box)
+          let result = gpath(ctrl, "explain", "result")
+          if !isNil(result) { texts["\\(name)/\\(status)"] = gp(result, "text").asString }
+        }
+      }
+    }
+
+    let left = ${Name}CleanTest.withoutResult(box.sinks)
+    let leaked = left
+      .map { (name: $0.name, found: contentLeaks($0.text, canaryField)) }
+      .filter { !$0.found.isEmpty }
+
+    print("clean: answer swept \\(left.count) surface(s), \\(leaked.count) leak(s)")
+
+    XCTAssertEqual(leaked.count, 0, "a field of an answer leaked through: " +
+      leaked.map { $0.name + " [" + $0.found.joined(separator: ", ") + "]" }.joined(separator: "; "))
+
+    // The rest of the text is kept as the server wrote it.
+    for status in [200, 404] {
+      XCTAssertEqual(texts["json/\\(status)"],
+        ${Name}CleanTest.answers[0].text.replacingOccurrences(of: canaryField, with: mask))
+    }
+  }
+
+  func testTheSweepCanSeeAFieldCleanSwitchedOffShowsIt() throws {
+    guard let target = try ${Name}CleanTest.usableOp(data: true) else {
+      throw XCTSkip(noAnswer)
+    }
+
+    for (name, type, text) in ${Name}CleanTest.answers {
+      let box = SinkBox()
+      let scenario = Scenario(name: name, respond: { _, _ in textResponse(404, type, text) })
+      let sdk = try ${Name}CleanTest.makeSdk(scenario, box, vm(("active", .bool(false))))
+      _ = ${Name}CleanTest.drive(sdk, target, vm(("explain", .map(VMap()))), box)
+      XCTAssertTrue(box.sinks.contains { !contentLeaks($0.text, canaryField).isEmpty },
+        name + ": with clean off, nothing showed the field: the sweep is blind")
+    }
+  }
+
+  // An answer that holds the link wherever the point says one stands, in the
+  // record its response transform takes.
+  static func handed(_ target: PointTarget, _ status: Int) -> Value {
+    let record = vm(("id", .string("i1")))
+    var headers: [(String, String)] = []
+    for link in gp(target.point, "links").asList?.items ?? [] {
+      let at = gp(link, "url").asString ?? ""
+      if at.hasPrefix("header:") {
+        // Another URL than the record's, which its mask would hide.
+        headers.append((String(at.dropFirst("header:".count)),
+          capability.replacingOccurrences(of: capHost, with: "other.example.net")))
+      } else {
+        SdkRunner.place(record, at, .string(capability))
+      }
+    }
+    let answer: Value = "list" == target.target.op ? .list(VList([.map(record)])) : .map(record)
+    let part = gpath(target.point, "transform", "res").asString ?? ""
+    guard part.hasPrefix("\`body."), part.hasSuffix("\`") else {
+      return response(status, answer, headers)
+    }
+    let body = VMap()
+    SdkRunner.place(body, String(part.dropFirst("\`body.".count).dropLast()), answer)
+    return response(status, .map(body), headers)
+  }
+
+  func testNoLinkToAFileLeavesTheSdkInAnyForm() throws {
+    guard let target = ${Name}CleanTest.linkOp() else {
+      print("clean: link skipped, no answer of this SDK hands out a link to a file")
+      print("clean: link swept 0 surface(s), 0 leak(s)")
+      throw XCTSkip("no answer of this SDK hands out a link to a file; nothing to sweep")
+    }
+
+    let box = SinkBox()
+    var kept: [String] = []
+
+    for status in [200, 404] {
+      for (_, makeCtrl) in ${Name}CleanTest.variants {
+        let scenario = Scenario(name: "link", respond: { _, _ in ${Name}CleanTest.handed(target, status) })
+        let sdk = try ${Name}CleanTest.makeSdk(scenario, box)
+        _ = ${Name}CleanTest.drive(sdk, target.target, makeCtrl(), box, ${Name}CleanTest.pointData(target))
+        box.sinks += ${Name}CleanTest.formsOf("sdk", sdk)
+        kept += ${Name}CleanTest.kept(sdk)
+      }
+    }
+
+    let left = ${Name}CleanTest.withoutResult(box.sinks)
+    let leaked = left
+      .map { (name: $0.name, found: ${Name}CleanTest.capabilityLeaks($0.text)) }
+      .filter { !$0.found.isEmpty }
+
+    print("clean: link swept \\(left.count) surface(s), \\(leaked.count) leak(s)")
+
+    XCTAssertEqual(leaked.count, 0, "a link to a file leaked through: " +
+      leaked.map { $0.name + " [" + $0.found.joined(separator: ", ") + "]" }.joined(separator: "; "))
+    XCTAssertEqual(kept, [], "a client kept what a link holds after its call")
+  }
+
+  func testTheSweepCanSeeALinkCleanSwitchedOffShowsIt() throws {
+    guard let target = ${Name}CleanTest.linkOp() else {
+      throw XCTSkip("no answer of this SDK hands out a link to a file; nothing to sweep")
+    }
+
+    let box = SinkBox()
+    let scenario = Scenario(name: "link", respond: { _, _ in ${Name}CleanTest.handed(target, 200) })
+    let sdk = try ${Name}CleanTest.makeSdk(scenario, box, vm(("active", .bool(false))))
+    _ = ${Name}CleanTest.drive(
+      sdk, target.target, vm(("explain", .map(VMap()))), box, ${Name}CleanTest.pointData(target))
+    XCTAssertTrue(
+      ${Name}CleanTest.withoutResult(box.sinks).contains { !${Name}CleanTest.capabilityLeaks($0.text).isEmpty },
+      "with clean off, nothing showed the link: the sweep is blind")
   }
 
   func testNoCapabilityUrlLeavesTheSdkInAnyForm() throws {
@@ -1333,7 +1518,9 @@ ${candidateLines}
 
     let box = SinkBox()
     let hops = HopBox()
+    let seen = SeenBox()
     var errors: [String: Error] = [:]
+    var kept: [String] = []
 
     for slot in slots {
       // A write follows to another origin only where its host is listed.
@@ -1342,8 +1529,10 @@ ${candidateLines}
           for (vname, makeCtrl) in ${Name}CleanTest.variants {
             let listing = listed ? "listed" : "unlisted"
             let key = "\\(slot.entity)/\\(slot.slot)/\\(slot.way)/\\(listing)/\\(far)/\\(vname)"
-            let sdk = try ${Name}CleanTest.capabilitySdk(${Name}CleanTest.capFetch(far, slot, hops), box, listed)
+            let fetch = ${Name}CleanTest.capFetch(far, slot, hops)
+            let sdk = try ${Name}CleanTest.capabilitySdk(fetch, box, listed, nil, seen)
             if let e = ${Name}CleanTest.capTransfer(sdk, slot, makeCtrl(), box) { errors[key] = e }
+            kept += ${Name}CleanTest.kept(sdk)
           }
         }
       }
@@ -1357,6 +1546,15 @@ ${candidateLines}
 
     XCTAssertEqual(leaked.count, 0, "a capability URL leaked through: " +
       leaked.map { $0.name + " [" + $0.found.joined(separator: ", ") + "]" }.joined(separator: "; "))
+
+    // The URL is a secret of its call: the client keeps none of it, and the
+    // plain words beside its signature stay readable.
+    let hid = seen.texts.filter { ${Name}CleanTest.plain.joined(separator: " ") != $0 }
+    print("clean: capability left \\(kept.count) value(s) with the client, "
+      + "hid plain words in \\(hid.count) call(s)")
+    XCTAssertEqual(kept, [], "a client kept what a capability URL holds after its call")
+    XCTAssertFalse(seen.texts.isEmpty, "no call was asked what it hides")
+    XCTAssertEqual(hid, [], "a call hides plain words")
 
     // The positive half: the redirect was followed, and what was refused says so.
     XCTAssertTrue(hops.urls.contains(${Name}CleanTest.capability),
