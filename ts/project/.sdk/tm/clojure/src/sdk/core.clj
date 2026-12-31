@@ -3987,7 +3987,10 @@
                                  refused [nil refused]
                                  (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
                                  :else (follow-redirects ctx fullurl fetchdef
-                                                         (fn [u d] (default-http-fetch u d trust ctx)) governed follows)))
+                                                         (fn [u d]
+                                                           (default-http-fetch
+                                                            u d (when (and trust (trust-holds? ctx u fullurl d)) trust) ctx))
+                                                         governed follows)))
             (vs/isfunc sys-fetch)
             (let [send (fn [u d] (timed-supplied ctx sys-fetch u d))]
               (if governed (follow-redirects ctx fullurl fetchdef send true follows) (send fullurl fetchdef)))

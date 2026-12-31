@@ -488,8 +488,8 @@ class CodecTest extends TestCase
                         ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point,
                             'read' => $reads[$slot]]];
                 }
-                // A raw binary body that is no slot is the operation's own: in
-                // test mode the operation answers its record, and no bytes are kept.
+                // A raw binary body that is no slot is the operation's own: in test
+                // mode it answers as declared, a record or text, and no bytes are kept.
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) &&
                     !isset(self::slots($probe->$accessor())[$slot]) && !method_exists($probe->$accessor(), 'send')) {
                     $out[ProjectNameTestRunner::rowName($out, "{$ename}.{$opname}: a plain raw binary body answers a record offline")] =
@@ -578,7 +578,9 @@ class CodecTest extends TestCase
                     ['type' => $point['body']['media'] ?? null])]));
             $this->assertSame($ent, $got);
             $record = $ent->data_get();
-            $this->assertNotNull($record['id'] ?? null, 'the record has no id: ' . json_encode($record));
+            if ('raw' !== ($point['response']['kind'] ?? null)) {
+                $this->assertNotNull($record['id'] ?? null, 'the record has no id: ' . json_encode($record));
+            }
             $this->assertStringNotContainsString('plain ', (string)json_encode($record), 'the bytes reached the record');
             $this->assertSame([], self::store($client)->slots()[$ename] ?? [], 'the bytes were kept');
             return;

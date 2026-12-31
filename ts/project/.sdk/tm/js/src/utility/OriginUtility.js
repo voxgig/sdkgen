@@ -123,6 +123,17 @@ function apiOrigin(ctx, url, link) {
 /** @typedef {{ url: string, method: string, headers: Record<string, string> }} BareRecord */
 
 
+// The link whose URL a transfer is at: its definition's, else its call's.
+/**
+ * @param {any} ctx
+ * @param {any} [fetchdef]
+ * @returns {any}
+ */
+function linkOf(ctx, fetchdef) {
+  return (fetchdef?.transfer ?? ctx?.transfer ?? ctx?.ctrl?.transfer)?.link
+}
+
+
 // A bare request's `bare` key holds its URL, method and headers as built,
 // and bareRequest records the same on its call, so a wrapper that rebuilds
 // the definition does not lose it. No wrapper signs it or adds to it, and it
@@ -151,9 +162,23 @@ function isBare(fetchdef) {
 }
 
 
-// The record of a bare request: its definition's, else its call's for the URL.
-// While a call has one on its way, a request to neither its URL nor one of the
-// API's origins is that request with its URL changed.
+// The client's own `tls` trust judges the API's origins, and where a request that is not bare began.
+/**
+ * @param {Context} ctx
+ * @param {string} url
+ * @param {string} first
+ * @param {any} fetchdef
+ * @returns {boolean}
+ */
+function trustHolds(ctx, url, first, fetchdef) {
+  return (!isBare(fetchdef) && originOf(first) === originOf(url)) ||
+    apiOrigin(ctx, url, linkOf(ctx, fetchdef))
+}
+
+
+// The record of a bare request: its definition's, else its call's latest for
+// the URL, an ended one too: an attempt given up on can still come. One to
+// neither such a URL nor one of the API's origins is bare with its URL changed.
 /**
  * @param {Context} ctx
  * @param {string} url
@@ -166,12 +191,17 @@ function bareOf(ctx, url, fetchdef) {
   }
   /** @type {any} */
   const call = ctx
-  const calls = call?.out?.bare
-  if (!Array.isArray(calls) || 0 === calls.length) {
-    return undefined
+  const { bare, bared } = call?.out ?? {}
+  /** @type {BareRecord[]} */
+  const live = Array.isArray(bare) ? bare : []
+  /** @type {BareRecord[]} */
+  const calls = [...(Array.isArray(bared) ? bared : []), ...live].reverse()
+  const same = calls.find((record) => url === record.url)
+  if (null != same || 0 === calls.length) {
+    return same
   }
-  return calls.find((/** @type {BareRecord} */ record) => url === record.url) ??
-    (apiOrigin(ctx, url) ? undefined : calls[calls.length - 1])
+  const ours = apiOrigin(ctx, url, linkOf(ctx, fetchdef)) || (0 === live.length && '' === originOf(url))
+  return ours ? undefined : calls[0]
 }
 
 
@@ -238,8 +268,7 @@ function bareChecked(ctx, url, fetchdef) {
 }
 
 
-// The check in front of the transport the client installed: its own, the
-// test feature's mock or a caller's fetcher.
+// The check in front of the transport the client installed: its own, the mock or a caller's fetcher.
 /**
  * @param {(ctx: Context, url: string, fetchdef: any) => Promise<any>} inner
  * @returns {(ctx: Context, url: string, fetchdef: any) => Promise<any>}
@@ -259,8 +288,10 @@ module.exports = {
   bareOf,
   bareRefusal,
   isBare,
+  linkOf,
   linkOrigins,
   markBare,
   originOf,
   serverUrl,
+  trustHolds,
 }

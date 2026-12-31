@@ -178,6 +178,21 @@ class ProjectNameOrigin
         return is_array($fetchdef) && ($fetchdef['bare'] ?? null) instanceof ProjectNameBareRecord;
     }
 
+    // The client's own tls trust judges the API's origins, and where a request
+    // that is not bare began, as its credentials went there.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param mixed $url
+     * @param mixed $first
+     * @param mixed $fetchdef
+     * @return bool
+     */
+    public static function trustHolds(?ProjectNameContext $ctx, mixed $url, mixed $first, mixed $fetchdef): bool
+    {
+        return (!self::isBare($fetchdef) && self::originOf($first) === self::originOf($url))
+            || self::apiOrigin($ctx, $url);
+    }
+
     // The record of a bare request: its definition's, else its call's for the URL.
     // While a call has one on its way, a request to neither its URL nor one of the
     // API's origins is that request with its URL changed.

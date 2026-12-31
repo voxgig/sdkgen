@@ -654,7 +654,8 @@ func pnLoaded(t *testing.T) string {
 	client, _ := plClient(t, nil)
 	for _, ent := range plEntities(client, nil) {
 		points, _ := vs.GetPath(client.GetRootCtx().Config, []any{"entity", ent.GetName(), "op", "load", "points"}).([]any)
-		if 1 != len(points) || nil != vs.GetPath(points[0], "args.query") || "raw" == vs.GetPath(points[0], "response.kind") {
+		if 1 != len(points) || nil != vs.GetPath(points[0], "args.query") || nil != vs.GetPath(points[0], "select.$action") ||
+			"raw" == vs.GetPath(points[0], "response.kind") {
 			continue
 		}
 		if params, _ := vs.GetPath(points[0], "args.params").([]any); 1 == len(params) && "id" == vs.GetPath(params[0], "name") {
@@ -1148,29 +1149,29 @@ func TestPlainAFileOfAMultipartIsTakenOrRefusedAsAWholeBodyIs(t *testing.T) {
 	}
 }
 
-// pnTaken tells whether a request takes one of the names a call gives. A GraphQL request
-// takes what the variables of its document do, one of which may be the whole call.
-func pnTaken(config map[string]any, entity string, op string, names []string, doc string) bool {
-	ops := core.ToMapAny(core.ToMapAny(core.ToMapAny(config["entity"])[entity])["op"])
-	points, _ := core.ToMapAny(ops[op])["points"].([]any)
-	for _, point := range points {
-		graphql := core.ToMapAny(core.ToMapAny(point)["graphql"])
-		if "" == doc || doc != graphql["doc"] {
-			continue
-		}
-		vars, _ := graphql["vars"].([]any)
-		return slices.ContainsFunc(vars, func(v any) bool {
-			from, _ := core.ToMapAny(v)["from"].(string)
-			return "" == from || slices.Contains(names, from)
+// pnTaken tells whether a point's request takes one of the names a call gives. A raw body
+// holds none, so an argument has to. A GraphQL request takes what the variables of its
+// document do, and one that names nothing takes the whole call.
+func pnTaken(point map[string]any, names []string) bool {
+	given := func(path string, key string) bool {
+		items, _ := vs.GetPath(point, path).([]any)
+		return slices.ContainsFunc(items, func(item any) bool {
+			name, _ := core.ToMapAny(item)[key].(string)
+			return slices.Contains(names, name)
 		})
 	}
-	return true
+	if nil != point["graphql"] {
+		names = append(names, "")
+		return given("graphql.vars", "from")
+	}
+	return "raw" != vs.GetPath(point, "body.kind") || given("args.params", "name") ||
+		given("args.query", "name") || given("args.header", "name") || given("args.cookie", "name")
 }
 
 func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 	off := map[string]any{"active": false}
 	var sent string
-	var asked struct{ Query string }
+	var point map[string]any
 	client := newClient(atPath(map[string]any{"base": "http://h", "auth": off,
 		"feature": map[string]any{"retry": off, "cache": off, "validate": off},
 		"system": map[string]any{"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
@@ -1179,11 +1180,15 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				body, _ = io.ReadAll(stream)
 			}
 			sent = fmt.Sprintf("%s %v %s", url, fetchdef["headers"], body)
-			asked.Query = ""
-			_ = json.Unmarshal(fmt.Appendf(nil, "%s", body), &asked)
 			return map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
 				"json": func() any { return map[string]any{} }}, nil
 		}}}))
+	utility := client.GetRootCtx().Utility
+	fetcher := utility.Fetcher
+	utility.Fetcher = func(ctx *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+		point = ctx.Point
+		return fetcher(ctx, url, fetchdef)
+	}
 	ran := 0
 	for _, ent := range plEntities(client, nil) {
 		for _, op := range []string{"Load", "Create", "Update", "Patch", "Remove"} {
@@ -1211,8 +1216,7 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 			}
 			sent = ""
 			call.Call([]reflect.Value{arg, reflect.ValueOf(map[string]any{})})
-			if 0 == len(numbers) || "" == sent ||
-				!pnTaken(client.GetRootCtx().Config, ent.GetName(), strings.ToLower(op), numbers, asked.Query) {
+			if 0 == len(numbers) || "" == sent || !pnTaken(point, numbers) {
 				continue
 			}
 			ran++

@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { opAction, opKeys } from '../../utility/OpKeyUtility'
+import { opAction, opKeys, opsHeld } from '../../utility/OpKeyUtility'
 
 
 class RbacFeature extends BaseFeature {
@@ -34,31 +34,31 @@ class RbacFeature extends BaseFeature {
       return
     }
 
-    const required = this._required(ctx)
-    if (null == required) {
-      if (true === this._options.deny) {
-        return this._reject(ctx, '<default-deny>')
-      }
+    const asked = this._required(ctx)
+    if (true === this._options.deny && asked.includes(undefined)) {
+      return this._reject(ctx, '<default-deny>')
+    }
+    const required = asked.filter((permission: any) => null != permission)
+    if (0 === required.length) {
       return
     }
 
-    if (this._granted.has('*') || this._granted.has(required)) {
-      this._track(ctx, required, true)
+    const missing = this._granted.has('*') ? undefined :
+      required.find((permission: string) => !this._granted.has(permission))
+    if (null == missing) {
+      this._track(ctx, required[0], true)
       return
     }
 
-    return this._reject(ctx, required)
+    return this._reject(ctx, missing)
   }
 
 
-  _required(this: any, ctx: any): string | null {
+  // What the rules ask of each operation, undefined for one that has no rule.
+  _required(this: any, ctx: any): (string | undefined)[] {
     const rules = this._options.rules || {}
-    for (const key of opKeys(ctx)) {
-      if (null != rules[key]) {
-        return rules[key]
-      }
-    }
-    return null
+    return opsHeld(ctx).map((held) =>
+      opKeys(ctx, held).map((key) => rules[key]).find((rule) => null != rule))
   }
 
 

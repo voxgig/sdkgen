@@ -727,6 +727,9 @@ V_GIVE_ERR(fetcher_util, (Fetcher* self, Context* ctx, const char* url, voxgig_v
                           PNError** err), (self, ctx, url, fetchdef, &failed))
 V_GIVE_ERR(http_fetch, (Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err),
            (ctx, url, fetchdef, &failed))
+V_GIVE_ERR(http_fetch_hop, (Context* ctx, const char* first, const char* url,
+                            voxgig_value* fetchdef, PNError** err),
+           (ctx, first, url, fetchdef, &failed))
 V_GIVE_ERR(utility_fetch, (Utility* u, Context* ctx, const char* url, voxgig_value* fetchdef,
                            PNError** err), (u, ctx, url, fetchdef, &failed))
 V_GIVE_ERR(bare_checked, (Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err),

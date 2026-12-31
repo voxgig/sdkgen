@@ -133,6 +133,12 @@ defmodule ProjectName.Origin do
   @spec bare?(term()) :: boolean()
   def bare?(fetchdef), do: is_struct(H.get_ctx_prop(fetchdef, "bare"), Bare)
 
+  # The client's own tls trust judges the API's origins, and where a request
+  # that is not bare began, as its credentials went there.
+  @spec trust_holds?(Utility.vmap() | nil, binary(), binary(), term()) :: boolean()
+  def trust_holds?(ctx, url, first, fetchdef),
+    do: (not bare?(fetchdef) and origin_of(first) == origin_of(url)) or api_origin?(ctx, url)
+
   # The bare requests a call has on its way, the newest last.
   @spec bare_calls(Utility.vmap() | nil) :: [struct()]
   def bare_calls(ctx) do

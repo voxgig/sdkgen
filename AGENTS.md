@@ -1417,7 +1417,9 @@ emitted broken source reached the fleet unchallenged.
   to a file that an answer hands out (`bn.link`; `links` in the generated config)
   is a secret whose name need not say so. ts and js look the links up in the
   call's own records whenever they clean (`callLinks`) and register none, since a
-  list holds many. What a text holds to mask is found in the text as it came, and
+  list holds many. A link that moves a file is registered for its call from that
+  request on, with the headers and form fields it states (`registerStated`).
+  What a text holds to mask is found in the text as it came, and
   masked at once (`maskSpans`): masked one kind after another, the first mask
   hides what the next looks for.
 - **A body of bytes is DESCRIBED in a cleaned copy, never copied (ADR-006).**
@@ -1464,7 +1466,18 @@ emitted broken source reached the fleet unchallenged.
   redirect(s), M followed` and, with the option on, `secrets: exchange
   opt-in followed N redirect(s) on its own origin, refused M, E elsewhere`.
   The secrets lanes require both lines. A new request of a feature's own
-  needs the same answer.
+  needs the same answer. The file that the `indirect` plugin moves is no such
+  request: it goes through the transport, where `retry` and `timeout` hold it,
+  as a bare request (`bareRequest`) at another origin and as `direct()` asks at
+  one of the API's.
+- **The client's own TLS trust follows its credentials.** `tls.fingerprint`
+  and `tls.ca` judge the certificate at the API's origins, and where a request
+  that is not bare was first sent (`trustHolds` in each target's origin
+  utility). The platform's trust store judges any other origin: a redirect hop
+  to storage, or a link. So a transport asks per hop, never once per call, and
+  a supplied `system.fetch` decides for itself. The "tls option" lanes in
+  `generatedcompile.test.ts` redirect to a server that only the platform
+  trusts, and to one with the API's own certificate.
 - **A file is not the cache's to read, and `stream()` sends no body.** The
   `cache` feature decides from the declared media type before it touches a
   body: one that declares a type other than JSON is passed on as the

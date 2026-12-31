@@ -134,6 +134,17 @@ module ProjectNameUtilities
     fetchdef.is_a?(Hash) && fetchdef["bare"].is_a?(Hash)
   end
 
+  # The client's own tls trust judges the API's origins, and where a request
+  # that is not bare began, as its credentials went there.
+  # @param ctx [ProjectNameContext, nil]
+  # @param url [String]
+  # @param first [String]
+  # @param fetchdef [Object]
+  # @return [Boolean]
+  def self.trust_holds?(ctx, url, first, fetchdef)
+    (!bare?(fetchdef) && origin_of(first) == origin_of(url)) || api_origin?(ctx, url)
+  end
+
   # The record of a bare request: its definition's, else its call's for the URL.
   # While a call has one on its way, a request to neither its URL nor one of the
   # API's origins is that request with its URL changed.

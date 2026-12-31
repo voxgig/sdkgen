@@ -544,7 +544,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
           check_eq "body" (arrived ()).a_body (String.make 1024 'b'))) raw_writes;
   List.iter (fun ename ->
       (* A raw binary body that is no slot is the operation's own: in test
-         mode the operation answers its record, and no bytes are kept. *)
+         mode it answers as declared, a record or text, and no bytes are kept. *)
       if not (session_entity ename) then
         List.iter (fun op ->
             List.iter (fun point ->
@@ -559,7 +559,8 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
                       let got = run_op ent op ~sources:[(Sdk_binary.raw_body_key, src)] (jo (match_ @ select point)) in
                       check "resolves to the entity" (got == ent);
                       let made = ent.e_data_get () in
-                      check ("the record has no id: " ^ jsonify made) (not (is_nullish (getp made "id")));
+                      let text = getp (getp point "response") "kind" = Str "raw" in
+                      check ("the record has no id: " ^ jsonify made) (text || not (is_nullish (getp made "id")));
                       check "the bytes reached the record" (not (contains (jsonify made) "plain "));
                       check "the bytes were kept" (keysof (getp (Sdk_features.test_slots cl) ename) = []))
               ) (points ename op)) ["create"; "update"; "patch"];

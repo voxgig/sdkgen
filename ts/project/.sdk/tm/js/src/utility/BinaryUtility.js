@@ -4,6 +4,25 @@ const { RAW_BODY, isRawValue, isStream } = require('./MediaUtility')
 
 /** @typedef {{ name: string, field: any, value: any, binary: boolean }} BodyItem */
 /** @typedef {{ name?: string, type?: string }} SourceOptions */
+/** @typedef {Record<string, any>} MoveOptions */
+// A file at a URL the caller holds, moved as a slot handle moves an entity's.
+/**
+ * @typedef {{
+ *   bytes: (opts?: MoveOptions, ctrl?: MoveOptions) => Promise<Uint8Array>,
+ *   put: (source: any, opts?: MoveOptions, ctrl?: MoveOptions) => Promise<BinaryFar>,
+ *   stream: (opts?: MoveOptions, ctrl?: MoveOptions) => Promise<any>,
+ *   open: (opts?: MoveOptions, ctrl?: MoveOptions) => Promise<any>,
+ *   pipe: (sink: any, opts?: MoveOptions, ctrl?: MoveOptions) => Promise<BinaryFar>,
+ *   save: (path: string, opts?: MoveOptions, ctrl?: MoveOptions) => Promise<BinaryFar>,
+ *   saveInto: (dir: string, opts?: MoveOptions, ctrl?: MoveOptions) => Promise<BinaryFar>,
+ *   info: () => Record<string, any> | undefined,
+ *   token: () => Record<string, any> | undefined,
+ * }} BinaryFar
+ */
+/**
+ * @typedef {{ method?: string, headers?: Record<string, string>, type?: string, digest?: string,
+ *   expires?: string | number }} FarOptions
+ */
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Point>} Point */
 
@@ -212,6 +231,18 @@ function isSource(value) {
 }
 
 
+// What a write was handed, as a source. Undefined for what is none, such as
+// a bare stream.
+/**
+ * @param {any} value
+ * @returns {BinarySourceBase | undefined}
+ */
+function asSource(value) {
+  return value instanceof BinarySourceBase ? value :
+    isBlob(value) || isBytes(value) || 'string' === typeof value ? binary.bytes(value) : undefined
+}
+
+
 // A source read from memory: core sends its bytes or Blob as they are.
 /**
  * @param {any} value
@@ -222,20 +253,22 @@ function inMemory(value) {
 }
 
 
-// A client's source constructors. Those beyond bytes belong to a plugin of
-// the binary feature, reached through the client while it is active.
+// A client's source constructors, and the file at a link. Those beyond bytes
+// belong to a plugin of the binary feature, reached through the client while
+// it is active.
 /**
  * @param {any} client
  * @returns {{ bytes: (data: any, opts?: SourceOptions) => BinarySource,
  *   stream: (stream: any, opts?: SourceOptions) => BinarySourceBase,
- *   path: (path: string, opts?: SourceOptions) => BinarySourceBase }}
+ *   path: (path: string, opts?: SourceOptions) => BinarySourceBase,
+ *   link: (url: string, opts?: FarOptions) => BinaryFar }}
  */
 function makeBinary(client) {
   /**
    * @param {string} plugin
    * @param {string} kind
    * @param {any[]} args
-   * @returns {BinarySourceBase}
+   * @returns {any}
    */
   const make = (plugin, kind, args) => {
     const source = client._binary?.source?.(kind)
@@ -249,6 +282,7 @@ function makeBinary(client) {
     bytes: binary.bytes,
     stream: (stream, opts) => make('stream plugin', 'stream', [stream, opts]),
     path: (path, opts) => make('fs plugin', 'path', [path, opts]),
+    link: (url, opts) => make('indirect plugin', 'link', [url, opts]),
   }
 }
 
@@ -297,6 +331,7 @@ class BodyPlan {
     return this.parts.every((part) => !(part instanceof BinarySourceBase) || part.replayable)
   }
 
+  // Counts the bytes of its sources, not those of a form around them.
   /**
    * @param {Context} ctx
    * @returns {ReadableStream<Uint8Array>}
@@ -345,7 +380,7 @@ class BodyPlan {
           plan.#open.add(opened)
         }
         else if (0 < part.byteLength) {
-          return count(part)
+          return part
         }
       }
     }
@@ -635,6 +670,7 @@ function bodyItems(body, data, lifted) {
 
 
 module.exports = {
+  asSource,
   cutUtf8,
   BinarySource,
   BinarySourceBase,

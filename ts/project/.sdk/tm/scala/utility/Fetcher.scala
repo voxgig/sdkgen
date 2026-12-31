@@ -189,12 +189,18 @@ object Fetcher {
   // to follow nothing: each hop passes the GET-only guard; past REDIRECT_MAX
   // hops, or where a body would go to another origin, the 3xx is the answer,
   // except to a request that carries a file, which never resolves on one.
+  // `first` is where the chain began.
   @scala.annotation.tailrec
   private[utility] def followRedirects(ctx: Context, fullurl: String, fetchdef: JMap[String, Object],
       hops: Int = 0, supplied: (String, JMap[String, Object]) => Object = null,
-      left: Boolean = false): Object = {
+      left: Boolean = false, first: String = null): Object = {
+    val began = if (first == null) fullurl else first
     val answer: Object =
-      if (supplied == null) fetchOnce(ctx, fullurl, fetchdef, tlsTrust(ctx))
+      if (supplied == null) {
+        val trust = tlsTrust(ctx)
+        fetchOnce(ctx, fullurl, fetchdef,
+          if (trust != null && Origin.trustHolds(ctx, fullurl, began, fetchdef)) trust else null)
+      }
       else {
         val asked = new LinkedHashMap[String, Object](fetchdef)
         asked.put("redirect", "manual")
@@ -316,7 +322,7 @@ object Fetcher {
         nextdef
       else signer(ctx, next.toString, nextdef)
 
-    followRedirects(ctx, next.toString, signed, hops + 1, supplied, gone)
+    followRedirects(ctx, next.toString, signed, hops + 1, supplied, gone, began)
   }
 
   // An answer the SDK does not hand on lets its body go, as the transport

@@ -4,7 +4,9 @@
 import { KIT } from '@voxgig/apidef'
 
 import { isIfMatch } from './opExample'
-import { activeArgs, carriedItems, opPointAt, opReachable, opReachableAt, ownPoint, selectablePoints } from './opShape'
+import {
+  activeArgs, carriedItems, filePointAt, opReachable, opReachableAt, ownPoint, selectablePoints,
+} from './opShape'
 import { pointParts } from './pointPath'
 import { pointSelect } from './sentArg'
 
@@ -162,7 +164,7 @@ function fillFileSteps(kit: any): void {
       const moved = (0 < files.length ? files : [{}]).map((file: any) => {
         const slot = String(file.field ?? file.action ?? '')
         const given = [...Object.keys(step.m ?? {}), ...own]
-        const point = opPointAt(op, given, String(file.action ?? ''))
+        const point = filePointAt(op, given, file)
         const asks: string[] = pointSelect(point)?.exist ?? []
         const lacking = asks.filter((name) => !given.includes(name))
         const value = (name: string) => values[name] ?? ('id' === name ? flow.entity : name) + '01'

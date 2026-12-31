@@ -102,8 +102,8 @@
                     {:label (str ename "." opname ": slot \"" (slot p) "\" round-trips offline") :kind :store-write
                      :entity ename :op opname :action (vs/getprop (vs/getprop p "select") "$action") :point p
                      :read (some #(when (and (bin? (vs/getprop % "response")) (= (slot p) (slot %))) %) (pts ent "load"))})
-                  ;; A raw binary body that is no slot is the operation's own: in
-                  ;; test mode the operation answers its record, and no bytes are kept.
+                  ;; A raw binary body that is no slot is the operation's own: in test
+                  ;; mode it answers as declared, a record or text, and no bytes are kept.
                   (for [opname ["create" "update" "patch"] :when (not (session? ename))
                         p (pts ent opname)
                         :let [action (vs/getprop (vs/getprop p "select") "$action")]
@@ -118,11 +118,14 @@
                      :media (vs/getprop field "media")
                      :read (some #(when (= (vs/getprop field "name") (slot %)) %) (pts ent "load"))})
                   ;; A record created where nothing was seeded is read back by
-                  ;; the entity's plain load, where it has one.
+                  ;; the entity's plain load, where it has one and the create
+                  ;; answers a record.
                   (when-let [load (some #(when (and (= "" (slot %)) (not= "raw" (vs/getpath % "response.kind"))
                                                     (not (false? (vs/getprop % "active")))) %)
                                         (pts ent "load"))]
-                    (for [p (pts ent "create") :when (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))]
+                    (for [p (pts ent "create")
+                          :when (and (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))
+                                     (not= "raw" (vs/getpath p "response.kind")))]
                       {:label (str ename ".create: a record created where nothing was seeded is kept")
                        :kind :store-kept :entity ename :op "create"
                        :action (vs/getprop (vs/getprop p "select") "$action") :point p :read load})))]
@@ -357,7 +360,8 @@
         (let [made ((:data-get ent))
               kept (vs/getprop ((get @(test-feature sdk) "slots")) entity)]
           (t/is-true (vs/ismap made) "no record was answered")
-          (t/is-some (vs/getprop made "id") (str "the record has no id: " (vs/jsonify made)))
+          (when (not= "raw" (vs/getpath point "response.kind"))
+            (t/is-some (vs/getprop made "id") (str "the record has no id: " (vs/jsonify made))))
           (t/is-false (str/includes? (vs/jsonify made) "plain ") "the bytes reached the record")
           (t/is-true (or (nil? kept) (zero? (vs/size kept))) "the bytes were kept")))
 
