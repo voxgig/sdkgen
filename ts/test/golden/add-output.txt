@@ -182,7 +182,7 @@ src/cmp/clojure/ReadmeTopTest_clojure.ts d89c5dc12893
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
 src/cmp/clojure/TestClean_clojure.ts 9aba0e7b5005
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
-src/cmp/clojure/TestEntity_clojure.ts 97ce61f53632
+src/cmp/clojure/TestEntity_clojure.ts b37169ecc0fe
 src/cmp/clojure/Test_clojure.ts 1c37e88012c9
 src/cmp/clojure/Wording_clojure.ts 8f3a36f00693
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
@@ -625,7 +625,7 @@ src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts ea9957912524
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
-src/cmp/elixir/TestEntity_elixir.ts b60298112ddd
+src/cmp/elixir/TestEntity_elixir.ts b26c3798cd55
 src/cmp/elixir/TestHeap_elixir.ts e73712438ec1
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts 32a62710a3de

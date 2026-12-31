@@ -53,7 +53,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const ops: any = entity.op || {}
   const hasLoad = opReachable(ops.load, ['id'])
   const hasList = opReachable(ops.list, [])
-  const hasCreate = opReachable(ops.create, ['name']) && !createsFile(entity)
+  const hasCreate = opReadsRecord(ops.create, ['name']) && !createsFile(entity)
 
   const fixture = `${props.ctx$.stdrep.SDKREL}/.sdk/test/entity/${ename}/${EName}TestData.json`
   const bad = invalidRequest(entity)

@@ -13,6 +13,7 @@ import {
   leftWrites,
   invalidRequest,
   opReachable,
+  opReadsRecord,
 } from '@voxgig/sdkgen'
 import { clojureAccessor } from './Language_clojure'
 
@@ -40,7 +41,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
   // Each smoke call passes only what it shows, so a bare call must reach a
   // route: a name for create, nothing for list.
-  const hasCreate = opReachable(e.op?.create, ['name']) && !createsFile(e)
+  const hasCreate = opReadsRecord(e.op?.create, ['name']) && !createsFile(e)
   const hasList = opReachable(e.op?.list, [])
 
   // Accessor existence.
