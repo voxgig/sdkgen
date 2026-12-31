@@ -141,8 +141,7 @@ a `list` fails instead, since a stream is no list of records. A call reaches
 the result through its control's `explain` record (`explain.result`), and
 a failed call through the error's `result`. Both are cleaned copies:
 cleaning masks a credential in the text and describes a body of bytes
-rather than copying it. In every bundled target but `c`, `cpp`, `zig`,
-`ocaml`, `elixir`, and `rust` it also masks the fields that a
+rather than copying it. It also masks the fields that a
 [sensitive name](./secret-redaction.md#two-layers) covers in the text, and the
 links to a file that the model says the answer hands out, as it does in
 `body`, and leaves the rest of the text verbatim. A transport that offers no

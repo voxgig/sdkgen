@@ -31,37 +31,32 @@ it is replaced by the mask. The SDK never has to guess what a secret looks
 like, because it is the code that received it.
 
 A signed storage link that a redirect names is a secret too, since whoever
-holds it can fetch the file. In every bundled target but `c`, `cpp`, `zig`,
-`ocaml`, `elixir`, and `rust` the call that met it registers it for itself:
-the whole URL, the URL without its scheme, and its query. The registration
-ends with the call, so a client that moves many files does not collect their
-links. The URL of an upload session on another origin is the exception: the
-SDK keeps it for the session, so the client keeps each of these masked for as
-long as it lives. A query value is masked on its own where `clean.keys` covers
-its name, or where it is 16 characters or longer, holds no white space, and is
-not a media type. A shorter one, such as the `host` and `3600` that a link
-states beside its signature, is masked only inside the URL, since a mask for
-it alone would hide that word everywhere else in the call's record. In the
-other targets the client registers the URL and every query value, and keeps
-them for as long as it lives.
+holds it can fetch the file. The call that met it registers it for itself: the
+whole URL, the URL without its scheme, and its query. The registration ends
+with the call, so a client that moves many files does not collect their links.
+The URL of an upload session on another origin is the exception: the SDK keeps
+it for the session, so the client keeps each of these masked for as long as it
+lives. A query value is masked on its own where `clean.keys` covers its name,
+or where it is 16 characters or longer, holds no white space, and is not a
+media type. A shorter one, such as the `host` and `3600` that a link states
+beside its signature, is masked only inside the URL, since a mask for it alone
+would hide that word everywhere else in the call's record.
 
 An answer can hand out such a link itself: the URL to send a file to, or to
 read one from. The model says where it stands, as
 [`bn.link`](../reference/model.md#files-what-a-project-declares-and-reads).
-Every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and `rust`
-reads the links from the records of the call each time it cleans something,
-and masks each one wherever it occurs: in the body, the text, and the headers
-of the answer, in what the entity holds, and in what a later call of that
-entity sends. The encoded forms are masked as well. Nothing is registered, so
-a list of a thousand records adds nothing to the client. The entity holds each
-link as the server sent it, since that is what the caller asked for. A link
-can also state headers and form fields for the request that moves the file. In
-the call that [moves it](../reference/features.md#files-behind-a-link) their
-values are masked too. A media type, a word of fewer than eight characters,
-and a number are masked there only where `clean.keys` covers the name. An
-answer that only lists the link shows every value whose name it does not
-cover. In the other targets such a link shows in what leaves the SDK, unless
-its field has a sensitive name.
+The SDK reads the links from the records of the call each time it cleans
+something, and masks each one wherever it occurs: in the body, the text, and
+the headers of the answer, in what the entity holds, and in what a later call
+of that entity sends. The encoded forms are masked as well. Nothing is
+registered, so a list of a thousand records adds nothing to the client. The
+entity holds each link as the server sent it, since that is what the caller
+asked for. A link can also state headers and form fields for the request that
+moves the file. In the call that
+[moves it](../reference/features.md#files-behind-a-link) their values are
+masked too. A media type, a word of fewer than eight characters, and a number
+are masked there only where `clean.keys` covers the name. An answer that only
+lists the link shows every value whose name it does not cover.
 
 **The key-name layer.** `clean.keys` names fields whose values are masked
 wherever they occur in a structure, whether or not the value is registered.
@@ -72,16 +67,13 @@ covers `set-cookie`. This is what masks a session token in a response
 header the SDK never issued.
 
 A field can also sit in a text: a result keeps the answer of the server as
-`text` beside the `body` parsed from it. In every bundled target but `c`,
-`cpp`, `zig`, `ocaml`, `elixir`, and `rust` this layer reads the JSON inside a
+`text` beside the `body` parsed from it. This layer reads the JSON inside a
 text and masks the same fields there, each where it stands, and the rest of
 the text stays as the server wrote it. That holds for an event stream, for a
 list of JSON lines, for JSON held in a JSON string, and for a text that is cut
 short. JSON inside strings is followed eight strings deep. Inside the eighth,
 a string with an escape is masked whole, since each string that is written
-back doubles the backslashes inside it. In the other targets only registered
-values are masked in a text, so an access token that the server sent under
-`access_token` shows in `text` where `body` masks it.
+back doubles the backslashes inside it.
 
 ## One choke point
 
@@ -262,25 +254,23 @@ require as well. An SDK whose API has no such operation skips this sweep.
 
 A third sweep answers a file transfer with a redirect to a signed link on
 another origin and searches every surface for the link's path and signature.
-It prints `clean: capability swept N surface(s), 0 leak(s)`. In every bundled
-target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and `rust` it also counts
+It prints `clean: capability swept N surface(s), 0 leak(s)`. It also counts
 what the client still holds once the call has ended, and the calls whose mask
 hid an ordinary word that the link states:
 `clean: capability left N value(s) with the client, hid plain words in N call(s)`.
 Both must be zero. An SDK whose API has no file slot skips this sweep.
 
-In every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and `rust`,
-a fourth sweep answers an operation with texts that state a marker under a
+A fourth sweep answers an operation with texts that state a marker under a
 sensitive name: JSON, JSON in a JSON string, an event stream, JSON lines, and
 a text cut short. It searches every surface for the marker and prints
 `clean: answer swept N surface(s), 0 leak(s)`. The entity that the operation
 returns holds the marker, since it is the caller's data.
 
-A fifth, in the same targets, answers an operation with a link in each place
-the model names, under a status of success and then under one of an error. It
-searches every surface for the link in each form, and the client for what it
-kept, and prints `clean: link swept N surface(s), 0 leak(s)`. An SDK whose API
-hands out no link skips it.
+A fifth answers an operation with a link in each place the model names, under
+a status of success and then under one of an error. It searches every surface
+for the link in each form, and the client for what it kept, and prints
+`clean: link swept N surface(s), 0 leak(s)`. An SDK whose API hands out no
+link skips it.
 
 ## See also
 
