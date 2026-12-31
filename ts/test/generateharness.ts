@@ -3522,6 +3522,13 @@ function wideModel(widths: number[]): string {
 }
 
 
+// Records whose fields differ in the case of their first letter, one to a width.
+function casedModel(widths: number[]): string {
+  return widths.map((fields, i) => crudEntity('cased' + String.fromCharCode(97 + i),
+    ['Data', 'data', ...Array.from({ length: fields }, (_, f) => 'f' + f)])).join('')
+}
+
+
 // Each JVM target's widest type that keeps its shape, beside one a field wider.
 // Each width is the fields beside the id.
 const WIDE_WIDTHS: Record<string, number[]> = {
@@ -3821,6 +3828,7 @@ export {
   withoutGoColumns,
   largeModel,
   wideModel,
+  casedModel,
   WIDE_WIDTHS,
   matchSlotModel,
   actionEntities,

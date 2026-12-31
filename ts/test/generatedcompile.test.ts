@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, argumentEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, DECLARED_SHAPES, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, argumentEntities, largeModel, wideModel, casedModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, DECLARED_SHAPES, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -27976,7 +27976,8 @@ describe('a type past what a JVM method takes compiles', () => {
     }
 
     const sdkroot = Path.join(tmp, 'kotlin')
-    const files = await generateTo('kotlin', sdkroot, wideModel(WIDE_TYPES.kotlin.widths))
+    const files = await generateTo('kotlin', sdkroot,
+      wideModel(WIDE_TYPES.kotlin.widths) + casedModel([0, WIDE_TYPES.kotlin.widths[1]]))
 
     const built = run(gradle, ['--console=plain', 'compileKotlin'], sdkroot, undefined, LARGE_TIMEOUT_MS)
     if (built.timedOut) return t.skip('kotlin: ' + tail(built.out, 3))
