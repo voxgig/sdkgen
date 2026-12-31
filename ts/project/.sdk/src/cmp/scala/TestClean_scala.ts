@@ -1166,7 +1166,9 @@ object SdkCleanTestMain {
     val headers = om()
     Struct.getprop(target.point, "links").asInstanceOf[JList[Object]].forEach { link =>
       val at = String.valueOf(Struct.getprop(link, "url"))
-      if (at.startsWith("header:")) headers.put(at.substring(7).toLowerCase(java.util.Locale.ROOT), CAPABILITY)
+      // Another URL than the record's, which its mask would hide.
+      if (at.startsWith("header:")) headers.put(at.substring(7).toLowerCase(java.util.Locale.ROOT),
+        CAPABILITY.replace(CAP_HOST, "other.example.net"))
       else SdkTestSupport.place(record, at, CAPABILITY)
     }
     val answer: Object = if ("list" == target.op) SdkTestSupport.jl(record) else record

@@ -183,7 +183,7 @@ src/cmp/clojure/ReadmeTopHowto_clojure.ts ea5788a0847e
 src/cmp/clojure/ReadmeTopQuick_clojure.ts 73350c6e0dd8
 src/cmp/clojure/ReadmeTopTest_clojure.ts d89c5dc12893
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
-src/cmp/clojure/TestClean_clojure.ts 7531500a5972
+src/cmp/clojure/TestClean_clojure.ts 4c776aa5ecfb
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
 src/cmp/clojure/TestEntity_clojure.ts b37169ecc0fe
 src/cmp/clojure/Test_clojure.ts 1c37e88012c9
@@ -276,7 +276,7 @@ tm/clojure/src/sdk/codec/form.clj a4a9119f9088
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj 00fcf3faf5ab
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj 4c407a0fa833
+tm/clojure/src/sdk/core.clj cbaeaf936da9
 tm/clojure/src/sdk/features.clj 0fd64c976922
 tm/clojure/src/sdk/make_options.clj a039d4c68d1d
 tm/clojure/src/sdk/option.clj e60610624518
@@ -500,7 +500,7 @@ src/cmp/csharp/ReadmeTopQuick_csharp.ts ca0e538b4a5f
 src/cmp/csharp/ReadmeTopTest_csharp.ts 1f8e5aab1bdb
 src/cmp/csharp/Schema_csharp.ts f39c67ccb310
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
-src/cmp/csharp/TestClean_csharp.ts 6b4d3d9afeca
+src/cmp/csharp/TestClean_csharp.ts 851ff0aeb7ed
 src/cmp/csharp/TestDirect_csharp.ts adb7d34dd255
 src/cmp/csharp/TestEntity_csharp.ts ce27d2a2ec5e
 src/cmp/csharp/Test_csharp.ts 22c26390aa7a
@@ -558,7 +558,7 @@ tm/csharp/test/sdk-test-control.json 1368770ffc61
 tm/csharp/test/vendor/omni/Runner.cs f714423c8709
 tm/csharp/test/vendor/omni/Util.cs 46bfcde18c79
 tm/csharp/utility/Binary.cs 97abddb5b7be
-tm/csharp/utility/Clean.cs b8499cf8a677
+tm/csharp/utility/Clean.cs 84094cf0cac1
 tm/csharp/utility/Done.cs 9e6178a19e59
 tm/csharp/utility/FeatureAdd.cs 5a5f0fd34beb
 tm/csharp/utility/FeatureHook.cs 923e6654ee06
@@ -924,7 +924,7 @@ src/cmp/java/ReadmeTopQuick_java.ts 0b2064b5f4d1
 src/cmp/java/ReadmeTopTest_java.ts 6197ae905000
 src/cmp/java/Schema_java.ts b1642a263dd5
 src/cmp/java/SdkError_java.ts 2957202451b0
-src/cmp/java/TestClean_java.ts 59518e47903d
+src/cmp/java/TestClean_java.ts d76eca4870b0
 src/cmp/java/TestDirect_java.ts d949de62c28a
 src/cmp/java/TestEntity_java.ts dfdfa1927a6d
 src/cmp/java/Test_java.ts 941460b7f312
@@ -994,7 +994,7 @@ tm/java/test/vendor/omni/Util.java 82ec6daef445
 tm/java/utility/Binary.java 57bacd904f33
 tm/java/utility/BodyPlan.java 74e77fea2424
 tm/java/utility/CallerFetchError.java 6cc3d93ba93f
-tm/java/utility/Clean.java c8d5d184466f
+tm/java/utility/Clean.java bfa56d788f71
 tm/java/utility/Done.java 539e95bb155a
 tm/java/utility/FeatureAdd.java 77fd1ce39d5a
 tm/java/utility/FeatureHook.java 8cb7ddb1fd87
@@ -1211,7 +1211,7 @@ src/cmp/kotlin/ReadmeTopQuick_kotlin.ts bbaa032d1543
 src/cmp/kotlin/ReadmeTopTest_kotlin.ts 8ec77129509d
 src/cmp/kotlin/Schema_kotlin.ts bfef969df3e5
 src/cmp/kotlin/SdkError_kotlin.ts dc0cd7ddcc31
-src/cmp/kotlin/TestClean_kotlin.ts 77adf39fc596
+src/cmp/kotlin/TestClean_kotlin.ts 49e2eef01cf2
 src/cmp/kotlin/TestDirect_kotlin.ts ba7996b344a3
 src/cmp/kotlin/TestEntity_kotlin.ts 8478e4cc5cad
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
@@ -1278,7 +1278,7 @@ tm/kotlin/test/vendor/omni/Runner.kt 1553a6783bd6
 tm/kotlin/test/vendor/omni/Util.kt e4315f70ca7a
 tm/kotlin/utility/Binary.kt 783bb5077b53
 tm/kotlin/utility/BodyPlan.kt d948d2c8d9a9
-tm/kotlin/utility/Clean.kt ad28198fd31b
+tm/kotlin/utility/Clean.kt 5826fa681080
 tm/kotlin/utility/Done.kt c2d283284241
 tm/kotlin/utility/FeatureAdd.kt a38599ce50f1
 tm/kotlin/utility/FeatureHook.kt 74232ed33401
@@ -2264,7 +2264,7 @@ src/cmp/scala/ReadmeTopHowto_scala.ts 8b1654aa31bf
 src/cmp/scala/ReadmeTopQuick_scala.ts 9cfa49378061
 src/cmp/scala/ReadmeTopTest_scala.ts 861bc1cd2126
 src/cmp/scala/Schema_scala.ts a6a2aedbaff3
-src/cmp/scala/TestClean_scala.ts 2c11248bc051
+src/cmp/scala/TestClean_scala.ts ddb29b356ec0
 src/cmp/scala/TestDirect_scala.ts 15bd34ffaec3
 src/cmp/scala/TestEntity_scala.ts bbd340ab5d0e
 src/cmp/scala/Test_scala.ts d61c44d8daca
@@ -2414,7 +2414,7 @@ tm/scala/utility/Make.scala 6a20ee51a9dd
 tm/scala/utility/MakeOptions.scala 3205538a464f
 tm/scala/utility/MakeSpec.scala bdf2a432ad2d
 tm/scala/utility/Media.scala f6752f4334cf
-tm/scala/utility/Misc.scala 76ff662bf42e
+tm/scala/utility/Misc.scala 64ad9e84c323
 tm/scala/utility/Option.scala 2dc4cf0cebcf
 tm/scala/utility/Origin.scala 27c8c73767a0
 tm/scala/utility/Plain.scala cc7933afc845
@@ -2464,7 +2464,7 @@ src/cmp/swift/ReadmeTopQuick_swift.ts 9cfc1b1b3256
 src/cmp/swift/ReadmeTopTest_swift.ts c5341e72dc7a
 src/cmp/swift/Schema_swift.ts c3296ddea0a9
 src/cmp/swift/SdkError_swift.ts eb21c3a56459
-src/cmp/swift/TestClean_swift.ts 5cd7e5e606e5
+src/cmp/swift/TestClean_swift.ts ce9b8f167416
 src/cmp/swift/TestDirect_swift.ts bf04792863cf
 src/cmp/swift/TestEntity_swift.ts e81cf6fe79f9
 src/cmp/swift/Test_swift.ts 4d8e9b8155ce
@@ -2525,7 +2525,7 @@ tm/swift/Sources/ProjectNameSDK/utility/Option.swift 7a2649f9b55d
 tm/swift/Sources/ProjectNameSDK/utility/Origin.swift 7f51a7d8382e
 tm/swift/Sources/ProjectNameSDK/utility/Prepare.swift 391d0b80b10a
 tm/swift/Sources/ProjectNameSDK/utility/Register.swift 247bfc456547
-tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift 7b6cfb85b938
+tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift 650df7dfff87
 tm/swift/Sources/ProjectNameSDK/utility/Transfer.swift 2137a1e163ce
 tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift 2095baf1565e
 tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift f40dadc08401

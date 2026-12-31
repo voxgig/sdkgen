@@ -1076,7 +1076,9 @@ public class CleanTest {
     for (Object link : (List<Object>) Struct.getprop(op.point, "links")) {
       String at = String.valueOf(Struct.getprop(link, "url"));
       if (at.startsWith("header:")) {
-        headers.put(at.substring(7).toLowerCase(Locale.ROOT), CAPABILITY);
+        // Another URL than the record's, which its mask would hide.
+        headers.put(at.substring(7).toLowerCase(Locale.ROOT),
+            CAPABILITY.replace(CAP_HOST, "other.example.net"));
       }
       else {
         RunnerSupport.place(record, at, CAPABILITY);

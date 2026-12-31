@@ -1109,9 +1109,13 @@
                           (not (entity-instance? v)) (.add ^java.util.Set walked v))
                  (.add nodes v)))
         state (fn [a] (when (instance? clojure.lang.IDeref a) (deref a)))
-        {:keys [body resdata text]} (state (oget ctx :result))]
-    (doseq [path headers]
-      (add (header-value (:headers (state (oget ctx :response))) (lower (subs path 7)))))
+        response (state (oget ctx :response))
+        {:keys [body resdata text]} (state (oget ctx :result))
+        ;; An answer already read has its text on the response before a result is made.
+        ctype (header-value (:headers response) "content-type")
+        text (cond (some? text) text
+                   (not (binary-response? (oget ctx :point) ctype)) (:body response))]
+    (doseq [path headers] (add (header-value (:headers response) (lower (subs path 7)))))
     (walk (held-data (oget ctx :entity)))
     (walk (oget ctx :reqdata))
     (walk body)

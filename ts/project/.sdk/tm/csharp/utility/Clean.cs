@@ -288,11 +288,14 @@ public static partial class SdkUtility
             }
         }
 
+        // An answer already read has its text on the response before a result is made.
+        var type = Response.HeaderValue(ctx.Response?.Headers, "content-type");
+        var read = Response.IsBinary(ctx.Point, type) ? null : ctx.Response?.Body;
         // An event stream, or an answer that did not parse, has its fields there alone.
-        if (result?.Text != null &&
-            (result.Body == null || StructUtils.GetProp(result.Body, RawBody) != null))
+        if ((result?.Text ?? read) is string text &&
+            (result?.Body == null || StructUtils.GetProp(result.Body, RawBody) != null))
         {
-            CleanFieldTexts(result.Text, fields.Select(path => path[^1]).ToHashSet()).ForEach(Add);
+            CleanFieldTexts(text, fields.Select(path => path[^1]).ToHashSet()).ForEach(Add);
         }
 
         return 0 == held.Count && 0 == alone.Count ? CleanLinks.None : new CleanLinks(held.ToList(), alone);

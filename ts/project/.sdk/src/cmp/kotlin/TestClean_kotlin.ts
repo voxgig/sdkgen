@@ -743,7 +743,8 @@ class CleanTest {
     for (link in Struct.getprop(target.point, "links", null) as List<*>) {
       val at = Struct.getprop(link, "url", null).toString()
       if (at.startsWith("header:")) {
-        headers[at.substring(7).lowercase()] = capability
+        // Another URL than the record's, which its mask would hide.
+        headers[at.substring(7).lowercase()] = capability.replace(capHost, "other.example.net")
       } else {
         RunnerSupport.place(record, at, capability)
       }

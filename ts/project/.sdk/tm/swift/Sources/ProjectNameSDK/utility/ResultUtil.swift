@@ -883,8 +883,11 @@ private func cleanCallLinks(_ ctx: Context, _ min: Int) -> Utility.CleanLinks {
     node.asList?.items.forEach(walk)
   }
 
+  // An answer already read has its text on the response before a result is made.
+  let type = Response.headerValue(ctx.response?.headers ?? .noval, "content-type")
+  let read = Response.isBinary(ctx.point, type) ? nil : ctx.response?.body.asString
   // An event stream, or an answer that did not parse, has its fields there alone.
-  if let text = result?.text, isNil(body) || !isNil(gp(body, rawBodyKey)) {
+  if let text = result?.text ?? read, isNil(body) || !isNil(gp(body, rawBodyKey)) {
     let names = Set(fields.map { Array($0[$0.count - 1].utf8) })
     cleanFieldTexts(Array(text.utf8), names).forEach(add)
   }

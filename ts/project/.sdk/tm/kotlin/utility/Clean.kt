@@ -221,9 +221,12 @@ private fun callLinks(ctx: Context?, min: Int): Links {
     }
   }
 
+  // An answer already read has its text on the response before a result is made.
+  val type = Response.headerValue(ctx.response?.headers, "content-type")
+  val read = if (Response.isBinaryResponse(ctx.point, type)) null else ctx.response?.body
+  val text = result?.text ?: read
   // An event stream, or an answer that did not parse, has its fields there alone.
-  val text = result?.text
-  if (text != null && (result.body == null || Struct.getprop(result.body, Media.RAW_BODY, null) != null)) {
+  if (text is String && (result?.body == null || Struct.getprop(result.body, Media.RAW_BODY, null) != null)) {
     fieldTexts(text, fields.map { it.last() }).forEach(add)
   }
 

@@ -473,7 +473,9 @@ ${candidates(entity)}
         [_ part] (re-matches #"\`body\\.(.+)\`" (str (vs/getpath point "transform.res")))]
     (doseq [path (remove header? places)] (t/place record path CAPABILITY))
     (response status (if part (t/place (vs/jm) part answer) answer)
-              (into {} (map (fn [path] [(core/lower (subs path 7)) CAPABILITY]) (filter header? places))))))
+              ;; Another URL than the record's, which its mask would hide.
+              (let [other (str/replace CAPABILITY CAP-HOST "other.example.net")]
+                (into {} (map (fn [path] [(core/lower (subs path 7)) other]) (filter header? places)))))))
 
 ;; Every transfer this SDK can make: a slot's read and a slot's write, by the
 ;; table the generator writes on each entity namespace, with each path
