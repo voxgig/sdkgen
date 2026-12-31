@@ -1271,10 +1271,11 @@ const PARTS_SESSION_MODEL = [
       '    bn: { link: [ { url: "upload_url", slot: "", dir: "write", expires: "expires_at" } ] }' })],
     list: [endpoint('GET', '/bundle/{bundle_id}/piece')],
   }),
-  entityText('film', ['id', 'title'], {
+  entityText('film', ['id', 'genre', 'studio_id', 'title', 'year:INTEGER'], {
     create: [
       endpoint('POST', '/bundle/{bundle_id}/complete', { more: 'bf: ["film_id", "parts"], br: ["film_id", "parts"]' }),
-      endpoint('POST', '/film', { more: 'bf: ["title"], br: ["title"]' }),
+      endpoint('POST', '/studio/{studio_id}/film',
+        { more: 'bf: ["genre", "title", "year"], br: ["genre", "title", "year"]' }),
     ],
     load: [
       endpoint('GET', '/film/{id}'),

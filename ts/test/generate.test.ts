@@ -28,7 +28,9 @@ import {
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
-import { CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, LINK_SESSION_MODEL, SESSION_MODEL } from './codeccases'
+import {
+  CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, LINK_SESSION_MODEL, PARTS_SESSION_MODEL, SESSION_MODEL,
+} from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -684,6 +686,20 @@ describe('generate', () => {
       const { 'js/src/entity/HaulEntity.js': js } = await generate(['js'], undefined, LINK_SESSION_MODEL, undefined, given)
       ok(js.includes('@param {' + type + '} slot'), 'js: the haul has other slots than ' + type)
     }
+  })
+
+
+  test('an example creates by the endpoint that ends an upload in parts only where no other creates', async () => {
+    const created = async (target: string, extra = '') => {
+      const out = await generate([target], undefined, PARTS_SESSION_MODEL + extra, undefined, ['test', 'log', 'binary'])
+      const calls = opCalls(out, target, 'create', /\bfilm\b/i)
+      ok(1 < calls.length, target + ': no page creates a film')
+      return [...new Set(calls.map((call) => (call.match(/\b(studio_id|genre|title|year|bundle_id|film_id|parts)\b/g) ?? []).join()))]
+    }
+    for (const target of ['ts', 'js', 'go', 'py']) {
+      deepStrictEqual(await created(target), ['studio_id,genre,title,year'], target)
+    }
+    deepStrictEqual(await created('ts', '\nmain: kit: entity: bundle: session: active: false'), ['bundle_id,film_id,parts'])
   })
 
 

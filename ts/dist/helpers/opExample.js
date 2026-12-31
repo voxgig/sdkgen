@@ -50,7 +50,7 @@ function litFor(language, type, text = 'example') {
 function idLiteral(ent, op, idF) {
     if (null == idF)
         return '"example_id"';
-    const item = (0, opShape_1.opRequestShape)(ent, op).items.find((it) => it.name === idF);
+    const item = exampleShape(ent, op).find((it) => it.name === idF);
     const k = (0, canonType_1.canonScalarKey)(item && item.type);
     return ('INTEGER' === k || 'NUMBER' === k) ? '1' : '"example_id"';
 }
@@ -60,6 +60,9 @@ function litString(language, s) {
 function litPair(language, name, value) {
     const pair = language.example?.pair;
     return null == pair ? `${litString(language, name)}: ${value}` : pair(name, value);
+}
+function exampleShape(ent, op) {
+    return (0, opShape_1.opRequestShape)((0, opShape_1.exampleView)(ent, op), op).items;
 }
 // The members an example call must give, as the endpoint it shows requires.
 function requiredItems(ent, op) {
@@ -71,10 +74,10 @@ function requiredItems(ent, op) {
 function requestExampleItems(ent, op) {
     const needed = requiredItems(ent, op);
     const required = new Set(needed.map((it) => it.name));
-    const items = (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
+    const items = (0, opShape_1.withMore)(exampleShape(ent, op)
         .filter((it) => !it.assumed && !it.credential)
         .map((it) => ({ ...it, optional: !required.has(it.name) })), needed.filter(outside));
-    const points = (0, opShape_1.selectablePoints)(ent?.op?.[op]);
+    const points = (0, opShape_1.selectablePoints)((0, opShape_1.exampleView)(ent, op)?.op?.[op]);
     const asked = new Set(points.flatMap((pt) => (0, opShape_1.activeArgs)(pt?.g).query || []).map((q) => q.n));
     const fields = ent?.fields ? (0, jostraca_1.each)(ent.fields) : [];
     const sent = new Set(points.flatMap((pt) => (0, opShape_1.bodyFieldNames)(pt, fields)));
@@ -86,14 +89,14 @@ function outside(it) {
     return null != it.in;
 }
 function sendsId(ent, op, idF) {
-    return null != idF && (0, opShape_1.opRequestShape)(ent, op).items.some((it) => it.name === idF);
+    return null != idF && exampleShape(ent, op).some((it) => it.name === idF);
 }
 // A load or remove example's members: requiredItems and the id, in shape order.
 function matchExampleItems(ent, op, idF) {
     const needed = requiredItems(ent, op);
     const required = Object.create(null);
     needed.forEach((it) => { required[it.name] = it; });
-    return (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
+    return (0, opShape_1.withMore)(exampleShape(ent, op)
         .filter((it) => null != required[it.name] || it.name === idF)
         .map((it) => required[it.name] || it), needed.filter(outside));
 }
@@ -180,7 +183,7 @@ function seededList(language, ent, idF, key) {
 }
 // An update or patch addressed only by id and route also changes a field.
 function dataItems(ent, op, idF) {
-    const routed = new Set((0, opShape_1.opParams)(ent?.op?.[op]).map((p) => p.n));
+    const routed = new Set((0, opShape_1.opParams)((0, opShape_1.exampleView)(ent, op)?.op?.[op]).map((p) => p.n));
     const addresses = (it) => it.name === idF || it.name === 'id' || routed.has(it.name);
     const all = requestExampleItems(ent, op);
     const items = all
@@ -262,7 +265,7 @@ function mockExample(ent, op, lit, more = 0) {
     const sent = [...('list' === op ? requiredItems(ent, op) :
             isMatch ? matchExampleItems(ent, op, idF) : dataItems(ent, op, idF))]
         .sort((a, b) => Number(isKey(b)) - Number(isKey(a)));
-    const routed = new Set((0, opShape_1.selectablePoints)(ent?.op?.[op]).map((pt) => (0, opShape_1.activeArgs)(pt?.g))
+    const routed = new Set((0, opShape_1.selectablePoints)((0, opShape_1.exampleView)(ent, op)?.op?.[op]).map((pt) => (0, opShape_1.activeArgs)(pt?.g))
         .flatMap((g) => [...(g.params || []), ...(g.query || [])]).map((p) => p.n));
     const record = 'create' === op ? [] : (0, opShape_1.withMore)(recordItems(ent, sent.filter((it) => !outside(it) &&
         (isMatch || isKey(it) || routed.has(it.name)))), requestExampleItems(ent, 'create').filter((it) => !it.optional && !outside(it)).slice(0, more));

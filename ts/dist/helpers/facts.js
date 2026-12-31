@@ -85,6 +85,7 @@ function applyFacts(model) {
     const declared = declaredSets(kit.info);
     const schemes = declaredSchemes(kit.info, declared);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
+    (0, opShape_1.completionFacts)(kit.entity);
     const quick = (0, quickstart_1.quickCalls)(model);
     const lead = (0, quickstart_1.quickEntities)(model);
     // The credentials are bound before the rules run: the texts they escape

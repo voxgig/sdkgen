@@ -800,6 +800,24 @@ function sessionPoints(owner: any, { op, action, fields, list }: any): any[] {
 }
 
 
+// Marks each endpoint that ends an upload in parts, for the examples: no target decides it.
+function completionFacts(entities: any): void {
+  const all = Object.values<any>(entities ?? {}).filter((entity) => null != entity)
+  const ends = new Set(all.flatMap((entity) => {
+    const { dialect, active, complete } = entity.session ?? {}
+    return PARTS !== dialect || false === active || null == complete ? [] :
+      sessionPoints(sessionOwner(entity, all, complete), complete)
+  }))
+  all.flatMap((entity) => Object.values<any>(entity.op ?? {})).flatMap((op) => Object.values<any>(op?.points ?? []))
+    .forEach((pt) => {
+      const { completes, ...fact } = pt?.fact ?? {}
+      if (ends.has(pt) !== (true === completes)) {
+        pt.fact = ends.has(pt) ? { ...fact, completes: true } : fact
+      }
+    })
+}
+
+
 // A read takes a part by the link it hands out, and never by a body.
 function partBytes(points: any[], opname: string): PartBytes | undefined {
   const takes = points.map((pt): PartBytes | undefined => {
@@ -1034,7 +1052,7 @@ function leavesBody(pt: any, needs: OpShapeItem[]): boolean {
 
 // What the endpoint requires, each name that chooses it, and the content of a raw body.
 function actionNeeds(ent: any, opname: string, pt: any): OpShapeItem[] {
-  const own = onlyPoint(ent, opname, pt)
+  const own = onlyPoints(ent, opname, [pt])
   const named = [...new Set<string>([...pointSelect(pt)?.exist ?? [], ...bodyRequires(pt) ?? [],
     ...graphqlNeeds(pt).map((v) => v.from).filter((from) => '' !== from)])]
   // A body that is one name of the data is an array.
@@ -1428,14 +1446,23 @@ function requestShape(ent: any, opname: string, typed: boolean):
 }
 
 
-function onlyPoint(ent: any, opname: string, pt: any): any {
-  return { ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } }
+function onlyPoints(ent: any, opname: string, points: any[]): any {
+  return { ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points } } }
 }
 
 
 function pointRequestShape(ent: any, opname: string, pt: any):
   { items: OpShapeItem[], fromParams: boolean } {
-  return opRequestShape(onlyPoint(ent, opname, pt), opname)
+  return opRequestShape(onlyPoints(ent, opname, [pt]), opname)
+}
+
+
+// The entity as an example calls an operation of it: without the endpoints that end an
+// upload in parts, where the operation has others.
+function exampleView(ent: any, opname: string): any {
+  const points = selectablePoints(ent?.op?.[opname])
+  const shown = points.filter((pt: any) => true !== pt?.fact?.completes)
+  return 0 === shown.length || points.length === shown.length ? ent : onlyPoints(ent, opname, shown)
 }
 
 
@@ -1449,7 +1476,8 @@ function exampleRequired(ent: any, opname: string): OpShapeItem[] {
 
 // The endpoint an example reaches, picked as selectPoint picks it; where none
 // is reached, the endpoint that needs fewest.
-function exampleReach(ent: any, opname: string): { items: OpShapeItem[], pt: any } {
+function exampleReach(entity: any, opname: string): { items: OpShapeItem[], pt: any } {
+  const ent = exampleView(entity, opname)
   const items = opRequestShape(ent, opname).items.filter((it: OpShapeItem) => !it.optional)
   const points = selectablePoints(ent?.op?.[opname])
   if (points.length < 2) {
@@ -1913,10 +1941,11 @@ function exampleReachable(ent: any): boolean {
     return false
   }
   const idF = entityIdField(ent)
-  const given = 'list' === opname ? [] : opRequestShape(ent, opname).items
+  const shown = exampleView(ent, opname)
+  const given = 'list' === opname ? [] : opRequestShape(shown, opname).items
     .filter((it: OpShapeItem) => !it.optional || it.name === idF)
     .map((it: OpShapeItem) => it.name)
-  return opReachable(ent.op[opname], given)
+  return opReachable(shown.op[opname], given)
 }
 
 
@@ -2036,6 +2065,8 @@ export {
   opTakes,
   opTypeShape,
   pointRequestShape,
+  completionFacts,
+  exampleView,
   exampleReach,
   exampleRequired,
   entityIdField,

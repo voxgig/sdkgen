@@ -52,6 +52,8 @@ exports.opRequestShape = opRequestShape;
 exports.opTakes = opTakes;
 exports.opTypeShape = opTypeShape;
 exports.pointRequestShape = pointRequestShape;
+exports.completionFacts = completionFacts;
+exports.exampleView = exampleView;
 exports.exampleReach = exampleReach;
 exports.exampleRequired = exampleRequired;
 exports.entityIdField = entityIdField;
@@ -645,6 +647,22 @@ function sessionPoints(owner, { op, action, fields, list }) {
     });
     return points.filter((_pt, i) => lacks[i] === Math.min(...lacks));
 }
+// Marks each endpoint that ends an upload in parts, for the examples: no target decides it.
+function completionFacts(entities) {
+    const all = Object.values(entities ?? {}).filter((entity) => null != entity);
+    const ends = new Set(all.flatMap((entity) => {
+        const { dialect, active, complete } = entity.session ?? {};
+        return PARTS !== dialect || false === active || null == complete ? [] :
+            sessionPoints(sessionOwner(entity, all, complete), complete);
+    }));
+    all.flatMap((entity) => Object.values(entity.op ?? {})).flatMap((op) => Object.values(op?.points ?? []))
+        .forEach((pt) => {
+        const { completes, ...fact } = pt?.fact ?? {};
+        if (ends.has(pt) !== (true === completes)) {
+            pt.fact = ends.has(pt) ? { ...fact, completes: true } : fact;
+        }
+    });
+}
 // A read takes a part by the link it hands out, and never by a body.
 function partBytes(points, opname) {
     const takes = points.map((pt) => {
@@ -831,7 +849,7 @@ function leavesBody(pt, needs) {
 }
 // What the endpoint requires, each name that chooses it, and the content of a raw body.
 function actionNeeds(ent, opname, pt) {
-    const own = onlyPoint(ent, opname, pt);
+    const own = onlyPoints(ent, opname, [pt]);
     const named = [...new Set([...(0, sentArg_1.pointSelect)(pt)?.exist ?? [], ...bodyRequires(pt) ?? [],
             ...(0, graphqlPoint_1.graphqlNeeds)(pt).map((v) => v.from).filter((from) => '' !== from)])];
     // A body that is one name of the data is an array.
@@ -1145,11 +1163,18 @@ function requestShape(ent, opname, typed) {
         fromParams: false,
     };
 }
-function onlyPoint(ent, opname, pt) {
-    return { ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } };
+function onlyPoints(ent, opname, points) {
+    return { ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points } } };
 }
 function pointRequestShape(ent, opname, pt) {
-    return opRequestShape(onlyPoint(ent, opname, pt), opname);
+    return opRequestShape(onlyPoints(ent, opname, [pt]), opname);
+}
+// The entity as an example calls an operation of it: without the endpoints that end an
+// upload in parts, where the operation has others.
+function exampleView(ent, opname) {
+    const points = selectablePoints(ent?.op?.[opname]);
+    const shown = points.filter((pt) => true !== pt?.fact?.completes);
+    return 0 === shown.length || points.length === shown.length ? ent : onlyPoints(ent, opname, shown);
 }
 function exampleRequired(ent, opname) {
     const { items, pt } = exampleReach(ent, opname);
@@ -1159,7 +1184,8 @@ function exampleRequired(ent, opname) {
 }
 // The endpoint an example reaches, picked as selectPoint picks it; where none
 // is reached, the endpoint that needs fewest.
-function exampleReach(ent, opname) {
+function exampleReach(entity, opname) {
+    const ent = exampleView(entity, opname);
     const items = opRequestShape(ent, opname).items.filter((it) => !it.optional);
     const points = selectablePoints(ent?.op?.[opname]);
     if (points.length < 2) {
@@ -1551,10 +1577,11 @@ function exampleReachable(ent) {
         return false;
     }
     const idF = entityIdField(ent);
-    const given = 'list' === opname ? [] : opRequestShape(ent, opname).items
+    const shown = exampleView(ent, opname);
+    const given = 'list' === opname ? [] : opRequestShape(shown, opname).items
         .filter((it) => !it.optional || it.name === idF)
         .map((it) => it.name);
-    return opReachable(ent.op[opname], given);
+    return opReachable(shown.op[opname], given);
 }
 // The pool entity closest to the median on both axes (name length, field
 // count). Distance on each axis is normalised by that axis's own median so the
