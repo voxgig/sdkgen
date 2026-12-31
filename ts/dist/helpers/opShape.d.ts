@@ -23,20 +23,41 @@ declare function entityActions(entity: any): {
     action: string;
     path: string;
 }[];
+type SlotWay = 'read' | 'write';
+type SlotLink = {
+    op: string;
+    action: string;
+};
 type BinarySlot = {
     name: string;
     action: string;
     read?: string;
     write?: string;
+    max?: number;
+    link?: Partial<Record<SlotWay, SlotLink>>;
 };
-declare function entitySlots(entity: any): BinarySlot[];
-declare function slotPoints(entity: any, slot: BinarySlot, way: 'read' | 'write'): any[];
+type SlotOptions = {
+    links?: readonly SlotWay[];
+};
+declare function slotLinks(pt: any): {
+    url: string;
+    slot: string;
+    dir: SlotWay;
+    [fact: string]: any;
+}[];
+declare function entitySlots(entity: any, opts?: SlotOptions): BinarySlot[];
+declare function slotPoints(entity: any, slot: BinarySlot, way: SlotWay): any[];
+declare function linkFact(entity: any, slot: BinarySlot, way: SlotWay): any;
+declare function slotCall(entity: any, slot: BinarySlot, way: SlotWay): {
+    op?: string;
+    points: any[];
+};
 declare function slotMedia(entity: any, slot: BinarySlot): {
     read?: string;
     write?: string;
     max?: number;
 };
-declare function modelCodecs(model: any): {
+declare function modelCodecs(model: any, opts?: SlotOptions): {
     form: boolean;
     multipart: boolean;
     raw: boolean;
@@ -136,8 +157,8 @@ declare function exampleReach(ent: any, opname: string): {
     pt: any;
 };
 declare function entityIdField(ent: any): string | null;
-declare function handlePoints(ent: any): any[];
-declare function entityMatchItems(ent: any): {
+declare function handlePoints(ent: any, opts?: SlotOptions): any[];
+declare function entityMatchItems(ent: any, opts?: SlotOptions): {
     name: string;
     types: any[];
 }[];
@@ -168,5 +189,5 @@ declare function pickExampleEntity(entity: any): {
 };
 declare function entityDataIdField(ent: any): string | null;
 declare function entityRecordIdField(ent: any): string;
-export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, bodyIfGiven, matchBodyFields, withMore, carriedItems, carriedUses, actionUses, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, opPointAt, opReachableAt, opReadsRecord, routeParams, routeCall, routeDirectPath, opNeedsHandle, opNeedsAction, namedActions, ownPoint, ownRoute, opActions, entityActions, entitySlots, slotPoints, handlePoints, slotMedia, modelCodecs, modelRawBody, cleanSkips, entityPath, directRoute, opRequestShape, opTakes, opTypeShape, pointRequestShape, exampleReach, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
-export type { ActionUse, BinarySlot, DirectRoute, OpShapeItem, UngeneratedOp, };
+export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, bodyIfGiven, matchBodyFields, withMore, carriedItems, carriedUses, actionUses, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, opPointAt, opReachableAt, opReadsRecord, routeParams, routeCall, routeDirectPath, opNeedsHandle, opNeedsAction, namedActions, ownPoint, ownRoute, opActions, entityActions, entitySlots, linkFact, slotCall, slotLinks, slotPoints, handlePoints, slotMedia, modelCodecs, modelRawBody, cleanSkips, entityPath, directRoute, opRequestShape, opTakes, opTypeShape, pointRequestShape, exampleReach, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
+export type { ActionUse, BinarySlot, DirectRoute, OpShapeItem, SlotOptions, SlotWay, UngeneratedOp, };

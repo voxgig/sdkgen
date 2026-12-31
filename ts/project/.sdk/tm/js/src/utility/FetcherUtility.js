@@ -4,7 +4,7 @@ const {
   cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } = require('./TransferUtility')
 const { OPTION, featureOption, option } = require('./OptionUtility')
-const { apiOrigin, bareChecked, isBare, markBare, originOf } = require('./OriginUtility')
+const { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf } = require('./OriginUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Response>} Response */
@@ -88,6 +88,18 @@ function carriesFile(ctx) {
 }
 
 
+// Whether a request's body is a file, its operation's or one written by a link.
+/**
+ * @param {Context} ctx
+ * @param {Record<string, any>} fetchdef
+ * @returns {boolean}
+ */
+function sendsFile(ctx, fetchdef) {
+  return carriesFile(ctx) ||
+    (null != fetchdef.body && 'write' === transferOf(ctx, fetchdef)?.direction)
+}
+
+
 // What another origin is not sent: a secret, by its name or by its value.
 /**
  * @param {Context} ctx
@@ -116,6 +128,7 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
   /** @type {Record<string, any>} */
   let def = { ...fetchdef, redirect: 'manual' }
   let left = false
+  const link = linkOf(ctx, fetchdef)
 
   for (let hops = 0; ; hops++) {
     const res = await fetch(url, def)
@@ -154,10 +167,10 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
       'POST' === method && 307 !== res.status && 308 !== res.status
     const cross = originOf(next) !== originOf(url)
     // A credential crosses origins only between two of the API's own.
-    const leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next))
+    const leaves = cross && !(apiOrigin(ctx, url, link) && apiOrigin(ctx, next, link))
     let body = toget ? undefined : def.body
 
-    if (toget && 303 !== res.status && carriesFile(ctx)) {
+    if (toget && 303 !== res.status && sendsFile(ctx, def)) {
       await cancelBody(res)
       return redirectRefused(ctx, res.status, 'it would send the request again without its file')
     }
@@ -519,7 +532,7 @@ async function fetcher(ctx, fullurl, fetchdef) {
 /**
  * @param {Context} ctx
  * @param {string} url
- * @param {{ method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any }} [spec]
+ * @param {{ method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any, reopen?: any }} [spec]
  * @returns {Promise<Response | Error>}
  */
 async function bareRequest(ctx, url, spec = {}) {
@@ -539,7 +552,7 @@ async function bareRequest(ctx, url, spec = {}) {
     headers,
     credentials: 'omit',
   }
-  for (const key of /** @type {const} */ (['body', 'signal', 'transfer'])) {
+  for (const key of /** @type {const} */ (['body', 'signal', 'transfer', 'reopen'])) {
     if (null != spec[key]) {
       fetchdef[key] = spec[key]
     }
@@ -554,6 +567,10 @@ async function bareRequest(ctx, url, spec = {}) {
   /** @type {any[]} */
   const calls = out.bare = Array.isArray(out.bare) ? out.bare : []
   calls.push(record)
+  // What bareOf asks once this has returned.
+  /** @type {any[]} */
+  const sent = out.bared = Array.isArray(out.bared) ? out.bared : []
+  sent.push(record)
   try {
     return await ctx.utility.fetcher(ctx, url, fetchdef)
   }

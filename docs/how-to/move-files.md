@@ -92,7 +92,8 @@ the request types of each language give a file.
 ## Read and write a slot
 
 With no feature at all, a slot answers `bytes()` and `put()` of content held
-in memory:
+in memory. (One whose file stands [behind a link](#move-a-file-behind-a-link)
+needs the `binary` feature.)
 
 ```ts
 const episode = await client.Episode().load({ id: 'e01' })
@@ -136,8 +137,9 @@ const preview = await episode.binary('audio').bytes()
 
 `match()` replaces the whole match, so name every argument the next call
 needs. The match keeps them afterwards, for the calls that follow.
-[The handle](../reference/features.md#the-handle) says where an argument
-comes from when the match lacks it.
+[The handle](../reference/features.md#the-handle) says where an argument comes
+from when the match lacks it. Only a file behind a link takes more, in its
+`args` option.
 
 ## Turn on the `binary` feature
 
@@ -162,11 +164,12 @@ main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, di
 | `stream` | `client.binary.stream(...)` sources, `stream()`, `open()` and `pipe()` |
 | `fs` | `client.binary.path(...)` sources, `save()` and `saveInto()` |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload |
+| `indirect` | [Files behind a link](#move-a-file-behind-a-link) that the API hands out, `link()`, and `client.binary.link(...)` |
 | `resume` | A `save()` that continues a download that broke, and the token that continues it later |
 | `session-tus`, `session-rufh` | `send()`, `token()` and `resume()` on an upload session, in the `tus` 1.0.0 protocol or the IETF resumable upload draft |
 
-The first three ship in every bundled SDK target. A target at the
-`resumable` codec tier has the others too.
+The first three ship in every bundled SDK target, and `indirect` in `ts` and
+`js`. A target at the `resumable` codec tier has the others too.
 
 A plugin left off is not generated, and a method that needs it fails with
 `binary_feature_inactive`, naming the plugin. Then switch the feature on
@@ -354,9 +357,11 @@ catch (err: any) {
 
 The token is plain data that names the record, the slot, the partial file
 beside the destination, and the SHA-256 of the bytes it holds. It holds no
-bytes and no path, so it can be stored as JSON. Pass it back to a save of
-the same record to the same destination. Another client can make that save.
-The match must hold what it held for the first one, every argument included:
+bytes and no path, so it can be stored as JSON. (The token of a file from
+`client.binary.link(url)` holds the URL as well, so store that one as a
+secret.) Pass it back to a save of the same record to the same destination.
+Another client can make that save. The match must hold what it held for the
+first one, every argument included:
 
 ```ts
 const later = client.Episode()
@@ -433,7 +438,55 @@ read of the download waits for bytes, so a slow sink or a stream read later
 does not time out. Both hold whether the `timeout` feature is active or not
 ([`timeout`](../reference/features.md#timeout)).
 
+## Move a file behind a link
+
+Some APIs answer with a link to a file, such as a signed URL at a storage
+service, in place of the file. In a `ts` or `js` SDK, the `indirect` plugin
+moves such a file for you. Turn it on:
+
+```aontu
+main: kit: feature: binary: plugin: indirect: active: true
+```
+
+The handle's methods stay the same. The SDK asks the API for the link, then
+downloads the file from there, or uploads it there:
+
+```ts
+const cover = episode.binary('cover')
+await cover.save('./cover.png')
+await cover.put(client.binary.bytes(image, { type: 'image/png' }), { args: { size: image.length } })
+```
+
+`args` holds what the operation behind the link takes beside the match, here
+the size of the file to come. The storage service gets none of the client's
+headers and no credential. A link that has run out is asked for again, once.
+
+To let a browser or another process move the file, ask for the link alone:
+
+```ts
+const { url, method, headers } = await cover.link('write', { args: { size: image.length } })
+```
+
+Keep the URL as you keep a password, since whoever holds it can use it. An API
+that wants to hear of a finished upload has an operation for that, which
+`put()` calls for you. After `link('write')`, call it yourself.
+
+A program that already holds a URL moves the file with the same methods:
+
+```ts
+await client.binary.link(url).save('./cover.png')
+```
+
+A slot behind a link is in the entity's Files table in `REFERENCE.md`, with
+the operation that hands out the link. Where it is missing, the definition
+does not make plain that the answer holds a link: declare the link in the
+project's guide, `.sdk/model/guide/guide.aontu`, as apidef's
+[guide reference](https://github.com/voxgig/apidef/blob/main/docs/reference/guide.md#links-to-a-file)
+describes. A link that opens an upload session is not used yet. The full rules
+are in [Files behind a link](../reference/features.md#files-behind-a-link).
+
 ## Allow other origins
+
 
 A download may follow an `https` redirect to another origin, such as a
 storage service, and the SDK drops every credential on that hop. An upload
@@ -447,11 +500,13 @@ const client = new MyapiSDK({
 ```
 
 With `hosts` set, a download follows a redirect to another origin only on a
-listed host, and an upload may follow one to a listed host. A refused hop
-fails with `binary_redirect_refused`. The rule holds with a supplied
-`system.fetch` as with the platform's: the SDK asks it not to follow
-redirects and decides each hop itself. The whole rule, and how a signed URL
-is kept out of every error and log, is in
+listed host, and an upload may follow one to a listed host. A
+[link that the API hands out](#move-a-file-behind-a-link) needs no entry, but
+with `hosts` set its host must be listed too. A refused hop fails with
+`binary_redirect_refused`. The rule holds with a supplied `system.fetch` as
+with the platform's: the SDK asks it not to follow redirects and decides each
+hop itself. The whole rule, and how a signed URL is kept out of every error
+and log, is in
 [A file transfer and other origins](../reference/features.md#a-file-transfer-and-other-origins).
 
 ## Switch reads or writes off
@@ -485,7 +540,8 @@ await episode.binary('audio').bytes()                        // rbac_denied
 ```
 
 The client option `allow.op` takes the same keys, and `metrics` counts the
-bytes moved under each.
+bytes moved under each. A file behind a link keeps its slot's key, and its
+caller also needs the permission of the operation that hands out the link.
 
 ## Test offline
 
@@ -504,8 +560,10 @@ const head = await episode.binary('audio').bytes({ range: { start: 0, length: 4 
 
 The store answers ranges, conditions and digests as a server does, and a
 `put()` or a multipart `create` fills it. A slot never written answers
-`404`. The [`test` feature's binary slots](../reference/features.md#test)
-lists exactly what it honours.
+`404`. Where the API hands out links to its files, the store signs links of
+its own and answers at them. The
+[`test` feature's binary slots](../reference/features.md#test) lists exactly
+what it honours.
 
 ## Errors to branch on
 
@@ -533,6 +591,10 @@ Branch on `err.code`, never on the message:
 | `binary_session_expired` | The upload session answered `404` or `410`. |
 | `binary_path_refused` | A link, directory or special file at the destination, or no usable name for `saveInto()`. |
 | `binary_redirect_refused` | A redirect the transfer may not follow. |
+| `binary_link_missing` | The API's answer holds no link to the file where the model says that it stands. |
+| `binary_link_expired` | The link to the file is no longer accepted, nor is a new one: `401`, `403`, or `410`. |
+| `binary_link_failed` | The link's URL answered with another status than the file's; `err.status` holds it. |
+| `binary_link_refused` | A link that the transfer does not use, for its URL, its host, or its method. |
 | `timeout` | The `connect` or `idle` limit passed; `err.timeout.kind` says which. |
 | `request_aborted` | The caller's signal cancelled the transfer. |
 | `response_too_large` | A text body past `limit.buffer`. |

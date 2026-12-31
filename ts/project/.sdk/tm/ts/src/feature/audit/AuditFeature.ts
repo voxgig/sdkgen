@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { opAction } from '../../utility/OpKeyUtility'
+import { opFiled } from '../../utility/OpKeyUtility'
 import { transferMoved } from '../../utility/TransferUtility'
 
 
@@ -52,23 +52,26 @@ class AuditFeature extends BaseFeature {
     }
     this._seen.add(ctx)
     this._seq++
+    const { op, action } = opFiled(ctx)
     const entry: any = {
       seq: this._seq,
       ts: this._now(),
       actor: (ctx.ctrl && ctx.ctrl.actor) || this._options.actor || 'anonymous',
       entity: (ctx.op && ctx.op.entity) || '_',
-      op: (ctx.op && ctx.op.name) || '_',
+      op,
       outcome,
       status: ctx.result && ctx.result.status,
       correlationId: ctx.id,
     }
-    const action = opAction(ctx)
     if (null != action) {
       entry.action = action
     }
     const moved = transferMoved(ctx)
     if (null != moved) {
       entry.slot = moved.slot
+      if (null != moved.via) {
+        entry.via = moved.via
+      }
       if ('number' === typeof moved.bytes) {
         entry.bytes = moved.bytes
       }
