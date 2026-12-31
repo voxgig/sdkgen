@@ -22587,7 +22587,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => Fs.existsSync(TSC) ? {
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', ...['Binary', 'Indirect'].map((name) =>
+      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link'].map((name) =>
         Path.join('dist-test', 'feature', 'binary', name + '.test.js'))],
       env: nestedTestEnv(),
     } : null,
@@ -22606,7 +22606,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => ({
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', ...['Binary', 'Indirect'].map((name) =>
+      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link'].map((name) =>
         Path.join('test', 'feature', 'binary', name + '.test.js'))],
       env: nestedTestEnv(),
     }),

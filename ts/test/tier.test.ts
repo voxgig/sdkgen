@@ -262,7 +262,7 @@ describe('codec tier', () => {
     test(t + ': moves a file by a link exactly where the model names its plugin', () => {
       const named = null != BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def[t]
       const files = walk(Path.join(TM, t))
-      const suites = files.filter((f) => f.split('/').includes('binary') && /indirect[._-]?test/i.test(f))
+      const suites = files.filter((f) => f.split('/').includes('binary') && /link[._-]?test/i.test(f))
       deepStrictEqual({
         source: shippedPlugins(files, [INDIRECT_PLUGIN]).length, suites: suites.length,
         lane: indirectLaneTargets().includes(t),
