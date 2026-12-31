@@ -76,6 +76,7 @@ defmodule ProjectName.Feature.Secrets do
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
   alias ProjectName.Option, as: O
+  alias ProjectName.Origin
   alias ProjectName.PrepareHeaders, as: P
 
   # The elixir sekreto port has no `SpecOf` (go and py both do), so a spec
@@ -757,6 +758,10 @@ defmodule ProjectName.Feature.Secrets do
     owned = owns?(f, S.getprop(f, "_target"), own)
 
     cond do
+      # Nothing is resolved, placed or refreshed for a bare request.
+      Origin.bare_of(ctx, url, fetchdef) != nil ->
+        inner.(ctx, url, fetchdef)
+
       # Auth off places NO credential, as prepare_auth places none. There is
       # then nothing to resolve and nothing to refresh: asking the chain could
       # only fail a request that needs nothing from it.

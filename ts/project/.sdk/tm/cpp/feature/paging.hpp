@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../core/types.hpp"
+#include "../utility/origin.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -63,7 +64,7 @@ public:
     }
 
     Value next = getp(paging, "next");
-    const bool linked = next.is_string() && !foreign(next.as_string(), spec->base);
+    const bool linked = next.is_string() && !foreign(ctx, next.as_string());
     std::string part;
     for (const auto& one : order(ctx->point)) {
       if (part.empty() && ("next" == one ? linked : !is_nullish(getp(paging, one)))) part = one;
@@ -72,6 +73,7 @@ public:
     if ("cursor" == part) {
       map_put(place(ctx, cursorParam), cursorParam, getp(paging, "cursor"));
     } else if ("next" == part) {
+      ctx->out.extra["paging"] = vmap({ { "origin", Value(util::originOf(spec->base)) } });
       follow(spec, next.as_string());
     } else {
       // A record written back by preResult holds the page just fetched as
@@ -259,14 +261,14 @@ private:
       explicitMore = flag(getp(body, "hasMore"), flag(getp(body, "has_more"), explicitMore));
     }
 
-    // A link to another origin is recorded, never followed, and ends the walk.
-    std::string base = ctx->spec ? ctx->spec->base
-      : as_str(util::option(ctx, util::OPTION("base")));
+    // A link to an origin that is not the API's is recorded, never followed, and
+    // ends the walk.
     if (ctx->spec && getp(paging, "next").is_string()) {
-      map_put(paging, "next", Value(resolve(getp(paging, "next").as_string(), ctx->spec->url)));
+      map_put(paging, "next",
+        Value(resolve(getp(paging, "next").as_string(), ctx->spec->url, home(ctx))));
     }
     Value nextLink = getp(paging, "next");
-    if (nextLink.is_string() && foreign(nextLink.as_string(), base)) {
+    if (nextLink.is_string() && foreign(ctx, nextLink.as_string())) {
       map_put(paging, "foreign", nextLink);
       map_remove(paging, "next");
     }
@@ -499,12 +501,15 @@ private:
   // Whether following a link would send the request just answered once more.
   bool repeats(const CtxPtr& ctx, const std::string& link) const {
     if (!ctx->spec || ctx->spec->url.empty()) return false;
-    return own(ctx->spec, ctx->spec->url) == own(ctx->spec, link);
+    const std::string held = home(ctx);
+    const std::string origin = held.empty() ? util::originOf(ctx->spec->url) : held;
+    return own(ctx->spec, ctx->spec->url, origin) == own(ctx->spec, link, origin);
   }
 
-  // A URL's path and its query in order, without the credential and with the
-  // page size a followed link is given.
-  std::vector<std::string> own(const SpecPtr& spec, const std::string& text) const {
+  // A URL's path, its query in order, without the credential and with the page
+  // size a followed link is given, and its origin.
+  std::vector<std::string> own(const SpecPtr& spec, const std::string& text,
+                               const std::string& unnamed) const {
     auto [path, query] = split(text);
     const std::string limitParam = fopt::foptStr(options, "limitParam", "limit");
     const bool sized = std::any_of(query.begin(), query.end(),
@@ -519,6 +524,8 @@ private:
     }
     std::sort(out.begin(), out.end());
     out.push_back(path.substr(std::min(path.size(), path.find_first_not_of('/'))));
+    const std::string origin = util::originOf(text);
+    out.push_back(origin.empty() ? unnamed : origin);
     return out;
   }
 
@@ -588,14 +595,14 @@ private:
     return !originOf(s).empty() || (!s.empty() && s[0] == '/');
   }
 
-  static std::string lower(std::string text) {
-    for (auto& c : text) c = ascii::lower(c);
-    return text;
+  static bool foreign(const CtxPtr& ctx, const std::string& link) {
+    return !originOf(link).empty() && !util::apiOrigin(ctx, link);
   }
 
-  static bool foreign(const std::string& link, const std::string& base) {
-    std::string origin = lower(originOf(link));
-    return !origin.empty() && origin != lower(originOf(base));
+  // The operation's own origin, on a request that followed a link.
+  static std::string home(const CtxPtr& ctx) {
+    const auto held = ctx->out.extra.find("paging");
+    return ctx->out.extra.end() == held ? std::string() : as_str(getp(held->second, "origin"));
   }
 
   static std::string unescape(const std::string& text) {
@@ -616,15 +623,20 @@ private:
   }
 
   // RFC 3986 reference resolution against the URL of the request that
-  // returned the link, by hand: C++ has no resolver. A link on that URL's
-  // origin comes back as its path and query; an absolute link is left as it is.
-  static std::string resolve(const std::string& link0, const std::string& url) {
+  // returned the link, by hand: C++ has no resolver. A link on the operation's
+  // own origin, which a followed request passes as own, comes back as its path
+  // and query, any other whole; an absolute link is left as it is.
+  static std::string resolve(const std::string& link0, const std::string& url,
+                             const std::string& own) {
     static const std::regex scheme("^[a-zA-Z][a-zA-Z0-9+.-]*:");
     if (url.empty() || std::regex_search(link0, scheme)) return link0;
-    const std::string link = link0.substr(0, link0.find('#'));
+    std::string link = link0.substr(0, link0.find('#'));
     const std::string origin = originOf(url);
+    std::string to = origin;
     if (0 == link.rfind("//", 0)) {
-      return origin.empty() ? link : origin.substr(0, origin.find(':') + 1) + link;
+      const size_t end = std::min(link.find_first_of("/?", 2), link.size());
+      to = (origin.empty() ? "http:" : origin.substr(0, origin.find(':') + 1)) + link.substr(0, end);
+      link = ('/' == link[end] ? "" : "/") + link.substr(end);
     }
     const std::string from = url.substr(origin.size(), url.find('#', origin.size()) - origin.size());
     const size_t bq = from.find('?');
@@ -647,7 +659,9 @@ private:
       path = removeDots((std::string::npos == slash ? "" : bpath.substr(0, slash + 1)) + rpath);
     }
     if (path.empty() || '/' != path[0]) path = "/" + path;
-    return hasq ? path + "?" + query : path;
+    const std::string at = origin.empty() || own.empty() ? util::originOf(url) : own;
+    if (at == util::originOf(to)) to.clear();
+    return to + (hasq ? path + "?" + query : path);
   }
 
   // RFC 3986 section 5.2.4.
@@ -697,14 +711,16 @@ private:
     return {rest.substr(0, mark), query};
   }
 
-  // The request goes to the link's path and query, on the SDK's own origin.
+  // The request goes to the link's path and query, on its base's origin unless
+  // the link names another of the API's.
   static void follow(SpecPtr spec, const std::string& next) {
     const auto [path, pairs] = split(next);
     Value query = vmap();
     for (const auto& pair : pairs) map_put(query, pair.first, Value(pair.second));
     for (const auto& key : spec->authquery) map_put(query, key, getp(spec->query, key));
 
-    spec->base = originOf(spec->base);
+    const std::string other = util::originOf(next);
+    spec->base = other.empty() || other == util::originOf(spec->base) ? originOf(spec->base) : other;
     spec->prefix = "";
     spec->path = path;
     spec->suffix = "";

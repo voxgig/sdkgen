@@ -13,11 +13,13 @@ use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::jsonparse::json_parse;
 use crate::utility::media::{bytes_value, is_json_media, is_unread_text, json_text};
+use crate::utility::origin::bare_of;
 use crate::utility::prepare_headers::header_text;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
 pub struct CacheSnapshot {
+    url: String,
     status: i64,
     status_text: String,
     headers: Value,
@@ -95,7 +97,11 @@ impl Feature for CacheFeature {
         let track = self.track.clone();
         let options = options.clone();
 
+        // A request to another origin is not the API's to keep.
         *util.fetcher.borrow_mut() = Rc::new(move |ctx2, url, fetchdef| {
+            if bare_of(ctx2, url, fetchdef).is_some() {
+                return inner(ctx2, url, fetchdef);
+            }
             through(&track, &options, ctx2, url, fetchdef, &inner)
         });
     }
@@ -333,6 +339,7 @@ fn snapshot(res: &Value) -> (CacheSnapshot, Value) {
     }
 
     let mut snap = CacheSnapshot {
+        url: get_str(res, "url").unwrap_or_default(),
         status: fres_status(res).unwrap_or(0),
         status_text: get_str(res, "statusText").unwrap_or_default(),
         headers,
@@ -403,7 +410,7 @@ fn replay(snap: &CacheSnapshot, data: Value) -> Value {
             setp(&headers, k, v.clone());
         }
     }
-    jo(vec![
+    let answer = jo(vec![
         ("status", Value::Num(snap.status as f64)),
         ("statusText", Value::str(snap.status_text.clone())),
         (
@@ -416,5 +423,9 @@ fn replay(snap: &CacheSnapshot, data: Value) -> Value {
         ),
         ("json", json_thunk(data)),
         ("headers", headers),
-    ])
+    ]);
+    if !snap.url.is_empty() {
+        setp(&answer, "url", Value::str(&snap.url));
+    }
+    answer
 }

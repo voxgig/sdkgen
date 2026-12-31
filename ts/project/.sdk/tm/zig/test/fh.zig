@@ -1591,7 +1591,10 @@ pub fn fh_make(server: ?Fetcher, feats: []const FeatSpec) *FhHarness {
 
 // fh_make over a client built from these options.
 pub fn fh_make_with(server: ?Fetcher, feats: []const FeatSpec, sdkopts: Value) *FhHarness {
-    const client = sdk.test_sdk(vnull(), sdkopts);
+    // The client's base is the origin its requests go to, as ts's harness has it.
+    const based = if (sdkopts == .object) h.clone(sdkopts) else h.omap();
+    if (vacant(based, sdk.option.path("base"))) put(based, sdk.option.path("base"), h.vstr("http://api.test"));
+    const client = sdk.test_sdk(vnull(), based);
     client.features.clearRetainingCapacity();
 
     const utility = client.get_utility();

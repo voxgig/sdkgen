@@ -1,6 +1,8 @@
 
 #![allow(dead_code)]
 
+pub mod origin;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -1357,7 +1359,8 @@ pub struct FhHarness {
 /// the mock server, and the requested features initialised against it.
 /// Fires PostConstruct once wiring is complete.
 pub fn fh_make(server: Option<FetcherFn>, features: Vec<(FeatureRef, Value)>) -> FhHarness {
-    let client = test_sdk(Value::Noval, Value::Noval);
+    // The client's base is the origin its requests go to, as ts's harness has it.
+    let client = test_sdk(Value::Noval, at_path(&jo(vec![("base", Value::str("http://api.test"))])));
     client.features.borrow_mut().clear();
 
     let utility = client.get_utility();

@@ -10,6 +10,7 @@ const err = @import("error.zig");
 const spec_mod = @import("spec.zig");
 const resp_mod = @import("response.zig");
 const result_mod = @import("result.zig");
+const origin_mod = @import("../utility/origin.zig");
 
 const Value = h.Value;
 pub const Context = @import("context.zig").Context;
@@ -133,4 +134,5 @@ pub const OutVal = union(enum) {
     spec: *spec_mod.Spec,
     response: *resp_mod.Response,
     result: *result_mod.SdkResult,
+    bare: []const *const origin_mod.BareRecord,
 };

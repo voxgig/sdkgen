@@ -6218,6 +6218,64 @@ static bool sx_token(const SessionRef* ref) {
   return true;
 }
 
+// A client without a base on a config of its own, whose every operation of this
+// entity declares the listener: the generated config is one for every client.
+static Entity* unbased(const SessionRef* ref) {
+  ProjectNameSDK* sdk = sclient("", cmap(1, "session", cmap(2, "chunk", v_int(2000), "attempts",
+    v_int(1))), NULL);
+  voxgig_value* config = map_copied(sdk->rootctx->config);
+  voxgig_value* entities = map_copied(getp(config, "entity"));
+  voxgig_value* entity = voxgig_clone(getp(entities, ref->entity));
+  voxgig_map* ops = voxgig_as_map(getp(entity, "op"));
+  for (size_t i = 0; i < ops->len; i++) {
+    voxgig_value* points = getp(ops->entries[i].value, "points");
+    for (size_t p = 0; voxgig_is_list(points) && p < voxgig_list_len(voxgig_as_list(points)); p++) {
+      setp(voxgig_getelem(points, v_int((int64_t)p), v_undef()), "servers",
+        clist(1, cmap(1, "url", v_str(SBASE))));
+    }
+  }
+  setp(entities, ref->entity, entity);
+  setp(config, "entity", entities);
+  sdk->rootctx->config = config;
+  return sdk_entity(sdk, ref->entity, NULL);
+}
+
+static bool sx_declared(const SessionRef* ref) {
+  Entity* e = unbased(ref);
+  PNError* err = NULL;
+  e->vt->create(e, cmap(1, "size", v_int(SESSION_SIZE)), NULL, &err);
+  EXPECT(NULL == err, NULL == err ? "" : err->msg);
+  session_fault("drop");
+  uint8_t* content = session_content(27, SESSION_SIZE);
+  PNError* dropped = NULL;
+  entity_session_send(e, binary_bytes(content, SESSION_SIZE, NULL, NULL), NULL, NULL, &dropped);
+  BinarySessionToken* t = entity_session_token(e, &err);
+  bool there = NULL != t && NULL != t->url && 0 == strncmp(t->url, SBASE, strlen(SBASE));
+  Entity* again = entity_session_resume(unbased(ref), t, &err);
+  PNError* serr = NULL;
+  if (NULL != again) {
+    entity_session_send(again, binary_bytes(content, SESSION_SIZE, NULL, NULL), NULL, NULL, &serr);
+  }
+  bool same = NULL != again && stored_is(again, content, SESSION_SIZE);
+  free(content);
+  PNError* moved = NULL;
+  if (there) {
+    char url[128];
+    snprintf(url, sizeof(url), "%s/x", SOTHERBASE);
+    free(t->url);
+    t->url = strdup(url);
+    entity_session_resume(unbased(ref), t, &moved);
+  }
+  binary_session_token_free(t);
+  EXPECT(NULL != dropped, "the dropped send did not fail");
+  EXPECT(there, "the token's url is not on the declared server");
+  EXPECT(NULL == err, NULL == err ? "" : err->msg);
+  EXPECT(NULL == serr, NULL == serr ? "" : serr->msg);
+  EXPECT(same, "the resumed session does not hold the source");
+  EXPECT_CODE(moved, "binary_resume_invalid");
+  return true;
+}
+
 static BinarySessionToken* token_of(const SessionRef* ref, const char* match, int64_t offset,
                                     int64_t size) {
   BinarySessionToken* t = (BinarySessionToken*)calloc(1, sizeof(BinarySessionToken));
@@ -7382,6 +7440,7 @@ static const SessionCase SESSION_CASES[] = {
   { "a 409 moves the append to the offset read after it", sx_advance },
   { "an expired session is final, with its status", sx_expired },
   { "a token resumes the session in another client", sx_token },
+  { "a token on the server its operations declare resumes there", sx_declared },
   { "a token for another entity, or none, is refused", sx_refused },
   { "a session on another origin is refused, and its URL is a secret", sx_elsewhere },
   { "write: false refuses before any request", sx_denied },

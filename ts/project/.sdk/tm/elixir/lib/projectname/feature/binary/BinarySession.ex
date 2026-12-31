@@ -5,7 +5,8 @@
 
 defmodule ProjectName.BinarySession do
   alias Voxgig.Struct, as: S
-  alias ProjectName.{BinarySource, Context, EntityBase, Transfer}
+  alias ProjectName.{BinarySource, Context, EntityBase, Origin, Transfer}
+  alias ProjectName.Helpers, as: H
   alias ProjectName.Feature.Binary, as: Feature
 
   @plugins %{"tus" => "session-tus", "ietf" => "session-rufh"}
@@ -81,7 +82,7 @@ defmodule ProjectName.BinarySession do
         from = URI.parse(url)
 
         if is_binary(from.host) do
-          put_state(ent, origin: origin(from))
+          put_state(ent, origin: Origin.origin_of(url))
           if location != "", do: put_state(ent, location: to_string(URI.merge(from, location)))
         end
       rescue
@@ -92,21 +93,26 @@ defmodule ProjectName.BinarySession do
     :ok
   end
 
-  defp origin(%URI{} = uri),
-    do: String.downcase(to_string(uri.scheme)) <> "://" <> String.downcase(to_string(uri.host)) <> ":" <> to_string(uri.port)
+  # The URL is on an origin the entity's operations go to: the client's base, or
+  # a server that one of them declares.
+  defp own_origin?(ctx, ent, url) do
+    entity = S.getprop(S.getprop(S.getprop(ctx, "config"), "entity"), S.getprop(ent, "_name"))
 
-  defp api_origin(ctx) do
-    base = ProjectName.Option.option(ctx, ProjectName.Option.entry("base"))
-    uri = if is_binary(base), do: URI.parse(base)
-    if uri != nil and is_binary(uri.host) and uri.host != "", do: origin(uri)
+    origins =
+      for {_, op} <- H.entries(S.getprop(entity, "op")),
+          point <- H.elements(S.getprop(op, "points")),
+          server <- H.elements(S.getprop(point, "servers")),
+          do: elem(Origin.server_url(ctx, server), 0)
+
+    Origin.api_origin?(ctx, url, S.jm(["origins", S.jt(origins)]))
   end
 
   # The API's own origin, or a host the hosts option names.
-  defp reachable?(ctx, from, %URI{} = uri) do
+  defp reachable?(ctx, own, %URI{} = uri) do
     hosts = Transfer.hosts(ctx)
     host = String.downcase(to_string(uri.host))
     port = if uri.port == URI.default_port(to_string(uri.scheme)), do: "", else: ":" <> to_string(uri.port)
-    origin(uri) == from or host in hosts or (host <> port) in hosts
+    own or host in hosts or (host <> port) in hosts
   end
 
   defp nested?(value), do: is_map(value) or is_list(value)
@@ -172,7 +178,7 @@ defmodule ProjectName.BinarySession do
         :ok
     end
 
-    url = if t["url"] != nil, do: token_url(ctx, t["url"], invalid)
+    url = if t["url"] != nil, do: token_url(ctx, ent, t["url"], invalid)
     capability(ctx, t)
 
     mod = S.getprop(ent, "_module")
@@ -181,12 +187,12 @@ defmodule ProjectName.BinarySession do
     mod.data_set(next, ProjectName.Helpers.deep(match))
 
     put_state(next, offset: t["offset"], size: t["size"], sha256: t["sha256"], location: url,
-      origin: api_origin(ctx), resumed: true)
+      origin: Origin.origin_of(url), resumed: true)
 
     next
   end
 
-  defp token_url(ctx, url, invalid) do
+  defp token_url(ctx, ent, url, invalid) do
     uri = if is_binary(url), do: URI.parse(url)
 
     cond do
@@ -196,7 +202,7 @@ defmodule ProjectName.BinarySession do
       uri.userinfo != nil ->
         raise invalid.("holds a session URL with credentials in it")
 
-      not reachable?(ctx, api_origin(ctx), uri) ->
+      not reachable?(ctx, own_origin?(ctx, ent, url), uri) ->
         raise invalid.("holds a session URL on an origin this client does not reach")
 
       true ->
@@ -278,7 +284,8 @@ defmodule ProjectName.BinarySession do
   # A session URL is a capability and no request follows it. One on another
   # origin refuses the session unless the hosts option names its host.
   defp origins(ctx, st) do
-    if st[:location] != nil and not reachable?(ctx, st[:origin], URI.parse(st[:location])) do
+    if st[:location] != nil and
+         not reachable?(ctx, Transfer.same_origin?(st[:origin], st[:location]), URI.parse(st[:location])) do
       raise Context.make_error(ctx, "binary_redirect_refused", "The upload session is on another origin, " <>
         "which no append reaches unless the binary feature's hosts option names it.")
     end

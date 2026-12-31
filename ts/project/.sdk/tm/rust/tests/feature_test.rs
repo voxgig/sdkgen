@@ -4,6 +4,7 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use common::origin::{declaring, priced, status_of, Case, Stack, World};
 use common::*;
 
 use RUSTCRATE::core::helpers::{call_json, get_bool, get_str, getp, ja, jo, setp, vfn};
@@ -23,7 +24,9 @@ use RUSTCRATE::feature::retry::RetryFeature;
 use RUSTCRATE::feature::streaming::StreamingFeature;
 use RUSTCRATE::feature::telemetry::TelemetryFeature;
 use RUSTCRATE::feature::timeout::TimeoutFeature;
+use RUSTCRATE::utility::fetcher::bare_request;
 use RUSTCRATE::utility::media::set_text;
+use RUSTCRATE::utility::origin::is_bare;
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{json_parse, Context, FeatureRef, Value};
 
@@ -3372,6 +3375,10 @@ fn paging_walk(reply: FhReply) -> (Vec<String>, Value) {
 }
 
 fn paging_walk_with(reply: FhReply, options: Value) -> (Vec<String>, Value) {
+    paging_walk_at(reply, options, Value::Noval)
+}
+
+fn paging_walk_at(reply: FhReply, options: Value, point: Value) -> (Vec<String>, Value) {
     let (server, calls) = fh_recorder(Some(reply));
     let f = Rc::new(RefCell::new(PagingFeature::new()));
     let h = fh_make(Some(server), vec![(fr(&f), options)]);
@@ -3380,6 +3387,7 @@ fn paging_walk_with(reply: FhReply, options: Value) -> (Vec<String>, Value) {
     let list = || FhOpSpec {
         op: "list".to_string(),
         path: "/w".to_string(),
+        point: point.clone(),
         ctrl: ctrl.clone(),
         ..Default::default()
     };
@@ -3482,6 +3490,66 @@ fn feature_paging_foreign_link_ends_the_walk() {
     assert_eq!(urls, vec!["http://api.test/w?page=1"]);
     assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
     assert_eq!(getp(&paging, "foreign"), Value::str("https://elsewhere.test/w?after=b3"));
+}
+
+// A page that links to each of these in turn, then to nothing.
+fn linking(links: &'static [&'static str]) -> FhReply {
+    Rc::new(move |n, _fd| {
+        let link = links.get(n as usize - 1).map_or(Value::Noval, |link| {
+            jo(vec![("link", Value::str(format!("<{}>; rel=\"next\"", link)))])
+        });
+        Ok(fh_response(200, ja(vec![]), link))
+    })
+}
+
+fn files_server(path: &str) -> Value {
+    let url = Value::str(format!("https://files.api.test{}", path));
+    jo(vec![("servers", ja(vec![jo(vec![("url", url)])]))])
+}
+
+#[test]
+fn feature_paging_a_link_to_a_server_the_operation_declares_is_followed_there() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let next = "https://files.api.test/v1/w?after=b3";
+    let (urls, paging) =
+        paging_walk_at(linking(&["https://files.api.test/v1/w?after=b3"]), Value::Noval, files_server("/v1"));
+    assert_eq!(urls, vec!["http://api.test/w?page=1", next]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+    assert!(getp(&paging, "foreign").is_nullish());
+
+    let (urls, paging) = paging_walk(linking(&["https://files.api.test/v1/w?after=b3"]));
+    assert_eq!(urls, vec!["http://api.test/w?page=1"]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+    assert_eq!(getp(&paging, "foreign"), Value::str(next));
+}
+
+#[test]
+fn feature_paging_one_path_on_two_of_the_servers_is_two_requests() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    const AGAIN: &str = "https://files.api.test/w?page=1";
+    let (urls, paging) = paging_walk_at(linking(&[AGAIN, AGAIN, AGAIN]), Value::Noval, files_server(""));
+    assert_eq!(urls, vec!["http://api.test/w?page=1", AGAIN]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+    assert_eq!(getp(&paging, "unreachable"), Value::Bool(true));
+}
+
+#[test]
+fn feature_paging_a_path_in_a_link_from_a_server_it_followed_stays_on_that_server() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let links = linking(&["https://files.api.test/v1/w?after=b3", "/v1/w?after=c4"]);
+    let (urls, paging) = paging_walk_at(links, Value::Noval, files_server("/v1"));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1",
+        "https://files.api.test/v1/w?after=b3",
+        "https://files.api.test/v1/w?after=c4",
+    ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
 }
 
 #[test]
@@ -4625,4 +4693,118 @@ fn feature_lift_refuses_a_source_in_a_field_not_binary() {
     ctx.passed.borrow_mut().push(("title".to_string(), BinarySource::bytes(b"x".to_vec(), None, None)));
     let err = RUSTCRATE::utility::binary::lift_sources(&ctx).err().expect("F6: refused");
     assert_eq!(err.code, "binary_source_refused");
+}
+
+// --- the origins of the API ---------------------------------------------------
+
+#[test]
+fn feature_cost_ratelimit_and_cache_leave_a_bare_request_out_of_what_they_count() {
+    if !fh_present(&["cost", "ratelimit", "cache"]) {
+        return;
+    }
+    let world = World::new();
+    let cost = Rc::new(RefCell::new(CostFeature::new()));
+    let rate = Rc::new(RefCell::new(RatelimitFeature::new()));
+    let cache = Rc::new(RefCell::new(CacheFeature::new()));
+    let features = vec![
+        (fr(&cost), jo(vec![("header", Value::str("x-cost"))])),
+        (fr(&rate), jo(vec![("rate", Value::Num(100.0)), ("burst", Value::Num(3.0))])),
+        (fr(&cache), jo(vec![("ttl", Value::Num(10000.0))])),
+    ];
+    let sent: Rc<RefCell<Vec<&str>>> = Default::default();
+    let calls = sent.clone();
+    let transport: FetcherFn = Rc::new(move |_, _, def| {
+        calls.borrow_mut().push(if is_bare(def) { "bare" } else { "api" });
+        Ok(priced())
+    });
+    let stack = Stack::new(&world, Case { features, transport: Some(transport), ..Default::default() });
+    let counted = || {
+        let (cost, rate, cache) = (cost.borrow(), rate.borrow(), cache.borrow());
+        let (cost, cache) = (cost.track.borrow(), cache.track.borrow());
+        let spent = rate.track.borrow().tokens < 3.0;
+        (cost.attempts, get_str(&cost.last, "source"), spent, cache.miss, cache.hit)
+    };
+    for _ in 0..2 {
+        let given = jo(vec![("method", Value::str("GET"))]);
+        let file = format!("{}/file", world.declared);
+        assert_eq!(status_of(&bare_request(&stack.ctx(Value::Noval), &file, &given, None)), 200);
+    }
+    assert_eq!(*sent.borrow(), vec!["bare", "bare"]);
+    assert_eq!(counted(), (0, None, false, 0, 0));
+    for _ in 0..2 {
+        assert_eq!(status_of(&stack.get(Value::Noval, &format!("{}/ok", world.api))), 200);
+    }
+    assert_eq!(*sent.borrow(), vec!["bare", "bare", "api"]);
+    assert_eq!(counted(), (1, Some("header".to_string()), true, 1, 1));
+}
+
+fn pricing() -> (Rc<RefCell<CostFeature>>, Value) {
+    let options = jo(vec![("header", Value::str("x-cost")), ("unit", Value::Num(1.0))]);
+    (Rc::new(RefCell::new(CostFeature::new())), options)
+}
+
+fn priced_by(cost: &Rc<RefCell<CostFeature>>) -> Option<String> {
+    get_str(&cost.borrow().track.borrow().last, "source")
+}
+
+#[test]
+fn feature_cost_reads_a_price_only_from_an_answer_on_the_apis_origins() {
+    if !fh_present(&["cost"]) {
+        return;
+    }
+    let world = World::new();
+    for (path, declares, source) in
+        [("/up", true, "header"), ("/up-other", true, "unit"), ("/up", false, "unit")]
+    {
+        let (cost, options) = pricing();
+        let stack = Stack::new(&world, Case { features: vec![(fr(&cost), options)], ..Default::default() });
+        let point = if declares { declaring(&world.declared) } else { Value::empty_map() };
+        assert_eq!(status_of(&stack.get(point, &format!("{}{}", world.api, path))), 200);
+        assert_eq!(priced_by(&cost).as_deref(), Some(source), "{} {}", path, declares);
+    }
+}
+
+#[test]
+fn feature_cost_reads_a_price_from_an_answer_that_names_no_origin() {
+    if !fh_present(&["cost"]) {
+        return;
+    }
+    let world = World::new();
+    for base in ["", world.api.as_str()] {
+        let (cost, options) = pricing();
+        let case = Case {
+            features: vec![(fr(&cost), options)],
+            transport: Some(Rc::new(|_, _, _| Ok(priced()))),
+            options: Some(jo(vec![("base", Value::str(base))])),
+            ..Default::default()
+        };
+        let stack = Stack::new(&world, case);
+        assert_eq!(status_of(&stack.get(Value::Noval, "/planet/p01")), 200);
+        assert_eq!(priced_by(&cost).as_deref(), Some("header"), "{:?}", base);
+    }
+}
+
+#[test]
+fn feature_cost_behind_the_cache_reads_no_price_from_another_origins_answer() {
+    if !fh_present(&["cache", "cost"]) {
+        return;
+    }
+    let world = World::new();
+    let cache = Rc::new(RefCell::new(CacheFeature::new()));
+    let (cost, options) = pricing();
+    let features = vec![
+        (fr(&cache), jo(vec![("ttl", Value::Num(10000.0))])),
+        (fr(&cost), options),
+    ];
+    let stack = Stack::new(&world, Case { features, ..Default::default() });
+    for round in ["stored", "replayed"] {
+        let url = format!("{}/up-other", world.api);
+        let answer = stack.get(declaring(&world.declared), &url);
+        assert_eq!(status_of(&answer), 200, "{}", round);
+        let from = get_str(&answer.unwrap_or(Value::Noval), "url");
+        assert_eq!(from, Some(format!("{}/landed", world.otherhost)), "{}", round);
+        assert_eq!(priced_by(&cost).as_deref(), Some("unit"), "{}", round);
+    }
+    let track = cache.borrow().track.clone();
+    assert_eq!((track.borrow().miss, track.borrow().hit), (1, 1));
 }

@@ -354,6 +354,7 @@ static const char* slot_path(voxgig_value* scheme, const char* slot) {
 
 static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_value* fetchdef,
                           PNError** err) {
+  if (NULL != bare_of(ctx, url, fetchdef)) return v_share(fetchdef);
   voxgig_value* format = st->format;
   voxgig_value* mode = option_value(ctx, DERIVED.testmode);
   bool testmode = voxgig_is_bool(mode) && voxgig_as_bool(mode);

@@ -176,6 +176,13 @@ and body_plan = {
  * caller passed beside the data, or what the data itself held there. *)
 type lifted = LSource of binary_source | LValue of value
 
+(* What a bare request was built with. Nothing changes it: a wrapper reads a copy. *)
+type bare_record = {
+  bare_url : string;
+  bare_method : string;
+  bare_headers : (string * string) list;
+}
+
 (* A pipeline stage stashes its product (or a feature-supplied short-circuit
  * error) on ctx.out under the stage name (mirrors the py ctx.out dict). *)
 type out_entry =
@@ -184,6 +191,7 @@ type out_entry =
   | OSpec of spec
   | OResponse of response
   | OResult of result
+  | OBare of bare_record list
 
 (* Per-call control state (throw policy, error, explain trace, actor, paging). *)
 and control = {

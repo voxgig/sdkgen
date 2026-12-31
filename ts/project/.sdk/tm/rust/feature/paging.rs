@@ -4,11 +4,11 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::spec::Spec;
-use crate::core::helpers::{get_i64, getp, getpath, setp};
-use crate::core::types::Feature;
+use crate::core::helpers::{get_i64, get_str, getp, getpath, jo, setp};
+use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
 use crate::utility::binary::wire_text;
-use crate::utility::option::{entry, option};
+use crate::utility::origin::{api_origin, origin_of};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::ordered_map::OrderedMap;
 use crate::utility::voxgigstruct::Value;
@@ -258,7 +258,8 @@ impl PagingFeature {
             None => return false,
         };
         let limit_param = fopt_str(&self.options, "limitParam", "limit");
-        let own = |text: &str| -> (String, Vec<(String, String)>) {
+        let home = Some(home(ctx)).filter(|own| !own.is_empty()).unwrap_or_else(|| origin_of(&url));
+        let own = |text: &str| -> (String, String, Vec<(String, String)>) {
             let (path, mut query) = split(text);
             if !getp(&self.options, "limit").is_nullish()
                 && query.iter().all(|(key, _)| *key != limit_param)
@@ -268,7 +269,8 @@ impl PagingFeature {
             }
             query.retain(|(key, _)| !authquery.contains(key));
             query.sort();
-            (path.trim_start_matches('/').to_string(), query)
+            let origin = Some(origin_of(text)).filter(|named| !named.is_empty());
+            (origin.unwrap_or_else(|| home.clone()), path.trim_start_matches('/').to_string(), query)
         };
         !url.is_empty() && own(link) == own(&url)
     }
@@ -383,17 +385,14 @@ impl PagingFeature {
             explicit_more = flag(getp(&body, "hasMore"), explicit_more);
         }
 
-        // A link to another origin is recorded, never followed, and ends the walk.
-        let base = match ctx.spec.borrow().as_ref() {
-            Some(sp) => sp.borrow().base.clone(),
-            None => option(ctx, entry("base")).as_str().unwrap_or("").to_string(),
-        };
+        // A link to an origin that is not the API's is recorded, never
+        // followed, and ends the walk.
         let url = ctx.spec.borrow().as_ref().map(|sp| sp.borrow().url.clone());
         if let (Some(l), Some(u)) = (getp(&paging, "next").as_str(), url) {
-            setp(&paging, "next", Value::str(resolve(l, &u)));
+            setp(&paging, "next", Value::str(resolve(l, &u, &home(ctx))));
         }
         let link = getp(&paging, "next");
-        if link.as_str().map_or(false, |l| foreign(l, &base)) {
+        if link.as_str().map_or(false, |l| foreign(ctx, l)) {
             setp(&paging, "foreign", link);
             set(&paging, "next", Value::Noval);
         }
@@ -588,13 +587,13 @@ fn is_link(next: &Value, mode: &str) -> bool {
     }
 }
 
-fn origin_of(text: &str) -> String {
-    text[..origin_len(text).unwrap_or(0)].to_lowercase()
+fn foreign(ctx: &Rc<Context>, link: &str) -> bool {
+    origin_len(link).is_some() && !api_origin(ctx, link, &Value::Noval)
 }
 
-fn foreign(link: &str, base: &str) -> bool {
-    let origin = origin_of(link);
-    !origin.is_empty() && origin != origin_of(base)
+// The operation's own origin, on a request that followed a link.
+fn home(ctx: &Rc<Context>) -> String {
+    get_str(&ctx.out_val("paging"), "origin").unwrap_or_default()
 }
 
 fn unescape(text: &str) -> String {
@@ -630,28 +629,32 @@ fn has_scheme(text: &str) -> bool {
 }
 
 // RFC 3986 reference resolution against the URL of the request that returned
-// the link, by hand: the standard library has no resolver. A link on that URL's
-// origin comes back as its path and query; an absolute link is left as it is.
-fn resolve(link: &str, url: &str) -> String {
+// the link, by hand: the standard library has no resolver. A link on the
+// operation's own origin, which a followed request passes as own, comes back as
+// its path and query, any other whole; an absolute link is left as it is.
+fn resolve(link: &str, url: &str, own: &str) -> String {
     if url.is_empty() || has_scheme(link) {
         return link.to_string();
     }
     let link = link.split('#').next().unwrap_or("");
-    let origin = &url[..origin_len(url).unwrap_or(0)];
-    if link.starts_with("//") {
-        return match origin.split_once(':') {
-            Some((scheme, _)) => format!("{}:{}", scheme, link),
-            None => link.to_string(),
-        };
-    }
-    let from = url[origin.len()..].split('#').next().unwrap_or("");
+    let at = &url[..origin_len(url).unwrap_or(0)];
+    let home = if at.is_empty() || own.is_empty() { origin_of(url) } else { own.to_string() };
+    let (origin, link) = match link.strip_prefix("//") {
+        Some(rest) => {
+            let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+            let scheme = at.split_once(':').map_or("http", |(scheme, _)| scheme);
+            (format!("{}://{}", scheme, host), rooted(path))
+        }
+        None => (at.to_string(), link.to_string()),
+    };
+    let from = url[at.len()..].split('#').next().unwrap_or("");
     let (bpath, bquery) = match from.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (from, None),
     };
     let (rpath, rquery) = match link.split_once('?') {
         Some((p, q)) => (p, Some(q)),
-        None => (link, None),
+        None => (link.as_str(), None),
     };
     let (path, query) = if rpath.is_empty() {
         (bpath.to_string(), rquery.or(bquery))
@@ -661,11 +664,15 @@ fn resolve(link: &str, url: &str) -> String {
         let dir = &bpath[..bpath.rfind('/').map_or(0, |k| k + 1)];
         (remove_dots(&format!("{}{}", dir, rpath)), rquery)
     };
-    let rooted = if path.starts_with('/') { path } else { format!("/{}", path) };
-    match query {
-        Some(q) => format!("{}?{}", rooted, q),
-        None => rooted,
-    }
+    let path = match query {
+        Some(q) => format!("{}?{}", rooted(&path), q),
+        None => rooted(&path),
+    };
+    if origin.is_empty() || home == origin_of(&origin) { path } else { origin + &path }
+}
+
+fn rooted(path: &str) -> String {
+    if path.starts_with('/') { path.to_string() } else { format!("/{}", path) }
 }
 
 // RFC 3986 section 5.2.4.
@@ -701,7 +708,8 @@ fn split(text: &str) -> (&str, Vec<(String, String)>) {
     (path, query.collect())
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on its base's origin unless
+// the link names another of the API's.
 fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
     let (path, pairs) = split(next);
     let query = Value::empty_map();
@@ -713,8 +721,13 @@ fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
     for key in sp.authquery.clone() {
         setp(&query, &key, getp(&sp.query, &key));
     }
-    let base = sp.base.clone();
-    sp.base = base[..origin_len(&base).unwrap_or(0)].to_string();
+    let other = origin_of(next);
+    if other.is_empty() || other == origin_of(&sp.base) {
+        let end = origin_len(&sp.base).unwrap_or(0);
+        sp.base.truncate(end);
+    } else {
+        sp.base = other;
+    }
     sp.prefix = String::new();
     sp.path = path.to_string();
     sp.suffix = String::new();
@@ -799,9 +812,8 @@ impl Feature for PagingFeature {
             return;
         }
 
-        let base = spec.borrow().base.clone();
         let next = getp(&paging, "next");
-        let linked = next.as_str().filter(|l| !foreign(l, &base));
+        let linked = next.as_str().filter(|l| !foreign(ctx, l));
         let part = self.order(&point).into_iter().find(|part| match *part {
             "next" => linked.is_some(),
             one => !getp(&paging, one).is_nullish(),
@@ -810,6 +822,8 @@ impl Feature for PagingFeature {
         if Some("cursor") == part {
             setp(&place(&spec, &point, &cursor_param), &cursor_param, getp(&paging, "cursor"));
         } else if let (Some("next"), Some(link)) = (part, linked) {
+            let own = origin_of(&spec.borrow().base);
+            ctx.out_set("paging", OutVal::Val(jo(vec![("origin", Value::Str(own))])));
             follow(&spec, link);
         } else {
             // A record written back by pre_result holds the page just fetched

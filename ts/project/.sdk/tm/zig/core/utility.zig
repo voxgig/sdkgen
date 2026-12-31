@@ -26,6 +26,7 @@ const binary = @import("binary.zig");
 const transfer_mod = @import("transfer.zig");
 const codec = @import("../utility/codec/index.zig");
 const option = @import("../utility/option.zig");
+const origin_mod = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -110,6 +111,10 @@ pub const Utility = struct {
     pub fn clean_key(self: *Utility, ctx: *Context, key: []const u8) bool {
         _ = self;
         return clean_key_util(ctx, key);
+    }
+    pub fn clean_secret(self: *Utility, ctx: *Context, key: []const u8, value: []const u8) bool {
+        _ = self;
+        return clean_secret_util(ctx, key, value);
     }
     pub fn done(self: *Utility, ctx: *Context) E!Value {
         _ = self;
@@ -516,6 +521,18 @@ pub fn clean_str_util(ctx: *Context, val: []const u8) []const u8 {
 
 pub fn clean_key_util(ctx: *Context, key: []const u8) bool {
     return clean_sensitive_key(clean_view(clean_config(ctx)), key);
+}
+
+// Whether a named value is a secret: by its name, or by a registered value it
+// holds. Answered with clean off too: a redirect asks, not a diagnostic.
+pub fn clean_secret_util(ctx: *Context, key: []const u8, value: []const u8) bool {
+    const c = clean_view(clean_config(ctx));
+    if (clean_sensitive_key(c, key)) return true;
+    if (c.values != .array) return false;
+    for (c.values.array.data.items) |v| {
+        if (v == .string and 0 < v.string.len and null != std.mem.indexOf(u8, value, v.string)) return true;
+    }
+    return false;
 }
 
 // Every scalar under a sensitive name, at any depth and of any shape, is
@@ -1038,6 +1055,21 @@ fn select_point(ctx: *Context) E!Value {
 // make_spec / make_url / make_fetch_def
 // ============================================================================
 
+// An operation that declares servers goes to the first, unless the caller gave
+// a base; any other goes to the client's base.
+fn spec_base(ctx: *Context) E!Value {
+    const servers = h.getp(ctx.point, "servers");
+    const first = if (servers == .array and 0 < servers.array.data.items.len) servers.array.data.items[0] else h.vnull();
+    const given = !h.veq(h.getp(option.held(ctx, &option.DERIVED.server), "base"), h.vbool(false));
+    if (first == .null or given) return option.option(ctx, option.entry("base"));
+    const filled = origin_mod.server_url(ctx, first);
+    if (0 == filled.missing.len) return h.vstr(filled.url);
+    const template = h.get_str(first, "template") orelse "";
+    const declared = if (0 < template.len) template else h.get_str(first, "url") orelse "";
+    return ctx.fail("server_var_required", fmt("The server variable '{s}' is required: operation \"{s}\" is sent to {s}, " ++
+        "which has no default for it. Pass it in the SDK option {s}.", .{ filled.missing[0], ctx.op.name, declared, option.path("server.variable") }));
+}
+
 pub fn make_spec_util(ctx: *Context) E!*Spec {
     if (ctx.out_get("spec")) |ov| {
         switch (ov) {
@@ -1057,7 +1089,7 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
     const point = ctx.point;
 
     const specmap = h.omap();
-    h.setp(specmap, "base", option.option(ctx, option.entry("base")));
+    h.setp(specmap, "base", try spec_base(ctx));
     h.setp(specmap, "prefix", option.option(ctx, option.entry("path.prefix")));
     h.setp(specmap, "suffix", option.option(ctx, option.entry("path.suffix")));
     h.setp(specmap, "parts", h.getp(point, "parts"));
@@ -3411,7 +3443,8 @@ fn defaultFetcherCall(_: *anyopaque, opctx: *Context, url: []const u8, fetchdef:
     return fetcher_util(opctx, url, fetchdef);
 }
 
-pub fn fetcher_util(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Value {
+pub fn fetcher_util(ctx: *Context, fullurl: []const u8, given: Value) E!Value {
+    const fetchdef = try origin_mod.bare_checked(ctx, fullurl, given);
     const client = ctx.client orelse return ctx.fail("fetch_no_client", "Expected context client.");
 
     const mode = client.mode;
@@ -3448,6 +3481,20 @@ fn sendOnce(ctx: *Context, fetch: Value, url: []const u8, def: Value) E!Value {
     return out;
 }
 
+// A credential crosses origins only between two of the API's own.
+fn leaves_api(ctx: *Context, url: []const u8, next: []const u8) bool {
+    return !(origin_mod.api_origin(ctx, url, h.vnull()) and origin_mod.api_origin(ctx, next, h.vnull()));
+}
+
+// An answer after a hop names the URL that gave it, where the fetch did not.
+fn answered(out: Value, url: []const u8) Value {
+    const from = h.get_str(out, "url") orelse "";
+    if (out != .object or 0 < from.len) return out;
+    const named = map_copy(out);
+    h.setp(named, "url", h.vstr(url));
+    return named;
+}
+
 // This target ships no transport, so the hop rule runs around the supplied
 // fetch: it is asked not to follow, a 3xx it returns is decided here, and an
 // answer that shows it followed a redirect itself is refused. A fetch whose
@@ -3468,18 +3515,19 @@ fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Valu
             .location = transfer_mod.header(h.getp(out, "headers"), "location"),
             .hops = hops,
             .body = h.getp(def, "body") != .null,
-            .replayable = if (ctx.plan) |p| p.replayable() else true,
+            .replayable = if (ctx.plan) |p| p.replayable() else h.getp(def, "body") != .function or h.getp(def, "reopen") == .function,
             .redirected = h.get_bool(out, "redirected") orelse false,
             .final_url = h.get_str(out, "url") orelse "",
         };
         switch (transfer_mod.nextHop(ctx, ask)) {
-            .answer => return out,
+            .answer => return if (0 == hops) out else answered(out, url),
             .refuse => |why| {
                 transfer_mod.cancelBody(out);
                 return ctx.fail_err(transfer_mod.redirectRefused(status, why));
             },
             .follow => |f| {
                 transfer_mod.cancelBody(out);
+                const leaves = f.cross and leaves_api(ctx, url, f.next);
                 const headers = h.omap();
                 const given = h.getp(def, "headers");
                 if (given == .object) {
@@ -3487,7 +3535,7 @@ fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Valu
                     while (it.next()) |kv| {
                         const name = kv.key_ptr.*;
                         const drop = (f.toget and std.ascii.startsWithIgnoreCase(name, "content-")) or
-                            (f.cross and transfer_mod.isCredential(ctx, name));
+                            (leaves and transfer_mod.isCredential(ctx, name, header_text(name, kv.value_ptr.*)));
                         if (!drop) h.setp(headers, name, kv.value_ptr.*);
                     }
                 }
@@ -3504,15 +3552,68 @@ fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Valu
                 url = f.next;
                 def = nextdef;
                 // A signature covers one request, so a hop is signed afresh
-                // while the chain is on its first origin; once it has left,
-                // no hop is signed.
-                left = left or f.cross;
-                const signer: ?types.Fetcher = if (ctx.client) |client| client.hopSigner else null;
+                // while the chain stays on the API's origins; once it has left
+                // them, no hop is signed, and a bare request never is.
+                left = left or leaves;
+                const signer: ?types.Fetcher = if (origin_mod.is_bare(def)) null else if (ctx.client) |client| client.hopSigner else null;
                 if (!left and signer != null) def = try signer.?.invoke(ctx, url, def);
                 hops += 1;
             },
         }
     }
+}
+
+/// The one way to send a request to another origin: bare, with the headers
+/// given and nothing of the client's. A credential among them is the link's
+/// own, sent as stated and masked from then on. A body that streams is a
+/// function, as make_fetch_def gives one, beside a `reopen` where it has one.
+pub fn bare_request(ctx: *Context, url: []const u8, given: Value) E!Value {
+    const headers = h.omap();
+    for (h.items_vec(h.getp(given, "headers"))) |kv| {
+        const text = if (h.is_noval(kv.v)) "null" else header_text(kv.k, kv.v);
+        if (transfer_mod.isCredential(ctx, kv.k, text)) add_stated(ctx, text);
+        h.setp(headers, fold(kv.k), h.vstr(text));
+    }
+    const method = h.get_str(given, "method") orelse "";
+    const fetchdef = h.jo(&.{
+        .{ "method", h.vstr(std.ascii.allocUpperString(h.A(), if (0 < method.len) method else "GET") catch method) },
+        .{ "headers", headers },
+        .{ "credentials", h.vstr("omit") },
+    });
+    for ([_][]const u8{ "body", "reopen", "signal" }) |key| {
+        const value = h.getp(given, key);
+        if (!h.is_noval(value)) h.setp(fetchdef, key, value);
+    }
+    const record = origin_mod.mark_bare(url, fetchdef);
+    var calls: std.ArrayList(*const origin_mod.BareRecord) = .empty;
+    calls.appendSlice(h.A(), origin_mod.bare_calls(ctx)) catch {};
+    calls.append(h.A(), record) catch {};
+    ctx.out_set("bare", .{ .bare = calls.items });
+    // The operation's own streamed body is no part of it.
+    const plan = ctx.plan;
+    ctx.plan = null;
+    defer {
+        ctx.plan = plan;
+        var left: std.ArrayList(*const origin_mod.BareRecord) = .empty;
+        for (origin_mod.bare_calls(ctx)) |one| {
+            if (one != record) left.append(h.A(), one) catch {};
+        }
+        ctx.out_set("bare", .{ .bare = left.items });
+    }
+    return ctx.util().fetch(ctx, url, fetchdef);
+}
+
+// The whole value, and the token after a scheme word.
+fn add_stated(ctx: *Context, value: []const u8) void {
+    clean_add_util(ctx, value);
+    const text = std.mem.trim(u8, value, &std.ascii.whitespace);
+    const end = std.mem.indexOfAny(u8, text, &std.ascii.whitespace) orelse return;
+    const token = std.mem.trimStart(u8, text[end..], &std.ascii.whitespace);
+    if (!std.ascii.isAlphabetic(text[0]) or null != std.mem.indexOfAny(u8, token, &std.ascii.whitespace)) return;
+    for (text[0..end]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and null == std.mem.indexOfScalar(u8, "_.+-", c)) return;
+    }
+    clean_add_util(ctx, token);
 }
 
 // A GET-only live run refuses any other method before it is sent. The error

@@ -14,6 +14,7 @@ defmodule ProjectName.Feature.Paging do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
   alias ProjectName.Helpers, as: H
+  alias ProjectName.Origin
   alias ProjectName.Plain
 
   @next_re ~r/<([^>]+)>\s*;\s*rel="?next"?/i
@@ -72,13 +73,15 @@ defmodule ProjectName.Feature.Paging do
           graphql_pre_request(f, ctx, paging)
         else
           next = S.getprop(paging, "next")
-          linked = is_binary(next) and not foreign?(next, S.getprop(spec, "base"))
+          linked = is_binary(next) and not foreign?(ctx, next)
 
           case Enum.find(order(f, point), &if(&1 == "next", do: linked, else: S.getprop(paging, &1) != nil)) do
             "cursor" ->
               S.setprop(place(ctx, cursor_param), cursor_param, S.getprop(paging, "cursor"))
 
             "next" ->
+              origin = Origin.origin_of(S.getprop(spec, "base"))
+              S.setprop(S.getprop(ctx, "out"), "paging", S.jm(["origin", origin]))
               follow(spec, next)
 
             _ ->
@@ -252,17 +255,17 @@ defmodule ProjectName.Feature.Paging do
             do: explicit_more,
             else: Enum.reduce(["has_more", "hasMore"], explicit_more, &flag(S.getprop(body, &1), &2))
 
-        # A link to another origin is recorded, never followed, and ends the walk.
+        # A link to an origin that is not the API's is recorded, never followed,
+        # and ends the walk.
         spec = S.getprop(ctx, "spec")
-        base = if spec != nil, do: S.getprop(spec, "base"), else: ProjectName.Option.option(ctx, ProjectName.Option.entry("base"))
 
         next_val =
           if is_binary(next_val) and spec != nil,
-            do: resolve(next_val, S.getprop(spec, "url")),
+            do: resolve(next_val, S.getprop(spec, "url"), followed_from(ctx)),
             else: next_val
 
         {next_val, foreign_val} =
-          if is_binary(next_val) and foreign?(next_val, base),
+          if is_binary(next_val) and foreign?(ctx, next_val),
             do: {nil, next_val},
             else: {next_val, nil}
 
@@ -468,23 +471,29 @@ defmodule ProjectName.Feature.Paging do
     end
   end
 
+  # The origin of the operation's own base, on a request that followed a link.
+  defp followed_from(ctx), do: S.getpath(S.getprop(ctx, "out"), "paging.origin")
+
   # Whether following a link would send the request just answered once more.
+  # One that names no origin is on the base's own.
   defp repeats?(f, ctx, link) do
     spec = S.getprop(ctx, "spec")
     url = S.getprop(spec, "url")
-    is_binary(url) and url != "" and own(f, spec, url) == own(f, spec, link)
+    home = H.str_or(followed_from(ctx), Origin.origin_of(url))
+    is_binary(url) and url != "" and own(f, spec, url, home) == own(f, spec, link, home)
   end
 
-  # A URL's path and the pairs of its query in order, without the credential and
-  # with the page size a followed link is given.
-  defp own(f, spec, text) do
+  # A URL's origin, else `home`, its path and the pairs of its query in order,
+  # without the credential and with the page size a followed link is given.
+  defp own(f, spec, text, home) do
     {path, query} = split(text)
     name = por(S.getprop(F.opts(f), "limitParam"), "limit")
     limit = S.getprop(F.opts(f), "limit")
     sized = limit == nil or List.keymember?(query, name, 0)
     query = if sized, do: query, else: [{name, Plain.wire_text(limit)} | query]
     auth = opt_list(S.getprop(spec, "authquery"), [])
-    {String.trim_leading(path, "/"), query |> Enum.reject(fn {key, _} -> key in auth end) |> Enum.sort()}
+    pairs = query |> Enum.reject(fn {key, _} -> key in auth end) |> Enum.sort()
+    {H.str_or(Origin.origin_of(text), home), String.trim_leading(path, "/"), pairs}
   end
 
   # Where a name travels: in the body where the route's body declares it, else
@@ -555,10 +564,7 @@ defmodule ProjectName.Feature.Paging do
 
   defp link?(_, _), do: false
 
-  defp foreign?(link, base) do
-    origin = String.downcase(origin_of(link))
-    origin != "" and origin != String.downcase(origin_of(base))
-  end
+  defp foreign?(ctx, link), do: origin_of(link) != "" and not Origin.api_origin?(ctx, link)
 
   defp origin_of(text) when is_binary(text) do
     case Regex.run(@origin_re, text) do
@@ -572,17 +578,24 @@ defmodule ProjectName.Feature.Paging do
   @holder "http://placeholder.invalid"
 
   # RFC 3986 reference resolution against the URL of the request that
-  # returned the link. A link on that URL's origin comes back as its path and
-  # query; an absolute link is left as the server wrote it.
-  defp resolve(link, url) when is_binary(url) and url != "" do
+  # returned the link. A link on the operation's own origin, which a followed
+  # request passes as `home`, comes back as its path and query, any other
+  # whole; an absolute link is left as the server wrote it.
+  defp resolve(link, url, home) when is_binary(url) and url != "" do
     if Regex.match?(~r/^[a-z][a-z0-9+.-]*:/i, link) do
       link
     else
-      from = if origin_of(url) == "", do: @holder <> if(String.starts_with?(url, "/"), do: "", else: "/") <> url, else: url
+      bare = origin_of(url) == ""
+      from = if bare, do: @holder <> if(String.starts_with?(url, "/"), do: "", else: "/") <> url, else: url
       base = URI.parse(from)
       out = %{URI.merge(base, link) | fragment: nil}
 
-      if {out.scheme, out.host, out.port} == {base.scheme, base.host, base.port},
+      own =
+        if bare or home in [nil, ""],
+          do: {out.scheme, out.host, out.port} == {base.scheme, base.host, base.port},
+          else: Origin.origin_of(URI.to_string(out)) == home
+
+      if own,
         do: (out.path || "/") <> if(out.query == nil, do: "", else: "?" <> out.query),
         else: URI.to_string(out)
     end
@@ -590,7 +603,7 @@ defmodule ProjectName.Feature.Paging do
     _ -> link
   end
 
-  defp resolve(link, _), do: link
+  defp resolve(link, _, _), do: link
 
   # A URL's path as it is written, and the pairs of its query decoded.
   defp split(url) do
@@ -606,7 +619,8 @@ defmodule ProjectName.Feature.Paging do
     {path, pairs}
   end
 
-  # The request goes to the link's path and query, on the SDK's own origin.
+  # The request goes to the link's path and query, on its base's origin unless
+  # the link names another of the API's.
   defp follow(spec, next) do
     {path, pairs} = split(next)
     query = S.jm([])
@@ -617,7 +631,9 @@ defmodule ProjectName.Feature.Paging do
       S.setprop(query, key, S.getprop(old, key))
     end
 
-    S.setprop(spec, "base", origin_of(S.getprop(spec, "base")))
+    base = S.getprop(spec, "base")
+    other = Origin.origin_of(next)
+    S.setprop(spec, "base", if(other in ["", Origin.origin_of(base)], do: origin_of(base), else: other))
     S.setprop(spec, "prefix", "")
     S.setprop(spec, "path", path)
     S.setprop(spec, "suffix", "")

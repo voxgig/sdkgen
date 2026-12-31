@@ -2666,15 +2666,28 @@ static voxgig_value* rep_paging_slash_cursor(void* ud, int64_t n, voxgig_value* 
   return fh_response(200, cmap(1, "next", n == 1 ? v_str("/c3") : v_null()), v_undef());
 }
 
-// The documented hasMore loop, one request per page.
-static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, voxgig_value** paging) {
+// A page that links to each of these in turn, then to nothing.
+static voxgig_value* rep_paging_linking(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)fd; (void)ctx; *e = NULL;
+  voxgig_value* link = voxgig_getelem((voxgig_value*)ud, v_int(n - 1), v_undef());
+  if (!voxgig_is_string(link)) return fh_response(200, clist(0), v_undef());
+  char text[256];
+  snprintf(text, sizeof(text), "<%s>; rel=\"next\"", voxgig_as_string(link));
+  return fh_response(200, clist(0), cmap(1, "link", v_str(text)));
+}
+
+// The documented hasMore loop, one request per page, of an operation whose
+// point is given where the case has one.
+static voxgig_value* paging_walk_at(FhReplyFn reply, void* ud, voxgig_value* options, voxgig_value* point,
+                                    voxgig_value** paging) {
   voxgig_value* calls;
-  Fetcher* srv = fh_recorder(reply, NULL, &calls);
+  Fetcher* srv = fh_recorder(reply, ud, &calls);
   Feature* f = feature_paging_new();
   FhFeat feats[] = {{f, options}};
   FhHarness h = fh_make(srv, feats, 1);
   *paging = v_map();
   FhOpSpec o = op_list_path("/w");
+  o.point = point;
   o.ctrl = cmap(1, "paging", *paging);
   fh_op(&h, o);
   bool more = false;
@@ -2682,6 +2695,10 @@ static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, vo
     fh_op(&h, o);
   }
   return calls;
+}
+
+static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, voxgig_value** paging) {
+  return paging_walk_at(reply, NULL, options, NULL, paging);
 }
 
 static voxgig_value* paging_walk(FhReplyFn reply, voxgig_value** paging) {
@@ -2709,6 +2726,47 @@ static void test_paging_foreign_link_ends_the_walk(void) {
   const char* want[] = { "http://api.test/w?page=1" };
   check_walk_n(calls, paging, want, 1, "paging: a foreign link ends the walk");
   CHECK_STR_EQ(get_str(paging, "foreign"), "https://elsewhere.test/w?after=b3", "paging: the foreign link is kept");
+}
+
+// A point whose operation declares this server.
+static voxgig_value* declaring(const char* url) {
+  return cmap(1, "servers", clist(1, cmap(1, "url", v_str(url))));
+}
+
+static void test_paging_a_link_to_a_server_the_operation_declares_is_followed_there(void) {
+  if (!fh_present("paging")) return;
+  const char* want[] = { "http://api.test/w?page=1", "https://files.api.test/v1/w?after=b3" };
+  voxgig_value* links = clist(1, v_str(want[1]));
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk_at(rep_paging_linking, links, v_undef(),
+                                       declaring("https://files.api.test/v1"), &paging);
+  check_walk_n(calls, paging, want, 2, "paging: a declared server's link is followed there");
+  CHECK(v_is_noval(getp(paging, "foreign")), "paging: no foreign link");
+  calls = paging_walk_at(rep_paging_linking, links, v_undef(), NULL, &paging);
+  check_walk_n(calls, paging, want, 1, "paging: the same link where none is declared");
+  CHECK_STR_EQ(get_str(paging, "foreign"), want[1], "paging: the foreign link is kept");
+}
+
+static void test_paging_one_path_on_two_of_the_servers_is_two_requests(void) {
+  if (!fh_present("paging")) return;
+  const char* want[] = { "http://api.test/w?page=1", "https://files.api.test/w?page=1" };
+  voxgig_value* again = v_str(want[1]);
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk_at(rep_paging_linking, clist(3, again, again, again), v_undef(),
+                                       declaring("https://files.api.test"), &paging);
+  check_walk_n(calls, paging, want, 2, "paging: one path on two of the servers");
+  CHECK(v_eq(getp(paging, "unreachable"), v_bool(true)), "paging: the repeated page is unreachable");
+}
+
+static void test_paging_a_path_in_a_link_from_a_declared_server_it_followed_stays_on_that_server(void) {
+  if (!fh_present("paging")) return;
+  const char* want[] = { "http://api.test/w?page=1", "https://files.api.test/v1/w?after=b3",
+    "https://files.api.test/v1/w?after=c4" };
+  voxgig_value* links = clist(2, v_str(want[1]), v_str("/v1/w?after=c4"));
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk_at(rep_paging_linking, links, v_undef(),
+                                       declaring("https://files.api.test/v1"), &paging);
+  check_walk(calls, paging, want, "paging: a path stays on the declared server it came from");
 }
 
 static void test_paging_cursor_mode_sends_a_slash_cursor(void) {
@@ -3418,6 +3476,129 @@ static void test_validate_binary_content(void) {
 #endif
 }
 
+// =============================================================================
+// the origins of the API
+// =============================================================================
+
+// Prices itself, and notes each request as bare or the API's.
+static voxgig_value* rep_origin_noted(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)ctx; *e = NULL;
+  voxgig_list_push(voxgig_as_list((voxgig_value*)ud), v_str(is_bare(fd) ? "bare" : "api"));
+  return fh_response(200, v_map(), cmap(1, "x-cost", v_str("5")));
+}
+
+static void test_origin_cost_ratelimit_and_cache_leave_a_bare_request_out_of_what_they_count(void) {
+  if (!fh_present("cost,ratelimit,cache")) return;
+  FhClock clock = fh_clock_new();
+  Feature* cost = feature_cost_new();
+  Feature* rate = feature_ratelimit_new();
+  Feature* cache = feature_cache_new();
+  FhFeat feats[] = {
+    {cost, cmap(1, "header", v_str("x-cost"))},
+    {rate, cmap(4, "rate", v_num(1), "burst", v_num(3), "now", fh_now_fn(&clock),
+                "sleep", fh_sleep_fn(&clock))},
+    {cache, cmap(1, "ttl", v_num(10000))},
+  };
+  voxgig_value* sent = v_list();
+  FhHarness h = fh_make(fh_recorder(rep_origin_noted, sent, NULL), feats, 3);
+  for (int i = 0; i < 2; i++) {
+    CtxSpec cs;
+    memset(&cs, 0, sizeof(cs));
+    PNError* err = NULL;
+    voxgig_value* res = bare_request(make_context_util(cs, h.rootctx), "https://files.test/file",
+                                     cmap(1, "method", v_str("GET")), &err);
+    CHECK(NULL == err && 200 == to_int(getp(res, "status")), "origin: a bare request");
+  }
+  CHECK(v_eq(sent, clist(2, v_str("bare"), v_str("bare"))), "origin: both bare requests sent");
+  voxgig_value* priced = feature_track(cost);
+  CHECK_INT_EQ(to_int(getp(getp(priced, "total"), "attempts")), 0, "origin: no attempt priced");
+  CHECK(v_is_noval(getp(priced, "last")), "origin: no price recorded");
+  CHECK_INT_EQ(fh_track_int(cache, "miss") + fh_track_int(cache, "hit"), 0, "origin: none seen by the cache");
+
+  fh_op(&h, op_load_path("/w/1"));
+  CHECK_STR_EQ(get_str(getp(feature_track(cost), "last"), "source"), "header", "origin: priced by its header");
+  fh_op(&h, op_load_path("/w/1"));
+  CHECK(v_eq(sent, clist(3, v_str("bare"), v_str("bare"), v_str("api"))), "origin: one API request sent");
+  CHECK_INT_EQ(to_int(getp(getp(feature_track(cost), "total"), "attempts")), 1, "origin: one attempt priced");
+  CHECK_INT_EQ(fh_track_int(cache, "miss"), 1, "origin: one answer stored");
+  CHECK_INT_EQ(fh_track_int(cache, "hit"), 1, "origin: one answer replayed");
+
+  // The bucket holds three, so what is left of it shows what was taken.
+  fh_op(&h, op_load_path("/w/2"));
+  fh_op(&h, op_load_path("/w/3"));
+  CHECK_INT_EQ(fh_track_int(rate, "throttled"), 0, "origin: a token for each API request");
+  fh_op(&h, op_load_path("/w/4"));
+  CHECK_INT_EQ(fh_track_int(rate, "throttled"), 1, "origin: and for no more");
+}
+
+// Prices itself, and names the URL that gave it, as this SDK's transport does,
+// where the case has one.
+static voxgig_value* rep_origin_answered(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  voxgig_value* res = fh_response(200, v_map(), cmap(1, "x-cost", v_str("5")));
+  if (ud) setp(res, "url", v_str((const char*)ud));
+  return res;
+}
+
+// The source of the price of a load on this point, NULL for none, whose answer
+// names this URL, NULL for none.
+static const char* priced_by(FhHarness* h, Feature* cost, voxgig_value* point) {
+  FhOpSpec o = op_load_path("/planet/p01");
+  o.point = point;
+  CHECK(fh_op(h, o).ok, "origin: the priced load");
+  const char* source = get_str(getp(feature_track(cost), "last"), "source");
+  return source ? source : "";
+}
+
+static FhFeat pricing(Feature* cost) {
+  FhFeat out = {cost, cmap(2, "header", v_str("x-cost"), "unit", v_num(1))};
+  return out;
+}
+
+static void test_origin_cost_reads_a_price_only_from_an_answer_on_the_apis_origins(void) {
+  if (!fh_present("cost")) return;
+  const struct { const char* answered; voxgig_value* point; const char* source; } hops[] = {
+    {"https://files.test/landed", declaring("https://files.test/v1"), "header"},
+    {"https://elsewhere.test/landed", declaring("https://files.test/v1"), "unit"},
+    {"https://files.test/landed", NULL, "unit"},
+  };
+  for (size_t i = 0; i < 3; i++) {
+    Feature* cost = feature_cost_new();
+    FhFeat feats[] = {pricing(cost)};
+    FhHarness h = fh_make(fh_recorder(rep_origin_answered, (void*)hops[i].answered, NULL), feats, 1);
+    CHECK_STR_EQ(priced_by(&h, cost, hops[i].point), hops[i].source, hops[i].answered);
+  }
+}
+
+static void test_origin_cost_reads_a_price_from_an_answer_that_names_no_origin(void) {
+  if (!fh_present("cost")) return;
+  const char* bases[] = { "", "http://api.test" };
+  for (size_t i = 0; i < 2; i++) {
+    Feature* cost = feature_cost_new();
+    FhFeat feats[] = {pricing(cost)};
+    FhHarness h = fh_make_opts(cmap(1, "base", v_str(bases[i])),
+                               fh_recorder(rep_origin_answered, NULL, NULL), feats, 1);
+    // A transport given a relative URL, which its answer does not name either.
+    h.base = "";
+    CHECK_STR_EQ(priced_by(&h, cost, NULL), "header", bases[i]);
+  }
+}
+
+static void test_origin_cost_behind_the_cache_reads_no_price_from_another_origins_answer(void) {
+  if (!fh_present("cache,cost")) return;
+  Feature* cost = feature_cost_new();
+  Feature* cache = feature_cache_new();
+  FhFeat feats[] = {{cache, cmap(1, "ttl", v_num(10000))}, pricing(cost)};
+  Fetcher* server = fh_recorder(rep_origin_answered, "https://elsewhere.test/landed", NULL);
+  FhHarness h = fh_make(server, feats, 2);
+  const char* rounds[] = { "origin: stored", "origin: replayed" };
+  for (size_t i = 0; i < 2; i++) {
+    CHECK_STR_EQ(priced_by(&h, cost, declaring("https://files.test/v1")), "unit", rounds[i]);
+  }
+  CHECK_INT_EQ(fh_track_int(cache, "miss"), 1, "origin: one answer stored");
+  CHECK_INT_EQ(fh_track_int(cache, "hit"), 1, "origin: one answer replayed");
+}
+
 int main(void) {
   // netsim
   RUN(test_netsim_fixed_latency_then_delegate);
@@ -3559,6 +3740,9 @@ int main(void) {
   RUN(test_paging_query_only_link_keeps_the_path);
   RUN(test_paging_path_relative_link_resolves_against_the_request);
   RUN(test_paging_foreign_link_ends_the_walk);
+  RUN(test_paging_a_link_to_a_server_the_operation_declares_is_followed_there);
+  RUN(test_paging_one_path_on_two_of_the_servers_is_two_requests);
+  RUN(test_paging_a_path_in_a_link_from_a_declared_server_it_followed_stays_on_that_server);
   RUN(test_paging_cursor_mode_sends_a_slash_cursor);
   RUN(test_paging_non_list_not_paged);
   RUN(test_paging_inactive_stamps_nothing);
@@ -3591,6 +3775,11 @@ int main(void) {
   RUN(test_letgo_cache);
   RUN(test_metrics_audit_bytes_moved);
   RUN(test_validate_binary_content);
+  // the origins of the API
+  RUN(test_origin_cost_ratelimit_and_cache_leave_a_bare_request_out_of_what_they_count);
+  RUN(test_origin_cost_reads_a_price_only_from_an_answer_on_the_apis_origins);
+  RUN(test_origin_cost_reads_a_price_from_an_answer_that_names_no_origin);
+  RUN(test_origin_cost_behind_the_cache_reads_no_price_from_another_origins_answer);
 
   printf("feature: %d behaviors run\n", TESTS);
   TEST_SUMMARY("feature");

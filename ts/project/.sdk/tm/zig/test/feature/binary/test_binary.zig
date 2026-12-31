@@ -4949,6 +4949,49 @@ fn ss11(ref: SessionRef) !void {
     try check(std.mem.indexOf(u8, x.msg, fmt("{s} plugin", .{pluginOf(ref)})) != null, x.msg);
 }
 
+// The server a session entity's operations declare, for a client without a base.
+const FILES = "http://files.local";
+
+fn copied(map: Value) Value {
+    const out = h.omap();
+    merge(out, map);
+    return out;
+}
+
+// A client on a config of its own, whose every operation of this entity
+// declares the server: the generated config is one for every client.
+fn serving(cl: *sdk.SDK, ref: SessionRef) *sdk.SDK {
+    const config = copied(cl.get_root_ctx().config);
+    const entities = copied(h.getp(config, "entity"));
+    const entity = h.clone(h.getp(entities, ref.entity));
+    const server = h.jo(&.{.{ "url", h.vstr(FILES) }});
+    for (h.items_vec(h.getp(entity, "op"))) |op| {
+        for (items(h.getp(op.v, "points"))) |point| h.setp(point, "servers", h.ja(&.{server}));
+    }
+    h.setp(entities, ref.entity, entity);
+    h.setp(config, "entity", entities);
+    cl.get_root_ctx().config = config;
+    return cl;
+}
+
+fn unbased(ref: SessionRef) *sdk.SDK {
+    const base = h.jo(&.{.{ "base", h.vstr("") }});
+    return serving(via(h.callable(@ptrCast(&sfetch_anchor), sessionFetch), sopts(2000, 1), base), ref);
+}
+
+fn ss12(ref: SessionRef) !void {
+    const e = try opened(unbased(ref), ref, SESSION_SIZE);
+    sfault = "drop";
+    _ = try errOf(sendOf(e, bytesSrc(sessionContent(10)), h.vnull(), .{}));
+    var tok = try tokenOfSession(e, A());
+    try check(std.mem.startsWith(u8, tok.url, FILES ++ "/"), tok.url);
+    const next = try okOf(resumed(try sentity(unbased(ref), ref), &tok));
+    try sent(next, bytesSrc(sessionContent(10)), h.vnull(), .{});
+    try check(eql(stored(e), sessionContent(10)), "the stored bytes differ");
+    tok.url = ELSEWHERE ++ "/x";
+    try expectCode(resumed(try sentity(unbased(ref), ref), &tok), "binary_resume_invalid", "another origin");
+}
+
 // What a session server, a token or the caller's own code may not do to a
 // send(): each case scripts the server on system.fetch, so none depends on
 // the listener above or on a clock.
@@ -5526,6 +5569,7 @@ const SESSION_CASES = [_]SCase{
     .{ .name = "a 409 moves the append to the offset read after it", .run = ss4 },
     .{ .name = "an expired session is final, with its status", .run = ss5 },
     .{ .name = "a token resumes the session in another client", .run = ss6 },
+    .{ .name = "a token on the server its operations declare resumes there", .run = ss12 },
     .{ .name = "a token for another entity, or none, is refused", .run = ss7 },
     .{ .name = "a session on another origin is refused, and its URL is a secret", .run = ss8 },
     .{ .name = "write: false refuses before any request", .run = ss9 },
