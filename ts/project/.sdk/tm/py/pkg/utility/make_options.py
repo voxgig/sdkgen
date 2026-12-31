@@ -13,6 +13,7 @@ from projectname_sdk.utility.plain import name_map, plain, wire_text
 from projectname_sdk.utility.option import (
     OPTION, allow_set, feature_option, feature_path, is_map, kind_of, make_option_table, present,
     refused_option, secrets_active as secrets_place)
+from projectname_sdk.utility.ring import ring_at
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -69,11 +70,13 @@ def _util_member(key: str) -> str | None:
 
 
 # The caller's options with each of those as a dict, which is all that vs.clone
-# copies. The caller's own maps stay as they are.
+# copies. The caller's own maps stay as they are, and so does one that holds
+# itself, for make_options to refuse.
 def named_options(options: Any) -> dict[str, Any]:
     out = dict(options) if isinstance(options, dict) else {}
     for id in _NAMED:
-        names = name_map(_read(out, id))
+        given = _read(out, id)
+        names = name_map(given) if ring_at(given) is None else None
         if names is None:
             continue
         node = out
@@ -88,6 +91,17 @@ def named_options(options: Any) -> dict[str, Any]:
 def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
     options = named_options(ctx.options)
     utility = ctx.utility
+
+    config = ctx.config if isinstance(ctx.config, dict) else {}
+    sdkname = "SDK"
+    mn = vs.getpath(config, "main.name")
+    if isinstance(mn, str) and mn != "":
+        sdkname = mn
+
+    circular = ring_at(options)
+    if circular is not None:
+        raise ctx.make_error(
+            "options_invalid", sdkname + ": the " + circular + " option is a circular reference")
 
     # Feature INSTANCES supplied at construction (the station adopt path)
     # are consumed by the constructor's feature-add loop from the option
@@ -107,14 +121,8 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
     if not isinstance(opts, dict):
         opts = {}
 
-    config = ctx.config if isinstance(ctx.config, dict) else {}
     co = config.get("options")
     cfgopts: dict[str, Any] = co if isinstance(co, dict) else {}
-
-    sdkname = "SDK"
-    mn = vs.getpath(config, "main.name")
-    if isinstance(mn, str) and mn != "":
-        sdkname = mn
     given = options
 
     # Registered BEFORE validation, so refusing a mistyped credential is clean too.

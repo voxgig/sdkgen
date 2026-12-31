@@ -16,8 +16,11 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
 require(Cwd::abs_path("$__dir/make_url.pm"));
+require(Cwd::abs_path("$__dir/ring.pm"));
 
 package ProjectNameUtilities;
+
+our $LOOP;
 
 # A program may nest its values deeper than Perl expects calls to go.
 no warnings 'recursion';
@@ -30,9 +33,6 @@ my $NUMBER = qr/\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?\z/;
 
 # An object can give a new one of its kind without end.
 my $DEEPEST = 10_000;
-
-# Stands where a value holds itself, so that no later walk runs on and on.
-my $LOOP = Voxgig::Struct::_make_sentinel('a circular reference');
 
 # What a program passes, as the values JSON has, or the same reference where
 # nothing in it changes. A value JSON has no form for stays, and so does what a
@@ -154,6 +154,8 @@ sub _form {
   return $bool if defined $bool;
   return $val unless Scalar::Util::blessed($val);
 
+  # An entity's own JSON ends where its data holds itself, which a request refuses.
+  return $val->{_data} if $val->can('data_get') && ring_at($val->{_data});
   if ($val->can('TO_JSON')) {
     my $json = $val->TO_JSON;
     return $json unless _same($json, $val);

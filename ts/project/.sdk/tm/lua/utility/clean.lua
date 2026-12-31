@@ -8,6 +8,7 @@ local json = require("dkjson")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local ascii = require("utility.ascii")
+local ring = require("utility.ring")
 local vs = require("utility.struct.struct")
 
 local MAXDEPTH = 32
@@ -371,6 +372,14 @@ local function describe_binary(val, bins)
 end
 
 
+-- What a copy does not enter: the tables it is within, and each it cut short, as
+-- the ways through many that all hold one another are countless.
+---@return { held: table<table, boolean>, cuts: integer }
+local function new_seen()
+  return { held = {}, cuts = 0 }
+end
+
+
 -- A masked plain-data copy: an object's own record (to_record) honoured,
 -- functions dropped, cycles cut, and nothing shared with the live value,
 -- whose spec must stay raw.
@@ -399,7 +408,11 @@ local function snapshot(cfg, bin, val, key, depth, seen)
     return val
   end
 
-  if MAXDEPTH <= depth or seen[val] then
+  if seen.held[val] then
+    seen.cuts = seen.cuts + 1
+    return CIRCULAR
+  end
+  if MAXDEPTH <= depth or ring.is_loop(val) then
     return CIRCULAR
   end
 
@@ -407,14 +420,15 @@ local function snapshot(cfg, bin, val, key, depth, seen)
     return cfg.mask
   end
 
-  seen[val] = true
+  local cuts = seen.cuts
+  seen.held[val] = true
 
   local mt = getmetatable(val)
   if mt ~= nil and type(mt.to_record) == "function" then
     local record = mt.to_record(val)
     if type(record) == "table" and record ~= val then
       local out = snapshot(cfg, bin, record, key, depth + 1, seen)
-      seen[val] = nil
+      seen.held[val] = cuts ~= seen.cuts or nil
       return out
     end
   end
@@ -427,7 +441,7 @@ local function snapshot(cfg, bin, val, key, depth, seen)
     end
   end
 
-  seen[val] = nil
+  seen.held[val] = cuts ~= seen.cuts or nil
   return out
 end
 
@@ -459,7 +473,7 @@ local function clean_util(ctx, val)
           v = clean_string(cfg, v)
         end
       elseif type(v) == "table" then
-        v = snapshot(cfg, bin, v, k, 1, {})
+        v = snapshot(cfg, bin, v, k, 1, new_seen())
       end
       local name = clean_name(cfg, {}, k)
       if name ~= k then
@@ -471,7 +485,7 @@ local function clean_util(ctx, val)
     return val
   end
 
-  return snapshot(cfg, bin, val, nil, 0, {})
+  return snapshot(cfg, bin, val, nil, 0, new_seen())
 end
 
 

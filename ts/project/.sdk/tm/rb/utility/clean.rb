@@ -5,6 +5,7 @@ require_relative '../schema'
 require_relative '../core/error'
 require_relative 'struct/voxgig_struct'
 require_relative 'media'
+require_relative 'ring'
 
 module ProjectNameUtilities
   # Everything that leaves the pipeline passes through clean: the error, the
@@ -16,6 +17,20 @@ module ProjectNameUtilities
   module CleanSupport
     MAXDEPTH = 32
     CIRCULAR = "[circular]"
+
+    # What a copy does not enter: the values it is within, and each it cut
+    # short, as the ways through many that all hold one another are countless.
+    class Seen
+      # @return [Hash]
+      attr_reader :held
+      # @return [Integer]
+      attr_accessor :cuts
+
+      def initialize
+        @held = {}.compare_by_identity
+        @cuts = 0
+      end
+    end
 
     # Marks a value the copy must omit (a Proc), as ts omits `undefined`.
     DROP = Object.new.freeze
@@ -275,7 +290,7 @@ module ProjectNameUtilities
     # @param val [Object]
     # @param key [Object]
     # @param depth [Integer]
-    # @param seen [Array]
+    # @param seen [Seen]
     # @return [Object]
     def self.snapshot(cfg, bin, val, key, depth, seen)
       return val if val.nil?
@@ -291,14 +306,19 @@ module ProjectNameUtilities
         return sensitive_key?(cfg, key) ? cfg["mask"] : val
       end
 
-      return CIRCULAR if depth >= MAXDEPTH || seen.any? { |s| s.equal?(val) }
+      return CIRCULAR if depth >= MAXDEPTH || LOOP.equal?(val)
+      if seen.held.key?(val)
+        seen.cuts += 1
+        return CIRCULAR
+      end
 
       return cfg["mask"] if sensitive_key?(cfg, key)
 
       desc = describe_binary(val, bin)
       return desc unless desc.nil?
 
-      seen.push(val)
+      cuts = seen.cuts
+      seen.held[val] = true
       begin
         if val.is_a?(Array)
           out = []
@@ -334,7 +354,7 @@ module ProjectNameUtilities
 
         ivars(cfg, bin, val, depth, seen)
       ensure
-        seen.pop
+        seen.held.delete(val) if cuts == seen.cuts
       end
     end
 
@@ -342,7 +362,7 @@ module ProjectNameUtilities
     # @param bin [Array<Hash>]
     # @param val [Hash]
     # @param depth [Integer]
-    # @param seen [Array]
+    # @param seen [Seen]
     # @return [Hash]
     def self.plain(cfg, bin, val, depth, seen)
       out = {}
@@ -357,7 +377,7 @@ module ProjectNameUtilities
     # @param bin [Array<Hash>]
     # @param val [Object]
     # @param depth [Integer]
-    # @param seen [Array]
+    # @param seen [Seen]
     # @return [Hash]
     def self.ivars(cfg, bin, val, depth, seen)
       out = {}
@@ -426,7 +446,7 @@ module ProjectNameUtilities
               val.instance_variable_set(ivar,
                 sensitive_key?(cfg, name) ? mask_value(cfg, v) : clean_string(cfg, v))
             elsif !v.nil? && !v.is_a?(Numeric) && v != true && v != false
-              val.instance_variable_set(ivar, snapshot(cfg, bin, v, name, 1, []))
+              val.instance_variable_set(ivar, snapshot(cfg, bin, v, name, 1, Seen.new))
             end
           end
           return val
@@ -441,7 +461,7 @@ module ProjectNameUtilities
         return out
       end
 
-      out = snapshot(cfg, bin, val, nil, 0, [])
+      out = snapshot(cfg, bin, val, nil, 0, Seen.new)
       out.equal?(DROP) ? nil : out
     end
 

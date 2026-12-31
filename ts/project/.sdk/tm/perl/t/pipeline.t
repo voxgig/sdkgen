@@ -2182,6 +2182,189 @@ for my $active (1, 0) {
 }
 
 
+# === a value that holds itself ===
+
+sub ring {
+  my $one = { 'list' => [1] };
+  $one->{self} = $one;
+  return $one;
+}
+
+# A value a number of levels deep, and how deep one is.
+sub nested {
+  my ($levels) = @_;
+  my $held = 'end';
+  $held = { 'in' => $held } for 1 .. $levels;
+  return $held;
+}
+
+sub levels {
+  my ($val) = @_;
+  my $levels = 0;
+  for (; ref $val; $val = $val->{in}) {
+    $levels++;
+  }
+  return $levels;
+}
+
+sub ring_text { my ($at) = @_; return no_text("$at.self", 'a circular reference') }
+sub ring_form { my ($at) = @_; return qq(request_body_encode: the value of "$at" has no JSON form (a circular reference)) }
+
+# What a client says of an option it refuses.
+sub refused_option { my ($make) = @_; return eval { $make->(); 1 } ? undef : coded($@) }
+
+sub circular {
+  my ($path) = @_;
+  my $name = ProjectNameConfig::shared_config()->{main}{name};
+  return "options_invalid: $name: the $path.self option is a circular reference";
+}
+
+sub seeded {
+  my ($record) = @_;
+  return refused_option(sub { ProjectNameSDK->test({ 'entity' => { 'thing' => { 'a' => $record } } }) });
+}
+
+# Every entity the client makes of one argument.
+sub entities {
+  my ($sdk, $arg) = @_;
+  my $found = ProjectNameTestRunner::accessors($sdk);
+  return map { my $accessor = $found->{$_}; $sdk->$accessor($arg) } sort keys %$found;
+}
+
+# A client whose calls each take an id in their path, and an entity for them.
+sub by_id {
+  my ($op) = @_;
+  my $sdk = driven(\%ONE_PATH);
+  $sdk->{hooks}{PrePoint} = sub {
+    @{ $_[0]{out}{point} }{qw(parts args)} = (['a', '{id}'], { 'params' => [{ 'name' => 'id', 'orig' => 'id' }] });
+  };
+  return ($sdk, an_entity($sdk->{client}, $op));
+}
+
+subtest 'a value that holds itself: an entity keeps it, up to there' => sub {
+  my $client = ProjectNameSDK->test;
+  my $ent = an_entity($client);
+  plan skip_all => 'this SDK has no entity' unless defined $ent;
+  my $given = ring();
+  for my $name (qw(data match)) {
+    my ($set, $get) = ("${name}_set", "${name}_get");
+    $ent->$set($given);
+    $given->{late} = $ent->$get->{mine} = 1;
+    my $held = $ent->$get;
+    is_deeply([sort keys %$held], ['list', 'self'], "its $name is a copy of its own");
+    ok(ProjectNameUtilities::is_loop($held->{self}), "its $name ends where the value holds itself");
+    delete $given->{late};
+    is($given->{self}, $given, 'and the value itself stays as it was');
+  }
+  my @held = ($ent->{_data}, $ent->{_match}, $ent->data_get, $ent->match_get);
+  Scalar::Util::weaken($_) for @held;
+  undef $ent;
+  is(scalar(grep { defined } @held), 0, 'nothing of it stays once the entity is let go');
+  ok(ProjectNameUtilities::is_loop($_->match_get->{self}), $_->get_name . ': the match of its accessor')
+    for entities($client, $given);
+};
+
+for my $op (sort keys %SINGLE) {
+  subtest "a value that holds itself: a $op that would send it is refused by name" => sub {
+    my ($sdk, $any) = by_id($op);
+    plan skip_all => "this SDK has no entity with a $op" unless defined $any;
+    for my $case (
+      ['the call', $op =~ /load|remove/ ? ring_text('more') : ring_form('more.self'), { 'id' => 'i1', 'more' => ring() }],
+      ['the path', ring_text('id'), { 'id' => ring() }],
+      ['ctrl', ring_text('x-a'), { 'id' => 'i1' }, { 'headers' => { 'x-a' => ring() } }],
+      ["the entity's data", ring_text('id'), {}, {}, 'data_set'],
+      ["the entity's match", ring_text('id'), {}, {}, 'match_set'],
+    ) {
+      my ($name, $want, $args, $ctrl, $set) = @$case;
+      my $ent = an_entity($sdk->{client}, $op);
+      $ent->$set({ 'id' => ring() }) if defined $set;
+      is(eval { $ent->$op($args, $ctrl // {}); 1 } ? 'sent' : refusal($@), $want, $name);
+    }
+    is_deeply($sdk->{sent}, [], 'nothing is sent');
+  };
+
+  subtest "a value that holds itself: a $op that does not send it succeeds" => sub {
+    my ($sdk, $ent) = by_id($op);
+    plan skip_all => "this SDK has no entity with a $op" unless defined $ent;
+    $ent->data_set(ring());
+    $ent->match_set(ring());
+    $ent->$op({ 'id' => 'i1' });
+    is(scalar @{ $sdk->{sent} }, 1, 'it is sent');
+  };
+
+  subtest "a value that holds itself: what is written of a $op ends" => sub {
+    my ($sdk, $ent) = by_id($op);
+    plan skip_all => "this SDK has no entity with a $op" unless defined $ent;
+    my $explain = { 'mine' => ring(), 'all' => linked() };
+    my $failed = eval { $ent->$op({ 'id' => 'i1', 'more' => linked() }, { 'explain' => $explain }); 1 } ? undef : $@;
+    $ent->data_set(ring());
+    my $json = JSON::PP->new->allow_blessed->convert_blessed;
+    for my $case (['the error', $failed], ['the explain record', $explain], ['the context', $sdk->{ctx}],
+      ['the entity', $ent]) {
+      my ($name, $written) = @$case;
+      like($json->encode($written), qr/circular/, $name);
+    }
+    like($ent->to_string, qr/\[circular\]/, "the entity's text");
+  };
+}
+
+subtest 'a value that holds itself: a raw request that would send it is refused by name' => sub {
+  my $sdk = driven(\%ONE_PATH);
+  for my $case (
+    [ring_form('self'), { 'method' => 'POST', 'body' => ring() }],
+    [ring_text('q'), { 'query' => { 'q' => ring() } }],
+    [ring_text('v'), { 'path' => 'x/{v}', 'params' => { 'v' => ring() } }],
+    [ring_text('h'), { 'headers' => { 'h' => ring() } }],
+    [ring_text('h'), { 'ctrl' => { 'headers' => { 'h' => ring() } } }],
+  ) {
+    my ($want, $args) = @$case;
+    my %args = ('path' => 'x', %$args);
+    my $where = join ' and ', sort keys %$args;
+    is(refusal($sdk->{client}->direct(\%args)->{err}), $want, "direct: $where");
+    is(eval { $sdk->{client}->prepare(\%args); 1 } ? 'prepared' : refusal($@), $want, "prepare: $where");
+  }
+  is(refusal($sdk->{client}->graphql('query($v: V) { a(v: $v) }', { 'v' => ring() })->{err}),
+    ring_form('variables.v.self'), 'graphql: variables');
+  is_deeply($sdk->{sent}, [], 'nothing is sent');
+};
+
+subtest 'a value that holds itself: an option is refused by name' => sub {
+  my $feature = $ProjectNameOption::OPTION{feature}{path};
+  for my $case (
+    ["$feature.mine.held", $feature, { 'mine' => { 'held' => ring() } }],
+    ["$feature.0.held", $feature, [{ 'name' => 'mine', 'held' => ring() }]],
+    map { [$ProjectNameOption::OPTION{$_}{path}, $ProjectNameOption::OPTION{$_}{path}, ring()] } sort keys %ProjectNameOption::OPTION
+  ) {
+    my ($at, $path, $val) = @$case;
+    my $opts = {};
+    ProjectNameTestRunner::place($opts, $path, $val);
+    is(refused_option(sub { ProjectNameSDK->new($opts) }), circular($at), $at);
+  }
+};
+
+subtest 'a value that holds itself: a seed is refused by name' => sub {
+  is(seeded(ring()), circular(ProjectNameOption::feature_path('test', 'entity') . '.thing.a'), 'the client is not made');
+};
+
+subtest '200 levels work everywhere' => sub {
+  my $given = { 'id' => 'i1', 'deep' => nested(200) };
+  is(seeded($given), undef, 'a seed');
+  my $sdk = driven(\%ONE_PATH);
+  for my $ent (entities($sdk->{client}, $given)) {
+    my $made = $ent->match_get;
+    $ent->match_set($given);
+    $ent->data_set($given);
+    is_deeply([map { levels($_->{deep}) } $made, $ent->match_get, $ent->data_get], [200, 200, 200], $ent->get_name);
+  }
+  SKIP: {
+    my $ent = an_entity($sdk->{client}, 'create');
+    skip 'this SDK has no entity with a create', 1 unless defined $ent;
+    $ent->create($given);
+    is(scalar(() = $sdk->{sent}[0] =~ /\{"in":/g), 200, 'a body');
+  }
+};
+
+
 # === event stream ===
 
 # A server that answers with an event stream where the model gives JSON: its

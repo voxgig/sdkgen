@@ -40,20 +40,28 @@ private fun featureActive(options: Map<String, Any?>, name: String): Boolean =
   true == Option.featureOption(
     Context(linkedMapOf<String, Any?>("options" to options), null), name, "active")
 
+private fun refuseCircular(ctx: Context, sdkname: String, opts: Any?) {
+  ringAt(opts)?.let {
+    throw SdkError("options_invalid", "$sdkname: the $it option is a circular reference", ctx)
+  }
+}
+
 @Suppress("UNCHECKED_CAST")
 fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   val options: MutableMap<String, Any?> = ctx.options ?: linkedMapOf()
-
-  var opts = Struct.clone(options) as MutableMap<String, Any?>
-  for (id in NAMED) {
-    nameMap(read(opts, id))?.let { place(opts, Option.path(id), sentForm(it)) }
-  }
 
   var config: Map<String, Any?> = ctx.config ?: linkedMapOf()
   var cfgopts: MutableMap<String, Any?> = Helpers.toMapAny(config["options"]) ?: linkedMapOf()
 
   val mainName = Struct.getpath(config, listOf("main", "name"))
   val sdkname = if (mainName is String && "" != mainName) mainName else "SDK"
+
+  refuseCircular(ctx, sdkname, options)
+  var opts = Struct.clone(options) as MutableMap<String, Any?>
+  for (id in NAMED) {
+    nameMap(read(opts, id))?.let { place(opts, Option.path(id), sentForm(it)) }
+  }
+  refuseCircular(ctx, sdkname, opts)
 
   // The registry exists BEFORE validation, so rejecting a mistyped credential
   // is clean too. A setting of another type than its default's is refused

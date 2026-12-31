@@ -53,13 +53,13 @@ from projectname_sdk.utility.clean import clean_add_sensitive
 from projectname_sdk.utility.codec import CODEC
 from projectname_sdk.utility.fetcher import _request_data, _request_headers
 from projectname_sdk.utility.media import request_body
-from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, option
+from projectname_sdk.utility.option import DERIVED, OPTION, feature_option, feature_path, option
 from projectname_sdk.utility.plain import header_text, plain, record
 from projectname_sdk.utility.result_body import read_text
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.feature_harness import LetGo, held, make_response
-from test.runner import at_home, at_path, credential, path_of, walk
+from test.runner import at_home, at_path, credential, path_of, place, walk
 
 
 def _client():
@@ -2445,6 +2445,154 @@ class TestTransformThatIsOnePath:
                     assert _RECORD == record, "a change made to an answer before it is here"
                     record["id"] = record["b"][1]["x"] = "changed"
         assert (2 if cached else 6) == server.sent
+
+
+class TestAValueThatHoldsItself:
+
+    @staticmethod
+    def _ring():
+        ring = {"list": [1]}
+        ring["self"] = ring
+        return ring
+
+    @staticmethod
+    def _nested(levels):
+        val = "end"
+        for _ in range(levels):
+            val = {"in": val}
+        return val
+
+    @classmethod
+    def _levels(cls, val):
+        return 1 + cls._levels(val["in"]) if isinstance(val, dict) else 0
+
+    @staticmethod
+    def _entities(client, arg):
+        """Every entity the client makes of one argument."""
+        made = [getattr(client, attr)(arg) for attr in dir(client) if attr[:1].isupper()]
+        return [ent for ent in made if hasattr(ent, "match_get")]
+
+    @staticmethod
+    def _no_text(at):
+        return "request_param_encode", f'the value of "{at}.self" has no text (a circular reference)'
+
+    @staticmethod
+    def _no_form(at):
+        return "request_body_encode", f'the value of "{at}" has no JSON form (a circular reference)'
+
+    @staticmethod
+    def _circular(path):
+        return "options_invalid", shared_config()["main"]["name"] + ": the " + path + \
+            ".self option is a circular reference"
+
+    @staticmethod
+    def _refused(run, *args):
+        with pytest.raises(ProjectNameError) as raised:
+            run(*args)
+        return TestWhatACallPasses._refusal(raised.value) if "the value of " in str(raised.value) else \
+            (raised.value.code, str(raised.value))
+
+    @staticmethod
+    def _by_id(monkeypatch):
+        sdk = _Driven(monkeypatch, _PATHS)
+        sdk.hooks["PrePoint"] = lambda ctx: ctx.out["point"].update(
+            parts=["a", "{id}"], args={"params": [{"name": "id", "orig": "id"}]})
+        return sdk
+
+    def test_an_entity_keeps_it(self):
+        client, given = _client(), self._ring()
+        ent = TestListedRecords._entity(client)
+        for put, get in ((ent.data_set, ent.data_get), (ent.match_set, ent.match_get)):
+            put(given)
+            handed = get()
+            given["late"] = handed["mine"] = True
+            again = get()
+            del given["late"]
+            assert handed["self"] is handed and again["self"] is again
+            assert ["list", "self"] == list(again)
+        for ent in self._entities(client, given):
+            held = ent.match_get()
+            assert held["self"] is held, ent.get_name()
+
+    @pytest.mark.parametrize("op", _SINGLE)
+    def test_a_call_that_would_send_it_is_refused_by_name(self, monkeypatch, op):
+        sdk = self._by_id(monkeypatch)
+        given = self._no_form("more.self") if op in ("create", "update", "patch") else self._no_text("more")
+        for want, args in (
+            (given, [{"id": "i1", "more": self._ring()}]), (self._no_text("id"), [{"id": self._ring()}]),
+            (self._no_text("x-a"), [{"id": "i1"}, {"headers": {"x-a": self._ring()}}]),
+        ):
+            assert want == self._refused(sdk.run, op, *args)
+        for put in ("data_set", "match_set"):
+            ent = TestListedRecords._entity(sdk.client, op)
+            getattr(ent, put)({"id": self._ring()})
+            assert self._no_text("id") == self._refused(getattr(ent, op), {}), put
+        assert [] == sdk.sent
+
+    @pytest.mark.parametrize("op", _SINGLE)
+    def test_a_call_that_does_not_send_it_succeeds(self, monkeypatch, op):
+        sdk = self._by_id(monkeypatch)
+        ent = TestListedRecords._entity(sdk.client, op)
+        ent.data_set(self._ring())
+        ent.match_set(self._ring())
+        getattr(ent, op)({"id": "i1"})
+        assert 1 == len(sdk.sent)
+
+    @pytest.mark.parametrize("op", _SINGLE)
+    def test_what_is_written_of_it_ends(self, monkeypatch, op):
+        sdk, linked = self._by_id(monkeypatch), TestWhatACallPasses._linked
+        ent = TestListedRecords._entity(sdk.client, op)
+        explain = {"mine": self._ring(), "all": linked()}
+        with pytest.raises(ProjectNameError) as raised:
+            getattr(ent, op)({"id": "i1", "more": linked()}, {"explain": explain})
+        ent.data_set(self._ring())
+        written = {"error": raised.value.to_json(), "explain": explain, "context": sdk.ctx.to_json(),
+                   "entity": ent.to_json()}
+        for name, val in written.items():
+            assert "circular" in json.dumps(val, default=str), name
+
+    def test_a_raw_request_that_would_send_it_is_refused_by_name(self, monkeypatch):
+        sdk = _Driven(monkeypatch, _PATHS)
+        for want, args in (
+            (self._no_form("self"), {"method": "POST", "body": self._ring()}),
+            (self._no_text("q"), {"query": {"q": self._ring()}}),
+            (self._no_text("v"), {"path": "x/{v}", "params": {"v": self._ring()}}),
+            (self._no_text("h"), {"headers": {"h": self._ring()}}),
+            (self._no_text("h"), {"ctrl": {"headers": {"h": self._ring()}}}),
+        ):
+            args = {"path": "x", **args}
+            assert want == TestWhatACallPasses._refusal(sdk.client.direct(args)["err"])
+            assert want == self._refused(sdk.client.prepare, args)
+        refused = sdk.client.graphql("query($v: V) { a(v: $v) }", {"v": self._ring()})["err"]
+        assert self._no_form("variables.v.self") == TestWhatACallPasses._refusal(refused)
+        assert [] == sdk.sent
+
+    def test_an_option_is_refused_by_name(self):
+        feature = OPTION["feature"]["path"]
+        for at, path, val in (
+            *((entry["path"], entry["path"], self._ring()) for entry in OPTION.values()),
+            (feature + ".mine.held", feature, {"mine": {"held": self._ring()}}),
+            (feature + ".0.held", feature, [{"name": "mine", "held": self._ring()}]),
+        ):
+            opts = {}
+            place(opts, path, val)
+            assert self._circular(at) == self._refused(ProjectNameSDK, opts)
+
+    def test_a_seed_is_refused_by_name(self):
+        seed = {"entity": {"thing": {"a": self._ring()}}}
+        assert self._circular(feature_path("test", "entity") + ".thing.a") == self._refused(ProjectNameSDK.test, seed)
+
+    def test_200_levels_work_everywhere(self, monkeypatch):
+        given = {"id": "i1", "deep": self._nested(200)}
+        ProjectNameSDK.test({"entity": {"thing": {"a": given}}})
+        sdk = _Driven(monkeypatch, _PATHS)
+        for ent in self._entities(sdk.client, given):
+            assert 200 == self._levels(ent.match_get()["deep"]), ent.get_name()
+            ent.match_set(given)
+            ent.data_set(given)
+            assert [200, 200] == [self._levels(held["deep"]) for held in (ent.match_get(), ent.data_get())]
+        sdk.run("create", given)
+        assert 200 == sdk.sent[0].count('{"in":')
 
 
 class TestFeatureOrder:

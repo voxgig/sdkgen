@@ -52,29 +52,9 @@ public abstract class EntityBase implements SdkEntity {
   // `active` is the one entity option; any other member of the accessor's
   // argument starts the match, so `client.Moon(Map.of("planet_id", ...))` names the parent.
   protected EntityBase(String name, SdkClient client, Map<String, Object> entarg) {
+    this.match = entarg == null ? new LinkedHashMap<>() : (Map<String, Object>) Struct.clone(entarg);
     Map<String, Object> entopts = new LinkedHashMap<>();
-    Map<String, Object> start = new LinkedHashMap<>();
-    if (entarg != null) {
-      for (Map.Entry<String, Object> e : entarg.entrySet()) {
-        if ("active".equals(e.getKey())) {
-          entopts.put(e.getKey(), e.getValue());
-        }
-        else {
-          start.put(e.getKey(), e.getValue());
-        }
-      }
-    }
-    Map<String, Object> cloned = Helpers.toMapAny(Struct.clone(start));
-    this.match = cloned == null ? start : cloned;
-    if (!entopts.containsKey("active")) {
-      entopts.put("active", true);
-    }
-    else if (Boolean.FALSE.equals(entopts.get("active"))) {
-      // keep false
-    }
-    else {
-      entopts.put("active", true);
-    }
+    entopts.put("active", !Boolean.FALSE.equals(this.match.remove("active")));
 
     this.name = name;
     this.client = client;

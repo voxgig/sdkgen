@@ -9,22 +9,9 @@ module ProjectName
     # `active` is the one entity option; any other member of the accessor's
     # argument starts the match, so `client.Moon({ "planet_id" => ... })` names the parent.
     def initialize(client, entarg = nil)
-      entopts = {}
-      match = {}
-      (ProjectNameUtilities.held_map(entarg) || {}).each do |k, v|
-        if "active" == k.to_s
-          entopts["active"] = v
-        else
-          match[k] = v
-        end
-      end
-      if entopts["active"].nil?
-        entopts["active"] = true
-      elsif entopts["active"] == false
-        # keep false
-      else
-        entopts["active"] = true
-      end
+      match = ProjectNameUtilities.match_copy(entarg)
+      active = [match.delete("active"), match.delete(:active)].compact.first
+      entopts = { "active" => false != active }
 
       @_name = "entityname"
       @_client = client
@@ -33,7 +20,7 @@ module ProjectName
       @_entopts = entopts
       @_data = {}
       @_deleted = false
-      @_match = ProjectNameUtilities.match_copy(match)
+      @_match = match
 
       @_entctx = @_utility.make_context.call({
         "entity" => self,
@@ -57,13 +44,13 @@ module ProjectName
 
     # The entity serialises and prints as its data (clean honours `to_h`),
     # never as the client it holds or the match it absorbed: a query
-    # credential comes back in resmatch.
+    # credential comes back in resmatch. Both end where the data holds itself.
     def to_h
-      ProjectNameStruct.clone(ProjectNameUtilities.held_map(@_data) || {})
+      ProjectNameUtilities.own_copy(ProjectNameUtilities.ended_form(ProjectNameUtilities.held_map(@_data) || {}))
     end
 
     def to_s
-      "EntityName " + ProjectNameStruct.jsonify(@_data)
+      "EntityName " + ProjectNameStruct.jsonify(ProjectNameUtilities.ended_form(@_data))
     end
 
     def inspect
@@ -95,7 +82,7 @@ module ProjectName
           "entity.binary(slot).put.", code: "binary_source_refused")
       end
       unless args.nil?
-        @_data = ProjectNameStruct.clone(args)
+        @_data = ProjectNameUtilities.own_copy(args)
         @_utility.feature_hook.call(@_entctx, "SetData")
       end
     end
@@ -103,7 +90,7 @@ module ProjectName
     # @return [EntityName, Hash] the current EntityName data
     def data_get
       @_utility.feature_hook.call(@_entctx, "GetData")
-      ProjectNameStruct.clone(@_data)
+      ProjectNameUtilities.own_copy(@_data)
     end
 
     def match_set(args)
@@ -116,7 +103,7 @@ module ProjectName
     # @return [Hash] the current match filter (EntityName fields, and path parameters of its routes)
     def match_get
       @_utility.feature_hook.call(@_entctx, "GetMatch")
-      ProjectNameStruct.clone(@_match)
+      ProjectNameUtilities.own_copy(@_match)
     end
 
     # Run `action` through the full pipeline and return an Enumerator

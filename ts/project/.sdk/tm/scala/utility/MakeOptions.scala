@@ -108,14 +108,15 @@ object MakeOptions {
     }
   }
 
+  private def refuseCircular(ctx: Context, sdkname: String, opts: Object): Unit = {
+    val at = Ring.at(opts)
+    if (at != null) {
+      throw ctx.makeError("options_invalid", sdkname + ": the " + at + " option is a circular reference")
+    }
+  }
+
   def makeOptions(ctx: Context): JMap[String, Object] = {
     val options = if (ctx.options == null) new LinkedHashMap[String, Object]() else ctx.options
-
-    var opts = Struct.clone(options).asInstanceOf[JMap[String, Object]]
-    for (id <- NAMED) {
-      val held = Plain.nameMap(read(opts, id))
-      if (held != null) place(opts, path(id), Plain.sentForm(held))
-    }
 
     var config: JMap[String, Object] = if (ctx.config == null) new LinkedHashMap[String, Object]() else ctx.config
     var cfgopts = Helpers.toMapAny(config.get("options")) match {
@@ -127,6 +128,14 @@ object MakeOptions {
       case s: String if s.nonEmpty => s
       case _ => "SDK"
     }
+
+    refuseCircular(ctx, sdkname, options)
+    var opts = Struct.clone(options).asInstanceOf[JMap[String, Object]]
+    for (id <- NAMED) {
+      val held = Plain.nameMap(read(opts, id))
+      if (held != null) place(opts, path(id), Plain.sentForm(held))
+    }
+    refuseCircular(ctx, sdkname, opts)
 
     // The registry exists BEFORE validation, so rejecting a mistyped credential
     // is clean too. A setting of another type than its default's is refused

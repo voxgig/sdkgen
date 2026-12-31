@@ -936,7 +936,7 @@ src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/Wording_java.ts 1a8a936b5baf
 src/cmp/java/fileexample_java.ts b13e020ceeb4
 src/cmp/java/fragment/Entity.fragment.java fa23f61ec015
-src/cmp/java/fragment/EntityBase.fragment.java 47ec5795fad3
+src/cmp/java/fragment/EntityBase.fragment.java 310690122888
 src/cmp/java/fragment/EntityCreateOp.fragment.java 9f890020ecc0
 src/cmp/java/fragment/EntityListOp.fragment.java fc4e8d49972a
 src/cmp/java/fragment/EntityLoadOp.fragment.java 46e31df502c0
@@ -986,7 +986,7 @@ tm/java/test/NetsimTest.java a3a252748bc6
 tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
 tm/java/test/OriginTest.java e98fed7206f5
-tm/java/test/PipelineTest.java 5d83191c7492
+tm/java/test/PipelineTest.java e633091851dc
 tm/java/test/PrimaryUtilityTest.java ec1db1325d0d
 tm/java/test/RunnerSupport.java 05077c99e2f6
 tm/java/test/SharedConfigTest.java 5413f07a9079
@@ -999,7 +999,7 @@ tm/java/test/vendor/omni/Util.java 82ec6daef445
 tm/java/utility/Binary.java 57bacd904f33
 tm/java/utility/BodyPlan.java 74e77fea2424
 tm/java/utility/CallerFetchError.java 6cc3d93ba93f
-tm/java/utility/Clean.java e757f2c8801b
+tm/java/utility/Clean.java bb1888239f66
 tm/java/utility/Done.java 539e95bb155a
 tm/java/utility/FeatureAdd.java 77fd1ce39d5a
 tm/java/utility/FeatureHook.java 8cb7ddb1fd87
@@ -1010,7 +1010,7 @@ tm/java/utility/Json.java 713096c771da
 tm/java/utility/MakeContext.java c7789b287936
 tm/java/utility/MakeError.java 5698aa3b3249
 tm/java/utility/MakeFetchDef.java 4fbe161af976
-tm/java/utility/MakeOptions.java 4a3ff6552a0d
+tm/java/utility/MakeOptions.java c9b30a23751f
 tm/java/utility/MakePoint.java 04443bae33ca
 tm/java/utility/MakeRequest.java 4ccf68ba305d
 tm/java/utility/MakeResponse.java bce6807c2f70
@@ -1033,6 +1033,7 @@ tm/java/utility/Register.java 8a3023fc6ce2
 tm/java/utility/ResultBasic.java 634fc934c946
 tm/java/utility/ResultBody.java f5449a34c8a6
 tm/java/utility/ResultHeaders.java 9fab31e3503b
+tm/java/utility/Ring.java 07139f8436e9
 tm/java/utility/Transfer.java 5374422cdb3d
 tm/java/utility/TransformRequest.java 5522b40a862b
 tm/java/utility/TransformResponse.java 342dd1702956
@@ -1224,7 +1225,7 @@ src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
 src/cmp/kotlin/Wording_kotlin.ts ded236b1843b
 src/cmp/kotlin/fileexample_kotlin.ts 7ab9a126e977
 src/cmp/kotlin/fragment/Entity.fragment.kt ccdda50be280
-src/cmp/kotlin/fragment/EntityBase.fragment.kt bf2060414c01
+src/cmp/kotlin/fragment/EntityBase.fragment.kt 6e672ffca917
 src/cmp/kotlin/fragment/EntityCreateOp.fragment.kt d4696cfe1f1b
 src/cmp/kotlin/fragment/EntityListOp.fragment.kt d609d7659afa
 src/cmp/kotlin/fragment/EntityLoadOp.fragment.kt 043d2329fd17
@@ -1271,7 +1272,7 @@ tm/kotlin/test/NetsimTest.kt 0dc5244d5ea4
 tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
 tm/kotlin/test/OriginTest.kt 29af508e1a66
-tm/kotlin/test/PipelineTest.kt ec6ad2cd75bc
+tm/kotlin/test/PipelineTest.kt 2e742c76eac0
 tm/kotlin/test/PrimaryUtilityTest.kt a745f17660c4
 tm/kotlin/test/RunnerSupport.kt 535908844194
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
@@ -1284,7 +1285,7 @@ tm/kotlin/test/vendor/omni/Runner.kt 1553a6783bd6
 tm/kotlin/test/vendor/omni/Util.kt e4315f70ca7a
 tm/kotlin/utility/Binary.kt 783bb5077b53
 tm/kotlin/utility/BodyPlan.kt d948d2c8d9a9
-tm/kotlin/utility/Clean.kt 2a75e2791059
+tm/kotlin/utility/Clean.kt 7b7a313e1338
 tm/kotlin/utility/Done.kt c2d283284241
 tm/kotlin/utility/FeatureAdd.kt a38599ce50f1
 tm/kotlin/utility/FeatureHook.kt 74232ed33401
@@ -1295,7 +1296,7 @@ tm/kotlin/utility/Json.kt b9e11470b265
 tm/kotlin/utility/MakeContext.kt 9427aebf13c1
 tm/kotlin/utility/MakeError.kt 36ca236ed01e
 tm/kotlin/utility/MakeFetchDef.kt 2342a6c4af17
-tm/kotlin/utility/MakeOptions.kt 793daecd8e4b
+tm/kotlin/utility/MakeOptions.kt dab6505dd3c7
 tm/kotlin/utility/MakePoint.kt 0d7059a18644
 tm/kotlin/utility/MakeRequest.kt 1bcbe47b942b
 tm/kotlin/utility/MakeResponse.kt 4dedf6097917
@@ -1318,6 +1319,7 @@ tm/kotlin/utility/Register.kt 3aa3c21e87b2
 tm/kotlin/utility/ResultBasic.kt 2f8adb8364f4
 tm/kotlin/utility/ResultBody.kt f958c7192fb8
 tm/kotlin/utility/ResultHeaders.kt 5cc805973db8
+tm/kotlin/utility/Ring.kt 1997572612f7
 tm/kotlin/utility/Transfer.kt e260436a69f0
 tm/kotlin/utility/TransformRequest.kt 28f2a29d7499
 tm/kotlin/utility/TransformResponse.kt a1076459d776
@@ -1363,14 +1365,14 @@ src/cmp/lua/TestEntity_lua.ts 2d7aa19f4476
 src/cmp/lua/Test_lua.ts c206f43dff79
 src/cmp/lua/Wording_lua.ts 40fcfb123961
 src/cmp/lua/fileexample_lua.ts 6c2ba2a1ca21
-src/cmp/lua/fragment/Entity.fragment.lua 88c99a1c4cd6
+src/cmp/lua/fragment/Entity.fragment.lua 86488b582380
 src/cmp/lua/fragment/EntityCreateOp.fragment.lua 03ced241cec8
 src/cmp/lua/fragment/EntityListOp.fragment.lua 50a7ca3835dd
 src/cmp/lua/fragment/EntityLoadOp.fragment.lua 0d2f25e93b88
 src/cmp/lua/fragment/EntityPatchOp.fragment.lua 535094531ae7
 src/cmp/lua/fragment/EntityRemoveOp.fragment.lua 51f76bfb0ed3
 src/cmp/lua/fragment/EntityUpdateOp.fragment.lua 044ec1d03641
-src/cmp/lua/fragment/Main.fragment.lua 67fe3a305bfa
+src/cmp/lua/fragment/Main.fragment.lua 9ee44f7c776d
 src/cmp/lua/tsconfig.json 720a3f229019
 src/cmp/lua/utility_lua.ts 41eddc9f6037
 tm/lua/.busted 9f30e13e3d42
@@ -1397,7 +1399,7 @@ tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
 tm/lua/test/origin_test.lua d61e638d1a37
-tm/lua/test/pipeline_test.lua 757633a33177
+tm/lua/test/pipeline_test.lua 9ee4e8b30c21
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 37cce5ee6189
 tm/lua/test/sdk-test-control.json da0a617f04f6
@@ -1409,7 +1411,7 @@ tm/lua/test/vendor/omni/runner.lua 6d9fa4e998f8
 tm/lua/test/vendor/omni/util.lua 4c4cfba2248c
 tm/lua/utility/ascii.lua 84cdfc5e1c6c
 tm/lua/utility/binary.lua 87637684cebd
-tm/lua/utility/clean.lua 4753a24c1075
+tm/lua/utility/clean.lua 8eb5dd77216b
 tm/lua/utility/clean_explain.lua 3be1c500a8c5
 tm/lua/utility/codec/form.lua a33077850825
 tm/lua/utility/codec/handle.lua 47812488acb2
@@ -1425,7 +1427,7 @@ tm/lua/utility/graphql.lua d1a09cb88930
 tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua ee99c13d1324
 tm/lua/utility/make_fetch_def.lua ef8fcbe28533
-tm/lua/utility/make_options.lua b4218d2f333e
+tm/lua/utility/make_options.lua 3698a9d81cd7
 tm/lua/utility/make_point.lua d56b946714ff
 tm/lua/utility/make_request.lua 9a1e4900ed84
 tm/lua/utility/make_response.lua 3da76d967ae6
@@ -1437,7 +1439,7 @@ tm/lua/utility/op_key.lua 04ceb0af3295
 tm/lua/utility/option.lua 0f340efc6996
 tm/lua/utility/origin.lua 0ad631db1a49
 tm/lua/utility/param.lua 419dfec17de9
-tm/lua/utility/plain.lua 56f02820a93a
+tm/lua/utility/plain.lua 2a36489f65e2
 tm/lua/utility/prepare_body.lua ae5b19b1c2f0
 tm/lua/utility/prepare_headers.lua 4c712e704ae1
 tm/lua/utility/prepare_method.lua 21f9bbc7f1e9
@@ -1449,6 +1451,7 @@ tm/lua/utility/response_body.lua c6d0373047c2
 tm/lua/utility/result_basic.lua 34f27687f4cb
 tm/lua/utility/result_body.lua 61ab6d824257
 tm/lua/utility/result_headers.lua 7f7b579db9ca
+tm/lua/utility/ring.lua a84b3cc9569d
 tm/lua/utility/sha.lua e8982535ba87
 tm/lua/utility/sign_digest.lua 3a4f6ba0a927
 tm/lua/utility/struct/regex.lua e87855c7d5a6
@@ -1604,7 +1607,7 @@ src/cmp/perl/TestEntity_perl.ts bfdce6165cec
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts c4b47feda0be
 src/cmp/perl/fileexample_perl.ts 29c034f74efa
-src/cmp/perl/fragment/Entity.fragment.pm af4d1fe17dfa
+src/cmp/perl/fragment/Entity.fragment.pm d960a335c5fd
 src/cmp/perl/fragment/EntityCreateOp.fragment.pm 08fb59b9f354
 src/cmp/perl/fragment/EntityListOp.fragment.pm 4cf972ce75f3
 src/cmp/perl/fragment/EntityLoadOp.fragment.pm 900f27117482
@@ -1640,7 +1643,7 @@ tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
 tm/perl/t/origin.t d7133f54dde4
-tm/perl/t/pipeline.t 89c83adb7c20
+tm/perl/t/pipeline.t 5d3616fdc1e7
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm 92874fa0d623
 tm/perl/t/sdk-test-control.json b75ea700c514
@@ -1652,7 +1655,7 @@ tm/perl/t/vendor/omni/Voxgig/Omni.pm c753a8058c46
 tm/perl/t/vendor/omni/Voxgig/Omni/Runner.pm f74dd4c61f27
 tm/perl/t/vendor/omni/Voxgig/Omni/Util.pm 55ca57849b89
 tm/perl/utility/binary.pm 5ff8193cb528
-tm/perl/utility/clean.pm 0475a0cb58f5
+tm/perl/utility/clean.pm 073c82dd502d
 tm/perl/utility/codec/form.pm 26874063747f
 tm/perl/utility/codec/handle.pm 6b466461922b
 tm/perl/utility/codec/multipart.pm 339a2bf732a1
@@ -1666,7 +1669,7 @@ tm/perl/utility/graphql.pm 89e2330e48a5
 tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm 8c42cee541e7
 tm/perl/utility/make_fetch_def.pm d403f8de0b9f
-tm/perl/utility/make_options.pm 20cef8ca70ff
+tm/perl/utility/make_options.pm b403a9f04e93
 tm/perl/utility/make_point.pm bdb7a1cf30f1
 tm/perl/utility/make_request.pm 9839c92806b4
 tm/perl/utility/make_response.pm 59d1ebd61353
@@ -1678,7 +1681,7 @@ tm/perl/utility/op_key.pm 3f511ddd2ebe
 tm/perl/utility/option.pm f3fddac210fa
 tm/perl/utility/origin.pm c20eaf0cd03f
 tm/perl/utility/param.pm f42f9e3cbecf
-tm/perl/utility/plain.pm f47da193396c
+tm/perl/utility/plain.pm b46f1aa35539
 tm/perl/utility/prepare_body.pm 671b5f2fcac4
 tm/perl/utility/prepare_headers.pm 89f6e3743cc1
 tm/perl/utility/prepare_method.pm 772bf5eb53d8
@@ -1689,6 +1692,7 @@ tm/perl/utility/register.pm 227f8a560c64
 tm/perl/utility/result_basic.pm f38ae6921562
 tm/perl/utility/result_body.pm 8015c25e34d5
 tm/perl/utility/result_headers.pm fad419a340ae
+tm/perl/utility/ring.pm 06908a9b26bd
 tm/perl/utility/transfer.pm 26c5a55b56c3
 tm/perl/utility/transform_request.pm c30f6f054310
 tm/perl/utility/transform_response.pm f43533f405e6
@@ -1729,14 +1733,14 @@ src/cmp/php/TestEntity_php.ts c32668fd063f
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts 31d6f7828547
 src/cmp/php/fileexample_php.ts 0d5baaf875ce
-src/cmp/php/fragment/Entity.fragment.php c9e80fc4efff
+src/cmp/php/fragment/Entity.fragment.php 896156be22f8
 src/cmp/php/fragment/EntityCreateOp.fragment.php feed3e440339
 src/cmp/php/fragment/EntityListOp.fragment.php 448ffaad2ddb
 src/cmp/php/fragment/EntityLoadOp.fragment.php a87ad8cc3be6
 src/cmp/php/fragment/EntityPatchOp.fragment.php 9f0ba6ba81f3
 src/cmp/php/fragment/EntityRemoveOp.fragment.php e77b5b13d3dc
 src/cmp/php/fragment/EntityUpdateOp.fragment.php 9ab2e464a02b
-src/cmp/php/fragment/Main.fragment.php 96912072b71b
+src/cmp/php/fragment/Main.fragment.php 8d3d7424028c
 src/cmp/php/fragment/MainStation.fragment.php b26393055d95
 src/cmp/php/tsconfig.json 720a3f229019
 src/cmp/php/utility_php.ts 40c125e015d3
@@ -1764,7 +1768,7 @@ tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
 tm/php/test/OriginTest.php 98ba8cb41e9c
-tm/php/test/PipelineTest.php 15a1df92838e
+tm/php/test/PipelineTest.php e49168f4a5ab
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php ec4701c3065d
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1773,7 +1777,7 @@ tm/php/test/sdk-test-control.json 0ef7278caec2
 tm/php/test/vendor/omni/Runner.php 5aaf0fb4aefe
 tm/php/test/vendor/omni/Util.php 16af98315533
 tm/php/utility/Binary.php 2fbb8aa629d9
-tm/php/utility/Clean.php cc543bb23718
+tm/php/utility/Clean.php 00c95cdeb6f0
 tm/php/utility/Done.php e255bb022cd0
 tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
@@ -1783,7 +1787,7 @@ tm/php/utility/Graphql.php 2509e74f0c1d
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
 tm/php/utility/MakeFetchDef.php 4bb007d55086
-tm/php/utility/MakeOptions.php b05eaebf029b
+tm/php/utility/MakeOptions.php 8069558730c6
 tm/php/utility/MakePoint.php 54bf6fd43186
 tm/php/utility/MakeRequest.php 9c38e355d6d9
 tm/php/utility/MakeResponse.php df7020149617
@@ -1795,7 +1799,7 @@ tm/php/utility/OpKey.php d635980d9ee9
 tm/php/utility/Option.php 7d153d67285b
 tm/php/utility/Origin.php 845d27c2be61
 tm/php/utility/Param.php cac7ce7f1cc9
-tm/php/utility/Plain.php 326addea93a8
+tm/php/utility/Plain.php 4fc47df73e68
 tm/php/utility/PrepareBody.php 336a19171ae9
 tm/php/utility/PrepareHeaders.php 0b3ac6d43a69
 tm/php/utility/PrepareMethod.php f3720caeaa32
@@ -1806,6 +1810,7 @@ tm/php/utility/Register.php a6482c27650b
 tm/php/utility/ResultBasic.php 8842f6ab138c
 tm/php/utility/ResultBody.php b228d8afbf81
 tm/php/utility/ResultHeaders.php a5ab7101e632
+tm/php/utility/Ring.php 97e7b3537dd9
 tm/php/utility/Transfer.php 520898a96d8c
 tm/php/utility/TransformRequest.php e69bec67d01e
 tm/php/utility/TransformResponse.php 732fc615321b
@@ -1851,14 +1856,14 @@ src/cmp/py/TestEntity_py.ts 66c347c41523
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/Wording_py.ts fc819f96ca36
 src/cmp/py/fileexample_py.ts 35527b727ed7
-src/cmp/py/fragment/Entity.fragment.py 0fa2d98816b9
+src/cmp/py/fragment/Entity.fragment.py 17ecf0bd5a1e
 src/cmp/py/fragment/EntityCreateOp.fragment.py e935b94a7434
 src/cmp/py/fragment/EntityListOp.fragment.py f181126674f2
 src/cmp/py/fragment/EntityLoadOp.fragment.py 18e13ad82215
 src/cmp/py/fragment/EntityPatchOp.fragment.py 3ae17b9ffe4a
 src/cmp/py/fragment/EntityRemoveOp.fragment.py 78dceaf6aab0
 src/cmp/py/fragment/EntityUpdateOp.fragment.py 893e03116831
-src/cmp/py/fragment/Main.fragment.py 27dd6e9fa4b2
+src/cmp/py/fragment/Main.fragment.py d6999081882d
 src/cmp/py/fragment/MainStation.fragment.py dd3c5107cccd
 src/cmp/py/tsconfig.json 720a3f229019
 src/cmp/py/utility_py.ts 08e354ca8378
@@ -1881,7 +1886,7 @@ tm/py/pkg/feature/base_feature.py e53eb3f3dde6
 tm/py/pkg/feature/test_feature.py 6dc3c4549f97
 tm/py/pkg/utility/__init__.py e3b0c44298fc
 tm/py/pkg/utility/binary.py ca13ddd6dde5
-tm/py/pkg/utility/clean.py b7d4b24db7c8
+tm/py/pkg/utility/clean.py 731b67799110
 tm/py/pkg/utility/codec/form_codec.py 3095e93f5405
 tm/py/pkg/utility/codec/handle_codec.py 3c9cf608f37a
 tm/py/pkg/utility/codec/multipart_codec.py d38d40ee251a
@@ -1895,7 +1900,7 @@ tm/py/pkg/utility/graphql.py d37c196537fa
 tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py 4b1382bc6a50
 tm/py/pkg/utility/make_fetch_def.py 0d82dee0131d
-tm/py/pkg/utility/make_options.py 74fc6b53ee79
+tm/py/pkg/utility/make_options.py c8f2f85fc37d
 tm/py/pkg/utility/make_point.py 377bac1170ca
 tm/py/pkg/utility/make_request.py 6b3b4cfb0fb5
 tm/py/pkg/utility/make_response.py 6fc497b9fa5c
@@ -1907,7 +1912,7 @@ tm/py/pkg/utility/op_key.py eeecd3d2136d
 tm/py/pkg/utility/option.py 6df64a5c37dc
 tm/py/pkg/utility/origin.py e9e2ef739187
 tm/py/pkg/utility/param.py 131408a013e9
-tm/py/pkg/utility/plain.py fa528134212f
+tm/py/pkg/utility/plain.py d6849ede8a76
 tm/py/pkg/utility/prepare_body.py ade8c8fdf53f
 tm/py/pkg/utility/prepare_headers.py fa7797fff067
 tm/py/pkg/utility/prepare_method.py 285c9685ee51
@@ -1919,6 +1924,7 @@ tm/py/pkg/utility/requests_fetch.py d3857677138c
 tm/py/pkg/utility/result_basic.py a569ceae13b4
 tm/py/pkg/utility/result_body.py 5c089cd0a15a
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
+tm/py/pkg/utility/ring.py 17787c199160
 tm/py/pkg/utility/transfer.py 964f49a70d64
 tm/py/pkg/utility/transform_request.py 2057e618fe36
 tm/py/pkg/utility/transform_response.py 9be8eeef8e2d
@@ -1942,7 +1948,7 @@ tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
 tm/py/test/test_origin.py 9ffbfd9ccdd9
-tm/py/test/test_pipeline.py 3a53f36212dc
+tm/py/test/test_pipeline.py 194a442cc0ed
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620
 tm/py/test/test_struct_utility.py d4f26a920054
@@ -2010,14 +2016,14 @@ src/cmp/rb/TestEntity_rb.ts eab63c1040fe
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
 src/cmp/rb/Wording_rb.ts c848591ee0ce
 src/cmp/rb/fileexample_rb.ts a6c4129bfcbb
-src/cmp/rb/fragment/Entity.fragment.rb bada7b98022a
+src/cmp/rb/fragment/Entity.fragment.rb 978da13d7c15
 src/cmp/rb/fragment/EntityCreateOp.fragment.rb f1d02e060fe7
 src/cmp/rb/fragment/EntityListOp.fragment.rb 932618c88bfc
 src/cmp/rb/fragment/EntityLoadOp.fragment.rb 47d8f7221856
 src/cmp/rb/fragment/EntityPatchOp.fragment.rb 5f04311271b2
 src/cmp/rb/fragment/EntityRemoveOp.fragment.rb 3a33bd30e8bd
 src/cmp/rb/fragment/EntityUpdateOp.fragment.rb 052cc0c435fd
-src/cmp/rb/fragment/Main.fragment.rb ddedd1a39e81
+src/cmp/rb/fragment/Main.fragment.rb 8c029370d886
 src/cmp/rb/fragment/MainStation.fragment.rb ceb8d329209d
 src/cmp/rb/tsconfig.json 720a3f229019
 src/cmp/rb/utility_rb.ts 47b62c0ef9e6
@@ -2047,7 +2053,7 @@ tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
 tm/rb/test/origin_test.rb fdc835bc8c30
-tm/rb/test/pipeline_test.rb 50f295547567
+tm/rb/test/pipeline_test.rb 88a25c71a6e2
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb 131590ab56bf
 tm/rb/test/sdk-test-control.json 9b96054952f6
@@ -2057,7 +2063,7 @@ tm/rb/test/vendor/omni/runner.rb e635e411fc92
 tm/rb/test/vendor/omni/util.rb 4ec098183e88
 tm/rb/test/vendor/omni/voxgig_omni.rb d3d7a414f663
 tm/rb/utility/binary.rb 3846ce2de5c8
-tm/rb/utility/clean.rb 87d8d4bf1fa0
+tm/rb/utility/clean.rb 78793f5d5574
 tm/rb/utility/codec/form_codec.rb 4bcd66e59c43
 tm/rb/utility/codec/handle_codec.rb 96d8b72d31b9
 tm/rb/utility/codec/multipart_codec.rb d57f2e03f02f
@@ -2071,7 +2077,7 @@ tm/rb/utility/graphql.rb d7adf149f49e
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
 tm/rb/utility/make_fetch_def.rb 9be4a93ccbff
-tm/rb/utility/make_options.rb 78f368877130
+tm/rb/utility/make_options.rb a43af4e091bc
 tm/rb/utility/make_point.rb 77d39e124201
 tm/rb/utility/make_request.rb 0a4f67a0e1b2
 tm/rb/utility/make_response.rb 76b03558312e
@@ -2083,7 +2089,7 @@ tm/rb/utility/op_key.rb 7e33c0851930
 tm/rb/utility/option.rb 552e3245f306
 tm/rb/utility/origin.rb b233de286476
 tm/rb/utility/param.rb c191a6a87703
-tm/rb/utility/plain.rb a9c5ddd86557
+tm/rb/utility/plain.rb 7216f40fffe2
 tm/rb/utility/prepare_body.rb 23f03344523b
 tm/rb/utility/prepare_headers.rb f46aeb1017a2
 tm/rb/utility/prepare_method.rb db0f6c3cee35
@@ -2094,6 +2100,7 @@ tm/rb/utility/register.rb 226e21511928
 tm/rb/utility/result_basic.rb 8433f2d38a1b
 tm/rb/utility/result_body.rb de517fb17ce5
 tm/rb/utility/result_headers.rb bd5913cf803d
+tm/rb/utility/ring.rb 59d1561a2d6b
 tm/rb/utility/struct/voxgig_struct.rb 5e4046918149
 tm/rb/utility/transfer.rb 476d5b9349c5
 tm/rb/utility/transform_request.rb 5e816a4cad01
@@ -2278,7 +2285,7 @@ src/cmp/scala/Test_scala.ts d61c44d8daca
 src/cmp/scala/Wording_scala.ts a4a3f40448a0
 src/cmp/scala/fileexample_scala.ts ff7f630d189c
 src/cmp/scala/fragment/Entity.fragment.scala 99d6acc6fc57
-src/cmp/scala/fragment/EntityBase.fragment.scala 8715ec80c2f7
+src/cmp/scala/fragment/EntityBase.fragment.scala 438e6e50ce7d
 src/cmp/scala/fragment/EntityCreateOp.fragment.scala 06e203d5b6aa
 src/cmp/scala/fragment/EntityListOp.fragment.scala b67e9794e0ea
 src/cmp/scala/fragment/EntityLoadOp.fragment.scala 883f37091f5c
@@ -2331,7 +2338,7 @@ tm/scala/feature/ValidateFeature.scala 9ee2607fb46a
 tm/scala/feature/binary/BinarySession.scala 1c08de74d047
 tm/scala/feature/binary/plugin/digest/DigestPlugin.scala a146903cd58f
 tm/scala/feature/binary/plugin/fs/FsPlugin.scala 0f9e12f35375
-tm/scala/feature/binary/plugin/resume/ResumePlugin.scala 5d40df0be640
+tm/scala/feature/binary/plugin/resume/ResumePlugin.scala 5b3d466447e8
 tm/scala/feature/binary/plugin/session_rufh/RufhPlugin.scala fb045157d32a
 tm/scala/feature/binary/plugin/session_tus/TusPlugin.scala 031b053409df
 tm/scala/feature/binary/plugin/stream/StreamPlugin.scala 5fddefeaf804
@@ -2377,11 +2384,11 @@ tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/OriginTest.scala 6da81e5c3d54
 tm/scala/sdktest/PrimaryCorpus.scala ab4f052a9b60
-tm/scala/sdktest/SdkTestMain.scala c180badd5d68
+tm/scala/sdktest/SdkTestMain.scala 5018e2f72dcd
 tm/scala/sdktest/SdkTestSupport.scala e3d1d1272519
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
-tm/scala/sdktest/feature/binary/BinaryTest.scala 271c6eed37f3
+tm/scala/sdktest/feature/binary/BinaryTest.scala 681a10469d18
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 4499291e93b4
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 0c177815b669
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
@@ -2418,16 +2425,17 @@ tm/scala/utility/Fetcher.scala cba12e9399fd
 tm/scala/utility/Graphql.scala aa3cf3f73b7e
 tm/scala/utility/Json.java dd5c2c0f42a2
 tm/scala/utility/Make.scala 6a20ee51a9dd
-tm/scala/utility/MakeOptions.scala 3205538a464f
+tm/scala/utility/MakeOptions.scala aaf5c18d5a5e
 tm/scala/utility/MakeSpec.scala bdf2a432ad2d
 tm/scala/utility/Media.scala f6752f4334cf
-tm/scala/utility/Misc.scala 75065add1974
+tm/scala/utility/Misc.scala a100bd836556
 tm/scala/utility/Option.scala 2dc4cf0cebcf
 tm/scala/utility/Origin.scala 27c8c73767a0
-tm/scala/utility/Plain.scala cc7933afc845
+tm/scala/utility/Plain.scala ca3d62279318
 tm/scala/utility/Prepare.scala 1e208f9b1385
 tm/scala/utility/Register.scala cffd56fe8bb2
 tm/scala/utility/Results.scala d2f920948e25
+tm/scala/utility/Ring.scala bbcb45c162c8
 tm/scala/utility/StructUtility.scala 2dc27377f838
 tm/scala/utility/Transfer.scala c52c4c299b8d
 tm/scala/utility/Transform.scala 4afd27c6fa56

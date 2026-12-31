@@ -37,6 +37,13 @@ object Clean {
   // The key of what stands in for a body of bytes; its value is the kind.
   private val BINARY = "binary$"
 
+  // What a copy does not enter: the values it is within, and each it cut
+  // short, as the ways through many that all hold one another are countless.
+  private final class Seen {
+    val held = new IdentityHashMap[Object, Object]()
+    var cuts = 0
+  }
+
   // A live body of this call that is bytes, and its type. A response read as
   // text does not say how many bytes it was, so it is not sized.
   private final class BinaryBody(val live: List[Object], val media: String, val sized: Boolean) {
@@ -350,7 +357,7 @@ object Clean {
   // A masked plain-data copy: functions dropped, cycles cut, and nothing
   // shared with the live value, whose spec must stay raw.
   private def snapshot(cfg: CleanConfig, bin: List[BinaryBody], v: Object, key: Object, depth: Int,
-      seen: IdentityHashMap[Object, Object]): Object = {
+      seen: Seen): Object = {
     if (v == null || (v eq Struct.UNDEF)) return v
 
     v match {
@@ -369,7 +376,11 @@ object Clean {
       case _ =>
     }
 
-    if (MAXDEPTH <= depth || seen.containsKey(v)) return CIRCULAR
+    if (MAXDEPTH <= depth || (v eq Plain.Loop)) return CIRCULAR
+    if (seen.held.containsKey(v)) {
+      seen.cuts += 1
+      return CIRCULAR
+    }
 
     if (sensitiveKey(cfg, key)) return cfg.mask
 
@@ -382,7 +393,8 @@ object Clean {
     val desc = describeBinary(v, bin)
     if (desc != null) return desc
 
-    seen.put(v, v)
+    val cuts = seen.cuts
+    seen.held.put(v, v)
     try {
       v match {
         case l: JList[_] =>
@@ -401,11 +413,11 @@ object Clean {
         case _ => cleanString(cfg, v.toString)
       }
     }
-    finally seen.remove(v)
+    finally if (cuts == seen.cuts) seen.held.remove(v)
   }
 
   private def plain(cfg: CleanConfig, bin: List[BinaryBody], m: JMap[_, _], depth: Int,
-      seen: IdentityHashMap[Object, Object]): JMap[String, Object] = {
+      seen: Seen): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
     val it = m.asInstanceOf[JMap[Object, Object]].entrySet().iterator()
     while (it.hasNext) {
@@ -437,8 +449,8 @@ object Clean {
         val bin = binaryBodies(ctx, cfg)
         err.msg = cleanString(cfg, err.msg)
         err.code = cleanString(cfg, err.code)
-        err.result = snapshot(cfg, bin, err.result, "result", 1, new IdentityHashMap[Object, Object]())
-        err.spec = snapshot(cfg, bin, err.spec, "spec", 1, new IdentityHashMap[Object, Object]())
+        err.result = snapshot(cfg, bin, err.result, "result", 1, new Seen)
+        err.spec = snapshot(cfg, bin, err.spec, "spec", 1, new Seen)
         return err
       // A throwable's message is fixed, so a foreign one leaves as a cleaned
       // copy of the SDK's own error, without the raw one as its cause.
@@ -447,7 +459,7 @@ object Clean {
       case _ =>
     }
 
-    val out = snapshot(cfg, binaryBodies(ctx, cfg), value, null, 0, new IdentityHashMap[Object, Object]())
+    val out = snapshot(cfg, binaryBodies(ctx, cfg), value, null, 0, new Seen)
     if (out eq DROP) null else out
   }
 

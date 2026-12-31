@@ -11,6 +11,7 @@ import re
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.utility.option import feature_path
+from projectname_sdk.utility.ring import ring_at
 from projectname_sdk.utility.transfer import (
     MAX_SAFE_INTEGER, answered_file, body_failure, cancel_body, content_coding, content_range,
     numeric_option)
@@ -54,6 +55,11 @@ def _sorted(value):
     return json.dumps(value, sort_keys=True, default=str)
 
 
+# A match as a token holds it, without what holds itself, which no call sends.
+def _sendable(match):
+    return {name: val for name, val in (match or {}).items() if ring_at(val) is None}
+
+
 def _invalid(ctx, why):
     return ctx.make_error("binary_resume_invalid", "The resume token does not fit this download: " +
                           why + ".")
@@ -73,7 +79,7 @@ class _ResumePlugin:
         if token.get("entity") != call["entity"] or token.get("slot") != call["slot"]:
             raise _invalid(ctx, "it is for another entity or slot")
         # The token an error carries is a cleaned copy, its match too.
-        match = call["match"] or {}
+        match = _sendable(call["match"])
         if _sorted(token.get("match") or {}) not in \
                 (_sorted(match), _sorted(ctx.utility.clean(ctx, match))):
             raise _invalid(ctx, "it is for another record")
@@ -146,7 +152,7 @@ class _Receive:
             out.keep()
             token = {
                 "binary$": "resume", "entity": ctx.entity.get_name(),
-                "match": copy.deepcopy(ctx.match or {}),
+                "match": copy.deepcopy(_sendable(ctx.match)),
                 "slot": transfer["slot"], "part": out.part, "offset": self.offset,
                 "size": self.total, "etag": self.etag, "sha256": out.sha256(),
             }

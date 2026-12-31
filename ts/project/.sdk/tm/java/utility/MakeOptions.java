@@ -293,20 +293,19 @@ final class MakeOptions {
     return out;
   }
 
+  private static void refuseCircular(Context ctx, String sdkname, Object opts) {
+    String at = Ring.at(opts);
+    if (at != null) {
+      throw ctx.makeError("options_invalid", sdkname + ": the " + at + " option is a circular reference");
+    }
+  }
+
   static Map<String, Object> makeOptions(Context ctx) {
     Map<String, Object> options = ctx.options;
     if (options == null) {
       options = new LinkedHashMap<>();
     }
     Map<String, Object> given = options;
-
-    Map<String, Object> opts = (Map<String, Object>) Struct.clone(options);
-    for (String id : NAMED) {
-      Map<String, Object> names = Helpers.toMapAny(Plain.sentForm(Plain.nameMap(read(opts, id))));
-      if (names != null) {
-        place(opts, Option.path(id), names);
-      }
-    }
 
     Map<String, Object> config = ctx.config;
     if (config == null) {
@@ -322,6 +321,16 @@ final class MakeOptions {
     if (mainName instanceof String && !"".equals(mainName)) {
       sdkname = (String) mainName;
     }
+
+    refuseCircular(ctx, sdkname, options);
+    Map<String, Object> opts = (Map<String, Object>) Struct.clone(options);
+    for (String id : NAMED) {
+      Map<String, Object> names = Helpers.toMapAny(Plain.sentForm(Plain.nameMap(read(opts, id))));
+      if (names != null) {
+        place(opts, Option.path(id), names);
+      }
+    }
+    refuseCircular(ctx, sdkname, opts);
 
     // Registered BEFORE validation, so refusing a mistyped credential is clean too.
     Map<String, Object> cleanopts = new LinkedHashMap<>(CLEAN_DEFAULTS);

@@ -2429,6 +2429,26 @@ object SdkBinaryTestMain {
       same("partials", Seq(), partials(dir))
     }
 
+    add("a token leaves out what of the match holds itself") { _ =>
+      net.cuts = List(5000)
+      def ringed(opts: JMap[String, Object]): Object = {
+        val (ent, h) = handle(client(base, opts), read)
+        val matched = ent.matchArgs().asInstanceOf[JMap[String, Object]]
+        val ring = om()
+        ring.put("self", ring)
+        matched.put("ring", ring)
+        ent.matchArgs(matched)
+        h
+      }
+      val file = scratch().resolve("r.bin")
+      val first = ringed(om("attempts" -> I(1)))
+      refused(save(first, file, om("keepPartial" -> B(true))))
+      val t = token(first)
+      check(!t.get("match").asInstanceOf[JMap[String, Object]].containsKey("ring"), "the token holds it")
+      save(ringed(om()), file, om("resume" -> t))
+      same("file", resumeVersion(1), Files.readAllBytes(file))
+    }
+
     if (has("stream")) add("stream() is not resumed: a cut stream fails once") { _ =>
       net.cuts = List(1000)
       val (_, h) = handle(client(base), read)

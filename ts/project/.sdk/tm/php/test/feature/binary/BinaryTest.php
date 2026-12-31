@@ -1701,6 +1701,7 @@ class BinaryTest extends TestCase
         if (self::has('resume')) {
             array_push($names, 'RS1 cut', 'RS2 cuts', 'RS3 norange', 'RS4 retag', 'RS5 restart false',
                 'RS6 lie', 'RS7 weak', 'RS8 attempts', 'RS10 token', 'RO1 offline cut', 'RO3 offline stall',
+                'a token leaves out what of the match holds itself',
                 'a cut body of no declared length takes its length from the resume',
                 'a resume of no declared length that stops short of the file is refused',
                 'a resume of unknown total is held to its own range, and asked again');
@@ -1878,6 +1879,23 @@ class BinaryTest extends TestCase
                 $this->assertSame("bytes=5000-{$last}", $gets[0]['range']);
                 $this->assertSame('"r1"', $gets[0]['if-range']);
                 $this->assertSame([], self::partials($dir));
+                return;
+            case 'a token leaves out what of the match holds itself':
+                self::plan(['cuts' => [5000]]);
+                $ring = new \stdClass();
+                $ring->self = $ring;
+                $ringed = function (array $opts) use ($read, $ring) {
+                    [$ent, $h] = self::handle(self::rclient($opts), $read);
+                    $ent->match_set(array_merge($ent->match_get(), ['ring' => $ring]));
+                    return $h;
+                };
+                $file = self::tmpdir() . '/r.bin';
+                $first = $ringed(['attempts' => 1]);
+                self::refused(fn () => $first->save($file, ['keepPartial' => true]));
+                $token = $first->token();
+                $this->assertArrayNotHasKey('ring', $token['match']);
+                $ringed([])->save($file, ['resume' => $token]);
+                $this->assertSame($v1, file_get_contents($file));
                 return;
             case 'RS11 stream':
                 self::plan(['cuts' => [1000]]);

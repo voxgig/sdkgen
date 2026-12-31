@@ -7,6 +7,7 @@ declare(strict_types=1);
 // partial in another call. What it needs of the feature it is handed as
 // plain callables, so neither requires the other.
 
+require_once __DIR__ . '/../../../../utility/Ring.php';
 require_once __DIR__ . '/../../../../utility/Transfer.php';
 
 class ProjectNameBinaryResumePlugin
@@ -42,6 +43,12 @@ class ProjectNameBinaryResumePlugin
         return (null === $total || ($range['total'] ?? null) === $total) && $range['last'] === $end - 1 ? $end : null;
     }
 
+    // A match as a token holds it, without what holds itself, which no call sends.
+    private static function sendable(array $match): array
+    {
+        return array_filter($match, static fn (mixed $held): bool => null === ProjectNameRing::at($held));
+    }
+
     private static function canonical(mixed $value): mixed
     {
         if (!is_array($value)) {
@@ -73,7 +80,7 @@ class ProjectNameBinaryResumePlugin
             throw self::invalid($ctx, 'it is for another entity or slot');
         }
         // The token an error carries is a cleaned copy, its match too.
-        $match = $call['match'] ?? [];
+        $match = self::sendable($call['match'] ?? []);
         $matches = array_map(fn ($held) => json_encode(self::canonical($held)),
             [$match, ($ctx->utility->clean)($ctx, $match)]);
         if (!in_array(json_encode(self::canonical($token['match'] ?? [])), $matches, true)) {
@@ -153,7 +160,7 @@ class ProjectNameBinaryResumePlugin
             if ($keep) {
                 ($out['keep'])();
                 $token = [
-                    'binary$' => 'resume', 'entity' => $entity?->get_name(), 'match' => $ctx->match,
+                    'binary$' => 'resume', 'entity' => $entity?->get_name(), 'match' => self::sendable($ctx->match),
                     'slot' => $transfer['slot'], 'part' => $out['part'], 'offset' => $offset, 'size' => $total,
                     'etag' => $etag, 'sha256' => ($out['sha256'])(),
                 ];

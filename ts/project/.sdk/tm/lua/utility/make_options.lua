@@ -7,6 +7,7 @@ local sign_digest = require("utility.sign_digest")
 local option = require("utility.option")
 local helpers = require("core.helpers")
 local ascii = require("utility.ascii")
+local ring = require("utility.ring")
 
 local OPTION = option.OPTION
 local walk = option.walk
@@ -650,16 +651,22 @@ local function make_options_util(ctx)
   options = option.named_options(options)
   local given = options
 
-  local opts = vs.clone(options)
-  if type(opts) ~= "table" then
-    opts = {}
-  end
-
   local config = ctx.config or {}
   local cfgopts = type(config["options"]) == "table" and config["options"] or {}
   local sdkname = vs.getpath(config, "main.name")
   if type(sdkname) ~= "string" or sdkname == "" then
     sdkname = "SDK"
+  end
+
+  -- The struct library's clone has no end for a value that holds itself.
+  local circular = ring.ring_at(options)
+  if circular ~= nil then
+    error(ctx:make_error("options_invalid", sdkname .. ": the " .. circular ..
+      " option is a circular reference"), 0)
+  end
+  local opts = vs.clone(options)
+  if type(opts) ~= "table" then
+    opts = {}
   end
 
   -- The registry exists BEFORE validation, so rejecting a mistyped credential

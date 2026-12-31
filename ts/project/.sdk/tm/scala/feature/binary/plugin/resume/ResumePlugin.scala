@@ -4,7 +4,7 @@ import java.io.InputStream
 import java.util.{ArrayList, Collections, IdentityHashMap, LinkedHashMap, List => JList, Map => JMap, TreeMap}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature.{BinaryExpect, BinaryHasher, BinaryPartSink, BinaryResumeEnv, BinaryResumePlugin}
-import SCALAPACKAGE.utility.{Clean, OptionUtility, Transfer}
+import SCALAPACKAGE.utility.{Clean, OptionUtility, Ring, Transfer}
 
 // The binary feature's resume plugin: a save() that survives a broken body,
 // asked again from the verified offset with If-Range, appended where the
@@ -63,6 +63,14 @@ object ResumePlugin extends BinaryResumePlugin {
     case other => other
   }
 
+  // A match as a token holds it, without what holds itself, which no call sends.
+  private def sendable(matched: Object): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    val held = Helpers.toMapAny(matched)
+    if (held != null) held.forEach((name, value) => if (Ring.at(value) == null) out.put(name, value))
+    out
+  }
+
   private def copy(v: Object): Object = v match {
     case m: JMap[_, _] =>
       val out = new LinkedHashMap[String, Object]()
@@ -98,7 +106,7 @@ object ResumePlugin extends BinaryResumePlugin {
     if (String.valueOf(entity) != token.get("entity") || String.valueOf(slot) != token.get("slot")) {
       throw invalid(ctx, "it is for another entity or slot")
     }
-    val mine: Object = if (matchData.isInstanceOf[JMap[_, _]]) matchData else new LinkedHashMap[String, Object]()
+    val mine: Object = sendable(matchData)
     val theirs: Object = if (token.get("match").isInstanceOf[JMap[_, _]]) token.get("match")
       else new LinkedHashMap[String, Object]()
     // The token an error carries is a cleaned copy, its match too.
@@ -192,7 +200,7 @@ object ResumePlugin extends BinaryResumePlugin {
         val token = new LinkedHashMap[String, Object]()
         token.put("binary$", "resume")
         token.put("entity", env.entity)
-        token.put("match", copy(env.matchData))
+        token.put("match", copy(sendable(env.matchData)))
         token.put("slot", transfer.get("slot"))
         token.put("part", out.part)
         token.put("offset", java.lang.Long.valueOf(offset))

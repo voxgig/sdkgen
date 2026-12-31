@@ -7,6 +7,7 @@ import java.io.StringWriter
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.IdentityHashMap
 
 import KOTLINPACKAGE.core.BinarySource
 import KOTLINPACKAGE.core.BinarySourceBase
@@ -27,6 +28,13 @@ import KOTLINPACKAGE.utility.struct.Struct
 
 private const val MAXDEPTH = 32
 private const val CIRCULAR = "[circular]"
+
+// What a copy does not enter: the values it is within, and each it cut short,
+// as the ways through many that all hold one another are countless.
+private class Seen {
+  val held = IdentityHashMap<Any, Boolean>()
+  var cuts = 0
+}
 
 // The key of what stands in for a body of bytes; its value is the kind.
 private const val BINARY = "binary\$"
@@ -433,7 +441,7 @@ private fun record(v: Any): MutableMap<String, Any?> {
 // shared with the live value, whose spec must stay raw.
 @Suppress("UNCHECKED_CAST")
 private fun snapshot(
-  cfg: CleanConfig, bin: List<BinaryBody>, v: Any?, key: Any?, depth: Int, seen: MutableList<Any>,
+  cfg: CleanConfig, bin: List<BinaryBody>, v: Any?, key: Any?, depth: Int, seen: Seen,
 ): Any? {
   if (v == null || v === Struct.UNDEF) {
     return v
@@ -454,7 +462,11 @@ private fun snapshot(
     return if (sensitiveKey(cfg, key)) cfg.mask else v
   }
 
-  if (MAXDEPTH <= depth || seen.any { it === v }) {
+  if (MAXDEPTH <= depth || v === Loop) {
+    return CIRCULAR
+  }
+  if (seen.held.containsKey(v)) {
+    seen.cuts++
     return CIRCULAR
   }
 
@@ -474,7 +486,8 @@ private fun snapshot(
     return desc
   }
 
-  seen.add(v)
+  val cuts = seen.cuts
+  seen.held[v] = true
   try {
     return when (v) {
       is List<*> -> {
@@ -493,12 +506,14 @@ private fun snapshot(
       else -> cleanString(cfg, v.toString())
     }
   } finally {
-    seen.removeAt(seen.size - 1)
+    if (cuts == seen.cuts) {
+      seen.held.remove(v)
+    }
   }
 }
 
 private fun plain(
-  cfg: CleanConfig, bin: List<BinaryBody>, v: Map<*, *>, depth: Int, seen: MutableList<Any>,
+  cfg: CleanConfig, bin: List<BinaryBody>, v: Map<*, *>, depth: Int, seen: Seen,
 ): MutableMap<String, Any?> {
   val out = linkedMapOf<String, Any?>()
   for ((k, item) in v) {
@@ -540,8 +555,8 @@ internal fun cleanWith(cfg: CleanConfig, value: Any?, ctx: Context? = null): Any
   if (value is SdkError) {
     value.msg = cleanString(cfg, value.msg)
     value.code = cleanString(cfg, value.code)
-    value.result = snapshot(cfg, bin, value.result, "result", 1, mutableListOf())
-    value.spec = snapshot(cfg, bin, value.spec, "spec", 1, mutableListOf())
+    value.result = snapshot(cfg, bin, value.result, "result", 1, Seen())
+    value.spec = snapshot(cfg, bin, value.spec, "spec", 1, Seen())
     return value
   }
 
@@ -554,7 +569,7 @@ internal fun cleanWith(cfg: CleanConfig, value: Any?, ctx: Context? = null): Any
     return out
   }
 
-  val out = snapshot(cfg, bin, value, null, 0, mutableListOf())
+  val out = snapshot(cfg, bin, value, null, 0, Seen())
   return if (out === DROP) null else out
 }
 

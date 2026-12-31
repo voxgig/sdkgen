@@ -4,6 +4,7 @@ local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local ascii = require("utility.ascii")
 local binary = require("utility.binary")
+local ring = require("utility.ring")
 
 local M = {}
 
@@ -12,11 +13,6 @@ local LIST = { __jsontype = "array" }
 -- What the struct library writes as null, since a table holds no nil.
 local NULL = 0 / 0
 local NULL_META = getmetatable(json.null)
-
--- Stands where a value holds itself, so that no later walk runs on and on. The
--- struct library's copy of one keeps its metatable.
-local LOOP_META = { __tostring = function() return "a circular reference" end }
-local LOOP = setmetatable({}, LOOP_META)
 
 -- An object can give a new one of its kind without end.
 local DEEPEST = 10000
@@ -37,13 +33,6 @@ end
 ---@return boolean
 function M.given(val)
   return val ~= nil and not M.is_null(val)
-end
-
-
----@param val any
----@return boolean
-local function is_loop(val)
-  return type(val) == "table" and rawequal(getmetatable(val), LOOP_META)
 end
 
 
@@ -314,10 +303,10 @@ local function by_keys(val, walk)
 end
 
 
--- `walk.met` holds each table met with its form: the mark until that is known,
--- and from then on where the form holds a mark, so what a walk gives never
--- outgrows what it was given. `walk.odd` says that the struct library would not
--- write the value as it is.
+-- `walk.met` holds each table met with its form: a mark until that is known, and
+-- from then on where the form holds a mark, so what a walk gives never outgrows
+-- what it was given. `walk.odd` says that the struct library would not write the
+-- value as it is.
 ---@param val any
 ---@param walk table
 ---@return any
@@ -334,16 +323,19 @@ plain_in = function(val, walk)
     walk.odd = true
     return val
   end
-  local form = (is_loop(val) or DEEPEST < walk.depth) and LOOP or walk.met[val]
-  if rawequal(form, LOOP) then
+  -- A mark of an earlier reading stands for the form that one gave.
+  local marked = ring.is_loop(val)
+  local form = walk.met[marked and ring.form_of(val) or val]
+  if marked or ring.is_loop(form) or DEEPEST < walk.depth then
     walk.loops = walk.loops + 1
     walk.odd = true
-    return walk.mark
+    return ring.is_loop(form) and form or marked and val or ring.new_mark()
   end
   if form ~= nil then
     return form
   end
-  walk.met[val] = LOOP
+  local mark = ring.new_mark()
+  walk.met[val] = mark
   local before = walk.loops
   form = step(val)
   if form == nil then
@@ -355,16 +347,16 @@ plain_in = function(val, walk)
   end
   if before == walk.loops then
     walk.met[val] = form
+  else
+    ring.stand_for(mark, form)
   end
   return form
 end
 
 
--- One reading of a value, with what stands where it holds itself.
----@param mark any
 ---@return table
-local function new_walk(mark)
-  return { met = {}, loops = 0, depth = 0, mark = mark or LOOP }
+local function new_walk()
+  return { met = {}, loops = 0, depth = 0 }
 end
 
 
@@ -381,13 +373,21 @@ function M.plain(val)
 end
 
 
+-- A copy of one's own of what a program holds, without a place where it holds itself.
+---@param val any
+---@return any
+function M.ended_copy(val)
+  return vs.clone(ring.ended(ring.ring_at(val) ~= nil and M.plain(val) or val))
+end
+
+
 -- A value as a path or a header sends it: an object with a text of its own is
 -- that text, where a query and a body send its fields.
 ---@param val any
 ---@return any
 function M.sent_form(val)
   local form = M.plain(val)
-  local whole = type(form) ~= "table" or M.is_null(form) or vs.islist(form)
+  local whole = type(form) ~= "table" or M.is_null(form) or ring.is_loop(form) or vs.islist(form)
   return not whole and own_text(form) or form
 end
 
@@ -658,7 +658,7 @@ end
 ---@param val any
 ---@return string?
 local function formless(val)
-  if is_loop(val) then
+  if ring.is_loop(val) then
     return tostring(val)
   end
   local kind = type(val)

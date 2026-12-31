@@ -15,6 +15,7 @@ from projectname_sdk.utility.transfer import cancel_body
 from projectname_sdk.utility.media import has_body, header_value, is_binary_response, is_event_stream
 from projectname_sdk.utility.origin import bare_guard
 from projectname_sdk.utility.prepare_headers import direct_ctrl
+from projectname_sdk.utility.ring import own_copy
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
 # Load utility registration (populates Utility._registrar)
@@ -380,11 +381,11 @@ class ProjectNameSDK:
 
     @classmethod
     def test(cls, testopts=None, sdkopts=None) -> "ProjectNameSDK":
-        sdkopts = vs.clone(named_options(sdkopts))
+        sdkopts = own_copy(named_options(sdkopts))
 
         if testopts is None:
             testopts = {}
-        testopts = vs.clone(plain(testopts, json_number))
+        testopts = own_copy(plain(testopts, json_number))
         if not isinstance(testopts, dict):
             testopts = {}
         testopts["active"] = True

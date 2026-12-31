@@ -373,11 +373,11 @@ class PipelineTest {
   // --- listed records -------------------------------------------------------
 
   // The entities the client makes, whatever this API names them.
-  private fun plEntities(client: ProjectNameSDK): List<Entity> =
+  private fun plEntities(client: ProjectNameSDK, arg: Map<String, Any?>? = null): List<Entity> =
     ProjectNameSDK::class.java.methods.sortedBy { it.name }.filter {
       !Modifier.isStatic(it.modifiers) && it.parameterTypes.contentEquals(arrayOf(Map::class.java)) &&
         Entity::class.java.isAssignableFrom(it.returnType)
-    }.mapNotNull { it.invoke(client, null) as? Entity }
+    }.mapNotNull { it.invoke(client, arg) as? Entity }
 
   private fun plAnEntity(client: ProjectNameSDK): Entity? = plEntities(client).firstOrNull()
 
@@ -1347,6 +1347,162 @@ class PipelineTest {
       }
       assertEquals(plRecord(), ent!!.data(), "clean $clean: a change to the record reached the entity")
     }
+  }
+
+  // --- a value that holds itself ----------------------------------------------
+
+  private val none = "this SDK has no such operation"
+
+  private fun ring(): MutableMap<String, Any?> = fhMap("list", listOf(1)).also { it["self"] = it }
+
+  // A value a number of levels deep, and how deep one is.
+  private fun nested(levels: Int): Any = (1..levels).fold("end" as Any) { held, _ -> fhMap("in", held) }
+
+  private fun levels(value: Any?): Int =
+    generateSequence(value as? Map<*, *>) { it["in"] as? Map<*, *> }.count()
+
+  private fun noText(at: String) = noText("$at.self", "a circular reference")
+
+  private fun noForm(at: String) =
+    "request_body_encode the value of \"$at\" has no JSON form (a circular reference)"
+
+  // What a client says of an option it refuses, less its own name.
+  private fun refusedOption(make: () -> Unit): String? = try {
+    make()
+    null
+  } catch (err: SdkError) {
+    err.code + " " + err.message!!.substringAfter(": ")
+  }
+
+  private fun seeded(record: Any?): String? =
+    refusedOption { ProjectNameSDK.testSDK(fhMap("entity", fhMap("thing", fhMap("a", record))), null) }
+
+  private fun circular(path: String) = "options_invalid the $path.self option is a circular reference"
+
+  // Each operation this SDK has, over an id in the path, with the entity that has it.
+  private fun eachOperation(look: (Driven, Entity, String) -> Unit) {
+    var ran = 0
+    for (op in single.keys) {
+      val driven = Driven("`body.items`")
+      driven.hook = { hooked, name ->
+        if ("PrePoint" == name) {
+          (hooked.out["point"] as MutableMap<String, Any?>).putAll(fhMap("parts", listOf("a", "{id}"),
+            "args", fhMap("params", listOf(fhMap("name", "id", "orig", "id", "reqd", true)))))
+        }
+      }
+      val ent = driven.run(op, fhMap("id", "i1")) ?: continue
+      ran++
+      driven.sent.clear()
+      look(driven, ent, op)
+    }
+    Assumptions.assumeTrue(0 < ran, none)
+  }
+
+  @Test
+  fun aValueThatHoldsItself_anEntityKeepsIt() {
+    val client = ProjectNameSDK.testSDK()
+    val ent = plAnEntity(client)
+    Assumptions.assumeTrue(ent != null, "this SDK has no entity")
+    val given = ring()
+    for (hold in listOf<(Array<Any?>) -> Any?>({ ent!!.data(*it) }, { ent!!.match(*it) })) {
+      val handed = hold(arrayOf(given)) as MutableMap<String, Any?>
+      given["late"] = true
+      handed["mine"] = true
+      val again = hold(arrayOf()) as Map<String, Any?>
+      given.remove("late")
+      assertSame(handed, handed["self"])
+      assertSame(again, again["self"])
+      assertEquals(setOf("list", "self"), again.keys)
+    }
+    for (made in plEntities(client, given)) {
+      val held = made.match() as Map<*, *>
+      assertSame(held, held["self"], made.name)
+    }
+  }
+
+  @Test
+  fun aValueThatHoldsItself_aCallThatWouldSendItIsRefusedByName() = eachOperation { driven, ent, op ->
+    val given = if (op in setOf("create", "update", "patch")) noForm("more.self") else noText("more")
+    val byData = ent.make().also { it.data(fhMap("id", ring())) }
+    val byMatch = ent.make().also { it.match(fhMap("id", ring())) }
+    fun refused(want: String, held: Entity, args: MutableMap<String, Any?>, ctrl: MutableMap<String, Any?>? = null) =
+      assertEquals(want, refusal(assertThrows(SdkError::class.java, { driven.call(held, op, args, ctrl) }, op)), op)
+    refused(given, ent, fhMap("id", "i1", "more", ring()))
+    refused(noText("id"), ent, fhMap("id", ring()))
+    refused(noText("x-a"), ent, fhMap("id", "i1"), fhMap("headers", fhMap("x-a", ring())))
+    refused(noText("id"), byData, fhMap())
+    refused(noText("id"), byMatch, fhMap())
+    assertEquals(listOf<Any?>(), driven.sent, op)
+  }
+
+  @Test
+  fun aValueThatHoldsItself_aCallThatDoesNotSendItSucceeds() = eachOperation { driven, ent, op ->
+    ent.data(ring())
+    ent.match(ring())
+    driven.call(ent, op, fhMap("id", "i1"))
+    assertEquals(1, driven.sent.size, op)
+  }
+
+  @Test
+  fun aValueThatHoldsItself_whatIsWrittenOfItEnds() = eachOperation { driven, ent, op ->
+    val explain = fhMap("mine", ring(), "all", linked())
+    val failed = assertThrows(SdkError::class.java, {
+      driven.call(ent, op, fhMap("id", "i1", "more", linked()), fhMap("explain", explain))
+    }, op)
+    ent.data(ring())
+    for (written in listOf(failed.toMap(), explain, driven.ctx!!.toMap())) {
+      assertTrue(Struct.jsonify(written).contains("circular"), op)
+    }
+    assertTrue(failed.toString().contains("circular"), op)
+  }
+
+  @Test
+  fun aValueThatHoldsItself_aRawRequestThatWouldSendItIsRefusedByName() {
+    val driven = Driven("`body.items`")
+    for ((want, args) in listOf(
+      noForm("self") to fhMap("path", "x", "method", "POST", "body", ring()),
+      noText("q") to fhMap("path", "x", "query", fhMap("q", ring())),
+      noText("v") to fhMap("path", "x/{v}", "params", fhMap("v", ring())),
+      noText("h") to fhMap("path", "x", "headers", fhMap("h", ring())),
+      noText("h") to fhMap("path", "x", "ctrl", fhMap("headers", fhMap("h", ring()))))) {
+      assertEquals(want, refusal(driven.client.direct(args)["err"]))
+      assertEquals(want, refusal(assertThrows(SdkError::class.java) { driven.client.prepare(args) }))
+    }
+    assertEquals(noForm("variables.v.self"),
+      refusal(driven.client.graphql("query(\$v: V) { a(v: \$v) }", fhMap("v", ring()))["err"]))
+    assertEquals(listOf<Any?>(), driven.sent)
+  }
+
+  @Test
+  fun aValueThatHoldsItself_anOptionIsRefusedByName() {
+    val feature = Option.path("feature")
+    val cases = Option.OPTION.values.map { Triple(it.path, it.path, ring() as Any) } + listOf(
+      Triple("$feature.mine.held", feature, fhMap("mine", fhMap("held", ring()))),
+      Triple("$feature.0.held", feature, listOf(fhMap("name", "mine", "held", ring()))))
+    for ((at, path, value) in cases) {
+      val opts = fhMap()
+      RunnerSupport.place(opts, path, value)
+      assertEquals(circular(at), refusedOption { ProjectNameSDK(opts) })
+    }
+  }
+
+  @Test
+  fun aValueThatHoldsItself_aSeedIsRefusedByName() {
+    assertEquals(circular(Option.featurePath("test", "entity") + ".thing.a"), seeded(ring()))
+  }
+
+  @Test
+  fun aValueThatHoldsItself_200LevelsWorkEverywhere() {
+    val given = fhMap("id", "i1", "deep", nested(200))
+    assertEquals(null, seeded(given))
+    val driven = Driven("`body.items`")
+    for (ent in plEntities(driven.client, given)) {
+      for (held in listOf(ent.match(), ent.match(given), ent.data(given))) {
+        assertEquals(200, levels((held as Map<*, *>)["deep"]), ent.name)
+      }
+    }
+    Assumptions.assumeTrue(driven.run("create", given) != null, none)
+    assertEquals(201, driven.sent[0].toString().split("{\"in\":").size)
   }
 
   // The cache then needs no reading of its own for a miss.

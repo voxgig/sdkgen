@@ -1692,6 +1692,24 @@ def _resume_cases():
             assert '"r1"' == PLAN.gets[1].get("if-range")
             assert [] == _partials(directory)
 
+        @add("a token leaves out what of the match holds itself")
+        def _():
+            PLAN.cuts = [5000]
+            ring = {}
+            ring["self"] = ring
+
+            def ringed(opts=None):
+                ent, h = _handle(client(opts), read)
+                ent.match_set(dict(ent.match_get(), ring=ring))
+                return h
+            file = file_in()
+            first = ringed({"attempts": 1})
+            _refused(lambda: first.save(file, {"keepPartial": True}))
+            token = first.token()
+            assert "ring" not in token["match"]
+            ringed().save(file, {"resume": token})
+            assert _version(1) == content(file)
+
         if has("stream"):
             @add("stream() is not resumed: a cut stream fails once")
             def _():

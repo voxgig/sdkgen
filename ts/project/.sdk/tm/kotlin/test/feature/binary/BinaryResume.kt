@@ -215,6 +215,15 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
       "feature" to linkedMapOf("binary" to binary))))
   }
 
+  // A handle whose entity's match also holds a map that holds itself.
+  private fun ringed(opts: Map<String, Any?>, read: BinaryTest.Slot): BinaryTest.H {
+    val ring = LinkedHashMap<String, Any?>()
+    ring["self"] = ring
+    val h = t.H(client(opts), read)
+    h.ent.match((h.ent.match() as Map<*, *>) + ("ring" to ring))
+    return h
+  }
+
   private fun partials(dir: Path): List<String> = t.listing(dir).filter { it.endsWith(".part") }
 
   private fun with(base: Map<String, Any?>, vararg pairs: Any?): MutableMap<String, Any?> {
@@ -429,6 +438,17 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
       assertEquals("bytes=5000-69999", g[1]["range"])
       assertEquals("\"r1\"", g[1]["if-range"])
       assertEquals(listOf<String>(), partials(dir))
+    }
+
+    add("a token leaves out what of the match holds itself") {
+      planned { cuts.add(5000) }
+      val file = t.tmpdir().resolve("r.bin")
+      val first = ringed(map("attempts", 1), read)
+      t.refused { first.save(file, map("keepPartial", true)) }
+      val token = first.token()!!
+      assertFalse((token["match"] as Map<*, *>).containsKey("ring"))
+      ringed(mapOf(), read).save(file, map("resume", token))
+      assertArrayEquals(version(1), Files.readAllBytes(file))
     }
 
     if (t.has("stream")) {

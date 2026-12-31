@@ -3283,6 +3283,25 @@ sub resume_cases {
     is_deeply(partials($dir), [], 'no partial');
   });
 
+  $add->('a token leaves out what of the match holds itself', sub {
+    rplan(cuts => [5000]);
+    my $ring = {};
+    $ring->{self} = $ring;
+    my $ringed = sub {
+      my ($ent, $h) = handle(client($base, @_), $read);
+      $ent->match_set({ %{ $ent->match_get }, ring => $ring });
+      return $h;
+    };
+    my $file = tmpdir() . '/r.bin';
+    my $first = $ringed->({ attempts => 1 });
+    refused(sub { $first->save($file, { keepPartial => $JTRUE }) });
+    my $token = $first->token;
+    ok(!exists $token->{match}{ring}, 'the token leaves it out');
+    $ringed->()->save($file, { resume => $token });
+    ok(slurp($file) eq rversion(1), 'the file is version 1');
+    delete $ring->{self};
+  });
+
   if (has('stream')) {
     $add->('stream() is not resumed: a cut stream fails once', sub {
       rplan(cuts => [1000]);

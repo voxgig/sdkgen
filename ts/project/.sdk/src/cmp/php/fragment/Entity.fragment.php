@@ -9,6 +9,7 @@ require_once __DIR__ . '/../utility/struct/Struct.php';
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/../utility/Binary.php';
 require_once __DIR__ . '/../utility/Plain.php';
+require_once __DIR__ . '/../utility/Ring.php';
 // #BinaryRequire
 
 use ProjectNameBinaryHandle;
@@ -16,7 +17,7 @@ use ProjectNameBinaryUtility;
 use ProjectNameError;
 use ProjectNameHelpers;
 use ProjectNamePlain;
-use Voxgig\Struct\Struct;
+use ProjectNameRing;
 
 class EntyClass
 {
@@ -136,7 +137,7 @@ class EntyClass
                 'field, or with $entity->binary($slot)->put().');
         }
         if ($args !== null) {
-            $data = Struct::clone($args);
+            $data = ProjectNameRing::copy($args);
             $this->_data = $data instanceof \stdClass ? (array)$data : $data;
             ($this->_utility->feature_hook)($this->_entctx, "SetData");
         }
@@ -148,7 +149,7 @@ class EntyClass
     public function data_get()
     {
         ($this->_utility->feature_hook)($this->_entctx, "GetData");
-        return Struct::clone($this->_data);
+        return ProjectNameRing::copy($this->_data);
     }
 
     /**
@@ -168,7 +169,7 @@ class EntyClass
     public function match_get()
     {
         ($this->_utility->feature_hook)($this->_entctx, "GetMatch");
-        return Struct::clone($this->_match);
+        return ProjectNameRing::copy($this->_match);
     }
 
     /**

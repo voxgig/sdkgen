@@ -4,6 +4,7 @@
 # partial in another call. What it needs of the feature it is handed as
 # plain callables, so neither requires the other.
 require 'json'
+require_relative '../../../../utility/ring'
 require_relative '../../../../utility/transfer'
 
 module ProjectNameBinaryResume
@@ -31,6 +32,11 @@ module ProjectNameBinaryResume
     (total.nil? || range["total"] == total) && range["last"] == stop - 1 ? stop : nil
   end
 
+  # A match as a token holds it, without what holds itself, which no call sends.
+  def self.sendable(match)
+    (match || {}).select { |_name, val| ProjectNameUtilities.ring_at(val).nil? }
+  end
+
   def self.canonical(value)
     case value
     when Hash then value.keys.map(&:to_s).sort.map { |k| [k, canonical(value[k] || value[k.to_sym])] }
@@ -55,7 +61,7 @@ module ProjectNameBinaryResume
       raise invalid(ctx, "it is for another entity or slot")
     end
     # The token an error carries is a cleaned copy, its match too.
-    match = call["match"] || {}
+    match = sendable(call["match"])
     if [match, ctx.utility.clean.call(ctx, match)].none? { |held| canonical(token["match"] || {}) == canonical(held) }
       raise invalid(ctx, "it is for another record")
     end
@@ -125,7 +131,7 @@ module ProjectNameBinaryResume
         out["keep"].call
         token = {
           "binary$" => "resume", "entity" => name,
-          "match" => JSON.parse(JSON.generate(entity.respond_to?(:match_get) ? entity.match_get : (ctx.match || {}))),
+          "match" => JSON.parse(JSON.generate(sendable(entity.respond_to?(:match_get) ? entity.match_get : ctx.match))),
           "slot" => transfer["slot"], "part" => out["part"], "offset" => offset, "size" => total,
           "etag" => etag, "sha256" => out["sha256"].call,
         }

@@ -26,6 +26,15 @@ from projectname_sdk.utility.plain import wire_text
 _MAXDEPTH = 32
 _CIRCULAR = "[circular]"
 
+
+# What a copy does not enter: the values it is within, by id, and each it cut
+# short, as the ways through many that all hold one another are countless.
+class _Seen:
+    def __init__(self) -> None:
+        self.held: dict[int, Any] = {}
+        self.cuts = 0
+
+
 # A dropped value (a function) - distinct from None, which is data.
 _DROP = object()
 
@@ -264,7 +273,7 @@ def _describe_binary(val: Any, bodies: list[dict[str, Any]]) -> dict[str, Any] |
 # cut, and no live object is shared with the copy - masking the copy must
 # never mask the pipeline's own spec.
 def _snapshot(cfg: dict[str, Any], binary: list[dict[str, Any]], val: Any, key: Any,
-              depth: int, seen: list[int]) -> Any:
+              depth: int, seen: _Seen) -> Any:
     if val is None:
         return None
 
@@ -280,7 +289,10 @@ def _snapshot(cfg: dict[str, Any], binary: list[dict[str, Any]], val: Any, key: 
     if _is_function(val):
         return _DROP
 
-    if _MAXDEPTH <= depth or id(val) in seen:
+    if _MAXDEPTH <= depth:
+        return _CIRCULAR
+    if id(val) in seen.held:
+        seen.cuts += 1
         return _CIRCULAR
 
     if _sensitive_key(cfg, key):
@@ -290,7 +302,8 @@ def _snapshot(cfg: dict[str, Any], binary: list[dict[str, Any]], val: Any, key: 
     if desc is not None:
         return desc
 
-    seen.append(id(val))
+    cuts = seen.cuts
+    seen.held[id(val)] = val
     try:
         if isinstance(val, dict):
             return _plain(cfg, binary, val.items(), depth, seen)
@@ -321,7 +334,8 @@ def _snapshot(cfg: dict[str, Any], binary: list[dict[str, Any]], val: Any, key: 
 
         return _clean_string(cfg, str(val))
     finally:
-        seen.pop()
+        if cuts == seen.cuts:
+            del seen.held[id(val)]
 
 
 # An object's own public attributes: the private ones hold the pipeline's
@@ -332,7 +346,7 @@ def _public(obj: Any) -> list[tuple[str, Any]]:
 
 
 def _plain(cfg: dict[str, Any], binary: list[dict[str, Any]], items: Iterable[tuple[Any, Any]],
-           depth: int, seen: list[int]) -> dict[str, Any]:
+           depth: int, seen: _Seen) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in items:
         c = _snapshot(cfg, binary, v, k, depth + 1, seen)
@@ -364,7 +378,7 @@ def _clean_exception(cfg: dict[str, Any], binary: list[dict[str, Any]], err: Bas
         if isinstance(v, str):
             v = _mask_value(cfg, v) if _sensitive_key(cfg, k) else _clean_string(cfg, v)
         elif v is not None and not isinstance(v, (bool, int, float)) and not _is_function(v):
-            v = _snapshot(cfg, binary, v, k, 1, [])
+            v = _snapshot(cfg, binary, v, k, 1, _Seen())
         name = _clean_string(cfg, k)
         if name != k:
             delattr(err, k)
@@ -393,7 +407,7 @@ def clean_util(ctx: Any, val: Any) -> Any:
         _clean_exception(cfg, binary, val)
         return val
 
-    out = _snapshot(cfg, binary, val, None, 0, [])
+    out = _snapshot(cfg, binary, val, None, 0, _Seen())
     return None if out is _DROP else out
 
 

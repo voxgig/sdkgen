@@ -447,6 +447,10 @@ public class PipelineTest {
 
   // The entities the client makes, whatever this API names them.
   static List<Entity> plEntities(ProjectNameSDK client) {
+    return plEntities(client, null);
+  }
+
+  static List<Entity> plEntities(ProjectNameSDK client, Map<String, Object> arg) {
     List<Entity> out = new ArrayList<>();
     Method[] accessors = ProjectNameSDK.class.getMethods();
     Arrays.sort(accessors, Comparator.comparing(Method::getName));
@@ -457,7 +461,7 @@ public class PipelineTest {
         continue;
       }
       try {
-        if (accessor.invoke(client, new Object[] { null }) instanceof Entity ent) {
+        if (accessor.invoke(client, new Object[] { arg }) instanceof Entity ent) {
           out.add(ent);
         }
       }
@@ -2386,6 +2390,205 @@ public class PipelineTest {
       }
       assertEquals(plRecord(), ent.data(), "clean " + clean + ": a change to the record reached the entity");
     }
+  }
+
+  // --- a value that holds itself ----------------------------------------------
+
+  static final String NONE = "this SDK has no such operation";
+
+  static Map<String, Object> ring() {
+    Map<String, Object> one = fhMap("list", List.of(1));
+    one.put("self", one);
+    return one;
+  }
+
+  // A value a number of levels deep, and how deep one is.
+  static Object nested(int levels) {
+    Object out = "end";
+    for (int i = 0; i < levels; i++) {
+      out = fhMap("in", out);
+    }
+    return out;
+  }
+
+  static int levels(Object val) {
+    int out = 0;
+    for (Object at = val; at instanceof Map<?, ?> held; at = held.get("in")) {
+      out++;
+    }
+    return out;
+  }
+
+  static String noText(String at) {
+    return noText(at + ".self", "a circular reference");
+  }
+
+  static String noForm(String at) {
+    return "request_body_encode the value of \"" + at + "\" has no JSON form (a circular reference)";
+  }
+
+  // What a client says of an option it refuses, less its own name.
+  static String refusedOption(Runnable make) {
+    try {
+      make.run();
+      return "";
+    }
+    catch (SdkError err) {
+      return err.code + err.getMessage().substring(err.getMessage().indexOf(':'));
+    }
+  }
+
+  static String seeded(Object record) {
+    return refusedOption(() -> ProjectNameSDK.testSDK(fhMap("entity", fhMap("thing", fhMap("a", record))), null));
+  }
+
+  static String circular(String path) {
+    return "options_invalid: the " + path + ".self option is a circular reference";
+  }
+
+  // A client whose calls each take an id in their path.
+  static Driven byId() {
+    Driven driven = new Driven("`body.items`", true);
+    driven.hook = (hooked, name) -> {
+      if ("PrePoint".equals(name)) {
+        Map<String, Object> point = (Map<String, Object>) hooked.out.get("point");
+        point.put("parts", List.of("a", "{id}"));
+        point.put("args", fhMap("params", List.of(fhMap("name", "id", "orig", "id", "reqd", true))));
+      }
+    };
+    return driven;
+  }
+
+  // The same for each operation this SDK has, with the entity that has it.
+  static void eachOperation(Function<Driven, BiConsumer<Entity, String>> look) {
+    int ran = 0;
+    for (String op : SINGLE.keySet()) {
+      Driven driven = byId();
+      Entity ent = driven.run(op, fhMap("id", "i1"), null);
+      if (null != ent) {
+        ran++;
+        driven.sent.clear();
+        look.apply(driven).accept(ent, op);
+      }
+    }
+    Assumptions.assumeTrue(0 < ran, NONE);
+  }
+
+  @Test
+  public void aValueThatHoldsItself_anEntityKeepsIt() {
+    ProjectNameSDK client = ProjectNameSDK.testSDK();
+    Entity ent = plAnEntity(client);
+    Assumptions.assumeTrue(null != ent, "this SDK has no entity");
+    Map<String, Object> given = ring();
+    for (Function<Object[], Object> hold : List.<Function<Object[], Object>>of(ent::data, ent::match)) {
+      Map<String, Object> handed = (Map<String, Object>) hold.apply(new Object[] {given});
+      given.put("late", true);
+      handed.put("mine", true);
+      Map<String, Object> again = (Map<String, Object>) hold.apply(new Object[0]);
+      given.remove("late");
+      assertSame(handed, handed.get("self"));
+      assertSame(again, again.get("self"));
+      assertEquals(Set.of("list", "self"), again.keySet());
+    }
+    for (Entity made : plEntities(client, given)) {
+      Map<String, Object> held = (Map<String, Object>) made.match();
+      assertSame(held, held.get("self"), made.getName());
+    }
+  }
+
+  @Test
+  public void aValueThatHoldsItself_aCallThatWouldSendItIsRefusedByName() {
+    eachOperation((driven) -> (ent, op) -> {
+      String given = Set.of("create", "update", "patch").contains(op) ? noForm("more.self") : noText("more");
+      Entity byData = ent.make();
+      byData.data(fhMap("id", ring()));
+      Entity byMatch = ent.make();
+      byMatch.match(fhMap("id", ring()));
+      Object[][] cases = {{"the call", given, ent, fhMap("id", "i1", "more", ring()), null},
+          {"the path", noText("id"), ent, fhMap("id", ring()), null},
+          {"ctrl", noText("x-a"), ent, fhMap("id", "i1"), fhMap("headers", fhMap("x-a", ring()))},
+          {"the entity's data", noText("id"), byData, fhMap(), null},
+          {"the entity's match", noText("id"), byMatch, fhMap(), null}};
+      for (Object[] each : cases) {
+        assertEquals(each[1], refusal(assertThrows(SdkError.class, () -> driven.call((Entity) each[2], op,
+            (Map<String, Object>) each[3], (Map<String, Object>) each[4]))), op + ": " + each[0]);
+      }
+      assertEquals(List.of(), driven.sent, op);
+    });
+  }
+
+  @Test
+  public void aValueThatHoldsItself_aCallThatDoesNotSendItSucceeds() {
+    eachOperation((driven) -> (ent, op) -> {
+      ent.data(ring());
+      ent.match(ring());
+      driven.call(ent, op, fhMap("id", "i1"), null);
+      assertEquals(1, driven.sent.size(), op);
+    });
+  }
+
+  @Test
+  public void aValueThatHoldsItself_whatIsWrittenOfItEnds() {
+    eachOperation((driven) -> (ent, op) -> {
+      Map<String, Object> explain = fhMap("mine", ring(), "all", linked());
+      SdkError failed = assertThrows(SdkError.class, () -> driven.call(ent, op,
+          fhMap("id", "i1", "more", linked()), fhMap("explain", explain)), op);
+      ent.data(ring());
+      List.of(failed.toMap(), explain, driven.ctx.toMap()).forEach((written) ->
+          assertTrue(Struct.jsonify(written).contains("circular"), op));
+      assertTrue(failed.toString().contains("circular"), op);
+    });
+  }
+
+  @Test
+  public void aValueThatHoldsItself_aRawRequestThatWouldSendItIsRefusedByName() {
+    Driven driven = new Driven("`body.items`", true);
+    for (Object[] each : new Object[][] {
+        {noForm("self"), fhMap("path", "x", "method", "POST", "body", ring())},
+        {noText("q"), fhMap("path", "x", "query", fhMap("q", ring()))},
+        {noText("v"), fhMap("path", "x/{v}", "params", fhMap("v", ring()))},
+        {noText("h"), fhMap("path", "x", "headers", fhMap("h", ring()))},
+        {noText("h"), fhMap("path", "x", "ctrl", fhMap("headers", fhMap("h", ring())))}}) {
+      Map<String, Object> args = (Map<String, Object>) each[1];
+      assertEquals(each[0], refusal(driven.client.direct(args).get("err")));
+      assertEquals(each[0], refusal(assertThrows(SdkError.class, () -> driven.client.prepare(args))));
+    }
+    assertEquals(noForm("variables.v.self"),
+        refusal(driven.client.graphql("query($v: V) { a(v: $v) }", fhMap("v", ring()), null).get("err")));
+    assertEquals(List.of(), driven.sent);
+  }
+
+  @Test
+  public void aValueThatHoldsItself_anOptionIsRefusedByName() {
+    String feature = Option.path("feature");
+    List<Object[]> cases = new ArrayList<>(List.of(
+        new Object[] {feature + ".mine.held", feature, fhMap("mine", fhMap("held", ring()))},
+        new Object[] {feature + ".0.held", feature, List.of(fhMap("name", "mine", "held", ring()))}));
+    Option.OPTION.values().forEach((entry) -> cases.add(new Object[] {entry.path(), entry.path(), ring()}));
+    for (Object[] each : cases) {
+      Map<String, Object> opts = fhMap();
+      RunnerSupport.place(opts, (String) each[1], each[2]);
+      assertEquals(circular((String) each[0]), refusedOption(() -> new ProjectNameSDK(opts)));
+    }
+  }
+
+  @Test
+  public void aValueThatHoldsItself_aSeedIsRefusedByName() {
+    assertEquals(circular(Option.featurePath("test", "entity") + ".thing.a"), seeded(ring()));
+  }
+
+  @Test
+  public void aValueThatHoldsItself_200LevelsWorkEverywhere() {
+    Map<String, Object> given = fhMap("id", "i1", "deep", nested(200));
+    assertEquals("", seeded(given));
+    Driven driven = new Driven("`body.items`", true);
+    for (Entity ent : plEntities(driven.client, given)) {
+      for (Object held : List.of(ent.match(), ent.match(given), ent.data(given))) {
+        assertEquals(200, levels(((Map<String, Object>) held).get("deep")), ent.getName());
+      }
+    }
+    Assumptions.assumeTrue(null != driven.run("create", given, null), NONE);
+    assertEquals(201, String.valueOf(driven.sent.get(0)).split("\\{\"in\":").length);
   }
 
   // The cache then needs no reading of its own for a miss.

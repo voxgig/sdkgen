@@ -17,6 +17,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.BinaryFeature;
+import JAVAPACKAGE.utility.Ring;
 import JAVAPACKAGE.utility.Transfer;
 
 /**
@@ -93,6 +94,13 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
     return val;
   }
 
+  // A match as a token holds it, without what holds itself, which no call sends.
+  private static Map<String, Object> sendable(Object match) {
+    Map<String, Object> out = new LinkedHashMap<>(match instanceof Map ? (Map<String, Object>) match : Map.of());
+    out.values().removeIf((val) -> Ring.at(val) != null);
+    return out;
+  }
+
   private static Object copy(Object val) {
     if (val instanceof Map) {
       Map<String, Object> out = new LinkedHashMap<>();
@@ -136,7 +144,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
       throw invalid(ctx, "it is for another entity or slot");
     }
     // The token an error carries is a cleaned copy, its match too.
-    Object mine = match instanceof Map ? match : Map.of();
+    Object mine = sendable(match);
     Object theirs = token.get("match") instanceof Map ? token.get("match") : Map.of();
     if (!canonical(theirs).equals(canonical(mine))
         && !canonical(theirs).equals(canonical(ctx.utility.clean.apply(ctx, mine)))) {
@@ -267,7 +275,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
         Map<String, Object> token = new LinkedHashMap<>();
         token.put("binary$", "resume");
         token.put("entity", this.env.entity());
-        token.put("match", copy(this.env.match()));
+        token.put("match", copy(sendable(this.env.match())));
         token.put("slot", this.transfer.get("slot"));
         token.put("part", this.out.part());
         token.put("offset", this.offset);

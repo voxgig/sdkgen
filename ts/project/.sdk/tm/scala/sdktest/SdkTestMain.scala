@@ -2671,14 +2671,14 @@ object SdkTestMain {
   private def plAnEntity(client: ProjectNameSDK): Entity = plEntities(client).headOption.orNull
 
   // The entities the client makes, whatever this API names them.
-  private def plEntities(client: ProjectNameSDK): List[Entity] =
+  private def plEntities(client: ProjectNameSDK, arg: JMap[String, Object] = null): List[Entity] =
     classOf[ProjectNameSDK].getMethods.sortBy(_.getName).iterator
       .filter { accessor =>
         val args = accessor.getParameterTypes
         !java.lang.reflect.Modifier.isStatic(accessor.getModifiers) && 1 == args.length &&
           classOf[JMap[?, ?]] == args(0) && classOf[Entity].isAssignableFrom(accessor.getReturnType)
       }
-      .map(_.invoke(client, null.asInstanceOf[Object]))
+      .map(_.invoke(client, arg))
       .collect { case e: Entity => e }
       .toList
 
@@ -3009,6 +3009,162 @@ object SdkTestMain {
       case bytes: Array[Byte] => "0123456789" == new String(bytes, "UTF-8")
       case _ => false
     }, "expected the stream read whole, got " + body)
+  }
+
+  // ---- a value that holds itself -------------------------------------------
+
+  private def ring(): JMap[String, Object] = {
+    val one = om("list" -> jl(I(1)))
+    one.put("self", one)
+    one
+  }
+
+  // A value a number of levels deep, and how deep one is.
+  private def nested(levels: Int): Object = {
+    var held: Object = "end"
+    for (_ <- 1 to levels) held = om("in" -> held)
+    held
+  }
+
+  private def levels(value: Object): Int = value match {
+    case map: JMap[_, _] => 1 + levels(map.asInstanceOf[JMap[String, Object]].get("in"))
+    case _ => 0
+  }
+
+  private def ringText(at: String): String = noText(at + ".self", "a circular reference")
+
+  private def ringForm(at: String): String =
+    "request_body_encode the value of \"" + at + "\" has no JSON form (a circular reference)"
+
+  // What a client says of an option it refuses, less its own name.
+  private def refusedOption(make: => Any): String =
+    try { make; "" }
+    catch { case err: SdkError => err.code + err.getMessage.replaceFirst("^[^:]*", "") }
+
+  private def seeded(record: Object): String =
+    refusedOption(ProjectNameSDK.testSDK(om("entity" -> om("thing" -> om("a" -> record))), null))
+
+  private def circular(path: String): String =
+    "options_invalid: the " + path + ".self option is a circular reference"
+
+  // For each operation this SDK has, a client whose calls each take an id in
+  // their path, and an entity that has the operation.
+  private def eachById(look: (PathClient, SdkEntity, String) => Unit): Unit =
+    for ((op, _) <- PathMethods) {
+      val driven = new PathClient("`body.items`")
+      driven.hook = (hooked, name) => if ("PrePoint" == name) {
+        val point = hooked.out.get("point").asInstanceOf[JMap[String, Object]]
+        point.put("parts", jl("a", "{id}"))
+        point.put("args", om("params" -> jl(om("name" -> "id", "orig" -> "id", "reqd" -> B(true)))))
+      }
+      driven.run(op, om("id" -> "i1")) match {
+        case ent: SdkEntity =>
+          driven.sent.clear()
+          look(driven, ent, op)
+        case _ =>
+      }
+    }
+
+  private def testRingKeptByAnEntity(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val held = ring()
+    def kept(name: String, value: Object): Unit = {
+      val map = value.asInstanceOf[JMap[String, Object]]
+      check("ring.kept." + name, map.get("self") eq map, "it lost its shape")
+    }
+    for (ent <- plEntities(client).headOption) {
+      for ((name, hold) <- Seq[(String, Seq[Object] => Object)](
+          ("data", (args: Seq[Object]) => ent.data(args*)), ("match", (args: Seq[Object]) => ent.matchArgs(args*)))) {
+        val handed = hold(Seq(held)).asInstanceOf[JMap[String, Object]]
+        held.put("late", B(true))
+        handed.put("mine", B(true))
+        val again = hold(Nil).asInstanceOf[JMap[String, Object]]
+        held.remove("late")
+        kept(name, handed)
+        kept(name, again)
+        eq("ring.kept.own." + name, "[list, self]", again.keySet.toString)
+      }
+    }
+    for (ent <- plEntities(client, held)) kept(ent.getName(), ent.matchArgs())
+  }
+
+  private def testRingRefusedByACall(): Unit = eachById { (driven, ent, op) =>
+    val sent = if (Seq("create", "update", "patch").contains(op)) ringForm("more.self") else ringText("more")
+    val byData = ent.make()
+    byData.data(om("id" -> ring()))
+    val byMatch = ent.make()
+    byMatch.matchArgs(om("id" -> ring()))
+    for ((name, wanted, held, args, ctrl) <- Seq[(String, String, Entity, JMap[String, Object], JMap[String, Object])](
+        ("call", sent, ent, om("id" -> "i1", "more" -> ring()), null),
+        ("path", ringText("id"), ent, om("id" -> ring()), null),
+        ("ctrl", ringText("x-a"), ent, om("id" -> "i1"), om("headers" -> om("x-a" -> ring()))),
+        ("data", ringText("id"), byData, om(), null),
+        ("match", ringText("id"), byMatch, om(), null))) {
+      eq("ring.refused." + name + "." + op, wanted,
+        refusal(driven.call(held.asInstanceOf[SdkEntity], op, args, ctrl)))
+    }
+    eq("ring.refused.sent." + op, jl(), driven.sent)
+  }
+
+  private def testRingUnsent(): Unit = eachById { (driven, ent, op) =>
+    ent.data(ring())
+    ent.matchArgs(ring())
+    eq("ring.unsent." + op, "it was sent", refusal(driven.call(ent, op, om("id" -> "i1"))))
+    eqI("ring.unsent.sent." + op, 1, driven.sent.size)
+  }
+
+  private def testRingWritten(): Unit = eachById { (driven, ent, op) =>
+    val explain = om("mine" -> ring(), "all" -> linked())
+    val said =
+      try { driven.call(ent, op, om("id" -> "i1", "more" -> linked()), om("explain" -> explain)); "it was sent" }
+      catch { case err: SdkError => err.toJson() }
+    ent.data(ring())
+    for ((name, written) <- Seq("error" -> said, "explain" -> Struct.jsonify(explain), "context" -> driven.ctx.toString)) {
+      check("ring.written." + name + "." + op, written.contains("circular"), written)
+    }
+  }
+
+  private def testRingRefusedRaw(): Unit = {
+    val driven = new PathClient("`body.items`")
+    for ((wanted, args) <- Seq(ringForm("self") -> om("path" -> "x", "method" -> "POST", "body" -> ring()),
+        ringText("q") -> om("path" -> "x", "query" -> om("q" -> ring())),
+        ringText("v") -> om("path" -> "x/{v}", "params" -> om("v" -> ring())),
+        ringText("h") -> om("path" -> "x", "headers" -> om("h" -> ring())),
+        ringText("h") -> om("path" -> "x", "ctrl" -> om("headers" -> om("h" -> ring()))))) {
+      eq("ring.raw.direct", wanted, saidOf(driven.client.direct(args).get("err")))
+      eq("ring.raw.prepare", wanted, refusal(driven.client.prepare(args)))
+    }
+    eq("ring.raw.graphql", ringForm("variables.v.self"),
+      saidOf(driven.client.graphql("query($v: V) { a(v: $v) }", om("v" -> ring())).get("err")))
+    eq("ring.raw.sent", jl(), driven.sent)
+  }
+
+  private def testRingRefusedAsAnOption(): Unit = {
+    val feature = OptionUtility.path("feature")
+    val options = OptionUtility.OPTION.values().toArray(new Array[OptionEntry](0)).toSeq
+    for ((at, path, value) <- Seq[(String, String, Object)](
+        (feature + ".mine.held", feature, om("mine" -> om("held" -> ring()))),
+        (feature + ".0.held", feature, jl(om("name" -> "mine", "held" -> ring())))) ++
+        options.map(entry => (entry.path, entry.path, ring()))) {
+      val opts = om()
+      SdkTestSupport.place(opts, path, value)
+      eq("ring.option." + at, circular(at), refusedOption(new ProjectNameSDK(opts)))
+    }
+  }
+
+  private def testRingRefusedAsASeed(): Unit =
+    eq("ring.seed", circular(OptionUtility.featurePath("test", "entity") + ".thing.a"), seeded(ring()))
+
+  private def test200LevelsWorkEverywhere(): Unit = {
+    val deep = om("id" -> "i1", "deep" -> nested(200))
+    eq("levels.seed", "", seeded(deep))
+    val driven = new PathClient("`body.items`")
+    for (ent <- plEntities(driven.client, deep); held <- Seq(ent.matchArgs(), ent.matchArgs(deep), ent.data(deep))) {
+      eqI("levels." + ent.getName(), 200, levels(held.asInstanceOf[JMap[String, Object]].get("deep")))
+    }
+    if (driven.run("create", deep) != null) {
+      eqI("levels.sent", 201, String.valueOf(driven.sent.get(0)).split("\\{\"in\":").length)
+    }
   }
 
   // ---- event streams -------------------------------------------------------
@@ -4222,6 +4378,10 @@ object SdkTestMain {
       "passedRawRefused" -> testPassedRawRefused, "passedRefused" -> testPassedRefused,
       "passedRefusedInTestMode" -> testPassedRefusedInTestMode, "passedFormField" -> testPassedFormField,
       "passedFile" -> testPassedFile,
+      "ringKeptByAnEntity" -> testRingKeptByAnEntity, "ringRefusedByACall" -> testRingRefusedByACall,
+      "ringUnsent" -> testRingUnsent, "ringWritten" -> testRingWritten, "ringRefusedRaw" -> testRingRefusedRaw,
+      "ringRefusedAsAnOption" -> testRingRefusedAsAnOption, "ringRefusedAsASeed" -> testRingRefusedAsASeed,
+      "200LevelsWorkEverywhere" -> test200LevelsWorkEverywhere,
       "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
       "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect,
       "failedGraphqlRequest" -> testFailedGraphqlRequest,

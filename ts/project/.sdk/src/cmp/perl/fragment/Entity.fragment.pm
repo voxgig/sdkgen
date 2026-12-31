@@ -11,6 +11,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/../utility/ring.pm"));
 
 package EntyClass;
 
@@ -71,15 +72,15 @@ sub get_name {
 
 # The entity serialises and prints as its data (clean honours TO_JSON),
 # never as the client it holds or the match it absorbed: a query
-# credential comes back in resmatch.
+# credential comes back in resmatch. Both end where the data holds itself.
 sub TO_JSON {
   my ($self) = @_;
-  return Voxgig::Struct::clone($self->{_data});
+  return Voxgig::Struct::clone(ProjectNameUtilities::ended_form($self->{_data}));
 }
 
 sub to_string {
   my ($self) = @_;
-  return 'EntityName ' . Voxgig::Struct::jsonify($self->{_data});
+  return 'EntityName ' . Voxgig::Struct::jsonify(ProjectNameUtilities::ended_form($self->{_data}));
 }
 
 sub make {

@@ -27,19 +27,8 @@ abstract class EntityBase(nm: String, clientIn: SdkClient, entoptsIn: MutableMap
   // argument starts the match, so `client.Moon(mutableMapOf("planet_id" to ...))`
   // names the parent.
   init {
-    val entopts = linkedMapOf<String, Any?>()
-    val start = linkedMapOf<String, Any?>()
-    for ((k, v) in entoptsIn ?: linkedMapOf()) {
-      if ("active" == k) entopts[k] = v else start[k] = v
-    }
-    this.match = Helpers.toMapAny(Struct.clone(start)) ?: start
-    if (!entopts.containsKey("active")) {
-      entopts["active"] = true
-    } else if (entopts["active"] == false) {
-      // keep false
-    } else {
-      entopts["active"] = true
-    }
+    this.match = Helpers.toMapAny(Struct.clone(entoptsIn)) ?: linkedMapOf()
+    val entopts = linkedMapOf<String, Any?>("active" to (false != this.match.remove("active")))
 
     this.name = nm
     this.client = clientIn

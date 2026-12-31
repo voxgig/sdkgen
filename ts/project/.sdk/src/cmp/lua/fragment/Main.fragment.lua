@@ -28,6 +28,7 @@ local ascii = require("utility.ascii")
 local bare_guard = require("utility.origin").bare_guard
 local graphql = require("utility.graphql")
 local plainmod = require("utility.plain")
+local ring = require("utility.ring")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -561,9 +562,9 @@ function ProjectNameSDK.test(testopts, sdkopts)
   if type(sdkopts) ~= "table" then
     sdkopts = {}
   end
-  sdkopts = vs.clone(optionmod.named_options(sdkopts))
+  sdkopts = ring.own_copy(optionmod.named_options(sdkopts))
 
-  testopts = vs.clone(plainmod.plain(testopts))
+  testopts = ring.own_copy(plainmod.plain(testopts))
   if type(testopts) ~= "table" then
     testopts = {}
   end

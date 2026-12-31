@@ -34,7 +34,7 @@ object Plain {
   def bodyForm(value: Any): Object = plainIn(value.asInstanceOf[Object], new Walk(null))
 
   // Stands where a value holds itself, so that no later walk runs on and on.
-  private object Loop { override def toString: String = "a circular reference" }
+  private[utility] object Loop { override def toString: String = "a circular reference" }
 
   // The forms hold what a walk has reached: the loop until a form is known, and
   // from then on where that form holds a loop, so what the walk gives never

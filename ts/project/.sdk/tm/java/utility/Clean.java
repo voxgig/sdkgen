@@ -60,6 +60,13 @@ final class Clean {
   // The key of what stands in for a body of bytes; its value is the kind.
   private static final String BINARY = "binary$";
 
+  // What a copy does not enter: the values it is within, and each it cut
+  // short, as the ways through many that all hold one another are countless.
+  private static final class Seen {
+    final Map<Object, Boolean> held = new IdentityHashMap<>();
+    int cuts;
+  }
+
   // A live body of this call that is bytes, and its type. A response read as
   // text does not say how many bytes it was, so it is not sized.
   private record BinaryBody(List<Object> live, String type, boolean sized) {
@@ -508,7 +515,7 @@ final class Clean {
   // cycles are cut, and no live object is shared with the copy - masking the
   // copy must never mask the pipeline's own spec.
   private static Object snapshot(Map<String, Object> cfg, List<BinaryBody> bin, Object val,
-      Object key, int depth, IdentityHashMap<Object, Boolean> seen) {
+      Object key, int depth, Seen seen) {
     if (val == null || val == Struct.UNDEF) {
       return null;
     }
@@ -525,11 +532,15 @@ final class Clean {
       return DROP;
     }
 
-    if (isScalar(val)) {
+    if (isScalar(val) && val != Plain.Loop.LOOP) {
       return sensitive(cfg, key) ? mask(cfg) : val;
     }
 
-    if (MAXDEPTH <= depth || seen.containsKey(val)) {
+    if (MAXDEPTH <= depth || val == Plain.Loop.LOOP) {
+      return CIRCULAR;
+    }
+    if (seen.held.containsKey(val)) {
+      seen.cuts++;
       return CIRCULAR;
     }
 
@@ -549,7 +560,8 @@ final class Clean {
       return desc;
     }
 
-    seen.put(val, Boolean.TRUE);
+    int cuts = seen.cuts;
+    seen.held.put(val, Boolean.TRUE);
     try {
       if (val instanceof Map) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -600,12 +612,14 @@ final class Clean {
       return fields(cfg, bin, val, depth, seen);
     }
     finally {
-      seen.remove(val);
+      if (cuts == seen.cuts) {
+        seen.held.remove(val);
+      }
     }
   }
 
   private static Map<String, Object> fields(Map<String, Object> cfg, List<BinaryBody> bin,
-      Object val, int depth, IdentityHashMap<Object, Boolean> seen) {
+      Object val, int depth, Seen seen) {
     Map<String, Object> out = new LinkedHashMap<>();
     for (Field f : val.getClass().getFields()) {
       if (Modifier.isStatic(f.getModifiers())) {
@@ -681,7 +695,7 @@ final class Clean {
       return out;
     }
 
-    Object out = snapshot(cfg, bin, val, null, 0, new IdentityHashMap<>());
+    Object out = snapshot(cfg, bin, val, null, 0, new Seen());
     return out == DROP ? null : out;
   }
 
@@ -693,7 +707,7 @@ final class Clean {
     if (val == null || isScalar(val)) {
       return val;
     }
-    Object out = snapshot(cfg, bin, val, key, 1, new IdentityHashMap<>());
+    Object out = snapshot(cfg, bin, val, key, 1, new Seen());
     return out == DROP ? null : out;
   }
 

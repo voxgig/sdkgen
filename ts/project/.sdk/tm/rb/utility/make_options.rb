@@ -4,6 +4,7 @@ require_relative '../schema'
 require_relative 'clean'
 require_relative 'option'
 require_relative 'plain'
+require_relative 'ring'
 module ProjectNameUtilities
   # The auth options a scheme sets, by the key after `auth.` in each option's id.
   SCHEME_AUTH = %w[prefix name].freeze
@@ -18,10 +19,12 @@ module ProjectNameUtilities
   TYPED_OPTIONS = OPTION_ENTRIES.select { |entry| entry["active"] == true && entry.key?("default") }.freeze
 
   # A copy of a caller's options with each name as text, and those whose names
-  # the caller chooses from any form that holds names.
+  # the caller chooses from any form that holds names. Options that hold
+  # themselves stay as given, for MakeOptions to refuse.
   # @param options [Object]
   # @return [Object]
   def self.named_options(options)
+    return options unless ring_at(options).nil?
     out = named_tree(options, "")
     NAMED_OPTIONS.each do |id|
       names = name_map(walk(out, option_path(id)))
@@ -307,13 +310,18 @@ module ProjectNameUtilities
     options = named_options(ctx.options)
     options = {} unless options.is_a?(Hash)
 
-    opts = ProjectNameStruct.clone(options)
-    opts = {} unless opts.is_a?(Hash)
-
     config = ctx.config || {}
     cfgopts = config["options"].is_a?(Hash) ? config["options"] : {}
     sdkname = ProjectNameStruct.getpath(config, "main.name")
     sdkname = "SDK" unless sdkname.is_a?(String) && !sdkname.empty?
+
+    circular = ring_at(options)
+    unless circular.nil?
+      raise ctx.make_error("options_invalid", "#{sdkname}: the #{circular} option is a circular reference")
+    end
+
+    opts = ProjectNameStruct.clone(options)
+    opts = {} unless opts.is_a?(Hash)
     given = options
 
     # Registered BEFORE validation, so refusing a mistyped credential is clean too.

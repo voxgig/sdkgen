@@ -15,6 +15,7 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../schema.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/ring.pm"));
 
 # Everything that leaves the pipeline passes through clean: the error, the
 # explain record, the serialised context, and whatever a feature emits.
@@ -293,6 +294,8 @@ sub describe_binary {
 # cycles are cut, and no live object is shared with the copy - masking the
 # copy must never mask the pipeline's own spec. Any other blessed hash
 # copies as its fields; the error keeps its context out of them.
+# `seen` holds what a walk is within, and each it cut short, as the ways
+# through many that all hold one another are countless.
 sub snapshot {
   my ($cfg, $bin, $val, $key, $depth, $seen) = @_;
   return $val unless defined $val;
@@ -314,10 +317,12 @@ sub snapshot {
   return $DROP unless 'HASH' eq $type || 'ARRAY' eq $type;
 
   my $addr = Scalar::Util::refaddr($val);
-  return $CIRCULAR if $depth >= $MAXDEPTH || $seen->{$addr};
+  $seen->{cuts}++ if $seen->{$addr};
+  return $CIRCULAR if $depth >= $MAXDEPTH || $seen->{$addr} || ProjectNameUtilities::is_loop($val);
   return $cfg->{mask} if sensitive_key($cfg, $key);
 
-  $seen->{$addr} = 1;
+  my $cuts = $seen->{cuts} // 0;
+  $seen->{$addr} = $val;
   my $out;
   if ('ARRAY' eq $type) {
     $out = [];
@@ -338,7 +343,7 @@ sub snapshot {
   else {
     $out = plain($cfg, $bin, $val, $depth, $seen);
   }
-  delete $seen->{$addr};
+  delete $seen->{$addr} if $cuts == ($seen->{cuts} // 0);
   return $out;
 }
 

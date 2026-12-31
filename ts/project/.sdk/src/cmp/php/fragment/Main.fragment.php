@@ -14,6 +14,7 @@ require_once __DIR__ . '/utility/Option.php';
 require_once __DIR__ . '/utility/Binary.php';
 require_once __DIR__ . '/utility/Origin.php';
 require_once __DIR__ . '/utility/Plain.php';
+require_once __DIR__ . '/utility/Ring.php';
 
 // Load config and features
 require_once __DIR__ . '/config.php';
@@ -459,11 +460,9 @@ class ProjectNameSDK implements \JsonSerializable
 
     public static function test(?array $testopts = null, ?array $sdkopts = null): self
     {
-        $sdkopts = self::_copy($sdkopts ?? []);
-        $sdkopts = is_array($sdkopts) ? $sdkopts : [];
-
-        $testopts = self::_copy($testopts ?? []);
-        $testopts = is_array($testopts) ? $testopts : [];
+        // A feature given in extend is an instance, which is kept as it is.
+        $sdkopts = ProjectNameRing::copy($sdkopts ?? [], false);
+        $testopts = ProjectNameRing::copy($testopts ?? [], false);
         $testopts["active"] = true;
 
         self::_place($sdkopts, ProjectNameOption::path("feature") . ".test", []);
@@ -474,20 +473,6 @@ class ProjectNameSDK implements \JsonSerializable
         $sdk = new ProjectNameSDK($sdkopts);
         $sdk->mode = "test";
         return $sdk;
-    }
-
-    // Copies maps and lists and keeps any other object, as ts's struct clone
-    // does: php's Struct::clone makes a map of an object, so a feature given
-    // in extend would be lost.
-    private static function _copy(mixed $val): mixed
-    {
-        if (is_array($val)) {
-            return array_map([self::class, '_copy'], $val);
-        }
-        if ($val instanceof \stdClass) {
-            return (object)array_map([self::class, '_copy'], get_object_vars($val));
-        }
-        return $val;
     }
 
     // Sets a value at a path, making the maps on the way.

@@ -6,15 +6,10 @@ declare(strict_types=1);
 require_once __DIR__ . '/struct/Struct.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/MakeUrl.php';
+require_once __DIR__ . '/Ring.php';
 
-// Stands where a value holds itself, so that no later walk runs on and on.
-enum ProjectNameLoop: string
-{
-    case Mark = 'a circular reference';
-}
-
-// One reading of a value. The forms hold what it has reached: the mark until a
-// form is known, and from then on where that form holds a mark, so what a walk
+// One reading of a value. The forms hold what it has reached: a loop until a
+// form is known, and from then on where that form holds a loop, so what a walk
 // gives never outgrows what it was given.
 final class ProjectNameWalk
 {
@@ -164,13 +159,16 @@ class ProjectNamePlain
         if (!is_array($val) && !is_object($val)) {
             return $val;
         }
-        $held = $ref ?? $val;
-        $id = is_array($held) ? '' : ($ref?->getId() ?? spl_object_id($val));
+        // A loop of an earlier reading stands for the form that one gave.
+        $loop = $val instanceof ProjectNameLoop ? $val : new ProjectNameLoop();
+        $own = $loop === $val ? $loop->form() ?? $val : $val;
+        $held = $ref ?? $own;
+        $id = is_array($held) ? '' : ($ref?->getId() ?? spl_object_id($own));
         $known = $walk->forms[$id][1] ?? null;
-        if (2 * self::MAXDEPTH < $depth || ProjectNameLoop::Mark === $val || ProjectNameLoop::Mark === $known) {
+        if (2 * self::MAXDEPTH < $depth || $loop === $val || $known instanceof ProjectNameLoop) {
             $walk->loops++;
             $walk->formless = true;
-            return ProjectNameLoop::Mark;
+            return $known instanceof ProjectNameLoop ? $known : $loop;
         }
         if (null !== $known || (!$walk->copies && self::settled($val))) {
             return $known ?? $val;
@@ -178,9 +176,10 @@ class ProjectNamePlain
         if ('' === $id) {
             return self::plainItems($val, $depth, $walk);
         }
-        $walk->forms[$id] = [$held, ProjectNameLoop::Mark];
+        $walk->forms[$id] = [$held, $loop];
         $before = $walk->loops;
         $form = is_array($val) ? self::plainItems($val, $depth, $walk) : self::plainObject($val, $depth, $walk);
+        $loop->standFor($form);
         if ($before === $walk->loops) {
             $walk->forms[$id][1] = $form;
         }
@@ -559,7 +558,8 @@ class ProjectNamePlain
     }
 
     // A copy of an entity's match, each value in it as its text. A match that
-    // holds one with no text is kept as given, for the call to refuse.
+    // holds one with no text is kept as given, for the call to refuse, and one
+    // that holds itself has a copy that does so too.
     /**
      * @param mixed $val
      * @return array<mixed>
@@ -567,7 +567,8 @@ class ProjectNamePlain
     public static function matchCopy(mixed $val): array
     {
         $form = self::sentForm(self::record($val)) ?? [];
-        return is_string(self::written($form)) ? \Voxgig\Struct\Struct::clone($form) : $form;
+        return is_string(self::written($form)) || null !== ProjectNameRing::at($form) ?
+            ProjectNameRing::copy($form) : $form;
     }
 
     // An array as the program gave it, and an object that holds names as one.
@@ -798,8 +799,8 @@ class ProjectNamePlain
         if (is_float($val)) {
             return is_finite($val) ? null : [[], 'float ' . self::numberText($val)];
         }
-        if (ProjectNameLoop::Mark === $val) {
-            return [[], $val->value];
+        if ($val instanceof ProjectNameLoop) {
+            return [[], ProjectNameLoop::TEXT];
         }
         if (is_object($val) ? self::hollow($val) : str_starts_with(gettype($val), 'resource')) {
             return [[], ProjectNameBinaryUtility::isSource($val) ? 'BinarySource' : get_debug_type($val)];

@@ -238,6 +238,18 @@ final class BinaryResume {
     return new ProjectNameSDK(RunnerSupport.atPath(options));
   }
 
+  // A handle whose entity's match also holds a map that holds itself.
+  @SuppressWarnings("unchecked")
+  private static BinaryTest.H ringed(Map<String, Object> opts, BinaryTest.Slot read) throws Exception {
+    BinaryTest.H h = new BinaryTest.H(client(opts), read);
+    Map<String, Object> ring = new LinkedHashMap<>();
+    ring.put("self", ring);
+    Map<String, Object> match = (Map<String, Object>) h.ent.match();
+    match.put("ring", ring);
+    h.ent.match(match);
+    return h;
+  }
+
   private static List<String> partials(Path dir) throws Exception {
     return BinaryTest.listing(dir).stream().filter((f) -> f.endsWith(".part")).toList();
   }
@@ -451,6 +463,17 @@ final class BinaryResume {
       assertEquals("bytes=5000-69999", GETS.get(1).get("range"));
       assertEquals("\"r1\"", GETS.get(1).get("if-range"));
       assertEquals(List.of(), partials(dir));
+    });
+
+    add.apply("a token leaves out what of the match holds itself", () -> {
+      CUTS.add(5000);
+      Path file = BinaryTest.tmpdir().resolve("r.bin");
+      BinaryTest.H first = ringed(Map.of("attempts", 1), read);
+      BinaryTest.refused(() -> first.save(file, BinaryTest.ctrl("keepPartial", true), null));
+      Map<String, Object> token = token(first);
+      assertFalse(((Map<?, ?>) token.get("match")).containsKey("ring"));
+      ringed(Map.of(), read).save(file, BinaryTest.ctrl("resume", token), null);
+      assertArrayEquals(version(1), Files.readAllBytes(file));
     });
 
     if (BinaryTest.has("stream")) {

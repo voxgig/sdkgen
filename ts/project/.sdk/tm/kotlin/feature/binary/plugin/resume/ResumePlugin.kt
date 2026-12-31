@@ -12,6 +12,7 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Transfer
+import KOTLINPACKAGE.utility.ringAt
 
 private const val ATTEMPTS = 5L
 
@@ -51,6 +52,10 @@ private fun canonical(v: Any?): Any? = when (v) {
   is Number -> BigDecimal(v.toString()).stripTrailingZeros().toPlainString()
   else -> v
 }
+
+// A match as a token holds it, without what holds itself, which no call sends.
+private fun sendable(match: Any?): Map<*, *> =
+  (match as? Map<*, *> ?: mapOf<String, Any?>()).filterValues { ringAt(it) == null }
 
 private fun copy(v: Any?): Any? = when (v) {
   is Map<*, *> -> v.entries.associateTo(linkedMapOf<String, Any?>()) { it.key.toString() to copy(it.value) }
@@ -97,7 +102,7 @@ class ResumePlugin : BinaryFeature.Resumes {
       throw invalid(ctx, "it is for another entity or slot")
     }
     // The token an error carries is a cleaned copy, its match too.
-    val mine = match as? Map<*, *> ?: mapOf<String, Any?>()
+    val mine = sendable(match)
     val theirs = token["match"] as? Map<*, *> ?: mapOf<String, Any?>()
     if (canonical(theirs) != canonical(mine) &&
       canonical(theirs) != canonical(ctx?.utility?.clean?.invoke(ctx, mine))) {
@@ -187,7 +192,7 @@ class ResumePlugin : BinaryFeature.Resumes {
       if (keep) {
         out.keep()
         val token = linkedMapOf<String, Any?>("binary$" to "resume", "entity" to env.entity,
-          "match" to copy(env.match), "slot" to transfer["slot"], "part" to out.part,
+          "match" to copy(sendable(env.match)), "slot" to transfer["slot"], "part" to out.part,
           "offset" to offset, "size" to total, "etag" to etag, "sha256" to out.sha256())
         env.keepToken(token)
         (err as? SdkError)?.resume = copy(token)

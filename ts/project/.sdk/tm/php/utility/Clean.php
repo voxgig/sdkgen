@@ -4,6 +4,17 @@ declare(strict_types=1);
 // ProjectName SDK utility: clean
 
 require_once __DIR__ . '/Media.php';
+require_once __DIR__ . '/Ring.php';
+
+// What a copy does not enter: the values it is within, and each it cut short,
+// as the ways through many that all hold one another are countless.
+final class ProjectNameSeen
+{
+    // By id, with the value itself, whose id is given again once it is let go.
+    /** @var array<int|string, mixed> */
+    public array $held = [];
+    public int $cuts = 0;
+}
 
 // Everything that leaves the pipeline passes through clean: the error, the
 // explain record, the printed context, and whatever a feature emits. Two
@@ -47,8 +58,7 @@ class ProjectNameClean
             return $val;
         }
 
-        $seen = [];
-        return self::snapshot($cfg, $bin, $val, null, 0, $seen);
+        return self::snapshot($cfg, $bin, $val, null, 0, new ProjectNameSeen());
     }
 
     // Register a secret value (clean_add). Idempotent; shorter than `min` is
@@ -409,7 +419,7 @@ class ProjectNameClean
     // cut, and no live object is shared with the copy - masking the copy
     // must never mask the pipeline's own spec.
     private static function snapshot(
-        \stdClass $cfg, array $bin, mixed $val, mixed $key, int $depth, array &$seen
+        \stdClass $cfg, array $bin, mixed $val, mixed $key, int $depth, ProjectNameSeen $seen, ?string $ref = null
     ): mixed {
         if (null === $val) {
             return null;
@@ -433,7 +443,7 @@ class ProjectNameClean
             return self::describe_binary($val, $bin) ?? $val;
         }
 
-        if (self::MAXDEPTH <= $depth) {
+        if (self::MAXDEPTH <= $depth || $val instanceof ProjectNameLoop) {
             return self::CIRCULAR;
         }
 
@@ -441,22 +451,28 @@ class ProjectNameClean
             return $cfg->mask;
         }
 
-        if (is_array($val)) {
+        $id = is_array($val) ? $ref : spl_object_id($val);
+        if (null === $id) {
             return self::plain($cfg, $bin, $val, $depth, $seen);
         }
 
-        $stream = self::describe_binary($val, $bin);
+        $stream = is_array($val) ? null : self::describe_binary($val, $bin);
         if (null !== $stream) {
             return $stream;
         }
 
-        $id = spl_object_id($val);
-        if (in_array($id, $seen, true)) {
+        if (isset($seen->held[$id])) {
+            $seen->cuts++;
             return self::CIRCULAR;
         }
 
-        $seen[] = $id;
+        $cuts = $seen->cuts;
+        $seen->held[$id] = $val;
         try {
+            if (is_array($val)) {
+                return self::plain($cfg, $bin, $val, $depth, $seen);
+            }
+
             if ($val instanceof \Throwable) {
                 $out = [
                     'message' => self::clean_string($cfg, $val->getMessage()),
@@ -480,16 +496,19 @@ class ProjectNameClean
 
             return self::plain($cfg, $bin, get_object_vars($val), $depth, $seen);
         } finally {
-            array_pop($seen);
+            if ($cuts === $seen->cuts) {
+                unset($seen->held[$id]);
+            }
         }
     }
 
-    private static function plain(\stdClass $cfg, array $bin, array $val, int $depth, array &$seen): array
+    private static function plain(\stdClass $cfg, array $bin, array $val, int $depth, ProjectNameSeen $seen): array
     {
         $out = [];
         foreach ($val as $k => $v) {
             if (!($v instanceof \Closure)) {
-                $out[self::clean_name($cfg, $out, $k)] = self::snapshot($cfg, $bin, $v, $k, $depth + 1, $seen);
+                $out[self::clean_name($cfg, $out, $k)] =
+                    self::snapshot($cfg, $bin, $v, $k, $depth + 1, $seen, ProjectNameRing::refOf($val, $k));
             }
         }
         return $out;
@@ -565,8 +584,7 @@ class ProjectNameClean
                 $v = self::sensitive_key($cfg, $k)
                     ? self::mask_value($cfg, $v) : self::clean_string($cfg, $v);
             } elseif ((is_array($v) || is_object($v) || self::is_stream($v)) && !($v instanceof \Closure)) {
-                $seen = [];
-                $v = self::snapshot($cfg, $bin, $v, $k, 1, $seen);
+                $v = self::snapshot($cfg, $bin, $v, $k, 1, new ProjectNameSeen());
             }
             $name = is_string($k) ? self::clean_string($cfg, $k) : $k;
             if ($name === $k) {

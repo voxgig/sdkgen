@@ -16,6 +16,7 @@ require(Cwd::abs_path("$__dir/../schema.pm"));
 require(Cwd::abs_path("$__dir/clean.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
 require(Cwd::abs_path("$__dir/plain.pm"));
+require(Cwd::abs_path("$__dir/ring.pm"));
 
 package ProjectNameUtilities;
 
@@ -402,6 +403,10 @@ $REGISTRY{make_options} = sub {
   my $cfgopts = Voxgig::Struct::ismap($config->{options}) ? $config->{options} : {};
   my $sdkname = ProjectNameHelpers::gpath($config, 'main.name');
   $sdkname = 'SDK' unless defined $sdkname && !ref $sdkname && '' ne $sdkname;
+
+  my $circular = ring_at($options);
+  die ProjectNameError->new('options_invalid',
+    "$sdkname: the " . join('.', @$circular) . ' option is a circular reference', $ctx) if $circular;
 
   my $fpath = option_path('feature');
 

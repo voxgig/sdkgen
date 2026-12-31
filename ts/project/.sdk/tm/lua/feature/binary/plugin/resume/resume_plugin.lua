@@ -7,6 +7,7 @@
 local xfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
+local ring = require("utility.ring")
 
 local ATTEMPTS = 5
 
@@ -80,6 +81,18 @@ local function copy(value)
 end
 
 
+-- A match as a token holds it, without what holds itself, which no call sends.
+local function sendable(match)
+  local out = {}
+  for name, held in pairs(match or {}) do
+    if ring.ring_at(held) == nil then
+      out[name] = held
+    end
+  end
+  return out
+end
+
+
 local function invalid(ctx, why)
   return ctx:make_error("binary_resume_invalid", "The resume token does not fit this download: " ..
     why .. ".")
@@ -100,7 +113,7 @@ local function check(ctx, token, call)
     error(invalid(ctx, "it is for another entity or slot"), 0)
   end
   -- The token an error carries is a cleaned copy, its match too.
-  local match, named = call.match or {}, canonical(token.match or {})
+  local match, named = sendable(call.match), canonical(token.match or {})
   if named ~= canonical(match) and named ~= canonical(ctx.utility.clean(ctx, match)) then
     error(invalid(ctx, "it is for another record"), 0)
   end
@@ -172,7 +185,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
       and code_of(err) ~= "binary_digest_mismatch"
     if keep and out.keep() then
       local token = {
-        ["binary$"] = "resume", entity = transfer.record.entity, match = copy(transfer.record.match),
+        ["binary$"] = "resume", entity = transfer.record.entity, match = copy(sendable(transfer.record.match)),
         slot = transfer.slot, part = out.part, offset = offset, size = total, etag = etag,
         sha256 = out.sha256(),
       }

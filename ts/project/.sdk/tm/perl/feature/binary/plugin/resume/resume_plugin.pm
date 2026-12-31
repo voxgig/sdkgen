@@ -14,6 +14,7 @@ use JSON::PP ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
+require(Cwd::abs_path("$__dir/../../../../utility/ring.pm"));
 require(Cwd::abs_path("$__dir/../../../../utility/transfer.pm"));
 
 
@@ -68,6 +69,12 @@ sub _invalid {
   return $ctx->make_error('binary_resume_invalid', "The resume token does not fit this download: $why.");
 }
 
+# A match as a token holds it, without what holds itself, which no call sends.
+sub _sendable {
+  my ($match) = @_;
+  return { map { ($_ => $match->{$_}) } grep { !ProjectNameUtilities::ring_at($match->{$_}) } keys %$match };
+}
+
 # A match as one text. A number that was sent may since read as a string.
 sub _sorted {
   my ($match) = @_;
@@ -83,7 +90,7 @@ sub check {
     unless defined $token->{entity} && !ref $token->{entity} && $token->{entity} eq ($call->{entity} // '')
       && defined $token->{slot} && !ref $token->{slot} && $token->{slot} eq ($call->{slot} // '');
   # The token an error carries is a cleaned copy, its match too.
-  my $match = $call->{match} // {};
+  my $match = _sendable($call->{match} // {});
   my @matches = map { _sorted($_) } $match, $ctx->{utility}{clean}->($ctx, $match);
   die _invalid($ctx, 'it is for another record')
     unless 'HASH' eq ref($token->{match} // {}) && grep { $_ eq _sorted($token->{match} // {}) } @matches;
@@ -154,7 +161,7 @@ sub receive {
     if ($keep) {
       $out->{keep}->();
       my $token = {
-        'binary$' => 'resume', entity => $entity->get_name, match => _plain($entity->match_get // {}),
+        'binary$' => 'resume', entity => $entity->get_name, match => _plain(_sendable($entity->match_get // {})),
         slot => $transfer->{slot}, part => $out->{part}, offset => $offset, size => $total,
         etag => $etag, sha256 => $out->{sha256}->(),
       };

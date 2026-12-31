@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, number_text, read_once
 from projectname_sdk.core.helpers import get_attr, settled
+from projectname_sdk.utility.ring import CircularReference, own_copy, ring_at
 
 
 _JSON = (str, int, float, bool, type(None))
@@ -38,26 +39,21 @@ def plain(val: Any, rest: Callable[[Any], Any] | None = None, body: bool = False
         return val
 
 
-# Stands where a value holds itself, so that no later walk runs on and on.
-class CircularReference:
-    __slots__ = ()
-
-    def __repr__(self) -> str:
-        return "a circular reference"
-
-
-_LOOP = CircularReference()
+# What a reader is shown of a value: one that holds itself ends there.
+def ended_form(val: Any) -> Any:
+    return val if ring_at(val) is None else \
+        plain(val, lambda one: "[circular]" if isinstance(one, CircularReference) else one)
 
 
 # One reading of a value. The forms hold what it has reached, by id and with the
-# value, which keeps its id: a loop until a form is known, and from then on
-# where that form holds a loop, so what a walk gives never outgrows what it was
-# given.
+# value, which keeps its id: a circular reference until a form is known, and
+# from then on where that form holds one, so what a walk gives never outgrows
+# what it was given.
 class _Walk:
     def __init__(self, rest: Callable[[Any], Any] | None, body: bool, kept: dict[int, tuple[Any, Any]]) -> None:
         self.rest = rest
         self.body = body
-        self.forms: dict[int, tuple[Any, Any]] = {id(_LOOP): (_LOOP, _LOOP), **kept}
+        self.forms = dict(kept)
         self.loops = 0
 
     # What stands for a value JSON has no form for.
@@ -66,11 +62,15 @@ class _Walk:
 
 
 def _plain(val: Any, walk: _Walk) -> Any:
-    met = walk.forms.get(id(val))
+    # A circular reference of an earlier reading stands for the form it gave.
+    earlier = isinstance(val, CircularReference)
+    met = walk.forms.get(id(val.form if earlier else val), (val, val) if earlier else None)
     if met is not None:
-        walk.loops += met[1] is _LOOP
-        return walk.leave(_LOOP) if met[1] is _LOOP else met[1]
-    walk.forms[id(val)] = (val, _LOOP)
+        held = isinstance(met[1], CircularReference)
+        walk.loops += held
+        return walk.leave(met[1]) if held else met[1]
+    loop = CircularReference()
+    walk.forms[id(val)] = (val, loop)
     before = walk.loops
     if isinstance(val, dict):
         out = _plain_map(val, walk)
@@ -80,6 +80,7 @@ def _plain(val: Any, walk: _Walk) -> Any:
         form = _form(val, walk.body)
         out = form if settled(form) else _plain(form, walk) if form is not val else \
             val if isinstance(val, _JSON) else walk.leave(val)
+    loop.form = out
     if before == walk.loops:
         walk.forms[id(val)] = (val, out)
     return out
@@ -135,7 +136,9 @@ def _form(val: Any, body: bool) -> Any:
 
     form = get_attr(val, "to_json")
     if callable(form):
-        return form()
+        # An entity's own JSON ends where its data holds itself, which a request has to refuse.
+        data = get_attr(val, "_data") if callable(get_attr(val, "data_get")) else None
+        return form() if ring_at(data) is None else data
     if isinstance(val, Enum):
         return val.value
     if isinstance(val, Number):
@@ -255,11 +258,19 @@ def text_form(val: Any) -> Any:
 
 
 # A copy of an entity's match, each value in it as its text. A match that holds
-# one with no text is kept as given, for the call to refuse.
+# one with no text is kept as given, for the call to refuse, and one that holds
+# itself has a copy that does so too.
 def match_form(match: Any) -> Any:
     form = plain(match, text_form)
     text = _json_text(form)
-    return json.loads(text) if isinstance(text, str) else form
+    if isinstance(text, str):
+        return json.loads(text)
+    return dict(form) if ring_at(form) is None else own_copy(form)
+
+
+# What an entity hands out of its match.
+def match_copy(match: Any) -> Any:
+    return own_copy(plain(match, lambda val: val if isinstance(val, CircularReference) else wire_text(val), True))
 
 
 # The attributes of a program's own object, which a record sends; None for a value of any other kind.
@@ -509,4 +520,4 @@ def _bad_name(key: Any, path: list[str]) -> tuple[list[str], str] | None:
 
 
 def _kind(val: Any) -> str:
-    return str(val) if val is _LOOP else type(val).__name__
+    return str(val) if isinstance(val, CircularReference) else type(val).__name__

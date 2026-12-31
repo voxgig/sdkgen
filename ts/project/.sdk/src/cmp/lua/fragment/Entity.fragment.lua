@@ -4,6 +4,7 @@ local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
 local plainmod = require("utility.plain")
+local ring = require("utility.ring")
 
 ---@class EntyClass
 local EntyClass = {}
@@ -15,22 +16,9 @@ EntyClass.__index = EntyClass
 -- `active` is the one entity option; any other member of the accessor's
 -- argument starts the match, so `client:Moon({ planet_id = ... })` names the parent.
 function EntyClass.new(client, entarg)
-  local entopts = {}
-  local match = {}
-  for k, v in pairs(plainmod.record(entarg) or entarg or {}) do
-    if k == "active" then
-      entopts[k] = v
-    else
-      match[k] = v
-    end
-  end
-  if entopts["active"] == nil then
-    entopts["active"] = true
-  elseif entopts["active"] == false then
-    -- keep false
-  else
-    entopts["active"] = true
-  end
+  local match = ring.own_copy(plainmod.record(entarg) or entarg or {})
+  local entopts = { active = match["active"] ~= false }
+  match["active"] = nil
 
   local self = setmetatable({}, EntyClass)
   self._name = "entityname"
@@ -40,7 +28,7 @@ function EntyClass.new(client, entarg)
   self._entopts = entopts
   self._data = {}
   self._deleted = false
-  self._match = helpers.to_map(vs.clone(match)) or {}
+  self._match = helpers.to_map(match) or {}
 
   self._entctx = self._utility.make_context({
     entity = self,
@@ -63,9 +51,9 @@ end
 
 
 -- The entity serialises and prints as its data, as ts does: the instance
--- also holds the client and the utility.
+-- also holds the client and the utility. Both end where the data holds itself.
 function EntyClass:to_record()
-  local rec = self._utility.clean(self._entctx, vs.clone(self._data or {}))
+  local rec = self._utility.clean(self._entctx, plainmod.ended_copy(self._data or {}))
   if type(rec) == "table" then
     rec["voxgig$entity"] = self._name
   end
@@ -116,7 +104,7 @@ function EntyClass:data_set(args)
         'data_set() in "' .. path .. '": a record never holds one. Send it with the operation ' ..
         "that declares the field, or with entity:binary(slot):put()."), 0)
     end
-    self._data = vs.clone(plainmod.record(args) or args)
+    self._data = ring.own_copy(plainmod.record(args) or args)
     self._utility.feature_hook(self._entctx, "SetData")
   end
 end
@@ -124,13 +112,13 @@ end
 
 function EntyClass:data_get()
   self._utility.feature_hook(self._entctx, "GetData")
-  return vs.clone(self._data)
+  return ring.own_copy(self._data)
 end
 
 
 function EntyClass:match_set(args)
   if args ~= nil then
-    self._match = vs.clone(plainmod.record(args) or {})
+    self._match = ring.own_copy(plainmod.record(args) or {})
     self._utility.feature_hook(self._entctx, "SetMatch")
   end
 end
@@ -138,7 +126,7 @@ end
 
 function EntyClass:match_get()
   self._utility.feature_hook(self._entctx, "GetMatch")
-  return vs.clone(self._match)
+  return ring.own_copy(self._match)
 end
 
 

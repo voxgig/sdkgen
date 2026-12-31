@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/Option.php';
 require_once __DIR__ . '/Plain.php';
+require_once __DIR__ . '/Ring.php';
 
 class ProjectNameMakeOptions
 {
@@ -385,6 +386,14 @@ class ProjectNameMakeOptions
             && (1 === $least || 1.0 === $least);
     }
 
+    private static function refuse_circular(ProjectNameContext $ctx, string $sdkname, ?string $at): void
+    {
+        if (null !== $at) {
+            throw $ctx->make_error('options_invalid',
+                "{$sdkname}: the {$at} option is " . ProjectNameLoop::TEXT);
+        }
+    }
+
     /**
      * @param ProjectNameContext $ctx
      * @return array<string, mixed>
@@ -409,6 +418,8 @@ class ProjectNameMakeOptions
         if (!is_string($sdkname) || $sdkname === '') {
             $sdkname = 'SDK';
         }
+
+        self::refuse_circular($ctx, $sdkname, ProjectNameRing::at($options, false));
 
         // Feature INSTANCES supplied at construction (the station adopt path)
         // go to the table as given: Struct::clone flattens arbitrary objects.
@@ -441,6 +452,7 @@ class ProjectNameMakeOptions
         }
 
         $options = self::named($options);
+        self::refuse_circular($ctx, $sdkname, ProjectNameRing::at($options));
         $given = $options;
         $opts = self::to_array_deep(\Voxgig\Struct\Struct::clone($options));
         if (!is_array($opts)) {

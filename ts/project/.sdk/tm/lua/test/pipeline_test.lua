@@ -1626,6 +1626,179 @@ describe("pipeline", function()
         end
       end
     end)
+
+    local function ring()
+      local one = { list = { 1 } }
+      one.self = one
+      return one
+    end
+
+    -- A value a number of levels deep, and how deep one is.
+    local function nested(levels)
+      local held = "end"
+      for _ = 1, levels do held = { ["in"] = held } end
+      return held
+    end
+
+    local function levels(val)
+      local count = 0
+      while type(val) == "table" do
+        val, count = val["in"], count + 1
+      end
+      return count
+    end
+
+    local function ring_text(at)
+      return no_text(at .. ".self", "a circular reference")
+    end
+
+    local function ring_form(at)
+      return 'request_body_encode: the value of "' .. at .. '" has no JSON form (a circular reference)'
+    end
+
+    -- What a client says of an option it refuses.
+    local function refused_option(make)
+      local ok, err = pcall(make)
+      return not ok and err.code .. ": " .. err.msg or nil
+    end
+
+    local function circular(path)
+      return "options_invalid: " .. CONFIG.main.name .. ": the " .. path .. ".self option is a circular reference"
+    end
+
+    local function seeded(seed)
+      return refused_option(function() return sdk.test({ entity = { thing = { a = seed } } }) end)
+    end
+
+    it("a value that holds itself: an entity keeps it", function()
+      local client = sdk.test()
+      local ent = an_entity(client)
+      if ent == nil then return pending("this SDK has no entity") end
+      local given = ring()
+      for _, name in ipairs({ "data", "match" }) do
+        ent[name .. "_set"](ent, given)
+        local handed = ent[name .. "_get"](ent)
+        given.late, handed.mine = true, true
+        local again = ent[name .. "_get"](ent)
+        given.late = nil
+        assert.is_true(handed.self == handed and again.self == again, "the " .. name .. " lost its shape")
+        assert.is_true(again.late == nil and again.mine == nil, "the " .. name .. " is not a copy of its own")
+      end
+      for name, accessor in pairs(runner.accessors(client)) do
+        local held = client[accessor](client, given):match_get()
+        assert.is_true(held.self == held, name .. ": the match of its accessor lost its shape")
+      end
+    end)
+
+    for _, op in ipairs({ "load", "create", "update", "patch", "remove" }) do
+      -- A client whose calls each take an id in their path, and an entity for them.
+      local function by_id()
+        local run = driven(ONE_PATH)
+        run.hooks.PrePoint = function(ctx)
+          ctx.out.point.parts = { "a", "{id}" }
+          ctx.out.point.args = { params = { { name = "id", orig = "id" } } }
+        end
+        return run, an_entity(run.client, op)
+      end
+
+      it("a value that holds itself: a " .. op .. " that would send it is refused by name", function()
+        local run, any = by_id()
+        if any == nil then return pending("this SDK has no entity with a " .. op) end
+        local more = (op == "load" or op == "remove") and ring_text("more") or ring_form("more.self")
+        for _, case in ipairs({
+          { "the call", more, { id = "i1", more = ring() } },
+          { "the path", ring_text("id"), { id = ring() } },
+          { "ctrl", ring_text("x-a"), { id = "i1" }, { headers = { ["x-a"] = ring() } } },
+          { "the entity's data", ring_text("id"), {}, {}, "data_set" },
+          { "the entity's match", ring_text("id"), {}, {}, "match_set" },
+        }) do
+          local name, want, args, ctrl, set = table.unpack(case)
+          local ent = an_entity(run.client, op)
+          if set ~= nil then ent[set](ent, { id = ring() }) end
+          assert.are.equal(want, refusal(select(2, ent[op](ent, args, ctrl))), name)
+        end
+        assert.are.same({}, run.sent)
+      end)
+
+      it("a value that holds itself: a " .. op .. " that does not send it succeeds", function()
+        local run, ent = by_id()
+        if ent == nil then return pending("this SDK has no entity with a " .. op) end
+        ent:data_set(ring())
+        ent:match_set(ring())
+        assert.are.equal("sent", refusal(select(2, ent[op](ent, { id = "i1" }))))
+        assert.are.equal(1, #run.sent)
+      end)
+
+      it("a value that holds itself: what is written of a " .. op .. " ends", function()
+        local run, ent = by_id()
+        if ent == nil then return pending("this SDK has no entity with a " .. op) end
+        local explain = { mine = ring(), all = linked() }
+        local _, err = ent[op](ent, { id = "i1", more = linked() }, { explain = explain })
+        ent:data_set(ring())
+        for name, written in pairs({ err = err, explain = explain, ctx = run.ctx, entity = ent }) do
+          assert.is_truthy(string.find(json.encode(written), "circular", 1, true), name)
+        end
+        assert.is_truthy(string.find(tostring(ent), "[circular]", 1, true), "the entity's text")
+      end)
+    end
+
+    it("a value that holds itself: a raw request that would send it is refused by name", function()
+      local run = driven(ONE_PATH)
+      for _, case in ipairs({
+        { ring_form("self"), { method = "POST", body = ring() } },
+        { ring_text("q"), { query = { q = ring() } } },
+        { ring_text("v"), { path = "x/{v}", params = { v = ring() } } },
+        { ring_text("h"), { headers = { h = ring() } } },
+        { ring_text("h"), { ctrl = { headers = { h = ring() } } } },
+      }) do
+        local want, args = table.unpack(case)
+        args.path = args.path or "x"
+        assert.are.equal(want, refusal(run.client:direct(args).err), "direct")
+        assert.are.equal(want, refusal(select(2, run.client:prepare(args))), "prepare")
+      end
+      assert.are.equal(ring_form("variables.v.self"),
+        refusal(run.client:graphql("query($v: V) { a(v: $v) }", { v = ring() }).err))
+      assert.are.same({}, run.sent)
+    end)
+
+    it("a value that holds itself: an option is refused by name", function()
+      local feature = optionmod.OPTION.feature.path
+      local cases = {
+        { feature .. ".mine.held", feature, { mine = { held = ring() } } },
+        { feature .. ".0.held", feature, { { name = "mine", held = ring() } } },
+      }
+      for _, entry in pairs(optionmod.OPTION) do
+        cases[#cases + 1] = { entry.path, entry.path, ring() }
+      end
+      for _, case in ipairs(cases) do
+        local options = {}
+        runner.place(options, case[2], case[3])
+        assert.are.equal(circular(case[1]), refused_option(function() return sdk.new(options) end))
+      end
+    end)
+
+    it("a value that holds itself: a seed is refused by name", function()
+      assert.are.equal(circular(optionmod.feature_path("test", "entity") .. ".thing.a"), seeded(ring()))
+    end)
+
+    it("200 levels work everywhere", function()
+      local given = { id = "i1", deep = nested(200) }
+      assert.is_nil(seeded(given))
+      local run = driven(ONE_PATH)
+      for name, accessor in pairs(runner.accessors(run.client)) do
+        local ent = run.client[accessor](run.client, given)
+        local made = ent:match_get()
+        ent:match_set(given)
+        ent:data_set(given)
+        assert.are.same({ 200, 200, 200 },
+          { levels(made.deep), levels(ent:match_get().deep), levels(ent:data_get().deep) }, name)
+      end
+      local ent = an_entity(run.client, "create")
+      if ent ~= nil then
+        assert.are.equal("sent", refusal(select(2, ent:create(given))))
+        assert.are.equal(200, select(2, string.gsub(run.sent[1], '{"in":', "")))
+      end
+    end)
   end)
 
 

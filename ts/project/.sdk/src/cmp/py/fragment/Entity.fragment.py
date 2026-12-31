@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core import helpers
 from projectname_sdk.core.binary_source import source_at
-from projectname_sdk.utility.plain import json_number, match_form, plain, record, wire_text
+from projectname_sdk.utility.plain import ended_form, json_number, match_copy, match_form, plain, record
+from projectname_sdk.utility.ring import own_copy
 # #TypeImports
 # #BinaryImport
 
@@ -15,19 +15,8 @@ class EntyClass:
     # `active` is the one entity option; any other member of the accessor's
     # argument starts the match, so `client.Moon({"planet_id": ...})` names the parent.
     def __init__(self, client, entarg=None):
-        entopts = {}
-        match = {}
-        for k, v in (record(entarg) or entarg or {}).items():
-            if "active" == k:
-                entopts[k] = v
-            else:
-                match[k] = v
-        if "active" not in entopts:
-            entopts["active"] = True
-        elif entopts["active"] is False:
-            pass  # keep false
-        else:
-            entopts["active"] = True
+        match = match_form(record(entarg) or entarg or {})
+        entopts = {"active": match.pop("active", True) is not False}
 
         self._name = "entityname"
         self._client = client
@@ -36,7 +25,7 @@ class EntyClass:
         self._entopts = entopts
         self._data = {}
         self._deleted = False
-        self._match = match_form(match)
+        self._match = match
 
         self._entctx = self._utility.make_context({
             "entity": self,
@@ -78,12 +67,12 @@ class EntyClass:
                     "binary_source_refused", 'A binary source was passed to data_set() in "' +
                     stray + '": a record never holds one. Send it with the operation that '
                     "declares the field, or with entity.binary(slot).put().")
-            self._data = vs.clone(args)
+            self._data = own_copy(args)
             self._utility.feature_hook(self._entctx, "SetData")
 
     def data_get(self) -> EntyDataType:
         self._utility.feature_hook(self._entctx, "GetData")
-        return vs.clone(self._data)
+        return own_copy(self._data)
 
     def match_set(self, args: Optional[EntyMatchType] = None):
         if args is not None:
@@ -92,11 +81,12 @@ class EntyClass:
 
     def match_get(self) -> EntyMatchType:
         self._utility.feature_hook(self._entctx, "GetMatch")
-        return vs.clone(plain(self._match, wire_text, True))
+        return match_copy(self._match)
 
-    # What another record that holds this entity sends for it.
+    # What another record that holds this entity sends for it. It ends where the
+    # data holds itself.
     def to_json(self):
-        return vs.clone(self._data)
+        return own_copy(ended_form(self._data))
 
     def stream(self, action, args=None, callopts=None):
         # Run `action` through the full pipeline and yield result

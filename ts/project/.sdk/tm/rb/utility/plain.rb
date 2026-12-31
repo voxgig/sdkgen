@@ -5,6 +5,7 @@ require 'time'
 require 'uri'
 require_relative 'struct/voxgig_struct'
 require_relative 'binary'
+require_relative 'ring'
 module ProjectNameUtilities
   # Where Ruby, its json library or ActiveSupport gives every object, or every
   # value of a container's class, a method.
@@ -17,16 +18,6 @@ module ProjectNameUtilities
 
   # A number's text as JSON has it, or as Ruby writes one that is none.
   NUMBER_TEXT = /\A(-?\d+(\.\d+)?(e[-+]?\d+)?|NaN|-?Infinity)\z/i.freeze
-
-  # Stands where a value holds itself, so that no later walk runs on and on.
-  class CircularReference
-    # @return [String]
-    def to_s
-      "a circular reference"
-    end
-    alias inspect to_s
-  end
-  LOOP = CircularReference.new.freeze
 
   # Whose own text only says what they are: a function, a class, a thread, a file source.
   TEXTLESS = [
@@ -43,10 +34,14 @@ module ProjectNameUtilities
     attr_reader :forms
     # @return [Integer]
     attr_reader :loops
+    # @return [Object]
+    attr_reader :mark
 
     # @param body [Boolean]
-    def initialize(body)
+    # @param mark [Object] what stands where a value holds itself
+    def initialize(body, mark = LOOP)
       @body = body
+      @mark = mark
       @forms = { LOOP => LOOP }.compare_by_identity
       @loops = 0
       @formless = false
@@ -57,8 +52,9 @@ module ProjectNameUtilities
     # @return [Object]
     def leave(val)
       @formless = true
-      @loops += 1 if LOOP.equal?(val)
-      val
+      return val unless LOOP.equal?(val)
+      @loops += 1
+      @mark
     end
   end
 
@@ -71,6 +67,13 @@ module ProjectNameUtilities
   # @return [Object]
   def self.plain(val, body = false)
     walked(val, Walk.new(body))
+  end
+
+  # What a reader is shown of a value: one that holds itself ends there.
+  # @param val [Object]
+  # @return [Object]
+  def self.ended_form(val)
+    ring_at(val).nil? ? val : walked(val, Walk.new(true, "[circular]"))
   end
 
   # @param val [Object]
@@ -171,9 +174,18 @@ module ProjectNameUtilities
     return held unless held.nil?
     return form_by(val, :as_json) if own_method?(val, :as_json)
     return parsed(val) if own_method?(val, :to_json)
-    held = names_of(val) || items_of(val)
+    held = ringed_data(val) || names_of(val) || items_of(val)
     return held unless held.nil?
     val.respond_to?(:as_json) ? form_by(val, :as_json) : val
+  end
+
+  # The data of an entity where it holds itself: the entity's own hash ends
+  # there, which a request has to refuse.
+  # @param val [Object]
+  # @return [Hash, Array, nil]
+  def self.ringed_data(val)
+    data = val.respond_to?(:data_get) ? val.instance_variable_get(:@_data) : nil
+    ring_at(data).nil? ? nil : data
   end
 
   # Whether a value is a delegator whose class adds no form or text of its own.
@@ -471,15 +483,11 @@ module ProjectNameUtilities
     val.is_a?(Hash) ? val : plain(record(val))
   end
 
-  # An entity's copy of its match, where a value that holds itself ends at a
-  # mark, for the call to refuse.
+  # An entity's copy of its match.
   # @param val [Object]
   # @return [Hash]
   def self.match_copy(val)
-    held = held_map(val) || {}
-    ProjectNameStruct.clone(held)
-  rescue SystemStackError
-    plain(held)
+    own_copy(held_map(val) || {})
   end
 
   # A whole body in pieces, which a supplied transport can send as each comes:

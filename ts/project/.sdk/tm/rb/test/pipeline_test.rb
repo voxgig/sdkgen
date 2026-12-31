@@ -2193,6 +2193,158 @@ class PipelineTest < Minitest::Test
       end
     end
   end
+
+
+  # === a value that holds itself ===
+
+  def ring
+    held = { "list" => [1] }
+    held["self"] = held
+  end
+
+  def nested(levels)
+    levels.times.reduce("end") { |val, _| { "in" => val } }
+  end
+
+  def levels_of(val)
+    val.is_a?(Hash) ? 1 + levels_of(val["in"]) : 0
+  end
+
+  # Every entity the client makes of one argument.
+  def entities_of(client, arg)
+    made = client.public_methods(false).sort.grep(/\A[A-Z]/).map { |name| client.public_send(name, arg) }
+    made.select { |ent| ent.respond_to?(:match_get) }
+  end
+
+  def no_ring_text(name)
+    no_text("#{name}.self", "a circular reference")
+  end
+
+  def no_ring_form(place)
+    ["request_body_encode", "the value of \"#{place}\" has no JSON form (a circular reference)"]
+  end
+
+  def assert_no_option(path)
+    err = assert_raises(ProjectNameError) { yield }
+    name = ProjectNameConfig.shared_config["main"]["name"]
+    assert_equal ["options_invalid", "#{name}: the #{path}.self option is a circular reference"], [err.code, err.message]
+  end
+
+  def by_id
+    sdk = Driven.new(ONE_PATH)
+    sdk.hooks["PrePoint"] = lambda do |ctx|
+      ctx.out["point"].merge!("parts" => ["a", "{id}"], "args" => { "params" => [{ "name" => "id", "orig" => "id" }] })
+    end
+    sdk
+  end
+
+  def test_a_value_that_holds_itself_an_entity_keeps_it
+    given = ring
+    ent = an_entity(@client)
+    [%i[data_set data_get], %i[match_set match_get]].each do |put, get|
+      ent.public_send(put, given)
+      handed = ent.public_send(get)
+      given["late"] = handed["mine"] = true
+      again = ent.public_send(get)
+      given.delete("late")
+      assert_same handed, handed["self"]
+      assert_same again, again["self"]
+      assert_equal %w[list self], again.keys
+    end
+    entities_of(@client, given).each do |made|
+      held = made.match_get
+      assert_same held, held["self"], made.get_name
+    end
+  end
+
+  SINGLE.each_key do |op|
+    define_method("test_a_value_that_holds_itself_a_call_that_would_send_it_is_refused_by_name_#{op}") do
+      sdk = by_id
+      given = %w[load remove].include?(op) ? no_ring_text("more") : no_ring_form("more.self")
+      [[given, { "id" => "i1", "more" => ring }], [no_ring_text("id"), { "id" => ring }],
+       [no_ring_text("x-a"), { "id" => "i1" }, { "headers" => { "x-a" => ring } }]].each do |want, *args|
+        ent = an_entity(sdk.client, op)
+        assert_equal want, refusal(assert_raises(ProjectNameError) { ent.public_send(op, *args) })
+      end
+      %i[data_set match_set].each do |put|
+        ent = an_entity(sdk.client, op)
+        ent.public_send(put, { "id" => ring })
+        assert_equal no_ring_text("id"), refusal(assert_raises(ProjectNameError) { ent.public_send(op, {}) }), put
+      end
+      assert_empty sdk.sent
+    end
+
+    define_method("test_a_value_that_holds_itself_a_call_that_does_not_send_it_succeeds_#{op}") do
+      sdk = by_id
+      ent = an_entity(sdk.client, op)
+      ent.data_set(ring)
+      ent.match_set(ring)
+      ent.public_send(op, { "id" => "i1" })
+      assert_equal 1, sdk.sent.length
+    end
+
+    define_method("test_a_value_that_holds_itself_what_is_written_of_it_ends_#{op}") do
+      sdk = by_id
+      ent = an_entity(sdk.client, op)
+      explain = { "mine" => ring }
+      err = of_linked do |maps|
+        explain["all"] = maps
+        assert_raises(ProjectNameError) { ent.public_send(op, { "id" => "i1", "more" => maps }, { "explain" => explain }) }
+      end
+      ent.data_set(ring)
+      { "error" => err.to_h, "explain" => explain, "context" => sdk.ctx.to_h, "entity" => ent.to_h,
+        "text" => ent.to_s }.each do |name, val|
+        assert_includes JSON.generate(val), "circular", name
+      end
+    end
+  end
+
+  def test_a_value_that_holds_itself_a_raw_request_that_would_send_it_is_refused_by_name
+    sdk = Driven.new(ONE_PATH)
+    [[no_ring_form("self"), { "method" => "POST", "body" => ring }],
+     [no_ring_text("q"), { "query" => { "q" => ring } }],
+     [no_ring_text("v"), { "path" => "x/{v}", "params" => { "v" => ring } }],
+     [no_ring_text("h"), { "headers" => { "h" => ring } }],
+     [no_ring_text("h"), { "ctrl" => { "headers" => { "h" => ring } } }]].each do |want, args|
+      args = { "path" => "x" }.merge(args)
+      assert_equal want, refusal(sdk.client.direct(args)["err"])
+      assert_equal want, refusal(assert_raises(ProjectNameError) { sdk.client.prepare(args) })
+    end
+    refused = sdk.client.graphql("query($v: V) { a(v: $v) }", { "v" => ring })["err"]
+    assert_equal no_ring_form("variables.v.self"), refusal(refused)
+    assert_empty sdk.sent
+  end
+
+  def test_a_value_that_holds_itself_an_option_is_refused_by_name
+    feature = ProjectNameUtilities::OPTION["feature"]["path"]
+    given = ProjectNameUtilities::OPTION.values.map { |entry| [entry["path"], entry["path"], ring] }
+    given << ["#{feature}.mine.held", feature, { "mine" => { "held" => ring } }]
+    given << ["#{feature}.0.held", feature, [{ "name" => "mine", "held" => ring }]]
+    given.each do |at, path, val|
+      opts = {}
+      ProjectNameTestRunner.place(opts, path, val)
+      assert_no_option(at) { ProjectNameSDK.new(opts) }
+    end
+  end
+
+  def test_a_value_that_holds_itself_a_seed_is_refused_by_name
+    seed = { "entity" => { "thing" => { "a" => ring } } }
+    assert_no_option("#{ProjectNameUtilities.feature_path("test", "entity")}.thing.a") { ProjectNameSDK.test(seed) }
+  end
+
+  def test_200_levels_work_everywhere
+    given = { "id" => "i1", "deep" => nested(200) }
+    ProjectNameSDK.test({ "entity" => { "thing" => { "a" => given } } })
+    sdk = Driven.new(ONE_PATH)
+    entities_of(sdk.client, given).each do |ent|
+      assert_equal 200, levels_of(ent.match_get["deep"]), ent.get_name
+      ent.match_set(given)
+      ent.data_set(given)
+      assert_equal [200, 200], [ent.match_get, ent.data_get].map { |held| levels_of(held["deep"]) }
+    end
+    an_entity(sdk.client, :create).create(given)
+    assert_equal 200, sdk.sent[0].scan('{"in":').length
+  end
 end
 
 

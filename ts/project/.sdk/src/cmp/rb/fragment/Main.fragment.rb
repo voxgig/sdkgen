@@ -373,10 +373,10 @@ class ProjectNameSDK
   # <[SLOT]>
 
   def self.test(testopts = nil, sdkopts = nil)
-    sdkopts = ProjectNameStruct.clone(ProjectNameUtilities.named_options(sdkopts || {}))
+    sdkopts = ProjectNameUtilities.own_copy(ProjectNameUtilities.named_options(sdkopts || {}))
     sdkopts = {} unless sdkopts.is_a?(Hash)
 
-    testopts = ProjectNameStruct.clone(ProjectNameUtilities.text_keys(testopts || {}))
+    testopts = ProjectNameUtilities.own_copy(ProjectNameUtilities.text_keys(testopts || {}))
     testopts = {} unless testopts.is_a?(Hash)
     testopts["active"] = true
 

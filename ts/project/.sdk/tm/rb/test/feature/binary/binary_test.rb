@@ -1625,6 +1625,24 @@ class ProjectNameBinaryResumeTest < Minitest::Test
       t.assert_equal [], partials(dir)
     end
 
+    add("a token leaves out what of the match holds itself") do |t|
+      PLAN["cuts"] = [5000]
+      ring = {}
+      ring["self"] = ring
+      ringed = lambda do |opts|
+        ent, h = T.handle(client(opts), READ)
+        ent.match_set(ent.match_get.merge("ring" => ring))
+        h
+      end
+      file = File.join(T.tmpdir, "r.bin")
+      first = ringed.call({ "attempts" => 1 })
+      refused { first.save(file, { "keepPartial" => true }) }
+      token = first.token
+      t.refute_includes token["match"], "ring"
+      ringed.call({}).save(file, { "resume" => token })
+      t.assert_equal version(1), File.binread(file)
+    end
+
     if T.has?("stream")
       add("stream() is not resumed: a cut stream fails once") do |t|
         PLAN["cuts"] = [1000]

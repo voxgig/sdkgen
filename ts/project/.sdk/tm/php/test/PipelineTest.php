@@ -3061,6 +3061,253 @@ class PipelineTest extends TestCase
     }
 
 
+    // --- a value that holds itself ---------------------------------------------------
+
+    private static function ring(): \stdClass
+    {
+        $one = (object)['list' => [1]];
+        $one->self = $one;
+        return $one;
+    }
+
+    // The same as an array, which holds itself by reference alone.
+    /** @return array<string, mixed> */
+    private static function arrayRing(): array
+    {
+        $one = ['list' => [1]];
+        $one['self'] = &$one;
+        return $one;
+    }
+
+    // Each of the two, by the place where it is first met again.
+    /** @return array<string, mixed> */
+    private static function rings(): array
+    {
+        return ['self' => self::ring(), 'self.self' => self::arrayRing()];
+    }
+
+    // A value a number of levels deep, and how deep one is.
+    private static function nested(int $levels): mixed
+    {
+        return 0 === $levels ? 'end' : ['in' => self::nested($levels - 1)];
+    }
+
+    private static function levels(mixed $val): int
+    {
+        return is_array($val) ? 1 + self::levels($val['in']) : 0;
+    }
+
+    /** @return list<string> */
+    private static function noForm(string $at): array
+    {
+        return ['request_body_encode', "the value of \"{$at}\" has no JSON form (a circular reference)"];
+    }
+
+    /** @return list<string> */
+    private static function ringText(string $at): array
+    {
+        return self::noText($at, 'a circular reference');
+    }
+
+    private static function raised(callable $call): ?ProjectNameError
+    {
+        try {
+            $call();
+        } catch (ProjectNameError $err) {
+            return $err;
+        }
+        return null;
+    }
+
+    // What a client says of an option it refuses.
+    /** @return ?list<string> */
+    private static function refusedOption(callable $make): ?array
+    {
+        $err = self::raised($make);
+        return null === $err ? null : [$err->sdk_code, $err->getMessage()];
+    }
+
+    /** @return ?list<string> */
+    private static function seeded(mixed $record): ?array
+    {
+        return self::refusedOption(fn () => ProjectNameSDK::test(['entity' => ['thing' => ['a' => $record]]]));
+    }
+
+    /** @return list<string> */
+    private static function circular(string $at): array
+    {
+        $name = ProjectNameConfig::shared_config()['main']['name'];
+        return ['options_invalid', "{$name}: the {$at} option is a circular reference"];
+    }
+
+    // Every entity the client makes of one argument.
+    /** @return list<object> */
+    private static function entities(ProjectNameSDK $client, array $arg): array
+    {
+        return array_map(static fn (string $name): object => $client->$name($arg),
+            array_values(preg_grep('/^[A-Z]/', get_class_methods($client))));
+    }
+
+    // A client whose calls each take an id in their path.
+    private static function byId(): object
+    {
+        $sdk = self::driven(self::ONE_PATH);
+        $sdk->hooks['PrePoint'] = static function ($ctx): void {
+            $ctx->out['point'] = ['parts' => ['a', '{id}'],
+                'args' => ['params' => [['name' => 'id', 'orig' => 'id']]]] + $ctx->out['point'];
+        };
+        return $sdk;
+    }
+
+    public function test_a_value_that_holds_itself_an_entity_keeps_it(): void
+    {
+        $client = ProjectNameSDK::test();
+        $ent = $this->an_entity($client);
+        foreach (['data', 'match'] as $name) {
+            [$set, $get] = [$name . '_set', $name . '_get'];
+            $given = self::ring();
+            $ent->$set($given);
+            $given->late = $ent->$get()['self']->mine = true;
+            $held = $ent->$get();
+            $this->assertTrue($held['self'] === $held['self']->self, $name);
+            $this->assertSame([['list', 'self'], ['list', 'self']],
+                [array_keys($held), array_keys(get_object_vars($held['self']))], $name);
+
+            $given = self::arrayRing();
+            $ent->$set($given);
+            $given['self']['late'] = true;
+            $handed = $ent->$get();
+            $handed['self']['mine'] = true;
+            $this->assertSame(['list', 'self'], array_keys($ent->$get()['self']['self']['self']['self']), $name);
+        }
+        foreach (self::entities($client, ['more' => self::ring()] + self::arrayRing()) as $made) {
+            $held = $made->match_get();
+            $this->assertTrue($held['more'] === $held['more']->self, $made->get_name());
+            $this->assertSame(['list', 'self'], array_keys($held['self']['self']['self']), $made->get_name());
+        }
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_a_value_that_holds_itself_a_call_that_would_send_it_is_refused_by_name(string $op): void
+    {
+        foreach (self::rings() as $at => $ring) {
+            $given = in_array($op, ['load', 'remove'], true) ? self::ringText("more.{$at}") : self::noForm("more.{$at}");
+            foreach ([
+                'the call' => [$given, ['id' => 'i1', 'more' => $ring], null, null],
+                'the path' => [self::ringText("id.{$at}"), ['id' => $ring], null, null],
+                'ctrl' => [self::ringText("x-a.{$at}"), ['id' => 'i1'], ['headers' => ['x-a' => $ring]], null],
+                "the entity's data" => [self::ringText("id.{$at}"), [], null, 'data_set'],
+                "the entity's match" => [self::ringText("id.{$at}"), [], null, 'match_set'],
+            ] as $name => [$want, $args, $ctrl, $set]) {
+                $sdk = self::byId();
+                $ent = $this->an_entity($sdk->client, $op);
+                if (null !== $set) {
+                    $ent->$set(['id' => $ring]);
+                }
+                $said = self::refusal(self::raised(fn () => $ent->$op($args, $ctrl)));
+                $this->assertSame([$want, []], [$said, $sdk->sent], "{$name}: {$at}");
+            }
+        }
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_a_value_that_holds_itself_a_call_that_does_not_send_it_succeeds(string $op): void
+    {
+        foreach (self::rings() as $at => $ring) {
+            $sdk = self::byId();
+            $ent = $this->an_entity($sdk->client, $op);
+            $ent->data_set($ring);
+            $ent->match_set($ring);
+            $ent->$op(['id' => 'i1']);
+            $this->assertCount(1, $sdk->sent, $at);
+        }
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_a_value_that_holds_itself_what_is_written_of_it_ends(string $op): void
+    {
+        foreach ([[self::ring(), self::linked()], [self::arrayRing(), self::linkedArrays()]] as [$ring, $linked]) {
+            $sdk = self::byId();
+            $ent = $this->an_entity($sdk->client, $op);
+            $explain = ['mine' => $ring, 'all' => $linked];
+            $failed = self::raised(fn () => $ent->$op(['id' => 'i1', 'more' => $linked], ['explain' => $explain]));
+            $ent->data_set($ring);
+            foreach (['failed' => $failed, 'explain' => $sdk->ctx->ctrl->explain, 'ctx' => $sdk->ctx] as $name => $written) {
+                $this->assertStringContainsString('circular', (string)json_encode($written), $name);
+            }
+            $this->assertStringContainsString('[circular]', print_r($ent, true));
+        }
+    }
+
+    public function test_a_value_that_holds_itself_a_raw_request_that_would_send_it_is_refused_by_name(): void
+    {
+        $sdk = self::driven(self::ONE_PATH);
+        foreach (self::rings() as $at => $ring) {
+            foreach ([
+                [self::noForm($at), ['path' => 'x', 'method' => 'POST', 'body' => $ring]],
+                [self::ringText("q.{$at}"), ['path' => 'x', 'query' => ['q' => $ring]]],
+                [self::ringText("v.{$at}"), ['path' => 'x/{v}', 'params' => ['v' => $ring]]],
+                [self::ringText("h.{$at}"), ['path' => 'x', 'headers' => ['h' => $ring]]],
+                [self::ringText("h.{$at}"), ['path' => 'x', 'ctrl' => ['headers' => ['h' => $ring]]]],
+            ] as [$want, $args]) {
+                $this->assertSame($want, self::refusal($sdk->client->direct($args)['err']));
+                $this->assertSame($want, self::refusal(self::raised(fn () => $sdk->client->prepare($args))));
+            }
+            $res = $sdk->client->graphql('query($v: V) { a(v: $v) }', ['v' => $ring]);
+            $this->assertSame(self::noForm("variables.v.{$at}"), self::refusal($res['err']));
+        }
+        $this->assertSame([], $sdk->sent);
+    }
+
+    public function test_a_value_that_holds_itself_an_option_is_refused_by_name(): void
+    {
+        $feature = ProjectNameOption::path('feature');
+        foreach (self::rings() as $at => $ring) {
+            $cases = [["{$feature}.mine.held", $feature, ['mine' => ['held' => $ring]]],
+                ["{$feature}.0.held", $feature, [['name' => 'mine', 'held' => $ring]]]];
+            foreach (ProjectNameSchema::option() as $entry) {
+                $cases[] = [$entry['path'], $entry['path'], $ring];
+            }
+            foreach ($cases as [$option, $path, $val]) {
+                $opts = [];
+                Runner::place($opts, $path, $val);
+                $this->assertSame(self::circular("{$option}.{$at}"),
+                    self::refusedOption(fn () => new ProjectNameSDK($opts)));
+            }
+        }
+    }
+
+    public function test_a_value_that_holds_itself_a_seed_is_refused_by_name(): void
+    {
+        $entity = ProjectNameOption::featurePath('test', 'entity');
+        foreach (self::rings() as $at => $ring) {
+            $this->assertSame(self::circular("{$entity}.thing.a.{$at}"), self::seeded($ring));
+        }
+    }
+
+    public function test_200_levels_work_everywhere(): void
+    {
+        // Where Xdebug is loaded, it stops a program at 512 calls inside each other.
+        ini_set('xdebug.max_nesting_level', '100000');
+        $given = ['id' => 'i1', 'deep' => self::nested(200)];
+        $this->assertNull(self::seeded($given));
+        $sdk = self::driven(self::ONE_PATH);
+        foreach (self::entities($sdk->client, $given) as $ent) {
+            $made = $ent->match_get();
+            $ent->match_set($given);
+            $ent->data_set($given);
+            $this->assertSame([200, 200, 200], array_map(fn (array $held): int => self::levels($held['deep']),
+                [$made, $ent->match_get(), $ent->data_get()]), $ent->get_name());
+        }
+        $this->an_entity($sdk->client, 'create')->create($given);
+        $this->assertSame(200, substr_count($sdk->sent[0], '{"in":'));
+        ini_restore('xdebug.max_nesting_level');
+    }
+
+
     // --- event stream --------------------------------------------------------------
 
     // A server that answers with an event stream where the model gives JSON: its

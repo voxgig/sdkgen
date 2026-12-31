@@ -3725,6 +3725,26 @@ describe("binary: resume", function()
       assert.are.same({}, partials(dir))
     end)
 
+    add("a token leaves out what of the match holds itself", function()
+      planned({ cuts = { 5000 } })
+      local ring = {}
+      ring.self = ring
+      local function ringed(opts)
+        local ent, h = handle(client(base, opts), read)
+        local match = ent:match_get()
+        match.ring = ring
+        ent:match_set(match)
+        return h
+      end
+      local file = tmpdir() .. "/r.bin"
+      local first = ringed({ attempts = 1 })
+      refused(function() return first:save(file, { keepPartial = true }) end)
+      local token = first:token()
+      assert.is_nil(token.match.ring)
+      assert(ringed():save(file, { resume = token }))
+      assert.is_true(resume_version(1) == slurp(file), "the file is not version 1")
+    end)
+
     if has("stream") then
       add("stream() is not resumed: a cut stream fails once", function()
         planned({ cuts = { 1000 } })
