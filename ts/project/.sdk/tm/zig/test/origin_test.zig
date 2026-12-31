@@ -624,7 +624,7 @@ test "origin: a redirect to a declared server keeps the credential" {
     try testing.expectEqualStrings("GET " ++ LANDED, sent[0].line());
     try testing.expectEqualStrings("Bearer " ++ sim.BEARER, sent[0].header("authorization"));
     try testing.expectEqualStrings(sim.KEY, sent[0].header("x-api-key"));
-    try testing.expectEqualStrings("sid=" ++ sim.COOKIE, sent[0].header("cookie"));
+    try testing.expectEqualStrings("origin-probe=" ++ sim.COOKIE, sent[0].header("cookie"));
     try testing.expectEqualStrings(sim.OPT, sent[0].header("x-opt"));
 }
 
@@ -789,7 +789,7 @@ fn credentialed(world: *World, over: Value) Credentialed {
     const held = if (0 == fh.sets().len) null else fh.keyed_by(fh.bound(vnull(), sim.BEARER, null), fh.RAW);
     var options = held orelse h.omap();
     fh.place(options, "auth.active", h.vbool(null != held), true);
-    options = sim.with(options, "headers", h.jo(&.{ .{ "x-opt", h.vstr(sim.OPT) }, .{ "cookie", h.vstr("sid=" ++ sim.COOKIE) } }));
+    options = sim.with(options, "headers", h.jo(&.{ .{ "x-opt", h.vstr(sim.OPT) }, .{ "cookie", h.vstr("origin-probe=" ++ sim.COOKIE) } }));
     options = sim.with(options, "system", h.jo(&.{.{ "fetch", world.fetch() }}));
     for (h.items_vec(over)) |kv| options = sim.with(options, kv.k, kv.v);
     return .{ .options = options, .keyed = null != held };
@@ -827,11 +827,22 @@ test "origin: direct() sends to the base where the client has one" {
     try testing.expectEqual(0, world.at(.other).len);
 }
 
+// Whether this SDK's credential is itself a header named Cookie, which the API
+// is then sent in place of the options'.
+fn replaced() bool {
+    const held = fh.keyed_by(fh.bound(vnull(), sim.BEARER, null), fh.RAW) orelse return false;
+    const auth = h.getp(fh.scheme_of(held), "auth");
+    const where = h.get_str(auth, "in") orelse "header";
+    return !std.mem.eql(u8, "query", where) and !std.mem.eql(u8, "cookie", where) and
+        std.ascii.eqlIgnoreCase("cookie", h.get_str(auth, "name") orelse "");
+}
+
 // The caller's own cookie, beside which the SDK may place its credential's.
 fn cookie_held(arrival: sim.Arrival) bool {
+    if (replaced()) return true;
     var parts = std.mem.splitScalar(u8, arrival.header("cookie"), ';');
     while (parts.next()) |part| {
-        if (std.mem.eql(u8, "sid=" ++ sim.COOKIE, std.mem.trim(u8, part, " "))) return true;
+        if (std.mem.eql(u8, "origin-probe=" ++ sim.COOKIE, std.mem.trim(u8, part, " "))) return true;
     }
     return false;
 }

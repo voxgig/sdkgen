@@ -521,9 +521,19 @@ let holding ?(over = []) (world : world) : value * bool =
     ([("headers", texts [("x-opt", opt); ("cookie", cookie)]); ("system", jo [("fetch", fetch world)])] @ over);
   (options, Option.is_some held)
 
+(* Whether this SDK's credential is itself a header named Cookie, which the API
+ * is then sent in place of the options'. *)
+let replaced () : bool =
+  match keyed ~kinds:raw (bound ~key:bearer Noval) with
+  | None -> false
+  | Some held ->
+    let auth = getp (scheme_of held) "auth" in
+    not (List.mem (get_str_d auth "in" "header") ["query"; "cookie"])
+    && String.lowercase_ascii (get_str_d auth "name" "") = "cookie"
+
 (* The caller's own cookie, beside which the SDK may place its credential's. *)
 let cookie_held (sent : arrival) : bool =
-  List.mem cookie (List.map String.trim (String.split_on_char ';' (header sent "cookie")))
+  replaced () || List.mem cookie (List.map String.trim (String.split_on_char ';' (header sent "cookie")))
 
 let direct_to (url : string) : value = jo [("path", Str url); ("method", Str "GET")]
 

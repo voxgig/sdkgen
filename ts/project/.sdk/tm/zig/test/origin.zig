@@ -328,7 +328,7 @@ pub const Stack = struct {
     /// features' wrappers over it, in the order given. Its schemes are the
     /// case's, which this SDK need not declare.
     pub fn new(world: *World, case: Case) Stack {
-        const cookie = "sid=" ++ COOKIE;
+        const cookie = "origin-probe=" ++ COOKIE;
         const given = h.jo(&.{
             .{ "base", h.vstr(API) },
             .{ "headers", h.jo(&.{ .{ "x-opt", h.vstr(OPT) }, .{ "cookie", h.vstr(cookie) } }) },
@@ -441,7 +441,7 @@ pub fn api_headers() Value {
         .{ "authorization", h.vstr("Bearer " ++ BEARER) },
         .{ "x-api-key", h.vstr(KEY) },
         .{ "x-opt", h.vstr(OPT) },
-        .{ "cookie", h.vstr("sid=" ++ COOKIE) },
+        .{ "cookie", h.vstr("origin-probe=" ++ COOKIE) },
     });
 }
 

@@ -82,8 +82,8 @@ tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
 tm/c/tests/omni_resolver.h 914c8eb0f8c4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
-tm/c/tests/origin.h 606764d54a21
-tm/c/tests/origin_test.c e444119af098
+tm/c/tests/origin.h 0dec9f5ffd25
+tm/c/tests/origin_test.c 4a06146cc2ae
 tm/c/tests/pipeline_test.c d310ec2d6025
 tm/c/tests/primary_corpus_test.c 4bd0bad4db1d
 tm/c/tests/primary_utility_test.c f9586053f784
@@ -374,8 +374,8 @@ tm/cpp/test/harness.hpp 8c1939cb4928
 tm/cpp/test/netsim_test.cpp 98dce09eb736
 tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
-tm/cpp/test/origin.hpp 38fabd7ac78b
-tm/cpp/test/origin_test.cpp 6dc04a59bbde
+tm/cpp/test/origin.hpp c1e0f4d8e7ec
+tm/cpp/test/origin_test.cpp f20f99db429a
 tm/cpp/test/pipeline_test.cpp f9eb78ea4a0d
 tm/cpp/test/primary_utility_test.cpp 9c7bf3249840
 tm/cpp/test/runner_support.hpp 1e6720a8a6cb
@@ -710,7 +710,7 @@ tm/elixir/test/feature_test.exs 09f8a1cdc0cb
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 9aa0529e2fb8
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/origin_test.exs a9759139fa18
+tm/elixir/test/origin_test.exs c53f5b9be12d
 tm/elixir/test/pipeline_test.exs 926750d13a19
 tm/elixir/test/primary_utility_test.exs 326fe55a36a2
 tm/elixir/test/shared_config_test.exs a5bf221da840
@@ -719,7 +719,7 @@ tm/elixir/test/struct_corpus_test.exs 5ea52e33f7f4
 tm/elixir/test/support/feature_harness.ex 8ea73509fee0
 tm/elixir/test/support/file_content.ex b9361a359837
 tm/elixir/test/support/omni.ex a44c6eebfff4
-tm/elixir/test/support/origin_harness.ex 632ec19ef586
+tm/elixir/test/support/origin_harness.ex 6ad773275a9d
 tm/elixir/test/test_helper.exs b086ec47f0c6
 tm/elixir/test/vendor/omni/json.ex 46d659af4b41
 tm/elixir/test/vendor/omni/runner.ex 1e98279d9d72
@@ -810,7 +810,7 @@ tm/go/test/omni/omni.go e352bc323de5
 tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
-tm/go/test/origin_test.go f276e6f40d6e
+tm/go/test/origin_test.go 5fc04a57ba07
 tm/go/test/pipeline_test.go ca64cf60b20f
 tm/go/test/plain_test.go 506bfff33e2e
 tm/go/test/primary_utility_test.go b0fd7521f168
@@ -1390,7 +1390,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/origin_test.lua 84f49d841778
+tm/lua/test/origin_test.lua 6a98a04f1369
 tm/lua/test/pipeline_test.lua 82bd6f78dc6e
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 605f196aa82b
@@ -1549,13 +1549,13 @@ tm/ocaml/test/filecontent_test.ml fa521fa66680
 tm/ocaml/test/harness.ml a3067ca5c687
 tm/ocaml/test/omni_resolver.ml 7c2c69fdba75
 tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
-tm/ocaml/test/origin_harness.ml 4bed7f8449d4
+tm/ocaml/test/origin_harness.ml 81d294810a36
 tm/ocaml/test/primary_utility_test.ml 90fdafb37286
 tm/ocaml/test/struct_corpus.ml c2da78edc42b
 tm/ocaml/test/t_construction.ml 927b4988e483
 tm/ocaml/test/t_feature.ml 4e3fce9e6de2
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
-tm/ocaml/test/t_origin.ml 615a82a65771
+tm/ocaml/test/t_origin.ml 3d871caa52e8
 tm/ocaml/test/t_pipeline.ml 0b420d8de53d
 tm/ocaml/test/t_transfer.ml 91271c05b668
 tm/ocaml/test/testutil.ml 9ed3875b016f
@@ -1633,7 +1633,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/origin.t 626cce317f95
+tm/perl/t/origin.t d368d24bb1ec
 tm/perl/t/pipeline.t cc8779e3a432
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm 0382d7915ed7
@@ -1757,7 +1757,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/OriginTest.php a72ca7948bea
+tm/php/test/OriginTest.php ed2b9ce62cef
 tm/php/test/PipelineTest.php 0a73034ef0d6
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php 95929f5a070c
@@ -1935,7 +1935,7 @@ tm/py/test/test_feature_corpus.py 21c14b377562
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_origin.py dd34dcf998fd
+tm/py/test/test_origin.py 6095d9300658
 tm/py/test/test_pipeline.py bc4523234f00
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620
@@ -2040,7 +2040,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/origin_test.rb 10a78d2e6442
+tm/rb/test/origin_test.rb 177896be4e36
 tm/rb/test/pipeline_test.rb 883f5a20396d
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb 521bebc04fce
@@ -2166,14 +2166,14 @@ tm/rust/src/feature/test/.gitkeep e3b0c44298fc
 tm/rust/tests/client_lifetime_test.rs 7da4366a7663
 tm/rust/tests/codec_test.rs 1e22b95f8480
 tm/rust/tests/common/mod.rs 199efabdd969
-tm/rust/tests/common/origin.rs 813e33c2b48d
+tm/rust/tests/common/origin.rs 20a037295b5c
 tm/rust/tests/construction_test.rs 64d931db7836
 tm/rust/tests/custom_utility_test.rs 4d8b6ad6db25
 tm/rust/tests/filecontent_test.rs d752c753e45d
 tm/rust/tests/netsim_test.rs 535f3701e4a0
 tm/rust/tests/omni_resolver/mod.rs 354288b5a769
 tm/rust/tests/omni_smoke_test.rs f412dbc766e8
-tm/rust/tests/origin_test.rs faf3ea4426ba
+tm/rust/tests/origin_test.rs 1eef2ea74d73
 tm/rust/tests/pipeline_test.rs ad2252cb7537
 tm/rust/tests/primary_utility_test.rs 3f29b3b4f45b
 tm/rust/tests/sdk-test-control.json 8e1530378d2f
@@ -2864,8 +2864,8 @@ tm/zig/test/fh.zig c2a5df68ca32
 tm/zig/test/gotcha_test.zig 63d42eee59ae
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/origin.zig 7007c870db7b
-tm/zig/test/origin_test.zig cf0b8c556cc0
+tm/zig/test/origin.zig 5b1fb7411826
+tm/zig/test/origin_test.zig ae621f9d3be7
 tm/zig/test/pipeline_test.zig fbbff2cc8dbb
 tm/zig/test/primary_utility_test.zig 926fd4afedd6
 tm/zig/test/server_variable_test.zig 7386bba26c17

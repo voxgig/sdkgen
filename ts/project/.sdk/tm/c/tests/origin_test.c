@@ -641,7 +641,7 @@ static void a_redirect_to_a_declared_server_keeps_the_credential(void) {
   CHECK_STR_EQ(line(sent), textf("GET %s", LANDED), "the redirect");
   CHECK_STR_EQ(header(sent, "authorization"), "Bearer " BEARER, "authorization");
   CHECK_STR_EQ(header(sent, "x-api-key"), KEY, "x-api-key");
-  CHECK_STR_EQ(header(sent, "cookie"), "sid=" COOKIE, "cookie");
+  CHECK_STR_EQ(header(sent, "cookie"), "origin-probe=" COOKIE, "cookie");
   CHECK_STR_EQ(header(sent, "x-opt"), OPT, "x-opt");
 }
 
@@ -781,7 +781,7 @@ static Credentialed credentialed(const char* base) {
   Credentialed out = { NULL == held ? v_map() : held, NULL != held };
   place(out.options, option_path("auth.active"), v_bool(out.keyed), false);
   place(out.options, option_path("headers"),
-    cmap(2, "x-opt", v_str(OPT), "cookie", v_str("sid=" COOKIE)), false);
+    cmap(2, "x-opt", v_str(OPT), "cookie", v_str("origin-probe=" COOKIE)), false);
   if (NULL != base) place(out.options, option_path("base"), v_str(base), false);
   return out;
 }
@@ -790,9 +790,19 @@ static voxgig_value* asking(const char* url) {
   return cmap(2, "path", v_str(url), "method", v_str("GET"));
 }
 
+// Whether this SDK's credential is itself a header named Cookie, which the API
+// is then sent in place of the options'.
+static bool replaced(void) {
+  voxgig_value* auth = getp(scheme_of(keyed(as_given(credential(BEARER, NULL, NULL)), RAW)), "auth");
+  const char* name = get_str(auth, "name");
+  return !v_str_eq(getp(auth, "in"), "query") && !v_str_eq(getp(auth, "in"), "cookie") &&
+    NULL != name && 0 == ascii_casecmp("cookie", name);
+}
+
 // The caller's own cookie, beside which the SDK may place its credential's.
 static bool cookie_held(voxgig_value* arrival) {
-  return NULL != strstr(textf("; %s;", header(arrival, "cookie")), "; sid=" COOKIE ";");
+  return replaced() ||
+    NULL != strstr(textf("; %s;", header(arrival, "cookie")), "; origin-probe=" COOKIE ";");
 }
 
 static void direct_sends_its_credential_where_the_client_has_no_base(void) {

@@ -6253,6 +6253,8 @@ const SET_MODELS: {
   name: string, dir: string, extra: string, features: string[], construction: RegExp[], secrets?: RegExp[],
   // No set sends a key as given where the primary places one, so the corpus case skips.
   unraw?: true,
+  // The origin suite runs too: this API's credential meets what the suite sends of its own.
+  origin?: true,
 }[] = [
   {
     name: 'three sets whose credential the project requires',
@@ -6292,6 +6294,7 @@ const SET_MODELS: {
     dir: 'pair',
     extra: SET_PAIR,
     features: ['test', 'secrets'],
+    origin: true,
     construction: [
       /sets: placed 6 credential\(s\) of 2 set\(s\) of several schemes, each where its scheme declares it/,
       /sets: the caller's credential went out beside 6 credential\(s\), gave way to 3 other set\(s\), and went out for 3 that sent none/,
@@ -6324,6 +6327,7 @@ const SET_MODELS: {
     extra: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n' + SET_REQUIRED,
     features: ['test', 'hmac', 'secrets'],
     unraw: true,
+    origin: true,
     construction: [
       /sets: refused naming 2 set\(s\), and 2 named set\(s\) without their own options/,
       /features: 0 set\(s\) constructed with a feature off and a 401 named it, 1 refused/,
@@ -6434,7 +6438,8 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
         // Read when the test runs: CREDNAME_LANES is declared further down.
         const named = CREDNAME_LANES.find((lane) => target === lane.target)!
         const secrets = SECRETS_SUITE_LANES.find((lane) => target === lane.target)!
-        const steps = named.steps.filter((step) => step.keyless || step.builds || step.corpus)
+        const origin = model.origin ? ORIGIN_STEPS[target] ?? [] : []
+        const steps = [...named.steps.filter((step) => step.keyless || step.builds || step.corpus), ...origin]
         const sdkroot = Path.join(tmp, target + '-' + model.dir)
         await generateTo(target, sdkroot, model.extra, model.features)
 
@@ -6466,6 +6471,8 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
                 : ' did not pass: its client sent a set that holds none of the case\'s credential, ') +
               model.name + ':\n' + tail(seen))
           }
+          ok(!origin.includes(step) || step.ran.test(seen),
+            target + ': ' + step.name + ' did not print ' + step.ran + ', ' + model.name + ':\n' + tail(seen))
           out += seen
         }
         for (const line of model.construction) {
@@ -11059,6 +11066,10 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
 // credential, so its corpus step must skip the section and say why.
 const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig', 'elixir', 'ocaml']
 
+// A credential that replaces every cookie a caller sends, those of the origin
+// suite among them, so that suite runs under this model too.
+const CREDNAME_COOKIE_HEADER = 'a header named cookie, which is not a cookie credential'
+
 // The one model whose project requires the credential, where a client built
 // without it is refused; in every other one it is created without it.
 const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
@@ -11100,6 +11111,7 @@ main: kit: feature: secrets: config: options: { active: true, providers: [{ kind
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
   features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean, refuses?: [number, number],
+  origin?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -11146,12 +11158,12 @@ main: kit: config: auth: { active: true, in: 'query', name: 'ApiToken' }
     lanes: CREDNAME_STRICT,
   },
   {
-    name: 'a header named cookie, which is not a cookie credential',
+    name: CREDNAME_COOKIE_HEADER,
     extra: `
 main: kit: config: auth: { active: true, in: 'header', name: 'cookie' }
 `,
     names: 'apikey',
-    lanes: CREDNAME_STRICT,
+    origin: true,
   },
   {
     name: 'a public API, which places no credential',
@@ -11353,6 +11365,73 @@ type CredNameLane = {
   steps: CredNameStep[],
   // The models the lane runs, where not every one.
   only?: string[],
+}
+
+
+const originSuite = (cmd: CredNameStep['cmd'], ran: RegExp, report?: CredNameStep['report']): CredNameStep =>
+  ({ name: 'the origin suite', cmd, ran, report })
+
+// The origin suite a target ships, run alone. ts and js ship none, and ocaml's
+// and clojure's run with the suites of the keyless step.
+const ORIGIN_STEPS: Record<string, CredNameStep[]> = {
+  go: [originSuite(() => {
+    const go = toolchain('go')
+    return null == go ? null : { bin: go, args: ['test', './test/', '-count=1', '-v', '-run', '^TestOrigin'] }
+  }, /^--- PASS: TestOrigin/m)],
+  py: [originSuite(() => pytest(['-rs', Path.join('test', 'test_origin.py')]), /[1-9]\d* passed/)],
+  php: [originSuite(() => phpunitViaComposer([Path.join('test', 'OriginTest.php')]),
+    /^(?:Tests: [1-9]\d*, Assertions: [1-9]|OK \([1-9]\d* tests)/m)],
+  rb: [originSuite(() => minitest([Path.join('test', 'origin_test.rb'), '-v']),
+    /[1-9]\d* runs, [1-9]\d* assertions, 0 failures, 0 errors/)],
+  lua: [originSuite(() => busted([Path.join('test', 'origin_test.lua')]), /[1-9]\d* successes/)],
+  perl: [originSuite(() => {
+    const perl = toolchain('perl')
+    return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1'])
+      ? null
+      : { bin: perl, args: ['-Ilib', Path.join('t', 'origin.t')] }
+  }, /origin: ran [1-9]\d* case/)],
+  java: [originSuite(() => maven(['-Dtest=OriginTest']), /Tests run: [1-9]\d*, Failures: 0, Errors: 0/,
+    (sdkroot) => surefireReport(sdkroot, 'OriginTest'))],
+  kotlin: [originSuite(() => gradleTest('*OriginTest*'),
+    /<testsuite name="[^"]*\.OriginTest" tests="[1-9]\d*" skipped="\d+" failures="0" errors="0"/,
+    (sdkroot) => junitReport(sdkroot, 'OriginTest'))],
+  scala: [originSuite(() => {
+    const scalacli = toolchain('scala-cli')
+    return null == scalacli ? null : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkOriginTestMain'] }
+  }, /^origin: passed [1-9]\d* of \d+, skipped \d+, failed 0\r?$/m)],
+  csharp: [originSuite(() => dotnetTest('OriginTest'), /Passed!\s+-\s+Failed:\s+0,\s+Passed:\s+[1-9]\d*/)],
+  swift: [originSuite(() => swiftTest('OriginTest'),
+    /Executed [1-9]\d* tests?, with (?:[1-9]\d* tests? skipped and )?0 failures/)],
+  rust: [originSuite(() => cargoTest(['--test', 'origin_test']), /test result: ok\. [1-9]\d* passed; 0 failed/)],
+  c: [
+    {
+      name: 'the origin suite builds',
+      cmd: () => {
+        const make = toolchain('make')
+        const cc = cCompiler()
+        return null == make || null == cc ? null : { bin: make, args: ['CC=' + cc, 'tests/origin_test.out'] }
+      },
+      ran: /origin_test\.out/,
+    },
+    originSuite((sdkroot) => ({ bin: Path.join(sdkroot, 'tests', 'origin_test.out'), args: [] }),
+      /^origin: (?:[1-9]\d* checks, 0 failed|skipped, this platform has no POSIX sockets)\r?$/m),
+  ],
+  cpp: [
+    {
+      name: 'the origin suite builds',
+      cmd: () => {
+        const make = toolchain('make')
+        const cxx = cxxCompiler()
+        return null == make || null == cxx ? null
+          : { bin: make, args: ['-j2', 'CXX=' + cxx, 'test/origin_test.out'] }
+      },
+      ran: /origin_test\.out/,
+    },
+    originSuite((sdkroot) => ({ bin: Path.join(sdkroot, 'test', 'origin_test.out'), args: [] }),
+      /^origin_test: [1-9]\d* tests, [1-9]\d* checks, 0 failures\r?$/m),
+  ],
+  zig: [originSuite(() => zigTest('origin'), /\b[1-9]\d*\/\d+ tests passed/)],
+  elixir: [originSuite(() => mixTest([Path.join('test', 'origin_test.exs')]), exunitPassed())],
 }
 
 
@@ -12007,7 +12086,7 @@ const CREDNAME_LANES: CredNameLane[] = [
   {
     target: 'scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
-    only: [...KEYLESS_MODELS, CREDNAME_RESOLVED],
+    only: [...KEYLESS_MODELS, CREDNAME_COOKIE_HEADER, CREDNAME_RESOLVED],
     steps: [
       {
         name: 'the keyless construction test',
@@ -12024,7 +12103,7 @@ const CREDNAME_LANES: CredNameLane[] = [
   {
     target: 'clojure',
     needs: 'the clojure CLI (`clojure`)',
-    only: KEYLESS_MODELS,
+    only: [...KEYLESS_MODELS, CREDNAME_COOKIE_HEADER],
     steps: [
       {
         name: 'the keyless construction test',
@@ -12218,6 +12297,8 @@ describe('generated auth tests discover the credential name', () => {
         !(model.signs && !step.corpus && !step.builds && !step.pinned) &&
         !(model.resolved && !step.keyless && !step.builds))
       if (model.signs && !steps.some((step) => step.corpus || step.pinned)) continue
+      const origin = model.origin ? ORIGIN_STEPS[lane.target] ?? [] : []
+      steps.push(...origin)
 
     test(lane.target + ': ' + model.name,
       async (t) => {
@@ -12259,6 +12340,7 @@ describe('generated auth tests discover the credential name', () => {
             lane.target + ': ' + step.name + ' FAILED for ' + model.name + (step.keyless
               ? ' - a client built without its credential was refused, or sent one,' +
                 ' or a construction case failed:\n'
+              : origin.includes(step) ? ':\n'
               : model.signs
                 ? ' - the case ran on the signing scheme, which places no key, instead of' +
                   ' one that does:\n'
@@ -12315,9 +12397,9 @@ describe('generated auth tests discover the credential name', () => {
           }
           ok(step.ran.test(seen),
             lane.target + ': ' + step.name + ' did not report a passing ' +
-            'prepareAuth case (' + step.ran.source + ') - it matched nothing ' +
-            'and skipped, which every one of these frameworks exits zero ' +
-            'for:\n' + tail(ran.out))
+            (origin.includes(step) ? 'case (' : 'prepareAuth case (') + step.ran.source +
+            ') - it matched nothing and skipped, which every one of these ' +
+            'frameworks exits zero for:\n' + tail(ran.out))
           ok(!seen.includes(UNKEYED_REASON), lane.target + ': ' + step.name +
             ' found no scheme to pin for ' + model.name + ':\n' + tail(ran.out))
         }
@@ -27058,67 +27140,11 @@ describe('the generated tests of an API whose one load without an argument answe
 
   const NO_PLAIN_LOAD = /this SDK has no entity whose load takes no path parameter/
 
-  type FileLoadLane = {
-    target: string,
-    needs: string,
-    command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
-    passed: RegExp,
-    skipped: RegExp,
+  // PHPUnit's options for a skip's reason differ by version, so php's names none.
+  const skipped: Record<string, RegExp> = {
+    go: NO_PLAIN_LOAD, py: NO_PLAIN_LOAD, php: /Skipped: [1-9]/, rb: NO_PLAIN_LOAD, lua: NO_PLAIN_LOAD,
+    perl: NO_PLAIN_LOAD,
   }
-
-  const lanes: FileLoadLane[] = [
-    {
-      target: 'go',
-      needs: 'go',
-      command: () => {
-        const go = toolchain('go')
-        return null == go ? null : { bin: go, args: ['test', './test/', '-count=1', '-v', '-run', '^TestOrigin'] }
-      },
-      passed: /^--- PASS: TestOrigin/m,
-      skipped: NO_PLAIN_LOAD,
-    },
-    {
-      target: 'py',
-      needs: 'python3 with pytest',
-      command: () => pytest(['-rs', Path.join('test', 'test_origin.py')]),
-      passed: /[1-9]\d* passed/,
-      skipped: NO_PLAIN_LOAD,
-    },
-    {
-      target: 'php',
-      needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
-      command: () => phpunitViaComposer([Path.join('test', 'OriginTest.php')]),
-      passed: /^Tests: [1-9]\d*, Assertions: [1-9]/m,
-      // PHPUnit's options for the reasons differ by version.
-      skipped: /Skipped: [1-9]/,
-    },
-    {
-      target: 'rb',
-      needs: 'ruby with minitest',
-      command: () => minitest([Path.join('test', 'origin_test.rb'), '-v']),
-      passed: /[1-9]\d* runs, [1-9]\d* assertions, 0 failures, 0 errors/,
-      skipped: NO_PLAIN_LOAD,
-    },
-    {
-      target: 'lua',
-      needs: 'busted',
-      command: () => busted([Path.join('test', 'origin_test.lua')]),
-      passed: /[1-9]\d* successes/,
-      skipped: NO_PLAIN_LOAD,
-    },
-    {
-      target: 'perl',
-      needs: 'perl with Test::More',
-      command: () => {
-        const perl = toolchain('perl')
-        return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1'])
-          ? null
-          : { bin: perl, args: ['-Ilib', Path.join('t', 'origin.t')] }
-      },
-      passed: /origin: ran [1-9]\d* case/,
-      skipped: NO_PLAIN_LOAD,
-    },
-  ]
 
   let tmp = ''
   let api: Promise<string> | undefined
@@ -27145,16 +27171,19 @@ describe('the generated tests of an API whose one load without an argument answe
     return root
   }
 
-  for (const lane of lanes) {
-    test(lane.target + ': the origin suite passes where no plain load goes without an argument', async (t) => {
-      const cmd = lane.command()
-      if (null == cmd) return t.skip(lane.target + ': needs ' + lane.needs)
-      const root = await archive(lane.target)
+  for (const target of Object.keys(skipped)) {
+    test(target + ': the origin suite passes where no plain load goes without an argument', async (t) => {
+      const [step] = ORIGIN_STEPS[target]
+      const cmd = step.cmd('')
+      if (null == cmd) {
+        return t.skip(target + ': needs ' + CREDNAME_LANES.find((lane) => target === lane.target)!.needs)
+      }
+      const root = await archive(target)
       const res = run(cmd.bin, cmd.args, root, cmd.env)
-      if (res.timedOut) return t.skip(lane.target + ': ' + res.out)
-      ok(res.ok, lane.target + ': the origin suite failed:\n' + failedTail(res.out))
-      ok(lane.passed.test(res.out), lane.target + ': the origin suite ran no case:\n' + tail(res.out))
-      ok(lane.skipped.test(res.out), lane.target + ': no case was skipped for want of a plain load:\n' + tail(res.out))
+      if (res.timedOut) return t.skip(target + ': ' + res.out)
+      ok(res.ok, target + ': the origin suite failed:\n' + failedTail(res.out))
+      ok(step.ran.test(res.out), target + ': the origin suite ran no case:\n' + tail(res.out))
+      ok(skipped[target].test(res.out), target + ': no case was skipped for want of a plain load:\n' + tail(res.out))
       removeTree(root)
     })
   }

@@ -370,7 +370,7 @@ FH voxgig_value* auth_off(void) { return cmap(1, "active", v_bool(false)); }
 // What the pipeline gives an API request before the transport.
 FH voxgig_value* api_headers(void) {
   return cmap(4, "authorization", v_str("Bearer " BEARER), "x-api-key", v_str(KEY),
-    "x-opt", v_str(OPT), "cookie", v_str("sid=" COOKIE));
+    "x-opt", v_str(OPT), "cookie", v_str("origin-probe=" COOKIE));
 }
 
 FH Fetcher* fetcher_with(FetchFn fn, void* state) {
@@ -436,7 +436,7 @@ FH ProjectNameSDK* made(voxgig_value* options) {
 // which this SDK need not declare.
 FH Stack stack_of(Case how) {
   voxgig_value* given = cmap(3, "base", v_str(API),
-    "headers", cmap(2, "x-opt", v_str(OPT), "cookie", v_str("sid=" COOKIE)), "auth", auth_off());
+    "headers", cmap(2, "x-opt", v_str(OPT), "cookie", v_str("origin-probe=" COOKIE)), "auth", auth_off());
   ProjectNameSDK* client = made(at_path(given));
   client->features_len = 0;
   client->signer = NULL;
@@ -466,7 +466,7 @@ FH Stack stack_of(Case how) {
   client->rootctx = rootctx;
   clean_add_util(rootctx, KEY);
   clean_add_util(rootctx, HSECRET);
-  clean_add_util(rootctx, "sid=" COOKIE);
+  clean_add_util(rootctx, "origin-probe=" COOKIE);
 
   for (size_t i = 0; i < how.nfeatures; i++) {
     Feature* f = how.features[i].f;
