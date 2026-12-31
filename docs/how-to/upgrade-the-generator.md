@@ -8758,6 +8758,10 @@ such limit, and each string doubled what they wrote: an answer of 3.8 KB that
 held a token 26 strings deep became 400 MB, and one of 4.4 KB made the masking
 fail.
 
+In a `perl` client, a name in `clean.keys` that has a letter outside ASCII now
+matches a field of an answer however the program and the answer write that
+letter.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

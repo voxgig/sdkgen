@@ -73,9 +73,10 @@ sub _dropped {
   return ref $v && Scalar::Util::refaddr($v) == Scalar::Util::refaddr($DROP) ? 1 : 0;
 }
 
+# A name as it is compared: in characters, which the names of the config are not.
 sub normkey {
   my ($key) = @_;
-  my $k = lc("$key");
+  my $k = lc characters("$key");
   $k =~ s/[-_]//g;
   return $k;
 }
@@ -157,14 +158,15 @@ sub call_links {
     }
   };
 
-  my @fields;
+  my (@fields, %named);
   for my $path (@$paths) {
     if (begins($path, 'header:')) {
       my $headers = ref $ctx->{response} ? $ctx->{response}{headers} : undef;
       $add->(ProjectNameUtilities::header_value($headers, lc substr($path, length 'header:')));
     }
     else {
-      push @fields, [ split /\./, $path ];
+      # The config holds a name as bytes, and an answer as characters.
+      push @fields, map { [ split /\./ ] } grep { !$named{$_}++ } bytes_of($path), characters($path);
     }
   }
 
