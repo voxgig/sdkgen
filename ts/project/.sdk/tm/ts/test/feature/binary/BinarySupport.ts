@@ -6,7 +6,7 @@ import Os from 'node:os'
 import Path from 'node:path'
 
 import { ProjectNameSDK } from '../../..'
-import { atPath } from '../../utility/index'
+import { atPath, extendedClient } from '../../utility/index'
 
 
 // What the suites of the binary feature share.
@@ -85,10 +85,10 @@ function lacking(block: string, why: string | false): string | false {
 // The listener finds a file by its route, to which a project may add a prefix.
 function client(base: string, opts: Record<string, any> = {}, sdkopts: Record<string, any> = {},
   feature: Record<string, any> = {}): any {
-  return new (ProjectNameSDK as any)(atPath({
+  return extendedClient({
     base, auth: { active: false }, path: { prefix: '', suffix: '' }, ...sdkopts,
     feature: { ...sdkopts.feature, binary: { active: true, ...opts }, ...feature },
-  }))
+  })
 }
 
 

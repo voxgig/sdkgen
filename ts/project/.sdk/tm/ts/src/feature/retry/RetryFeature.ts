@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { isStream } from '../../utility/MediaUtility'
+import { isStream, retryAfterMs } from '../../utility/MediaUtility'
 import { cancelBody, idempotent, resendBody, transferOf } from '../../utility/TransferUtility'
 
 
@@ -203,29 +203,6 @@ class RetryFeature extends BaseFeature {
       retries.shift()
     }
   }
-}
-
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-const IMF_FIXDATE =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/
-
-
-// RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else null.
-function retryAfterMs(value: string, now: number): number | null {
-  const s = value.replace(/^[ \t]+|[ \t]+$/g, '')
-  if (/^[0-9]+$/.test(s)) {
-    return Number(s) * 1000
-  }
-  const m = IMF_FIXDATE.exec(s)
-  const month = null == m ? -1 : MONTHS.indexOf(m[2])
-  if (null == m || month < 0 || +m[1] < 1 || 31 < +m[1] ||
-    23 < +m[4] || 59 < +m[5] || 60 < +m[6]) {
-    return null
-  }
-  const at = Date.UTC(+m[3], month, +m[1], +m[4], +m[5], +m[6])
-  return Math.max(0, at - now)
 }
 
 

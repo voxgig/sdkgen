@@ -15,7 +15,7 @@ import {
 } from '../../../../utility/OptionUtility'
 import { apiOrigin } from '../../../../utility/OriginUtility'
 import { nameMap } from '../../../../utility/PlainUtility'
-import { dropHeaders } from '../../../../utility/PrepareHeadersUtility'
+import { dropHeaders, ownNames } from '../../../../utility/PrepareHeadersUtility'
 import { randomHex } from '../../../../utility/RandomUtility'
 import { answerDetail } from '../../../../utility/ResultBodyUtility'
 import {
@@ -47,6 +47,10 @@ const FORM_FILE = 'file'
 // Begins the path of a part that stands in a header of the answer.
 const HEADER = 'header:'
 
+// A URL, or a path from the root of its server: any other text is relative to
+// the path of the answer that it stands in.
+const ROOTED = /^\s*(?:[a-z][a-z0-9+.-]*:)?[/\\]/i
+
 const OCTET_MEDIA = 'application/octet-stream'
 
 const HEX: Record<number, string> = { 64: 'sha-256', 128: 'sha-512' }
@@ -77,6 +81,7 @@ type Link = {
   url: URL
   // The request that answered it, where there was one.
   from?: URL
+  relative?: boolean
   fact: LinkFact
   method: string
   headers: Record<string, string>
@@ -190,26 +195,37 @@ class LinkCall {
 
   async write(source: any, opts?: any, ctrl?: any): Promise<void> {
     const transfer = this.#transfer
-    transfer.source = await this.#sourceOf(source, opts?.digest)
-    transfer.total = transfer.source.size
+    transfer.source = await this.#sourceOf(source, opts?.digest, ctrl?.signal)
+    transfer.total = transfer.source?.size
     try {
       await this.run(opts, ctrl)
     }
     finally {
       // A stream that no request came to read is let go all the same.
-      await transfer.source.release?.()
+      await transfer.source?.release?.()
     }
   }
 
 
-  // What a write was handed, checked before a link to it is asked for.
-  async #sourceOf(given: any, digest: any): Promise<BinarySourceBase> {
+  // What a write was handed, checked before a link to it is asked for. Undefined
+  // where the call is given up on as its stream is read: its run then says so.
+  async #sourceOf(given: any, digest: any, signal: any): Promise<BinarySourceBase | undefined> {
     const ctx = this.#call.entity._entctx
     if (null != digest) {
       throw ctx.error('binary_link_refused', 'The digest option sends a header, and a file sent ' +
         'to a link goes with none but those that the link states.')
     }
-    const source = asSource(isStream(given) ? await streamBytes(ctx, given) : given)
+    let held = given
+    try {
+      held = isStream(given) ? await streamBytes(ctx, given, signal) : given
+    }
+    catch (err) {
+      if (true === signal?.aborted) {
+        return undefined
+      }
+      throw err
+    }
+    const source = asSource(held)
     if (null == source) {
       throw ctx.error('binary_source_refused', 'put() takes bytes, a Blob, a string, a stream or ' +
         'a source built by client.binary.')
@@ -343,6 +359,21 @@ class LinkCall {
   }
 
 
+  // The URL of the operation's own request, which a link in its answer may be
+  // relative to.
+  #askedAt(ctx: any): string {
+    const { result } = ctx
+    ctx.result = new Result({})
+    const url = ctx.utility.makeUrl(ctx)
+    ctx.result = result
+    if (url instanceof Error) {
+      throw ctx.error('binary_link_refused', 'The file transfer does not use its link: it is ' +
+        'relative to the URL of an answer, and the entity does not hold what that URL is made of.')
+    }
+    return url
+  }
+
+
   // Before the operation's request: the entity's record may hold the link.
   // Then nothing is asked, and the answer the steps after it read is empty.
   #before(ctx: any): void {
@@ -359,14 +390,16 @@ class LinkCall {
       return
     }
     try {
-      const link = this.#read(ctx, ctx.entity._data, undefined, String(ctx.spec.base))
-      if (asks && (null == link || !fresh(link, ctx.entity._data))) {
+      const read = (from: string) => this.#read(ctx, ctx.entity._data, undefined, from)
+      const link = read(String(ctx.spec.base))
+      // Which answer a record came from is not known: a list's has another URL.
+      if (asks && (null == link || link.relative || !fresh(link, ctx.entity._data))) {
         return
       }
       if (null == link) {
         throw this.#missing(ctx)
       }
-      this.#take(link)
+      this.#take(link.relative ? read(this.#askedAt(ctx))! : link)
       this.#held = true
       ctx.result = new Result({})
       ctx.response = new Response({ status: 200 })
@@ -470,6 +503,7 @@ class LinkCall {
       return {
         url: urlOf(ctx, url, base),
         from: base,
+        relative: !ROOTED.test(String(url)),
         fact,
         method: String(stated(fact.method) || fact.send?.method ||
           (!this.#writes() ? 'GET' : null == form ? 'PUT' : 'POST')).toUpperCase(),
@@ -602,8 +636,9 @@ class LinkCall {
       else {
         transfer.attempt = this.#legs
       }
-      response = apiOrigin(ctx, url.href, fact) ? await this.#own(ctx, url, sent) :
-        await bareRequest(ctx, url.href, sent)
+      response = await this.#feature._ready(ctx, transfer, method, () =>
+        apiOrigin(ctx, url.href, fact) ? this.#own(ctx, url, sent) :
+          bareRequest(ctx, url.href, sent))
       if (null == response) {
         throw ctx.error('request_no_response', 'response: undefined')
       }
@@ -679,7 +714,7 @@ class LinkCall {
     const own = utility.makeContext({
       opname: 'direct', ctrl: { headers: ctx.ctrl?.headers, signal: ctx.ctrl?.signal },
     }, client._rootctx)
-    own.out.direct = { path }
+    own.out.direct = { path, headers: given.headers }
     const sent = utility.prepareHeaders(own)
     dropHeaders(sent, [keyHeader(ctx).toLowerCase()])
     if (!this.#writes() && '' === headerValue(sent, 'accept')) {
@@ -699,6 +734,7 @@ class LinkCall {
       throw def
     }
     dropHeaders(def.headers, Object.keys(given.headers))
+    this.#transfer.names = ownNames(own)
     return utility.fetcher(ctx, def.url,
       { ...def, ...given, headers: { ...def.headers, ...given.headers } })
   }

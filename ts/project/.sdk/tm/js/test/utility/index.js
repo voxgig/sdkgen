@@ -496,6 +496,17 @@ function calls(client) {
 }
 
 
+// As the call, but an error where it does not end: a suite that hangs names no case.
+async function finishes(call) {
+  let timer
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('the call did not end')), 10000)
+  })
+  try { return await Promise.race([call, late]) }
+  finally { clearTimeout(timer) }
+}
+
+
 module.exports = {
   SDK,
   TEST_JSON_FILE,
@@ -507,6 +518,7 @@ module.exports = {
   define,
   extendedClient,
   filled,
+  finishes,
   homeOf,
   keyed,
   pathOf,

@@ -5,8 +5,8 @@ const { createHash } = require('node:crypto')
 const { gzipSync } = require('node:zlib')
 const Fs = require('node:fs')
 const Path = require('node:path')
-const { ProjectNameSDK } = require('../../..')
-const { atPath } = require('../../utility/index')
+const { BaseFeature, ProjectNameSDK } = require('../../..')
+const { atPath, finishes } = require('../../utility/index')
 const {
   accessors, client, CONFIG, featured, handle, has, held, lacking, needs, partials, PROBE,
   recording, refused, SET_HEADERS, sha, tmpdir, TRANSFER_HEADERS,
@@ -1232,6 +1232,10 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
   before(async () => {
     server = createServer((req, res) => {
       gets.push(req.headers)
+      if (plan.unready?.includes(gets.length)) {
+        res.writeHead(202, { 'retry-after': '0' })
+        return res.end()
+      }
       if (null != plan.retagAfter && plan.retagAfter < gets.length) plan.version = 2
       const body = version(plan.version)
       const media = String(read?.point?.response?.media || 'application/octet-stream')
@@ -1295,6 +1299,20 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
       strictEqual(last.attempt, 2)
       strictEqual(last.restarted, false)
       deepStrictEqual(partials(Path.dirname(file)), [])
+    })
+
+    add('a file that is not ready is asked for again, by a resume as well', async () => {
+      plan.cuts = [1000]
+      plan.unready = [1, 3]
+      const { h } = handle(client(base), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      const seen = []
+      await h.save(file, undefined, { progress: (p) => seen.push(p) })
+      deepStrictEqual(Fs.readFileSync(file), version(1))
+      deepStrictEqual(gets.map((g) => g.range), [undefined, undefined, 'bytes=1000-69999',
+        'bytes=1000-69999'])
+      strictEqual(gets[3]['if-range'], '"r1"')
+      strictEqual(seen[seen.length - 1].attempt, 2)
     })
 
     add('three cuts at different offsets still make one whole file', async () => {
@@ -2561,6 +2579,124 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
       })
     }
 
+    const unready = (said, body = null, status = 202) =>
+      answer(status, null == said ? {} : { 'retry-after': said }, body)
+    // Not ready for as many requests as `times`, and then the file.
+    const readied = (times, said, status = 202) => scripted((_url, _def, n) =>
+      n <= times ? unready(said, null, status) : answer(200, typed(), FILE))
+
+    add('a file that is not ready is asked for again by the same request', async () => {
+      const bodies = [counted(3, 8), counted(3, 8)]
+      const s = scripted((_url, _def, n) => n <= 2 ? unready('0', bodies[n - 1].stream) :
+        answer(206, typed({ 'content-range': 'bytes 0-9/1000' }), FILE.subarray(0, 10)))
+      const steps = []
+      const probe = Object.assign(new BaseFeature(), { name: 'probe', active: true,
+        ...Object.fromEntries(['PreRequest', 'PreResponse', 'PreDone'].map((step) =>
+          [step, (ctx) => { steps.push(step + ' ' + ctx.response?.status) }])) })
+      const { h } = handle(via(s.fetch, {}, { extend: [probe] }), read)
+      const explain = {}
+      ok(FILE.subarray(0, 10).equals(Buffer.from(
+        await h.bytes({ range: { start: 0, length: 10 } }, { explain }))))
+      strictEqual(s.calls.length, 3)
+      for (const { url, def } of s.calls) {
+        deepStrictEqual([url, def.method, def.headers],
+          [s.calls[0].url, 'GET', s.calls[0].def.headers])
+      }
+      deepStrictEqual([h.info().status, explain.result.status], [206, 206])
+      deepStrictEqual(steps, ['PreRequest undefined', 'PreResponse 206', 'PreDone 206'])
+      ok(bodies.every(({ seen }) => seen.cancelled), 'an answer was not let go')
+    })
+
+    add('a wait is as long as the server says, and no longer than idle', async () => {
+      const now = Date.UTC(2026, 0, 2, 3, 4, 5)
+      for (const [said, idle, wait] of [['2', 30000, 2000], ['90', 30000, 30000], ['90', 0, 90000],
+        ['Fri, 02 Jan 2026 03:04:12 GMT', 30000, 7000], ['9999999999', 0, 2147483647]]) {
+        const s = readied(1, said)
+        mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+        try {
+          const got = handle(via(s.fetch, { idle }), read).h.bytes()
+          await settle(() => false)
+          mock.timers.tick(wait - 1)
+          await settle(() => false)
+          strictEqual(s.calls.length, 1, said + ' was not waited for')
+          mock.timers.tick(1)
+          await settle(() => 2 === s.calls.length)
+          strictEqual(s.calls.length, 2, said + ' was waited for too long')
+          ok(FILE.equals(Buffer.from(await got)), said)
+        }
+        finally {
+          mock.timers.reset()
+        }
+      }
+    })
+
+    add('a file that stays unready fails with its status once attempts are used', async () => {
+      for (const [opts, calls] of [[{}, 5], [{ attempts: 3 }, 3], [{ attempts: 1 }, 1]]) {
+        const s = readied(9, '0')
+        const err = await refused(handle(via(s.fetch, opts), read).h.bytes())
+        deepStrictEqual([err.code, err.status, s.calls.length], ['request_status', 202, calls])
+      }
+    })
+
+    add('only a 202 that says when to ask again is waited for', async () => {
+      for (const [status, said] of [[202, undefined], [202, ''], [202, '-5'], [202, '1e3'],
+        [202, 'soon'], [503, '0']]) {
+        const s = readied(1, said, status)
+        const err = await refused(handle(via(s.fetch, {}, once), read).h.bytes())
+        deepStrictEqual([err.code, err.status, s.calls.length], ['request_status', status, 1],
+          status + ' ' + said)
+      }
+    })
+
+    add('a file asked for by another method than GET is not asked for again', async () => {
+      const { method } = read.point
+      const s = readied(1, '0')
+      try {
+        read.point.method = 'POST'
+        const err = await refused(handle(via(s.fetch), read).h.bytes())
+        deepStrictEqual([err.code, err.status, s.calls.length], ['request_status', 202, 1])
+        strictEqual(s.calls[0].def.method, 'POST')
+      }
+      finally {
+        read.point.method = method
+      }
+    })
+
+    add('a cancel ends the wait, and nothing is asked again', async () => {
+      const s = readied(1, '2')
+      const stop = new AbortController()
+      const got = refused(handle(via(s.fetch), read).h.bytes(undefined, { signal: stop.signal }))
+      await settle(() => 1 === s.calls.length)
+      stop.abort(new Error('enough'))
+      const err = await got
+      deepStrictEqual([err.code, err.cause.message, s.calls.length], ['request_aborted', 'enough', 1])
+    })
+
+    if (featured('cache')) {
+      add('the cache keeps no answer that says to ask again', async () => {
+        const s = scripted((_url, _def, n) => 1 === n ? answer(202,
+          { 'retry-after': '0', 'content-type': 'application/json' }, '{"state":"pending"}') :
+          answer(200, typed(), FILE))
+        const { h } = handle(via(s.fetch, {}, { feature: { cache: { active: true } } }), read)
+        for (const calls of [2, 3]) {
+          ok(FILE.equals(Buffer.from(await h.bytes())))
+          strictEqual(s.calls.length, calls)
+        }
+      })
+    }
+
+    if (has('stream')) {
+      add('a stream() is handed over once its file is ready', async () => {
+        const s = readied(2, '0')
+        const chunks = []
+        for await (const chunk of await handle(via(s.fetch), read).h.stream()) {
+          chunks.push(Buffer.from(chunk))
+        }
+        ok(FILE.equals(Buffer.concat(chunks)))
+        strictEqual(s.calls.length, 3)
+      })
+    }
+
     add('H20: a supplied fetch is asked not to follow, and its own redirect is refused', async () => {
       const hop = scripted(() => answer(302, typed({ location: 'http://elsewhere.test/f' }), ''))
       strictEqual((await refused(handle(via(hop.fetch), read).h.bytes())).code, 'binary_redirect_refused')
@@ -2709,6 +2845,35 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
           const source = sdk.binary.stream((async function* () { yield new Uint8Array(5) })(), { size })
           strictEqual((await refused(handle(sdk, write).h.put(source))).code, 'binary_source_refused',
             'size ' + size)
+        }
+      })
+
+      add('an upload that is answered 202 is done, whatever the answer says to ask', async () => {
+        const s = scripted(() => answer(202, { 'retry-after': '0', 'content-type': 'application/json' }, '{}'))
+        const { ent, h } = handle(via(s.fetch), write)
+        strictEqual(await h.put(new Uint8Array(FILE)), ent)
+        deepStrictEqual([s.calls.length, h.info().status], [1, 202])
+      })
+
+      add('a stream given as it is ends with the call, and none of it is sent', async () => {
+        for (const ahead of [true, false]) {
+          const s = scripted(() => answer(200, { 'content-type': 'application/json' }, '{}'))
+          const stop = new AbortController()
+          if (ahead) stop.abort(new Error('enough'))
+          const seen = { pulls: 0, cancelled: false }
+          const tape = new ReadableStream({
+            pull(c) {
+              seen.pulls++
+              if (1 === seen.pulls) return c.enqueue(new Uint8Array(8))
+              setImmediate(() => stop.abort(new Error('enough')))
+              return new Promise(() => undefined)
+            },
+            cancel() { seen.cancelled = true },
+          }, { highWaterMark: 0 })
+          const put = handle(via(s.fetch), write).h.put(tape, undefined, { signal: stop.signal })
+          const err = await refused(finishes(put))
+          deepStrictEqual([err.code, err.cause?.message, s.calls.length], ['request_aborted', 'enough', 0])
+          deepStrictEqual(seen, ahead ? { pulls: 0, cancelled: false } : { pulls: 2, cancelled: true })
         }
       })
 

@@ -2,7 +2,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
 const { partUrl } = require('../../utility/PlainUtility')
-const { cancelBody } = require('../../utility/TransferUtility')
+const { cancelBody, transferOf } = require('../../utility/TransferUtility')
 const {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } = require('../../utility/OptionUtility')
@@ -404,9 +404,9 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  _owns(ctx) {
+  _owns(ctx, fetchdef) {
     const target = null == this._target ? [] : [this._target]
-    const own = ownNames(ctx)
+    const own = transferOf(ctx, fetchdef)?.names ?? ownNames(ctx)
     return schemeNames(this._client._rootctx, target, this._lone).some((name) => own.includes(name))
   }
 
@@ -746,7 +746,7 @@ class SecretsFeature extends BaseFeature {
 
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
-    if (null != bareOf(ctx, url, fetchdef) || !this._authon() || this._owns(ctx)) {
+    if (null != bareOf(ctx, url, fetchdef) || !this._authon() || this._owns(ctx, fetchdef)) {
       return inner(ctx, url, fetchdef)
     }
 

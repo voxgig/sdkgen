@@ -5,11 +5,13 @@ import { FEATURE_PLUGINS } from '../../Config'
 import {
   BinarySourceBase, cutUtf8, isBlob, isBytes, isSource, toBytes,
 } from '../../utility/BinaryUtility'
-import { RAW_BODY, headerInteger, headerValue, isStream } from '../../utility/MediaUtility'
+import {
+  RAW_BODY, headerInteger, headerValue, isStream, retryAfterMs,
+} from '../../utility/MediaUtility'
 import { OPTION, featurePath, option } from '../../utility/OptionUtility'
 import {
   answeredFile, bodyFailure, cancelBody, contentCoding, contentRange, lengthFailure,
-  numericOption, rangeAnswered,
+  numericOption, rangeAnswered, transferLimits,
 } from '../../utility/TransferUtility'
 import { BinarySessions, sessionAnswer } from './BinarySession'
 
@@ -23,6 +25,11 @@ const DIGEST_VALUE = /^:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]
 const MAX_BUFFER = 16777216
 
 const MAX_BYTES = 1073741824
+
+const ATTEMPTS = 5
+
+// A timer set for longer than this rings at once.
+const MAX_TIMER = 2147483647
 
 
 type Sink = {
@@ -597,6 +604,10 @@ class BinaryFeature extends BaseFeature {
         transfer[key] = opts[key]
       }
     }
+    if ('read' === call.direction) {
+      transfer.ready = (ctx: Context, method: string, ask: () => Promise<any>) =>
+        this._ready(ctx, transfer, method, ask)
+    }
     let last = 0
     const progress = ctrl?.progress
     transfer.tick = (final?: boolean) => {
@@ -619,6 +630,31 @@ class BinaryFeature extends BaseFeature {
     }
     this._mine.add(transfer)
     return transfer
+  }
+
+
+  // The API answers for a file that is still to be made with status 202 and a time
+  // to wait. A GET is then sent again, after `idle` at the latest, and in one call
+  // fewer times than `attempts`.
+  async _ready(ctx: any, transfer: Record<string, any>, method: any,
+    ask: () => Promise<any>): Promise<any> {
+    const { idle } = transferLimits(ctx)
+    const attempts = numericOption(this._options.attempts, ATTEMPTS, 1)
+    for (; ;) {
+      const response = await ask()
+      const wait = 202 !== response?.status || 'GET' !== String(method).toUpperCase() ? null :
+        retryAfterMs(headerValue(response.headers, 'retry-after'), Date.now())
+      const waits = 1 + (transfer.waits || 0)
+      if (null == wait || attempts <= waits) {
+        return response
+      }
+      transfer.waits = waits
+      await cancelBody(response)
+      let timer: any
+      await this._untilAbort(new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.min(wait, 0 < idle ? idle : MAX_TIMER, MAX_TIMER))
+      }), ctx.ctrl?.signal, () => clearTimeout(timer))
+    }
   }
 
 

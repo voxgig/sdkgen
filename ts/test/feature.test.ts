@@ -768,6 +768,20 @@ describe('feature:cache', () => {
     }
   })
 
+  test('an answer that says to ask again is not stored', async () => {
+    for (const lang of ['ts', 'js'] as const) {
+      const rec = recordingServer((n: number) =>
+        makeResponse(202, { n }, 2 === n ? {} : { 'Retry-After': '1' }))
+      const h = makeClient({ lang, features: [{ name: 'cache' }], server: rec.server })
+      const seen: number[] = []
+      for (let i = 0; i < 3; i++) {
+        seen.push((await h.op({ op: 'load', path: '/w' })).data.n)
+      }
+      deepStrictEqual([lang, seen], [lang, [1, 2, 2]])
+      deepStrictEqual(h.client._cache, { hit: 1, miss: 1, bypass: 1 })
+    }
+  })
+
   test('Cache-Control max-age caps the ttl, and never extends it', async () => {
     const clock = makeClock()
     const rec = recordingServer(() => makeResponse(200, { ok: true }, { 'cache-control': 'max-age=1' }))
