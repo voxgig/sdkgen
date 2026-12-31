@@ -712,7 +712,7 @@ tm/elixir/test/netsim_test.exs 9aa0529e2fb8
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
 tm/elixir/test/origin_test.exs c53f5b9be12d
 tm/elixir/test/pipeline_test.exs 64306d599001
-tm/elixir/test/primary_utility_test.exs 326fe55a36a2
+tm/elixir/test/primary_utility_test.exs 2032fac36b52
 tm/elixir/test/shared_config_test.exs a5bf221da840
 tm/elixir/test/stream_test.exs ae76cd01945f
 tm/elixir/test/struct_corpus_test.exs 5ea52e33f7f4
@@ -812,7 +812,7 @@ tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
 tm/go/test/origin_test.go a6b80a6144a1
 tm/go/test/pipeline_test.go ca64cf60b20f
-tm/go/test/plain_test.go 62e6a0f6b7b0
+tm/go/test/plain_test.go 3407ea4d99a8
 tm/go/test/primary_utility_test.go b0fd7521f168
 tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
@@ -1379,7 +1379,7 @@ tm/lua/core/result.lua bd744baa768a
 tm/lua/core/spec.lua 792de9f01fc9
 tm/lua/core/utility_type.lua b262cb0be428
 tm/lua/feature/base_feature.lua 6765a25652f4
-tm/lua/feature/test_feature.lua 785a4f9ce63c
+tm/lua/feature/test_feature.lua 89d20def5837
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
@@ -1550,7 +1550,7 @@ tm/ocaml/test/harness.ml a3067ca5c687
 tm/ocaml/test/omni_resolver.ml 7c2c69fdba75
 tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
 tm/ocaml/test/origin_harness.ml 81d294810a36
-tm/ocaml/test/primary_utility_test.ml 90fdafb37286
+tm/ocaml/test/primary_utility_test.ml 17309233a84c
 tm/ocaml/test/struct_corpus.ml c2da78edc42b
 tm/ocaml/test/t_construction.ml b7b74813611f
 tm/ocaml/test/t_feature.ml e960a5c5662f
@@ -1620,7 +1620,7 @@ tm/perl/core/result.pm e2b4b324246e
 tm/perl/core/spec.pm 403e27f37a85
 tm/perl/core/utility_type.pm ae99fdaaf3fb
 tm/perl/feature/base_feature.pm af88f71c0bd9
-tm/perl/feature/test_feature.pm 98d1dc67db6f
+tm/perl/feature/test_feature.pm dd6507070adc
 tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
@@ -2376,7 +2376,7 @@ tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
 tm/scala/sdktest/feature/binary/BinaryTest.scala 271c6eed37f3
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 4499291e93b4
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 6fa869bcf288
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 0c177815b669
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 7ee999f86550
 tm/scala/sdktest/vendor/omni/Runner.scala a74768d64e08
@@ -2734,7 +2734,7 @@ src/cmp/zig/Schema_zig.ts 1b8ca79de827
 src/cmp/zig/TestClean_zig.ts b408b7555c29
 src/cmp/zig/TestCodec_zig.ts 10f561b36789
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
-src/cmp/zig/TestEntity_zig.ts fc1313ede13c
+src/cmp/zig/TestEntity_zig.ts 6c94a6298720
 src/cmp/zig/Test_zig.ts 2517d7073c0a
 src/cmp/zig/Wording_zig.ts ad7f584ddc9c
 src/cmp/zig/fileexample_zig.ts fb6c91748d5f
@@ -2867,7 +2867,7 @@ tm/zig/test/omnismoke_test.zig b70b834e00fd
 tm/zig/test/origin.zig 5b1fb7411826
 tm/zig/test/origin_test.zig ae621f9d3be7
 tm/zig/test/pipeline_test.zig 568ae1b6af69
-tm/zig/test/primary_utility_test.zig 926fd4afedd6
+tm/zig/test/primary_utility_test.zig fcc434efa5be
 tm/zig/test/server_variable_test.zig 7386bba26c17
 tm/zig/test/struct_corpus.zig de599fb44c6f
 tm/zig/test/vendor/omni/omni.zig 1af522e74283

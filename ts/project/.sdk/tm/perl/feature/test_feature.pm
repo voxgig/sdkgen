@@ -631,22 +631,19 @@ sub _seed_slots {
 sub _slot_record {
   my ($self, $ctx, $op, $entmap) = @_;
   my @names = _path_params($ctx->{point});
-  my %want = map { ($_ => ProjectNameUtilities::param_value($ctx, $ctx->{point}, $_)) } @names;
-  return undef if grep { !defined $want{$_} } @names;
-  for my $key (sort keys %$entmap) {
-    my $ent = $entmap->{$key};
-    next unless Voxgig::Struct::ismap($ent);
-    my $hit = 1;
-    for my $name (@names) {
-      my $have = $ent->{$name};
-      my $alias = $op->{alias} ? ProjectNameHelpers::gp($op->{alias}, $name) : undef;
-      $have = $ent->{$alias} if !defined $have && defined $alias && !ref $alias;
-      $have = $ent->{id} if !defined $have && 1 == @names;
-      $hit = 0 unless defined $have && "$have" eq "$want{$name}";
-    }
-    return $ent if $hit;
+  my $ent;
+  if (@names) {
+    my %args;
+    $args{$_} = ProjectNameUtilities::param_value($ctx, $ctx->{point}, $_) for @names;
+    $ent = $self->_matching($ctx, $op, $entmap, \%args)->[0];
   }
-  return undef;
+  else {
+    my $first = Voxgig::Struct::keysof($entmap)->[0];
+    $ent = defined $first ? $entmap->{$first} : undef;
+  }
+  return undef unless Voxgig::Struct::ismap($ent);
+  Voxgig::Struct::delprop($ent, '$KEY');
+  return $ent;
 }
 
 sub _slot_answer {

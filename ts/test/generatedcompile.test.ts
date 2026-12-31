@@ -6281,6 +6281,17 @@ main: kit: info: requirement: [ [ 'oauth' ] ]
 main: kit: config: auth: active: true
 `
 
+// A login, a key in a header of its own, and both together: a client given the key
+// alone sends another set than the first.
+const SET_LOGIN = `
+main: kit: info: scheme: {
+  login: { type: 'http', http: 'basic', in: 'header', name: 'Authorization', prefix: 'Basic' }
+  token: { type: 'apiKey', in: 'header', name: 'X-Token', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'login' ], [ 'token' ], [ 'login', 'token' ] ]
+main: kit: config: auth: active: true
+`
+
 // Each model, and the lines its construction suite and, where it runs, its
 // secrets suite print once every case of the sets has run.
 const SET_MODELS: {
@@ -6439,6 +6450,16 @@ const SET_MODELS: {
     ],
   },
   {
+    name: 'a login beside a key',
+    dir: 'login',
+    extra: SET_LOGIN,
+    features: ['test'],
+    construction: [
+      /sets: chose 3 of 3 set\(s\) by their values, 0 by the server/,
+    ],
+    secrets: [],
+  },
+  {
     name: 'a client credentials scheme alone',
     dir: 'grant',
     extra: SET_GRANT,
@@ -6552,11 +6573,13 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
             tail(out))
         }
 
-        if (null != model.secrets) {
+        // A target that ships every feature's suite runs it on an SDK without the feature too.
+        const carried = model.features.includes('secrets')
+        if (null != model.secrets && (carried || Fs.existsSync(Path.join(sdkroot, secrets.suite)))) {
           const sout = secretsSuiteOut(t, secrets, sdkroot, model.name)
           if (null == sout) return
           const skipped = otherSkips(target, sout, sdkroot)
-          if (null != skipped) {
+          if (carried && null != skipped) {
             deepStrictEqual(skipped, [], target + ': secrets cases skipped with auth on, ' + model.name +
               ':\n' + tail(sout))
           }
