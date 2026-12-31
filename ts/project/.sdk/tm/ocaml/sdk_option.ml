@@ -17,6 +17,8 @@ let derived_testmode = { blank_option with oe_slot = size + 1 }
 let derived_set = { blank_option with oe_slot = size + 2 }
 let derived_allowmethod = { blank_option with oe_slot = size + 3 }
 let derived_allowop = { blank_option with oe_slot = size + 4 }
+(* A base the caller gave wins over a point's servers; its variables fill theirs. *)
+let derived_server = { blank_option with oe_slot = size + 5 }
 
 let by_id : (string, option_entry) Hashtbl.t = Hashtbl.create 256
 
@@ -111,9 +113,11 @@ let allows (set : value) (item : string) : bool =
       | _ -> false)
 
 (* An option as make_options reads it from an options map. *)
-let read_options (options : value) (e : option_entry) : value =
+let rec read_options (options : value) (e : option_entry) : value =
   if e.oe_slot = derived_allowmethod.oe_slot then allow_set (walk options (entry "allow.method").oe_keys)
   else if e.oe_slot = derived_allowop.oe_slot then allow_set (walk options (entry "allow.op").oe_keys)
+  else if e.oe_slot = derived_server.oe_slot then
+    jo [("base", Bool true); ("variable", read_options options (entry "server.variable"))]
   else if not e.oe_active then e.oe_default
   else walk options e.oe_keys
 
@@ -257,10 +261,10 @@ let feature_options (ctx : ctx) (name : string) : value =
 
 (* Each option read once at its path, or its default where it is off, then the derived values. *)
 let make_option_table (opts : value) ~(featureorder : string list) ~(testmode : bool)
-    ~(set : value) ~(allowmethod : value) ~(allowop : value) : value array =
+    ~(set : value) ~(allowmethod : value) ~(allowop : value) ~(server : value) : value array =
   Array.append
     (Array.map (fun e -> if e.oe_active then walk opts e.oe_keys else clone e.oe_default) entries)
-    [| lst (List.map (fun s -> Str s) featureorder); Bool testmode; set; allowmethod; allowop |]
+    [| lst (List.map (fun s -> Str s) featureorder); Bool testmode; set; allowmethod; allowop; server |]
 
 (* An option a caller set in a form or at a path the client no longer takes:
  * refused with rf_code, as "the <rf_at> option <rf_text>". *)

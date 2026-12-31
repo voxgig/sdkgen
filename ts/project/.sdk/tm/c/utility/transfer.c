@@ -345,7 +345,7 @@ const char* transfer_hop_refusal(Context* ctx, bool upload, const char* from, co
   if (0 == strcmp(f.scheme, "https") && 0 == strcmp(t.scheme, "http")) {
     return "it leaves https for http";
   }
-  if (0 == strcmp(f.origin, t.origin)) return NULL;
+  if (transfer_same_origin(from, to)) return NULL;
   size_t count = 0;
   bool listed = host_listed(ctx, &t, &count);
   if (upload && !listed) return "an upload never follows a redirect to another origin";
@@ -368,8 +368,12 @@ bool transfer_governed(Context* ctx) {
 }
 
 bool transfer_same_origin(const char* a, const char* b) {
-  HopUrl x, y;
-  return hop_url(a, &x) && hop_url(b, &y) && 0 == strcmp(x.origin, y.origin);
+  char* x = origin_of(a);
+  char* y = origin_of(b);
+  bool same = '\0' != x[0] && 0 == strcmp(x, y);
+  free(x);
+  free(y);
+  return same;
 }
 
 PNError* transfer_redirect_refused(Context* ctx, int64_t status, const char* why) {

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::origin::bare_of;
 use crate::utility::voxgigstruct::Value;
 
 #[derive(Default)]
@@ -69,8 +70,9 @@ impl Feature for RatelimitFeature {
         let track = self.track.clone();
         let options = options.clone();
 
+        // A request to another origin is not the API's to pace.
         *util.fetcher.borrow_mut() = Rc::new(move |ctx2, url, fetchdef| {
-            if acquire(&track, &options, fetchdef) {
+            if bare_of(ctx2, url, fetchdef).is_none() && acquire(&track, &options, fetchdef) {
                 return Err(ctx2.make_error("request_aborted", "request aborted"));
             }
             inner(ctx2, url, fetchdef)

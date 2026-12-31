@@ -3,10 +3,12 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, setp};
+use crate::core::helpers::{get_str, getp, setp};
 use crate::core::spec::Spec;
 use crate::core::types::OutVal;
 use crate::utility::option::{allow_text, allows, entry, option, path, DERIVED};
+use crate::utility::origin::server_url;
+use crate::utility::param::list_items;
 use crate::utility::prepare_headers::{config_sets, credential_names, placed};
 use crate::utility::voxgigstruct::Value;
 
@@ -26,7 +28,7 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
     let point = ctx.point.borrow().clone();
 
     let specmap = Value::empty_map();
-    setp(&specmap, "base", option(ctx, entry("base")));
+    setp(&specmap, "base", spec_base(ctx)?);
     setp(&specmap, "prefix", option(ctx, entry("path.prefix")));
     setp(&specmap, "suffix", option(ctx, entry("path.suffix")));
     setp(&specmap, "parts", getp(&point, "parts"));
@@ -144,4 +146,34 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
 
     *ctx.spec.borrow_mut() = Some(spec.clone());
     Ok(spec)
+}
+
+// An operation that declares servers goes to the first, unless the caller
+// gave a base; any other goes to the client's base.
+fn spec_base(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
+    let servers = list_items(&getp(&ctx.point.borrow(), "servers"));
+    let first = servers.into_iter().next().filter(|server| !server.is_nullish());
+    let given = Value::Bool(false) != getp(&option(ctx, &DERIVED.server), "base");
+    let server = match first {
+        Some(server) if !given => server,
+        _ => return Ok(option(ctx, entry("base"))),
+    };
+    let filled = server_url(ctx, &server);
+    if let Some(name) = filled.missing.first() {
+        let declared = ["template", "url"]
+            .iter()
+            .find_map(|key| get_str(&server, key).filter(|text| !text.is_empty()));
+        return Err(ctx.make_error(
+            "server_var_required",
+            &format!(
+                "The server variable '{}' is required: operation \"{}\" is sent to {}, which has \
+                 no default for it. Pass it in the SDK option {}.",
+                name,
+                ctx.op.borrow().name,
+                declared.unwrap_or_default(),
+                path("server.variable")
+            ),
+        ));
+    }
+    Ok(Value::str(filled.url))
 }

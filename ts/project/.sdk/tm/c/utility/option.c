@@ -15,11 +15,12 @@ static const OptionEntry DERIVED_ENTRIES[] = {
   { .id = "set", .derived = 3 },
   { .id = "allowmethod", .derived = 4 },
   { .id = "allowop", .derived = 5 },
+  { .id = "server", .derived = 6 },
 };
 
 const OptionDerivedEntries DERIVED = {
   &DERIVED_ENTRIES[0], &DERIVED_ENTRIES[1], &DERIVED_ENTRIES[2],
-  &DERIVED_ENTRIES[3], &DERIVED_ENTRIES[4],
+  &DERIVED_ENTRIES[3], &DERIVED_ENTRIES[4], &DERIVED_ENTRIES[5],
 };
 
 static size_t entry_slot(const OptionEntry* entry) {
@@ -123,6 +124,12 @@ static voxgig_value* untabled(Context* ctx, const OptionEntry* entry) {
     const OptionEntry* list = option_entry(DERIVED.allowmethod == entry ? "allow.method" : "allow.op");
     voxgig_value* names = NULL == list ? voxgig_new_undef() : given(options, list);
     return allow_set(names);
+  }
+  // A base the caller gave wins over a point's servers; its variables fill theirs.
+  if (DERIVED.server == entry) {
+    const OptionEntry* variable = option_entry("server.variable");
+    return cmap(2, "base", v_bool(true), "variable",
+      NULL == variable ? voxgig_new_undef() : given(options, variable));
   }
   if (0 < entry->derived) return voxgig_new_undef();
   if (!entry->active) {
@@ -278,7 +285,7 @@ voxgig_value* make_option_table(voxgig_value* opts, OptionDerived derived) {
     }
   }
   voxgig_value* values[] = { derived.featureorder, derived.testmode, derived.set,
-    derived.allowmethod, derived.allowop };
+    derived.allowmethod, derived.allowop, derived.server };
   for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
     voxgig_list_push(l, NULL == values[i] ? voxgig_new_undef() : values[i]);
   }

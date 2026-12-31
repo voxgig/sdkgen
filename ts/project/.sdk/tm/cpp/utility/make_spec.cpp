@@ -7,11 +7,34 @@
 #include "graphql.hpp"
 #include "media.hpp"
 #include "option.hpp"
+#include "origin.hpp"
 #include "prepare_headers.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
 namespace util {
+
+namespace {
+
+// An operation that declares servers goes to the first, unless the caller gave
+// a base; any other goes to the client's base.
+Value specBase(const CtxPtr& ctx) {
+  const Value servers = getp(ctx->point, "servers");
+  const Value first = servers.is_list() && !servers.as_list()->empty() ? (*servers.as_list())[0] : Value::undef();
+  if (is_nullish(first) || !is_false(getp(option(ctx, DERIVED().server), "base"))) {
+    return option(ctx, OPTION("base"));
+  }
+  const ServerUrl filled = serverUrl(ctx, first);
+  if (filled.missing.empty()) return Value(filled.url);
+  std::string declared = as_str(getp(first, "template"));
+  if (declared.empty()) declared = as_str(getp(first, "url"));
+  throw ctx->makeError("server_var_required", "The server variable '" + filled.missing[0] +
+      "' is required: operation \"" + (ctx->op ? ctx->op->name : std::string()) + "\" is sent to " +
+      declared + ", which has no default for it. Pass it in the SDK option " +
+      optionPath("server.variable") + ".");
+}
+
+}  // namespace
 
 SpecPtr makeSpec(CtxPtr ctx) {
   // A PreSpec feature hook (e.g. validate) may short-circuit by storing an
@@ -28,7 +51,7 @@ SpecPtr makeSpec(CtxPtr ctx) {
   Value point = ctx->point;
   UtilityPtr utility = ctx->utility;
 
-  Value base = option(ctx, OPTION("base"));
+  Value base = specBase(ctx);
   Value prefix = option(ctx, OPTION("path.prefix"));
   Value suffix = option(ctx, OPTION("path.suffix"));
   Value parts = getp(point, "parts");

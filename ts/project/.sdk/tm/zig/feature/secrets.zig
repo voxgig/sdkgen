@@ -85,6 +85,7 @@ const utility = @import("../core/utility.zig");
 const sup = @import("support.zig");
 const transfer = @import("../core/transfer.zig");
 const option = @import("../utility/option.zig");
+const origin = @import("../utility/origin.zig");
 
 // NAMED BUILD MODULES, not paths: the vendored trees under feature/secrets/
 // are the roots of the `sekreto` and `sekretoplugins` modules build.zig
@@ -725,6 +726,8 @@ fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) E!Va
 }
 
 fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner: Fetcher) E!Value {
+    if (null != origin.bare_of(ctx, url, fetchdef)) return inner.invoke(ctx, url, fetchdef);
+
     // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     // direct(), graphql() and the exchange retries all come through here,
     // so resolving HERE is what gives the raw paths - which run no feature

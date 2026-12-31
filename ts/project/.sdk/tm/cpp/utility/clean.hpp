@@ -14,6 +14,7 @@ void cleanAdd(const Value& cfg, const Value& value);
 void cleanAddSensitive(CtxPtr ctx, const Value& val, bool under = false);
 void cleanAddSensitive(const Value& cfg, const Value& val, bool under = false);
 bool cleanKey(CtxPtr ctx, const Value& key);
+bool cleanSecret(CtxPtr ctx, const Value& key, const std::string& value);
 Value makeCleanConfig(const Value& cleanopts);
 // The strings a list holds; anything else holds none.
 std::vector<std::string> cleanStrings(const Value& values);

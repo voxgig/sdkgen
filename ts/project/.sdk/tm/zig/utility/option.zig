@@ -63,6 +63,8 @@ pub const DERIVED = struct {
     pub const set = OptionEntry{ .slot = SIZE + 2 };
     pub const allowmethod = OptionEntry{ .slot = SIZE + 3, .derive = derive_allowmethod };
     pub const allowop = OptionEntry{ .slot = SIZE + 4, .derive = derive_allowop };
+    // A base the caller gave wins over a point's servers; its variables fill theirs.
+    pub const server = OptionEntry{ .slot = SIZE + 5, .derive = derive_server };
 };
 
 fn derive_allowmethod(options: Value) Value {
@@ -73,6 +75,11 @@ fn derive_allowop(options: Value) Value {
     return allow_set(walk(options, path("allow.op")));
 }
 
+fn derive_server(options: Value) Value {
+    const variable = if (entry("server.variable")) |e| given_value(options, e) else h.vnull();
+    return h.jo(&.{ .{ "base", h.vbool(true) }, .{ "variable", variable } });
+}
+
 /// The derived values, as make_options gives them to the table.
 pub const OptionDerived = struct {
     featureorder: Value,
@@ -80,6 +87,7 @@ pub const OptionDerived = struct {
     set: Value,
     allowmethod: Value,
     allowop: Value,
+    server: Value,
 };
 
 pub fn entry(id: []const u8) ?*const OptionEntry {
@@ -149,8 +157,11 @@ fn untabled(ctx: *Context, e: *const OptionEntry) Value {
         }
     }
     if (e.derive) |derive| return derive(options);
-    if (!e.active) return e.default_value();
-    return walk(options, e.path);
+    return given_value(options, e);
+}
+
+fn given_value(options: Value, e: *const OptionEntry) Value {
+    return if (e.active) walk(options, e.path) else e.default_value();
 }
 
 fn slot(table: []const Value, at: usize) Value {
@@ -292,15 +303,14 @@ pub fn feature_options(ctx: *Context, name: []const u8) Value {
 
 /// Each option read once at its path, or its default where it is off, then the derived values.
 pub fn make_option_table(opts: Value, derived: OptionDerived) []const Value {
-    const table = h.A().alloc(Value, SIZE + 5) catch @panic("out of memory");
-    for (&schema.OPTION) |*e| {
-        table[e.slot] = if (e.active) walk(opts, e.path) else e.default_value();
-    }
+    const table = h.A().alloc(Value, SIZE + 6) catch @panic("out of memory");
+    for (&schema.OPTION) |*e| table[e.slot] = given_value(opts, e);
     table[DERIVED.featureorder.slot] = derived.featureorder;
     table[DERIVED.testmode.slot] = h.vbool(derived.testmode);
     table[DERIVED.set.slot] = derived.set;
     table[DERIVED.allowmethod.slot] = derived.allowmethod;
     table[DERIVED.allowop.slot] = derived.allowop;
+    table[DERIVED.server.slot] = derived.server;
     return table;
 }
 

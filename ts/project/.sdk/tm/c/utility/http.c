@@ -1230,7 +1230,7 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
       buf_str(req, "\r\n");
     }
   }
-  if (!agent) {
+  if (!agent && !is_bare(fetchdef)) {
     buf_str(req, "User-Agent: " HTTP_USER_AGENT "\r\n");
     if (voxgig_is_map(headers)) setp(headers, "user-agent", v_str(HTTP_USER_AGENT));
   }
@@ -1596,7 +1596,8 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     st->mode = r.stream_mode;
     st->left = r.stream_left;
     free(r.raw.data);
-    return cmap(5,
+    return cmap(6,
+      "url", v_str(url),
       "status", v_num((double)r.status),
       "statusText", v_str(r.reason),
       "headers", r.headers,
@@ -1628,7 +1629,8 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   voxgig_value* parsed = valid ? voxgig_parse_json(text + bom, len - bom) : voxgig_new_undef();
 
   voxgig_value* body = voxgig_new_string_n(text, len);
-  voxgig_value* out = cmap(7,
+  voxgig_value* out = cmap(8,
+    "url", v_str(url),
     "status", v_num((double)r.status),
     "statusText", v_str(r.reason),
     "headers", r.headers,

@@ -204,12 +204,22 @@ static char* number_text(double d) {
   return text;
 }
 
-// Price one attempt: a reported header figure, else the rate table, else the
-// flat unit. `source` receives a static string.
-static double cost_price(voxgig_value* options, Context* ctx, voxgig_value* res,
+// Whether an answer came from an origin that is not the API's, where a redirect
+// can leave it. One with no origin, which a transport given relative URLs
+// reports, is the API's.
+static bool cost_foreign(Context* ctx, voxgig_value* res, const char* url) {
+  const char* answered = get_str(res, "url");
+  const char* at = NULL == answered || '\0' == answered[0] ? url : answered;
+  char* origin = v_text(origin_of(at));
+  return '\0' != origin[0] && !api_origin(ctx, at, NULL);
+}
+
+// Price one attempt: a header figure the API reported, else the rate table,
+// else the flat unit. `source` receives a static string.
+static double cost_price(voxgig_value* options, Context* ctx, voxgig_value* res, const char* url,
                          const char** source) {
   const char* header = fopt_str(options, "header", "");
-  if (header[0] != '\0') {
+  if (header[0] != '\0' && !cost_foreign(ctx, res, url)) {
     const char* raw = fres_header(res, header);
     if (raw && raw[0] != '\0') {
       char* endp = NULL;
@@ -284,10 +294,13 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   voxgig_value* options = st->options;
   CostTrack* track = st->track;
 
+  // A request to another origin is not the API's to charge.
+  if (NULL != bare_of(ctx, url, fetchdef)) return fetcher_call(st->inner, ctx, url, fetchdef, err);
+
   voxgig_value* out = fetcher_call(st->inner, ctx, url, fetchdef, err);
 
   const char* source = "none";
-  double amount = cost_price(options, ctx, out, &source);
+  double amount = cost_price(options, ctx, out, url, &source);
 
   // Accumulated on the context, committed once at PreDone. Adding each
   // attempt to the running total and then subtracting it again when a body
