@@ -317,31 +317,40 @@ static PNError* circular_arg(Context* ctx, const char* name, const char* at) {
   return context_make_error(ctx, "request_param_encode", msg);
 }
 
+static const char* path_given(Context* ctx, const char* key) {
+  return given_name(ctx, key, param_alias(ctx->point, key));
+}
+
+static const char* query_given(Context* ctx, const char* key) {
+  return given_name(ctx, query_name(ctx->point, key), key);
+}
+
+static PNError* circular_held(Context* ctx, voxgig_value* map, const char* (*named)(Context*, const char*)) {
+  voxgig_map* held = voxgig_is_map(map) ? voxgig_as_map(map) : NULL;
+  for (size_t i = 0; NULL != held && i < held->len; i++) {
+    const char* at = ring_at(held->entries[i].value);
+    const char* key = held->entries[i].key;
+    if (NULL != at) return circular_arg(ctx, NULL == named ? key : named(ctx, key), at);
+  }
+  return NULL;
+}
+
 PNError* circular_arg_refusal(Context* ctx) {
   Spec* spec = ctx->spec;
   bool graphql = v_str_eq(getp(ctx->point, "kind"), "graphql");
-  voxgig_value* const maps[] = { graphql ? NULL : spec->params, graphql ? NULL : spec->query,
-    NULL == ctx->ctrl ? NULL : ctx->ctrl->headers, spec->headers };
-  for (size_t m = 0; m < 4; m++) {
-    voxgig_map* held = voxgig_is_map(maps[m]) ? voxgig_as_map(maps[m]) : NULL;
-    for (size_t i = 0; NULL != held && i < held->len; i++) {
-      const char* at = ring_at(held->entries[i].value);
-      if (NULL == at) continue;
-      const char* key = held->entries[i].key;
-      const char* name = 0 == m ? given_name(ctx, key, param_alias(ctx->point, key))
-        : 1 == m ? given_name(ctx, query_name(ctx->point, key), key) : key;
-      return circular_arg(ctx, name, at);
+  PNError* err = graphql ? NULL : circular_held(ctx, spec->params, path_given);
+  if (NULL == err && !graphql) err = circular_held(ctx, spec->query, query_given);
+
+  static const char* const kinds[] = { "header", "cookie" };
+  for (size_t k = 0; NULL == err && ctx->circular && k < 2; k++) {
+    voxgig_list* args = voxgig_as_list(call_args(ctx, kinds[k]));
+    for (size_t i = 0; NULL == err && i < args->len; i++) {
+      voxgig_list* arg = voxgig_as_list(args->items[i]);
+      const char* at = ring_at(arg->items[2]);
+      if (NULL != at) err = circular_arg(ctx, voxgig_as_string(arg->items[0]), at);
     }
   }
 
-  static const char* const kinds[] = { "header", "cookie" };
-  for (size_t k = 0; ctx->circular && k < 2; k++) {
-    voxgig_list* args = voxgig_as_list(call_args(ctx, kinds[k]));
-    for (size_t i = 0; i < args->len; i++) {
-      voxgig_list* arg = voxgig_as_list(args->items[i]);
-      const char* at = ring_at(arg->items[2]);
-      if (NULL != at) return circular_arg(ctx, voxgig_as_string(arg->items[0]), at);
-    }
-  }
-  return NULL;
+  if (NULL == err && NULL != ctx->ctrl) err = circular_held(ctx, ctx->ctrl->headers, NULL);
+  return NULL != err ? err : circular_held(ctx, spec->headers, NULL);
 }
