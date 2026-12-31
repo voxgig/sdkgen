@@ -1218,6 +1218,27 @@
                     (t/is-true (identical? audio (point "load" (a))) "op admits action")
                     (t/is-true (identical? plain (point "load" (r))) "op admits plain")
                     (t/is-eq (point "list" (r)) "point_op_allow" "other op"))))
+      (chk "a path parameter inside a segment is one that the call must fill"
+           (fn [] (let [inside (fn [path & names]
+                                 (vs/jm "method" "GET" "parts" (vs/jt "air" path)
+                                        "args" (vs/jm "params" (apply vs/jt (map #(vs/jm "name" % "reqd" true) names)))
+                                        "select" (vs/jm "exist" (apply vs/jt (concat names ["key"])))))
+                        pair (inside "at?city={city}&country={country}" "city" "country")
+                        code (inside "in?code={code}" "code")
+                        chosen (fn [reqmatch]
+                                 (let [ctx (make-ctx sdk "list")]
+                                   (core/oset! ctx :op (core/make-operation
+                                                         (vs/jm "name" "list" "entity" "air" "input" "match"
+                                                                "points" (vs/jt pair code))))
+                                   (core/oset! ctx :options (t/at-path (vs/jm "allow" (vs/jm "op" (vs/jt "list")))))
+                                   (core/oset! ctx :reqmatch reqmatch)
+                                   (core/oset! ctx :match (vs/jm))
+                                   ((core/uget ctx :make-point) ctx)))
+                        [_ refused] (chosen (vs/jm "city" "a"))]
+                    (t/is-true (identical? code (first (chosen (vs/jm "code" "c1")))) "a code")
+                    (t/is-true (identical? pair (first (chosen (vs/jm "city" "a" "country" "b")))) "a city and a country")
+                    (t/is-eq (:code refused) "point_no_match" "a city alone")
+                    (t/is-true (clojure.string/includes? (str (:msg refused)) "(missing: country)") (str (:msg refused))))))
       (chk "point-rejects-no-endpoints"
            (fn [] (let [ctx (make-ctx sdk "load")]
                     (set-points! ctx (vs/jt))

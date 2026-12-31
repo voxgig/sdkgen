@@ -157,6 +157,36 @@ defmodule ProjectName.PipelineTest do
     assert point.("list", r) == "point_op_allow"
   end
 
+  test "make_point: a path parameter inside a segment is one that the call must fill" do
+    inside = fn last, names ->
+      H.deep(%{"method" => "GET", "parts" => ["air", last],
+        "args" => %{"params" => Enum.map(names, fn name -> %{"name" => name, "reqd" => true} end)},
+        "select" => %{"exist" => names ++ ["key"]}})
+    end
+
+    pair = inside.("at?city={city}&country={country}", ["city", "country"])
+    code = inside.("in?code={code}", ["code"])
+
+    chosen = fn reqmatch ->
+      ctx = make_ctx(client())
+      op = S.getprop(ctx, "op")
+      S.setprop(op, "name", "list")
+      S.setprop(op, "entity", "air")
+      S.setprop(op, "input", "match")
+      S.setprop(op, "points", S.jt([pair, code]))
+      own(ctx, S.jm(["allow", S.jm(["op", S.jt(["list"])])]))
+      S.setprop(ctx, "reqmatch", H.deep(reqmatch))
+      S.setprop(ctx, "match", S.jm([]))
+      Utility.make_point(ctx)
+    end
+
+    assert chosen.(%{"code" => "c1"}) == {code, nil}
+    assert chosen.(%{"city" => "a", "country" => "b"}) == {pair, nil}
+    {_out, err} = chosen.(%{"city" => "a"})
+    assert err.code == "point_no_match"
+    assert String.contains?(err.msg, "(missing: country)"), err.msg
+  end
+
   test "make_point rejects an operation with no endpoints" do
     ctx = make_ctx(client())
     S.setprop(S.getprop(ctx, "op"), "points", S.jt([]))

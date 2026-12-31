@@ -2350,9 +2350,9 @@ main: kit: flow: BasicBoxFlow: {
 
 // Shapes that real definitions declare, one to an entity: an action alone, a record read as a page, a create that
 // only an action reaches, a text body beside a read, creates chosen by a call's fields, one with a file in a form,
-// a file read at a route of no record or of more than its id, writes that answer text, a raw body with such an
-// answer or a record's, a file of a type that its read does not declare, a path parameter named as a secret
-// beside fields that differ in case alone, a load at the root, and an upload with an argument.
+// a file read at a route of no record or of more than its id, writes that answer text, a raw body with such an answer
+// or a record's, a file of a type that its read does not declare, a path parameter named as a secret beside fields that
+// differ in case alone, routes told apart by a query in the path, a load at the root, and an upload with an argument.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2367,7 +2367,7 @@ const DECLARED_SHAPES = (() => {
         header: [ ${header.map((n) => arg('header', n)).join(' ')} ]
         query: [ ${query.map((n) => arg('query', n)).join(' ')} ] }
       m: "${method}", o: "${path}"
-      s: [ ${path.split('/').filter((part) => '' !== part).map((part) => part.startsWith('{') ?
+      s: [ ${path.split('/').filter((part) => '' !== part).map((part) => /^\{\w+\}$/.test(part) ?
       `{ var: "${part.slice(1, -1)}" }` : `{ lit: "${part}" }`).join(' ')} ]
       q: { ${null == more.action ? '' : `"$action": "${more.action}", `}exist: ${
       JSON.stringify([...params, ...header, ...query, ...(more.asks ?? [])].sort())} }
@@ -2376,7 +2376,9 @@ const DECLARED_SHAPES = (() => {
     }`
   }
   const cap = (name: string) => name.split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join('')
-  const entity = (name: string, fields: Record<string, string>, op: Record<string, string[]>, file = '') => `
+  const entity = (
+    name: string, fields: Record<string, string>, op: Record<string, string[]>, file = '', basic = '',
+  ) => `
 main: kit: entity: ${name}: {
   alias: field: {}
   name: "${name}"
@@ -2391,7 +2393,7 @@ ${Object.entries(op).map(([opname, points]) =>
   }
 }
 
-main: kit: flow: Basic${cap(name)}Flow: { entity: "${name}", kind: "basic", name: "Basic${cap(name)}Flow", step: [] }
+main: kit: flow: Basic${cap(name)}Flow: { entity: "${name}", kind: "basic", name: "Basic${cap(name)}Flow", step: [${basic}] }
 ${'' === file ? '' : `
 main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: "File${cap(name)}Flow", step: [${file}] }
 `}`
@@ -2472,7 +2474,15 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
   }) + entity('flag', { project_key: 'STRING', Label: 'STRING', label: 'STRING' }, {
     create: [point('POST /project/{project_key}/flag')],
     load: [point('GET /project/{project_key}/flag/{id}')],
-  }) + entity('health', {}, {
+  }) + entity('gauge', {}, {
+    list: ['city={city}&country={country}', 'lat={lat}&lon={lon}', 'postal_code={postal_code}'].map((query) =>
+      point('GET /gauge?' + query, { query: 'key' })),
+    load: [point('GET /gauge/{id}.json')],
+  }, '', `
+  { o: "list", m: { postal_code: "postal_code01" }, v: [ { apply: "ItemExists", def: { ref: "gauge_ref01" } } ] }
+  { o: "load", i: { ref: "gauge_ref01", srcdatavar: "gauge_ref01_data", suffix: "_dt0" }, m: { id: "gauge01" }
+    v: [ { apply: "TextFieldMark", def: { mark: "Mark01-gauge_ref01" } } ] }
+`) + entity('health', {}, {
     load: [point('GET /')],
   }) + entity('letter', { sender_id: 'STRING' }, {
     create: [

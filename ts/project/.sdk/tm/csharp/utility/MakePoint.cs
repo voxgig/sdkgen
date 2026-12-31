@@ -29,8 +29,6 @@ public static partial class SdkUtility
         return parts[parts.Count - 1] is string last && last.StartsWith('{');
     }
 
-    private static readonly Regex PathParamRe = new Regex("^\\{([^{}/]+)\\}\\z");
-
     private static Dictionary<string, object?>? OwnPoint(List<Dictionary<string, object?>> points)
     {
         var best = points[0];
@@ -64,10 +62,13 @@ public static partial class SdkUtility
         }
         foreach (var part in parts)
         {
-            var found = PathParamRe.Match(part as string ?? "");
-            if (found.Success && ParamValue(ctx, point, found.Groups[1].Value) == null)
+            foreach (Match found in PlaceholderRe.Matches(part as string ?? ""))
             {
-                missing.Add(found.Groups[1].Value);
+                var name = found.Value.Substring(1, found.Length - 2);
+                if (ParamValue(ctx, point, name) == null)
+                {
+                    missing.Add(name);
+                }
             }
         }
         return missing;

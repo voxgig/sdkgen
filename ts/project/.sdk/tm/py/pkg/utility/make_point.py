@@ -56,9 +56,9 @@ def _unfilled(ctx: ProjectNameContext, point: dict[str, Any]) -> list[str]:
     missing: list[str] = []
     parts = vs.getprop(point, "parts")
     for part in (parts if isinstance(parts, list) else []):
-        found = _PATH_PARAM.fullmatch(str(part))
-        if found is not None and param_value(ctx, point, found.group(1)) is None:
-            missing.append(found.group(1))
+        for name in _PATH_PARAM.findall(str(part)):
+            if param_value(ctx, point, name) is None:
+                missing.append(name)
     return missing
 
 

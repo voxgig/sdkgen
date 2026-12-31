@@ -170,6 +170,32 @@ sub is_sdk_error {
 }
 
 {
+  my $of = sub {
+    my ($last, @names) = @_;
+    return { 'method' => 'GET', 'parts' => ['air', $last],
+      'args' => { 'params' => [map { { 'name' => $_, 'reqd' => 1 } } @names] },
+      'select' => { 'exist' => [@names, 'key'] } };
+  };
+  my $pair = $of->('at?city={city}&country={country}', 'city', 'country');
+  my $code = $of->('in?code={code}', 'code');
+  my $chosen = sub {
+    my $ctx = make_ctx();
+    $ctx->{op} = ProjectNameOperation->new({
+      'name' => 'list', 'entity' => 'air', 'input' => 'match', 'points' => [$pair, $code] });
+    $ctx->{options} = ProjectNameTestRunner::at_path({ 'allow' => { 'op' => ['list'] } });
+    $ctx->{reqmatch} = { @_ };
+    $ctx->{match} = {};
+    my ($out, $err) = $utility->{make_point}->($ctx);
+    return $err // $out;
+  };
+  is($chosen->('code' => 'c1'), $code, 'a path parameter inside a segment is one that the call must fill');
+  is($chosen->('city' => 'a', 'country' => 'b'), $pair, 'a call that fills each parameter of a segment takes its route');
+  my $refused = $chosen->('city' => 'a');
+  is($refused->{code}, 'point_no_match', 'a call that fills half of a segment is refused');
+  like($refused->{msg}, qr/\(missing: country\)/, 'the refusal names the parameter inside the segment');
+}
+
+{
   my $ctx = make_ctx();
   $ctx->{op}{points} = [];
   my (undef, $err) = $utility->{make_point}->($ctx);

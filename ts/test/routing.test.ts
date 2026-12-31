@@ -276,6 +276,30 @@ describe('routing: the fallback takes a route the call can fill', () => {
     })
 
 
+    // Each route asks for a key that the client's `params` option can give, so none matches.
+    test(lang + ': a query written into the path is filled by the call it belongs to', () => {
+      const at = (tail: string, ...names: string[]) => ({
+        m: 'GET', o: '/air' + tail, s: [{ lit: 'air' + tail }],
+        g: { params: names.map((name) => arg('param', name, name)), query: [arg('query', 'key', 'key')] },
+        q: { exist: [...names, 'key'].sort() }, t: TRANSFORM,
+      })
+      const list = points('air', 'list', [
+        at('?city={city}&country={country}', 'city', 'country'),
+        at('?lat={lat}&lon={lon}', 'lat', 'lon'),
+        at('?postal_code={postal_code}', 'postal_code'),
+      ])
+      const url = (args: any) => (call(lang, 'list', list, args) as any).url
+      strictEqual(url({ postal_code: '28546' }), 'https://api.test/air?postal_code=28546')
+      strictEqual(url({ lat: 1, lon: 2 }), 'https://api.test/air?lat=1&lon=2')
+      strictEqual(url({ city: 'a', country: 'b' }), 'https://api.test/air?city=a&country=b')
+      strictEqual(url({ postal_code: '28546', key: 'k1' }), 'https://api.test/air?postal_code=28546&key=k1')
+
+      const err: any = call(lang, 'list', list, { lat: 1 })
+      strictEqual(err.code, 'point_no_match')
+      ok(err.message.includes('missing: city, country'), err.message)
+    })
+
+
     // A placeholder that shares its segment with other text is kept as a
     // literal by the model, so nothing fills it.
     test(lang + ': a placeholder inside a segment is an error, not a request', () => {

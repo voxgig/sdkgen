@@ -213,6 +213,32 @@ describe('makePoint', () => {
     })
 
 
+    // A parameter can share its segment: a query written into the path, or an ending.
+    test(lang + ': a path parameter inside a segment is one that the call must fill', () => {
+      const point = (parts: string[], ...names: string[]) => ({
+        parts, args: { params: names.map((name) => ({ name })) }, select: { exist: [...names, 'key'] },
+      })
+      const pair = point(['air', 'at?city={city}&country={country}'], 'city', 'country')
+      const code = point(['air', 'in?code={code}'], 'code')
+      const points = [pair, code]
+
+      strictEqual(makePoint(makeCtx(points, { code: 'c1' })), code, 'chose a route with an unfilled placeholder')
+      strictEqual(makePoint(makeCtx(points, { city: 'a', country: 'b' })), pair)
+
+      const half = makePoint(makeCtx(points, { city: 'a' }))
+      strictEqual(half.code, 'point_no_match')
+      strictEqual(half.message,
+        'Operation "load" has no endpoint whose path parameters are all given (missing: country).')
+
+      const file = point(['air', '{id}.json'], 'id')
+      const named = point(['air', 'named', '{name}.{format}'], 'name', 'format')
+      strictEqual(makePoint(makeCtx([file, named], { id: 'x' })), file)
+      strictEqual(makePoint(makeCtx([file, named], { name: 'n', format: 'csv' })), named)
+      strictEqual(makePoint(makeCtx([file, named], { name: 'n' })).message,
+        'Operation "load" has no endpoint whose path parameters are all given (missing: id).')
+    })
+
+
     // The entity's own data fills a path, as prepareParams fills it.
     test(lang + ': the entity\'s stored data fills a route', () => {
       const own = { parts: ['planet', '{id}'], select: { exist: ['id', 'opt'] } }
@@ -522,13 +548,13 @@ describe('makePoint in every target', () => {
     cpp: { unfilled: ['cpp/utility/make_point.cpp', 'std::vector<std::string> unfilled(', 'paramValue(ctx, point, name)'], param: ['cpp/utility/param.cpp', 'Value param(CtxPtr ctx', 'paramValue(ctx, ctx->point, key)'], def: 'Value paramValue(' },
     csharp: { unfilled: ['csharp/utility/MakePoint.cs', 'private static List<string> UnfilledParams(', 'ParamValue(ctx, point, '], param: ['csharp/utility/Param.cs', 'internal static object? ParamUtil(', 'ParamValue(ctx, ctx.Point, key)'], def: 'internal static object? ParamValue(' },
     elixir: { unfilled: ['elixir/lib/projectname/make_point.ex', 'defp unfilled(', 'param_value(ctx, point, name)'], param: ['elixir/lib/projectname/param.ex', 'def param_impl(', 'param_value(ctx, point, key)'], def: 'defp param_value(' },
-    go: { unfilled: ['go/utility/make_point.go', 'func unfilledParams(', 'ParamValue(ctx, point, found[1])'], param: ['go/utility/param.go', 'func paramUtil(', 'ParamValue(ctx, ctx.Point, key)'], def: 'func ParamValue(' },
+    go: { unfilled: ['go/utility/make_point.go', 'func unfilledParams(', 'ParamValue(ctx, point, name)'], param: ['go/utility/param.go', 'func paramUtil(', 'ParamValue(ctx, ctx.Point, key)'], def: 'func ParamValue(' },
     java: { unfilled: ['java/utility/MakePoint.java', 'private static List<String> unfilled(', 'Param.paramValue(ctx, point, '], param: ['java/utility/Param.java', 'static Object param(Context ctx', 'paramValue(ctx, ctx.point, key)'], def: 'static Object paramValue(' },
     js: { unfilled: ['js/src/utility/MakePointUtility.js', 'function unfilled(', 'paramValue(ctx, point, name)'], param: ['js/src/utility/ParamUtility.js', 'function param(', 'paramValue(ctx, point, key)'], def: 'function paramValue(' },
     kotlin: { unfilled: ['kotlin/utility/MakePoint.kt', 'private fun unfilledParams(', 'paramValue(ctx, point, '], param: ['kotlin/utility/Param.kt', 'fun param(ctx: Context', 'paramValue(ctx, ctx.point, key)'], def: 'fun paramValue(' },
     lua: { unfilled: ['lua/utility/make_point.lua', 'local function unfilled(', 'helpers.param_value(ctx, point, name)'], param: ['lua/utility/param.lua', 'local function param_util(', 'helpers.param_value(ctx, ctx.point, key)'], def: 'function helpers.param_value(' },
     ocaml: { unfilled: ['ocaml/sdk_make_point.ml', 'let unfilled_params ', 'param_value ctx point name'], param: ['ocaml/sdk_param.ml', 'let param_util ', 'param_value ctx ctx.c_point key'], def: 'let param_value ' },
-    perl: { unfilled: ['perl/utility/make_point.pm', 'sub _unfilled {', 'param_value($ctx, $point, $name)'], param: ['perl/utility/param.pm', '$REGISTRY{param} = sub {', "param_value($ctx, $ctx->{point}, $key)"], def: 'sub param_value {' },
+    perl: { unfilled: ['perl/utility/make_point.pm', 'sub _unfilled {', 'param_value($ctx, $point, $_)'], param: ['perl/utility/param.pm', '$REGISTRY{param} = sub {', "param_value($ctx, $ctx->{point}, $key)"], def: 'sub param_value {' },
     php: { unfilled: ['php/utility/MakePoint.php', 'private static function unfilled(', 'ProjectNameParam::value($ctx, $point, '], param: ['php/utility/Param.php', 'public static function call(', 'self::value($ctx, $ctx->point, $key)'], def: 'public static function value(' },
     py: { unfilled: ['py/pkg/utility/make_point.py', 'def _unfilled(', 'param_value(ctx, point, '], param: ['py/pkg/utility/param.py', 'def param_util(', 'param_value(ctx, ctx.point, key)'], def: 'def param_value(' },
     rb: { unfilled: ['rb/utility/make_point.rb', 'def self.unfilled_params(', 'param_value(ctx, point, '], param: ['rb/utility/param.rb', 'Param = ->(ctx, paramdef) {', 'param_value(ctx, ctx.point, key)'], def: 'def self.param_value(' },

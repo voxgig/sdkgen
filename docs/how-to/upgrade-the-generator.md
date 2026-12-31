@@ -8735,6 +8735,22 @@ name or by a pattern such as `image/*`, is still answered as it was sent.
 A test that seeds a file as another type in order to see `binary_type_unexpected` no
 longer sees it. Let a `system.fetch` of the test's own answer that type instead.
 
+### Expect a call to take the endpoint whose path it fills
+
+This part is for an API that puts a path parameter inside a segment, as in
+`/reports/{id}.csv`, or that writes a query into its paths, as in
+`/forecast?city={city}`.
+
+A call that satisfies none of an operation's endpoints takes one whose path it fills.
+That is so for a client that gives the API key in its `params` option where each
+endpoint requires the key. A parameter inside a segment was not counted there, so the
+call could be refused with `url_param_missing` and the path of another endpoint. It now
+takes the endpoint whose path it fills.
+
+Where it fills none, the call fails with `point_no_match`, whose message names the
+missing parameters. A program that looks for `url_param_missing` there looks for
+`point_no_match` now. An operation with a single endpoint fails as before.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

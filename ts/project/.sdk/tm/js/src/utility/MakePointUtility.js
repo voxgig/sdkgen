@@ -81,10 +81,8 @@ function sameAction(called, declared) {
 function unfilled(ctx, point) {
   const missing = []
 
-  for (const part of (point.parts || [])) {
-    const found = /^\{([^{}\/]+)\}$/.exec(String(part))
-    const name = found && found[1]
-    if (null != name && null == paramValue(ctx, point, name)) {
+  for (const [, name] of (point.parts || []).join('/').matchAll(/\{([^{}\/]+)\}/g)) {
+    if (null == paramValue(ctx, point, name)) {
       missing.push(name)
     }
   }

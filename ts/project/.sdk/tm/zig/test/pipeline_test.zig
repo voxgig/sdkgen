@@ -1521,8 +1521,7 @@ test "pipeline feature order: map without test is sorted" {
     try testing.expect(std.mem.eql(u8, orderJoin(opts), "cache,retry"));
 }
 
-// The point make_point chooses under an allow list, or the error code.
-fn akPoint(allow: []const u8, reqmatch: Value, points: Value) []const u8 {
+fn akCtx(allow: []const u8, reqmatch: Value, points: Value) *sdk.Context {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     // A context built by hand reads its own options, not its client's table.
@@ -1540,7 +1539,13 @@ fn akPoint(allow: []const u8, reqmatch: Value, points: Value) []const u8 {
     }));
     ctx.reqmatch = reqmatch;
     ctx.mtch = h.omap();
-    const point = utility.make_point(ctx) catch return ctx.pending_err.?.code;
+    return ctx;
+}
+
+// The point make_point chooses under an allow list, or the error code.
+fn akPoint(allow: []const u8, reqmatch: Value, points: Value) []const u8 {
+    const ctx = akCtx(allow, reqmatch, points);
+    const point = ctx.utility.?.make_point(ctx) catch return ctx.pending_err.?.code;
     return if (h.is_noval(h.getp(h.getp(point, "select"), "$action"))) "plain" else "audio";
 }
 
@@ -1567,6 +1572,34 @@ test "pipeline make_point: an allow list entry may name an action" {
     try testing.expectEqualStrings("audio", akPoint("load", a, points));
     try testing.expectEqualStrings("plain", akPoint("load", r, points));
     try testing.expectEqualStrings("point_op_allow", akPoint("list", r, points));
+}
+
+fn akParam(name: []const u8) Value {
+    return h.jo(&.{ .{ "name", h.vstr(name) }, .{ "reqd", h.vbool(true) } });
+}
+
+test "pipeline make_point: a path parameter inside a segment is one that the call must fill" {
+    const pair = h.jo(&.{
+        .{ "method", h.vstr("GET") },
+        .{ "parts", h.ja(&.{ h.vstr("air"), h.vstr("at?city={city}&country={country}") }) },
+        .{ "args", h.jo(&.{.{ "params", h.ja(&.{ akParam("city"), akParam("country") }) }}) },
+        .{ "select", h.jo(&.{.{ "exist", h.ja(&.{ h.vstr("city"), h.vstr("country"), h.vstr("key") }) }}) },
+    });
+    const code = h.jo(&.{
+        .{ "method", h.vstr("GET") },
+        .{ "parts", h.ja(&.{ h.vstr("air"), h.vstr("in?code={code}") }) },
+        .{ "args", h.jo(&.{.{ "params", h.ja(&.{akParam("code")}) }}) },
+        .{ "select", h.jo(&.{.{ "exist", h.ja(&.{ h.vstr("code"), h.vstr("key") }) }}) },
+    });
+    const points = h.ja(&.{ pair, code });
+    const one = akCtx("load", h.jo(&.{.{ "code", h.vstr("c1") }}), points);
+    try testing.expect(h.veq(try one.utility.?.make_point(one), code));
+    const both = akCtx("load", h.jo(&.{ .{ "city", h.vstr("a") }, .{ "country", h.vstr("b") } }), points);
+    try testing.expect(h.veq(try both.utility.?.make_point(both), pair));
+    const half = akCtx("load", h.jo(&.{.{ "city", h.vstr("a") }}), points);
+    _ = half.utility.?.make_point(half) catch vnull();
+    try testing.expectEqualStrings("point_no_match", half.pending_err.?.code);
+    try testing.expect(std.mem.indexOf(u8, half.pending_err.?.msg, "(missing: country)") != null);
 }
 
 // Kept for a project's own code: each answers as the accessor does.

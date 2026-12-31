@@ -1066,6 +1066,36 @@ static void makePoint_allowEntryMayNameAnAction() {
   ASSERT_TRUE(msg.find("Operation \"load:audio\"") != std::string::npos, "allow refusal names load:audio");
 }
 
+static void makePoint_aPathParameterInsideASegmentMustBeFilled() {
+  auto param = [](const char* name) { return vmap({{"name", Value(name)}, {"reqd", Value(true)}}); };
+  Value pair = vmap({{"method", Value("GET")},
+                     {"parts", vlist({Value("air"), Value("at?city={city}&country={country}")})},
+                     {"args", vmap({{"params", vlist({param("city"), param("country")})}})},
+                     {"select", vmap({{"exist", vlist({Value("city"), Value("country"), Value("key")})}})}});
+  Value code = vmap({{"method", Value("GET")}, {"parts", vlist({Value("air"), Value("in?code={code}")})},
+                     {"args", vmap({{"params", vlist({param("code")})}})},
+                     {"select", vmap({{"exist", vlist({Value("code"), Value("key")})}})}});
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto chosen = [&](const Value& reqmatch) {
+    CtxPtr ctx = plCtx(client, utility, Value::undef(),
+                       sdktest::atPath(vmap({{"allow", vmap({{"op", vlist({Value("list")})}})}})));
+    ctx->optable = Value::undef();
+    ctx->op = std::make_shared<Operation>(vmap({{"entity", Value("air")}, {"name", Value("list")},
+        {"input", Value("match")}, {"points", vlist({pair, code})}}));
+    ctx->reqmatch = reqmatch;
+    ctx->match = vmap();
+    return utility->makePoint(ctx);
+  };
+  ASSERT_EQ_VAL(chosen(vmap({{"code", Value("c1")}})), code, "a code takes the route that it fills");
+  ASSERT_EQ_VAL(chosen(vmap({{"city", Value("a")}, {"country", Value("b")}})), pair,
+                "a city and a country take theirs");
+  std::string refused;
+  try { chosen(vmap({{"city", Value("a")}})); } catch (const SdkErrorPtr& e) { refused = e->code + " " + e->msg; }
+  ASSERT_TRUE(0 == refused.rfind("point_no_match ", 0) && refused.find("(missing: country)") != std::string::npos,
+              "a city alone fills no route, and the refusal names country: " + refused);
+}
+
 // --- an answer and its body --------------------------------------------------
 // A transport may answer with its json alone, as one that parses by itself does.
 
@@ -1561,6 +1591,7 @@ static void makeResponse_letsGoOfAFailedCallsUnreadAnswer() {
 int main() {
   T_RUN(makeResponse_guardsMissingSpecResponseResult);
   T_RUN(makePoint_allowEntryMayNameAnAction);
+  T_RUN(makePoint_aPathParameterInsideASegmentMustBeFilled);
   T_RUN(makeResponse_4xxSetsResultErrAndCopiesHeaders);
   T_RUN(makeResponse_2xxParsesBodyAndMarksOk);
   T_RUN(resultBody_readsAFilePointsJsonErrorPastAByteOrderMark);

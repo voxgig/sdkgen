@@ -324,6 +324,28 @@ class PipelineTest extends TestCase
         $this->assertStringContainsString('Operation "load:audio"', $err->getMessage());
     }
 
+    public function test_make_point_a_path_parameter_inside_a_segment_is_one_that_the_call_must_fill(): void
+    {
+        $point = fn(string $last, string ...$names) => [
+            'method' => 'GET', 'parts' => ['air', $last],
+            'args' => ['params' => array_map(fn($name) => ['name' => $name, 'reqd' => true], $names)],
+            'select' => ['exist' => [...$names, 'key']]];
+        $pair = $point('at?city={city}&country={country}', 'city', 'country');
+        $code = $point('in?code={code}', 'code');
+        $chosen = function (array $reqmatch) use ($pair, $code) {
+            $ctx = self::ctx(['options' => ['allow' => ['op' => ['list']]], 'reqmatch' => $reqmatch, 'match' => []]);
+            $ctx->op = new ProjectNameOperation([
+                'name' => 'list', 'entity' => 'air', 'input' => 'match', 'points' => [$pair, $code]]);
+            [$got, $err] = ProjectNameMakePoint::call($ctx);
+            return $err ?? $got;
+        };
+        $this->assertSame($code, $chosen(['code' => 'c1']));
+        $this->assertSame($pair, $chosen(['city' => 'a', 'country' => 'b']));
+        $refused = $chosen(['city' => 'a']);
+        $this->assertSame('point_no_match', self::code($refused));
+        $this->assertStringContainsString('(missing: country)', $refused->getMessage());
+    }
+
     public function test_make_spec_short_circuits_a_feature_supplied_spec(): void
     {
         $preset = new ProjectNameSpec(['method' => 'GET']);

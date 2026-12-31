@@ -232,6 +232,33 @@ class TestMakePointAndMakeSpec:
         assert err is None
         assert out is seat
 
+    def test_a_path_parameter_inside_a_segment_is_one_that_the_call_must_fill(self):
+        client = _client()
+
+        def point(last, *names):
+            return {"method": "GET", "parts": ["air", last],
+                    "args": {"params": [{"name": name, "reqd": True} for name in names]},
+                    "select": {"exist": [*names, "key"]}}
+
+        pair = point("at?city={city}&country={country}", "city", "country")
+        code = point("in?code={code}", "code")
+
+        def chosen(reqmatch):
+            ctx = _ctx(client, opname="list")
+            ctx.op = ProjectNameOperation({"name": "list", "entity": "air",
+                                           "input": "match", "points": [pair, code]})
+            _own(ctx, {"allow": {"op": ["list"]}})
+            ctx.reqmatch = reqmatch
+            ctx.match = {}
+            out, err = client._utility.make_point(ctx)
+            return err if err is not None else out
+
+        assert chosen({"code": "c1"}) is code
+        assert chosen({"city": "a", "country": "b"}) is pair
+        refused = chosen({"city": "a"})
+        assert refused.code == "point_no_match"
+        assert "(missing: country)" in str(refused)
+
     def test_make_spec_short_circuits_a_feature_supplied_spec(self):
         client = _client()
         ctx = _ctx(client, opname="load")

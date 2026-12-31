@@ -97,11 +97,13 @@ fields of the endpoint's body and the argument is none of them, since its other
 arguments are the record's.
 
 A call without `$action` that satisfies no endpoint takes the entity's
-own endpoint among those it can fill; when none can be filled, it fails
-with `point_no_match`, naming the missing path parameters. A call that names
-an `$action` takes that action's endpoint. When the action names an
-endpoint but the call lacks a field the endpoint requires, it fails with
-`point_no_match` as well, naming the missing fields. Only an action that
+own endpoint among those it can fill. It fills one when it gives each
+parameter of the path, also one that shares its segment with other text, as
+in `/reports/{id}.csv` or `/forecast?city={city}`. When none can be filled,
+the call fails with `point_no_match`, naming the missing path parameters. A
+call that names an `$action` takes that action's endpoint. When the action
+names an endpoint but the call lacks a field the endpoint requires, it fails
+with `point_no_match` as well, naming the missing fields. Only an action that
 no endpoint declares fails with `point_action_invalid`.
 
 **Migration.** Before this release a call that named a declared action

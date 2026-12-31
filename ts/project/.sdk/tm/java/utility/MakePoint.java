@@ -51,8 +51,10 @@ final class MakePoint {
     if (parts instanceof List) {
       for (Object part : (List<Object>) parts) {
         java.util.regex.Matcher found = PATH_PARAM.matcher(String.valueOf(part));
-        if (found.matches() && Param.paramValue(ctx, point, found.group(1)) == null) {
-          missing.add(found.group(1));
+        while (found.find()) {
+          if (Param.paramValue(ctx, point, found.group(1)) == null) {
+            missing.add(found.group(1));
+          }
         }
       }
     }

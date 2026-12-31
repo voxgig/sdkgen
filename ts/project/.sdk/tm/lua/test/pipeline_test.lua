@@ -233,6 +233,36 @@ describe("pipeline", function()
       assert.are.equal("point_op_allow", point("list", RECORD))
     end)
 
+    it("a path parameter inside a segment is one that the call must fill", function()
+      local function point(last, ...)
+        local params, exist = {}, { ... }
+        for i, name in ipairs(exist) do
+          params[i] = { name = name, reqd = true }
+        end
+        exist[#exist + 1] = "key"
+        return { method = "GET", parts = { "air", last }, args = { params = params },
+          select = { exist = exist } }
+      end
+      local pair = point("at?city={city}&country={country}", "city", "country")
+      local code = point("in?code={code}", "code")
+      local function chosen(reqmatch)
+        local ctx = base_ctx({
+          op = Operation.new({ name = "list", entity = "air", input = "match",
+            points = { pair, code } }),
+          options = { allow = { op = { "list" } } },
+        })
+        ctx.reqmatch = reqmatch
+        ctx.match = {}
+        local out, err = ctx.utility.make_point(ctx)
+        return err or out
+      end
+      assert.are.equal(code, chosen({ code = "c1" }))
+      assert.are.equal(pair, chosen({ city = "a", country = "b" }))
+      local refused = chosen({ city = "a" })
+      assert.are.equal("point_no_match", refused.code)
+      assert.is_truthy(tostring(refused.msg):find("(missing: country)", 1, true))
+    end)
+
     it("make_point rejects an operation with no endpoints", function()
       local ctx = base_ctx({ op = Operation.new({ name = "load" }) })
       local _, err = ctx.utility.make_point(ctx)

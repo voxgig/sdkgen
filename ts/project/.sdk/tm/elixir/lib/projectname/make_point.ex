@@ -42,15 +42,11 @@ defmodule ProjectName.MakePoint do
   # The path parameters of a point that neither the call nor the entity gives
   # a value for, looked up as param_impl looks them up.
   defp unfilled(ctx, point) do
-    Enum.flat_map(H.elements(S.getprop(point, "parts")), fn part ->
-      case is_binary(part) && Regex.run(~r/\A\{([^{}\/]+)\}\z/, part) do
-        [_, name] ->
-          if Param.param_value(ctx, point, name) != nil, do: [], else: [name]
-
-        _ ->
-          []
-      end
-    end)
+    for part <- H.elements(S.getprop(point, "parts")),
+        is_binary(part),
+        [_, name] <- Regex.scan(~r/\{([^{}\/]+)\}/, part),
+        Param.param_value(ctx, point, name) == nil,
+        do: name
   end
 
   defp path_params(point) do

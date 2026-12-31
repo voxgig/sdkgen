@@ -1536,6 +1536,54 @@ fn pipeline_make_point_allow_entry_may_name_an_action() {
     assert_eq!(point("list", r()), denied);
 }
 
+#[test]
+fn pipeline_make_point_a_path_parameter_inside_a_segment_is_one_that_the_call_must_fill() {
+    let (client, utility) = pl_client(Value::Noval);
+    let texts = |list: &[&str]| ja(list.iter().map(|text| Value::str(*text)).collect());
+    let inside = |last: &str, names: &[&str]| {
+        let param = |name: &&str| jo(vec![("name", Value::str(*name)), ("reqd", Value::Bool(true))]);
+        let exist: Vec<&str> = names.iter().copied().chain(["key"]).collect();
+        jo(vec![
+            ("method", Value::str("GET")),
+            ("parts", texts(&["air", last])),
+            ("args", jo(vec![("params", ja(names.iter().map(param).collect()))])),
+            ("select", jo(vec![("exist", texts(&exist))])),
+        ])
+    };
+    let pair = inside("at?city={city}&country={country}", &["city", "country"]);
+    let code = inside("in?code={code}", &["code"]);
+    let chosen = |reqmatch: Value| {
+        let ctx = utility.make_context(
+            CtxSpec {
+                opname: Some("list".to_string()),
+                client: Some(client.clone()),
+                utility: Some(utility.clone()),
+                options: Some(at_path(&jo(vec![("allow", jo(vec![("op", texts(&["list"]))]))]))),
+                ..Default::default()
+            },
+            None,
+        );
+        *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+            ("entity", Value::str("air")),
+            ("name", Value::str("list")),
+            ("input", Value::str("match")),
+            ("points", ja(vec![pair.clone(), code.clone()])),
+        ])));
+        *ctx.reqmatch.borrow_mut() = reqmatch;
+        *ctx.mtch.borrow_mut() = Value::empty_map();
+        utility.make_point(&ctx).map_err(|e| format!("{} {}", e.code, e.msg))
+    };
+    let city = || ("city", Value::str("a"));
+    assert_eq!(chosen(jo(vec![("code", Value::str("c1"))])), Ok(code.clone()));
+    assert_eq!(chosen(jo(vec![city(), ("country", Value::str("b"))])), Ok(pair.clone()));
+    let refused = chosen(jo(vec![city()])).expect_err("a call that fills half of a route");
+    assert!(
+        refused.starts_with("point_no_match ") && refused.contains("(missing: country)"),
+        "{}",
+        refused
+    );
+}
+
 // An allow list names whole operations and methods, in any case: an entry is
 // never split, and never matches part of a name.
 #[test]

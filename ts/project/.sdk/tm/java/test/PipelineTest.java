@@ -1291,8 +1291,7 @@ public class PipelineTest {
 
   // --- makePoint: allow.op ---------------------------------------------------
 
-  static Object plPoint(String allow, Map<String, Object> reqmatch,
-      List<Object> points) {
+  static Object plChosen(String allow, Map<String, Object> reqmatch, List<Object> points) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
@@ -1303,8 +1302,12 @@ public class PipelineTest {
     ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", List.of(allow))));
     ctx.reqmatch = reqmatch;
     ctx.match = new LinkedHashMap<>();
+    return utility.makePoint.apply(ctx);
+  }
+
+  static Object plPoint(String allow, Map<String, Object> reqmatch, List<Object> points) {
     try {
-      return utility.makePoint.apply(ctx);
+      return plChosen(allow, reqmatch, points);
     }
     catch (SdkError e) {
       return e.code;
@@ -1333,6 +1336,30 @@ public class PipelineTest {
     assertTrue(audio == plPoint("load", action, points));
     assertTrue(plain == plPoint("load", record, points));
     assertEquals("point_op_allow", plPoint("list", record, points));
+  }
+
+  static Map<String, Object> plInside(String last, String... names) {
+    List<Object> params = new ArrayList<>();
+    List<Object> exist = new ArrayList<>(List.of("key"));
+    for (String name : names) {
+      params.add(fhMap("name", name, "reqd", true));
+      exist.add(name);
+    }
+    return fhMap("method", "GET", "parts", List.of("air", last),
+        "args", fhMap("params", params), "select", fhMap("exist", exist));
+  }
+
+  @Test
+  public void makePoint_aPathParameterInsideASegmentIsOneThatTheCallMustFill() {
+    Map<String, Object> pair = plInside("at?city={city}&country={country}", "city", "country");
+    Map<String, Object> code = plInside("in?code={code}", "code");
+    List<Object> points = List.of(pair, code);
+
+    assertSame(code, plPoint("load", fhMap("code", "c1"), points));
+    assertSame(pair, plPoint("load", fhMap("city", "a", "country", "b"), points));
+    SdkError refused = assertThrows(SdkError.class, () -> plChosen("load", fhMap("city", "a"), points));
+    assertEquals("point_no_match", refused.code);
+    assertTrue(refused.getMessage().contains("(missing: country)"), refused.getMessage());
   }
 
   // --- what a call passes ---------------------------------------------------

@@ -137,6 +137,33 @@ let () =
       is_point "op admits plain" plain (point "load" (r ()));
       is_err "other op" (point "list" (r ())));
 
+  test "make_point.a_parameter_inside_a_segment_must_be_filled" (fun () ->
+      let cl = client () in
+      let param n = jo [("name", Str n); ("reqd", Bool true)] in
+      let inside last names =
+        jo [("method", Str "GET"); ("parts", ja [Str "air"; Str last]);
+            ("args", jo [("params", ja (List.map param names))]);
+            ("select", jo [("exist", ja (List.map (fun n -> Str n) (names @ ["key"])))])] in
+      let pair = inside "at?city={city}&country={country}" ["city"; "country"] in
+      let code = inside "in?code={code}" ["code"] in
+      let chosen reqmatch =
+        let ctx = own_options (mk_ctx cl "list") (jo [("allow", jo [("op", lst [Str "list"])])]) in
+        ctx.c_op <- new_operation (jo [("name", Str "list"); ("entity", Str "air");
+                                       ("input", Str "match"); ("points", ja [pair; code])]);
+        ctx.c_reqmatch <- jo reqmatch;
+        ctx.c_match <- empty_map ();
+        cl.cl_utility.u_make_point ctx in
+      let is_point name want got = match got with
+        | (_, Some e) -> failwith (name ^ ": " ^ e.err_code)
+        | (p, None) -> check name (p == want) in
+      is_point "a code" code (chosen [("code", Str "c1")]);
+      is_point "a city and a country" pair (chosen [("city", Str "a"); ("country", Str "b")]);
+      match chosen [("city", Str "a")] with
+      | (_, Some e) ->
+        check_str "code" e.err_code "point_no_match";
+        check "missing" (substr_contains e.err_msg "(missing: country)")
+      | _ -> failwith "expected point_no_match");
+
   test "make_point.rejects_no_endpoints" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "load" in

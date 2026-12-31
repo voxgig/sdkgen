@@ -811,11 +811,10 @@ fn unfilled_params(ctx: *Context, point: Value) [][]const u8 {
     if (parts == .array) {
         for (parts.array.data.items) |part| {
             if (part != .string) continue;
-            const text = part.string;
-            if (text.len < 3 or '{' != text[0] or '}' != text[text.len - 1] or
-                std.mem.indexOfAny(u8, text[1 .. text.len - 1], "{}/") != null) continue;
-            const name = text[1 .. text.len - 1];
-            if (h.is_noval(param_value(ctx, point, name))) missing.append(h.A(), name) catch {};
+            for (placeholders(part.string)) |found| {
+                const name = found[1 .. found.len - 1];
+                if (h.is_noval(param_value(ctx, point, name))) missing.append(h.A(), name) catch {};
+            }
         }
     }
     return missing.toOwnedSlice(h.A()) catch &.{};

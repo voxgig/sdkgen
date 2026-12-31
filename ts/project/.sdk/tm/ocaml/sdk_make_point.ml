@@ -11,12 +11,10 @@ open Sdk_param
 let unfilled_params (ctx : ctx) (point : value) : string list =
   match getp point "parts" with
   | List r ->
-    List.filter_map (fun part ->
-        match part with
-        | Str s when placeholders s = [s] ->
-          let name = String.sub s 1 (String.length s - 2) in
-          (match param_value ctx point name with Noval | Null -> Some name | _ -> None)
-        | _ -> None) !r
+    List.concat_map (fun part -> match part with Str s -> placeholders s | _ -> []) !r
+    |> List.filter_map (fun found ->
+        let name = String.sub found 1 (String.length found - 2) in
+        match param_value ctx point name with Noval | Null -> Some name | _ -> None)
   | _ -> []
 
 let path_params (point : value) : value list =

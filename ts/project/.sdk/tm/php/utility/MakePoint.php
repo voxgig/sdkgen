@@ -18,10 +18,10 @@ class ProjectNameMakePoint
     {
         $parts = \Voxgig\Struct\Struct::getprop($point, 'parts');
         $missing = [];
-        foreach (is_array($parts) ? $parts : [] as $part) {
-            if (is_string($part) && preg_match('/^\{([^{}\/]+)\}$/D', $part, $found) &&
-                null === ProjectNameParam::value($ctx, $point, $found[1])) {
-                $missing[] = $found[1];
+        preg_match_all('/\{([^{}\/]+)\}/', implode('/', is_array($parts) ? $parts : []), $found);
+        foreach ($found[1] as $name) {
+            if (null === ProjectNameParam::value($ctx, $point, $name)) {
+                $missing[] = $name;
             }
         }
         return $missing;

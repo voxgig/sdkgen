@@ -1343,6 +1343,50 @@ func TestPipelineMakePointRoute(t *testing.T) {
 	}
 }
 
+// A path parameter inside a segment is one that the call must fill, and one
+// that a refusal names.
+func TestPipelineMakePointInsideASegment(t *testing.T) {
+	point := func(last string, names ...any) map[string]any {
+		params := []any{}
+		for _, name := range names {
+			params = append(params, map[string]any{"name": name, "reqd": true})
+		}
+		return map[string]any{"method": "GET", "parts": []any{"air", last},
+			"args":   map[string]any{"params": params},
+			"select": map[string]any{"exist": append(names, "key")}}
+	}
+	pair := "at?city={city}&country={country}"
+	code := "in?code={code}"
+	client, utility := plClient(t, nil)
+	chosen := func(reqmatch map[string]any) (map[string]any, error) {
+		ctx := plCtx(client, utility, nil)
+		ctx.Op = sdk.NewOperation(map[string]any{"name": "list", "entity": "air", "input": "match",
+			"points": []any{point(pair, "city", "country"), point(code, "code")}})
+		ctx.Options = atPath(map[string]any{"allow": map[string]any{"op": []any{"list"}}})
+		ctx.Optable = nil
+		ctx.Reqmatch = reqmatch
+		ctx.Match = map[string]any{}
+		return utility.MakePoint(ctx)
+	}
+	for _, c := range []struct {
+		reqmatch map[string]any
+		last     string
+	}{
+		{map[string]any{"code": "c1"}, code},
+		{map[string]any{"city": "a", "country": "b"}, pair},
+	} {
+		got, err := chosen(c.reqmatch)
+		if err != nil || c.last != got["parts"].([]any)[1] {
+			t.Errorf("reqmatch %v: expected %q, got %v %v", c.reqmatch, c.last, got["parts"], err)
+		}
+	}
+	_, err := chosen(map[string]any{"city": "a"})
+	se, ok := err.(*sdk.ProjectNameError)
+	if !ok || "point_no_match" != se.Code || !strings.Contains(se.Error(), "(missing: country)") {
+		t.Errorf("expected point_no_match for country, got %v", err)
+	}
+}
+
 func TestPipelineFeatureAdd(t *testing.T) {
 	t.Run("appends-by-default", func(t *testing.T) {
 		client, utility := plClient(t, nil)

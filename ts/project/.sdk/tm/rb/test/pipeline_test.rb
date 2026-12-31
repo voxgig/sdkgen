@@ -273,6 +273,31 @@ class PipelineTest < Minitest::Test
     assert_same seat, out
   end
 
+  def test_make_point_a_path_parameter_inside_a_segment_is_one_that_the_call_must_fill
+    point = ->(last, *names) {
+      { "method" => "GET", "parts" => ["air", last],
+        "args" => { "params" => names.map { |name| { "name" => name, "reqd" => true } } },
+        "select" => { "exist" => names + ["key"] } }
+    }
+    pair = point.call("at?city={city}&country={country}", "city", "country")
+    code = point.call("in?code={code}", "code")
+    chosen = ->(reqmatch) {
+      ctx = make_ctx
+      ctx.op = ProjectNameOperation.new({
+        "name" => "list", "entity" => "air", "input" => "match", "points" => [pair, code] })
+      own(ctx, { "allow" => { "op" => ["list"] } })
+      ctx.reqmatch = reqmatch
+      ctx.match = {}
+      out, err = @utility.make_point.call(ctx)
+      err.nil? ? out : err
+    }
+    assert_same code, chosen.call({ "code" => "c1" })
+    assert_same pair, chosen.call({ "city" => "a", "country" => "b" })
+    refused = chosen.call({ "city" => "a" })
+    assert_equal "point_no_match", refused.code
+    assert_includes refused.message, "(missing: country)"
+  end
+
 
   # === make_spec ===
 

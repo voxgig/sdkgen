@@ -27,9 +27,10 @@ func pathPlaceholders(_ text: String) -> [String] {
 private func unfilledParams(_ ctx: Context, _ point: VMap) -> [String] {
   var missing: [String] = []
   for part in gp(point, "parts").asList?.items ?? [] {
-    guard let text = part.asString, pathPlaceholders(text) == [text] else { continue }
-    let name = String(text.dropFirst().dropLast())
-    if isNil(paramValue(ctx, point, name)) { missing.append(name) }
+    for found in pathPlaceholders(part.asString ?? "") {
+      let name = String(found.dropFirst().dropLast())
+      if isNil(paramValue(ctx, point, name)) { missing.append(name) }
+    }
   }
   return missing
 }

@@ -120,6 +120,24 @@ describe('pipeline:makePoint + makeSpec', () => {
     strictEqual(point('load', { id: 'e1' }), plain)
   })
 
+  test('a path parameter inside a segment is one that the call must fill', () => {
+    const point = (last: string, ...names: string[]) => ({
+      method: 'GET', parts: ['air', last], select: { exist: [...names, 'key'] },
+      args: { params: names.map((name) => ({ name, reqd: true })) },
+    })
+    const pair = point('at?city={city}&country={country}', 'city', 'country')
+    const code = point('in?code={code}', 'code')
+    const chosen = (reqmatch: any) => (stdutil as any).makePoint(base({
+      op: { name: 'list', entity: 'air', input: 'match', points: [pair, code] },
+      options: { allow }, reqmatch, match: {},
+    }))
+    strictEqual(chosen({ code: 'c1' }), code)
+    strictEqual(chosen({ city: 'a', country: 'b' }), pair)
+    const refused = chosen({ city: 'a' })
+    strictEqual(refused.code, 'point_no_match')
+    ok(refused.message.includes('(missing: country)'), refused.message)
+  })
+
   test('an allow list names whole methods', () => {
     const ctx = base({
       op: { name: 'update', points: [] },

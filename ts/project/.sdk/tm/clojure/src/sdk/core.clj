@@ -2033,10 +2033,11 @@
 (defn- unfilled-params [ctx point]
   (let [parts (vs/getprop point "parts")]
     (if (vs/islist parts)
-      (vec (keep (fn [part]
-                   (when-let [[_ pname] (and (string? part) (re-matches #"\{([^{}/]+)\}" part))]
-                     (when (nil? (param-value ctx point pname)) pname)))
-                 (vec parts)))
+      (vec (for [part (vec parts)
+                 :when (string? part)
+                 [_ pname] (re-seq #"\{([^{}/]+)\}" part)
+                 :when (nil? (param-value ctx point pname))]
+             pname))
       [])))
 
 (declare select-point)

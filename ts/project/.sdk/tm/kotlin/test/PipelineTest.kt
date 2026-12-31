@@ -1061,7 +1061,7 @@ class PipelineTest {
 
   // --- makePoint: allow.op ---------------------------------------------------
 
-  private fun plPoint(allow: String, reqmatch: MutableMap<String, Any?>, points: MutableList<Any?>): Any? {
+  private fun plChosen(allow: String, reqmatch: MutableMap<String, Any?>, points: MutableList<Any?>): Any? {
     val client = plClient(null)
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
@@ -1071,12 +1071,15 @@ class PipelineTest {
     ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", mutableListOf<Any?>(allow))))
     ctx.reqmatch = reqmatch
     ctx.match = linkedMapOf()
-    return try {
-      utility.makePoint(ctx)
+    return utility.makePoint(ctx)
+  }
+
+  private fun plPoint(allow: String, reqmatch: MutableMap<String, Any?>, points: MutableList<Any?>): Any? =
+    try {
+      plChosen(allow, reqmatch, points)
     } catch (e: SdkError) {
       e.code
     }
-  }
 
   @Test
   fun makePoint_allowListEntryMayNameAnAction() {
@@ -1096,6 +1099,24 @@ class PipelineTest {
     assertTrue(audio === plPoint("load", action, points))
     assertTrue(plain === plPoint("load", record, points))
     assertEquals("point_op_allow", plPoint("list", record, points))
+  }
+
+  private fun plInside(last: String, vararg names: String): MutableMap<String, Any?> =
+    fhMap("method", "GET", "parts", mutableListOf<Any?>("air", last),
+      "args", fhMap("params", names.map { fhMap("name", it, "reqd", true) }.toMutableList<Any?>()),
+      "select", fhMap("exist", (names.toList() + "key").toMutableList<Any?>()))
+
+  @Test
+  fun makePoint_aPathParameterInsideASegmentIsOneThatTheCallMustFill() {
+    val pair = plInside("at?city={city}&country={country}", "city", "country")
+    val code = plInside("in?code={code}", "code")
+    val points = mutableListOf<Any?>(pair, code)
+
+    assertSame(code, plPoint("load", fhMap("code", "c1"), points))
+    assertSame(pair, plPoint("load", fhMap("city", "a", "country", "b"), points))
+    val refused = assertThrows(SdkError::class.java) { plChosen("load", fhMap("city", "a"), points) }
+    assertEquals("point_no_match", refused.code)
+    assertTrue(refused.message!!.contains("(missing: country)"), refused.message)
   }
 
   @Test

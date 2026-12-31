@@ -1,7 +1,6 @@
 package utility
 
 import (
-	"regexp"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -45,8 +44,6 @@ func ownPoint(points []map[string]any) map[string]any {
 	return best
 }
 
-var pathParamRe = regexp.MustCompile(`^\{([^{}/]+)\}$`)
-
 // The path parameters of a point that neither the call nor the entity gives
 // a value for, looked up as prepareParamsUtil looks them up.
 func unfilledParams(ctx *core.Context, point map[string]any) []string {
@@ -54,12 +51,11 @@ func unfilledParams(ctx *core.Context, point map[string]any) []string {
 	parts, _ := vs.GetProp(point, "parts").([]any)
 	for _, part := range parts {
 		text, _ := part.(string)
-		found := pathParamRe.FindStringSubmatch(text)
-		if nil == found {
-			continue
-		}
-		if nil == ParamValue(ctx, point, found[1]) {
-			missing = append(missing, found[1])
+		for _, found := range placeholderRe.FindAllString(text, -1) {
+			name := found[1 : len(found)-1]
+			if nil == ParamValue(ctx, point, name) {
+				missing = append(missing, name)
+			}
 		}
 	}
 	return missing

@@ -58,10 +58,12 @@ std::vector<std::string> unfilled(CtxPtr ctx, const Value& point) {
   for (const auto& part : *parts.as_list()) {
     if (!part.is_string()) continue;
     const std::string& text = part.as_string();
-    if (text.size() < 3 || '{' != text.front() ||
-        text.size() - 1 != text.find_first_of("{}/", 1) || '}' != text.back()) continue;
-    std::string name = text.substr(1, text.size() - 2);
-    if (is_nullish(paramValue(ctx, point, name))) missing.push_back(name);
+    for (size_t at = text.find('{'); std::string::npos != at; at = text.find('{', at + 1)) {
+      size_t end = text.find_first_of("{}/", at + 1);
+      if (std::string::npos == end || '}' != text[end] || at + 1 == end) continue;
+      std::string name = text.substr(at + 1, end - at - 1);
+      if (is_nullish(paramValue(ctx, point, name))) missing.push_back(name);
+    }
   }
   return missing;
 }

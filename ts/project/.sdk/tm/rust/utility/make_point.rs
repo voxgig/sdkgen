@@ -59,14 +59,12 @@ fn unfilled(ctx: &Rc<Context>, point: &Value) -> Vec<String> {
                 Value::Str(s) => s,
                 _ => continue,
             };
-            let found = placeholders(text);
-            if 1 != found.len() || found[0] != *text {
-                continue;
-            }
-            let name = &text[1..text.len() - 1];
-            let val = param_value(ctx, point, name);
-            if val.is_noval() || val.is_null() {
-                missing.push(name.to_string());
+            for found in placeholders(text) {
+                let name = &found[1..found.len() - 1];
+                let val = param_value(ctx, point, name);
+                if val.is_noval() || val.is_null() {
+                    missing.push(name.to_string());
+                }
             }
         }
     }

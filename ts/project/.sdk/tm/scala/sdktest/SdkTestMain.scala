@@ -1066,24 +1066,43 @@ object SdkTestMain {
       check("actionKeysClean.sensitive.cost", c != null && 5.0 == c.amount, "keys " + cost.ops.keySet()) }
   }
 
+  private def chosenPoint(allow: String, reqmatch: JMap[String, Object], points: Object*): Object = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctxmap = new LinkedHashMap[String, Object]()
+    ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+    val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+    ctx.op = new Operation(om("name" -> "load", "entity" -> "episode", "input" -> "match", "points" -> jl(points*)))
+    ctx.optable = null
+    ctx.options = SdkTestSupport.atPath(om("allow" -> om("op" -> jl(allow))))
+    ctx.reqmatch = reqmatch
+    ctx.matchData = new LinkedHashMap[String, Object]()
+    utility.makePoint(ctx)
+  }
+
+  private def testInsideSegment(): Unit = {
+    def param(name: String): Object = om("name" -> name, "reqd" -> B(true))
+    val pair = om("method" -> "GET", "parts" -> jl("air", "at?city={city}&country={country}"),
+      "args" -> om("params" -> jl(param("city"), param("country"))),
+      "select" -> om("exist" -> jl("city", "country", "key")))
+    val code = om("method" -> "GET", "parts" -> jl("air", "in?code={code}"),
+      "args" -> om("params" -> jl(param("code"))), "select" -> om("exist" -> jl("code", "key")))
+    def chosen(reqmatch: JMap[String, Object]): Object =
+      try chosenPoint("load", reqmatch, pair, code)
+      catch { case e: SdkError => e.code + " " + e.getMessage }
+    check("insideSegment.code", code eq chosen(om("code" -> "c1")), "expected the point that a code fills")
+    check("insideSegment.pair", pair eq chosen(om("city" -> "a", "country" -> "b")), "expected the other point")
+    val refused = String.valueOf(chosen(om("city" -> "a")))
+    check("insideSegment.refused", refused.startsWith("point_no_match ") && refused.contains("(missing: country)"), refused)
+  }
+
   private def testAllowAction(): Unit = {
     val plain = om("method" -> "GET", "parts" -> jl("episode", "{id}"), "select" -> om("exist" -> jl("id")))
     val audio = om("method" -> "GET", "parts" -> jl("episode", "{id}", "audio"),
       "select" -> om("exist" -> jl("id"), "$action" -> "audio"))
-    def point(allow: String, reqmatch: JMap[String, Object]): Object = {
-      val client = ProjectNameSDK.testSDK()
-      val utility = client.getUtility()
-      val ctxmap = new LinkedHashMap[String, Object]()
-      ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
-      val ctx = utility.makeContext(ctxmap, client.getRootCtx())
-      ctx.op = new Operation(om("name" -> "load", "entity" -> "episode", "input" -> "match", "points" -> jl(plain, audio)))
-      ctx.optable = null
-      ctx.options = SdkTestSupport.atPath(om("allow" -> om("op" -> jl(allow))))
-      ctx.reqmatch = reqmatch
-      ctx.matchData = new LinkedHashMap[String, Object]()
-      try utility.makePoint(ctx)
+    def point(allow: String, reqmatch: JMap[String, Object]): Object =
+      try chosenPoint(allow, reqmatch, plain, audio)
       catch { case e: SdkError => e.code }
-    }
     val action = om("$action" -> "audio", "id" -> "e1")
     val record = om("id" -> "e1")
     check("allowAction.action", audio eq point("episode.load:audio", action), "expected the audio point")
@@ -4174,6 +4193,7 @@ object SdkTestMain {
       "ratelimit" -> testRatelimit, "cache" -> testCache, "cacheBodies" -> testCacheBodies,
       "cacheSizes" -> testCacheSizes, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
+      "insideSegment" -> testInsideSegment,
       "metrics" -> testMetrics, "sensitiveNames" -> testSensitiveNames, "telemetry" -> testTelemetry,
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,
       "clienttrack" -> testClienttrack,

@@ -1298,6 +1298,28 @@ static void test_make_point_allow_entry_may_name_an_action(void) {
   CHECK(err && strstr(err->msg, "Operation \"load:audio\""), "allow refusal names load:audio");
 }
 
+static voxgig_value* ap_param(const char* name) {
+  return cmap(2, "name", v_str(name), "reqd", v_bool(true));
+}
+
+static void test_make_point_a_path_parameter_inside_a_segment_must_be_filled(void) {
+  voxgig_value* pair = cmap(4, "method", v_str("GET"),
+                            "parts", clist(2, v_str("air"), v_str("at?city={city}&country={country}")),
+                            "args", cmap(1, "params", clist(2, ap_param("city"), ap_param("country"))),
+                            "select", cmap(1, "exist", clist(3, v_str("city"), v_str("country"), v_str("key"))));
+  voxgig_value* code = cmap(4, "method", v_str("GET"), "parts", clist(2, v_str("air"), v_str("in?code={code}")),
+                            "args", cmap(1, "params", clist(1, ap_param("code"))),
+                            "select", cmap(1, "exist", clist(2, v_str("code"), v_str("key"))));
+  AP_PLAIN = pair;
+  AP_AUDIO = code;
+  CHECK(ap_is("load", cmap(1, "code", v_str("c1")), code), "a code takes the route that it fills");
+  CHECK(ap_is("load", cmap(2, "city", v_str("a"), "country", v_str("b")), pair), "a city and a country take theirs");
+  PNError* err = NULL;
+  ap_point("load", cmap(1, "city", v_str("a")), &err);
+  CHECK(err && 0 == strcmp(err->code, "point_no_match") && strstr(err->msg, "(missing: country)"),
+        "a city alone fills no route, and the refusal names country");
+}
+
 static voxgig_value* marked_chunk(void* ud, voxgig_value* arg) {
   int* left = (int*)ud;
   (void)arg;
@@ -1941,6 +1963,7 @@ int main(void) {
     }
   }
   RUN(test_make_point_allow_entry_may_name_an_action);
+  RUN(test_make_point_a_path_parameter_inside_a_segment_must_be_filled);
   RUN(test_result_body_reads_a_file_points_json_error_past_a_byte_order_mark);
   RUN(test_an_answer_is_read_by_its_json_unless_it_says_it_has_no_body);
   RUN(test_an_answer_reads_the_same_through_the_cache);

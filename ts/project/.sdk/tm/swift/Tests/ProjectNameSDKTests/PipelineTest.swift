@@ -88,6 +88,49 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(point("list", recordArg()) as? String, "point_op_allow")
   }
 
+  func testAPathParameterInsideASegmentIsOneThatTheCallMustFill() throws {
+    let (client, utility) = plClient(nil)
+
+    func inside(_ last: String, _ names: String...) -> VMap {
+      var params: [Value] = []
+      var exist: [Value] = []
+      for name in names {
+        params.append(.map(vm(("name", .string(name)), ("reqd", .bool(true)))))
+        exist.append(.string(name))
+      }
+      exist.append(.string("key"))
+      return vm(
+        ("method", .string("GET")),
+        ("parts", .list([.string("air"), .string(last)])),
+        ("args", .map(vm(("params", .list(VList(params)))))),
+        ("select", .map(vm(("exist", .list(VList(exist)))))))
+    }
+    let pair = inside("at?city={city}&country={country}", "city", "country")
+    let code = inside("in?code={code}", "code")
+
+    func chosen(_ reqmatch: VMap) throws -> VMap? {
+      let ctx = plCtx(client, utility, nil)
+      ctx.op = Operation(vm(
+        ("name", .string("list")),
+        ("entity", .string("air")),
+        ("input", .string("match")),
+        ("points", .list([.map(pair), .map(code)]))))
+      ctx.optable = nil
+      ctx.options = SdkRunner.atPath(vm(("allow", .map(vm(("op", .list([.string("list")])))))))
+      ctx.reqmatch = reqmatch
+      ctx.match = VMap()
+      return try utility.makePoint(ctx)
+    }
+
+    XCTAssertTrue(try chosen(vm(("code", .string("c1")))) === code)
+    XCTAssertTrue(try chosen(vm(("city", .string("a")), ("country", .string("b")))) === pair)
+    XCTAssertThrowsError(try chosen(vm(("city", .string("a"))))) { error in
+      let refused = error as? ProjectNameError
+      XCTAssertEqual(refused?.code, "point_no_match")
+      XCTAssertTrue(refused?.message.contains("(missing: country)") == true, "\(refused?.message ?? "no error")")
+    }
+  }
+
   // --- feature order ------------------------------------------------------
 
   // resolveOpts runs makeOptions over an options.feature value (map or list),

@@ -153,6 +153,59 @@ public class PipelineTest
         Assert.Equal("point_op_allow", Point("list", Record()));
     }
 
+    [Fact]
+    public void APathParameterInsideASegmentIsOneThatTheCallMustFill()
+    {
+        var (client, utility) = PlClient(null);
+
+        Dictionary<string, object?> Inside(string last, params string[] names) => new()
+        {
+            ["method"] = "GET",
+            ["parts"] = new List<object?> { "air", last },
+            ["args"] = new Dictionary<string, object?>
+            {
+                ["params"] = names.Select(name => (object?)new Dictionary<string, object?>
+                {
+                    ["name"] = name,
+                    ["reqd"] = true,
+                }).ToList(),
+            },
+            ["select"] = new Dictionary<string, object?>
+            {
+                ["exist"] = new List<object?>(names) { "key" },
+            },
+        };
+
+        var pair = Inside("at?city={city}&country={country}", "city", "country");
+        var code = Inside("in?code={code}", "code");
+
+        object? Chosen(Dictionary<string, object?> reqmatch)
+        {
+            var ctx = PlCtx(client, utility, null);
+            ctx.Op = new Operation(new Dictionary<string, object?>
+            {
+                ["name"] = "list",
+                ["entity"] = "air",
+                ["input"] = "match",
+                ["points"] = new List<object?> { pair, code },
+            });
+            ctx.Optable = null;
+            ctx.Options = TestRunner.AtPath(new Dictionary<string, object?>
+            {
+                ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "list" } },
+            });
+            ctx.Reqmatch = reqmatch;
+            ctx.Match = new Dictionary<string, object?>();
+            return utility.MakePoint(ctx);
+        }
+
+        Assert.Same(code, Chosen(new() { ["code"] = "c1" }));
+        Assert.Same(pair, Chosen(new() { ["city"] = "a", ["country"] = "b" }));
+        var refused = Assert.Throws<ProjectNameError>(() => Chosen(new() { ["city"] = "a" }));
+        Assert.Equal("point_no_match", refused.Code);
+        Assert.Contains("(missing: country)", refused.Message);
+    }
+
     // --- feature order ------------------------------------------------------
 
     // ResolveOpts runs makeOptions over an options.feature value (map or list)

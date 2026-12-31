@@ -50,9 +50,10 @@ private fun unfilledParams(ctx: Context, point: Map<String, Any?>?): List<String
   val parts = Struct.getprop(point, "parts") as? List<*> ?: return emptyList()
   val missing = mutableListOf<String>()
   for (part in parts) {
-    val found = PATH_PARAM.matchEntire(part as? String ?: "") ?: continue
-    if (paramValue(ctx, point, found.groupValues[1]) == null) {
-      missing.add(found.groupValues[1])
+    for (found in PATH_PARAM.findAll(part as? String ?: "")) {
+      if (paramValue(ctx, point, found.groupValues[1]) == null) {
+        missing.add(found.groupValues[1])
+      }
     }
   }
   return missing

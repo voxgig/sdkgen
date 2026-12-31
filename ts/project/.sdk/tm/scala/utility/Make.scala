@@ -117,10 +117,9 @@ object MakePoint {
         while (it.hasNext) {
           it.next() match {
             case text: String =>
-              text match {
-                case PathParam(name) =>
-                  if (Param.paramValue(ctx, point, name) == null) missing += name
-                case _ =>
+              for (found <- PathParam.findAllMatchIn(text)) {
+                val name = found.group(1)
+                if (Param.paramValue(ctx, point, name) == null) missing += name
               }
             case _ =>
           }
