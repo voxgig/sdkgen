@@ -723,7 +723,7 @@ fn origin_a_redirect_to_a_declared_server_keeps_the_credential() {
     assert_eq!((1, &world.declared), (sent.len(), &sent[0].origin));
     assert_eq!(format!("Bearer {}", BEARER), sent[0].header("authorization"));
     assert_eq!(KEY, sent[0].header("x-api-key"));
-    assert_eq!(format!("sid={}", COOKIE), sent[0].header("cookie"));
+    assert_eq!(format!("origin-probe={}", COOKIE), sent[0].header("cookie"));
     assert_eq!(OPT, sent[0].header("x-opt"));
 }
 
@@ -960,7 +960,7 @@ fn loaded(options: &Value, name: &str, declared: Option<Value>) {
 // The options of a client holding a credential its scheme sends as given, where
 // this SDK declares one, else its auth is off.
 fn credentialed(over: Vec<(&str, Value)>) -> (Value, bool) {
-    let headers = jo(vec![("x-opt", text(OPT)), ("cookie", text(format!("sid={}", COOKIE)))]);
+    let headers = jo(vec![("x-opt", text(OPT)), ("cookie", text(format!("origin-probe={}", COOKIE)))]);
     let held = if sets().is_empty() { None } else { keyed(&key(BEARER), &RAW) };
     let (options, keyed) = (held.clone().unwrap_or_else(Value::empty_map), held.is_some());
     place(&options, "auth.active", Value::Bool(keyed), true);
@@ -969,6 +969,19 @@ fn credentialed(over: Vec<(&str, Value)>) -> (Value, bool) {
         setp(&options, name, value);
     }
     (options, keyed)
+}
+
+// Whether this SDK's credential is itself a header named Cookie, which the API
+// is then sent in place of the options'.
+fn replaced() -> bool {
+    let auth = keyed(&key(BEARER), &RAW).map_or(Value::Noval, |held| getp(&scheme_of(&held), "auth"));
+    !matches!(get_str(&auth, "in").as_deref(), Some("query" | "cookie"))
+        && get_str(&auth, "name").map_or(false, |name| name.eq_ignore_ascii_case("cookie"))
+}
+
+// The caller's own cookie, beside which the SDK may place its credential's.
+fn cookie_held(arrival: &Arrival) -> bool {
+    replaced() || arrival.header("cookie").contains(COOKIE)
 }
 
 fn unkeyed(keyed: bool) -> bool {
@@ -994,7 +1007,7 @@ fn origin_direct_sends_its_credential_where_the_client_has_no_base() {
     assert_eq!(world.otherhost, sent[0].origin);
     assert!(sent[0].holds(BEARER), "{:?}", sent[0]);
     assert_eq!(OPT, sent[0].header("x-opt"));
-    assert!(sent[0].header("cookie").contains(COOKIE), "{:?}", sent[0]);
+    assert!(cookie_held(&sent[0]), "{:?}", sent[0]);
 }
 
 #[test]
@@ -1050,7 +1063,7 @@ fn origin_a_clients_redirect_to_a_declared_server_keeps_its_credential() {
     assert_eq!(1, sent.len());
     assert_eq!(format!("{}/landed", world.declared), sent[0].origin.clone() + &sent[0].url);
     assert!(header_held(&sent[0]), "{:?}", sent[0]);
-    assert!(sent[0].header("cookie").contains(COOKIE), "{:?}", sent[0]);
+    assert!(cookie_held(&sent[0]), "{:?}", sent[0]);
     assert_eq!(OPT, sent[0].header("x-opt"));
 }
 

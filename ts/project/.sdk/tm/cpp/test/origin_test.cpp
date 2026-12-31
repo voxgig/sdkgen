@@ -606,7 +606,7 @@ static void a_redirect_to_a_declared_server_keeps_the_credential() {
   ASSERT_EQ(sent.line(), "GET " + LANDED, "the redirect");
   ASSERT_EQ(sent.header("authorization"), "Bearer " + BEARER, "authorization");
   ASSERT_EQ(sent.header("x-api-key"), KEY, "x-api-key");
-  ASSERT_EQ(sent.header("cookie"), "sid=" + COOKIE, "cookie");
+  ASSERT_EQ(sent.header("cookie"), "origin-probe=" + COOKIE, "cookie");
   ASSERT_EQ(sent.header("x-opt"), OPT, "x-opt");
 }
 
@@ -737,7 +737,7 @@ static Credentialed credentialed(World& world, const Options& more) {
     : sdktest::keyed(sdktest::asGiven(sdktest::credential(BEARER.c_str())), sdktest::RAW);
   Options given = {
     {"auth.active", Value(held.is_map())},
-    {"headers", textMap({{"x-opt", OPT}, {"cookie", "sid=" + COOKIE}})},
+    {"headers", textMap({{"x-opt", OPT}, {"cookie", "origin-probe=" + COOKIE}})},
     {"system.fetch", world.fetch()},
   };
   given.insert(given.end(), more.begin(), more.end());
@@ -748,10 +748,19 @@ static Credentialed credentialed(World& world, const Options& more) {
 
 static Value asked(const std::string& url) { return textMap({{"path", url}, {"method", "GET"}}); }
 
+// Whether this SDK's credential is itself a header named Cookie, which the API
+// is then sent in place of the options'.
+static bool replaced() {
+  const Value held = sdktest::keyed(sdktest::asGiven(sdktest::credential(BEARER.c_str())), sdktest::RAW);
+  const Value auth = mapget(sdktest::schemeOf(held), "auth");
+  const std::string where = as_str(mapget(auth, "in"));
+  return where != "query" && where != "cookie" && lowerOf(as_str(mapget(auth, "name"))) == "cookie";
+}
+
 // The caller's own cookie, beside which the SDK may place its credential's.
 static bool cookieHeld(const Arrival& arrival) {
   const std::string text = "; " + arrival.header("cookie") + ";";
-  return within(text, "; sid=" + COOKIE + ";");
+  return replaced() || within(text, "; origin-probe=" + COOKIE + ";");
 }
 
 static void direct_sends_its_credential_where_the_client_has_no_base() {

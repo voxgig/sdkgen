@@ -15,7 +15,7 @@ let refreshed = "REFRESHED-canary-t9q1z4"
 let opt = "OPTION-canary-o5h3j7"
 let session = "COOKIE-canary-c2m8l6"
 let hsecret = "HMAC-secret-s6v4p9"
-let cookie = "sid=" ^ session
+let cookie = "origin-probe=" ^ session
 
 let credential_names = ["authorization"; "cookie"; "x-api-key"; "x-hmac"]
 

@@ -282,7 +282,7 @@ struct Case {
 
 // What the pipeline gives an API request before the transport.
 inline Value apiHeaders() {
-  return textMap({{"authorization", "Bearer " + BEARER}, {"x-api-key", KEY}, {"x-opt", OPT}, {"cookie", "sid=" + COOKIE}});
+  return textMap({{"authorization", "Bearer " + BEARER}, {"x-api-key", KEY}, {"x-opt", OPT}, {"cookie", "origin-probe=" + COOKIE}});
 }
 
 struct Stack {
@@ -295,7 +295,7 @@ struct Stack {
   // features' wrappers over it, in the order given. Its schemes are the
   // case's, which this SDK need not declare.
   explicit Stack(World& world, const Case& how = {}) {
-    const std::string cookie = "sid=" + COOKIE;
+    const std::string cookie = "origin-probe=" + COOKIE;
     Value given = vmap({{"base", Value(API)}, {"headers", textMap({{"x-opt", OPT}, {"cookie", cookie}})},
                         {"auth", authOff()}, {"system", vmap({{"fetch", world.fetch()}})}});
     if (how.options.is_map()) {

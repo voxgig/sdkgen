@@ -606,13 +606,23 @@ defmodule ProjectName.OriginTest do
     held = if Omni.sets() != [], do: Omni.keyed(Omni.bound(S.jm([]), key: @bearer), Omni.raw())
     options = held || S.jm([])
     S.setpath(options, Omni.id_home("auth.active"), held != nil)
-    S.setpath(options, "headers", S.jm(["x-opt", @opt, "cookie", "sid=" <> @cookie]))
+    S.setpath(options, "headers", S.jm(["x-opt", @opt, "cookie", "origin-probe=" <> @cookie]))
     if base != nil, do: S.setpath(options, "base", base)
     {options, held != nil}
   end
 
+  # Whether this SDK's credential is itself a header named Cookie, which the API
+  # is then sent in place of the options'.
+  defp replaced? do
+    held = Omni.keyed(Omni.bound(S.jm([]), key: @bearer), Omni.raw())
+    auth = held && S.getprop(Omni.scheme_of(held), "auth")
+    S.getprop(auth, "in") not in ["query", "cookie"] and String.downcase(S.getprop(auth, "name") || "") == "cookie"
+  end
+
   # The caller's own cookie, beside which the SDK may place its credential's.
-  defp cookie_held?(sent), do: ("sid=" <> @cookie) in String.split(Map.get(sent.headers, "cookie", ""), "; ")
+  defp cookie_held?(sent) do
+    replaced?() or ("origin-probe=" <> @cookie) in String.split(Map.get(sent.headers, "cookie", ""), "; ")
+  end
 
   defp asking(url), do: S.jm(["path", url, "method", "GET"])
 

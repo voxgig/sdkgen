@@ -317,7 +317,7 @@ impl Stack {
     /// features' wrappers over it, in the order given. Its schemes are the
     /// case's, which this SDK need not declare.
     pub fn new(world: &World, case: Case) -> Stack {
-        let cookie = format!("sid={}", COOKIE);
+        let cookie = format!("origin-probe={}", COOKIE);
         let options = jo(vec![
             ("base", Value::str(&world.api)),
             ("headers", jo(vec![("x-opt", Value::str(OPT)), ("cookie", Value::str(&cookie))])),
@@ -437,7 +437,7 @@ pub fn api_headers() -> Value {
         ("authorization", Value::str(format!("Bearer {}", BEARER))),
         ("x-api-key", Value::str(KEY)),
         ("x-opt", Value::str(OPT)),
-        ("cookie", Value::str(format!("sid={}", COOKIE))),
+        ("cookie", Value::str(format!("origin-probe={}", COOKIE))),
     ])
 }
 

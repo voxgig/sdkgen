@@ -245,7 +245,7 @@ defmodule ProjectName.OriginHarness do
 
   # What the pipeline gives an API request before the transport.
   def api_headers do
-    S.jm(["authorization", "Bearer " <> @bearer, "x-api-key", @key, "x-opt", @opt, "cookie", "sid=" <> @cookie])
+    S.jm(["authorization", "Bearer " <> @bearer, "x-api-key", @key, "x-opt", @opt, "cookie", "origin-probe=" <> @cookie])
   end
 
   # A copy of a map with one value of its own.
@@ -265,7 +265,7 @@ defmodule ProjectName.OriginHarness do
   # which this SDK need not declare. `opts`: transport:, wrap:, schemes:.
   def stack(features \\ [], opts \\ []) do
     given = fn ->
-      S.jm(["base", api(), "headers", S.jm(["x-opt", @opt, "cookie", "sid=" <> @cookie]), "auth", Omni.auth_off()])
+      S.jm(["base", api(), "headers", S.jm(["x-opt", @opt, "cookie", "origin-probe=" <> @cookie]), "auth", Omni.auth_off()])
     end
 
     client = made(given.())
@@ -301,7 +301,7 @@ defmodule ProjectName.OriginHarness do
     S.setprop(client, "features", [])
     S.setprop(client, "_signer", nil)
     S.setprop(client, "_rootctx", rootctx)
-    Enum.each([@key, @secret, "sid=" <> @cookie], &Utility.clean_add(rootctx, &1))
+    Enum.each([@key, @secret, "origin-probe=" <> @cookie], &Utility.clean_add(rootctx, &1))
     S.setprop(utility, "fetcher", Origin.bare_guard(Keyword.get(opts, :transport, &Fetcher.fetcher_impl/3)))
 
     for {name, given} <- features do
