@@ -2,7 +2,7 @@ import { before, describe, test } from 'node:test'
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 
 import {
-  actionEntities, bundledLanguage, bundledTargets, docsRoot, entityOnly, generateFiles, makeModel, matchSlotModel,
+  actionEntities, bundledLanguage, bundledTargets, docsRoot, entityOnly, generateFiles, madeFileEntities, makeModel, matchSlotModel,
 } from './generateharness'
 
 
@@ -111,6 +111,41 @@ describe('the actions section of each REFERENCE', () => {
     const { Scan, Crew } = (await written(actionEntities())).ts
     ok(Scan.text.includes('To move the file of `image`,'), Scan.text)
     ok(!Crew.text.includes('To move the file'), Crew.text)
+  })
+
+
+  // Its operation refuses such an action, so the table names the handle in its place.
+  test('names the handle of an action that answers a file to what it is sent', async () => {
+    const PLAIN = creates('note', {
+      m: 'POST', o: '/note/{id}/pin', s: [{ lit: 'note' }, { var: 'id' }, { lit: 'pin' }], q: { $action: 'pin', exist: ['id'] },
+      g: { params: [{ k: 'param', n: 'id', or: 'id', r: true, t: '`$STRING`' }] },
+    }, {
+      m: 'POST', o: '/note/{id}/poster', s: [{ lit: 'note' }, { var: 'id' }, { lit: 'poster' }], q: { $action: 'poster', exist: ['id'] },
+      g: { params: [{ k: 'param', n: 'id', or: 'id', r: true, t: '`$STRING`' }] },
+      bf: ['paper'], br: ['paper'], rs: { kind: 'raw', media: 'application/pdf', binary: true },
+    })
+    for (const [target, sections] of Object.entries(await written(madeFileEntities() + PLAIN))) {
+      const { Bill, Note } = sections
+      const said = (section: Section, name: string) => section.rows.find((row) => name === row[0])!
+      // Each language spells the handle its own way, with the slot's name.
+      for (const [name, route, needs] of [['render', 'POST /bill/{id}/render', 'id, locale'],
+        ['stamp', 'POST /bill/{id}/stamp', 'id, image'], ['sign', 'PUT /bill/{id}/sign', 'id, name']]) {
+        const [, handle, at, needed] = said(Bill, name)
+        ok(/binary/i.test(handle) && handle.toLowerCase().includes(name), target + ' ' + name + ': ' + handle)
+        deepStrictEqual([at, needed], [route, needs], target + ' ' + name)
+      }
+      strictEqual(Bill.code, undefined, target + ':\n' + Bill.text)
+      ok(line(Bill).includes('Each of these answers a file: give its arguments to the entity\'s match, and read the ' +
+        'file through the handle that the table names. See Files below.'), target + ':\n' + Bill.text)
+
+      strictEqual(said(Note, 'pin')[1], 'create', target)
+      ok(/binary/i.test(said(Note, 'poster')[1]), target + ':\n' + Note.text)
+      ok(line(Note).includes('Pass the name as `$action`'), target + ':\n' + Note.text)
+      ok(line(Note).includes('`poster` answers a file: give its arguments to the entity\'s match, and read the file ' +
+        'through the handle that the table names.'), target + ':\n' + Note.text)
+      ok(!line(Note).includes('To move the file of') && /pin/.test(Note.code!) && !/poster/.test(Note.code!),
+        target + ':\n' + Note.text)
+    }
   })
 
 

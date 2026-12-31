@@ -123,7 +123,6 @@ function definitionPlan(ctx$) {
                     rawRequestBody(facts) : undefined;
                 const slot = byteSlot(op, point, slots, rawBody);
                 const reads = 'load' !== op && slots.some((s) => slot === s.action && op === s.read);
-                // Refused by its operation, and no slot's handle runs it.
                 if (null == slot && (0, opShape_1.answersBytes)(point))
                     continue;
                 // Only a match has a query: a create, update or patch has one through a slot's handle alone.
@@ -187,7 +186,7 @@ function byteSlot(op, point, slots, rawBody) {
     return moves ? action : undefined;
 }
 // What a slot's read sends as its body: each value the definition requires, else the first it
-// names. A name the point takes elsewhere is left out, and so is one that chooses another point.
+// names. A name the point takes elsewhere, or that chooses another point, is left out.
 function bodyValues(facts, point, fields, taken) {
     const schemas = bodySchemas(facts);
     const props = new Map(schemas.flatMap((schema) => Object.entries(schema.properties || {})));
@@ -287,8 +286,8 @@ function rawRequestBody(facts) {
         text: types.every((t) => /^text\/|^application\/xml|\+xml/i.test(t.split(';')[0].trim())),
     };
 }
-// The schemas that declare a request body's fields, an allOf's parts among them: of its JSON,
-// else, where `encoded` asks for it, of its form or multipart, which Swagger writes as parameters.
+// The schemas of a request body's fields, an allOf's parts among them: of its JSON, else, where
+// `encoded` asks for it, of its form, which Swagger writes as parameters.
 function bodySchemas(facts, encoded = true) {
     const content = facts.requestBody?.content;
     const types = null != content && 'object' === typeof content ? Object.keys(content) : [];
@@ -304,7 +303,7 @@ function bodySchemas(facts, encoded = true) {
     return [schema, ...(Array.isArray(schema?.allOf) ? schema.allOf : [])]
         .filter((part) => null != part && 'object' === typeof part);
 }
-// The top-level properties a JSON request body declares, less any that a declaration marks read-only.
+// The top-level properties a JSON request body declares, less the read-only ones.
 function bodyProperties(facts) {
     const props = bodySchemas(facts, false).flatMap((part) => Object.entries(part.properties || {}));
     const readOnly = new Set(props.filter(([, prop]) => true === prop?.readOnly)

@@ -138,8 +138,7 @@ function pointAction(pt) {
     return null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
 }
 // A slot is an action whose active points answer or take bytes; the bytes that a
-// plain operation answers are the unnamed slot ''. A load reads a slot before any
-// operation that sends data.
+// plain operation answers are the unnamed slot ''.
 function entitySlots(entity) {
     const slots = {};
     for (const opname of SLOT_READERS) {
@@ -164,13 +163,11 @@ function entitySlots(entity) {
         return 0 === omit.length ? slots[key] : { ...slots[key], omit };
     });
 }
-// The slot's read is no load: it sends the entity's match as its data.
+// A read that is no load sends the entity's match as its data.
 function sendsData(slot) {
     return null != slot.read && 'load' !== slot.read;
 }
-// The entity's id, by the name of its parameter and of its field, where no endpoint
-// takes it as an argument or a field of a body it describes. A match keeps the id
-// of a record that was loaded before.
+// The entity's id, which a loaded entity's match holds, where no endpoint declares it.
 function strayId(entity, points) {
     const names = [...new Set([entity?.id?.name, entity?.id?.field].filter((name) => null != name))];
     const describes = (pt) => (0, media_1.declaresNoBody)(pt) || Array.isArray(pt.bf) ||
@@ -986,8 +983,7 @@ function handlePoints(ent) {
             .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt) => false !== pt?.a)),
     ];
 }
-// What a slot's read sends in its body: the raw body's content, else each name the model has
-// for it, whose type is known only where the record has a field of that name, or for a file.
+// What a slot's read sends in its body, typed where the record has a field of the name.
 function slotSends(ent, slot) {
     const fields = ent?.fields ? (0, jostraca_1.each)(ent.fields) : [];
     const opname = String(slot.read);
@@ -1034,7 +1030,6 @@ function entityMatchItems(ent) {
     entitySlots(ent).flatMap((slot) => slotSends(ent, slot)).forEach((it) => add(it.name, it.type));
     return out;
 }
-// Whether a read sends a body whose names the definition leaves to the caller.
 function entityMatchOpen(ent) {
     return entitySlots(ent).filter(sendsData)
         .some((slot) => slotPoints(ent, slot, 'read').some(media_1.openBody));

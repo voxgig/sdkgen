@@ -5,13 +5,13 @@ import { Jostraca, Project, Folder, File, names } from 'jostraca'
 import { memfs } from 'memfs'
 
 import {
-  ReadmeRefFiles, ReadmeEntityFiles, bodyNote, fieldsComment, fileMethods, slotMedia, entitySlots,
+  ReadmeRefFiles, ReadmeEntityFiles, bodyNote, fieldsComment, fileEntities, fileMethods, slotMedia, entitySlots,
   fileExampleVarName,
 } from '../dist/sdkgen.js'
 import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
 import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
 
-import { bundledLanguage, makeModel } from './generateharness'
+import { bundledLanguage, madeFileEntities, makeModel } from './generateharness'
 import { CODEC_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
 
 
@@ -34,6 +34,7 @@ const LANG: any = {
   handle: (slot: string) => 'HANDLE(' + slot + ')',
   control: 'CONTROL.',
   read: 'READ-EXAMPLE',
+  made: 'MADE-EXAMPLE',
   write: 'WRITE-EXAMPLE',
   methods: Object.fromEntries(['bytes', 'put', 'info', 'stream', 'open', 'pipe', 'save', 'saveInto']
     .map((m) => [m, { name: m.toUpperCase(), sig: m + '-sig', returns: 'R|' + m, desc: m + '-desc' }])),
@@ -324,6 +325,113 @@ describe('readme files', () => {
     const before = await render(without, () =>
       ReadmeRefFiles({ target: without.main.kit.target.ts, entity: entity(without, 'episode'), lang: LANG }))
     strictEqual(unported.replace('`fs` and `resume` plugins', '`fs` plugin'), before)
+  })
+
+
+  // Speech answers its file to a plain create, bill to an action of each operation, and macro takes
+  // what it runs as its body. Clip keeps an audio beside a preview that a create answers.
+  const clipPoint = (m: string, action: string, more: any) => ({
+    m, o: '/clip/{id}/' + action, s: [{ lit: 'clip' }, { var: 'id' }, { lit: action }], q: { $action: action, exist: ['id'] },
+    g: { params: [{ k: 'param', n: 'id', or: 'id', r: true, t: '`$STRING`' }] }, ...more,
+  })
+  const AUDIO = { kind: 'raw', media: 'audio/mpeg', binary: true }
+  const MADE = CODEC_MODEL + madeFileEntities() + `
+main: kit: entity: clip: ${JSON.stringify({
+    alias: { field: {} }, name: 'clip', id: { field: 'id', name: 'id' }, fields: { id: { h: 'id', n: 'id', r: false, t: '`$STRING`' } },
+    op: {
+      load: { name: 'load', points: [clipPoint('GET', 'audio', { rs: AUDIO })] },
+      update: { name: 'update', points: [clipPoint('PUT', 'audio', { rb: AUDIO })] },
+      create: { name: 'create', points: [clipPoint('POST', 'preview', { bf: ['length'], br: ['length'], rs: AUDIO })] },
+    },
+  })}
+main: kit: flow: BasicClipFlow: { entity: "clip", kind: "basic", name: "BasicClipFlow", step: [] }
+`
+
+  const flat = (text: string) => text.replace(/\s+/g, ' ')
+  const SENT = 'sends the entity\'s match as the data of that operation'
+  const examples = (text: string) => text.match(/\w+-EXAMPLE/g)
+
+
+  test('the reference says of a slot that data reads what it sends, and what it refuses', async () => {
+    const written = async (features: string[], plugins: string[]) => {
+      const model = makeModel(['ts'], undefined, MADE + withPlugins(plugins).slice(CODEC_MODEL.length), features)
+      const target = model.main.kit.target.ts
+      return async (name: string) =>
+        await render(model, () => ReadmeRefFiles({ target, entity: entity(model, name), lang: RESUMING }))
+    }
+
+    const core = await written(['test', 'log'], [])
+    const speech = await core('speech')
+    ok(flat(speech).includes('### Files An operation of this entity answers a file, which a binary slot reads.'), speech)
+    ok(speech.includes('`HANDLE()`') && speech.includes('| (unnamed) | `create` |  | `audio/mpeg` |'), speech)
+    ok(flat(speech).includes('A slot read by `create` ' + SENT), speech)
+    ok(speech.includes('Read the file that `create` answers:\n\n```zz\nMADE-EXAMPLE\n```'), speech)
+    deepStrictEqual(examples(speech), ['MADE-EXAMPLE'])
+    ok(!/one piece|binary_range_invalid|`binary`/.test(speech), speech)
+
+    const bill = await core('bill')
+    ok(flat(bill).includes('Operations of this entity answer files, which binary slots read.'), bill)
+    for (const [slot, op] of [['archive', 'remove'], ['crop', 'patch'], ['render', 'create'], ['sign', 'update'],
+      ['stamp', 'create']]) {
+      ok(bill.includes('| `' + slot + '` | `' + op + '` |  |'), slot + ':\n' + bill)
+    }
+    ok(flat(bill).includes('A slot read by `remove`, `patch`, `create` or `update` ' + SENT), bill)
+
+    const macro = await core('macro')
+    ok(macro.includes('| `run` | `create` | `create` | `text/plain` |'), macro)
+    deepStrictEqual(examples(macro), ['MADE-EXAMPLE', 'WRITE-EXAMPLE'])
+
+    const clip = await core('clip')
+    ok(flat(clip).includes('This entity keeps file content in binary slots beside its record.'), clip)
+    ok(clip.includes('`HANDLE(audio)`') && clip.includes('| `preview` | `create` |  | `audio/mpeg` |'), clip)
+    deepStrictEqual(examples(clip), ['READ-EXAMPLE', 'MADE-EXAMPLE', 'WRITE-EXAMPLE'])
+
+    const PIECE = 'The file comes back in one piece. '
+    const bare = await written(['test', 'log', 'binary'], [])
+    ok(flat(await bare('speech')).includes(PIECE + 'A range is refused before anything is sent, with ' +
+      '`binary_range_invalid`.'), await bare('speech'))
+
+    const full = await written(['test', 'log', 'binary'], ['fs', 'resume'])
+    const refused = PIECE + 'A range, a resume token and a partial file to keep are refused before anything is ' +
+      'sent, with `binary_range_invalid` or `binary_resume_invalid`.'
+    for (const [name, resumes] of [['speech', false], ['bill', false], ['clip', true]] as [string, boolean][]) {
+      const text = await full(name)
+      ok(flat(text).includes(refused), text)
+      // No token of a slot that is not resumed, and no word on how one is.
+      strictEqual(text.includes('token-sig'), resumes, text)
+      strictEqual(text.includes('RESUME-EXAMPLE'), resumes, text)
+      strictEqual(text.includes('refuses a range'), resumes, text)
+    }
+    ok(!flat(await full('artwork')).includes(PIECE), await full('artwork'))
+  })
+
+
+  test('the README shows how data reads a file, beside a slot that a load reads and alone', async () => {
+    const model = makeModel(['ts'], undefined, MADE, ['test', 'log'])
+    const target = model.main.kit.target.ts
+    const shown = async (name: string) =>
+      await render(model, () => ReadmeEntityFiles({ target, entity: entity(model, name), lang: LANG }))
+
+    const speech = await shown('speech')
+    ok(flat(speech).includes('An operation of `Speech` answers a file, which its unnamed binary slot reads.'), speech)
+    ok(flat(speech).includes('`HANDLE()`, sends the entity\'s match as the data of `create`, and reads them.'), speech)
+    deepStrictEqual(examples(speech), ['MADE-EXAMPLE'])
+
+    const bill = await shown('bill')
+    ok(flat(bill).includes('Operations of `Bill` answer files, which its binary slots `archive`, `crop`, `render`, ' +
+      '`sign` and `stamp` read.'), bill)
+
+    const clip = await shown('clip')
+    ok(flat(clip).includes('`Clip` keeps file content beside its record, in its binary slot `audio`.'), clip)
+    ok(flat(clip).includes('What `create` answers is a file too, which its binary slot `preview` reads. The handle ' +
+      SENT), clip)
+    deepStrictEqual(examples(clip), ['READ-EXAMPLE'])
+
+    // The first entity with a slot, and each that only a handle calls.
+    const names = (...list: string[]) => fileEntities(list.map((name) => entity(model, name))).map((e) => e.name)
+    deepStrictEqual(names('planet', 'clip', 'artwork', 'bill', 'macro', 'speech'), ['clip', 'macro', 'speech'])
+    deepStrictEqual(names('planet', 'speech', 'artwork'), ['speech'])
+    deepStrictEqual(names('planet'), [])
   })
 
 

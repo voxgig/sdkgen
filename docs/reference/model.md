@@ -203,13 +203,16 @@ A `raw` success response is read into memory up to the client option
 reads it.
 
 An action whose points answer or take a binary raw body is a binary slot of
-its entity, named for the action. An entity whose own `load` answers bytes
-has an unnamed slot as well. A target at the `encoded` tier gives such an
+its entity, named for the action. An entity whose own plain operation answers
+bytes has an unnamed slot as well. A target at the `encoded` tier gives such an
 entity a `binary(slot)` method, whose handle has two calls: `bytes()` runs
 the slot's `load` and resolves to the body, and `put(source)` runs its
 `update`, else its `patch`, else its `create`, and resolves to the
-entity. Neither takes a record: the arguments the point declares, in the
-path, the query, a header or a cookie, come from
+entity. Where no `load` of the action answers the file, `bytes()` runs the
+first of `create`, `update`, `patch` and `remove` that does. Neither takes a
+record: the arguments the point declares, in the
+path, the query, a header or a cookie, and the data of a read that is no
+`load`, come from
 [the entity's match](./features.md#the-handle). A slot's other methods fail with `binary_feature_inactive`. A plain
 operation on a route that answers bytes is refused with
 `binary_sink_required`, whose message names the handle.

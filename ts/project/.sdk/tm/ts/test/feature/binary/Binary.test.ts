@@ -855,6 +855,19 @@ function madeCases(slot: Slot): BinaryCase[] {
     }
   })
 
+  add('what it sends goes to the server its operation declares', async (net, base) => {
+    const servers = point.servers
+    point.servers = [{ url: base }]
+    try {
+      const sdk = client('')
+      const { ent, h } = handle(sdk, slot)
+      ent.match({ ...held(slot), ...marked(sdk, slot) })
+      deepStrictEqual(Buffer.from(await h.bytes()), net.file(url))
+      strictEqual(net.arrivals.length, 1)
+    }
+    finally { point.servers = servers }
+  })
+
   add('a range, a resume token and a partial file to keep are refused before any request',
     async (net, base) => {
       const { h } = handle(client(base), slot)

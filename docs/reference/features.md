@@ -446,6 +446,11 @@ again where it can be, and otherwise the call fails with
 usable `Location` or past the redirect limit, fails the same way, and is
 never the call's answer.
 
+A read that is no `load` sends data, so each hop is judged by the request it
+would lead to. One that keeps the body, a `307` or a `308`, follows the upload
+rule: it stays on its own origin, or goes to a host that `hosts` names. One
+that drops the body, such as a `303`, follows the download rule.
+
 The token exchange of the [`secrets`](#secrets) feature makes its own
 request and follows no redirect: a redirect that answers it is a failed
 exchange, unless `exchange.redirect` allows one on its own origin.
@@ -1195,7 +1200,9 @@ range with `416`, ignores any other range, and drops a range whose
 `If-Range` names another `etag`. `If-None-Match` answers a read with `304`
 and refuses a write with `412`; `If-Match` that does not match refuses
 either with `412`. A write that sends a SHA-256 or SHA-512 `repr-digest`
-that does not match its bytes is answered with `400`. A slot never written,
+that does not match its bytes is answered with `400`. A slot that an
+operation other than `load` reads answers the same bytes, whatever that
+operation sends, and the call makes or changes no record. A slot never written,
 or of a missing record, answers `404`. A slot whose route has no path
 parameter belongs to the entity's one record: the record with the first key
 in sorted order where several are seeded, and none where none is, so a read
@@ -2577,7 +2584,7 @@ completes.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `read` | `true` | `false` refuses every download of bytes with `binary_denied`, before any request. |
-| `write` | `true` | `false` refuses every upload of bytes with `binary_denied`, before any request. |
+| `write` | `true` | `false` refuses every upload of bytes with `binary_denied`, before any request. A read whose request holds a file is an upload as well. |
 | `size.max` | `1073741824` | The cap on a download whose length the server does not declare. |
 | `digest.required` | `false` | Refuse a download that offers no SHA-256 or SHA-512 digest. |
 | `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
@@ -2637,6 +2644,27 @@ until `match()` replaces them. A `save()` that asks again for the rest of a
 file, and each request of a `send()`, sends them too. The entity's data gives
 no query, header or cookie argument, and an operation called without a
 handle takes those from its own record alone.
+
+A slot's read is its `load`, or, where no `load` of its action answers the
+file, the first of its `create`, `update`, `patch` and `remove` that does. A
+read that is no `load` sends data as well: the entity's match, as the
+operation would send the same record. The endpoint's arguments go to their
+places, and every other name goes in the body, in the encoding the API
+declares; `$body` holds a raw body's content. The name of the entity's id is
+left out where the endpoint declares its body's fields, or that it has no
+body, and the id is neither one of them nor an argument. A source in the match
+is held as it was given and sent as its content, and `match()` returns its
+description, `{ binary$, size, type }`. Such a read resolves to what every
+read does, and leaves the entity's data and match as they were, but that a
+`remove` marks the entity as removed.
+
+A read that is no `load` is one request for the whole file. It takes no
+`range` (`binary_range_invalid`), and neither a `resume` token nor
+`keepPartial: true` (`binary_resume_invalid`): each is refused before any
+request, with the operation named in the message. `ifMatch` and `ifNoneMatch`
+go out as they do for a `load`. The `resume` plugin takes no part in it, so a
+download that breaks fails with `binary_truncated`, and `retry` treats the
+request as it does the operation's own.
 
 A `range` is `{ start, length }` or `{ last }`, one per call. A range the
 server answers with the whole file fails with `binary_range_ignored` unless
@@ -2916,7 +2944,7 @@ the feature; the HTTP status of an answer the server refused stays on
 | --- | --- |
 | `binary_feature_inactive` | A method or source constructor needs the feature, inactive, or a plugin the SDK lacks; the message names the plugin. Also an offered digest under `digest.required` without the `digest` plugin. |
 | `binary_denied` | `read: false` or `write: false` refuses a download or an upload of bytes, by the handle or by a plain operation, before any request. |
-| `binary_range_invalid` | A `range` that is neither `{ start, length }` nor `{ last }` in whole bytes, before any request. |
+| `binary_range_invalid` | A `range` that is neither `{ start, length }` nor `{ last }` in whole bytes, or any `range` of a slot that an operation other than `load` reads, before any request. |
 | `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
 | `binary_truncated` | The body is not the length declared, or a partial answer is not the range asked for, or answers a request for the whole file. |
 | `binary_type_unexpected` | A media type the operation does not declare, or a compressed answer with `identity` on. |
@@ -2927,7 +2955,7 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
 | `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
 | `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, or a size that disagrees with an upload session's. |
-| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, dialect or origin, or a source that is not the file the session holds. |
+| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. A token, or `keepPartial: true`, for a slot that an operation other than `load` reads. For an upload session, a token for another entity, dialect or origin, or a source that is not the file the session holds. |
 | `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |
 | `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, moved its offset back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
 | `binary_session_expired` | The upload session answered `404` or `410`. |

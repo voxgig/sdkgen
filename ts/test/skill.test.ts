@@ -179,8 +179,22 @@ describe('what the skill says of an entity', () => {
     ok(text.includes('### Photo Its binary handle moves its file. ### Video'), text)
     ok(text.includes('Actions, by operation: - `update`: `trim` Slots of its binary handle: `poster`.'), text)
     ok(text.includes("the entity's binary handle reads and writes it, as REFERENCE.md shows under Files"), text)
+    ok(!text.includes('the entity\'s match holds'), text)
     const lean = await skill(model(), { target: 'lean' })
     ok(!/binary/.test(lean) && lean.includes('### Photo No operation'), lean)
+  })
+
+  test('a file that data makes is told to be asked for with the entity\'s match', async () => {
+    const model = shop({
+      invoice: { load: [point('GET', '/invoices/{id}')],
+        create: [action('render', point('POST', '/invoices/{id}/render', { rs: FILE }))] },
+      speech: { create: [point('POST', '/speech', { rs: FILE })] },
+    })
+    const text = await skill(model, { target: 'ts' })
+    ok(text.includes('as REFERENCE.md shows under Files. Where another operation than `load` answers the file, ' +
+      'the entity\'s match holds what that operation sends.'), text)
+    ok(text.includes('| `load` | GET | `/invoices/{id}` | Slots of its binary handle: `render`.'), text)
+    ok(text.includes('### Speech Its binary handle moves its file.') && !text.includes('Actions, by operation'), text)
   })
 })
 

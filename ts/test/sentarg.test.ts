@@ -242,6 +242,12 @@ describe('a query parameter that carries the client\'s own credential', () => {
     deepStrictEqual(pointSelect(two.op.load.points[0]), { exist: ['id'], $action: 'scan' })
     deepStrictEqual(names(slotMatchItems(two, entitySlots(two)[0], 'read')), ['id'])
     deepStrictEqual(names(entityMatchItems(two)), ['title', 'id', 'api_key'])
+
+    // Nor of the data that a create asks for the file with.
+    const made = book('create', [{ ...scan, m: 'POST', bf: ['paper'], br: ['paper'] }], TWO)
+    deepStrictEqual(pointSelect(made.op.create.points[0]), { exist: ['id'], $action: 'scan' })
+    deepStrictEqual(names(slotMatchItems(made, entitySlots(made)[0], 'read')), ['id', 'paper'])
+    deepStrictEqual(names(entityMatchItems(made)), ['title', 'id', 'api_key', 'paper'])
   })
 
   test('is given by no step of a file flow, which gives the rest that its route requires', () => {

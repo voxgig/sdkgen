@@ -1160,6 +1160,54 @@ const mediaPlan = (def: any, model: any = MEDIA_MODEL) => definitionPlan({ model
 } } })
 
 
+// Images that a POST makes from what it is sent, each under an action: JSON whose fields the
+// definition requires, or requires none of, a form with files, a raw body, and one beside a load.
+const MADE = (action: string, extra: any, bytes: any = BYTES) => MEDIA_POINT('POST',
+  '/cats/{cat_id}/' + action, { ...bytes, q: { $action: action, exist: ['id'] }, ...extra })
+
+const MADE_MODEL: any = {
+  main: { kit: { entity: { cat: {
+    name: 'cat',
+    id: { field: 'id', name: 'id' },
+    fields: { style: { n: 'style', h: 'style', t: '`$STRING`' } },
+    op: {
+      load: { points: [MEDIA_POINT('GET', '/cats/{cat_id}'), THUMB('GET', BYTES)] },
+      create: { points: [
+        MEDIA_POINT('POST', '/cats', { rb: { kind: 'raw', media: 'text/plain' } }),
+        MADE('draw', { bf: ['id', 'made_at', 'style', 'size', 'note'], br: ['id', 'style', 'size'] }),
+        MADE('shade', { bf: ['made_at', 'tone', 'note'] }),
+        MADE('frame', { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [
+          { name: 'image', binary: true, required: true }, { name: 'pages', binary: true, list: true, required: true },
+          { name: 'title' }, { name: 'note' }] } }),
+        MADE('run', { rb: { kind: 'raw', media: 'text/plain', binary: true } }),
+        MADE('thumb', { bf: ['size'] }),
+      ] },
+    },
+  } } } },
+}
+
+const CAT_ID = MEDIA_DEF.paths['/cats/{cat_id}'].parameters
+const MAKES = (requestBody: any) => ({ parameters: CAT_ID, post: { requestBody,
+  responses: { '200': { content: { 'image/png': {} } } } } })
+const TEXT = (extra: any = {}) => ({ type: 'string', ...extra })
+
+const MADE_DEF: any = { ...BYTES_DEF, paths: {
+  ...BYTES_DEF.paths,
+  '/cats/{cat_id}/draw': MAKES({ content: { 'application/json': { schema: { allOf: [
+    { required: ['id', 'style'], properties: { id: TEXT(), made_at: TEXT({ readOnly: true }), style: TEXT({ example: 'ink' }) } },
+    { required: ['size'], properties: { size: { type: 'integer' }, note: TEXT() } },
+  ] } } } }),
+  '/cats/{cat_id}/shade': MAKES({ content: { 'application/json': { schema: {
+    properties: { made_at: TEXT({ readOnly: true }), tone: TEXT({ enum: ['dark', 'light'] }), note: TEXT() } } } } }),
+  '/cats/{cat_id}/frame': MAKES({ content: { 'multipart/form-data': { schema: {
+    required: ['image', 'pages', 'title'], properties: { image: TEXT({ format: 'binary' }),
+      pages: { type: 'array', items: TEXT({ format: 'binary' }) }, title: TEXT({ example: 'Cat & co' }), note: TEXT() } } } } }),
+  '/cats/{cat_id}/run': MAKES({ content: { 'text/plain': { schema: TEXT({ format: 'binary' }) } } }),
+  '/cats/{cat_id}/thumb': { ...BYTES_DEF.paths['/cats/{cat_id}/thumb'],
+    post: MAKES({ content: { 'application/json': { schema: { properties: { size: TEXT() } } } } }).post },
+} }
+
+
 // A live scenario looks for the client's credential in these places.
 describe('pointCredentials', () => {
 
@@ -1280,6 +1328,45 @@ describe('definitionPlan: media types', () => {
     strictEqual(at('update', '/cats/{cat_id}').slot, undefined)
   })
 
+
+  test('a point that makes a file is planned as its slot\'s read, with the data the definition requires', () => {
+    const plan = mediaPlan(MADE_DEF, MADE_MODEL)
+    const at = (action?: string): any => plan.find((p: any) => 'create' === p.op && action === p.action)
+    for (const action of ['draw', 'shade', 'frame', 'run']) {
+      deepStrictEqual([at(action).slot, at(action).reads, at(action).sample, at(action).responseMedia],
+        [action, true, null, ['image/png']], action)
+    }
+    // A name the path takes is no data, and neither is one that only an answer holds.
+    deepStrictEqual(at('draw').body, [{ name: 'style', value: 'ink' }, { name: 'size', value: 1 }])
+    // Where the definition requires none, the first name shows that the data goes out.
+    deepStrictEqual(at('shade').body, [{ name: 'tone', value: 'dark' }])
+    deepStrictEqual(at('frame').body,
+      [{ name: 'image', file: 'one' }, { name: 'pages', file: 'list' }, { name: 'title', value: 'Cat & co' }])
+    deepStrictEqual([at('run').body, at('run').rawBody], [undefined, { media: ['text/plain'], text: true }])
+    deepStrictEqual([at().reads, at().slot, at().body], [undefined, undefined, undefined])
+    // Its slot is the load's, and its own operation refuses it, so no call reaches it.
+    strictEqual(at('thumb'), undefined)
+    strictEqual(plan.find((p: any) => 'load' === p.op && 'thumb' === p.action)!.reads, undefined)
+  })
+
+  test('a form that Swagger 2 writes as parameters gives the data as well', () => {
+    const def = {
+      swagger: '2.0', info: { title: 'cats', version: '1' },
+      paths: { '/cats/{cat_id}/frame': { post: {
+        consumes: ['multipart/form-data'], produces: ['image/png'],
+        parameters: [{ in: 'path', name: 'cat_id', required: true, type: 'string' },
+          { in: 'formData', name: 'note', type: 'string' },
+          { in: 'formData', name: 'image', required: true, type: 'file' },
+          { in: 'formData', name: 'title', required: true, type: 'string', enum: ['Cat'] }],
+        responses: { '200': { schema: { type: 'file' } } },
+      } } },
+    }
+    const model = JSON.parse(JSON.stringify(MADE_MODEL))
+    const { points } = model.main.kit.entity.cat.op.create
+    points.find((pt: any) => 'frame' === pt.q.$action).rb.fields.splice(1, 1)
+    const frame = mediaPlan(def, model).find((p: any) => 'frame' === p.action)!
+    deepStrictEqual(frame.body, [{ name: 'image', file: 'one' }, { name: 'title', value: 'Cat' }])
+  })
 
   test('a model that records no media type is not checked for one', () => {
     const model = JSON.parse(JSON.stringify(MEDIA_MODEL))
@@ -1529,6 +1616,90 @@ for (const [lang, runner] of [
     test('catches a slot write that drops its bytes', async () => {
       await rejects(runDefinitionPoint(bytesSDK('put-lost'), at('update', '/cats/{cat_id}/thumb')),
         /raw body not sent as given/)
+    })
+  })
+}
+
+
+// A cat SDK that makes an image from its match, sent as each action's body, unless one defect is on.
+function madeSDK(defect: '' | 'field-lost' | 'field-other' | 'file-lost' | 'file-other' | 'raw-lost' | 'bytes-lost') {
+  return class {
+    opts: any
+    binary = { bytes: (data: any, opts: any) => ({ data, name: opts?.name }) }
+    constructor(opts: any) { this.opts = opts }
+
+    Cat() {
+      const opts = this.opts
+      let match: any = {}
+      const send = async (method: string, path: string, headers: any, body?: any) => new Uint8Array(await (
+        await opts.system.fetch(opts.base + path, { method, headers: { accept: 'image/png', ...headers }, body })).arrayBuffer())
+      const form = (data: any) => {
+        const out = new FormData()
+        for (const [name, value] of Object.entries<any>(data)) {
+          for (const one of Array.isArray(value) ? value : [value]) {
+            const file = null == one.data ? undefined :
+              new File(['file-other' === defect ? 'other' : one.data], one.name)
+            if (null == file) out.append(name, one)
+            else if ('file-lost' !== defect || 'pages' !== name) out.append(name, file)
+          }
+        }
+        return new Response(out)
+      }
+      const makes: Record<string, (data: any) => Promise<Uint8Array>> = {
+        json: (data) => send('POST', path(), { 'content-type': 'application/json' }, JSON.stringify(data)),
+        frame: async (data) => {
+          const { headers, body } = await (async (res) => ({ headers: res.headers, body: await res.arrayBuffer() }))(form(data))
+          return send('POST', path(), { 'content-type': headers.get('content-type') }, Buffer.from(body))
+        },
+        run: (data) => send('POST', path(), { 'content-type': 'text/plain' }, 'raw-lost' === defect ? 'lost' : data.$body),
+      }
+      let slot = ''
+      const path = () => '/cats/' + match.id + '/' + slot
+      return {
+        match: (m: any) => { match = { ...m } },
+        binary: (name: string) => ({
+          bytes: async () => {
+            slot = name
+            const { id, ...data } = match
+            const first = Object.keys(data)[0]
+            if ('field-lost' === defect) delete data[first]
+            if ('field-other' === defect) data[first] = 'other'
+            const bytes = await (makes[name] ?? makes.json)(data)
+            return 'bytes-lost' === defect ? bytes.subarray(1) : bytes
+          },
+        }),
+      }
+    }
+  }
+}
+
+
+for (const [lang, runner] of [
+  ['ts', loadRunner('ts')],
+  ['js', loadRunner('js')],
+] as [string, any][]) {
+  describe(lang + ' definition runner: a file that data makes', () => {
+
+    const { runDefinitionPoint } = runner
+    const plan = mediaPlan(MADE_DEF, MADE_MODEL)
+    const at = (action: string) => plan.find((p: any) => action === p.action && 'create' === p.op)!
+
+    test('is read through the slot, with its data as JSON, as a form with files and as raw content', async () => {
+      for (const action of ['draw', 'shade', 'frame', 'run']) {
+        await runDefinitionPoint(madeSDK(''), at(action))
+      }
+    })
+
+    test('catches data that is lost, or is another\'s', async () => {
+      await rejects(runDefinitionPoint(madeSDK('field-lost'), at('draw')), /body field not sent: style/)
+      await rejects(runDefinitionPoint(madeSDK('field-other'), at('shade')), /body field not sent: tone/)
+      await rejects(runDefinitionPoint(madeSDK('file-lost'), at('frame')), /file not sent in its field: pages/)
+      await rejects(runDefinitionPoint(madeSDK('file-other'), at('frame')), /file not sent in its field: image/)
+      await rejects(runDefinitionPoint(madeSDK('raw-lost'), at('run')), /raw body not sent as given/)
+    })
+
+    test('catches bytes read other than as answered', async () => {
+      await rejects(runDefinitionPoint(madeSDK('bytes-lost'), at('draw')), /bytes not read as answered/)
     })
   })
 }

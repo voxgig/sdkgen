@@ -14,7 +14,7 @@ codes are in [the `binary` feature](../reference/features.md#binary).
 An entity has its data, its match, and zero or more named **binary slots**.
 A slot is derived from the model and never declared: an action whose
 endpoints answer or take a raw binary body is a slot named for the action,
-and an entity whose own `load` answers bytes has an unnamed one. The bytes
+and an entity whose own plain operation answers bytes has an unnamed one. The bytes
 of a slot never enter `data()`. They are reached through a handle,
 `entity.binary(slot)`, which holds no bytes itself and names a slot.
 
@@ -58,6 +58,16 @@ the arguments its endpoint declares in the query, in a header, or in a
 cookie. It takes them from the entity's match, which gives every operation
 its path parameters. The match keeps them for the next call, so a second
 read, or the rest of a download that broke, asks for the same file.
+
+Some files exist only as the answer to data: a speech made from a text, a PDF
+rendered from an invoice and a language. The definition gives them a `POST`,
+which is a `create`, and no `load`. The generator could have shown that `create`
+as an operation that returns bytes, and every caller would then have had two
+ways to read a file. A handle reads this slot as well: its read runs the
+`create`, and the data is the entity's match, which already gives a handle all
+that a call sends. What a `GET` alone can do is refused rather than imitated. A
+range, or the rest of a download that broke, would be a second order for
+another file, and the bytes of two files do not join.
 
 That leaves one weakness to close. If policy keys stopped at
 `<entity>.<op>`, a caller allowed to read an episode's record could read

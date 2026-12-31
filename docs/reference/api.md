@@ -163,10 +163,13 @@ An entity's binary slots in a target's documents. A per-language `ReadmeRef`
 calls `ReadmeRefFiles({ target, entity, lang })` inside the entity's section
 of `REFERENCE.md`: the slot table, the handle's methods and a read and a
 write example. A per-language `ReadmeEntity` calls
-`ReadmeEntityFiles({ target, entity, lang })` for the first entity with a
-slot: the slots and one example. `lang` holds the target's own spelling: its
-code fence, the handle expression, a row per handle method, and the two
-examples. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
+`ReadmeEntityFiles({ target, entity, lang })` for each entity that
+`fileEntities(entities)` gives, the first with a slot and each that has no
+call but its slots' handles: the slots and one example. `lang` holds the
+target's own spelling: its
+code fence, the handle expression, a row per handle method, and the
+examples: `read` for a `load`, `made` for a read that sends data, and
+`write`. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
 first lists the header and cookie arguments of the entity's operations, and
 says which of them a handle takes from the entity's match.
 `fileMethods(model, target)` answers which handle methods the target's SDK
@@ -883,14 +886,20 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   slot is an action whose points answer or take bytes, and the entity's own
   bytes are the slot with the empty name. Each holds its `name`, the
   operation that reads it as `read`, and the one that writes it as `write`,
-  where it has one.
+  where it has one. Where a read sends data, `omit` lists the names of the
+  entity's match that stay out of it: its id, where the endpoint declares no
+  such argument or field.
+- **`sendsData(slot) → boolean`** — whether the slot's read is no `load`, so
+  that it sends the entity's match as its data.
 - **`slotMedia(entity, slot)`** — what a slot's points declare, as
   `{ read?, write?, max? }`: the media type it answers, the one it takes,
   and the smallest declared size bound.
 - **`slotMatchItems(ent, slot, way)`** — the members an example gives the
   entity's match before it calls the slot's handle, where `way` is `read` or
   `write`: the id, then each argument the slot's endpoint requires, in the
-  path, the query, a header or a cookie.
+  path, the query, a header or a cookie. For a read that sends data, what its
+  body requires follows, and `file` marks a member that takes the content of a
+  file (`one`) or of several (`list`).
   **`sessionMatchItems(ent)`** — the same for the `send` of an upload
   session, without the path parameters, which the record that its `create`
   answered gives.
@@ -970,9 +979,12 @@ The typed-model subsystem (full picture:
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, then each query, header and cookie argument of the points
-  that a slot's handle or an upload session calls, with every type the name is
+  that a slot's handle or an upload session calls, then the fields of the body
+  that a slot's read sends, with every type the name is
   given. A header or cookie the client sends its own credential in is left
   out.
+  **`entityMatchOpen(ent) → boolean`** — whether such a read sends a body
+  whose fields the definition leaves out, so that the match takes any name.
   **`matchTypeNames(entityColl, key, rule?) → Record<string, string>`** —
   the name of the type for it, by entity: `<Name>Match`, numbered from 2
   (`<Name>Match2`) where a generated type or class already has the name. A

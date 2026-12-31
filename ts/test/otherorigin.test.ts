@@ -241,7 +241,13 @@ function route(where: string, full: string, headers: any): [number, Record<strin
     if ('/planet' === url) {
       return [307, { location: declared + '/planet-list' }, '']
     }
+    if (url.startsWith('/voice/')) {
+      return voiceRoute(url)
+    }
     return [200, json, '{"ok":true}']
+  }
+  if (url.startsWith('/voice/')) {
+    return voiceRoute(url)
   }
   if ('/denied' === url || '/unauthorized' === url) {
     return ['/denied' === url ? 403 : 401, json, '{}']
@@ -259,6 +265,15 @@ function route(where: string, full: string, headers: any): [number, Record<strin
     return [200, json, '[]']
   }
   return [200, { ...json, 'x-cost': '5' }, '{"id":"landed","title":"Landed"}']
+}
+
+
+// A file that is asked for with data: '/voice/<status>-<where>' answers with that redirect.
+function voiceRoute(url: string): [number, Record<string, string>, string] {
+  const [status, to] = url.slice('/voice/'.length).split('-')
+  const origins: Record<string, string> = { declared, elsewhere: otherhost, base: apibase }
+  return null == origins[to] ? [200, { 'content-type': 'audio/mpeg' }, 'VOICE'] :
+    [Number(status), { location: origins[to] + '/voice/landed' }, '']
 }
 
 
@@ -987,7 +1002,16 @@ describe('otherorigin: what a generated client sends to another origin', () => {
     const sv = `main: kit: entity: planet: op: load: points: [ { sv: [ { url: '${declared}' } ] } ]\n` +
       `main: kit: entity: planet: op: update: points: [ { sv: [ { url: '${declared}/{ver}', variables: { ver: {} } } ] } ]\n` +
       `main: kit: entity: planet: op: patch: points: [ { sv: [ { url: '${declared}/{zone}', variables: { zone: {} } } ] } ]\n` +
-      `main: kit: option: 'server.variable': default: { zone: 'z1' }\n`
+      `main: kit: option: 'server.variable': default: { zone: 'z1' }\n` +
+      `main: kit: entity: voice: ${JSON.stringify({
+        alias: { field: {} }, name: 'voice',
+        fields: { text: { h: 'text', n: 'text', r: false, t: '`$STRING`' } },
+        op: { create: { name: 'create', points: [{
+          g: { params: [{ k: 'param', n: 'way', or: 'way', r: true, t: '`$STRING`' }] }, m: 'POST', o: '/voice/{way}',
+          s: [{ lit: 'voice' }, { var: 'way' }], q: { exist: ['way'] }, t: { req: '`reqdata`', res: '`body`' },
+          bf: ['text'], br: ['text'], rs: { kind: 'raw', media: 'audio/mpeg', binary: true }, sv: [{ url: declared }],
+        }] } },
+      })}\n` + `main: kit: flow: BasicVoiceFlow: { entity: 'voice', kind: 'basic', name: 'BasicVoiceFlow', step: [] }\n`
     const model = makeModel(['ts', 'js'], undefined, BEARER_SCHEME + sv, ['test'], undefined,
       API_MODEL.replace('auth: false', 'auth: true'))
     const roots = await generateLoadable(model, tmp)
@@ -1079,6 +1103,44 @@ describe('otherorigin: what a generated client sends to another origin', () => {
       await assert.rejects(versioned.Planet().patch({ id: 'p01', title: 'Moved' }), (err: any) =>
         'server_var_required' === err.code && err.message.includes('\'zone\''))
       assert.equal(arrivals.length, 0)
+    })
+
+    test(lang + ': the data a file is asked for with goes to the server its operation declares, or to the base', async () => {
+      for (const [base, origin] of [[undefined, declared], [apibase, apibase]] as [string | undefined, string][]) {
+        arrivals.length = 0
+        const client = new SDK[lang]({ token: BEARER, ...(null == base ? {} : { base }), headers: headers() })
+        const got = await client.Voice({ way: 'own', text: 'Hello' }).binary().bytes()
+        assert.equal(Buffer.from(got).toString(), 'VOICE')
+        assert.deepEqual(arrivals.map((a) => [a.method + ' ' + a.origin + a.url, a.body, a.headers.authorization]),
+          [['POST ' + origin + '/voice/own', '{"text":"Hello"}', 'Bearer ' + BEARER]])
+      }
+    })
+
+    // A hop that keeps the data is an upload's, and stays on its origin; one that drops it is a download's.
+    test(lang + ': that data follows no redirect to another origin, a server of the API\'s included', async () => {
+      const own = [undefined, apibase] as (string | undefined)[]
+      for (const base of own) {
+        const away = null == base ? 'base' : 'declared'
+        for (const way of ['307-elsewhere', '308-elsewhere', '307-' + away, '308-' + away]) {
+          arrivals.length = 0
+          const client = new SDK[lang]({ token: BEARER, ...(null == base ? {} : { base }), headers: headers() })
+          await assert.rejects(client.Voice({ way, text: 'Hello' }).binary().bytes(),
+            (err: any) => 'binary_redirect_refused' === err.code, way)
+          assert.deepEqual(arrivals.map((a) => a.origin + a.url), [(base ?? declared) + '/voice/' + way])
+        }
+      }
+      for (const way of ['301-elsewhere', '302-elsewhere', '303-elsewhere']) {
+        arrivals.length = 0
+        const client = new SDK[lang]({ token: BEARER, headers: headers() })
+        const got = await client.Voice({ way, text: 'Hello' }).binary().bytes()
+        assert.equal(Buffer.from(got).toString(), 'VOICE')
+        const [first, landed] = arrivals
+        assert.deepEqual([first.body, first.headers.authorization], ['{"text":"Hello"}', 'Bearer ' + BEARER])
+        assert.deepEqual([landed.method, landed.origin + landed.url, landed.body],
+          ['GET', otherhost + '/voice/landed', ''])
+        assert.deepEqual(['authorization', 'cookie', 'content-type'].map((name) => landed.headers[name]),
+          [undefined, undefined, undefined])
+      }
     })
 
     test(lang + ': the check of a request to another origin sits in front of a caller\'s transport and the mock',

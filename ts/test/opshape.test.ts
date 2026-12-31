@@ -12,11 +12,11 @@ import {
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
-  entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
+  entityMatchItems, entityMatchOpen, sendsData, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
   fileExampleText, entityPath, routeParams, routeCall, cleanSkips,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, leftWrites, warnLeftWrites } from '../dist/helpers/flowGuard.js'
-import { actionUses, carriedUses, exampleReach, handlePoints, ownRoute, slotPoints } from '../dist/helpers/opShape.js'
+import { actionUses, carriedUses, exampleReach, handlePoints, ownRoute, slotPoints, slotSends } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -1289,6 +1289,22 @@ describe('guardFlowSteps — a generated flow test makes only calls the runtime 
       [undefined, undefined, undefined, false])
   })
 
+  test('a step on a file that a plain call cannot read stays only where its handle reads it', () => {
+    const bytes = { kind: 'raw', media: 'application/pdf', binary: true }
+    const form = { kind: 'multipart', media: 'multipart/form-data', fields: [{ name: 'image', binary: true }] }
+    const op = {
+      create: { points: [pt('/moon'), { ...pt('/moon/{id}/stamp', 'stamp'), rb: form, rs: bytes }] },
+      load: { points: [{ ...pt('/moon/{id}/art', 'art'), rs: bytes }] },
+      update: { points: [{ ...pt('/moon/{id}/sign', 'sign'), rs: bytes }, { ...pt('/moon/{id}/art', 'art'), rb: bytes }] },
+    }
+    const file = (via: string, action: string, dir: string) => [{ via, action, dir, content: 'bytes' }]
+    const m = model(op, [{ o: 'create' }, { o: 'create', f: file('field', 'stamp', 'put') },
+      { o: 'create', f: file('slot', 'stamp', 'get') }, { o: 'update', f: file('field', 'sign', 'put') },
+      { o: 'update', f: file('slot', 'sign', 'get') }, { o: 'update', f: file('slot', 'art', 'put') },
+      { o: 'load', f: file('slot', 'art', 'get') }])
+    deepStrictEqual(guardFlowSteps(m).map((s: any) => s.step), [1, 2, 3])
+  })
+
   test('a step that fills no route is switched off; one that does is kept', () => {
     const op = { list: { points: [pt('/planet/{planet_id}/moon')] } }
     const m = model(op, [{ o: 'list' }, { o: 'list', m: { planet_id: 'planet01' } }])
@@ -1876,6 +1892,59 @@ describe('entitySlots: the bytes of an entity, by action', () => {
     }), [{ name: '', action: '', read: 'load', write: 'update' }])
   })
 
+  test('where no load answers the bytes, the first other operation that does reads the slot', () => {
+    const PDF = BIN('application/pdf')
+    const op = (name: string, ...points: any[]) => ({ name, points })
+    const render = pt({ rs: PDF }, 'render')
+    deepStrictEqual(entitySlots({ op: { create: op('create', pt({ rs: BIN('audio/mpeg') }), render) } }), [
+      { name: '', action: '', read: 'create' }, { name: 'render', action: 'render', read: 'create' }])
+    deepStrictEqual(entitySlots({ op: { remove: op('remove', render), patch: op('patch', render),
+      update: op('update', render) } }), [{ name: 'render', action: 'render', read: 'update' }])
+    deepStrictEqual(entitySlots({ op: { remove: op('remove', render), patch: op('patch', render) } }),
+      [{ name: 'render', action: 'render', read: 'patch' }])
+    deepStrictEqual(entitySlots({ op: { create: op('create', render), load: op('load', render),
+      remove: op('remove', pt({ rs: PDF }, 'gone')) } }), [
+      { name: 'gone', action: 'gone', read: 'remove' }, { name: 'render', action: 'render', read: 'load' }])
+    deepStrictEqual(entitySlots({ op: { create: op('create', { ...render, a: false }),
+      list: op('list', render) } }), [])
+  })
+
+  test('an endpoint that takes a file and answers one is a slot\'s read and its write', () => {
+    const both = { rb: BIN('text/plain'), rs: BIN('text/plain') }
+    deepStrictEqual(entitySlots({ op: { create: { name: 'create', points: [pt(both, 'run')] } } }),
+      [{ name: 'run', action: 'run', read: 'create', write: 'create' }])
+    deepStrictEqual(entitySlots({ op: { create: { name: 'create', points: [pt(both)] } } }),
+      [{ name: '', action: '', read: 'create', write: 'create' }])
+  })
+
+  test('sendsData tells a read that is no load', () => {
+    deepStrictEqual([{ read: 'load' }, { read: 'create' }, { read: 'remove' }, { write: 'create' }]
+      .map((slot) => sendsData({ name: 'x', action: 'x', ...slot })), [false, true, true, false])
+  })
+
+  test('the id of a loaded record is left out where its endpoint takes no such name', () => {
+    const PDF = { rs: BIN('application/pdf') }
+    const param = (n: string) => ({ params: [{ k: 'param', n, or: n, r: true }] })
+    const omitted = (id: any, ...points: any[]) => entitySlots({
+      id, op: { create: { name: 'create', points: points.map((point) => pt({ ...PDF, ...point }, 'render')) } },
+    })[0].omit
+    const id = { name: 'id', field: 'id' }
+    for (const point of [{ bf: ['locale'] }, { nb: true },
+      { rb: { kind: 'multipart', fields: [{ name: 'image', binary: true }] } }]) {
+      deepStrictEqual(omitted(id, { ...point, g: param('invoice_id') }), ['id'], JSON.stringify(point))
+      strictEqual(omitted(id, { ...point, g: param('id') }), undefined, JSON.stringify(point))
+      strictEqual(omitted(undefined, point), undefined, JSON.stringify(point))
+    }
+    strictEqual(omitted(id, { bf: ['id', 'locale'] }), undefined)
+    strictEqual(omitted(id, { rb: { kind: 'multipart', fields: [{ name: 'id' }] } }), undefined)
+    // A body the definition does not describe may take it.
+    strictEqual(omitted(id, { bf: false }), undefined)
+    strictEqual(omitted(id, {}), undefined)
+    deepStrictEqual(omitted({ name: 'id', field: 'uid' }, { bf: ['locale'] }), ['id', 'uid'])
+    // One endpoint of the slot that takes it keeps it.
+    strictEqual(omitted(id, { bf: ['locale'] }, { bf: ['id'] }), undefined)
+  })
+
   test('a plain binary write alone is no slot, and an inactive point counts for nothing', () => {
     deepStrictEqual(entitySlots({
       op: {
@@ -1948,6 +2017,40 @@ describe('the arguments of a call through a binary handle', () => {
       q: exist('id', ...args.map((it) => it.n)), rb: BIN } as any
     deepStrictEqual(slotMatchItems(ent, content(ent), 'write').map((it: any) => [it.name, fileExampleText(ent, it)]),
       [['id', 'ledger_id'], ['IF-MATCH', '*'], ['if_range', 'if_range'], ['if_match', 'if_match']])
+  })
+
+  test('a read that sends data takes the names of its body, and its example those it requires', () => {
+    const FILE = (name: string, more: any = {}) => ({ name, binary: true, ...more })
+    const bill = (point: any): any => ({
+      Name: 'Bill', name: 'bill', id: { field: 'id', name: 'id' },
+      fields: { id: { n: 'id', t: '`$STRING`' }, total: { n: 'total', t: '`$NUMBER`' } },
+      op: { create: { name: 'create', points: [{ g: { params: [id], query: [arg('query', 'format', false)] },
+        q: exist('id'), rs: BIN, ...point }] } },
+    })
+    const example = (ent: any) => slotMatchItems(ent, content(ent), 'read')
+      .map((it: any) => it.name + (null == it.file ? '' : ':' + it.file))
+    const sent = (ent: any) => slotSends(ent, content(ent)).map((it: any) =>
+      it.name + (null == it.file ? '' : ':' + it.file) + ' ' + it.type)
+
+    const json = bill({ bf: ['locale', 'total'], br: ['locale'] })
+    deepStrictEqual(names(entityMatchItems(json)), ['id', 'total', 'format', 'locale'])
+    deepStrictEqual(example(json), ['id', 'locale'])
+    deepStrictEqual(sent(json), ['locale `$ANY`', 'total `$NUMBER`'])
+
+    const form = bill({ rb: { kind: 'multipart', media: 'multipart/form-data',
+      fields: [FILE('image', { required: true }), FILE('pages', { list: true, required: true }), { name: 'note' }] } })
+    deepStrictEqual(names(entityMatchItems(form)), ['id', 'total', 'format', 'image', 'pages', 'note'])
+    deepStrictEqual(example(form), ['id', 'image:one', 'pages:list'])
+
+    const raw = bill({ rb: { ...BIN, media: 'text/plain' } })
+    deepStrictEqual(names(entityMatchItems(raw)), ['id', 'total', 'format', '$body'])
+    deepStrictEqual(example(raw), ['id', '$body:one'])
+
+    const none = bill({ nb: true })
+    deepStrictEqual([names(entityMatchItems(none)), example(none)], [['id', 'total', 'format'], ['id']])
+    deepStrictEqual([json, form, raw, none, bill({ bf: false })].map(entityMatchOpen),
+      [false, false, false, false, true])
+    deepStrictEqual([slotSends(ledger(), content(ledger())), entityMatchOpen(ledger())], [[], false])
   })
 
   test('an upload session\'s send takes them too, and its example leaves the path to the record', () => {

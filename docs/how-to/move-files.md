@@ -15,12 +15,17 @@ see their generated `REFERENCE.md`.
 ## What a slot is
 
 A slot is an action whose endpoints answer or take a binary raw body: a
-`load` point whose `rs` is `kind: raw` with `binary: true`, or an `update`,
-`patch` or `create` point whose `rb` is. Its name is the action's. An entity
-whose own `load` answers bytes has an unnamed slot as well. There is nothing
-to declare: apidef marks the bodies from the API definition, and the
+point whose `rs` is `kind: raw` with `binary: true`, or an `update`, `patch`
+or `create` point whose `rb` is. Its name is the action's. An entity whose
+own plain operation answers bytes has an unnamed slot as well. There is
+nothing to declare: apidef marks the bodies from the API definition, and the
 generator derives the slots from them
 ([Request and response bodies](../reference/model.md#request-and-response-bodies)).
+
+A `load` reads a slot wherever its action has one that answers the file.
+Where it has none, as where the API makes the file from what you send it,
+the first of `create`, `update`, `patch` and `remove` that answers the file
+reads it ([Ask for a file with data](#ask-for-a-file-with-data)).
 
 A slot's bytes never enter the entity's `data()`. The entity reaches them
 through `entity.binary(slot)`, or `entity.binary()` for the unnamed slot,
@@ -139,6 +144,55 @@ needs. The match keeps them afterwards, for the calls that follow.
 [The handle](../reference/features.md#the-handle) says where an argument
 comes from when the match lacks it.
 
+## Ask for a file with data
+
+Some endpoints make the file from what you send: a speech from a text, or a
+PDF from an invoice and a language. The definition gives them a `POST`, so a
+`create` reads the slot, and sends the entity's match as its data:
+
+```ts
+const audio = await client.Speech({ model: 'tts', input: 'Hello', voice: 'alloy' }).binary().bytes()
+
+const pdf = await client.Invoice({ id: 'i1', locale: 'en' }).binary('render').bytes()
+```
+
+What you pass to `client.Speech(...)` starts the match, and `match()` replaces
+it. Each value goes where the operation itself puts it. An argument that the
+endpoint declares goes in the path, the query, a header, or a cookie, and the
+rest is the body, encoded as the API declares it: JSON, a form, a multipart
+body, or raw content under `$body`. One name can stay behind: an entity that
+you loaded holds its id in its match, and a body whose declared fields do not
+have the id goes out without it.
+
+Where the body takes a file, give it as a source, as you do in a `create`:
+
+```ts
+const image = client.Image({
+  image: client.binary.bytes(content, { name: 'a.gif', type: 'image/gif' }),
+  format: 'png',
+})
+const converted = await image.binary('convert').bytes()
+```
+
+The entity keeps that source for its next call. `match()` returns a
+description in its place, `{ binary$, size, type }`, so give the file again
+when you set a match that you made from what `match()` returned.
+
+The call changes neither the entity's data nor its match. With the
+[`binary` feature](#turn-on-the-binary-feature) on, `stream()`, `pipe()`,
+`save()` and `saveInto()` read such a slot too. It is one request for the
+whole file, since only a `GET` can answer a part of one:
+
+- A `range` fails with `binary_range_invalid`, and a `resume` token or
+  `keepPartial: true` with `binary_resume_invalid`, before any request.
+- A download that breaks fails. The feature does not ask for the rest of it,
+  or for the file again.
+- The [`retry` feature](../reference/features.md#retry) sends it again only
+  where it would send a `create` again.
+
+A plain `create` on such an endpoint is refused with `binary_sink_required`,
+whose message names the handle.
+
 ## Turn on the `binary` feature
 
 Everything past a whole read and a whole write in memory is the `binary`
@@ -195,7 +249,8 @@ before any request. A server that answers the whole file instead fails the
 call with `binary_range_ignored`; pass `acceptWhole: true` to take the
 whole file. A partial answer for a range other than the one asked for fails
 with `binary_truncated`. So does an answer to `{ last }` that holds fewer of
-the file's last bytes than were asked for.
+the file's last bytes than were asked for. A slot that is
+[read with data](#ask-for-a-file-with-data) takes no range.
 
 ## Read or write only a version you know
 
@@ -447,7 +502,10 @@ const client = new MyapiSDK({
 ```
 
 With `hosts` set, a download follows a redirect to another origin only on a
-listed host, and an upload may follow one to a listed host. A refused hop
+listed host, and an upload may follow one to a listed host. A read
+[that sends data](#ask-for-a-file-with-data) counts as an upload wherever a
+redirect would send that data on, as a `307` does, and as a download where it
+would not, as a `303` does. A refused hop
 fails with `binary_redirect_refused`. The rule holds with a supplied
 `system.fetch` as with the platform's: the SDK asks it not to follow
 redirects and decides each hop itself. The whole rule, and how a signed URL
@@ -458,7 +516,8 @@ is kept out of every error and log, is in
 
 `read: false` refuses every download of bytes, and `write: false` every
 upload, with `binary_denied` and before any request. Both hold for a plain
-operation that moves bytes, as well as for the handle:
+operation that moves bytes, as well as for the handle. A read that
+[sends a file](#ask-for-a-file-with-data) is both, so either option refuses it:
 
 ```ts
 const viewer = new MyapiSDK({ feature: { binary: { active: true, write: false } } })
@@ -504,7 +563,8 @@ const head = await episode.binary('audio').bytes({ range: { start: 0, length: 4 
 
 The store answers ranges, conditions and digests as a server does, and a
 `put()` or a multipart `create` fills it. A slot never written answers
-`404`. The [`test` feature's binary slots](../reference/features.md#test)
+`404`. A slot that is [read with data](#ask-for-a-file-with-data) answers what
+you seeded, whatever the call sends, and changes no record. The [`test` feature's binary slots](../reference/features.md#test)
 lists exactly what it honours.
 
 ## Errors to branch on
@@ -520,7 +580,7 @@ Branch on `err.code`, never on the message:
 | `binary_sink_required` | A plain operation on a route that answers bytes: use the handle. |
 | `binary_source_refused` | A source outside a binary field or in `data()`, a path that is not a readable file, changed size or is no longer the file it named, a stream or file in a form body, or a size that disagrees with the upload session's. |
 | `binary_source_spent` | A stream source sent a second time. |
-| `binary_range_invalid` | A range that is neither `{ start, length }` nor `{ last }`. |
+| `binary_range_invalid` | A range that is neither `{ start, length }` nor `{ last }`, or any range of a slot that is read with data. |
 | `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
 | `binary_truncated` | Fewer or more bytes than declared, or a partial answer for another range. |
 | `binary_type_unexpected` | A media type the operation does not declare, or a compressed answer. |
@@ -528,7 +588,7 @@ Branch on `err.code`, never on the message:
 | `binary_digest_required` | `digest.required` is set and the server offered no digest. |
 | `binary_too_large` | Past `limit.buffer` in memory, or past `size.max` with no declared length. |
 | `binary_exists` | `save()` onto an existing file without `overwrite`, or `saveInto()` under a name the server gave. |
-| `binary_resume_invalid` | A resume token that is malformed, for another entity, record, dialect or origin, or a partial file or source that is not the file it names. |
+| `binary_resume_invalid` | A resume token that is malformed, for another entity, record, dialect or origin, or a partial file or source that is not the file it names. A token, or `keepPartial: true`, for a slot that is read with data. |
 | `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, moved back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
 | `binary_session_expired` | The upload session answered `404` or `410`. |
 | `binary_path_refused` | A link, directory or special file at the destination, or no usable name for `saveInto()`. |

@@ -8666,6 +8666,44 @@ from an answer on another origin than the API's. An attempt that a redirect
 took to another origin is priced by the rate table, else by `unit`, as `ts`
 and `js` have priced it since 5.7.0.
 
+## Upgrade to 5.15.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect a handle on a file that an endpoint makes from your data
+
+This part is for a project whose API has an endpoint that takes data and answers a
+file, such as a `POST` that makes a speech from a text, or that renders an invoice as a
+PDF.
+
+An SDK had no call for such an endpoint. Its plain `create` was refused with
+`binary_sink_required`, as it still is, and the handle that the message names did not
+exist. The entity has that handle now, in every bundled target:
+
+```ts
+const audio = await client.Speech({ model: 'tts', input: 'Hello' }).binary().bytes()
+
+const pdf = await client.Invoice({ id: 'i1', locale: 'en' }).binary('render').bytes()
+```
+
+The read runs the endpoint's own operation once, and sends the entity's match as its
+data. [Ask for a file with data](./move-files.md#ask-for-a-file-with-data) shows what a
+value of the match becomes, how to send a file with it, and what such a read refuses.
+
+Nothing that worked before changes. In a regenerated SDK of such an API you find:
+
+- The call in the README, the REFERENCE, and `SKILL.md`, where the page used to say that
+  no operation of the SDK reads the file, or named the plain operation.
+- The names of the endpoint's body in the entity's match type, `<Name>Match` in `ts`,
+  `go`, and `py`.
+- The commands of a `go-cli` program and the `save_file` tool of a `go-mcp` server take
+  the slot, with the body's values beside those that name the record.
+
+The generated suites test the new read against a local server. If your API has no such
+endpoint, your entities, types, and documents stay as they are. Only the copied runtime
+files and the suites differ.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

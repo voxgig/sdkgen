@@ -178,7 +178,6 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
         const slot = byteSlot(op, point, slots, rawBody)
         const reads = 'load' !== op && slots.some((s) => slot === s.action && op === s.read)
 
-        // Refused by its operation, and no slot's handle runs it.
         if (null == slot && answersBytes(point)) continue
 
         // Only a match has a query: a create, update or patch has one through a slot's handle alone.
@@ -248,7 +247,7 @@ function byteSlot(op: string, point: any, slots: BinarySlot[], rawBody?: any): s
 
 
 // What a slot's read sends as its body: each value the definition requires, else the first it
-// names. A name the point takes elsewhere is left out, and so is one that chooses another point.
+// names. A name the point takes elsewhere, or that chooses another point, is left out.
 function bodyValues(facts: any, point: any, fields: any[], taken: string[]): BodyValue[] {
   const schemas = bodySchemas(facts)
   const props = new Map<string, any>(schemas.flatMap((schema) => Object.entries(schema.properties || {})))
@@ -365,8 +364,8 @@ function rawRequestBody(facts: any): { media: string[], text: boolean } | undefi
 }
 
 
-// The schemas that declare a request body's fields, an allOf's parts among them: of its JSON,
-// else, where `encoded` asks for it, of its form or multipart, which Swagger writes as parameters.
+// The schemas of a request body's fields, an allOf's parts among them: of its JSON, else, where
+// `encoded` asks for it, of its form, which Swagger writes as parameters.
 function bodySchemas(facts: any, encoded = true): any[] {
   const content = facts.requestBody?.content
   const types = null != content && 'object' === typeof content ? Object.keys(content) : []
@@ -384,7 +383,7 @@ function bodySchemas(facts: any, encoded = true): any[] {
 }
 
 
-// The top-level properties a JSON request body declares, less any that a declaration marks read-only.
+// The top-level properties a JSON request body declares, less the read-only ones.
 function bodyProperties(facts: any): string[] {
   const props = bodySchemas(facts, false).flatMap((part: any) => Object.entries(part.properties || {}))
   const readOnly = new Set(props.filter(([, prop]: [string, any]) => true === prop?.readOnly)

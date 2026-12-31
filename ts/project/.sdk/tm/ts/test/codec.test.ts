@@ -663,7 +663,7 @@ type OriginSlot = {
 }
 
 // The raw binary slots, read and written, that another origin can be tried with. A read
-// that sends data is tried twice: a 303 leaves its body behind, and a 307 keeps it.
+// that sends data is tried by a 303, which drops its body, and by a 307, which keeps it.
 function originSlots(): OriginSlot[] {
   const slots: OriginSlot[] = []
   const acc = accessors(PROBE)
