@@ -1,8 +1,6 @@
 import { WAV_TYPE } from '../content/wav.js';
-import { episodeSlot, episodeView, findEpisode } from '../context.js';
-import { badRequest, notFound } from '../errors.js';
-import { newId } from '../store/RecordStore.js';
-import { slotKey } from '../store/SlotStore.js';
+import { episodeSlot, episodeView, findEpisode, incomingSlot } from '../context.js';
+import { badRequest, notFound, tooManyUploads } from '../errors.js';
 const completeBody = {
     type: 'object',
     required: ['upload_id'],
@@ -11,6 +9,7 @@ const completeBody = {
 };
 // Links to the storage, which serves and takes the audio in the API's place.
 export default function linkRoutes(ctx, storage) {
+    const { sessions, sessionTtlMs } = ctx.config.limits;
     const item = '/api/show/:show_id/episode/:episode_id';
     const found = ({ params }) => findEpisode(ctx, params.show_id, params.episode_id);
     const open = (way, { show_id, id }) => storage.open({
@@ -36,10 +35,12 @@ export default function linkRoutes(ctx, storage) {
             };
         });
         fastify.post(`${item}/audio-upload-link`, async (request, reply) => {
-            const upload_id = newId();
-            const key = slotKey('incoming', found(request).id, upload_id);
+            const { id: episode_id } = found(request);
+            if (ctx.incoming.count() >= sessions)
+                throw tooManyUploads();
+            const upload_id = ctx.incoming.add({ episode_id, expires: Date.now() + sessionTtlMs });
             return reply.code(201).send({
-                ...storage.link('PUT', key, WAV_TYPE),
+                ...storage.link('PUT', incomingSlot(upload_id), WAV_TYPE),
                 method: 'PUT',
                 headers: { 'content-type': WAV_TYPE },
                 upload_id,
@@ -47,12 +48,13 @@ export default function linkRoutes(ctx, storage) {
         });
         fastify.post(`${item}/audio-upload-complete`, { schema: { body: completeBody } }, async (request) => {
             const episode = found(request);
-            const key = slotKey('incoming', episode.id, request.body.upload_id);
-            const slot = ctx.slots.get(key);
+            const { upload_id } = request.body;
+            const own = ctx.incoming.get(upload_id)?.episode_id === episode.id;
+            const slot = own ? ctx.slots.get(incomingSlot(upload_id)) : undefined;
             if (!slot)
                 throw badRequest('No file has arrived at the upload link');
             await ctx.slots.put(episodeSlot(episode.id, 'audio'), slot.content);
-            ctx.slots.delete(key);
+            ctx.incoming.delete(upload_id);
             return episodeView(ctx, episode);
         });
         fastify.post(`${item}/audio-session`, async (request) => {

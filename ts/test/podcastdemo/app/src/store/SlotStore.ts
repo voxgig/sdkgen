@@ -7,8 +7,8 @@ export interface Slot {
   info: FileInfo
 }
 
-// `incoming` holds files that arrived at a link, by episode, and `multipart`
-// the parts of an upload, until the API takes them.
+// `incoming` holds files that arrived at a link and `multipart` the parts of
+// one, each by its upload, until the API takes them.
 type SlotKind = 'show' | 'episode' | 'incoming' | 'multipart'
 
 export function slotKey(kind: SlotKind, id: string, slot: string): string {

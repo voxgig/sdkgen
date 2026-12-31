@@ -49,6 +49,12 @@ export interface Multipart {
   expires: number
 }
 
+// An upload at a link, whose file the storage holds until the API takes it.
+export interface Incoming {
+  episode_id: string
+  expires: number
+}
+
 // An upload session at the storage, spoken to as Graph or Google has it.
 export interface StorageSession {
   way: 'graph' | 'google'

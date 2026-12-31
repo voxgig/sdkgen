@@ -565,6 +565,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /api/show/{show_id}/episode/{episode_id}/audio-upload-complete:
     post:

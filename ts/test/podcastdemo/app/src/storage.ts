@@ -129,7 +129,7 @@ export class Storage {
   }
 
   private async object(request: FastifyRequest, reply: FastifyReply, intercept: StorageIntercept) {
-    const { slots, multiparts } = this.ctx
+    const { slots, incoming, multiparts } = this.ctx
     const key = (request.params as { '*': string })['*']
 
     if ('GET' === request.method) {
@@ -143,7 +143,8 @@ export class Storage {
     const sent = mediaEssence(request.headers['content-type'])
     if ('' !== type && sent !== type) return refuse(reply, 403, 'The signed content-type was not sent')
     const [kind, id] = key.split('/')
-    if ('multipart' === kind && !multiparts.get(id)) return refuse(reply, 404, 'No such upload')
+    const uploads = 'multipart' === kind ? multiparts : incoming
+    if (!uploads.get(id)) return refuse(reply, 404, 'No such upload')
     const content = new BufferContent(bytesOf(request), sent ?? 'application/octet-stream')
     const etag = intercept.forgets?.(request)
       ? etagOf(await content.sha256())

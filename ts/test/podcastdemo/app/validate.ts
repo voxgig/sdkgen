@@ -287,6 +287,8 @@ async function scenarios() {
   await call(complete, 400)
   await store(link.url, wav, link.headers['content-type'])
   await call(complete, 200)
+  await fill(`/api/show/${made.id}/episode/${ep.id}/audio-upload-link`)
+  await call({ op: epOp('POST', '/audio-upload-link'), params: epIds }, 429)
 
   const graph = await (await call({ op: epOp('POST', '/audio-session'), params: epIds }, 200)).json()
   const google = await call({ op: epOp('POST', '/audio-resumable'), params: epIds }, 200)
