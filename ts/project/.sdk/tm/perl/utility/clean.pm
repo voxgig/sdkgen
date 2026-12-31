@@ -172,8 +172,13 @@ sub call_links {
     }
   }
 
-  # Each value is read once, by identity: a record may hold itself.
+  # An answer already read has its text on the response before a result is made.
   my ($body, $resdata, $text) = @{ $ctx->{result} || {} }{qw(body resdata text)};
+  my $response = ref $ctx->{response} ? $ctx->{response} : {};
+  my $type = ProjectNameUtilities::header_value($response->{headers}, 'content-type');
+  $text = $response->{body} unless defined $text || ProjectNameUtilities::is_binary_response($ctx->{point}, $type);
+
+  # Each value is read once, by identity: a record may hold itself.
   my @nodes = ($entity, $ctx->{reqdata}, $body, 'ARRAY' eq ref $resdata ? @$resdata : $resdata);
   my %read;
   while (@nodes) {

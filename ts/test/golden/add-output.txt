@@ -756,7 +756,7 @@ src/cmp/go/ReadmeTopHowto_go.ts 8f7abd744473
 src/cmp/go/ReadmeTopQuick_go.ts ae7db16b8377
 src/cmp/go/ReadmeTopTest_go.ts 01ecbcf23092
 src/cmp/go/Schema_go.ts d8ec67252837
-src/cmp/go/TestClean_go.ts 5b84c32d97c7
+src/cmp/go/TestClean_go.ts 98102b15c962
 src/cmp/go/TestDirect_go.ts 6a4fa8214b8e
 src/cmp/go/TestEntity_go.ts d9660774b746
 src/cmp/go/TestSetup_go.ts b2044000a9f3
@@ -821,7 +821,7 @@ tm/go/test/struct_utility_test.go d821787e522a
 tm/go/test/testsupport/testsupport.go 1888b41c5dee
 tm/go/test/testsupport_test.go 72db4684f58d
 tm/go/utility/binary.go faa248f602e4
-tm/go/utility/clean.go 0ee2a32d5bd8
+tm/go/utility/clean.go 72cc5d3e18f0
 tm/go/utility/codec/form_codec.go 5578325be54e
 tm/go/utility/codec/handle_codec.go 6d240abd5293
 tm/go/utility/codec/multipart_codec.go a91c72b5e668
@@ -1068,7 +1068,7 @@ src/cmp/js/ReadmeTopQuick_js.ts 174630ffde15
 src/cmp/js/ReadmeTopTest_js.ts 139a9060e17e
 src/cmp/js/Schema_js.ts 52476e326fbd
 src/cmp/js/SdkError_js.ts c3c526f2b624
-src/cmp/js/TestClean_js.ts ef79152a1313
+src/cmp/js/TestClean_js.ts 857bf4793221
 src/cmp/js/TestDefinition_js.ts 05356512934d
 src/cmp/js/TestDirect_js.ts 327cba0cde38
 src/cmp/js/TestEntity_js.ts f3e0a009c33b
@@ -1108,7 +1108,7 @@ tm/js/src/feature/base/BaseFeature.js 264e0b98075b
 tm/js/src/feature/test/TestFeature.js 079a5aee52d5
 tm/js/src/types.js f9c28fc58859
 tm/js/src/utility/BinaryUtility.js 2839ceb1a9c2
-tm/js/src/utility/CleanUtility.js 88b247c554de
+tm/js/src/utility/CleanUtility.js e0cfc775b988
 tm/js/src/utility/DoneUtility.js 4119c7a6689e
 tm/js/src/utility/FeatureAddUtility.js b55ddd4b1dbd
 tm/js/src/utility/FeatureHookUtility.js 7244239757cd
@@ -1351,7 +1351,7 @@ src/cmp/lua/ReadmeTopHowto_lua.ts 29ebb061b646
 src/cmp/lua/ReadmeTopQuick_lua.ts ea22e690b612
 src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
 src/cmp/lua/Schema_lua.ts 72a977412e6f
-src/cmp/lua/TestClean_lua.ts bae22cd32271
+src/cmp/lua/TestClean_lua.ts 802414f19eee
 src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
 src/cmp/lua/TestEntity_lua.ts 2d7aa19f4476
 src/cmp/lua/Test_lua.ts c206f43dff79
@@ -1403,7 +1403,7 @@ tm/lua/test/vendor/omni/runner.lua 6d9fa4e998f8
 tm/lua/test/vendor/omni/util.lua 4c4cfba2248c
 tm/lua/utility/ascii.lua 84cdfc5e1c6c
 tm/lua/utility/binary.lua 87637684cebd
-tm/lua/utility/clean.lua 340632b6c80b
+tm/lua/utility/clean.lua 55eeacfd1583
 tm/lua/utility/clean_explain.lua 3be1c500a8c5
 tm/lua/utility/codec/form.lua a33077850825
 tm/lua/utility/codec/handle.lua 47812488acb2
@@ -1592,7 +1592,7 @@ src/cmp/perl/ReadmeTopHowto_perl.ts 002c5075e649
 src/cmp/perl/ReadmeTopQuick_perl.ts e384b9d1dd5e
 src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
-src/cmp/perl/TestClean_perl.ts aa2f5b552d2a
+src/cmp/perl/TestClean_perl.ts 52576a1775c1
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
 src/cmp/perl/TestEntity_perl.ts bfdce6165cec
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
@@ -1646,7 +1646,7 @@ tm/perl/t/vendor/omni/Voxgig/Omni.pm c753a8058c46
 tm/perl/t/vendor/omni/Voxgig/Omni/Runner.pm f74dd4c61f27
 tm/perl/t/vendor/omni/Voxgig/Omni/Util.pm 55ca57849b89
 tm/perl/utility/binary.pm 5ff8193cb528
-tm/perl/utility/clean.pm 8ff1696dd33e
+tm/perl/utility/clean.pm f934101f2ef9
 tm/perl/utility/codec/form.pm 26874063747f
 tm/perl/utility/codec/handle.pm 6b466461922b
 tm/perl/utility/codec/multipart.pm 339a2bf732a1
@@ -1717,7 +1717,7 @@ src/cmp/php/ReadmeTopHowto_php.ts b17c19be0fd3
 src/cmp/php/ReadmeTopQuick_php.ts b720d7ad383f
 src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
 src/cmp/php/Schema_php.ts b3a838d0fe7f
-src/cmp/php/TestClean_php.ts 7ec7d70a32dc
+src/cmp/php/TestClean_php.ts 8229b3d8be27
 src/cmp/php/TestDirect_php.ts 4981e9037bd5
 src/cmp/php/TestEntity_php.ts c32668fd063f
 src/cmp/php/Test_php.ts 4b04d7202c7a
@@ -1767,7 +1767,7 @@ tm/php/test/sdk-test-control.json 0ef7278caec2
 tm/php/test/vendor/omni/Runner.php 5aaf0fb4aefe
 tm/php/test/vendor/omni/Util.php 16af98315533
 tm/php/utility/Binary.php 2fbb8aa629d9
-tm/php/utility/Clean.php 33c449a3ff1d
+tm/php/utility/Clean.php 381adfcfc09f
 tm/php/utility/Done.php e255bb022cd0
 tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
@@ -1839,7 +1839,7 @@ src/cmp/py/ReadmeTopHowto_py.ts c2abfcdd8a97
 src/cmp/py/ReadmeTopQuick_py.ts c39756024f68
 src/cmp/py/ReadmeTopTest_py.ts 2a9a1dfdf195
 src/cmp/py/Schema_py.ts 63e0d9cba053
-src/cmp/py/TestClean_py.ts d718405a92a9
+src/cmp/py/TestClean_py.ts 7c6429db970d
 src/cmp/py/TestDirect_py.ts e6ce3249c86a
 src/cmp/py/TestEntity_py.ts 66c347c41523
 src/cmp/py/Test_py.ts 637c586815a4
@@ -1875,7 +1875,7 @@ tm/py/pkg/feature/base_feature.py e53eb3f3dde6
 tm/py/pkg/feature/test_feature.py 6dc3c4549f97
 tm/py/pkg/utility/__init__.py e3b0c44298fc
 tm/py/pkg/utility/binary.py ca13ddd6dde5
-tm/py/pkg/utility/clean.py 73a31bf96f86
+tm/py/pkg/utility/clean.py 2b49418af980
 tm/py/pkg/utility/codec/form_codec.py 3095e93f5405
 tm/py/pkg/utility/codec/handle_codec.py 3c9cf608f37a
 tm/py/pkg/utility/codec/multipart_codec.py d38d40ee251a
@@ -1998,7 +1998,7 @@ src/cmp/rb/ReadmeTopHowto_rb.ts 950f3f66a875
 src/cmp/rb/ReadmeTopQuick_rb.ts 513a1b307800
 src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
 src/cmp/rb/Schema_rb.ts 50f99635beef
-src/cmp/rb/TestClean_rb.ts 6aa73ddcfc2f
+src/cmp/rb/TestClean_rb.ts 99db38f13842
 src/cmp/rb/TestDirect_rb.ts 18b8894aec62
 src/cmp/rb/TestEntity_rb.ts eab63c1040fe
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
@@ -2051,7 +2051,7 @@ tm/rb/test/vendor/omni/runner.rb e635e411fc92
 tm/rb/test/vendor/omni/util.rb 4ec098183e88
 tm/rb/test/vendor/omni/voxgig_omni.rb d3d7a414f663
 tm/rb/utility/binary.rb 3846ce2de5c8
-tm/rb/utility/clean.rb 25201a4f79be
+tm/rb/utility/clean.rb 494283bd662f
 tm/rb/utility/codec/form_codec.rb 4bcd66e59c43
 tm/rb/utility/codec/handle_codec.rb 96d8b72d31b9
 tm/rb/utility/codec/multipart_codec.rb d57f2e03f02f
@@ -2587,7 +2587,7 @@ src/cmp/ts/ReadmeTopQuick_ts.ts 47b1f0963e47
 src/cmp/ts/ReadmeTopTest_ts.ts d840695f4646
 src/cmp/ts/Schema_ts.ts 4e98a0fe4d69
 src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
-src/cmp/ts/TestClean_ts.ts e25d03b00a48
+src/cmp/ts/TestClean_ts.ts c42420b0a11c
 src/cmp/ts/TestDefinition_ts.ts f4f9318061ae
 src/cmp/ts/TestDirect_ts.ts 45f2b1e4693d
 src/cmp/ts/TestEntity_ts.ts 89691c204e19
@@ -2628,7 +2628,7 @@ tm/ts/src/feature/test/TestFeature.ts de3b7256ebef
 tm/ts/src/tsconfig.json 8276b533f6e4
 tm/ts/src/types.ts 63d745ef2a50
 tm/ts/src/utility/BinaryUtility.ts 8597ef086b7b
-tm/ts/src/utility/CleanUtility.ts 456db4159d12
+tm/ts/src/utility/CleanUtility.ts 9a4be7f8fe1b
 tm/ts/src/utility/DoneUtility.ts a9d70ca914c6
 tm/ts/src/utility/FeatureAddUtility.ts 24de716a8fcf
 tm/ts/src/utility/FeatureHookUtility.ts b344060023d3

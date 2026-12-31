@@ -1053,7 +1053,8 @@ describe('clean', () => {
     const record = { id: 'i1' }
     const headers = {}
     for (const { url } of target.point.links) {
-      if (url.startsWith('header:')) headers[url.slice(7).toLowerCase()] = CAPABILITY
+      // Another URL than the record's, which its mask would hide.
+      if (url.startsWith('header:')) headers[url.slice(7).toLowerCase()] = CAPABILITY.replace(CAP_HOST, 'other.example.net')
       else place(record, url, CAPABILITY)
     }
     const answer = 'list' === target.op ? [record] : record

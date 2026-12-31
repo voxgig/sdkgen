@@ -926,7 +926,8 @@ local function handed(target, status)
   for _, link in ipairs(target.point.links) do
     local name = string.match(link.url, "^header:(.*)$")
     if name ~= nil then
-      headers[name] = CAPABILITY
+      -- Another URL than the record's, which its mask would hide.
+      headers[name] = string.gsub(CAPABILITY, CAP_HOST, "other.example.net")
     else
       runner.place(body, link.url, CAPABILITY)
     end
