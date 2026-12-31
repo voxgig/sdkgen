@@ -58,8 +58,8 @@ class ProjectNameMakeUrl
             if ([] !== $sent) {
                 $placeholder = '{' . $key . '}';
                 $val_str = implode(',', $sent);
-                // A whole . or .. is a dot segment, which moves the request to another route.
-                if ('.' === $val_str || '..' === $val_str) {
+                // A whole . or .. in the route is a dot segment, which moves the request to another one.
+                if (str_contains($url, $placeholder) && ('.' === $val_str || '..' === $val_str)) {
                     return ['', $ctx->make_error('url_param_invalid',
                         'URL path parameter ' . $key . ' cannot be "' . $val_str . '".')];
                 }

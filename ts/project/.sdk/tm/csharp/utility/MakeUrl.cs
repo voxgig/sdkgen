@@ -60,9 +60,9 @@ public static partial class SdkUtility
             var sent = SimpleItems(val);
             if (0 < sent.Count)
             {
-                // A whole . or .. is a dot segment, which moves the request to another route.
+                // A whole . or .. in the route is a dot segment, which moves the request to another one.
                 var text = string.Join(",", sent.Select(EscText));
-                if (text == "." || text == "..")
+                if (url.Contains("{" + key + "}") && (text == "." || text == ".."))
                 {
                     throw ctx.MakeError("url_param_invalid",
                         "URL path parameter " + key + " cannot be \"" + text + "\".");

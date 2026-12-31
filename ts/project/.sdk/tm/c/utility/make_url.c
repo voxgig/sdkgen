@@ -37,6 +37,15 @@ static char* placeholders(const char* text) {
   return out;
 }
 
+// Whether a URL holds the {name} placeholder of a parameter.
+static bool holds_param(const char* url, const char* key) {
+  size_t n = strlen(key);
+  for (const char* at = strchr(url, '{'); NULL != at; at = strchr(at + 1, '{')) {
+    if (0 == strncmp(at + 1, key, n) && '}' == at[1 + n]) return true;
+  }
+  return false;
+}
+
 // A text escaped for a URL, malloc'd.
 static char* url_esc_text(const char* text) {
   char* out = voxgig_escurl(v_str(text));
@@ -240,8 +249,8 @@ char* make_url_util(Context* ctx, PNError** err) {
         char pat[512];
         snprintf(pat, sizeof(pat), "\\{%s\\}", esc_key ? esc_key : key);
         free(esc_key);
-        // A whole . or .. is a dot segment, which moves the request to another route.
-        if (0 == strcmp(fill, ".") || 0 == strcmp(fill, "..")) {
+        // A whole . or .. in the route is a dot segment, which moves the request to another one.
+        if (holds_param(url, key) && (0 == strcmp(fill, ".") || 0 == strcmp(fill, ".."))) {
           char buf[512];
           snprintf(buf, sizeof(buf), "URL path parameter %s cannot be \"%s\".", key, fill);
           free(fill);

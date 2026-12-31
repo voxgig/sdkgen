@@ -154,8 +154,8 @@ local function make_url_util(ctx)
       if 0 < #texts and type(key) == "string" then
         local placeholder = "{" .. key .. "}"
         local val_str = table.concat(texts, ",")
-        -- A whole . or .. is a dot segment, which moves the request to another route.
-        if val_str == "." or val_str == ".." then
+        -- A whole . or .. in the route is a dot segment, which moves the request to another one.
+        if string.find(url, placeholder, 1, true) and (val_str == "." or val_str == "..") then
           return "", ctx:make_error("url_param_invalid",
             "URL path parameter " .. key .. " cannot be \"" .. val_str .. "\".")
         end

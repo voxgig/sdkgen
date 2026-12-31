@@ -401,9 +401,9 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
     let val = item[1]
     let sent = simpleItems(val)
     if !sent.isEmpty {
-      // A whole . or .. is a dot segment, which moves the request to another route.
+      // A whole . or .. in the route is a dot segment, which moves the request to another one.
       let text = sent.map(escKey).joined(separator: ",")
-      if text == "." || text == ".." {
+      if nil != url.range(of: "{" + key + "}") && (text == "." || text == "..") {
         throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
       }
       let pattern = "\\{" + escre(.string(key)) + "\\}"
