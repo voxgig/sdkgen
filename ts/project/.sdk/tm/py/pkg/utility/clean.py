@@ -168,9 +168,8 @@ def _call_links(ctx: Any, least: int) -> dict[str, Any] | None:
 
     # An event stream, or an answer that did not parse, has its fields there alone.
     if isinstance(text, str) and (body is None or _prop(body, RAW_BODY) is not None):
-        for names in fields:
-            for link in _field_texts(text, names[-1]):
-                add(link)
+        for link in _field_texts(text, [names[-1] for names in fields]):
+            add(link)
 
     if not held and not alone:
         return None
@@ -408,16 +407,17 @@ def _field_value(text: str, end: int) -> int:
     return -1 if colon is None else colon.end()
 
 
-# What a text states, as JSON does, for each field of a name.
-def _field_texts(text: str, name: str) -> list[str | None]:
-    token = _quote(name)
+# What a text states, as JSON does, for each field of these names, however it
+# spells them.
+def _field_texts(text: str, names: list[str]) -> list[str | None]:
     out: list[str | None] = []
-    at = text.find(token)
+    at = text.find('"')
     while -1 < at:
-        start = _field_value(text, at + len(token))
-        if -1 < start and text.startswith('"', start):
+        end = _string_end(text, at)
+        start = _field_value(text, end)
+        if -1 < start and text.startswith('"', start) and _unquote(text[at:end]) in names:
             out.append(_unquote_cut(text[start:_string_end(text, start)]))
-        at = text.find(token, at + 1)
+        at = text.find('"', max(at + 1, end - 1))
     return out
 
 

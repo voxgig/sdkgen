@@ -156,7 +156,7 @@ function callLinks(ctx: Partial<Context> | undefined, min: number): Links | unde
 
   // An event stream, or an answer that did not parse, has its fields there alone.
   if ('string' === typeof text && (null == body || null != body[RAW_BODY])) {
-    fields.forEach((path) => fieldTexts(text, path[path.length - 1]).forEach(add))
+    fieldTexts(text, fields.map((path) => path[path.length - 1])).forEach(add)
   }
 
   return 0 === held.size + alone.size ? undefined : { ...sortLinks([...held]), alone }
@@ -373,13 +373,13 @@ function fieldValue(text: string, end: number): number {
 }
 
 
-// What a text states, as JSON does, for each field of a name.
-function fieldTexts(text: string, name: string): (string | undefined)[] {
-  const token = JSON.stringify(name)
+// What a text states, as JSON does, for each field of these names, however it spells them.
+function fieldTexts(text: string, names: (string | undefined)[]): (string | undefined)[] {
   const out: (string | undefined)[] = []
-  for (let at = -1; -1 < (at = text.indexOf(token, at + 1));) {
-    const from = fieldValue(text, at + token.length)
-    if (-1 < from && '"' === text[from]) {
+  for (let at = text.indexOf('"'), next; -1 < at; at = text.indexOf('"', Math.max(at + 1, next - 1))) {
+    next = stringEnd(text, at)
+    const from = fieldValue(text, next)
+    if (-1 < from && '"' === text[from] && names.includes(unquote(text.slice(at, next)))) {
       out.push(unquoteCut(text.slice(from, stringEnd(text, from))))
     }
   }

@@ -174,7 +174,7 @@ module ProjectNameUtilities
       # An event stream, or an answer that did not parse, has its fields there alone.
       text = result&.text
       if text.is_a?(String) && (body.nil? || (body.is_a?(Hash) && !body[RAW_BODY].nil?))
-        fields.each { |names| field_texts(text.b, names.last).each(&add) }
+        field_texts(text.b, fields.map { |names| names.last.b }).each(&add)
       end
 
       return nil if held.empty? && alone.empty?
@@ -449,20 +449,21 @@ module ProjectNameUtilities
       text.index(/[^\x00-\x20]/, at) || text.bytesize
     end
 
-    # What a text states, as JSON does, for each field of a name.
+    # What a text states, as JSON does, for each field of these names, however
+    # it spells them.
     # @param text [String]
-    # @param name [String]
+    # @param names [Array<String>]
     # @return [Array<String, nil>]
-    def self.field_texts(text, name)
-      token = quote(name.b)
+    def self.field_texts(text, names)
       out = []
-      at = text.index(token)
+      at = text.index('"')
       until at.nil?
-        start = field_value(text, at + token.bytesize)
-        if -1 < start && QUOTE == text.getbyte(start)
+        ends = string_end(text, at)
+        start = field_value(text, ends)
+        if -1 < start && QUOTE == text.getbyte(start) && names.include?(unquote(text.byteslice(at, ends - at)))
           out << unquote_cut(text.byteslice(start, string_end(text, start) - start))
         end
-        at = text.index(token, at + 1)
+        at = text.index('"', [at + 1, ends - 1].max)
       end
       out
     end

@@ -25565,14 +25565,29 @@ function projectTestFiles(model: any, corpus: string | null): Record<string, str
 }
 
 
-// Links that hold as many URLs as a text is searched for, and one more, which is masked where it stands
-// alone. The shared set takes these cases once create-sdkgen pins a generator with the limit.
+// Links that hold as many URLs as a text is searched for, and one more, which is masked where it stands alone.
 const MANY_URLS_CASES = [[8, 'GET [redacted] failed'], [9, null]].flatMap(([urls, sentence]: any[]) => {
   const url = 'https://a.test/?next='.repeat(urls) + 'x'
   const held = { links: ['url'], data: {}, result: { body: [{ url }], text: JSON.stringify([{ url }]) } }
   return [['GET ' + url + ' failed', sentence], [url, '[redacted]'], [{ note: url }, { note: '[redacted]' }]]
     .map(([value, out]) => ({ name: urls + ' URLs in a link: ' + JSON.stringify(value).slice(0, 9), in: { ...held, value }, out: out ?? value }))
 })
+
+
+// A field that holds a link, by its name and as a text can write that name.
+const SPELLED_NAME_CASES = [['url', '\\u0075rl'], ['lien/privé', 'lien\\/priv\\u00E9'], ['lien/privé', 'lien/privé']].map(([name, spelled]) => {
+  const link = 'https://files.test/e1?sig=aB3xYz'
+  const text = 'data: {"id":"e1","' + spelled + '" : "' + link + '"}\n\n'
+  return {
+    name: 'a link under a name written ' + spelled,
+    in: { links: [name], result: { text }, value: { text, note: 'GET ' + link + ' failed' } },
+    out: { text: text.replace(link, '[redacted]'), note: 'GET [redacted] failed' },
+  }
+})
+
+
+// The shared set takes these cases once create-sdkgen pins a generator that passes them.
+const LINK_CASES = [...MANY_URLS_CASES, ...SPELLED_NAME_CASES]
 
 
 function withLinkCases(corpus: string, cases: any[]): string {
@@ -25832,7 +25847,7 @@ async function wholeSuite(
     await generateTo(lane.target, sdkroot, model, features, { top: true, api })
     const files = projectTestFiles(makeModel([lane.target], undefined, model, features, undefined, api), corpus)
     if (LINK_TARGETS.includes(lane.target)) {
-      files['.sdk/test/test.json'] = withLinkCases(files['.sdk/test/test.json'], MANY_URLS_CASES)
+      files['.sdk/test/test.json'] = withLinkCases(files['.sdk/test/test.json'], LINK_CASES)
     }
     materialise(files, project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)

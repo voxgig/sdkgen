@@ -597,10 +597,12 @@ func callLinks(ctx *core.Context, min int) *cleanLinks {
 		}
 		// An event stream, or an answer that did not parse, has its fields there alone.
 		if nil == result.Body || nil != core.ToMapAny(result.Body)[rawBodyKey] {
+			names := map[string]bool{}
 			for _, path := range fields {
-				for _, link := range fieldTexts(result.Text, path[len(path)-1]) {
-					add(link)
-				}
+				names[path[len(path)-1]] = true
+			}
+			for _, link := range fieldTexts(result.Text, names) {
+				add(link)
 			}
 		}
 	}
@@ -840,23 +842,24 @@ func fieldValue(text string, end int) int {
 	return -1
 }
 
-// What a text states, as JSON does, for each field of a name.
-func fieldTexts(text string, name string) []string {
-	token := quote(name)
+// What a text states, as JSON does, for each field of these names, however it
+// spells them.
+func fieldTexts(text string, names map[string]bool) []string {
 	out := []string{}
-	for at := 0; ; at++ {
-		found := strings.Index(text[at:], token)
-		if found < 0 {
-			return out
+	next := 0
+	for at := nextQuote(text, 0); -1 < at; at = nextQuote(text, max(at+1, next-1)) {
+		next = stringEnd(text, at)
+		from := fieldValue(text, next)
+		if from < 0 || len(text) <= from || '"' != text[from] {
+			continue
 		}
-		at += found
-		from := fieldValue(text, at+len(token))
-		if -1 < from && from < len(text) && '"' == text[from] {
+		if name, whole := unquote(text[at:next]); whole && names[name] {
 			if held, whole := unquoteCut(text[from:stringEnd(text, from)]); whole {
 				out = append(out, held)
 			}
 		}
 	}
+	return out
 }
 
 func pastSpace(text string, at int) int {

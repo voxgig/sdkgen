@@ -185,7 +185,7 @@ sub call_links {
   if (defined $text && !ref $text && (!defined $body
     || defined ProjectNameHelpers::gp($body, $ProjectNameUtilities::RAW_BODY))) {
     my $bytes = bytes_of($text);
-    $add->($_) for map { field_texts(\$bytes, $_->[-1]) } @fields;
+    $add->($_) for field_texts(\$bytes, map { $_->[-1] } @fields);
   }
 
   return undef unless %held || %alone;
@@ -465,16 +465,20 @@ sub past_space {
   return $$text =~ /[^\x00-\x20]/g ? $-[0] : length $$text;
 }
 
-# What a text states, as JSON does, for each field of a name.
-# (ScalarRef $text, Str $name) -> List of Str
+# What a text states, as JSON does, for each field of these names, however it
+# spells them.
+# (ScalarRef $text, Str @names) -> List of Str
 sub field_texts {
-  my ($text, $name) = @_;
-  my $token = quote(bytes_of($name));
+  my ($text, @names) = @_;
+  my %named = map { bytes_of($_) => 1 } @names;
   my @out;
-  for (my $at = index($$text, $token); -1 < $at; $at = index($$text, $token, $at + 1)) {
-    my $from = field_value($text, $at + length $token);
+  my $at = index($$text, '"');
+  while (-1 < $at) {
+    my $next = string_end($text, $at);
+    my $from = field_value($text, $next);
     push @out, unquote_cut(substr($$text, $from, string_end($text, $from) - $from))
-      if -1 < $from && '"' eq substr($$text, $from, 1);
+      if -1 < $from && '"' eq substr($$text, $from, 1) && $named{ unquote(substr($$text, $at, $next - $at)) // '' };
+    $at = index($$text, '"', $at + 1 < $next - 1 ? $next - 1 : $at + 1);
   }
   return grep { defined $_ } @out;
 }

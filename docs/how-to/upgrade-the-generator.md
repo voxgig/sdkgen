@@ -8747,6 +8747,11 @@ sentence such a link shows. A link that repeats `https://` made the search for
 it take a time that grew with the square of the text's length: 3.8 seconds for
 130 KB in a `js` client.
 
+They also find a link in an event stream, or in an answer that is not valid
+JSON, under a field name that the text writes with JSON escapes, as Python's
+`json.dumps` writes every letter outside ASCII. Earlier `ts` and `js` clients
+showed such a link.
+
 ### Expect a `ts` or `js` download to wait for a file that is not ready
 
 A download that the API answers with `202` and a `Retry-After` header used to
