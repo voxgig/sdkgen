@@ -532,6 +532,9 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	// A call that passes the client's one credential itself needs nothing
 	// resolved or refreshed for it.
 	own := utility.OwnNames(ctx)
+	if transfer := core.RequestTransfer(ctx, fetchdef); nil != transfer && nil != transfer.Names {
+		own = transfer.Names
+	}
 	owned := f.owns(own, f.target())
 	if f.lone && owned {
 		utility.RegisterQuery(f.rootctx, url, nil)

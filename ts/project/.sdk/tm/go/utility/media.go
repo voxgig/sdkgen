@@ -2,9 +2,12 @@ package utility
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	vs "github.com/voxgig/struct"
 
@@ -146,28 +149,111 @@ func rawBody(ctx *core.Context, sources map[string]any) any {
 		return src.Data
 	}
 	if r, ok := body.(io.Reader); ok {
-		return readWithin(ctx, r)
+		var signal context.Context
+		if nil != ctx.Ctrl {
+			signal = ctx.Ctrl.Signal
+		}
+		data, err := StreamBytes(ctx, r, signal)
+		if nil != err {
+			return AbortError(ctx, err)
+		}
+		return data
 	}
 	return body
 }
 
-// A caller's bare reader is read into memory before it is sent, within
-// maxBuffer: past it the read stops and the reader is closed, before any
-// request. A source the binary feature streams is never read here.
-func readWithin(ctx *core.Context, r io.Reader) any {
+// StreamBytes reads a caller's bare reader into memory before it is sent,
+// within maxBuffer: past it the read stops and the reader is closed, before any
+// request. Once the signal is cancelled it fails, however long the reader
+// stalls. A source the binary feature streams is never read here.
+func StreamBytes(ctx *core.Context, r io.Reader, signal context.Context) ([]byte, error) {
 	max := core.NumericOption(core.Option(ctx, core.OPTION["limit.buffer"]), 16777216, 0)
-	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if nil == signal {
+		signal = context.Background()
+	}
+	if nil != signal.Err() {
+		return nil, context.Cause(signal)
+	}
+
+	var data []byte
+	var err error
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		data, err = io.ReadAll(io.LimitReader(r, max+1))
+	}()
+	select {
+	case <-read:
+	case <-signal.Done():
+		core.LetGo(r, nil)
+		return nil, context.Cause(signal)
+	}
+
 	if int64(len(data)) > max {
-		if closer, ok := r.(io.Closer); ok {
-			closer.Close()
-		}
-		return ctx.MakeError("binary_too_large", "A stream given as the body is read into memory "+
+		core.LetGo(r, nil)
+		return nil, ctx.MakeError("binary_too_large", "A stream given as the body is read into memory "+
 			"before it is sent, and this one is longer than "+core.OptionPath("limit.buffer")+" ("+
 			strconv.FormatInt(max, 10)+" bytes): send it as client.Binary.Stream(...), which the "+
 			"binary feature streams.")
 	}
-	if err != nil {
-		return err
+	return data, err
+}
+
+// RetryAfterMs reads Retry-After by RFC 9110: delay-seconds or an
+// IMF-fixdate; anything else is not a delay.
+func RetryAfterMs(value string, now int64) (int, bool) {
+	s := strings.Trim(value, " \t")
+	if s != "" && strings.Trim(s, "0123456789") == "" {
+		seconds := int64(0)
+		for _, c := range s {
+			if seconds < math.MaxInt32 {
+				seconds = seconds*10 + int64(c-'0')
+			}
+		}
+		if seconds > math.MaxInt32/1000 {
+			return math.MaxInt32, true
+		}
+		return int(seconds * 1000), true
 	}
-	return data
+	at, ok := imfFixdate(s)
+	if !ok {
+		return 0, false
+	}
+	if at <= now {
+		return 0, true
+	}
+	if at-now > math.MaxInt32 {
+		return math.MaxInt32, true
+	}
+	return int(at - now), true
+}
+
+// imfFixdate parses "Sun, 06 Nov 1994 08:49:37 GMT" to epoch ms.
+func imfFixdate(s string) (int64, bool) {
+	if len(s) != 29 || s[3:5] != ", " || s[7] != ' ' || s[11] != ' ' || s[16] != ' ' ||
+		s[19] != ':' || s[22] != ':' || s[25:] != " GMT" ||
+		!strings.Contains(" Mon Tue Wed Thu Fri Sat Sun ", " "+s[0:3]+" ") {
+		return 0, false
+	}
+	month := strings.Index("JanFebMarAprMayJunJulAugSepOctNovDec", s[8:11])
+	if month < 0 || month%3 != 0 {
+		return 0, false
+	}
+	num := func(from, to int) int {
+		n := 0
+		for _, c := range s[from:to] {
+			if c < '0' || c > '9' {
+				return -1
+			}
+			n = n*10 + int(c-'0')
+		}
+		return n
+	}
+	day, year, hour, min, sec := num(5, 7), num(12, 16), num(17, 19), num(20, 22), num(23, 25)
+	if day < 1 || day > 31 || year < 0 || hour < 0 || hour > 23 || min < 0 || min > 59 ||
+		sec < 0 || sec > 60 {
+		return 0, false
+	}
+	at := time.Date(year, time.Month(month/3+1), day, hour, min, sec, 0, time.UTC)
+	return at.UnixMilli(), true
 }

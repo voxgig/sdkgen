@@ -3,6 +3,7 @@ package feature
 import (
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strings"
 
@@ -59,7 +60,8 @@ func (f *ValidateFeature) Init(ctx *core.Context, options map[string]any) {
 }
 
 func (f *ValidateFeature) PreSpec(ctx *core.Context) {
-	if !f.Active || !f.request {
+	// A link that the entity's record holds is used with no request of its own.
+	if !f.Active || !f.request || (nil != ctx.Transfer && ctx.Transfer.Held) {
 		return
 	}
 
@@ -68,7 +70,7 @@ func (f *ValidateFeature) PreSpec(ctx *core.Context) {
 		opname = ctx.Op.Name
 	}
 
-	opspec := validateOpSpec(f.entitySpec(ctx), opname)
+	opspec := f.opSpec(ctx, opname)
 	if opspec == nil {
 		return
 	}
@@ -265,15 +267,19 @@ func (f *ValidateFeature) check(
 	return errs
 }
 
-func validateOpSpec(espec map[string]any, opname string) any {
-	if espec == nil {
-		return nil
+// An operation's spec, and for a call that selects an action what that
+// action's own route takes laid over it, in a copy: every client reads the spec.
+func (f *ValidateFeature) opSpec(ctx *core.Context, opname string) any {
+	spec := f.entitySpec(ctx)
+	plain := core.ToMapAny(spec["op"])[opname]
+	action, _ := core.ToMapAny(ctx.Point["select"])["$action"].(string)
+	own := core.ToMapAny(core.ToMapAny(core.ToMapAny(spec["action"])[opname])[action])
+	if nil == plain || nil == own {
+		return plain
 	}
-	ops, _ := espec["op"].(map[string]any)
-	if ops == nil {
-		return nil
-	}
-	return ops[opname]
+	laid := maps.Clone(core.ToMapAny(plain))
+	maps.Copy(laid, own)
+	return laid
 }
 
 func validateOpName(ctx *core.Context) string {

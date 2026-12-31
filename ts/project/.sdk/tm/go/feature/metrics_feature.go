@@ -26,11 +26,17 @@ type MetricsBucket struct {
 	MaxMs   int64
 	// Bytes moved by file transfers, present once a transfer is recorded.
 	Bytes *MetricsBytes `json:"Bytes,omitempty"`
+	// Transfers by a link, present once one is recorded.
+	Via *MetricsVia `json:"Via,omitempty"`
 }
 
 type MetricsBytes struct {
 	Read    int64
 	Written int64
+}
+
+type MetricsVia struct {
+	Link int
 }
 
 const metricsStartKey = "metrics_start"
@@ -110,6 +116,14 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 			}
 		}
 	}
+	if nil != moved && "link" == moved.via {
+		for _, bucket := range []*MetricsBucket{f.Total, op} {
+			if nil == bucket.Via {
+				bucket.Via = &MetricsVia{}
+			}
+			bucket.Via.Link++
+		}
+	}
 
 	var total map[string]any
 	var ops map[string]map[string]any
@@ -149,6 +163,9 @@ func (b *MetricsBucket) record() map[string]any {
 	}
 	if nil != b.Bytes {
 		out["bytes"] = map[string]any{"read": b.Bytes.Read, "written": b.Bytes.Written}
+	}
+	if nil != b.Via {
+		out["via"] = map[string]any{"link": b.Via.Link}
 	}
 	return out
 }

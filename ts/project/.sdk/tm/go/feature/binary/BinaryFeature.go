@@ -19,11 +19,14 @@ import (
 	"unicode/utf8"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 const progressInterval = 100 * time.Millisecond
 
 const chunkSize = 65536
+
+const maxAttempts = 5
 
 var digests = []string{"sha-512", "sha-256"}
 
@@ -55,6 +58,22 @@ type resumePlugin interface {
 type digestPlugin interface {
 	Hasher(algorithm string) hash.Hash
 }
+
+// The indirect plugin's body stands in this package: its own, which the
+// generated config lists, may import nothing of the SDK, since core holds that
+// config. Nil where the SDK is generated without it.
+type indirectPlugin interface {
+	Source(ctx *core.Context, url string, opts map[string]any) (core.BinaryFar, error)
+	Abort(gctx context.Context, ctx *core.Context, token any, ctrl map[string]any) error
+	Read(gctx context.Context, f *BinaryFeature, call *core.BinaryCall,
+		opts, ctrl map[string]any, transfer *core.Transfer) error
+	Write(gctx context.Context, f *BinaryFeature, call *core.BinaryCall, source any,
+		opts, ctrl map[string]any, transfer *core.Transfer) error
+	Show(gctx context.Context, f *BinaryFeature, call *core.BinaryCall,
+		opts, ctrl map[string]any, transfer *core.Transfer) error
+}
+
+var indirect indirectPlugin
 
 type sink interface {
 	Write(chunk []byte) error
@@ -350,7 +369,8 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 // The names of the plugins this SDK was generated with and holds active.
 func (f *BinaryFeature) Plugins() []string {
 	out := []string{}
-	for _, name := range []string{"digest", "fs", "resume", "session-rufh", "session-tus", "stream"} {
+	for _, name := range []string{"digest", "fs", "indirect", "resume", "session-google",
+		"session-graph", "session-rufh", "session-tus", "stream"} {
 		if nil != f.plugins[name] {
 			out = append(out, name)
 		}
@@ -378,6 +398,27 @@ func (f *BinaryFeature) Source(kind string) func(*core.Context, any, map[string]
 		}
 		return made.(core.BinarySourceBase), nil
 	}
+}
+
+func (f *BinaryFeature) indirect() indirectPlugin {
+	if nil == f.plugins["indirect"] {
+		return nil
+	}
+	return indirect
+}
+
+func (f *BinaryFeature) Far() func(*core.Context, string, map[string]any) (core.BinaryFar, error) {
+	if plugin := f.indirect(); nil != plugin {
+		return plugin.Source
+	}
+	return nil
+}
+
+func (f *BinaryFeature) Abort() func(context.Context, *core.Context, any, map[string]any) error {
+	if plugin := f.indirect(); nil != plugin {
+		return plugin.Abort
+	}
+	return nil
 }
 
 func (f *BinaryFeature) Info(entity any, slot string) map[string]any {
@@ -424,7 +465,8 @@ func copyInfo(info map[string]any) map[string]any {
 }
 
 // A plain operation that moves bytes is held to the switches too; a
-// transfer of this feature's also gets its headers.
+// transfer of this feature's also gets its headers. By a link, those of the
+// file are the leg's, and this request is only the one that asks for it.
 func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 	if way := f.moves(ctx); "" != way && !optBool(f.options, way, true) {
 		ctx.Out["request"] = f.denied(ctx, way)
@@ -455,15 +497,11 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 		}
 	}
 
-	if "read" == transfer.Direction {
-		if nil != transfer.Range {
-			set("range", transfer.Range.Header())
-		}
-		if optBool(f.options, "identity", true) {
-			set("accept-encoding", "identity")
-		}
-		if "" != transfer.IfRange {
-			set("if-range", transfer.IfRange)
+	if "link" == transfer.Via {
+		transfer.Before(ctx)
+	} else if "read" == transfer.Direction {
+		for name, value := range f.fileHeaders(transfer) {
+			set(name, value)
 		}
 	} else if "" != transfer.ReprDigest {
 		set("repr-digest", transfer.ReprDigest)
@@ -477,23 +515,44 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 	}
 }
 
-// What an upload's answer says of the stored version.
+// What a request for a file asks of it: a part, unchanged, uncoded.
+func (f *BinaryFeature) fileHeaders(transfer *core.Transfer) map[string]string {
+	headers := map[string]string{}
+	if nil != transfer.Range {
+		headers["range"] = transfer.Range.Header()
+	}
+	if optBool(f.options, "identity", true) {
+		headers["accept-encoding"] = "identity"
+	}
+	if "" != transfer.IfRange {
+		headers["if-range"] = transfer.IfRange
+	}
+	return headers
+}
+
 func (f *BinaryFeature) PreDone(ctx *core.Context) {
 	transfer := ctx.Transfer
 	sessionAnswer(transfer, ctx.Result)
 	f.sessionDone(ctx)
-	if nil == transfer || f != transfer.Owner || "write" != transfer.Direction {
+	if nil == transfer || f != transfer.Owner || "write" != transfer.Direction ||
+		"link" == transfer.Via {
 		return
 	}
 	sent(transfer)
-	info := map[string]any{"size": transfer.Count}
-	if nil != ctx.Result {
-		info["status"] = ctx.Result.Status
-		if etag := headerValue(ctx.Result.Headers, "etag"); "" != etag {
-			info["etag"] = etag
-		}
-		transfer.Status = ctx.Result.Status
+	if nil == ctx.Result {
+		transfer.Info = map[string]any{"size": transfer.Count}
+		return
 	}
+	stored(transfer, ctx.Result.Status, ctx.Result.Headers)
+}
+
+// What an upload's answer says of the stored version.
+func stored(transfer *core.Transfer, status int, headers any) {
+	info := map[string]any{"status": status, "size": transfer.Count}
+	if etag := headerValue(headers, "etag"); "" != etag {
+		info["etag"] = etag
+	}
+	transfer.Status = status
 	transfer.Info = info
 }
 
@@ -509,6 +568,19 @@ func (f *BinaryFeature) Bytes(gctx context.Context, call *core.BinaryCall, opts,
 		return []byte{}, nil
 	}
 	return transfer.Bytes, nil
+}
+
+// Where a slot's bytes move, as its link states it; none of them moves.
+func (f *BinaryFeature) Link(gctx context.Context, call *core.BinaryCall, opts,
+	ctrl map[string]any) (map[string]any, error) {
+	if err := f.allowed(call); nil != err {
+		return nil, err
+	}
+	transfer := f.transfer(call, opts, ctrl)
+	if err := f.indirect().Show(gctx, f, call, opts, ctrl, transfer); nil != err {
+		return nil, err
+	}
+	return transfer.Stated, nil
 }
 
 func (f *BinaryFeature) Stream(gctx context.Context, call *core.BinaryCall, opts,
@@ -683,6 +755,13 @@ func (f *BinaryFeature) Put(gctx context.Context, call *core.BinaryCall, source 
 		return err
 	}
 	transfer := f.transfer(call, opts, ctrl)
+	if nil != call.Filed {
+		if err := f.indirect().Write(gctx, f, call, source, opts, ctrl, transfer); nil != err {
+			return err
+		}
+		f.finish(call, transfer)
+		return nil
+	}
 	if src, ok := core.AsAnySource(source); ok {
 		transfer.Total, transfer.HasTotal = src.SourceSize()
 	} else if data, ok := source.([]byte); ok {
@@ -797,8 +876,56 @@ func (f *BinaryFeature) transfer(call *core.BinaryCall, opts map[string]any,
 		}
 		return func() { report(progress, state) }
 	}
+	if "read" == call.Direction {
+		transfer.Ready = func(ctx *core.Context, method string, ask func() (any, error)) (any, error) {
+			return f.ready(ctx, transfer, method, ask)
+		}
+	}
 	transfer.Owner = f
 	return transfer
+}
+
+// The API answers for a file that is still to be made with status 202 and a time
+// to wait. A GET is then sent again, after `idle` at the latest, and in one call
+// fewer times than `attempts`.
+func (f *BinaryFeature) ready(ctx *core.Context, transfer *core.Transfer, method string,
+	ask func() (any, error)) (any, error) {
+	attempts := core.NumericOption(f.options["attempts"], maxAttempts, 1)
+	for {
+		fetched, err := ask()
+		answer, ok := fetched.(map[string]any)
+		if nil != err || !ok || 202 != core.ToInt(answer["status"]) || !strings.EqualFold("GET", method) {
+			return fetched, err
+		}
+		wait, asked := utility.RetryAfterMs(headerValue(answer["headers"], "retry-after"), time.Now().UnixMilli())
+		waits := 1 + transfer.Waits
+		if !asked || attempts <= int64(waits) {
+			return fetched, nil
+		}
+		transfer.Waits = waits
+		utility.CancelBody(fetched)
+		if err := f.pause(ctx, wait, ctx.Ctrl.Signal); nil != err {
+			return nil, err
+		}
+	}
+}
+
+// Waits as long as an answer asks, after `idle` at the latest.
+func (f *BinaryFeature) pause(ctx *core.Context, wait int, signal context.Context) error {
+	if _, idle := utility.TransferLimits(ctx); 0 < idle {
+		wait = min(wait, idle)
+	}
+	if nil == signal {
+		signal = context.Background()
+	}
+	timer := time.NewTimer(time.Duration(wait) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-signal.Done():
+		return context.Cause(signal)
+	}
 }
 
 // A report to the caller never changes the transfer it reports on: the
@@ -848,7 +975,11 @@ func (f *BinaryFeature) read(gctx context.Context, call *core.BinaryCall, opts, 
 		return f.receive(gctx, ctx, call, response, transfer, makeSink, mode)
 	}
 
-	if _, err := core.RunBinaryCall(call, call.Select, f.control(gctx, ctrl, transfer)); nil != err {
+	if nil != call.Filed {
+		if err := f.indirect().Read(gctx, f, call, opts, ctrl, transfer); nil != err {
+			return nil, err
+		}
+	} else if _, err := core.RunBinaryCall(call, call.Select, f.control(gctx, ctrl, transfer)); nil != err {
 		return nil, err
 	}
 
@@ -949,7 +1080,7 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 		return nil, failed
 	}
 
-	mtype, err := core.AnsweredFile(ctx, headers, optBool(f.options, "identity", true))
+	mtype, err := core.AnsweredFile(ctx, headers, optBool(f.options, "identity", true), transfer.Media)
 	if nil != err {
 		return nil, err
 	}
@@ -1019,8 +1150,15 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 			core.FeaturePath("binary", "maxBytes"), true
 	}
 
-	algorithm, value, invalid := OfferedDigest(headerValue(headers, "content-digest"))
-	if "" == algorithm && 206 != status {
+	// Of the whole file: what its link states, and a Repr-Digest.
+	whole := 200 == status
+	algorithm, value, invalid := "", "", false
+	if whole && nil != transfer.Digest {
+		algorithm, value = transfer.Digest.Algorithm, transfer.Digest.Value
+	} else {
+		algorithm, value, invalid = OfferedDigest(headerValue(headers, "content-digest"))
+	}
+	if "" == algorithm && whole {
 		algorithm, value, invalid = OfferedDigest(headerValue(headers, "repr-digest"))
 	}
 	// Both digest fields cover the coded bytes (RFC 9530), and a coded answer

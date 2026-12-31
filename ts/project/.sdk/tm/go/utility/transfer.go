@@ -2,10 +2,13 @@ package utility
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"maps"
+	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +28,9 @@ var loopbackHosts = []string{"127.0.0.1", "[::1]", "::1", "localhost"}
 
 // The shortest text in a URL's query that is taken for a secret by its length.
 const secretLength = 16
+const statedLength = 8
+
+var plainNumber = regexp.MustCompile(`^\d+(\.\d+)?$`)
 
 var mediaType = regexp.MustCompile(`^(application|audio|font|image|message|model|multipart|text|video)/`)
 
@@ -41,7 +47,7 @@ func binaryOptions(ctx *core.Context) map[string]any {
 }
 
 // Zero switches a limit off.
-func transferLimits(ctx *core.Context) (int, int) {
+func TransferLimits(ctx *core.Context) (int, int) {
 	opts := binaryOptions(ctx)
 	return int(core.NumericOption(opts["connect"], transferConnect, 0)),
 		int(core.NumericOption(opts["idle"], transferIdle, 0))
@@ -71,7 +77,7 @@ func CapabilityForms(ctx *core.Context, to *url.URL) []string {
 	forms := []string{to.String(), to.Host + to.EscapedPath() + "?" + to.RawQuery, to.RawQuery}
 	for _, pair := range strings.Split(to.RawQuery, "&") {
 		name, value, _ := strings.Cut(pair, "=")
-		if value = queryText(value); secretValue(ctx, queryText(name), value) {
+		if value = queryText(value); secretValue(ctx, queryText(name), value, secretLength) {
 			forms = append(forms, value)
 		}
 	}
@@ -86,9 +92,9 @@ func queryText(text string) string {
 	return text
 }
 
-// A capability URL on another origin is a secret of this call from the moment
-// it is seen.
-func registerCapability(ctx *core.Context, to *url.URL) {
+// RegisterCapability makes a capability URL on another origin a secret of this
+// call from the moment it is seen.
+func RegisterCapability(ctx *core.Context, to *url.URL) {
 	if nil == ctx || nil == ctx.Utility || nil == ctx.Utility.CleanAddCall {
 		return
 	}
@@ -97,18 +103,42 @@ func registerCapability(ctx *core.Context, to *url.URL) {
 	}
 }
 
+// RegisterStated makes what a link states as a header or a form field a secret
+// of its call too, but for a media type, a short word, or a number whose name
+// does not say so.
+func RegisterStated(ctx *core.Context, stated map[string]any) {
+	if nil == ctx || nil == ctx.Utility || nil == ctx.Utility.CleanAddCall {
+		return
+	}
+	for name, given := range stated {
+		value := core.WireText(given)
+		held := slices.DeleteFunc(strings.Fields(value), func(part string) bool {
+			length := statedLength
+			if plainNumber.MatchString(part) {
+				length = math.MaxInt
+			}
+			return !secretValue(ctx, name, part, length)
+		})
+		if 0 < len(held) {
+			for _, form := range append([]string{value}, held...) {
+				ctx.Utility.CleanAddCall(ctx, form)
+			}
+		}
+	}
+}
+
 // By its name, or as text too long for a word. A signed URL states plain values
 // too, such as `host` and `3600`, which a mask would hide wherever they occur.
-func secretValue(ctx *core.Context, name string, value string) bool {
+func secretValue(ctx *core.Context, name string, value string, length int) bool {
 	return (nil != ctx.Utility.CleanSecret && ctx.Utility.CleanSecret(ctx, name, "")) ||
-		(secretLength <= utf8.RuneCountInString(value) && strings.IndexFunc(value, unicode.IsSpace) < 0 &&
+		(length <= utf8.RuneCountInString(value) && strings.IndexFunc(value, unicode.IsSpace) < 0 &&
 			!mediaType.MatchString(value))
 }
 
-// A Location an answer gives on another origin than the request's names a
-// resource there, such as an upload session: a capability from the moment
-// the answer arrives.
-func registerLocation(ctx *core.Context, requested string, fetched any) {
+// RegisterLocation takes a Location that an answer gives on another origin than
+// the request's: it names a resource there, such as an upload session, and is a
+// capability from the moment the answer arrives.
+func RegisterLocation(ctx *core.Context, requested string, fetched any) {
 	res, ok := fetched.(map[string]any)
 	if !ok {
 		return
@@ -126,7 +156,7 @@ func registerLocation(ctx *core.Context, requested string, fetched any) {
 		return
 	}
 	if originOf(to) != originOf(from) {
-		registerCapability(ctx, to)
+		RegisterCapability(ctx, to)
 	}
 }
 
@@ -140,33 +170,80 @@ func isLoopback(u *url.URL) bool {
 	return false
 }
 
-// Why a file transfer may not take a redirect hop, or "".
-func hopRefusal(ctx *core.Context, transfer *core.Transfer, fetchdef map[string]any,
-	from *url.URL, to *url.URL) string {
+func hostListed(ctx *core.Context, to *url.URL) bool {
+	hosts := transferHosts(ctx)
+	return slices.Contains(hosts, strings.ToLower(to.Hostname())) ||
+		slices.Contains(hosts, strings.ToLower(to.Host))
+}
+
+// Why a file transfer may not go from one URL to another by its scheme, or "".
+func schemeRefusal(from *url.URL, to *url.URL) string {
 	if "http" != to.Scheme && "https" != to.Scheme {
 		return "it leaves http and https"
 	}
-	if "https" == from.Scheme && "http" == to.Scheme {
+	if nil != from && "https" == from.Scheme && "http" == to.Scheme {
 		return "it leaves https for http"
 	}
-	if originOf(from) == originOf(to) {
-		return ""
-	}
-	hosts := transferHosts(ctx)
-	listed := false
-	for _, h := range hosts {
-		listed = listed || h == strings.ToLower(to.Hostname()) || h == strings.ToLower(to.Host)
-	}
-	if isUpload(transfer, fetchdef) && !listed {
-		return "an upload never follows a redirect to another origin"
-	}
-	if 0 < len(hosts) && !listed {
+	return ""
+}
+
+// Why a file transfer may not reach a URL on another origin, or "".
+func hostRefusal(ctx *core.Context, from *url.URL, to *url.URL) string {
+	listed := hostListed(ctx, to)
+	if 0 < len(transferHosts(ctx)) && !listed {
 		return "its host is not one the binary feature's hosts option names"
 	}
-	if "http" == to.Scheme && !listed && !(isLoopback(from) && isLoopback(to)) {
+	if "http" == to.Scheme && !listed && !(nil != from && isLoopback(from) && isLoopback(to)) {
 		return "another origin is reached only over https"
 	}
 	return ""
+}
+
+// Why a file transfer may not take a redirect hop, or "".
+func hopRefusal(ctx *core.Context, transfer *core.Transfer, fetchdef map[string]any,
+	from *url.URL, to *url.URL) string {
+	scheme := schemeRefusal(from, to)
+	if "" != scheme || originOf(from) == originOf(to) {
+		return scheme
+	}
+	if isUpload(transfer, fetchdef) && !hostListed(ctx, to) {
+		return "an upload never follows a redirect to another origin"
+	}
+	return hostRefusal(ctx, from, to)
+}
+
+// LinkRefusal is why a file transfer may not go to the URL a link states, or
+// "". `from` is the request that answered the link, nil where its URL cannot be
+// read. An upload may go to another origin: the API's own answer names it.
+func LinkRefusal(ctx *core.Context, from *url.URL, to *url.URL) string {
+	if scheme := schemeRefusal(from, to); "" != scheme {
+		return scheme
+	}
+	if nil != to.User {
+		return "it holds a user name or a password"
+	}
+	if nil != from && originOf(from) == originOf(to) {
+		return ""
+	}
+	return hostRefusal(ctx, from, to)
+}
+
+// SameMatch says whether a token's match is the call's. The token that an error
+// carries is a cleaned copy, its match too.
+func SameMatch(ctx *core.Context, held any, match map[string]any) bool {
+	if nil == match {
+		match = map[string]any{}
+	}
+	text := matchText(held)
+	return text == matchText(match) || text == matchText(ctx.Utility.Clean(ctx, match))
+}
+
+func matchText(value any) string {
+	if nil == value {
+		return "{}"
+	}
+	raw, _ := json.Marshal(value)
+	return string(raw)
 }
 
 func redirectRefused(ctx *core.Context, status int, why string) error {
@@ -308,7 +385,7 @@ func (r *tickingReader) Close() error {
 // and fails it with `timeout`.
 func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	send func(ctx *core.Context, def map[string]any) (any, error)) (any, error) {
-	connect, idle := transferLimits(ctx)
+	connect, idle := TransferLimits(ctx)
 	if true == fetchdef["timed"] || (connect <= 0 && idle <= 0) {
 		return send(ctx, fetchdef)
 	}

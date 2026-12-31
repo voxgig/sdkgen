@@ -46,34 +46,41 @@ func (f *RbacFeature) PrePoint(ctx *core.Context) {
 		return
 	}
 
-	required, has := f.required(ctx)
-	if !has {
-		if foptBool(f.options, "deny", false) {
-			f.reject(ctx, "<default-deny>")
+	required, ruled := f.required(ctx)
+	if !ruled && foptBool(f.options, "deny", false) {
+		f.reject(ctx, "<default-deny>")
+		return
+	}
+	if 0 == len(required) {
+		return
+	}
+
+	for _, permission := range required {
+		if !f.granted["*"] && !f.granted[permission] {
+			f.reject(ctx, permission)
+			return
 		}
-		return
 	}
-
-	if f.granted["*"] || f.granted[required] {
-		f.track(ctx, required, true)
-		return
-	}
-
-	f.reject(ctx, required)
+	f.track(ctx, required[0], true)
 }
 
-func (f *RbacFeature) required(ctx *core.Context) (string, bool) {
+// required is what the rules ask of the operations a call is held by, and
+// whether each of them has a rule.
+func (f *RbacFeature) required(ctx *core.Context) ([]string, bool) {
 	rules := foptMap(f.options, "rules")
-	if rules == nil {
-		return "", false
-	}
+	required, ruled := []string{}, true
 
-	for _, key := range utility.OpKeys(ctx) {
-		if r, ok := rules[key].(string); ok {
-			return r, true
+	for _, held := range utility.OpsHeld(ctx) {
+		found := false
+		for _, key := range utility.OpKeys(ctx, held) {
+			if rule, ok := rules[key].(string); ok {
+				required, found = append(required, rule), true
+				break
+			}
 		}
+		ruled = ruled && found
 	}
-	return "", false
+	return required, ruled
 }
 
 func (f *RbacFeature) reject(ctx *core.Context, required string) {

@@ -205,10 +205,10 @@ func namesIn(headers map[string]any, query map[string]any, path string) []string
 	return names
 }
 
-// OwnNames lists the names a call passes itself: in its headers, in the header
-// and cookie arguments its operation declares, and in the query of a direct
-// call or of the path. A query argument gives way to the client's credential:
-// the types name it, so a call may pass a placeholder there.
+// OwnNames lists the names a call passes itself: in its headers, its declared
+// header and cookie arguments, the query of a direct call or of the path, and
+// the headers that its link states. A query argument gives way to the client's
+// credential: the types name it, so a call may pass a placeholder there.
 func OwnNames(ctx *core.Context) []string {
 	own := []string{}
 	for _, where := range []string{"header", "cookie"} {
@@ -225,7 +225,8 @@ func OwnNames(ctx *core.Context) []string {
 	if !is {
 		path, _ = vs.GetProp(ctx.Point, "orig").(string)
 	}
-	return append(own, namesIn(ownHeaders(ctx), core.ToMapAny(direct["query"]), path)...)
+	own = append(own, namesIn(ownHeaders(ctx), core.ToMapAny(direct["query"]), path)...)
+	return append(own, namesIn(core.ToMapAny(direct["headers"]), nil, "")...)
 }
 
 func sentNames(ctx *core.Context) []string {

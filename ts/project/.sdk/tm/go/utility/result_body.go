@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -223,4 +224,23 @@ func boundedText(response *core.Response, max int64) string {
 		return string(head[:n])
 	}
 	return ""
+}
+
+// AnswerDetail is what an answer that carries no file says of it: the start of
+// a text body, and none of any other.
+func AnswerDetail(ctx *core.Context, response *core.Response) string {
+	mtype, text := core.HeaderValue(response.Headers, "content-type"), ""
+	if core.IsBinaryResponse(nil, mtype) {
+		core.LetGo(response.Stream, response.Body)
+	} else {
+		text = boundedText(response, errorBodyMax)
+	}
+	if "" == mtype {
+		mtype = "none"
+	}
+	detail := "HTTP " + strconv.Itoa(response.Status) + ", content-type " + mtype
+	if "" != strings.TrimSpace(text) {
+		detail += ", body: " + core.BodyPreview(ctx, text)
+	}
+	return detail
 }

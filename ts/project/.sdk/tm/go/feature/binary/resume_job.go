@@ -82,7 +82,8 @@ func (j *resumeJob) Expect(answer any) (map[string]any, error) {
 }
 
 func (j *resumeJob) AnsweredFile(answer any) error {
-	_, err := core.AnsweredFile(j.ctx, answerOf(answer).Headers, optBool(j.f.options, "identity", true))
+	_, err := core.AnsweredFile(j.ctx, answerOf(answer).Headers,
+		optBool(j.f.options, "identity", true), j.transfer.Media)
 	return err
 }
 
