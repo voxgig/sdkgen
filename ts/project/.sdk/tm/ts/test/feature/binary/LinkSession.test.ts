@@ -384,6 +384,10 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     const code = async (moving: Promise<any>) => (await refused(moving)).code
     strictEqual(await code(h.put({ some: 'data' })), 'binary_source_refused')
     strictEqual(await code(h.put(FILE, { digest: 'sha-256' })), 'binary_link_refused')
+    // A source of a plugin's own, that is read from its start alone.
+    const own: any = sdk.binary.bytes(FILE)
+    own.openAt = undefined
+    strictEqual(await code(h.put(own)), 'binary_source_refused')
     if (has('stream') && 1 < GRAIN[dialect]) {
       const err = await refused(h.put(sdk.binary.stream(new Blob(['x']).stream())))
       deepStrictEqual([err.code, err.message.includes('size')], ['binary_source_refused', true])
@@ -404,7 +408,56 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
           ['binary_source_refused', true, [reading()], undefined])
       }
     }, { of: ['ietf', 'tus'] })
+
+    add('a stream that does not know its size goes by the one that the session states', async () => {
+      plan = { opens: { size: SIZE } }
+      const sdk = client(base, chunked())
+      const { h } = await opened(sdk)
+      await h.put(sdk.binary.stream(new Blob([new Uint8Array(FILE)]).stream()))
+      deepStrictEqual([gets.map(said), h.info(), h.token()], [[reading(), ...appends()], stored(), undefined])
+      ok(FILE.equals(holds().bytes))
+    }, { of: ['ietf', 'tus'] })
+
+    add('a source that breaks ends the upload, by what broke it', async () => {
+      // A transport may name itself where a body fails.
+      const talks = (url: string, def: any) => fetch(url, def).catch(() => { throw new Error('no answer') })
+      for (const over of [{}, { system: { fetch: talks } }]) {
+        cleared()
+        const sdk = client(base, chunked(), over, unretried())
+        const { h } = await opened(sdk)
+        const part = new Blob([new Uint8Array(FILE.subarray(0, step() + 10))]).stream()
+        const err = await refused(h.put(sdk.binary.stream(part, { size: SIZE })))
+        deepStrictEqual([err.code, err.message.includes('bytes it declared'), h.token().offset],
+          ['binary_source_refused', true, step()])
+        deepStrictEqual(gets.map(said).filter((one) => reading() === one), [reading()])
+      }
+    })
   }
+
+  add('an append that is answered before it is read whole lets its file go', async () => {
+    let [given, open] = [0, 0]
+    const talks = async (url: string, def: any): Promise<any> => {
+      if (!(def.body instanceof ReadableStream)) return fetch(url, def)
+      await def.body.getReader().read()
+      return { status: 400, ok: false, headers: new Headers(), body: null }
+    }
+    const sdk = client(base, chunked({ attempts: 1 }), { system: { fetch: talks } }, unretried())
+    const { h } = await opened(sdk)
+    const source: any = sdk.binary.bytes(FILE)
+    source.openAt = async function* (_ctx: any, at: number) {
+      given++
+      open++
+      try {
+        for (let i = at; i < SIZE; i += 65536) yield new Uint8Array(FILE.subarray(i, i + 65536))
+      }
+      finally {
+        open--
+      }
+    }
+    strictEqual((await refused(h.put(source))).status, 400)
+    for (let i = 0; i < 100 && 0 < open; i++) await new Promise((resolve) => setImmediate(resolve))
+    deepStrictEqual([given, open], [1, 0])
+  })
 
 
   // A file whose second append is refused for good, and what that leaves.
@@ -468,6 +521,23 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     }
   })
 
+  add('a session that another action of the operation hands out is not this call\'s', async () => {
+    if ('action' !== current.kind) return
+    const { token } = await stopped()
+    const { points } = CONFIG.entity[current.entity].op[current.op]
+    const { point, slot } = current
+    const session = KNOWN.find((one) => one !== dialect)
+    points.push({ ...point, select: { ...point.select, $action: 'other' }, links: [{ ...STATED, session, slot }] })
+    try {
+      cleared()
+      const err = await refused(again(client(base), token).put(FILE, { resume: { ...token, dialect: session } }))
+      deepStrictEqual([err.code, asked.length, gets.length], ['binary_resume_invalid', 0, 0])
+    }
+    finally {
+      points.pop()
+    }
+  })
+
   add('the slot that a file failed in goes on by its own token', async () => {
     const { ent, h, token } = await stopped()
     cleared()
@@ -512,6 +582,12 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     strictEqual(h.token().url, url)
     const err = await refused(h.put(FILE, { resume: with_({ expires: inFuture(-1000) }) }))
     deepStrictEqual([err.code, h.token(), asked.length, gets.length], ['binary_session_expired', undefined, 0, 0])
+    // A slot that nothing writes says so, whatever it is given.
+    const { ent } = await opened(sdk)
+    const { slot } = current
+    const unwritten = new h.constructor(ent, { [slot]: { action: slot, read: 'load' } }, slot)
+    strictEqual((await refused(unwritten.put(FILE, { resume: token }))).code, 'binary_slot_direction')
+    strictEqual(gets.length, 0)
   })
 
   add('a source that is not the file a session holds is refused before an append', async () => {
@@ -1473,7 +1549,9 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
 
 
   add('link() answers the session\'s URL as data, and no method', async () => {
-    plan = { link: () => ({ until: inFuture(3600000), headers: { 'x-ref': 'r1' } }) }
+    plan = { link: () => ({ until: inFuture(3600000), headers: { 'x-ref': 'r1' }, fields: { key: 'k1' } }) }
+    // No append is a form, whatever else the model says of the link.
+    Object.assign(current.point.links[0], { fields: 'link.fields', send: { file: 'file' } })
     const { h } = await opened(client(base))
     const { url, session, headers, expires, ...rest } = await h.link('write')
     deepStrictEqual([url, session, headers, rest], [far + '/sessions/take?sig=' + signature(links), dialect, { 'x-ref': 'r1' }, {}])
@@ -1598,12 +1676,14 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     // One that fails goes on by its token, at that link alone.
     cleared()
     plan = { far: (_req, n) => 3 === n ? { status: 500 } : undefined }
-    const next = mine(sdk, {}, 2)
+    const until = inFuture(3600000)
+    const next = mine(sdk, { expires: until }, 2)
     const err = await refused(next.put(FILE))
     deepStrictEqual([err.code, err.status], ['binary_link_failed', 500])
     ok(err.message.includes(': direct: ') && !quoted(err).includes(signature(2)), quoted(err))
     const token = next.token()
-    deepStrictEqual([token.entity, token.slot, token.match, token.offset], ['link', '', {}, step()])
+    deepStrictEqual([token.entity, token.slot, token.match, token.offset, until < token.expires, token.expires],
+      ['link', '', {}, step(), 'graph' === dialect, 'graph' === dialect ? token.expires : until])
     plan = {}
     cleared()
     strictEqual((await refused(mine(sdk, {}, 3).put(FILE, { resume: token }))).code, 'binary_resume_invalid')
