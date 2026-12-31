@@ -933,15 +933,22 @@ static voxgig_value* mo_own_variables(voxgig_value* given) {
 
 voxgig_value* make_options_util(Context* ctx, PNError** err) {
   voxgig_value* options = voxgig_is_map(ctx->options) ? ctx->options : voxgig_new_map();
-  voxgig_value* given = options;
-
-  voxgig_value* opts = voxgig_clone(options);
 
   voxgig_value* config = ctx->config;
   voxgig_value* cfgopts = to_map(getp(config, "options"));
   if (!voxgig_is_map(cfgopts)) cfgopts = voxgig_new_map();
   const char* sdkname = get_str(getp(config, "main"), "name");
   if (NULL == sdkname || '\0' == sdkname[0]) sdkname = "SDK";
+
+  const char* circular = ring_at(options);
+  if (NULL != circular) {
+    mo_refuse_fmt(ctx->cleancfg, "options_invalid", err, "%s: the %s option is a circular reference%s%s",
+      sdkname, circular, "", "");
+    return NULL;
+  }
+
+  voxgig_value* given = options;
+  voxgig_value* opts = voxgig_clone(options);
 
   /* Registered BEFORE validation, so refusing a mistyped credential is clean
    * too. Its block is shared by pointer: what is registered here is what the

@@ -1436,6 +1436,9 @@ typedef struct {
   Feature base;
   bool asked;
   bool write;
+  voxgig_value* parts;
+  voxgig_value* args;
+  char* text; // The context of a call that failed
   voxgig_value* sent;
   voxgig_value* body;
   voxgig_value* resdata;
@@ -1448,9 +1451,10 @@ static void op_driver_hook(Feature* f, const char* name, Context* ctx) {
   if (0 == strcmp(name, "PrePoint")) {
     d->asked = true;
     ctx_out_set_point_val(ctx, cmap(5, "method", v_str(0 == strcmp(ctx->op->name, "load") ? "GET" : "POST"),
-      "parts", clist(1, v_str("a")), "params", v_list(), "args", v_map(),
+      "parts", v_clone(d->parts), "params", v_list(), "args", v_clone(d->args),
       "transform", cmap(2, "req", v_str("`reqdata`"), "res", v_str("`body.items`"))));
   }
+  if (0 == strcmp(name, "PreUnexpected")) d->text = context_str(ctx);
   if (d->write && 0 == strcmp(name, "PreRequest")) op_change(ctx->spec->body);
   // The context ends with the call.
   if (0 == strcmp(name, "PreDone")) {
@@ -1474,6 +1478,8 @@ static voxgig_value* op_fetch(void* ud, voxgig_value* arg) {
 static OpDriver* op_driver(bool clean) {
   OpDriver* d = (OpDriver*)calloc(1, sizeof(OpDriver));
   d->base.vt = &OP_DRIVER_VT;
+  d->parts = clist(1, v_str("a"));
+  d->args = v_map();
   d->sent = v_list();
   voxgig_value* feature = cmap(2, "retry", cmap(1, "active", v_bool(false)),
     "cache", cmap(1, "active", v_bool(false)));
@@ -1488,22 +1494,32 @@ static OpDriver* op_driver(bool clean) {
   return d;
 }
 
-// The entity the operation resolves to, or NULL where none has it.
-static Entity* op_run(OpDriver* d, const char* op, voxgig_value* arg, voxgig_value* ctrl) {
+// A new entity that has the operation, or NULL where none has it.
+static Entity* op_entity(const char* op) {
   voxgig_map* names = voxgig_as_map(getp(make_config(), "entity"));
-  Entity* e = NULL;
-  for (size_t i = 0; i < names->len && NULL == e; i++) {
+  for (size_t i = 0; i < names->len; i++) {
     voxgig_value* found = getp(getp(names->entries[i].value, "op"), op);
-    if (voxgig_is_map(found)) e = sdk_entity(PL_CLIENT, names->entries[i].key, NULL);
+    if (voxgig_is_map(found)) return sdk_entity(PL_CLIENT, names->entries[i].key, NULL);
   }
-  if (NULL == e) return NULL;
-  PNError* err = NULL;
-  d->asked = false;
+  printf("SKIP [%s]: no entity of this SDK has it\n", op);
+  return NULL;
+}
+
+static Entity* op_call(Entity* e, const char* op, voxgig_value* arg, voxgig_value* ctrl, PNError** err) {
   const EntityVT* vt = e->vt;
   Entity* (*call)(Entity*, voxgig_value*, voxgig_value*, PNError**) =
     0 == strcmp(op, "load") ? vt->load : 0 == strcmp(op, "create") ? vt->create
     : 0 == strcmp(op, "update") ? vt->update : 0 == strcmp(op, "patch") ? vt->patch : vt->remove;
-  Entity* got = call(e, arg, ctrl, &err);
+  return call(e, arg, ctrl, err);
+}
+
+// The entity the operation resolves to, or NULL where none has it.
+static Entity* op_run(OpDriver* d, const char* op, voxgig_value* arg, voxgig_value* ctrl) {
+  Entity* e = op_entity(op);
+  if (NULL == e) return NULL;
+  PNError* err = NULL;
+  d->asked = false;
+  Entity* got = op_call(e, op, arg, ctrl, &err);
   CHECK(NULL == err && NULL != got && d->asked, err ? err->msg : op);
   return err || !d->asked ? NULL : got;
 }
@@ -1577,6 +1593,217 @@ static void test_one_path_an_explain_record_holds_data_of_its_own_with_clean_off
     }
     CHECK(v_eq(e->vt->data(e, NULL), op_record()), "one path: a change to the explain record reached the entity");
   }
+}
+
+// =============================================================================
+// a value that holds itself
+// =============================================================================
+
+#define NO_FORM(at) "request body: the value of \"" at "\" has no JSON form (a circular reference)"
+#define NO_TEXT(at) "the value of \"" at "\" has no text (a circular reference)"
+
+// Nothing frees it, as its references go round.
+static voxgig_value* ring(void) {
+  voxgig_value* out = cmap(1, "list", clist(1, v_num(1)));
+  setp(out, "self", out);
+  return out;
+}
+
+static bool holds_itself(voxgig_value* val) {
+  return voxgig_is_map(val) && val == getp(val, "self");
+}
+
+static voxgig_value* nested(int levels) {
+  voxgig_value* out = v_str("end");
+  for (int i = 0; i < levels; i++) out = cmap(1, "in", out);
+  return out;
+}
+
+static int levels_of(voxgig_value* val) {
+  int levels = 0;
+  for (; voxgig_is_map(val); val = getp(val, "in")) levels++;
+  return levels;
+}
+
+// The endpoint takes its id in the path, and an argument in each other place.
+static OpDriver* op_driver_by_id(void) {
+  OpDriver* d = op_driver(true);
+  d->parts = clist(2, v_str("a"), v_str("{id}"));
+  d->args = cmap(4, "params", clist(1, cmap(3, "name", v_str("id"), "orig", v_str("id"), "reqd", v_bool(true))),
+    "query", clist(1, cmap(2, "name", v_str("page"), "orig", v_str("Page"))),
+    "header", clist(1, cmap(2, "name", v_str("trace"), "orig", v_str("X-Trace"))),
+    "cookie", clist(1, cmap(2, "name", v_str("seen"), "orig", v_str("Seen"))));
+  return d;
+}
+
+static size_t op_sent(OpDriver* d) { return voxgig_list_len(voxgig_as_list(d->sent)); }
+
+static void check_refused(PNError* err, const char* code, const char* said, const char* what) {
+  char msg[512];
+  snprintf(msg, sizeof(msg), "%s: got %s %s", what, err ? err->code : "no error", err ? err->msg : "");
+  CHECK(NULL != err && 0 == strcmp(err->code, code) && NULL != strstr(err->msg, said), msg);
+}
+
+static void test_a_value_that_holds_itself_an_entity_keeps_it(void) {
+  pl_client(v_undef());
+  voxgig_map* names = voxgig_as_map(getp(make_config(), "entity"));
+  voxgig_value* given = ring();
+  for (size_t i = 0; i < names->len; i++) {
+    Entity* e = sdk_entity(PL_CLIENT, names->entries[i].key, given);
+    CHECK(holds_itself(e->vt->matchv(e, NULL)), names->entries[i].key);
+    for (int k = 0; k < 2; k++) {
+      voxgig_value* (*hold)(Entity*, voxgig_value*) = 0 == k ? e->vt->data : e->vt->matchv;
+      voxgig_value* handed = hold(e, given);
+      setp(given, "late", v_bool(true));
+      setp(handed, "mine", v_bool(true));
+      voxgig_value* again = hold(e, NULL);
+      voxgig_map_erase(voxgig_as_map(given), "late");
+      CHECK(holds_itself(handed) && holds_itself(again) && 2 == voxgig_map_len(voxgig_as_map(again)),
+        0 == k ? "circular: data" : "circular: match");
+    }
+    entity_free(e);
+  }
+}
+
+static void test_a_value_that_holds_itself_a_call_that_would_send_it_is_refused_by_name(void) {
+  for (int i = 0; i < 5; i++) {
+    const char* op = OP_SINGLE[i];
+    bool writes = 0 < i && i < 4;
+    OpDriver* d = op_driver_by_id();
+    const char* arg = "request_param_encode";
+    struct {
+      const char* what;
+      voxgig_value* data;
+      voxgig_value* match;
+      voxgig_value* given;
+      const char* code;
+      const char* said;
+    } cases[] = {
+      { "the call", NULL, NULL, cmap(2, "id", v_str("i1"), "more", ring()),
+        writes ? "request_body_encode" : arg, writes ? NO_FORM("more.self") : NO_TEXT("more.self") },
+      { "the path", NULL, NULL, cmap(1, "id", ring()), arg, NO_TEXT("id.self") },
+      { "the query", NULL, NULL, cmap(2, "id", v_str("i1"), "page", ring()), arg, NO_TEXT("page.self") },
+      { "a header", NULL, NULL, cmap(2, "id", v_str("i1"), "trace", ring()), arg, NO_TEXT("trace.self") },
+      { "a cookie", NULL, NULL, cmap(2, "id", v_str("i1"), "seen", ring()), arg, NO_TEXT("seen.self") },
+      { "the entity's data", cmap(1, "id", ring()), NULL, v_map(), arg, NO_TEXT("id.self") },
+      { "the entity's match", NULL, cmap(1, "id", ring()), v_map(), arg, NO_TEXT("id.self") },
+      { "ctrl", NULL, NULL, cmap(1, "id", v_str("i1")), arg, NO_TEXT("x-a.self") },
+    };
+    size_t ncases = sizeof(cases) / sizeof(cases[0]);
+    for (size_t k = 0; k < ncases; k++) {
+      Entity* e = op_entity(op);
+      if (NULL == e) break;
+      if (NULL != cases[k].data) e->vt->data(e, cases[k].data);
+      if (NULL != cases[k].match) e->vt->matchv(e, cases[k].match);
+      PNError* err = NULL;
+      op_call(e, op, cases[k].given,
+        k + 1 < ncases ? NULL : cmap(1, "headers", cmap(1, "x-a", ring())), &err);
+      char what[64];
+      snprintf(what, sizeof(what), "circular: %s, %s", op, cases[k].what);
+      check_refused(err, cases[k].code, cases[k].said, what);
+    }
+    CHECK_INT_EQ(op_sent(d), 0, "circular: a refused call went out");
+  }
+}
+
+static void test_a_value_that_holds_itself_a_call_that_does_not_send_it_succeeds(void) {
+  for (int i = 0; i < 5; i++) {
+    OpDriver* d = op_driver_by_id();
+    Entity* e = op_entity(OP_SINGLE[i]);
+    if (NULL == e) continue;
+    e->vt->data(e, ring());
+    e->vt->matchv(e, ring());
+    PNError* err = NULL;
+    op_call(e, OP_SINGLE[i], cmap(1, "id", v_str("i1")), NULL, &err);
+    CHECK(NULL == err && 1 == op_sent(d), err ? err->msg : OP_SINGLE[i]);
+  }
+}
+
+static void test_a_value_that_holds_itself_what_is_written_of_it_ends(void) {
+  for (int i = 0; i < 5; i++) {
+    OpDriver* d = op_driver_by_id();
+    Entity* e = op_entity(OP_SINGLE[i]);
+    if (NULL == e) continue;
+    voxgig_value* explain = cmap(1, "mine", ring());
+    PNError* err = NULL;
+    op_call(e, OP_SINGLE[i], cmap(2, "id", v_str("i1"), "more", ring()), cmap(1, "explain", explain), &err);
+    const char* written[] = { NULL == err ? NULL : pn_error_str(err), voxgig_jsonify(explain, NULL), d->text };
+    const char* what[] = { "circular: the error", "circular: the explain record", "circular: the context" };
+    for (int k = 0; k < 3; k++) CHECK(NULL != written[k] && NULL != strstr(written[k], "circular"), what[k]);
+  }
+}
+
+static void test_a_value_that_holds_itself_a_raw_request_that_would_send_it_is_refused_by_name(void) {
+  OpDriver* d = op_driver(true);
+  struct { voxgig_value* args; const char* code; const char* said; } cases[] = {
+    { cmap(3, "path", v_str("x"), "method", v_str("POST"), "body", ring()),
+      "request_body_encode", NO_FORM("self") },
+    { cmap(2, "path", v_str("x"), "query", cmap(1, "q", ring())), "request_param_encode", NO_TEXT("q.self") },
+    { cmap(2, "path", v_str("x/{v}"), "params", cmap(1, "v", ring())), "request_param_encode", NO_TEXT("v.self") },
+    { cmap(2, "path", v_str("x"), "headers", cmap(1, "h", ring())), "request_param_encode", NO_TEXT("h.self") },
+    { cmap(2, "path", v_str("x"), "ctrl", cmap(1, "headers", cmap(1, "h", ring()))),
+      "request_param_encode", NO_TEXT("h.self") },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    PNError* err = NULL;
+    sdk_prepare(PL_CLIENT, cases[i].args, &err);
+    check_refused(err, cases[i].code, cases[i].said, "circular: prepare");
+    CHECK_STR_EQ(get_str(sdk_direct(PL_CLIENT, cases[i].args, &err), "err"), cases[i].said, "circular: direct");
+  }
+  PNError* err = NULL;
+  voxgig_value* res = sdk_graphql(PL_CLIENT, "query($v: V) { a(v: $v) }", cmap(1, "v", ring()), NULL, &err);
+  CHECK_STR_EQ(get_str(res, "err"), NO_FORM("variables.v.self"), "circular: graphql");
+  CHECK_INT_EQ(op_sent(d), 0, "circular: a refused request went out");
+}
+
+static void check_option_refused(const char* path, voxgig_value* held, const char* at) {
+  voxgig_value* given = v_map();
+  option_place(given, path, held);
+  PNError* err = NULL;
+  projectname_sdk_new(given, &err);
+  char said[256];
+  snprintf(said, sizeof(said), ": the %s.self option is a circular reference", at);
+  check_refused(err, "options_invalid", said, at);
+}
+
+static void test_a_value_that_holds_itself_an_option_is_refused_by_name(void) {
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    check_option_refused(OPTION_ENTRIES[i].path, ring(), OPTION_ENTRIES[i].path);
+  }
+  const char* feature = option_path("feature");
+  char at[128];
+  snprintf(at, sizeof(at), "%s.mine.held", feature);
+  check_option_refused(feature, cmap(1, "mine", cmap(1, "held", ring())), at);
+  snprintf(at, sizeof(at), "%s.0.held", feature);
+  check_option_refused(feature, clist(1, cmap(2, "name", v_str("mine"), "held", ring())), at);
+}
+
+// test_sdk ends the program where construction refuses, so the seed is given
+// to the test feature itself.
+static void test_a_value_that_holds_itself_a_seed_is_refused_by_name(void) {
+  char* seeds = feature_path("test", "entity");
+  char at[128];
+  snprintf(at, sizeof(at), "%s.thing.a", seeds);
+  check_option_refused(seeds, cmap(1, "thing", cmap(1, "a", ring())), at);
+  free(seeds);
+}
+
+static void test_a_value_that_holds_itself_200_levels_work_everywhere(void) {
+  voxgig_value* deep = cmap(2, "id", v_str("i1"), "deep", nested(200));
+  PL_CLIENT = test_sdk(cmap(1, "entity", cmap(1, "thing", cmap(1, "a", deep))), at_path(v_undef()));
+  voxgig_map* names = voxgig_as_map(getp(make_config(), "entity"));
+  for (size_t i = 0; i < names->len; i++) {
+    Entity* e = sdk_entity(PL_CLIENT, names->entries[i].key, deep);
+    CHECK_INT_EQ(levels_of(getp(e->vt->matchv(e, NULL), "deep")), 200, names->entries[i].key);
+    CHECK_INT_EQ(levels_of(getp(e->vt->matchv(e, deep), "deep")), 200, "200 levels: match");
+    CHECK_INT_EQ(levels_of(getp(e->vt->data(e, deep), "deep")), 200, "200 levels: data");
+  }
+  OpDriver* d = op_driver(true);
+  if (NULL == op_run(d, "create", deep, v_undef())) return;
+  int sent = 0;
+  const char* text = voxgig_as_string(voxgig_list_get(voxgig_as_list(d->sent), 0));
+  while (NULL != (text = strstr(text, "{\"in\":"))) sent++, text++;
+  CHECK_INT_EQ(sent, 200, "200 levels: the body");
 }
 
 // =============================================================================
@@ -1948,6 +2175,14 @@ int main(void) {
   RUN(test_one_path_a_body_is_a_copy_which_a_hook_may_write_into);
   RUN(test_one_path_that_leads_nowhere_gives_nothing_and_a_map_is_shaped);
   RUN(test_one_path_an_explain_record_holds_data_of_its_own_with_clean_off_too);
+  RUN(test_a_value_that_holds_itself_an_entity_keeps_it);
+  RUN(test_a_value_that_holds_itself_a_call_that_would_send_it_is_refused_by_name);
+  RUN(test_a_value_that_holds_itself_a_call_that_does_not_send_it_succeeds);
+  RUN(test_a_value_that_holds_itself_what_is_written_of_it_ends);
+  RUN(test_a_value_that_holds_itself_a_raw_request_that_would_send_it_is_refused_by_name);
+  RUN(test_a_value_that_holds_itself_an_option_is_refused_by_name);
+  RUN(test_a_value_that_holds_itself_a_seed_is_refused_by_name);
+  RUN(test_a_value_that_holds_itself_200_levels_work_everywhere);
   RUN(test_event_stream_its_text_is_the_record_which_no_response_transform_reads);
   RUN(test_event_stream_its_type_counts_in_any_case_and_with_parameters);
   RUN(test_event_stream_an_empty_one_is_an_empty_text_and_a_204_has_none);

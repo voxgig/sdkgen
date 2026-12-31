@@ -968,6 +968,7 @@ struct Context {
   voxgig_value* reqdata;
   voxgig_value* mtch;
   voxgig_value* reqmatch;
+  bool circular; // One of these four maps held itself, and is a cut copy
   Entity* entity;
   voxgig_value* shared;
 
@@ -1259,6 +1260,10 @@ voxgig_value* param_default(Context* ctx, const char* name, const char* orig); /
 voxgig_value* direct_args(Context* ctx, voxgig_value* passed, PNError** err);
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params);
 voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val, held]
+// The error of an argument of the call, or of a body, that holds itself: it has no
+// text and no JSON form. NULL for any other.
+PNError* circular_arg_refusal(Context* ctx);
+PNError* circular_body_refusal(Context* ctx, voxgig_value* body);
 bool through_handle(Context* ctx); // whether an entity's binary handle makes the call
 voxgig_value* handle_arg(Context* ctx, voxgig_value* point, const char* kind, voxgig_value* arg);
 Spec* prepare_auth_util(Context* ctx, PNError** err);

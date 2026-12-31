@@ -200,7 +200,7 @@ voxgig_value* direct_args(Context* ctx, voxgig_value* passed, PNError** err) {
     return NULL;
   }
 
-  voxgig_value* args = map_copied(passed);
+  voxgig_value* args = map_copied(ring_cut(passed));
   voxgig_value* query = getp(args, "query");
   if (voxgig_is_string(query)) {
     const char* path = get_str(args, "path");
@@ -283,4 +283,65 @@ voxgig_value* call_args(Context* ctx, const char* kind) {
     voxgig_list_push(voxgig_as_list(out), clist(4, name, wire, val, v_bool(!own && given(val))));
   }
   return out;
+}
+
+// The name a call gives an argument: the model's, unless only the other is given.
+static const char* given_name(Context* ctx, const char* name, const char* other) {
+  voxgig_value* const bags[] = { ctx->reqmatch, ctx->reqdata, ctx->mtch, ctx->data };
+  for (size_t i = 0; i < 4; i++) {
+    if (given(getp(bags[i], name))) return name;
+  }
+  for (size_t i = 0; NULL != other && i < 4; i++) {
+    if (given(getp(bags[i], other))) return other;
+  }
+  return name;
+}
+
+// The model's name for the query argument that travels under this one.
+static const char* query_name(voxgig_value* point, const char* wire) {
+  voxgig_value* defs = getpath2(point, "args", "query");
+  voxgig_list* dl = voxgig_is_list(defs) ? voxgig_as_list(defs) : NULL;
+  for (size_t i = 0; NULL != dl && i < dl->len; i++) {
+    const char* name = arg_text(dl->items[i], "name");
+    const char* orig = arg_text(dl->items[i], "orig");
+    if (NULL != name && 0 == strcmp(wire, NULL == orig ? name : orig)) return name;
+  }
+  return wire;
+}
+
+static PNError* circular_arg(Context* ctx, const char* name, const char* at) {
+  const char* fmt = "the value of \"%s%s%s\" has no text (a circular reference)";
+  size_t size = strlen(fmt) + strlen(name) + strlen(at) + 2;
+  char* msg = v_text((char*)malloc(size));
+  snprintf(msg, size, fmt, name, '\0' == at[0] ? "" : ".", at);
+  return context_make_error(ctx, "request_param_encode", msg);
+}
+
+PNError* circular_arg_refusal(Context* ctx) {
+  Spec* spec = ctx->spec;
+  bool graphql = v_str_eq(getp(ctx->point, "kind"), "graphql");
+  voxgig_value* const maps[] = { graphql ? NULL : spec->params, graphql ? NULL : spec->query,
+    NULL == ctx->ctrl ? NULL : ctx->ctrl->headers, spec->headers };
+  for (size_t m = 0; m < 4; m++) {
+    voxgig_map* held = voxgig_is_map(maps[m]) ? voxgig_as_map(maps[m]) : NULL;
+    for (size_t i = 0; NULL != held && i < held->len; i++) {
+      const char* at = ring_at(held->entries[i].value);
+      if (NULL == at) continue;
+      const char* key = held->entries[i].key;
+      const char* name = 0 == m ? given_name(ctx, key, param_alias(ctx->point, key))
+        : 1 == m ? given_name(ctx, query_name(ctx->point, key), key) : key;
+      return circular_arg(ctx, name, at);
+    }
+  }
+
+  static const char* const kinds[] = { "header", "cookie" };
+  for (size_t k = 0; ctx->circular && k < 2; k++) {
+    voxgig_list* args = voxgig_as_list(call_args(ctx, kinds[k]));
+    for (size_t i = 0; i < args->len; i++) {
+      voxgig_list* arg = voxgig_as_list(args->items[i]);
+      const char* at = ring_at(arg->items[2]);
+      if (NULL != at) return circular_arg(ctx, voxgig_as_string(arg->items[0]), at);
+    }
+  }
+  return NULL;
 }

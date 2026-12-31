@@ -101,8 +101,11 @@ static void context_free(void* ptr) {
 }
 
 // A map the caller may replace or release before the context ends.
-static voxgig_value* map_or_new(voxgig_value* v) {
-  return voxgig_is_map(v) ? voxgig_retain(v) : voxgig_new_map();
+static voxgig_value* map_or_new(Context* ctx, voxgig_value* v) {
+  if (!voxgig_is_map(v)) return voxgig_new_map();
+  voxgig_value* cut = ring_cut(v);
+  if (cut != v) ctx->circular = true;
+  return voxgig_retain(cut);
 }
 
 Context* context_new(CtxSpec cs, Context* basectx) {
@@ -130,7 +133,7 @@ Context* context_new(CtxSpec cs, Context* basectx) {
     const char* actor = get_str(cs.ctrl, "actor");
     if (actor) { free(c->actor); c->actor = dup_str(actor); }
     voxgig_value* paging = getp(cs.ctrl, "paging");
-    if (voxgig_is_map(paging)) c->paging = paging;
+    if (voxgig_is_map(paging)) c->paging = ring_cut(paging);
     voxgig_value* transfer = getp(cs.ctrl, "transfer");
     if (voxgig_is_map(transfer)) c->transfer = transfer;
     c->record = binary_transfer_of(transfer);
@@ -139,7 +142,7 @@ Context* context_new(CtxSpec cs, Context* basectx) {
     const char* accept = get_str(cs.ctrl, "accept");
     if (accept) c->accept = dup_str(accept);
     voxgig_value* headers = getp(cs.ctrl, "headers");
-    if (voxgig_is_map(headers)) c->headers = headers;
+    if (voxgig_is_map(headers)) c->headers = ring_cut(headers);
     ctx->ctrl = c;
   } else if (cs.ctrl_obj) {
     ctx->ctrl = cs.ctrl_obj;
@@ -176,10 +179,10 @@ Context* context_new(CtxSpec cs, Context* basectx) {
   }
 
   // Data maps (never inherited).
-  ctx->data = map_or_new(cs.data);
-  ctx->reqdata = map_or_new(cs.reqdata);
-  ctx->mtch = map_or_new(cs.mtch);
-  ctx->reqmatch = map_or_new(cs.reqmatch);
+  ctx->data = map_or_new(ctx, cs.data);
+  ctx->reqdata = map_or_new(ctx, cs.reqdata);
+  ctx->mtch = map_or_new(ctx, cs.mtch);
+  ctx->reqmatch = map_or_new(ctx, cs.reqmatch);
 
   // Point / spec / result / response: fall back to base.
   if (cs.point) {

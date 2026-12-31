@@ -117,6 +117,17 @@ static const char* body_kind(voxgig_value* point) {
   return name;
 }
 
+PNError* circular_body_refusal(Context* ctx, voxgig_value* body) {
+  const char* at = ring_at(body);
+  if (NULL == at) return NULL;
+  const char* of = '\0' == at[0] ? "" : " of \"";
+  const char* fmt = "request body: the value%s%s%s has no JSON form (a circular reference)";
+  size_t size = strlen(fmt) + strlen(at) + 8;
+  char* msg = v_text((char*)malloc(size));
+  snprintf(msg, size, fmt, of, at, '\0' == at[0] ? "" : "\"");
+  return context_make_error(ctx, "request_body_encode", msg);
+}
+
 voxgig_value* prepare_body_util(Context* ctx, PNError** err) {
   *err = NULL;
   const char* kind = body_kind(ctx->point);
@@ -127,7 +138,9 @@ voxgig_value* prepare_body_util(Context* ctx, PNError** err) {
     if (media_is_raw_request(ctx->point)) return raw_body(ctx);
     body = transform_request_util(ctx);
     if (NULL != kind && (0 == strcmp(kind, "form") || 0 == strcmp(kind, "multipart"))) {
-      return encode_body(ctx, kind, body, err);
+      *err = circular_body_refusal(ctx, body);
+      if (NULL == *err) *err = circular_body_refusal(ctx, ctx->lifted);
+      return NULL == *err ? encode_body(ctx, kind, body, err) : NULL;
     }
   } else {
     voxgig_value* fields = getp(ctx->point, "fields");

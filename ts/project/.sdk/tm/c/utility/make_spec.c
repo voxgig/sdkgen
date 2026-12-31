@@ -82,6 +82,8 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
 
   spec->params = prepare_params_util(ctx);
   spec->query = prepare_query_util(ctx);
+  *err = circular_arg_refusal(ctx);
+  if (*err) return NULL;
   spec->headers = prepare_headers_util(ctx);
 
   // A call's accept names one declared response type, and wins over the client's.

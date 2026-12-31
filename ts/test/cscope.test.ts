@@ -29,8 +29,9 @@ const UNSCOPED: Record<string, string[]> = {
 const STRUCT_BORROWED = ['voxgig_list_get', 'voxgig_lookup', 'voxgig_map_get', 'voxgig_map_get_n',
   'voxgig_map_val_at']
 
-// The sources that define both forms of the functions named.
-const RAW = ['core/error.c', 'core/helpers.c', 'core/scope.c']
+// The sources that define both forms of the functions named, and the one that
+// counts the references of the values it copies itself.
+const RAW = ['core/error.c', 'core/helpers.c', 'core/ring.c', 'core/scope.c']
 
 const OTHERS = /^(tests\/|feature\/(hmac\/sha256|secrets\/(plugin|plugins|sekreto)\/)|utility\/(struct|tls)\/)/
 

@@ -10,22 +10,11 @@ Entity* entity_new(const EntityVT* vt, const char* name, ProjectNameSDK* client,
   EntityBase* self = (EntityBase*)calloc(1, sizeof(EntityBase));
   v_scope* scope = scope_open();
 
-  voxgig_value* entopts = voxgig_new_map();
-  voxgig_value* mtch = voxgig_new_map();
-  if (voxgig_is_map(entarg)) {
-    voxgig_map* m = voxgig_as_map(entarg);
-    for (size_t i = 0; i < m->len; i++) {
-      const char* key = m->entries[i].key;
-      setp(0 == strcmp(key, "active") ? entopts : mtch, key, voxgig_clone(m->entries[i].value));
-    }
-  }
-
-  bool act;
-  if (!get_bool(entopts, "active", &act)) {
-    setp(entopts, "active", v_bool(true));
-  } else if (act != false) {
-    setp(entopts, "active", v_bool(true));
-  }
+  voxgig_value* mtch = voxgig_is_map(entarg) ? ring_copy(entarg) : voxgig_new_map();
+  bool act = true;
+  get_bool(mtch, "active", &act);
+  voxgig_value* entopts = cmap(1, "active", v_bool(act));
+  voxgig_map_erase(voxgig_as_map(mtch), "active");
 
   self->base.vt = vt;
   self->name = v_text(strdup(name));
@@ -57,7 +46,11 @@ void entity_end(Entity* e) {
   if (NULL != client->binary && NULL != client->binary->forget) {
     client->binary->forget(client->binary->feature, e);
   }
+  const voxgig_value* data = self->data;
+  const voxgig_value* mtch = self->mtch;
   scope_end(self->memory);
+  ring_free(data);
+  ring_free(mtch);
   free(self);
   projectname_sdk_free(client);
 }
@@ -106,23 +99,22 @@ voxgig_value* entity_data(Entity* e, voxgig_value* args) {
   EntityBase* self = (EntityBase*)e;
   v_scope* step = scope_step();
   if (args && !v_is_noval(args) && !v_is_null(args)) {
-    v_hold(&self->data, voxgig_clone(args));
+    v_hold(&self->data, ring_copy(args));
     feature_hook_util(self->entctx, "SetData");
   }
   feature_hook_util(self->entctx, "GetData");
-  return scope_out(step, voxgig_clone(self->data), NULL);
+  return scope_out(step, ring_copy(self->data), NULL);
 }
 
 voxgig_value* entity_matchv(Entity* e, voxgig_value* args) {
   EntityBase* self = (EntityBase*)e;
   v_scope* step = scope_step();
   if (args && !v_is_noval(args) && !v_is_null(args)) {
-    voxgig_value* cloned = to_map(voxgig_clone(args));
-    v_hold(&self->mtch, voxgig_is_map(cloned) ? cloned : voxgig_new_map());
+    v_hold(&self->mtch, voxgig_is_map(args) ? ring_copy(args) : voxgig_new_map());
     feature_hook_util(self->entctx, "SetMatch");
   }
   feature_hook_util(self->entctx, "GetMatch");
-  return scope_out(step, voxgig_clone(self->mtch), NULL);
+  return scope_out(step, ring_copy(self->mtch), NULL);
 }
 
 void entity_store_match(EntityBase* self, Context* ctx) {

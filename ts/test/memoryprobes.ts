@@ -8,7 +8,7 @@
 const MEMORY_CASES = [
   'client', 'load', 'list', 'write', 'direct', 'graphql',
   'missing', 'refused-client', 'transport-failure', 'cut-short', 'own-feature', 'order',
-  'test-mode', 'held',
+  'test-mode', 'held', 'circular',
 ]
 
 const EVERY_MEMORY_CASES = [
@@ -899,6 +899,33 @@ static void t_stale(void) {
   demo_sdk_free(client);
 }
 
+// The program takes its own reference back out before it lets the value go.
+static void t_circular(void) {
+  voxgig_value* ring = one("id", v_str("p01"));
+  with(ring, "self", voxgig_retain(ring));
+  voxgig_value* opts = one("headers", voxgig_retain(ring));
+  PNError* err = NULL;
+  CHECK(NULL == demo_sdk_new(opts, &err), "an option that holds itself was accepted");
+  failed_with(err, "options_invalid");
+  voxgig_release(opts);
+
+  DemoSDK* client = client_of("", NULL);
+  Entity* planet = demo_planet(client, ring);
+  for (size_t i = 0; i < 20; i++) {
+    voxgig_release(planet->vt->data(planet, ring));
+    voxgig_release(planet->vt->matchv(planet, ring));
+    err = NULL;
+    planet->vt->load(planet, NULL, NULL, &err);
+    CHECK(NULL == err, NULL == err ? "" : err->msg);
+    planet->vt->create(planet, ring, NULL, &err);
+    failed_with(err, "request_body_encode");
+  }
+  entity_free(planet);
+  demo_sdk_free(client);
+  voxgig_map_erase(voxgig_as_map(ring), "self");
+  voxgig_release(ring);
+}
+
 typedef struct { const char* name; void (*run)(void); } Case;
 
 static const Case CASES[] = {
@@ -906,7 +933,7 @@ static const Case CASES[] = {
   { "direct", t_direct }, { "graphql", t_graphql }, { "missing", t_missing },
   { "refused-client", t_refused_client }, { "transport-failure", t_transport_failure },
   { "cut-short", t_cut_short }, { "own-feature", t_own_feature }, { "order", t_order },
-  { "test-mode", t_test_mode }, { "held", t_held },
+  { "test-mode", t_test_mode }, { "held", t_held }, { "circular", t_circular },
 #ifdef EVERY
   { "refused-argument", t_refused_argument }, { "socket", t_socket }, { "paging", t_paging },
   { "stream", t_stream }, { "files", t_files }, { "partial", t_partial }, { "sessions", t_sessions },

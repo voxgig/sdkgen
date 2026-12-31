@@ -21,7 +21,7 @@ static bool sdk_build(ProjectNameSDK* sdk, voxgig_value* options, PNError** err)
   cs.utility = sdk->utility;
   cs.config = config;
   // A copy, so another thread may build a client of the same options.
-  cs.options = options ? voxgig_clone(options) : voxgig_new_undef();
+  cs.options = options ? ring_copy(options) : voxgig_new_undef();
   cs.shared = voxgig_new_map();
   Context* rootctx = make_context_util(cs, NULL);
 
@@ -381,8 +381,8 @@ voxgig_value* sdk_graphql(ProjectNameSDK* sdk, const char* query,
 
 ProjectNameSDK* test_sdk(voxgig_value* testopts, voxgig_value* sdkopts) {
   v_scope* scope = scope_open();
-  sdkopts = voxgig_is_map(sdkopts) ? voxgig_clone(sdkopts) : voxgig_new_map();
-  testopts = voxgig_is_map(testopts) ? voxgig_clone(testopts) : voxgig_new_map();
+  sdkopts = voxgig_is_map(sdkopts) ? ring_copy(sdkopts) : voxgig_new_map();
+  testopts = voxgig_is_map(testopts) ? ring_copy(testopts) : voxgig_new_map();
   setp(testopts, "active", v_bool(true));
 
   // Each test option at the path the model gives it.
@@ -398,7 +398,7 @@ ProjectNameSDK* test_sdk(voxgig_value* testopts, voxgig_value* sdkopts) {
     free(path);
   }
 
-  // Test mode fills every server variable, so construction cannot refuse.
+  // Nothing here reports an error, so what construction refuses ends the program.
   PNError* err = NULL;
   ProjectNameSDK* sdk = projectname_sdk_new(sdkopts, &err);
   if (NULL == sdk) {

@@ -264,6 +264,10 @@
 #define unreadable_body scoped_unreadable_body
 #undef fetcher_getonly_refusal
 #define fetcher_getonly_refusal scoped_fetcher_getonly_refusal
+#undef circular_arg_refusal
+#define circular_arg_refusal scoped_circular_arg_refusal
+#undef circular_body_refusal
+#define circular_body_refusal scoped_circular_body_refusal
 #undef body_plan_open
 #define body_plan_open scoped_body_plan_open
 #undef result_too_large

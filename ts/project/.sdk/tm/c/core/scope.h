@@ -44,8 +44,8 @@ void scope_leave(v_scope** kept);
 void scope_join(v_scope* s, v_scope* kept);
 // Whether a call or a construction runs on this thread.
 bool scope_runs(void);
-// Frees the function values that were still held when their call ended, and
-// are no more.
+// Frees the function values and the copies that hold themselves which were
+// still held when their call ended, and are no more.
 void scope_sweep(void);
 
 // The body of a function a program calls: `call` in a scope of its own, which
@@ -92,6 +92,20 @@ PNError* pn_error_keep(PNError* e);
 voxgig_value* v_closure(v_simple_fn fn, void* ud, void (*end)(void* ud));
 // The struct of a function value made of `fn`, while its call runs; else NULL.
 void* v_closure_of(voxgig_value* f, v_simple_fn fn);
+
+// A value that holds itself (core/ring.c), which the struct library follows
+// without end. The SDK's own copy of a value holds itself in the same places,
+// and is freed once nobody else holds a part of it: ring_sweep looks at every
+// such copy, ring_free at one.
+voxgig_value* ring_copy(voxgig_value* v);
+void ring_sweep(void);
+void ring_free(const voxgig_value* copy);
+// The value itself, or a copy with a mark wherever it holds itself: what a
+// call works with.
+voxgig_value* ring_cut(voxgig_value* v);
+bool ring_mark(const voxgig_value* v);
+// The dotted place where a value first holds itself or has the mark, else NULL.
+const char* ring_at(voxgig_value* v);
 
 // A transport whose function is a source's of the SDK, and the call of any.
 Fetcher* fetcher_new(FetchFn fn, void* state);

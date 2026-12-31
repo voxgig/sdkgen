@@ -454,6 +454,7 @@ static voxgig_value* snapshot(const CleanCfg* cfg, const BinaryBody* bin, voxgig
   }
 
   if (voxgig_is_func(val)) return NULL;
+  if (ring_mark(val)) return v_str(CLEAN_CIRCULAR);
 
   if (!voxgig_is_list(val) && !voxgig_is_map(val)) {
     return sensitive_key(cfg, key) ? v_str(cfg->mask) : val;
@@ -498,7 +499,7 @@ static voxgig_value* clean_with(const CleanCfg* cfg, const BinaryBody* bin, voxg
   }
   Seen seen;
   seen.n = 0;
-  voxgig_value* out = snapshot(cfg, bin, val, NULL, 0, &seen);
+  voxgig_value* out = snapshot(cfg, bin, ring_cut(val), NULL, 0, &seen);
   return out ? out : v_undef();
 }
 

@@ -76,6 +76,10 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
 
   spec_set_step(spec, "prepare");
 
+  *err = circular_arg_refusal(ctx);
+  if (NULL == *err) *err = circular_body_refusal(ctx, spec->body);
+  if (*err) return NULL;
+
   char* url = v_text(make_url_util(ctx, err));
   if (*err) return NULL;
 

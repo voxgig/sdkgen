@@ -125,7 +125,7 @@ static _Thread_local struct {
   size_t sweep;
 } held;
 
-void scope_sweep(void) {
+static void closure_sweep(void) {
   size_t len = 0;
   for (size_t i = 0; i < held.len; i++) {
     if (!closure_free(held.items[i])) held.items[len++] = held.items[i];
@@ -138,8 +138,13 @@ void scope_sweep(void) {
   held.cap = 0;
 }
 
+void scope_sweep(void) {
+  closure_sweep();
+  ring_sweep();
+}
+
 static void closure_hold(closure* c) {
-  if (held.sweep <= held.len) scope_sweep();
+  if (held.sweep <= held.len) closure_sweep();
   if (held.len == held.cap) {
     held.cap = 0 == held.cap ? 16 : 2 * held.cap;
     held.items = (closure**)resized(held.items, held.cap * sizeof(closure*));
@@ -748,6 +753,8 @@ V_ERROR(unreadable_body, (Context* ctx, int64_t status, voxgig_value* headers, v
         (ctx, status, headers, text, sent, failed))
 V_ERROR(fetcher_getonly_refusal, (Context* ctx, const char* fullurl, const char* method),
         (ctx, fullurl, method))
+V_ERROR(circular_arg_refusal, (Context* ctx), (ctx))
+V_ERROR(circular_body_refusal, (Context* ctx, voxgig_value* body), (ctx, body))
 V_ERROR(bare_refusal, (Context* ctx, const char* url, voxgig_value* fetchdef, voxgig_value* bare),
         (ctx, url, fetchdef, bare))
 V_ERROR(body_plan_open, (BodyPlan* plan, Context* ctx), (plan, ctx))
